@@ -12,7 +12,7 @@ Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
 found along the way, bug by bug, is in `doc/JOURNAL.md`.
 
-Last updated: 2026-11-27
+Last updated: 2026-11-28
 
 ---
 
@@ -1919,3 +1919,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `examples/25/hello_zx.ml`, built by `tools/build-examples.sh` and run
   in MyNOS), and appendix E.18. After the printed edition: the book is
   frozen.
+- **2026-11-28** — Five system bugs nettools found, fixed: 127.0.0.1
+  reaches the machine's own servers (lwIP's loopback interface,
+  mynos-4gy); a line read without echo is edited unseen (mynos-tk0z);
+  consoled serves reads from a queue of their own, so a program reading
+  in a thread can still change the mode and end, and keys typed after it
+  are not lost (mynos-3j9); sh's `cat` passes standard input as bytes
+  (mynos-g60h); the terminals skip OSC and other control strings
+  (mynos-3i74).

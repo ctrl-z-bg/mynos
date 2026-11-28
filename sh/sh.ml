@@ -399,11 +399,11 @@ let commands () =
       | exception Sys_error _ -> []) (path_dirs ()) in
   List.sort_uniq compare (builtins @ progs)
 
+(* standard input as it is, to its end: bytes, not lines (a last line
+   without its newline, binary data, stay so) *)
 let read_all_stdin () =
-  let b = Buffer.create 256 in
-  (try while true do Buffer.add_string b (input_line stdin); Buffer.add_char b '\n' done
-   with End_of_file -> ());
-  Buffer.contents b
+  set_binary_mode_in stdin true;
+  In_channel.input_all stdin
 
 let human n = if n < 10_000 then string_of_int n else Printf.sprintf "%dK" (n / 1024)
 

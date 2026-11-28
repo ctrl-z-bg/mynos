@@ -248,18 +248,28 @@ let csi priv params final =
     clamp ()
   end
 
-(* the parser: text, ESC, CSI; UTF-8 characters gathered whole *)
-type state = Text | Esc | Csi of bool * Buffer.t
+(* the parser: text, ESC, CSI, control strings; UTF-8 characters gathered
+   whole. A control string (OSC: ESC ] ..., the window's title, the cwd,
+   links, a shell's marks; DCS, APC, PM, SOS) is ignored up to BEL or ST
+   (ESC \\), or CAN or SUB, which cancel it *)
+type state = Text | Esc | Csi of bool * Buffer.t | Str of bool
 let state = ref Text
 let utf8 = Buffer.create 4
 let utf8_left = ref 0
 
 let output_byte b =
   match !state with
+  | Str esc ->
+    state := (match b with
+        | '\007' | '\x18' | '\x1A' -> Text
+        | '\\' when esc -> Text
+        | '\027' -> Str true
+        | _ -> Str false)
   | Esc ->
     state := Text;
     (match b with
      | '[' -> state := Csi (false, Buffer.create 8)
+     | ']' | 'P' | '_' | '^' | 'X' -> state := Str false
      | 'E' -> newline ()
      | 'D' -> if !row = !rows - 1 then scroll_up 0 1 else incr row
      | 'M' -> if !row = 0 then scroll_down 0 1 else decr row
@@ -397,9 +407,14 @@ let input = Buffer.create 256                    (* ready for readers *)
 let eof = ref false
 let pending : (int * int * float) list ref = ref []   (* channel, max, deadline *)
 
-let reply ch s =
-  (try Mynos.send ch s with Mynos.Error _ -> ());
-  (try Mynos.free_channel ch with Mynos.Error _ -> ())
+(* an answer sent, the channel freed; false if it could not be sent (its
+   program has ended) *)
+let sent ch s =
+  let ok = (try Mynos.send ch s; true with Mynos.Error _ -> false) in
+  (try Mynos.free_channel ch with Mynos.Error _ -> ());
+  ok
+
+let reply ch s = ignore (sent ch s)
 
 let read_reply s = Console.reply (Console.Read 0) s
 
@@ -410,9 +425,13 @@ let serve_reads () =
       if Buffer.length input > 0 then begin
         let n = min max (Buffer.length input) in
         let s = Buffer.sub input 0 n in
-        let rest = Buffer.sub input n (Buffer.length input - n) in
-        Buffer.clear input; Buffer.add_string input rest;
-        reply chn (read_reply s); false
+        (* taken only if its reader is still there: a read left waiting by
+           a program that ended must not eat the next keys *)
+        if sent chn (read_reply s) then begin
+          let rest = Buffer.sub input n (Buffer.length input - n) in
+          Buffer.clear input; Buffer.add_string input rest
+        end;
+        false
       end else if !eof then (eof := false; reply chn (read_reply ""); false)
       else if deadline > 0. && now >= deadline then (reply chn (read_reply ""); false)
       else true) !pending

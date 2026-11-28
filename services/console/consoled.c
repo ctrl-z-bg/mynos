@@ -55,6 +55,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <mynos.h>
@@ -206,6 +207,13 @@ static void raw_write(const char * s, int n)
 		    : "+a"(ret) : "b"(1), "c"(s), "d"(n) : "memory");
 }
 
+/* the line editor's drawing: nothing when echo is off (a password typed
+   in line mode, termios's ICANON without ECHO, is edited unseen) */
+static void ed_write(const char * s, int n)
+{
+  if (echo) raw_write(s, n);
+}
+
 static void queue_input(const char * s, int n, int eof)
 {
   mynos_P(lock);
@@ -223,15 +231,15 @@ static void cursor_back(int n)
   static char back[LINE_MAX + 1];
   if (n <= 0) return;
   memset(back, '\b', n);
-  raw_write(back, n);
+  ed_write(back, n);
 }
 
 /* the line from the cursor on drawn again, with `blank` cells cleared
    after it (what a deletion left), and the cursor back in its place */
 static void redraw_tail(int blank)
 {
-  raw_write(line + cur, line_len - cur);
-  raw_write("  ", blank);
+  ed_write(line + cur, line_len - cur);
+  ed_write("  ", blank);
   cursor_back(cells(line + cur, line_len - cur) + blank);
 }
 
@@ -256,7 +264,7 @@ static void insert(const char * s, int n)
   memmove(line + cur + n, line + cur, line_len - cur);
   memcpy(line + cur, s, n);
   line_len += n;
-  raw_write(s, n);
+  ed_write(s, n);
   cur += n;
   if (cur < line_len) redraw_tail(0);
 }
@@ -277,17 +285,17 @@ static void show_line(const char * s, int n)
 {
   static char erase[3 * LINE_MAX];
   int i, shown = cells(line, line_len);
-  raw_write(line + cur, line_len - cur);      /* to the line's end first */
+  ed_write(line + cur, line_len - cur);      /* to the line's end first */
   for (i = 0; i < shown; i++) {
     erase[3 * i] = '\b';
     erase[3 * i + 1] = ' ';
     erase[3 * i + 2] = '\b';
   }
-  raw_write(erase, 3 * shown);
+  ed_write(erase, 3 * shown);
   memcpy(line, s, n);
   line_len = n;
   cur = n;
-  raw_write(line, line_len);
+  ed_write(line, line_len);
 }
 
 /* add a line to the ring (under hist_lock); 0 if it repeats the last */
@@ -581,32 +589,34 @@ static void key_typed(unsigned int c)
   }
   c &= ~SHIFTED;                       /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
-    history_move(-1);
+    if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
-    history_move(+1);
+    if (echo) history_move(+1);
   } else if (c == KEY_LEFT) {         /* the cursor along the line */
-    if (cur > 0) { cur = char_before(cur); raw_write("\b", 1); }
+    if (cur > 0) { cur = char_before(cur); ed_write("\b", 1); }
   } else if (c == KEY_RIGHT) {
     int to = char_after(cur);
-    raw_write(line + cur, to - cur);
+    ed_write(line + cur, to - cur);
     cur = to;
   } else if (c == KEY_HOME || c == 0x01) {   /* Home, Ctrl-A */
     cursor_back(cells(line, cur));
     cur = 0;
   } else if (c == KEY_END || c == 0x05) {    /* End, Ctrl-E */
-    raw_write(line + cur, line_len - cur);
+    ed_write(line + cur, line_len - cur);
     cur = line_len;
   } else if (c == '\n' || c == '\r') {
-    raw_write("\n", 1);
-    history_add();
-    hist_pos = hist_count;
+    ed_write("\n", 1);
+    if (echo) {                        /* an unseen line stays out of the history */
+      history_add();
+      hist_pos = hist_count;
+    }
     line[line_len++] = '\n';
     queue_input(line, line_len, 0);
     line_len = cur = 0;
   } else if (c == 0x08) {              /* backspace: a whole character */
     if (cur > 0) {
       int from = char_before(cur);
-      raw_write("\b", 1);
+      ed_write("\b", 1);
       delete_range(from, cur);
     }
   } else if (c == KEY_DELETE) {        /* the character under the cursor */
@@ -844,6 +854,11 @@ static int take_input(char * buf, int n, int timeout_ms)
   } else
     mynos_P(available);
   mynos_P(lock);
+  if (!reader_alive()) {               /* its reader has ended meanwhile: */
+    mynos_V(lock);                     /* the input stays for the next one */
+    mynos_V(available);
+    return -1;
+  }
   /* every piece of input V'd `available`, and a read takes them all at
      once: the V's of what an earlier read took wake us to an empty queue
      (a burst of bytes from the serial port, a paste). Not an end of file:
@@ -866,6 +881,65 @@ static int take_input(char * buf, int n, int timeout_ms)
     mynos_V(available);   /* more for the next reader */
   mynos_V(lock);
   return got;
+}
+
+/* input a read took back at the queue's head: its reader ended before
+   the answer reached it */
+static void give_back(const char * buf, int n)
+{
+  if (n <= 0) return;
+  mynos_P(lock);
+  if (queue_len + n > QUEUE_MAX) n = QUEUE_MAX - queue_len;
+  memmove(queue + n, queue, queue_len);
+  memcpy(queue, buf, n);
+  queue_len += n;
+  mynos_V(lock);
+  mynos_V(available);
+}
+
+/* Reads wait in a queue, served one at a time by their own thread: the
+   main loop goes on answering the other requests meanwhile. (It used to
+   wait for the input itself: a program whose thread was reading could
+   not change the mode back, nor end, until a key came, and that key went
+   to it, lost to the shell.) A read whose program has ended gets
+   nothing: the input stays for the next one. */
+struct pending_read {
+  int channel, caller, len, timeout_ms;
+  struct pending_read * next;
+};
+static struct pending_read * reads_head, ** reads_tail = &reads_head;
+static int reads_lock;                 /* mutex for the queue of reads */
+static int reads_waiting;              /* V'd for each read queued */
+
+static void * reader_thread(void * arg)
+{
+  static char rbuf[QUEUE_MAX];
+  (void)arg;
+  while (1) {
+    struct pending_read * p;
+    wire_writer w;
+    int n;
+    mynos_P(reads_waiting);
+    mynos_P(reads_lock);
+    p = reads_head;
+    reads_head = p->next;
+    if (!reads_head) reads_tail = &reads_head;
+    mynos_V(reads_lock);
+    reader = p->caller;
+    n = take_input(rbuf, p->len, p->timeout_ms);
+    reader = 0;
+    if (n >= 0) {                      /* (else its reader has ended) */
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_string(&w, rbuf, n);
+      if (!w.error && mynos_send(p->channel, w.buf, w.len, 0) < 0)
+        give_back(rbuf, n);            /* its reader ended in between */
+      wire_writer_free(&w);
+    }
+    mynos_freeChannel(p->channel);
+    free(p);
+  }
+  return NULL;
 }
 
 /* console/1 (mynos_console.h): its description, as module Console says it */
@@ -906,6 +980,12 @@ int main()
   hist_lock = mynos_initSem(1);
   input_lock = mynos_initSem(1);
   available = mynos_initSem(0);
+  reads_lock = mynos_initSem(1);
+  reads_waiting = mynos_initSem(0);
+  {
+    pthread_t t;
+    pthread_create(&t, NULL, reader_thread, NULL);
+  }
 
   irq = mynos_driverRegister("keyboard", 1, NULL, NULL);
   if (irq < 0) {
@@ -953,7 +1033,7 @@ int main()
     long long kind, a1 = 0, a2 = 0, a3 = 0;
     const char * data = NULL;
     unsigned int dlen = 0;
-    int caller, n;
+    int caller;
 
     if (channel < 0) continue;
     if (mynos_recv(channel, &msg, 0, 0) < 0) {
@@ -992,17 +1072,25 @@ int main()
       }
       history_sync();            /* a program is about to read: a good time */
       keymap_sync();
-      reader = caller;
-      n = take_input(buf, len, (!canon && vmin == 0 && vtime > 0) ? vtime * 100 : 0);
-      reader = 0;
-      if (n < 0) {                     /* its reader has ended */
-        wire_writer_free(&w);
-        mynos_freeMsg(&msg);
-        mynos_freeChannel(channel);
-        continue;
+      {                          /* queued: the reader thread answers it */
+        struct pending_read * p = malloc(sizeof *p);
+        if (p) {
+          p->channel = channel;
+          p->caller = caller;
+          p->len = len;
+          p->timeout_ms = (!canon && vmin == 0 && vtime > 0) ? vtime * 100 : 0;
+          p->next = NULL;
+          mynos_P(reads_lock);
+          *reads_tail = p;
+          reads_tail = &p->next;
+          mynos_V(reads_lock);
+          mynos_V(reads_waiting);
+          wire_writer_free(&w);
+          mynos_freeMsg(&msg);
+          continue;
+        }
+        wire_reply_error(&w, "full: no memory for the read");
       }
-      wire_reply_ok(&w);
-      wire_put_string(&w, buf, n);
     } else if (kind == CONSOLE_KEYMAP) {
       if (a1 == CONSOLE_LAYOUT_US || a1 == CONSOLE_LAYOUT_IT) {
         layout = a1;
