@@ -16,11 +16,14 @@ type geometry = {
   offset_parent : Dom.node -> Dom.node option;
   computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
+  element_at : int -> int -> Dom.node option;       (* the element at a point of the viewport (elementFromPoint) *)
+  media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
 }
 
 let no_geometry = {
   box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0, 0)); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
+  element_at = (fun _ _ -> None); media = (fun _ -> false);
 }
 
 type t = {
@@ -40,6 +43,10 @@ type t = {
   mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
   mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
+  mutable ever_active : bool;                          (* the user has clicked in it (navigator.userActivation) *)
+  mutable storage : string list -> string list;        (* localStorage: the origin's, kept by Ariadne *)
+  mutable submit_request : (Dom.node * Dom.node option * bool) option;
+  (* form.submit() (no submit event) or requestSubmit() (one): the form, the submitter *)
   mutable outbox : (string * string * string) list;
   (* messages posted to other frames, the last first: to ("parent", "top",
      "frame:" ^ an iframe's handle), the data (JSON), the target origin *)
@@ -49,7 +56,8 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; prefetch; ready; nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
-            start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore } in
+            start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
+            ever_active = false; storage = (fun _ -> []); submit_request = None } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -322,6 +330,14 @@ let call t op (args : string list) : string list =
   | "worker", [ url; code ] -> [ t.start_worker url code ]
   | "workerEnd", [ id ] -> t.end_worker id; []
   | "portClaim", [ gid ] -> t.claim_port gid; []
+  | "elementAt", [ x; y ] ->
+    opt (t.geometry.element_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0))
+  | "matchMedia", [ q ] -> [ (if t.geometry.media q then "1" else "0") ]
+  | "activation", [] ->
+    [ (if t.ever_active then "1" else "0"); (if t.clock () -. t.activation < 5. then "1" else "0") ]
+  | "storage", args -> t.storage args
+  | "submitForm", [ f; submitter; fire ] ->
+    t.submit_request <- Some (node t f, (if submitter = "" then None else Some (node t submitter)), fire = "1"); []
   | "ready", [ url ] -> [ (if t.ready url then "1" else "0") ]
   | "cookie", [] -> [ (fst t.cookies) () ]
   | "setCookie", [ c ] -> (snd t.cookies) c; []

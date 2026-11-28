@@ -48,6 +48,20 @@ PROBE = """(function () {
   tryMake("CSSStyleDeclaration", () => div.style); tryMake("DOMTokenList", () => div.classList);
   tryMake("Storage", () => localStorage);
   const ctor = n => { try { const c = self[n]; return (typeof c === "function" || (c && typeof c === "object")) ? c : null; } catch (e) { return null; } };
+  // an instance of any other interface whose constructor takes a type (an
+  // event) or nothing: members kept on the object count (not those whose
+  // construction does something: a worker, a connection, a notification)
+  const noMake = new Set(["Worker", "SharedWorker", "WebSocket", "EventSource", "Notification", "Audio", "Image", "Option",
+                          "XMLHttpRequest", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "RTCPeerConnection"]);
+  const instanceOf = i => {
+    if (i in inst) return inst[i];
+    inst[i] = null;
+    const c = ctor(i);
+    if (typeof c !== "function" || noMake.has(i)) return null;
+    for (const args of [["x"], []]) { try { const o = new c(...args); if (o) { inst[i] = o; break; } } catch (e) {} }
+    return inst[i];
+  };
+  tryMake("UserActivation", () => navigator.userActivation);
   const has = (o, m) => { try { return o != null && m in o; } catch (e) { return false; } };
   const bits = L.map(([k, i, m, global]) => {
     if (k === "i" || k === "n") return ctor(i) ? "1" : "0";
@@ -55,7 +69,8 @@ PROBE = """(function () {
     if (global) return has(self, m) ? "1" : "0";
     const c = ctor(i);
     if (k === "c" || k === "s") return has(c, m) ? "1" : "0";
-    if (inst[i] && has(inst[i], m)) return "1";
+    const o = instanceOf(i);
+    if (o && has(o, m)) return "1";
     return c && has(c.prototype, m) ? "1" : "0";
   }).join("");
   for (let i = 0; i < bits.length; i += 900) log("probe-bits " + (i / 900) + " " + bits.slice(i, i + 900));

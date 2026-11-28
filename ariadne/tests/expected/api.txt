@@ -1,0 +1,6 @@
+title: Platform APIs
+# Platform APIs
+Each line: a check of a standard API, done by this page's script.
+one two
+three
+a

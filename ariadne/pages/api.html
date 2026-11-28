@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<title>Platform APIs</title>
+<h1>Platform APIs</h1>
+<p>Each line: a check of a standard API, done by this page's script.</p>
+<ol id="out"></ol>
+<div id="tree"><p id="p1">one <b id="b1">two</b></p><p id="p2">three</p></div>
+<form id="f"><input id="req" name="q" required><input id="em" type="email" value="not-an-email"><input id="num" type="number" min="1" max="5" value="9"></form>
+<table id="t"><tbody><tr><td>a</td></tr></tbody></table>
+<script>
+const out = document.getElementById("out");
+const check = (name, f) => {
+  let ok, why = "";
+  try { ok = f(); } catch (e) { ok = false; why = " (" + e + ")"; }
+  const li = document.createElement("li");
+  li.textContent = (ok === true ? "pass: " : "FAIL: ") + name + (ok !== true && ok !== false ? " (" + ok + ")" : "") + why;
+  out.appendChild(li);
+};
+const $ = id => document.getElementById(id);
+check("compareDocumentPosition: b1 follows p1's start, p2 follows p1",
+  () => ($("p1").compareDocumentPosition($("b1")) & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0
+     && ($("p1").compareDocumentPosition($("p2")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+check("getRootNode is the document", () => $("b1").getRootNode() === document);
+check("TreeWalker: the elements of #tree in order", () => {
+  const w = document.createTreeWalker($("tree"), NodeFilter.SHOW_ELEMENT), ids = [];
+  while (w.nextNode()) ids.push(w.currentNode.id);
+  return ids.join(",") === "p1,b1,p2" || ids.join(",");
+});
+check("events: capture down, then bubbling up", () => {
+  const seen = [];
+  $("tree").addEventListener("ping", () => seen.push("capture tree"), true);
+  $("tree").addEventListener("ping", () => seen.push("bubble tree"));
+  $("b1").addEventListener("ping", e => seen.push("target " + e.eventPhase));
+  $("b1").dispatchEvent(new Event("ping", { bubbles: true }));
+  return seen.join(", ") === "capture tree, target 2, bubble tree" || seen.join(", ");
+});
+check("an event from a script is not trusted", () => { const e = new Event("x"); $("p2").dispatchEvent(e); return e.isTrusted === false; });
+check("DOMMatrix: rotate(90deg) maps (1, 0) to (0, 1)", () => {
+  const p = new DOMMatrix("rotate(90deg)").transformPoint(new DOMPoint(1, 0));
+  return Math.abs(p.x) < 1e-9 && Math.abs(p.y - 1) < 1e-9;
+});
+check("Request: its method, its body", () => { const r = new Request("/x", { method: "post", body: "a=1" }); return r.method === "POST" && r.url.endsWith("/x"); });
+check("validity: required and empty", () => $("req").validity.valueMissing && !$("req").checkValidity());
+check("validity: a bad email, a number past its max", () => $("em").validity.typeMismatch && $("num").validity.rangeOverflow);
+check("tables: insertRow, insertCell, rowIndex", () => { const r = $("t").insertRow(); r.insertCell().textContent = "b"; return $("t").rows.length === 2 && r.rowIndex === 1; });
+check("localStorage keeps an item", () => { localStorage.setItem("api-test", "kept"); return localStorage.getItem("api-test") === "kept" && localStorage["api-test"] === "kept"; });
+check("matchMedia: the viewport is at least 100px wide", () => matchMedia("(min-width: 100px)").matches === true);
+check("screen and the window: numbers", () => typeof screen.width === "number" && screen.colorDepth === 24 && window.length === 0);
+check("document: URL, compatMode, characterSet", () => document.URL === location.href && document.compatMode === "CSS1Compat" && document.characterSet === "UTF-8");
+check("NodeList and HTMLCollection", () => document.querySelectorAll("p") instanceof NodeList && document.body.children instanceof HTMLCollection);
+check("Range: the text of a node's contents", () => { const r = document.createRange(); r.selectNodeContents($("p2")); return r.toString() === "three"; });
+check("CSS.escape", () => CSS.escape("1a b") === "\\31 a\\ b");
+const bc1 = new BroadcastChannel("api"), bc2 = new BroadcastChannel("api");
+bc2.onmessage = e => check("BroadcastChannel: one channel hears another", () => e.data === "hello");
+bc1.postMessage("hello");
+</script>

@@ -155,6 +155,7 @@ type session = {
   mutable shown : bool;                    (* the window has told its scroll once (that is not a scroll) *)
   mutable closed : bool;
   workers : (string, session option) Hashtbl.t;   (* its workers, by id (None: starting) *)
+  origin : string;                                (* its document's (BroadcastChannel's reach) *)
   mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
 }
 
@@ -260,7 +261,33 @@ let geometry_of s : Dom_api.geometry =
       | "z-index" -> "auto"
       | _ -> "" in
   let scroll_to x y = s.want_scroll <- Some (max 0 x, max 0 y) in
-  { box; viewport; offset_parent; computed; scroll_to }
+  (* the element at a point of the viewport: the layout's hit test *)
+  let element_at x y =
+    let page, _, _ = laid_out s in
+    let sx, sy = s.scroll in
+    Layout.element_at () page ~x:(x + sx) ~y:(y + sy) in
+  (* a media query as the viewport is: the cascade's own test *)
+  let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
+  { box; viewport; offset_parent; computed; scroll_to; element_at; media }
+
+(* localStorage (the HTML Standard's): an origin's, every page of it sees
+   it while Ariadne runs; keys in the order they were set *)
+let storages : (string, (string, string) Hashtbl.t * string list ref) Hashtbl.t = Hashtbl.create 8
+
+let storage_for origin args =
+  Mutex.protect lock (fun () ->
+      let tbl, order = match Hashtbl.find_opt storages origin with
+        | Some x -> x
+        | None -> let x = (Hashtbl.create 16, ref []) in Hashtbl.replace storages origin x; x in
+      match args with
+      | [ "get"; k ] -> (match Hashtbl.find_opt tbl k with Some v -> [ v ] | None -> [])
+      | [ "set"; k; v ] ->
+        if not (Hashtbl.mem tbl k) then order := !order @ [ k ];
+        Hashtbl.replace tbl k v; []
+      | [ "remove"; k ] -> Hashtbl.remove tbl k; order := List.filter (( <> ) k) !order; []
+      | [ "clear" ] -> Hashtbl.reset tbl; order := []; []
+      | [ "keys" ] -> !order
+      | _ -> failwith "storage: its arguments")
 
 let eval s ~name code =
   match Js.eval ~name s.cx code with
@@ -324,12 +351,13 @@ let message s ~data ~origin ~source =
   ignore (eval s ~name:"message" (Printf.sprintf "__message(%s, %s, %s)" (js_string data) (js_string origin) (js_string source)));
   refresh_pending s
 
-let event s (n : Dom.node) typ =
+let event ?(at = (0, 0)) s (n : Dom.node) typ =
   let h = Dom_api.handle s.dom n in
   (* the user's act: what lets the page open a tab for a while *)
-  if typ = "click" || typ = "submit" then s.dom.activation <- Unix.gettimeofday ();
+  if typ = "click" || typ = "submit" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
   let allowed =
-    match eval s ~name:typ (Printf.sprintf "__event(%S, %d, %S, %S)" h (Dom_api.node_type n) (Dom_api.node_name n) typ) with
+    match eval s ~name:typ (Printf.sprintf "__event(%S, %d, %S, %S, %d, %d)" h (Dom_api.node_type n) (Dom_api.node_name n) typ
+                              (fst at) (snd at)) with
     | Some r when r.ok -> r.value <> "false"
     | _ -> true in
   (* a handler may have set a timer *)
@@ -355,12 +383,28 @@ let tick s ms =
 (* messages between a page and its workers (the tree held): the page's to
    each worker (kept while it starts), a worker's to its page (a message
    event on its Worker object) *)
+(* the sessions alive, by id (BroadcastChannel's messages go to every other
+   of the same origin) *)
+let live : (int, session) Hashtbl.t = Hashtbl.create 8
+
 (* MessagePorts that crossed contexts, by global id: their context now *)
 let ports : (string, session) Hashtbl.t = Hashtbl.create 16
 
 let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid s)
 
 let route s =
+  (* BroadcastChannel: to every other context of the same origin *)
+  if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"bc:" t) s.dom.outbox then begin
+    let bcs, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"bc:" t) s.dom.outbox in
+    s.dom.outbox <- rest;
+    let others = Mutex.protect lock (fun () ->
+        Hashtbl.fold (fun _ o acc -> if o != s && not o.closed && o.origin = s.origin then o :: acc else acc) live []) in
+    List.iter (fun (t, data, _) ->
+        let name = String.sub t 3 (String.length t - 3) in
+        List.iter (fun o ->
+            ignore (eval o ~name:"broadcast" (Printf.sprintf "__broadcast(%s, %s, %s)" (js_string name) (js_string data) (js_string s.origin)));
+            refresh_pending o) others) (List.rev bcs)
+  end;
   (* messages for ports: to their context (kept until one claims the port) *)
   if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"port:" t) s.dom.outbox then begin
     let to_ports, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"port:" t) s.dom.outbox in
@@ -422,7 +466,7 @@ let rec close s =
     Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
     Hashtbl.reset s.workers;
     (try Js.destroy s.cx with _ -> ());
-    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid)
+    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid)
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -459,7 +503,8 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id) } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url } in
+        Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -515,10 +560,12 @@ let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ~(lo
         (Layout.layout ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None } in
+                workers = Hashtbl.create 2; owner = None; origin = origin url } in
+      Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
+      t.storage <- storage_for (origin url);
       t.geometry <- geometry_of s;
       let ran = ref 0 and failed = ref 0 in
       (* each run [around]: the tree held, when the page is shown already *)

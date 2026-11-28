@@ -1,0 +1,38 @@
+text 8,50 serif-bold 32 #000000 Platform
+text 139,50 serif-bold 32 #000000 APIs
+text 8,94 serif 16 #000000 Each
+text 44,94 serif 16 #000000 line:
+text 76,94 serif 16 #000000 a
+text 87,94 serif 16 #000000 check
+text 128,94 serif 16 #000000 of
+text 145,94 serif 16 #000000 a
+text 156,94 serif 16 #000000 standard
+text 214,94 serif 16 #000000 API,
+text 248,94 serif 16 #000000 done
+text 283,94 serif 16 #000000 by
+text 303,94 serif 16 #000000 this
+text 330,94 serif 16 #000000 page's
+text 373,94 serif 16 #000000 script.
+text 8,128 serif 16 #000000 one
+text 35,128 serif-bold 16 #000000 two
+text 8,162 serif 16 #000000 three
+fill 8,181 175x21 #ffffff
+control 8,181 175x21 input 
+fill 8,181 175x1 #767676
+fill 8,201 175x1 #767676
+fill 8,181 1x21 #767676
+fill 182,181 1x21 #767676
+fill 183,181 175x21 #ffffff
+control 183,181 175x21 input not-an-email
+fill 183,181 175x1 #767676
+fill 183,201 175x1 #767676
+fill 183,181 1x21 #767676
+fill 357,181 1x21 #767676
+fill 358,181 175x21 #ffffff
+control 358,181 175x21 input 9
+fill 358,181 175x1 #767676
+fill 358,201 175x1 #767676
+fill 358,181 1x21 #767676
+fill 532,181 1x21 #767676
+text 11,220 serif 16 #000000 a
+height 234

@@ -737,8 +737,8 @@ let window first =
   (* a form sent: by a button, or by Enter in a field (with the form's
      first submit button) *)
   (* an event for the page's scripts: whether its default action stays *)
-  let event node typ =
-    match !cur.shown.session with Some s -> Scripts.event s node typ | None -> true in
+  let event ?at node typ =
+    match !cur.shown.session with Some s -> Scripts.event ?at s node typ | None -> true in
   let submit ?submitter node =
     let st = !cur in
     match Forms.form_of node with
@@ -1164,7 +1164,9 @@ let window first =
            st.focus <- None;
            let x = px - cox and y = py - coy in
            let allowed = match c.session with
-             | Some s -> (match Layout.element_at () cp ~x ~y with Some n -> Scripts.event s n "click" | None -> true)
+             | Some s -> (match Layout.element_at () cp ~x ~y with
+                 | Some n -> Scripts.event ~at:(x, y - f.fscroll) s n "click"
+                 | None -> true)
              | None -> true in
            (match link_in cp x y, link_in cp (ui.Gui.mx - cox) (ui.Gui.my - coy) with
             | Some k, Some k2 when allowed && k.href = k2.href ->
@@ -1186,7 +1188,7 @@ let window first =
       let allowed =
         if page_clicked && locked && st.popup = None && st.shown.session <> None then
           let px, py = ui.Gui.press in
-          match click_target px py with Some n -> event n "click" | None -> true
+          match click_target px py with Some n -> event ~at:(px - box_x, py - box_y) n "click" | None -> true
         else true in
       let control_clicked =
         page_clicked && locked && (st.popup <> None
@@ -1250,6 +1252,18 @@ let window first =
                  s.dom.navigation <- None;
                  if replace then (t.want_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~tab:t url)
                  else go ~tab:t url
+               | None -> ());
+              (* form.submit() (no submit event), requestSubmit() (one, which
+                 may cancel it): the form sent, as a click on its button *)
+              (match s.dom.submit_request with
+               | Some (form, submitter, fire) ->
+                 s.dom.submit_request <- None;
+                 if not fire || Scripts.event s form "submit" then begin
+                   let submitter = match submitter with Some b -> Some b | None -> if fire then Forms.default_button form else None in
+                   match Forms.submit ~base:t.shown.base ?submitter form with
+                   | Forms.Get url -> go ~tab:t url
+                   | Forms.Post (url, body) -> go ~tab:t ~post:body url
+                 end
                | None -> ());
               (* window.open: a tab (only after the user's click: the
                  popups' blocker) *)
