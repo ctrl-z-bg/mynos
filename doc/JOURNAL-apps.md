@@ -480,7 +480,7 @@ now set from that ratio, which `tests/msx` checks (0.794).
 **Lesson.** When a number is a matter of taste (a mix's balance), take
 it from the emulator everyone checks against, and make it a test.
 
-## emu-msx: a test that took 110 of its 120 seconds
+## 2026-11-28 — emu-msx: a test that took 110 of its 120 seconds
 
 **Symptom.** In the three suites run at once (next, mynos-at59), i386's
 `emu-msx` stopped after "keys: SPACE typed", without its last line;
