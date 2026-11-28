@@ -2383,3 +2383,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   was wrong tiles. Two system bugs the user found filed for the system
   session: mynos-gtba (the Packages window's long descriptions),
   mynos-ejb8 (pkg optimize of camlboy fails to link on aarch64).
+- **2026-11-28** — Published to mynos-packages (abf4aad): msx 2.2, built
+  from e967056.
