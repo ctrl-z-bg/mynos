@@ -111,6 +111,10 @@ let fresh () = incr counter; Printf.sprintf ".z%d" !counter
 let used : (string, unit) Hashtbl.t = Hashtbl.create 32
 let use r = Hashtbl.replace used r ()
 
+(* what the game has: sprites to load at screen, input to read at wait frame *)
+let has_sprites = ref false
+let has_input = ref false
+
 (* in the interrupt's world no di/ei is put around the VRAM *)
 let in_irq = ref false
 let di () = if not !in_irq then emit "di"
@@ -499,7 +503,15 @@ and command = function
     use "rt_screen";
     emit "ld a,%d" (if m = "tiles" then 2 else 1);
     emit "call rt_screen";
-    if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ())
+    if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ());
+    if !has_sprites then begin
+      (* 16 x 16 sprites, their patterns *)
+      use "rt_sprites_size"; use "rt_vcopy";
+      di ();
+      emit "ld a,2"; emit "call rt_sprites_size";
+      emit "ld hl,spr_patterns"; emit "ld de,(PATBAS)"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy";
+      ei ()
+    end
   | Text (x, y, s) ->
     use "rt_txt_at"; use "rt_txt_puts";
     (match s.k with
@@ -544,7 +556,25 @@ and command = function
     use "zt_dbg_nl"; emit "call zt_dbg_nl"
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
-    emit "halt"
+    emit "halt";
+    if !has_input then (use "zt_input_poll"; di (); emit "call zt_input_poll"; ei ())
+  | FlushSprites ->
+    use "rt_dl_swap"; use "rt_dl_mux";
+    di (); emit "call rt_dl_swap"; emit "call rt_dl_mux"; ei ()
+  | Draw (x, y, pat, col) ->
+    (* an entry of the display list (msxdsl's): y - 1 (208, the list's end,
+       becomes 209), x, pattern, colour; dropped when 32 are there *)
+    use "rt_dl_vars";
+    let ok = fresh () and full = fresh () in
+    gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
+    gen8 x; emit "push af";
+    gen8 pat; emit "push af";
+    gen8 col; emit "ld e,a";
+    emit "pop af"; emit "ld d,a"; emit "pop af"; emit "ld c,a"; emit "pop af"; emit "ld b,a";
+    emit "ld hl,(rv_dl_ptr)"; emit "ld a,(rv_dl_end)"; emit "cp l"; emit "jr z,%s" full;
+    emit "ld (hl),b"; emit "inc hl"; emit "ld (hl),c"; emit "inc hl"; emit "ld (hl),d"; emit "inc hl";
+    emit "ld (hl),e"; emit "inc hl"; emit "ld (rv_dl_ptr),hl";
+    label full
 
 (* ---------------------------------------------------------------- the program *)
 
@@ -575,6 +605,8 @@ let string_db s =
 
 let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
+  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input;
+  if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
     let seen = Hashtbl.create 32 in
     let byname n = List.find (fun p -> p.pname = n) g.procs in
@@ -653,6 +685,7 @@ let build (g : game) =
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
   if Hashtbl.mem rt_ram "rv_txtpos" then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
+  if g.uses_dl then pr "    call rt_dl_reset\n";
   if hook then pr "    ld a,0xC3\n    ld (H_TIMI),a\n    ld hl,rt_isr\n    ld (H_TIMI+1),hl\n";
   pr "    ei\n    call p_main\nrt_exit:\n    halt\n    jr rt_exit\n\n";
   if hook then begin
@@ -663,6 +696,16 @@ let build (g : game) =
   Buffer.add_string out code;
   pr "; ---- strings\n";
   List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
+  if g.sprite_bytes <> [] then begin
+    pr "; ---- the sprites' patterns\nspr_patterns:\n";
+    let rec rows = function
+      | [] -> ()
+      | l -> let row = List.filteri (fun i _ -> i < 16) l in
+        pr "    db %s\n" (String.concat "," (List.map string_of_int row));
+        rows (List.filteri (fun i _ -> i >= 16) l) in
+    rows g.sprite_bytes;
+    pr "spr_patterns_end:\n"
+  end;
   pr "; ---- tables\n";
   List.iter (fun s ->
       match s.sty with

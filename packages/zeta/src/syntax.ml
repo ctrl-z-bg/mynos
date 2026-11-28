@@ -183,6 +183,8 @@ and edesc =
   | List of expr list
   | Comp of expr * string * expr           (* [e for x in range] *)
   | Range of expr * expr * bool            (* a..b, a..=b *)
+  | Spawn of string * arg list             (* spawn Rock(x = 1) *)
+  | Probe of string * string               (* hits Rock, hit Rock, held fire, pressed fire *)
 and arg = Pos of expr | Named of string * expr
 
 type stmt = { s : sdesc; line : int }
@@ -201,6 +203,7 @@ and sdesc =
   | Return of expr option
   | Expr of expr
   | Asm of (string * expr) list * string option * string   (* inputs, out, text *)
+  | Kill                                   (* in an actor's method: this slot *)
   | Cmd of string * expr list * (string * expr option) list
   (* a command: text 10, 2, s / number x, y, v digits 5 / screen tiles /
      color white on black / wait frame / log "x={}", x *)
@@ -216,6 +219,17 @@ and ddesc =
   | Proc of proc
   | Main of stmt list
   | On of string * string list * stmt list                (* on vblank [first] *)
+  | Sprite of string * (string * expr option) list * sprite_src
+  | Actor of actor
+and sprite_src = Art of string list | File of string * string   (* the kind (txt), the path *)
+and actor = {
+  aname : string;
+  amax : int option;                    (* None: a singleton *)
+  aopts : (string * expr option) list;  (* hitbox (x, y, w, h), sprite S *)
+  fields : (string * ty * expr option) list;
+  aconsts : (string * expr) list;
+  methods : proc list;
+}
 and proc = {
   name : string;
   params : param list;
@@ -242,7 +256,7 @@ let name st = match next st with TName x -> x | t -> err st.no "a name expected,
 let at_end st = st.toks = []
 let finish st = if not (at_end st) then err st.no "%s is not expected here" (show (next st))
 
-let keywords = [ "if"; "else"; "elif"; "and"; "or"; "not"; "for"; "in"; "while"; "true"; "false" ]
+let keywords = [ "if"; "else"; "elif"; "and"; "or"; "not"; "for"; "in"; "while"; "true"; "false"; "spawn" ]
 
 let mk st e = { e; at = st.no }
 
@@ -335,10 +349,26 @@ and atom st =
   | TInt n -> mk st (Int n)
   | TFix f -> mk st (Fix f)
   | TStr s -> mk st (Str s)
+  | TName "spawn" ->
+    let n = name st in
+    let args = if is_op st "(" then (advance st; call_args st) else [] in
+    mk st (Spawn (n, args))
+  | TName ("hits" | "hit" | "held" | "pressed" | "released" as p) when (match peek st with Some (TName _) -> true | _ -> false) ->
+    mk st (Probe (p, name st))
   | TName "true" -> mk st (Bool true)
   | TName "false" -> mk st (Bool false)
   | TName n when not (List.mem n keywords) -> mk st (Name n)
-  | TOp "(" -> let e = expr st in expect st ")"; e
+  | TOp "(" ->
+    let e = expr st in
+    if is_op st "," then begin
+      (* a tuple: a list at build time *)
+      let rec go acc =
+        match next st with
+        | TOp "," -> if is_op st ")" then (advance st; List.rev acc) else go (expr st :: acc)
+        | TOp ")" -> List.rev acc
+        | t -> err st.no ", or ) expected, not %s" (show t) in
+      mk st (List (go [ e ]))
+    end else (expect st ")"; e)
   | TOp "[" ->
     if is_op st "]" then (advance st; mk st (List []))
     else begin
@@ -399,7 +429,7 @@ let split_colon toks =
 
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
-let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill" ]
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
 
@@ -564,6 +594,22 @@ and simple_stmt st src _indent =
   | [ TName "break" ] -> mk Break
   | [ TName "continue" ] -> mk Continue
   | [ TName "pass" ] -> mk Pass
+  | [ TName "kill" ] -> mk Kill
+  | [ TName "update"; TName "all"; TName n ] -> mk (Cmd ("update_all", [ { e = Name n; at = no } ], []))
+  | [ TName "flush"; TName "sprites" ] -> mk (Cmd ("flush_sprites", [], []))
+  | TName "draw" :: rest ->
+    (* draw [SHEET] [frame F] [flip] [color C] *)
+    let st = { toks = rest; no } in
+    let sheet = match peek st with
+      | Some (TName w) when not (List.mem w [ "frame"; "flip"; "color"; "first"; "at" ]) -> advance st; [ { e = Name w; at = no } ]
+      | _ -> [] in
+    let rec opts acc =
+      match peek st with
+      | None -> List.rev acc
+      | Some (TName ("flip" | "first" as w)) -> advance st; opts ((w, None) :: acc)
+      | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+      | Some t -> err no "%s is not expected in draw" (show t) in
+    mk (Cmd ("draw", sheet, opts []))
   | TName "return" :: _ ->
     advance st;
     if at_end st then mk (Return None) else (let e = expr st in finish st; mk (Return (Some e)))
@@ -620,6 +666,56 @@ let params st =
         | t -> err st.no ", or ) expected, not %s" (show t) in
       go []
   end
+
+let src_ref = ref { lines = [||]; i = 0 }
+
+(* an actor's lines: fields (x: u8 = 0), constants, methods (update:,
+   proc name(…):) *)
+let actor_body src (l : line) aname amax aopts =
+  skip_blank src;
+  let fields = ref [] and consts = ref [] and methods = ref [] in
+  (match cur src with
+   | Some l2 when l2.indent > l.indent ->
+     let bi = l2.indent in
+     let rec go () =
+       skip_blank src;
+       match cur src with
+       | Some m when m.indent = bi ->
+         src.i <- src.i + 1;
+         let toks = tokenize m.no m.text in
+         let st = { toks; no = m.no } in
+         let method_ name params ret rest =
+           let body = stmt_block src m.indent rest m.no in
+           methods := { name; params; ret; inline = false; budget = None; body } :: !methods in
+         (match toks with
+          | TName "const" :: _ ->
+            advance st;
+            let n = name st in expect st "="; let e = expr st in finish st;
+            consts := (n, e) :: !consts
+          | TName "proc" :: _ ->
+            let h, rest = header src m toks in
+            let st = { toks = List.tl h; no = m.no } in
+            let n = name st in
+            let ps = params st in
+            let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
+            finish st;
+            method_ n ps ret rest
+          | [ TName n; TOp ":" ] -> method_ n [] None []
+          | TName n :: TOp ":" :: (TName t :: _ as rest)
+            when List.mem t [ "u8"; "i8"; "u16"; "i16"; "bool"; "fix"; "ufix"; "str" ] ->
+            let st = { toks = rest; no = m.no } in
+            let t = ty st in
+            let init = if is_op st "=" then (advance st; Some (expr st)) else None in
+            finish st;
+            fields := (n, t, init) :: !fields
+          | TName n :: TOp ":" :: rest -> method_ n [] None rest
+          | _ -> err m.no "an actor holds fields (x: u8), constants (const) and methods (update:)");
+         go ()
+       | Some m when m.indent > bi -> err m.no "this line is indented more than the actor's"
+       | _ -> () in
+     go ()
+   | _ -> ());
+  { aname; amax; aopts; fields = List.rev !fields; aconsts = List.rev !consts; methods = List.rev !methods }
 
 let decl src =
   skip_blank src;
@@ -698,6 +794,44 @@ let decl src =
       let budget = if is_name st "budget" then (advance st; match next st with TInt v -> Some v | t -> err no "budget N, not %s" (show t)) else None in
       finish st;
       mk (Proc { name = n; params = ps; ret; inline; budget; body = b })
+    | TName "sprite" :: _ ->
+      advance st;
+      let n = name st in
+      let src, rest =
+        if is_op st "=" then begin
+          advance st;
+          let kind = name st in
+          let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
+          File (kind, path), st.toks
+        end else (Art [], st.toks) in
+      let st = { toks = rest; no } in
+      let rec options acc =
+        match peek st with
+        | None | Some (TOp ":") -> List.rev acc
+        | Some (TName ("mirror" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      let opts = options [] in
+      let src = match src with
+        | Art _ ->
+          if not (is_op st ":") then err no "sprite NAME …: then its picture below, or sprite NAME = txt \"file\"";
+          advance st; finish st;
+          Art (raw_block src_ref.contents l.indent)
+        | f -> finish st; f in
+      mk (Sprite (n, opts, src))
+    | TName "actor" :: _ ->
+      let h, rest = header src l toks in
+      if rest <> [] then err no "an actor's fields and methods go on the lines below";
+      let st = { toks = List.tl h; no } in
+      let n = name st in
+      let rec options amax acc =
+        match peek st with
+        | None -> amax, List.rev acc
+        | Some (TName "max") -> advance st; (match next st with TInt k -> options (Some k) acc | t -> err no "max N, not %s" (show t))
+        | Some (TName w) -> advance st; let e = expr st in options amax ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      let amax, aopts = options None [] in
+      mk (Actor (actor_body src l n amax aopts))
     | TName "main" :: _ ->
       let h, b = body () in
       if List.length h <> 1 then err no "main: takes nothing before its ':'";
@@ -714,5 +848,6 @@ let decl src =
 let parse ~file:f text =
   file := f;
   let src = { lines = lines_of text; i = 0 } in
+  src_ref := src;
   let rec go acc = match decl src with Some d -> go (d :: acc) | None -> List.rev acc in
   go []

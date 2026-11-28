@@ -98,6 +98,8 @@ and cmd =
   | Cls
   | Logs of (string, ex) Either.t list  (* pieces: a ROM string's label, values *)
   | WaitFrame
+  | Draw of ex * ex * ex * ex           (* x, y, pattern, colour: a display-list entry *)
+  | FlushSprites
 
 and proc = {
   pname : string;
@@ -123,6 +125,9 @@ type game = {
   procs : proc list;                    (* main first, then the handlers *)
   vblank : proc option;
   uses_ticks : bool;
+  sprite_bytes : int list;              (* the sprites' patterns, loaded at screen *)
+  uses_input : bool;
+  uses_dl : bool;                       (* the sprite display list *)
 }
 
 (* ---------------------------------------------------------------- the environment *)
@@ -232,7 +237,7 @@ and eval (locals : (string * value ref) list) (e : Syntax.expr) : value =
      | _ -> err line "this cannot be indexed")
   | Call ({ e = Name f; _ }, args) -> call locals line f (List.map (function Pos x -> ev x | Named (_, x) -> ev x) args)
   | Range _ -> VList (iterate locals e)
-  | Field _ | Call _ -> err line "this is not a value known at build time"
+  | Field _ | Call _ | Spawn _ | Probe _ -> err line "this is not a value known at build time"
 
 and iterate locals e =
   match e.e with
@@ -362,12 +367,70 @@ let literal_ty line n =
   else if n >= 0 && n <= 65535 then U16 else if n >= -32768 && n < 0 then I16
   else err line "%d does not fit 16 bits" n
 
+(* ---------------------------------------------------------------- sprites and actors *)
+
+type sheet = { sheet_name : string; base : int; frames : int; colour : int }
+
+let sheets : (string * sheet) list ref = ref []
+let sprite_bytes : int list ref = ref []
+let next_pattern = ref 0
+
+(* a picture's rows: frames side by side, separated by spaces; '.' and ' '
+   are transparent, anything else a pixel *)
+let art_frames line rows =
+  let rows = List.filter (fun r -> String.trim r <> "") rows in
+  let split r = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim r)) in
+  let groups = List.map split rows in
+  let n = List.fold_left (fun m g -> max m (List.length g)) 0 groups in
+  if n = 0 then err line "a sprite without a picture";
+  List.init n (fun f -> List.map (fun g -> match List.nth_opt g f with Some x -> x | None -> "") groups)
+
+(* a 16x16 frame's 32 bytes, in the TMS9918's quadrant order: top left,
+   bottom left, top right, bottom right *)
+let frame_bytes line size rows =
+  if List.length rows > size then err line "a frame is %d rows, a sprite %d" (List.length rows) size;
+  List.iter (fun r -> if String.length r > size then err line "a frame row is %d wide, a sprite %d" (String.length r) size) rows;
+  let px r c = match List.nth_opt rows r with
+    | Some row -> c < String.length row && row.[c] <> '.' && row.[c] <> ' '
+    | None -> false in
+  let byte r c0 = List.fold_left (fun acc k -> (acc lsl 1) lor (if px r (c0 + k) then 1 else 0)) 0 (List.init 8 Fun.id) in
+  if size = 8 then List.init 8 (fun r -> byte r 0)
+  else List.concat_map (fun (r0, c0) -> List.init 8 (fun r -> byte (r0 + r) c0)) [ (0, 0); (8, 0); (0, 8); (8, 8) ]
+
+type actor_info = {
+  an : string;
+  amax : int;
+  single : bool;
+  afields : (string * sym) list;        (* every field's array: x, y, look and the declared *)
+  alive : sym;
+  hitbox : int * int * int * int;
+  asprite : string option;
+  adefaults : (string * Syntax.expr option) list;
+  acenv : (string * value ref) list;    (* its constants *)
+  mutable amethods : (string * proc) list;
+  mutable aspawn : proc option;
+  mutable ahits : (string * proc) list;
+}
+
+let actors : (string * actor_info) list ref = ref []
+let helpers : proc list ref = ref []
+let pools : (string, actor_info) Hashtbl.t = Hashtbl.create 16    (* a slot variable's label: its pool *)
+let uses_input = ref false
+let uses_dl = ref false
+
+(* the input (SPEC §B4, the default controls): the runtime's bytes *)
+let input_sym name = { sname = name; label = name; sty = U8; owner = ""; init = None; rom = [] }
+let in_cur = input_sym "zt_in_cur"
+let in_prev = input_sym "zt_in_prev"
+
 (* ---------------------------------------------------------------- typing procedures *)
 
 type scope = {
   proc : proc;
   mutable vars : (string * sym) list;
   loop_depth : int;
+  actor : actor_info option;
+  cenv : (string * value ref) list;     (* the actor's constants *)
 }
 
 let mk k t = { k; t }
@@ -410,8 +473,10 @@ let convert line t e =
 let rec is_const_expr (e : Syntax.expr) (sc : scope) =
   match e.e with
   | Int _ | Fix _ | Str _ | Bool _ -> true
+  | Name n when List.mem_assoc n sc.cenv && not (List.mem_assoc n sc.vars) -> true
   | Name n ->
     not (List.mem_assoc n sc.vars)
+    && (match sc.actor with Some a -> not (List.mem_assoc n a.afields) | None -> true)
     && (match Hashtbl.find_opt globals n with
         | Some (GConst _, _) -> true
         | None -> List.mem_assoc n builtin_consts || List.mem_assoc n colours
@@ -429,10 +494,30 @@ let rec is_const_expr (e : Syntax.expr) (sc : scope) =
     && List.for_all (function Pos a | Named (_, a) -> is_const_expr a sc) args
   | _ -> false
 
+let elem_ty s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
+
+let self_ex sc line =
+  match List.assoc_opt "self" sc.vars with
+  | Some s -> mk (V s) U8
+  | None -> err line "self: only in an actor's method"
+
+let actor_named n = List.assoc_opt n !actors
+let singleton_named n =
+  List.find_map (fun (_, a) -> if a.single && String.uncapitalize_ascii a.an = n then Some a else None) !actors
+
 let lookup sc line n =
   match List.assoc_opt n sc.vars with
   | Some s -> `Sym s
   | None ->
+    match (match sc.actor with Some a -> List.assoc_opt n a.afields | None -> None) with
+    | Some s -> `Field s
+    | None ->
+    match (match sc.actor with Some a -> List.assoc_opt n a.amethods | None -> None) with
+    | Some p -> `Method p
+    | None ->
+    match actor_named n with
+    | Some a -> `Actor a
+    | None ->
     match Hashtbl.find_opt globals n with
     | Some (GVar s, _) -> `Sym s
     | Some (GRom s, _) -> `Rom s
@@ -444,9 +529,67 @@ let lookup sc line n =
       else if List.mem_assoc n builtin_consts || List.mem_assoc n colours then `Const
       else err line "%s is not defined" n
 
+let lookup_opt sc n = try Some (lookup sc 0 n) with Syntax.Error _ -> None
+
+let fresh_sym owner name t =
+  { sname = name; label = Printf.sprintf "l_%s_%s" owner name; sty = t; owner; init = None; rom = [] }
+
+(* the generated procedures (SPEC §A7): spawn A(...), hits B *)
+let new_helper name ret params locals body =
+  let p = { pname = name; plabel = "p_" ^ name; params; ret; locals; body; inline = false;
+            budget = None; decl = None; pline = 0; calls = [] } in
+  helpers := p :: !helpers; p
+
+(* a field as a pixel: a ufix's whole part, a u8 as it is *)
+let pixel s slot =
+  let v = mk (Ix (s, slot)) (elem_ty s) in
+  if is_fix v.t then mk (Cast v) U8 else if wide v.t then mk (Cast v) U8 else v
+
+let hit_proc a b =
+  match List.assoc_opt b.an a.ahits with
+  | Some p -> p
+  | None ->
+    let name = Printf.sprintf "%s__hit_%s" a.an b.an in
+    let self = { (fresh_sym name "self" U8) with label = Printf.sprintf "a_%s_self" name } in
+    let j = fresh_sym name "j" U8 in
+    let u16 e = mk (Cast e) U16 in
+    let add e n = mk (B ("+", e, mk (K n) U16)) U16 in
+    let lt x y = mk (Cmp ("<", x, y)) Bool in
+    let ( &&& ) x y = mk (Log ("and", x, y)) Bool in
+    let ox, oy, w, h = a.hitbox and px, py, pw, ph = b.hitbox in
+    let fx t = List.assoc "x" t.afields and fy t = List.assoc "y" t.afields in
+    let ax0 = add (u16 (pixel (fx a) (mk (V self) U8))) ox and ay0 = add (u16 (pixel (fy a) (mk (V self) U8))) oy in
+    let bx0 = add (u16 (pixel (fx b) (mk (V j) U8))) px and by0 = add (u16 (pixel (fy b) (mk (V j) U8))) py in
+    let overlap = lt ax0 (add bx0 pw) &&& lt bx0 (add ax0 w) &&& lt ay0 (add by0 ph) &&& lt by0 (add ay0 h) in
+    let live = mk (Cmp ("!=", mk (Ix (b.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
+    let live = if a.an = b.an then live &&& mk (Cmp ("!=", mk (V j) U8, mk (V self) U8)) Bool else live in
+    let body = [ SFor (j, mk (K 0) U8, mk (K b.amax) (if b.amax > 255 then U16 else U8), 1, false,
+                       [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]);
+                 SReturn (Some (mk (K (-1)) I8)) ] in
+    let p = new_helper name I8 [ self ] [ j ] body in
+    a.ahits <- (b.an, p) :: a.ahits; p
+
+let spawn_proc a =
+  match a.aspawn with
+  | Some p -> p
+  | None ->
+    let name = a.an ^ "__spawn" in
+    let params = List.map (fun (f, s) ->
+        { sname = f; label = Printf.sprintf "a_%s_%s" name f; sty = elem_ty s; owner = name; init = None; rom = [] })
+        a.afields in
+    let i = fresh_sym name "i" U8 in
+    let vi = mk (V i) U8 in
+    let sets = List.map2 (fun (_, arr) prm -> SSetIx (arr, vi, mk (V prm) prm.sty)) a.afields params in
+    let body = [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                       [ SIf (mk (Cmp ("==", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
+                              (SSetIx (a.alive, vi, mk (K 1) U8) :: sets) @ [ SReturn (Some (mk (Cast vi) I8)) ], []) ]);
+                 SReturn (Some (mk (K (-1)) I8)) ] in
+    let p = new_helper name I8 params [ i ] body in
+    a.aspawn <- Some p; p
+
 let rec elab sc want (e : Syntax.expr) : ex =
   let line = e.at in
-  if is_const_expr e sc then const_of line want (eval [] e)
+  if is_const_expr e sc then const_of line want (eval sc.cenv e)
   else match e.e with
     | Name n ->
       (match lookup sc line n with
@@ -454,7 +597,10 @@ let rec elab sc want (e : Syntax.expr) : ex =
        | `Rom _ -> err line "%s is a table: index it" n
        | `Proc _ -> err line "%s is a procedure: call it" n
        | `Ticks -> uses_ticks := true; mk Ticks U16
-       | `Const | `Fn -> const_of line want (eval [] e))
+       | `Const | `Fn -> const_of line want (eval sc.cenv e)
+       | `Field s -> mk (Ix (s, self_ex sc line)) (elem_ty s)
+       | `Actor _ -> err line "%s is an actor: use its fields (%s.x)" n n
+       | `Method _ -> err line "%s is a method: call it" n)
     | Index (a, i) ->
       let s = match a.e with
         | Name n -> (match lookup sc line n with `Sym s | `Rom s -> s | _ -> err line "%s cannot be indexed" n)
@@ -479,9 +625,51 @@ let rec elab sc want (e : Syntax.expr) : ex =
       let y = elab sc (Some x.t) b in
       let t = if x.t = y.t then x.t else common line x.t y.t in
       mk (Ifx (c, convert line t x, convert line t y)) t
-    | Call ({ e = Name f; _ }, args) -> call sc want line f args
+    | Call ({ e = Name f; _ }, args) ->
+      (match lookup_opt sc f with
+       | Some (`Method p) -> call_method sc line p (self_ex sc line) args
+       | _ -> call sc want line f args)
+    | Call ({ e = Field (obj, m); _ }, args) ->
+      let a, slot = slot_of sc line obj in
+      if m = "kill" then err line "kill is a statement";
+      (match List.assoc_opt m a.amethods with
+       | Some p -> call_method sc line p slot args
+       | None -> err line "%s has no method %s" a.an m)
     | Call _ -> err line "only a named procedure can be called"
-    | Field _ -> err line "fields come with actors (not yet)"
+    | Field ({ e = Name "move"; _ }, ("x" | "y" as axis)) when not (List.mem_assoc "move" sc.vars) ->
+      uses_input := true;
+      (* +1 right/down, -1 left/up, 0 (left wins over right, up over down) *)
+      let bit b = mk (Cmp ("!=", mk (B ("&", mk (V in_cur) U8, mk (K b) U8)) U8, mk (K 0) U8)) Bool in
+      let neg, pos = if axis = "x" then 4, 8 else 1, 2 in
+      mk (Ifx (bit neg, mk (K (-1)) I8, mk (Ifx (bit pos, mk (K 1) I8, mk (K 0) I8)) I8)) I8
+    | Field (obj, f) ->
+      let a, slot = slot_of sc line obj in
+      (match List.assoc_opt f a.afields with
+       | Some s -> mk (Ix (s, slot)) (elem_ty s)
+       | None -> if f = "alive" then mk (Ix (a.alive, slot)) Bool else err line "%s has no field %s" a.an f)
+    | Spawn (n, args) ->
+      (match actor_named n with
+       | Some a -> spawn_call sc line a args
+       | None -> err line "%s is not an actor" n)
+    | Probe (("hits" | "hit") as p, n) ->
+      let a = match sc.actor with Some a -> a | None -> err line "%s: only in an actor's method" p in
+      let b = match actor_named n with Some b -> b | None -> err line "%s is not an actor" n in
+      let h = hit_proc a b in
+      if not (List.mem h.pname sc.proc.calls) then sc.proc.calls <- h.pname :: sc.proc.calls;
+      let c = mk (Callp (h, [ self_ex sc line ])) I8 in
+      if p = "hit" then c else mk (Cmp (">=", c, mk (K 0) I8)) Bool
+    | Probe (("held" | "pressed" | "released") as p, button) ->
+      uses_input := true;
+      let bit = match button with
+        | "fire" -> 16 | "fire2" -> 32
+        | b -> err line "%s: the buttons are fire and fire2 (the controls block comes later)" b in
+      let cur = mk (V in_cur) U8 and prev = mk (V in_prev) U8 in
+      let v = match p with
+        | "held" -> cur
+        | "pressed" -> mk (B ("&", cur, mk (U ("~", prev)) U8)) U8
+        | _ -> mk (B ("&", prev, mk (U ("~", cur)) U8)) U8 in
+      mk (Cmp ("!=", mk (B ("&", v, mk (K bit) U8)) U8, mk (K 0) U8)) Bool
+    | Probe (p, _) -> err line "%s is not a probe" p
     | List _ | Comp _ -> err line "a list is a build-time value: make it a const table"
     | Range _ -> err line "a range belongs to a for"
     | Int _ | Fix _ | Str _ | Bool _ -> assert false
@@ -643,6 +831,53 @@ and call sc want line f args =
       mk (Callp (p, actual)) p.ret
     | _ -> err line "%s is not a procedure" f
 
+(* a slot of a pool: A[i], a loop's g, a singleton's name *)
+and slot_of sc line (obj : Syntax.expr) =
+  match obj.e with
+  | Index ({ e = Name n; _ }, i) ->
+    (match actor_named n with
+     | Some a -> a, convert line U8 (elab sc (Some U8) i)
+     | None -> err line "%s is not an actor" n)
+  | Name n ->
+    (match List.assoc_opt n sc.vars with
+     | Some s when Hashtbl.mem pools s.label -> Hashtbl.find pools s.label, mk (V s) U8
+     | Some _ -> err line "%s is not a slot of a pool (for g in Pool gives one)" n
+     | None ->
+       match singleton_named n with
+       | Some a -> a, mk (K 0) U8
+       | None -> err line "%s is not an actor's slot" n)
+  | _ -> err line "A[i].field, g.field or hero.field"
+
+and call_method sc line p slot args =
+  let decl = match p.decl with Some d -> d | None -> err line "%s cannot be called" p.pname in
+  let rest = List.tl p.params in
+  if List.length args > List.length decl.params then err line "%s takes %d values" p.pname (List.length decl.params);
+  let actual = List.mapi (fun i (ps : Syntax.param) ->
+      let s = List.nth rest i in
+      let arg = match List.find_map (function Named (n, a) when n = ps.pname -> Some a | _ -> None) args with
+        | Some a -> Some a
+        | None -> (match List.nth_opt args i with Some (Pos a) -> Some a | _ -> None) in
+      match arg, ps.pdefault with
+      | Some a, _ | None, Some a -> convert line s.sty (elab sc (Some s.sty) a)
+      | None, None -> err line "%s needs %s" p.pname ps.pname) decl.params in
+  if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+  mk (Callp (p, convert line U8 slot :: actual)) p.ret
+
+and spawn_call sc line a args =
+  let p = spawn_proc a in
+  List.iter (function
+      | Named (n, _) -> if not (List.mem_assoc n a.afields) then err line "%s has no field %s" a.an n
+      | Pos _ -> err line "spawn %s(field = value, …)" a.an) args;
+  let actual = List.map2 (fun (f, _) prm ->
+      match List.find_map (function Named (n, x) when n = f -> Some x | _ -> None) args with
+      | Some x -> convert line prm.sty (elab sc (Some prm.sty) x)
+      | None ->
+        match List.assoc_opt f a.adefaults with
+        | Some (Some d) -> convert line prm.sty (elab sc (Some prm.sty) d)
+        | _ -> mk (K 0) prm.sty) a.afields p.params in
+  if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+  mk (Callp (p, actual)) I8
+
 (* ---- statements *)
 
 let new_local sc line name t =
@@ -671,9 +906,16 @@ and stmt sc (st : Syntax.stmt) : st list =
   | Return (Some e) ->
     if sc.proc.ret = Void then err line "%s returns nothing" sc.proc.pname;
     [ SReturn (Some (convert line sc.proc.ret (elab sc (Some sc.proc.ret) e))) ]
+  | Kill ->
+    let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
+    [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8);
+      SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
+  | Expr { e = Call ({ e = Field (obj, "kill"); _ }, []); _ } ->
+    let a, slot = slot_of sc line obj in
+    [ SSetIx (a.alive, slot, mk (K 0) U8) ]
   | Expr e ->
     (match e.e with
-     | Call _ -> [ SExpr (elab sc None e) ]
+     | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
      | _ -> err line "this value is computed and dropped: assign it or call something")
   | Local (n, t, e) ->
     let t = Option.map (ty_of line) t in
@@ -681,6 +923,18 @@ and stmt sc (st : Syntax.stmt) : st list =
     let t = match t with Some t -> t | None -> x.t in
     let s = new_local sc line n t in
     [ SSet (s, convert line t x) ]
+  | Assign ({ e = Name n; _ }, e)
+    when not (List.mem_assoc n sc.vars)
+      && (match sc.actor with Some a -> List.mem_assoc n a.afields | None -> false) ->
+    let a = Option.get sc.actor in
+    let arr = List.assoc n a.afields in
+    let t = elem_ty arr in
+    [ SSetIx (arr, self_ex sc line, convert line t (elab sc (Some t) e)) ]
+  | Assign ({ e = Field (obj, f); _ }, e) ->
+    let a, slot = slot_of sc line obj in
+    let arr = match List.assoc_opt f a.afields with Some s -> s | None -> err line "%s has no field %s" a.an f in
+    let t = elem_ty arr in
+    [ SSetIx (arr, slot, convert line t (elab sc (Some t) e)) ]
   | Assign ({ e = Name n; _ }, e) ->
     (match List.assoc_opt n sc.vars, Hashtbl.find_opt globals n with
      | Some s, _ | None, Some (GVar s, _) ->
@@ -738,6 +992,13 @@ and stmt sc (st : Syntax.stmt) : st list =
         [ SFor (s, conv lo, (match hi.k with K n -> mk (K n) s.sty | _ -> convert line s.sty hi), step, incl, body) ]
       | _ -> err line "for i in a..b (pools come with actors)" in
     (match it.e with
+     | Name pool when actor_named pool <> None ->
+       let a = Option.get (actor_named pool) in
+       let g = new_local sc line v U8 in
+       Hashtbl.replace pools g.label a;
+       let body = stmts { sc with loop_depth = sc.loop_depth + 1 } b in
+       let live = mk (Cmp ("!=", mk (Ix (a.alive, mk (V g) U8)) U8, mk (K 0) U8)) Bool in
+       [ SFor (g, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false, [ SIf (live, body, []) ]) ]
      | Call ({ e = Name "__step"; _ }, [ Pos r; Pos s ]) ->
        let k = int_of line (eval [] s) in
        if k = 0 then err line "a step of 0";
@@ -752,6 +1013,35 @@ and stmt sc (st : Syntax.stmt) : st list =
          | _ -> err line "asm inputs: a or hl");
         (r, x)) inputs in
     [ SAsm (ins, out, text, sc.proc) ]
+  | Cmd ("update_all", [ { e = Name n; _ } ], _) ->
+    let a = match actor_named n with Some a -> a | None -> err line "%s is not an actor" n in
+    let up = match List.assoc_opt "update" a.amethods with Some p -> p | None -> err line "%s has no update:" n in
+    let i = new_local sc line (Printf.sprintf "__ua%d" line) U8 in
+    if not (List.mem up.pname sc.proc.calls) then sc.proc.calls <- up.pname :: sc.proc.calls;
+    let vi = mk (V i) U8 in
+    [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+            [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]) ]
+  | Cmd ("flush_sprites", [], []) -> uses_dl := true; [ SCmd FlushSprites ]
+  | Cmd ("draw", sheet, opts) ->
+    let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
+    let name = match sheet, a.asprite with
+      | [ { e = Name n; _ } ], _ -> n
+      | [], Some n -> n
+      | [], None -> err line "draw: %s has no sprite (actor %s … sprite S)" a.an a.an
+      | _ -> err line "draw SHEET" in
+    let sh = match List.assoc_opt name !sheets with Some s -> s | None -> err line "%s is not a sprite" name in
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let frame = match List.assoc_opt "frame" opts with
+      | Some (Some f) -> Some (u8 f)
+      | _ -> if sh.frames > 1 then Some (mk (Ix (List.assoc "look" a.afields, self_ex sc line)) U8) else None in
+    let pattern = match frame with
+      | None -> mk (K sh.base) U8
+      | Some f -> mk (B ("+", mk (B ("*", f, mk (K 4) U8)) U8, mk (K sh.base) U8)) U8 in
+    let colour = match List.assoc_opt "color" opts with Some (Some c) -> u8 c | _ -> mk (K sh.colour) U8 in
+    List.iter (fun (o, _) -> if not (List.mem o [ "frame"; "color" ]) then err line "draw … %s: not yet" o) opts;
+    uses_dl := true;
+    let slot = self_ex sc line in
+    [ SCmd (Draw (pixel (List.assoc "x" a.afields) slot, pixel (List.assoc "y" a.afields) slot, pattern, colour)) ]
   | Cmd (c, args, opts) -> [ SCmd (command sc line c args opts) ]
 
 and command sc line c args opts =
@@ -812,6 +1102,9 @@ let check (decls : Syntax.decl list) : game =
   Hashtbl.reset globals;
   strings := [];
   uses_ticks := false;
+  sheets := []; sprite_bytes := []; next_pattern := 0;
+  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false;
+  let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
   let mains = ref [] and handlers = ref [] in
   let define name d line =
@@ -848,6 +1141,63 @@ let check (decls : Syntax.decl list) : game =
       | Proc p ->
         let pr = new_proc p.name ("p_" ^ p.name) (Some p) line in
         define p.name (GProc { pr with inline = p.inline; budget = p.budget }) line
+      | Sprite (n, opts, src) ->
+        if List.mem_assoc n !sheets then err line "a second sprite %s" n;
+        let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
+        let size = match opt "size" with Some v -> int_of line v | None -> 16 in
+        if size <> 16 then err line "sprites are 16 x 16 for now";
+        let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color" ]) then err line "sprite … %s: not yet" k) opts;
+        let rows = match src with
+          | Art rows -> rows
+          | File ("txt", path) ->
+            let path = if Filename.is_relative path then Filename.concat (Filename.dirname !Syntax.file) path else path in
+            (try String.split_on_char '\n' (In_channel.with_open_bin path In_channel.input_all)
+             with Sys_error m -> err line "%s" m)
+          | File (k, _) -> err line "sprite = %s: only txt for now" k in
+        let frames = art_frames line rows in
+        let bytes = List.concat_map (frame_bytes line size) frames in
+        let base = !next_pattern in
+        next_pattern := base + 4 * List.length frames;
+        if !next_pattern > 256 then err line "the sprites need %d patterns, the MSX has 256" !next_pattern;
+        sprite_bytes := !sprite_bytes @ bytes;
+        sheets := (n, { sheet_name = n; base; frames = List.length frames; colour }) :: !sheets
+      | Actor a ->
+        if Hashtbl.mem globals a.aname || List.mem_assoc a.aname !actors then err line "%s is already defined" a.aname;
+        let max = match a.amax with Some m -> if m < 1 || m > 255 then err line "max 1 to 255" else m | None -> 1 in
+        let opt k = match List.assoc_opt k a.aopts with Some (Some e) -> Some e | _ -> None in
+        let hitbox = match opt "hitbox" with
+          | Some e -> (match eval [] e with
+              | VList [ a; b; c; d ] -> (int_of line a, int_of line b, int_of line c, int_of line d)
+              | _ -> err line "hitbox (x, y, w, h)")
+          | None -> (0, 0, 16, 16) in
+        let asprite = match opt "sprite" with Some { e = Name s; _ } -> Some s | Some _ -> err line "sprite NAME" | None -> None in
+        List.iter (fun (k, _) -> if not (List.mem k [ "hitbox"; "sprite" ]) then err line "actor … %s: not yet" k) a.aopts;
+        let declared = List.map (fun (f, t, d) -> f, ty_of line t, d) a.fields in
+        let fields =
+          (if List.exists (fun (f, _, _) -> f = "x") declared then [] else [ "x", U8, None ])
+          @ (if List.exists (fun (f, _, _) -> f = "y") declared then [] else [ "y", U8, None ])
+          @ (if List.exists (fun (f, _, _) -> f = "look") declared then [] else [ "look", U8, None ])
+          @ declared in
+        let arr f t = { sname = a.aname ^ "." ^ f; label = Printf.sprintf "f_%s_%s" a.aname f; sty = Arr (t, max);
+                        owner = ""; init = None; rom = [] } in
+        let info = { an = a.aname; amax = max; single = a.amax = None;
+                     afields = List.map (fun (f, t, _) -> f, arr f t) fields;
+                     alive = arr "alive" U8; hitbox; asprite;
+                     adefaults = List.map (fun (f, _, d) -> f, d) fields;
+                     acenv = List.map (fun (n, e) -> n, ref (eval [] e)) a.aconsts;
+                     amethods = []; aspawn = None; ahits = [] } in
+        info.amethods <- List.map (fun (m : Syntax.proc) ->
+            let name = a.aname ^ "_" ^ m.name in
+            let pr = new_proc name ("p_" ^ name) (Some m) line in
+            let self = { sname = "self"; label = Printf.sprintf "a_%s_self" name; sty = U8; owner = name; init = None; rom = [] } in
+            pr.params <- self :: List.map (fun (ps : Syntax.param) ->
+                { sname = ps.pname; label = Printf.sprintf "a_%s_%s" name ps.pname; sty = ty_of line ps.pty;
+                  owner = name; init = None; rom = [] }) m.params;
+            pr.ret <- (match m.ret with Some t -> ty_of line t | None -> Void);
+            m.name, pr) a.methods;
+        actors := (a.aname, info) :: !actors;
+        actor_decls := (info, a) :: !actor_decls
       | Main _ -> mains := d :: !mains
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
     decls;
@@ -899,28 +1249,37 @@ let check (decls : Syntax.decl list) : game =
       match d with
       | GProc p ->
         let decl = Option.get p.decl in
-        let sc = { proc = p; vars = List.map (fun s -> s.sname, s) p.params; loop_depth = 0 } in
+        let sc = { proc = p; vars = List.map (fun s -> s.sname, s) p.params; loop_depth = 0; actor = None; cenv = [] } in
         p.body <- stmts sc decl.body;
         typed := p :: !typed
       | _ -> ()) globals;
+  List.iter (fun ((info : actor_info), (a : Syntax.actor)) ->
+      List.iter2 (fun (m : Syntax.proc) (_, pr) ->
+          let sc = { proc = pr; vars = List.map (fun s -> s.sname, s) pr.params; loop_depth = 0;
+                     actor = Some info; cenv = info.acenv } in
+          pr.body <- stmts sc m.body;
+          typed := pr :: !typed) a.methods info.amethods) !actor_decls;
   let main = match !mains with
     | [ { d = Main b; dline } ] ->
       let p = new_proc "main" "p_main" None dline in
-      let sc = { proc = p; vars = []; loop_depth = 0 } in
+      let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
       p.body <- stmts sc b; p
     | _ -> assert false in
   let vblank = match !handlers with
     | [] -> None
     | [ { d = On (_, _, b); dline } ] ->
       let p = new_proc "vblank" "p_vblank" None dline in
-      let sc = { proc = p; vars = []; loop_depth = 0 } in
+      let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
       p.body <- stmts sc b; Some p
     | _ :: d :: _ -> err d.dline "a second on vblank"
     | _ -> assert false in
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
+  let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
   { title = !title; targets = !targets; rom_size = !rom_size * 1024;
     globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
-    procs = main :: (match vblank with Some v -> [ v ] | None -> []) @ List.sort (fun a b -> compare a.pname b.pname) !typed;
-    vblank; uses_ticks = !uses_ticks || vblank <> None }
+    procs = main :: (match vblank with Some v -> [ v ] | None -> [])
+            @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
+    vblank; uses_ticks = !uses_ticks || vblank <> None;
+    sprite_bytes = !sprite_bytes; uses_input = !uses_input; uses_dl = !uses_dl }

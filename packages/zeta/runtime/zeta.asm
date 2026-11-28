@@ -88,3 +88,18 @@ zt_fdiv16:
     add hl,bc
     ex de,hl
     ret
+
+;@@ zt_input_poll
+;@deps rt_joy
+;@ram zt_in_cur 1
+;@ram zt_in_prev 1
+; the default controls (SPEC §B4), read once a frame by wait frame: the
+; cursors and joystick 1 (UP 1, DOWN 2, LEFT 4, RIGHT 8), fire (space,
+; trigger A: 16), fire2 (trigger B: 32); the last frame's in zt_in_prev
+zt_input_poll:
+    ld a,(zt_in_cur)
+    ld (zt_in_prev),a
+    xor a
+    call rt_joy
+    ld (zt_in_cur),a
+    ret

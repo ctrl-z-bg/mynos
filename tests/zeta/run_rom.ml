@@ -25,4 +25,8 @@ let () =
            if c >= 32 && c < 127 then Char.chr c else ' ') in
        if String.trim l <> "" then print_endline ("screen: " ^ String.trim l)
      done);
+  (* the sprites shown: the SAT's entries (screen 1 and 2: 0x1B00) up to
+     the terminator, y = 208 *)
+  let rec count i = if i >= 32 || Msx.peek m Emu_proto.Vram (0x1B00 + 4 * i) = 208 then i else count (i + 1) in
+  Printf.printf "sprites: %d\n" (count 0);
   String.split_on_char '\n' (Buffer.contents dbg) |> List.iter (fun l -> if l <> "" then print_endline ("log: " ^ l))
