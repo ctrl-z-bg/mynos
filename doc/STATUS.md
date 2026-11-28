@@ -231,7 +231,7 @@ All services are linked statically against `libmynos` and placed at
   House), `bench` (how fast MyNOS is, a score; a tool for the agent),
   `nettools` (`ssh`, `scp`, `sshd` with SFTP, `ssh-keygen` in OCaml, OpenSSH's peers:
   curve25519, Ed25519, ChaCha20-Poly1305; `nc`, `dig`, `sntp`, `whois`,
-  `portscan`; not published yet),
+  `portscan`),
   `zork1`, `zork2`, `zork3` (Infocom's story
   files, MIT since 2025, `third_party/zork`), `minotaur` (an original text adventure
   inside MyNOS). A package may give the agent
@@ -1985,7 +1985,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   owner's choice: no MSX2 game with it).
 - **2026-11-27** — Published to mynos-packages (8544170): msx 2.0 (`msx`
   and `msx2` both commands) and bench 1.0, built from d57e6e4.
-- **2026-11-28** — nettools 1.0 (package, mynos-4mf; not published):
+- **2026-11-28** — nettools 1.0 (package, mynos-4mf):
   SSH 2 in OCaml, the cryptography too (SHA-2, ChaCha20, Poly1305,
   X25519, Ed25519 on Num; vectors of OpenSSL's and the RFCs', on the
   host and in MyNOS as `ssh-keygen --selftest`). `sshd`: a console/1
@@ -2002,3 +2002,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sshd serves the "sftp" subsystem from /disk (OpenSSH's scp and sftp
   work into MyNOS), MyNOS's `scp` copies files and folders (`-r`) to and
   from OpenSSH servers (tried against OpenSSH's sftp-server).
+- **2026-11-28** — Published to mynos-packages (cb6e79d): nettools 1.0,
+  built from f25beb3.
