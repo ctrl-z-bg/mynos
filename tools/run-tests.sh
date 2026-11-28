@@ -1522,6 +1522,8 @@ s7_packages() {
     # file converted and played, a tone; the recording is checked below
     waitfor "Directions: north" 90; sleep 2
     shcmd 'play check; play /disk/a440.wav; play -t 1320 300' 30
+    sleep 1        # (the card's last samples into the WAV before QEMU quits:
+                   # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
 }
 s7_misc() {
