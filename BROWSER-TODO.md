@@ -140,6 +140,16 @@ Decoding is in C, at the owner's choice (2026-11-27): `imaged` (services/image) 
 - [ ] `<source>` media queries (today such sources are skipped)
 - [ ] Measurements: time from page shown to pictures drawn
 
+## Web platform coverage
+
+What a page's scripts find in Ariadne, against what the specifications define and the browsers ship: every interface and member in the web's WebIDL (W3C's webref), kept to those exposed on the window, with MDN's browser-compat-data saying which Chrome, Firefox and Safari all ship (the interoperable web, Ariadne's target). Measured from inside a page in MyNOS.
+
+- The report (a Claude artifact, private to its owner): https://claude.ai/artifact/PmJ4BdMriiiymZz53Yq764 — its figures, bars by specification, and what each interface lacks.
+- 2026-11-28, commit 64095f2: 706 of 4,784 (14.8%) of all three engines' members on the window; the document-and-scripting core (HTML, DOM, CSSOM, CSSOM View, Fetch, URL, events, ...) 698 of 2,528 (27.6%); 99 of 630 interfaces. HTML 34%, DOM 34%, CSSOM View 34%, Fetch 43%; graphics, media and devices (WebGL, Web Audio, WebRTC, SVG's DOM) about 0.
+- Measuring again (`ariadne/coverage/`): in a directory, `npm install --ignore-scripts @webref/idl webidl2 @mdn/browser-compat-data browser-specs`; `node extract.js DIR checklist.json` (the interfaces, merged, their exposure and support); `node titles.js DIR titles.json`; `coverage.py probe checklist.json probe.js items.json`; copy probe.js to the disk as `/disk/ariadne-probe.js`, run `ariadne about:test/js` with `ARIADNE_DEBUG=1` and keep the serial log; `coverage.py bits LOG bits.txt`; `coverage.py report items.json bits.txt titles.json OUT` (specs.csv, interfaces.csv); upload those to the report and point its two datasets at them (`page.html` is the report's page).
+- [ ] What to take next: by use (Chrome Platform Status's use counters), in the core first; members that are simple from the IDL (constants, reflected attributes, event handler attributes `on...`) could be generated from it
+- [ ] web-platform-tests (WPT): their testharness.js pages run in Ariadne (behaviour, not only presence); idlharness's checks per interface
+
 ## Network speed (netd)
 
 Measured 2026-11-27 under KVM (`netbench`, a throwaway program, and `ARIADNE_DEBUG`): an HTTPS GET of a 22 KB picture from upload.wikimedia.org takes about 1.1 s in MyNOS against 0.2 s on the host, and the TLS handshake is 860–1010 ms of it (about 50 ms on the host); request to first byte 80–150 ms, DNS 1 ms once cached. Three handshakes at once take as long as three in a row (3.1 s against 3.3 s).

@@ -1,0 +1,200 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+.cov { display: grid; gap: var(--cds-gap-xl); }
+.cov-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: clamp(28px, 4vw, 40px); line-height: 1.1; margin: 0; }
+.cov-lede { font-size: var(--cds-font-size-heading); margin: 0; max-width: 62ch; color: var(--color-fg); }
+.cov-lede b { font-variant-numeric: tabular-nums; }
+.cov-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13em, 1fr)); gap: var(--cds-gap-md); }
+.cov-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: grid; gap: var(--cds-gap-xs); }
+.cov-card h3 { margin: 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium); }
+.cov-big { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: clamp(30px, 4vw, 42px); line-height: 1; font-variant-numeric: tabular-nums; }
+.cov-sub { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
+.cov-panel { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: grid; gap: var(--cds-gap-md); min-width: 0; }
+.cov-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--cds-gap-sm); }
+.cov-head h2 { margin: 0; font-size: var(--cds-font-size-title); font-weight: var(--cds-font-weight-medium); }
+.cov-note { margin: 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); max-width: 70ch; }
+.cov-bars { display: grid; gap: 6px; min-height: 320px; }
+.cov-row { display: grid; grid-template-columns: minmax(7em, 15em) minmax(0, 1fr) 7.5em; gap: var(--cds-gap-sm); align-items: center; font-size: var(--cds-font-size-caption); }
+.cov-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cov-track { position: relative; height: 14px; border-radius: 3px; background: var(--cds-chart-muted); overflow: hidden; }
+.cov-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
+.cov-val { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--cds-text-secondary); }
+.cov-legend { display: flex; gap: var(--cds-gap-md); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.cov-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.cov-scroll { overflow-x: auto; }
+.cov-table { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-caption); }
+.cov-table th, .cov-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
+.cov-table th { color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium); white-space: nowrap; }
+.cov-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cov-table td.names { color: var(--color-fg-muted); overflow-wrap: anywhere; min-width: 16em; }
+.cov-missing-iface { color: var(--color-bad); }
+.cov-details { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.cov-details p { max-width: 72ch; }
+@media (max-width: 600px) { .cov-row { grid-template-columns: minmax(0, 1fr) 6.5em; } .cov-row .cov-track { grid-column: 1 / -1; grid-row: 2; } }
+</style>
+
+<div class="cov">
+  <header id="intro" style="display:grid;gap:var(--cds-gap-sm)">
+    <h1 class="cov-title" id="title">Ariadne against the web platform</h1>
+    <p class="cov-lede" id="takeaway">Ariadne has <b data-draw="pct-all" data-source="totals" data-field="pct" data-row="0">—</b> of the interfaces and members that Chrome, Firefox and Safari all expose to a page, and <b data-draw="pct-core" data-source="areas" data-field="pct" data-where="area=Document%20and%20scripting">—</b> of the document-and-scripting core.</p>
+  </header>
+
+  <section class="cov-cards" id="figures">
+    <div class="cov-card" id="card-all">
+      <h3>Everything all three engines ship</h3>
+      <div class="cov-big"><span data-draw="have-all" data-source="totals" data-field="have" data-row="0">—</span></div>
+      <div class="cov-sub">of <span data-draw="total-all" data-source="totals" data-field="total" data-row="0">—</span> interfaces, attributes, methods and constants</div>
+    </div>
+    <div class="cov-card" id="card-core">
+      <h3>Document and scripting</h3>
+      <div class="cov-big"><span data-draw="have-core" data-source="areas" data-field="have" data-where="area=Document%20and%20scripting">—</span></div>
+      <div class="cov-sub">of <span data-draw="total-core" data-source="areas" data-field="total" data-where="area=Document%20and%20scripting">—</span> (HTML, DOM, CSSOM, Fetch, URL, events…)</div>
+    </div>
+    <div class="cov-card" id="card-ifaces">
+      <h3>Interfaces present</h3>
+      <div class="cov-big"><span data-draw="if-have" data-source="ifcount" data-field="have" data-row="0">—</span></div>
+      <div class="cov-sub">of <span data-draw="if-total" data-source="ifcount" data-field="total" data-row="0">—</span> with a global name</div>
+    </div>
+  </section>
+
+  <section class="cov-panel" id="by-spec">
+    <div class="cov-head">
+      <h2>Coverage by specification</h2>
+      <select class="dash-select" id="area-pick" aria-label="Group of specifications">
+        <option value="Document and scripting">Document and scripting</option>
+        <option value="Graphics, media and devices">Graphics, media and devices</option>
+      </select>
+    </div>
+    <p class="cov-note">Each bar is one specification, longest first: what Ariadne has, against the members all three engines ship.</p>
+    <div class="cov-legend"><span><span class="cov-swatch" style="background:var(--color-ok)"></span>In Ariadne</span><span><span class="cov-swatch" style="background:var(--cds-chart-muted)"></span>Missing</span></div>
+    <div class="cov-bars dash-skeleton" data-draw="bars" data-source="specs" role="img" aria-label="Coverage of each specification, as bars"></div>
+  </section>
+
+  <section class="cov-panel" id="missing">
+    <div class="cov-head">
+      <h2>What is missing, by interface</h2>
+      <select class="dash-select" data-draw="spec-pick" aria-label="Specification" data-source="specs"></select>
+    </div>
+    <p class="cov-note">Interfaces of the chosen specification that lack something, most missing first. An interface marked "no" has no global constructor in Ariadne.</p>
+    <div class="cov-scroll">
+      <table class="cov-table" data-source="interfaces" data-row-key="interface">
+        <thead><tr><th data-field="interface">Interface</th><th data-field="exists">Exists</th><th data-field="members">Members</th><th data-field="missing_count">Missing</th><th data-field="missing">Missing members</th></tr></thead>
+        <tbody data-draw="missing-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details class="cov-details" id="method">
+    <summary>How this was measured</summary>
+    <p>The list is every interface and member in the WebIDL of the web's specifications (W3C's webref, @webref/idl 3.88.0), with partial interfaces and mixins merged, kept to what is exposed on a page's window. MDN's browser-compat-data (8.1.11) says which of them Chrome, Firefox and Safari each ship, without a flag; only those in all three count here.</p>
+    <p>Ariadne was checked from inside a page in MyNOS (Ariadne at commit 64095f2, 28 November 2026): an interface counts if its global constructor exists, a member if it is on the interface's prototype, on a real instance of it, or on the window. This counts presence, not behaviour: a member can exist and still act unlike the standard.</p>
+  </details>
+</div>
+
+<script>
+const AREA_CORE = 'Document and scripting';
+window.covArea = AREA_CORE;
+window.covSpec = 'html';
+const num = (v) => Number(v) || 0;
+const fmt = d3.format(',');
+const pct = (h, t) => (t ? d3.format('.1%')(h / t) : '—');
+
+dash.calc('totals', {
+  title: 'Overall coverage',
+  description: 'All specifications together: members present, members in all three engines, and the share.',
+  inputs: ['specs'],
+  fn: (specs) => {
+    const have = d3.sum(specs, (s) => +s.have), total = d3.sum(specs, (s) => +s.total);
+    return [{ have, total, pct: total ? have / total : 0 }];
+  },
+});
+dash.calc('areas', {
+  title: 'Coverage by group',
+  description: 'The specifications summed by group: document and scripting, or graphics, media and devices.',
+  inputs: ['specs'],
+  fn: (specs) => d3.rollups(specs, (v) => {
+    const have = d3.sum(v, (s) => +s.have), total = d3.sum(v, (s) => +s.total);
+    return { have, total, pct: total ? have / total : 0 };
+  }, (s) => s.area).map(([area, r]) => ({ area, ...r })),
+});
+dash.calc('ifcount', {
+  title: 'Interfaces present',
+  description: 'Interfaces with a global name (constructor) in all three engines, and how many Ariadne has.',
+  inputs: ['interfaces'],
+  fn: (interfaces) => {
+    const named = interfaces.filter((i) => i.exists === 'yes' || i.exists === 'no');
+    return [{ have: named.filter((i) => i.exists === 'yes').length, total: named.length }];
+  },
+});
+
+const show = (el, v) => { el.classList.remove('dash-skeleton'); el.textContent = v; };
+const one = (id, f) => { const d = dash.data(id); return d.status === 'ok' && d.data && d.data.length ? f(d.data) : null; };
+dash.draw('pct-all', (el) => show(el, one('totals', (r) => d3.format('.1%')(r[0].pct)) ?? '—'));
+dash.draw('have-all', (el) => show(el, one('totals', (r) => fmt(r[0].have)) ?? '—'));
+dash.draw('total-all', (el) => show(el, one('totals', (r) => fmt(r[0].total)) ?? '—'));
+const core = (r) => r.find((a) => a.area === AREA_CORE);
+dash.draw('pct-core', (el) => show(el, one('areas', (r) => core(r) ? d3.format('.1%')(core(r).pct) : '—') ?? '—'));
+dash.draw('have-core', (el) => show(el, one('areas', (r) => core(r) ? fmt(core(r).have) : '—') ?? '—'));
+dash.draw('total-core', (el) => show(el, one('areas', (r) => core(r) ? fmt(core(r).total) : '—') ?? '—'));
+dash.draw('if-have', (el) => show(el, one('ifcount', (r) => fmt(r[0].have)) ?? '—'));
+dash.draw('if-total', (el) => show(el, one('ifcount', (r) => fmt(r[0].total)) ?? '—'));
+
+for (const sel of document.querySelectorAll('#area-pick')) {
+  sel.addEventListener('change', () => { window.covArea = sel.value; dash.draw('bars'); });
+}
+
+dash.draw('bars', (el) => {
+  const d = dash.data('specs');
+  if (d.status === 'loading') return;
+  el.classList.remove('dash-skeleton');
+  if (d.status !== 'ok') { el.textContent = d.status === 'error' ? 'The specifications could not be loaded.' : '—'; return; }
+  const rows = d.data.filter((s) => s.area === window.covArea && +s.total > 0)
+    .sort((a, b) => +b.total - +a.total).slice(0, 30);
+  el.replaceChildren(...rows.map((s) => {
+    const row = document.createElement('div');
+    row.className = 'cov-row';
+    row.dataset.source = 'specs'; row.dataset.field = 'have';
+    row.dataset.where = 'spec=' + encodeURIComponent(s.spec);
+    const name = document.createElement('div'); name.className = 'cov-name'; name.textContent = s.title || s.spec;
+    const track = document.createElement('div'); track.className = 'cov-track';
+    const fill = document.createElement('div'); fill.className = 'cov-fill';
+    fill.style.width = (100 * +s.have / +s.total) + '%'; fill.style.background = 'var(--color-ok)';
+    track.append(fill);
+    const val = document.createElement('div'); val.className = 'cov-val';
+    val.textContent = fmt(+s.have) + ' / ' + fmt(+s.total) + '  ' + d3.format('.0%')(+s.have / +s.total);
+    row.append(name, track, val);
+    return row;
+  }));
+});
+
+dash.draw('spec-pick', (sel) => {
+  const d = dash.data('specs');
+  const specs = d.status === 'ok' ? d.data.filter((s) => +s.total > +s.have).sort((a, b) =>
+    (a.area === AREA_CORE ? 0 : 1) - (b.area === AREA_CORE ? 0 : 1) || (+b.total - +b.have) - (+a.total - +a.have)) : [];
+  sel.replaceChildren(...specs.map((s) => new Option((s.title || s.spec) + ' (' + fmt(+s.total - +s.have) + ' missing)', s.spec)));
+  sel.value = window.covSpec;
+  sel.onchange = () => { window.covSpec = sel.value; dash.draw('missing-rows'); };
+});
+
+dash.draw('missing-rows', (tbody) => {
+  const d = dash.data('interfaces');
+  tbody.replaceChildren();
+  if (d.status !== 'ok') {
+    if (d.status === 'error') { const tr = tbody.insertRow(); const td = tr.insertCell(); td.colSpan = 5; td.textContent = 'The interfaces could not be loaded.'; }
+    return;
+  }
+  const rows = d.data.filter((i) => i.spec === window.covSpec && (+i.missing_count > 0 || i.exists === 'no'))
+    .sort((a, b) => +b.missing_count - +a.missing_count);
+  for (const i of rows) {
+    const tr = tbody.insertRow();
+    tr.dataset.key = encodeURIComponent(i.interface);
+    const a = tr.insertCell(); a.textContent = i.interface;
+    const b = tr.insertCell(); b.textContent = i.exists || 'mixin'; if (i.exists === 'no') b.className = 'cov-missing-iface';
+    const c = tr.insertCell(); c.className = 'num'; c.textContent = fmt(+i.members);
+    const e = tr.insertCell(); e.className = 'num'; e.textContent = fmt(+i.missing_count);
+    const f = tr.insertCell(); f.className = 'names'; f.textContent = i.missing;
+  }
+  if (!rows.length) { const tr = tbody.insertRow(); const td = tr.insertCell(); td.colSpan = 5; td.textContent = 'Nothing missing in this specification.'; }
+});
+</script>
