@@ -1109,3 +1109,33 @@ goes to /tmp and is copied.
 number of requests, not the bytes: what a Unix program's stdio assumes
 about system calls (cheap, a page cache behind them) has to be given
 back in the library.
+
+## 2026-11-28 — The toolchain inside MyNOS, made reproducible: two configurations that did not take
+
+**Context.** `tools/build-toolchain-mynos.sh` now makes what was built by
+hand for the first trials: binutils with libmynos, an `ocamlopt` whose
+configuration names the card's paths (`/disk/ocaml/bin/as`, `ld` with
+the start files, the C libraries in `/disk/ocaml/c`), linked native for
+MyNOS, and the library laid out in `/disk/ocaml/lib`. Two things did not
+take at first.
+
+**The configuration edited, the compiler unchanged.** The new
+`ocamlopt` ran `aarch64-linux-gnu-as`. OCaml makes `utils/config_main.ml`
+by concatenating `config.generated.ml` (configure's values) and
+`config.common.ml` (the code, the standard library's lookup among it).
+The script edited `config_main.ml` itself after `config.generated.ml`:
+newer than its sources, it was not made again, and kept the old values.
+Now the two sources are edited and the generated files removed.
+
+**The library at "/".** Then `ocamlopt` looked for `stdlib.cmxa` in `/`:
+MyNOS's sh sets `OCAMLLIB=/` for every program, the bytecode library in
+the RAM disk that the system's `ocamlc` and toplevel use. The native
+compiler now reads `OCAMLLIB_NATIVE`, else `/disk/ocaml/lib`.
+
+**Result.** In MyNOS (QEMU virt), with nothing set: a hello world
+compiled and linked in 6.2 s, a program with unix, Mynos and Num in
+11.4 s, both run.
+
+**Lesson.** A build's generated files are part of what must be edited
+(or removed); and a variable a system sets for one program reaches all
+of them.

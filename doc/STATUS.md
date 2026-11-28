@@ -2253,6 +2253,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (bytecode: under 10).
 - **2026-11-28** — Num native on AArch64: `nums.cmxa` and its stubs in
   `libmynosrt.a` (for nettools' ssh, built native).
+- **2026-11-28** — `tools/build-toolchain-mynos.sh`: the native compiler
+  for use inside MyNOS (ocamlopt, GNU as and ld, the libraries) built
+  reproducibly into `/disk/ocaml` (`TOOLCHAIN=1 tools/make-sd-raspi.sh`);
+  `/disk/ocaml/bin/ocamlopt prog.ml -o prog` in MyNOS (btq.4.1).
 - **2026-11-28** — Five system bugs nettools found, fixed: 127.0.0.1
   reaches the machine's own servers (lwIP's loopback interface,
   mynos-4gy); a line read without echo is edited unseen (mynos-tk0z);

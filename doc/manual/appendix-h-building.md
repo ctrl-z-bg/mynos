@@ -236,6 +236,18 @@ Pi's firmware (downloaded once, at a fixed version, checked), its
 also `/disk`. Written to a card (`dd`), it boots on the Pi; its terminal
 is the UART on GPIO 14 (TX) and 15 (RX), 115200 baud, 3.3 V.
 
+**Native OCaml.** The dev-aarch64 container has a cross `ocamlopt`
+(`MYNOS_OCAMLOPT`): the build makes `mynos.cmxa`, `nums.cmxa` and their
+stubs (`mynos-runtime/libmynosrt.a`), and `tools/ocamlopt-mynos.sh`
+links a native program for MyNOS on AArch64
+(`doc/decisions/ocaml-native.md`). `tools/build-toolchain-mynos.sh`
+builds the compiler for use *inside* MyNOS: `ocamlopt`, GNU `as` and
+`ld` (binutils 2.44, downloaded and checked), the native libraries, the
+C start files, in `build/toolchain-aarch64/stage/ocaml` (about 35 MB;
+15 minutes the first time). `TOOLCHAIN=1 tools/make-sd-raspi.sh` puts it
+on the card's `/disk/ocaml`; then, on the Pi,
+`/disk/ocaml/bin/ocamlopt prog.ml -o prog`.
+
 **A release.** `tools/make-release.sh` makes
 `tmp/release/mynos-VERSION.tar.gz` and its `.sha256`, for people who
 have only QEMU: the ISO, a clean disk (`disk-clean.img`), `run-mynos.sh`
