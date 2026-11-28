@@ -22,7 +22,7 @@ let () =
   ok ("loaded: " ^ info.E.loaded)
     (String.length info.E.loaded > 9 && String.sub info.E.loaded 0 9 = "cartridge");
   ok "regs: PC and SP" (let r = C.call c E.Regs in List.mem_assoc "PC" r && List.mem_assoc "SP" r);
-  ignore (C.call c (E.Frames 600));
+  ignore (C.call c (E.Frames 240));          (* the cartridge from frame 138 *)
   ok "peek cpu 0x4000: the cartridge's AB"
     (match C.call c (E.Peek (E.Cpu, 0x4000, 2)) with [ 0x41; 0x42 ] -> true | _ -> false);
   ok "peek vram: something drawn"

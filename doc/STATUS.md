@@ -2375,3 +2375,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   buffers; N/CTS from the pixel clock, measured (the frame's size times
   its rate); only with a screen whose EDID the firmware has. Heard on
   the owner's Pi 400 (JOURNAL-next).
+- **2026-11-28** — emu-msx in the suite (mynos-at59): 240 frames before
+  its checks instead of 600, and a wait of 300 s; 64 s in lane c, it
+  took 110 of 120 before.
