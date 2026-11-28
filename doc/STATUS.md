@@ -2004,7 +2004,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   from OpenSSH servers (tried against OpenSSH's sftp-server).
 - **2026-11-28** — Published to mynos-packages (cb6e79d): nettools 1.0,
   built from f25beb3.
-- **2026-11-28** — msx 2.1 (mynos-0sc8; not published): Konami's SCC,
+- **2026-11-28** — msx 2.1 (mynos-0sc8): Konami's SCC,
   the five waveform channels of Konami SCC MegaROMs, mixed with the PSG
   as loud as openMSX makes it (its recordings of two test MegaROMs);
   a state of version 2 keeps it.
+- **2026-11-28** — Published to mynos-packages (665da13): msx 2.1, built
+  from 72d6281. bench 1.1 (not published): compiled native (next's
+  `pkg optimize`, /disk/bin/bench.opt), it starts itself as itself, not
+  through ocamlrun.

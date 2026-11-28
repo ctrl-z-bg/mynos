@@ -163,12 +163,18 @@ let cpu = [
 
 (* -- system -- *)
 
-(* this program, to start again as a child *)
+(* this program, to start again as a child: bytecode through ocamlrun;
+   compiled native (pkg optimize: /disk/bin/bench.opt, an ELF), itself *)
+let native = Sys.backend_type = Sys.Native
+
 let self () =
   let a = Sys.argv.(0) in
-  if Sys.file_exists a then a else "/disk/bin/bench.byte"
+  if Sys.file_exists a then a
+  else if native then "/disk/bin/bench.opt" else "/disk/bin/bench.byte"
 
-let spawn_self args = Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: self () :: args))
+let spawn_self args =
+  if native then Mynos.spawn (self ()) (Array.of_list (self () :: args))
+  else Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: self () :: args))
 
 (* the child of the IPC measures: what it gets, it sends back, until "" *)
 let echo port =
