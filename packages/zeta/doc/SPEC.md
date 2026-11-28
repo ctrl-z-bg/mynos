@@ -1,0 +1,1120 @@
+# Zeta: a language for Z80 games (MSX1, MSX2, ZX Spectrum 48K/128K)
+
+*SPEC v0.3, phase 0 (2026-11-28). The name and the extension (`.zt`) are
+provisional. Keywords and code are in English. This file and its annex,
+`LIBRARY.md`, live in `packages/zeta/doc/`; the work is tracked by the bd
+epic mynos-3rsx. What v0.2 and v0.3 changed, and why, is at the end (§H).
+The validation material stays outside the repository, in the developer's
+`tmp/zeta/` area: v0.1 (`SPEC-v0.1.md`), the reports of the first paper
+round (`validation/`) and of the second (`round2/`), the list of changes
+(`CHANGES-v0.3.md`) and the analysis of msxdsl (`msxdsl-ocaml-analisi.md`).*
+
+**The criterion:** do a lot by writing little. A game is written by
+*declaring* what it is, with a game vocabulary whose behaviours are
+already there (Part C). Only what is the game's own is programmed. Under
+it there is a complete procedural language (Part A), which is the escape
+hatch: an `update:` written by hand always replaces the default
+behaviour.
+
+**The targets:** MSX1, MSX2, ZX Spectrum 48K and 128K, from the same
+source. What a machine lacks is a compile error that gives the
+alternative (§A10).
+
+**The defaults are the tested ones.** Where Part C has a default value, it
+is msxdsl's behaviour in the acceptance games: whoever rewrites an msxdsl
+game declares only where it departs from it.
+
+A complete game, The Rooms (msxdsl's acceptance program,
+`examples/games/rooms.py`), the same as the original except for the
+differences listed in `round2/rooms-round2.md` (validation notes, not in
+the repository):
+
+```
+game "The Rooms" for msx1, zx128
+
+tiles rooms_t = txt "tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite hero_s = txt "hero.txt" size 16 mirror color light_green     # 5 frames
+sprite bat_s = txt "bat.txt" size 16 color magenta
+sprites clash                                                       # ZX: the colour in the cells
+song tune = mml "tune.mml"
+sfx jump_s = tone volume [13, 12, 10, 8, 6, 3] period [200, 170, 150, 130, 120, 110]
+sfx coin_s = tone volume [14, 14, 12, 10, 8, 4] period [60, 60, 45, 45, 45, 45]
+sfx hurt_s = tone volume [15, 14, 13, 11, 9, 7, 5, 3] period [12, 20] * 4 noise
+
+rules:
+    score digits 6
+    lives 3 out Over
+    counter coins
+
+world level = rooms "rooms.txt" tiles rooms_t top 1:
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes hazard
+    'o': coin pickup score 10, coins + 1, sound coin_s priority 1
+    '=': platform platform
+    'b': spawn Bat
+    '@': spawn Hero
+
+actor Hero platformer speed 1.5 jump -4.0 hitbox (0, 0, 12, 16) sprite hero_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 1, climb [3, 4] every 10
+    jump sound jump_s
+    hurt sound hurt_s priority 2
+
+actor Bat max 3 sprite bat_s anim [0, 1] every 8 hitbox (0, 0, 16, 8):
+    moves wave vx -1.0 period 64 vy -0.5 period 16 bounce walls
+    harms Hero
+
+hud top:
+    score at 0
+    tile rooms_t.coin at 10; coins at 11 digits 3
+    lives at 26 icon rooms_t.heart
+
+screen Title:
+    text center 8, "THE ROOMS"
+    text 5, 11, "COINS, LADDERS AND BATS"
+    text center 16, "PRESS SPACE"
+    on fire: new game; go Play
+
+scene Play world level music tune
+
+screen Over keep:
+    text center 12, "GAME OVER"
+    after 150: go Title
+```
+
+That is 42 lines of declarations and code, without the art (`tiles.txt`,
+`hero.txt`, `bat.txt`, `rooms.txt`, `tune.mml`: in msxdsl, ASCII art in
+the source), against the 156 of `rooms.py`; the second round measured 51
+(§H). The procedural part is `on fire: new game; go Play` and `after 150:
+go Title`. The rest comes from the defaults: no short jump, `hang` on the
+first frame of `climb`, no `hurt` state after the respawn, the wave that
+starts with the sign written, `'.'` empty, the zeros in the HUD, the
+music that stops in the scenes that have none. The x of COINS is written
+because `rooms.py` does not centre it as it does the other two lines. On
+the ZX 128K the same source runs with the sprites in software and the
+music on the AY. With `zx48` among the targets one more line is enough
+(`music none on zx48`): the effects become beeps derived from the `tone`s
+(§B3).
+
+---
+
+# Part A — The language
+
+## A1. Files, modules, two times
+
+- **The game is a folder.** The file with the `game` line is the root; the
+  other `.zt` files in the folder are part of the game. All names are
+  **global to the game**, so the scenes, actors and variables of one file
+  are used in the others without imports, and two things with the same
+  name are an error. A name that starts with `_` is private to its file.
+  `caves.Pilot` is allowed, for clarity, but not required.
+- **Cycles between files:** allowed. Scenes that call each other in a ring
+  (`Title → … → Title`) are not a problem. Only the *build values*
+  (constants, assets, objects) must form a graph without cycles; a cycle
+  there is an error that names it.
+- **Shared folders** are used with `use "../comune"`: it adds that
+  folder's `.zt` files to the game.
+- **Assets** are looked for in the game's folder; `assets "DIR"` (a line
+  in the root) gives the asset paths another base. The build reads only
+  there and in the game's folder.
+- **The order of declaration**, where it matters (updating the actors, the
+  sprite list, collisions), is the file's; between files, first the root,
+  then the other files in alphabetical order, then the `use` folders.
+  `--report` prints it. For another order, the declarations are moved
+  (D51).
+- **The first scene** is the first of the `flow`; without a `flow`, the
+  first `scene` or `screen` declared; a `main` written by hand wins.
+- **Two times:**
+  - *At build time* the compiler evaluates the constants, the assets, the
+    objects and the `fn` functions.
+  - *In the game* the bodies of `main`, of the `proc`s, of the methods, of
+    the scripts and of the `on` blocks become Z80.
+  - A `proc` is never folded at build time: that is what `fn` is for.
+
+## A2. Lexicon
+
+- **Indentation** as in Python: a block opens with `:`. Comments with `#`.
+  Inside `( )`, `[ ]`, `{ }` a line continues freely; a line that ends
+  with `\` continues on the next one. `;` separates several statements on
+  the same line.
+- **Literals:**
+
+| Form | Examples |
+|---|---|
+| integers | `42`, `0x1F`, `0b1010`, `'A'` (the character's code), `1_000` |
+| fixed point (8.8; rounded to the nearest, with a warning if inexact) | `1.5` |
+| strings | `"…"` |
+| booleans | `true`, `false` |
+| ranges | `a..b` (b excluded), `a..=b` (b included) |
+
+- **Reserved words:** they are not used as names (the error suggests a
+  synonym). Among them are `wait`, `frame`, `spawn`, `kill`, `draw`,
+  `hit`, `hits`, `play`, `go`, `when`, `on`, `every`, `after`, `score`,
+  `lives`.
+- **The vocabulary's words** (Part C: `moves`, `hurt`, `fire`, `anims`…)
+  and the controllers' building blocks (`read`, `walk`, `jet`, `look`…)
+  are reserved only where they are used: at the head of a declaration
+  line, and after `control`. As fields (`pilot.jet`, `look`) they remain
+  names (D52).
+
+## A3. Types
+
+| Type | Bytes | Notes |
+|---|---|---|
+| `u8`, `i8`, `u16`, `i16` | 1, 1, 2, 2 | arithmetic wraps |
+| `bool` | 1 | `true`/`false`; an integer in a test means "not 0" |
+| `fix`, `ufix` | 2 | 8.8 signed / unsigned |
+| `T[N]` | | array in RAM |
+| `str` | 2 | pointer to a string in ROM |
+| `enum E: a, b, c` | 1 | also `enum E: a = 1, b = 4`, or `enum E from csv "f.csv" column kind` |
+| `flags F: solid, ladder, …` | 1 | named bits; `f has solid`, `f & (solid \| ladder)` |
+| `type R: x: u8, y: ufix` | | record; `rom R[]` is a table per field |
+
+- **The type rules** are msxdsl's (SPEC v0.6 §2): literals take their type
+  from the context; in arithmetic the result has the type of the left
+  operand, which wraps (`x += dx` with `u8`, `i8`); `ufix + fix` gives
+  `ufix`; comparisons use a type that contains both; `u16` against `i16`
+  needs a cast; compound assignments compute in the type of the target.
+- **Division and remainder, one rule:** `//` and `%` round down, both at
+  build time and in the game (as in Python). On signed values, in the
+  game, the compiler generates the correction; with divisors that are
+  powers of two they cost a shift.
+- **`round` at build time:** rounds half away from zero.
+- **Casts:** `u8(e)`, `i16(e)`, `fix(e)`, `ufix(e)`; from `fix` to an
+  integer truncates down. In the game there are also `min`, `max`, `abs`.
+- **Enums:** the members are scoped to the enum (`Kind.card`, distinct
+  from the singleton `card`). The bare name is enough where the expected
+  type is the enum: the lines of `waves`, a comparison or an assignment
+  with a value of that enum, a CSV column. A member and a global name that
+  are the same are not an error (D53).
+- **`Color`** is a predefined enum with the TMS9918's numbers (`black` =
+  1, … `white` = 15), for the colours in tables and CSVs; each machine
+  translates it as it does the names (§B1). `rgb(r, g, b)` (0..7) is an
+  MSX2 colour, the nearest one elsewhere.
+
+## A4. Constants, `fn`, the build
+
+```
+const SPEED = 1.5
+const LEFT, TOP, RIGHT, BOTTOM = 8, 16, 232, 168
+const DIR_X: rom i8[] = [1, 1, 0, -1, -1, -1, 0, 1]
+const SINE: rom i8[64] = [round(sin(i * PI / 32) * 40) for i in 0..64]
+const WAVES: rom Wave[] = csv "waves.csv"
+assert len(WAVES) <= 32, "too many waves"
+
+fn bonus(k: int) -> int: return 100 * (k + 1)
+```
+
+- **Build types:** `int` (unbounded), `float`, `string`, `bool`, tuples,
+  `list[T]`, dictionaries (`{k: v}`), records, `T?`, anonymous functions
+  (`fn x: x * 2`).
+- **Build functions:**
+
+| Group | Functions |
+|---|---|
+| numbers | `sin cos atan2 sqrt round floor ceil abs min max sum` |
+| sequences | `len range zip enumerate sorted reversed any all map filter index` |
+| slices | `a[i:j]` |
+| strings | `split join upper lower format` (`"{} pts".format(n)`) |
+| chance | `random(seed)` |
+| control | `error "msg"`, `assert c, "msg"` |
+
+- **Lists and dictionaries:** `[12, 20] * 4` repeats; `a + b`
+  concatenates; list and dictionary comprehensions (`{r.cell: r.flags for
+  r in csv "f.csv"}`).
+- **CSV:** the first line gives the names of the columns; lines that start
+  with `#` are comments; a column is converted to the type of the
+  record's field (an enum by member name, `Color` by number or name).
+- **Properties of assets and objects** are read at build time: the number
+  of frames of a sprite, the names and numbers of the tiles, the spawn
+  records of a world, the width, height and cells of a map (`level.w`,
+  `level.h`, `level.cells`), the rows of a scroller (`view.HEIGHT`, in
+  rows of the map) (§B).
+- **`hz`** is a build constant: the frequency of the game logic on the
+  target (60, 50, or less with `tick`, §C13), to scale the numbers of
+  code written by hand.
+- **The build** reads only the game's files. For large procedural
+  generation an external program is used (OCaml or other) that writes
+  PNG, CSV or PT3; the game loads them. It is deterministic: the same
+  source gives the same ROM.
+
+## A5. RAM
+
+```
+var best: u16 = 1000                    # initialised at boot
+var keys: u8 per game                   # reset to its initial value (0) by `new game` (§C1)
+var room_seen: bool[12] per room        # reset to 0 at each change of room
+var xs: u16[8] layout(align, split)
+```
+
+Globals and locals are at fixed addresses, with the procedures' frames
+overlapped, as in msxdsl. A multi-byte variable shared with an interrupt
+must be read in an `atomic:` block, and the compiler points it out.
+
+## A6. Procedures and statements
+
+```
+proc dist(a: u8, b: u8) -> u8:
+    return a - b if a > b else b - a
+inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
+```
+
+- As in v0.1: no recursion; arguments in registers chosen by the
+  compiler; `budget N`; `static` parameters (one copy per constant
+  value).
+- **Statements:**
+  - `=`, `+=` and the other compound ones;
+  - `if/elif/else`, `while`, `loop`, `repeat N`;
+  - `for i in a..b [step k]`, `for e in Pool`;
+  - `break`, `continue`, `return`, `pass`;
+  - `atomic:`, `bank t:`, `asm:`;
+  - `wait frame`;
+  - `if msx2:` and the other machine names are build constants (§A10).
+- **Game values:** `rand()` / `rand(n)`; `seed e`; `ticks` (`u16`, the
+  frames since start-up).
+
+## A7. Actors
+
+```
+actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
+    x: u8
+    y: u8
+    pause: u8 = 1
+    const STRIDE = 4
+
+    update:
+        pause -= 1
+        if pause == 0:
+            stride()
+            if hits Electrode: die
+        draw frame look
+
+    proc stride:
+        pause = grunt_delay
+        x += STRIDE if x + STRIDE < hero.x else -STRIDE if x > hero.x + STRIDE else 0
+        look ^= 1
+```
+
+- **Pools and singletons.** `actor X max N` is a pool, in structures of
+  arrays. `actor X` without `max` is a **singleton**: it is used as a
+  lower-case `x` (`hero.x`). A singleton counts as a pool of 1: `spawn
+  Hero(…)`, `kill`, `hero.alive`, `clear Hero`.
+- **Implicit fields** of every actor: `x`, `y` (`u8`, or declared
+  `ufix`), `look` (`u8`, the frame to draw), `alive`.
+- **Of the pool:** `Grunt.count` (the live slots, kept by `spawn` and
+  `kill`) and `Grunt.MAX`.
+- **In the methods** the fields are written without a prefix; `self` is
+  the slot.
+- **`for g in Grunt`** gives a reference to a slot: `g.x`, `g.kill()`,
+  `g.slot` (the number of the slot).
+- **`kill`** frees the slot **and ends the method**.
+- **Collisions:** `hits X` (bool) and `hit X` (the slot, or −1) are
+  written in the methods; from outside, `a hits b`.
+- **`draw [SHEET] [frame F] [flip] [color C] [at (dx, dy)] [first]`.**
+  Without a sheet it uses the actor's `sprite`; `first` puts it at the
+  head of the list (the multiplexer does not make it flicker).
+- **The implicit drawing.** An actor draws itself at the end of step 5a
+  (§A8), after its behaviour, with the `sprite`, the frame of the
+  animation and the `draw [options]` line if it declares one (`draw frame
+  kind * 2 + step`, evaluated at each frame). An `update:` that contains a
+  `draw` statement draws by itself and removes the implicit drawing; one
+  that contains none keeps it (D54).
+- **Who updates:** `run` (§A8) updates all live actors by itself, in
+  order of declaration (§A1). `update all X` is needed only in a `main`
+  written by hand.
+- **`still while C`:** while C is true the actor has neither behaviour
+  nor collisions, but it is drawn (a controller keeps only the state and
+  the animation). The scene's code can move it.
+- **`bank N`** on an actor puts its methods in that bank (§B9).
+
+### Traits
+
+```
+trait Hurtable(grace = 90, blink = 4):
+    hp: u8 = 3
+    proc hurt(n: u8):
+        if hp <= n: die
+        hp -= n
+        safe = grace
+```
+
+- A trait has parameters with default values, used as constants.
+- A trait can use another one (`trait Boss with Hurtable(grace = 30)`).
+- An actor redefines the trait's methods; `super.hurt(n)` calls the
+  trait's.
+
+### Scripts
+
+As in v0.1:
+- `script NAME:` with `wait N`, `next frame`, `until c`, `move to (x, y)
+  speed s [max n]`;
+- `step NAME` advances the script by one step; `restart NAME` sends it
+  back to the start; `X[i].restart NAME` restarts the script of another
+  slot.
+
+In addition:
+- **A script stops at the end** and stays there (`done`).
+- **An actor without `update:`** runs `step` of each of its scripts at
+  every frame, in order of declaration, after the `moves`.
+- **`move to`** evaluates the target once.
+
+## A8. Scenes
+
+```
+scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
+    var fuel: u8 = 90
+    enter: border black
+    update: ...
+    every 150 while boss.alive: play roar_s     # scene timer
+    on over: banner "GAME OVER"                 # at zero lives, before the `after` of rules
+    script intro:                               # a scene script: sequences without an enum
+        banner "READY" for 90
+        wait 30
+        play go_s
+```
+
+- **The scene's header** declares the screen (`screen tiles` if it is
+  missing), world, palette, music and fade. `enter` starts with the
+  screen off and those things already done. At the end of `enter` the
+  screen comes on by itself, with the fade if one is declared (`show` is
+  needed only to turn it on earlier). A scene without a body (`scene Play
+  world level music tune`) is allowed.
+- **`world W`** binds the scene to a world or a scroller: before `enter`,
+  `W.start` runs, which makes the hero appear (from the `'@'` of a
+  `World`, from the first checkpoint of a scroller, §C6). Its interrupt
+  halves are installed (L0, D2).
+- **`music M`** starts it (it repeats, §B3); **`music keep`** leaves the
+  one that is playing; **without `music`** the scene stops it.
+- **`fade N [every k]`:** N steps, one every k frames (1).
+- **The loop of `run Scene`**, at every frame:
+  1. `wait frame`;
+  2. the input;
+  3. the sprite list;
+  4. the objects' work (world, HUD, palette);
+  5. the live actors (not during `freeze`, except the `effect`s);
+  6. the scripts and the scene timers;
+  7. the scene's `update`.
+- **`freeze` / `thaw` / `frozen`.** From the frame after `freeze` the
+  actors stay still and drawn, without collisions; the `effect`s, the
+  scene scripts and the `update` go on; the timers stop. `thaw` sets them
+  moving again, `frozen` tells.
+- **Timers:** `every N [while C]: STMT` counts the frames in which C is
+  true and there is no `freeze`; at N it runs and starts again. `after N:
+  STMT` runs once, N frames after entering. The timers restart at every
+  `enter` and every `thaw`.
+- **`banner S [, E [digits n]] [at r | at (c, r)] [for N]`** writes in the
+  playfield, in the scene's font (§B1), centred (§C4) at row r (default:
+  halfway down the playfield); after N frames the cells under it go back
+  to the world's, without `for` they stay until the exit. It writes where
+  the scene shows: the world's buffer, the scroller's ring, the bitmap.
+- **`go X [fade N]`** changes scene: X's `enter` runs at every entry, the
+  scene scripts restart. **`go` empties all the pools**, except towards a
+  `screen … keep actors` (§C4) (D55).
+- **`line at E:`** is the scene's line interrupt (MSX2). The runtime arms
+  R#19 for the scene shown; scenes without `line` turn it off.
+- **The hold-off** of the key that changed scene stays as in msxdsl.
+
+## A9. Interrupts
+
+- **`on vblank:`** runs after the runtime's work: counter, player, input,
+  the scene's `vblank`. **`on vblank first:`** runs before everything,
+  for the page changes that must fall in the vblank.
+- **The two worlds** (main code and interrupt), the `di`/`ei` guards and
+  `atomic` stay as in v0.1.
+- **Where the sprite list is flushed:** on MSX in the vblank; on ZX in the
+  main loop, right after `wait frame` (there is no VRAM to synchronise).
+
+## A10. Machines and `when`
+
+```
+game "Sky Raid" for msx1, msx2           # one ROM per machine
+game "Castle" for msx1 megarom 128
+```
+
+- **Targets:** `msx1`, `msx2`, `zx48`, `zx128`. `zt build` produces one
+  output per target; `--target` chooses one.
+- **Formats:**
+  - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`.
+  - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
+    `part`s, loaded from the tape one at a time (§B9).
+- **Build constants for the machines:** `msx1`, `msx2`, `msx` (`msx1 or
+  msx2`), `zx48`, `zx128`, `zx`, `megarom`. They are used everywhere: `if
+  msx2:` in the code, `X if zx else Y` in expressions, and in
+  declarations and assets:
+
+```
+when msx2:
+    scene Caves … line at 160: …
+when zx48, zx128: const MAX_SPRITES = 6
+when not zx: const MAX_SPRITES = 12
+```
+
+`when … else:` is a pair; there are no chains.
+
+- **Capabilities.** Every construct has the machines on which it exists
+  (the tables of Part B and Part C say so). A construct missing on a
+  target is an error that gives the alternative:
+
+```
+caves.zt:42: `scroll hardware` needs msx2; this game is also for zx128.
+  Put it under `when msx2:` or use `scroll cells`.
+```
+
+## A11. Inline assembly
+
+As in v0.1 (§12): `asm:` and `asm(a = e) out a:`; `{name}`, `{&name}`,
+`{name.lo}`, `{EXPR}`.
+
+---
+
+# Part B — Screen, sound, input, objects
+
+## B1. Screen and tiles
+
+| Form | MSX1 | MSX2 | ZX |
+|---|---|---|---|
+| `screen tiles` | screen 2 | screen 4 | bitmap + attributes, in 8×8 cells |
+| `screen text` | screen 0/1 | same | bitmap, the ROM's font |
+| `screen bitmap16`, `screen bitmap256` | — | screen 5, screen 8 | — |
+| `tile x, y, t`, `tile_at(x, y)` | | | |
+| `fill x, y, w, h, t`; `box x, y, w, h, T` (the 8 tiles of T: `tl top tr left right bl bottom br`) | | | |
+| `blit x, y, MAP` | | | |
+| `text [color C [on P]] x, y, s`; `text center y, s` | | | |
+| `number x, y, v digits n [spaces]` | | | |
+| `blink x, y, s every n` | | | |
+| `border c` | | | |
+| `cls` | | | |
+| `recolor TILES ink c [on p]` | colour table | same | the attributes of the cells of those tiles |
+| `cycle TILES ink [c, …] every n` | the colour table | a reserved palette entry | the attributes of the cells |
+
+- **Default colours:** white on black, black border, on all machines.
+- **`center`** is the column (32 − len) // 2, rounded down; on bitmaps the
+  centre in pixels.
+- **`cycle`** runs at step 4d in all the scenes that show those tiles.
+
+**Maps and cell images:** `map M = csv "f.csv" | txt "f.txt"` (a grid of
+characters or numbers, with `legend`), `image I = png "f.png" cells (w,
+h)` (a sheet of cells for the bitmap worlds, MSX2).
+
+**Tiles** are values, not numbers. The compiler assigns the patterns;
+`T.name` is the number of a tile by name (`T["glyph 0"]` for a name with
+spaces), `T.count` how many there are.
+
+```
+tiles T = png "f.png" [at N] [names "a b c" | names csv "f.csv"] [dedupe] [reduce]
+tiles T = txt "f.txt" names "…" palette {'R': dark_red, …}       # art in text
+font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+```
+
+- **`txt`:** one character per pixel; the tiles sit side by side,
+  separated by a column of spaces, the rows of tiles by an empty line.
+  `.` is the paper (black), the other characters the inks of the
+  `palette`. The colour limits are the machine's (two per row of 8 on
+  MSX, per cell on ZX).
+- **`dedupe`:** the image is cut into cells, equal ones are merged and
+  `T.map` is the image as a map, for `blit` (a logo).
+- **`reduce`:** where a cell (ZX) or a row of 8 (MSX) has more colours
+  than allowed it keeps the two most frequent, with a warning; without
+  it, it is an error that names the tile (D13).
+- **`font`:** the tiles of T, starting from the one named, in the order
+  of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
+  game, or of the scene if the `font` is in its body. Without `font` the
+  machine's is used.
+
+The tiles and sprites of a scene are loaded at the `enter` of the scene
+that uses them. The compiler checks the limits of each machine: 256
+patterns per third of the screen, 64 16×16 sprite patterns on MSX1.
+
+**Colours** are called by name: `black`, `blue`, `red`, `magenta`,
+`green`, `cyan`, `yellow`, `white`, `dark_red`, `light_yellow`, `gray`…
+Each machine translates them into its nearest colour, with a fixed,
+published table. On the Spectrum `light_*` becomes BRIGHT. The numbers
+are those of `Color` (§A3); a PNG is read in the colours of the palette
+of the scene that uses it (MSX2), otherwise in the nearest ones.
+
+## B2. Sprites
+
+```
+sprite hero_s = png "hero.png" size 16 mirror          # frames from left to right
+sprite hero_s = txt "hero.txt" size 16 mirror color light_green   # art in text
+sprite boss_s = png "boss.png" figure (32, 32) layers 2 # MSX2
+sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position
+sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt
+sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line)
+sprites clash                                           # ZX: the sprite's colour goes into the cell
+```
+
+- **`txt`:** as for the tiles; `.` is transparent, every other character
+  is the `color C`. A frame smaller than `size` is completed with `.` on
+  the right and at the bottom.
+- **A bank** (a single name for many files, or for the entries of an
+  `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
+  clash with the singleton `hero`.
+- **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
+  other machines they do nothing. With `clash` a sheet of several colours
+  gives the cell the frame's most frequent ink.
+
+| | MSX1 | MSX2 | ZX |
+|---|---|---|---|
+| What they are | hardware, 4 per line | hardware, mode 2, 8 per line | software |
+| Colours | one per sprite; more colours with layers | one per line | from the cell's attribute (`sprites mono` or `clash`) |
+| Beyond the per-line limit | rotating multiplexer | same | — |
+
+The software sprite on the ZX works like this (L27):
+- it is masked and pre-shifted (4 or 8 positions);
+- it is erased by redrawing the cells underneath from the map, not by
+  saving the background;
+- if an entry is the same as in the frame before and nothing covers it,
+  it is not redrawn;
+- **without flicker:** after the interrupt, when the beam is in the top
+  border, the sprites are erased and redrawn in order of y, from the top,
+  chasing the beam; before drawing one, the old cells of the rows it
+  covers are restored. A sprite finished before the beam reaches it does
+  not flicker; after that, at worst it tears for one frame;
+- `--report` estimates the cost per frame of the maximum number of
+  sprites.
+
+## B3. Sound and music
+
+```
+song theme = mml "theme.mml" [once]          # or mml a: "…" b: "…"
+music boss = pt3 "boss.pt3"
+sfx (slash, hit_s, boom) = afb "fx.afb"      # by position
+sfx fx = afb "sfx.afb" [names "shoot die …"] # a bank: fx.shoot, fx.die
+sfx jump_s = tone volume [...] period [...] [noise] [beep [hz, …] [ms m]]
+sfx zap = beep [2000, 1500, 1000] ms 3       # beeper only
+sfx crash = beep noise frames 8 [ms 3]
+```
+
+- **Statements:** `play S [priority N]` (music or effect), `stop music`,
+  `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+- **A song repeats**; `once` stops it at the end.
+- **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
+  the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
+  With `noise`, `period` is the noise period (R6, 0..31).
+- **Mixer:** the effects take the channel where the music is quietest and
+  give it back.
+- **The beeper** (ZX 48K, and anywhere with `beep`): one step per frame,
+  which sounds for `ms` milliseconds within the frame (default 3, ~10
+  kT): it does not block the game. `beep noise frames n` is noise for n
+  frames.
+- **The derived beep:** on the zx48 a `tone` without a `beep` clause
+  becomes a beep by itself: one step per frame, the frequency clock / (16
+  · period), a step at volume 0 silent; `noise` becomes `beep noise`.
+- **ZX 48K:** it has no music; `play` of a song is an error, except with
+  `music none on zx48`.
+- **Music in the audio bank:** the music and the effects are put by the
+  compiler in the audio bank (MegaROM, 128K), which the frame handler
+  switches in. An `mml` is compiled for the target's frequency; a `pt3`
+  is at 50 Hz, and on MSX at 60 Hz the player skips one frame in six.
+
+## B4. Input
+
+```
+controls:
+    stick move = cursors, joy 1, keys "QAOP" on zx
+    stick aim = keys "WSAD", joy 2
+    button fire = key space, joy 1 a, key m on zx
+    button jump = key space, joy 1 a
+```
+
+- **Reading:** `move.x` and `move.y` are −1, 0 or +1; `held fire`,
+  `pressed fire`, `released fire`; `pressed key f5`.
+- **`keys "…"`** gives the keys in the order up, down, left, right
+  (`"QAOP"`, `"WSAD"`). `on M` limits a source to those machines.
+- **The sources on the ZX:** `cursors` are 7, 6, 5, 8 (up, down, left,
+  right; fire 0); `joy 1` is the Kempston (`a` the fire, `b` the second
+  button where there is one); `joy 2` is the Sinclair, keys 6–0. A game
+  does not write lines only for the ZX.
+- **Default value**, if `controls` is missing: `stick move` (cursors and
+  joystick 1, on ZX also QAOP), `button fire` (space and A), `button
+  fire2` (M and B).
+
+## B5. Library objects
+
+```
+object view = Scroller hardware(level, rows 21, bottom 3)     # SPLIT derived
+object road = Road(track, tiles road_t)
+object canvas = Canvas(pages 2, clean 3)
+```
+
+Worlds are declared with `world`: `world W = rooms … tiles T` is a
+`World`, `world W = rooms … cells IMG` a `BitmapWorld` (MSX2); the other
+objects with `object`. An object is declared with named arguments; its
+methods are called in the bodies (`view.step`); its constants and
+properties are read at build time and in the game (`view.SPLIT`,
+`level.spawns`). The APIs are in the annex `LIBRARY.md`. The
+declarations:
+
+| Object | What | MSX1 | MSX2 | ZX |
+|---|---|---|---|---|
+| `World rooms` | flip-screen rooms (ASCII, CSV, Tiled) | yes | yes | yes |
+| `BitmapWorld rooms` | rooms in bitmap, with fades | — | yes | — |
+| `Scroller cells` | character scroll, vertical or horizontal | yes | yes | yes (shadow screen on the 128K; at most ~1 px per frame, L5) |
+| `Scroller smooth` | to the pixel, pre-shifted tiles | yes | yes | — |
+| `Scroller hardware` | R#23 + line interrupt | — | yes | — |
+| `BitmapWorld scroll` | scrolling bitmap world | — | yes | — |
+| `Road` | Road Fighter-style road | yes | yes (hardware) | yes (in cells) |
+| `Canvas` | blits, pages | — | yes | yes (CPU) |
+| `Aim` | aiming tables | yes | yes | yes |
+
+Objects accept the game's functions as arguments: `row = make_row` (a
+`proc`), `pools = [Sentry, Turret]` (actors), `on_loaded = patch`.
+
+The scrollers also have (L4): `follow A margin (m0, m1) [max n]`,
+`checkpoints TABLE [kind K]` (§C6), and the writes into the ring
+`view.poke(c, row, t)`, `view.blit(c, row, MAP)` (rows of the map; the map
+in ROM does not change).
+
+## B6. Palettes (MSX2)
+
+```
+palette dusk = png "dusk.png"             # 16 of 512
+palette night = pal "night.pal"
+fade dusk -> night in 16
+```
+
+- **Statements:** `palette p`; `fade in 8`; `fade out 8`; `fade to p in n`.
+- **On the other machines:** a palette is an error; `fade in/out` is
+  allowed. On MSX1 and ZX it becomes a screen that turns on and off; on
+  the Spectrum the attributes pass through BRIGHT and then through black.
+
+## B7. Direct hardware
+
+| Namespace | Machines | Contents |
+|---|---|---|
+| `vdp` | MSX | `vdp.reg(n, v)`, `vdp.scroll_y` (R#23, MSX2), `vdp.cmd.copy/fill/line/pset` (MSX2), `vdp.page` |
+| `ay` | MSX, ZX 128K | registers |
+| `ula` | ZX | `ula.border`, `ula.attr(x, y, a)`, `ula.shadow on/off` (128K) |
+| `bios` | MSX | |
+
+The full signatures are in the annex.
+
+## B8. Debugging
+
+- **`log "x={}", x`** writes to the emulator's debug port (§E).
+- **`mark NAME`** puts a mark for the profiler.
+- **In the final ROM** both disappear, except with `--debug`.
+
+## B9. Memory and banks
+
+| Machine | Memory |
+|---|---|
+| MSX | ROM from 0x4000; RAM from 0xC000; ASCII16 MegaROM (bank 0 fixed, banks at 0x8000) |
+| ZX 48K | code from 0x8000; large buffers in 0x5B00–0x7FFF |
+| ZX 128K | in addition, banks at 0xC000; shadow screen in bank 7 |
+
+**Where things go:**
+- **`bank N` at the start of a file** puts in that bank everything the
+  file contains: actors, scenes, procedures, tables. The interrupt parts
+  (`vblank`, `line`, `on vblank`) stay out of it, and are in bank 0.
+- **`bank N` at the end of a declaration** (`proc`, `actor`, `scene`,
+  `const`, an asset) applies to that one only and wins over the file's.
+- **`bank auto`** on a table or an asset has the linker place it.
+- **The tables read by the interrupt** go in bank 0 or in the audio bank;
+  the compiler puts them there.
+- **On the 128K** globals and stack are never in the bank window. The
+  pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
+  frame (`--report` says which).
+
+`part NAME:` (ZX) splits the game into parts loaded from the tape one at a
+time. Each part has its own scenes; `load part NAME` loads it and enters
+it. The `per game` variables and the globals declared in the root are
+kept from one part to the next.
+
+---
+
+# Part C — The game vocabulary
+
+Every construct of this part is a declaration with a default behaviour
+and a documented cost. Every actor can redefine `update:` or a method
+(`hurt`, `die`) to replace it.
+
+## C1. Rules of the game
+
+```
+rules:
+    score digits 6 extra life every 25000 best best
+    lives 3 max 6 out GameOver
+    counter coins, keys
+    safe 90 blink 4                          # after a hit
+```
+
+- **What it declares:** `score` (packed BCD of `digits` digits: it is
+  added and shown without divisions; it is compared with constants),
+  `lives`, the counters. All are `per game`.
+- **Statements that come from it:**
+  - `score + n`;
+  - `lose life`, which at zero sends to the `out` scene;
+  - `new game`, which resets everything that is `per game`.
+- **`best`** is the record. It is updated when leaving the `out` scene
+  (which can still compare `score > best`) and at a victory (D30).
+
+## C2. Sequence
+
+```
+flow Title -> Descent -> Caves -> Base -> Run -> Ending -> Title
+skip key f5                                   # debug: moves on to the next phase
+```
+
+- **`done [fade N]`** in a scene goes to the next one in the `flow`.
+- **`over [fade N]`** goes to the `out` scene of `rules`.
+- **`on over:`** in a scene runs when the lives reach zero, before the
+  `after k` wait of `lives … out`.
+
+## C3. HUD
+
+```
+hud top:                                      # or: bottom, at (x, y), pages 2 (bitmap)
+    "SC" at 0; score at 3
+    "HI" at 12; best at 15
+    lives at 26 icon life max 5
+    fuel at 21 bar 8 of FUEL_MAX tiles [fuel_empty, fuel_full]
+    boss.hp at 8 bar 16 of 64 while boss.alive
+    say at 11                                  # messages: `say "KEY CARD!" for 120`
+```
+
+- **On all screens:** the HUD is drawn on cells or in bitmap, in the font
+  of the game or of the scene (§B1).
+- **Where:** a `hud` at the game level belongs to all the `scene`s that do
+  not declare one of their own, and stays visible in the `screen … keep`s;
+  a `hud` in the body of a scene is its own only. `screen`s without
+  `keep` have no HUD (D56).
+- **Update:** every entry bound to a variable is redrawn when it changes,
+  at most one entry per frame (with a budget).
+- **Change of room or scene:** the HUD redraws itself; when a `say` is
+  over, the entries it covered are redrawn.
+- **Defaults:** numbers have leading zeros (`spaces` to remove them, as
+  msxdsl's `Hud.score`); `icon` has `max 5`.
+
+## C4. Screens
+
+```
+screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles
+    text center 8, "THE ROOMS"
+    number 20, 2, best digits 6
+    blink center 20, "PUSH SPACE" every 32
+    on fire: new game; go Play
+    after 900: demo                                  # §C12
+screen Over keep:                                    # over the last room
+    text center 12, "GAME OVER"
+    after 150 or fire after 60: go Title
+screen GameOver keep actors music over_song:         # over the stopped arena
+    enter: if score > best: text center 13, "NEW HIGH SCORE"
+    text center 11, "GAME OVER"
+```
+
+A `screen` is a scene without logic: text, picture, music, waits and
+keys. Statements are written on `on`/`after` and in `enter:`.
+
+- **The screen:** a `screen` starts clean. **`keep`** keeps the screen of
+  the scene before, with its HUD, and turns off the sprites; **`keep
+  actors`** also keeps the actors, still as with `freeze` and drawn, with
+  the `effect`s going on. On leaving, the pools are emptied as at every
+  `go` (D55).
+
+## C5. Controllers
+
+| Trait | Main parameters |
+|---|---|
+| `platformer` | `speed jump cut gravity`, `ladders`, `jetpack fuel thrust cap`, `run accel friction skid`, `rides A` |
+| `topdown` | `speed dirs 8`, `bounds` |
+| `ship` | `speed`, `bounds` |
+| `twinstick` | `speed`, `move stick`, `aim stick`, `lock button` |
+| `racer` | `top accel brake`, `ground from MAP`, `rough T speed` |
+| all | `fire A every N [on BUTTON] [dirs D \| dir facing] [speed v] [from (dx, dy)] [sound S]` |
+
+```
+actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 jetpack sprite pilot_s hitbox (3, 2, 10, 14) body (2, 0, 12, 16):
+    anims stand 0, walk 1..=2 every 8, air 3, jet 4, climb 5..=6 by y, hurt 7
+    rides Slab                                   # its lifts
+    fire Bolt on fire2 dir facing speed 3 from (12, 1) sound blast_s
+    still while opening
+```
+
+- **What they do:** they read the controls, move (with collision on the
+  tiles of the world or of the scroller), choose the animation from the
+  state and draw.
+- **Two boxes:** `body` is the one the movement moves against the tiles
+  and the `bounds`; `hitbox` the one for collisions between actors. Each
+  one, if missing, is the other; if both are missing, the sprite (D57).
+- **`anims`** maps the controller's states to frames; also allowed
+  without a controller (`stand`, `hurt`, `dead`).
+- **Defaults of the `platformer`** (those of `rooms.py`): no short jump
+  (`cut v` turns it on), `hang` on the first frame of `climb`, `fire2`
+  runs only with `run`.
+- **`rides A`:** the top of A's hitbox acts as a `platform` and carries
+  whoever stands on it by A's displacement in the frame.
+- **`fire`** shoots while the button is held (`fire` if `on` is missing);
+  `dir facing` is the actor's facing, and `from` is mirrored with it.
+- **Variants are written:** an `update:` of the actor replaces the
+  controller. Inside it, `control` runs the default behaviour, so things
+  can be added before or after.
+
+## C6. Combat
+
+```
+actor Bat max 6 sprite bat_s:
+    hp 2 score 100 die effect Puff sound boom_s
+    harms Hero                                 # touching it calls hero.hurt
+actor Sword sprite sword_s life 14:
+    strikes Bat, Skeleton, Ghost               # hitting them calls their hurt
+actor Shot max 4 sprite shot_s:
+    strikes Grunt, Hulk once every 2           # on alternate frames
+actor Hero …:
+    hurt safe 90 blink 4 knock 2.5 for 10 respawn entry sound hurt_s
+```
+
+- **`hp`** gives the enemy its hit points. `hurt` takes them away; at zero
+  the actor dies. Dying, it gives `score` and leaves `effect`; **`die
+  quiet`** leaves the effect and the sound without points.
+- **`harms X`** and **`strikes X`** are the declared collisions; both pass
+  who hits: in `hurt:` there are `n` and `src` (`src.x`, `src.vx`…).
+- **`deadly`** marks an actor as deadly to the touch; it is used with
+  `hits deadly` or with `harms`.
+- **`every n`** on a declared collision tests it for each slot one frame
+  in n.
+- **The declared collisions** are all tested after the actors (L0, step
+  5b), `deadly` included.
+- **`on Shot hits Air: …`**, at the scene level, is a collision written
+  by hand, evaluated by the runtime once per frame.
+- **The `hurt` state** follows only a non-fatal hit and lasts `knock … for
+  n`, or otherwise `safe` frames. The respawn clears it, together with
+  the velocity and the ladder.
+- **`respawn entry|here|start|checkpoint`**, or a `respawn:` method, runs
+  at step 4a of the frame after the death, with the screen off.
+  `checkpoint` uses the scroller's `checkpoints`: the next one is passed
+  when the hero is on the ground beyond its row, and play restarts with
+  the view centred there; the first is the start. `safe` is re-armed at
+  the respawn.
+
+## C7. Effects and short lives
+
+```
+effect Puff sprite puff_s anim [0, 1, 2, 3] every 4      # animates and dies
+effect Blast sprite boom_s anim [0, 1, 2, 1] every 4 loop # until someone removes it
+effect Bonus sprite bonus_s life 60 rise every 4
+actor Shot max 4 sprite shot_s life 40 kill offscreen
+actor Bat max 3 sprite bat_s anim [0, 1] every 8         # `anim` on actors too
+actor Electrode max 8 cells electrode_t                  # drawn with tiles, without sprites
+```
+
+## C8. Movements
+
+| Form | Movement |
+|---|---|
+| `moves straight vx vy` | in a straight line |
+| `moves patrol speed s turn walls ledges` | back and forth, turns at walls and ledges |
+| `moves wave vx a period p vy b period q [bounce walls [xy]]` | square wave; the first half-wave has the sign written |
+| `moves chase hero speed s every E [phase E]` | chases the hero, in steps |
+| `moves wander speed s [dirs 4\|8] turn every a..b [toward A [odds n]]` | turns at random, sometimes towards A |
+| `moves shuttle vx\|vy v for E` | back and forth, E frames each way |
+| `moves fall [gravity g] [max v]` | falls |
+| `moves path PATH speed s` | a declared path |
+
+Alongside the movement:
+- **`bounds clamp|bounce|kill|turn [sprite]`**, on the `body` (or on the
+  sprite's rectangle with `sprite`), with respect to the arena or the
+  screen;
+- **`arena (x0, y0)..(x1, y1)`**, at the game or scene level;
+- **`on step: STMT`** (at each step of `chase`), **`on tile F, …: STMT`**
+  (when the centre of the `body`, or with `fall` its bottom, enters a tile
+  with one of those flags: `on tile solid: kill`);
+- **`scrolls with view [keep]`**: an actor in world coordinates,
+  converted by the scroller; out of view it is not drawn and does not
+  act, beyond the view it dies, unless `keep`.
+
+## C9. Firing and aiming
+
+```
+fire Bullet from (x, y) at hero speed 1.25 dirs 32
+fire Shot from (x, y + 4) dir move speed 3
+emits Drop every p * 8                        # an actor line: a dripper
+```
+
+The aiming tables (`Aim`) are generated by the compiler, one per number
+of directions and speed, shared also with an `Aim` declared the same.
+With `dirs D` the projectile also receives `dir` (0..D−1). `emits A every
+E [while C]` makes A appear on the actor every E frames.
+
+## C10. Spawns and waves
+
+```
+waves WAVES on view rows [up|down]:         # while the view advances
+    weaver -> spawn Enemy(kind WEAVER) every 16 count 4
+    turret on tile pad -> spawn Turret
+    boss -> go Boss
+place Grunt count w.grunts random in arena away (CENTER, 40)
+place each Grunt random in (16, 24)..(240, 176) away (CENTER, 40)   # repositions the live ones
+spawns from level                            # the map's 'b's (World)
+```
+
+- **Named arguments** without `=` everywhere: `spawn A(x, y, kind
+  WEAVER)`.
+- **`place`** makes `count` actors appear, or with `each P` (or a slot)
+  moves the live ones; the rectangle is `arena` or a written one.
+- **`'@': spawn Hero`** makes the hero appear only with `start` and
+  `enter`, never at a change of room.
+
+## C11. Tiles that act (worlds)
+
+In the legend of a `world`:
+
+| Form | Effect |
+|---|---|
+| `pickup score 10, coins + 1, sound coin_s` | the tile disappears and stays remembered |
+| `key keys`, `door opens with keys sound door_s` | keys and doors |
+| `exit if keys > 0: go Victory` | conditional exit |
+| `hazard` | calls the hero's `hurt` |
+| `switch opens doors from "doors.csv" becomes switch_on` | switches |
+| `say lines "terminal.txt" for 360` | messages in the HUD |
+| `on room: …` | the change of room (exit and entry are already handled) |
+
+`'.'` and `' '` without an entry are the empty tile (the first of the
+sheet).
+
+## C12. Demo, transitions, palettes over time
+
+```
+demo keys "demo.keys"                        # or: demo random seed 4 frames 1500
+palette schedule DUSK -> TWILIGHT -> NIGHT over 7200 steps 16      # MSX2
+```
+
+- **Transitions:** `go Play fade 8`.
+- **Software sprites on MSX2:** `actor Boss soft sprite boss_s over page
+  3`. The restore from the clean background, the blit and the double
+  buffer are done by the runtime.
+
+## C13. Portability of the vocabulary
+
+All the vocabulary of this part exists on all machines, with four
+exceptions:
+- `palette schedule` is MSX2 only;
+- `soft over page` is MSX2 only (the ZX has software sprites of its own);
+- `picture` on ZX needs a convertible image (a `.scr`, or a PNG that
+  respects the cells);
+- songs on the 48K (§B3).
+
+The cost changes from machine to machine: `--report` estimates per target
+the cost per frame of the declared actors and warns when a frame does not
+fit. `tick every 2 on zx128` halves the frequency of the game logic
+without rewriting the timings.
+
+**50 and 60 Hz.** The timings and speeds of the vocabulary are written
+per frame at 60 Hz (`rate 60`, the default: the msxdsl games). On the ZX,
+which runs at 50 Hz, the compiler rescales them as `tick` does (timings ×
+5/6, speeds × 6/5, accelerations × 36/25), so the game runs at the speed
+of the MSX; the two factors compose. MSXs at 50 Hz are not rescaled (as
+in msxdsl). `rate native` removes the rescaling; code written by hand
+uses `hz` (§A4) (D58).
+
+**Scroller cells on the ZX** moves the view by one row every 8 frames,
+about 1 px per frame (L5): a game that asks for more (`follow … max 4`)
+gets a warning from `--report`. LANDFALL Caves on the ZX is not a `when`
+block, but another version of the phase (a shaft of rooms).
+
+---
+
+# Part D — Tools
+
+As in v0.1 (§15):
+- `zt build`, `zt run`, `--report`, `--profile`, `zt test`, `zt assets`;
+- `zt run` uses MyNOS's emulators through emu/1.
+
+**Testing a game:**
+- recorded games, with assertions on RAM, VRAM and the screen;
+- budgets per frame;
+- a log of the scene joins, written by `zt test` (not by the game).
+
+---
+
+# Part E — Outside v0.3
+
+- MSX2+.
+- Screens 6 and 7.
+- Recursion, pointers.
+- Konami and ASCII8 mappers.
+- Interlace.
+- +2A/+3.
+
+---
+
+# §H — What changed, and why
+
+## v0.1 → v0.2: the first round
+
+Five paper rewrites, in `validation/` (validation notes, not in the
+repository): Robotron (`robotron/REPORT.md`), The Rooms and Castle of
+Shadows (`rooms-castle-REPORT.md`), the six scenes of LANDFALL
+(`landfall-A-`, `landfall-B-REPORT.md`), Ruins of Ixtal and Sky Raid
+(`ixtal-skyraid-REPORT.md`).
+
+**Result of v0.1:** the games can be written, but only with 10–20 missing
+constructs per game, and they are barely shorter than in msxdsl (lines of
+code, msxdsl → v0.1): Robotron 851 → 747 (−12%), The Rooms 177 → 171
+(−3%), Castle 441 → 450 (+2%), LANDFALL A 966 → 837 (−13%) and B 2,108 →
+1,852 (−12%), Ixtal 709 → 657 (−7%), Sky Raid, two files in one, 1,291 →
+666 (−48%).
+
+A single source for several machines works, and it is where Zeta goes
+beyond msxdsl: Sky Raid, Castle MegaROM, The Rooms on ZX with 18 more
+lines. For the rest, v0.1 was a transliteration at msxdsl's level.
+
+**What v0.2 adds:**
+
+| Area | New |
+|---|---|
+| Gaps common to all the reports | input (§B4); sound and music (§B3); declarable library objects (§B5); asset properties at build time and a richer build library (§A4); tile sheets by name (§B1); palettes (§B6) |
+| Modules and banks | cycles between files, global names (§A1); `bank` per file and per actor (§A7, §B9) |
+| Interrupts | `line at` per scene (§A8); `on vblank first` (§A9) |
+| Ambiguities closed | `true`/`false`; reserved words (`frame`, `wait`); singletons; `kill` that ends; `for` over pools; `%` and `//`; `round`; `when` with sets and negation; one ROM per target |
+| Declarative vocabulary (Part C) | the new level, taken from the proposals of the five reports |
+
+**The vocabulary, by estimate, reduces the games like this** (on the v0.1
+code): Robotron −44%, The Rooms −23% (measured), Castle ~−34%, LANDFALL A
+~−55% and B ~−30%, Ixtal and Sky Raid ~−28%.
+
+## v0.2 → v0.3: the second round
+
+Three complete rewrites with v0.2, by new agents (in `round2/`, validation
+notes, not in the repository):
+
+| Game | Targets | msxdsl | Zeta v0.2 + proposals | v0.2 only | Report |
+|---|---|---|---|---|---|
+| The Rooms (without the art) | msx1, zx48, zx128 | 156 | 51 (−67%) | — | `rooms-round2.md` |
+| MSX Robotron | msx2, zx128 | 851 | 236 (−72%) | ~320 (−62%) | `robotron-round2.md` |
+| LANDFALL Caves + `common` | msx2 | 823 | 231 (−72%) | ~290 (−65%) | `caves-round2.md` |
+
+The ZX-only lines: 7 in The Rooms (2 with the derived beep), 5 in
+Robotron. The library removes the machine work; three weaknesses were
+left: half of the code still procedural, in the two models Part C did not
+have (the fixed-screen arcade game, the platformer on a scroller); about
+ten defaults different from msxdsl, which show when playing (this SPEC's
+example was wrong in nine places); on the ZX, Robotron at its peak is 1.3×
+over the frame and Caves is not credible.
+
+**What v0.3 changes** (one line per proposal in `CHANGES-v0.3.md`,
+validation notes, not in the repository):
+
+| Area | New |
+|---|---|
+| Fixed-screen arcade | `freeze`/`thaw` and the scene timers (§A8); `screen … keep [actors]` (§C4); `P.count` (§A7); `moves wander`, `chase … every E` with `on step` (§C8); `die quiet`, `src` in `hurt`, `every n` on collisions (§C6); `cycle` (§B1); `place each` (§C10) |
+| Platformer on a scroller | `body` and `hitbox` (§C5); `scrolls with view keep`; `checkpoints`, `respawn:`, `on over` (§C6, §C2); `font` and the HUD after `say` (§B1, §C3); `follow … max`; `rides`, `fire` for all controllers, `still while`; `moves shuttle`, `moves fall`, `on tile`; `emits` (§C9); `view.poke`/`blit` (§B5) |
+| Assets and sound | art in `txt`; banks as namespaces; `dedupe`, `reduce`; beep derived from `tone`, `beep noise`, non-blocking beep; songs that repeat, `music keep` (§B1–§B3) |
+| Tested defaults | no `cut`; `hang`; the `hurt` state; `bounce walls` on the x axis; the sign of the wave; `center` rounded down; zeros in the HUD; where the HUD is; `go` empties the pools |
+| ZX | software sprites without flicker (§B2); 50/60 Hz (§C13); the controls (§B4); the step of `Scroller cells` (L5) |
+| Ambiguities | order between files and first scene (§A1); vocabulary words and fields (§A2); enums, casts, `Color` (§A3); CSV (§A4); `deadly` at step 5b; `banner` (§A8); `waves … up\|down` (§C10); `bank` per declaration (§B9) |
+
+The new decisions are D51–D80 in LIBRARY §L25. With v0.3 The Rooms is the
+example at the top (42 lines); Robotron and Caves would go down, by
+estimate, to ~190 and ~165 lines, almost only declarations and the code
+that really belongs to the game (the grunts' stride, the moth's flight,
+the airlock).
+
+**Next steps of phase 0:**
+
+1. A third round: Robotron and Caves with v0.3 by new agents, plus a game
+   not yet seen (Castle or Ixtal).
+2. The open questions of `CHANGES-v0.3.md` (Robotron and Caves on the ZX,
+   timed waves).

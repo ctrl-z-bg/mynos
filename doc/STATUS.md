@@ -2415,3 +2415,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   modules archive's command line now comes before the firmware's
   bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
   `VERBOSE` works again on both.
+- **2026-11-28** — Zeta (bd mynos-3rsx), a game language for the MSX1,
+  MSX2 and ZX Spectrum, the successor of msxdsl inside MyNOS: SPEC and
+  LIBRARY v0.3 in packages/zeta/doc (phase 0, checked by two rounds of
+  paper rewrites of msxdsl games); zasm, its Z80 assembler
+  (packages/zeta/asm, mynos-3rsx.2): msxdsl's 42 example programs
+  assemble byte for byte as with sjasmplus (tests/zeta).

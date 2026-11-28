@@ -528,3 +528,43 @@ as openMSX runs it, frame for frame.
 **Lesson.** A flag the chip "always" sets is a guess; a game that reads
 it where it should be clear finds the guess out. And a test that passes
 on what an earlier step left behind is testing that step.
+
+## 2026-11-28 — Zeta: a game language designed on paper first, and its assembler
+
+**Goal.** The user asked for something to define a game "as easily as
+msxdsl" inside MyNOS, not a port of it: msxdsl is Python on the host, and
+MyNOS has no Python. The analysis (outside the repository, tmp/zeta/)
+found msxdsl's back end portable and its front end not: it executes the
+user's Python and works on the live objects (`eval` of constants, class
+introspection, Python text generated and parsed again).
+
+**Design, checked before code.** A dedicated language, Zeta
+(packages/zeta/doc/SPEC.md), rather than a subset of OCaml: games written
+in OCaml would have traded decorators for phantom types and separate
+operators for `u8` and `fix`. Version 0.1 was then tested by rewriting
+real msxdsl games on paper (MSX Robotron, The Rooms, Castle of Shadows,
+LANDFALL, Ruins of Ixtal, Sky Raid), each by an agent that had not seen
+the others. It came out at msxdsl's level, 3–13 % shorter: a
+transliteration. The user then set the criterion, "a lot by writing
+little", and v0.2 added a declarative game vocabulary (rules, flow, a HUD
+bound to variables, controllers, combat, waves, tiles that act). A second
+round of full rewrites against v0.2 measured The Rooms at 51 code lines
+against 156 (without art), Robotron 236 against 851, LANDFALL's Caves 231
+against 823. v0.3 closed what that round found.
+
+**The assembler.** The first code: zasm (packages/zeta/asm), the Z80 and
+the part of sjasmplus's syntax msxdsl's runtime uses. Three checks: every
+instruction through retro's disassembler and back; small sources against
+sjasmplus; and msxdsl's 42 example programs, 154,000 lines of generated
+assembly, byte for byte and symbol for symbol the same as sjasmplus. Two
+of sjasmplus's rules were found by probing it, not from its manual: an
+`equ` label opens a scope for the local labels after it, and `$` inside
+`dw a, b, $` is the address of the line, not of the word. The first
+version of zasm got the second wrong, and only the hand-written test
+caught it: no program of the corpus uses `$` after another item of a
+`dw`.
+
+**Lesson.** A language for users is cheaper to correct on paper:
+independent rewrites of real programs measure it before a line of the
+compiler exists. And a corpus, however large, tests what its programs
+happen to do; the rules found by probing need tests of their own.
