@@ -335,8 +335,10 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     while [ $i -lt 60 ] && ! grep -aq 'msx: msx' "$tmp/logemu"; do sleep 1; i=$((i + 1)); done
     sleep 1
     tools/type-keys.py "$tmp/mon-emu" '/disk/msx/emutest_msx.byte\n'
+    # (without KVM the MSX runs at some 7 frames a second: the test takes
+    # a minute alone, more on a loaded machine, mynos-at59)
     i=0
-    while [ $i -lt 120 ] && ! grep -aq 'emu-msx: all checks passed\|emu-msx: some checks FAILED\|PANIC' "$tmp/logemu"; do
+    while [ $i -lt 300 ] && ! grep -aq 'emu-msx: all checks passed\|emu-msx: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-emu" >/dev/null || true

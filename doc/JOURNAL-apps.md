@@ -479,3 +479,24 @@ now set from that ratio, which `tests/msx` checks (0.794).
 
 **Lesson.** When a number is a matter of taste (a mix's balance), take
 it from the emulator everyone checks against, and make it a test.
+
+## emu-msx: a test that took 110 of its 120 seconds
+
+**Symptom.** In the three suites run at once (next, mynos-at59), i386's
+`emu-msx` stopped after "keys: SPACE typed", without its last line;
+lane c alone was green.
+
+**Diagnosis.** Timed in lane c alone: from the test's start to its state
+check, 96 s; the whole test about 110 s, against the suite's wait of
+120. The suite's QEMU has no KVM, and the MSX in bytecode runs there at
+some 7 frames a second; the test asked for 600 frames before looking
+at the cartridge. On a loaded machine the wait ran out first.
+
+**Fix.** The C-BIOS shows the cartridge from frame 138 (measured on the
+host, with the modules of `tests/msx`), so 240 frames are enough, and
+the screen is Graphics II throughout; the wait is now 300 s, which costs
+nothing when the test is quick. In lane c alone the test now takes
+64 s.
+
+**Lesson.** A wait for a line is only as good as its margin: time the
+check on the slow path (no KVM), not on the PC it was written on.

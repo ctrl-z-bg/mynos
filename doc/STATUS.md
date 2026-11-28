@@ -2020,3 +2020,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are not lost (mynos-3j9); sh's `cat` passes standard input as bytes
   (mynos-g60h); the terminals skip OSC and other control strings
   (mynos-3i74).
+- **2026-11-28** — emu-msx in the suite (mynos-at59): 240 frames before
+  its checks instead of 600, and a wait of 300 s; 64 s in lane c, it
+  took 110 of 120 before.
