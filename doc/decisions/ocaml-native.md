@@ -198,3 +198,9 @@ the package's own list), with unix, threads and Mynos, compiled by
 in 31.7 s (the program linked in /tmp, copied to /disk in 1.7 s). The
 MSX1 (Westen House) and the MSX2 run at their 60 frames a second, where
 the package's bytecode ran under 10.
+
+**Num, native** (2026-11-28): `third_party/num` builds `nums.cmxa` where
+there is a cross ocamlopt, and its C stubs (`nat_stubs.c`, `bng.c`, the
+portable digits on arm64, as for ocamlrun) are in `libmynosrt.a`;
+`tools/ocamlopt-mynos.sh` finds both. 1000! and rationals checked in
+MyNOS on AArch64. (nettools, ssh over Num, can then be built native.)
