@@ -23,8 +23,8 @@
 #include <sys/stat.h>
 
 /* the sockets' descriptors: after the files' (fileio.c: FD_BASE 20,
-   FD_MAX 64) */
-#define SOCK_FD_BASE 84
+   FD_MAX 256) */
+#define SOCK_FD_BASE 276
 #define SOCK_FD_MAX  32
 
 struct mynos_sock_ops {

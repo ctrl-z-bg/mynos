@@ -2402,3 +2402,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   linked against 1.0.1's primitives): bench 1.1, manual 1.4, msx 2.2;
   their first builds needed caml_mynos_machine, which 1.0.1's runtime
   lacks.
+- **2026-11-28** — libmynos: getrlimit (RLIMIT_NOFILE: its own limit),
+  256 descriptors instead of 64, the last 3 kept for redirected 0-2 (GNU
+  ld kept its inputs open and ran out, its error lost with them:
+  mynos-ejb8; camlboy then compiled native on the Pi 400).

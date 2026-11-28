@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <poll.h>
+#include <sys/resource.h>
 
 static int failures = 0;
 
@@ -64,6 +65,17 @@ int main(void)
   errno = 0;
   check("a missing file: NULL and ENOENT",
         fopen("/tmp/no-such-file", "r") == NULL && errno == ENOENT);
+  /* descriptors: getrlimit says how many (GNU ld keeps an eighth of
+     them open, mynos-ejb8), and more than the old 64 open at once */
+  {
+    struct rlimit rl;
+    int fds[100], n = 0, i;
+    check("getrlimit(RLIMIT_NOFILE): 253",
+          getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur == 253);
+    while (n < 100 && (fds[n] = open("/tmp/stdio.txt", O_RDONLY)) >= 0) n++;
+    check("100 files open at once", n == 100);
+    for (i = 0; i < n; i++) close(fds[i]);
+  }
 
   /* isatty follows the shell's redirections: 1 on the console, 0 in a
      file */
