@@ -23,8 +23,10 @@ SUB-ROM in 3-0 and the RAM in 3-2, as openMSX's C-BIOS MSX2. The
 picture is 512 columns wide: the window shows it at once, not doubled.
 
 Both: cartridges of up to 64 KB, and MegaROMs (Konami, Konami SCC
-without its sound, ASCII 8 and 16 KB), their kind guessed from their
-code. The VDP draws each line as the beam reaches it, so split screens
+with its sound, ASCII 8 and 16 KB), their kind guessed from their code.
+The SCC, the sound chip of Konami's Nemesis 2 and 3, Salamander, Space
+Manbow or King's Valley 2, plays its five waveform channels beside the
+PSG, as loud against it as openMSX makes them. The VDP draws each line as the beam reaches it, so split screens
 (a register changed in the middle of a frame) show as they would.
 
 **The game that comes with it** (in `/disk/pkg/msx/games`): `westen`,
@@ -70,8 +72,9 @@ breakpoints and watchpoints; keys typed; cartridges loaded, states saved
 (`.state`, MyNOS's own). `msx --headless [CARTRIDGE]`: the machine and
 its service without a window.
 
-Not emulated: the MSX2+ and turbo R, the cassette, disks, the SCC's and
-MSX-MUSIC's sound, the key click. Of the V9938: the command engine's
+Not emulated: the MSX2+ and turbo R, the cassette, disks, the SCC+
+(the Sound Cartridge's SCC-I), MSX-MUSIC's and MSX-AUDIO's sound, the
+key click. Of the V9938: the command engine's
 speed (a command is done at once), interlace, the display's adjustment
 (register 18), the mouse and the light pen, Graphics 6 and 7's
 interleaving of the VRAM (shown only when one mode reads what another

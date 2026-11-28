@@ -227,7 +227,7 @@ All services are linked statically against `libmynos` and placed at
   `scheme` (OCS, R5RS, `third_party/ocs`), `camlboy` (CAMLBOY, a Game
   Boy emulator in OCaml, `third_party/camlboy`: 60 frames a second under
   KVM; it comes with Tobu Tobu Girl), `zxspectrum` (MyNOS's ZX Spectrum
-  48K, with GLAZX and Snake), `msx` (MyNOS's MSX1, C-BIOS, with Westen
+  48K, with GLAZX and Snake), `msx` (MyNOS's MSX1 and MSX2, Konami's SCC, C-BIOS, with Westen
   House), `bench` (how fast MyNOS is, a score; a tool for the agent),
   `nettools` (`ssh`, `scp`, `sshd` with SFTP, `ssh-keygen` in OCaml, OpenSSH's peers:
   curve25519, Ed25519, ChaCha20-Poly1305; `nc`, `dig`, `sntp`, `whois`,
@@ -2004,3 +2004,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   from OpenSSH servers (tried against OpenSSH's sftp-server).
 - **2026-11-28** — Published to mynos-packages (cb6e79d): nettools 1.0,
   built from f25beb3.
+- **2026-11-28** — msx 2.1 (mynos-0sc8; not published): Konami's SCC,
+  the five waveform channels of Konami SCC MegaROMs, mixed with the PSG
+  as loud as openMSX makes it (its recordings of two test MegaROMs);
+  a state of version 2 keeps it.

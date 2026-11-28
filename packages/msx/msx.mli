@@ -76,7 +76,8 @@ val screen_text : t -> string
 
 val set_audio : t -> bool -> unit
 val audio_samples : t -> string
-(** The PSG's sound, as the Spectrum's beeper's. *)
+(** The PSG's sound, as the Spectrum's beeper's, and a Konami SCC
+    cartridge's added to it ({!Scc}). *)
 
 (** {2 Files} *)
 

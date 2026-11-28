@@ -446,3 +446,36 @@ out in 2: MyNOS's disk writes are the slow part, mynos-ro7).
 
 **Lesson.** "scp" names two protocols now; the one to speak is the one
 clients send by default.
+
+## 2026-11-28 — The MSX's SCC, with openMSX as the ear
+
+**Goal.** Konami's SCC (mynos-0sc8): its MegaROMs' banks worked, their
+music did not (Nemesis 2 and 3, Salamander, Space Manbow play it on the
+SCC; only the PSG's part was heard).
+
+**Design.** `scc.ml`, beside the PSG and made the same way: a frame's
+writes kept with their T-states, the samples made at the frame's end.
+A channel steps through its 32 samples every f + 1 CPU clocks, so each
+sample's value is the channel's exact mean over its 162 clocks (no
+ticks to count, unlike the PSG); the five, weighted by their volumes,
+are added to the PSG's samples. The registers answer at 0x9800-0x9FFF
+while the bank at 0x8000 is 0x3F; the machine reads memory through a
+table of 8 KB blocks, so that block becomes an image (the ROM's bank,
+then the SCC's 2 KB, updated when a waveform is written): the bus's
+reads stay a lookup.
+
+**The first numbers were half.** The test measured 560 Hz for a tone
+of 1118.6: it asked for 735 samples a frame, a frame of 1/30 s at
+22050 Hz; a frame is 1/60 s, 368 samples. The test's error, not the
+chip's.
+
+**How loud.** Nothing in the chip's documentation says how loud an
+SCC channel is against the PSG. openMSX knows: two made-up MegaROMs
+(the same square on the SCC's channel 1; a tone on the PSG's channel A,
+both at full volume), recorded by openMSX headless (`record start
+-audioonly`), measured on the host: 1119 Hz (so f + 1, as written), and
+the SCC's RMS 0.795 of the PSG's. Ours was 0.96, too loud; the scale is
+now set from that ratio, which `tests/msx` checks (0.794).
+
+**Lesson.** When a number is a matter of taste (a mix's balance), take
+it from the emulator everyone checks against, and make it a test.

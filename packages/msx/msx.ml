@@ -46,6 +46,8 @@ type t = {
   mutable port_c : int;
   vdp : Vdp.t;
   psg : Ay8910.t;
+  scc : Scc.t;                          (* a Konami SCC cartridge's *)
+  scc_block : Bytes.t;                  (* 0x8000-0x9FFF while the SCC is there: the bank, the SCC's 2 KB *)
   rtc : Rtc.t;
   z : Z80.t;
   mutable direct : Z80.bus;
@@ -63,6 +65,13 @@ type t = {
 
 let segments = 32                       (* the MSX2's 512 KB, 16 KB a segment *)
 
+(* the SCC answers at 0x9800-0x9FFF: a Konami SCC cartridge whose bank at
+   0x8000 is 0x3F *)
+let scc_on t =
+  match t.cart with
+  | Some c -> Cartridge.kind c = Cartridge.Konami_scc && Cartridge.bank c 2 land 0x3F = 0x3F
+  | None -> false
+
 (* each 8 KB block: what it reads and where, what a write does there *)
 let remap t =
   for i = 0 to 7 do
@@ -76,6 +85,12 @@ let remap t =
         else t.empty, 0, 0
       | 1 ->
         (match t.cart with
+         | Some c when i = 4 && scc_on t ->
+           (match Cartridge.block c i with
+            | Some (b, o) -> Bytes.blit b o t.scc_block 0 0x1800
+            | None -> Bytes.fill t.scc_block 0 0x1800 '\xFF');
+           Bytes.blit (Scc.image t.scc) 0 t.scc_block 0x1800 0x800;
+           t.scc_block, 0, 2
          | Some c ->
            (match Cartridge.block c i with
             | Some (b, o) -> b, o, 2
@@ -107,6 +122,9 @@ let make_bus t =
       if a = 0xFFFF && at_ffff t then begin t.sslot <- v; remap t end
       else Bytes.unsafe_set (Array.unsafe_get t.rbuf i) (Array.unsafe_get t.roff i + (a land 0x1FFF))
           (Char.unsafe_chr v)
+    | 2 when i = 4 && a >= 0x9800 && scc_on t ->
+      Scc.write t.scc ~tstate:t.ft (a - 0x9800) v;
+      if a land 0xFF < 0x80 then Bytes.blit (Scc.image t.scc) 0 t.scc_block 0x1800 0x800
     | 2 -> (match t.cart with Some c -> if Cartridge.write c a v then remap t | None -> ())
     | _ -> if a = 0xFFFF && at_ffff t then begin t.sslot <- v; remap t end in
   let input port =
@@ -169,13 +187,14 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
             empty = Bytes.make 0x2000 '\xFF'; cart = None; cart_name = ""; cart_digest = "";
             rbuf = Array.make 8 (Bytes.create 0); roff = Array.make 8 0; wmode = Array.make 8 0;
             pslot = 0; sslot = 0; mapper = [| 3; 2; 1; 0 |]; port_c = 0;
-            vdp = Vdp.create ~v9938:msx2 (); psg; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
+            vdp = Vdp.create ~v9938:msx2 (); psg; scc = Scc.create (); scc_block = Bytes.make 0x2000 '\xFF'; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
             direct = dummy_bus; kb = Msx_keys.create (); kq = Msx_keys.create ();
             keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; line = 0; line_at = 0;
             frame = 0; watch_hit = -1 } in
   t.direct <- make_bus t;
   Z80.set_bus t.z t.direct;
   Vdp.set_clock t.vdp (fun () -> if t.line = 0 then 0 else t.ft - (t.line - 1) * line_t);
+  Scc.reset t.scc;
   remap t;
   Ay8910.reset psg;
   Rtc.reset t.rtc;
@@ -186,6 +205,7 @@ let reset t =
   t.pslot <- 0; t.sslot <- 0; t.port_c <- 0;
   Array.blit [| 3; 2; 1; 0 |] 0 t.mapper 0 4;
   Option.iter Cartridge.reset t.cart;
+  Scc.reset t.scc;
   remap t;
   Vdp.reset t.vdp;
   Ay8910.reset t.psg;
@@ -339,8 +359,25 @@ let screen_text t =
   done;
   Buffer.contents b
 
-let set_audio t on = Ay8910.set_on t.psg on
-let audio_samples t = Ay8910.samples t.psg ~frame_tstates:frame_t
+let set_audio t on = Ay8910.set_on t.psg on; Scc.set_on t.scc on
+
+(* the PSG's samples, and the SCC's added to them when it plays *)
+let audio_samples t =
+  let p = Ay8910.samples t.psg ~frame_tstates:frame_t in
+  let n = String.length p / 4 in
+  if n = 0 || not (Scc.active t.scc) then p
+  else begin
+    let scc = Scc.render t.scc ~frame_tstates:frame_t n in
+    let b = Bytes.of_string p in
+    for k = 0 to n - 1 do
+      for ch = 0 to 1 do
+        let i = 4 * k + 2 * ch in
+        let v = Bytes.get_int16_le b i + scc.(k) in
+        Bytes.set_int16_le b i (max (-32768) (min 32767 v))
+      done
+    done;
+    Bytes.unsafe_to_string b
+  end
 
 (* ---- files ---- *)
 
@@ -353,10 +390,12 @@ let ext f = String.lowercase_ascii (Filename.extension f)
 (* a state: a line naming it (the MSX1's or the MSX2's), then the
    cartridge's digest (16 bytes, or zeros), the CPU's registers (2 bytes
    each, [regs]' order), T-states into the frame (4), port A, port C,
-   the PSG's latch and registers (17), the banks (4), on the MSX2 slot 3's
-   secondary slots (1), the mapper's segments (4) and the clock
+   the PSG's latch and registers (17), the banks (4), the SCC's state
+   ([Scc.state_size]; not in a state of version 1, read too), on the MSX2
+   slot 3's secondary slots (1), the mapper's segments (4) and the clock
    ([Rtc.state_size]), the RAM, the VDP's state *)
-let magic t = if t.msx2 then "MyNOS MSX2 state 1\n" else "MyNOS MSX1 state 1\n"
+let magic_v t v = Printf.sprintf "MyNOS MSX%d state %d\n" (if t.msx2 then 2 else 1) v
+let magic t = magic_v t 2
 let regs = Z80.[ AF; BC; DE; HL; AF'; BC'; DE'; HL'; IX; IY; SP; PC; I; R; IM; IFF1; IFF2; MEMPTR ]
 
 let save_state t file =
@@ -371,6 +410,7 @@ let save_state t file =
   byte t.pslot; byte t.port_c; byte 0;
   Array.iter byte (Ay8910.registers t.psg);
   Array.iter byte (match t.cart with Some c -> Cartridge.banks c | None -> [| 0; 0; 0; 0 |]);
+  Buffer.add_string b (Scc.save t.scc);
   if t.msx2 then begin
     byte t.sslot; Array.iter byte t.mapper;
     Buffer.add_string b (Rtc.save t.rtc)
@@ -381,11 +421,13 @@ let save_state t file =
   Fun.protect ~finally:(fun () -> close_out oc) (fun () -> Buffer.output_buffer oc b)
 
 let load_state t s =
-  let magic = magic t in
+  let v1 = String.length s >= 19 && String.sub s 0 19 = magic_v t 1 in
+  let magic = if v1 then magic_v t 1 else magic t in
   let m = String.length magic in
   let regs_at = m + 16 in
   let after_regs = regs_at + 2 * List.length regs in
-  let extra_at = after_regs + 4 + 2 + 1 + 16 + 4 in
+  let scc_at = after_regs + 4 + 2 + 1 + 16 + 4 in
+  let extra_at = scc_at + (if v1 then 0 else Scc.state_size) in
   let ram_at = extra_at + (if t.msx2 then 1 + 4 + Rtc.state_size else 0) in
   let ram_size = Bytes.length t.ram in
   if String.length s <> ram_at + ram_size + Vdp.state_size t.vdp || String.sub s 0 m <> magic then
@@ -404,6 +446,7 @@ let load_state t s =
   (match t.cart with
    | Some c -> Cartridge.set_banks c (Array.init 4 (fun i -> Char.code s.[after_regs + 23 + i]))
    | None -> ());
+  if v1 then Scc.reset t.scc else Scc.restore t.scc (String.sub s scc_at Scc.state_size);
   if t.msx2 then begin
     t.sslot <- Char.code s.[extra_at];
     for i = 0 to 3 do t.mapper.(i) <- Char.code s.[extra_at + 1 + i] done;

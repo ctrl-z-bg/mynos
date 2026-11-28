@@ -84,6 +84,11 @@ let () =
   let hz = float !cross /. (float n /. 22050.) in
   ok (Printf.sprintf "psg: 120 frames, %d samples, %.1f Hz (440.4)" n hz)
     (abs (n - 44156) < 3 && abs_float (hz -. 440.4) < 2.);
+  let rms a =
+    let n = float (Array.length a) in
+    let m = Array.fold_left (fun s x -> s +. float x) 0. a /. n in
+    sqrt (Array.fold_left (fun s x -> s +. (float x -. m) ** 2.) 0. a /. n) in
+  let psg_rms = rms (Array.init n sample) in
   (* C-BIOS without a cartridge *)
   let bios = read (Filename.concat dir "third_party/cbios/cbios_main_msx1.rom")
   and logo = read (Filename.concat dir "third_party/cbios/cbios_logo_msx1.rom") in
@@ -91,6 +96,77 @@ let () =
   for _ = 1 to 300 do ignore (Msx.run_fast m) done;
   ok "c-bios, no cartridge: \"No cartridge found.\" on the screen"
     (contains (Msx.screen_text m) "No cartridge found.");
+  (* the SCC: a square waveform on channel 1, f = 99: a tone of
+     3579545 / (32 x 100) = 1118.6 Hz; channel 5 plays channel 4's *)
+  let pitch samples =
+    let n = Array.length samples in
+    let cross = ref 0 in
+    for i = 1 to n - 1 do if samples.(i - 1) < 0 && samples.(i) >= 0 then incr cross done;
+    float !cross /. (float n /. 22050.) in
+  let tone ch wave_at =
+    let sc = Scc.create () in
+    Scc.reset sc; Scc.set_on sc true;
+    let w o v = Scc.write sc ~tstate:0 o v in
+    for i = 0 to 31 do w (wave_at + i) (if i < 16 then 127 else 128) done;
+    w (0x80 + 2 * ch) 99; w (0x81 + 2 * ch) 0; w (0x8A + ch) 15; w 0x8F (1 lsl ch);
+    let all = Array.concat (List.init 60 (fun _ -> Scc.render sc ~frame_tstates:59736 368)) in
+    pitch all, Array.fold_left (fun a x -> max a (abs x)) 0 all in
+  let hz, peak = tone 0 0 in
+  ok (Printf.sprintf "scc: channel 1, %.1f Hz (1118.6), peak %d" hz peak)
+    (abs_float (hz -. 1118.6) < 3. && peak > 3000 && peak < 6000);
+  (* as loud as openMSX makes it: the same square at full volume, 0.795
+     of the PSG's (RMS; openMSX 18's recordings of the same programs) *)
+  let sq = let sc = Scc.create () in
+    Scc.reset sc; Scc.set_on sc true;
+    let w o v = Scc.write sc ~tstate:0 o v in
+    for i = 0 to 31 do w i (if i < 16 then 127 else 128) done;
+    w 0x80 99; w 0x81 0; w 0x8A 15; w 0x8F 1;
+    Array.concat (List.init 60 (fun _ -> Scc.render sc ~frame_tstates:59736 368)) in
+  let ratio = rms sq /. psg_rms in
+  ok (Printf.sprintf "scc: as loud against the PSG as in openMSX, %.3f (0.795)" ratio)
+    (abs_float (ratio -. 0.795) < 0.03);
+  let hz5, _ = tone 4 0x60 in
+  ok (Printf.sprintf "scc: channel 5 with channel 4's waveform, %.1f Hz" hz5) (abs_float (hz5 -. 1118.6) < 3.);
+  let sc = Scc.create () in
+  Scc.reset sc;
+  Scc.write sc ~tstate:0 0x105 0x42;                       (* a mirror of 0x05 *)
+  ok "scc: a waveform read back, at its mirrors" (Scc.read sc 0x05 = 0x42 && Scc.read sc 0x705 = 0x42
+                                                  && Scc.read sc 0x88 = 0xFF);
+  (* the SCC in the machine: a Konami SCC MegaROM whose code puts slot 1
+     at 0x8000 and its bank 0x3F there, then waits; the SCC's registers
+     written and read through the bus *)
+  let rom = Bytes.make (16 * 0x2000) '\000' in
+  Bytes.blit_string "AB\x10\x40" 0 rom 0 4;
+  Bytes.blit_string ("\xF3\xDB\xA8\xE6\xCF\xF6\x10\xD3\xA8"      (* DI; IN A,(A8); slot 1 at page 2 *)
+                     ^ "\x3E\x3F\x32\x00\x90"                     (* LD A,3F; LD (9000),A *)
+                     ^ "\x18\xFE") 0 rom 0x10 16;                   (* JR $ *)
+  Bytes.blit_string "\x32\x00\x50\x32\x00\x70\x32\x00\xB0" 0 rom 0x30 9;  (* Konami SCC's writes, for the guess *)
+  for i = 1 to 15 do Bytes.set rom (i * 0x2000) (Char.chr i) done;
+  let romf = Filename.concat (Sys.getcwd ()) "scc.rom" in
+  Out_channel.with_open_bin romf (fun oc -> Out_channel.output_bytes oc rom);
+  let m = Msx.create ~bios ~logo () in
+  let what = Msx.load m romf in
+  ok ("scc cartridge: " ^ what) (what = "cartridge scc.rom, MegaROM Konami SCC, 128 KB");
+  for _ = 1 to 600 do ignore (Msx.run_fast m) done;
+  let pk a v = Msx.poke m Emu_proto.Cpu a v and pe a = Msx.peek m Emu_proto.Cpu a in
+  ok "scc cartridge: bank 0x3F (15 of 16) at 0x8000" (pe 0x8000 = 15);
+  pk 0x9813 0x55;
+  ok "scc cartridge: a waveform written at 0x9813, read there and at 0x9F13" (pe 0x9813 = 0x55 && pe 0x9F13 = 0x55);
+  Msx.set_audio m true;
+  for i = 0 to 31 do pk (0x9800 + i) (if i < 16 then 127 else 128) done;
+  pk 0x9880 99; pk 0x9881 0; pk 0x988A 15; pk 0x988F 1;
+  let b = Buffer.create 200000 in
+  for _ = 1 to 60 do ignore (Msx.run_fast m); Buffer.add_string b (Msx.audio_samples m) done;
+  let s = Buffer.contents b in
+  let sm = Array.init (String.length s / 4) (fun i ->
+      let x = Char.code s.[4 * i] lor (Char.code s.[4 * i + 1] lsl 8) in if x >= 32768 then x - 65536 else x) in
+  let hz = pitch sm in
+  ok (Printf.sprintf "scc cartridge: its tone in the machine's sound, %.1f Hz" hz) (abs_float (hz -. 1118.6) < 3.);
+  let st = Filename.concat (Sys.getcwd ()) "scc.state" in
+  Msx.save_state m st;
+  pk 0x9813 0x11;
+  ignore (Msx.load m st);
+  ok "scc cartridge: a state keeps the waveforms" (pe 0x9813 = 128);
   (* Westen House *)
   let m = Msx.create ~bios ~logo () in
   let what = Msx.load m (Filename.concat dir "third_party/westen/westen.rom") in

@@ -107,5 +107,6 @@ let write t a v =
     else if a >= 0x7000 && a < 0x7800 then (let x = set t 2 (2 * v) in let y = set t 3 (2 * v + 1) in x || y)
     else false
 
+let bank t r = t.banks.(r)
 let banks t = Array.copy t.banks
 let set_banks t b = Array.blit b 0 t.banks 0 4

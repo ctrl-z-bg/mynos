@@ -309,8 +309,8 @@ cartridge). Results: C-BIOS and the game run at once; about 210 frames
 a second under KVM, 600 in bytecode on the host without the picture, 7
 without KVM; emu/1's test in the suite (lane c) and `tests/msx/run.sh`
 on the host (the VDP's ports, the mappers on made-up MegaROMs, the PSG's
-pitch, C-BIOS's message, a state). Not done: the SCC's sound, the
-cassette, disks.
+pitch, C-BIOS's message, a state). Not done then: the SCC's sound (14),
+the cassette, disks.
 
 ### 13. The MSX2 (2026-11-27)
 
@@ -343,6 +343,23 @@ MSX2 and Robotron run; 164 frames a second under KVM (the MSX1 212);
 host tests of the palette, HMMV, LMMV, HMMC, the line interrupt, C-BIOS
 and Robotron. Not done: the commands' speed, interlace, register 18,
 the VRAM's interleaving in SCREEN 7 and 8, the MSX2+.
+
+### 14. The SCC (2026-11-28)
+
+`msx` 2.1 (mynos-0sc8): Konami's SCC, the sound chip of Konami SCC
+MegaROMs, whose banks were already emulated. `scc.ml`: five channels,
+each a waveform of 32 signed samples stepped every f + 1 clocks of the
+CPU's (channels 4 and 5 share one), a volume of 16 levels; its registers
+at 0x9800 while the bank at 0x8000 is 0x3F. As the PSG, a frame's writes
+kept with their T-states and the samples made at the frame's end, each a
+channel's exact mean over the sample's time; added to the PSG's. Reads
+there go through an image of the 8 KB block (the bank, then the SCC's 2
+KB), so the bus's reads stay a lookup. A state of version 2 keeps the
+SCC (version 1 is read too). Checked with openMSX: two made-up MegaROMs
+(the same square on the SCC, a tone on the PSG) recorded by openMSX give
+the pitch (f + 1: 1119 Hz for f = 99) and the loudness against the PSG
+(0.795 in RMS), which `tests/msx` checks. Not done: the SCC+ (SCC-I),
+the deformation register.
 
 ## Not now
 
