@@ -222,7 +222,10 @@ Found in M5:
 - [ ] The host's renderer: protocol-relative picture URLs (`//host/...`) not downloaded
 - [ ] `defer` and `async` as such, `type=module`, `document.write` while parsing
 - [ ] Layout again after the DOM changes (only what changed): a layout of Repubblica costs 1-1.5 s, and the window waits for it
-- [ ] The page's own scripts block showing it (Repubblica: 2.4-2.9 s of them, fetched ahead now): what is parsed shown before them, as browsers do
+- [x] A page shown before its scripts: once parsed and styled and the head's parser-blocking scripts have run (in browsers nothing is painted before those), then the rest run, each holding the tree (the window paints meanwhile), then laid out again; async ones after the showing (theirs is any time). Repubblica shown at 2.7-3.8 s (5.8 s before; its head's scripts take 0.1 s), its pictures fetched from then; the rest later than before (the scripts share the processor with the pictures; two layouts)
+- [x] Tabs: a strip above the bar (each its title, its x; +), Ctrl-T (a new one, its address to type), Ctrl-W; each its own page, history and scroll; loads land in their tab (a background one too); `target=_blank` links and `window.open` open one (`window.open` only within 5 s of the user's click, which it uses up: the popups' blocker, the HTML Standard's transient activation; null when refused)
+- [x] The address bar: `Gui.text_field` (MyNOS's, every program's) with a selection: dragging, a double click (a word), a triple click (all), Shift with the arrows, Home, End; typing, Backspace, Delete, Ctrl-X/C/V on it; `select_on_focus` (the address bar: the first click selects all of it)
+- [ ] Tabs: switching by keys (Ctrl-Tab, Ctrl-PageUp/Down: their keys to tell apart in displayd), a middle click opening a link in one, dragging them; background tabs' timers not slowed
 - [x] Repubblica's lazy sections (`lazy-html`, an IntersectionObserver with a 500 px bottom margin, then XHR): loaded when the reader scrolls near them, at 28 400 px (Chrome: 29 000)
 - [x] A debugging hook: with ARIADNE_DEBUG, /disk/ariadne-probe.js runs before the page's scripts (pages may replace `console.log`: a probe keeps its own)
 

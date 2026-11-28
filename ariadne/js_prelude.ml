@@ -1038,6 +1038,15 @@ let source = {js|
     }
   }
   g.MessageChannel = MessageChannel; g.MessagePort = MessagePort;
+  // window.open: a tab, if the user just clicked (else null: blocked, as
+  // browsers' popup blockers); _self, _top, _parent: this page goes there
+  g.open = function (url, target) {
+    const t = target === undefined ? "_blank" : String(target).toLowerCase();
+    const u = new URL(url === undefined || url === "" ? "about:blank" : String(url),
+                      (g.document && g.document.baseURI) || g.location.href).href;
+    if (t === "_self" || t === "_top" || t === "_parent") { g.location.assign(u); return g; }
+    return D("open", u)[0] === "1" ? windowProxy("opened") : null;
+  };
   // posted to this window itself: a message event, soon
   g.postMessage = function (data, targetOrigin) {
     const e = new MessageEvent("message", { data, origin: g.location.origin, source: g });

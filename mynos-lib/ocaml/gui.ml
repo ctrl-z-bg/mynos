@@ -8,6 +8,8 @@ type ui = {
   mutable buttons : int;
   mutable clicked : bool;
   mutable press : int * int;
+  mutable presses : int;
+  mutable clicks : int;
   mutable keys : string list;
   mutable focused : bool;
   mutable tick : bool;
@@ -260,7 +262,12 @@ let button ?(h = 26) ui x y w text =
 (* each field's cursor (a byte offset in its text), its first character
    shown, and the text it gave last: a text the program changed (cleared
    after Enter, a line recalled) puts the cursor at its end *)
-let field_state : (int, int * int * string) Hashtbl.t = Hashtbl.create 8
+(* each text field's state: its cursor, the other end of its selection,
+   the first character shown, the value as last drawn, the last press it
+   took, and whether a drag is selecting *)
+type field = { mutable cur : int; mutable anchor : int option; mutable first : int; mutable last : string;
+               mutable press_seen : int; mutable drag : bool }
+let field_state : (int, field) Hashtbl.t = Hashtbl.create 8
 
 let utf8_prev s i =
   let i = ref (i - 1) in
@@ -282,64 +289,128 @@ let utf8_offset s k =
   while !c < k && !i < String.length s do i := utf8_next s !i; incr c done;
   !i
 
-let text_field ui id x y w value =
+(* a word's characters, for a double-click: letters, digits, _ and any
+   non-ASCII character (as browsers: dots and slashes end a word) *)
+let word_char c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || Char.code c >= 0x80
+
+let text_field ?(select_on_focus = false) ui id x y w value =
   let h = 22 in
-  if ui.mx >= x && ui.my >= y && ui.mx < x + w && ui.my < y + h && not (blocked ()) then
-    ui.pointer <- Display.Text;
+  let inside (px, py) = px >= x && py >= y && px < x + w && py < y + h in
+  if inside (ui.mx, ui.my) && not (blocked ()) then ui.pointer <- Display.Text;
   let room = max 1 ((w - 12) / Gfx.char_w) in
-  let cur, first =
-    match Hashtbl.find_opt field_state id with
-    | Some (c, f, last) when last = value -> (ref (min c (String.length value)), f)
-    | Some (_, f, _) -> (ref (String.length value), f)
-    | None -> (ref (String.length value), 0) in
-  if ui.clicked && not (blocked ())
-     && (let px, py = ui.press in px >= x && py >= y && px < x + w && py < y + h)
-  then begin
-    ui.field <- id;
-    (* the cursor where the click was *)
-    let px, _ = ui.press in
-    cur := utf8_offset value (first + max 0 ((px - x - 6 + Gfx.char_w / 2) / Gfx.char_w))
+  let f = match Hashtbl.find_opt field_state id with
+    | Some f ->
+      (* a value the program changed: the cursor at its end *)
+      if f.last <> value then (f.cur <- String.length value; f.anchor <- None; f.drag <- false);
+      f
+    | None ->
+      let f = { cur = String.length value; anchor = None; first = 0; last = value; press_seen = ui.presses; drag = false } in
+      Hashtbl.replace field_state id f; f in
+  (* the byte offset under a pixel of the field *)
+  let at_x v px = utf8_offset v (f.first + max 0 ((px - x - 6 + Gfx.char_w / 2) / Gfx.char_w)) in
+  (* a press in it: the keys are its; the cursor there (a drag selects);
+     two presses select a word, three all of it; the first press in a
+     field that selects on focus (an address) selects all of it *)
+  if ui.buttons land 1 <> 0 && ui.presses <> f.press_seen && not (blocked ()) then begin
+    f.press_seen <- ui.presses;
+    if inside ui.press then begin
+      let was = ui.field = id in
+      ui.field <- id;
+      let p = at_x value (fst ui.press) in
+      let n = String.length value in
+      if select_on_focus && not was then (f.anchor <- Some 0; f.cur <- n; f.drag <- false)
+      else match ui.clicks with
+        | 1 -> f.cur <- p; f.anchor <- Some p; f.drag <- true
+        | 2 ->
+          let a = ref p and b = ref p in
+          if p < n && word_char value.[p] || p > 0 && word_char value.[p - 1] then begin
+            while !a > 0 && word_char value.[!a - 1] do decr a done;
+            while !b < n && word_char value.[!b] do incr b done
+          end else b := (if p < n then utf8_next value p else p);
+          f.anchor <- Some !a; f.cur <- !b; f.drag <- false
+        | _ -> f.anchor <- Some 0; f.cur <- n; f.drag <- false
+    end
+  end;
+  if f.drag then begin
+    if ui.buttons land 1 <> 0 then f.cur <- at_x value ui.mx
+    else f.drag <- false
   end;
   let focused = ui.field = id in
+  let cur = ref (min f.cur (String.length value)) in
+  let anchor = ref (match f.anchor with Some a -> Some (min a (String.length value)) | None -> None) in
+  let selection () = match !anchor with
+    | Some a when a <> !cur -> Some (min a !cur, max a !cur)
+    | _ -> None in
   let value =
     if not focused || blocked () then value
     else List.fold_left (fun v k ->
         let n = String.length v and c = !cur in
-        let insert t = cur := c + String.length t; String.sub v 0 c ^ t ^ String.sub v c (n - c) in
+        (* the selection gone; the text without it *)
+        let cut () = match selection () with
+          | Some (a, b) -> cur := a; anchor := None; Some (String.sub v 0 a ^ String.sub v b (n - b))
+          | None -> anchor := None; None in
+        let insert t =
+          let v = Option.value (cut ()) ~default:v in
+          let c = !cur and n = String.length v in
+          cur := c + String.length t; String.sub v 0 c ^ t ^ String.sub v c (n - c) in
+        (* a move: with Shift, the selection follows it *)
+        let move ~shift target = (if shift then (if !anchor = None then anchor := Some c) else anchor := None); cur := target; v in
         match k with
-        | "\127" | "\b" ->               (* Backspace: the character before *)
-          if c = 0 then v
-          else (let p = utf8_prev v c in cur := p; String.sub v 0 p ^ String.sub v c (n - c))
-        | "\027[3~" ->                    (* Delete: the character after *)
-          if c >= n then v else (let q = utf8_next v c in String.sub v 0 c ^ String.sub v q (n - q))
-        | "\027[D" -> cur := (if c = 0 then 0 else utf8_prev v c); v
-        | "\027[C" -> cur := utf8_next v c; v
-        | "\027[H" | "\001" -> cur := 0; v              (* Home, Ctrl-A *)
-        | "\027[F" | "\005" -> cur := n; v              (* End, Ctrl-E *)
-        (* the clipboard (the system's): Ctrl-V pastes its first line at
-           the cursor, Ctrl-C copies the field, Ctrl-X cuts it *)
+        | "\127" | "\b" ->               (* Backspace: the selection, or the character before *)
+          (match cut () with
+           | Some v' -> v'
+           | None -> if c = 0 then v else (let p = utf8_prev v c in cur := p; String.sub v 0 p ^ String.sub v c (n - c)))
+        | "\027[3~" ->                    (* Delete: the selection, or the character after *)
+          (match cut () with
+           | Some v' -> v'
+           | None -> if c >= n then v else (let q = utf8_next v c in String.sub v 0 c ^ String.sub v q (n - q)))
+        | "\027[D" -> (match selection () with Some (a, _) -> anchor := None; cur := a; v
+                                             | None -> move ~shift:false (if c = 0 then 0 else utf8_prev v c))
+        | "\027[C" -> (match selection () with Some (_, b) -> anchor := None; cur := b; v
+                                             | None -> move ~shift:false (utf8_next v c))
+        | "\027[1;2D" -> move ~shift:true (if c = 0 then 0 else utf8_prev v c)
+        | "\027[1;2C" -> move ~shift:true (utf8_next v c)
+        | "\027[H" | "\001" -> move ~shift:false 0                (* Home, Ctrl-A *)
+        | "\027[F" | "\005" -> move ~shift:false n                (* End, Ctrl-E *)
+        | "\027[1;2H" -> move ~shift:true 0
+        | "\027[1;2F" -> move ~shift:true n
+        (* the clipboard (the system's): Ctrl-V pastes its first line over
+           the selection; Ctrl-C copies the selection (else the field),
+           Ctrl-X cuts it (else the field) *)
         | "\022" ->
           (match String.split_on_char '\n' (Clipboard.get ()) with l :: _ -> insert l | [] -> v)
-        | "\003" -> Clipboard.set v; v
-        | "\021" -> cur := 0; ""                        (* Ctrl-U: all of it gone *)
-        | "\024" -> Clipboard.set v; cur := 0; ""
+        | "\003" -> (match selection () with
+            | Some (a, b) -> Clipboard.set (String.sub v a (b - a))
+            | None -> Clipboard.set v); v
+        | "\024" -> (match selection () with
+            | Some (a, b) -> Clipboard.set (String.sub v a (b - a)); Option.value (cut ()) ~default:v
+            | None -> Clipboard.set v; cur := 0; anchor := None; "")
+        | "\021" -> cur := 0; anchor := None; ""                (* Ctrl-U: all of it gone *)
         | k when String.length k > 0 && (k.[0] = '\027' || k.[0] < ' ') -> v
         | k -> insert k) value ui.keys in
   let cur = min !cur (String.length value) in
+  let anchor = match !anchor with Some a -> Some (min a (String.length value)) | None -> None in
   (* the first character shown: the cursor in view, the field full *)
   let at = Gfx.cells (String.sub value 0 cur) and total = Gfx.cells value in
-  let first = ref first in
+  let first = ref f.first in
   if at < !first then first := at;
   if at > !first + room - 1 then first := at - room + 1;
   if total - !first < room - 1 then first := total - room + 1;
   let first = max 0 !first in
-  Hashtbl.replace field_state id (cur, first, value);
+  f.cur <- cur; f.anchor <- anchor; f.first <- first; f.last <- value;
   Gfx.fill ui.g x y w h 0xFFFFFF;
   Gfx.rect ui.g x y w h (if focused then accent else 0xB8C2CC);
+  (* the selection, under the text *)
+  (match anchor with
+   | Some a when a <> cur && focused ->
+     let c0 = Gfx.cells (String.sub value 0 (min a cur)) and c1 = Gfx.cells (String.sub value 0 (max a cur)) in
+     let c0 = max c0 first and c1 = min c1 (first + room) in
+     if c1 > c0 then Gfx.fill ui.g (x + 6 + (c0 - first) * Gfx.char_w) (y + 3) ((c1 - c0) * Gfx.char_w) 16 0xB4D5FE
+   | _ -> ());
   let a = utf8_offset value first in
   let b = utf8_offset value (first + room) in
   ignore (Gfx.text ui.g (x + 6) (y + 3) (String.sub value a (b - a)) foreground);
-  if focused then
+  if focused && (anchor = None || anchor = Some cur) then
     Gfx.fill ui.g (x + 6 + (at - first) * Gfx.char_w) (y + 4) 2 14 accent;
   value
 
@@ -403,6 +474,8 @@ let scroll ?(colour = panel_colour) ui id x y w h content =
 
 exception Quit
 
+let last_press_time = ref 0.
+
 let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
   let window =
     try Display.window ~title w h with
@@ -415,7 +488,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
     | Mynos.Error _ ->
       prerr_endline "no display service (displayd)"; exit 2 in
   let ui = { window; g = window.Display.pixels; mx = -1; my = -1; buttons = 0;
-             clicked = false; press = (-1, -1); keys = []; focused = true; tick = false;
+             clicked = false; press = (-1, -1); presses = 0; clicks = 0; keys = []; focused = true; tick = false;
              field = -1; wheel = 0; released = []; held = []; pointer = Display.Arrow } in
   (* the shape displayd shows: told only when a frame wants another *)
   let shown_pointer = ref Display.Arrow in
@@ -485,7 +558,13 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
             loop state
           | _ -> destroy ())
        | Display.Mouse { x; y; buttons } ->
-         if buttons land 1 <> 0 && ui.buttons land 1 = 0 then ui.press <- (x, y);
+         if buttons land 1 <> 0 && ui.buttons land 1 = 0 then begin
+           (* a press: the presses in a row at one place (a double click) *)
+           let now = Mynos.uptime () and (lx, ly) = ui.press in
+           ui.clicks <- (if now -. !last_press_time < 0.4 && abs (x - lx) < 5 && abs (y - ly) < 5 then ui.clicks + 1 else 1);
+           last_press_time := now;
+           ui.press <- (x, y); ui.presses <- ui.presses + 1
+         end;
          if buttons land 1 = 0 && ui.buttons land 1 <> 0 then ui.clicked <- true;
          ui.mx <- x; ui.my <- y; ui.buttons <- buttons;
          loop state

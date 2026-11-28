@@ -20,6 +20,8 @@ type ui = {
   mutable buttons : int;
   mutable clicked : bool;         (** the left button was released in this frame *)
   mutable press : int * int;      (** where it was pressed *)
+  mutable presses : int;          (** the left button's presses so far (a widget tells a new one) *)
+  mutable clicks : int;           (** the last press: 1, 2 (a double click), 3... in a row at one place *)
   mutable keys : string list;     (** typed in this frame, oldest first *)
   mutable focused : bool;
   mutable tick : bool;            (** this frame is a timer's *)
@@ -87,13 +89,18 @@ val scroll_to : ui -> int -> int -> unit
 (** The box [id], scrolled to its end at the next frame (a log, a
     conversation). *)
 
-val text_field : ui -> int -> int -> int -> int -> string -> string
+val text_field : ?select_on_focus:bool -> ui -> int -> int -> int -> int -> string -> string
 (** [text_field ui id x y width value]: an editable line; [id] tells the
-    fields of a window apart (a click gives the keys to one, and puts
-    the cursor there). The value, edited by this frame's keys at the
-    cursor: Left, Right, Home and End (or Ctrl-A, Ctrl-E), Backspace,
-    Delete, Ctrl-U (all gone), Ctrl-C, Ctrl-X, Ctrl-V (the clipboard). A
-    value the program changes puts the cursor at its end. *)
+    fields of a window apart (a press gives the keys to one, and puts the
+    cursor there; dragging selects; a double click selects a word, a
+    triple click all of it; [select_on_focus]: the first press in it
+    selects all of it, as an address bar). The value, edited by this
+    frame's keys at the cursor: Left, Right, Home and End (or Ctrl-A,
+    Ctrl-E), with Shift extending the selection; typing, Backspace and
+    Delete replace or take away the selection; Ctrl-U (all gone), Ctrl-C
+    and Ctrl-X (the selection, else the field), Ctrl-V (the clipboard,
+    over the selection). A value the program changes puts the cursor at
+    its end. *)
 
 val list_item : ui -> int -> int -> int -> selected:bool -> string -> bool
 (** [list_item ui x y width ~selected label]: a row of a list; [true] when

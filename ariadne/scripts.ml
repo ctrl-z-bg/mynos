@@ -323,6 +323,8 @@ let message s ~data ~origin ~source =
 
 let event s (n : Dom.node) typ =
   let h = Dom_api.handle s.dom n in
+  (* the user's act: what lets the page open a tab for a while *)
+  if typ = "click" || typ = "submit" then s.dom.activation <- Unix.gettimeofday ();
   let allowed =
     match eval s ~name:typ (Printf.sprintf "__event(%S, %d, %S, %S)" h (Dom_api.node_type n) (Dom_api.node_name n) typ) with
     | Some r when r.ok -> r.value <> "false"
@@ -372,7 +374,7 @@ let close s =
   Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid)
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?(framed = false) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
+let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
   let t0 = Unix.gettimeofday () in
@@ -387,7 +389,7 @@ let run ?(framed = false) ~(log : string -> unit) ~url ~base ~width ~height ~(fe
       let name = Lazy.force service in
       let ah = { pre = Hashtbl.create 8; pre_lock = Mutex.create () } in
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
-          ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) doc in
+          ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
       let cx = Js.create ~js ~dom:name () in
       (* while loading: a layout of its own (no picture sizes yet); the
@@ -399,8 +401,9 @@ let run ?(framed = false) ~(log : string -> unit) ~url ~base ~width ~height ~(fe
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false } in
       t.geometry <- geometry_of s;
       let ran = ref 0 and failed = ref 0 in
+      (* each run [around]: the tree held, when the page is shown already *)
       let run_one ~name code =
-        match eval s ~name code with Some r when not r.ok -> incr failed | _ -> () in
+        around (fun () -> match eval s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
@@ -416,9 +419,18 @@ let run ?(framed = false) ~(log : string -> unit) ~url ~base ~width ~height ~(fe
          not async), in order *)
       let deferred sc = Dom.attr sc "defer" <> None && Dom.attr sc "async" = None
                         && (match Dom.attr sc "src" with Some s -> String.trim s <> "" | None -> false) in
+      (* the head's parser-blocking scripts (not async, not defer) come
+         before any content: in browsers nothing is painted until they
+         ran; then the page is [shown]; then the rest (async ones may run
+         at any time: after it) *)
+      let rec in_head (n : Dom.node) = match n.parent with
+        | Some p -> Dom.is_html p "head" || in_head p
+        | None -> false in
+      let blocking sc = Dom.attr sc "async" = None && not (deferred sc) in
       let numbered = List.mapi (fun i sc -> (i, sc)) scripts in
-      let first, later = List.partition (fun (_, sc) -> not (deferred sc)) numbered in
-      List.iter (fun (i, sc) ->
+      let head, rest = List.partition (fun (_, sc) -> in_head sc && blocking sc) numbered in
+      let first, later = List.partition (fun (_, sc) -> not (deferred sc)) rest in
+      let run_script (i, sc) =
           let code, name = match Dom.attr sc "src" with
             | Some src when String.trim src <> "" ->
               let u = Url.resolve base (String.trim src) in
@@ -426,17 +438,23 @@ let run ?(framed = false) ~(log : string -> unit) ~url ~base ~width ~height ~(fe
             | _ -> (Some (Dom.text_content sc), Printf.sprintf "%s#script%d" url (i + 1)) in
           match code with
           | Some code -> incr ran; run_one ~name code
-          | None -> trace "script %s: not fetched" name) (first @ later);
+          | None -> trace "script %s: not fetched" name in
+      List.iter run_script head;
+      shown ();
+      List.iter run_script (first @ later);
       run_one ~name:"after" "__afterScripts()";
       (* the timers (and the scripts scripts added): the window's, once the
          page is shown, as browsers do: not before showing it *)
-      (match eval s ~name:"timers" "__pendingTimers()" with
+      let pending = ref None in
+      around (fun () -> pending := eval s ~name:"timers" "__pendingTimers()");
+      (match !pending with
        | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
        | _ -> ());
       (* with scripts on, noscript's content is not shown *)
-      let noscripts = ref [] in
-      Dom.iter (fun n -> if Dom.is_html n "noscript" then noscripts := n :: !noscripts) doc;
-      List.iter Dom.remove !noscripts;
+      around (fun () ->
+          let noscripts = ref [] in
+          Dom.iter (fun n -> if Dom.is_html n "noscript" then noscripts := n :: !noscripts) doc;
+          List.iter Dom.remove !noscripts);
       let ms = (Unix.gettimeofday () -. t0) *. 1000. in
       trace "scripts: %d run, %d failed, %.0f ms%s" !ran !failed ms (if t.changed then ", the page changed" else "");
       let report = { ran = !ran; failed = !failed; console = Buffer.contents s.out; ms; changed = t.changed } in
