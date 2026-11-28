@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/random.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "../../third_party/quickjs-ng/quickjs.h"
@@ -129,6 +130,23 @@ static int interrupt(JSContext * cx, void * opaque)
   return c->deadline > 0 && now_ms() > c->deadline;
 }
 
+/* __random(n): n random bytes (at most 65536), the kernel's (getrandom),
+   as an ArrayBuffer: crypto.getRandomValues's source */
+static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  static unsigned char buf[65536];
+  int32_t n = 0;
+  size_t got = 0;
+  (void)this_val;
+  if (argc < 1 || JS_ToInt32(cx, &n, argv[0]) < 0) return JS_EXCEPTION;
+  if (n < 0 || n > (int32_t)sizeof buf) return JS_ThrowRangeError(cx, "__random: 0 to 65536 bytes");
+  while (got < (size_t)n) {
+    ssize_t r = getrandom(buf + got, (size_t)n - got, 0);
+    if (r <= 0) return JS_ThrowInternalError(cx, "__random: no randomness from the kernel");
+    got += (size_t)r;
+  }
+  return JS_NewArrayBufferCopy(cx, buf, (size_t)n);
+}
+
 /* __dom(op, ...args): the DOM's operation [op], at the browser's service
    (protocol dom/1: one request, call (op:S, args:L<S>) -> L<S>); the
    answer as an array of strings, an error thrown. The arguments are made
@@ -220,6 +238,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len)
   JS_SetPropertyStr(c->cx, console, "warn", JS_NewCFunctionMagic(c->cx, console_print, "warn", 1, JS_CFUNC_generic_magic, 1));
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
+  JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
     memcpy(c->dom, dom, dom_len);
     c->dom[dom_len] = 0;

@@ -562,6 +562,331 @@ let source = {js|
     }
   }
   g.TextEncoder = TextEncoder; g.TextDecoder = TextDecoder;
+  // Intl (ECMA-402), for English (en-US) only, if the engine has none: the
+  // date and number formats, plurals, collation, relative times, lists.
+  // MyNOS's clock is UTC: the time zone is UTC
+  if (typeof g.Intl !== "object") (function () {
+    const locale = "en-US";
+    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                    "October", "November", "December"];
+    const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const pad = (n, w) => String(n).padStart(w, "0");
+    const group = s => s.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    class DateTimeFormat {
+      constructor(locales, options) {
+        const o = Object.assign({}, options);
+        const has = ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "dateStyle", "timeStyle"]
+          .some(k => o[k] !== undefined);
+        if (!has) { o.year = "numeric"; o.month = "numeric"; o.day = "numeric"; }
+        if (o.dateStyle) {
+          const d = { full: { weekday: "long", year: "numeric", month: "long", day: "numeric" },
+                      long: { year: "numeric", month: "long", day: "numeric" },
+                      medium: { year: "numeric", month: "short", day: "numeric" },
+                      short: { year: "2-digit", month: "numeric", day: "numeric" } }[o.dateStyle] || {};
+          Object.assign(o, d);
+        }
+        if (o.timeStyle) Object.assign(o, { hour: "numeric", minute: "2-digit" }, o.timeStyle === "short" ? {} : { second: "2-digit" });
+        this.__o = o;
+        this.__h12 = o.hour12 !== undefined ? !!o.hour12 : o.hourCycle ? /h1[12]/.test(o.hourCycle) : true;
+      }
+      resolvedOptions() {
+        return Object.assign({ locale, calendar: "gregory", numberingSystem: "latn", timeZone: "UTC" },
+                             this.__o, { hour12: this.__o.hour !== undefined ? this.__h12 : undefined });
+      }
+      formatToParts(date) {
+        const d = date === undefined ? new Date() : new Date(date);
+        if (isNaN(d)) throw new RangeError("Invalid time value");
+        const o = this.__o, parts = [];
+        const lit = v => parts.push({ type: "literal", value: v });
+        const add = (type, value) => parts.push({ type, value: String(value) });
+        const y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate(), wd = d.getUTCDay();
+        const date_ = [];
+        if (o.weekday) date_.push(() => add("weekday", o.weekday === "long" ? days[wd] : o.weekday === "short" ? days[wd].slice(0, 3) : days[wd][0]));
+        const textMonth = o.month === "long" || o.month === "short" || o.month === "narrow";
+        const mtext = o.month === "long" ? months[m] : o.month === "short" ? months[m].slice(0, 3) : o.month === "narrow" ? months[m][0]
+                    : o.month === "2-digit" ? pad(m + 1, 2) : String(m + 1);
+        const dtext = o.day === "2-digit" ? pad(day, 2) : String(day);
+        const ytext = o.year === "2-digit" ? pad(y % 100, 2) : String(y);
+        if (o.weekday) { date_[0](); if (o.month || o.day || o.year) lit(", "); }
+        if (textMonth) {
+          // "November 28, 2026", "Nov 28"
+          add("month", mtext);
+          if (o.day) { lit(" "); add("day", dtext); }
+          if (o.year) { lit(o.day ? ", " : " "); add("year", ytext); }
+        } else if (o.month || o.day || o.year) {
+          const seq = [];
+          if (o.month) seq.push(["month", mtext]);
+          if (o.day) seq.push(["day", dtext]);
+          if (o.year) seq.push(["year", ytext]);
+          seq.forEach(([t, v], i) => { if (i) lit("/"); add(t, v); });
+        }
+        if (o.hour !== undefined || o.minute !== undefined || o.second !== undefined) {
+          if (parts.length) lit(", ");
+          let h = d.getUTCHours();
+          const pm = h >= 12;
+          if (this.__h12) h = h % 12 || 12;
+          if (o.hour !== undefined) add("hour", o.hour === "2-digit" || !this.__h12 ? pad(h, 2) : h);
+          if (o.minute !== undefined) { if (o.hour !== undefined) lit(":"); add("minute", pad(d.getUTCMinutes(), 2)); }
+          if (o.second !== undefined) { lit(":"); add("second", pad(d.getUTCSeconds(), 2)); }
+          if (this.__h12 && o.hour !== undefined) { lit(" "); add("dayPeriod", pm ? "PM" : "AM"); }
+          if (o.timeZoneName) { lit(" "); add("timeZoneName", "UTC"); }
+        }
+        return parts;
+      }
+      format(date) { return this.formatToParts(date).map(p => p.value).join(""); }
+      formatRange(a, b) { return this.format(a) + " – " + this.format(b); }
+      static supportedLocalesOf(l) { return [].concat(l || []).filter(x => /^en\b/i.test(x)); }
+    }
+    class NumberFormat {
+      constructor(locales, options) {
+        const o = Object.assign({ style: "decimal", useGrouping: true }, options);
+        const cur = o.style === "currency";
+        if (o.minimumFractionDigits === undefined) o.minimumFractionDigits = cur ? 2 : 0;
+        if (o.maximumFractionDigits === undefined)
+          o.maximumFractionDigits = Math.max(o.minimumFractionDigits, cur ? 2 : o.style === "percent" ? 0 : 3);
+        this.__o = o;
+      }
+      resolvedOptions() { return Object.assign({ locale, numberingSystem: "latn" }, this.__o); }
+      formatToParts(n) {
+        const o = this.__o;
+        let x = Number(n);
+        const parts = [];
+        if (isNaN(x)) return [{ type: "nan", value: "NaN" }];
+        const neg = x < 0 || Object.is(x, -0) && false;
+        x = Math.abs(x);
+        if (o.style === "percent") x *= 100;
+        let suffix = "";
+        if (o.notation === "compact" && x >= 1000) {
+          const units = [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]];
+          const [div, u] = units.find(([d]) => x >= d);
+          x = x / div; suffix = u;
+          if (options_max(o) === 3) x = Math.round(x * (x < 10 ? 10 : 1)) / (x < 10 ? 10 : 1);
+        }
+        if (!isFinite(x)) { if (neg) parts.push({ type: "minusSign", value: "-" }); parts.push({ type: "infinity", value: "∞" }); return parts; }
+        let s = x.toFixed(o.maximumFractionDigits);
+        // the fraction's trailing zeros beyond the minimum
+        if (s.includes(".")) {
+          let [i, f] = s.split(".");
+          while (f.length > o.minimumFractionDigits && f.endsWith("0")) f = f.slice(0, -1);
+          s = f ? i + "." + f : i;
+        }
+        let [int, frac] = s.split(".");
+        if (o.minimumIntegerDigits) int = int.padStart(o.minimumIntegerDigits, "0");
+        if (neg && Number(s) !== 0) parts.push({ type: "minusSign", value: "-" });
+        if (o.style === "currency") {
+          const sym = { USD: "$", EUR: "€", GBP: "£", JPY: "¥" }[String(o.currency).toUpperCase()];
+          parts.push({ type: "currency", value: o.currencyDisplay === "code" || !sym ? String(o.currency).toUpperCase() + " " : sym });
+        }
+        const grouped = o.useGrouping !== false && o.useGrouping !== "false" ? group(int) : int;
+        grouped.split(",").forEach((g_, i) => { if (i) parts.push({ type: "group", value: "," }); parts.push({ type: "integer", value: g_ }); });
+        if (frac !== undefined) { parts.push({ type: "decimal", value: "." }); parts.push({ type: "fraction", value: frac }); }
+        if (suffix) parts.push({ type: "compact", value: suffix });
+        if (o.style === "percent") parts.push({ type: "percentSign", value: "%" });
+        if (o.style === "unit" && o.unit) parts.push({ type: "literal", value: " " }, { type: "unit", value: o.unit });
+        return parts;
+      }
+      format(n) { return this.formatToParts(n).map(p => p.value).join(""); }
+      static supportedLocalesOf(l) { return [].concat(l || []).filter(x => /^en\b/i.test(x)); }
+    }
+    const options_max = o => o.maximumFractionDigits;
+    class PluralRules {
+      constructor(locales, options) { this.__type = (options && options.type) || "cardinal"; }
+      select(n) {
+        n = Number(n);
+        if (this.__type === "ordinal") {
+          const t = n % 10, h = n % 100;
+          return t === 1 && h !== 11 ? "one" : t === 2 && h !== 12 ? "two" : t === 3 && h !== 13 ? "few" : "other";
+        }
+        return n === 1 ? "one" : "other";
+      }
+      resolvedOptions() { return { locale, type: this.__type,
+        pluralCategories: this.__type === "ordinal" ? ["few", "one", "two", "other"] : ["one", "other"] }; }
+    }
+    class Collator {
+      constructor(locales, options) { this.__o = Object.assign({ sensitivity: "variant", numeric: false }, options); }
+      compare(a, b) {
+        a = String(a); b = String(b);
+        if (this.__o.sensitivity === "base" || this.__o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (this.__o.numeric) {
+          const re = /(\d+)|(\D+)/g, xa = a.match(re) || [], xb = b.match(re) || [];
+          for (let i = 0; i < Math.min(xa.length, xb.length); i++) {
+            const na = /^\d/.test(xa[i]) && /^\d/.test(xb[i]);
+            const c = na ? Number(xa[i]) - Number(xb[i]) : xa[i].localeCompare(xb[i]);
+            if (c) return c < 0 ? -1 : 1;
+          }
+          return xa.length - xb.length < 0 ? -1 : xa.length > xb.length ? 1 : 0;
+        }
+        const c = a.localeCompare(b);
+        return c < 0 ? -1 : c > 0 ? 1 : 0;
+      }
+      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this.__o); }
+    }
+    class RelativeTimeFormat {
+      constructor(locales, options) { this.__o = Object.assign({ numeric: "always", style: "long" }, options); }
+      format(v, unit) {
+        v = Number(v);
+        unit = String(unit).replace(/s$/, "");
+        if (this.__o.numeric === "auto") {
+          const words = { day: { "-1": "yesterday", 0: "today", 1: "tomorrow" },
+                          year: { "-1": "last year", 0: "this year", 1: "next year" },
+                          month: { "-1": "last month", 0: "this month", 1: "next month" },
+                          week: { "-1": "last week", 0: "this week", 1: "next week" },
+                          second: { 0: "now" } };
+          if (words[unit] && words[unit][v] !== undefined) return words[unit][v];
+        }
+        const a = Math.abs(v), n = new NumberFormat().format(a) + " " + unit + (a === 1 ? "" : "s");
+        return v < 0 || Object.is(v, -0) ? n + " ago" : "in " + n;
+      }
+    }
+    class ListFormat {
+      constructor(locales, options) { this.__o = Object.assign({ type: "conjunction", style: "long" }, options); }
+      format(list) {
+        const l = [...list].map(String), w = this.__o.type === "disjunction" ? "or" : "and";
+        if (this.__o.type === "unit") return l.join(", ");
+        return l.length <= 1 ? (l[0] || "") : l.length === 2 ? l[0] + " " + w + " " + l[1]
+          : l.slice(0, -1).join(", ") + ", " + w + " " + l[l.length - 1];
+      }
+    }
+    g.Intl = { DateTimeFormat, NumberFormat, PluralRules, Collator, RelativeTimeFormat, ListFormat,
+               getCanonicalLocales: l => [].concat(l || []).map(String),
+               supportedValuesOf: k => k === "timeZone" ? ["UTC"] : k === "calendar" ? ["gregory"] : [] };
+  })();
+
+  // Blob and File (the File API): their bytes; blob: URLs (this context's)
+  const blobs = new Map();
+  const utf8 = s => new TextEncoder().encode(s);
+  class Blob {
+    constructor(parts, options) {
+      const chunks = [];
+      for (const p of parts || []) {
+        if (p instanceof Blob) chunks.push(p.__bytes);
+        else if (p instanceof ArrayBuffer) chunks.push(new Uint8Array(p));
+        else if (ArrayBuffer.isView(p)) chunks.push(new Uint8Array(p.buffer, p.byteOffset, p.byteLength));
+        else chunks.push(utf8(String(p)));
+      }
+      const n = chunks.reduce((a, c) => a + c.length, 0), all = new Uint8Array(n);
+      let at = 0;
+      for (const c of chunks) { all.set(c, at); at += c.length; }
+      this.__bytes = all;
+      this.type = options && options.type ? String(options.type).toLowerCase() : "";
+    }
+    get size() { return this.__bytes.length; }
+    __text() { return new TextDecoder().decode(this.__bytes); }
+    text() { return Promise.resolve(this.__text()); }
+    arrayBuffer() { return Promise.resolve(this.__bytes.slice().buffer); }
+    bytes() { return Promise.resolve(this.__bytes.slice()); }
+    slice(a, b, type) {
+      const n = this.size, at = i => i === undefined ? undefined : i < 0 ? Math.max(n + i, 0) : Math.min(i, n);
+      const r = new Blob([], { type: type || "" });
+      r.__bytes = this.__bytes.slice(at(a) || 0, b === undefined ? n : at(b));
+      return r;
+    }
+  }
+  class File extends Blob {
+    constructor(parts, name, options) {
+      super(parts, options);
+      this.name = String(name);
+      this.lastModified = options && options.lastModified !== undefined ? Number(options.lastModified) : Date.now();
+    }
+  }
+  g.Blob = Blob; g.File = File;
+  if (g.URL) {
+    g.URL.createObjectURL = function (b) {
+      const u = "blob:" + (g.location && g.location.origin && g.location.origin !== "null" ? g.location.origin : "null")
+        + "/" + g.crypto.randomUUID();
+      blobs.set(u, b);
+      return u;
+    };
+    g.URL.revokeObjectURL = function (u) { blobs.delete(String(u)); };
+  }
+
+  // Worker (the HTML Standard's dedicated workers): its script in a
+  // context of its own, run by Ariadne; messages as JSON both ways
+  const workers = new Map();
+  class Worker extends EventTarget {
+    constructor(url, options) {
+      super();
+      if (options && options.type === "module") throw new TypeError("Worker: module workers are not in Ariadne yet");
+      const u = new URL(String(url), (g.document && g.document.baseURI) || g.location.href).href;
+      // a blob: URL's script: given (it is this context's)
+      const b = u.startsWith("blob:") ? blobs.get(u) : null;
+      if (u.startsWith("blob:") && !b) throw new g.DOMException("Worker: no such blob", "SecurityError");
+      this.__id = D("worker", u, b ? b.__text() : "")[0];
+      this.onmessage = null; this.onerror = null;
+      workers.set(this.__id, this);
+    }
+    postMessage(data, transfer) { D("postMessage", "worker:" + this.__id, envelope(data, transfer), "*"); }
+    terminate() { D("workerEnd", this.__id); workers.delete(this.__id); }
+  }
+  g.Worker = Worker;
+  g.__workerMessage = function (id, json) {
+    const w = workers.get(id);
+    if (w) { const { data, ports } = unwrap(json); w.dispatchEvent(new MessageEvent("message", { data, ports })); }
+  };
+  g.__workerError = function (id, message) {
+    const w = workers.get(id);
+    if (!w) return;
+    const e = new Event("error", { cancelable: true });
+    e.message = message; e.filename = ""; e.lineno = 0; e.colno = 0; e.error = null;
+    w.dispatchEvent(e);
+  };
+  // in a worker: the global a worker's (the WorkerGlobalScope: self, its
+  // location, postMessage to its page, importScripts, close; no window, no
+  // document)
+  g.__initWorker = function (url, sid) {
+    g.__sid = String(sid);
+    for (const k of ["window", "document", "parent", "top", "frames", "frameElement", "alert", "confirm", "prompt", "open",
+                     "localStorage", "sessionStorage", "getComputedStyle", "scrollTo", "scrollBy", "scroll", "innerWidth",
+                     "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset", "pageYOffset",
+                     "screen", "devicePixelRatio", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame",
+                     "IntersectionObserver", "ResizeObserver", "MutationObserver", "Image", "Option", "Audio", "DOMParser"])
+      { try { delete g[k]; } catch (e) {} }
+    const u = new URL(url);
+    const loc = { get href() { return u.href; }, get origin() { return u.origin; }, get protocol() { return u.protocol; },
+                  get host() { return u.host; }, get hostname() { return u.hostname; }, get port() { return u.port; },
+                  get pathname() { return u.pathname; }, get search() { return u.search; }, get hash() { return u.hash; },
+                  toString() { return u.href; } };
+    Object.defineProperty(g, "location", { configurable: true, enumerable: true, get() { return loc; } });
+    g.self = g;
+    g.postMessage = function (data, transfer) { D("postMessage", "parent", envelope(data, transfer), "*"); };
+    g.close = function () { D("workerEnd", "self"); };
+    g.importScripts = function (...urls) {
+      for (const x of urls) {
+        const r = request("GET", new URL(String(x), u.href).href, null, null, "script");
+        if (r.status >= 400) throw new g.DOMException("importScripts: " + x + ": " + r.status, "NetworkError");
+        (0, eval)(r.body);
+      }
+    };
+    g.__message = function (json) {
+      const { data, ports } = unwrap(json);
+      g.dispatchEvent(new MessageEvent("message", { data, ports }));
+    };
+    g.WorkerGlobalScope = g.DedicatedWorkerGlobalScope = function WorkerGlobalScope() {};
+    g.__readyState = "complete";
+  };
+
+  // crypto (Web Cryptography's): getRandomValues and randomUUID, from
+  // the kernel's random numbers (jsd's __random); subtle not here
+  const intArrays = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+                     typeof BigInt64Array === "function" ? BigInt64Array : Int8Array,
+                     typeof BigUint64Array === "function" ? BigUint64Array : Uint8Array];
+  class Crypto {
+    getRandomValues(a) {
+      if (!intArrays.some(t => a instanceof t))
+        throw new g.DOMException("getRandomValues: an integer array is needed", "TypeMismatchError");
+      if (a.byteLength > 65536)
+        throw new g.DOMException("getRandomValues: at most 65536 bytes", "QuotaExceededError");
+      new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(new Uint8Array(__random(a.byteLength)));
+      return a;
+    }
+    randomUUID() {
+      const b = new Uint8Array(__random(16));
+      b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;   // version 4, RFC 4122's variant
+      const h = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+      return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
+    }
+  }
+  g.Crypto = Crypto; g.crypto = new Crypto();
   // AbortController and AbortSignal (the DOM Standard): a signal is an
   // event target, aborted once (its reason, an "abort" event); abort(),
   // timeout() and any() make signals of their own
@@ -603,6 +928,13 @@ let source = {js|
 
   // one request: [status, reason, url, body, headers...]; a NetworkError thrown
   function request(method, url, headers, body, mode) {
+    // a blob: URL, this context's (URL.createObjectURL)
+    if (String(url).startsWith("blob:")) {
+      const b = blobs.get(String(url).split("#")[0]);
+      const hs = new Headers();
+      if (b) { hs.append("content-type", b.type || "application/octet-stream"); hs.append("content-length", String(b.size)); }
+      return { status: b ? 200 : 404, statusText: b ? "OK" : "Not Found", url: String(url), body: b ? b.__text() : "", headers: hs };
+    }
     const h = [];
     if (headers) new Headers(headers).forEach((v, k) => h.push(k + ": " + v));
     const hasBody = body !== undefined && body !== null && method !== "GET" && method !== "HEAD";
@@ -985,12 +1317,10 @@ let source = {js|
   // structured clone's plain values); Ariadne carries it
   function windowProxy(target) {
     const w = {
-      postMessage(data, targetOrigin) {
-        const o = targetOrigin && typeof targetOrigin === "object" ? targetOrigin.targetOrigin : targetOrigin;
-        let json;
-        try { json = JSON.stringify(data === undefined ? null : data); }
-        catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
-        D("postMessage", target, json === undefined ? "null" : json, o === undefined ? "/" : String(o));
+      postMessage(data, targetOrigin, transfer) {
+        const opts = targetOrigin && typeof targetOrigin === "object" ? targetOrigin : null;
+        const o = opts ? opts.targetOrigin : targetOrigin;
+        D("postMessage", target, envelope(data, opts ? opts.transfer : transfer), o === undefined ? "/" : String(o));
       },
       closed: false, focus() {}, blur() {}, close() {},
       get length() { return 0; }
@@ -1002,17 +1332,24 @@ let source = {js|
   // context; a message reaches the other port soon (a task), once it is
   // started (start(), or setting onmessage); ports are not carried to
   // other frames yet
+  // a port whose partner lives in another context (a frame, a worker) has
+  // [__remote], the partner's global id: its messages go through Ariadne
+  const portsById = new Map();
+  let portSeq = 0;
+  const portId = p => p.__gid || (p.__gid = (g.__sid || "0") + "." + (++portSeq));
   class MessagePort extends EventTarget {
-    constructor() { super(); this.__other = null; this.__started = false; this.__queue = []; this.__onmessage = null; this.__closed = false; }
+    constructor() { super(); this.__other = null; this.__remote = null; this.__started = false; this.__queue = []; this.__onmessage = null; this.__closed = false; }
     get onmessage() { return this.__onmessage; }
     set onmessage(f) { this.__onmessage = f; this.start(); }
-    postMessage(data) {
+    postMessage(data, transfer) {
+      if (this.__closed) return;
+      if (this.__remote) { D("postMessage", "port:" + this.__remote, envelope(data, transfer), "*"); return; }
       const to = this.__other;
-      if (!to || this.__closed || to.__closed) return;
+      if (!to || to.__closed) return;
       let copy;
       try { copy = data === undefined ? undefined : JSON.parse(JSON.stringify(data)); }
       catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
-      to.__queue.push(copy);
+      to.__queue.push({ data: copy, ports: [] });
       if (to.__started) to.__flush();
     }
     start() { if (!this.__started) { this.__started = true; this.__flush(); } }
@@ -1023,10 +1360,10 @@ let source = {js|
       g.setTimeout(() => {
         this.__scheduled = false;
         const q = this.__queue; this.__queue = [];
-        for (const data of q) {
+        for (const m of q) {
           if (this.__closed) break;
           // its listeners, and onmessage (dispatchEvent calls it)
-          this.dispatchEvent(new MessageEvent("message", { data }));
+          this.dispatchEvent(new MessageEvent("message", { data: m.data, ports: m.ports }));
         }
       }, 0);
     }
@@ -1038,6 +1375,51 @@ let source = {js|
     }
   }
   g.MessageChannel = MessageChannel; g.MessagePort = MessagePort;
+  // a message for another context: its data (JSON) and the ports it
+  // carries (the HTML Standard's transfer: each moves there; its partner,
+  // left here, now speaks to it through Ariadne)
+  function envelope(data, transfer) {
+    const list = transfer && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
+    const ports = [];
+    for (const p of list || []) {
+      if (!(p instanceof MessagePort)) continue;
+      const other = p.__other;
+      let partner = p.__remote;
+      if (other) {
+        partner = portId(other);
+        portsById.set(partner, other);
+        D("portClaim", partner);
+        other.__remote = portId(p); other.__other = null;
+      }
+      ports.push([portId(p), partner || ""]);
+      portsById.delete(portId(p));
+      p.__closed = true;
+    }
+    let json;
+    try { json = JSON.stringify({ d: data === undefined ? null : data, p: ports }); }
+    catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    return json;
+  }
+  // a message from another context: its data, and its ports (made here)
+  function unwrap(json) {
+    const m = JSON.parse(json);
+    const ports = (m.p || []).map(([gid, partner]) => {
+      const port = new MessagePort();
+      port.__gid = gid; port.__remote = partner || null;
+      portsById.set(gid, port);
+      D("portClaim", gid);
+      return port;
+    });
+    return { data: m.d, ports };
+  }
+  // a message for one of this context's ports
+  g.__portMessage = function (gid, json) {
+    const port = portsById.get(gid);
+    if (!port || port.__closed) return;
+    const { data, ports } = unwrap(json);
+    port.__queue.push({ data, ports });
+    if (port.__started) port.__flush();
+  };
   // window.open: a tab, if the user just clicked (else null: blocked, as
   // browsers' popup blockers); _self, _top, _parent: this page goes there
   g.open = function (url, target) {
@@ -1054,7 +1436,8 @@ let source = {js|
   };
   // a message from another frame: [source] "parent", "top", or
   // "frame:" + the iframe's handle here
-  g.__message = function (data, origin, source) {
+  g.__message = function (json, origin, source) {
+    const { data, ports } = unwrap(json);
     let src = null;
     if (source === "parent") src = g.parent;
     else if (source === "top") src = g.top;
@@ -1062,7 +1445,7 @@ let source = {js|
       const el = wrap(source.slice(6), 1, "IFRAME");
       src = el.contentWindow;
     }
-    g.dispatchEvent(new MessageEvent("message", { data: JSON.parse(data), origin, source: src }));
+    g.dispatchEvent(new MessageEvent("message", { data, origin, source: src, ports }));
   };
 
   // the legacy constructors (named constructors): Image, Option, Audio

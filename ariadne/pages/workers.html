@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<title>Workers</title>
+<h1>Workers</h1>
+<p id="a">a worker from a blob: (no answer yet)</p>
+<p id="b">its scope: (not told yet)</p>
+<p id="c">a timer in it: (not yet)</p>
+<p id="d">importScripts: (not yet)</p>
+<p id="e">a worker from a data: URL: (no answer yet)</p>
+<p id="f">a missing script: (no error event yet)</p>
+<p id="g">terminate: (not tried yet)</p>
+<p id="h">fetch of a blob: URL: (not yet)</p>
+<p id="i">a port given to a worker: (no answer yet)</p>
+<script>
+const set = (id, t) => { document.getElementById(id).textContent = t; };
+const code = `
+  onmessage = e => {
+    if (e.data.op === "upper") postMessage({ op: "upper", text: e.data.text.toUpperCase() });
+    if (e.data.op === "scope") postMessage({ op: "scope", text: typeof window + ", " + typeof document + ", self " + (self === globalThis) + ", " + location.protocol });
+    if (e.data.op === "timer") setTimeout(() => postMessage({ op: "timer", text: "fired after 50 ms" }), 50);
+    if (e.data.op === "import") {
+      importScripts("data:text/javascript,self.imported%20%3D%20'yes'");
+      postMessage({ op: "import", text: "ran it: " + self.imported });
+    }
+  };`;
+const w = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+w.onmessage = e => {
+  const m = e.data;
+  if (m.op === "upper") set("a", "a worker from a blob: " + m.text);
+  if (m.op === "scope") set("b", "its scope (window, document): " + m.text);
+  if (m.op === "timer") set("c", "a timer in it: " + m.text);
+  if (m.op === "import") set("d", "importScripts: " + m.text);
+};
+w.postMessage({ op: "upper", text: "hello" });
+w.postMessage({ op: "scope" });
+w.postMessage({ op: "timer" });
+w.postMessage({ op: "import" });
+
+const d = new Worker("data:text/javascript," + encodeURIComponent("postMessage(6 * 7)"));
+d.addEventListener("message", e => set("e", "a worker from a data: URL: " + e.data));
+
+const m = new Worker("about:test/no-such-script.js");
+m.onerror = e => set("f", "a missing script: its error event fired");
+
+const t = new Worker(URL.createObjectURL(new Blob(["onmessage = () => postMessage('WRONG: still running')"])));
+t.terminate();
+t.onmessage = () => set("g", "terminate: WRONG, it answered");
+t.postMessage("x");
+setTimeout(() => { if (!document.getElementById("g").textContent.includes("WRONG")) set("g", "terminate: it answered nothing"); }, 1500);
+
+fetch(URL.createObjectURL(new Blob(["from a blob"], { type: "text/plain" }))).then(r => r.text())
+  .then(x => set("h", "fetch of a blob: URL: " + x));
+
+// a MessageChannel's port carried to a worker (the transfer list): the
+// worker answers through it
+const ch = new MessageChannel();
+ch.port1.onmessage = e => set("i", "a port given to a worker: " + e.data);
+const pw = new Worker(URL.createObjectURL(new Blob([
+  "onmessage = e => e.ports[0].postMessage('it answered through the port (' + e.ports.length + ' port)')"])));
+pw.postMessage("here", [ch.port2]);
+</script>

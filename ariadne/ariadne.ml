@@ -582,9 +582,22 @@ let origin_of l =
 (* messages between a page and a frame of it (each a context of its own):
    the page's to the frame, the frame's to the page ("parent") or to the
    top; each delivered only where its target origin allows *)
+(* an origin as the HTML Standard serializes it: a URL's scheme, host and
+   port, the scheme's default port left out ("https://a.org:443" is
+   "https://a.org") *)
+let serialized_origin u =
+  let o = fst (Url.split (String.trim u)) in
+  let drop suffix = if String.ends_with ~suffix o then String.sub o 0 (String.length o - String.length suffix) else o in
+  match Url.scheme_of o with
+  | Some "https" -> drop ":443"
+  | Some "http" -> drop ":80"
+  | _ -> o
+
 let route_messages ~top l (node : Dom.node) c =
   let allowed target_origin receiver =
-    target_origin = "*" || target_origin = "/" || fst (Url.split target_origin) = origin_of receiver in
+    let ok = target_origin = "*" || target_origin = "/" || serialized_origin target_origin = origin_of receiver in
+    if not ok then trace "message dropped: for %s, the receiver is %s" target_origin (origin_of receiver);
+    ok in
   match l.session, c.session with
   | Some ps, Some cs ->
     let h = Dom_api.handle ps.Scripts.dom node in

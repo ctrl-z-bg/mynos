@@ -154,6 +154,8 @@ type session = {
   mutable want_scroll : (int * int) option;   (* asked by a script (scrollTo) *)
   mutable shown : bool;                    (* the window has told its scroll once (that is not a scroll) *)
   mutable closed : bool;
+  workers : (string, session option) Hashtbl.t;   (* its workers, by id (None: starting) *)
+  mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
 }
 
 (* the shown page's tree: its scripts' timers (a thread of their own) and
@@ -350,18 +352,62 @@ let tick s ms =
 
 (* the page's timers, in a thread of their own while it is shown: every
    100 ms, those due, the tree held (Scripts.dom_lock) *)
+(* messages between a page and its workers (the tree held): the page's to
+   each worker (kept while it starts), a worker's to its page (a message
+   event on its Worker object) *)
+(* MessagePorts that crossed contexts, by global id: their context now *)
+let ports : (string, session) Hashtbl.t = Hashtbl.create 16
+
+let claim_port s gid = Mutex.protect lock (fun () -> Hashtbl.replace ports gid s)
+
+let route s =
+  (* messages for ports: to their context (kept until one claims the port) *)
+  if List.exists (fun (t, _, _) -> String.starts_with ~prefix:"port:" t) s.dom.outbox then begin
+    let to_ports, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"port:" t) s.dom.outbox in
+    let kept = ref [] in
+    List.iter (fun ((t, data, _) as m) ->
+        let gid = String.sub t 5 (String.length t - 5) in
+        match Mutex.protect lock (fun () -> Hashtbl.find_opt ports gid) with
+        | Some o when not o.closed ->
+          ignore (eval o ~name:"port" (Printf.sprintf "__portMessage(%s, %s)" (js_string gid) (js_string data)));
+          refresh_pending o
+        | Some _ -> ()
+        | None -> kept := m :: !kept) (List.rev to_ports);
+    s.dom.outbox <- List.rev !kept @ rest
+  end;
+  if s.dom.outbox <> [] then begin
+    let to_workers, rest = List.partition (fun (t, _, _) -> String.starts_with ~prefix:"worker:" t) s.dom.outbox in
+    let kept = ref [] in
+    List.iter (fun ((t, data, _) as m) ->
+        match Hashtbl.find_opt s.workers (String.sub t 7 (String.length t - 7)) with
+        | Some (Some w) when not w.closed -> message w ~data ~origin:"" ~source:"parent"
+        | Some None -> kept := m :: !kept
+        | _ -> ()) (List.rev to_workers);
+    let rest = !kept @ rest in
+    match s.owner with
+    | Some (o, id) when not o.closed ->
+      let up, rest = List.partition (fun (t, _, _) -> t = "parent") rest in
+      s.dom.outbox <- rest;
+      List.iter (fun (_, data, _) ->
+          ignore (eval o ~name:"worker" (Printf.sprintf "__workerMessage(%s, %s)" (js_string id) (js_string data)));
+          refresh_pending o) (List.rev up)
+    | _ -> s.dom.outbox <- rest
+  end
+
 let start s =
   ignore (Thread.create (fun () ->
       let last = ref (Unix.gettimeofday ()) in
       while not s.closed do
         Thread.delay 0.1;
-        if s.pending > 0 then begin
+        (* its timers due, and messages for its workers or its page *)
+        if s.pending > 0 || s.dom.outbox <> [] then begin
           Mutex.lock dom_lock;
           Fun.protect ~finally:(fun () -> Mutex.unlock dom_lock) (fun () ->
               if not s.closed then begin
                 let now = Unix.gettimeofday () in
-                tick s (int_of_float ((now -. !last) *. 1000.));
-                last := now
+                if s.pending > 0 then tick s (int_of_float ((now -. !last) *. 1000.));
+                last := now;
+                route s
               end)
         end else last := Unix.gettimeofday ()
       done) ())
@@ -369,10 +415,79 @@ let start s =
 (* the scripts changed the tree since asked last *)
 let changed s = let c = s.dom.changed in s.dom.changed <- false; c
 
-let close s =
-  s.closed <- true;
-  Js.destroy s.cx;
-  Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid)
+let rec close s =
+  if not s.closed then begin
+    s.closed <- true;
+    (* its workers end with it *)
+    Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
+    Hashtbl.reset s.workers;
+    (try Js.destroy s.cx with _ -> ());
+    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid)
+  end
+
+(* a dedicated worker (the HTML Standard): its script (fetched, or given:
+   a blob's) in a context of its own, its global a worker's (no window, no
+   document), its timers in a thread of its own; its messages carried by
+   [route]. Started in a thread: the page has its id at once *)
+let workers_made = ref 0
+
+let rec spawn_worker owner url code =
+  incr workers_made;
+  let id = string_of_int !workers_made in
+  Hashtbl.replace owner.workers id None;
+  let fail why =
+    Mutex.protect dom_lock (fun () ->
+        Hashtbl.remove owner.workers id;
+        if not owner.closed then
+          ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id) (js_string why)))) in
+  ignore (Thread.create (fun () ->
+      let code = if code <> "" then Some code
+        else match script_request url with
+          | a when a.Loader.a_status >= 200 && a.a_status < 300 ->
+            let ct = Option.value (List.assoc_opt "content-type" a.a_headers) ~default:"" in
+            Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type ct) a.a_body))
+          | _ -> None
+          | exception _ -> None in
+      match code, (try Some (Js.connect ()) with _ -> None) with
+      | None, _ -> fail ("the worker's script could not be fetched: " ^ url)
+      | _, None -> fail "no jsd"
+      | Some code, Some js ->
+        let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create () } in
+        let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
+            ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
+        let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
+        let cx = Js.create ~js ~dom:(Lazy.force service) () in
+        let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
+                  laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
+                  workers = Hashtbl.create 1; owner = Some (owner, id) } in
+        t.start_worker <- spawn_worker w;
+        t.end_worker <- end_worker w;
+        t.claim_port <- claim_port w;
+        Mutex.protect dom_lock (fun () ->
+            if owner.closed then close w
+            else begin
+              ignore (eval w ~name:"url.js" Js_prelude.url_polyfill);
+              ignore (eval w ~name:"prelude.js" Js_prelude.source);
+              ignore (eval w ~name:"init" (Printf.sprintf "__initWorker(%s, %d)" (js_string url) sid));
+              (match eval w ~name:url code with
+               | Some r when not r.ok ->
+                 ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id)
+                                                      (js_string (List.hd (String.split_on_char '\n' r.value)))))
+               | _ -> ());
+              Hashtbl.replace owner.workers id (Some w);
+              refresh_pending w
+            end);
+        if not w.closed then start w) ());
+  id
+
+(* terminate() (an id), or a worker's own close() ("self") *)
+and end_worker s id =
+  if id = "self" then (match s.owner with
+      | Some (o, i) -> Hashtbl.remove o.workers i; close s
+      | None -> ())
+  else match Hashtbl.find_opt s.workers id with
+    | Some w -> Hashtbl.remove s.workers id; Option.iter close w
+    | None -> ()
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
@@ -399,7 +514,11 @@ let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ~(lo
         let styles = Style.compute ~width ~height (sheets ()) doc in
         (Layout.layout ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
-                scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false } in
+                scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
+                workers = Hashtbl.create 2; owner = None } in
+      t.start_worker <- spawn_worker s;
+      t.end_worker <- end_worker s;
+      t.claim_port <- claim_port s;
       t.geometry <- geometry_of s;
       let ran = ref 0 and failed = ref 0 in
       (* each run [around]: the tree held, when the page is shown already *)

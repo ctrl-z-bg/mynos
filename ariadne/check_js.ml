@@ -36,6 +36,9 @@ let run () =
   check "an endless loop, stopped" ((not r.ok) && took < 8.);
   let r = Js.eval b "1 + 1" in
   check "and the context goes on" (r.ok && r.value = "2");
+  let r = Js.eval b {|const x = new Uint8Array(__random(32)), y = new Uint8Array(__random(32));
+    x.length === 32 && x.some(v => v !== 0) && x.join() !== y.join()|} in
+  check "random bytes, the kernel's" (r.ok && r.value = "true");
   Js.destroy a;
   check "a context destroyed is gone"
     (match Js.eval a "1" with _ -> false | exception Ipc.Remote_error _ -> true);

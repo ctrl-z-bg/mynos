@@ -37,6 +37,9 @@ type t = {
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
   mutable activation : float;                (* the user's last click (a time): what lets a page open a tab *)
   clock : unit -> float;
+  mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
+  mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
+  mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
   mutable outbox : (string * string * string) list;
   (* messages posted to other frames, the last first: to ("parent", "top",
      "frame:" ^ an iframe's handle), the data (JSON), the target origin *)
@@ -45,7 +48,8 @@ type t = {
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; prefetch; ready; nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
-            navigation = None; outbox = []; opened = []; activation = neg_infinity; clock } in
+            navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
+            start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -315,6 +319,9 @@ let call t op (args : string list) : string list =
   | "postMessage", [ target; data; origin ] ->
     if List.length t.outbox < 200 then t.outbox <- (target, data, origin) :: t.outbox; []
   | "prefetch", [ url ] -> t.prefetch url; []
+  | "worker", [ url; code ] -> [ t.start_worker url code ]
+  | "workerEnd", [ id ] -> t.end_worker id; []
+  | "portClaim", [ gid ] -> t.claim_port gid; []
   | "ready", [ url ] -> [ (if t.ready url then "1" else "0") ]
   | "cookie", [] -> [ (fst t.cookies) () ]
   | "setCookie", [ c ] -> (snd t.cookies) c; []
