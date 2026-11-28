@@ -413,6 +413,17 @@ type actor_info = {
 }
 
 let actors : (string * actor_info) list ref = ref []
+
+(* the scenes, in their order: their number is 1 + the index *)
+type scene_info = { sc_name : string; sc_index : int; sc_screen : bool; sc_decl : Syntax.scene;
+                    mutable sc_enter : proc option; mutable sc_update : proc option }
+let scenes : scene_info list ref = ref []
+let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; init = None; rom = [] }
+let zt_scene = hidden "zt_scene" U8
+let zt_next = hidden "zt_next" U8
+let zt_timer = hidden "zt_timer" U16
+let per_game : (sym * value option) list ref = ref []
+let helper_by_name : (string, proc) Hashtbl.t = Hashtbl.create 4
 let helpers : proc list ref = ref []
 let pools : (string, actor_info) Hashtbl.t = Hashtbl.create 16    (* a slot variable's label: its pool *)
 let uses_input = ref false
@@ -891,6 +902,24 @@ let new_local sc line name t =
   sc.proc.locals <- sc.proc.locals @ [ s ];
   s
 
+(* the main loop of run (SPEC §A8): wait for the frame, the sprites, then
+   either the next scene's enter (in a frame of its own) or the scene's
+   update and every live actor's *)
+let run_loop sc line first =
+  let enter = Option.get (Hashtbl.find_opt helper_by_name "zt_enter")
+  and update = Option.get (Hashtbl.find_opt helper_by_name "zt_update") in
+  List.iter (fun p -> if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls) [ enter; update ];
+  ignore line;
+  let v s = mk (V s) s.sty in
+  [ SCmd (Screen "tiles");
+    SSet (zt_next, mk (K (first.sc_index + 1)) U8);
+    SLoop ([ SCmd WaitFrame ] @ (if !uses_dl then [ SCmd FlushSprites ] else [])
+           @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
+                    [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16);
+                      SExpr (mk (Callp (enter, [])) Void) ],
+                    [ SSet (zt_timer, mk (B ("+", v zt_timer, mk (K 1) U16)) U16);
+                      SExpr (mk (Callp (update, [])) Void) ]) ]) ]
+
 let rec stmts sc (l : Syntax.stmt list) = List.concat_map (stmt sc) l
 
 and stmt sc (st : Syntax.stmt) : st list =
@@ -906,6 +935,16 @@ and stmt sc (st : Syntax.stmt) : st list =
   | Return (Some e) ->
     if sc.proc.ret = Void then err line "%s returns nothing" sc.proc.pname;
     [ SReturn (Some (convert line sc.proc.ret (elab sc (Some sc.proc.ret) e))) ]
+  | Go n ->
+    (match List.find_opt (fun x -> x.sc_name = n) !scenes with
+     | Some x -> [ SSet (zt_next, mk (K (x.sc_index + 1)) U8) ]
+     | None -> err line "%s is not a scene" n)
+  | Run n ->
+    (match List.find_opt (fun x -> x.sc_name = n) !scenes with
+     | Some x -> run_loop sc line x
+     | None -> err line "%s is not a scene" n)
+  | NewGame ->
+    List.map (fun (s, v) -> SSet (s, match v with Some v -> const_of line (Some s.sty) v | None -> mk (K 0) s.sty)) !per_game
   | Kill ->
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
     [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8);
@@ -1050,6 +1089,10 @@ and command sc line c args opts =
   match c, args with
   | "screen", [ { e = Name ("tiles" | "text" as m); _ } ] -> Screen m
   | "screen", _ -> err line "screen tiles or screen text"
+  | "text", [ { e = Name "center"; _ }; y; s ] ->
+    let v = eval sc.cenv s in
+    let n = match v with VStr t -> String.length t | _ -> err line "text center y, \"a constant string\"" in
+    command sc line "text" [ { e = Int ((32 - n) / 2); at = line }; y; s ] opts
   | "text", [ x; y; s ] ->
     let s = elab sc (Some Str) s in
     if s.t <> Str then err line "text x, y, a string (not a %s)" (show_ty s.t);
@@ -1104,6 +1147,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0;
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false;
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name;
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
   let mains = ref [] and handlers = ref [] in
@@ -1198,11 +1242,21 @@ let check (decls : Syntax.decl list) : game =
             m.name, pr) a.methods;
         actors := (a.aname, info) :: !actors;
         actor_decls := (info, a) :: !actor_decls
+      | Scene sd ->
+        if List.exists (fun x -> x.sc_name = sd.scname) !scenes || Hashtbl.mem globals sd.scname then
+          err line "%s is already defined" sd.scname;
+        List.iter (fun (n, t, _) ->
+            define n (GVar { sname = n; label = "g_" ^ n; sty = ty_of line t; owner = ""; init = None; rom = [] }) line)
+          sd.svars;
+        scenes := !scenes @ [ { sc_name = sd.scname; sc_index = List.length !scenes; sc_screen = sd.screen_;
+                                sc_decl = sd; sc_enter = None; sc_update = None } ]
       | Main _ -> mains := d :: !mains
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
     decls;
   if !title = "" then err 1 "the game line is missing: game \"Name\" for msx1";
-  (match !mains with [] -> err 1 "main: is missing" | [ _ ] -> () | _ :: d :: _ -> err d.dline "a second main");
+  (match !mains with
+   | [] -> if not (List.exists (function { Syntax.d = Scene _; _ } -> true | _ -> false) decls) then err 1 "main: is missing (or a scene)"
+   | [ _ ] -> () | _ :: d :: _ -> err d.dline "a second main");
   (* the tables' values, typed *)
   List.iter (fun (d : Syntax.decl) ->
       match d.d with
@@ -1230,6 +1284,15 @@ let check (decls : Syntax.decl list) : game =
             | t, _ -> ignore (raw_of d.dline t v));
            s.init <- Some v
          | _ -> ())
+      | Var (n, _, None, _) -> ignore n
+      | _ -> ()) decls;
+  List.iter (fun (d : Syntax.decl) ->
+      match d.d with
+      | Var (n, _, init, Some "game") ->
+        (match Hashtbl.find globals n with
+         | GVar s, _ -> per_game := (s, Option.map (eval []) init) :: !per_game
+         | _ -> ())
+      | Var (_, _, _, Some p) -> err d.dline "per %s: per game only, for now" p
       | _ -> ()) decls;
   (* the procedures' signatures *)
   Hashtbl.iter (fun _ (d, line) ->
@@ -1259,7 +1322,92 @@ let check (decls : Syntax.decl list) : game =
                      actor = Some info; cenv = info.acenv } in
           pr.body <- stmts sc m.body;
           typed := pr :: !typed) a.methods info.amethods) !actor_decls;
-  let main = match !mains with
+  (* the scenes: their enter and update, the dispatchers run calls *)
+  if !scenes <> [] then begin
+    let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in
+    let zenter = mkp "zt_enter" and zupdate = mkp "zt_update" in
+    List.iter (fun x ->
+        let sd = x.sc_decl in
+        let sline = 0 in
+        let new_scene_proc suffix =
+          let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in p in
+        let scope p = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
+        if sd.screen_ then begin
+          let pe = new_scene_proc "enter" and pu = new_scene_proc "update" in
+          let se = scope pe and su = scope pu in
+          let ups = ref [] in
+          let shows = List.concat_map (fun (st : Syntax.stmt) ->
+              match st.s with
+              | Cmd ("blink", args, opts) ->
+                let n = match List.assoc_opt "every" opts with
+                  | Some (Some e) -> int_of st.line (eval [] e) | _ -> 30 in
+                let blank = match List.rev args with
+                  | s :: rest -> (match eval [] s with
+                      | VStr t -> List.rev ({ s with e = Str (String.make (String.length t) ' ') } :: rest)
+                      | _ -> err st.line "blink x, y, \"a constant string\"")
+                  | [] -> err st.line "blink x, y, \"text\"" in
+                let show = stmt se { st with s = Cmd ("text", args, []) } in
+                let hide = stmt su { st with s = Cmd ("text", blank, []) } in
+                let show_u = stmt su { st with s = Cmd ("text", args, []) } in
+                let phase = mk (B ("%", mk (V zt_timer) U16, mk (K (2 * n)) U16)) U16 in
+                ups := !ups @ [ SIf (mk (Cmp ("==", phase, mk (K 0) U16)) Bool, show_u,
+                                     [ SIf (mk (Cmp ("==", phase, mk (K n) U16)) Bool, hide, []) ]) ];
+                show
+              | _ -> stmt se st) sd.shows in
+          pe.body <- (if sd.keep then [] else [ SCmd Cls ]) @ shows;
+          let handlers = List.concat_map (fun (kind, arg, body) ->
+              let b = stmts su body in
+              match kind, arg with
+              | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
+              | "on", Some { e = Name k; at } ->
+                let probe = { Syntax.e = Probe ("pressed", k); at } in
+                [ SIf (elab su (Some Bool) probe, b, []) ]
+              | _ -> err 0 "on BUTTON: or after N:") sd.handlers in
+          pu.body <- !ups @ handlers;
+          x.sc_enter <- Some pe; x.sc_update <- Some pu;
+          typed := pe :: pu :: !typed
+        end else
+          List.iter (fun (m : Syntax.proc) ->
+              let pr = new_scene_proc m.name in
+              pr.body <- stmts (scope pr) m.body;
+              typed := pr :: !typed;
+              if m.name = "enter" then x.sc_enter <- Some pr
+              else if m.name = "update" then x.sc_update <- Some pr) sd.smethods) !scenes;
+    let v s = mk (V s) s.sty in
+    let call p = SExpr (mk (Callp (p, [])) Void) in
+    let dispatch get =
+      List.fold_right (fun x rest ->
+          match get x with
+          | Some p -> [ SIf (mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool, [ call p ], rest) ]
+          | None -> rest) !scenes [] in
+    let calls_of get = List.filter_map (fun x -> Option.map (fun p -> p.pname) (get x)) !scenes in
+    (* go empties the pools (SPEC §A8) *)
+    let clears = List.map (fun (_, a) ->
+        let i = fresh_sym "zt_enter" ("clr_" ^ a.an) U8 in
+        zenter.locals <- zenter.locals @ [ i ];
+        SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+              [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])) !actors in
+    zenter.body <- clears @ dispatch (fun x -> x.sc_enter);
+    zenter.calls <- calls_of (fun x -> x.sc_enter);
+    let updates = List.filter_map (fun (_, a) ->
+        match List.assoc_opt "update" a.amethods with
+        | Some up ->
+          let i = fresh_sym "zt_update" ("upd_" ^ a.an) U8 in
+          zupdate.locals <- zupdate.locals @ [ i ];
+          zupdate.calls <- up.pname :: zupdate.calls;
+          let vi = mk (V i) U8 in
+          Some (SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                      [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
+                             [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]))
+        | None -> None) (List.rev !actors) in
+    zupdate.body <- dispatch (fun x -> x.sc_update) @ updates;
+    zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update);
+    helpers := zenter :: zupdate :: !helpers
+  end;
+  let mains = if !mains = [] && !scenes <> [] then
+      [ { Syntax.d = Main [ { Syntax.s = Run (List.hd !scenes).sc_name; line = 0 } ]; dline = 0 } ]
+    else !mains in
+  let main = match mains with
     | [ { d = Main b; dline } ] ->
       let p = new_proc "main" "p_main" None dline in
       let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
@@ -1275,6 +1423,7 @@ let check (decls : Syntax.decl list) : game =
     | _ -> assert false in
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
   let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
+  let globals_l = globals_l @ (if !scenes <> [] then [ zt_scene; zt_next; zt_timer ] else []) in
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
   { title = !title; targets = !targets; rom_size = !rom_size * 1024;

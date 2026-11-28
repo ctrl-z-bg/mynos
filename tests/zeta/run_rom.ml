@@ -11,7 +11,15 @@ let () =
   print_endline ("loaded: " ^ Msx.load m rom);
   Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
-  for _ = 1 to frames do
+  (* KEYS="250:SPACE 420:SPACE": keys pressed at those frames *)
+  let keys = match Sys.getenv_opt "KEYS" with
+    | Some k -> List.filter_map (fun w ->
+        match String.index_opt w ':' with
+        | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))
+        | None -> None) (String.split_on_char ' ' k)
+    | None -> [] in
+  for f = 1 to frames do
+    List.iter (fun (at, k) -> if at = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     ignore (Msx.run_fast m);
     Buffer.add_string dbg (Msx.debug_output m)
   done;

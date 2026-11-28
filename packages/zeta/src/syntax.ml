@@ -204,6 +204,9 @@ and sdesc =
   | Expr of expr
   | Asm of (string * expr) list * string option * string   (* inputs, out, text *)
   | Kill                                   (* in an actor's method: this slot *)
+  | Go of string                           (* go Scene *)
+  | Run of string                          (* run Scene: the main loop *)
+  | NewGame                                (* new game: the per-game values back *)
   | Cmd of string * expr list * (string * expr option) list
   (* a command: text 10, 2, s / number x, y, v digits 5 / screen tiles /
      color white on black / wait frame / log "x={}", x *)
@@ -221,6 +224,17 @@ and ddesc =
   | On of string * string list * stmt list                (* on vblank [first] *)
   | Sprite of string * (string * expr option) list * sprite_src
   | Actor of actor
+  | Scene of scene
+and scene = {
+  scname : string;
+  screen_ : bool;                       (* a screen: text, waits, keys *)
+  keep : bool;                          (* a screen drawn over what was there *)
+  sopts : (string * expr option) list;  (* music M, world W *)
+  svars : (string * ty * expr option) list;
+  smethods : proc list;                 (* enter:, update: *)
+  shows : stmt list;                    (* a screen's statements, at its start *)
+  handlers : (string * expr option * stmt list) list;   (* on fire / after N *)
+}
 and sprite_src = Art of string list | File of string * string   (* the kind (txt), the path *)
 and actor = {
   aname : string;
@@ -429,7 +443,7 @@ let split_colon toks =
 
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
-let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw" ]
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
 
@@ -448,8 +462,10 @@ let command_args st =
       if is_op st "," then (advance st; go false) else go true
     | Some (TOp ",") -> advance st; go false
     | _ ->
-      args := expr st :: !args;
+      let e = expr st in
+      args := e :: !args;
       (match peek st with
+       | _ when e.e = Name "center" -> go false        (* text center y, s *)
        | Some (TOp ",") -> advance st; go false
        | Some (TName _) -> go true
        | None -> ()
@@ -595,6 +611,9 @@ and simple_stmt st src _indent =
   | [ TName "continue" ] -> mk Continue
   | [ TName "pass" ] -> mk Pass
   | [ TName "kill" ] -> mk Kill
+  | [ TName "go"; TName n ] -> mk (Go n)
+  | [ TName "run"; TName n ] -> mk (Run n)
+  | [ TName "new"; TName "game" ] -> mk NewGame
   | [ TName "update"; TName "all"; TName n ] -> mk (Cmd ("update_all", [ { e = Name n; at = no } ], []))
   | [ TName "flush"; TName "sprites" ] -> mk (Cmd ("flush_sprites", [], []))
   | TName "draw" :: rest ->
@@ -717,6 +736,49 @@ let actor_body src (l : line) aname amax aopts =
    | _ -> ());
   { aname; amax; aopts; fields = List.rev !fields; aconsts = List.rev !consts; methods = List.rev !methods }
 
+(* a scene's lines: var, enter:, update:; a screen's: statements, and
+   on fire: / after N: *)
+let scene_body src (l : line) scname screen_ keep sopts =
+  skip_blank src;
+  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] in
+  (match cur src with
+   | Some l2 when l2.indent > l.indent ->
+     let bi = l2.indent in
+     let rec go () =
+       skip_blank src;
+       match cur src with
+       | Some m when m.indent = bi ->
+         let toks = tokenize m.no m.text in
+         (match toks with
+          | TName "var" :: _ ->
+            src.i <- src.i + 1;
+            let st = { toks = List.tl toks; no = m.no } in
+            let n = name st in expect st ":"; let t = ty st in
+            let init = if is_op st "=" then (advance st; Some (expr st)) else None in
+            finish st;
+            vars := (n, t, init) :: !vars
+          | TName (("enter" | "update" | "vblank") as n) :: TOp ":" :: rest when not screen_ || n = "enter" ->
+            src.i <- src.i + 1;
+            let body = stmt_block src m.indent rest m.no in
+            methods := { name = n; params = []; ret = None; inline = false; budget = None; body } :: !methods
+          | TName "on" :: _ | TName "after" :: _ when screen_ ->
+            src.i <- src.i + 1;
+            let h, rest = header src m toks in
+            let st = { toks = h; no = m.no } in
+            let kind = name st in
+            let arg = if kind = "after" then Some (expr st) else (let k = name st in Some { e = Name k; at = m.no }) in
+            finish st;
+            handlers := (kind, arg, stmt_block src m.indent rest m.no) :: !handlers
+          | _ when screen_ -> shows := List.rev_append (stmt_line src) !shows
+          | _ -> err m.no "a scene holds var, enter: and update:");
+         go ()
+       | Some m when m.indent > bi -> err m.no "this line is indented more than the scene's"
+       | _ -> () in
+     go ()
+   | _ -> ());
+  { scname; screen_; keep; sopts; svars = List.rev !vars; smethods = List.rev !methods;
+    shows = List.rev !shows; handlers = List.rev !handlers }
+
 let decl src =
   skip_blank src;
   match cur src with
@@ -832,6 +894,19 @@ let decl src =
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in
       mk (Actor (actor_body src l n amax aopts))
+    | TName (("scene" | "screen") as kind) :: _ ->
+      let h, rest = header src l toks in
+      if rest <> [] then err no "a %s's lines go below it" kind;
+      let st = { toks = List.tl h; no } in
+      let n = name st in
+      let rec options keep acc =
+        match peek st with
+        | None -> keep, List.rev acc
+        | Some (TName "keep") -> advance st; options true acc
+        | Some (TName w) -> advance st; let e = expr st in options keep ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      let keep, sopts = options false [] in
+      mk (Scene (scene_body src l n (kind = "screen") keep sopts))
     | TName "main" :: _ ->
       let h, b = body () in
       if List.length h <> 1 then err no "main: takes nothing before its ':'";
