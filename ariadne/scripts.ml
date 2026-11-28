@@ -119,7 +119,8 @@ let fetch_for ?ah ~page ~log = function
       | None -> Loader.fetch ~credentials:same ~meth ~headers ?body:(if has_body = "1" then Some body else None) url in
     log (Printf.sprintf "request %s %s: %d %s, %d bytes" meth url a.Loader.a_status a.a_reason (String.length a.a_body));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
-    if not same then begin
+    (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
+    if not same && mode <> "no-cors" then begin
       match List.assoc_opt "access-control-allow-origin" a.a_headers with
       | Some o when String.trim o = "*" || String.trim o = mine -> ()
       | _ -> failwith ("NetworkError: " ^ theirs ^ " does not let " ^ mine ^ " read its answer (CORS)")

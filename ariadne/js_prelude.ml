@@ -1112,8 +1112,45 @@ let source = {js|
   g.Node = Node; g.Element = Element; g.Text = Text; g.Document = Document;
   for (const k in ifaces) g[k] = ifaces[k];
   g.EventTarget = EventTarget; g.Event = Event; g.CustomEvent = CustomEvent; g.MessageEvent = MessageEvent; g.DOMRect = DOMRect;
-  g.navigator = { userAgent: "Mozilla/5.0 (MyNOS) Ariadne/0.1", language: "en", languages: ["en"], platform: "MyNOS",
-                  cookieEnabled: true, onLine: true };
+  // Navigator (the HTML Standard's): the compatibility values every browser
+  // gives (appCodeName, appName, appVersion, product, productSub; vendor
+  // may be ""), the language, the platform, no plugins; sendBeacon: a POST
+  // sent after this run, its answer unread
+  const ua = "Mozilla/5.0 (MyNOS) Ariadne/0.1";
+  class Navigator {
+    get userAgent() { return ua; }
+    get appCodeName() { return "Mozilla"; }
+    get appName() { return "Netscape"; }
+    get appVersion() { return ua.slice("Mozilla/".length); }
+    get product() { return "Gecko"; }
+    get productSub() { return "20030107"; }
+    get vendor() { return ""; }
+    get vendorSub() { return ""; }
+    get platform() { return "MyNOS"; }
+    get language() { return "en"; }
+    get languages() { return ["en"]; }
+    get cookieEnabled() { return true; }
+    get onLine() { return true; }
+    get hardwareConcurrency() { return 1; }
+    get maxTouchPoints() { return 0; }
+    get webdriver() { return false; }
+    get pdfViewerEnabled() { return false; }
+    get doNotTrack() { return null; }
+    get plugins() { const p = []; p.item = () => null; p.namedItem = () => null; p.refresh = () => {}; return p; }
+    get mimeTypes() { const m = []; m.item = () => null; m.namedItem = () => null; return m; }
+    javaEnabled() { return false; }
+    sendBeacon(url, data) {
+      const u = new URL(String(url), (g.document && g.document.baseURI) || g.location.href).href;
+      let body = data === undefined || data === null ? "" : data;
+      if (body instanceof URLSearchParams) body = body.toString();
+      else if (typeof body !== "string") { try { body = JSON.stringify(body); } catch (e) { body = String(body); } }
+      g.setTimeout(() => { try { request("POST", u, null, body, "no-cors"); } catch (e) {} }, 0);
+      return true;
+    }
+  }
+  g.Navigator = Navigator;
+  g.navigator = new Navigator();
+  g.clientInformation = g.navigator;
   g.devicePixelRatio = 1;
   for (const [k, f] of [["innerWidth", v => v.w], ["innerHeight", v => v.h], ["outerWidth", v => v.w],
                         ["outerHeight", v => v.h], ["scrollX", v => v.sx], ["scrollY", v => v.sy],

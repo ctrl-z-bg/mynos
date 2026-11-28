@@ -9,7 +9,9 @@ type response = {
   body : string;
 }
 
-let user_agent = "Ariadne/0.1 (MyNOS)"
+(* the User-Agent: the same in each request and in navigator.userAgent
+   (the HTML Standard's); "Mozilla/5.0 (" first, as every browser's *)
+let user_agent = "Mozilla/5.0 (MyNOS) Ariadne/0.1"
 
 let escape s =
   let b = Buffer.create (String.length s) in
