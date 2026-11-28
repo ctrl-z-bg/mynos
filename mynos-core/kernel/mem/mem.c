@@ -111,6 +111,9 @@ void init_memory() {
   for (i = 0; i < first_free_phy_page; i++)   /* set bitmap for pages already
 						 allocated */
     pmem_set(i);
+#ifdef ARCH_RESERVE_HOLES
+  ARCH_RESERVE_HOLES();                       /* RAM's holes: never free */
+#endif
   /* and for the multiboot modules (they may extend past the first 4MB) */
   for (i = 0; i < n_boot_reserved; i++) {
     uint32_t page = boot_reserved_start[i] >> 12;
@@ -250,7 +253,11 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys) {
     __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
     return NULL;
   }
-  for (page = 0x1000; page < __total_phy_pages; page++) {
+#ifndef ARCH_DMA_LIMIT_PAGE
+#define ARCH_DMA_LIMIT_PAGE 0xFFFFFFFFUL
+#endif
+  /* (below the devices' reach: a Pi's first GB) */
+  for (page = 0x1000; page < __total_phy_pages && page < ARCH_DMA_LIMIT_PAGE; page++) {
     if (__memory_bitmap[page / 8] & (1 << (page % 8))) { run = 0; continue; }
     if (++run == npages) break;
   }

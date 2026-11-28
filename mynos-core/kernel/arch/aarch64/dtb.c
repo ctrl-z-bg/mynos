@@ -29,6 +29,13 @@
 #include "kutils.h"
 #ifdef MYNOS_RASPI
 extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present;
+/* RAM's regions (raspi.c): a Pi 4's are several, around the VideoCore's
+   memory and the peripherals (btq.13) */
+#define RASPI_RAM_MAX 8
+extern unsigned long raspi_ram_base[RASPI_RAM_MAX], raspi_ram_len[RASPI_RAM_MAX];
+extern int raspi_ram_n;
+void raspi_map_ram(void);
+unsigned long raspi_ram_top(void);
 #endif
 
 int _asm_global_mem_size;
@@ -85,10 +92,24 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
       if (depth == 1 && streq(pname, "#address-cells") && len == 4) acells = be32(v);
       if (depth == 1 && streq(pname, "#size-cells") && len == 4) scells = be32(v);
       /* the first region's size: after its address, in the root's cells
-         (virt: 2 and 2; a Pi 3: 1 and 1; a Pi 4: 2 and 1) */
+         (virt: 2 and 2; a Pi 3: 1 and 1; a Pi 4: 2 and 1); on a Pi
+         every region (a Pi 4's RAM past its first GB: btq.13) */
       if (in_memory && streq(pname, "reg") && acells <= 2 && scells >= 1 && scells <= 2 &&
-          len >= 4 * (acells + scells))
+          len >= 4 * (acells + scells)) {
         *mem = be_cells(v + 4 * acells, 4 * scells);
+#ifdef MYNOS_RASPI
+        {
+          uint32_t off, step = 4 * (acells + scells);
+          for (off = 0; off + step <= len && raspi_ram_n < RASPI_RAM_MAX; off += step) {
+            uint64_t b = be_cells(v + off, 4 * acells), n = be_cells(v + off + 4 * acells, 4 * scells);
+            if (n == 0) continue;
+            raspi_ram_base[raspi_ram_n] = b;
+            raspi_ram_len[raspi_ram_n] = n;
+            raspi_ram_n++;
+          }
+        }
+#endif
+      }
 #ifdef MYNOS_RASPI
       if (streq(pname, "compatible") && len >= 17 &&
           !kmemcmp((char *)v, "brcm,bcm2711-pcie", 17))
@@ -115,6 +136,36 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
   }
 }
 
+#ifdef MYNOS_RASPI
+/* "ram=BASE+SIZE" on the command line (in MB): one more region of RAM,
+   for QEMU's raspi4b, whose device tree names only its first GB of the
+   2 it has (the tests: btq.13); a real Pi's firmware names them all */
+static unsigned long number(const char ** p)
+{
+  unsigned long n = 0;
+  while (**p >= '0' && **p <= '9') n = n * 10 + (unsigned long)(*(*p)++ - '0');
+  return n;
+}
+static void ram_option(void)
+{
+  const char * p = cmdline;
+  for (; *p; p++)
+    if ((p == cmdline || p[-1] == ' ') && !kmemcmp((char *)p, "ram=", 4)) {
+      unsigned long b, n;
+      p += 4;
+      b = number(&p);
+      if (*p++ != '+') return;
+      n = number(&p);
+      if (n && raspi_ram_n < RASPI_RAM_MAX) {
+        raspi_ram_base[raspi_ram_n] = b << 20;
+        raspi_ram_len[raspi_ram_n] = n << 20;
+        raspi_ram_n++;
+      }
+      return;
+    }
+}
+#endif
+
 void arch_pci_assign(void);
 #ifdef MYNOS_RASPI
 void raspi_detect(void);
@@ -136,12 +187,18 @@ void arch_boot(uint64_t dtb)
   if (fdt && be32(fdt) == 0xd00dfeed) read_fdt(fdt, &mem, &rd_start, &rd_end);
   if (mem == 0) mem = raspi_ram_size();     /* QEMU's raspi3b: no device tree */
   if (mem == 0) mem = 0x3B400000UL;         /* (948 MB: a Pi 3's, gpu_mem=76) */
+  if (raspi_ram_n == 0) {                   /* one region, from 0 */
+    raspi_ram_base[0] = 0;
+    raspi_ram_len[0] = mem;
+    raspi_ram_n = 1;
+  }
+  mem = raspi_ram_len[0];                   /* (the archive is in the first) */
   raspi_fb_init();                          /* the screen's text (fbcon.c) */
 #else
   (void)dtb;
   if (be32(fdt) == 0xd00dfeed) read_fdt(fdt, &mem, &rd_start, &rd_end);
-#endif
   if (mem == 0 || mem > 0x40000000UL) mem = 0x40000000UL;   /* at most 1 GB (paging.h) */
+#endif
   _asm_global_mem_size = mem >> 20;
 
   mbi.flags = 4;                                  /* a command line */
@@ -153,7 +210,15 @@ void arch_boot(uint64_t dtb)
     const uint8_t * a = PHYS_TO_VIRT(base);
     if (base < mem && !kmemcmp((char *)a, "MYNOSMOD", 8)) {
       uint32_t n = *(const uint32_t *)(a + 8), i;
-      if (!cmdline[0]) {
+      /* the archive's line, if it has one; on a Pi before the device
+         tree's (its firmware's bootargs are Linux's: "coherent_pool=1M
+         8250.nr_uarts=1 ...", nothing of MyNOS's) */
+#ifdef MYNOS_RASPI
+      if (a[16])
+#else
+      if (!cmdline[0])
+#endif
+      {
         for (i = 0; i < 255 && a[16 + i]; i++) cmdline[i] = a[16 + i];
         cmdline[i] = 0;
       }
@@ -168,6 +233,11 @@ void arch_boot(uint64_t dtb)
       mbi.flags |= 8;
     }
   }
+#ifdef MYNOS_RASPI
+  ram_option();
+  raspi_map_ram();          /* the pages: up to the last region's end (raspi.c) */
+  _asm_global_mem_size = raspi_ram_top() >> 20;
+#endif
   arch_pci_assign();
   mynos_main(&mbi);
 }

@@ -1190,3 +1190,40 @@ counter (CNTVCT: the system's clock has 1 ms, too coarse to tell 60 from
 device: what QEMU lacks can hang the access, and what it answers can be
 a placeholder (check the content, not only the status).
 
+## 2026-11-28 — The Pi 400's other 3 GB, and two command lines nobody read
+
+**What.** The owner asked why MyNOS used 1 GB of the Pi 400's 4 (btq.13).
+The kernel took the device tree's first memory region only, and capped
+RAM at 1 GB besides: a cap for QEMU's virt (its RAM's base in bit 30),
+applied to the Pi too. A Pi 4's RAM is several regions: the first GB's
+below the VideoCore's memory, then 1 GB to the peripherals at 0xFC000000.
+Now all are read; the page bitmap spans up to the last region's end
+(holes marked used, and a page there is a device's, so that a
+framebuffer mapped in one is never freed as RAM when its process ends);
+the regions past the first GB join the direct map (TTBR1: whole GBs as
+blocks, the rest in 2 MB blocks); DMA memory comes from the first GB
+only (the legacy DMA, HDMI's sound, and the PCIe's inbound window).
+
+**Testing it on QEMU.** raspi4b has 2 GB but its device tree names 960
+MB: a kernel option, `ram=1024+1024` (MB), adds the second GB, and
+run-qemu.sh passes it for raspi4b. It did not arrive, twice:
+
+- The kernel took its line from the device tree's bootargs when there
+  was one, and on a Pi there always is: the firmware's, for Linux
+  ("coherent_pool=1M 8250.nr_uarts=1 ..."). The archive's own line
+  (mkmodules.py -c) was never read on a Pi: make-sd-raspi.sh's VERBOSE
+  had no effect there either. On a Pi the archive's line now comes first.
+- run-qemu.sh builds the archive with IFS set to "," (for its list of
+  modules): `${VERBOSE:+-c verbose}` was then one word, "-c verbose",
+  which mkmodules.py took for its output file; the archive came out
+  empty. Now two words of their own.
+
+**Result.** raspi4b: "RAM (MB): 0-960, 1024-2048, 1984 MB in all"; four
+programs holding 400, 400, 400 and 300 MB at once (free memory from
+1.97 GB to 412 MB), no fault.
+
+**Lesson.** A limit written for one machine ("at most 1 GB", virt's)
+stays in the code the next machine runs. And an option that is never
+checked end to end may never have worked: the first try of a new one
+found an old one broken.
+

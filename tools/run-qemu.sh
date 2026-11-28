@@ -22,8 +22,9 @@
 #            RAM 128 MB to 1 GB; the host's qemu-system-aarch64, or the
 #            dev-aarch64 container's (no window from there)
 #   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
-#            or raspi4b, its Pi 4 (the same kernel8.img; 2 GB, the kernel
-#            uses 1; no PCIe in QEMU's model, so no USB, no Ethernet)
+#            or raspi4b, its Pi 4 (the same kernel8.img; 2 GB: its device
+#            tree names only the first, so ram=1024+1024 is on the kernel's
+#            line; no PCIe in QEMU's model, so no USB, no Ethernet)
 #            (btq.7: build/aarch64/kernel8.img, the archive at 64 MB, its
 #            1 GB, its four processors; DISK its SD card; no network,
 #            keyboard or mouse yet)
@@ -163,7 +164,16 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     archive=$(mktemp "$root/tmp/modules-XXXXXX")
     old_ifs=$IFS; IFS=,
     # shellcheck disable=SC2086
-    python3 "$root/tools/mkmodules.py" ${VERBOSE:+-c verbose} "$archive" $modules
+    # the kernel's command line: verbose; on raspi4b ram=1024+1024 (MB),
+    # its second GB, which QEMU's device tree does not name (btq.13)
+    kcmd=${VERBOSE:+verbose}
+    [ "${MACHINE:-virt}" = raspi4b ] && kcmd="${kcmd:+$kcmd }ram=1024+1024"
+    # (IFS is "," here, for $modules: "-c LINE" must be two words of its own)
+    if [ -n "$kcmd" ]; then
+        python3 "$root/tools/mkmodules.py" -c "$kcmd" "$archive" $modules
+    else
+        python3 "$root/tools/mkmodules.py" "$archive" $modules
+    fi
     IFS=$old_ifs
     # (virt's own network card, without NET, would want a boot ROM)
     nonic=; [ -z "${NET:-}" ] && nonic="-nic none"

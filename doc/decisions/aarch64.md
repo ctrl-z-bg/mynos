@@ -49,6 +49,16 @@ used. Devices' entries (marked as such) carry their real address.
 
   Trade-off: at most 1 GB of RAM on `virt` with this trick (enough for
   the tests; the Pi 400 has 4 GB at address 0 and needs no trick).
+  A Pi's RAM is several regions (btq.13, 2026-11-28): a Pi 4's first GB
+  below the VideoCore's memory, then from 1 GB to the peripherals at
+  0xFC000000 (and past 4 GB on 8 GB boards); the kernel reads them all
+  from the device tree, counts the pages up to the last region's end (at
+  most 6 GB, the page bitmap's room), marks the holes used for ever (a
+  page there is a device's: the framebuffer is in one), adds the regions
+  past the first GB to the direct map, and gives drivers DMA memory from
+  the first GB only (the legacy DMA and the PCIe's window reach no
+  further). QEMU's `raspi4b` names only its first GB: `ram=1024+1024` on
+  the kernel's line adds its second.
 
 **4. The address space**, as on x86-64: the kernel's gigabyte at linear
 0 (its image at 2 MB), shared by every process (TTBR0's first level-1

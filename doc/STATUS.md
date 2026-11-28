@@ -2406,3 +2406,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 descriptors instead of 64, the last 3 kept for redirected 0-2 (GNU
   ld kept its inputs open and ran out, its error lost with them:
   mynos-ejb8; camlboy then compiled native on the Pi 400).
+- **2026-11-28** — A Pi 4's or 400's RAM, all of it (btq.13): every
+  region of the device tree's memory node, the holes (the VideoCore's
+  memory, the peripherals) marked used and taken for devices', the
+  regions past the first GB in the direct map, DMA memory from the first
+  GB. QEMU's raspi4b gets `ram=1024+1024` (its device tree names 960 MB
+  of its 2 GB): 1984 MB, 1.5 GB held by four programs. On a Pi the
+  modules archive's command line now comes before the firmware's
+  bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
+  `VERBOSE` works again on both.

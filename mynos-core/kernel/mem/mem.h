@@ -75,6 +75,10 @@ extern byte_t * __memory_bitmap;
 extern uint32_t __memory_bitmap_size;
 extern uint32_t __number_of_free_physical_pages;
 extern uint32_t __total_phy_pages;
+/* a page of RAM (else a device's, beyond RAM or in a hole of it) */
+#ifndef ARCH_PAGE_IS_RAM
+#define ARCH_PAGE_IS_RAM(P) ((P) < __total_phy_pages)
+#endif
 
 /* to call in mynos_main() */
 void init_memory();
