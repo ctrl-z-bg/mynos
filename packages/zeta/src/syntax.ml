@@ -1,0 +1,718 @@
+(* Zeta's syntax (doc/SPEC.md, Part A): the lines, the tokens, the tree.
+
+   A source is a list of logical lines: a physical line goes on into the
+   next while a bracket is open or it ends with a backslash. A line's
+   indentation opens and closes blocks, as in Python: a header ends with
+   ':' and its block is either the rest of the line or the lines below it,
+   indented deeper. A declaration whose block is not code (ASCII art: a
+   sprite, tiles, rooms) takes its lines as they are written. *)
+
+exception Error of string * int * string     (* file, line, message *)
+
+let file = ref ""
+let err line fmt = Printf.ksprintf (fun m -> raise (Error (!file, line, m))) fmt
+
+(* ---------------------------------------------------------------- lines *)
+
+type line = {
+  no : int;                    (* the first physical line's number *)
+  indent : int;
+  text : string;               (* without the comment, joined *)
+  raw : string;                (* the first physical line as written *)
+}
+
+(* the text before a '#' that is not in a string or a character *)
+let strip_comment s =
+  let n = String.length s in
+  let rec go i q =
+    if i >= n then s
+    else match s.[i], q with
+      | '#', None -> String.sub s 0 i
+      | ('"' as c), None -> go (i + 1) (Some c)
+      | '\'', None when i + 2 < n && s.[i + 2] = '\'' -> go (i + 3) None
+      | '\\', Some _ -> go (i + 2) q
+      | c, Some d when c = d -> go (i + 1) None
+      | _ -> go (i + 1) q in
+  go 0 None
+
+let depth_change s =
+  let d = ref 0 and q = ref false in
+  String.iteri (fun i c ->
+      if !q then (if c = '"' && (i = 0 || s.[i - 1] <> '\\') then q := false)
+      else match c with
+        | '"' -> q := true
+        | '(' | '[' | '{' -> incr d
+        | ')' | ']' | '}' -> decr d
+        | _ -> ()) s;
+  !d
+
+let indent_of s =
+  let n = String.length s in
+  let rec go i w =
+    if i >= n then w
+    else match s.[i] with
+      | ' ' -> go (i + 1) (w + 1)
+      | '\t' -> go (i + 1) ((w / 8 + 1) * 8)
+      | _ -> w in
+  go 0 0
+
+let lines_of text =
+  let phys = Array.of_list (String.split_on_char '\n' text) in
+  let n = Array.length phys in
+  let out = ref [] in
+  let i = ref 0 in
+  while !i < n do
+    let raw = phys.(!i) in
+    let raw = if String.length raw > 0 && raw.[String.length raw - 1] = '\r' then String.sub raw 0 (String.length raw - 1) else raw in
+    let no = !i + 1 in
+    let body = String.trim (strip_comment raw) in
+    incr i;
+    if body = "" then out := { no; indent = -1; text = ""; raw } :: !out    (* blank: kept for raw blocks *)
+    else begin
+      let buf = Buffer.create 80 in
+      let add s = if Buffer.length buf > 0 then Buffer.add_char buf ' '; Buffer.add_string buf s in
+      let cur = ref body in
+      let depth = ref (depth_change body) in
+      let cont () = !depth > 0 || (String.length !cur > 0 && !cur.[String.length !cur - 1] = '\\') in
+      let piece s = if String.length s > 0 && s.[String.length s - 1] = '\\' then String.sub s 0 (String.length s - 1) else s in
+      add (piece body);
+      while cont () && !i < n do
+        let s = String.trim (strip_comment phys.(!i)) in
+        incr i;
+        cur := s;
+        depth := !depth + depth_change s;
+        add (piece s)
+      done;
+      out := { no; indent = indent_of raw; text = Buffer.contents buf; raw } :: !out
+    end
+  done;
+  Array.of_list (List.rev !out)
+
+(* ---------------------------------------------------------------- tokens *)
+
+type tok =
+  | TInt of int
+  | TFix of float
+  | TStr of string
+  | TName of string
+  | TOp of string
+
+let show = function
+  | TInt n -> string_of_int n | TFix f -> string_of_float f | TStr s -> Printf.sprintf "%S" s
+  | TName s -> s | TOp s -> s
+
+let ops3 = [ "..="; "<<="; ">>=" ]
+let ops2 = [ ".."; "//"; "<<"; ">>"; "<="; ">="; "=="; "!="; "+="; "-="; "*="; "&="; "|="; "^="; "->" ]
+let ops1 = "()[]{},:.+-*/%&|^~<>=;"
+
+let tokenize no s =
+  let n = String.length s in
+  let is_digit c = c >= '0' && c <= '9' in
+  let is_name c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c = '_' || is_digit c in
+  let rec go i acc =
+    if i >= n then List.rev acc
+    else
+      let c = s.[i] in
+      let run j p = let k = ref j in while !k < n && p s.[!k] do incr k done; !k in
+      if c = ' ' || c = '\t' then go (i + 1) acc
+      else if is_digit c then begin
+        let j = run i (fun c -> is_name c) in
+        let w = String.sub s i (j - i) in
+        let lw = String.lowercase_ascii w in
+        let digits base t =
+          String.fold_left (fun v c ->
+              if c = '_' then v
+              else
+                let d = match c with
+                  | '0' .. '9' -> Char.code c - 48 | 'a' .. 'f' -> Char.code c - 87
+                  | 'A' .. 'F' -> Char.code c - 55 | _ -> 99 in
+                if d >= base then err no "%s is not a number" w else v * base + d) 0 t in
+        let len = String.length w in
+        if len > 2 && String.sub lw 0 2 = "0x" then go j (TInt (digits 16 (String.sub w 2 (len - 2))) :: acc)
+        else if len > 2 && String.sub lw 0 2 = "0b" then go j (TInt (digits 2 (String.sub w 2 (len - 2))) :: acc)
+        else if j + 1 < n && s.[j] = '.' && is_digit s.[j + 1] then begin
+          let k = run (j + 1) (fun c -> is_digit c || c = '_') in
+          let txt = String.concat "" (String.split_on_char '_' (String.sub s i (k - i))) in
+          go k (TFix (float_of_string txt) :: acc)
+        end else go j (TInt (digits 10 w) :: acc)
+      end
+      else if is_name c then
+        let j = run i is_name in go j (TName (String.sub s i (j - i)) :: acc)
+      else if c = '"' then begin
+        let b = Buffer.create 16 in
+        let rec str j =
+          if j >= n then err no "a string without its closing quote"
+          else match s.[j] with
+            | '"' -> j + 1
+            | '\\' when j + 1 < n ->
+              Buffer.add_char b (match s.[j + 1] with
+                  | 'n' -> '\n' | 't' -> '\t' | '0' -> '\000' | c -> c);
+              str (j + 2)
+            | ch -> Buffer.add_char b ch; str (j + 1) in
+        let j = str (i + 1) in
+        go j (TStr (Buffer.contents b) :: acc)
+      end
+      else if c = '\'' && i + 2 < n && s.[i + 2] = '\'' then go (i + 3) (TInt (Char.code s.[i + 1]) :: acc)
+      else if i + 3 <= n && List.mem (String.sub s i 3) ops3 then go (i + 3) (TOp (String.sub s i 3) :: acc)
+      else if i + 2 <= n && List.mem (String.sub s i 2) ops2 then go (i + 2) (TOp (String.sub s i 2) :: acc)
+      else if String.contains ops1 c then go (i + 1) (TOp (String.make 1 c) :: acc)
+      else err no "%C is not understood here" c in
+  go 0 []
+
+(* ---------------------------------------------------------------- the tree *)
+
+type ty =
+  | TyName of string                       (* u8 i8 u16 i16 bool fix ufix str, a type *)
+  | TyArr of ty * int option               (* T[N]; T[] for rom tables *)
+  | TyRom of ty                            (* rom T[...] *)
+
+type expr = { e : edesc; at : int }
+and edesc =
+  | Int of int
+  | Fix of float
+  | Str of string
+  | Bool of bool
+  | Name of string
+  | Field of expr * string
+  | Index of expr * expr
+  | Call of expr * arg list
+  | Unop of string * expr                  (* - ~ not *)
+  | Binop of string * expr * expr          (* + - * // / % & | ^ << >> and or *)
+  | Compare of expr * (string * expr) list (* a < b <= c *)
+  | Cond of expr * expr * expr             (* if c then a else b *)
+  | List of expr list
+  | Comp of expr * string * expr           (* [e for x in range] *)
+  | Range of expr * expr * bool            (* a..b, a..=b *)
+and arg = Pos of expr | Named of string * expr
+
+type stmt = { s : sdesc; line : int }
+and sdesc =
+  | Assign of expr * expr
+  | Aug of string * expr * expr            (* "+" for += *)
+  | Local of string * ty option * expr
+  | If of (expr * stmt list) list * stmt list
+  | While of expr * stmt list
+  | Loop of stmt list
+  | Repeat of expr * stmt list
+  | For of string * expr * stmt list       (* the iterable: a Range, a pool... *)
+  | Break
+  | Continue
+  | Pass
+  | Return of expr option
+  | Expr of expr
+  | Asm of (string * expr) list * string option * string   (* inputs, out, text *)
+  | Cmd of string * expr list * (string * expr option) list
+  (* a command: text 10, 2, s / number x, y, v digits 5 / screen tiles /
+     color white on black / wait frame / log "x={}", x *)
+
+type param = { pname : string; pty : ty; pdefault : expr option }
+
+type decl = { d : ddesc; dline : int }
+and ddesc =
+  | Game of string * string list * (string * expr option) list
+  | Const of string list * ty option * expr list
+  | Var of string * ty * expr option * string option     (* per game / per room *)
+  | Fn of string * param list * ty option * stmt list
+  | Proc of proc
+  | Main of stmt list
+  | On of string * string list * stmt list                (* on vblank [first] *)
+and proc = {
+  name : string;
+  params : param list;
+  ret : ty option;
+  inline : bool;
+  budget : int option;
+  body : stmt list;
+}
+
+(* ---------------------------------------------------------------- parsing *)
+
+(* a token stream over one logical line *)
+type stream = { mutable toks : tok list; no : int }
+
+let peek st = match st.toks with t :: _ -> Some t | [] -> None
+let peek2 st = match st.toks with _ :: t :: _ -> Some t | _ -> None
+let advance st = match st.toks with _ :: r -> st.toks <- r | [] -> ()
+let next st = match st.toks with t :: r -> st.toks <- r; t | [] -> err st.no "the line ends too soon"
+let is_op st o = peek st = Some (TOp o)
+let is_name st w = peek st = Some (TName w)
+let expect st o = match next st with TOp x when x = o -> () | t -> err st.no "%s expected, not %s" o (show t)
+let expect_name st w = match next st with TName x when x = w -> () | t -> err st.no "%s expected, not %s" w (show t)
+let name st = match next st with TName x -> x | t -> err st.no "a name expected, not %s" (show t)
+let at_end st = st.toks = []
+let finish st = if not (at_end st) then err st.no "%s is not expected here" (show (next st))
+
+let keywords = [ "if"; "else"; "elif"; "and"; "or"; "not"; "for"; "in"; "while"; "true"; "false" ]
+
+let mk st e = { e; at = st.no }
+
+let rec expr st =
+  let a = or_expr st in
+  if is_name st "if" then begin
+    advance st;
+    let c = or_expr st in
+    expect_name st "else";
+    let b = expr st in
+    mk st (Cond (c, a, b))
+  end else a
+
+and or_expr st =
+  let a = ref (and_expr st) in
+  while is_name st "or" do advance st; let b = and_expr st in a := mk st (Binop ("or", !a, b)) done;
+  !a
+
+and and_expr st =
+  let a = ref (not_expr st) in
+  while is_name st "and" do advance st; let b = not_expr st in a := mk st (Binop ("and", !a, b)) done;
+  !a
+
+and not_expr st =
+  if is_name st "not" then (advance st; mk st (Unop ("not", not_expr st))) else comparison st
+
+and comparison st =
+  let a = bor st in
+  let rec more acc =
+    match peek st with
+    | Some (TOp ("<" | "<=" | ">" | ">=" | "==" | "!=" as o)) -> advance st; let b = bor st in more ((o, b) :: acc)
+    | _ -> List.rev acc in
+  match more [] with [] -> a | l -> mk st (Compare (a, l))
+
+and left_assoc ops sub st =
+  let a = ref (sub st) in
+  let rec go () =
+    match peek st with
+    | Some (TOp o) when List.mem o ops -> advance st; let b = sub st in a := mk st (Binop (o, !a, b)); go ()
+    | _ -> () in
+  go (); !a
+
+and bor st = left_assoc [ "|" ] bxor st
+and bxor st = left_assoc [ "^" ] band st
+and band st = left_assoc [ "&" ] shift st
+and shift st = left_assoc [ "<<"; ">>" ] arith st
+and arith st = left_assoc [ "+"; "-" ] term st
+and term st = left_assoc [ "*"; "//"; "/"; "%" ] unary st
+
+and unary st =
+  match peek st with
+  | Some (TOp "-") -> advance st; mk st (Unop ("-", unary st))
+  | Some (TOp "+") -> advance st; unary st
+  | Some (TOp "~") -> advance st; mk st (Unop ("~", unary st))
+  | _ -> postfix st
+
+and postfix st =
+  let a = ref (atom st) in
+  let rec go () =
+    match peek st with
+    | Some (TOp "(") -> advance st; let args = call_args st in a := mk st (Call (!a, args)); go ()
+    | Some (TOp "[") -> advance st; let i = expr st in expect st "]"; a := mk st (Index (!a, i)); go ()
+    | Some (TOp ".") -> advance st; let f = name st in a := mk st (Field (!a, f)); go ()
+    | _ -> () in
+  go (); !a
+
+and call_args st =
+  if is_op st ")" then (advance st; [])
+  else begin
+    let rec go acc =
+      let a = match peek st, peek2 st with
+        | Some (TName n), Some (TOp "=") -> advance st; advance st; Named (n, expr st)
+        | _ -> Pos (expr st) in
+      match next st with
+      | TOp "," -> if is_op st ")" then (advance st; List.rev (a :: acc)) else go (a :: acc)
+      | TOp ")" -> List.rev (a :: acc)
+      | t -> err st.no ", or ) expected, not %s" (show t) in
+    go []
+  end
+
+and range st =
+  let a = expr st in
+  match peek st with
+  | Some (TOp ".." ) -> advance st; let b = expr st in mk st (Range (a, b, false))
+  | Some (TOp "..=") -> advance st; let b = expr st in mk st (Range (a, b, true))
+  | _ -> a
+
+and atom st =
+  match next st with
+  | TInt n -> mk st (Int n)
+  | TFix f -> mk st (Fix f)
+  | TStr s -> mk st (Str s)
+  | TName "true" -> mk st (Bool true)
+  | TName "false" -> mk st (Bool false)
+  | TName n when not (List.mem n keywords) -> mk st (Name n)
+  | TOp "(" -> let e = expr st in expect st ")"; e
+  | TOp "[" ->
+    if is_op st "]" then (advance st; mk st (List []))
+    else begin
+      let first = expr st in
+      if is_name st "for" then begin
+        advance st;
+        let v = name st in
+        expect_name st "in";
+        let it = range st in
+        expect st "]";
+        mk st (Comp (first, v, it))
+      end else begin
+        let rec go acc =
+          match next st with
+          | TOp "," -> if is_op st "]" then (advance st; List.rev acc) else go (expr st :: acc)
+          | TOp "]" -> List.rev acc
+          | t -> err st.no ", or ] expected, not %s" (show t) in
+        mk st (List (go [ first ]))
+      end
+    end
+  | t -> err st.no "%s cannot start a value" (show t)
+
+let rec ty st =
+  let base = match next st with
+    | TName "rom" -> `Rom
+    | TName n -> `T (TyName n)
+    | t -> err st.no "a type expected, not %s" (show t) in
+  match base with
+  | `Rom -> TyRom (ty st)
+  | `T t ->
+    if is_op st "[" then begin
+      advance st;
+      if is_op st "]" then (advance st; TyArr (t, None))
+      else match next st with
+        | TInt n -> expect st "]"; TyArr (t, Some n)
+        | tk -> err st.no "an array's length expected, not %s" (show tk)
+    end else t
+
+(* the tokens split at the ';' outside brackets *)
+let split_semis toks =
+  let rec go depth cur acc = function
+    | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
+    | (TOp ("(" | "[" | "{") as t) :: r -> go (depth + 1) (t :: cur) acc r
+    | (TOp (")" | "]" | "}") as t) :: r -> go (depth - 1) (t :: cur) acc r
+    | TOp ";" :: r when depth = 0 -> go depth [] (if cur = [] then acc else List.rev cur :: acc) r
+    | t :: r -> go depth (t :: cur) acc r in
+  go 0 [] [] toks
+
+(* the tokens of a header up to its top-level ':', and what follows it *)
+let split_colon toks =
+  let rec go depth acc = function
+    | [] -> None
+    | (TOp ("(" | "[" | "{") as t) :: r -> go (depth + 1) (t :: acc) r
+    | (TOp (")" | "]" | "}") as t) :: r -> go (depth - 1) (t :: acc) r
+    | TOp ":" :: r when depth = 0 -> Some (List.rev acc, r)
+    | t :: r -> go depth (t :: acc) r in
+  go 0 [] toks
+
+(* the commands, statements that start with a word and take
+   comma-separated values and "word value" options *)
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill" ]
+(* options that take no value *)
+let flag_options = [ "zeros"; "center" ]
+
+let command_args st =
+  let args = ref [] and opts = ref [] in
+  (* after a value, a word with no comma before it is an option
+     ("number x, y, v digits 5", "color white on black"); after a comma
+     comes a value *)
+  let rec go after_value =
+    match peek st with
+    | None -> ()
+    | Some (TName w) when after_value && not (List.mem w keywords) ->
+      advance st;
+      if List.mem w flag_options || at_end st || is_op st "," then opts := (w, None) :: !opts
+      else opts := (w, Some (expr st)) :: !opts;
+      if is_op st "," then (advance st; go false) else go true
+    | Some (TOp ",") -> advance st; go false
+    | _ ->
+      args := expr st :: !args;
+      (match peek st with
+       | Some (TOp ",") -> advance st; go false
+       | Some (TName _) -> go true
+       | None -> ()
+       | Some t -> err st.no "%s is not expected here" (show t)) in
+  go false;
+  List.rev !args, List.rev !opts
+
+(* ---- blocks of lines *)
+
+type src = { lines : line array; mutable i : int }
+
+let cur src = if src.i < Array.length src.lines then Some src.lines.(src.i) else None
+
+let rec skip_blank src =
+  match cur src with Some l when l.indent < 0 -> src.i <- src.i + 1; skip_blank src | _ -> ()
+
+(* the lines of the block under a header at [indent], as they are *)
+let raw_block src indent =
+  let out = ref [] in
+  let rec go () =
+    match cur src with
+    | Some l when l.indent < 0 -> out := l :: !out; src.i <- src.i + 1; go ()
+    | Some l when l.indent > indent -> out := l :: !out; src.i <- src.i + 1; go ()
+    | _ -> () in
+  go ();
+  (* blank lines at the end belong to what follows *)
+  let rec trim = function l :: r when l.indent < 0 -> trim r | l -> l in
+  let ls = List.rev (trim !out) in
+  let base = List.fold_left (fun m l -> if l.indent < 0 then m else min m l.indent) max_int ls in
+  List.map (fun l -> if l.indent < 0 || String.length l.raw < base then ""
+             else String.sub l.raw base (String.length l.raw - base)) ls
+
+let rec stmt_block src indent (inline : tok list) no : stmt list =
+  if inline <> [] then List.concat_map (fun t -> simple_stmt { toks = t; no } src indent) (split_semis inline)
+  else begin
+    skip_blank src;
+    match cur src with
+    | Some l when l.indent > indent ->
+      let bi = l.indent in
+      let out = ref [] in
+      let rec go () =
+        skip_blank src;
+        match cur src with
+        | Some l when l.indent = bi -> out := List.rev_append (stmt_line src) !out; go ()
+        | Some l when l.indent > bi -> err l.no "this line is indented more than the block"
+        | _ -> () in
+      go ();
+      List.rev !out
+    | _ -> err no "a block expected after ':'"
+  end
+
+(* the statements of the current line (and its block) *)
+and stmt_line src =
+  let l = match cur src with Some l -> l | None -> assert false in
+  src.i <- src.i + 1;
+  let toks = tokenize l.no l.text in
+  match toks with
+  | TName ("if" | "while" | "repeat" | "for" | "loop" | "asm") :: _ -> [ compound src l toks ]
+  | TName "elif" :: _ | TName "else" :: _ -> err l.no "%s without its if" (show (List.hd toks))
+  | _ -> List.concat_map (fun t -> simple_stmt { toks = t; no = l.no } src l.indent) (split_semis toks)
+
+and header src (l : line) toks =
+  match split_colon toks with
+  | Some (h, rest) -> h, rest
+  | None -> err l.no "':' expected at the end of the header"
+
+and compound src l toks =
+  let no = l.no in
+  let block rest = stmt_block src l.indent rest no in
+  let mk s = { s; line = no } in
+  match toks with
+  | TName "if" :: _ ->
+    let h, rest = header src l toks in
+    let st = { toks = List.tl h; no } in
+    let c = expr st in finish st;
+    let first = (c, block rest) in
+    let rec arms acc =
+      skip_blank src;
+      match cur src with
+      | Some l2 when l2.indent = l.indent ->
+        let t2 = tokenize l2.no l2.text in
+        (match t2 with
+         | TName "elif" :: _ ->
+           src.i <- src.i + 1;
+           let h, rest = header src l2 t2 in
+           let st = { toks = List.tl h; no = l2.no } in
+           let c = expr st in finish st;
+           arms ((c, stmt_block src l2.indent rest l2.no) :: acc)
+         | TName "else" :: _ ->
+           src.i <- src.i + 1;
+           let h, rest = header src l2 t2 in
+           if List.length h <> 1 then err l2.no "else takes no condition (elif does)";
+           List.rev acc, stmt_block src l2.indent rest l2.no
+         | _ -> List.rev acc, [])
+      | _ -> List.rev acc, [] in
+    let a, e = arms [ first ] in
+    mk (If (a, e))
+  | TName "while" :: _ ->
+    let h, rest = header src l toks in
+    let st = { toks = List.tl h; no } in
+    let c = expr st in finish st;
+    mk (While (c, block rest))
+  | TName "loop" :: _ ->
+    let h, rest = header src l toks in
+    if List.length h <> 1 then err no "loop takes nothing before its ':'";
+    mk (Loop (block rest))
+  | TName "repeat" :: _ ->
+    let h, rest = header src l toks in
+    let st = { toks = List.tl h; no } in
+    let n = expr st in finish st;
+    mk (Repeat (n, block rest))
+  | TName "for" :: _ ->
+    let h, rest = header src l toks in
+    let st = { toks = List.tl h; no } in
+    let v = name st in
+    expect_name st "in";
+    let it = range st in
+    let it =
+      if is_name st "step" then begin
+        advance st;
+        let s = expr st in
+        { e = Call ({ e = Name "__step"; at = no }, [ Pos it; Pos s ]); at = no }
+      end else it in
+    finish st;
+    mk (For (v, it, block rest))
+  | TName "asm" :: _ ->
+    let h, rest = header src l toks in
+    if rest <> [] then err no "an asm block's text goes on the lines below";
+    let st = { toks = List.tl h; no } in
+    let inputs = if is_op st "(" then (advance st; call_args st) else [] in
+    let inputs = List.map (function Named (r, e) -> (r, e) | Pos _ -> err no "asm(a = …, hl = …): registers by name") inputs in
+    let out = if is_name st "out" then (advance st; Some (name st)) else None in
+    finish st;
+    let text = String.concat "\n" (raw_block src l.indent) in
+    mk (Asm (inputs, out, text))
+  | _ -> assert false
+
+and simple_stmt st src _indent =
+  let no = st.no in
+  let mk s = [ { s; line = no } ] in
+  match st.toks with
+  | [ TName "break" ] -> mk Break
+  | [ TName "continue" ] -> mk Continue
+  | [ TName "pass" ] -> mk Pass
+  | TName "return" :: _ ->
+    advance st;
+    if at_end st then mk (Return None) else (let e = expr st in finish st; mk (Return (Some e)))
+  | TName ("if" | "while" | "for" | "repeat" | "loop") :: _ ->
+    (* a compound statement after a ';' or an inline ':' *)
+    let l = { no; indent = -2; text = ""; raw = "" } in
+    [ compound src l st.toks ]
+  | TName "let" :: _ ->
+    advance st;
+    let v = name st in
+    let t = if is_op st ":" then (advance st; Some (ty st)) else None in
+    expect st "=";
+    let e = expr st in finish st;
+    mk (Local (v, t, e))
+  | TName v :: TOp ":" :: _ ->
+    advance st; advance st;
+    let t = ty st in
+    expect st "=";
+    let e = expr st in finish st;
+    mk (Local (v, Some t, e))
+  | TName c :: _ when List.mem c commands
+                      && (match peek2 st with Some (TOp ("=" | "+=" | "-=" | "(" | "[" | ".")) -> false | _ -> true) ->
+    advance st;
+    let args, opts = command_args st in
+    mk (Cmd (c, args, opts))
+  | _ ->
+    let target = expr st in
+    (match peek st with
+     | Some (TOp "=") -> advance st; let e = expr st in finish st; mk (Assign (target, e))
+     | Some (TOp ("+=" | "-=" | "*=" | "&=" | "|=" | "^=" | "<<=" | ">>=" as o)) ->
+       advance st;
+       let e = expr st in finish st;
+       mk (Aug (String.sub o 0 (String.length o - 1), target, e))
+     | None -> mk (Expr target)
+     | Some t -> err no "%s is not expected here" (show t))
+
+(* ---- declarations *)
+
+let params st =
+  if not (is_op st "(") then []
+  else begin
+    advance st;
+    if is_op st ")" then (advance st; [])
+    else
+      let rec go acc =
+        let pname = name st in
+        expect st ":";
+        let pty = ty st in
+        let pdefault = if is_op st "=" then (advance st; Some (expr st)) else None in
+        let p = { pname; pty; pdefault } in
+        match next st with
+        | TOp "," -> go (p :: acc)
+        | TOp ")" -> List.rev (p :: acc)
+        | t -> err st.no ", or ) expected, not %s" (show t) in
+      go []
+  end
+
+let decl src =
+  skip_blank src;
+  match cur src with
+  | None -> None
+  | Some l ->
+    if l.indent > 0 then err l.no "a declaration is not indented";
+    src.i <- src.i + 1;
+    let toks = tokenize l.no l.text in
+    let no = l.no in
+    let st = { toks; no } in
+    let mk d = Some { d; dline = no } in
+    let body () =
+      let h, rest = header src l toks in
+      h, stmt_block src l.indent rest no in
+    match toks with
+    | TName "game" :: _ ->
+      advance st;
+      let title = match next st with TStr s -> s | t -> err no "the game's name, in quotes, not %s" (show t) in
+      expect_name st "for";
+      let rec targets acc =
+        let t = name st in
+        if is_op st "," then (advance st; targets (t :: acc)) else List.rev (t :: acc) in
+      let ts = targets [] in
+      let rec options acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName w) ->
+          advance st;
+          (match peek st with
+           | Some (TInt _) | Some (TOp "(") -> options ((w, Some (expr st)) :: acc)
+           | _ -> options ((w, None) :: acc))
+        | Some t -> err no "%s is not expected here" (show t) in
+      mk (Game (title, ts, options []))
+    | TName "const" :: _ ->
+      advance st;
+      let rec names acc =
+        let n = name st in
+        if is_op st "," then (advance st; names (n :: acc)) else List.rev (n :: acc) in
+      let ns = names [] in
+      let t = if is_op st ":" then (advance st; Some (ty st)) else None in
+      expect st "=";
+      let rec values acc =
+        let e = expr st in
+        if is_op st "," then (advance st; values (e :: acc)) else List.rev (e :: acc) in
+      let vs = values [] in
+      finish st;
+      if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
+      mk (Const (ns, t, vs))
+    | TName "var" :: _ ->
+      advance st;
+      let n = name st in
+      expect st ":";
+      let t = ty st in
+      let init = if is_op st "=" then (advance st; Some (expr st)) else None in
+      let per = if is_name st "per" then (advance st; Some (name st)) else None in
+      finish st;
+      mk (Var (n, t, init, per))
+    | TName "fn" :: _ ->
+      let h, b = body () in
+      let st = { toks = List.tl h; no } in
+      let n = name st in
+      let ps = params st in
+      let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
+      finish st;
+      mk (Fn (n, ps, ret, b))
+    | TName ("proc" | "inline") :: _ ->
+      let h, b = body () in
+      let st = { toks = h; no } in
+      let inline = is_name st "inline" in
+      if inline then advance st;
+      expect_name st "proc";
+      let n = name st in
+      let ps = params st in
+      let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
+      let budget = if is_name st "budget" then (advance st; match next st with TInt v -> Some v | t -> err no "budget N, not %s" (show t)) else None in
+      finish st;
+      mk (Proc { name = n; params = ps; ret; inline; budget; body = b })
+    | TName "main" :: _ ->
+      let h, b = body () in
+      if List.length h <> 1 then err no "main: takes nothing before its ':'";
+      mk (Main b)
+    | TName "on" :: _ ->
+      let h, b = body () in
+      let st = { toks = List.tl h; no } in
+      let ev = name st in
+      let rec words acc = if at_end st then List.rev acc else words (name st :: acc) in
+      mk (On (ev, words [], b))
+    | t :: _ -> err no "%s does not start a declaration" (show t)
+    | [] -> err no "an empty declaration"
+
+let parse ~file:f text =
+  file := f;
+  let src = { lines = lines_of text; i = 0 } in
+  let rec go acc = match decl src with Some d -> go (d :: acc) | None -> List.rev acc in
+  go []

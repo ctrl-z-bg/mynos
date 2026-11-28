@@ -1,0 +1,18 @@
+# hello.zt: msxdsl's smoke 01 in Zeta: text on screen 2, the border, the log.
+# expect screen: HELLO MSX
+# expect screen: ZETA V0.1
+# expect log: hello 42
+
+game "Hello" for msx1
+
+const GREETING = "HELLO MSX"
+
+main:
+    color white on black border dark_blue
+    screen tiles
+    text 11, 10, GREETING
+    text 11, 12, "ZETA V0.1"
+    border dark_red
+    log "hello {}", 42
+    loop:
+        wait frame

@@ -61,7 +61,19 @@ type t = {
   mutable line_at : int;                (* the T-state it begins at *)
   mutable frame : int;
   mutable watch_hit : int;
+  mutable dbg_mode : int;               (* openMSX's debugdevice: port 0x2E *)
+  dbg_out : Buffer.t;                   (* what it printed, not yet taken *)
 }
+
+(* openMSX's debugdevice (port 0x2E the mode, 0x2F the data): ASCII mode
+   (bits 0-1 = 3) prints the byte as a character; the single- and
+   multi-byte modes (1, 2) print it in hex, a line each in mode 1 *)
+let debug_byte t v =
+  match t.dbg_mode land 3 with
+  | 3 -> Buffer.add_char t.dbg_out (Char.chr (v land 0xFF))
+  | 1 -> Buffer.add_string t.dbg_out (Printf.sprintf "0x%02X\n" (v land 0xFF))
+  | 2 -> Buffer.add_string t.dbg_out (Printf.sprintf "0x%02X " (v land 0xFF))
+  | _ -> ()
 
 let segments = 32                       (* the MSX2's 512 KB, 16 KB a segment *)
 
@@ -148,6 +160,8 @@ let make_bus t =
     | 0x9B -> Vdp.write_indirect t.vdp v
     | 0xA0 -> Ay8910.select t.psg v
     | 0xA1 -> Ay8910.write t.psg ~tstate:t.ft v
+    | 0x2E -> t.dbg_mode <- v
+    | 0x2F -> debug_byte t v
     | 0xA8 -> t.pslot <- v; remap t
     | 0xAA -> t.port_c <- v
     | 0xAB ->
@@ -190,7 +204,7 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
             vdp = Vdp.create ~v9938:msx2 (); psg; scc = Scc.create (); scc_block = Bytes.make 0x2000 '\xFF'; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
             direct = dummy_bus; kb = Msx_keys.create (); kq = Msx_keys.create ();
             keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; line = 0; line_at = 0;
-            frame = 0; watch_hit = -1 } in
+            frame = 0; watch_hit = -1; dbg_mode = 0; dbg_out = Buffer.create 256 } in
   t.direct <- make_bus t;
   Z80.set_bus t.z t.direct;
   Vdp.set_clock t.vdp (fun () -> if t.line = 0 then 0 else t.ft - (t.line - 1) * line_t);
@@ -219,6 +233,12 @@ let msx2 t = t.msx2
 let set_draw t b = Vdp.set_draw t.vdp b
 let z80 t = t.z
 let frame t = t.frame
+let cycles t = t.frame * frame_t + t.ft
+
+let debug_output t =
+  let s = Buffer.contents t.dbg_out in
+  Buffer.clear t.dbg_out;
+  s
 let cartridge t = t.cart_name
 
 (* ---- keys: emu/1's, a group at a time, by frames (as the Spectrum's) ---- *)

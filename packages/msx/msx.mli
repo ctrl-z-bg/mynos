@@ -46,6 +46,15 @@ val set_watch : t -> (int -> bool -> bool) option -> unit
 
 val frame : t -> int
 
+val cycles : t -> int
+(** The T-states run since the machine started (frames times 59736, plus
+    the frame's): a frame's cost is the difference at two points. *)
+
+val debug_output : t -> string
+(** What the program printed on openMSX's debugdevice (port 0x2E its mode,
+    0x2F its data: 0x63, ASCII, as msxdsl and Zeta's runtime use it) since
+    the last call. *)
+
 (** {2 Keys} *)
 
 val press : t -> Msx_keys.key -> bool -> unit

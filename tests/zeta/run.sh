@@ -1,6 +1,8 @@
 #!/bin/sh
 # Zeta's tests on the host, in the dev container (bd mynos-3rsx):
 #   tests/zeta/run.sh [CORPUS]
+# - games/*.zt: compiled by zt and run in packages/msx's emulator (C-BIOS):
+#   the lines "# expect screen: …" and "# expect log: …" must appear;
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
 #   and zasm (tests/zeta/roundtrip.ml);
 # - asm/*.asm: assembled by zasm, compared with the bytes and symbols
@@ -26,6 +28,29 @@ ocamlc zasm.mli zasm.ml zasm_main.ml -o zasm.byte
 ocamlc zasm.mli zasm.ml z80.mli z80.ml z80_disasm.mli z80_disasm.ml roundtrip.ml -o roundtrip.byte
 ocamlrun roundtrip.byte | tail -40
 fail=0
+# the compiler, and the games of tests/zeta/games run in packages/msx
+for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
+cp ../../../packages/zeta/runtime -r .
+ocamlc zasm.mli zasm.ml syntax.ml check.ml gen.ml zt.ml -o zt.byte
+for f in vdp_cmd vdp rtc scc cartridge msx_keys msx; do cp ../../../packages/msx/$f.mli ../../../packages/msx/$f.ml .; done
+cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../run_rom.ml .
+echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
+ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
+  rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml run_rom.ml -o run_rom.byte
+for g in ../games/*.zt; do
+  n=$(basename "$g" .zt)
+  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" -o "$n.rom" --asm "$n.asm" >build.txt 2>&1; then
+    echo "FAIL games/$n: $(cat build.txt)"; fail=1; continue
+  fi
+  frames=$(sed -n "s/^# frames: //p" "$g"); frames=${frames:-200}
+  ocamlrun run_rom.byte /mynos "$n.rom" "$frames" >"$n.out"
+  ok=1
+  sed -n "s/^# expect //p" "$g" >"$n.want"
+  while IFS= read -r w; do
+    grep -qF -- "$w" "$n.out" || { echo "FAIL games/$n: no \"$w\" in what it showed:"; sed "s/^/    /" "$n.out"; ok=0; fail=1; break; }
+  done <"$n.want"
+  [ $ok = 1 ] && echo "ok   games/$n"
+done
 check() {   # NAME SOURCE BIN SYM
   if ! ocamlrun zasm.byte --raw=out.bin --sym=out.sym "$2" >out.txt 2>err.txt; then
     echo "FAIL $1: $(cat err.txt)"; fail=1; return
