@@ -98,6 +98,7 @@ make -C services/fatfs
 make -C services/virtio
 make -C tests/storage
 make -C tests/fat
+make -C tests/emu
 make -C services/net
 make -C httpd
 make -C trace
@@ -111,6 +112,9 @@ make -C services/display
 make -C services/sound
 make -C services/image
 make -C services/js
+make -C services/sd
+make -C services/usb
+make -C services/wifi
 make -C gui
 make -C graphics
 make -C tests/net

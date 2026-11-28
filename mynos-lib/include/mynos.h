@@ -217,6 +217,15 @@ int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int w
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
 
+/* the RAM disk: read-only, mapped at this address in every process
+   (memrofs reads it there); after a 4 MB program on i386, far above the
+   program (up to 256 MB) on the 64-bit kernels */
+#if defined(__x86_64__) || defined(__aarch64__)
+#define MYNOS_RAMDISK ((char *)0x4000000000UL)
+#else
+#define MYNOS_RAMDISK ((char *)0x40400000)
+#endif
+
 /* PROCESSES */
 /* start the ELF program in file path as a child process, with arguments
    and environment (NULL-terminated; argv may be NULL, envp NULL means our
@@ -235,6 +244,25 @@ int mynos_processInfo(int pid);
 /* a device's memory (not RAM: a frame buffer), npages from physical
    address phys, mapped here (drivers only): its address, or NULL */
 void * mynos_mapPhysical(unsigned long phys, int npages);
+/* a Raspberry Pi's screen (native call 104; drivers only: displayd):
+   op 0, a framebuffer of w x h x 32 bits for the graphical session, its
+   physical address, size and pitch (bytes) in out[0..2], the kernel's
+   text console no more drawn; op 1, the screen back to the console;
+   op 2, whether there is a screen. 0, or an error (elsewhere: always) */
+int mynos_piScreen(int op, int w, int h, unsigned long * out);
+/* a Raspberry Pi's firmware (native call 105; drivers only): a property
+   request of len bytes (up to 256: its size, a request code, the tags,
+   the end tag; the mailbox's channel 8) sent, its answer in buf. 0 if
+   the firmware answered, or an error (elsewhere: always) */
+int mynos_piFirmware(unsigned int * buf, int len);
+/* a Raspberry Pi's devices, as its firmware's device tree says (native
+   call 106): MYNOS_PI_PCIE, MYNOS_PI_GENET, MYNOS_PI_WIFI (the Wi-Fi on
+   the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead); 0
+   elsewhere */
+#define MYNOS_PI_PCIE  1
+#define MYNOS_PI_GENET 2
+#define MYNOS_PI_WIFI  4
+int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),
    mapped here: its address, its physical address in *phys (the DMA

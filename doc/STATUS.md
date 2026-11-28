@@ -10,9 +10,12 @@ built and changes rarely. **Current state** describes what works, what
 doesn't, and the known shortcuts. It changes as work progresses.
 Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
-found along the way, bug by bug, is in `doc/JOURNAL.md`.
+found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
+`main`), `doc/JOURNAL-next.md` (the work of this branch, `next`: the
+ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
+applications, from `main`).
 
-Last updated: 2026-11-25
+Last updated: 2026-11-28
 
 ---
 
@@ -2020,6 +2023,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   reads kept by faults on AArch64 (ARMv8.0 has none for software); the
   PC's drivers (ata, keyboardd, seriald) end cleanly when their hardware
   is absent. `build-aarch64.sh` builds everything by default. JOURNAL.
+- **2026-11-25** — MyNOS 1.0.1: the kernel gives programs a real
+  auxiliary vector (it was empty: a new thread's `__thread` variables
+  lay on its stack's top). Found on the version 2 line (JOURNAL);
+  `tests/abi` checks it.
 - **2026-11-26** — The test suite on AArch64 (`tools/run-tests-all.sh
   aarch64`; the test container has QEMU's AArch64 emulator): the PC's
   options and checks of PC hardware replaced or left out, `storage` and
@@ -2048,3 +2055,199 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   processors). On
   AArch64, programs start slower only because the processor is emulated
   (GavML: 2.7 s; x86-64 emulated 3.0 s, under KVM 0.7 s).
+- **2026-11-26** — sysmonitor 1.1 (package): the load of all the
+  processors together, and their number, from the version 2 line, where
+  x86-64 has four (`Domain.recommended_domain_count`; on MyNOS 1.0, one).
+  Published.
+- **2026-11-26** — The kernel: a receiver waiting with a timeout could be
+  woken twice (its timer, then a sender or the channel's close), and its
+  next wait returned at once. Found on the version 2 line with several
+  processors (JOURNAL). On `main`, not released yet.
+- **2026-11-27** — The Raspberry Pis' base begun (mynos-btq.7.1, .7.2;
+  doc/decisions/aarch64.md, choice 11): a second AArch64 kernel,
+  `kernel8.img` (`MYNOS_RASPI`), boots on QEMU `raspi3b`
+  (`MACHINE=raspi3b tools/run-qemu.sh`) to the shell on the UART, with
+  four processors (spin tables, local mailboxes as IPIs), the BCM2836 and
+  BCM2835 interrupt controllers, the watchdog to restart and power off,
+  the console drawn on the mailbox's framebuffer, and `gui` on it
+  (displayd's third screen, native call 104). The PCI drivers end
+  cleanly: `mapPhysical` maps only the platform's devices. No SD card,
+  network, keyboard or mouse yet (btq.7.3, btq.10). JOURNAL.
+- **2026-11-27** — The Raspberry Pi's SD card (mynos-btq.7.3): `sdhcid`
+  drives the SDHCI controller (the block service `sd0`), and fatfs takes
+  the first FAT partition of a partition table (a real card's).
+  `tools/make-sd-raspi.sh` makes a card image for a real Pi 3 or Zero 2 W
+  (the firmware at a fixed version, checked; `config.txt`, the kernel,
+  the archive; one FAT32 partition, also `/disk`); `MACHINE=raspi3b`'s
+  `DISK` is its SD card. The suite's lane j (AArch64) boots QEMU
+  `raspi3b`: the UART, the SD card, the console and the graphical
+  session on the framebuffer, the power off (mynos-btq.7.4). A rare
+  crash of the stress test on `virt` under the suites' load is mynos-4dz.
+- **2026-11-27** — Ctrl-Alt-End ends the graphical session (consoled sends
+  it as xterm does, `ESC [ 1 ; 7 F`; displayd ends the session): the Pi
+  has no mouse yet. displayd keeps an escape sequence a read ended in the
+  middle of (a serial terminal's bytes) for the next read. Lane j uses it.
+- **2026-11-27** — The Raspberry Pi 4 and 400's base (mynos-btq.8): the
+  same `kernel8.img` tells a Pi 4 from a Pi 3 by its processor and uses
+  its peripherals' addresses and its GIC-400; `sdhcid` drives the Pi 4's
+  EMMC2; the device tree's memory is read in its root's cells. On QEMU
+  `raspi4b` (`MACHINE=raspi4b`): the shell, four processors, the
+  framebuffer and `gui`, the SD card, the power off; the suite's lane j
+  boots it too. The SD card image has the Pi 4's and 400's firmware.
+  USB (PCIe, xHCI) and Ethernet (GENET) are next, on the board (QEMU's
+  model has none).
+- **2026-11-27** — The Pi 4's PCIe (mynos-btq.8.1, not yet tried on a
+  board): the kernel brings up the BCM2711's root complex when the
+  firmware's device tree has it (`pcie4.c`: the link, the windows, the
+  VL805 on bus 1 given its memory, the firmware told to load its
+  firmware), and only then lets a driver map the bridge and the window;
+  libmynos's PCI functions reach bus 0 and 1 through the bridge. QEMU's
+  `raspi4b` has no PCIe: nothing is touched there.
+- **2026-11-27** — The USB (mynos-btq.8.2, .8.3): `usbd` drives an xHCI
+  (reset, rings, ports, enumeration, control transfers) and HID's boot
+  keyboards and mice on the root ports (no hubs yet); their keys go to
+  consoled's new `keys` service, their reports to displayd's new
+  `pointer` service. Working on QEMU's `qemu-xhci` (`USB=1`; the suite's
+  lane j types on a USB keyboard and clicks with a USB mouse). On a Pi 4
+  or 400 it is the VL805 behind the kernel's PCIe: not yet tried there
+  (the rings and contexts are kept out of the caches by hand: the
+  BCM2711's PCIe is not coherent).
+- **2026-11-27** — The stress test's rare crash on four processors
+  (mynos-4dz) was the test's: a round's threads reused stacks whose
+  previous threads were still returning. Fixed; lane j starts later and
+  three checks wait for what they look for: the three suites at once
+  are green twice in a row.
+- **2026-11-27** — The journal split: `doc/JOURNAL.md` is again as it was
+  where `next` left `main` (merges from `main` add to it without
+  conflicts); the 25 entries of `next`'s own work moved, as they were, to
+  `doc/JOURNAL-next.md`.
+- **2026-11-27** — Retro emulators begun (branch `retro`, mynos-0bj,
+  doc/decisions/retro-emulators.md): `packages/retro` (a Z80 in OCaml:
+  FUSE's 1356 tests, zexdoc and zexall all passed; its disassembler; the
+  protocol emu/1 and its service), the package `zxspectrum` (a 48K: the
+  ULA, keyboard, beeper, `.tap` loaded at once, `.sna`, `.z80`; a window
+  at 50 frames a second under KVM, `--headless`, `--bench`) and `glazx`
+  (a game, MIT). The suite drives the Spectrum through emu/1 (lane c,
+  `tests/emu`). Published (mynos-packages 20d0caf: zxspectrum 1.0,
+  glazx 1.0).
+- **2026-11-27** — The applications' journal: `doc/JOURNAL-apps.md`,
+  for the packages and their shared libraries (the Spectrum's entries
+  moved there); `doc/JOURNAL.md` keeps the kernel, the services, the
+  system's libraries and the toolchain. The book (`doc/book`) is frozen
+  until the next version.
+- **2026-11-27** — camlboy 1.2 serves emu/1 (`camlboy<pid>`): registers,
+  memory, screenshots, breakpoints on the PC, frames, buttons; the
+  suite's lane c drives it after the Spectrum (`tests/emu`).
+- **2026-11-27** — The manual's chapter 25, "Emulators as services:
+  emu/1" (`doc/manual/25-emulators.md`, its example
+  `examples/25/hello_zx.ml`, built by `tools/build-examples.sh` and run
+  in MyNOS), and appendix E.18. After the printed edition: the book is
+  frozen.
+- **2026-11-27** — USB 2 hubs in usbd (mynos-btq.8.5): on a Pi 4 and
+  400 every USB 2 device, the 400's keyboard too, is behind the VL805's
+  own hub. Route strings, ports powered and reset, the TT for a low- or
+  full-speed device behind a high-speed hub; on QEMU the keyboard now
+  sits behind a `usb-hub` (`USB=1`, lane j). The SD card image
+  (`tools/make-sd-raspi.sh`) is ready for the first try on a Pi 400
+  (btq.8.1-3, .8.5).
+- **2026-11-27** — First try on a Pi 400: MyNOS boots on HDMI with four
+  processors and the PCIe's link up (the VL805 found on bus 1:
+  btq.8.1 works on the board). The USB did not start: usbd mapped the
+  VL805 at its PCI address instead of the processor's (libmynos's
+  `pci_cpu_address` now); `VERBOSE=1 tools/make-sd-raspi.sh` keeps the
+  services' messages on the screen.
+- **2026-11-27** — `tools/make-sd-raspi.sh DIR`: a MyNOS card's
+  partition, mounted, brought up to date in seconds (kernel8.img,
+  mynos.mod, config.txt) instead of a 2 GB `dd` at every try.
+- **2026-11-27** — The USB works on a Pi 400 (btq.8.1-3, .8.5 closed):
+  its own keyboard and a USB mouse, in the shell and the graphical
+  session, through the kernel's PCIe, the VL805 and its hub. A halted
+  interrupt endpoint is now reset and read again (the mouse stopped at
+  its first failed transfer). Next: the network, GENET (btq.8.4), then
+  the Wi-Fi (btq.9).
+- **2026-11-27** — GENET, the Pi 4's and 400's Ethernet (mynos-btq.8.4),
+  written, not yet tried on the board: `services/net/genet.c`, netd's
+  third card. The kernel lets a driver map it only if the device tree
+  has it (QEMU's `raspi4b` has none); a new native call, 105
+  (`mynos_piFirmware`), hands a driver's property request to the
+  firmware's mailbox (the board's MAC address; the Wi-Fi's power next).
+- **2026-11-27** — GENET works on a Pi 400 (btq.8.4 closed): a cable
+  to the LAN, an address from its router's DHCP, ping 1-2 ms, MyNOS's
+  httpd reachable from the LAN. The time from the network is its own
+  bead now. Next: the Wi-Fi (btq.9, priority raised: the user wants it).
+- **2026-11-27** — The Wi-Fi begun (mynos-btq.9, doc/decisions/wifi.md):
+  `wifid` (`services/wifi/`) powers the Pi 400's CYW43456 (the
+  firmware's GPIO expander), brings up its SDIO on the Arasan SDHCI,
+  reads its cores, loads its firmware and NVRAM, starts it and asks its
+  version and MAC address; first try on the board pending.
+  `make-sd-raspi.sh` puts the chip's firmware (Synaptics's licence: not
+  in MyNOS's repository) in the card's `/wifi`. Native call 106
+  (`mynos_piDevices`): what the device tree has, so that wifid and
+  sdhcid share the Arasan controller rightly (QEMU's `raspi4b` has its
+  SD card there). A USB mouse's wheel works (btq.8.7: report protocol,
+  its report descriptor parsed).
+- **2026-11-27** — The Wi-Fi's first try on the Pi 400 (btq.9): the
+  CYW43456 found on SDIO (7 cores), its firmware loaded and started
+  (7.45.96.252), its MAC address read, at the first try. Next written:
+  the CLM loaded, a scan logged, a WPA2 network joined from
+  `/disk/wifi.env` (SSID=, PASSPHRASE=, COUNTRY=), its events logged;
+  wifid stays up.
+- **2026-11-27** — The Pi 400 joins the LAN's Wi-Fi network (associated,
+  link up) but its firmware has no WPA2 supplicant: the 4-way handshake
+  is now wifid's (`services/wifi/wpa.c`, its cryptography checked
+  against the standards' vectors), and SDPCM's credit is respected (the
+  firmware dropped commands beyond it). Second try pending.
+- **2026-11-27** — Second Wi-Fi try: the host's WPA2 4-way handshake
+  completes with the LAN's router (message 3's MIC right), but some
+  commands' answers are still lost (the scan, the pairwise key). Frames
+  are now read whether the chip signals them or not, read failures are
+  logged; "connected" only once both keys are installed. llmd reads its
+  `/disk/llm.env` on the Pi.
+- **2026-11-27** — The Pi 400 connected to the LAN's Wi-Fi, WPA2 (the
+  lost answers were SDPCM superframes: turned off). Step 4 written: wifid
+  serves its frames (`wifi`, `wifirx`), netd uses the Wi-Fi when the
+  cable has no link (`services/net/wifinet.c`); untried on the board.
+  `mynos_piDevices` returns 0 on a PC (it returned the kernel's error).
+- **2026-11-27** — Data over the Pi 400's Wi-Fi: with no cable, netd's
+  card is the Wi-Fi; DHCP from the router (192.168.178.58), ping 2-6 ms
+  over WPA2. httpd had given up meanwhile (netd's service came after 5 s
+  of waiting for the cable's link): on a Pi with a Wi-Fi netd now
+  registers its service first.
+- **2026-11-27** — The Pi 400's Wi-Fi carries TCP: HTTP to and from the
+  Pi over WPA2 (a 256 KB file sent and read back, the log read
+  remotely); the AP still deauthenticates now and then (reason 3), the
+  firmware joins again by itself (link events now timed). USB devices
+  behind a hub may be unplugged and plugged again (the mouse had
+  reconnected by itself and was never configured again).
+- **2026-11-27** — `bench` on the Pi 400: 81 (1000 is QEMU with KVM on
+  the reference PC), the processor at a twentieth of the PC's: the
+  firmware leaves the ARM at its lowest clock until asked. The kernel
+  now asks for the maximum at boot (`ARM clock: ... MHz`). The Wi-Fi's
+  AP deauthenticates about 150 s after joining (reason 3); the firmware
+  joins again in 3 s (btq.9.3).
+- **2026-11-28** — The Pi 400's clock measured (cycles against the
+  timer, logged at boot): 1.8 GHz from the start, though the firmware
+  says 600 MHz; the bench's twentieth of the PC is not the clock, nor
+  the caches, nor the interpreter's build (doc/JOURNAL-next.md).
+- **2026-11-28** — OCaml native code on AArch64 (btq.4 taken up again):
+  a cross `ocamlopt` 5.5.2 for aarch64-linux-musl links programs with
+  libmynos that run on MyNOS; the kernel now ignores the top byte of
+  user addresses (TBI0), which OCaml's GC uses. Under QEMU the Z80
+  emulators run 20 to 27 times as fast as in bytecode.
+- **2026-11-28** — Native OCaml in the build (AArch64): the dev-aarch64
+  container has a cross `ocamlopt` (MYNOS_OCAMLOPT); the build makes
+  `mynos-lib/ocaml/mynos.cmxa` and `mynos-runtime/libmynosrt.a` (the
+  stubs), `tools/ocamlopt-mynos.sh` links a program. On the Pi 400 the
+  emulators' benches: Spectrum 724 frames a second native (40
+  bytecode), MSX1 410 (24); the real `zxspectrum` (threads, Mynos, emu/1)
+  builds native and runs. Packages: not yet (btq.4).
+- **2026-11-28** — ocamlopt inside MyNOS (btq.4.1): GNU binutils (as,
+  ld) and the compiler run in MyNOS and compile, assemble and link a
+  program that runs (QEMU, Pi 400); libmynos has `system(3)`; the 64-bit
+  kernels take programs up to 256 MB (the RAM disk at 256 GB). libmynos's
+  file I/O asks its services far less: 16 KB stdio buffers for files,
+  the position kept locally, a block cache for read-only files (GNU ld:
+  27 000 requests to link a hello world, now about 8 000).
+- **2026-11-28** — The MSX emulator compiled to native code inside MyNOS
+  on the Pi 400 (26 files, 31.7 s): MSX1 and MSX2 at 60 frames a second
+  (bytecode: under 10).

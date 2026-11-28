@@ -258,7 +258,8 @@ Protocol **fs/1** (E.7). The RAM disk is a GRUB module made on the host
 by `services/fs/memrofs/tool/createDisk`: the magic `.RAMDISK`, a table
 of 1,000 entries (a name of up to 63 characters, the offset of the
 contents, the size), then the contents. The kernel maps it read-only
-into every process at `0x40400000`, up to 64 MB (`RAMDISK_MAXPTS`,
+into every process at `0x40400000` (on the 64-bit kernels at
+`0x4000000000`: `MYNOS_RAMDISK`, `mynos.h`), up to 64 MB (`RAMDISK_MAXPTS`,
 `kernel/process.c`), and memrofs reads the table and the files there.
 
 The namespace is flat: `list` works on the root only, and every request
@@ -461,6 +462,14 @@ changes nothing: the keys reach displayd already translated by consoled.
 Its line mode edits as consoled does, and Up and Down bring back the
 same lines, `/disk/.history`. Closing the window kills `sh` and what it started.
 
+**keys/1.** consoled serves a second service, `keys`, on a thread of its
+own: request 0 `keys` (codes:S), a keyboard's keys pressed and released
+as a PC keyboard sends them (scan codes, set 1, E0 before the grey
+keys), which go where the PS/2 keyboard's go. It is for a keyboard whose
+driver is not consoled's own: the USB's (`usbd`, whose controller has
+the mouse too). The io privilege only. Its own thread, because the main
+one may be waiting in a read for these very keys.
+
 ## E.12 netd: the network
 
 `netd` (`services/net/netd.c`, C, 2026, a `driver`), registered as
@@ -468,8 +477,10 @@ same lines, `/disk/.history`. Closing the window kills `sh` and what it started.
 in one process, so that a frame is a function call rather than a
 message. The card is a virtio one if there is one (`vnet.c`, over
 `libmynos`'s virtio transport: a receive queue with 32 buffers always
-offered, a transmit queue of 16, a shared PCI line), else an NE2000
-(`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1**
+offered, a transmit queue of 16, a shared PCI line), else a Raspberry
+Pi 4's or 400's GENET (`genet.c`: the UniMAC, its PHY by MDIO, a
+receive and a transmit ring of 256 frames, the board's MAC address from
+the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1**
 (`mynos-lib/ocaml/net.ml`), whose case numbers netd follows:
 
 | Case | Request | Arguments | Reply | Safe |
@@ -499,7 +510,8 @@ offered, a transmit queue of 16, a shared PCI line), else an NE2000
   ends the wait, or fail with `timeout` after `set_timeout`; `connect`
   and `connect_tls` (its handshake included) after 20 s.
 - *An address first.* DHCP; after 5 s without an answer, QEMU's user
-  network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Requests wait
+  network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3), but on a
+  Pi's GENET, a real network, DHCP goes on trying. Requests wait
   in the queue until there is an address.
 - *Sockets have owners*: at most 64 (32 TCP or TLS connections);
   another process's gets `not your
@@ -510,7 +522,7 @@ offered, a transmit queue of 16, a shared PCI line), else an NE2000
   (`/disk/ca.pem`), read at the first `connect_tls` and again when it
   changes; `send` and `recv`
   then carry the clear bytes.
-- Without an NE2000 card netd logs it and ends with code 0.
+- Without a card netd logs it and ends with code 0.
 
 **httpd** (`httpd/httpd.ml`, OCaml, no privilege) registers no name: it
 is a client of net/1 and of the file services. `httpd [-w] [DIR [PORT]]`
@@ -603,6 +615,31 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
   with the size asked (a double click on the title asks for the whole
   screen, or the size before). The program answers with the request
   `resize` and new pixels; until then the old ones show.
+- **pointer/1**: displayd's second service, `pointer`, on a thread of
+  its own: request 0 `move` (dx, dy, buttons, wheel), a mouse's report
+  from its driver (`usbd`, a USB mouse): dy positive is down, the
+  buttons 1 left, 2 right, 4 middle, the wheel positive up. The io
+  privilege only.
+
+**usbd** (the USB) drives an xHCI controller: QEMU's `qemu-xhci`
+(`USB=1` for `tools/run-qemu.sh`), a Raspberry Pi 4's or 400's VL805.
+It finds its devices when it starts, on the root ports and behind USB 2
+hubs (a Pi 4's and 400's devices all sit behind the VL805's own hub);
+its log names each by where it is (`port 5.1`: port 1 of the hub on
+root port 5). Those that
+speak HID's boot protocol, keyboards and mice, become keys for `keys`
+(a mouse in its report protocol when its report descriptor is
+understood: its wheel too)
+(a held key repeated: 500 ms, then 30 a second) and reports for
+`pointer`. Without an xHCI it ends at once.
+
+**wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
+`doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
+chip on SDIO (the Arasan SDHCI, GPIO 34-39): it powers it through the
+firmware, loads its firmware and NVRAM from `/disk/wifi` (put there by
+`tools/make-sd-raspi.sh`), starts it and logs its version and MAC
+address. Elsewhere, or when the device tree has no Wi-Fi, it ends at
+once.
 
 ## E.15 soundd: sound
 
@@ -687,7 +724,23 @@ user.
 > happens to be `init`. The service explorer or a language model's tool
 > can send it the same way, and it describes itself like any other.
 
-## E.18 2002 and 2026
+## E.18 emu/1: the emulators
+
+**emu/1** (`packages/retro/emu_proto.mli`) is served by each emulator a
+package brings, under `<machine><pid>`: `zxspectrum` as `zx<pid>`,
+`camlboy` as `camlboy<pid>`. They are programs a user starts, not
+services `init` keeps, and their names change with their pids:
+`Emu_proto.find "zx"` lists those running. Twenty requests: `info`,
+`regs`, `peek`, `disasm`, `screen_text`, `screenshot` (safe), `pause`,
+`resume`, `step`, `frames`, `break`, `unbreak`, `breaks`, `wait`,
+`keys`, `poke`, `load`, `save_state`, `load_state`, `reset`. A request
+a machine cannot serve answers an error that says why (a Game Boy has
+no text screen). The requests are done by the emulation loop between
+frames, answered at once or later (`wait`, `keys`), from a queue a
+thread fills (`packages/retro/emu_service.ml`). Chapter 25 shows them
+at work.
+
+## E.19 2002 and 2026
 
 The last commit of the original project (tag `legacy-2008`) had four
 services, all in C, each with its own struct protocol: the
@@ -719,7 +772,7 @@ displayd and soundd are C, living with C libraries (lwIP, mbedTLS) and
 interrupt threads; ata and pagerd show that a driver can be an ordinary
 OCaml bytecode program with the `io` privilege.
 
-## E.19 Known limits
+## E.20 Known limits
 
 - fatfs and ata answer one request at a time: two programs reading
   `/disk` wait for each other (mynos-cui). So does consoled, whose main

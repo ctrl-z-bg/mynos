@@ -27,7 +27,8 @@
  * font, which stay as they were for when the session ends.
  *
  * Input: the PS/2 mouse (IRQ 12), with QEMU's vmmouse for absolute
- * coordinates when it is there (no pointer capture); keys from the console
+ * coordinates when it is there (no pointer capture); Ctrl-Alt-End ends
+ * the session (a screen without a mouse); keys from the console
  * service, read in raw mode while the session lasts, with their releases
  * (CONSOLE_RELEASES): a key event for each key, a key_up for each release.
  *
@@ -271,6 +272,45 @@ static void vgpu_off(void)
   unsigned int scanout[] = { GPU_SET_SCANOUT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
   gpu_command(48, scanout, 12);
 }
+
+/* ---- a Raspberry Pi's screen (btq.7): the VideoCore's framebuffer,
+   which the kernel gets from the firmware and lends for the session
+   (native call 104, arch/aarch64/fbcon.c): at W x H, its address mapped
+   here, the picture drawn straight in it; given back at the end, the
+   kernel's text console drawn again ---- */
+
+static int pifb = 0;                     /* the screen is a Pi's */
+#ifdef __aarch64__
+static unsigned long pifb_phys, pifb_bytes;
+static unsigned int * pifb_map;
+
+static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
+
+static int pifb_mode(void)
+{
+  unsigned long out[3];
+  if (mynos_piScreen(0, W, H, out) != 0) return -1;
+  if (out[2] != (unsigned long)W * 4) {    /* rows padded: not this simple drawing */
+    mynos_piScreen(1, 0, 0, NULL);
+    return -1;
+  }
+  if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
+    void * m = mynos_mapPhysical(out[0], (out[1] + 4095) / 4096);
+    if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
+    pifb_map = m;
+    pifb_phys = out[0];
+    pifb_bytes = out[1];
+  }
+  return 0;
+}
+
+static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
+#else
+static int pifb_present(void) { return 0; }
+static int pifb_mode(void) { return -1; }
+static void pifb_off(void) { }
+static unsigned int * pifb_map;
+#endif
 
 /* ---- the font (PSF 1, with a Unicode table) ---- */
 
@@ -997,7 +1037,7 @@ static const char * size_refused(int w, int h)
 {
   unsigned long rows;
   if (w < 800 || h < 600 || w > 4096 || h > 4096 || w % 8) return "from 800x600, a width multiple of 8";
-  rows = vgpu ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
+  rows = vgpu || pifb ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
   if ((rows + h) * (unsigned long)w * 4 > vram) return "more than the video memory holds";
   return NULL;
 }
@@ -1019,6 +1059,12 @@ static void start_session(int w, int h)
       return;
     }
     fb = gpu_fb;
+  } else if (pifb) {
+    if (pifb_mode() < 0) {
+      mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
+      return;
+    }
+    fb = pifb_map;
   } else {
     mode_graphics();
     fb = vram_base + fb_rows_skipped * W;
@@ -1037,7 +1083,7 @@ static void end_session(void)
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   active = 0;
-  if (vgpu) vgpu_off(); else mode_text();
+  if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
   for (i = 0; i < nwaiters; i++) reply_unit(waiters[i]);
   nwaiters = 0;
 }
@@ -1476,6 +1522,72 @@ static void * mouse_thread(void * arg)
   return NULL;
 }
 
+/* ---- a mouse whose driver is not displayd's own: the service
+   "pointer" (pointer/1), on a thread of its own. USB's (usbd, whose
+   controller has the keyboard too) sends its reports here: motion (dy
+   positive: down), the buttons (1 left, 2 right, 4 middle), the wheel
+   (positive: up, away from the user) ---- */
+
+#define POINTER_SERVICE  "pointer"
+#define POINTER_PROTOCOL "pointer/1"
+
+static const wire_request_doc pointer_requests[] = {
+  { 0, "move", "(dx:I,dy:I,buttons:I,wheel:I)", "U",
+    "A mouse's report: its motion (dy positive: down), its buttons (1 left, 2 right, "
+    "4 middle), its wheel (positive: up). The io privilege only (a mouse's driver)." },
+};
+
+static void * pointer_service(void * arg)
+{
+  int port = mynos_registryRegister(POINTER_SERVICE);
+  (void)arg;
+  if (port < 0) {
+    mynos_log("displayd: cannot register " POINTER_SERVICE " (%d)\n", port);
+    return NULL;
+  }
+  for (;;) {
+    int ch = mynos_listenPort(port), caller, info;
+    mynos_msg_t * m;
+    wire_reader r;
+    wire_writer w;
+    const char * id;
+    unsigned int idlen;
+    long long dx, dy, buttons, wz;
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    caller = mynos_channelPeer(ch);
+    wire_writer_init(&w);
+    wire_reader_init(&r, m->start, m->size);
+    id = wire_get_string(&r, &idlen);
+    if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen)
+        && wire_at_end(&r))
+      wire_reply_description(&w, POINTER_PROTOCOL,
+                             "A mouse's reports from its driver into the display server.",
+                             pointer_requests, sizeof pointer_requests / sizeof pointer_requests[0]);
+    else if (!r.error && idlen == strlen(POINTER_PROTOCOL) && !memcmp(id, POINTER_PROTOCOL, idlen)
+             && wire_get_int(&r) == 0 && (dx = wire_get_int(&r), dy = wire_get_int(&r),
+                                          buttons = wire_get_int(&r), wz = wire_get_int(&r),
+                                          !r.error) && wire_at_end(&r)) {
+      info = caller > 0 ? mynos_processInfo(caller) : -1;
+      if (info < 0 || !(info & MYNOS_PRIV_IO))
+        wire_reply_error(&w, "denied: a mouse's driver only (the io privilege)");
+      else {
+        pthread_mutex_lock(&lock);
+        pointer_to(px + (int)dx, py + (int)dy, (int)buttons & 7);
+        if (wz) wheel(-(int)wz);           /* (wheel() takes the PS/2 mouse's sign) */
+        pthread_mutex_unlock(&lock);
+        wire_reply_ok(&w);
+      }
+    } else
+      wire_reply_error(&w, "invalid: " POINTER_SERVICE " speaks " POINTER_PROTOCOL);
+    if (!w.error) mynos_send(ch, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&m);
+    mynos_freeChannel(ch);
+  }
+  return NULL;
+}
+
 /* ---- the keys: the console, raw, while the session lasts ---- */
 
 /* the length of the key at s (n bytes left): a UTF-8 character, a
@@ -1533,6 +1645,7 @@ static void * keys_thread(void * arg)
 {
   struct termios saved, t;
   unsigned char buf[256];
+  int pend = 0, waits = 0;
   (void)arg;
   tcgetattr(0, &saved);
   t = saved;
@@ -1544,12 +1657,37 @@ static void * keys_thread(void * arg)
   tcsetattr(0, TCSANOW, &t);
   mynos_consoleKeyReleases(1);
   for (;;) {
-    int n = read(0, buf, sizeof buf), i = 0;
+    /* a sequence a read ended in the middle of (a serial terminal's
+       bytes come as they come), kept for the next: buf starts with it */
+    int got = read(0, buf + pend, sizeof buf - pend), n = pend + (got > 0 ? got : 0), i = 0;
+    pend = 0;
     pthread_mutex_lock(&lock);
     if (!active) { pthread_mutex_unlock(&lock); break; }
-    while (n > 0 && i < n && focus >= 0) {
+    while (n > 0 && i < n) {
       struct event e;
       int len = key_length(buf + i, n - i);
+      /* unfinished (ESC alone, or ESC [ without its final byte): kept,
+         to be whole after the next reads; if nothing more comes, it is
+         what it is (ESC alone: Escape) after 0.3 s, a sequence begun
+         after 1 s (a terminal's bytes, through an emulated UART, came
+         in two pieces more than 0.1 s apart; ncurses waits 1 s too) */
+      if (buf[i] == 0x1B && i + len == n && n - i < 16 &&
+          (n - i == 1 || (buf[i + 1] == '[' &&
+                          !(buf[n - 1] >= 0x40 && buf[n - 1] <= 0x7E && n - i > 2))) &&
+          (got > 0 ? (waits = 0, 1) : ++waits < (n - i == 1 ? 3 : 10))) {
+        pend = n - i;
+        memmove(buf, buf + i, pend);
+        break;
+      }
+      waits = 0;
+      /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the
+         session ends, as the menu's last item (a screen without a
+         mouse: a Raspberry Pi's, for now) */
+      if (len == 6 && !memcmp(buf + i, "\033[1;7F", 6)) {
+        end_session();
+        break;
+      }
+      if (focus < 0) break;
       memset(&e, 0, sizeof e);
       if (release_text(buf + i, len, e.text)) e.kind = EV_KEY_UP;
       else {
@@ -1974,8 +2112,12 @@ int main(void)
     vgpu = 1;
     lfb = 0;
     vram = 16UL << 20;          /* what dmaAlloc gives in one piece */
+  } else if (pifb_present()) {
+    pifb = 1;
+    lfb = 0;
+    vram = 64UL << 20;          /* (the firmware says no if it has less) */
   } else {
-    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU: no graphics\n");
+    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
   }
   back = malloc(W * H * 4);
@@ -2008,6 +2150,7 @@ int main(void)
   } else
     mynos_log("displayd: no PS/2 mouse (%d)\n", sem);
   vpointer_start();
+  pthread_create(&t, NULL, pointer_service, NULL);   /* a USB mouse's (usbd) */
 
   pthread_create(&t, NULL, timer_thread, NULL);
 
@@ -2017,7 +2160,7 @@ int main(void)
     return 1;
   }
   mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
-            W, H, vram >> 20, vgpu ? "virtio GPU" : "Bochs VGA",
+            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
 	    vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
 	    packet == 4 ? ", wheel" : "", vptr_kind ? vptr_kind : "");
 

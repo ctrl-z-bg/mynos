@@ -27,6 +27,9 @@
 #include "multiboot.h"
 #include "mem/mem.h"
 #include "kutils.h"
+#ifdef MYNOS_RASPI
+extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present;
+#endif
 
 int _asm_global_mem_size;
 int _asm_first_free_physical_page_address = 0x400000;
@@ -60,6 +63,7 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
 {
   const uint8_t * s = fdt + be32(fdt + 8), * strings = fdt + be32(fdt + 12);
   int depth = 0, in_memory = 0, in_chosen = 0;
+  uint32_t acells = 2, scells = 1;              /* the root's (its #...-cells) */
   for (;;) {
     uint32_t token = be32(s);
     s += 4;
@@ -78,8 +82,24 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
       uint32_t len = be32(s), nameoff = be32(s + 4);
       const char * pname = (const char *)strings + nameoff;
       const uint8_t * v = s + 8;
-      if (in_memory && streq(pname, "reg") && len >= 16)
-        *mem = be_cells(v + 8, 8);
+      if (depth == 1 && streq(pname, "#address-cells") && len == 4) acells = be32(v);
+      if (depth == 1 && streq(pname, "#size-cells") && len == 4) scells = be32(v);
+      /* the first region's size: after its address, in the root's cells
+         (virt: 2 and 2; a Pi 3: 1 and 1; a Pi 4: 2 and 1) */
+      if (in_memory && streq(pname, "reg") && acells <= 2 && scells >= 1 && scells <= 2 &&
+          len >= 4 * (acells + scells))
+        *mem = be_cells(v + 4 * acells, 4 * scells);
+#ifdef MYNOS_RASPI
+      if (streq(pname, "compatible") && len >= 17 &&
+          !kmemcmp((char *)v, "brcm,bcm2711-pcie", 17))
+        raspi_pcie_present = 1;                    /* a Pi 4's PCIe (pcie4.c) */
+      if (streq(pname, "compatible") && len >= 21 &&
+          !kmemcmp((char *)v, "brcm,bcm2711-genet-v5", 21))
+        raspi_genet_present = 1;                   /* a Pi 4's Ethernet (raspi.c) */
+      if (streq(pname, "compatible") && len >= 17 &&
+          !kmemcmp((char *)v, "brcm,bcm4329-fmac", 17))
+        raspi_wifi_present = 1;                    /* the Wi-Fi on the Arasan SDHCI */
+#endif
       if (in_chosen && streq(pname, "linux,initrd-start"))
         *rd_start = be_cells(v, len);
       if (in_chosen && streq(pname, "linux,initrd-end"))
@@ -96,12 +116,31 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
 }
 
 void arch_pci_assign(void);
+#ifdef MYNOS_RASPI
+void raspi_detect(void);
+void raspi_uart_init(void);
+unsigned long raspi_ram_size(void);
+void raspi_fb_init(void);
+#endif
 
-void arch_boot(void)
+/* [dtb]: x0 at the entry, the device tree's real address (a Pi's
+   firmware; QEMU virt's is at RAM's start) */
+void arch_boot(uint64_t dtb)
 {
   const uint8_t * fdt = PHYS_TO_VIRT(0);
   uint64_t mem = 0, rd_start = 0, rd_end = 0;
+#ifdef MYNOS_RASPI
+  raspi_detect();                           /* a Pi 3 or a Pi 4 (raspi.c) */
+  raspi_uart_init();
+  fdt = dtb && dtb < 0x3F000000UL ? PHYS_TO_VIRT(dtb) : 0;
+  if (fdt && be32(fdt) == 0xd00dfeed) read_fdt(fdt, &mem, &rd_start, &rd_end);
+  if (mem == 0) mem = raspi_ram_size();     /* QEMU's raspi3b: no device tree */
+  if (mem == 0) mem = 0x3B400000UL;         /* (948 MB: a Pi 3's, gpu_mem=76) */
+  raspi_fb_init();                          /* the screen's text (fbcon.c) */
+#else
+  (void)dtb;
   if (be32(fdt) == 0xd00dfeed) read_fdt(fdt, &mem, &rd_start, &rd_end);
+#endif
   if (mem == 0 || mem > 0x40000000UL) mem = 0x40000000UL;   /* at most 1 GB (paging.h) */
   _asm_global_mem_size = mem >> 20;
 

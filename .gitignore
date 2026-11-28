@@ -30,6 +30,8 @@ services/keyboard/keyboardd
 services/registry/registry
 services/serial/seriald
 *.cm[ioa]
+*.cmx
+*.cmxa
 *.byte
 *.dsk
 tests/abi/abi
@@ -56,6 +58,13 @@ system/jsd
 services/js/jsd
 system/vblkd
 services/virtio/vblkd
+services/sd/sdhcid
+system/sdhcid
+services/usb/usbd
+services/wifi/wifid
+services/wifi/mbedtls/
+system/usbd
+system/wifid
 services/net/netd
 tests/net/sockets
 tests/net/netd
@@ -90,3 +99,12 @@ ariadne/expected_layout.ml
 ariadne/entities_data.ml
 ariadne/tests/json.ml
 ariadne/tests/json.mli
+
+tests/emu/zxspectrum.byte
+tests/emu/emutest.byte
+tests/emu/emu.img
+tests/emu/_b/
+tests/z80/_*/
+tests/emu/camlboy.byte
+tests/emu/emutest_gb.byte
+tests/emu/_*/

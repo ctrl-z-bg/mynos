@@ -141,6 +141,68 @@ restart it, which `init` uses (ACPI's sleep state 5 at 0x604, the reset
 control register 0xCF9), are PSCI's `SYSTEM_OFF` and `SYSTEM_RESET` in the
 kernel's port table; its CMOS clock is a PC's (BCD).
 
+**11. The Raspberry Pis' base (btq.7).** The same sources make a second
+kernel, `kernel8.img` (`MYNOS_RASPI`: `tools/build-kernel-aarch64.sh`
+builds both), for the Pi 3 and the Zero 2 W (BCM2837), on QEMU `raspi3b`
+(`MACHINE=raspi3b` for `run-qemu.sh`). One image per platform rather than
+one that finds out: RAM's base is a constant of the kernel's numbering
+(choice 3), 0 on a Pi. What differs, in `raspi.c` and `fbcon.c`:
+
+- the firmware starts the image's bytes where it put them (0x80000), at
+  EL2, the device tree in x0; the image moves itself to 2 MB, where it is
+  linked. The RAM's size comes from the device tree or the mailbox. The
+  RAM's maps (the direct map, the boot's kernel gigabyte) stop at the
+  peripherals (0x3F000000): no normal memory over device registers;
+- the interrupts: each processor's local controller (its timer, its
+  mailbox 0 as the IPI, the GPU's interrupts routed to processor 0) and
+  the BCM2835's, behind the GIC's names and numbers (`pic.h`); MyNOS's
+  line 1 is the UART again (consoled as on `virt`);
+- the other processors: the firmware's spin tables, not PSCI;
+- restart and power off: the watchdog (power off as Linux does, the
+  firmware's halt partition; QEMU ends);
+- no real-time clock: the time starts at the build's last commit;
+- `mapPhysical` maps only the platform's device ranges (on `virt` too):
+  a driver looking for the other platform's devices (PCI on a Pi) is
+  told no and ends, rather than faulting on an address with nothing;
+- the screen: the VideoCore's framebuffer, from the mailbox. The
+  kernel's terminal keeps its cells as on the PC and draws them
+  (Terminus 8x16, 640 x 400, the firmware scales it); `displayd` asks
+  for a framebuffer of its size with native call 104 (`piScreen`) and
+  draws in it directly, mapped normal non-cacheable (device memory
+  faults unaligned copies); the console is drawn again when the session
+  ends.
+
+**The Pi 4 and 400 (btq.8)** run the same `kernel8.img`: the kernel
+tells the boards apart by the processor (MIDR's part number: a
+Cortex-A72 is a BCM2711, a Pi 4 or 400; a Cortex-A53 a BCM2837). On a
+Pi 4 the peripherals are at 0xFE000000 (the firmware's "low peripheral"
+mode), the interrupt controller a GIC-400 (`pic.c`'s GICv2, at its own
+addresses; its numbers translated to MyNOS's lines as on the Pi 3), the
+SD card on EMMC2 (an SDHCI: `sdhcid`). One SD card boots every model
+(each one's firmware files, device trees and `config.txt` side by side).
+QEMU's `raspi4b` (`MACHINE=raspi4b`) has no PCIe, so no USB and no
+Ethernet: those (the VL805's xHCI behind PCIe, GENET) are written on the
+board; and it puts the SD card on the Arasan controller, as a Pi 3's
+(`sdhcid` tries EMMC2 first, then that).
+
+The SD card is driven through the SDHCI controller (`sdhcid`, the block
+service `sd0`), whose driver the Pi 4 (EMMC2) and the Wi-Fi (SDIO,
+btq.9) want too; on the Zero 2 W, the Wi-Fi's SDIO then wants the
+SDHCI, and the SD card would move to the Broadcom SDHOST. The card's
+pins are given to the SDHCI (the firmware leaves them to the SDHOST);
+sectors move by the CPU, polled (no DMA, no interrupt: no cache
+maintenance to get wrong on real hardware). A real card has a partition
+table: fatfs takes the first FAT partition of an MBR (MyNOS's own
+images stay whole-disk volumes).
+
+For a real Pi, `tools/make-sd-raspi.sh` makes a card: the Pi's firmware
+at a fixed version (downloaded once, its files' SHA-256 checked),
+`config.txt` (64 bits, the archive loaded at 64 MB with `initramfs`,
+the PL011 on GPIO 14 and 15), the kernel and the archive, on one FAT32
+partition that is also `/disk`. QEMU checks what it can of that path:
+the firmware's device tree (`-dtb`), the archive as the device tree's
+initrd, the card's partition.
+
 ## Risks
 
 - **The amount**: the plan's estimate is 15-25 days for `virt` and the

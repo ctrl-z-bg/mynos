@@ -15,9 +15,12 @@
 #      coming back, the disk's reads, the serial terminal
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
+#   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
+#      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i": the checks of the others fail);
+# lanes to run (default "a b c d e f g h i", and j on AArch64: the checks
+# of the others fail);
 # KEEP keeps the temporary files (logs, screens) and says where
 set -eu
 
@@ -32,6 +35,10 @@ case ${ARCH:-i386} in
     aarch64) pc= disk_drv=vblkd slow=2 ;;    # (emulated: some waits doubled)
     *)       pc=yes disk_drv=ata slow=1 ;;
 esac
+# AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
+raspi=
+[ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
+lanes_all="a b c d e f g h i${raspi:+ j}"
 tmp=$(mktemp -d)
 if [ -n "${KEEP:-}" ]; then echo "run-tests.sh: files kept in $tmp" >&2
 else trap 'rm -rf "$tmp"' EXIT; fi
@@ -43,7 +50,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -52,7 +59,10 @@ save_results() {
 }
 
 sec_first() {
-timeout "${WAIT:-10}" tools/run-qemu.sh \
+# (until abi has said its last word, at most 3 x WAIT: a fixed WAIT ended
+# it midway on a machine loaded by three suites at once)
+: > "$log"
+timeout $((3 * ${WAIT:-10})) tools/run-qemu.sh \
     "$ocamlrun" \
     tests/hello/hello.byte \
     services/registry/registry \
@@ -61,7 +71,16 @@ timeout "${WAIT:-10}" tools/run-qemu.sh \
     services/serial/seriald \
     "tests/abi/abi one two" \
     tests/ramdisk/ramdisk.dsk \
-    -- -display none -serial null -serial "file:$log" || true
+    -- -display none -serial null -serial "file:$log" &
+qemu=$!
+i=0
+while [ $i -lt $((3 * ${WAIT:-10})) ] &&
+      ! grep -aq 'abi: all checks passed\|abi: SOME CHECKS FAILED\|PANIC' "$log" 2>/dev/null; do
+    sleep 1; i=$((i + 1))
+done
+sleep 2                     # (the other modules' last lines)
+kill $qemu 2>/dev/null || true
+wait $qemu 2>/dev/null || true
 }
 
 sec_effects() {
@@ -299,14 +318,25 @@ if [ -f system/ramdisk.dsk ]; then
         system/ramdisk.dsk \
         -- -no-reboot -display none -serial null -monitor "unix:$tmp/mon-nc,server,nowait" &
     qemu=$!
-    sleep 5
-    tools/type-keys.py "$tmp/mon-nc" 'X=ok; echo nocom2-$X\n'
-    sleep 3
-    printf 'xp /2000hx 0xb8000\n' | socat - "UNIX-CONNECT:$tmp/mon-nc" |
-        grep -o ' 0x[0-9a-f]\{4\}' | python3 -c '
+    # the text screen (VGA's memory, through the monitor): does it show $1
+    # (waited for, not slept: a loaded machine, three suites at once,
+    # took longer than the 5 s once given)
+    screen_has() {
+        printf 'xp /2000hx 0xb8000\n' | socat - "UNIX-CONNECT:$tmp/mon-nc" |
+            grep -o ' 0x[0-9a-f]\{4\}' | python3 -c '
 import sys
 s = bytes(int(x, 16) & 0xFF for x in sys.stdin.read().split())
-sys.exit(0 if b"nocom2-ok" in s else 1)' && nocom2=yes
+sys.exit(0 if sys.argv[1].encode() in s else 1)' "$1"
+    }
+    i=0
+    while [ $i -lt 30 ] && ! screen_has 'mynos:/$'; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-nc" 'X=ok; echo nocom2-$X\n'
+    i=0
+    while [ $i -lt 10 ]; do
+        sleep 1
+        screen_has nocom2-ok && { nocom2=yes; break; }
+        i=$((i + 1))
+    done
     # restarting: init resets the machine (QEMU, with -no-reboot, ends)
     tools/type-keys.py "$tmp/mon-nc" 'shutdown -r\n'
     i=0
@@ -395,6 +425,262 @@ PY
         virtio_disk=yes
     cat "$tmp/logv" >> "$part"
     rm -f tests/fat/run-virtio.img
+fi
+}
+
+sec_raspi() {
+# a Raspberry Pi 3 (QEMU raspi3b, mynos-btq.7; AArch64 only): kernel8.img,
+# the UART the terminal (no keyboard: the keys come through it), an SD
+# card with a partition table (fatfs's /disk on its first partition: a
+# file written there is on the image the host reads), the console drawn
+# on the framebuffer, the graphical session on it and back (Ctrl-Alt-End
+# from the terminal: no mouse), then the
+# watchdog's power off ending QEMU
+raspi_disk= raspi_fb= raspi_gui= raspi_text= raspi_off=
+if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
+   [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
+    python3 - tests/fat/fat16.img tests/fat/run-raspi.img <<'PY'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+mbr = bytearray(512)
+mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', 0x06, b'\xfe\xff\xff', 2048, len(data) // 512)
+mbr[510:512] = b'\x55\xaa'
+img = bytes(mbr) + bytes(2048 * 512 - 512) + data
+open(sys.argv[2], 'wb').write(img + bytes(32 * 1024 * 1024 - len(img)))
+PY
+    : > "$tmp/logpi"
+    MACHINE=raspi3b tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -monitor "unix:$tmp/mon-pi,server,nowait" \
+           -chardev "socket,id=ru,host=127.0.0.1,port=47190,server=on,wait=off,logfile=$tmp/logpi" \
+           -serial null -serial chardev:ru \
+           -drive "file=tests/fat/run-raspi.img,format=raw,if=sd" &
+    qemu=$!
+    # the terminal: a line typed a key at a time (the UART has no FIFO's
+    # patience for a burst while the shell starts)
+    rtype() { python3 - "$1" <<'PY'
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", 47190))
+t = sys.argv[1].replace("\\n", "\r").replace("\\e", "\x1b")
+# (an escape sequence in one piece, as a terminal sends it)
+for ch in ([t] if "\x1b" in t else t):
+    s.send(ch.encode()); time.sleep(0.05)
+s.close()
+PY
+    }
+    # the screen: its size, and whether it shows what is asked
+    rshot() {
+        printf 'screendump %s\n' "$tmp/pi.ppm" | socat - "UNIX-CONNECT:$tmp/mon-pi" >/dev/null; sleep 1
+        python3 - "$tmp/pi.ppm" "$1" <<'PY'
+import sys
+d = open(sys.argv[1], "rb").read()
+parts = d.split(b"\n", 3)
+w, h = map(int, parts[1].split())
+pix = parts[3]
+def px(x, y):
+    i = (y * w + x) * 3
+    return (pix[i] << 16) | (pix[i + 1] << 8) | pix[i + 2]
+if sys.argv[2] == "text":       # 80 x 25 cells: some light grey (programs' text)
+    ok = (w, h) == (640, 400) and any(px(x, y) == 0xAAAAAA for y in range(0, 400, 2) for x in range(0, 640, 2))
+else:                           # the session: its top bar
+    ok = (w, h) == (1024, 768) and px(500, 5) != 0 and px(500, 5) == px(600, 5)
+sys.exit(0 if ok else 1)
+PY
+    }
+    i=0
+    while [ $i -lt 90 ] && ! grep -aq 'mynos:/' "$tmp/logpi" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    rtype 'X=ok; echo raspi-$X > /disk/r.txt; cat /disk/r.txt\n'; sleep 5
+    rshot text && raspi_fb=yes
+    rtype 'gui\n'
+    i=0
+    while [ $i -lt 30 ]; do sleep 3; rshot gui && { raspi_gui=yes; break; }; i=$((i + 1)); done
+    sleep 3
+    rtype '\e[1;7F'                # Ctrl-Alt-End, a terminal's: the session ends
+    i=0
+    while [ $i -lt 20 ]; do sleep 3; rshot text && { raspi_text=yes; break; }; i=$((i + 1)); done
+    # (typed again until QEMU ends: a line typed as the session ends may
+    # still go to displayd's keys)
+    i=0
+    while [ $i -lt 60 ] && kill -0 $qemu 2>/dev/null; do
+        [ $((i % 20)) -eq 0 ] && rtype 'shutdown\n'
+        sleep 1; i=$((i + 1))
+    done
+    if kill -0 $qemu 2>/dev/null; then
+        printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-pi" >/dev/null || true
+    else raspi_off=yes; fi
+    wait $qemu || true
+    [ "$(tools/in-container.sh dev mtype -i tests/fat/run-raspi.img@@1M ::/r.txt 2>/dev/null)" = raspi-ok ] &&
+        raspi_disk=yes
+    cat "$tmp/logpi" >> "$part"
+    rm -f tests/fat/run-raspi.img
+fi
+}
+
+sec_raspi4() {
+# a Raspberry Pi 4 (QEMU raspi4b, mynos-btq.8; AArch64 only): the same
+# kernel8.img finds the GIC-400; the SD card (QEMU's model puts it on the
+# Arasan controller, a real Pi 4 on its EMMC2: sdhcid tries both), a
+# file written there, the power off
+raspi4_disk= raspi4_off=
+if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
+   [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
+    cp tests/fat/fat16.img tests/fat/run-raspi4.img
+    : > "$tmp/logpi4"
+    MACHINE=raspi4b tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -monitor "unix:$tmp/mon-pi4,server,nowait" \
+           -chardev "socket,id=ru4,host=127.0.0.1,port=47191,server=on,wait=off,logfile=$tmp/logpi4" \
+           -serial null -serial chardev:ru4 \
+           -drive "file=tests/fat/run-raspi4.img,format=raw,if=sd" &
+    qemu=$!
+    r4type() { python3 - "$1" <<'PY'
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", 47191))
+for ch in sys.argv[1].replace("\\n", "\r"):
+    s.send(ch.encode()); time.sleep(0.05)
+s.close()
+PY
+    }
+    i=0
+    while [ $i -lt 90 ] && ! grep -aq 'mynos:/' "$tmp/logpi4" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 5
+    r4type 'X=ok; echo raspi4-$X > /disk/r4.txt; cat /disk/r4.txt\n'; sleep 5
+    i=0
+    while [ $i -lt 60 ] && kill -0 $qemu 2>/dev/null; do
+        [ $((i % 20)) -eq 0 ] && r4type 'shutdown\n'
+        sleep 1; i=$((i + 1))
+    done
+    if kill -0 $qemu 2>/dev/null; then
+        printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-pi4" >/dev/null || true
+    else raspi4_off=yes; fi
+    wait $qemu || true
+    [ "$(tools/in-container.sh dev mtype -i tests/fat/run-raspi4.img ::/r4.txt 2>/dev/null)" = raspi4-ok ] &&
+        raspi4_disk=yes
+    cat "$tmp/logpi4" >> "$part"
+    rm -f tests/fat/run-raspi4.img
+fi
+}
+
+sec_usb() {
+# the USB (usbd, mynos-btq.8.2-3; AArch64's virt, as a Pi 4's VL805 is
+# one more xHCI): QEMU's qemu-xhci with a USB keyboard behind a USB hub
+# (a Pi 400's keyboard is behind the VL805's hub) and a USB mouse
+# only (no virtio ones), one processor (the suites run side by side: the
+# load), a line typed on the keyboard; in the graphical
+# session the mouse moved onto the welcome window's Clock button and
+# clicked: the Clock opens
+usb_gui=
+if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
+    : > "$tmp/logusb"
+    USB=1 SMP=1 MEM=512 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logusb" \
+           -monitor "unix:$tmp/mon-usb,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'usbd: port .*: a mouse' "$tmp/logusb" &&
+                               grep -aq 'mynos:/' "$tmp/logusb"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 2
+    tools/type-keys.py "$tmp/mon-usb" 'X=ok; echo usbkeys-$X\n'; sleep 4
+    tools/type-keys.py "$tmp/mon-usb" 'gui\n'
+    umon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-usb" >/dev/null; }
+    # the welcome window drawn, then the pointer (at 512,384) moved left
+    # and down onto Clock (235,428), a click; the Clock's title, focused
+    i=0
+    while [ $i -lt 20 ]; do
+        sleep 3
+        umon "screendump $tmp/usb.ppm"; sleep 1
+        python3 - "$tmp/usb.ppm" <<'PY' && break
+import sys
+d = open(sys.argv[1], "rb").read().split(b"\n", 3)
+w, h = map(int, d[1].split())
+p = d[3]
+px = lambda x, y: (p[(y * w + x) * 3] << 16) | (p[(y * w + x) * 3 + 1] << 8) | p[(y * w + x) * 3 + 2]
+sys.exit(0 if (w, h) == (1024, 768) and px(140, 428) == px(330, 428) != 0 else 1)
+PY
+        i=$((i + 1))
+    done
+    k=0
+    while [ $k -lt 3 ] && [ -z "$usb_gui" ]; do
+        j=0
+        while [ $j -lt 14 ]; do umon "mouse_move -20 0"; j=$((j + 1)); done
+        umon "mouse_move 0 18"; umon "mouse_move 0 18"
+        sleep 1; umon "mouse_button 1"; sleep 0.3; umon "mouse_button 0"
+        i=0
+        while [ $i -lt 6 ]; do
+            sleep 2
+            umon "screendump $tmp/usb.ppm"; sleep 1
+            python3 - "$tmp/usb.ppm" <<'PY' && { usb_gui=yes; break; }
+import sys
+d = open(sys.argv[1], "rb").read().split(b"\n", 3)
+w, h = map(int, d[1].split())
+p = d[3]
+px = lambda x, y: (p[(y * w + x) * 3] << 16) | (p[(y * w + x) * 3 + 1] << 8) | p[(y * w + x) * 3 + 2]
+sys.exit(0 if (w, h) == (1024, 768) and px(150, 114) == 0x2D6CA2 else 1)
+PY
+            i=$((i + 1))
+        done
+        k=$((k + 1))
+    done
+    umon quit
+    wait $qemu || true
+    cat "$tmp/logusb" >> "$part"
+fi
+}
+
+sec_emu() {
+# an emulator as a service (doc/decisions/retro-emulators.md): the package
+# zxspectrum's program without a window (tests/emu: built from its
+# sources, on a disk with the ROM), then emutest.byte, which finds zx<pid>
+# and drives it through emu/1: the ROM's message read from the screen,
+# PRINT 2+2 typed and its 4 read back, registers, memory, a disassembly,
+# a screenshot, breakpoints, watchpoints, waits, a state saved and loaded
+if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
+    cp tests/emu/emu.img "$tmp/emu.img"
+    : > "$tmp/logemu"
+    DISK=$tmp/emu.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logemu" \
+           -monitor "unix:$tmp/mon-emu,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq 'mynos:/' "$tmp/logemu" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-emu" '/disk/zx/zxspectrum.byte --headless &\n'
+    # (its line, then the next command: typed sooner, on a loaded machine,
+    # the shell lost its first keys)
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq 'zxspectrum: zx' "$tmp/logemu"; do sleep 1; i=$((i + 1)); done
+    sleep 1
+    tools/type-keys.py "$tmp/mon-emu" '/disk/zx/emutest.byte\n'
+    i=0
+    while [ $i -lt 120 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
+        sleep 1; i=$((i + 1))
+    done
+    # camlboy too: the Game Boy through the same protocol
+    tools/type-keys.py "$tmp/mon-emu" '/disk/gb/camlboy.byte --headless /disk/gb/tobutobugirl.gb &\n'
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq 'camlboy: camlboy' "$tmp/logemu"; do sleep 1; i=$((i + 1)); done
+    sleep 1
+    tools/type-keys.py "$tmp/mon-emu" '/disk/gb/emutest_gb.byte\n'
+    i=0
+    while [ $i -lt 120 ] && ! grep -aq 'emu-gb: all checks passed\|emu-gb: some checks FAILED\|PANIC' "$tmp/logemu"; do
+        sleep 1; i=$((i + 1))
+    done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-emu" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/logemu" >> "$part"
 fi
 }
 
@@ -870,7 +1156,7 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py https 47444 $tls/untrusted.pem $tls/untrusted.key & https2_pid=$!
     tools/net-peer.py https 47445 $tls/wrongname.pem $tls/wrongname.key & https3_pid=$!
     tools/net-peer.py llm 47090 & llm_pid=$!
-    NET=1 HTTP=47080 timeout "${WAIT_NET:-40}" tools/run-qemu.sh "$ocamlrun" \
+    NET=1 HTTP=47080 timeout $((${WAIT_NET:-40} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &
@@ -878,6 +1164,12 @@ if [ -f tests/net/ramdisk.dsk ]; then
     i=0
     while [ $i -lt "${WAIT_NET:-40}" ] &&
           ! grep -aq 'net: all checks passed\|net: FAIL\|PANIC' "$logn" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    # (the host's fetch of MyNOS's page, if not yet: it came after the
+    # guest's last check on a loaded machine, and QEMU was already gone)
+    i=0
+    while [ $i -lt 15 ] && [ ! -s "$tmp/fetched" ] && kill -0 $fetch_pid 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
     kill $qemu $echo_pid $udp_pid $fetch_pid $https_pid $https2_pid $https3_pid $llm_pid 2>/dev/null || true
@@ -1102,8 +1394,16 @@ s7_agent() {
     step 7.3-agent-services
     # the agent writes OCaml: run once it type-checks, refused when not
     # (the fake model calls the tool named in brackets)
+    n_agent=$(grep -ac 'tokens in, ' "$log7")
     tools/type-keys.py "$mon7" "agent -y '[run_ocaml] let () = print_endline (string_of_int (6 * 7) ^ {shift-apostrophe}-from-ocaml{shift-apostrophe})'\n"
     waitfor "42-from-ocaml" 90
+    # (the agent done, its last line: the next command typed sooner lost
+    # its first key to it, still reading the console)
+    i=0
+    while [ $i -lt 60 ] && [ "$(grep -ac 'tokens in, ' "$log7")" -le "$n_agent" ]; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 1
     tools/type-keys.py "$mon7" "agent -y '[run_ocaml] let () = print_endline 42'\n"
     waitfor "It does not compile" 90
     sleep 2
@@ -1297,7 +1597,7 @@ timed() {
 
 for v in $results; do eval "$v="; done   # a lane not run finds nothing
 pids=
-for lane in ${LANES:-a b c d e f g h i}; do
+for lane in ${LANES:-$lanes_all}; do
     (
         trap - EXIT
         part=$tmp/part-$lane
@@ -1305,13 +1605,18 @@ for lane in ${LANES:-a b c d e f g h i}; do
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_virtio ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu ;;
             d) timed sec_gui ;;
             i) timed sec_gui2 ;;
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d ;;
+            # (j, three emulated boots more, starts once the short lanes
+            # are done: at the start, with all of them, the machine was so
+            # loaded that other lanes' timed checks failed; it still ends
+            # before the longest lane)
+            j) sleep "${LANE_J_DELAY:-100}"; timed sec_raspi; timed sec_raspi4; timed sec_usb ;;
         esac
         save_results "$lane"
     ) &
@@ -1709,6 +2014,43 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
     expect 'console: line 4: "xabcy"'
     expect 'console: line 5: "013"'
     expect "console: end of input after 5 lines"
+fi
+if [ -n "$raspi" ]; then
+    expect "Initializing a Raspberry Pi's interrupt controllers... (BCM2836 and BCM2835) done."
+    expect "sdhcid: SDSC card, 65536 sectors, as sd0"
+    expect "raspi-ok"
+    if [ -n "$raspi_fb" ]; then echo "ok    raspi: the console drawn on a Raspberry Pi's framebuffer"
+    else echo "FAIL  raspi: the console drawn on a Raspberry Pi's framebuffer"; fail=1; fi
+    if [ -n "$raspi_gui" ]; then echo "ok    raspi: the graphical session on a Raspberry Pi's framebuffer"
+    else echo "FAIL  raspi: the graphical session on a Raspberry Pi's framebuffer"; fail=1; fi
+    if [ -n "$raspi_text" ]; then echo "ok    raspi: the console drawn again after the session"
+    else echo "FAIL  raspi: the console drawn again after the session"; fail=1; fi
+    if [ -n "$raspi_disk" ]; then echo "ok    raspi: a file written on an SD card's partition, read by the host"
+    else echo "FAIL  raspi: a file written on an SD card's partition, read by the host"; fail=1; fi
+    if [ -n "$raspi_off" ]; then echo "ok    raspi: turned off by the watchdog (QEMU ended)"
+    else echo "FAIL  raspi: turned off by the watchdog (QEMU ended)"; fail=1; fi
+    expect "Initializing a Raspberry Pi's interrupt controllers... (GIC-400) done."
+    expect "raspi4-ok"
+    if [ -n "$raspi4_disk" ]; then echo "ok    raspi4: a file written on a Pi 4's SD card, read by the host"
+    else echo "FAIL  raspi4: a file written on a Pi 4's SD card, read by the host"; fail=1; fi
+    if [ -n "$raspi4_off" ]; then echo "ok    raspi4: turned off by the watchdog (QEMU ended)"
+    else echo "FAIL  raspi4: turned off by the watchdog (QEMU ended)"; fail=1; fi
+    expect "usbd: port 5: a hub, 8 ports"
+    expect "usbd: port 5.1: a keyboard"
+    expect "usbd: port 6: a mouse"
+    expect "usbkeys-ok"
+    if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"
+    else echo "FAIL  usb: a USB mouse clicked the welcome window's Clock"; fail=1; fi
+fi
+if [ -f tests/emu/emu.img ]; then
+    expect "zxspectrum: zx"
+    expect "emu: screen_text: the ROM's message                             ok"
+    expect "emu: keys: P 2 SS+K 2 ENTER, then 4 on the screen               ok"
+    expect "emu: break 02BF, frames 5: hit there                            ok"
+    expect "emu: watch write 5C78, wait: hit                                ok"
+    expect "emu: all checks passed"
+    expect "emu-gb: break 0040, frames 10: the VBlank interrupt        ok"
+    expect "emu-gb: all checks passed"
 fi
 reject "PANIC"
 reject "page fault (?)"

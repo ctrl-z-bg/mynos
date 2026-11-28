@@ -29,11 +29,33 @@
 
 static volatile unsigned int * ecam;
 
+/* ---- a Raspberry Pi 4's PCIe (btq.8.1): its bridge's registers, which
+   the kernel lets a driver map once the link is up (arch/aarch64/
+   pcie4.c). Bus 0 is the root port, the bridge's own registers; bus 1
+   (the VL805, the USB's xHCI: device 0 only, a link has one) through
+   an index (0x9000) and a data window (0x8000): two accesses, which
+   one driver at a time makes (the USB's) ---- */
+
+#define PI4_PCIE 0xFD500000UL
+
+static volatile unsigned int * pi4;
+static int pi4_tried;
+
+static volatile unsigned int * pi4_reg(int bus, int dev, int fn, int reg)
+{
+  if (!pi4_tried) { pi4_tried = 1; pi4 = mynos_mapPhysical(PI4_PCIE, 16); }
+  if (!pi4 || dev != 0 || fn != 0 || bus > 1) return 0;
+  if (bus == 0) return pi4 + ((reg & 0xFFC) >> 2);
+  pi4[0x9000 / 4] = 1u << 20;
+  return pi4 + ((0x8000 + (reg & 0xFFC)) >> 2);
+}
+
 static volatile unsigned int * pci_reg(int bus, int dev, int fn, int reg)
 {
+  static int ecam_tried;
+  if (!ecam_tried) { ecam_tried = 1; ecam = mynos_mapPhysical(ECAM_BASE, 256); }
+  if (!ecam) return pi4_reg(bus, dev, fn, reg);
   if (bus != 0) return 0;
-  if (!ecam) ecam = mynos_mapPhysical(ECAM_BASE, 256);
-  if (!ecam) return 0;
   return ecam + (((dev << 15) | (fn << 12) | (reg & 0xFFC)) >> 2);
 }
 
@@ -47,6 +69,15 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v)
 {
   volatile unsigned int * r = pci_reg(bus, dev, fn, reg);
   if (r) *r = v;
+}
+
+/* the Pi 4's outbound window (pcie4.c): PCI 0xC000_0000, 1 GB, at the
+   processor's 0x6_0000_0000; virt's PCI addresses are the processor's */
+unsigned long pci_cpu_address(unsigned long a)
+{
+  if (!ecam && pi4 && a >= 0xC0000000UL && a < 0x100000000UL)
+    return a - 0xC0000000UL + 0x600000000UL;
+  return a;
 }
 #else
 /* ---- PCI's configuration space: ports 0xCF8 (address), 0xCFC (data) ----
@@ -69,6 +100,11 @@ unsigned int pci_read32(int bus, int dev, int fn, int reg)
 void pci_write32(int bus, int dev, int fn, int reg, unsigned int v)
 {
   __mynos_syscall(103, 1, pci_address(bus, dev, fn, reg), v, 0, 0);
+}
+
+unsigned long pci_cpu_address(unsigned long a)
+{
+  return a;
 }
 
 #endif

@@ -21,6 +21,12 @@
 #            UART (a caller's two -serial: the second, COM2's, is kept),
 #            RAM 128 MB to 1 GB; the host's qemu-system-aarch64, or the
 #            dev-aarch64 container's (no window from there)
+#   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
+#            or raspi4b, its Pi 4 (the same kernel8.img; 2 GB, the kernel
+#            uses 1; no PCIe in QEMU's model, so no USB, no Ethernet)
+#            (btq.7: build/aarch64/kernel8.img, the archive at 64 MB, its
+#            1 GB, its four processors; DISK its SD card; no network,
+#            keyboard or mouse yet)
 #   KERNEL   kernel image (default: mynos-core/kernel/kernel.elf; for
 #            x86_64 build/x86_64/kernel.elf)
 #   MEM      RAM in MB (default 32)
@@ -42,6 +48,9 @@
 #            record it; run-demo.sh picks one
 #   VERBOSE  if set, kernel messages stay on screen after boot (they always
 #            go to the second serial port)
+#   USB      if set, an xHCI controller (qemu-xhci) with a USB keyboard
+#            behind a USB hub (as a Pi 400's) and a USB mouse (usbd); on
+#            aarch64's virt instead of the virtio keyboard and tablet
 #   POINTER  aarch64: tablet (the default: absolute, no grab in a window)
 #            or mouse (relative, as the PC's PS/2 mouse: QEMU's monitor's
 #            mouse_move, which the graphical tests use)
@@ -64,7 +73,10 @@ case ${ARCH:-i386} in
     x86_64) qemu=qemu-system-x86_64 cpu=qemu64,+rdrand,+rdseed smp=${SMP:-4}   # four processors (mynos-btq.5)
             kernel=${KERNEL:-$root/build/x86_64/kernel.elf} ;;
     aarch64) qemu=qemu-system-aarch64 cpu=cortex-a72 smp=${SMP:-4}  # four processors, as x86-64
-            kernel=${KERNEL:-$root/build/aarch64/kernel.elf} ;;
+            kernel=${KERNEL:-$root/build/aarch64/kernel.elf}
+            if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then   # its own processors
+                cpu= smp= kernel=${KERNEL:-$root/build/aarch64/kernel8.img}
+            fi ;;
     *)      qemu=qemu-system-i386 cpu=qemu32,+rdrand,+rdseed smp=      # one processor
             kernel=${KERNEL:-$root/mynos-core/kernel/kernel.elf} ;;
 esac
@@ -97,6 +109,7 @@ esac
 # virt always has here (keyboard, tablet, GPU) are not added twice
 if [ "${ARCH:-i386}" = aarch64 ]; then
     VIRTIO=1 audio= KVM= rom=,romfile=     # (no network boot ROM: no firmware)
+    case ${MACHINE:-virt} in raspi*) NET= ;; esac   # (a Pi's network: not yet)
     n=0
     for a; do [ "$a" = -serial ] && n=$((n + 1)); done
     drop=$((n >= 2)) skip= prev=
@@ -116,8 +129,12 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     done
 fi
 
-# the disk and the network card: virtio devices, or the PC's IDE and NE2000
-if [ -n "${VIRTIO:-}" ]; then
+# the disk and the network card: virtio devices, or the PC's IDE and NE2000;
+# a Raspberry Pi's disk is its SD card (sdhcid; QEMU wants its size a
+# power of 2)
+if [ "${ARCH:-i386}" = aarch64 ] && case ${MACHINE:-virt} in raspi*) true ;; *) false ;; esac; then
+    disk_if=sd disk_dev=
+elif [ -n "${VIRTIO:-}" ]; then
     disk_if=none,id=vd disk_dev="-device virtio-blk-pci,drive=vd"
     net_dev=virtio-net-pci,netdev=n0${rom:-}
 else
@@ -131,11 +148,13 @@ fi
 # kernel's command line in it); RAM from 128 MB (the archive's place) to
 # 1 GB (the kernel's physical numbering, choice 3)
 # shellcheck disable=SC2086
-set -- -cpu "${CPU:-$cpu}" \
+set -- ${cpu:+-cpu "${CPU:-$cpu}"} \
     ${KVM:+-accel kvm} ${smp:+-smp $smp} \
     ${DISK:+-drive file=$DISK,format=raw,if=$disk_if} ${DISK:+$disk_dev} \
     ${NET:+-netdev user,id=n0${HTTP:+,hostfwd=tcp:127.0.0.1:$HTTP-:80}${UDP:+,hostfwd=udp::$UDP-:$UDP}} \
-    ${NET:+-device $net_dev} $audio "$@"
+    ${NET:+-device $net_dev} $audio \
+    ${USB:+-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1} \
+    ${USB:+-device usb-kbd,bus=xhci.0,port=1.1 -device usb-mouse,bus=xhci.0,port=2} "$@"
 mem=${MEM:-32} archive=
 if [ "${ARCH:-i386}" = aarch64 ]; then
     [ "$mem" -lt 128 ] && mem=128
@@ -148,11 +167,20 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     IFS=$old_ifs
     # (virt's own network card, without NET, would want a boot ROM)
     nonic=; [ -z "${NET:-}" ] && nonic="-nic none"
+    if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then
+        # (its RAM at 0: the archive at 64 MB, where kernel8.img looks)
+        pimem=1G; [ "$MACHINE" = raspi4b ] && pimem=2G
+        set -- -M "$MACHINE" -kernel "$kernel" -m $pimem \
+            -device "loader,file=$archive,addr=0x04000000,force-raw=on" "$@"
+    else
+    # shellcheck disable=SC2086
+    input="-device virtio-keyboard-pci -device virtio-${POINTER:-tablet}-pci"
+    [ -n "${USB:-}" ] && input=
     # shellcheck disable=SC2086
     set -- -M virt -kernel "$kernel" -m "$mem" $nonic \
         -device "loader,file=$archive,addr=0x44000000,force-raw=on" \
-        -device virtio-keyboard-pci -device "virtio-${POINTER:-tablet}-pci" \
-        -device virtio-gpu-pci "$@"
+        $input -device virtio-gpu-pci "$@"
+    fi
 else
     set -- -kernel "$kernel" ${modules:+-initrd "$modules"} -m "$mem" \
         ${VERBOSE:+-append verbose} "$@"
