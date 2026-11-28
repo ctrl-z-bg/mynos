@@ -415,7 +415,17 @@ let asm_text (p : proc) text =
       Buffer.add_string b (String.sub text !i (!j - !i) ^ suffix); i := !j
     end else (Buffer.add_char b c; incr i)
   done;
-  Buffer.contents b
+  (* a line whose first word ends with ':' is a label (column 0); the
+     others are instructions (indented) *)
+  String.split_on_char '\n' (Buffer.contents b)
+  |> List.map (fun ln ->
+      let t = String.trim ln in
+      let first = match String.index_opt t ' ' with Some i -> String.sub t 0 i | None -> t in
+      let first = match String.index_opt first ';' with Some i -> String.sub first 0 i | None -> first in
+      if t = "" || t.[0] = ';' then t
+      else if String.length first > 1 && first.[String.length first - 1] = ':' then t
+      else "    " ^ t)
+  |> String.concat "\n"
 
 let rec stmts l = List.iter stmt l
 

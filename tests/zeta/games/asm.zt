@@ -1,0 +1,52 @@
+# asm.zt: msxdsl's smoke 04: asm blocks with {var}, {var.hi}, {&var}, {CONST}.
+# expect log: total 1440 hi 5 c100 7 c11f 7
+
+game "Asm" for msx1 rom16
+
+var buf: u8[16]
+var total: u16 = 0
+var hi_byte: u8 = 0
+var probe: u8 = 0
+const FILL = 0x5A
+
+proc fast_fill(addr: u16, v: u8, n: u8):
+    asm:
+        ld hl,{addr}
+        ld a,{v}
+        ld b,a
+        ld a,{n}
+        ld c,a
+        .loop:
+        ld (hl),b
+        inc hl
+        dec c
+        jr nz,.loop
+
+proc peek(addr: u16) -> u8:
+    asm:
+        ld hl,{addr}
+        ld a,(hl)
+        ld ({&probe}),a
+    return probe
+
+proc sum_buf() -> u16:
+    s: u16 = 0
+    for i in 0..len(buf):
+        s += buf[i]
+    return s
+
+main:
+    fast_fill(0xD000, 7, 32)
+    asm:
+        ld hl,{&buf}
+        ld (hl),{FILL}
+        ld de,{&buf}+1
+        ld bc,15
+        ldir
+    total = sum_buf()
+    asm:
+        ld a,{total.hi}
+        ld ({&hi_byte}),a
+    log "total {} hi {} c100 {} c11f {}", total, hi_byte, peek(0xD000), peek(0xD01F)
+    loop:
+        wait frame

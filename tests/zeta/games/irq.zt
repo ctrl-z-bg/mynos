@@ -1,0 +1,28 @@
+# irq.zt: msxdsl's smoke 06: on vblank and the frame counter.
+# frames: 400
+# expect log: seen 120
+# expect screen: DONE
+
+game "Irq" for msx1
+
+var irq_count: u16 = 0
+var seen: u8 = 0
+
+on vblank:
+    irq_count += 1
+
+main:
+    screen tiles
+    let last = ticks
+    while seen < 120:
+        wait frame
+        if ticks != last:
+            seen += 1
+            last = ticks
+        if seen == 60:
+            text 0, 0, "FRAME"
+            number 6, 0, irq_count digits 5
+    log "seen {} irq {}", seen, irq_count
+    text 0, 2, "DONE"
+    loop:
+        wait frame

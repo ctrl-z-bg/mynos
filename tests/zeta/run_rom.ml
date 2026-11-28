@@ -15,7 +15,7 @@ let () =
     Buffer.add_string dbg (Msx.debug_output m)
   done;
   (match Msx.screen_text m with
-   | s -> String.split_on_char '\n' s |> List.iter (fun l -> if String.trim l <> "" then print_endline ("screen: " ^ l))
+   | s -> String.split_on_char '\n' s |> List.iter (fun l -> if String.trim l <> "" then print_endline ("screen: " ^ String.trim l))
    | exception Failure _ ->
      (* screen 2 with the font loaded: the name table's bytes are the
         characters (the pattern of code c is the font's c) *)
