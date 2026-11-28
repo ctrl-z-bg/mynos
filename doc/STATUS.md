@@ -2415,3 +2415,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   modules archive's command line now comes before the firmware's
   bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
   `VERBOSE` works again on both.
+- **2026-11-28** — POSIX signals evaluated (mynos-uqn,
+  `doc/decisions/signals.md`, proposed): asynchronous signals as
+  messages to a signal thread of libmynos's, the kernel only routing
+  kill to a process's signal port (phase 1: Ctrl-C as SIGINT, SIGTERM,
+  SIGALRM, SIGWINCH, SIGCHLD); synchronous ones (SIGSEGV for OCaml's
+  Stack_overflow) as Linux's frames from the kernel (phase 2). The owner
+  decides.
