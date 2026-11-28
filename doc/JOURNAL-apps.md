@@ -568,3 +568,37 @@ caught it: no program of the corpus uses `$` after another item of a
 independent rewrites of real programs measure it before a line of the
 compiler exists. And a corpus, however large, tests what its programs
 happen to do; the rules found by probing need tests of their own.
+
+## 2026-11-29 — Zeta's compiler, phase 2: tests that run the ROM
+
+**Goal.** zt, the compiler of the language designed on paper
+(packages/zeta/doc/SPEC.md): MSX1 cartridges for msxdsl's first
+programs.
+
+**Design.** Four modules (packages/zeta/src): syntax (indented lines, a
+recursive descent), check (the build-time evaluator, msxdsl's type rules,
+a typed IR), gen (A for 8 bits, HL for 16, conditions as jumps, static
+frames), zt (the command). The runtime is msxdsl's, linked a routine at a
+time. The procedures a pool needs (spawn, a collision test) are made as
+IR in check, so they pass through the same generator as the game's.
+
+**Testing by running.** tests/zeta/run.sh compiles each game of
+tests/zeta/games and runs its ROM in packages/msx's emulator as an OCaml
+library (C-BIOS, no QEMU): the text on the screen, the sprites in the
+SAT, and what the game printed on openMSX's debugdevice, which msx gained
+for this (ports 0x2E/0x2F). A game states what it must show in comments
+(`# expect log: …`). One expected value could not be worked out by hand:
+pool.zt's score after 600 frames of falling rocks, three-shot bursts and
+a pool of six that fills. A Python simulation of the same rules, frame by
+frame, gave the same number before it was written down as the test.
+
+**Found on the way.** A command's options and its values looked alike
+(`text 11, 10, GREETING` took GREETING for an option): an option now
+follows a value without a comma. An asm block's labels are written
+indented like its instructions, and recognised by their colon. On MSX1
+screen 2 there are no characters to read back, so the tests read the name
+table: with the font loaded, a pattern's number is its character.
+
+**Lesson.** A compiler's test is the program running, not the code it
+emits; and a number nobody can compute by hand is checked against a model
+of the rules before it becomes the expectation.

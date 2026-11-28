@@ -9,14 +9,57 @@ successor of msxdsl (`../msx/msxdsl`), a Python-hosted language for the
 MSX: the same ideas, without Python, and with a vocabulary that makes
 games about a third of the length (bd epic mynos-3rsx).
 
-The language is designed but not built yet:
-
 | Part | Where | State |
 |---|---|---|
 | The language | [doc/SPEC.md](doc/SPEC.md) | v0.3, checked by rewriting msxdsl games on paper |
 | The library | [doc/LIBRARY.md](doc/LIBRARY.md) | v0.3 |
 | The Z80 assembler | `asm/` (`zasm`) | done |
-| The compiler | | next (mynos-3rsx.3) |
+| The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input; the code plain (mynos-3rsx.14) |
+| The runtime | `runtime/` | msxdsl's (MIT), and `zeta.asm` |
+| The engine, MSX2, ZX | | to come (mynos-3rsx.4 to .7) |
+
+## zt
+
+```
+zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--report]
+```
+
+A game for the MSX1 in a 16 or 32 KB cartridge. What it compiles today:
+SPEC Part A (constants and `fn` evaluated at build time, ROM tables, RAM
+variables, procedures, the statements, `asm` blocks, `on vblank`), the
+screen and text commands (`screen tiles`, `text`, `number`, `border`,
+`color`, `cls`, `log` on openMSX's debugdevice), sprites from ASCII art,
+actors (pools, singletons, `spawn`, `kill`, `update all`, `hits`, `draw`,
+`flush sprites`) and the default controls (`move.x`, `held fire`). Its
+tests are `tests/zeta/games/*.zt`, run in `packages/msx`'s emulator by
+`tests/zeta/run.sh`; [doc/SPEC.md](doc/SPEC.md) is the language.
+
+```
+game "Balls" for msx1
+
+sprite ball color light_yellow:
+    .XXXX.
+    XXXXXX
+    XXXXXX
+    .XXXX.
+
+actor Ball max 16:
+    y: ufix
+    vy: fix
+    update:
+        vy += 0.125
+        y += vy
+        if y > 180: vy = -3.5
+        draw ball
+
+main:
+    screen tiles
+    loop:
+        wait frame
+        flush sprites
+        spawn Ball(x = rand(), y = rand(128))
+        update all Ball
+```
 
 ## zasm
 

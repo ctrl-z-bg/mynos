@@ -108,6 +108,17 @@ let label l = Buffer.add_string buf l; Buffer.add_string buf ":\n"
 let counter = ref 0
 let fresh () = incr counter; Printf.sprintf ".z%d" !counter
 
+(* the jumps: written as jp, made jr where the target turns out near
+   (relax in build); each one marked by a local label .zjN before it *)
+let jumps : (int, string * string * bool ref * string) Hashtbl.t = Hashtbl.create 256
+let jcount = ref 0
+let cur_proc = ref ""
+let jp_ cc target =
+  incr jcount;
+  Hashtbl.replace jumps !jcount (cc, target, ref false, !cur_proc);
+  label (Printf.sprintf ".zj%d" !jcount);
+  Buffer.add_string buf (Printf.sprintf "    @@J%d\n" !jcount)
+
 let used : (string, unit) Hashtbl.t = Hashtbl.create 32
 let use r = Hashtbl.replace used r ()
 
@@ -142,6 +153,7 @@ and gen8 e =
   match e.k with
   | K n -> if n land 0xFF = 0 then emit "xor a" else emit "ld a,%d" (n land 0xFF)
   | V s -> emit "ld a,(%s)" s.label
+  | Ix (s, { k = K i; _ }) -> emit "ld a,(%s+%d)" s.label (i * elem_size (elem s))
   | Ix (s, i) -> addr_of s i; emit "ld a,(hl)"
   | Cast x -> cast e.t x
   | B (op, a, b) -> bin8 op e.t a b
@@ -150,13 +162,13 @@ and gen8 e =
   | Cmp _ | Log _ | Not _ ->
     let f = fresh () and d = fresh () in
     jf e f;
-    emit "ld a,1"; emit "jp %s" d;
+    emit "ld a,1"; jp_ "" d;
     label f; emit "xor a";
     label d
   | Callp (p, args) -> call p args
   | Ifx (c, a, b) ->
     let f = fresh () and d = fresh () in
-    jf c f; gen8 a; emit "jp %s" d; label f; gen8 b; label d
+    jf c f; gen8 a; jp_ "" d; label f; gen8 b; label d
   | Rand None -> use "rt_rand"; emit "call rt_rand"
   | Rand (Some n) ->
     use "rt_rand"; use "rt_mul8";
@@ -168,6 +180,7 @@ and gen16 e =
   | K n -> emit "ld hl,%d" (n land 0xFFFF)
   | KStr l -> emit "ld hl,%s" l
   | V s -> emit "ld hl,(%s)" s.label
+  | Ix (s, { k = K i; _ }) -> emit "ld hl,(%s+%d)" s.label (i * elem_size (elem s))
   | Ix (s, i) -> addr_of s i; emit "ld a,(hl)"; emit "inc hl"; emit "ld h,(hl)"; emit "ld l,a"
   | Ticks -> emit "ld hl,(sys_frame)"
   | Cast x -> cast e.t x
@@ -177,15 +190,20 @@ and gen16 e =
   | Callp (p, args) -> call p args
   | Ifx (c, a, b) ->
     let f = fresh () and d = fresh () in
-    jf c f; gen16 a; emit "jp %s" d; label f; gen16 b; label d
+    jf c f; gen16 a; jp_ "" d; label f; gen16 b; label d
   | Cmp _ | Log _ | Not _ | Rand _ -> fail "a 16-bit value expected"
 
 and neg16 () = emit "xor a"; emit "sub l"; emit "ld l,a"; emit "sbc a,a"; emit "sub h"; emit "ld h,a"
 
+and elem s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
+
 (* HL = the element's address *)
 and addr_of s i =
+  match i.k with
+  | K k -> emit "ld hl,%s+%d" s.label (k * elem_size (elem s))
+  | _ ->
   if wide i.t then (gen16 i; emit "ex de,hl") else (gen8 i; emit "ld e,a"; emit "ld d,0");
-  if elem_size (match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t) = 2 then (emit "sla e"; emit "rl d");
+  if elem_size (elem s) = 2 then (emit "sla e"; emit "rl d");
   emit "ld hl,%s" s.label;
   emit "add hl,de"
 
@@ -212,6 +230,7 @@ and bin8 op t a b =
   let alu name =
     match b.k with
     | K n -> gen8 a; emit "%s %d" name (n land 0xFF)
+    | V s -> gen8 a; emit "ld hl,%s" s.label; emit "%s (hl)" name
     | _ -> both (); emit "%s b" name in
   match op with
   | "+" -> (match b.k with K 1 -> gen8 a; emit "inc a" | _ -> alu "add a,")
@@ -243,7 +262,10 @@ and bin8 op t a b =
   | o -> fail "%s on 8 bits" o
 
 and bin16 op t a b =
-  let both () = gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl" in
+  let both () =
+    match b.k with
+    | V s -> gen16 a; emit "ld de,(%s)" s.label
+    | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl" in
   let bytes name =
     (match b.k with K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF) | _ -> both ());
     emit "ld a,l"; emit "%s e" name; emit "ld l,a"; emit "ld a,h"; emit "%s d" name; emit "ld h,a" in
@@ -302,12 +324,14 @@ and compare a b =
     let flip = signed t in
     (match b.k with
      | K n -> gen8 a; if flip then emit "xor 0x80"; emit "cp %d" ((if flip then n lxor 0x80 else n) land 0xFF)
+     | V s when not flip -> gen8 a; emit "ld hl,%s" s.label; emit "cp (hl)"
      | _ ->
        gen8 a; if flip then emit "xor 0x80"; emit "push af"; gen8 b; if flip then emit "xor 0x80";
        emit "ld b,a"; emit "pop af"; emit "cp b")
   end else begin
     (match b.k with
      | K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF)
+     | V s -> gen16 a; emit "ld de,(%s)" s.label
      | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl");
     if signed t then (emit "ld a,h"; emit "xor 0x80"; emit "ld h,a"; emit "ld a,d"; emit "xor 0x80"; emit "ld d,a");
     emit "or a"; emit "sbc hl,de"
@@ -316,40 +340,40 @@ and compare a b =
 (* jump to [f] when [e] is false *)
 and jf e f =
   match e.k with
-  | K n -> if n = 0 then emit "jp %s" f
+  | K n -> if n = 0 then jp_ "" f
   | Not x -> jt x f
   | Log ("and", a, b) -> jf a f; jf b f
   | Log (_, a, b) -> let ok = fresh () in jt a ok; jf b f; label ok
   | Cmp (op, a, b) ->
     compare a b;
     (match op with
-     | "==" -> emit "jp nz,%s" f
-     | "!=" -> emit "jp z,%s" f
-     | "<" -> emit "jp nc,%s" f
-     | ">=" -> emit "jp c,%s" f
-     | ">" -> emit "jp c,%s" f; emit "jp z,%s" f
-     | "<=" -> let t = fresh () in emit "jp z,%s" t; emit "jp nc,%s" f; label t
+     | "==" -> jp_ "nz" f
+     | "!=" -> jp_ "z" f
+     | "<" -> jp_ "nc" f
+     | ">=" -> jp_ "c" f
+     | ">" -> jp_ "c" f; jp_ "z" f
+     | "<=" -> let t = fresh () in jp_ "z" t; jp_ "nc" f; label t
      | o -> fail "%s" o)
-  | _ -> gen8 e; emit "or a"; emit "jp z,%s" f
+  | _ -> gen8 e; emit "or a"; jp_ "z" f
 
 (* jump to [l] when [e] is true *)
 and jt e l =
   match e.k with
-  | K n -> if n <> 0 then emit "jp %s" l
+  | K n -> if n <> 0 then jp_ "" l
   | Not x -> jf x l
   | Log ("or", a, b) -> jt a l; jt b l
   | Log (_, a, b) -> let no = fresh () in jf a no; jt b l; label no
   | Cmp (op, a, b) ->
     compare a b;
     (match op with
-     | "==" -> emit "jp z,%s" l
-     | "!=" -> emit "jp nz,%s" l
-     | "<" -> emit "jp c,%s" l
-     | ">=" -> emit "jp nc,%s" l
-     | ">" -> let no = fresh () in emit "jp z,%s" no; emit "jp nc,%s" l; label no
-     | "<=" -> emit "jp c,%s" l; emit "jp z,%s" l
+     | "==" -> jp_ "z" l
+     | "!=" -> jp_ "nz" l
+     | "<" -> jp_ "c" l
+     | ">=" -> jp_ "nc" l
+     | ">" -> let no = fresh () in jp_ "z" no; jp_ "nc" l; label no
+     | "<=" -> jp_ "c" l; jp_ "z" l
      | o -> fail "%s" o)
-  | _ -> gen8 e; emit "or a"; emit "jp nz,%s" l
+  | _ -> gen8 e; emit "or a"; jp_ "nz" l
 
 and store s =
   if wide s.sty then emit "ld (%s),hl" s.label else emit "ld (%s),a" s.label
@@ -441,17 +465,17 @@ and stmt = function
   | SIf (c, a, []) -> let f = fresh () in jf c f; stmts a; label f
   | SIf (c, a, b) ->
     let f = fresh () and d = fresh () in
-    jf c f; stmts a; emit "jp %s" d; label f; stmts b; label d
+    jf c f; stmts a; jp_ "" d; label f; stmts b; label d
   | SWhile (c, body) ->
     let top = fresh () and out = fresh () in
     label top; jf c out;
     loops := (top, out) :: !loops; stmts body; loops := List.tl !loops;
-    emit "jp %s" top; label out
+    jp_ "" top; label out
   | SLoop body ->
     let top = fresh () and out = fresh () in
     label top;
     loops := (top, out) :: !loops; stmts body; loops := List.tl !loops;
-    emit "jp %s" top; label out
+    jp_ "" top; label out
   | SFor (s, lo, hi, step, incl, body) ->
     let top = fresh () and next = fresh () and out = fresh () in
     let bump () =
@@ -481,9 +505,9 @@ and stmt = function
        let op = match step > 0, incl with true, false -> "<" | true, true -> "<=" | false, false -> ">" | false, true -> ">=" in
        jf { k = Cmp (op, { k = V s; t = s.sty }, hi); t = Bool } out;
        loops := (next, out) :: !loops; stmts body; loops := List.tl !loops;
-       label next; bump (); emit "jp %s" top; label out)
-  | SBreak -> (match !loops with (_, out) :: _ -> emit "jp %s" out | [] -> fail "break outside a loop")
-  | SContinue -> (match !loops with (next, _) :: _ -> emit "jp %s" next | [] -> fail "continue outside a loop")
+       label next; bump (); jp_ "" top; label out)
+  | SBreak -> (match !loops with (_, out) :: _ -> jp_ "" out | [] -> fail "break outside a loop")
+  | SContinue -> (match !loops with (next, _) :: _ -> jp_ "" next | [] -> fail "continue outside a loop")
   | SReturn None -> emit "ret"
   | SReturn (Some e) -> gen e; emit "ret"
   | SExpr e -> gen e
@@ -529,7 +553,7 @@ and command = function
     if signed v.t then begin
       use "rt_txt_putc";
       let pos = fresh () in
-      emit "bit 7,h"; emit "jp z,%s" pos; emit "push hl"; emit "ld a,45"; emit "call rt_txt_putc"; emit "pop hl";
+      emit "bit 7,h"; jp_ "z" pos; emit "push hl"; emit "ld a,45"; emit "call rt_txt_putc"; emit "pop hl";
       neg16 (); label pos
     end;
     emit "ld c,%d" digits;
@@ -580,12 +604,43 @@ and command = function
 
 type output = { rom : string; asm : string; symbols : (string * int) list; report : string }
 
-let proc_text (p : proc) =
-  in_irq := (p.pname = "vblank");
+let proc_text ~irq (p : proc) =
+  in_irq := irq;
+  cur_proc := p.plabel;
   label p.plabel;
   stmts p.body;
   (match List.rev p.body with SReturn _ :: _ -> () | _ -> emit "ret");
+  label (p.plabel ^ "__end");
   Buffer.add_char buf '\n'
+
+(* the jumps' text; a few local improvements on the lines *)
+let render code =
+  let lines = String.split_on_char '\n' code in
+  let lines = List.map (fun l ->
+      let t = String.trim l in
+      if String.length t > 3 && String.sub t 0 3 = "@@J" then begin
+        let id = int_of_string (String.sub t 3 (String.length t - 3)) in
+        let cc, target, short, _ = Hashtbl.find jumps id in
+        Printf.sprintf "    %s %s%s" (if !short then "jr" else "jp") (if cc = "" then "" else cc ^ ",") target
+      end else l) lines in
+  (* ld (x),a then ld a,(x): the second goes; push then pop of the same:
+     both go; a jump to the next line goes *)
+  let rec peep = function
+    | a :: b :: rest ->
+      let ta = String.trim a and tb = String.trim b in
+      let store_load =
+        (String.length ta > 4 && String.sub ta 0 4 = "ld (" && String.length tb > 6
+         && (let ra = String.sub ta 3 (String.length ta - 3) in
+             (* "(x),a" against "a,(x)"; "(x),hl" against "hl,(x)" *)
+             match String.rindex_opt ra ',' with
+             | Some i -> let mem = String.sub ra 0 i and reg = String.sub ra (i + 1) (String.length ra - i - 1) in
+               tb = Printf.sprintf "ld %s,%s" reg mem
+             | None -> false)) in
+      if store_load then peep (a :: rest)
+      else if (ta = "push af" && tb = "pop af") || (ta = "push hl" && tb = "pop hl") then peep rest
+      else a :: peep (b :: rest)
+    | l -> l in
+  String.concat "\n" (peep lines)
 
 let string_db s =
   let b = Buffer.create (String.length s * 2) in
@@ -627,8 +682,17 @@ let build (g : game) =
      Hashtbl.iter (fun n () -> if n <> "main" && Hashtbl.mem m n then
                       fail "%s is called from main and from on vblank: one world only (or inline it)" n) i
    | None -> ());
+  (* no recursion (SPEC §A6): frames are static *)
+  let byname n = List.find (fun (p : proc) -> p.pname = n) g.procs in
+  let rec visit path (p : proc) =
+    if List.mem p.pname path then
+      fail "recursion is not allowed: %s" (String.concat " -> " (List.rev (p.pname :: path)));
+    List.iter (fun c -> visit (p.pname :: path) (byname c)) p.calls in
+  List.iter (visit []) reachable;
   (* the code *)
-  List.iter proc_text reachable;
+  Hashtbl.reset jumps; jcount := 0;
+  let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
+  List.iter (fun (p : proc) -> proc_text ~irq:(Hashtbl.mem irq_world p.pname) p) reachable;
   let hook = g.uses_ticks || g.vblank <> None in
   let code = Buffer.contents buf in
   Buffer.clear buf;
@@ -648,7 +712,6 @@ let build (g : game) =
       | Some (VList l), Arr (et, _) -> add_init s.label (size s.sty) (List.concat_map (raw_bytes et) l)
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
-  List.iter (fun (p : proc) -> List.iter (fun s -> add_zero s.label (size s.sty)) (p.params @ p.locals)) reachable;
   if hook then add_zero "sys_frame" 2;
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
@@ -666,6 +729,31 @@ let build (g : game) =
       init_bytes := List.rev_append bytes !init_bytes) (List.rev !init_items);
   let zero_start = !addr in
   List.iter (fun (l, sz) -> Printf.bprintf equs "%s equ 0x%04X\n" l !addr; addr := !addr + sz) (List.rev !zero_items);
+  (* the frames (SPEC §A6): a procedure's starts after its callers' ends,
+     so procedures never active together share the RAM; the interrupt's
+     world after the main world's whole *)
+  let frame_size (p : proc) = List.fold_left (fun n s -> n + size s.sty) 0 (p.params @ p.locals) in
+  let starts : (string, int) Hashtbl.t = Hashtbl.create 32 in
+  let callers n = List.filter (fun (p : proc) -> List.mem n p.calls) reachable in
+  let rec start (p : proc) base =
+    match Hashtbl.find_opt starts p.pname with
+    | Some s -> s
+    | None ->
+      let s = List.fold_left (fun m (c : proc) ->
+          if Hashtbl.mem irq_world c.pname <> Hashtbl.mem irq_world p.pname then m
+          else max m (start c base + frame_size c)) base (callers p.pname) in
+      Hashtbl.replace starts p.pname s; s in
+  let main_world = List.filter (fun (p : proc) -> not (Hashtbl.mem irq_world p.pname)) reachable in
+  let irq_procs = List.filter (fun (p : proc) -> Hashtbl.mem irq_world p.pname) reachable in
+  List.iter (fun p -> ignore (start p !addr)) main_world;
+  let main_end = List.fold_left (fun m p -> max m (Hashtbl.find starts p.pname + frame_size p)) !addr main_world in
+  List.iter (fun p -> ignore (start p main_end)) irq_procs;
+  let frames_end = List.fold_left (fun m p -> max m (Hashtbl.find starts p.pname + frame_size p)) main_end irq_procs in
+  List.iter (fun (p : proc) ->
+      let a = ref (Hashtbl.find starts p.pname) in
+      List.iter (fun s -> Printf.bprintf equs "%s equ 0x%04X\n" s.label !a; a := !a + size s.sty) (p.params @ p.locals))
+    reachable;
+  addr := frames_end;
   let ram_end = !addr in
   let stack = 0xF380 in
   if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X" (ram_end - ram_base) ram_base (stack - 256);
@@ -733,14 +821,38 @@ let build (g : game) =
     rows init_bytes
   end;
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
-  let asm = Buffer.contents out in
-  let o = try Zasm.assemble ~file:"zeta" asm
+  let template = Buffer.contents out in
+  let assemble asm =
+    try Zasm.assemble ~file:"zeta" asm
     with Zasm.Error (_, line, m) ->
       let lines = String.split_on_char '\n' asm in
       fail "the assembly fails at its line %d (%s): %s" line
         (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
+  (* jr where the target is near: assemble, shorten, again until nothing
+     changes (shortening a jump only brings the others' targets nearer) *)
+  let rec relax k =
+    let asm = render template in
+    let o = assemble asm in
+    let sym n = List.assoc_opt n o.Zasm.symbols in
+    let changed = ref false in
+    Hashtbl.iter (fun id (cc, target, short, pl) ->
+        if not !short && List.mem cc [ ""; "nz"; "z"; "nc"; "c" ] then
+          match sym (Printf.sprintf "%s.zj%d" pl id), sym (if target.[0] = '.' then pl ^ target else target) with
+          | Some from, Some dest ->
+            let d = dest - (from + 2) in
+            if d >= -128 && d <= 127 then (short := true; changed := true)
+          | _ -> ()) jumps;
+    if !changed && k < 20 then relax (k + 1) else asm, o in
+  let asm, o = relax 0 in
   let romend = List.assoc "rom_end" o.Zasm.symbols in
-  let report = Printf.sprintf "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X, runtime: %s\n"
-      g.title (romend - 0x4000) g.rom_size (ram_end - ram_base) ram_base
-      (String.concat " " (List.map (fun r -> r.rname) routines)) in
+  let sym n = Option.value (List.assoc_opt n o.Zasm.symbols) ~default:0 in
+  let report = Buffer.create 1024 in
+  Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"
+    g.title (romend - 0x4000) g.rom_size (ram_end - ram_base) ram_base;
+  List.iter (fun (p : proc) ->
+      Printf.bprintf report "  %-24s %5d bytes  frame %3d bytes at 0x%04X%s\n" p.pname
+        (sym (p.plabel ^ "__end") - sym p.plabel) (frame_size p) (Hashtbl.find starts p.pname)
+        (if Hashtbl.mem irq_world p.pname then "  (interrupt)" else "")) reachable;
+  Printf.bprintf report "  runtime: %s\n" (String.concat " " (List.map (fun r -> r.rname) routines));
+  let report = Buffer.contents report in
   { rom = o.Zasm.bytes; asm; symbols = o.Zasm.symbols; report }

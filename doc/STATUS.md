@@ -2421,3 +2421,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   paper rewrites of msxdsl games); zasm, its Z80 assembler
   (packages/zeta/asm, mynos-3rsx.2): msxdsl's 42 example programs
   assemble byte for byte as with sjasmplus (tests/zeta).
+- **2026-11-29** — Zeta's compiler, phase 2 (mynos-3rsx.3): zt
+  (packages/zeta/src) compiles MSX1 cartridges: Part A of the SPEC,
+  screen and text, sprites from ASCII art, actors and the default input;
+  tests/zeta/run.sh runs seven games in packages/msx (msxdsl's smoke
+  programs and two of its tutorial steps). msx gained openMSX's
+  debugdevice and a T-state counter (mynos-3rsx.8). The code is plain
+  (the 16 balls 1249 bytes, msxdsl's 695): mynos-3rsx.14.
