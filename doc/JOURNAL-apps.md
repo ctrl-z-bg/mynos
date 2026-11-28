@@ -500,3 +500,31 @@ nothing when the test is quick. In lane c alone the test now takes
 
 **Lesson.** A wait for a line is only as good as its margin: time the
 check on the slow path (no KVM), not on the PC it was written on.
+
+## 2026-11-28 — Space Manbow: a line interrupt nobody asked for
+
+**Symptom.** Space Manbow (MSX2, Konami SCC) played its music, but its
+playing field was a mosaic of wrong tiles; the score bar was right.
+
+**Diagnosis.** On the host, with the package's modules, the game run to
+the same frames as openMSX (headless, through the msxdsl driver), and
+the VDP's register writes logged with their line. The game splits the
+screen with line interrupts: SCREEN 5 for the score bar, SCREEN 4 below
+it, the registers of each part sent by an OTIR to port 0x99 from a
+table that its interrupt handler finds through a pointer. On the way
+from the title, the handler ran with the pointer still 0: it sent 243
+bytes of the BIOS as register writes, and one of them left register 3
+(the colours' table, with its mask) at 0x17, which nothing set again.
+The handler had taken the interrupt for a line interrupt because FH (S#1
+bit 0) was set: ours set it at register 19's line whether or not line
+interrupts were on (IE1, register 0 bit 4). openMSX sets it only while
+IE1 is on.
+
+**Fix.** FH only while IE1 is on. `tests/msx` checks both, and its old
+check of the line interrupt, which passed on an FH left over from lines
+drawn with IE1 off, now draws the line itself. Space Manbow then runs
+as openMSX runs it, frame for frame.
+
+**Lesson.** A flag the chip "always" sets is a guess; a game that reads
+it where it should be clear finds the guess out. And a test that passes
+on what an earlier step left behind is testing that step.

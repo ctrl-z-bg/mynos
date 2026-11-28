@@ -217,10 +217,16 @@ let () =
   ok "v9938: HMMC, 2 bytes: busy after the first, done after the second"
     (busy && done_ && Char.code (Bytes.get (Vdp.vram v) (50 * 128)) = 0x12
      && Char.code (Bytes.get (Vdp.vram v) (50 * 128 + 1)) = 0x34);
-  (* the line interrupt: at line 100 *)
-  reg 19 100; reg 0 (0x06 lor 0x10);
+  (* the line interrupt: at line 100; not while it is off (IE1) *)
+  reg 19 100; reg 0 0x06;
+  for y = 0 to 212 do Vdp.line v y done;
+  ok "v9938: no line interrupt while IE1 is off, nor FH (Space Manbow)"
+    (not (Vdp.irq v) && (reg 15 1; Vdp.read_status v land 1 = 0));
+  reg 15 0; reg 0 (0x06 lor 0x10);
   for y = 0 to 99 do Vdp.line v y done;
-  ok "v9938: the line interrupt after line 100, FH cleared by S1" (Vdp.irq v
+  let before = Vdp.irq v in
+  Vdp.line v 100;
+  ok "v9938: the line interrupt at line 100, FH cleared by S1" (not before && Vdp.irq v
     && (reg 15 1; Vdp.read_status v land 1 = 1) && not (Vdp.irq v));
   reg 15 0;
   (* C-BIOS's MSX2 *)

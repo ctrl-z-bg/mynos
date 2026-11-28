@@ -2378,3 +2378,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — emu-msx in the suite (mynos-at59): 240 frames before
   its checks instead of 600, and a wait of 300 s; 64 s in lane c, it
   took 110 of 120 before.
+- **2026-11-28** — msx 2.2: the V9938's line interrupt flag (FH) only
+  while line interrupts are on, as openMSX: Space Manbow's playing field
+  was wrong tiles. Two system bugs the user found filed for the system
+  session: mynos-gtba (the Packages window's long descriptions),
+  mynos-ejb8 (pkg optimize of camlboy fails to link on aarch64).

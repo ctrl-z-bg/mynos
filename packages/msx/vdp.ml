@@ -584,8 +584,12 @@ let line t y =
     if t.draw then draw_line t y ~status:true
     else if not (blank t) && sprites_on t then
       sprites t ((y + (if t.v9938 then t.regs.(23) else 0)) land 255) ~draw:false;
-    (* the line interrupt: after the line register 19 names *)
-    if t.v9938 && y = (t.regs.(19) - t.regs.(23)) land 255 then t.st.(1) <- t.st.(1) lor 1
+    (* the line interrupt: after the line register 19 names, only while
+       it is on (IE1, as openMSX: Space Manbow's interrupt handler takes
+       FH for a line interrupt it never asked for, and splits the screen
+       with a table not yet made) *)
+    if t.v9938 && t.regs.(0) land 0x10 <> 0 && y = (t.regs.(19) - t.regs.(23)) land 255 then
+      t.st.(1) <- t.st.(1) lor 1
   end else if y = shown then begin
     if t.draw then for r = top t + shown to t.height - 1 do border_row t r done;
     t.st.(0) <- t.st.(0) lor 0x80
