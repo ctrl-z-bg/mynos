@@ -18,10 +18,23 @@ games about a third of the length (bd epic mynos-3rsx).
 | The runtime | `runtime/` | msxdsl's (MIT), and `zeta.asm` |
 | The engine, MSX2, ZX | | to come (mynos-3rsx.4 to .7) |
 
+## In MyNOS
+
+```
+pkg install zeta msx
+zt build /disk/pkg/zeta/examples/pool.zt -o /disk/pool.rom --report
+msx /disk/pool.rom
+```
+
+The examples are the tests' games (`/disk/pkg/zeta/examples`); the
+language is `/disk/pkg/zeta/doc/SPEC.md`. A cartridge made in MyNOS is the
+same, byte for byte, as one made on a host from the same source.
+
 ## zt
 
 ```
 zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--report]
+zt asm SOURCE [--raw=OUT] [--sym=SYM]          (also: zasm)
 ```
 
 A game for the MSX1 in a 16 or 32 KB cartridge. What it compiles today:

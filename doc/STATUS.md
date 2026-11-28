@@ -2449,3 +2449,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   registers for the slot and loop counters, in-place updates; the
   README's balls 14.8 kT a frame against msxdsl's 13.7 (26.6 before),
   measured in the same harness (tests/zeta: mean T-states a frame).
+- **2026-11-29** — The package zeta 0.1 (packages/zeta/spec, not
+  published): zt and zasm as commands, the runtime and the examples in
+  /disk/pkg/zeta. Tried in MyNOS (QEMU, KVM, a clean disk, the local
+  repository): pkg install zeta, then zt builds the examples; the
+  cartridges are byte for byte the host's.
