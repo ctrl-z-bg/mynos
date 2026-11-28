@@ -354,6 +354,7 @@ installed, with buttons:
 | Install | downloads, checks and installs it (`pkg install NAME`) |
 | Upgrade | the same, when the index has a newer version |
 | Run | starts the installed program, in a window of its own (only for packages that open one) |
+| Optimize | compiles it to native code (`pkg optimize NAME`; where the card has the compiler: a Raspberry Pi made with `TOOLCHAIN=1`); then Bytecode goes back (`pkg optimize -u NAME`) |
 | Remove | uninstalls it (`pkg remove NAME`) |
 | Update index | reads the index again (`pkg update`) |
 

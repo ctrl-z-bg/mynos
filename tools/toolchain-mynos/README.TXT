@@ -9,7 +9,8 @@ bin/ocamlopt   OCaml 5.5.2's native compiler, built for MyNOS: it runs
                moves it).
 bin/as, bin/ld GNU binutils 2.44, built for MyNOS.
 lib/           the standard library's native parts; unix, threads, str;
-               MyNOS's Mynos (mynos.cmxa) and Num (nums.cmxa).
+               MyNOS's Mynos (mynos.cmxa), Graphics (graphics.cmxa) and
+               Num (nums.cmxa).
 c/             musl's start files and C library, GCC's libgcc, MyNOS's
                libmynos and the OCaml libraries' stubs (libmynosrt).
 

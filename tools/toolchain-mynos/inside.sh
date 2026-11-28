@@ -115,10 +115,11 @@ while read -r f; do
     mkdir -p "$stage/lib/$(dirname "$f")"
     cp "/opt/ocaml-cross-aarch64/lib/ocaml/$f" "$stage/lib/$f"
 done
-for d in /mynos/mynos-lib/ocaml /mynos/third_party/num; do
+for d in /mynos/mynos-lib/ocaml /mynos/third_party/num /mynos/graphics; do
     cp $d/*.cmi $d/*.cmx $d/*.cmxa $stage/lib/
 done
-cp /mynos/mynos-lib/ocaml/mynos.a /mynos/third_party/num/nums.a $stage/lib/
+cp /mynos/mynos-lib/ocaml/mynos.a /mynos/third_party/num/nums.a /mynos/graphics/graphics.a \
+   $stage/lib/
 
 # ---- the C side: musl's start files and libraries, libgcc, libmynos ----
 g=/usr/lib/gcc-cross/aarch64-linux-gnu/14

@@ -1139,3 +1139,25 @@ compiled and linked in 6.2 s, a program with unix, Mynos and Num in
 **Lesson.** A build's generated files are part of what must be edited
 (or removed); and a variable a system sets for one program reaches all
 of them.
+
+## 2026-11-28 — pkg optimize: a package compiled to native code where it is installed
+
+**What.** The owner's request: an installed package "optimized" on the
+machine, no binaries in the packages. Every package already carries its
+sources (`src/`) and their order (package.json), and pkg could already
+compile them with the RAM disk's `ocamlc` (`install -s`); `pkg optimize`
+does the same with `/disk/ocaml/bin/ocamlopt`. Agreed with the
+applications' session (doc/decisions/packages.md): `PROG.opt` beside
+`PROG.byte`, sh's lookup `NAME`, `NAME.opt`, `NAME.byte`, the commands'
+scripts pointed at the `.opt`, upgrades compiled again.
+
+**A collision avoided.** The first idea, `/disk/bin/PROG`, would have
+overwritten a command's script of the same name (msx: program msx.byte,
+commands msx and msx2), and that script would have named itself.
+
+**Checked** under QEMU (AArch64, packages served from the host):
+zxspectrum (22 files, threads), utils (15 files, 13 commands: `head`
+through `#!/disk/bin/utils.opt`) and scheme (50 files, Num) compiled and
+run; zxspectrum's bench 469 frames a second without KVM; `-u` back to
+the bytecode. `Gui.spawn` now starts an ELF itself (the Packages
+window's Run).

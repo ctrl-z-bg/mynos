@@ -2257,6 +2257,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for use inside MyNOS (ocamlopt, GNU as and ld, the libraries) built
   reproducibly into `/disk/ocaml` (`TOOLCHAIN=1 tools/make-sd-raspi.sh`);
   `/disk/ocaml/bin/ocamlopt prog.ml -o prog` in MyNOS (btq.4.1).
+- **2026-11-28** — `pkg optimize NAME` (and the Packages window's
+  Optimize): an installed package compiled to native code on the machine,
+  from its sources, into `/disk/bin/PROG.opt`, which sh prefers; `-u`
+  back to the bytecode; upgrades compile it again. Graphics native too
+  (`graphics.cmxa`).
 - **2026-11-28** — Five system bugs nettools found, fixed: 127.0.0.1
   reaches the machine's own servers (lwIP's loopback interface,
   mynos-4gy); a line read without echo is edited unseen (mynos-tk0z);

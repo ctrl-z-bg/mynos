@@ -8,6 +8,10 @@
                                the packages it needs; its programs go to
                                /disk/bin, on sh's PATH
      pkg remove NAME...        uninstall
+     pkg optimize NAME...      compile an installed package's programs to
+                               native code here (/disk/ocaml's ocamlopt:
+                               a Raspberry Pi's card with TOOLCHAIN=1)
+     pkg optimize -u NAME...   back to its bytecode
      pkg update                read the index again
      pkg upgrade               read it, install the newer versions it has
                                (or the same version built again)
@@ -192,14 +196,103 @@ let compile dir sources libs target =
         Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
   if status <> Mynos.Exited 0 then fail "ocamlc could not compile the sources"
 
+(* {1 Native code: pkg optimize}
+
+   A package's programs compiled from its sources (src/, as installed)
+   by MyNOS's own native compiler, /disk/ocaml/bin/ocamlopt, into
+   /disk/bin/PROG.opt beside PROG.byte, which stays: sh finds NAME, then
+   NAME.opt, then NAME.byte, and the commands' scripts name the .opt. A
+   program run so has the same arguments as its bytecode had, and the
+   same directory, /disk/bin. *)
+
+let ocamlopt = "/disk/ocaml/bin/ocamlopt"
+
+let native_file p =
+  Option.value ~default:p.file (Filename.chop_suffix_opt ~suffix:".byte" p.file) ^ ".opt"
+
+(* LIBRARIES as ocamlopt's directories and archives *)
+let native_libraries names =
+  let dirs, libs = List.fold_left (fun (ds, ls) l ->
+      let d, x = match l with
+        | "unix" -> [ "+unix" ], [ "unix.cmxa" ]
+        | "threads" -> [ "+unix"; "+threads" ], [ "unix.cmxa"; "threads.cmxa" ]
+        | "str" -> [ "+str" ], [ "str.cmxa" ]
+        | "num" | "nums" -> [], [ "nums.cmxa" ]
+        | "graphics" -> [], [ "graphics.cmxa" ]
+        | l -> fail "unknown library %s" l in
+      let add acc ys = acc @ List.filter (fun y -> not (List.mem y acc)) ys in
+      (add ds d, add ls x)) ([], []) names in
+  List.concat_map (fun d -> [ "-I"; d ]) dirs @ libs
+
+(* linked in /tmp (quicker than on the disk), then copied to target *)
+let compile_native dir sources libs target =
+  let tmp = Filename.concat "/tmp" ("pkg-" ^ Filename.basename target) in
+  let argv = [ ocamlopt; "mynos.cmxa" ] @ native_libraries libs @ [ "-o"; tmp ] @ sources in
+  let here = Sys.getcwd () in
+  Sys.chdir dir;
+  let status =
+    Fun.protect ~finally:(fun () -> Sys.chdir here) (fun () ->
+        Mynos.wait (Mynos.spawn ocamlopt (Array.of_list argv))) in
+  Array.iter (fun f ->
+      if List.exists (Filename.check_suffix f) [ ".cmi"; ".cmx"; ".cmo"; ".o" ] then
+        Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
+  if status <> Mynos.Exited 0 then begin
+    if Sys.file_exists tmp then remove_file tmp;
+    fail "ocamlopt could not compile the sources"
+  end;
+  write target (read tmp);
+  remove_file tmp
+
+(* the installed file's fourth line: native or not *)
+let mark_native name on =
+  let f = Printf.sprintf "%s/%s/installed" root name in
+  let lines = List.filteri (fun i _ -> i < 3) (String.split_on_char '\n' (read f)) in
+  let lines = lines @ List.init (3 - List.length lines) (fun _ -> "") in
+  write f (String.concat "\n" (lines @ if on then [ "native"; "" ] else [ "" ]))
+
+(* the commands' scripts: the program they run *)
+let point_commands m prog =
+  List.iter (fun c -> write (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
+
+let optimize name =
+  if installed name = None then fail "%s: not installed" name;
+  if not (Sys.file_exists ocamlopt) then
+    fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1)" ocamlopt;
+  let m = match manifest name with Some m -> m | None -> fail "%s: no package.json" name in
+  if m.progs = [] then fail "%s: a package of data, nothing to compile" name;
+  let dir = Filename.concat root name in
+  List.iter (fun p ->
+      say "pkg: %s: compiling %d files to native code (this takes a while)\n%!"
+        (Filename.remove_extension p.file) (List.length p.sources);
+      compile_native (Filename.concat dir "src") p.sources m.libraries
+        (Filename.concat bin (native_file p))) m.progs;
+  (match m.progs with
+   | p :: _ -> point_commands m (Filename.concat bin (native_file p))
+   | [] -> ());
+  mark_native name true;
+  say "pkg: %s optimized: %s\n%!" name
+    (String.concat " " (List.map (fun p -> Filename.concat bin (native_file p)) m.progs))
+
+let unoptimize name =
+  if installed name = None then fail "%s: not installed" name;
+  Option.iter (fun m ->
+      List.iter (fun p ->
+          let f = Filename.concat bin (native_file p) in
+          if Sys.file_exists f then remove_file f) m.progs;
+      match m.progs with
+      | p :: _ -> point_commands m (Filename.concat bin p.file)
+      | [] -> ()) (manifest name);
+  mark_native name false;
+  say "pkg: %s: its bytecode again\n%!" name
+
 (* {1 The commands} *)
 
-(* an installed package's files in /disk/bin *)
+(* an installed package's files in /disk/bin, its native programs too *)
 let remove_programs m =
   List.iter (fun f ->
       let f = Filename.concat bin f in
       if Sys.file_exists f then remove_file f)
-    (List.map (fun p -> p.file) m.progs @ m.commands)
+    (List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands)
 
 (* [name] and the packages it needs, not yet installed in the index's
    version, those it needs first *)
@@ -220,6 +313,7 @@ let rec install ~source ?(chain = []) name =
   if Digest.BLAKE256.(to_hex (string data)) <> e.hash then
     fail "%s: its BLAKE2b hash is not the index's" e.archive;
   let dir = Filename.concat root name in
+  let was_native = native name in
   (* an older version: its programs go, the new one may have others *)
   Option.iter remove_programs (manifest name);
   if Sys.file_exists dir then rm_rf dir;
@@ -262,7 +356,11 @@ let rec install ~source ?(chain = []) name =
     (match m.commands, m.progs with
      | [], [] -> ""
      | [], ps -> ": " ^ String.concat " " (List.map (fun p -> Filename.remove_extension p.file) ps)
-     | cs, _ -> ": " ^ String.concat " " cs)
+     | cs, _ -> ": " ^ String.concat " " cs);
+  (* it was native: native again (else its bytecode, said) *)
+  if was_native && m.progs <> [] then
+    (try optimize name with Fail msg ->
+       say "pkg: %s: not native this time (%s): its bytecode runs\n%!" name msg)
 
 let remove name =
   let dir = Filename.concat root name in
@@ -331,7 +429,8 @@ let list_installed () =
           let newer = match List.find_opt (fun e -> e.name = name) index with
             | Some e when e.version <> v -> Printf.sprintf " (the index has %s)" e.version
             | _ -> "" in
-          say "%-10s %-8s %s%s\n" name v how newer) (installed name)) names;
+          say "%-10s %-8s %s%s%s\n" name v how (if native name then ", native" else "")
+            newer) (installed name)) names;
   if names = [] then say_line "pkg: no package is installed"
 
 let info name =
@@ -342,13 +441,13 @@ let info name =
   if e.depends <> [] then say "needs: %s\n" (String.concat " " e.depends);
   match installed name with
   | Some (v, how) ->
-    say "installed: %s (%s)\n" v how;
+    say "installed: %s (%s%s)\n" v how (if native name then ", native" else "");
     Option.iter (fun m -> Option.iter (fun d ->
         say "documentation: %s/%s/%s\n" root name d) m.doc) (manifest name)
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i] | search WORD | info NAME | install [-s] NAME... | remove NAME... | update | upgrade";
+  prerr_endline "usage: pkg list [-i] | search WORD | info NAME | install [-s] NAME... | remove NAME... | optimize [-u] NAME... | update | upgrade";
   exit 2
 
 let () =
@@ -361,6 +460,8 @@ let () =
     | "install" :: "-s" :: names -> each (install ~source:true) names
     | "install" :: names -> each (install ~source:false) names
     | "remove" :: names -> each remove names
+    | "optimize" :: ("-u" | "--undo") :: names -> each unoptimize names
+    | "optimize" :: names -> each optimize names
     | [ "update" ] -> update ()
     | [ "upgrade" ] -> upgrade ()
     | [ "boot" ] -> boot ()

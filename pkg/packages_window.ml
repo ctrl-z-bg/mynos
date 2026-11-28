@@ -1,7 +1,8 @@
 (* Packages: the graphical session's window on pkg (mynos-vcd,
    doc/decisions/packages.md). It reads the index and the installed
    packages itself (module Pkgdb), and runs pkg (/pkg.byte) as a process
-   for what changes them: Update index, Install, Remove. The window keeps
+   for what changes them: Update index, Install, Remove, Optimize (native
+   code, where the card has the compiler) and back. The window keeps
    drawing while pkg works, and shows pkg's output as it comes. An
    installed package is started from here, or by its name in a Terminal. *)
 
@@ -22,6 +23,8 @@ type state = {
   mutable runs : (string * string list) list;
     (* an installed package's window (package.json's run): read with
        [installed], for the same reason *)
+  mutable natives : (string * (bool * bool)) list;
+    (* name, (has programs, compiled native): read with [installed] *)
   mutable selected : string;        (* a package's name *)
   mutable job : job option;
   mutable output : string list;     (* the last job's lines *)
@@ -33,7 +36,20 @@ let reload st =
   st.installed <- List.filter_map (fun n -> Option.map (fun i -> (n, i)) (installed n))
       (installed_names ());
   st.runs <- List.map (fun (n, _) ->
-      (n, match manifest n with Some m -> m.run | None -> [])) st.installed
+      (n, match manifest n with Some m -> m.run | None -> [])) st.installed;
+  st.natives <- List.map (fun (n, _) ->
+      (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
+      st.installed
+
+(* pkg optimize's compiler, on a Raspberry Pi's card made with TOOLCHAIN=1 *)
+let can_optimize = Sys.file_exists "/disk/ocaml/bin/ocamlopt"
+
+(* a program to run: its native code if pkg optimize made it *)
+let program p =
+  let f = Filename.concat bin p in
+  match Filename.chop_suffix_opt ~suffix:".byte" f with
+  | Some b when Sys.file_exists (b ^ ".opt") -> b ^ ".opt"
+  | _ -> f
 
 (* the rows: the index's packages, then the installed ones it lacks *)
 let rows st =
@@ -133,6 +149,9 @@ let details ui st x =
       | Some (v, how), Some e when v <> e.version ->
         Printf.sprintf "%s (%s); the index has %s" v how e.version, true
       | Some (v, how), _ -> Printf.sprintf "%s (%s)" v how, false in
+    let has_progs, is_native =
+      Option.value (List.assoc_opt name st.natives) ~default:(false, false) in
+    let status = if is_native then status ^ ", native" else status in
     Gui.label ~colour:Gui.muted ui x y "Installed";
     Gui.label ui (x + 96) y status;
     let y = y + 30 in
@@ -143,21 +162,27 @@ let details ui st x =
        | Some _, Some _ when newer -> [ "Upgrade", `Install ]
        | _ -> [])
       @ (if run <> [] then [ "Run", `Run ] else [])
+      @ (if inst <> None && has_progs && can_optimize then
+           [ (if is_native then "Bytecode" else "Optimize"), `Optimize ] else [])
       @ (if inst <> None then [ "Remove", `Remove ] else []) in
     List.iteri (fun i (label, act) ->
         if Gui.button ui (x + i * 104) y 96 label && not busy then
           match act with
           | `Install -> start st ("Installing " ^ name) [ "install"; name ]
           | `Remove -> start st ("Removing " ^ name) [ "remove"; name ]
+          | `Optimize when is_native ->
+            start st ("Back to the bytecode of " ^ name) [ "optimize"; "-u"; name ]
+          | `Optimize ->
+            start st ("Compiling " ^ name ^ " to native code") [ "optimize"; name ]
           | `Run ->
             (match run with
-             | p :: args -> Gui.spawn ~args (Filename.concat bin p)
+             | p :: args -> Gui.spawn ~args (program p)
              | [] -> ()))
       buttons;
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; selected = ""; job = None; output = [];
+  let st = { index = []; installed = []; runs = []; natives = []; selected = ""; job = None; output = [];
              verdict = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];

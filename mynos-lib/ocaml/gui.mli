@@ -158,5 +158,6 @@ val height : ui -> int
 (** The window's size now. *)
 
 val spawn : ?args:string list -> string -> unit
-(** Start a program of the RAM disk (a .byte, on ocamlrun), with these
-    arguments. *)
+(** Start a program with these arguments: bytecode (a .byte, of the RAM
+    disk or /disk/bin) on ocamlrun, a native program (an ELF: pkg
+    optimize's PROG.opt) by itself. *)
