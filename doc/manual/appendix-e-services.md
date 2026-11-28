@@ -507,6 +507,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 12 | `send_to` | `((socket:I,address:S),(port:I,data:S))` | `I`: its size | |
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
+| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -646,7 +647,11 @@ chip on SDIO (the Arasan SDHCI, GPIO 34-39): it powers it through the
 firmware, loads its firmware and NVRAM from `/disk/wifi` (put there by
 `tools/make-sd-raspi.sh`), starts it and logs its version and MAC
 address. Elsewhere, or when the device tree has no Wi-Fi, it ends at
-once.
+once. Its service `wifi` (protocol wifi/1, for netd): 0 its MAC address,
+1 a frame sent, 2 the status (connected, the network's name), 4 the
+signal (the access point's RSSI in dBm, read from the chip every 10 s;
+0 unknown: the top bar's network icon); `wifirx`: 3 the frames
+received.
 
 ## E.15 soundd: sound
 

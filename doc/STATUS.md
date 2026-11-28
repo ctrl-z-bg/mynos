@@ -2415,12 +2415,29 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   modules archive's command line now comes before the firmware's
   bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
   `VERBOSE` works again on both.
+  `VERBOSE` works again on both. On the owner's Pi 400: 4032 MB
+  counted, 3.97 GB free (was about 800 MB); a program held 3000 MB
+  (free down to 870 MB) and read it back intact.
 - **2026-11-28** — Zeta (bd mynos-3rsx), a game language for the MSX1,
   MSX2 and ZX Spectrum, the successor of msxdsl inside MyNOS: SPEC and
   LIBRARY v0.3 in packages/zeta/doc (phase 0, checked by two rounds of
   paper rewrites of msxdsl games); zasm, its Z80 assembler
   (packages/zeta/asm, mynos-3rsx.2): msxdsl's 42 example programs
   assemble byte for byte as with sjasmplus (tests/zeta).
+- **2026-11-28** — The top bar's network icon (mynos-7l5y): left of the
+  volume, light on the Internet, amber on a local network only, grey with
+  a cross on none; Wi-Fi's bars by its signal on a Pi; a click, a panel
+  (the state, the card, the network: the Wi-Fi's name and dBm or QEMU's
+  user network, the addresses, the MAC). displayd asks in a thread of
+  its own (netd and wifid every 5 s, a name resolved every 30 s). New:
+  net/1's `interface` (15: the card, its link), wifi/1's 4 (the RSSI).
+- **2026-11-28** — POSIX signals evaluated (mynos-uqn,
+  `doc/decisions/signals.md`, proposed): asynchronous signals as
+  messages to a signal thread of libmynos's, the kernel only routing
+  kill to a process's signal port (phase 1: Ctrl-C as SIGINT, SIGTERM,
+  SIGALRM, SIGWINCH, SIGCHLD); synchronous ones (SIGSEGV for OCaml's
+  Stack_overflow) as Linux's frames from the kernel (phase 2). The owner
+  decides.
 - **2026-11-29** — Zeta's compiler, phase 2 (mynos-3rsx.3): zt
   (packages/zeta/src) compiles MSX1 cartridges: Part A of the SPEC,
   screen and text, sprites from ASCII art, actors and the default input;

@@ -1,0 +1,160 @@
+# Decision: POSIX signals, over MyNOS's IPC
+
+- **Issue:** mynos-uqn
+- **Date:** 2026-11-28
+- **Status:** proposed (an evaluation, as the owner asked: which
+  signals, how delivered, at what cost; nothing implemented)
+
+## The question
+
+MyNOS has no signals. A program cannot be interrupted, only ended; it
+cannot learn that its window was resized, that a child ended, that a
+timer went off, except by asking. The owner's intuition: a signal looks
+like a message, and MyNOS is built on messages. Is that so, and what
+would it take?
+
+## What there is today
+
+- `kill` (native call 34, sh's `kill`) ends a process, as SIGKILL would
+  (status 137). Linux's kill(2), tkill, tgkill: a signal a process sends
+  itself ends it (abort, raise); to another process, -EPERM; signal 0
+  checks that it exists.
+- Ctrl-C: consoled (and the terminal window) ends the foreground program
+  outright (137). The OCaml toplevel dies with its session; a program
+  cannot clean up (restore its terminal, remove a temporary file).
+- A fault in user mode (a bad access, a stack overflow) ends the process
+  (SIGSEGV's status, 139).
+- rt_sigaction, rt_sigprocmask, sigaltstack: accepted and ignored (OCaml
+  5's runtime refuses to start if they fail).
+
+What that costs, concretely:
+
+1. **Ctrl-C** cannot interrupt a computation in the OCaml toplevel, or
+   any program that wants to stop gracefully (`Sys.catch_break`,
+   `Sys.signal Sys.sigint`); it kills them.
+2. **OCaml's native code**: a stack overflow is a SIGSEGV on the guard
+   page, which OCaml's handler turns into the exception
+   `Stack_overflow`. On MyNOS a deep recursion in a native program (pkg
+   optimize's, ocamlopt's) kills it with 139 instead.
+3. **Timers**: `Unix.alarm`, `setitimer`, SIGALRM: nothing happens.
+4. **Window size**: kilo installs a SIGWINCH handler (third_party/kilo);
+   it is never called.
+5. **musl's threads**: `pthread_kill` and `pthread_cancel` send a signal
+   to a thread: on MyNOS that ends the whole process.
+6. `kill PID` between programs: only the brutal one.
+
+## The intuition, checked
+
+A signal has two natures, and the intuition fits one.
+
+- **Asynchronous signals** (SIGINT, SIGTERM, SIGHUP, SIGWINCH,
+  SIGCHLD, SIGALRM, SIGUSR1/2): something outside the program tells it
+  something. This *is* a message. POSIX delivers it by hijacking a
+  thread (a frame pushed on its stack, the handler run there, sigreturn),
+  which is why handlers may only call async-signal-safe functions. A
+  message to a thread dedicated to it is safer and simpler: the
+  handler runs in an ordinary thread. Precedents: Go (os/signal: signals
+  as values on a channel), Linux's signalfd, QNX's pulses, Plan 9's
+  notes (a string message), Fuchsia (no signals at all: exceptions go
+  to a handler over a channel).
+- **Synchronous signals** (SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP):
+  the thread itself did something. The handler must run *in that
+  thread*, with its registers (ucontext), and may change them (OCaml's
+  handler moves the PC to raise `Stack_overflow`). This is not a message;
+  it is an exception frame. Only the kernel can do it.
+
+OCaml fits the first nature well: its C handler only records the signal
+(caml_record_signal) and asks the domain to stop at its next safe point,
+where the OCaml handler runs (Sys.signal, Break for catch_break). It may
+be called from any thread. So a signal thread that calls the handler
+OCaml installed gives OCaml programs the semantics they expect, without
+touching the runtime.
+
+## Proposal
+
+**Phase 1: asynchronous signals as messages (most of the value).**
+
+- *libmynos* keeps the signal state, not the kernel: the dispositions
+  (sigaction: default, ignore, a handler), the mask (sigprocmask,
+  pthread_sigmask: one per process, the handler thread's), the pending
+  set. At the first sigaction (not at every start: most programs never
+  ask), it starts a **signal thread**, which opens a port and tells the
+  kernel (a new native call, `signalPort`).
+- *The kernel*: kill(pid, sig) (native and Linux's) checks permissions
+  as kill does today (the same rules: not init, not a driver from a
+  non-driver), then sends a small message (the signal, the sender's
+  pid) to the target's signal port. A target without one gets the
+  default action from the kernel: today's (end it, SIGKILL's status for
+  SIGKILL, 128+sig otherwise; SIGCHLD, SIGWINCH, SIGURG ignored).
+  SIGKILL and SIGSTOP never reach a handler. The kernel sends SIGCHLD to
+  a parent with a port when a child ends.
+- *The signal thread* receives, and per disposition ignores, runs the
+  handler (siginfo_t filled: signo, pid), or applies the default
+  (exit(128+sig), so that atexit and stdio flush: a gentler end than
+  today's). Masked: held until unmasked.
+- *Ctrl-C*: consoled and the terminal send SIGINT to the foreground
+  program instead of killing it; a second Ctrl-C within a second
+  still kills (a program whose handler ignores it, or that hangs, can
+  always be stopped). The terminal window sends SIGWINCH on resize.
+- *Timers*: alarm, setitimer(ITIMER_REAL), timer_create with
+  SIGEV_SIGNAL: kept by the signal thread (a sleep in it), delivered as
+  SIGALRM. ITIMER_VIRTUAL/PROF: not now.
+- *Threads*: pthread_kill to a thread of its own process: the handler
+  runs in the signal thread (not the target thread: documented);
+  pthread_cancel stays unsupported, but no longer ends the process
+  (ESRCH instead).
+- *Blocking calls* are not interrupted (no EINTR): a program blocked in
+  a read sees the signal's effect when the read returns. For Ctrl-C at
+  a prompt this matters: consoled also ends the pending read of the
+  foreground program (it returns with EINTR), which is the case people
+  hit.
+
+Cost, estimated: the kernel's part is small (a port per process, kill's
+routing, SIGCHLD: a hundred lines and a native call on three
+architectures); libmynos's signal thread, sigaction and friends,
+timers: about 400 lines of C; consoled and the terminal: a few dozen;
+tests (a C program and an OCaml one: catch_break interrupts a loop,
+SIGTERM's handler runs, SIGALRM fires, SIGCHLD arrives, a second Ctrl-C
+kills). Two or three days, at the pace of this project. Nothing changes
+for a program that installs no handler, except Ctrl-C's exit status
+(130 instead of 137).
+
+**Phase 2: synchronous signals in the kernel (OCaml's Stack_overflow).**
+
+On a fault in user mode, if the process has a handler for that signal
+(the kernel learns of it from libmynos's sigaction, which passes it on
+for these five signals only), the kernel builds Linux's signal frame on
+the thread's stack, or on its sigaltstack: siginfo_t (si_addr), a
+ucontext_t whose mcontext is *Linux's own layout* for the architecture
+(OCaml's handler reads the faulting address and the PC from it, and
+writes the PC), and a return through rt_sigreturn, which restores the
+registers. Three architectures, three frame layouts (i386, x86-64,
+AArch64 with its FP/SIMD record), the restorer as musl provides it.
+Without a handler: today's end (139). Cost: harder, a day or two per
+architecture with its tests; the benefit is mostly OCaml native code's
+Stack_overflow (and debuggers, later).
+
+**Not proposed:** asynchronous delivery into an arbitrary thread
+(POSIX's frame hijack for async signals), job control (SIGSTOP,
+SIGTSTP, SIGCONT, process groups and sessions), real-time signal
+queues, per-thread masks with delivery to the unmasked thread. Each
+would add machinery for programs MyNOS does not run.
+
+## Trade-offs
+
+- A handler runs in the signal thread, concurrently with the program:
+  a C handler that touches the program's data without locks races with
+  it (POSIX's handler interrupts the thread instead). For OCaml programs
+  there is no difference (the handler only records). For C programs:
+  the ones MyNOS has (kilo, binutils, lwIP's) set flags in their
+  handlers, which works the same.
+- A signal thread costs a thread and a port, only in programs that ask
+  for signals.
+- Signals stay a library feature over IPC, as everything else in MyNOS:
+  the kernel only routes. The tracer sees them as messages.
+
+## Recommendation
+
+Phase 1 now (it fixes 1, 3, 4, 5, 6 above, with little kernel code),
+phase 2 when OCaml native programs' stack overflows matter (2). The
+owner decides.
