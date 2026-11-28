@@ -2020,3 +2020,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are not lost (mynos-3j9); sh's `cat` passes standard input as bytes
   (mynos-g60h); the terminals skip OSC and other control strings
   (mynos-3i74).
+- **2026-11-28** — main (f779102) merged into retro; manual 1.4: the
+  chapters as they are now (25, emulators as services; E.18; 9.9, ssh,
+  scp and sshd).
