@@ -12,7 +12,7 @@ let usage () =
 
 let sound () =
   try Sound.connect () with Mynos.Error _ ->
-    prerr_endline "play: no sound service (soundd: a Sound Blaster 16 is needed)";
+    prerr_endline "play: no sound service (soundd: a Sound Blaster 16, or HDMI on a Raspberry Pi 4, is needed)";
     exit 1
 
 let int s = match int_of_string_opt s with Some n -> n | None -> usage ()

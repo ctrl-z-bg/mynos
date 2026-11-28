@@ -207,7 +207,8 @@ All services are linked statically against `libmynos` and placed at
   `play` (files, tones, volume). QEMU: `SOUND=BACKEND` (run-demo.sh and
   run-mynos.sh choose the host's), `SOUND=wav:FILE` for the tests; v86
   plays it in the browser. Tested in the seventh boot (the recording's
-  frequencies) and on v86 from Node.
+  frequencies) and on v86 from Node. On a Pi 4 or 400, HDMI's sound
+  (`services/sound/hdmi.c`, btq.12, 2026-11-28; decision's choice 6).
 - **Packages** (2026-11-20, `doc/decisions/packages.md`, mynos-vcd):
   `pkg` (`pkg/pkg.ml`, on the RAM disk) lists, installs, removes the
   packages of the repository ctrl-z-bg/mynos-packages (`index.json`,
@@ -2369,3 +2370,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — Suites green on fa08944 (main = retro: i386 195,
   x86_64 195, aarch64 207). Published to mynos-packages (340c161): bench
   1.1 and manual 1.4, built from fa08944.
+- **2026-11-28** — Sound on the Pi 4 and 400 over HDMI (btq.12): soundd's
+  mix, doubled to 44.1 kHz, fed to the HDMI's MAI FIFO by DMA from two
+  buffers; N/CTS from the pixel clock, measured (the frame's size times
+  its rate); only with a screen whose EDID the firmware has. Heard on
+  the owner's Pi 400 (JOURNAL-next).

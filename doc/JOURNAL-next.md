@@ -1161,3 +1161,32 @@ through `#!/disk/bin/utils.opt`) and scheme (50 files, Num) compiled and
 run; zxspectrum's bench 469 frames a second without KVM; `-u` back to
 the bytecode. `Gui.spawn` now starts an ELF itself (the Packages
 window's Run).
+
+## 2026-11-28 — Sound over HDMI on the Pi 400: an access that never ends, and a clock nobody tells
+
+**What.** btq.12: the Pi 400 has no jack, its sound is HDMI's. soundd
+keeps its mixer and sends it, on a Pi 4, to the HDMI transmitter's MAI
+FIFO through a DMA channel (services/sound/hdmi.c, doc/decisions/sound.md
+choice 6). The owner heard it on the first card.
+
+**Symptom, under QEMU's raspi4b.** soundd started and said nothing, ever
+(before, it said "no Sound Blaster"). Logs at each step: it stopped at
+the first read of an HDMI register. QEMU's raspi4b has no HDMI, and that
+access never completes (as the PCIe bridge's, with nothing behind it:
+pcie4.c). The first guard, the firmware's EDID (GET_EDID_BLOCK), did not
+help: QEMU answers the tag, status 0. What it returns is not an EDID:
+the guard now also wants the header (00 FF FF FF FF FF FF 00).
+
+**The clock nobody tells.** The screen rebuilds the audio clock from the
+TMDS clock, given N and CTS = pixel clock × N / (128 fs). The firmware
+chose the mode and says nothing of the pixel clock (Circle uses the
+"pixel BVB" clock, which is not it; Linux knows its mode). It is
+measured: the frame's size from the HDMI block's timing registers, times
+the frame rate from the HD block's frame counter against the ARM's
+counter (CNTVCT: the system's clock has 1 ms, too coarse to tell 60 from
+59.94 Hz), rounded to a usual rate within 0.05 %.
+
+**Lesson.** On QEMU's Pi models, a guard on a device must not touch the
+device: what QEMU lacks can hang the access, and what it answers can be
+a placeholder (check the content, not only the status).
+

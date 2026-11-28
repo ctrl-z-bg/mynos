@@ -660,6 +660,16 @@ put nothing and mapped for a driver by call 29 (appendices A and B).
 Two halves of 4 KB (46 ms) play in turn; at the card's interrupt for one,
 `soundd` fills it again with the mix of what programs play. The output is
 22050 Hz, 16-bit, stereo; after 20 s of silence the card pauses.
+
+On a **Raspberry Pi 4 or 400** the sound goes out over **HDMI**, to the
+screen's loudspeakers (`services/sound/hdmi.c`): the same mix, doubled to
+44100 Hz, IEC 958 subframes that a DMA channel feeds to the HDMI
+transmitter from two buffers of 43.5 ms; the screen is told the rate and
+how to rebuild the audio clock from the pixel clock, which `soundd`
+measures at boot (its line in the log gives the mode, the pixel clock, N
+and CTS). It needs a screen that takes sound, on HDMI 0 or 1: otherwise
+`soundd: no screen on HDMI that takes sound` (a screen the firmware
+drives as DVI: `hdmi_drive=2` in the card's `config.txt` forces HDMI).
 Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 
 | Case | Request | Arguments | Reply |
