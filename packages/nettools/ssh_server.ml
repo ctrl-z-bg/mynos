@@ -20,10 +20,31 @@ type backend = {
   failed : unit -> unit;                  (* after a wrong password: a pause *)
   start : user:string -> pty:(string * int * int) option -> command:string option ->
     output:(string -> unit) -> errors:(string -> unit) -> exited:(int -> unit) -> session;
+  subsystem : user:string -> string -> output:(string -> unit) -> exited:(int -> unit) ->
+    session option;                       (* None: no such subsystem *)
   log : string -> unit;
 }
 
 exception Refused of string
+
+(* a session whose input is handled by a thread of its own: what it
+   writes may wait for the client's window, and the connection's reader,
+   which must stay free to read the window's adjusts, only queues *)
+let threaded ~(input : string -> unit) ~(input_eof : unit -> unit) ~(stop : unit -> unit) =
+  let q = Queue.create () and m = Mutex.create () and c = Condition.create () in
+  let push e = Mutex.lock m; Queue.push e q; Condition.signal c; Mutex.unlock m in
+  let rec work () =
+    Mutex.lock m;
+    while Queue.is_empty q do Condition.wait c m done;
+    let e = Queue.pop q in
+    Mutex.unlock m;
+    match e with
+    | `In d -> (try input d with _ -> ()); work ()
+    | `Eof -> input_eof ()
+    | `Stop -> () in
+  ignore (Thread.create work ());
+  { input = (fun d -> push (`In d)); input_eof = (fun () -> push `Eof);
+    resize = (fun _ _ -> ()); stop = (fun () -> push `Stop; stop ()) }
 
 let auth tr b =
   let send = Ssh_transport.send tr in
@@ -149,6 +170,21 @@ and serve_ ~authenticated tr b =
             reply want true c.ch.peer
           | "shell" -> start c ~command:None want
           | "exec" -> start c ~command:(Some (get_str r)) want
+          | "subsystem" ->
+            let sub = get_str r in
+            let ch = c.ch in
+            let exited code =
+              (try
+                 send (byte C.request ^ u32 ch.peer ^ str "exit-status" ^ bool false ^ u32 code);
+                 C.send_eof ch
+               with _ -> ());
+              C.send_close ch in
+            (match if c.session <> None then None
+               else b.subsystem ~user sub ~output:(fun s -> ignore (C.send_data ch s)) ~exited with
+             | Some s -> c.session <- Some s; reply want true ch.peer
+             | None -> b.log ("no subsystem " ^ sub); reply want false ch.peer
+             | exception e -> b.log ("subsystem " ^ sub ^ ": " ^ Printexc.to_string e);
+               reply want false ch.peer)
           | "window-change" ->
             let cols = get_u32 r in
             let rows = get_u32 r in

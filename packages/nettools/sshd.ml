@@ -266,12 +266,22 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
     resize = (fun cols rows -> Mutex.lock c.lock; c.size <- (cols, rows); Mutex.unlock c.lock);
     stop = (fun () -> stopped := true; kill_tree pid) }
 
+(* the "sftp" subsystem: SFTP over the files, from /disk (scp, sftp) *)
+let subsystem ~user name ~output ~exited =
+  if name <> "sftp" then None
+  else begin
+    if !verbose then log (user ^ ": sftp");
+    let input, stop = Sftp.server ~home:"/disk" ~log ~reply:output in
+    Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop)
+  end
+
 let backend = {
   Ssh_server.password = (fun ~user pw ->
       List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
   key = (fun ~user:_ pub -> List.mem pub (Ssh_keys.authorized keys_file));
   failed = (fun () -> Thread.delay 1.0);
   start;
+  subsystem;
   log = (fun m -> if !verbose then log m);
 }
 

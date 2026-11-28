@@ -2,7 +2,7 @@
    user test, password "secret" or the key of PUBFILE; "exec" answers
    with the command, a shell echoes in capitals until "q". One connection
    at a time, until killed. tests/nettools/interop.sh runs it.
-     hostsshd.byte PORT PUBFILE *)
+     hostsshd.byte PORT PUBFILE [SFTPHOME] *)
 
 (* no SIGPIPE (MyNOS has no signals): a write to a closed socket fails *)
 let () = Sys.set_signal Sys.sigpipe Sys.Signal_ignore
@@ -19,6 +19,9 @@ let io fd = {
 
 let () =
   let port = int_of_string Sys.argv.(1) in
+  (* SFTP's home: a folder of the test's (argv 3) *)
+  let home = if Array.length Sys.argv > 3 then Sys.argv.(3) else Sys.getcwd () in
+  Sys.chdir home;
   let key = In_channel.with_open_bin Sys.argv.(2) In_channel.input_all in
   let pub = Option.get (Ssh_keys.pub_of_line key) in
   let host = Ssh_keys.generate ~comment:"" in
@@ -27,6 +30,28 @@ let () =
     key = (fun ~user k -> user = "test" && k = pub);
     failed = ignore;
     log = (fun m -> Printf.printf "server: %s\n%!" m);
+    subsystem = (fun ~user:_ name ~output ~exited ->
+        if name <> "sftp" then None
+        else match Sys.getenv_opt "OPENSSH_SFTP" with
+          | Some prog ->
+            (* OpenSSH's own sftp-server, in [home]: for MyNOS's scp *)
+            let in_r, in_w = Unix.pipe () and out_r, out_w = Unix.pipe () in
+            let pid = Unix.create_process prog [| prog |] in_r out_w Unix.stderr in
+            Unix.close in_r; Unix.close out_w;
+            ignore (Thread.create (fun () ->
+                let b = Bytes.create 32768 in
+                let rec go () = match Unix.read out_r b 0 32768 with
+                  | 0 -> () | n -> output (Bytes.sub_string b 0 n); go () | exception _ -> () in
+                go ();
+                let code = match Unix.waitpid [] pid with _, Unix.WEXITED c -> c | _ -> 255 in
+                Unix.close out_r; exited code) ());
+            Some (Ssh_server.threaded
+                    ~input:(fun d -> ignore (Unix.write_substring in_w d 0 (String.length d)))
+                    ~input_eof:(fun () -> Unix.close in_w)
+                    ~stop:(fun () -> try Unix.kill pid Sys.sigterm with _ -> ()))
+          | None ->
+            let input, stop = Sftp.server ~home ~log:print_endline ~reply:output in
+            Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop));
     start = (fun ~user:_ ~pty ~command ~output ~errors:_ ~exited ->
         match command with
         | Some "big" ->

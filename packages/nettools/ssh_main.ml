@@ -12,7 +12,8 @@
 let known_file = Filename.concat Net_io.ssh_dir "known_hosts"
 let id_file = Filename.concat Net_io.ssh_dir "id_ed25519"
 
-let die m = prerr_endline ("ssh: " ^ m); exit 255
+let prog = ref "ssh"           (* or scp, which logs in the same way *)
+let die m = prerr_endline (!prog ^ ": " ^ m); exit 255
 
 let console_mode ~raw =
   try
@@ -72,8 +73,30 @@ let check_host host port pub =
 let load_key f =
   match Ssh_keys.of_file (Net_io.read_file f) with
   | Ok k -> Some k
-  | Error e -> prerr_endline ("ssh: " ^ f ^ ": " ^ e); None
+  | Error e -> prerr_endline (!prog ^ ": " ^ f ^ ": " ^ e); None
   | exception Sys_error _ -> None
+
+let default_user () = Option.value (Sys.getenv_opt "USER") ~default:"root"
+
+(* "user@host": the user (or [user]) and the host *)
+let split_dest ?user dest =
+  match String.rindex_opt dest '@' with
+  | Some i -> String.sub dest 0 i, String.sub dest (i + 1) (String.length dest - i - 1)
+  | None -> (match user with Some u -> u | None -> default_user ()), dest
+
+(* a connection: the server's key checked, the user logged in (keys of
+   [key_files] and /disk/ssh/id_ed25519, then the password) *)
+let login ~host ~port ~user ~key_files =
+  let keys = List.filter_map load_key (key_files @ (if Sys.file_exists id_file then [ id_file ] else [])) in
+  let sock = try Net_io.connect host port
+    with e -> die (Printf.sprintf "%s port %d: %s" host port (Net_io.error e)) in
+  let io = Net_io.io sock in
+  let tr = Ssh_transport.create ~check_host:(check_host host port) Ssh_transport.Client io in
+  Ssh_client.authenticate tr ~user
+    { keys;
+      password = (fun () -> ask (Printf.sprintf "%s@%s's password: " user host) ~echo:false);
+      banner = (fun b -> print_string b; flush stdout) };
+  tr, io
 
 let main args =
   let port = ref 22 and user = ref None and keys = ref [] and tty = ref None in
@@ -87,24 +110,14 @@ let main args =
     | _ -> prerr_endline "usage: ssh [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]";
       exit 2 in
   let dest, command = opts args in
-  let host = match String.rindex_opt dest '@' with
-    | Some i -> user := Some (String.sub dest 0 i); String.sub dest (i + 1) (String.length dest - i - 1)
-    | None -> dest in
-  let user = match !user with
-    | Some u -> u | None -> Option.value (Sys.getenv_opt "USER") ~default:"root" in
+  let user, host = split_dest ?user:!user dest in
   let command = match command with [] -> None | l -> Some (String.concat " " l) in
   let pty = Option.value !tty ~default:(command = None) in
-  let keys = List.filter_map load_key (List.rev !keys @ (if Sys.file_exists id_file then [ id_file ] else [])) in
-  let sock = try Net_io.connect host !port
-    with e -> die (Printf.sprintf "%s port %d: %s" host !port (Net_io.error e)) in
-  let io = Net_io.io sock in
+  let io = ref None in
   let code =
     try
-      let tr = Ssh_transport.create ~check_host:(check_host host !port) Ssh_transport.Client io in
-      Ssh_client.authenticate tr ~user
-        { keys;
-          password = (fun () -> ask (Printf.sprintf "%s@%s's password: " user host) ~echo:false);
-          banner = (fun b -> print_string b; flush stdout) };
+      let tr, conn = login ~host ~port:!port ~user ~key_files:(List.rev !keys) in
+      io := Some conn;
       let size = Console.size () in
       let s = Ssh_client.open_session tr ~command
           ~pty:(if pty then Some ("vt100", fst size, snd size) else None) in
@@ -160,5 +173,5 @@ let main args =
     | Ssh_transport.Disconnected m -> console_mode ~raw:false; prerr_endline ("\nssh: " ^ m); 255
     | Ssh_client.Failed m -> console_mode ~raw:false; prerr_endline ("ssh: " ^ m); 255 in
   if pty then console_mode ~raw:false;
-  io.close ();
+  Option.iter (fun (io : Ssh_transport.io) -> io.close ()) !io;
   exit code

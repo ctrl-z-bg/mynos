@@ -421,3 +421,28 @@ at the ends, where data meets a thread or a console: who reads, who is
 left waiting, how often an end is said. A reader that can block on a
 write is a deadlock waiting for full buffers: run a test of this kind
 tens of times, not once.
+
+## 2026-11-28 — nettools: scp, which is SFTP now
+
+**Goal.** `scp` both ways, asked for by the owner after trying `ssh`.
+
+**Design.** OpenSSH's `scp` speaks SFTP since 9.0, not the old protocol
+of `scp -t` run by the remote shell: a server that answers only that
+needs `scp -O` from every client. So SFTP version 3, both ends, in one
+module (`sftp.ml`): `sshd` serves the "sftp" subsystem over the files
+(from `/disk`), and MyNOS's `scp` is an SFTP client, which any OpenSSH
+server answers. Version 3's fields are 32 and 64 bits: times pass 2^30
+(as floats here), sizes stop at 1 GB on i386's ints. The subsystem
+answers from a thread of its own, the reader only queuing (the morning's
+deadlock, learnt).
+
+**Tests.** On the host: our client against our server (`sshtest.ml`);
+OpenSSH's `scp` (up, down, `-r`) and `sftp` (cd, ls, get, rename, rm)
+against our server (`interop.sh`). MyNOS's `scp` against OpenSSH's own
+`sftp-server` (spawned as the subsystem of the test's server on the host,
+in a folder of the test's): a file each way, the same bytes, and folders
+with `-r`. In QEMU: OpenSSH's `scp` into MyNOS's sshd (500 KB in 5.8 s,
+out in 2: MyNOS's disk writes are the slow part, mynos-ro7).
+
+**Lesson.** "scp" names two protocols now; the one to speak is the one
+clients send by default.

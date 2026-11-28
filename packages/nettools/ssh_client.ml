@@ -68,7 +68,7 @@ type session = {
 
 (* a session: a shell (command None) or a command, with a terminal of
    [pty] (its type, columns, rows) or none *)
-let open_session tr ~pty ~command =
+let open_session ?subsystem tr ~pty ~command =
   let send = Ssh_transport.send tr in
   let ch = C.create tr 0 in
   send (byte C.channel_open ^ str "session" ^ u32 0 ^ u32 C.our_window ^ u32 C.our_max);
@@ -104,10 +104,12 @@ let open_session tr ~pty ~command =
      request "pty-req" (str term ^ u32 cols ^ u32 rows ^ u32 0 ^ u32 0 ^ str "\000");
      replied "a terminal"
    | None -> ());
-  (* the reply comes in [run]: the command's output may come first *)
-  (match command with
-   | None -> request "shell" ""
-   | Some c -> request "exec" (str c));
+  (* the reply comes in [run]: the command's output may come first; a
+     subsystem's is waited for (it says nothing before it is asked) *)
+  (match subsystem, command with
+   | Some n, _ -> request "subsystem" (str n); replied ("the subsystem " ^ n)
+   | None, None -> request "shell" ""
+   | None, Some c -> request "exec" (str c));
   { ch; exit = None }
 
 let send_input s d = C.send_data s.ch d

@@ -229,7 +229,7 @@ All services are linked statically against `libmynos` and placed at
   KVM; it comes with Tobu Tobu Girl), `zxspectrum` (MyNOS's ZX Spectrum
   48K, with GLAZX and Snake), `msx` (MyNOS's MSX1, C-BIOS, with Westen
   House), `bench` (how fast MyNOS is, a score; a tool for the agent),
-  `nettools` (`ssh`, `sshd`, `ssh-keygen` in OCaml, OpenSSH's peers:
+  `nettools` (`ssh`, `scp`, `sshd` with SFTP, `ssh-keygen` in OCaml, OpenSSH's peers:
   curve25519, Ed25519, ChaCha20-Poly1305; `nc`, `dig`, `sntp`, `whois`,
   `portscan`; not published yet),
   `zork1`, `zork2`, `zork3` (Infocom's story
@@ -1998,3 +1998,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   in netd (mynos-4gy), a console read of an ended process takes the
   next keys (mynos-3j9), consoled shows a line typed with echo off
   (mynos-tk0z), sh's `cat` adds a newline (mynos-g60h).
+- **2026-11-28** — nettools: `scp`, over SFTP (version 3, `sftp.ml`):
+  sshd serves the "sftp" subsystem from /disk (OpenSSH's scp and sftp
+  work into MyNOS), MyNOS's `scp` copies files and folders (`-r`) to and
+  from OpenSSH servers (tried against OpenSSH's sftp-server).

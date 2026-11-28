@@ -24,11 +24,18 @@ let host = Ssh_keys.generate ~comment:"host"
 let alice = Ssh_keys.generate ~comment:"alice@test"
 let mallory = Ssh_keys.generate ~comment:"mallory"
 
+let sftp_home = ref "/nonexistent"
+
 let backend = {
   Ssh_server.password = (fun ~user pw -> user = "alice" && pw = "secret");
   key = (fun ~user pub -> user = "alice" && pub = alice.pub);
   failed = (fun () -> ());
   log = (fun m -> Printf.printf "     server: %s\n%!" m);
+  subsystem = (fun ~user:_ name ~output ~exited ->
+      if name <> "sftp" then None
+      else
+        let input, stop = Sftp.server ~home:!sftp_home ~log:print_endline ~reply:output in
+        Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop));
   start = (fun ~user:_ ~pty ~command ~output ~errors ~exited ->
       match command with
       | Some c ->
@@ -93,7 +100,60 @@ let session ~user ~keys ~password ~pty ~command ~input =
   (try Unix.close b with _ -> ());
   result
 
+(* SFTP: our client against our server, in a folder of the test's *)
+let sftp_test () =
+  let dir = Filename.concat (Sys.getcwd ()) "sftp_home" in
+  (try Sys.mkdir dir 0o755 with Sys_error _ -> ());
+  sftp_home := dir;
+  let a, b = Unix.socketpair Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+  let server = Thread.create (fun () ->
+      try
+        let tr = Ssh_transport.create ~host_seed:host.seed Ssh_transport.Server (io b) in
+        Ssh_server.serve tr backend
+      with e -> Printf.printf "     server ends: %s\n%!" (Printexc.to_string e)) () in
+  let client = ref None in
+  (try
+     let tr = Ssh_transport.create ~check_host:(fun pub -> pub = host.pub) Ssh_transport.Client (io a) in
+     client := Some tr;
+     Ssh_client.authenticate tr ~user:"alice" { keys = [ alice ]; password = (fun () -> None); banner = ignore };
+     let s = Ssh_client.open_session ~subsystem:"sftp" tr ~pty:None ~command:None in
+     let buf = Buffer.create 1024 and m = Mutex.create () and cv = Condition.create () in
+     ignore (Thread.create (fun () ->
+         try ignore (Ssh_client.run s ~output:(fun d ->
+             Mutex.lock m; Buffer.add_string buf d; Condition.broadcast cv; Mutex.unlock m) ~errors:ignore)
+         with Ssh_transport.Disconnected _ -> ()) ());
+     let recv () =
+       Mutex.lock m;
+       let rec w () = match Sftp.take buf with Some p -> p | None -> Condition.wait cv m; w () in
+       let p = w () in Mutex.unlock m; p in
+     let c = { Sftp.send = (fun d -> ignore (Ssh_client.send_input s d)); recv; id = 0 } in
+     Sftp.start c;
+     check "sftp: realpath" (Sftp.realpath c "." = dir);
+     let big = String.init 200_000 (fun i -> Char.chr (i * 7 land 255)) in
+     let pos = ref 0 in
+     let n = Sftp.upload c "up.bin" (fun k ->
+         let take = min k (String.length big - !pos) in
+         let d = String.sub big !pos take in pos := !pos + take; d) in
+     check "sftp: upload" (n = 200_000 && In_channel.with_open_bin (Filename.concat dir "up.bin") In_channel.input_all = big);
+     let got = Buffer.create 1000 in
+     let n = Sftp.download c "up.bin" (Buffer.add_string got) in
+     check "sftp: download" (n = 200_000 && Buffer.contents got = big);
+     check "sftp: stat" (match Sftp.stat c "up.bin" with Some a -> a.size = Some 200_000 && not (Sftp.is_dir a) | None -> false);
+     check "sftp: no such file" (Sftp.stat c "nothere" = None);
+     (try Sftp.mkdir c "sub" with Sftp.Error _ -> ());
+     check "sftp: readdir" (List.sort compare (List.map fst (Sftp.readdir c ".")) = [ "sub"; "up.bin" ]);
+     check "sftp: a directory" (match Sftp.stat c "sub" with Some a -> Sftp.is_dir a | None -> false);
+     Sys.remove (Filename.concat dir "up.bin"); Sys.rmdir (Filename.concat dir "sub");
+     Ssh_transport.disconnect_with tr "bye"
+   with e -> check ("sftp: " ^ Printexc.to_string e) false);
+  Option.iter Ssh_transport.shutdown !client;
+  (try Unix.shutdown a Unix.SHUTDOWN_ALL with _ -> ());
+  Thread.join server;
+  (try Unix.close a with _ -> ());
+  (try Unix.close b with _ -> ())
+
 let () =
+  sftp_test ();
   (match session ~user:"alice" ~keys:[] ~password:(Some "secret") ~pty:None
            ~command:(Some "ls -l") ~input:[] with
    | Ok (code, out, err) ->

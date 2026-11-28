@@ -6,7 +6,8 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | Command | What it does |
 |---|---|
 | `ssh [-p PORT] [-l USER] [-i KEY] [-t\|-T] [USER@]HOST [COMMAND...]` | logs in to an SSH server: a shell, or a command |
-| `sshd [-p PORT] [-v]` | the SSH server: others log in to MyNOS |
+| `scp [-P PORT] [-i KEY] [-r] SOURCE... TARGET` | copies files to or from another machine (one side `[USER@]HOST:PATH`) |
+| `sshd [-p PORT] [-v]` | the SSH server: others log in to MyNOS, and copy files with scp or sftp |
 | `ssh-keygen [-f FILE] [-C COMMENT]` | a new Ed25519 key (`-y`: its public line, `-l`: its fingerprint) |
 | `nc HOST PORT`, `nc -l PORT` | a TCP connection, typed into and printed |
 | `dig NAME [TYPE] [@SERVER]` | a DNS question: A, AAAA, MX, TXT, NS, CNAME, SOA, PTR, ANY |
@@ -46,15 +47,45 @@ Then, from another machine: `ssh alice@MYNOS`. Who may log in:
   (`ssh-ed25519 AAAA... comment`), good for any user name. MyNOS has one
   user: whoever logs in has the whole system.
 
-`sshd` makes its key, `/disk/ssh/ssh_host_ed25519_key`, the first time.
-A session runs `sh` (or `sh -c COMMAND`) with a console of its own, as a
-terminal window does. With a terminal (what `ssh` asks for when given no
-command), the line is edited as in the window, and Ctrl-C ends the program
-`sh` waits for. You get two minutes to log in, and six tries.
+Without either file, `sshd` does not start, and says so. To log in with
+your key, put your public line (`~/.ssh/id_ed25519.pub`) into
+`authorized_keys`. The easiest way is from the host, before MyNOS
+starts, with mtools:
 
-In QEMU, MyNOS is behind QEMU's network. To reach its port 22 from the
-host, add a forwarding from QEMU's monitor:
-`hostfwd_add n0 tcp:127.0.0.1:2222-:22` (`n0` is the network `tools/run-qemu.sh` gives MyNOS), then `ssh -p 2222 alice@127.0.0.1`.
+```
+mmd -i system/disk.img ::/ssh                  (once)
+mcopy -i system/disk.img ~/.ssh/id_ed25519.pub ::/ssh/authorized_keys
+```
+
+`sshd` makes its key, `/disk/ssh/ssh_host_ed25519_key`, the first time,
+and prints its fingerprint; `sshd -v` also prints each connection,
+login and session. A session runs `sh` (or `sh -c COMMAND`) with a
+console of its own, as a terminal window does. With a terminal (what
+`ssh` asks for when given no command), the line is edited as in the
+window, and Ctrl-C ends the program `sh` waits for. You get two minutes
+to log in, and six tries.
+
+### From the host, with QEMU
+
+MyNOS is behind QEMU's network: the host reaches its port 22 through a
+forwarding, made in QEMU's monitor. To open the monitor, press
+Ctrl-Alt-2 in QEMU's window (Ctrl-Alt-1 goes back), or, with
+`SERIAL=1 tools/run-demo.sh`, Ctrl-A then C in the terminal. Type:
+
+```
+hostfwd_add n0 tcp:127.0.0.1:2222-:22
+```
+
+(`n0` is the network `tools/run-qemu.sh` gives MyNOS.) Then, on the host:
+
+```
+ssh -p 2222 alice@127.0.0.1
+```
+
+The forwarding lasts as long as QEMU. The first time, OpenSSH asks
+whether to trust MyNOS's key and remembers it. If MyNOS's disk is made
+again, its key changes and OpenSSH refuses it: `ssh-keygen -R
+'[127.0.0.1]:2222'` on the host forgets the old one.
 
 ### Logging in from MyNOS
 
@@ -70,9 +101,34 @@ key and asks whether to trust it. If you answer yes, the key goes into
 `/disk/ssh/known_hosts`. A server whose key has changed is refused. In a
 shell, `~.` at the start of a line closes the connection.
 
+### Copying files: scp
+
+OpenSSH's `scp` has spoken SFTP since version 9.0, and so does MyNOS's,
+both ways: `sshd` serves SFTP (from `/disk`), and `scp` speaks it to any
+OpenSSH server. From the host, with the forwarding above:
+
+```
+scp -P 2222 notes.txt alice@127.0.0.1:          into /disk
+scp -P 2222 -r alice@127.0.0.1:/disk/web .      a folder out
+sftp -P 2222 alice@127.0.0.1                    a session of commands
+```
+
+From MyNOS:
+
+```
+scp alice@example.org:report.pdf /disk/         from a server
+scp -r /disk/web alice@example.org:backup/      a folder to it
+scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
+```
+
+A remote path is from the user's home folder unless it starts with `/`.
+SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
+
 ## Speed
 
 In QEMU with KVM on the reference PC, a key exchange takes a few
 milliseconds and a whole `ssh` command about a second. Output comes at
 about 500 KB/s, and input at under 100 KB/s, limited by the console.
+`scp` into MyNOS goes at about 100 KB/s (MyNOS's disk writes are slow:
+mynos-ro7), out of it at about 250 KB/s.
 Without KVM, or on a Raspberry Pi, everything is slower.

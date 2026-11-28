@@ -344,7 +344,7 @@ removes a `10.0.2.2` address from it at the next start, unless
 `PKG=local` (H.9). Appendix H.9
 tells how packages are built and published.
 
-## 9.9 Logging in from afar — `ssh`, `sshd` (package nettools)
+## 9.9 Logging in from afar — `ssh`, `scp`, `sshd` (package nettools)
 
 The package `nettools` (`pkg install nettools`) brings SSH, written for
 MyNOS in OCaml, the cryptography too, and a few small tools. Its SSH
@@ -385,6 +385,18 @@ first time, `ssh` shows the server's key and asks whether to trust it.
 If you answer yes, it remembers the key in `/disk/ssh/known_hosts`, and
 refuses the server if its key ever changes. Your computer is `10.0.2.2`,
 as in 9.1. In a session, `~.` at the start of a line closes it.
+
+**Copying files.** `sshd` also serves SFTP, so your computer's `scp`
+and `sftp` reach MyNOS's files: `scp -P 2222 notes.txt alice@127.0.0.1:`
+puts the file in `/disk`. From MyNOS, `scp` copies to and from any SSH
+server, `-r` whole folders:
+
+```
+mynos:/$ scp alice@10.0.2.2:report.pdf /disk/
+alice@10.0.2.2's password:
+/disk/report.pdf                              120731 bytes      118 KB/s
+mynos:/$ scp -r /disk/web alice@10.0.2.2:backup/
+```
 
 **The small tools.**
 
