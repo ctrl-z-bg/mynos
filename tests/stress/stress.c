@@ -69,6 +69,54 @@ static int client(int port, unsigned int size) {
 
 /* raw system calls (the library's wrappers would touch the pointers
    first, in user mode) */
+#if defined(__aarch64__)
+static long native(long n, long a, long b, long c) {
+  register long x8 __asm__("x8") = n;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  __asm__ volatile ("svc #0x90" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+  return x0;
+}
+static long linux3(long n, long a, long b, long c) {
+  register long x8 __asm__("x8") = n;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = 0;
+  __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+  return x0;
+}
+/* Linux's numbers on AArch64 (the generic ones) */
+#define NR_clock_gettime 113
+#define NR_write 64
+#define NR_nanosleep 101
+#define NR_wait 260                             /* wait4 */
+#define NR_getrandom 278
+#define NR_futex 98
+#define NR_munmap 215
+#elif defined(__x86_64__)
+static long native(long n, long a, long b, long c) {
+  long ret = n;
+  __asm__ volatile ("int $0x90" : "+a"(ret), "+D"(a), "+S"(b), "+d"(c)
+                    : : "memory", "r10", "r8");
+  return ret;
+}
+static long linux3(long n, long a, long b, long c) {
+  long ret;
+  __asm__ volatile ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c)
+                    : "rcx", "r11", "memory");
+  return ret;
+}
+/* Linux's numbers on x86-64 */
+#define NR_clock_gettime 228
+#define NR_write 1
+#define NR_nanosleep 35
+#define NR_wait 61                              /* wait4 */
+#define NR_getrandom 318
+#define NR_futex 202
+#define NR_munmap 11
+#else
 static long native(long n, long a, long b, long c) {
   long ret = n;
   __asm__ volatile ("int $0x90" : "+a"(ret), "+b"(a), "+c"(b), "+d"(c)
@@ -81,6 +129,15 @@ static long linux3(long n, long a, long b, long c) {
                     : : "memory");
   return ret;
 }
+/* Linux's numbers on the i386 */
+#define NR_clock_gettime 265
+#define NR_write 4
+#define NR_nanosleep 162
+#define NR_wait 7                               /* waitpid */
+#define NR_getrandom 355
+#define NR_futex 240
+#define NR_munmap 91
+#endif
 
 /* bad pointers: the kernel must refuse them (or end this process), never
    fault itself or write into its own memory. Each refused call counts. */
@@ -104,14 +161,14 @@ static int badptr(int port) {
   R(native(12, (long)unmapped, 0, 0));             /* clientRegister */
   R(native(10, (long)"x", 1000, 0));               /* driverRegister irq */
   R(native(100, 300, 0, 0));                       /* enableIrq */
-  R(linux3(265, 0, (long)kernel, 0));              /* clock_gettime */
-  R(linux3(4, 1, (long)kernel, 50));               /* write */
-  R(linux3(4, 1, (long)unmapped, 50));
-  R(linux3(162, (long)kernel, 0, 0));              /* nanosleep */
-  R(linux3(7, -1, (long)kernel, 0));               /* waitpid */
-  R(linux3(355, (long)kernel, 16, 0));             /* getrandom */
-  R(linux3(240, (long)kernel, 0, 1));              /* futex */
-  R(linux3(91, (long)kernel, 4096, 0));            /* munmap the kernel */
+  R(linux3(NR_clock_gettime, 0, (long)kernel, 0));              /* clock_gettime */
+  R(linux3(NR_write, 1, (long)kernel, 50));               /* write */
+  R(linux3(NR_write, 1, (long)unmapped, 50));
+  R(linux3(NR_nanosleep, (long)kernel, 0, 0));              /* nanosleep */
+  R(linux3(NR_wait, -1, (long)kernel, 0));               /* waitpid */
+  R(linux3(NR_getrandom, (long)kernel, 16, 0));             /* getrandom */
+  R(linux3(NR_futex, (long)kernel, 0, 1));              /* futex */
+  R(linux3(NR_munmap, (long)kernel, 4096, 0));            /* munmap the kernel */
   native(400, (long)kernel, 0, 0);                 /* stats: no result */
 #undef R
   mynos_freeChannel(ch);
@@ -147,8 +204,12 @@ static int unprivileged(int port, int sem) {
 
 /* port I/O without the privilege: the process ends (protection fault) */
 static int unprivileged_io(void) {
+#if defined(__aarch64__)
+  native(102, 0, 0x70, 0);      /* no ports: the kernel's port I/O call */
+#else
   unsigned char v;
   __asm__ volatile ("inb $0x70, %0" : "=a"(v));
+#endif
   return 0;                     /* not reached */
 }
 
@@ -201,10 +262,22 @@ static int permissions(int port, char * ps) {
 /* ---- a page that goes away while the kernel waits to write into it ---- */
 
 static long native5(long n, long a, long b, long c, long d, long e) {
+#if defined(__aarch64__)
+  register long x8 __asm__("x8") = n;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
+  register long x4 __asm__("x4") = e;
+  __asm__ volatile ("svc #0x90" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4)
+                    : "memory");
+  return x0;
+#else
   long ret = n;
   __asm__ volatile ("int $0x90" : "+a"(ret), "+b"(a), "+c"(b), "+d"(c),
                     "+S"(d), "+D"(e) : : "memory");
   return ret;
+#endif
 }
 
 /* the child: connect, wait, send a short message */
@@ -341,8 +414,16 @@ static void * sleeper(void * arg) {
   return NULL;
 }
 
+/* this process's threads, as the kernel counts them (a thread counts
+   until it has really ended) */
+static unsigned int threads_now(void) {
+  unsigned int st[6];
+  return mynos_procstat(getpid(), st) == 0 ? st[4] : 0;
+}
+
 static int timer_round(int same) {
-  int i;
+  int i, ms;
+  unsigned int base = threads_now();
   woken = 0;
   for (i = 0; i < NTHREADS; i++) {
     /* the same deadline for all, or three groups of equal ones */
@@ -352,6 +433,11 @@ static int timer_round(int same) {
       return 0;
   }
   for (i = 0; i < NTHREADS; i++) mynos_P(done_sem);
+  /* the threads ended, not only counted: each said so (done_sem) before
+     returning on its stack, which the next round gives a new thread. On
+     several processors a thread was still returning while the next round
+     wrote its stack's first frame: it returned to 0xC (mynos-4dz) */
+  for (ms = 0; ms < 2000 && threads_now() > base; ms++) mynos_sleep(1000);
   return woken == NTHREADS;
 }
 
@@ -366,12 +452,15 @@ static void * ponger(void * arg) {
 }
 
 static int pingpong(int n) {
-  int i;
+  int i, ms;
+  unsigned int base = threads_now();
   pings = 0;
   ping = mynos_initSem(0);
   pong = mynos_initSem(0);
   mynos_threadCreate(ponger, (void *)n, pstack + sizeof pstack, 0);
   for (i = 0; i < n; i++) { mynos_V(ping); mynos_P(pong); }
+  /* (ponger ended, not only done: its stack is the next one's) */
+  for (ms = 0; ms < 2000 && threads_now() > base; ms++) mynos_sleep(1000);
   mynos_freeSem(ping);
   mynos_freeSem(pong);
   return pings == n;

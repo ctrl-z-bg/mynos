@@ -27,7 +27,8 @@
  * font, which stay as they were for when the session ends.
  *
  * Input: the PS/2 mouse (IRQ 12), with QEMU's vmmouse for absolute
- * coordinates when it is there (no pointer capture); keys from the console
+ * coordinates when it is there (no pointer capture); Ctrl-Alt-End ends
+ * the session (a screen without a mouse); keys from the console
  * service, read in raw mode while the session lasts, with their releases
  * (CONSOLE_RELEASES): a key event for each key, a key_up for each release.
  *
@@ -45,6 +46,7 @@
 #include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
+#include <mynos_virtio.h>
 
 #define SERVICE  "display"
 #define PROTOCOL "display/1"
@@ -67,6 +69,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 
 /* ---- port I/O ---- */
 
+#if defined(__i386__) || defined(__x86_64__)
 static inline void outw(unsigned short port, unsigned short v)
 { __asm__ volatile ("outw %0, %1" : : "a"(v), "Nd"(port)); }
 static inline unsigned short inw(unsigned short port)
@@ -76,12 +79,21 @@ static inline void outl(unsigned short port, unsigned int v)
 static inline unsigned int inl(unsigned short port)
 { unsigned int v; __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 
+#else
+/* no I/O ports (AArch64): no Bochs display or VGA on the ports' PCI */
+static inline void outw(unsigned short port, unsigned short v) { (void)port; (void)v; }
+static inline unsigned short inw(unsigned short port) { (void)port; return 0xFFFF; }
+static inline void outl(unsigned short port, unsigned int v) { (void)port; (void)v; }
+static inline unsigned int inl(unsigned short port) { (void)port; return 0xFFFFFFFF; }
+#endif
+
 /* ---- the card ---- */
 
+/* libmynos's (the kernel does the two port accesses together: another
+   driver's address cannot come in between) */
 static unsigned int pci_read(int bus, int dev, int fn, int reg)
 {
-  outl(0xCF8, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xFC));
-  return inl(0xCFC);
+  return pci_read32(bus, dev, fn, reg);
 }
 
 /* QEMU's standard VGA (1234:1111): its frame buffer, the first BAR */
@@ -158,6 +170,147 @@ static void mode_graphics(void)
 }
 
 static void mode_text(void) { bga(4, 0); vga_restore(); }
+
+/* ---- a virtio GPU (doc/decisions/virtio.md): the screen of QEMU's
+   virt machines, and of -vga none -device virtio-gpu-pci. One 2D
+   resource whose backing is the frame buffer here, in DMA memory: what
+   is composed there goes to the host with TRANSFER_TO_HOST_2D, then
+   RESOURCE_FLUSH, for the rectangle that changed ---- */
+
+static int vgpu = 0;                     /* the screen is a virtio GPU's */
+static virtio_dev_t gpu;
+static virtq_t gpuq;
+static unsigned char * gpu_cmd;          /* a command, then its reply */
+static unsigned long gpu_cmd_phys;
+static unsigned int * gpu_fb;            /* the resource's backing */
+static unsigned long gpu_fb_phys, gpu_fb_bytes;
+static int gpu_res = 0;                  /* the resource, 0: none */
+
+#define GPU_GET_DISPLAY_INFO 0x0100
+#define GPU_RESOURCE_CREATE_2D 0x0101
+#define GPU_RESOURCE_UNREF 0x0102
+#define GPU_SET_SCANOUT 0x0103
+#define GPU_RESOURCE_FLUSH 0x0104
+#define GPU_TRANSFER_TO_HOST_2D 0x0105
+#define GPU_RESOURCE_ATTACH_BACKING 0x0106
+#define GPU_OK_NODATA 0x1100
+#define GPU_FORMAT_B8G8R8X8 2               /* 0x00RRGGBB, little endian */
+
+/* a command of [n] bytes (its header's type first, the rest zero but
+   the words given), waited for: 0, or -1 if the device refused it */
+static int gpu_command(int n, const unsigned int * words, int nwords)
+{
+  virtq_buf_t b[2];
+  int i;
+  memset(gpu_cmd, 0, 512);
+  for (i = 0; i < nwords; i++) ((unsigned int *)gpu_cmd)[i] = words[i];
+  b[0].phys = gpu_cmd_phys; b[0].len = n; b[0].write = 0;
+  b[1].phys = gpu_cmd_phys + 256; b[1].len = 24; b[1].write = 1;
+  if (virtq_add(&gpuq, b, 2) < 0) return -1;
+  virtq_kick(&gpuq);
+  for (i = 0; virtq_get(&gpuq, NULL) < 0; i++)
+    if (i > 1000) mynos_sleep(1000);
+  return *(unsigned int *)(gpu_cmd + 256) == GPU_OK_NODATA ? 0 : -1;
+}
+
+/* the header is 6 words (type, flags, fence: 2, context, ring); the
+   command's own fields follow */
+static int vgpu_init(void)
+{
+  if (virtio_find(VIRTIO_GPU, 0, &gpu) < 0) return -1;
+  if (virtio_start(&gpu, 0) < 0 || virtq_setup(&gpu, 0, 16, &gpuq) < 0) return -1;
+  gpu_cmd = virtio_dma(1, &gpu_cmd_phys);
+  if (gpu_cmd == NULL) return -1;
+  virtio_ready(&gpu);
+  return 0;
+}
+
+/* the screen at W x H: a resource as large, its backing, the scanout */
+static int vgpu_mode(void)
+{
+  unsigned long bytes = (unsigned long)W * H * 4;
+  if (bytes > gpu_fb_bytes) {           /* a larger screen: more memory
+					   (the smaller one stays, unused) */
+    gpu_fb = virtio_dma((bytes + 4095) / 4096, &gpu_fb_phys);
+    if (gpu_fb == NULL) { gpu_fb_bytes = 0; return -1; }
+    gpu_fb_bytes = bytes;
+  }
+  if (gpu_res) {
+    unsigned int unref[] = { GPU_RESOURCE_UNREF, 0, 0, 0, 0, 0, gpu_res };
+    gpu_command(32, unref, 7);
+  }
+  gpu_res++;
+  {
+    unsigned int create[] = { GPU_RESOURCE_CREATE_2D, 0, 0, 0, 0, 0,
+                              gpu_res, GPU_FORMAT_B8G8R8X8, W, H };
+    unsigned int attach[] = { GPU_RESOURCE_ATTACH_BACKING, 0, 0, 0, 0, 0,
+                              gpu_res, 1, gpu_fb_phys, 0, W * H * 4, 0 };
+    unsigned int scanout[] = { GPU_SET_SCANOUT, 0, 0, 0, 0, 0,
+                               0, 0, W, H, 0, gpu_res };
+    if (gpu_command(40, create, 10) < 0 || gpu_command(48, attach, 12) < 0 ||
+        gpu_command(48, scanout, 12) < 0)
+      return -1;
+  }
+  return 0;
+}
+
+/* the rectangle, from the frame buffer to the host's screen */
+static void vgpu_flush(int x0, int y0, int x1, int y1)
+{
+  unsigned int w = x1 - x0, h = y1 - y0, off = (y0 * W + x0) * 4;
+  unsigned int transfer[] = { GPU_TRANSFER_TO_HOST_2D, 0, 0, 0, 0, 0,
+                              x0, y0, w, h, off, 0, gpu_res, 0 };
+  unsigned int flush[] = { GPU_RESOURCE_FLUSH, 0, 0, 0, 0, 0,
+                           x0, y0, w, h, gpu_res, 0 };
+  gpu_command(56, transfer, 14);
+  gpu_command(48, flush, 12);
+}
+
+/* the session ends: the screen shows nothing of ours */
+static void vgpu_off(void)
+{
+  unsigned int scanout[] = { GPU_SET_SCANOUT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+  gpu_command(48, scanout, 12);
+}
+
+/* ---- a Raspberry Pi's screen (btq.7): the VideoCore's framebuffer,
+   which the kernel gets from the firmware and lends for the session
+   (native call 104, arch/aarch64/fbcon.c): at W x H, its address mapped
+   here, the picture drawn straight in it; given back at the end, the
+   kernel's text console drawn again ---- */
+
+static int pifb = 0;                     /* the screen is a Pi's */
+#ifdef __aarch64__
+static unsigned long pifb_phys, pifb_bytes;
+static unsigned int * pifb_map;
+
+static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
+
+static int pifb_mode(void)
+{
+  unsigned long out[3];
+  if (mynos_piScreen(0, W, H, out) != 0) return -1;
+  if (out[2] != (unsigned long)W * 4) {    /* rows padded: not this simple drawing */
+    mynos_piScreen(1, 0, 0, NULL);
+    return -1;
+  }
+  if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
+    void * m = mynos_mapPhysical(out[0], (out[1] + 4095) / 4096);
+    if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
+    pifb_map = m;
+    pifb_phys = out[0];
+    pifb_bytes = out[1];
+  }
+  return 0;
+}
+
+static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
+#else
+static int pifb_present(void) { return 0; }
+static int pifb_mode(void) { return -1; }
+static void pifb_off(void) { }
+static unsigned int * pifb_map;
+#endif
 
 /* ---- the font (PSF 1, with a Unicode table) ---- */
 
@@ -298,6 +451,11 @@ struct window {
   int x, y, w, h;                      /* the content, on screen */
   char title[64];
   unsigned int * pix;                  /* the program's buffer, shared */
+  /* displayd's copy of it, what the screen shows: taken at attach,
+     resize and damage, the frames the program said were done. The
+     program draws in [pix] while displayd composes (another processor):
+     composed from [pix], a frame half drawn showed (GavML flickered) */
+  unsigned int * copy;
   mynos_msg_t * msg;
   struct event q[MAXEV];
   int qh, qn;
@@ -534,6 +692,27 @@ static int sound_volume(int level)
   return res;
 }
 
+/* displayd's copy of a window's pixels (struct window's [copy]): the
+   whole, at attach and resize; a rectangle, at damage */
+static void take_copy(struct window * w)
+{
+  free(w->copy);
+  w->copy = malloc((size_t)w->w * w->h * 4);
+  if (w->copy) memcpy(w->copy, w->pix, (size_t)w->w * w->h * 4);
+}
+
+static void copy_rect(struct window * w, int x, int y, int cw, int ch)
+{
+  int r;
+  if (!w->copy || !w->pix) return;
+  if (x < 0) { cw += x; x = 0; }
+  if (y < 0) { ch += y; y = 0; }
+  if (x + cw > w->w) cw = w->w - x;
+  if (y + ch > w->h) ch = w->h - y;
+  for (r = y; r < y + ch && cw > 0; r++)
+    memcpy(w->copy + r * w->w + x, w->pix + r * w->w + x, (size_t)cw * 4);
+}
+
 static void draw_window(struct window * w, int focused)
 {
   int fx0 = w->x - 1, fy0 = w->y - TITLE - 1, fx1 = w->x + w->w + 1, fy1 = w->y + w->h + 1;
@@ -559,8 +738,9 @@ static void draw_window(struct window * w, int focused)
   ix1 = w->x + w->w < cx1 ? w->x + w->w : cx1;
   if (ix1 <= ix0) return;
   for (y = (w->y > cy0 ? w->y : cy0); y < w->y + w->h && y < cy1; y++) {
-    if (w->pix)
-      memcpy(back + y * W + ix0, w->pix + (y - w->y) * w->w + (ix0 - w->x),
+    if (w->copy || w->pix)
+      memcpy(back + y * W + ix0,
+	     (w->copy ? w->copy : w->pix) + (y - w->y) * w->w + (ix0 - w->x),
 	     (ix1 - ix0) * 4);
     else {
       int x;
@@ -639,6 +819,7 @@ static void compose(int x0, int y0, int x1, int y1)
   draw_pointer();
   for (y = y0; y < y1; y++)
     memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
+  if (vgpu) vgpu_flush(x0, y0, x1, y1);
 }
 
 static void compose_window(struct window * w)
@@ -781,6 +962,8 @@ static void remove_window(int slot)
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
   w->pix = NULL;
+  free(w->copy);
+  w->copy = NULL;
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
   if (focus == slot) {
@@ -824,7 +1007,7 @@ static const char * size_refused(int w, int h)
 {
   unsigned long rows;
   if (w < 800 || h < 600 || w > 4096 || h > 4096 || w % 8) return "from 800x600, a width multiple of 8";
-  rows = (FB_SKIP + w * 4 - 1) / (w * 4);
+  rows = vgpu || pifb ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
   if ((rows + h) * (unsigned long)w * 4 > vram) return "more than the video memory holds";
   return NULL;
 }
@@ -840,8 +1023,22 @@ static void start_session(int w, int h)
     back = b;
     W = w; H = h;
   }
-  mode_graphics();
-  fb = vram_base + fb_rows_skipped * W;
+  if (vgpu) {
+    if (vgpu_mode() < 0) {
+      mynos_log("displayd: the virtio GPU refused %dx%d\n", W, H);
+      return;
+    }
+    fb = gpu_fb;
+  } else if (pifb) {
+    if (pifb_mode() < 0) {
+      mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
+      return;
+    }
+    fb = pifb_map;
+  } else {
+    mode_graphics();
+    fb = vram_base + fb_rows_skipped * W;
+  }
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
   active = 1;
@@ -856,7 +1053,7 @@ static void end_session(void)
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   active = 0;
-  mode_text();
+  if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
   for (i = 0; i < nwaiters; i++) reply_unit(waiters[i]);
   nwaiters = 0;
 }
@@ -1088,7 +1285,11 @@ static void wheel(int dz)
 static void vmport(unsigned int cmd, unsigned int arg, unsigned int r[4])
 {
   unsigned int a = 0x564D5868, b = arg, c = cmd, d = 0x5658;
+#if defined(__i386__) || defined(__x86_64__)
   __asm__ volatile ("inl %%dx, %%eax" : "+a"(a), "+b"(b), "+c"(c), "+d"(d));
+#else
+  a = b = c = d = 0;                    /* no VMware port: no vmmouse */
+#endif
   r[0] = a; r[1] = b; r[2] = c; r[3] = d;
 }
 
@@ -1120,6 +1321,117 @@ static void vmmouse_read(void)
     pointer_to((int)(r[1] * W / 65536), (int)(r[2] * H / 65536), buttons);
     wheel((signed char)(r[3] & 0xFF));
   }
+}
+
+/* ---- a virtio tablet (absolute) or mouse (relative) ---- */
+
+static virtio_dev_t vptr;
+static virtq_t vptr_q;
+static const char * vptr_kind = NULL;
+static int vptr_absolute = 0, vptr_max[2] = { 32767, 32767 };
+
+/* virtio-input's event types (Linux's: not displayd's own EV_*) */
+#define VEV_SYN 0
+#define VEV_KEY 1
+#define VEV_REL 2
+#define VEV_ABS 3
+#define BTN_LEFT 0x110
+#define BTN_RIGHT 0x111
+#define BTN_MIDDLE 0x112
+#define REL_X 0
+#define REL_Y 1
+#define REL_WHEEL 8
+#define CFG_EV_BITS 0x11
+#define CFG_ABS_INFO 0x12
+
+static void vptr_select(int sel, int sub)
+{
+  vptr.device[0] = sel;
+  vptr.device[1] = sub;
+}
+
+/* does it report events of this type? */
+static int vptr_has(virtio_dev_t * d, int type)
+{
+  d->device[0] = CFG_EV_BITS;
+  d->device[1] = type;
+  return virtio_config8(d, 2) != 0;
+}
+
+#define VPTR_EVENTS 64
+struct vev { unsigned short type, code; unsigned int value; };
+static struct vev * vev;
+static unsigned long vev_phys;
+
+static void * vptr_thread(void * arg)
+{
+  int sem = IDX(arg), id;
+  int x = px, y = py, b = pbuttons, dz = 0;
+  for (;;) {
+    while ((id = virtq_get(&vptr_q, NULL)) >= 0) {
+      struct vev e = vev[id];
+      virtq_buf_t buf = { vev_phys + id * sizeof *vev, sizeof *vev, 1 };
+      virtq_add(&vptr_q, &buf, 1);
+      if (e.type == VEV_ABS && e.code < 2) {
+        int v = (int)((long long)e.value * (e.code ? H : W) / (vptr_max[e.code] + 1));
+        if (e.code) y = v; else x = v;
+      } else if (e.type == VEV_REL && e.code == REL_X) x += (int)e.value;
+      else if (e.type == VEV_REL && e.code == REL_Y) y += (int)e.value;
+      else if (e.type == VEV_REL && e.code == REL_WHEEL) dz += (int)e.value;
+      else if (e.type == VEV_KEY && e.code >= BTN_LEFT && e.code <= BTN_MIDDLE) {
+        int bit = e.code == BTN_LEFT ? 1 : e.code == BTN_RIGHT ? 2 : 4;
+        b = e.value ? (b | bit) : (b & ~bit);
+      } else if (e.type == VEV_SYN) {   /* a report is whole */
+        pthread_mutex_lock(&lock);
+        pointer_to(x, y, b);
+        if (dz) wheel(-dz);
+        x = px; y = py; dz = 0;
+        pthread_mutex_unlock(&lock);
+      }
+    }
+    virtq_kick(&vptr_q);
+    if (sem >= 0) {
+      if (mynos_P(sem) < 0) return NULL;
+      virtio_isr(&vptr);
+      mynos_enableIrq(vptr.irq);
+    } else
+      mynos_sleep(10000);
+  }
+  return NULL;
+}
+
+/* the first virtio input device with a pointer, if any */
+static void vpointer_start(void)
+{
+  int i, sem;
+  pthread_t t;
+  for (i = 0; i < 8; i++) {
+    if (virtio_find(VIRTIO_INPUT, i, &vptr) < 0) return;
+    if (vptr_has(&vptr, VEV_ABS) || vptr_has(&vptr, VEV_REL)) break;
+  }
+  if (i == 8) return;
+  vptr_absolute = vptr_has(&vptr, VEV_ABS);
+  if (vptr_absolute) {                 /* the axes' ranges: max at +4 */
+    int a;
+    for (a = 0; a < 2; a++) {
+      vptr_select(CFG_ABS_INFO, a);
+      if (virtio_config8(&vptr, 2)) vptr_max[a] = virtio_config32(&vptr, 8 + 4);
+      if (vptr_max[a] <= 0) vptr_max[a] = 32767;
+    }
+  }
+  if (virtio_start(&vptr, 0) < 0 || virtq_setup(&vptr, 0, VPTR_EVENTS, &vptr_q) < 0 ||
+      (vev = virtio_dma(1, &vev_phys)) == NULL)
+    return;
+  for (i = 0; i < vptr_q.size; i++) {
+    virtq_buf_t b = { vev_phys + i * sizeof *vev, sizeof *vev, 1 };
+    virtq_add(&vptr_q, &b, 1);
+  }
+  virtio_ready(&vptr);
+  virtq_kick(&vptr_q);
+  sem = mynos_driverRegister("vpointer", vptr.irq | MYNOS_IRQ_PCI, NULL, NULL);
+  if (sem >= 0) mynos_enableIrq(vptr.irq);
+  vptr_kind = vptr_absolute ? ", virtio tablet" : ", virtio mouse";
+  pthread_create(&t, NULL, vptr_thread, ARG(sem));
 }
 
 static void kbc_wait(void)
@@ -1176,6 +1488,72 @@ static void * mouse_thread(void * arg)
     }
     if (vmmouse) vmmouse_read();
     pthread_mutex_unlock(&lock);
+  }
+  return NULL;
+}
+
+/* ---- a mouse whose driver is not displayd's own: the service
+   "pointer" (pointer/1), on a thread of its own. USB's (usbd, whose
+   controller has the keyboard too) sends its reports here: motion (dy
+   positive: down), the buttons (1 left, 2 right, 4 middle), the wheel
+   (positive: up, away from the user) ---- */
+
+#define POINTER_SERVICE  "pointer"
+#define POINTER_PROTOCOL "pointer/1"
+
+static const wire_request_doc pointer_requests[] = {
+  { 0, "move", "(dx:I,dy:I,buttons:I,wheel:I)", "U",
+    "A mouse's report: its motion (dy positive: down), its buttons (1 left, 2 right, "
+    "4 middle), its wheel (positive: up). The io privilege only (a mouse's driver)." },
+};
+
+static void * pointer_service(void * arg)
+{
+  int port = mynos_registryRegister(POINTER_SERVICE);
+  (void)arg;
+  if (port < 0) {
+    mynos_log("displayd: cannot register " POINTER_SERVICE " (%d)\n", port);
+    return NULL;
+  }
+  for (;;) {
+    int ch = mynos_listenPort(port), caller, info;
+    mynos_msg_t * m;
+    wire_reader r;
+    wire_writer w;
+    const char * id;
+    unsigned int idlen;
+    long long dx, dy, buttons, wz;
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    caller = mynos_channelPeer(ch);
+    wire_writer_init(&w);
+    wire_reader_init(&r, m->start, m->size);
+    id = wire_get_string(&r, &idlen);
+    if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen)
+        && wire_at_end(&r))
+      wire_reply_description(&w, POINTER_PROTOCOL,
+                             "A mouse's reports from its driver into the display server.",
+                             pointer_requests, sizeof pointer_requests / sizeof pointer_requests[0]);
+    else if (!r.error && idlen == strlen(POINTER_PROTOCOL) && !memcmp(id, POINTER_PROTOCOL, idlen)
+             && wire_get_int(&r) == 0 && (dx = wire_get_int(&r), dy = wire_get_int(&r),
+                                          buttons = wire_get_int(&r), wz = wire_get_int(&r),
+                                          !r.error) && wire_at_end(&r)) {
+      info = caller > 0 ? mynos_processInfo(caller) : -1;
+      if (info < 0 || !(info & MYNOS_PRIV_IO))
+        wire_reply_error(&w, "denied: a mouse's driver only (the io privilege)");
+      else {
+        pthread_mutex_lock(&lock);
+        pointer_to(px + (int)dx, py + (int)dy, (int)buttons & 7);
+        if (wz) wheel(-(int)wz);           /* (wheel() takes the PS/2 mouse's sign) */
+        pthread_mutex_unlock(&lock);
+        wire_reply_ok(&w);
+      }
+    } else
+      wire_reply_error(&w, "invalid: " POINTER_SERVICE " speaks " POINTER_PROTOCOL);
+    if (!w.error) mynos_send(ch, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&m);
+    mynos_freeChannel(ch);
   }
   return NULL;
 }
@@ -1237,6 +1615,7 @@ static void * keys_thread(void * arg)
 {
   struct termios saved, t;
   unsigned char buf[256];
+  int pend = 0, waits = 0;
   (void)arg;
   tcgetattr(0, &saved);
   t = saved;
@@ -1248,12 +1627,37 @@ static void * keys_thread(void * arg)
   tcsetattr(0, TCSANOW, &t);
   mynos_consoleKeyReleases(1);
   for (;;) {
-    int n = read(0, buf, sizeof buf), i = 0;
+    /* a sequence a read ended in the middle of (a serial terminal's
+       bytes come as they come), kept for the next: buf starts with it */
+    int got = read(0, buf + pend, sizeof buf - pend), n = pend + (got > 0 ? got : 0), i = 0;
+    pend = 0;
     pthread_mutex_lock(&lock);
     if (!active) { pthread_mutex_unlock(&lock); break; }
-    while (n > 0 && i < n && focus >= 0) {
+    while (n > 0 && i < n) {
       struct event e;
       int len = key_length(buf + i, n - i);
+      /* unfinished (ESC alone, or ESC [ without its final byte): kept,
+         to be whole after the next reads; if nothing more comes, it is
+         what it is (ESC alone: Escape) after 0.3 s, a sequence begun
+         after 1 s (a terminal's bytes, through an emulated UART, came
+         in two pieces more than 0.1 s apart; ncurses waits 1 s too) */
+      if (buf[i] == 0x1B && i + len == n && n - i < 16 &&
+          (n - i == 1 || (buf[i + 1] == '[' &&
+                          !(buf[n - 1] >= 0x40 && buf[n - 1] <= 0x7E && n - i > 2))) &&
+          (got > 0 ? (waits = 0, 1) : ++waits < (n - i == 1 ? 3 : 10))) {
+        pend = n - i;
+        memmove(buf, buf + i, pend);
+        break;
+      }
+      waits = 0;
+      /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the
+         session ends, as the menu's last item (a screen without a
+         mouse: a Raspberry Pi's, for now) */
+      if (len == 6 && !memcmp(buf + i, "\033[1;7F", 6)) {
+        end_session();
+        break;
+      }
+      if (focus < 0) break;
       memset(&e, 0, sizeof e);
       if (release_text(buf + i, len, e.text)) e.kind = EV_KEY_UP;
       else {
@@ -1469,6 +1873,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (w->msg) mynos_freeMsg(&w->msg);
     w->msg = m;
     w->pix = (unsigned int *)m->start;
+    take_copy(w);
     w->shown = 1;
     BAR_CHANGED();
     reply_unit(ch);
@@ -1481,6 +1886,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int dw = wire_get_int(&r), dh = wire_get_int(&r);
     END();
     if (!(w = owned(ch, wid, caller))) return;
+    /* the frame into displayd's copy, then the reply: the program may
+       draw its next one at once (another processor) */
+    copy_rect(w, x, y, dw, dh);
     reply_unit(ch);
     compose(w->x + x, w->y + y, w->x + x + dw, w->y + y + dh);
     break;
@@ -1590,6 +1998,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->msg = m;
     w->pix = (unsigned int *)m->start;
     w->w = ww; w->h = hh;
+    take_copy(w);
     /* on the screen whole: moved up and left if it grew past its edge */
     if (w->x + ww > W - 1) w->x = W - 1 - ww;
     if (w->y + hh > H - 1) w->y = H - 1 - hh;
@@ -1642,26 +2051,41 @@ int main(void)
   load_font(1, FONT_BOLD);
   load_logo();
 
-  if (bga_get(0) < 0xB0C0 || bga_get(0) > 0xB0CF || !(lfb = find_lfb())) {
-    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA): no graphics\n");
+  if (bga_get(0) >= 0xB0C0 && bga_get(0) <= 0xB0CF && (lfb = find_lfb())) {
+    /* the video memory, all of it (its size in 64 KB, register 10; 8 MB
+       if it does not say), so that any size it holds can be shown */
+    vram = (unsigned long)bga_get(10) * 65536;
+    if (vram < 4UL << 20 || vram > 64UL << 20) vram = 8UL << 20;
+    base = mynos_mapPhysical(lfb, vram / 4096);
+    if (!base) {
+      mynos_log("displayd: cannot map the frame buffer\n");
+      return 1;
+    }
+    vram_base = (unsigned int *)base;
+    fb_rows_skipped = (FB_SKIP + W * 4 - 1) / (W * 4);
+    fb = vram_base + fb_rows_skipped * W;
+  } else if (vgpu_init() == 0) {
+    vgpu = 1;
+    lfb = 0;
+    vram = 16UL << 20;          /* what dmaAlloc gives in one piece */
+  } else if (pifb_present()) {
+    pifb = 1;
+    lfb = 0;
+    vram = 64UL << 20;          /* (the firmware says no if it has less) */
+  } else {
+    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
   }
-  /* the video memory, all of it (its size in 64 KB, register 10; 8 MB
-     if it does not say), so that any size it holds can be shown */
-  vram = (unsigned long)bga_get(10) * 65536;
-  if (vram < 4UL << 20 || vram > 64UL << 20) vram = 8UL << 20;
-  base = mynos_mapPhysical(lfb, vram / 4096);
   back = malloc(W * H * 4);
-  if (!base || !back) {
-    mynos_log("displayd: cannot map the frame buffer\n");
+  if (!back) {
+    mynos_log("displayd: no memory\n");
     return 1;
   }
-  vram_base = (unsigned int *)base;
-  fb_rows_skipped = (FB_SKIP + W * 4 - 1) / (W * 4);
-  fb = vram_base + fb_rows_skipped * W;
 
-  /* the mouse: PS/2 on IRQ 12, and vmmouse if there is one */
-  sem = mynos_driverRegister("mouse", 12, NULL, NULL);
+  /* the mouse: PS/2 on IRQ 12, and vmmouse if there is one; a virtio
+     tablet or mouse too */
+  sem = inportb(0x64) == 0xFF ? MYNOS_ERR_INVALID      /* no controller */
+                              : mynos_driverRegister("mouse", 12, NULL, NULL);
   if (sem >= 0) {
     kbc_wait(); outportb(0x64, 0xA8);              /* the auxiliary port on */
     kbc_wait(); outportb(0x64, 0x60);              /* command byte: both IRQs */
@@ -1680,7 +2104,9 @@ int main(void)
     mynos_enableIrq(12);
     pthread_create(&t, NULL, mouse_thread, ARG(sem));
   } else
-    mynos_log("displayd: no mouse (%d)\n", sem);
+    mynos_log("displayd: no PS/2 mouse (%d)\n", sem);
+  vpointer_start();
+  pthread_create(&t, NULL, pointer_service, NULL);   /* a USB mouse's (usbd) */
 
   pthread_create(&t, NULL, timer_thread, NULL);
 
@@ -1689,10 +2115,10 @@ int main(void)
     mynos_log("displayd: cannot register (%d)\n", port);
     return 1;
   }
-  mynos_log("displayd: %dx%d (up to %lu MB of video memory), frame buffer at 0x%lx, %s%s\n",
-            W, H, vram >> 20, lfb,
-	    vmmouse ? "vmmouse (absolute)" : "PS/2 mouse",
-	    packet == 4 ? ", wheel" : "");
+  mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
+            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
+	    vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
+	    packet == 4 ? ", wheel" : "", vptr_kind ? vptr_kind : "");
 
   for (;;) {
     mynos_msg_t * m;

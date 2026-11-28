@@ -65,6 +65,14 @@ let installed name =
   | _ -> None
   | exception Sys_error _ -> None
 
+(* whether an installed package's programs were compiled to native code
+   here (pkg optimize: the installed file's fourth line) *)
+let native name =
+  match String.split_on_char '\n' (read (Printf.sprintf "%s/%s/installed" root name)) with
+  | _ :: _ :: _ :: "native" :: _ -> true
+  | _ -> false
+  | exception Sys_error _ -> false
+
 (* the hash of the archive installed ("" if it was not kept: installed
    before pkg kept it) *)
 let installed_hash name =

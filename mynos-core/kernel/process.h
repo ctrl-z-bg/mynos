@@ -84,7 +84,7 @@ typedef struct {
      the list of ended processes whose memory is still to be freed (it can
      be freed only from another process: see reapZombies) */
   tss_t * deadThreads;
-  uint32_t pgdirPhys;
+  paddr_t pgdirPhys;
   uint32_t memFreed;
   void * nextZombie;
 
@@ -107,13 +107,32 @@ typedef struct {
 
 extern process_descriptor_t * processTable[];
 extern uint32_t numProcess;
-extern uint32_t currProcess;      /* the current process's slot */
-extern tss_t * currThread;
+/* what each processor runs (doc/decisions/smp.md): the current thread and
+   process are the processor's own; arch_cpu() is the one running this
+   code (percpu.h: one on the i386; on x86-64 found through GS) */
+#define MAXCPUS 8
+struct cpu {
+  struct cpu * self;              /* x86-64: %gs:0 */
+  uint64_t rsp0;                  /* x86-64: %gs:8, the thread's kernel stack (syscall) */
+  uint64_t user_rsp;              /* x86-64: %gs:16, syscall's scratch */
+  tss_t * thread;                 /* the current thread */
+  uint32_t process;               /* the current process's slot */
+  uint32_t id;                    /* 0: the processor that booted */
+  uint32_t apic_id;               /* its local APIC's */
+  tss_t * idle;                   /* its idle thread */
+  uint32_t depth;                 /* x86-64: its ways into the kernel now (the big lock) */
+  volatile uint32_t flush;        /* x86-64: its TLB to flush (another processor asks) */
+};
+extern struct cpu cpus[MAXCPUS];
+extern uint32_t ncpus;
+#include "percpu.h"
+#define currThread (arch_cpu()->thread)
+#define currProcess (arch_cpu()->process)
 
 /* the current process's pid */
 #define CURRPID (processTable[currProcess]->pid)
 
-int __OS_touchesRamdisk(uint32_t start, uint32_t len);
+int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
 
 /* the process of a pid (alive, or ended and not collected yet), or NULL:
    no such pid, or its slot holds a later process */
@@ -145,6 +164,10 @@ int allocPid(void);
 /* frees the frames of an address space given its page directory's and
    its mirror's frames (an ended process's, or a fork's that failed) */
 void __OS_freeSpaceFrames(uint32_t pdFrame, uint32_t mirrorFrame);
+/* the frames of an ended process's address space freed (arch/ARCH/space.c) */
+void freeAddressSpace(process_descriptor_t * d);
+/* fork's copy of the current address space (arch/ARCH/space.c) */
+int arch_space_fork(paddr_t * pd, paddr_t * mirror);
 void reapZombies(void);
 void freeProcessDescriptor(pid_t pid);
 

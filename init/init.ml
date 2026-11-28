@@ -77,10 +77,13 @@ let reboot () =
   log "restarting";
   power_off ();
   print_endline "\nMyNOS: restarting.";
-  (* the keyboard controller's reset line *)
+  (* the keyboard controller's reset line; else the reset control
+     register (PCI's 0xCF9: a hard reset), which AArch64's kernel answers
+     with PSCI's SYSTEM_RESET *)
   for _ = 1 to 100 do
     if Mynos.inb 0x64 land 2 = 0 then Mynos.outb 0x64 0xFE
   done;
+  Mynos.outb 0xCF9 0x06;
   Mynos.sleep 1.0;
   log "the machine did not restart"
 
@@ -93,7 +96,9 @@ let power_service () =
       ignore (Domain.spawn (fun () ->
           Mynos.sleep 0.2;
           (* the disk's cache, written before the power goes *)
-          (try Block.flush (Block.connect ()) with _ -> ());
+          List.iter (fun service ->
+              try Block.flush (Block.connect ~service ()) with _ -> ())
+            [ "ata0"; "vblk0" ];
           act ()));
       match r with Power.Shutdown -> () | Power.Reboot -> () }
 

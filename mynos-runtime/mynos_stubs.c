@@ -296,6 +296,15 @@ CAMLprim value caml_mynos_version(value unit)
   return caml_copy_string(u.release);
 }
 
+/* the processor it runs on, as uname tells it: "i386", "x86_64"
+   (Mynos.machine) */
+CAMLprim value caml_mynos_machine(value unit)
+{
+  struct utsname u;
+  if (uname(&u) != 0) return caml_copy_string("unknown");
+  return caml_copy_string(u.machine);
+}
+
 /* the kernel's log: the position now (Mynos.log_position) */
 CAMLprim value caml_mynos_klog_position(value unit)
 {
@@ -361,6 +370,43 @@ CAMLprim value caml_mynos_uptime(value unit)
    Processes with the io privilege (drivers) run with IOPL 3: in and out
    work in their user space; in any other process they end the program. */
 
+#ifdef __aarch64__
+/* no I/O ports on ARM (doc/decisions/aarch64.md): libmynos's inportb and
+   outportb ask the kernel, which answers the few its machine has (COM2 on
+   the UART) and reads 0xFF for the rest, as an empty bus on the PC: the
+   PC's drivers in OCaml (ata) find no device and end; 16-bit ports the
+   same way (init's ACPI power off) */
+CAMLprim value caml_mynos_inb(value port)
+{
+  return Val_int(inportb((unsigned short)Int_val(port)));
+}
+CAMLprim value caml_mynos_outb(value port, value v)
+{
+  outportb((unsigned short)Int_val(port), (unsigned char)Int_val(v));
+  return Val_unit;
+}
+#include "../mynos-lib/src/syscall.h"
+CAMLprim value caml_mynos_inw(value port)
+{
+  return Val_int(__mynos_syscall(102, 3, Int_val(port), 0, 0, 0) & 0xFFFF);
+}
+CAMLprim value caml_mynos_outw(value port, value v)
+{
+  __mynos_syscall(102, 2, Int_val(port), Int_val(v), 0, 0);
+  return Val_unit;
+}
+CAMLprim value caml_mynos_insw(value port, value n)
+{
+  CAMLparam2(port, n);
+  CAMLlocal1(s);
+  int words = Int_val(n);
+  if (words < 0) caml_invalid_argument("Mynos.insw");
+  s = caml_alloc_string(2 * words);
+  memset(Bytes_val(s), 0xFF, 2 * words);
+  CAMLreturn(s);
+}
+CAMLprim value caml_mynos_outsw(value port, value s) { return Val_unit; }
+#else
 CAMLprim value caml_mynos_inb(value port)
 {
   unsigned char v;
@@ -417,6 +463,8 @@ CAMLprim value caml_mynos_outsw(value port, value s)
 		    : "d"((unsigned short)Int_val(port)) : "memory");
   return Val_unit;
 }
+
+#endif
 
 /* register as the driver of an IRQ: returns the semaphore the kernel V's
    at each interrupt */

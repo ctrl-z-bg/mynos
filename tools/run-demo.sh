@@ -16,9 +16,18 @@
 # port: doc/decisions/console.md), with the host's copy and paste,
 # scrollback and fonts; QEMU's window shows the same. Ctrl-C goes to MyNOS:
 # close the window, or type Ctrl-A then X, to stop QEMU.
+# VIRTIO=1 gives MyNOS virtio devices (a virtio disk, a virtio network
+# card) instead of the PC's IDE disk and NE2000 (doc/decisions/virtio.md).
 # PKG=local serves the packages just built (tmp/packages) to MyNOS from
 # this machine, and MyNOS upgrades the installed ones at boot: packages
 # tried before they are published.
+# ARCH=x86_64 runs the x86-64 build (tools/build-x86_64.sh), ARCH=aarch64
+# the AArch64 one (tools/build-aarch64.sh) on QEMU's virt machine (with
+# MACHINE=raspi3b or raspi4b on QEMU's Raspberry Pi 3 or 4, kernel8.img: the console on
+# its screen too, its SD card the disk, no network yet): no text
+# screen there (a virtio GPU, for the graphical session: type gui), so
+# this terminal is its console (SERIAL=1); no sound, no KVM; QEMU from the
+# host (with a window), or from the dev-aarch64 container (without).
 # (The system as it was in 2004-2008: git checkout legacy-last, see
 # doc/STATUS.md.)
 #
@@ -27,6 +36,23 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# x86_64 is built apart, in build/x86_64/tree (tools/build-x86_64.sh), with
+# its own programs, RAM disk and disk: from the sources, run there
+if [ "${ARCH:-i386}" = x86_64 ] && [ -d "$root/build/x86_64/tree/tools" ]; then
+    cd "$root/build/x86_64/tree" && exec tools/run-demo.sh "$@"
+fi
+if [ "${ARCH:-i386}" = aarch64 ]; then
+    if [ ! -d "$root/build/aarch64/tree/tools" ] && [ ! -f "$root/build/aarch64/kernel.elf" ]; then
+        echo "run-demo.sh: no AArch64 build: tools/build-aarch64.sh first" >&2
+        exit 1
+    fi
+    [ -d "$root/build/aarch64/tree/tools" ] && cd "$root/build/aarch64/tree" && exec tools/run-demo.sh "$@"
+    # AArch64 (doc/decisions/aarch64.md): no text screen: the console on
+    # this terminal; no Sound Blaster; the host's processor is not ARM
+    export SERIAL=${SERIAL-1} SOUND= KVM=
+    # (QEMU's Raspberry Pis, MACHINE=raspi3b or raspi4b: no network yet)
+    case ${MACHINE:-virt} in raspi*) export NET= ;; esac
+fi
 cd "$root"
 
 ocamlrun=$(tools/ocamlrun-path.sh)
@@ -118,6 +144,12 @@ case " $* " in
     *" -display "*|*" -nographic "*) ;;
     *)
         ui=${QEMU_DISPLAY:-}
+        # AArch64: a window if QEMU is the host's (the container's has
+        # none); it shows the graphical session (gui), the text console
+        # being this terminal's
+        if [ "${ARCH:-i386}" = aarch64 ] && ! command -v qemu-system-aarch64 >/dev/null; then
+            ui=${ui:-none}
+        fi
         if [ -z "$ui" ] && [ -n "${SOUND:-}" ] &&
            qemu-system-i386 -display help 2>/dev/null | grep -qx sdl; then ui=sdl; fi
         [ -n "$ui" ] && set -- -display "$ui" "$@" ;;

@@ -31,7 +31,7 @@ What "unchanged" means is precise. A program is unchanged in its
 **source**; it must still be built as a static i386 executable linked at
 `0x40000000`, where MyNOS loads programs, and its image must fit in 4 MB
 (one page table: `spawnProcess` in `kernel/process.c` refuses anything
-else). `mynos.mk` gives the compiler and the flags:
+else; on the 64-bit kernels, 256 MB: appendix B). `mynos.mk` gives the compiler and the flags:
 
 ```
 MYNOS_CC      = musl-gcc
@@ -61,7 +61,7 @@ does not write the instruction inline: it calls through a pointer kept at
 `int 0x80`.
 
 The IDT entry for vector `0x80` is an interrupt gate callable from ring 3
-(`kernel/idt.c`). Interrupts are off while the kernel handles the call; a
+(`kernel/arch/i386/idt.c`). Interrupts are off while the kernel handles the call; a
 call that waits gives the processor away explicitly, through the
 scheduler.
 
@@ -121,6 +121,9 @@ The kernel answers the 55 call numbers below. Every other number gets
 
 There is no `execve`: a program starts another with the native `spawn`
 (call 30, appendix A.9), which `libmynos` wraps as `mynos_spawn`.
+`libmynos` also has `system(3)` (musl's needs `execve`): the command is
+run by MyNOS's shell, `sh -c`, and waited for; OCaml's `Sys.command`
+goes through it.
 
 **Memory.**
 
@@ -182,6 +185,7 @@ counts from the boot.
 | 258 | `set_tid_address` | the word to clear and wake when the thread ends |
 | 224 | `gettid` | the thread id |
 | 158 | `sched_yield` | gives the processor to the next ready thread |
+| 242 | `sched_getaffinity` | every processor: what `nproc`, musl's `sysconf(_SC_NPROCESSORS_ONLN)` and OCaml's `Domain.recommended_domain_count` count |
 
 **Signals** (D.8).
 
@@ -423,7 +427,7 @@ value", and "wake N sleepers on this word".
 |---|---|
 | `FUTEX_WAIT` | if the word still holds the value, wait, with an optional relative timeout; `-EAGAIN` if it changed, `-ETIMEDOUT` |
 | `FUTEX_WAIT_BITSET` | the same, with an absolute time (`CLOCK_MONOTONIC`, or `CLOCK_REALTIME` with that flag); the bit set is ignored |
-| `FUTEX_WAKE`, `FUTEX_WAKE_BITSET` | wake up to N waiters on the word; the number woken |
+| `FUTEX_WAKE`, `FUTEX_WAKE_BITSET` | wake up to N waiters on the word; the number woken. The first one woken runs at once, before the caller, unless another processor idles and takes it |
 | `FUTEX_REQUEUE` | wake N, move up to M others to a second word |
 | `FUTEX_CMP_REQUEUE` | the same, if the word still holds a given value (the two requeues serve musl's condition variables) |
 | anything else | `-ENOSYS` |
@@ -438,6 +442,17 @@ runs, or its private semaphore is left at 1 and its next blocking call
 returns at once. A wake therefore signals a timed waiter only if it can
 still take it off the timer queue.
 
+A woken thread runs **before the thread that woke it** (when no other
+processor idles to take it): the waker stays ready, in its place in the
+round. Until 2026-11-25 the waker went on to the end of its time slice,
+up to 10 ms; Linux's scheduler instead lets a thread that has slept
+preempt the one that woke it. OCaml 5's domains showed the difference:
+at each minor collection, the domain that needs it wakes the others
+(or, for a domain blocked in `Domain.join`, its backup thread), and
+later spins waiting for the one it woke to finish. On one processor a
+program whose second domain allocated was 6.6 times slower than now
+(mynos-c6a).
+
 **The end of a thread.** `exit` (1) ends the calling thread. If its
 `clear_child_tid` word is set (by `CLONE_CHILD_CLEARTID` or
 `set_tid_address`), the kernel writes 0 there and wakes every futex
@@ -445,8 +460,10 @@ waiter on it: that is how `pthread_join` learns that the thread ended.
 If it was the last thread, the whole process ends. `exit_group` (252)
 ends the process at once; musl's `exit` uses it.
 
-**One processor.** Threads take turns on the single CPU, under the
-round robin of appendix A.5; they do not run in parallel (mynos-awn).
+**Processors.** On the i386, threads take turns on the single CPU,
+under the round robin of appendix A.5. On x86-64 they run in parallel on
+up to four processors (appendix A.4); the kernel stays one call at a
+time (a big lock).
 
 ## D.8 Signals without delivery
 
@@ -489,4 +506,6 @@ service learns that a client went away when its channel breaks
 - The clocks tick at 1000 Hz: no time is finer than 1 ms, and a sleep
   lasts what it asked plus up to a tick. The tick counter has 32 bits:
   the clocks since boot wrap after 49.7 days.
-- Threads share one processor (mynos-awn).
+- On the i386, threads share one processor; on x86-64 the kernel is one
+  call at a time (a big lock): two threads that call the kernel often
+  take turns.

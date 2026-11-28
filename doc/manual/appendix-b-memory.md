@@ -57,6 +57,12 @@ works because the first gigabyte is the same in every process.
   0x00000000 └─────────────────────────────────┘
 ```
 
+**The 64-bit kernels** (x86-64, AArch64) keep the program at
+`0x40000000` but give it up to 256 MB, and map the RAM disk far above
+it, at `0x4000000000` (256 GB; `MYNOS_RAMDISK` in `mynos.h`): a native
+OCaml program carries its runtime, and the compiler itself, `ocamlopt`,
+is 11 MB. Their user space ends at 512 GB, the stack at its top.
+
 **The kernel's gigabyte.** Page directory entries 0–255 (`KLAST_PAGE_DIR_ENTRY_USED`
 is 255 in `start.asm`) are copied into every new page directory. At boot
 `init_memory` (`mem.c`) allocates a page table for entries 0–254, pages
@@ -313,6 +319,15 @@ returns its physical address, for the DMA controller; `dmaArea(0)` maps
 it into the caller, one reference to each page, which the end of the
 process drops, as for shared pages. `soundd` plays from it (appendix E).
 
+**DMA memory for PCI devices** (call 39, `dmaAlloc`, `io` only) is the
+same idea without ISA's limits: 1 to 4096 pages (16 MB) of RAM in one physical
+piece, anywhere above 16 MB, zeroed and mapped into the caller, with
+their physical address for the device. virtio's queues and buffers live
+there (`vblkd`, appendix E). The pages are found in the physical memory
+bitmap as a run of free ones, marked once each: the driver's mapping is
+their only reference, so they go back to the free pages when the driver
+ends, whatever the way it ends.
+
 ## B.10 Pointers from processes
 
 The kernel must not trust a process's pointers: an address below 1 GB
@@ -326,8 +341,11 @@ present, reserved or copy-on-write, and a user page. The last test
 excludes the kernel stacks of later threads, which live among the user
 pages. `__mem_userString` and `__mem_userVector` extend it to a string
 and to a NULL-terminated `argv`. Every system call that takes a pointer
-checks it at entry; until it returns, nothing else runs (system calls run
-with interrupts off, on one processor).
+checks it at entry; until it returns, nothing else in the kernel runs
+(system calls run with interrupts off, under the big kernel lock on
+x86-64's several processors). On x86-64, another thread of the process
+may run on another processor meanwhile, and change or unmap the memory
+the pointer names: the checked copies below fault safely if it does.
 
 **`copy_to_user` and `copy_from_user`** cover the calls that block before
 they write: `recv` waits for a message and then writes its description,
@@ -490,8 +508,10 @@ process ends, its waits are freed.
 
 `query`, `evict` and `copy` refuse a page that is not the process's
 alone (copy-on-write after a `fork`, shared): the pager then leaves it
-where it is. They act on another process, which is not running while
-the pager is (one processor): no stale translation of it is cached.
+where it is. They act on another process, which on the i386 is not
+running while the pager is; on x86-64 it may run on another processor,
+and the change of its entry is told to it (a TLB shootdown, appendix
+A.4).
 
 **pagerd** (`services/pager/pagerd.ml`, started by `init` as a driver)
 is the pager of MyNOS (appendix E.16). It gives:

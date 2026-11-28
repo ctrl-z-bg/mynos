@@ -32,10 +32,10 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
-#include "../pit.h"                         /* GazOS stuff                 */
-#include "../pic.h"
-#include "../gdt.h"
-#include "../idt.h"
+#include "pit.h"                         /* GazOS stuff                 */
+#include "pic.h"
+#include "gdt.h"
+#include "idt.h"
 
 extern void pit_delay_ISR(void);         /* Timer ISR for calibration   */
 
@@ -257,21 +257,18 @@ unsigned long calibrateDelayLoop(void)
  * This code is invoked when the PIT finishes its period.
  */
 
-asm (".pushsection .text\n" 
-   ".globl pit_delay_ISR   \n"
-   "pit_delay_ISR:         \n"
-   "   pusha               \n"   /* Save all registers             */
-   "   pushw %ds           \n"   /* Save user code data segment    */
-   "   pushw %ss           \n"   /* Get kernel data segment        */
-   "   popw %ds            \n"   /* %ss always valid (ss0 in TSS)  */
-   "                       \n"
-   "   call delayCalibInt  \n"   /* Call the actual ISR code       */
-   "                       \n"
-   "   movb $0x20,%al      \n"   /* Send EOI to the 8259           */
-   "   outb %al,$0x20      \n"
-   "   popw %ds            \n"   /* Restore user code data segment */
-   "   popa                \n"   /* Restore registers              */
-   "   iret                \n"   /* Return from interrupt          */
+asm (".pushsection .text\n"
+   ".globl pit_delay_ISR\n"
+   "pit_delay_ISR:\n"
+   "   pushq %rax; pushq %rcx; pushq %rdx; pushq %rsi; pushq %rdi\n"
+   "   pushq %r8; pushq %r9; pushq %r10; pushq %r11\n"
+   "   cld\n"
+   "   call delayCalibInt\n"      /* the ISR's C */
+   "   movb $0x20, %al\n"         /* EOI to the 8259 */
+   "   outb %al, $0x20\n"
+   "   popq %r11; popq %r10; popq %r9; popq %r8\n"
+   "   popq %rdi; popq %rsi; popq %rdx; popq %rcx; popq %rax\n"
+   "   iretq\n"
 ".popsection\n");
 
 /**************************************************************************/

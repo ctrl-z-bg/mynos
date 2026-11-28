@@ -35,7 +35,6 @@
 #include "random.h"
 #include "softtaskswitch.h"
 
-extern uint32_t currProcess;
 
 typedef unsigned long int clock_t;
 struct tms {
@@ -86,283 +85,8 @@ int _linux_syscall_getuid() {
 }
 
 void _linux_syscalls_trap_TRAP();
-/* Linux system calls (int $0x80). Linux preserves every register except
-   eax: all six argument registers are saved, and pushed in this order they
-   are also the cdecl arguments of every handler (ebx first) and, for mmap2,
-   a struct mmap_args. */
-__asm__ (".pushsection .text\n" \
-	 ".globl _linux_syscalls_trap_TRAP\n"\
-	 "_linux_syscalls_trap_TRAP:\n"\
-	 "   cld\n"  /* the caller may have DF = 1: the kernel's C needs 0 */\
-	 "   pushl %ebp\n"\
-	 "   pushl %edi\n"\
-	 "   pushl %esi\n"\
-	 "   pushl %edx\n"\
-	 "   pushl %ecx\n"\
-	 "   pushl %ebx\n"\
-	 "   cmpl $1, %eax\n"\
-	 "   je .linux_exit_thread\n"\
-	 "   cmpl $120, %eax\n"\
-	 "   je .linux_clone\n"\
-	 "   cmpl $240, %eax\n"\
-	 "   je .linux_futex\n"\
-	 "   cmpl $422, %eax\n"\
-	 "   je .linux_futex_time64\n"\
-	 "   cmpl $224, %eax\n"\
-	 "   je .linux_gettid\n"\
-	 "   cmpl $158, %eax\n"\
-	 "   je .linux_sched_yield\n"\
-	 "   cmpl $2, %eax\n"\
-	 "   je .linux_fork\n"\
-	 "   cmpl $3, %eax\n"\
-	 "   je .linux_read\n"\
-	 "   cmpl $4, %eax\n"\
-	 "   je .linux_write\n"\
-	 "   cmpl $5, %eax\n"\
-	 "   je .linux_open\n"\
-	 "   cmpl $6, %eax\n"\
-	 "   je .linux_close\n"\
-	 "   cmpl $20, %eax\n"\
-	 "   je .linux_getpid\n"\
-	 "   cmpl $29, %eax\n"\
-	 "   je .linux_pause\n"\
-	 "   cmpl $43, %eax\n"\
-	 "   je .linux_times\n"\
-	 "   cmpl $64, %eax\n"\
-	 "   je .linux_getppid\n"\
-	 "   cmpl $90, %eax\n"\
-	 "   je .linux_mmap\n"\
-	 "   cmpl $91, %eax\n"\
-	 "   je .linux_munmap\n"\
-	 "   cmpl $140, %eax\n"\
-	 "   je .linux_llseek\n"\
-	 "   cmpl $192, %eax\n"\
-	 "   je .linux_mmap2\n"\
-	 "   cmpl $243, %eax\n"\
-	 "   je .linux_set_thread_area\n"\
-	 "   cmpl $125, %eax\n"\
-	 "   je .linux_mprotect\n"\
-	 "   cmpl $146, %eax\n"\
-	 "   je .linux_writev\n"\
-	 "   cmpl $252, %eax\n"\
-	 "   je .linux_exit\n"\
-	 "   cmpl $258, %eax\n"\
-	 "   je .linux_set_tid_address\n"\
-	 "   cmpl $19, %eax\n"\
-	 "   je .linux_lseek\n"\
-	 "   cmpl $13, %eax\n"\
-	 "   je .linux_time\n"\
-	 "   cmpl $78, %eax\n"\
-	 "   je .linux_gettimeofday\n"\
-	 "   cmpl $162, %eax\n"\
-	 "   je .linux_nanosleep\n"\
-	 "   cmpl $265, %eax\n"\
-	 "   je .linux_clock_gettime\n"\
-	 "   cmpl $267, %eax\n"\
-	 "   je .linux_clock_nanosleep\n"\
-	 "   cmpl $403, %eax\n"\
-	 "   je .linux_clock_gettime64\n"\
-	 "   cmpl $407, %eax\n"\
-	 "   je .linux_clock_nanosleep64\n"\
-	 "   cmpl $37, %eax\n"\
-	 "   je .linux_kill\n"\
-	 "   cmpl $238, %eax\n"\
-	 "   je .linux_tkill\n"\
-	 "   cmpl $270, %eax\n"\
-	 "   je .linux_tgkill\n"\
-	 "   cmpl $174, %eax\n"\
-	 "   je .linux_nosignals\n"\
-	 "   cmpl $175, %eax\n"\
-	 "   je .linux_nosignals\n"\
-	 "   cmpl $186, %eax\n"\
-	 "   je .linux_nosignals\n"\
-	 "   cmpl $163, %eax\n"\
-	 "   je .linux_mremap\n"\
-	 "   cmpl $122, %eax\n"\
-	 "   je .linux_uname\n"\
-	 "   cmpl $195, %eax\n"\
-	 "   je .linux_stat64\n"\
-	 "   cmpl $197, %eax\n"\
-	 "   je .linux_fstat64\n"\
-	 "   cmpl $7, %eax\n"\
-	 "   je .linux_waitpid\n"\
-	 "   cmpl $355, %eax\n"\
-	 "   je .linux_getrandom\n"\
-	 "   cmpl $54, %eax\n"\
-	 "   je .linux_ioctl\n"\
-	 "   cmpl $114, %eax\n"\
-	 "   je .linux_wait4\n"\
-	 "   cmpl $77, %eax\n"\
-	 "   je .linux_getrusage\n"\
-	 "   cmpl $24, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $47, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $49, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $50, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $199, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $200, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $201, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   cmpl $202, %eax\n"\
-	 "   je .linux_getuid\n"\
-	 "   pushl %eax\n"\
-	 "   call _linux_syscall_NOTIMPLEMENTED\n"\
-	 "   addl $4, %esp\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_exit:\n"\
-	 "   call _linux_syscall_exit\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_exit_thread:\n"\
-	 "   call _linux_syscall_exit_thread\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_clone:\n"\
-	 "   call _linux_syscall_clone\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_futex:\n"\
-	 "   call _linux_syscall_futex\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_futex_time64:\n"\
-	 "   call _linux_syscall_futex_time64\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_gettid:\n"\
-	 "   call _linux_syscall_gettid\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_sched_yield:\n"\
-	 "   call _linux_syscall_sched_yield\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_fork:\n"\
-	 "   call _linux_syscall_fork\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_read:\n"\
-	 "   call _linux_syscall_read\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_write:\n"\
-	 "   call _linux_syscall_write\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_open:\n"\
-	 "   call _linux_syscall_open\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_close:\n"\
-	 "   call _linux_syscall_close\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getpid:\n"\
-	 "   call _linux_syscall_getpid\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_pause:\n"\
-	 "   call _linux_syscall_pause\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_times:\n"\
-	 "   call _linux_syscall_times\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getppid:\n"\
-	 "   call _linux_syscall_getppid\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mmap:\n"\
-	 "   call _linux_syscall_old_mmap\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_munmap:\n"\
-	 "   call _linux_syscall_munmap\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_llseek:\n"\
-	 "   call _linux_syscall_llseek\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mmap2:\n"\
-	 "   pushl %esp\n"\
-	 "   call _linux_syscall_mmap\n"\
-	 "   addl $4, %esp\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_set_thread_area:\n"\
-	 "   call _linux_syscall_set_thread_area\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mprotect:\n"\
-	 "   call _linux_syscall_mprotect\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_writev:\n"\
-	 "   call _linux_syscall_writev\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_set_tid_address:\n"\
-	 "   call _linux_syscall_set_tid_address\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_time:\n"\
-	 "   call _linux_syscall_time\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_gettimeofday:\n"\
-	 "   call _linux_syscall_gettimeofday\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_nanosleep:\n"\
-	 "   call _linux_syscall_nanosleep\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_clock_gettime:\n"\
-	 "   call _linux_syscall_clock_gettime\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_clock_nanosleep:\n"\
-	 "   call _linux_syscall_clock_nanosleep\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_clock_gettime64:\n"\
-	 "   call _linux_syscall_clock_gettime64\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_clock_nanosleep64:\n"\
-	 "   call _linux_syscall_clock_nanosleep64\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_kill:\n"\
-	 "   call _linux_syscall_kill\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_tkill:\n"\
-	 "   call _linux_syscall_kill\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_tgkill:\n"\
-	 "   call _linux_syscall_tgkill\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_nosignals:\n"\
-	 "   call _linux_syscall_nosignals\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_uname:\n"\
-	 "   call _linux_syscall_uname\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_mremap:\n"\
-	 "   call _linux_syscall_mremap\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_lseek:\n"\
-	 "   call _linux_syscall_lseek\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_stat64:\n"\
-	 "   call _linux_syscall_stat64\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_fstat64:\n"\
-	 "   call _linux_syscall_fstat64\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_ioctl:\n"\
-	 "   call _linux_syscall_ioctl\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getrandom:\n"\
-	 "   call _linux_syscall_getrandom\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_waitpid:\n"\
-	 "   call _linux_syscall_waitpid\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_wait4:\n"\
-	 "   call _linux_syscall_wait4\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getrusage:\n"\
-	 "   call _linux_syscall_getrusage\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".linux_getuid:\n"\
-	 "   call _linux_syscall_getuid\n"\
-	 "   jmp .exit_linux_syscall\n"\
-	 ".exit_linux_syscall:\n"\
-	 "   popl %ebx\n"\
-	 "   popl %ecx\n"\
-	 "   popl %edx\n"\
-	 "   popl %esi\n"\
-	 "   popl %edi\n"\
-	 "   popl %ebp\n"\
-	 "   iret\n"\
-	 ".popsection\n");
+/* Linux system calls: the entry, by i386 number, is in arch/i386/entry.c */
+
 
 
 /* writev (146): musl's stdio writes through it */
@@ -466,6 +190,19 @@ int _linux_syscall_clock_nanosleep64(uint32_t clock, int flags,
 		   (uint32_t)req->tv_nsec);
 }
 
+/* sched_getaffinity (i386 242, x86-64 204, AArch64 123): every thread may
+   run on every processor. What musl's sysconf(_SC_NPROCESSORS_ONLN) (nproc)
+   and OCaml's Domain.recommended_domain_count count: the processors. The
+   mask's size, a long's, as Linux's with at most 32 or 64 processors. */
+int _linux_syscall_sched_getaffinity(int pid, uint32_t len, uint8_t * mask) {
+  uint32_t i, n = sizeof(long);
+  if (len < n) return -22; /* EINVAL */
+  USER(mask, n);
+  for (i = 0; i < n; i++) mask[i] = 0;
+  for (i = 0; i < ncpus && i < 8 * n; i++) mask[i / 8] |= 1 << (i % 8);
+  return n;
+}
+
 /* kill (37), tkill (238), tgkill (270). No signal delivery yet: a signal a
    process sends to itself (what abort() and raise() do) terminates it, as
    the default action of a fatal signal would; signal 0 only checks that
@@ -504,7 +241,7 @@ int _linux_syscall_nosignals() {
 struct new_utsname { char f[6][65]; };
 int _linux_syscall_uname(struct new_utsname * u) {
   static const char * fields[6] =
-    { "MyNOS", "mynos", MYNOS_VERSION, "#1", "i386", "" };
+    { "MyNOS", "mynos", MYNOS_VERSION, "#1", ARCH_MACHINE, "" };
   int i, j;
   USER(u, sizeof *u);
   for (i = 0; i < 6; i++) {
@@ -526,33 +263,6 @@ int _linux_syscall_mprotect(void * addr, size_t len, int prot) {
   return 0;
 }
 
-
-/* Thread-local storage: a single GDT slot (GDT_TLS_INDEX) shared by all
-   threads, rewritten from the incoming thread's tss on every switch. */
-void tls_load(void * t) {
-  tss_t * thread = (tss_t *)t;
-  if (thread->tls_limit == 0 && thread->tls_base == 0)
-    gdt_set_entry(GDT_TLS_INDEX, 0, 0xFFFFF,
-		  D_DATA + D_WRITE + D_BIG + D_BIG_LIM + D_DPL3);
-  else
-    gdt_set_entry(GDT_TLS_INDEX, thread->tls_base, thread->tls_limit,
-		  D_DATA + D_WRITE + D_BIG + D_DPL3 +
-		  (thread->tls_pages ? D_BIG_LIM : 0));
-}
-
-int _linux_syscall_set_thread_area(struct user_desc * u_info) {
-  USER(u_info, sizeof *u_info);
-  if (u_info->entry_number != (uint32_t)-1 &&
-      u_info->entry_number != GDT_TLS_INDEX)
-    return -22; /* EINVAL */
-
-  currThread->tls_base = u_info->base_addr;
-  currThread->tls_limit = u_info->limit & 0xFFFFF;
-  currThread->tls_pages = (u_info->flags >> 4) & 1;
-  u_info->entry_number = GDT_TLS_INDEX;
-  tls_load(currThread);
-  return 0;
-}
 
 /* unknown Linux system call: fail with -ENOSYS, as Linux does, so that
    libcs and runtimes can fall back. Report each number once. */
@@ -806,13 +516,13 @@ int _linux_syscall_munmap(void *start, size_t length) {
   print_long((long32_t)length);
   print_char('\n');
 #endif
-  if (length == 0 || (uint32_t)start < USER_AREA_START ||
-      (uint32_t)start + length < (uint32_t)start ||
-      (uint32_t)start + length > USER_AREA_END)
+  if (length == 0 || (vaddr_t)start < USER_AREA_START ||
+      (vaddr_t)start + length < (vaddr_t)start ||
+      (vaddr_t)start + length > USER_AREA_END)
     return -22;
   npages = (length - 1) / PAGE_SIZE + 1;
   /* the RAM disk is every process's: not to be unmapped (mynos-q5b) */
-  if (__OS_touchesRamdisk((uint32_t)start, npages * PAGE_SIZE))
+  if (__OS_touchesRamdisk((vaddr_t)start, npages * PAGE_SIZE))
     return -22;
   if (__OS_releasePages(start, npages, 1, 1) == NULL)
     return -1;
@@ -860,136 +570,21 @@ void * _linux_syscall_mmap(struct mmap_args * args) {
   return ret;
 }
 
-/* it returns:
-   1: on success
-   0: error
-   something else: address for the PD image
-*/
-static uint32_t copy_page_table(uint32_t ptp, uint32_t * ptc) {
-  uint32_t i;
-  uint32_t * pte, flags;
-  uint32_t * pf;
-
-  /* copy the page table entries */
-  for (i = 0; i <= LAST_PDPT_INDEX; i++) {
-    if ((ptp == (LAST_PDPT_INDEX - 1)) && (i == LAST_PDPT_INDEX)) return 1; // this is the pd image
-    pte = (uint32_t*)__GET_PAGE_TABLE_ENTRY(ptp, i);
-    if (*pte & (PF_PRESENT | PF_LOGICAL_PRESENT)) {   // this PF is allocated
-      flags = *pte & 0xFFF;
-      if (*pte & PF_PRESENT) {  // the page is really allocated
-
-	/* if the page is a superuser page then copy it (in 386 arch
-	   ro check is not done in superuser mode, so cow cannot work) */
-	if (!(*pte & PF_USER)) {
-	  if ((pf = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return -1;
-	  ptc[i] = LINEAR_TO_PHYSICAL_ADDRESS(pf) | flags;
-	  
-	  /* copy the page frame */
-	  kmemcpy((void*)pf, (void*)__MEM_LINEAR_ADDRESS(ptp, i, 0), 
-		  PAGE_SIZE);
-	  /* drop the kernel alias: the frame is the child's alone */
-	  __OS_releasePages(pf, 1, 0, 0);
-	} else {   // ok, it's a user page
-	  /* the page is set as cow only if: it's not shared, it's not RO,
-	     it's not already cow */
-	  if (!(*pte & PF_SHARED) && (*pte & PF_READWRITE) && !(*pte & PF_COW)) {
-	    *pte |= PF_COW;
-	    *pte = *pte & ~PF_READWRITE;  // to have the fault on write!
-	    INVALIDATE_THE_CACHE(__MEM_LINEAR_ADDRESS(ptp, i, 0));
-	  }
-	  /* anyway copy the pte...*/
-	  ptc[i] = *pte;
-	  /* ... and increment the page references counter */
-	  pmem_set((*pte)>>12);
-	}
-      } else  // logical allocated
-	ptc[i] = flags;
-    } else if (IS_PAGER_ENTRY(*pte))
-      ptc[i] = *pte;   /* the external pager's: the child asks it too */
-    else
-      ptc[i] = 0;
-  }
-  return 1;
-}
-
 /* the child's only thread: a copy of the calling one */
 static tss_t * copyThread(process_descriptor_t * ddest,
-			  uint32_t * pdc, pid_t pid);
-
-/* a fork that ran out of memory: the child's address space built so far
-   is freed (its page tables, the pages they took or referenced, the
-   directory and its mirror); the parent's pages left copy-on-write become
-   writable again at their next write, as their only user's */
-static int forkFailed(uint32_t * pdc, uint32_t * lastPT, uint32_t * ptc) {
-  uint32_t pdFrame = LINEAR_TO_PHYSICAL_ADDRESS(pdc) >> 12;
-  uint32_t mirrorFrame = LINEAR_TO_PHYSICAL_ADDRESS(lastPT) >> 12;
-  if (ptc) __OS_releasePages(ptc, 1, 0, 0);
-  __OS_releasePages(lastPT, 1, 0, 0);
-  __OS_releasePages(pdc, 1, 0, 0);
-  __OS_freeSpaceFrames(pdFrame, mirrorFrame);
-  return -12;                                   /* -ENOMEM */
-}
+			  paddr_t pdPhys, pid_t pid);
 
 int _linux_syscall_fork() {
-  uint32_t i;
-  uint32_t * pde, flags;
-  uint32_t * pdc, *ptc, *prevPtc = NULL;
-  uint32_t *lastPT;
+  paddr_t pdPhys, mirrorPhys;
   pid_t new_pid;
   int ret = 0;
   tss_t * mirror;  // this is the new process thread corrisponding to current
 
   /* the pid first: nothing to undo if there is none */
   if ((new_pid = allocPid()) < 0) return -11;   /* -EAGAIN */
-  if ((pdc = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return -12;
-  if ((lastPT = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) {
-    __OS_releasePages(pdc, 1, 1, 0);
-    return -12;                                 /* -ENOMEM */
-  }
-  kbzero(pdc, PAGE_SIZE);   /* a failure frees what the entries name */
-
-  pdc[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(lastPT) | 
-    PF_USER | PF_READWRITE | PF_PRESENT;
-
-  /* copy the shared kernel space */
-  for (i = 0; i <= _asm_last_kernel_page_dir_entry_used; i++)
-    pdc[i] = *((uint32_t*)__GET_PAGE_DIR_ENTRY(i));
-
-  /* copy the page dir entries, but not the last one (image for PTs...) */
-  for (i = _asm_last_kernel_page_dir_entry_used + 1; i < LAST_PDPT_INDEX; i++) {
-    pde = (uint32_t*)__GET_PAGE_DIR_ENTRY(i);
-    /* this if should never be PF_LOGICAL_PRESENT because we don't allocate
-       a page table logically */
-    if (*pde & (PF_PRESENT | PF_LOGICAL_PRESENT)) {   // this PT is allocated
-      flags = *pde & 0xFFF;
-      if (*pde & PF_PRESENT) {
-	if ((ptc = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) {
-	  if (prevPtc) __OS_releasePages(prevPtc, 1, 0, 0);
-	  return forkFailed(pdc, lastPT, NULL);
-	}
-	kbzero(ptc, PAGE_SIZE);
-	pdc[i] = LINEAR_TO_PHYSICAL_ADDRESS(ptc) | flags;
-	
-	/* copy the page table */
-	if (copy_page_table(i, ptc) == -1) {
-	  if (prevPtc) __OS_releasePages(prevPtc, 1, 0, 0);
-	  return forkFailed(pdc, lastPT, ptc);
-	}
-
-	/* the kernel aliases of the child's structures are dropped once
-	   they are built: the last page table still has to be written */
-	if (prevPtc) __OS_releasePages(prevPtc, 1, 0, 0);
-	prevPtc = ptc;
-      } else
-	pdc[i] = flags;
-    } else
-      pdc[i] = 0;
-  }
-
-  /* set the PD pointer: now ptc is the last but one PT */
-  ptc[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(pdc) | PF_READWRITE | PF_PRESENT;
-  kmemcpy((void*)lastPT, (void*)pdc, PAGE_SIZE);
-  __OS_releasePages(ptc, 1, 0, 0);
+  /* the child's address space: the parent's, copy-on-write (the
+     architecture's: arch/ARCH/space.c) */
+  if ((ret = arch_space_fork(&pdPhys, &mirrorPhys)) < 0) return ret;
 
   numProcesses++;
   numThreads++;
@@ -1012,7 +607,7 @@ int _linux_syscall_fork() {
 
   /* the child has one thread, a copy of the caller (POSIX: the other
      threads are not in the child) */
-  mirror = copyThread(processTable[PSLOT(new_pid)], pdc, new_pid);
+  mirror = copyThread(processTable[PSLOT(new_pid)], pdPhys, new_pid);
   processTable[PSLOT(new_pid)]->numThreads = 1;
   readyQueueInsert(mirror);
 
@@ -1033,38 +628,16 @@ int _linux_syscall_fork() {
   processTable[PSLOT(new_pid)]->memFreed = 0;
   processTable[PSLOT(new_pid)]->nextZombie = NULL;
 
-  processTable[PSLOT(new_pid)]->ptsMirror = (void*)LINEAR_TO_PHYSICAL_ADDRESS(lastPT);
-  __OS_releasePages(lastPT, 1, 0, 0);
-  __OS_releasePages(pdc, 1, 0, 0);
+  processTable[PSLOT(new_pid)]->ptsMirror = (void*)mirrorPhys;
   
   /* copy the registers, except eip and esp */
-  asm volatile("movl %%eax, %0":"=m"(mirror->eax));
-  asm volatile("movl %%ebx, %0":"=m"(mirror->ebx));
-  asm volatile("movl %%ecx, %0":"=m"(mirror->ecx));
-  asm volatile("movl %%edx, %0":"=m"(mirror->edx));
-  asm volatile("movl %%esi, %0":"=m"(mirror->esi));
-  asm volatile("movl %%edi, %0":"=m"(mirror->edi));
-  asm volatile("movl %%ebp, %0":"=m"(mirror->ebp));
-
-  asm volatile("movw %%cs, %0":"=m"(mirror->cs));
-  asm volatile("movw %%ds, %0":"=m"(mirror->ds));
-  asm volatile("movw %%es, %0":"=m"(mirror->es));
-  asm volatile("movw %%fs, %0":"=m"(mirror->fs));
-  asm volatile("movw %%gs, %0":"=m"(mirror->gs));
-  asm volatile("movw %%ss, %0":"=m"(mirror->ss));
+  ARCH_FORK_SAVE_REGISTERS(mirror);
 
   ret = new_pid;
   mirror->justForked = 1;
   
   /* copy eip and esp and call the scheduler */
-  mirror->esp0 = currThread->esp0;
-  asm volatile (
-		"movl $1f, %0\n\t"\
-		"movl %%esp, %1\n\t"\
-		"call sched\n\t"\
-		"1:\t"\
-		:"=m"(mirror->eip),\
-		"=m"(mirror->esp):);
+  ARCH_FORK_SWITCH(mirror);
 
   /* this process was just forked, restore some register */
   if (currThread->justForked) {
@@ -1072,11 +645,7 @@ int _linux_syscall_fork() {
     /* the child did not come back through switchTo's segment pops: %gs
        still caches the previous thread's descriptor. Reload it, so that its
        TLS (set_thread_area, copied from the parent) is in effect. */
-    if (currThread->tls_base || currThread->tls_limit)
-      asm volatile("movw %w0, %%gs" :: "r"((GDT_TLS_INDEX << 3) | 3));
-    else
-      asm volatile("movw %w0, %%gs" :: "r"(GDT_USER_DATA_SEL + 3));
-    asm volatile("movl %0, %%ebp"::"m"(currThread->ebp));
+    ARCH_FORK_CHILD_RESUME(currThread);
   }
 
   // back from a task switch...
@@ -1084,7 +653,7 @@ int _linux_syscall_fork() {
 }
 
 static tss_t * copyThread(process_descriptor_t * ddest,
-			  uint32_t * pdc, pid_t pid) {
+			  paddr_t pdPhys, pid_t pid) {
   tss_t * dest;
 
   /* the child goes on with the parent's floating-point state */
@@ -1092,7 +661,7 @@ static tss_t * copyThread(process_descriptor_t * ddest,
 
   dest = ddest->tss = (tss_t*)kmalloc(sizeof(tss_t));
   kmemcpy((void*)dest, (void*)currThread, sizeof(tss_t));
-  dest->pgdir = (uint32_t**)LINEAR_TO_PHYSICAL_ADDRESS(pdc);
+  THREAD_SET_SPACE(dest, pdPhys);
   dest->privSem = __OS_sem_allocateSemaphore(0);
   dest->semHeld = 0;
   dest->tid = pid;          /* the child's first thread: its pid */

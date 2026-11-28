@@ -13,11 +13,10 @@
 
 #include "global.h"
 #include "dynalloc.h"
+#include "mem.h"
 #include "kutils.h"
 #include "video.h"
 
-extern void * __OS_askPages(unsigned int npages, int alloc_now,
-			    uint32_t flags);
 extern void * __OS_releasePages(void *pageaddr, unsigned int npages,
 				int free, int check);
 
@@ -86,9 +85,9 @@ static void report(const char * what, void * ptr, void * caller)
   printk("kernel heap: ");
   printk((char *)what);
   printk(" ");
-  print_ulong_hex((uint32_t)ptr);
+  print_ulong_hex((unsigned long)ptr);
   printk(" (caller ");
-  print_ulong_hex((uint32_t)caller);
+  print_ulong_hex((unsigned long)caller);
   printk(")\n");
   kernel_on_screen = on_screen;
 }

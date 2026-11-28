@@ -12,7 +12,23 @@
 #
 # Environment:
 #   KERNEL_ONLY  if set and no module is given, boot the bare kernel
-#   KERNEL   kernel image (default: mynos-core/kernel/kernel.elf)
+#   ARCH     i386 (default), x86_64 or aarch64 (QEMU, processor, kernel);
+#            x86_64 runs in build/x86_64/tree, its build
+#            (tools/build-x86_64.sh), aarch64 in build/aarch64/tree
+#            (tools/build-aarch64.sh) on QEMU's virt machine: the modules
+#            in one archive (tools/mkmodules.py), virtio devices only
+#            (disk, network card, keyboard, tablet, GPU), one
+#            UART (a caller's two -serial: the second, COM2's, is kept),
+#            RAM 128 MB to 1 GB; the host's qemu-system-aarch64, or the
+#            dev-aarch64 container's (no window from there)
+#   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
+#            or raspi4b, its Pi 4 (the same kernel8.img; 2 GB, the kernel
+#            uses 1; no PCIe in QEMU's model, so no USB, no Ethernet)
+#            (btq.7: build/aarch64/kernel8.img, the archive at 64 MB, its
+#            1 GB, its four processors; DISK its SD card; no network,
+#            keyboard or mouse yet)
+#   KERNEL   kernel image (default: mynos-core/kernel/kernel.elf; for
+#            x86_64 build/x86_64/kernel.elf)
 #   MEM      RAM in MB (default 32)
 #   CPU      QEMU's processor (default qemu32 with RDRAND and RDSEED, which
 #            seed the kernel's random numbers)
@@ -22,6 +38,9 @@
 #   HTTP     with NET, a host port forwarded to MyNOS's port 80 (httpd)
 #   UDP      with NET, a UDP port of the host forwarded to the same port of
 #            MyNOS, from any address (GavML's network game: UDP=7145)
+#   VIRTIO   if set, DISK and NET are virtio devices (virtio-blk-pci,
+#            virtio-net-pci: vblkd and netd's virtio driver) instead of
+#            an IDE disk and an NE2000 (doc/decisions/virtio.md)
 #   KVM      if set, the host's processor runs MyNOS's (KVM: /dev/kvm),
 #            far faster than emulating it; run-demo.sh sets it if it can
 #   SOUND    a Sound Blaster 16 (soundd), heard through this audio backend
@@ -29,12 +48,38 @@
 #            record it; run-demo.sh picks one
 #   VERBOSE  if set, kernel messages stay on screen after boot (they always
 #            go to the second serial port)
+#   USB      if set, an xHCI controller (qemu-xhci) with a USB keyboard
+#            behind a USB hub (as a Pi 400's) and a USB mouse (usbd); on
+#            aarch64's virt instead of the virtio keyboard and tablet
+#   POINTER  aarch64: tablet (the default: absolute, no grab in a window)
+#            or mouse (relative, as the PC's PS/2 mouse: QEMU's monitor's
+#            mouse_move, which the graphical tests use)
 #   SHOT     if set, run headless, save a PNG of the screen to $SHOT after
 #            $WAIT seconds (default 3), then stop QEMU
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-kernel=${KERNEL:-$root/mynos-core/kernel/kernel.elf}
+# x86_64 is built apart, in build/x86_64/tree (tools/build-x86_64.sh), with
+# its own programs, RAM disk and disk: from the sources, run there
+if [ "${ARCH:-i386}" = x86_64 ] && [ -d "$root/build/x86_64/tree/tools" ]; then
+    cd "$root/build/x86_64/tree" && exec tools/run-qemu.sh "$@"
+fi
+if [ "${ARCH:-i386}" = aarch64 ] && [ -d "$root/build/aarch64/tree/tools" ]; then
+    cd "$root/build/aarch64/tree" && exec tools/run-qemu.sh "$@"
+fi
+# the architecture: i386 (the default) or x86_64, whose kernel
+# tools/build-x86_64.sh makes in build/x86_64
+case ${ARCH:-i386} in
+    x86_64) qemu=qemu-system-x86_64 cpu=qemu64,+rdrand,+rdseed smp=${SMP:-4}   # four processors (mynos-btq.5)
+            kernel=${KERNEL:-$root/build/x86_64/kernel.elf} ;;
+    aarch64) qemu=qemu-system-aarch64 cpu=cortex-a72 smp=${SMP:-4}  # four processors, as x86-64
+            kernel=${KERNEL:-$root/build/aarch64/kernel.elf}
+            if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then   # its own processors
+                cpu= smp= kernel=${KERNEL:-$root/build/aarch64/kernel8.img}
+            fi ;;
+    *)      qemu=qemu-system-i386 cpu=qemu32,+rdrand,+rdseed smp=      # one processor
+            kernel=${KERNEL:-$root/mynos-core/kernel/kernel.elf} ;;
+esac
 
 modules=
 while [ $# -gt 0 ] && [ "$1" != "--" ]; do
@@ -57,21 +102,114 @@ case ${SOUND:-} in
     *) audio="-audiodev $SOUND,id=snd -device sb16,audiodev=snd" ;;
 esac
 
+# AArch64 (QEMU virt, doc/decisions/aarch64.md): virtio devices only, no
+# sound card, no KVM (the host is a PC); one UART, COM2's part: of a
+# caller's two -serial (COM1's, COM2's) the second is kept. A caller's
+# PC options go (-machine, -vga: the machine is virt), and the devices
+# virt always has here (keyboard, tablet, GPU) are not added twice
+if [ "${ARCH:-i386}" = aarch64 ]; then
+    VIRTIO=1 audio= KVM= rom=,romfile=     # (no network boot ROM: no firmware)
+    case ${MACHINE:-virt} in raspi*) NET= ;; esac   # (a Pi's network: not yet)
+    n=0
+    for a; do [ "$a" = -serial ] && n=$((n + 1)); done
+    drop=$((n >= 2)) skip= prev=
+    for a; do
+        shift
+        if [ -n "$skip" ]; then skip= prev=; continue; fi
+        case $prev$a in
+            -serial) if [ "$drop" = 1 ]; then drop=0 skip=1; continue; fi ;;
+            -machine|-vga) skip=1; continue ;;
+            -device) prev=-device; continue ;;
+            -devicevirtio-keyboard-pci|-devicevirtio-gpu-pci|-devicevirtio-${POINTER:-tablet}-pci)
+                prev=; continue ;;
+            -device*) set -- "$@" -device ;;
+        esac
+        prev=
+        set -- "$@" "$a"
+    done
+fi
+
+# the disk and the network card: virtio devices, or the PC's IDE and NE2000;
+# a Raspberry Pi's disk is its SD card (sdhcid; QEMU wants its size a
+# power of 2)
+if [ "${ARCH:-i386}" = aarch64 ] && case ${MACHINE:-virt} in raspi*) true ;; *) false ;; esac; then
+    disk_if=sd disk_dev=
+elif [ -n "${VIRTIO:-}" ]; then
+    disk_if=none,id=vd disk_dev="-device virtio-blk-pci,drive=vd"
+    net_dev=virtio-net-pci,netdev=n0${rom:-}
+else
+    disk_if=ide,index=0 disk_dev=
+    net_dev=ne2k_isa,netdev=n0,iobase=0x300,irq=9
+fi
+
+# how the kernel and its modules are loaded: multiboot (-kernel, -initrd,
+# -append), or on AArch64 the kernel's ELF image and one archive of the
+# modules that QEMU puts at 64 MB into RAM (tools/mkmodules.py: the
+# kernel's command line in it); RAM from 128 MB (the archive's place) to
+# 1 GB (the kernel's physical numbering, choice 3)
 # shellcheck disable=SC2086
-set -- -kernel "$kernel" ${modules:+-initrd "$modules"} -m "${MEM:-32}" \
-    -cpu "${CPU:-qemu32,+rdrand,+rdseed}" \
-    ${VERBOSE:+-append verbose} ${KVM:+-accel kvm} \
-    ${DISK:+-drive file=$DISK,format=raw,if=ide,index=0} \
+set -- ${cpu:+-cpu "${CPU:-$cpu}"} \
+    ${KVM:+-accel kvm} ${smp:+-smp $smp} \
+    ${DISK:+-drive file=$DISK,format=raw,if=$disk_if} ${DISK:+$disk_dev} \
     ${NET:+-netdev user,id=n0${HTTP:+,hostfwd=tcp:127.0.0.1:$HTTP-:80}${UDP:+,hostfwd=udp::$UDP-:$UDP}} \
-    ${NET:+-device ne2k_isa,netdev=n0,iobase=0x300,irq=9} $audio "$@"
+    ${NET:+-device $net_dev} $audio \
+    ${USB:+-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1} \
+    ${USB:+-device usb-kbd,bus=xhci.0,port=1.1 -device usb-mouse,bus=xhci.0,port=2} "$@"
+mem=${MEM:-32} archive=
+if [ "${ARCH:-i386}" = aarch64 ]; then
+    [ "$mem" -lt 128 ] && mem=128
+    [ "$mem" -gt 1024 ] && mem=1024
+    mkdir -p "$root/tmp"
+    archive=$(mktemp "$root/tmp/modules-XXXXXX")
+    old_ifs=$IFS; IFS=,
+    # shellcheck disable=SC2086
+    python3 "$root/tools/mkmodules.py" ${VERBOSE:+-c verbose} "$archive" $modules
+    IFS=$old_ifs
+    # (virt's own network card, without NET, would want a boot ROM)
+    nonic=; [ -z "${NET:-}" ] && nonic="-nic none"
+    if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then
+        # (its RAM at 0: the archive at 64 MB, where kernel8.img looks)
+        pimem=1G; [ "$MACHINE" = raspi4b ] && pimem=2G
+        set -- -M "$MACHINE" -kernel "$kernel" -m $pimem \
+            -device "loader,file=$archive,addr=0x04000000,force-raw=on" "$@"
+    else
+    # shellcheck disable=SC2086
+    input="-device virtio-keyboard-pci -device virtio-${POINTER:-tablet}-pci"
+    [ -n "${USB:-}" ] && input=
+    # shellcheck disable=SC2086
+    set -- -M virt -kernel "$kernel" -m "$mem" $nonic \
+        -device "loader,file=$archive,addr=0x44000000,force-raw=on" \
+        $input -device virtio-gpu-pci "$@"
+    fi
+else
+    set -- -kernel "$kernel" ${modules:+-initrd "$modules"} -m "$mem" \
+        ${VERBOSE:+-append verbose} "$@"
+fi
+
+# QEMU: the host's, or (qemu-system-aarch64, which a PC may not have) the
+# dev-aarch64 container's, with this tree, /tmp and the disk's folder at
+# their own paths, the host's network (HTTP's forwarding), no window
+run=$qemu
+if ! command -v "$qemu" >/dev/null 2>&1 && [ "${ARCH:-i386}" = aarch64 ]; then
+    tty=; [ -t 0 ] && tty=-it
+    disk_dir=; [ -n "${DISK:-}" ] && disk_dir=$(cd "$(dirname "$DISK")" && pwd)
+    case $disk_dir in "$root"|"$root"/*|/tmp|/tmp/*) disk_dir= ;; esac
+    run="podman run --rm $tty --platform linux/amd64 --network host -v $root:$root:Z -v /tmp:/tmp ${disk_dir:+-v $disk_dir:$disk_dir} -w $root mynos-dev-aarch64 $qemu"
+    case " $* " in *" -display "*|*" -nographic "*) ;; *) [ -n "${SHOT:-}" ] || set -- "$@" -display none ;; esac
+fi
 
 if [ -z "${SHOT:-}" ]; then
-    exec qemu-system-i386 "$@"
+    if [ -z "$archive" ]; then exec $run "$@"; fi
+    trap 'rm -f "$archive"' EXIT
+    trap 'exit 143' TERM INT
+    status=0
+    $run "$@" || status=$?
+    exit $status
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-qemu-system-i386 "$@" -display none \
+trap 'rm -rf "$tmp" ${archive:+"$archive"}' EXIT
+$run "$@" -display none \
     -monitor "unix:$tmp/mon,server,nowait" &
 pid=$!
 sleep "${WAIT:-3}"

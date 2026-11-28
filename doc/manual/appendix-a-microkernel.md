@@ -47,7 +47,7 @@ MyNOS is a **multiboot** kernel: GRUB (or QEMU's `-kernel`) loads
 line (`module /registry` in GRUB, `-initrd "path args"` in QEMU) becomes
 its `argv`.
 
-`kernel/start.asm` turns paging on and calls `mynos_main` in
+`kernel/arch/i386/start.asm` turns paging on and calls `mynos_main` in
 `kernel/main.c`, which then:
 
 1. copies what it needs of GRUB's information (the kernel's command line,
@@ -94,7 +94,7 @@ not used when booting with GRUB, and does not assemble with today's
 
 ## A.3 The processor's tables
 
-**The GDT** (`kernel/gdt.c`) is small, because MyNOS uses a flat memory
+**The GDT** (`kernel/arch/i386/gdt.c`) is small, because MyNOS uses a flat memory
 model: every segment spans the whole 4 GB, and protection comes from
 paging (appendix B). Until `init_memory` the kernel runs on the boot
 loader's GDT and selectors; `_init_gdt` then loads MyNOS's own and
@@ -112,7 +112,7 @@ not reloaded, and only QEMU's numbers worked.
 | entry 5 | the running thread's TLS segment (Linux threads), rewritten at every context switch |
 | | the one hardware TSS |
 
-**The IDT** (`kernel/idt.c`) has 256 gates:
+**The IDT** (`kernel/arch/i386/idt.c`) has 256 gates:
 
 | Vector | Handler |
 |---|---|
@@ -148,13 +148,13 @@ another pid, so a stale pid can never reach the wrong process
 (`doc/decisions/identity-and-permissions.md`). Ports and channels carry
 generations in the same way.
 
-**A thread** is a `tss_t` (`kernel/tss.h`): the saved registers, a
+**A thread** is a `tss_t` (`kernel/arch/i386/tss.h`): the saved registers, a
 kernel stack (four pages), a private semaphore on which it waits, its
 time to wake if it sleeps, its TLS segment, and links to the next thread
 of its process and to the queue it is in. The name is historical: in
 2002 every thread had a hardware task segment, and the processor switched
 between them. Today there is **one hardware TSS**, and the context switch
-is done in software (`kernel/softtaskswitch.c`):
+is done in software (`kernel/arch/i386/softtaskswitch.c`):
 
 ```
   switchTo(old, new):
@@ -196,8 +196,18 @@ thread ids (`gettid`'s: the pid for a process's first thread, from
   TLS (`set_thread_area`), and the `futex` calls on which the C library builds its
   mutexes and condition variables.
 
-All threads share **one processor**: MyNOS does not run on several CPUs
-yet (mynos-awn).
+On the i386, all threads share **one processor**. On x86-64, MyNOS runs
+on **several processors** (four by default, up to eight;
+doc/decisions/smp.md): the boot processor finds the others in ACPI's
+MADT table and starts them; each has its own current thread, kernel
+stack (in its TSS), idle thread and local APIC timer. The kernel itself
+stays one at a time: a **big kernel lock** is taken at every way in (a
+call, an interrupt, an exception) and left at the way out, so processes
+run in parallel and the kernel's code is the same as on one processor.
+Processors tell each other by inter-processor interrupts: a thread made
+ready wakes an idle processor, and a change to a page's mapping is told
+to the processors that may hold it in their TLB (a *shootdown*).
+Devices' interrupts stay on processor 0.
 
 ## A.5 The scheduler
 
@@ -255,11 +265,19 @@ to its device. Lines 0 (the timer) and 2 (the cascade between the two
 controllers) are the kernel's; a line nobody registered for stays masked;
 a driver's lines are freed when it ends.
 
+A PCI device's line is different: level-triggered, and shared. A driver
+registers it with `irq | MYNOS_IRQ_PCI`; up to four drivers may then hold
+the same line (two virtio devices often share one). At each interrupt
+the kernel masks the line, `V`s every holder's semaphore, and leaves it
+masked: the line stays asserted until a driver has told its device it
+saw the interrupt, and unmasked at once it would interrupt for ever. Each
+driver, once it has talked to its device, unmasks it with `enableIrq`.
+
 The `io` privilege also sets the process's IOPL to 3, so that it can use
 the `in` and `out` instructions, and lets it map physical memory
 (`mapPhysical`, call 28: the display's frame buffer). The modules that
 GRUB loads have it; `init` gives it to the `driver` lines of `init.rc`
-(consoled, ata, netd, displayd); a child gets at most its parent's.
+(consoled, ata, vblkd, netd, displayd); a child gets at most its parent's.
 `sh` and what it starts have none: an `outb` in a program ends it. A
 finer permission, port by port, is mynos-37p.
 
@@ -300,7 +318,13 @@ The native calls:
 | 36 | `faults`: the page faults resolved for a process, or for the system since boot (`ps -f`) | B.7 |
 | 37 | `pager`: the external pager's operations (register, region, next, supply, query, evict, copy) | B.14 |
 | 38 | `procstat`: a process's CPU ticks, page faults, pages in memory, threads; pid 0: the idle time and the RAM (the package `sysmonitor`) | A.5 |
+| 39 | `dmaAlloc`: RAM in one physical piece, mapped, and its physical address (`io` only) | B |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
+| 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
+| 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |
+| 104 | `piScreen`: on a Raspberry Pi, the screen: op 0 a framebuffer of w x h x 32 bits for the graphical session (its address, size and pitch), the kernel's text console no more drawn; op 1 the screen back to the console; op 2 whether there is a screen (`io` only; `mynos_piScreen`, displayd) | — |
+| 105 | `piFirmware`: on a Raspberry Pi, a property request (up to 256 bytes: its size, a code, the tags, the end tag) handed to the firmware's mailbox, its answer copied back: the board's MAC address, the GPIO expander (`io` only; `mynos_piFirmware`, netd's GENET) | — |
+| 106 | `piDevices`: on a Raspberry Pi, what its firmware's device tree has: 1 the PCIe, 2 the GENET, 4 the Wi-Fi (on the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead) (`mynos_piDevices`: sdhcid, wifid) | — |
 | 200, 201, 202 | `createThread`, `exitThread`, `selfThread` | A.4 |
 | 300 | `setTimer` | A.5 |
 | 400 | `stats`: counters for `free` and the System window | — |

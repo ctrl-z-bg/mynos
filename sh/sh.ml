@@ -11,7 +11,8 @@
    echo, cat, ls, cp, mv, rm, mkdir, rmdir, touch, export, unset, env,
    which, source (.), free, clear, help, exit; ask REQUEST (a language
    model proposes a command, run once confirmed). Other commands are searched
-   in PATH (also as NAME.byte): bytecode runs on ocamlrun; a file whose
+   in PATH (also as NAME.opt, a program compiled native by pkg optimize,
+   then NAME.byte): bytecode runs on ocamlrun; a file whose
    first line is "#!PROGRAM ARGS" runs as PROGRAM ARGS FILE, its arguments
    after. "ocaml" is the OCaml toplevel.
 
@@ -297,10 +298,11 @@ let is_command f =
 (* the file of a command, or None *)
 let which name =
   let cands =
-    if String.contains name '/' then [ name; name ^ ".byte" ]
+    if String.contains name '/' then [ name; name ^ ".opt"; name ^ ".byte" ]
     else List.concat_map (fun d ->
         let d = if d = "/" then "" else d in
-        [ d ^ "/" ^ name; d ^ "/" ^ name ^ ".byte" ]) (path_dirs ()) in
+        [ d ^ "/" ^ name; d ^ "/" ^ name ^ ".opt"; d ^ "/" ^ name ^ ".byte" ])
+        (path_dirs ()) in
   List.find_opt (if String.contains name '/' then is_file else is_command) cands
 
 (* the shell's own redirections, given to its programs unless a command
@@ -385,15 +387,16 @@ let rec run_program ?(background = false) file args c =
 let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "export"; "unset"; "env"; "which"; "source";
                  "free"; "ps"; "kill"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
-                 "ifconfig"; "ping"; "host"; "ask"; "keymap"; "version" ]
+                 "ifconfig"; "ping"; "host"; "ask"; "keymap"; "version"; "nproc" ]
 
-(* every command: built-ins, and the programs of PATH (NAME.byte as NAME,
-   and files without an extension) *)
+(* every command: built-ins, and the programs of PATH (NAME.byte and
+   NAME.opt as NAME, and files without an extension) *)
 let commands () =
   let progs = List.concat_map (fun d ->
       match Sys.readdir d with
       | names -> Array.to_list names |> List.filter_map (fun f ->
           if Filename.check_suffix f ".byte" then Some (Filename.chop_suffix f ".byte")
+          else if Filename.check_suffix f ".opt" then Some (Filename.chop_suffix f ".opt")
           else if not (String.contains f '.') && is_command (Filename.concat d f) then Some f
           else None)
       | exception Sys_error _ -> []) (path_dirs ()) in
@@ -443,7 +446,7 @@ let copy src dst =
 let help out =
   output_string out
     "MyNOS sh. Built in: cd pwd echo cat ls [-l] [-a] cp mv rm mkdir rmdir touch\n\
-     export unset env which source free ps kill clear help exit version;\n\
+     export unset env which source free nproc ps kill clear help exit version;\n\
      PROGRAM & runs it in the background ($! its pid); kill PID|SERVICE;\n\
      network: ifconfig, ping HOST [COUNT], host NAME.\n\
      Programs: edit FILE, ocamlc, kilo, hello, ocaml (the OCaml toplevel),\n\
@@ -503,7 +506,7 @@ let ask_context () =
     | exception Sys_error _ -> "" in
   String.concat "\n" [
     "You are the assistant of the command shell (sh) of MyNOS, a small \
-     microkernel operating system written in C and OCaml, running on i386. \
+     microkernel operating system written in C and OCaml, running on " ^ Mynos.machine () ^ ". \
      The user writes a request in natural language; you answer by calling \
      propose_command with ONE command line for this shell that does it. The \
      user will see the command and run it only if they agree. Do not run \
@@ -516,7 +519,7 @@ let ask_context () =
      (run one after the other), * and ? in file names, # comments. There is \
      no arithmetic, no if/for/while, no functions, no command substitution.";
     "Built in: cd pwd echo cat ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
-     export unset env which source free clear help exit true false; \
+     export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS). Programs: fetch [-i] [-o \
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
      (a language model); trace COMMAND; edit FILE and kilo FILE (editors); \
@@ -636,6 +639,9 @@ let rec builtin name args c out =
            | None -> ok := 1) args
    | ("source" | "."), f :: rest -> ok := run_file f rest
    | "version", _ -> Printf.fprintf out "MyNOS %s\n" (Mynos.version ())
+   | "nproc", [] ->
+     (* the processors (sched_getaffinity's, as Linux's nproc) *)
+     Printf.fprintf out "%d\n" (Domain.recommended_domain_count ())
    | "free", _ ->
      let p = (Mynos.stats ()).Mynos.free_pages in
      Printf.fprintf out "%d KB free\n" (p * 4)
@@ -733,7 +739,7 @@ and is_builtin = function
   | "cd" | "pwd" | "echo" | "cat" | "ls" | "cp" | "mv" | "rm" | "mkdir" | "rmdir"
   | "touch" | "export" | "unset" | "env" | "which" | "source" | "." | "free" | "ps" | "kill"
   | "clear" | "help" | "exit" | "true" | "false" | "ifconfig" | "ping" | "host"
-  | "ask" | "keymap" | "version" -> true
+  | "ask" | "keymap" | "version" | "nproc" -> true
   | _ -> false
 
 (* ---- running ---- *)

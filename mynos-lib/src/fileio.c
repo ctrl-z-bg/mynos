@@ -41,6 +41,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -69,6 +70,62 @@ const struct mynos_sock_ops * __mynos_sock_ops;
 
 /* ---- raw Linux system calls, independent of the C library ---- */
 
+#if defined(__aarch64__)
+/* AArch64: svc #0, the generic numbers (doc/decisions/aarch64.md); open
+   is openat from the current directory */
+#define NR_read 63
+#define NR_write 64
+#define NR_openat 56
+#define NR_close 57
+#define NR_fstat 80
+#define NR_lseek 62
+#define NR_ioctl 29
+#define NR_fcntl 25
+#define NR_clock_gettime 113
+static long sys4(long n, long a, long b, long c, long d)
+{
+  register long x8 __asm__("x8") = n;
+  register long x0 __asm__("x0") = a;
+  register long x1 __asm__("x1") = b;
+  register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
+  __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+  return x0;
+}
+#define NR_open (-1)
+static long sys3(long n, long a, long b, long c)
+{
+  if (n == NR_open) return sys4(NR_openat, -100, a, b, c);    /* AT_FDCWD */
+  return sys4(n, a, b, c, 0);
+}
+#elif defined(__x86_64__)
+/* x86-64: syscall, its own numbers (doc/decisions/x86-64.md) */
+#define NR_read 0
+#define NR_write 1
+#define NR_open 2
+#define NR_close 3
+#define NR_fstat 5
+#define NR_lseek 8
+#define NR_ioctl 16
+#define NR_fcntl 72
+#define NR_clock_gettime 228
+static long sys3(long n, long a, long b, long c)
+{
+  long ret;
+  __asm__ volatile ("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c)
+		    : "rcx", "r11", "memory");
+  return ret;
+}
+#else
+#define NR_read 3
+#define NR_write 4
+#define NR_open 5
+#define NR_close 6
+#define NR_fstat 197                    /* fstat64 */
+#define NR_lseek 19
+#define NR_ioctl 54
+#define NR_fcntl 221                    /* fcntl64 */
+#define NR_clock_gettime 265
 static long sys3(long n, long a, long b, long c)
 {
   long ret = n;
@@ -76,6 +133,7 @@ static long sys3(long n, long a, long b, long c)
 		    : "+a"(ret) : "b"(a), "c"(b), "d"(c) : "memory");
   return ret;
 }
+#endif
 
 static long result(long r)
 {
@@ -89,7 +147,7 @@ static long result(long r)
 static long now_ms(void)
 {
   struct { long sec, nsec; } ts;
-  sys3(265 /* clock_gettime */, 1 /* CLOCK_MONOTONIC */, (long)&ts, 0);
+  sys3(NR_clock_gettime, 1 /* CLOCK_MONOTONIC */, (long)&ts, 0);
   return ts.sec * 1000 + ts.nsec / 1000000;
 }
 
@@ -385,7 +443,7 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     }
     }
   }
-  return result(sys3(54 /* ioctl */, fd, req, (long)arg));
+  return result(sys3(NR_ioctl, fd, req, (long)arg));
 }
 
 /* ---- file services ---- */
@@ -533,7 +591,39 @@ static int resolve(const char * path, char * name)
 /* open files: service and its descriptor; used = 0 for a free slot */
 /* each open file: its service, its descriptor there, and its path, made
    absolute (for mmap: pagerd opens it again) */
-static struct { int used, service, fd; char * path; } files[FD_MAX];
+/* An open file. Unless it appends, its position is kept here (pos) as
+   well as where its service has it (spos): a seek sends nothing, and the
+   service is told the position before a read or a write only when they
+   differ (a program that seeks before every small read, as GNU ld does,
+   sent a request each time, ftell's too). Reads up to a request's most
+   (stdio's refills) go through a block of the file kept here (cache: clen bytes from
+   offset coff), refilled with one request and forgotten on a write; a
+   file opened read only, in blocks (below). What another process writes
+   into the bytes kept meanwhile is not seen until they are read again. */
+static struct {
+  int used, service, fd;
+  char * path;
+  int track;                    /* not appending: pos, spos, the cache */
+  int ro;                       /* read only: the blocks below */
+  long long pos, spos, coff;
+  int clen;
+  char * cache;
+} files[FD_MAX];
+
+/* A file opened read only is read in aligned blocks of FS_IOMAX, the
+   last BLOCKS of them kept (the least recently used goes; a file's go
+   when it closes): a reader that jumps about (GNU ld in its archives)
+   asks its service for each block once. */
+#define BLOCKS 256                      /* 4 MB at most, taken as used */
+static struct block {
+  int slot, len;                        /* slot -1: free */
+  long long idx;
+  unsigned long used;
+  char * data;
+} blocks[BLOCKS];
+static unsigned long block_clock;
+static int blocks_ready;
+static pthread_mutex_t blocks_lock = PTHREAD_MUTEX_INITIALIZER;   /* (a process's threads) */
 
 static int file_slot(int fd)
 {
@@ -846,7 +936,7 @@ int fcntl(int fd, int cmd, ...)
   va_end(ap);
   if (SOCKET(fd)) return __mynos_sock_ops->fcntl(fd, cmd, arg);
   if (cmd == F_SETFL) arg |= O_LARGEFILE;
-  return result(sys3(221 /* fcntl64 */, fd, cmd, arg));
+  return result(sys3(NR_fcntl, fd, cmd, arg));
 }
 
 /* ---- the replaced functions ---- */
@@ -868,7 +958,7 @@ int open(const char * path, int flags, ...)
   if ((s = resolve(path, name)) < 0) return -1;
   if (service(s) < 0) {
     if (s == MEMROFS)    /* no filesystem: the kernel's own file */
-      return result(sys3(5 /* open */, (long)path, flags, mode));
+      return result(sys3(NR_open, (long)path, flags, mode));
     errno = ENOENT;
     return -1;
   }
@@ -884,7 +974,7 @@ int open(const char * path, int flags, ...)
   wire_put_int(&w, f);
   if ((fd = fs_simple(s, &w, 1)) < 0) {
     if (s == MEMROFS && errno == ENOENT && !strcmp(name, KERNEL_BYTECODE))
-      return result(sys3(5, (long)path, flags, 0));
+      return result(sys3(NR_open, (long)path, flags, 0));
     return -1;
   }
   for (slot = 0; slot < FD_MAX && files[slot].used; slot++)
@@ -900,6 +990,11 @@ int open(const char * path, int flags, ...)
   files[slot].service = s;
   files[slot].fd = (int)fd;
   files[slot].path = NULL;
+  files[slot].track = !(flags & O_APPEND);
+  files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+  files[slot].pos = files[slot].spos = files[slot].coff = 0;
+  files[slot].clen = 0;
+  files[slot].cache = NULL;
   if (path[0] == '/') files[slot].path = strdup(path);
   else {
     char cwd[512];
@@ -922,10 +1017,19 @@ int close(int fd)
   slot = file_slot(fd);
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
-  if (slot < 0) return result(sys3(6 /* close */, fd, 0, 0));
+  if (slot < 0) return result(sys3(NR_close, fd, 0, 0));
   files[slot].used = 0;
   free(files[slot].path);
   files[slot].path = NULL;
+  free(files[slot].cache);
+  files[slot].cache = NULL;
+  files[slot].clen = 0;
+  if (files[slot].ro && blocks_ready) {
+    int b;
+    pthread_mutex_lock(&blocks_lock);
+    for (b = 0; b < BLOCKS; b++) if (blocks[b].slot == slot) blocks[b].slot = -1;
+    pthread_mutex_unlock(&blocks_lock);
+  }
   {
     wire_writer w;
     fs_start(&w, FS_CLOSE);
@@ -955,6 +1059,106 @@ static ssize_t fs_read(int slot, char * buf, size_t count)
   return n;
 }
 
+/* the service told the position we have, if it has another */
+static int sync_pos(int slot)
+{
+  wire_writer w;
+  long long r;
+  if (files[slot].spos == files[slot].pos) return 0;
+  fs_start(&w, FS_SEEK);
+  wire_put_int(&w, files[slot].fd);
+  wire_put_int(&w, files[slot].pos);
+  wire_put_int(&w, SEEK_SET);
+  if ((r = fs_simple(files[slot].service, &w, 1)) < 0) return -1;
+  files[slot].spos = r;
+  return 0;
+}
+
+/* block idx of a read-only file: kept, or read (NULL: an error) */
+static struct block * file_block(int slot, long long idx)
+{
+  int b, victim = -1;
+  ssize_t n;
+  if (!blocks_ready) {
+    for (b = 0; b < BLOCKS; b++) blocks[b].slot = -1;
+    blocks_ready = 1;
+  }
+  for (b = 0; b < BLOCKS; b++)
+    if (blocks[b].slot == slot && blocks[b].idx == idx) {
+      blocks[b].used = ++block_clock;
+      return &blocks[b];
+    }
+  for (b = 0; b < BLOCKS; b++) {        /* a free one, else the oldest */
+    if (blocks[b].slot < 0) { victim = b; break; }
+    if (victim < 0 || blocks[b].used < blocks[victim].used) victim = b;
+  }
+  if (!blocks[victim].data && !(blocks[victim].data = malloc(FS_IOMAX))) return NULL;
+  blocks[victim].slot = -1;
+  files[slot].pos = idx * FS_IOMAX;     /* (the caller's put back after) */
+  if (sync_pos(slot) < 0) return NULL;
+  if ((n = fs_read(slot, blocks[victim].data, FS_IOMAX)) < 0) return NULL;
+  files[slot].spos += n;
+  blocks[victim].slot = slot;
+  blocks[victim].idx = idx;
+  blocks[victim].len = n;
+  blocks[victim].used = ++block_clock;
+  return &blocks[victim];
+}
+
+/* a read-only file's read: through its blocks */
+static ssize_t blocks_read(int slot, char * buf, size_t count)
+{
+  size_t done = 0;
+  while (done < count) {
+    long long pos = files[slot].pos, idx = pos / FS_IOMAX;
+    int off = (int)(pos - idx * FS_IOMAX), n;
+    struct block * k = file_block(slot, idx);
+    files[slot].pos = pos;
+    if (!k) return done ? (ssize_t)done : -1;
+    if (off >= k->len) break;           /* the end of the file */
+    n = k->len - off < (int)(count - done) ? k->len - off : (int)(count - done);
+    memcpy(buf + done, k->data + off, n);
+    files[slot].pos += n;
+    done += n;
+  }
+  return done;
+}
+
+/* a read at our position: from the cached block, or the service's */
+static ssize_t tracked_read(int slot, char * buf, size_t count)
+{
+  size_t done = 0;
+  while (done < count) {
+    long long end = files[slot].coff + files[slot].clen;
+    ssize_t n;
+    if (files[slot].clen && files[slot].pos >= files[slot].coff && files[slot].pos < end) {
+      n = end - files[slot].pos < (long long)(count - done) ? end - files[slot].pos : (long long)(count - done);
+      memcpy(buf + done, files[slot].cache + (files[slot].pos - files[slot].coff), n);
+      files[slot].pos += n;
+      done += n;
+      continue;
+    }
+    if (sync_pos(slot) < 0) return done ? (ssize_t)done : -1;
+    if (count - done <= FS_IOMAX &&     /* (stdio's refills are FS_IOMAX) */
+        (files[slot].cache || (files[slot].cache = malloc(FS_IOMAX)))) {
+      n = fs_read(slot, files[slot].cache, FS_IOMAX);   /* the block */
+      if (n < 0) return done ? (ssize_t)done : -1;
+      files[slot].spos += n;
+      if (n == 0) break;
+      files[slot].coff = files[slot].pos;
+      files[slot].clen = n;
+      continue;
+    }
+    n = fs_read(slot, buf + done, count - done);        /* a large read */
+    if (n < 0) return done ? (ssize_t)done : -1;
+    files[slot].spos += n;
+    files[slot].pos += n;
+    if (n == 0) break;
+    done += n;
+  }
+  return done;
+}
+
 ssize_t read(int fd, void * buf, size_t count)
 {
   size_t done = 0;
@@ -966,8 +1170,16 @@ ssize_t read(int fd, void * buf, size_t count)
     return console_read(console_cache.port, buf, count);
   slot = file_slot(fd);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
-  if (slot < 0) return result(sys3(3 /* read */, fd, (long)buf, count));
+  if (slot < 0) return result(sys3(NR_read, fd, (long)buf, count));
 
+  if (files[slot].track && files[slot].ro) {
+    ssize_t r;
+    pthread_mutex_lock(&blocks_lock);
+    r = blocks_read(slot, buf, count);
+    pthread_mutex_unlock(&blocks_lock);
+    return r;
+  }
+  if (files[slot].track) return tracked_read(slot, buf, count);
   /* like a Linux regular file: all that was asked, unless the file ends */
   while (done < count) {
     ssize_t n = fs_read(slot, (char *)buf + done, count - done);
@@ -1001,13 +1213,19 @@ ssize_t write(int fd, const void * buf, size_t count)
       service_port(console_name(), &console_cache) >= 0)
     return console_write(console_cache.port, buf, count);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
-  if (slot < 0) return result(sys3(4 /* write */, fd, (long)buf, count));
+  if (slot < 0) return result(sys3(NR_write, fd, (long)buf, count));
+  if (files[slot].track) {
+    files[slot].clen = 0;               /* the cached block forgotten */
+    if (sync_pos(slot) < 0) return -1;
+  }
   while (done < count) {
     ssize_t n = fs_write(slot, (const char *)buf + done, count - done);
-    if (n < 0) return done ? (ssize_t)done : -1;
+    if (n < 0) break;
     if (n == 0) break;
     done += n;
   }
+  if (files[slot].track) files[slot].pos = files[slot].spos += done;
+  if (done == 0 && count) return -1;
   return done;
 }
 
@@ -1021,12 +1239,21 @@ off_t lseek(int fd, off_t offset, int whence)
   slot = file_slot(fd);
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
-  if (slot < 0) return result(sys3(19 /* lseek */, fd, (long)offset, whence));
+  if (slot < 0) return result(sys3(NR_lseek, fd, (long)offset, whence));
+  if (files[slot].track && (whence == SEEK_SET || whence == SEEK_CUR)) {
+    long long p = whence == SEEK_SET ? offset : files[slot].pos + offset;
+    if (p < 0) { errno = EINVAL; return -1; }
+    return files[slot].pos = p;         /* the service told before a read or a write */
+  }
   fs_start(&w, FS_SEEK);
   wire_put_int(&w, files[slot].fd);
   wire_put_int(&w, offset);
   wire_put_int(&w, whence);
-  return fs_simple(files[slot].service, &w, 1);
+  {
+    long long r = fs_simple(files[slot].service, &w, 1);
+    if (r >= 0 && files[slot].track) files[slot].pos = files[slot].spos = r;
+    return r;
+  }
 }
 
 int unlink(const char * path)
@@ -1100,8 +1327,12 @@ int fstat(int fd, struct stat * st)
     return 0;
   }
   if (slot < 0) {
+#if defined(__x86_64__) || defined(__aarch64__)
+    struct stat k;                       /* the kernel's is the libc's */
+#else
     struct kstat64 k;
-    long ret = sys3(197 /* fstat64 */, fd, (long)&k, 0);
+#endif
+    long ret = sys3(NR_fstat, fd, (long)&k, 0);
     if (ret < 0) return result(ret);
     st->st_mode = k.st_mode;
     st->st_nlink = k.st_nlink;

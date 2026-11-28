@@ -30,6 +30,8 @@ services/keyboard/keyboardd
 services/registry/registry
 services/serial/seriald
 *.cm[ioa]
+*.cmx
+*.cmxa
 *.byte
 *.dsk
 tests/abi/abi
@@ -49,6 +51,15 @@ system/displayd
 services/display/displayd
 system/soundd
 services/sound/soundd
+system/vblkd
+services/virtio/vblkd
+services/sd/sdhcid
+system/sdhcid
+services/usb/usbd
+services/wifi/wifid
+services/wifi/mbedtls/
+system/usbd
+system/wifid
 services/net/netd
 tests/net/sockets
 tests/net/netd
@@ -56,6 +67,8 @@ tests/net/ocamlrun
 tests/net/cacert.pem
 tests/storage/ocamlrun
 tests/fat/ocamlrun
+tests/storage/vblkd
+tests/fat/vblkd
 tests/libs/ocamlrun
 tests/fat/content/
 *.img

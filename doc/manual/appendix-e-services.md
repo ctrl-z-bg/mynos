@@ -125,7 +125,8 @@ lines in order:
 
 ```
 driver consoled          start tmpfs.byte         start clipboard.byte
-driver ata.byte          start fatfs.byte         driver pagerd.byte
+driver ata.byte          driver vblkd             start fatfs.byte
+driver pagerd.byte
 driver netd              driver displayd          driver soundd
 start llmd.byte          start httpd.byte         start pkg.byte boot
 respawn sh.byte
@@ -175,6 +176,7 @@ a service too: one of its domains serves **power/1** (E.17).
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
 | `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (the text copied last, for every program) |
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
+| `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
@@ -256,7 +258,8 @@ Protocol **fs/1** (E.7). The RAM disk is a GRUB module made on the host
 by `services/fs/memrofs/tool/createDisk`: the magic `.RAMDISK`, a table
 of 1,000 entries (a name of up to 63 characters, the offset of the
 contents, the size), then the contents. The kernel maps it read-only
-into every process at `0x40400000`, up to 64 MB (`RAMDISK_MAXPTS`,
+into every process at `0x40400000` (on the 64-bit kernels at
+`0x4000000000`: `MYNOS_RAMDISK`, `mynos.h`), up to 64 MB (`RAMDISK_MAXPTS`,
 `kernel/process.c`), and memrofs reads the table and the files there.
 
 The namespace is flat: `list` works on the root only, and every request
@@ -313,7 +316,7 @@ removed file stays readable through the descriptors still open on it;
 
 The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a
 `driver`), registered as `ata0`. Protocol **block/1**
-(`mynos-lib/ocaml/block.ml`; no C program speaks it):
+(`mynos-lib/ocaml/block.ml`; `vblkd`, below, speaks it in C):
 
 | Case | Request | Arguments | Reply | Safe |
 |---|---|---|---|---|
@@ -336,12 +339,21 @@ log. Without a disk, `ata` logs it and ends with code 0. Module `Block`
 also offers `read` and `write` of any length, split into requests of 32
 sectors.
 
+**vblkd** (`services/virtio/vblkd.c`, C, a `driver`) is the same service
+for a virtio disk, the disk of QEMU's `-device virtio-blk-pci` and of
+the virtual machines of a cloud, registered as `vblk0`. It finds the
+device on the PCI bus and talks to it through `libmynos`'s virtio
+transport (`mynos-lib/src/virtio.c`, virtio 1.x over PCI): one queue in
+DMA memory (B.9), one request at a time, a header, the data and a status
+byte; the device's interrupt, on a shared PCI line (A.7), wakes it.
+Without a virtio disk it logs it and ends with code 0, as `ata` does.
+
 ## E.9 fatfs: the disk's file system
 
 The FAT file system of the disk (`services/fatfs/fatfs.ml`, OCaml, no
 privilege), mounted at `/disk`. Protocol **fs/1**; it reads and writes
-sectors through `ata0`, which it waits for at start (100 attempts, 0.1 s
-apart). If none comes there is no disk: fatfs logs it and ends with
+sectors through `ata0`, or `vblk0` when there is no ATA disk, which it
+waits for at start (100 attempts, 0.1 s apart). If none comes there is no disk: fatfs logs it and ends with
 code 0, and there is no `/disk`.
 
 - *FAT16 and FAT32* as `mkfs.fat` makes them, 512-byte sectors only;
@@ -418,7 +430,10 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
 
 - *Three threads.* The keyboard thread (IRQ 1) and, when there is a
   COM2, a serial thread (IRQ 3, so that the host's terminal is a whole
-  console) translate keys and edit the line; the main thread serves
+  console) translate keys and edit the line; a fourth for a virtio
+  keyboard, whose Linux key codes become the PC's scan codes, so that
+  the same layouts and editing serve both (a machine without the PC's
+  keyboard controller, QEMU's `virt`, has only this one); the main thread serves
   requests, one at a time, but never waits for input: a `read` joins a
   queue that a reader thread (a pthread) serves in order, so a program
   reading in one thread can still change the mode, or end, from another.
@@ -454,12 +469,25 @@ changes nothing: the keys reach displayd already translated by consoled.
 Its line mode edits as consoled does, and Up and Down bring back the
 same lines, `/disk/.history`. Closing the window kills `sh` and what it started.
 
+**keys/1.** consoled serves a second service, `keys`, on a thread of its
+own: request 0 `keys` (codes:S), a keyboard's keys pressed and released
+as a PC keyboard sends them (scan codes, set 1, E0 before the grey
+keys), which go where the PS/2 keyboard's go. It is for a keyboard whose
+driver is not consoled's own: the USB's (`usbd`, whose controller has
+the mouse too). The io privilege only. Its own thread, because the main
+one may be waiting in a read for these very keys.
+
 ## E.12 netd: the network
 
 `netd` (`services/net/netd.c`, C, 2026, a `driver`), registered as
-`net`: the lwIP 2.2.1 TCP/IP stack, an NE2000 driver (`ne2k.c`, port
-`0x300`, IRQ 9) and mbedTLS 3.6, in one process, so that a frame is a
-function call rather than a message. Protocol **net/1**
+`net`: the lwIP 2.2.1 TCP/IP stack, the card's driver and mbedTLS 3.6,
+in one process, so that a frame is a function call rather than a
+message. The card is a virtio one if there is one (`vnet.c`, over
+`libmynos`'s virtio transport: a receive queue with 32 buffers always
+offered, a transmit queue of 16, a shared PCI line), else a Raspberry
+Pi 4's or 400's GENET (`genet.c`: the UniMAC, its PHY by MDIO, a
+receive and a transmit ring of 256 frames, the board's MAC address from
+the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1**
 (`mynos-lib/ocaml/net.ml`), whose case numbers netd follows:
 
 | Case | Request | Arguments | Reply | Safe |
@@ -489,7 +517,8 @@ function call rather than a message. Protocol **net/1**
   ends the wait, or fail with `timeout` after `set_timeout`; `connect`
   and `connect_tls` (its handshake included) after 20 s.
 - *An address first.* DHCP; after 5 s without an answer, QEMU's user
-  network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Requests wait
+  network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3), but on a
+  Pi's GENET, a real network, DHCP goes on trying. Requests wait
   in the queue until there is an address.
 - *Sockets have owners*: at most 64 (32 TCP or TLS connections);
   another process's gets `not your
@@ -500,7 +529,7 @@ function call rather than a message. Protocol **net/1**
   (`/disk/ca.pem`), read at the first `connect_tls` and again when it
   changes; `send` and `recv`
   then carry the clear bytes.
-- Without an NE2000 card netd logs it and ends with code 0.
+- Without a card netd logs it and ends with code 0.
 
 **httpd** (`httpd/httpd.ml`, OCaml, no privilege) registers no name: it
 is a client of net/1 and of the file services. `httpd [-w] [DIR [PORT]]`
@@ -545,9 +574,13 @@ registered as `display`. It waits in text mode until a client starts the
 graphical session, then sets QEMU's VGA to 1024 × 768 × 32 (or the size
 `start_at` asks) through the
 Bochs extension (BGA), maps its frame buffer (`mapPhysical`, call 28),
-and composes the desktop, the windows and the pointer. A machine
-without the Bochs extension has no graphical session: displayd logs it at
-boot and ends with code 0. Protocol **display/1**
+and composes the desktop, the windows and the pointer. Without the Bochs
+extension it looks for a virtio GPU (`-vga none -device virtio-gpu-pci`,
+and the screen of QEMU's `virt` machines): the frame buffer is then DMA
+memory (`dmaAlloc`), the backing of one 2D resource of the GPU, and
+each composed rectangle goes to the host with two commands,
+`TRANSFER_TO_HOST_2D` and `RESOURCE_FLUSH`. A machine with neither has
+no graphical session: displayd logs it at boot and ends with code 0. Protocol **display/1**
 (`mynos-lib/ocaml/display.ml`):
 
 | Case | Request | Arguments | Reply |
@@ -575,8 +608,10 @@ boot and ends with code 0. Protocol **display/1**
 - *Events wait in a queue* per window (64 at most); `next_event` on an
   empty queue keeps its channel until an event comes, or answers `tick`
   after `timeout_ms`; with a negative `timeout_ms`, at once.
-- *Input*: the PS/2 mouse (IRQ 12), with QEMU's vmmouse when present;
-  keys from the console service, read in raw mode during the session.
+- *Input*: the PS/2 mouse (IRQ 12), with QEMU's vmmouse when present,
+  and a virtio tablet (absolute coordinates, `virtio-tablet-pci`) or
+  mouse; keys from the console service, read in raw mode during the
+  session.
 - *The text console survives*: the picture starts 256 KB into the card's
   memory, after VGA's text-mode memory, and the VGA registers are put
   back after the session.
@@ -587,6 +622,31 @@ boot and ends with code 0. Protocol **display/1**
   with the size asked (a double click on the title asks for the whole
   screen, or the size before). The program answers with the request
   `resize` and new pixels; until then the old ones show.
+- **pointer/1**: displayd's second service, `pointer`, on a thread of
+  its own: request 0 `move` (dx, dy, buttons, wheel), a mouse's report
+  from its driver (`usbd`, a USB mouse): dy positive is down, the
+  buttons 1 left, 2 right, 4 middle, the wheel positive up. The io
+  privilege only.
+
+**usbd** (the USB) drives an xHCI controller: QEMU's `qemu-xhci`
+(`USB=1` for `tools/run-qemu.sh`), a Raspberry Pi 4's or 400's VL805.
+It finds its devices when it starts, on the root ports and behind USB 2
+hubs (a Pi 4's and 400's devices all sit behind the VL805's own hub);
+its log names each by where it is (`port 5.1`: port 1 of the hub on
+root port 5). Those that
+speak HID's boot protocol, keyboards and mice, become keys for `keys`
+(a mouse in its report protocol when its report descriptor is
+understood: its wheel too)
+(a held key repeated: 500 ms, then 30 a second) and reports for
+`pointer`. Without an xHCI it ends at once.
+
+**wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
+`doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
+chip on SDIO (the Arasan SDHCI, GPIO 34-39): it powers it through the
+firmware, loads its firmware and NVRAM from `/disk/wifi` (put there by
+`tools/make-sd-raspi.sh`), starts it and logs its version and MAC
+address. Elsewhere, or when the device tree has no Wi-Fi, it ends at
+once.
 
 ## E.15 soundd: sound
 

@@ -61,6 +61,8 @@
 #include <mynos.h>
 #include <mynos_console.h>
 #include <mynos_wire.h>
+#include <mynos_virtio.h>
+#include <pthread.h>
 #include "../keyboard/keymap.h"
 
 #define LINE_MAX 256
@@ -75,6 +77,9 @@
 #define UNI 0x1000000
 /* an arrow, Home or End with Shift (selecting text: ESC [ 1 ; 2 A...) */
 #define SHIFTED 0x2000000
+/* End with Ctrl and Alt (ESC [ 1 ; 7 F, as xterm: displayd ends the
+   graphical session, for a screen without a mouse) */
+#define CTRL_ALT 0x4000000
 
 /* the line being edited (keyboard thread only), and the cursor in it
    (a byte offset, at the start of a character) */
@@ -202,9 +207,21 @@ static int available;   /* V'd when input (or an end of file) is queued */
 /* write to the screen through the kernel, without the C library */
 static void raw_write(const char * s, int n)
 {
+#if defined(__aarch64__)
+  register long x8 __asm__("x8") = 64;             /* Linux write */
+  register long x0 __asm__("x0") = 1;
+  register long x1 __asm__("x1") = (long)s;
+  register long x2 __asm__("x2") = n;
+  __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+#elif defined(__x86_64__)
+  long ret;
+  __asm__ volatile ("syscall" : "=a"(ret) : "a"(1L), "D"(1L), "S"(s), "d"((long)n)
+		    : "rcx", "r11", "memory");
+#else
   int ret = 4;  /* Linux write */
   __asm__ volatile ("int $0x80"
 		    : "+a"(ret) : "b"(1), "c"(s), "d"(n) : "memory");
+#endif
 }
 
 /* the line editor's drawing: nothing when echo is off (a password typed
@@ -445,6 +462,10 @@ static void raw_key(unsigned int c)
 {
   const char * seq = NULL;
   char b;
+  if (c & CTRL_ALT) {
+    if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
+    return;
+  }
   if (c & SHIFTED) {                   /* as xterm: the modifier 2 */
     switch (c & ~SHIFTED) {
     case KEY_UP:    seq = "\033[1;2A"; break;
@@ -516,6 +537,10 @@ static void queue_release(unsigned int num, char final)
 static void release_key(unsigned int c)
 {
   if (canon || !releases) return;
+  if (c & CTRL_ALT) {
+    if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
+    return;
+  }
   if (c & SHIFTED) {
     switch (c & ~SHIFTED) {
     case KEY_UP:    queue_release_mod(1, 2, 'A'); return;
@@ -587,7 +612,7 @@ static void key_typed(unsigned int c)
     raw_key(c);
     return;
   }
-  c &= ~SHIFTED;                       /* line editing: an arrow is an arrow */
+  c &= ~(SHIFTED | CTRL_ALT);          /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
     if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
@@ -679,76 +704,177 @@ static int child_of(int pid, int parent)
    release (keyboard thread only) */
 static unsigned int pressed[2][128];
 
+/* one byte of scan code set 1, from the PC's keyboard or translated from
+   a virtio keyboard's key codes (both threads, one at a time: kb_lock) */
+static int kb_lock;
+static void scancode(unsigned int key)
+{
+  static int extended = 0;
+  unsigned int c = 0;
+  int ext;
+  if (key == 0xE0) {                   /* prefix of the grey keys */
+    extended = 1;
+    return;
+  }
+  if (extended && (key == 0x2A || key == 0xAA || key == 0x36 || key == 0xB6)) {
+    /* the keyboard's "fake shifts" around the grey keys: not the user's */
+  } else if (extended && (key == 0x38 || key == 0xB8))
+    altgr_key = key == 0x38;           /* right Alt: AltGr */
+  /* the grey keys are themselves even with Num Lock on (the keypad
+     shares their scan codes) */
+  else if (extended && (key == 0x48 || key == 0x50 || key == 0x4B ||
+			key == 0x4D || key == 0x47 || key == 0x4F ||
+			key == 0x49 || key == 0x51 || key == 0x52 || key == 0x53))
+    c = key << 8;
+  else if (!extended && key < 0x80 &&
+	   ((control_keys & (CK_CTRL | CK_ALT)) == 0 ||
+	    (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT)) &&
+	   key != 0x53 && (c = layout_char(key)) != 0)
+    /* Ctrl + Alt is AltGr too, for keyboards without it (key 0x53, Delete,
+       is left to Ctrl + Alt + Delete) */
+    c = c >= 0x80 ? (UNI | c) : c;
+  else
+    c = keymap_translate(key);
+  ext = extended;
+  extended = 0;
+  if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
+				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
+    c |= SHIFTED;
+  else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) && c == KEY_END)
+    c |= CTRL_ALT;
+  /* a key let go: its release, if its press sent something */
+  if (key & 0x80) {
+    unsigned int was = pressed[ext][key & 0x7F];
+    pressed[ext][key & 0x7F] = 0;
+    if (was) {
+      mynos_P(input_lock);
+      release_key(was);
+      mynos_V(input_lock);
+    }
+    return;
+  }
+  /* Shift + Page Up / Page Down: the scrollback, in every mode */
+  if ((c == KEY_PGUP || c == KEY_PGDN) && (control_keys & CK_SHIFT)) {
+    mynos_P(input_lock);
+    raw_write(c == KEY_PGUP ? "\033[?1v" : "\033[?2v", 5);
+    looking_back = 1;
+    mynos_V(input_lock);
+    return;
+  }
+  if (c != 0) {
+    /* held, the key repeats; if it now sends something else (Shift
+       pressed meanwhile), what it sent before is released */
+    unsigned int was = pressed[ext][key];
+    if (was && was != c) {
+      mynos_P(input_lock);
+      release_key(was);
+      mynos_V(input_lock);
+    }
+    pressed[ext][key] = c;
+    input(c);
+  }
+}
+
+/* the PC's keyboard (IRQ 1) */
 static void * keyboard_thread(void * arg)
 {
   int irq = (int)arg;
-  int extended = 0;
   while (1) {
-    unsigned int key, c = 0;
-    int ext;
+    unsigned int key;
     mynos_P(irq);
     key = inportb(0x60);
-    if (key == 0xE0) {                 /* prefix of the grey keys */
-      extended = 1;
-      outportb(0x20, 0x20);
-      continue;
-    }
-    if (extended && (key == 0x2A || key == 0xAA || key == 0x36 || key == 0xB6)) {
-      /* the keyboard's "fake shifts" around the grey keys: not the user's */
-    } else if (extended && (key == 0x38 || key == 0xB8))
-      altgr_key = key == 0x38;         /* right Alt: AltGr */
-    /* the grey keys are themselves even with Num Lock on (the keypad
-       shares their scan codes) */
-    else if (extended && (key == 0x48 || key == 0x50 || key == 0x4B ||
-			  key == 0x4D || key == 0x47 || key == 0x4F ||
-			  key == 0x49 || key == 0x51 || key == 0x52 || key == 0x53))
-      c = key << 8;
-    else if (!extended && key < 0x80 &&
-	     ((control_keys & (CK_CTRL | CK_ALT)) == 0 ||
-	      (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT)) &&
-	     key != 0x53 && (c = layout_char(key)) != 0)
-      /* Ctrl + Alt is AltGr too, for keyboards without it (key 0x53, Delete,
-	 is left to Ctrl + Alt + Delete) */
-      c = c >= 0x80 ? (UNI | c) : c;
-    else
-      c = keymap_translate(key);
-    ext = extended;
-    extended = 0;
     outportb(0x20, 0x20);
-    if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
-                                      c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
-      c |= SHIFTED;
-    /* a key let go: its release, if its press sent something */
-    if (key & 0x80) {
-      unsigned int was = pressed[ext][key & 0x7F];
-      pressed[ext][key & 0x7F] = 0;
-      if (was) {
-        mynos_P(input_lock);
-        release_key(was);
-        mynos_V(input_lock);
+    mynos_P(kb_lock);
+    scancode(key);
+    mynos_V(kb_lock);
+  }
+  return NULL;
+}
+
+/* ---- a virtio keyboard (doc/decisions/virtio.md) ---- */
+
+/* Linux's key codes (virtio-input's): those below 89 are the scan codes
+   of set 1; the grey keys are set 1's with the 0xE0 prefix */
+static int linux_to_set1(unsigned int code, int * extended)
+{
+  static const struct { unsigned short code, sc; } grey[] = {
+    {96, 0x1C}, {97, 0x1D}, {98, 0x35}, {100, 0x38}, {102, 0x47}, {103, 0x48},
+    {104, 0x49}, {105, 0x4B}, {106, 0x4D}, {107, 0x4F}, {108, 0x50}, {109, 0x51},
+    {110, 0x52}, {111, 0x53}, {125, 0x5B}, {126, 0x5C}, {0, 0} };
+  int i;
+  *extended = 0;
+  if (code > 0 && code < 89) return code;
+  for (i = 0; grey[i].code; i++)
+    if (grey[i].code == code) { *extended = 1; return grey[i].sc; }
+  return -1;
+}
+
+static virtio_dev_t vkbd;
+static virtq_t vkbd_q;
+
+#define VEV_KEY 1
+#define VIRTIO_INPUT_CFG_EV_BITS 0x11
+#define VEV_REL 2
+#define VEV_ABS 3
+
+/* does this input device report events of [type]? (its configuration:
+   select EV_BITS, subsel type, then size) */
+static int vinput_has(virtio_dev_t * d, int type)
+{
+  *(volatile unsigned char *)(d->device + 0) = VIRTIO_INPUT_CFG_EV_BITS;
+  *(volatile unsigned char *)(d->device + 1) = type;
+  return virtio_config8(d, 2) != 0;
+}
+
+/* the first virtio input device that has keys and no pointer: 0, or -1 */
+static int vkbd_find(void)
+{
+  int i;
+  for (i = 0; i < 8; i++) {
+    if (virtio_find(VIRTIO_INPUT, i, &vkbd) < 0) return -1;
+    if (vinput_has(&vkbd, VEV_KEY) && !vinput_has(&vkbd, VEV_REL) &&
+        !vinput_has(&vkbd, VEV_ABS))
+      return 0;
+  }
+  return -1;
+}
+
+#define VKBD_EVENTS 64
+static void * vkbd_thread(void * arg)
+{
+  struct ev { unsigned short type, code; unsigned int value; } * ev;
+  unsigned long phys;
+  int irq = (int)arg, i, id;
+  ev = virtio_dma(1, &phys);
+  for (i = 0; i < VKBD_EVENTS && i < vkbd_q.size; i++) {
+    virtq_buf_t b = { phys + i * sizeof *ev, sizeof *ev, 1 };
+    virtq_add(&vkbd_q, &b, 1);
+  }
+  virtio_ready(&vkbd);
+  virtq_kick(&vkbd_q);
+  while (1) {
+    while ((id = virtq_get(&vkbd_q, NULL)) >= 0) {
+      /* one descriptor per event: the id is its buffer */
+      struct ev e = ev[id];
+      virtq_buf_t b = { phys + id * sizeof *ev, sizeof *ev, 1 };
+      virtq_add(&vkbd_q, &b, 1);
+      if (e.type == VEV_KEY) {
+        int extended, sc = linux_to_set1(e.code, &extended);
+        if (sc >= 0) {
+          mynos_P(kb_lock);
+          if (extended) scancode(0xE0);
+          scancode(sc | (e.value == 0 ? 0x80 : 0));    /* 0: released */
+          mynos_V(kb_lock);
+        }
       }
-      continue;
     }
-    /* Shift + Page Up / Page Down: the scrollback, in every mode */
-    if ((c == KEY_PGUP || c == KEY_PGDN) && (control_keys & CK_SHIFT)) {
-      mynos_P(input_lock);
-      raw_write(c == KEY_PGUP ? "\033[?1v" : "\033[?2v", 5);
-      looking_back = 1;
-      mynos_V(input_lock);
-      continue;
-    }
-    if (c != 0) {
-      /* held, the key repeats; if it now sends something else (Shift
-         pressed meanwhile), what it sent before is released */
-      unsigned int was = pressed[ext][key];
-      if (was && was != c) {
-        mynos_P(input_lock);
-        release_key(was);
-        mynos_V(input_lock);
-      }
-      pressed[ext][key] = c;
-      input(c);
-    }
+    virtq_kick(&vkbd_q);
+    if (irq >= 0) {
+      mynos_P(irq);
+      virtio_isr(&vkbd);
+      mynos_enableIrq(vkbd.irq);
+    } else
+      mynos_sleep(10000);
   }
   return NULL;
 }
@@ -756,6 +882,17 @@ static void * keyboard_thread(void * arg)
 /* ---- the second serial port: a terminal's bytes ---- */
 
 #define COM2 0x2F8
+/* its interrupt line: the PC's IRQ 3. On AArch64 the kernel answers
+   COM2's ports with the UART (a PL011, its line 1), whose interrupt is
+   level-triggered: registered as such (masked by the kernel at each
+   interrupt, unmasked here once the bytes are read) */
+#ifdef __aarch64__
+#define COM2_IRQ 1
+#define COM2_REG (COM2_IRQ | MYNOS_IRQ_PCI)
+#else
+#define COM2_IRQ 3
+#define COM2_REG COM2_IRQ
+#endif
 
 /* is there a UART at COM2? its scratch register keeps what is written */
 static int serial_present(void)
@@ -823,7 +960,11 @@ static void * serial_thread(void * arg)
       else input(b);
       last_cr = b == '\r';
     }
+#ifdef __aarch64__
+    mynos_enableIrq(COM2_IRQ);         /* read: the line again */
+#else
     outportb(0x20, 0x20);
+#endif
   }
   return NULL;
 }
@@ -971,15 +1112,83 @@ static void describe(wire_writer * w)
     requests, sizeof requests / sizeof requests[0]);
 }
 
+/* ---- keys from another driver: the service "keys" (keys/1) ----
+   A keyboard whose driver is not consoled's own (USB's: usbd, whose
+   controller has the mouse too) sends its keys here, as a PC keyboard's
+   scan codes (set 1, E0 before the grey keys), which go where the PS/2
+   keyboard's go. A service of its own, on a thread of its own: the main
+   thread may be waiting in a read for these very keys. Its requests use
+   the C library (wire's buffers): a POSIX thread, its own TLS (consoled's
+   other threads share main's, and keep away from it) */
+
+#define KEYS_SERVICE  "keys"
+#define KEYS_PROTOCOL "keys/1"
+
+static const wire_request_doc keys_requests[] = {
+  { 0, "keys", "codes:S", "U",
+    "Keys pressed and released, as a PC keyboard sends them (scan codes, set 1, "
+    "E0 before the grey keys). The io privilege only (a keyboard's driver)." },
+};
+
+static void * keys_service(void * arg)
+{
+  int port = mynos_registryRegister(KEYS_SERVICE);
+  (void)arg;
+  if (port < 0) {
+    mynos_log("consoled: cannot register " KEYS_SERVICE " (%d)\n", port);
+    return NULL;
+  }
+  for (;;) {
+    int channel = mynos_listenPort(port), caller, info;
+    mynos_msg_t * msg;
+    wire_reader r;
+    wire_writer w;
+    const char * id, * codes;
+    unsigned int idlen, n, i;
+    if (channel < 0) continue;
+    if (mynos_recv(channel, &msg, 0, 1000) < 0) { mynos_freeChannel(channel); continue; }
+    caller = mynos_channelPeer(channel);
+    wire_writer_init(&w);
+    wire_reader_init(&r, msg->start, msg->size);
+    id = wire_get_string(&r, &idlen);
+    if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen)
+        && wire_at_end(&r))
+      wire_reply_description(&w, KEYS_PROTOCOL,
+                             "Keys from a keyboard's driver into the console (consoled).",
+                             keys_requests, sizeof keys_requests / sizeof keys_requests[0]);
+    else if (!r.error && idlen == strlen(KEYS_PROTOCOL) && !memcmp(id, KEYS_PROTOCOL, idlen)
+             && wire_get_int(&r) == 0 && (codes = wire_get_string(&r, &n), !r.error)
+             && wire_at_end(&r)) {
+      info = caller > 0 ? mynos_processInfo(caller) : -1;
+      if (info < 0 || !(info & MYNOS_PRIV_IO))
+        wire_reply_error(&w, "denied: a keyboard's driver only (the io privilege)");
+      else {
+        mynos_P(kb_lock);
+        for (i = 0; i < n; i++) scancode((unsigned char)codes[i]);
+        mynos_V(kb_lock);
+        wire_reply_ok(&w);
+      }
+    } else
+      wire_reply_error(&w, "invalid: " KEYS_SERVICE " speaks " KEYS_PROTOCOL);
+    if (!w.error) mynos_send(channel, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&msg);
+    mynos_freeChannel(channel);
+  }
+  return NULL;
+}
+
 int main()
 {
   int irq, port;
   char * stack;
+  pthread_t keys_thread;
 
   lock = mynos_initSem(1);
   hist_lock = mynos_initSem(1);
   input_lock = mynos_initSem(1);
   available = mynos_initSem(0);
+  kb_lock = mynos_initSem(1);
   reads_lock = mynos_initSem(1);
   reads_waiting = mynos_initSem(0);
   {
@@ -987,33 +1196,48 @@ int main()
     pthread_create(&t, NULL, reader_thread, NULL);
   }
 
-  irq = mynos_driverRegister("keyboard", 1, NULL, NULL);
-  if (irq < 0) {
-    mynos_log("consoled: cannot get the keyboard (%d)\n", irq);
-    return 1;
-  }
-  led_status = 0;
-  setleds();
-  mynos_enableIrq(1);
+  i8042_present = inportb(0x64) != 0xFF;
+  if (i8042_present) {
+    irq = mynos_driverRegister("keyboard", 1, NULL, NULL);
+    if (irq < 0) {
+      mynos_log("consoled: cannot get the keyboard (%d)\n", irq);
+      return 1;
+    }
+    led_status = 0;
+    setleds();
+    mynos_enableIrq(1);
+    stack = malloc(0x4000);
+    mynos_threadCreate(keyboard_thread, (void *)irq, stack + 0x4000, 0);
+  } else
+    mynos_log("consoled: no PC keyboard controller\n");
 
-  stack = malloc(0x4000);
-  mynos_threadCreate(keyboard_thread, (void *)irq, stack + 0x4000, 0);
+  /* a virtio keyboard too, if there is one (QEMU's virtio-keyboard-pci) */
+  if (vkbd_find() == 0 && virtio_start(&vkbd, 0) == 0 &&
+      virtq_setup(&vkbd, 0, VKBD_EVENTS, &vkbd_q) == 0) {
+    int sem = mynos_driverRegister("vkbd", vkbd.irq | MYNOS_IRQ_PCI, NULL, NULL);
+    if (sem >= 0) mynos_enableIrq(vkbd.irq);
+    mynos_log("consoled: virtio keyboard, IRQ %d\n", vkbd.irq);
+    stack = malloc(0x4000);
+    mynos_threadCreate(vkbd_thread, (void *)sem, stack + 0x4000, 0);
+  }
 
   /* COM2: interrupts when a byte comes (the kernel writes to it, polling).
      Only if there is one: a missing port reads 0xFF, "a byte waiting"
      forever (QEMU with its window has COM1 only) */
-  irq = serial_present() ? mynos_driverRegister("serial2", 3, NULL, NULL)
+  irq = serial_present() ? mynos_driverRegister("serial2", COM2_REG, NULL, NULL)
                          : MYNOS_ERR_INVALID;
   if (irq >= 0) {
     int i;
     for (i = 0; i < 64 && (inportb(COM2 + 5) & 1); i++) inportb(COM2);
     outportb(COM2 + 1, 0x01);          /* receive interrupts */
     outportb(COM2 + 4, 0x0B);          /* DTR, RTS, OUT2 (the IRQ line) */
-    mynos_enableIrq(3);
+    mynos_enableIrq(COM2_IRQ);
     stack = malloc(0x4000);
     mynos_threadCreate(serial_thread, (void *)irq, stack + 0x4000, 0);
   } else
     mynos_log("consoled: no serial input (%d)\n", irq);
+
+  pthread_create(&keys_thread, NULL, keys_service, NULL);
 
   port = mynos_registryRegister(CONSOLE_SERVICE);
   if (port < 0) {

@@ -506,7 +506,13 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
   loop state
 
 let spawn ?(args = []) program =
-  try ignore (Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: program :: args)))
+  (* a native program (an ELF: pkg optimize's PROG.opt) runs itself; bytecode
+     on ocamlrun *)
+  let elf = try In_channel.with_open_bin program (fun ic ->
+      really_input_string ic 4 = "\x7fELF") with _ -> false in
+  try
+    if elf then ignore (Mynos.spawn program (Array.of_list (program :: args)))
+    else ignore (Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: program :: args)))
   with Mynos.Error _ -> ()
 
 (* ---- files ---- *)

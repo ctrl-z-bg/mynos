@@ -26,13 +26,29 @@
 
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp)
 {
-  return __mynos_syscall(30, (int)elf, (int)len, (int)argv, (int)envp, 0);
+  return __mynos_syscall(30, (long)elf, (long)len, (long)argv, (long)envp, 0);
 }
 
 /* mapPhysical (28): the address, or an error (a small negative number) */
 void * mynos_mapPhysical(unsigned long phys, int npages) {
   unsigned long r = (unsigned long)__mynos_syscall(28, phys, npages, 0, 0, 0);
   return r >= (unsigned long)-4096 ? NULL : (void *)r;
+}
+
+/* piScreen (104): mynos.h */
+int mynos_piScreen(int op, int w, int h, unsigned long * out) {
+  return (int)__mynos_syscall(104, op, w, h, (long)out, 0);
+}
+
+/* piFirmware (105): mynos.h */
+int mynos_piFirmware(unsigned int * buf, int len) {
+  return (int)__mynos_syscall(105, (long)buf, len, 0, 0, 0);
+}
+
+/* piDevices (106): mynos.h */
+int mynos_piDevices(void) {
+  long r = __mynos_syscall(106, 0, 0, 0, 0, 0);
+  return r < 0 ? 0 : (int)r;          /* (an error, elsewhere: no device) */
 }
 
 /* dmaArea (29): the DMA area mapped here, its physical address in *phys;
@@ -44,6 +60,17 @@ void * mynos_dmaArea(unsigned long * phys) {
   r = (unsigned long)__mynos_syscall(29, 0, 0, 0, 0, 0);
   if (r >= (unsigned long)-4096) return NULL;
   if (phys) *phys = (unsigned long)p;
+  return (void *)r;
+}
+
+/* dmaAlloc (39): npages of RAM in one physical piece, mapped here, its
+   physical address in *phys; NULL if there is none (or without the io
+   privilege). Freed when the process ends. */
+void * mynos_dmaAlloc(int npages, unsigned long * phys) {
+  unsigned long p = 0;
+  unsigned long r = (unsigned long)__mynos_syscall(39, npages, (long)&p, 0, 0, 0);
+  if (r >= (unsigned long)-4096) return NULL;
+  if (phys) *phys = p;
   return (void *)r;
 }
 
@@ -123,9 +150,31 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
   }
   if (!envp) envp = environ;      /* by default, our own environment */
   env = child_env(envp, pwd_var);
-  pid = __mynos_syscall(30, (int)image, (int)done, (int)argv,
-                        (int)(env ? env : envp), privileges);
+  pid = __mynos_syscall(30, (long)image, (long)done, (long)argv,
+                        (long)(env ? env : envp), privileges);
   free(env);
   free(image);
   return pid;
+}
+
+/* system(3): MyNOS has no execve, so musl's (posix_spawn of /bin/sh) cannot
+   work; the command is run by MyNOS's shell (sh -c), as a child, and
+   waited for: its status as waitpid gives it, -1 if it did not start.
+   (OCaml's Sys.command; ocamlopt runs its assembler and linker so.) */
+#include <sys/wait.h>
+
+int system(const char * cmd)
+{
+  char * argv[5];
+  int pid, st;
+  if (!cmd) return 1;                   /* a shell there is */
+  argv[0] = "ocamlrun";
+  argv[1] = "/sh.byte";
+  argv[2] = "-c";
+  argv[3] = (char *)cmd;
+  argv[4] = NULL;
+  pid = mynos_spawn("ocamlrun", argv, NULL);
+  if (pid < 0) return -1;
+  if (waitpid(pid, &st, 0) < 0) return -1;
+  return st;
 }

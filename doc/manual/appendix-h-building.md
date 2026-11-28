@@ -20,7 +20,7 @@ builds it.
 | Debian 13 "trixie", i386 | 13.7 | the base: a 32-bit userland, like the target |
 | gcc | 14.2 | the kernel, the C services, libmynos |
 | binutils | 2.44 | |
-| nasm | 2.16 | `kernel/start.asm` |
+| nasm | 2.16 | `kernel/arch/i386/start.asm` |
 | musl (`musl-gcc`) | 1.2.5 | the C library of every user-space C program |
 | OCaml | 5.5.2, bytecode only | the OCaml programs, and the runtime (below) |
 | dosfstools, mtools | | FAT images, and files copied in and out of them |
@@ -147,6 +147,21 @@ the test programs and RAM disks; `tools/clean-all.sh` then
 `tools/build-all.sh` is a build from scratch. It keeps `system/disk.img`
 on purpose (H.5).
 
+**Other architectures** (the version 2 line, branch `next`) build apart,
+each in its own copy of the sources, so that objects never mix:
+
+```
+  tools/build-x86_64.sh       x86-64, in build/x86_64/tree (dev-x86_64)
+  tools/build-aarch64.sh      AArch64, in build/aarch64/tree (dev-aarch64:
+                              a cross toolchain and QEMU's AArch64 emulator)
+```
+
+Each runs `build-all.sh`'s list in its container, with its own kernel
+build (`tools/build-kernel-x86_64.sh`, `tools/build-kernel-aarch64.sh`).
+AArch64's kernel build makes two kernels: `build/aarch64/kernel.elf` for
+QEMU's `virt`, and `build/aarch64/kernel8.img` for a Raspberry Pi 3 or
+Zero 2 W (the same sources, `MYNOS_RASPI`); the programs are the same.
+
 ## H.5 The two disks
 
 **The RAM disk** is a GRUB module (a QEMU `-initrd` module) whose first
@@ -191,6 +206,47 @@ layout). Neither `make clean` nor `clean-all.sh` removes it; to start
 again with an empty disk, delete it and build. It is not in git (`*.img`).
 
 ## H.6 Running
+
+**Other architectures.** `ARCH=x86_64 tools/run-demo.sh` runs the
+x86-64 build, with four processors (`SMP=N` for another number);
+`ARCH=aarch64 tools/run-demo.sh` the AArch64 one, four processors too,
+on QEMU's `virt`
+machine, with virtio's disk, network card, keyboard, tablet and GPU.
+AArch64 has no text screen: its console is the terminal, on the
+machine's one UART (which plays COM2: the log and a terminal's keys);
+`Ctrl-A X` stops it. QEMU's window shows the graphical session, which
+`gui` starts. QEMU's AArch64 emulator is the host's if it has one
+(Debian and Ubuntu: the package `qemu-system-arm`), else the
+`dev-aarch64` container's (without a window).
+
+**A Raspberry Pi.** `ARCH=aarch64 MACHINE=raspi3b tools/run-demo.sh`
+runs `kernel8.img` on QEMU's Raspberry Pi 3 (`MACHINE=raspi4b`: its Pi
+4, the same kernel): its four processors, its 1 GB, the console on the
+screen (the framebuffer) and the terminal (the UART), the disk on its SD
+card. It has no network, keyboard or mouse yet: the terminal is the
+keyboard, and Ctrl-Alt-End ends the graphical session. (`USB=1` gives
+QEMU's `virt` a USB keyboard and mouse on an xHCI, as a Pi 4's: `usbd`.)
+A real Pi has
+the same limits for now: they are MyNOS's drivers (USB, Ethernet,
+Wi-Fi), not QEMU's. `tools/make-sd-raspi.sh` makes an SD card image
+for a real Pi 3, Zero 2 W, 4 or 400 (`tmp/mynos-raspi.img`, 2 GB;
+`SIZE_MB` for another size): the
+Pi's firmware (downloaded once, at a fixed version, checked), its
+`config.txt`, the kernel and the modules, on one FAT32 partition that is
+also `/disk`. Written to a card (`dd`), it boots on the Pi; its terminal
+is the UART on GPIO 14 (TX) and 15 (RX), 115200 baud, 3.3 V.
+
+**Native OCaml.** The dev-aarch64 container has a cross `ocamlopt`
+(`MYNOS_OCAMLOPT`): the build makes `mynos.cmxa`, `nums.cmxa` and their
+stubs (`mynos-runtime/libmynosrt.a`), and `tools/ocamlopt-mynos.sh`
+links a native program for MyNOS on AArch64
+(`doc/decisions/ocaml-native.md`). `tools/build-toolchain-mynos.sh`
+builds the compiler for use *inside* MyNOS: `ocamlopt`, GNU `as` and
+`ld` (binutils 2.44, downloaded and checked), the native libraries, the
+C start files, in `build/toolchain-aarch64/stage/ocaml` (about 35 MB;
+15 minutes the first time). `TOOLCHAIN=1 tools/make-sd-raspi.sh` puts it
+on the card's `/disk/ocaml`; then, on the Pi,
+`/disk/ocaml/bin/ocamlopt prog.ml -o prog`.
 
 **A release.** `tools/make-release.sh` makes
 `tmp/release/mynos-VERSION.tar.gz` and its `.sha256`, for people who
@@ -250,6 +306,7 @@ tests. Its environment:
 | `UDP` | none | with `NET`, a UDP port of the host forwarded to the same port of MyNOS |
 | `VERBOSE` | none | `verbose` on the kernel's command line: its messages stay on screen |
 | `KVM` | none | `-accel kvm`: the host's processor runs MyNOS's |
+| `VIRTIO` | none | the disk and the network card as virtio devices (`virtio-blk-pci`, `virtio-net-pci`) instead of IDE and NE2000 |
 | `SOUND` | none | a Sound Blaster 16 (`-device sb16`) heard through this QEMU audio backend, or recorded with `wav:FILE` |
 | `KERNEL` | `mynos-core/kernel/kernel.elf` | another kernel |
 | `KERNEL_ONLY` | none | with no module, boot the bare kernel |
@@ -299,20 +356,34 @@ which is what the tests do.
 ## H.7 The test suite
 
 ```
+  tools/run-tests-all.sh                  every architecture's suite at once
   tools/run-tests.sh                      everything; exit status 0 if all passed
+  ARCH=x86_64 tools/run-tests.sh          the same, in build/x86_64/tree
+                                          (four processors; SMP=1 for one)
+  tools/run-tests-all.sh aarch64          AArch64's, in build/aarch64/tree
   LANES="d" tools/run-tests.sh            only lane d
   KEEP=1 tools/run-tests.sh               keep the logs and screens, say where
   SHOTS=DIR tools/run-tests.sh            copy the graphical session's screens to DIR
 ```
 
-The tests start QEMU, headless, nineteen times (one of these runs
+The tests start QEMU, headless, twenty-three times (one of these runs
 restarts MyNOS three times), with different sets of modules and RAM
 disks, and check what each boot did.
-The boots run in five **lanes** at once, each lane a subshell running its
+The boots run in nine **lanes** at once, each lane a subshell running its
 boots one after the other; lanes share nothing (each has its own files,
 monitor sockets and host ports). The whole run lasts as long as its
-longest lane: lane e, about 11 minutes without KVM (measured on
-2026-11-23: a 127 s, b 65 s, c 33 s, d 470 s, e 665 s).
+longest lane: lane d, under 4 minutes without KVM (measured on
+2026-11-25: a 125 s, b 67 s, c 55 s, d 229 s, e 151 s, f 136 s, g 118
+s, h 85 s, i 176 s). At the end the script prints each section's time,
+and each lane's.
+
+Where it can, a lane waits for what it is about to check rather than for
+a fixed time: the toplevel's next prompt, a mark that `sh` echoes after a
+command (`echo mark-$M:`, so that the typed line does not match), the
+pixels of a window that has opened. `tools/run-tests-all.sh` runs the
+suite of every architecture at once, each in a container
+(`tools/containers/test`) with a network of its own, so that their host
+ports do not meet: the i386's and the x86-64's in about 4 minutes.
 
 | Lane | Boots |
 |---|---|
@@ -320,7 +391,11 @@ longest lane: lane e, about 11 minutes without KVM (measured on
 | b | the `Mynos` library; files read through the standard library; Str and Num; the kernel stress test; `init` spawning about twenty-five programs; the console, typed on the keyboard and on COM2 |
 | c | the system without COM2 (as QEMU's window starts it), then `shutdown -r`; four boots in a row through `shutdown -r` |
 | d | the graphical session: windows, the mouse, the terminal, the agent window, Recordings, System, Files, the tour, `shutdown` |
-| e | the network, against servers on the host; then the "seventh boot": the system RAM disk driven through the keyboard (the toplevel, `sh`, the editors, `trace`, the agent, `kill`, a killed service restarted, threads compiled inside MyNOS, packages installed from the host, `fatfs`'s cache) |
+| e | the network, against servers on the host; then the "seventh boot", the system RAM disk driven through the keyboard, in four parts that boot at once: here the toplevel, `sh`, the editors, `trace` |
+| f | the seventh boot's second part: the agent, `kill`, threads compiled inside MyNOS, `httpd`, C's stdio |
+| g | its third: packages installed from the host, the tools they bring |
+| h | its fourth: Ctrl-C, a killed service restarted, `fatfs`'s cache, the serial terminal |
+| i | the graphical session again, its own boot: OCaml's Graphics, key releases, a resized window, Packages, Text, Studio (its windows opened in the same order as in lane d's session, so that they are where the clicks expect them) |
 
 **How a boot is observed.** MyNOS has no test harness inside it; the
 script watches it from outside, in several ways:
@@ -373,7 +448,7 @@ recording of appendix G.10.
 
 | Variable | Effect |
 |---|---|
-| `LANES` | the lanes to run (default `a b c d e`); the checks of the others then fail, so read only those of the lanes run |
+| `LANES` | the lanes to run (default `a b c d e f g h i`); the checks of the others then fail, so read only those of the lanes run |
 | `KEEP` | keep the temporary directory (logs, screens, monitor sockets) and print its name |
 | `SHOTS` | a directory where lane d's screens are copied (PPM) |
 | `WAIT` | how long, in seconds, the boots that run unattended are left running before QEMU is stopped; the default is 10, 15 or 20 depending on the boot |
