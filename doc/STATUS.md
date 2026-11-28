@@ -2400,5 +2400,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   being drawn over them (mynos-gtba).
 - **2026-11-28** — Republished to mynos-packages (rebuilt from b4b2555,
   linked against 1.0.1's primitives): bench 1.1, manual 1.4, msx 2.2;
-  the archives of 2.2's first build needed caml_mynos_machine, which
-  1.0.1's runtime lacks.
+  their first builds needed caml_mynos_machine, which 1.0.1's runtime
+  lacks.
