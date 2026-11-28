@@ -104,12 +104,19 @@ for spec in packages/*/spec; do
             *) echo "pkg-build: $NAME: unknown library $l" >&2; exit 1 ;;
         esac
     done
-    # in src, as pkg compiles them: the package's modules come first
+    # in src, as pkg compiles them: the package's modules come first.
+    # Linked against MyNOS 1.0.1's primitives (tools/primitives-1.0.txt,
+    # its runtime's list, the same on v1.x), not this tree's: a bytecode
+    # file names every primitive of the modules it links, and the runtime
+    # refuses to start it without one, so a package built here must not
+    # need a primitive 1.0.1 lacks (2026-11-28: Mynos.machine's did, and
+    # bench 1.1, manual 1.4, msx 2.2 would not start there). ocamlc
+    # stops, naming it.
     pjson= names=
     for ps in $progs; do
         p=${ps%%:*} srcs=$(echo "${ps#*:}" | tr , ' ')
         (cd "$d/src" &&
-         ocamlc -use-prims "$root/mynos-runtime/primitives" -I "$root/mynos-lib/ocaml" \
+         ocamlc -use-prims "$root/tools/primitives-1.0.txt" -I "$root/mynos-lib/ocaml" \
              $incs -noautolink mynos.cma $cmas -o "../$p.byte" $srcs &&
          rm -f ./*.cm[io])
         pjson=${pjson:+$pjson,

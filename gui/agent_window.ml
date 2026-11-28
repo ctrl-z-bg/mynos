@@ -164,7 +164,7 @@ let () =
              input = ""; model = "" } in
   let session =
     let warn m = add st (Note m) in
-    match (if voice then Voice.create ~warn () else Agent.create ~warn ()) with
+    match (if voice then Voice.create ~warn () else Agent.create ~warn ~machine:(Machine.name ()) ()) with
     | a ->
       (match Llm.call (Llm.connect ()) Llm.Profiles with
        | (name, _, model) :: _ -> st.model <- Printf.sprintf "%s (%s)" name model

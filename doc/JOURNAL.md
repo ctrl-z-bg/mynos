@@ -3795,3 +3795,34 @@ cancel them.
 **Lesson.** A program that blocks on input inside a server's only loop
 makes every other request of its client wait: the fault nettools saw at
 the end of a program was the beginning of a wait. Logs before guesses.
+
+## 2026-11-28 — Packages that would not start on 1.0.1: a primitive in every program
+
+**Symptom.** The owner asked whether the v1.x branch (the 32-bit
+MyNOS of the book) copes with the packages now built from main. Checked
+rather than assumed: every package built from main since 2026-11-25
+names the C primitive `caml_mynos_machine` in its bytecode, which
+1.0.1's runtime lacks: `ocamlrun` refuses a program whose primitive it
+cannot find. Published and broken there: bench 1.1, manual 1.4, msx 2.2
+(the older ones, built before, are clean).
+
+**Cause.** `Mynos.machine` (84e1a4e, the processor's name for ask, the
+agent and the System window) was an `external` in `mynos.ml`. A
+module's externals are fields of its block: any program that links the
+module carries all of them, whether it calls them or not. Declaring it
+`external` in the `.mli` too changes nothing (tried, with a toy module).
+
+**Fix.** The primitive in a module of its own, `Machine` (`name`),
+linked only by the system's programs that use it (sh, the System
+window, the agent and its window); `Agent` takes the name as
+`?machine`, else says 32 or 64 bits (studio links Agent). And the
+guard: `tools/pkg-build.sh` links the packages against 1.0.1's
+primitive list (`tools/primitives-1.0.txt`) instead of the tree's, so a
+package that needs a newer primitive is not built. Rebuilt: 27 packages,
+none names it.
+
+**Lesson.** In bytecode, a library module's every external is a
+dependency of every program that links the module: a new primitive in a
+shared module is a new requirement for all of them, on every system they
+must run on.
+

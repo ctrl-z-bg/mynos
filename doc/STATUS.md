@@ -2370,6 +2370,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — Suites green on fa08944 (main = retro: i386 195,
   x86_64 195, aarch64 207). Published to mynos-packages (340c161): bench
   1.1 and manual 1.4, built from fa08944.
+- **2026-11-28** — Packages built from main start on 1.0.1 again:
+  `Mynos.machine` became module `Machine` (its primitive, new since
+  1.0.1, was in every program that linked Mynos: bench 1.1, manual 1.4,
+  msx 2.2 would not start there), and `tools/pkg-build.sh` links the
+  packages against 1.0.1's primitives (`tools/primitives-1.0.txt`).
 - **2026-11-28** — Sound on the Pi 4 and 400 over HDMI (btq.12): soundd's
   mix, doubled to 44.1 kHz, fed to the HDMI's MAI FIFO by DMA from two
   buffers; N/CTS from the pixel clock, measured (the frame's size times
