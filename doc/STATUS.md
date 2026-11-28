@@ -2445,3 +2445,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   programs and two of its tutorial steps). msx gained openMSX's
   debugdevice and a T-state counter (mynos-3rsx.8). The code is plain
   (the 16 balls 1249 bytes, msxdsl's 695): mynos-3rsx.14.
+- **2026-11-29** — Zeta's code (mynos-3rsx.14): columns of fields,
+  registers for the slot and loop counters, in-place updates; the
+  README's balls 14.8 kT a frame against msxdsl's 13.7 (26.6 before),
+  measured in the same harness (tests/zeta: mean T-states a frame).

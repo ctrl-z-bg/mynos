@@ -122,6 +122,41 @@ let jp_ cc target =
 let used : (string, unit) Hashtbl.t = Hashtbl.create 32
 let use r = Hashtbl.replace used r ()
 
+(* the actors' fields in columns (msxdsl's layout): element i of a column
+   at address c is at c + i, c's low byte + i never carrying; a 16-bit
+   field's high bytes 256 further, so that inc h reaches them *)
+let columns : (string, int) Hashtbl.t = Hashtbl.create 32
+let column s = Hashtbl.find_opt columns s.label
+
+(* an actor method's slot kept in C for the whole method, when its code
+   never writes C (tried, checked, tried again without: proc_text) *)
+let self_in_c : string option ref = ref None   (* the self parameter's label *)
+
+(* loop counters kept in a register for their loop: label -> register *)
+let in_reg : (string * string) list ref = ref []
+
+(* the register pairs a loop keeps across the calls in its body *)
+let protect : string list ref = ref []
+
+(* a method: its first parameter is self, passed in A *)
+let is_method (p : proc) = match p.params with s :: _ -> s.sname = "self" | [] -> false
+
+(* a value whose code uses only A, H and L: B, C, D and E survive it *)
+let rec simple e =
+  match e.k with
+  | K _ | KStr _ | V _ | Ticks -> true
+  | Ix (s, i) -> (match i.k with K _ -> true | _ -> column s <> None && not (wide i.t) && simple i)
+  | Cast x -> simple x
+  | _ -> false
+
+(* a value whose code uses only A, H and L, constants' arithmetic too *)
+let rec light e =
+  simple e ||
+  match e.k with
+  | B (("+" | "-" | "&" | "|" | "^" | "<<" | ">>"), a, { k = K _; _ }) -> light a
+  | B ("*", a, { k = K n; _ }) when n > 0 && n land (n - 1) = 0 -> light a
+  | _ -> false
+
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
 let has_input = ref false
@@ -138,7 +173,7 @@ let rec has_call e =
   match e.k with
   | Callp _ -> true
   | K _ | KStr _ | V _ | Ticks -> false
-  | Rand _ -> true
+  | Rand _ -> false                   (* a runtime routine: no procedure's frame *)
   | Ix (_, i) -> has_call i
   | B (_, a, b) | Cmp (_, a, b) | Log (_, a, b) -> has_call a || has_call b
   | U (_, a) | Not a | Cast a -> has_call a
@@ -152,8 +187,12 @@ let rec gen e = if wide e.t then gen16 e else gen8 e
 and gen8 e =
   match e.k with
   | K n -> if n land 0xFF = 0 then emit "xor a" else emit "ld a,%d" (n land 0xFF)
+  | V s when !self_in_c = Some s.label -> emit "ld a,c"
+  | V s when List.mem_assoc s.label !in_reg -> emit "ld a,%s" (List.assoc s.label !in_reg)
   | V s -> emit "ld a,(%s)" s.label
+  | Ix (s, { k = K i; _ }) when column s <> None -> emit "ld a,(0x%04X)" (Option.get (column s) + i)
   | Ix (s, { k = K i; _ }) -> emit "ld a,(%s+%d)" s.label (i * elem_size (elem s))
+  | Ix (s, i) when column s <> None && not (wide i.t) -> col_addr s i; emit "ld a,(hl)"
   | Ix (s, i) -> addr_of s i; emit "ld a,(hl)"
   | Cast x -> cast e.t x
   | B (op, a, b) -> bin8 op e.t a b
@@ -180,7 +219,12 @@ and gen16 e =
   | K n -> emit "ld hl,%d" (n land 0xFFFF)
   | KStr l -> emit "ld hl,%s" l
   | V s -> emit "ld hl,(%s)" s.label
+  | Ix (s, { k = K i; _ }) when column s <> None ->
+    let c = Option.get (column s) + i in
+    emit "ld a,(0x%04X)" (c + 256); emit "ld h,a"; emit "ld a,(0x%04X)" c; emit "ld l,a"
   | Ix (s, { k = K i; _ }) -> emit "ld hl,(%s+%d)" s.label (i * elem_size (elem s))
+  | Ix (s, i) when column s <> None && not (wide i.t) ->
+    col_addr s i; emit "ld a,(hl)"; emit "inc h"; emit "ld h,(hl)"; emit "ld l,a"
   | Ix (s, i) -> addr_of s i; emit "ld a,(hl)"; emit "inc hl"; emit "ld h,(hl)"; emit "ld l,a"
   | Ticks -> emit "ld hl,(sys_frame)"
   | Cast x -> cast e.t x
@@ -196,6 +240,18 @@ and gen16 e =
 and neg16 () = emit "xor a"; emit "sub l"; emit "ld l,a"; emit "sbc a,a"; emit "sub h"; emit "ld h,a"
 
 and elem s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
+
+(* HL = a column's element: the index in A, then its page *)
+and col_addr s i =
+  let c = Option.get (column s) in
+  (match i.k with
+   | V v when !self_in_c = Some v.label && c land 0xFF = 0 -> emit "ld l,c"
+   | V v when List.mem_assoc v.label !in_reg && c land 0xFF = 0 -> emit "ld l,%s" (List.assoc v.label !in_reg)
+   | _ ->
+     gen8 i;
+     if c land 0xFF <> 0 then emit "add a,%d" (c land 0xFF);
+     emit "ld l,a");
+  emit "ld h,%d" (c lsr 8)
 
 (* HL = the element's address *)
 and addr_of s i =
@@ -220,13 +276,22 @@ and cast t x =
     else if signed from then (emit "ld l,a"; emit "rla"; emit "sbc a,a"; emit "ld h,a")
     else (emit "ld l,a"; emit "ld h,0")
   | 2, 1 ->
-    gen16 x;
-    if is_fix from then emit "ld a,h" else emit "ld a,l"
+    (match x.k with
+     | Ix (s, i) when column s <> None && not (wide i.t) && simple i ->
+       (* one plane of a column: the high bytes (a fix's whole part) or the low *)
+       col_addr s i; if is_fix from then emit "inc h"; emit "ld a,(hl)"
+     | _ ->
+       gen16 x;
+       if is_fix from then emit "ld a,h" else emit "ld a,l")
   | _ -> fail "cannot convert a %s to a %s" (show_ty from) (show_ty t)
 
 (* A = a OP b; [b] put in B (or used at once when it is a constant) *)
 and bin8 op t a b =
-  let both () = gen8 a; emit "push af"; gen8 b; emit "ld b,a"; emit "pop af" in
+  (* A = a, B = b *)
+  let both () =
+    if simple a then (gen8 b; emit "ld b,a"; gen8 a)
+    else if simple b then (gen8 a; emit "ld d,a"; gen8 b; emit "ld b,a"; emit "ld a,d")
+    else (gen8 a; emit "push af"; gen8 b; emit "ld b,a"; emit "pop af") in
   let alu name =
     match b.k with
     | K n -> gen8 a; emit "%s %d" name (n land 0xFF)
@@ -262,9 +327,12 @@ and bin8 op t a b =
   | o -> fail "%s on 8 bits" o
 
 and bin16 op t a b =
+  (* HL = a, DE = b *)
   let both () =
     match b.k with
     | V s -> gen16 a; emit "ld de,(%s)" s.label
+    | _ when simple a -> gen16 b; emit "ex de,hl"; gen16 a
+    | _ when simple b -> gen16 a; emit "ex de,hl"; gen16 b; emit "ex de,hl"
     | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl" in
   let bytes name =
     (match b.k with K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF) | _ -> both ());
@@ -325,6 +393,11 @@ and compare a b =
     (match b.k with
      | K n -> gen8 a; if flip then emit "xor 0x80"; emit "cp %d" ((if flip then n lxor 0x80 else n) land 0xFF)
      | V s when not flip -> gen8 a; emit "ld hl,%s" s.label; emit "cp (hl)"
+     | _ when simple a ->
+       gen8 b; if flip then emit "xor 0x80"; emit "ld b,a"; gen8 a; if flip then emit "xor 0x80"; emit "cp b"
+     | _ when simple b ->
+       gen8 a; if flip then emit "xor 0x80"; emit "ld d,a"; gen8 b; if flip then emit "xor 0x80";
+       emit "ld b,a"; emit "ld a,d"; emit "cp b"
      | _ ->
        gen8 a; if flip then emit "xor 0x80"; emit "push af"; gen8 b; if flip then emit "xor 0x80";
        emit "ld b,a"; emit "pop af"; emit "cp b")
@@ -332,6 +405,8 @@ and compare a b =
     (match b.k with
      | K n -> gen16 a; emit "ld de,%d" (n land 0xFFFF)
      | V s -> gen16 a; emit "ld de,(%s)" s.label
+     | _ when simple a -> gen16 b; emit "ex de,hl"; gen16 a
+     | _ when simple b -> gen16 a; emit "ex de,hl"; gen16 b; emit "ex de,hl"
      | _ -> gen16 a; emit "push hl"; gen16 b; emit "ex de,hl"; emit "pop hl");
     if signed t then (emit "ld a,h"; emit "xor 0x80"; emit "ld h,a"; emit "ld a,d"; emit "xor 0x80"; emit "ld d,a");
     emit "or a"; emit "sbc hl,de"
@@ -376,15 +451,27 @@ and jt e l =
   | _ -> gen8 e; emit "or a"; jp_ "nz" l
 
 and store s =
-  if wide s.sty then emit "ld (%s),hl" s.label else emit "ld (%s),a" s.label
+  match List.assoc_opt s.label !in_reg with
+  | Some r -> emit "ld %s,a" r
+  | None -> if wide s.sty then emit "ld (%s),hl" s.label else emit "ld (%s),a" s.label
 
 and call p args =
+  (* a method's self goes in A, after the other arguments are stored *)
+  let params, args, self = match is_method p, args with
+    | true, s :: rest -> List.tl p.params, rest, Some s
+    | _ -> p.params, args, None in
+  let wrap = !protect <> [] && List.for_all simple args && (match self with Some s -> simple s | None -> true) in
+  if wrap then List.iter (fun r -> emit "push %s" r) !protect;
   if List.exists has_call args then begin
     List.iter (fun a -> gen a; emit (if wide a.t then "push hl" else "push af")) args;
-    List.iter2 (fun s a -> emit (if wide a.t then "pop hl" else "pop af"); store s) (List.rev p.params) (List.rev args)
+    List.iter2 (fun s a -> emit (if wide a.t then "pop hl" else "pop af"); store s) (List.rev params) (List.rev args)
   end else
-    List.iter2 (fun s a -> gen a; store s) p.params args;
-  emit "call %s" p.plabel
+    List.iter2 (fun s a -> gen a; store s) params args;
+  (match self with Some s -> gen8 s | None -> ());
+  if wrap then begin
+    emit "call %s ;@safe" p.plabel;
+    List.iter (fun r -> emit "pop %s ;@safe" r) (List.rev !protect)
+  end else emit "call %s" p.plabel
 
 (* ---------------------------------------------------------------- statements *)
 
@@ -455,10 +542,83 @@ let asm_text (p : proc) text =
       else "    " ^ t)
   |> String.concat "\n"
 
+(* an instruction that writes register [r] (b c d e); a call may *)
+let writes_reg r line =
+  let t = String.trim line in
+  let safe = (match String.index_opt t ';' with Some i -> String.sub t i (String.length t - i) = ";@safe" | None -> false) in
+  let t = match String.index_opt t ';' with Some i -> String.trim (String.sub t 0 i) | None -> t in
+  not safe &&
+  let r = r in
+  let w = match String.index_opt t ' ' with Some i -> String.sub t 0 i | None -> t in
+  let ops = match String.index_opt t ' ' with Some i -> String.trim (String.sub t i (String.length t - i)) | None -> "" in
+  let first = match String.index_opt ops ',' with Some i -> String.sub ops 0 i | None -> ops in
+  let pair = match r with "b" | "c" -> "bc" | _ -> "de" in
+  List.mem w [ "call"; "rst"; "exx"; "ldir"; "lddr"; "cpir"; "cpdr"; "inir"; "indr"; "otir"; "otdr";
+               "ldi"; "ldd"; "cpi"; "cpd"; "ini"; "ind"; "outi"; "outd" ]
+  || (w = "djnz" && r = "b")
+  || (w = "ex" && ops = "de,hl" && pair = "de")
+  || ((first = r || first = pair) && List.mem w [ "ld"; "inc"; "dec"; "pop"; "in"; "rl"; "rr"; "rlc"; "rrc";
+                                                  "sla"; "sra"; "sll"; "srl"; "res"; "set"; "add"; "adc"; "sbc" ])
+
+(* the lines between ;@body and its ;@endbody *)
+let body_lines lines =
+  let rec go depth acc = function
+    | [] -> List.rev acc
+    | l :: rest ->
+      let t = String.trim l in
+      if t = ";@body" then go (depth + 1) acc rest
+      else if t = ";@endbody" then go (depth - 1) acc rest
+      else go depth (if depth > 0 then l :: acc else acc) rest in
+  go 0 [] lines
+
+(* generate with [f]; keep it if [ok] says so of its lines, else undo *)
+let attempt f ok =
+  let before = Buffer.length buf and c = !counter and j = !jcount and js = Hashtbl.copy jumps in
+  let lp = !loops in
+  f ();
+  let text = Buffer.sub buf before (Buffer.length buf - before) in
+  if ok (String.split_on_char '\n' text) then true
+  else begin
+    Buffer.truncate buf before; counter := c; jcount := j; loops := lp;
+    Hashtbl.reset jumps; Hashtbl.iter (Hashtbl.replace jumps) js; false
+  end
+
 let rec stmts l = List.iter stmt l
 
 and stmt = function
   | SSet (s, e) -> gen e; store s
+  | SSetIx (s, ({ k = K k; _ }), v) when column s <> None ->
+    let c = Option.get (column s) + k in
+    if wide v.t then (gen16 v; emit "ld a,l"; emit "ld (0x%04X),a" c; emit "ld a,h"; emit "ld (0x%04X),a" (c + 256))
+    else (gen8 v; emit "ld (0x%04X),a" c)
+  | SSetIx (s, i, { k = B ((("+" | "-") as op), { k = Ix (s', i'); _ }, b); _ })
+    when s.label = s'.label && i = i' && column s <> None && not (wide i.t) && simple i && simple b ->
+    (* a field changed in place: one address, add (adc) on its planes *)
+    let lo, hi = if op = "+" then "add", "adc" else "sub", "sbc" in
+    if wide (elem s) then begin
+      (match b.k with
+       | K n -> col_addr s i;
+         emit "ld a,(hl)"; emit "%s a,%d" lo (n land 0xFF); emit "ld (hl),a";
+         emit "inc h"; emit "ld a,(hl)"; emit "%s a,%d" hi ((n lsr 8) land 0xFF); emit "ld (hl),a"
+       | _ -> gen16 b; emit "ex de,hl"; col_addr s i;
+         emit "ld a,(hl)"; emit "%s a,e" lo; emit "ld (hl),a";
+         emit "inc h"; emit "ld a,(hl)"; emit "%s a,d" hi; emit "ld (hl),a")
+    end else begin
+      (match b.k with
+       | K 1 -> col_addr s i; emit (if op = "+" then "inc (hl)" else "dec (hl)")
+       | K n -> col_addr s i; emit "ld a,(hl)"; emit "%s %d" (if op = "+" then "add a," else "sub") (n land 0xFF); emit "ld (hl),a"
+       | _ -> gen8 b; emit "ld e,a"; col_addr s i; emit "ld a,(hl)"; emit "%s e" (if op = "+" then "add a," else "sub"); emit "ld (hl),a")
+    end
+  | SSetIx (s, i, v) when column s <> None && not (wide i.t) && simple i ->
+    (* the value in E (D), then the address from the index: only A, H, L *)
+    (match v.k with
+     | K n when not (wide v.t) -> col_addr s i; emit "ld (hl),%d" (n land 0xFF)
+     | _ ->
+       if wide v.t then (gen16 v; emit "ex de,hl"; col_addr s i; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
+       else (gen8 v; emit "ld e,a"; col_addr s i; emit "ld (hl),e"))
+  | SSetIx (s, i, v) when column s <> None && not (wide i.t) ->
+    if wide v.t then (gen16 v; emit "push hl"; col_addr s i; emit "pop de"; emit "ld (hl),e"; emit "inc h"; emit "ld (hl),d")
+    else (gen8 v; emit "push af"; col_addr s i; emit "pop af"; emit "ld (hl),a")
   | SSetIx (s, i, v) ->
     if wide v.t then (gen16 v; emit "push hl"; addr_of s i; emit "pop de"; emit "ld (hl),e"; emit "inc hl"; emit "ld (hl),d")
     else (gen8 v; emit "push af"; addr_of s i; emit "pop af"; emit "ld (hl),a")
@@ -476,36 +636,25 @@ and stmt = function
     label top;
     loops := (top, out) :: !loops; stmts body; loops := List.tl !loops;
     jp_ "" top; label out
-  | SFor (s, lo, hi, step, incl, body) ->
-    let top = fresh () and next = fresh () and out = fresh () in
-    let bump () =
-      let one = { k = K step; t = s.sty } in
-      gen { k = B ("+", { k = V s; t = s.sty }, one); t = s.sty }; store s in
-    (match lo.k, hi.k with
-     | K a, K z ->
-       (* constant bounds: run while the counter has not come to the end
-          (a u8 counter from 0 to 256 wraps to 0: the end) *)
-       let z = if incl then z + step else z in
-       let count = (z - a) / step in
-       if (step > 0 && z > a) || (step < 0 && z < a) then begin
-         gen lo; store s;
-         label top;
-         loops := (next, out) :: !loops; stmts body; loops := List.tl !loops;
-         label next; bump ();
-         if (z - a) mod step = 0 && count > 0 then begin
-           let endv = z land (if wide s.sty then 0xFFFF else 0xFF) in
-           jf { k = Cmp ("==", { k = V s; t = s.sty }, { k = K endv; t = s.sty }); t = Bool } top
-         end else
-           jt { k = Cmp ((if step > 0 then "<" else ">"), { k = V s; t = s.sty }, { k = K z; t = s.sty }); t = Bool } top;
-         label out
-       end
-     | _ ->
-       gen lo; store s;
-       label top;
-       let op = match step > 0, incl with true, false -> "<" | true, true -> "<=" | false, false -> ">" | false, true -> ">=" in
-       jf { k = Cmp (op, { k = V s; t = s.sty }, hi); t = Bool } out;
-       loops := (next, out) :: !loops; stmts body; loops := List.tl !loops;
-       label next; bump (); jp_ "" top; label out)
+  | SFor (s, lo, hi, step, incl, body) when not (wide s.sty) && not (List.mem_assoc s.label !in_reg) ->
+    (* the counter in a register the body never writes: B, then E, then D *)
+    let taken r = (r = "c" && !self_in_c <> None) || List.exists (fun (_, x) -> x = r) !in_reg in
+    let rec try_regs = function
+      | [] -> for_loop false s lo hi step incl body
+      | r :: rest when taken r -> try_regs rest
+      | r :: rest ->
+        let ok = attempt (fun () ->
+            in_reg := (s.label, r) :: !in_reg;
+            let saved = !protect in
+            protect := (match r with "b" | "c" -> "bc" | _ -> "de") :: !protect;
+            for_loop true s lo hi step incl body;
+            protect := saved;
+            in_reg := List.tl !in_reg;
+            emit "ld a,%s" r; emit "ld (%s),a" s.label)
+            (fun lines -> not (List.exists (writes_reg r) (body_lines lines))) in
+        if not ok then try_regs rest in
+    try_regs [ "b"; "e"; "d" ]
+  | SFor (s, lo, hi, step, incl, body) -> for_loop false s lo hi step incl body
   | SBreak -> (match !loops with (_, out) :: _ -> jp_ "" out | [] -> fail "break outside a loop")
   | SContinue -> (match !loops with (next, _) :: _ -> jp_ "" next | [] -> fail "continue outside a loop")
   | SReturn None -> emit "ret"
@@ -519,6 +668,41 @@ and stmt = function
      | None, None -> ());
     Buffer.add_string buf (asm_text p text); Buffer.add_char buf '\n'
   | SCmd c -> command c
+
+and for_loop marked s lo hi step incl body =
+    let top = fresh () and next = fresh () and out = fresh () in
+    let bump () =
+      match List.assoc_opt s.label !in_reg, step with
+      | Some r, 1 -> emit "inc %s" r
+      | Some r, -1 -> emit "dec %s" r
+      | _ ->
+        let one = { k = K step; t = s.sty } in
+        gen { k = B ("+", { k = V s; t = s.sty }, one); t = s.sty }; store s in
+    (match lo.k, hi.k with
+     | K a, K z ->
+       (* constant bounds: run while the counter has not come to the end
+          (a u8 counter from 0 to 256 wraps to 0: the end) *)
+       let z = if incl then z + step else z in
+       let count = (z - a) / step in
+       if (step > 0 && z > a) || (step < 0 && z < a) then begin
+         gen lo; store s;
+         label top;
+         loops := (next, out) :: !loops; if marked then emit ";@body"; stmts body; if marked then emit ";@endbody"; loops := List.tl !loops;
+         label next; bump ();
+         if (z - a) mod step = 0 && count > 0 then begin
+           let endv = z land (if wide s.sty then 0xFFFF else 0xFF) in
+           jf { k = Cmp ("==", { k = V s; t = s.sty }, { k = K endv; t = s.sty }); t = Bool } top
+         end else
+           jt { k = Cmp ((if step > 0 then "<" else ">"), { k = V s; t = s.sty }, { k = K z; t = s.sty }); t = Bool } top;
+         label out
+       end
+     | _ ->
+       gen lo; store s;
+       label top;
+       let op = match step > 0, incl with true, false -> "<" | true, true -> "<=" | false, false -> ">" | false, true -> ">=" in
+       jf { k = Cmp (op, { k = V s; t = s.sty }, hi); t = Bool } out;
+       loops := (next, out) :: !loops; if marked then emit ";@body"; stmts body; if marked then emit ";@endbody"; loops := List.tl !loops;
+       label next; bump (); jp_ "" top; label out)
 
 and at x y = gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit "ld e,a"
 
@@ -590,6 +774,17 @@ and command = function
        becomes 209), x, pattern, colour; dropped when 32 are there *)
     use "rt_dl_vars";
     let ok = fresh () and full = fresh () in
+    if light x && light y && light pat && light col then begin
+      (* DE the list's pointer: each value made in A (only A, H, L used) *)
+      emit "ld de,(rv_dl_ptr)"; emit "ld a,(rv_dl_end)"; emit "cp e"; emit "jr z,%s" full;
+      gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok;
+      emit "ld (de),a"; emit "inc de";
+      gen8 x; emit "ld (de),a"; emit "inc de";
+      gen8 pat; emit "ld (de),a"; emit "inc de";
+      gen8 col; emit "ld (de),a"; emit "inc de";
+      emit "ld (rv_dl_ptr),de";
+      label full
+    end else begin
     gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
     gen8 x; emit "push af";
     gen8 pat; emit "push af";
@@ -599,17 +794,52 @@ and command = function
     emit "ld (hl),b"; emit "inc hl"; emit "ld (hl),c"; emit "inc hl"; emit "ld (hl),d"; emit "inc hl";
     emit "ld (hl),e"; emit "inc hl"; emit "ld (rv_dl_ptr),hl";
     label full
+    end
 
 (* ---------------------------------------------------------------- the program *)
 
 type output = { rom : string; asm : string; symbols : (string * int) list; report : string }
 
+(* an instruction that writes C (a call may) *)
+let writes_c line =
+  let t = String.trim line in
+  let w = match String.index_opt t ' ' with Some i -> String.sub t 0 i | None -> t in
+  let ops = match String.index_opt t ' ' with Some i -> String.trim (String.sub t i (String.length t - i)) | None -> "" in
+  let first = match String.index_opt ops ',' with Some i -> String.sub ops 0 i | None -> ops in
+  List.mem w [ "call"; "rst"; "exx"; "ldir"; "lddr"; "cpir"; "cpdr"; "inir"; "indr"; "otir"; "otdr";
+               "ldi"; "ldd"; "cpi"; "cpd"; "ini"; "ind"; "outi"; "outd" ]
+  || ((first = "c" || first = "bc") && List.mem w [ "ld"; "inc"; "dec"; "pop"; "in"; "rl"; "rr"; "rlc"; "rrc";
+                                                    "sla"; "sra"; "sll"; "srl"; "res"; "set"; "add"; "adc"; "sbc" ])
+  || (w = "ex" && ops = "(sp),hl" && false)
+  || w = "@@asm"
+
 let proc_text ~irq (p : proc) =
   in_irq := irq;
   cur_proc := p.plabel;
-  label p.plabel;
-  stmts p.body;
-  (match List.rev p.body with SReturn _ :: _ -> () | _ -> emit "ret");
+  let body () =
+    stmts p.body;
+    (match List.rev p.body with SReturn _ :: _ -> () | _ -> emit "ret") in
+  let self = match p.params with s :: _ when s.sname = "self" -> Some s | _ -> None in
+  let has_asm = List.exists (function SAsm _ -> true | _ -> false) p.body in
+  (match self with
+   | Some s when not has_asm ->
+     (* tried with self in C; kept if nothing in the code writes C *)
+     let before = Buffer.length buf and saved = (!counter, !jcount, Hashtbl.copy jumps) in
+     self_in_c := Some s.label;
+     label p.plabel;
+     emit "ld c,a";
+     let start = Buffer.length buf in
+     body ();
+     self_in_c := None;
+     let text = Buffer.sub buf start (Buffer.length buf - start) in
+     if List.exists writes_c (String.split_on_char '\n' text) then begin
+       Buffer.truncate buf before;
+       let c, j, js = saved in
+       counter := c; jcount := j; Hashtbl.reset jumps; Hashtbl.iter (Hashtbl.replace jumps) js;
+       label p.plabel; emit "ld (%s),a" s.label; body ()
+     end
+   | Some s -> label p.plabel; emit "ld (%s),a" s.label; body ()
+   | None -> label p.plabel; body ());
   label (p.plabel ^ "__end");
   Buffer.add_char buf '\n'
 
@@ -638,6 +868,8 @@ let render code =
              | None -> false)) in
       if store_load then peep (a :: rest)
       else if (ta = "push af" && tb = "pop af") || (ta = "push hl" && tb = "pop hl") then peep rest
+      else if ta = "cp 0" then "    or a" :: peep (b :: rest)
+      else if (ta = "ld a,h" && tb = "ld h,a") || (ta = "ld a,l" && tb = "ld l,a") then peep (a :: rest)
       else a :: peep (b :: rest)
     | l -> l in
   String.concat "\n" (peep lines)
@@ -689,6 +921,28 @@ let build (g : game) =
       fail "recursion is not allowed: %s" (String.concat " -> " (List.rev (p.pname :: path)));
     List.iter (fun c -> visit (p.pname :: path) (byname c)) p.calls in
   List.iter (visit []) reachable;
+  (* the columns, at 0xC000 (page-aligned): a 16-bit field's two planes on
+     a pair of pages at the same offset, the 8-bit ones on single pages *)
+  Hashtbl.reset columns;
+  let col_syms = List.filter (fun s -> String.length s.label > 2 && String.sub s.label 0 2 = "f_") g.globals in
+  let next_page = ref 0xC0 in
+  let pairs = ref [] and singles = ref [] in   (* (page, used) *)
+  let place s =
+    let n = match s.sty with Arr (_, n) -> n | _ -> 1 in
+    let w = wide (elem s) in
+    let pool = if w then pairs else singles in
+    let fits (_, used) = used + n <= 256 in
+    let page, used = match List.find_opt fits !pool with
+      | Some pu -> pu
+      | None ->
+        let pu = (!next_page, 0) in
+        next_page := !next_page + (if w then 2 else 1);
+        pool := !pool @ [ pu ]; pu in
+    pool := List.map (fun (p, u) -> if p = page then (p, used + n) else (p, u)) !pool;
+    Hashtbl.replace columns s.label ((page lsl 8) + used) in
+  List.iter (fun s -> if wide (elem s) then place s) col_syms;
+  List.iter (fun s -> if not (wide (elem s)) then place s) col_syms;
+  let columns_end = !next_page lsl 8 in
   (* the code *)
   Hashtbl.reset jumps; jcount := 0;
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
@@ -700,7 +954,6 @@ let build (g : game) =
   let lib = library "MSX1" [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
-  let ram_base = 0xC000 in
   let init_items = ref [] and zero_items = ref [] in
   let add_init label sz bytes = init_items := (label, sz, bytes) :: !init_items in
   let add_zero label sz = zero_items := (label, sz) :: !zero_items in
@@ -709,6 +962,7 @@ let build (g : game) =
     if size t = 1 then [ r land 0xFF ] else [ r land 0xFF; (r lsr 8) land 0xFF ] in
   List.iter (fun s ->
       match s.init, s.sty with
+      | _ when Hashtbl.mem columns s.label -> ()
       | Some (VList l), Arr (et, _) -> add_init s.label (size s.sty) (List.concat_map (raw_bytes et) l)
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
@@ -722,6 +976,8 @@ let build (g : game) =
         | None -> add_zero n sz
       end) r.ram) routines;
   let equs = Buffer.create 1024 in
+  Hashtbl.iter (fun l a -> Printf.bprintf equs "%s equ 0x%04X\n" l a) columns;
+  let ram_base = columns_end in
   let addr = ref ram_base in
   let init_bytes = ref [] in
   List.iter (fun (l, sz, bytes) ->
@@ -768,6 +1024,8 @@ let build (g : game) =
   pr "\n    org 0x4000\nrom_header:\n    db \"AB\"\n    dw rt_boot\n    dw 0,0,0\n    ds 6,0\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
   if g.rom_size > 0x4000 then
     pr "    ; page 2 (0x8000-0xBFFF) from the cartridge's slot\n    call RSLREG\n    rrca\n    rrca\n    and 3\n    ld c,a\n    ld b,0\n    ld hl,EXPTBL\n    add hl,bc\n    ld a,(hl)\n    and 0x80\n    or c\n    ld c,a\n    inc hl\n    inc hl\n    inc hl\n    inc hl\n    ld a,(hl)\n    and 0x0C\n    or c\n    ld h,0x80\n    call ENASLT\n    di\n";
+  if columns_end > 0xC000 then
+    pr "    ld hl,0xC000\n    ld de,0xC001\n    ld bc,%d\n    ld (hl),0\n    ldir\n" (columns_end - 0xC000 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
@@ -848,7 +1106,7 @@ let build (g : game) =
   let sym n = Option.value (List.assoc_opt n o.Zasm.symbols) ~default:0 in
   let report = Buffer.create 1024 in
   Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"
-    g.title (romend - 0x4000) g.rom_size (ram_end - ram_base) ram_base;
+    g.title (romend - 0x4000) g.rom_size (ram_end - 0xC000) 0xC000;
   List.iter (fun (p : proc) ->
       Printf.bprintf report "  %-24s %5d bytes  frame %3d bytes at 0x%04X%s\n" p.pname
         (sym (p.plabel ^ "__end") - sym p.plabel) (frame_size p) (Hashtbl.find starts p.pname)

@@ -14,7 +14,7 @@ games about a third of the length (bd epic mynos-3rsx).
 | The language | [doc/SPEC.md](doc/SPEC.md) | v0.3, checked by rewriting msxdsl games on paper |
 | The library | [doc/LIBRARY.md](doc/LIBRARY.md) | v0.3 |
 | The Z80 assembler | `asm/` (`zasm`) | done |
-| The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input; the code plain (mynos-3rsx.14) |
+| The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input |
 | The runtime | `runtime/` | msxdsl's (MIT), and `zeta.asm` |
 | The engine, MSX2, ZX | | to come (mynos-3rsx.4 to .7) |
 
@@ -33,6 +33,15 @@ actors (pools, singletons, `spawn`, `kill`, `update all`, `hits`, `draw`,
 `flush sprites`) and the default controls (`move.x`, `held fire`). Its
 tests are `tests/zeta/games/*.zt`, run in `packages/msx`'s emulator by
 `tests/zeta/run.sh`; [doc/SPEC.md](doc/SPEC.md) is the language.
+
+The code is close to msxdsl's. Its techniques: actors' fields in
+page-aligned columns (a 16-bit field's high bytes on the next page),
+a method's slot in C and a loop's counter in B, E or D when the code
+allows it (generated, checked, generated again without), a method's slot
+passed in A, fields changed in place, jumps made short. The README's
+sixteen balls, the same program in both, measured in the same harness:
+14.8 kT a frame (msxdsl 13.7), 886 bytes of ROM (msxdsl 695; Zeta's
+`screen tiles` loads the font, about 150 of them).
 
 ```
 game "Balls" for msx1

@@ -43,7 +43,9 @@ for g in ../games/*.zt; do
     echo "FAIL games/$n: $(cat build.txt)"; fail=1; continue
   fi
   frames=$(sed -n "s/^# frames: //p" "$g"); frames=${frames:-200}
-  ocamlrun run_rom.byte /mynos "$n.rom" "$frames" >"$n.out"
+  cost=$(sed -n "s/^# cost: //p" "$g")
+  ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$n.out"
+  grep "^cost:" "$n.out" | sed "s/^/     $n /"
   ok=1
   sed -n "s/^# expect //p" "$g" >"$n.want"
   while IFS= read -r w; do

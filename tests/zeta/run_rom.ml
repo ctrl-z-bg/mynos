@@ -25,6 +25,26 @@ let () =
            if c >= 32 && c < 127 then Char.chr c else ' ') in
        if String.trim l <> "" then print_endline ("screen: " ^ String.trim l)
      done);
+  (* with a 4th argument N: N more frames, each one's cost in T-states (the
+     frame's 59736 less those spent in halt: the game's work, the interrupt
+     included), as msxdsl's --profile counts it *)
+  if Array.length Sys.argv > 4 then begin
+    let n = int_of_string Sys.argv.(4) in
+    let z = Msx.z80 m in
+    let costs = List.init n (fun _ ->
+        let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) in
+        ignore (Msx.run_checked m ~check:(fun _ ->
+            let c = Msx.cycles m in
+            if !halted then idle := !idle + (c - !last);
+            last := c; halted := Z80.halted z; false));
+        59736 - !idle) in
+    let sorted = List.sort compare costs in
+    (* the mean: C-BIOS scans the keyboard in some frames' interrupts, a
+       step a median can land on *)
+    Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n;
+    if Sys.getenv_opt "COSTS" <> None then
+      Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
+  end;
   (* the sprites shown: the SAT's entries (screen 1 and 2: 0x1B00) up to
      the terminator, y = 208 *)
   let rec count i = if i >= 32 || Msx.peek m Emu_proto.Vram (0x1B00 + 4 * i) = 208 then i else count (i + 1) in

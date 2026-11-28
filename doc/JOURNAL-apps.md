@@ -602,3 +602,36 @@ table: with the font loaded, a pattern's number is its character.
 **Lesson.** A compiler's test is the program running, not the code it
 emits; and a number nobody can compute by hand is checked against a model
 of the rules before it becomes the expectation.
+
+## 2026-11-29 — Zeta's code: from twice msxdsl's cost to 8 % more
+
+**Goal.** mynos-3rsx.14: phase 2's generator was correct and plain. The
+README's sixteen balls cost 26.6 kT a frame; msxdsl's 13.8.
+
+**A measure first.** tests/zeta/run_rom.ml counts a frame's cost in
+T-states: the frame's 59,736 less the time in halt, the instructions
+stepped with Msx.run_checked. The same harness runs msxdsl's own ROM of
+the same program (tests/zeta/_cmp), so the comparison is like for like.
+The first figure was a median, and three different programs gave the same
+one, 15,947 T: C-BIOS scans the keyboard in some frames' interrupts, and
+the median landed on that step. The mean does not.
+
+**What moved the number.** In order of effect:
+
+| Change | Balls, kT a frame |
+|---|---|
+| plain | 26.6 |
+| fields in page-aligned columns (msxdsl's layout): an element is `add a,o / ld l,a / ld h,P`; a 16-bit field's high bytes on the next page (`inc h`) | 20.5 |
+| the slot in C for a whole method | 18.3 |
+| loop counters in B, E or D | 17.6 |
+| fields changed in place (`add`/`adc` on the planes) | 16.5 |
+| the slot in A for the call; a loop's counter kept across a call by push/pop; small peepholes | 14.8 (msxdsl 13.7) |
+
+The registers are msxdsl's method: generate with the value in a register,
+check the text emitted for any instruction that writes it (a call may),
+and generate again without it when one does. A call a loop protects with
+push/pop is marked `;@safe` for the check.
+
+**Lesson.** A median is not robust to a step every few frames; measure
+the comparison program in the same harness, not against a figure from
+elsewhere.

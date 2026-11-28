@@ -2,6 +2,7 @@
 # fires by itself, shots kill rocks (hit, A[i].kill()), rocks that reach the
 # ship count as crashes (hits); a singleton (ship.x).
 # frames: 760
+# cost: 60
 # expect log: score 50 crashes 0
 # (the same as a Python simulation of the same rules, frame by frame)
 

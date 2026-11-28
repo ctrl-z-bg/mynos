@@ -1,6 +1,7 @@
 # balls.zt: the README's sixteen bouncing balls: an actor pool, spawn
 # until it is full, update all, the sprite display list.
 # frames: 260
+# cost: 60
 # expect sprites: 16
 # expect log: balls 16
 
