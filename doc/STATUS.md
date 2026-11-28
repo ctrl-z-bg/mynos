@@ -2366,3 +2366,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — main (f779102, then 38c5f19 with next) merged into
   retro; manual 1.4: the chapters as they are now (25, emulators as
   services; E.18; 9.9, ssh, scp and sshd; next's ports and pkg optimize).
+- **2026-11-28** — Suites green on fa08944 (main = retro: i386 195,
+  x86_64 195, aarch64 207). Published to mynos-packages (340c161): bench
+  1.1 and manual 1.4, built from fa08944.
