@@ -2251,3 +2251,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — The MSX emulator compiled to native code inside MyNOS
   on the Pi 400 (26 files, 31.7 s): MSX1 and MSX2 at 60 frames a second
   (bytecode: under 10).
+- **2026-11-28** — Five system bugs nettools found, fixed: 127.0.0.1
+  reaches the machine's own servers (lwIP's loopback interface,
+  mynos-4gy); a line read without echo is edited unseen (mynos-tk0z);
+  consoled serves reads from a queue of their own, so a program reading
+  in a thread can still change the mode and end, and keys typed after it
+  are not lost (mynos-3j9); sh's `cat` passes standard input as bytes
+  (mynos-g60h); the terminals skip OSC and other control strings
+  (mynos-3i74).

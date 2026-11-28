@@ -434,8 +434,14 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
   keyboard, whose Linux key codes become the PC's scan codes, so that
   the same layouts and editing serve both (a machine without the PC's
   keyboard controller, QEMU's `virt`, has only this one); the main thread serves
-  requests, one at a time. The input threads are native threads, which
-  share their creator's TLS (A.4): they call no C library function.
+  requests, one at a time, but never waits for input: a `read` joins a
+  queue that a reader thread (a pthread) serves in order, so a program
+  reading in one thread can still change the mode, or end, from another.
+  A read whose program has ended takes nothing. The input threads are
+  native threads, which share their creator's TLS (A.4): they call no C
+  library function.
+- *Echo off in line mode* (termios's ICANON without ECHO, a password):
+  the line is edited unseen, and stays out of the history.
 - *Line editing in the service*: UTF-8, Left, Right, Home and End,
   Backspace and Delete, Ctrl-D for end of file, the last 64 lines
   recalled with Up and Down (kept in
@@ -454,7 +460,8 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
 `MYNOS_CONSOLE=term<pid>`; libmynos then sends that shell's reads, modes
 and output, and those of every program it starts, to the window. The
 output goes through a VT100 emulator onto a grid of 80 × 25 at first,
-the window's size after. Two domains:
+the window's size after (control strings, OSC's `ESC ] ... BEL` among
+them, are skipped, as on the screen). Two domains:
 one serves requests and never waits for input (a `read` with nothing to
 give is kept, with its channel, until a key comes: `decode` and `reply`
 of E.2), the other handles the display's events. `keymap` answers 0 and

@@ -3747,3 +3747,51 @@ semaphore back to -1; the receiver tells from that who woke it.
 
 **Lesson.** A thread woken by two paths needs one of them to step back:
 the same as the futex's timed waiter (2026-11-16).
+
+## 2026-11-28 — Five bugs nettools found (127.0.0.1, a hidden line, a lost read, cat, OSC)
+
+nettools (ssh and sshd in MyNOS, on the retro line) met five things of
+the system's; each was worked around there and fixed here.
+
+**127.0.0.1 timed out** (mynos-4gy). A connection to the machine's own
+address worked, to 127.0.0.1 not. lwIP's loopback was on
+(`LWIP_NETIF_LOOPBACK`, packets to the card's own address queued back)
+but there was no loopback interface: `LWIP_HAVE_LOOPIF` creates it, and
+netd's loop emptied only the card's queue (`netif_poll(&netif)`); now
+`netif_poll_all()`.
+
+**A password showed** (mynos-tk0z). `console_mode ~canon:true
+~echo:false`, termios's ICANON without ECHO: consoled's line editor drew
+the line whatever echo said (only the raw mode checked it). The
+editor's drawing now goes through one function that does nothing
+without echo; such a line stays out of the history, and Up and Down do
+not recall lines into it. (The terminal window already did right.)
+
+**Keys lost after a program ended** (mynos-3j9). A program with a thread
+reading the console ends: the next two keys typed vanished. The issue
+guessed a reply to a dead channel; consoled's log said otherwise. Its
+main loop served one request at a time and waited for input inside a
+read: the program's own request that set the mode back, sent while its
+thread was reading, waited behind that read, so the program could not
+end until a key came — and that key went to its still living thread.
+Reads now wait in a queue served by a thread of their own, the main loop
+answering the other requests meanwhile; a read whose program has ended
+takes nothing (the input stays for the next one), and a reply that
+cannot be sent gives its bytes back. The terminal window kept a read's
+input even when its reply failed: now only when it is sent.
+
+**cat added a newline** (mynos-g60h). sh's `cat` without arguments read
+standard input line by line and put a newline after each: a last line
+without one, or binary data, got a byte more. It reads bytes now.
+
+**OSC sequences printed** (mynos-3i74). A modern shell's prompt (systemd
+257's OSC 3008 context marks, titles, the cwd, links) sends
+`ESC ] ... BEL` or `... ESC \`: the terminals knew ESC and CSI only and
+printed the rest. Both parsers (the screen's, kernel/video.c; the
+terminal window's, gui/terminal.ml) now skip control strings (OSC, and
+DCS, APC, PM, SOS the same way) up to BEL or ST, or CAN or SUB which
+cancel them.
+
+**Lesson.** A program that blocks on input inside a server's only loop
+makes every other request of its client wait: the fault nettools saw at
+the end of a program was the beginning of a wait. Logs before guesses.

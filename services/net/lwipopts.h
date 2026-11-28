@@ -58,9 +58,11 @@
 #define ALTCP_MBEDTLS_AUTHMODE  MBEDTLS_SSL_VERIFY_REQUIRED
 
 /* packets to the card's own address go back in through a queue, which
-   the main loop empties (netif_poll): a program can reach a server of its
-   own machine (httpd) by its address */
+   the main loop empties (netif_poll_all): a program can reach a server of
+   its own machine (httpd) by its address; and by 127.0.0.1, lwIP's
+   loopback interface (lo) */
 #define LWIP_NETIF_LOOPBACK     1
+#define LWIP_HAVE_LOOPIF        1
 
 #define LWIP_STATS              0
 #define LWIP_DEBUG              0
