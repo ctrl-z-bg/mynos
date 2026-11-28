@@ -50,6 +50,17 @@ val cycles : t -> int
 (** The T-states run since the machine started (frames times 59736, plus
     the frame's): a frame's cost is the difference at two points. *)
 
+val set_vram_check : t -> bool -> unit
+(** Check the VRAM's timing from now on (off at first): an access through
+    port 0x98 during the active display, sooner than 29 T-states after
+    the last one on the TMS9918 (18 on the V9938), the MSX's M1 wait
+    states counted, is one a real VDP drops (msxdsl's rule, openMSX's
+    too_fast_vram_access). *)
+
+val vram_too_fast : t -> (int * int) list
+(** The accesses too soon since the check began: the instruction's PC, the
+    frame. *)
+
 val debug_output : t -> string
 (** What the program printed on openMSX's debugdevice (port 0x2E its mode,
     0x2F its data: 0x63, ASCII, as msxdsl and Zeta's runtime use it) since

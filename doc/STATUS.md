@@ -2454,3 +2454,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   /disk/pkg/zeta. Tried in MyNOS (QEMU, KVM, a clean disk, the local
   repository): pkg install zeta, then zt builds the examples; the
   cartridges are byte for byte the host's.
+- **2026-11-29** — msx checks the VRAM's timing (mynos-3rsx.9,
+  Msx.set_vram_check): an access through port 0x98 in the active display
+  sooner than 29 T after the last (18 on the V9938), the MSX's M1 wait
+  states counted; tests/zeta fails a game that does it (vram_fast.zt does
+  it on purpose and is caught).

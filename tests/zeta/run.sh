@@ -2,7 +2,9 @@
 # Zeta's tests on the host, in the dev container (bd mynos-3rsx):
 #   tests/zeta/run.sh [CORPUS]
 # - games/*.zt: compiled by zt and run in packages/msx's emulator (C-BIOS):
-#   the lines "# expect screen: …" and "# expect log: …" must appear;
+#   the lines "# expect screen: …" and "# expect log: …" must appear, and
+#   no VRAM access may come too fast (msx's check: 29 T on the TMS9918)
+#   unless the game says "# expect vram too fast";
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
 #   and zasm (tests/zeta/roundtrip.ml);
 # - asm/*.asm: assembled by zasm, compared with the bytes and symbols
@@ -47,6 +49,9 @@ for g in ../games/*.zt; do
   ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$n.out"
   grep "^cost:" "$n.out" | sed "s/^/     $n /"
   ok=1
+  if grep -q "^vram too fast" "$n.out" && ! grep -q "^# expect vram too fast" "$g"; then
+    echo "FAIL games/$n: $(grep "^vram too fast" "$n.out")"; fail=1; continue
+  fi
   sed -n "s/^# expect //p" "$g" >"$n.want"
   while IFS= read -r w; do
     grep -qF -- "$w" "$n.out" || { echo "FAIL games/$n: no \"$w\" in what it showed:"; sed "s/^/    /" "$n.out"; ok=0; fail=1; break; }

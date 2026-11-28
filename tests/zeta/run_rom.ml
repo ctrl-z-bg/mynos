@@ -9,6 +9,7 @@ let () =
   let cb f = read (Filename.concat root ("third_party/cbios/" ^ f)) in
   let m = Msx.create ~bios:(cb "cbios_main_msx1.rom") ~logo:(cb "cbios_logo_msx1.rom") () in
   print_endline ("loaded: " ^ Msx.load m rom);
+  Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
   for _ = 1 to frames do
     ignore (Msx.run_fast m);
@@ -45,6 +46,9 @@ let () =
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;
+  (match Msx.vram_too_fast m with
+   | [] -> ()
+   | (pc, f) :: _ as l -> Printf.printf "vram too fast: %d accesses, the first at PC 0x%04X in frame %d\n" (List.length l) pc f);
   (* the sprites shown: the SAT's entries (screen 1 and 2: 0x1B00) up to
      the terminator, y = 208 *)
   let rec count i = if i >= 32 || Msx.peek m Emu_proto.Vram (0x1B00 + 4 * i) = 208 then i else count (i + 1) in
