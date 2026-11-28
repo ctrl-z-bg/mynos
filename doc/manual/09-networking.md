@@ -269,8 +269,9 @@ from your browser.
 
 `httpd` can serve another directory or port: `httpd [-w] [DIR [PORT]]`, for
 instance `httpd /tmp 8081 &`, or the whole disk with `httpd /disk 8081 &`. A program inside MyNOS can reach MyNOS's
-own address too: `fetch http://10.0.2.15/` asks `httpd` (the packets go
-back in through lwIP's loopback, without the card). Whatever its
+own address too: `fetch http://10.0.2.15/`, or `fetch http://127.0.0.1/`,
+asks `httpd` (the packets go back in through lwIP's loopback, without the
+card). Whatever its
 directory, `httpd` serves neither hidden files nor `.env` files, which
 hold configuration and keys: they are not sent, nor listed.
 

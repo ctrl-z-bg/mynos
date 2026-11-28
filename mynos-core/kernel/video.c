@@ -155,7 +155,9 @@ static int fg = 7, bg = 0, bold = 0, reverse = 0;
 static char attr = CHAR_USER_ATTRIB;
 
 /* escape sequence parser */
-static int esc_state = 0;             /* 0: text, 1: after ESC, 2: CSI */
+static int esc_state = 0;             /* 0: text, 1: after ESC, 2: CSI,
+                                         3: a control string (OSC...),
+                                         4: an ESC in it */
 static int params[8], nparams, private_mark;
 
 /* the screen saved by the alternate screen (CSI ?1049h / ?47h) */
@@ -539,9 +541,18 @@ static void csi(char final)
 /* a character of a program's output */
 static void term_char(char c)
 {
+  if (esc_state >= 3) {               /* a control string: ignored up to */
+    if (c == 0x07 || c == 0x18 || c == 0x1A ||   /* BEL (or CAN, SUB: cancelled) */
+        (esc_state == 4 && c == '\\'))           /* or ST, ESC \ */
+      esc_state = 0;
+    else esc_state = c == 0x1B ? 4 : 3;
+    return;
+  }
   if (esc_state == 1) {               /* after ESC */
     esc_state = 0;
-    if (c == '[') {
+    if (c == ']' || c == 'P' || c == '_' || c == '^' || c == 'X')
+      esc_state = 3;                  /* OSC (titles, cwd, links, marks), DCS, APC, PM, SOS */
+    else if (c == '[') {
       esc_state = 2;
       nparams = 0;
       private_mark = 0;

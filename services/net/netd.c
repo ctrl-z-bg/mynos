@@ -1320,7 +1320,7 @@ int main(void) {
     pthread_mutex_unlock(&lock);
 
     poll_card();
-    netif_poll(&netif);                   /* to our own address */
+    netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
     check_address();
     ping_timeouts();
@@ -1330,7 +1330,7 @@ int main(void) {
       struct request * next = r->next;
       handle(r->ch, r->caller, r->msg, r->len);
       poll_card();
-      netif_poll(&netif);
+      netif_poll_all();
       free(r->msg);
       free(r);
       r = next;
