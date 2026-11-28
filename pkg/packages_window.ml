@@ -122,16 +122,12 @@ let details ui st x =
     let inst = List.assoc_opt name st.installed in
     let title = match e with Some e -> name ^ " " ^ e.version | None -> name in
     Gui.label ~bold:true ui x 16 title;
-    (* the description takes up to four lines; below it, the same places
-       for every package *)
-    let y = 128 in
-    let rows = match e with
+    let h, rows = match e with
       | None ->
-        ignore (Gui.paragraph ~colour:Gui.muted ui x 40 w
-                  "Installed, but no longer in the index.");
-        []
+        Gui.paragraph ~colour:Gui.muted ui x 40 w
+          "Installed, but no longer in the index.", []
       | Some e ->
-        ignore (Gui.paragraph ui x 40 w e.description);
+        Gui.paragraph ui x 40 w e.description,
         [ "Licence", e.license;
           "Size", Gui.size_text e.size;
           "Built on", "MyNOS " ^ e.mynos ]
@@ -139,6 +135,10 @@ let details ui st x =
         @ (match e.programs with
             | [] -> []
             | ps -> [ "Commands", String.concat " " ps ]) in
+    (* below the description the same places for every package, as long
+       as it takes four lines at most; a longer one pushes them down
+       (mynos-gtba: msx 2.1's takes six) *)
+    let y = max 128 (40 + h + 16) in
     List.iteri (fun i (k, v) ->
         Gui.label ~colour:Gui.muted ui x (y + i * 18) k;
         ignore (Gfx.text ~max:((w - 96) / Gfx.char_w) ui.Gui.g (x + 96) (y + i * 18) v

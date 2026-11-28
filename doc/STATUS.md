@@ -2390,3 +2390,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   mynos-ejb8 (pkg optimize of camlboy fails to link on aarch64).
 - **2026-11-28** — Published to mynos-packages (abf4aad): msx 2.2, built
   from e967056.
+- **2026-11-28** — Branch `v1.x` (the owner's decision): the 32-bit
+  MyNOS of the book (`v1.0-book`) and its later fixes, from 209161f
+  (main's f779102 with the applications up to 09dbfdb); `main` is now the
+  latest MyNOS (the ports, SMP, the Pis). Fixes go `v1.x` → `main` →
+  `next`, never `main` into `v1.x`; the packages are built from `main`.
+- **2026-11-28** — The Packages window: a description longer than four
+  lines (msx 2.1's, six) pushes the Licence and Size rows down instead of
+  being drawn over them (mynos-gtba).
