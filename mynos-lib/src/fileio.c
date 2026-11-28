@@ -35,6 +35,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/select.h>
+#include <sys/resource.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -53,7 +54,7 @@
 #include "fdhooks.h"
 
 #define FD_BASE 20
-#define FD_MAX  64
+#define FD_MAX  256                /* 3 of them kept for 0-2's redirections */
 
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
@@ -636,6 +637,20 @@ static int name_call(const char * path, int type)
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
 }
 
+/* getrlimit: the descriptors a program may open, as MyNOS has them here
+   (the kernel has no such call: musl's getrlimit got ENOSYS, and its
+   sysconf(_SC_OPEN_MAX) an undefined limit). GNU ld's BFD keeps an
+   eighth of them open and closes the rest; with no limit it kept all
+   its inputs open and ran out (camlboy's 79 objects, mynos-ejb8). The
+   other limits: none. */
+int getrlimit(int resource, struct rlimit * rl)
+{
+  if (!rl) { errno = EFAULT; return -1; }
+  rl->rlim_cur = rl->rlim_max =
+    resource == RLIMIT_NOFILE ? (rlim_t)(FD_MAX - 3) : RLIM_INFINITY;
+  return 0;
+}
+
 /* ---- redirections of fds 0-2 ----
    A shell redirects a program's standard input or output through its
    environment: MYNOS_STDIN=path, MYNOS_STDOUT=path (">>path" appends),
@@ -646,6 +661,10 @@ static int name_call(const char * path, int type)
 
 static int redirected[3] = { -1, -1, -1 };
 static int redir_ready = 0;
+/* opening them: open may take the last 3 slots, which nothing else gets,
+   so that a program that has used up its descriptors can still write
+   its error (GNU ld, which keeps its inputs open, mynos-ejb8) */
+static int redir_opening = 0;
 
 int open(const char * path, int flags, ...);
 
@@ -674,11 +693,13 @@ static void redir_init(void)
     if (!v || !v[0]) continue;
     append = v[0] == '>' && v[1] == '>';
     if (append) v += 2;
+    redir_opening = 1;
     if (i == 0)
       redirected[0] = open(v, O_RDONLY);
     else
       redirected[i] = open(v, O_WRONLY | O_CREAT |
 			   (append ? O_APPEND : O_TRUNC), 0644);
+    redir_opening = 0;
     if (i > 0 && redirected[i] >= 0 && !append) {
       char * a = malloc(strlen(v) + 3);
       if (a) {
@@ -856,7 +877,7 @@ int open(const char * path, int flags, ...)
   char name[FS_NAMEMAX];
   wire_writer w;
   long long fd;
-  int slot, mode = 0, s, f = 0;
+  int slot, mode = 0, s, f = 0, limit;
 
   if (flags & O_CREAT) {
     va_list ap;
@@ -887,9 +908,10 @@ int open(const char * path, int flags, ...)
       return result(sys3(5, (long)path, flags, 0));
     return -1;
   }
-  for (slot = 0; slot < FD_MAX && files[slot].used; slot++)
+  limit = redir_opening ? FD_MAX : FD_MAX - 3;
+  for (slot = 0; slot < limit && files[slot].used; slot++)
     ;
-  if (slot == FD_MAX) {
+  if (slot == limit) {
     fs_start(&w, FS_CLOSE);
     wire_put_int(&w, fd);
     fs_simple(s, &w, 0);

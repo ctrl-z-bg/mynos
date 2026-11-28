@@ -2031,3 +2031,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — The Packages window: a description longer than four
   lines (msx 2.1's, six) pushes the Licence and Size rows down instead of
   being drawn over them (mynos-gtba).
+- **2026-11-28** — libmynos: getrlimit (RLIMIT_NOFILE: its own limit),
+  256 descriptors instead of 64, the last 3 kept for redirected 0-2 (GNU
+  ld kept its inputs open and ran out, its error lost with them:
+  mynos-ejb8; camlboy then compiled native on the Pi 400).

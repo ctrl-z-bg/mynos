@@ -3795,3 +3795,29 @@ cancel them.
 **Lesson.** A program that blocks on input inside a server's only loop
 makes every other request of its client wait: the fault nettools saw at
 the end of a program was the beginning of a wait. Logs before guesses.
+
+## 2026-11-28 — GNU ld out of descriptors, and its error lost with them
+
+**Symptom.** `pkg optimize camlboy` on the owner's Pi 400 (79 objects):
+"Error during linking (exit code 1)" from ocamlopt, and nothing from ld
+in the Packages window. Over ssh, ld's own line was there: "cannot find
+/disk/ocaml/c/crtn.o: No file descriptors available".
+
+**Cause.** GNU ld (BFD) keeps an eighth of the allowed descriptors open,
+from sysconf(_SC_OPEN_MAX), that is getrlimit(RLIMIT_NOFILE); MyNOS's
+kernel has no such call, musl's getrlimit got ENOSYS and the limit came
+out undefined, so ld kept every input open, past libmynos's 64. In the
+Packages window the error went too: a redirected stderr is a file opened
+at its first use, and there was no descriptor left to open it.
+
+**Fix.** libmynos answers getrlimit (RLIMIT_NOFILE: its own limit;
+others: none), its descriptors go from 64 to 256 (the sockets' move up
+to 276), and the last 3 are kept for the files standing for fds 0-2, so
+a program that used up the others can still write its error. camlboy
+then compiled native on the Pi (86 s). `tests/stdio` checks getrlimit and
+100 files open at once.
+
+**Lesson.** A call the system lacks is not "no limit": the program
+reads whatever comes back. And an error path needs its resources kept
+aside from the ones it reports running out of.
+
