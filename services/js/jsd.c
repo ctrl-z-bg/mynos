@@ -45,6 +45,10 @@ struct context {
   size_t out_len, out_cap;
   long deadline;                         /* ms, while running */
   char dom[64];                          /* the DOM's service (the browser's), or "" */
+  /* promises rejected with no handler yet (the HTML Standard's "about to
+     be notified rejected promises"): told after the run's jobs */
+  JSValue unhandled[32][2];              /* the promise, the reason */
+  int n_unhandled;
 };
 
 static struct context ctxs[MAXCTX];
@@ -128,6 +132,56 @@ static int interrupt(JSContext * cx, void * opaque)
   struct context * c = opaque;
   (void)cx;
   return c->deadline > 0 && now_ms() > c->deadline;
+}
+
+/* a promise rejected without a handler, or one given a handler later */
+static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason, bool is_handled, void * opaque)
+{
+  struct context * c = opaque;
+  int i;
+  if (!is_handled) {
+    if (c->n_unhandled < 32) {
+      c->unhandled[c->n_unhandled][0] = JS_DupValue(cx, promise);
+      c->unhandled[c->n_unhandled][1] = JS_DupValue(cx, reason);
+      c->n_unhandled++;
+    }
+    return;
+  }
+  for (i = 0; i < c->n_unhandled; i++)
+    if (JS_VALUE_GET_PTR(c->unhandled[i][0]) == JS_VALUE_GET_PTR(promise)) {
+      JS_FreeValue(cx, c->unhandled[i][0]);
+      JS_FreeValue(cx, c->unhandled[i][1]);
+      c->unhandled[i][0] = c->unhandled[c->n_unhandled - 1][0];
+      c->unhandled[i][1] = c->unhandled[c->n_unhandled - 1][1];
+      c->n_unhandled--;
+      return;
+    }
+}
+
+/* the rejections left unhandled: __unhandledRejection(promise, reason)
+   (the browser's: the unhandledrejection event), else the console */
+static void tell_rejections(struct context * c)
+{
+  JSValue global = JS_GetGlobalObject(c->cx);
+  JSValue hook = JS_GetPropertyStr(c->cx, global, "__unhandledRejection");
+  int i, n = c->n_unhandled;
+  c->n_unhandled = 0;
+  for (i = 0; i < n; i++) {
+    if (JS_IsFunction(c->cx, hook)) {
+      JSValue r = JS_Call(c->cx, hook, global, 2, c->unhandled[i]);
+      if (JS_IsException(r)) JS_FreeValue(c->cx, JS_GetException(c->cx));
+      JS_FreeValue(c->cx, r);
+    } else {
+      const char * m = JS_ToCString(c->cx, c->unhandled[i][1]);
+      out_add(c, "error: Uncaught (in promise) ", 29);
+      if (m) { out_add(c, m, strlen(m)); JS_FreeCString(c->cx, m); }
+      out_add(c, "\n", 1);
+    }
+    JS_FreeValue(c->cx, c->unhandled[i][0]);
+    JS_FreeValue(c->cx, c->unhandled[i][1]);
+  }
+  JS_FreeValue(c->cx, hook);
+  JS_FreeValue(c->cx, global);
 }
 
 /* __random(n): n random bytes (at most 65536), the kernel's (getrandom),
@@ -227,6 +281,8 @@ static int new_context(int owner, const char * dom, unsigned int dom_len)
   JS_SetMemoryLimit(c->rt, MEMORY);
   JS_SetMaxStackSize(c->rt, STACK);
   JS_SetInterruptHandler(c->rt, interrupt, c);
+  c->n_unhandled = 0;
+  JS_SetHostPromiseRejectionTracker(c->rt, rejection, c);
   c->cx = JS_NewContext(c->rt);
   if (!c->cx) { JS_FreeRuntime(c->rt); return -1; }
   JS_SetContextOpaque(c->cx, c);
@@ -253,6 +309,8 @@ static int new_context(int owner, const char * dom, unsigned int dom_len)
 
 static void free_context(struct context * c)
 {
+  { int i; for (i = 0; i < c->n_unhandled; i++) { JS_FreeValue(c->cx, c->unhandled[i][0]); JS_FreeValue(c->cx, c->unhandled[i][1]); } }
+  c->n_unhandled = 0;
   JS_FreeContext(c->cx);
   JS_FreeRuntime(c->rt);
   free(c->out);
@@ -420,6 +478,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
           out_add(c, "\n", 1);
           JS_FreeValue(jc, e);
         }
+      }
+      /* then the rejections no handler took (their event may queue jobs) */
+      if (c->n_unhandled > 0) {
+        tell_rejections(c);
+        while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
+        if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
       }
     }
     c->deadline = 0;

@@ -39,6 +39,13 @@ let run () =
   let r = Js.eval b {|const x = new Uint8Array(__random(32)), y = new Uint8Array(__random(32));
     x.length === 32 && x.some(v => v !== 0) && x.join() !== y.join()|} in
   check "random bytes, the kernel's" (r.ok && r.value = "true");
+  let r = Js.eval b "Promise.reject(new Error('nobody took it')); 1" in
+  check "a rejection no one handles: told" (r.ok && String.length r.console > 0
+                                             && (let m = "Uncaught (in promise)" in
+                                                 let n = String.length m and c = r.console in
+                                                 let rec has i = i + n <= String.length c && (String.sub c i n = m || has (i + 1)) in has 0));
+  let r = Js.eval b "Promise.reject(1).catch(() => {}); 2" in
+  check "and one handled: not told" (r.ok && r.console = "");
   Js.destroy a;
   check "a context destroyed is gone"
     (match Js.eval a "1" with _ -> false | exception Ipc.Remote_error _ -> true);

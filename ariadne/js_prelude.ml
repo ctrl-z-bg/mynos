@@ -381,6 +381,10 @@ let source = {js|
     createDocumentFragment() { return one(D("createFragment")); }
     createEvent() { return new Event(""); }
     get readyState() { return g.__readyState; }
+    // the page is shown (a background tab's too: Ariadne runs them alike)
+    get visibilityState() { return "visible"; }
+    get hidden() { return false; }
+    hasFocus() { return true; }
     get currentScript() { return g.__currentScript || null; }
     get cookie() { return D("cookie")[0]; } set cookie(v) { D("setCookie", str(v)); }
     get referrer() { return ""; }
@@ -1429,6 +1433,94 @@ let source = {js|
     if (t === "_self" || t === "_top" || t === "_parent") { g.location.assign(u); return g; }
     return D("open", u)[0] === "1" ? windowProxy("opened") : null;
   };
+  // a promise rejected and not handled (jsd tells after the run's jobs):
+  // the unhandledrejection event (the HTML Standard's), then the console
+  // unless a handler cancelled it
+  class PromiseRejectionEvent extends Event {
+    constructor(type, init) { super(type, init); this.promise = init && init.promise; this.reason = init && init.reason; }
+  }
+  g.PromiseRejectionEvent = PromiseRejectionEvent;
+  g.__unhandledRejection = function (promise, reason) {
+    const e = new PromiseRejectionEvent("unhandledrejection", { cancelable: true, promise, reason });
+    if (g.dispatchEvent(e))
+      console.error("Uncaught (in promise) " + String(reason) + (reason && reason.stack ? "\n" + reason.stack : ""));
+  };
+  // structuredClone (the HTML Standard's): plain values, objects, arrays,
+  // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
+  // cycles kept; functions and DOM nodes refused (DataCloneError)
+  g.structuredClone = function (value) {
+    const seen = new Map();
+    const clone = v => {
+      if (v === null || typeof v !== "object") {
+        if (typeof v === "function" || typeof v === "symbol") throw new g.DOMException("structuredClone: " + typeof v + " cannot be cloned", "DataCloneError");
+        return v;
+      }
+      if (seen.has(v)) return seen.get(v);
+      let r;
+      if (v instanceof Date) r = new Date(v.getTime());
+      else if (v instanceof RegExp) r = new RegExp(v.source, v.flags);
+      else if (v instanceof ArrayBuffer) r = v.slice(0);
+      else if (ArrayBuffer.isView(v)) r = new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      else if (v instanceof Map) { r = new Map(); seen.set(v, r); for (const [k, x] of v) r.set(clone(k), clone(x)); return r; }
+      else if (v instanceof Set) { r = new Set(); seen.set(v, r); for (const x of v) r.add(clone(x)); return r; }
+      else if (v instanceof Blob) { r = v.slice(0, v.size, v.type); }
+      else if (v instanceof Error) { r = new (g[v.name] || Error)(v.message); }
+      else if (v instanceof Node || v instanceof EventTarget) throw new g.DOMException("structuredClone: a platform object cannot be cloned", "DataCloneError");
+      else {
+        r = Array.isArray(v) ? [] : {};
+        seen.set(v, r);
+        for (const k of Object.keys(v)) r[k] = clone(v[k]);
+        return r;
+      }
+      seen.set(v, r);
+      return r;
+    };
+    return clone(value);
+  };
+  // requestIdleCallback: soon, its deadline generous (Ariadne's timers
+  // run between frames anyway)
+  let idleSeq = 0;
+  const idles = new Map();
+  g.requestIdleCallback = function (f, options) {
+    const id = ++idleSeq, start = Date.now();
+    idles.set(id, g.setTimeout(() => {
+      idles.delete(id);
+      f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (Date.now() - start)) });
+    }, 1));
+    return id;
+  };
+  g.cancelIdleCallback = function (id) { const t = idles.get(id); if (t !== undefined) { g.clearTimeout(t); idles.delete(id); } };
+  // reportError: the error event at the window, then the console
+  g.reportError = function (e) {
+    const ev = new Event("error", { cancelable: true });
+    ev.error = e; ev.message = String(e && e.message || e); ev.filename = ""; ev.lineno = 0; ev.colno = 0;
+    if (g.dispatchEvent(ev)) console.error(String(e) + (e && e.stack ? "\n" + e.stack : ""));
+  };
+  g.crossOriginIsolated = false;
+  g.closed = false; g.opener = null;
+  // the performance timeline (QuickJS-ng's performance has now and
+  // timeOrigin): marks and measures kept, no resource entries
+  if (typeof g.performance === "object") {
+    const marks = [];
+    const P = g.performance;
+    P.mark = (name, opts) => { const e = { name: String(name), entryType: "mark", startTime: opts && opts.startTime !== undefined ? opts.startTime : P.now(), duration: 0, detail: opts && opts.detail || null }; marks.push(e); return e; };
+    P.measure = (name, start, end) => {
+      const t = x => typeof x === "string" ? ((marks.filter(m => m.name === x).pop() || {}).startTime || 0) : x === undefined ? undefined : Number(x);
+      const s0 = typeof start === "object" && start ? t(start.start) || 0 : t(start) || 0;
+      const e0 = typeof start === "object" && start ? (t(start.end) ?? P.now()) : (t(end) ?? P.now());
+      const e = { name: String(name), entryType: "measure", startTime: s0, duration: e0 - s0, detail: null };
+      marks.push(e); return e;
+    };
+    P.getEntries = () => marks.slice();
+    P.getEntriesByType = type => marks.filter(m => m.entryType === type);
+    P.getEntriesByName = (name, type) => marks.filter(m => m.name === name && (!type || m.entryType === type));
+    P.clearMarks = name => { for (let i = marks.length - 1; i >= 0; i--) if (marks[i].entryType === "mark" && (name === undefined || marks[i].name === name)) marks.splice(i, 1); };
+    P.clearMeasures = name => { for (let i = marks.length - 1; i >= 0; i--) if (marks[i].entryType === "measure" && (name === undefined || marks[i].name === name)) marks.splice(i, 1); };
+    P.toJSON = () => ({ timeOrigin: P.timeOrigin });
+    P.timing = { navigationStart: Math.round(P.timeOrigin) };
+    P.navigation = { type: 0, redirectCount: 0 };
+  }
+
   // posted to this window itself: a message event, soon
   g.postMessage = function (data, targetOrigin) {
     const e = new MessageEvent("message", { data, origin: g.location.origin, source: g });
@@ -1611,6 +1703,43 @@ let source = {js|
     Object.defineProperty(g, "location", { configurable: true, enumerable: true,
       get() { return loc; }, set(v) { navigate(v, false); } });
     g.Location = Location;
+    // History (the HTML Standard's session history, this document's
+    // entries): pushState and replaceState change the URL and the state
+    // without loading; back, forward, go move among them (popstate)
+    const entries = [{ url: here.href, state: null }];
+    let at = 0;
+    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    const setEntry = (url, state, push) => {
+      const u = url === undefined || url === null ? here : new URL(String(url), here.href);
+      if (!sameOrigin(u)) throw new g.DOMException("history: another origin's URL", "SecurityError");
+      const clone = state === undefined ? null : g.structuredClone(state);
+      if (push) { entries.splice(at + 1); entries.push({ url: u.href, state: clone }); at = entries.length - 1; }
+      else entries[at] = { url: u.href, state: clone };
+      here = u;
+    };
+    class History {
+      get length() { return entries.length; }
+      get state() { return entries[at].state; }
+      get scrollRestoration() { return "auto"; } set scrollRestoration(v) {}
+      pushState(state, title, url) { setEntry(url, state, true); }
+      replaceState(state, title, url) { setEntry(url, state, false); }
+      go(n) {
+        n = Math.trunc(Number(n) || 0);
+        if (n === 0) { loc.reload(); return; }
+        const to = at + n;
+        if (to < 0 || to >= entries.length) return;
+        g.setTimeout(() => {
+          at = to; here = new URL(entries[at].url);
+          g.dispatchEvent(Object.assign(new Event("popstate"), { state: entries[at].state }));
+        }, 0);
+      }
+      back() { this.go(-1); }
+      forward() { this.go(1); }
+    }
+    g.History = History;
+    g.history = new History();
+    g.origin = here.origin;
+    g.isSecureContext = here.protocol === "https:" || here.hostname === "localhost" || here.protocol === "about:";
     g.document = one(D("document"));
     // the page's own scripts: Ariadne runs them
     markStarted(g.document);
