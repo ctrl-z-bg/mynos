@@ -2414,7 +2414,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   of its 2 GB): 1984 MB, 1.5 GB held by four programs. On a Pi the
   modules archive's command line now comes before the firmware's
   bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
-  `VERBOSE` works again on both.
+  `VERBOSE` works again on both. On the owner's Pi 400: 4032 MB
+  counted, 3.8 GB free (was about 800 MB).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing
