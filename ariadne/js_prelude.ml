@@ -1701,8 +1701,24 @@ let source = {js|
   iface("HTMLIFrameElement", ["IFRAME"], [["src", "u"], ["srcdoc", "s"], ["name", "s"], ["allow", "s"],
     ["allowFullscreen", "b", "allowfullscreen"], ["width", "s"], ["height", "s"], ["loading", "s"], ref]);
   Object.defineProperties(ifaces.HTMLIFrameElement.prototype, {
-    contentWindow: { configurable: true, get() { return this.__cw || (this.__cw = windowProxy("frame:" + this.__h)); } },
-    contentDocument: { configurable: true, get() { return null; } } });
+    // a same-origin frame with no document asked for: its initial
+    // about:blank document's realm, made now in this runtime (its real
+    // window); another frame: a proxy that carries postMessage
+    contentWindow: { configurable: true, get() {
+      if (this.__cw) return this.__cw;
+      const r = this.isConnected ? D("frameRealm", this.__h) : [];
+      if (r.length >= 4 && typeof g.__realm === "function") {
+        const [sid, url, w, h] = r;
+        const cw = g.__realm();
+        for (const src of prelude()) cw.eval(src);
+        cw.__init(url, +w, +h, +sid, false);
+        cw.parent = g; cw.top = g.top; cw.frameElement = this;
+        D("frameRealmCx", sid, String(cw.__ctxId));
+        return (this.__cw = cw);
+      }
+      return (this.__cw = windowProxy("frame:" + this.__h));
+    } },
+    contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && w.document && w.document.nodeType === 9 ? w.document : null; } } });
   const field = [["name", "s"], ["disabled", "b"], ["autocomplete", "s"], ["required", "b"], ["readOnly", "b", "readonly"],
     ["placeholder", "s"]];
   const input = iface("HTMLInputElement", ["INPUT"], field.concat([["accept", "s"], ["alt", "s"], ["src", "u"],
@@ -1828,6 +1844,9 @@ let source = {js|
   // another frame's window (each frame is a context of its own): what a
   // cross-origin window offers, postMessage (the data as JSON: the
   // structured clone's plain values); Ariadne carries it
+  // the prelude's texts (Ariadne's), for a new realm to run; asked once
+  let preludeTexts = null;
+  const prelude = () => preludeTexts || (preludeTexts = D("preludeSource"));
   function windowProxy(target) {
     const w = {
       postMessage(data, targetOrigin, transfer) {

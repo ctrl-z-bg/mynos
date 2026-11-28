@@ -37,13 +37,21 @@
 #define RUN_MS 5000                      /* a run's time, then an exception */
 #define CONSOLE_MAX (256 * 1024)         /* what console keeps of a run */
 
+/* a runtime's state, shared by its contexts (a page's, and its same-origin
+   frames' realms): the run's deadline, the context whose run it is */
+struct rtstate {
+  long deadline;                         /* ms, while running */
+  struct context * running;
+  int users;
+};
+
 struct context {
   int used, id, owner;
   JSRuntime * rt;
+  struct rtstate * rs;
   JSContext * cx;
   char * out;                            /* console's text in this run */
   size_t out_len, out_cap;
-  long deadline;                         /* ms, while running */
   char dom[64];                          /* the DOM's service (the browser's), or "" */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
@@ -111,8 +119,10 @@ static void out_add(struct context * c, const char * s, size_t n)
    separated by spaces, a line each call (warn and error marked) */
 static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv, int magic)
 {
+  /* a realm's console: the running run's (its reply carries it) */
   struct context * c = JS_GetContextOpaque(cx);
   int i;
+  if (c->rs && c->rs->running) c = c->rs->running;
   (void)this;
   if (magic == 1) out_add(c, "warning: ", 9);
   if (magic == 2) out_add(c, "error: ", 7);
@@ -129,15 +139,16 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
 
 static int interrupt(JSContext * cx, void * opaque)
 {
-  struct context * c = opaque;
+  struct rtstate * rs = opaque;
   (void)cx;
-  return c->deadline > 0 && now_ms() > c->deadline;
+  return rs->deadline > 0 && now_ms() > rs->deadline;
 }
 
 /* a promise rejected without a handler, or one given a handler later */
 static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason, bool is_handled, void * opaque)
 {
-  struct context * c = opaque;
+  struct context * c = JS_GetContextOpaque(cx);
+  (void)opaque;
   int i;
   if (!is_handled) {
     if (c->n_unhandled < 32) {
@@ -244,7 +255,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     return JS_ThrowInternalError(cx, "the DOM's service did not answer");
   }
   mynos_freeChannel(ch);
-  if (c->deadline > 0) c->deadline += now_ms() - t0;
+  if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   wire_reader_init(&r, msg->start, msg->size);
   if (wire_get_int(&r) != 0) {
     unsigned int n;
@@ -267,7 +278,11 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   }
 }
 
-static int new_context(int owner, const char * dom, unsigned int dom_len)
+static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
+
+/* a context: a runtime of its own, or [share]'s (a realm of the same page:
+   its objects pass between them, as a same-origin frame's in a browser) */
+static int new_context(int owner, const char * dom, unsigned int dom_len, struct context * share)
 {
   int i;
   struct context * c;
@@ -276,15 +291,23 @@ static int new_context(int owner, const char * dom, unsigned int dom_len)
   if (i == MAXCTX) return -1;
   c = &ctxs[i];
   memset(c, 0, sizeof *c);
-  c->rt = JS_NewRuntime();
-  if (!c->rt) return -1;
-  JS_SetMemoryLimit(c->rt, MEMORY);
-  JS_SetMaxStackSize(c->rt, STACK);
-  JS_SetInterruptHandler(c->rt, interrupt, c);
+  if (share) {
+    c->rt = share->rt;
+    c->rs = share->rs;
+  } else {
+    c->rt = JS_NewRuntime();
+    if (!c->rt) return -1;
+    c->rs = calloc(1, sizeof *c->rs);
+    if (!c->rs) { JS_FreeRuntime(c->rt); return -1; }
+    JS_SetMemoryLimit(c->rt, MEMORY);
+    JS_SetMaxStackSize(c->rt, STACK);
+    JS_SetInterruptHandler(c->rt, interrupt, c->rs);
+    JS_SetHostPromiseRejectionTracker(c->rt, rejection, NULL);
+  }
   c->n_unhandled = 0;
-  JS_SetHostPromiseRejectionTracker(c->rt, rejection, c);
   c->cx = JS_NewContext(c->rt);
-  if (!c->cx) { JS_FreeRuntime(c->rt); return -1; }
+  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs); } return -1; }
+  c->rs->users++;
   JS_SetContextOpaque(c->cx, c);
   global = JS_GetGlobalObject(c->cx);
   console = JS_NewObject(c->cx);
@@ -299,6 +322,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len)
     memcpy(c->dom, dom, dom_len);
     c->dom[dom_len] = 0;
     JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
+    JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
   }
   JS_FreeValue(c->cx, global);
   c->used = 1;
@@ -309,12 +333,30 @@ static int new_context(int owner, const char * dom, unsigned int dom_len)
 
 static void free_context(struct context * c)
 {
+  struct rtstate * rs = c->rs;
   { int i; for (i = 0; i < c->n_unhandled; i++) { JS_FreeValue(c->cx, c->unhandled[i][0]); JS_FreeValue(c->cx, c->unhandled[i][1]); } }
   c->n_unhandled = 0;
+  if (rs->running == c) rs->running = NULL;
   JS_FreeContext(c->cx);
-  JS_FreeRuntime(c->rt);
+  /* the runtime with its last context */
+  if (--rs->users == 0) { JS_FreeRuntime(c->rt); free(rs); }
   free(c->out);
   memset(c, 0, sizeof *c);
+}
+
+/* __realm(): a new context in this one's runtime (a same-origin frame's
+   global, for Ariadne): its global object, which has __ctxId, its number */
+static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  struct context * parent = JS_GetContextOpaque(cx);
+  int i;
+  JSValue g;
+  (void)this; (void)argc; (void)argv;
+  i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
+  if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
+  g = JS_GetGlobalObject(ctxs[i].cx);
+  JS_SetPropertyStr(ctxs[i].cx, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
+  return g;
 }
 
 static struct context * owned(int ch, int id, int caller)
@@ -436,7 +478,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     const char * dom = wire_get_string(&r, &dlen);
     wire_writer w;
     END();
-    if ((i = new_context(caller, dom, dlen)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    if ((i = new_context(caller, dom, dlen, NULL)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
     wire_writer_init(&w);
     wire_reply_ok(&w);
     wire_put_int(&w, ctxs[i].id);
@@ -462,7 +504,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     memcpy(fname, name, nlen);
     fname[nlen] = 0;
     c->out_len = 0;
-    c->deadline = now_ms() + RUN_MS;
+    c->rs->deadline = now_ms() + RUN_MS;
+    c->rs->running = c;
     v = JS_Eval(c->cx, src, clen, nlen ? fname : "<eval>", JS_EVAL_TYPE_GLOBAL);
     /* then the jobs it queued: promises' callbacks, async functions (their
        exceptions go to the console) */
@@ -479,14 +522,20 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
           JS_FreeValue(jc, e);
         }
       }
-      /* then the rejections no handler took (their event may queue jobs) */
-      if (c->n_unhandled > 0) {
-        tell_rejections(c);
-        while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
-        if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
+      /* then the rejections no handler took, in this runtime's realms (their
+         event may queue jobs) */
+      {
+        int j, told = 0;
+        for (j = 0; j < MAXCTX; j++)
+          if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
+        if (told) {
+          while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
+          if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
+        }
       }
     }
-    c->deadline = 0;
+    c->rs->deadline = 0;
+    c->rs->running = NULL;
     free(src);
     wire_writer_init(&w);
     wire_reply_ok(&w);

@@ -49,6 +49,16 @@ check("document: URL, compatMode, characterSet", () => document.URL === location
 check("NodeList and HTMLCollection", () => document.querySelectorAll("p") instanceof NodeList && document.body.children instanceof HTMLCollection);
 check("Range: the text of a node's contents", () => { const r = document.createRange(); r.selectNodeContents($("p2")); return r.toString() === "three"; });
 check("CSS.escape", () => CSS.escape("1a b") === "\\31 a\\ b");
+const fr = document.createElement("iframe");
+fr.style.cssText = "width: 300px; height: 40px";
+document.body.appendChild(fr);
+check("a fresh iframe: its own JSON works", () => fr.contentWindow.JSON.parse('{"a":1}').a === 1);
+check("its realm is its own (another Array), its parent this window", () =>
+  fr.contentWindow.Array !== Array && fr.contentWindow.parent === window && fr.contentWindow.frameElement === fr);
+check("the page writes into its document", () => {
+  fr.contentDocument.body.innerHTML = "<p style='margin:4px'>written by the parent page</p>";
+  return fr.contentDocument.body.textContent === "written by the parent page";
+});
 const bc1 = new BroadcastChannel("api"), bc2 = new BroadcastChannel("api");
 bc2.onmessage = e => check("BroadcastChannel: one channel hears another", () => e.data === "hello");
 bc1.postMessage("hello");

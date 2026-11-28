@@ -141,7 +141,7 @@ type report = { ran : int; failed : int; console : string; ms : float; changed :
 
 (* a page's scripts, kept while it is shown: their context, its tree *)
 type session = {
-  cx : Js.context;
+  mutable cx : Js.context;
   dom : Dom_api.t;
   sid : int;
   mutable pending : int;                   (* timers waiting *)
@@ -465,7 +465,7 @@ let rec close s =
     (* its workers end with it *)
     Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
     Hashtbl.reset s.workers;
-    (try Js.destroy s.cx with _ -> ());
+    if s.cx.Js.id >= 0 then (try Js.destroy s.cx with _ -> ());
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid)
   end
 
@@ -474,6 +474,40 @@ let rec close s =
    document), its timers in a thread of its own; its messages carried by
    [route]. Started in a thread: the page has its id at once *)
 let workers_made = ref 0
+
+(* the prelude's texts, which a parent's script runs in a new realm *)
+let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source ]
+
+(* a realm's context, told by its parent's script *)
+let set_realm_cx sid id =
+  match Option.bind (int_of_string_opt sid) (fun i -> Mutex.protect lock (fun () -> Hashtbl.find_opt live i)),
+        int_of_string_opt id with
+  | Some s, Some id -> s.cx <- { s.cx with Js.id }
+  | _ -> ()
+
+(* a same-origin frame's about:blank document (the HTML Standard's initial
+   one, there as soon as the iframe is): a session of its own, its realm
+   in the parent's runtime (made by the parent's script, jsd's __realm),
+   its context set when told *)
+let realm_session ~(parent : session) ~url ~width ~height doc =
+  let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create () } in
+  let t = Dom_api.create ~cookies:parent.dom.cookies ~fetch:(fetch_for ~ah ~page:url ~log:parent.log)
+      ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
+  let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
+  let layout () =
+    let styles = Style.compute ~width ~height [] doc in
+    (Layout.layout ~width ~height styles doc, styles) in
+  (* no context until the parent's script tells it: -1, never destroyed *)
+  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
+            scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin } in
+  t.geometry <- geometry_of s;
+  t.claim_port <- claim_port s;
+  t.storage <- storage_for parent.origin;
+  t.set_realm_cx <- set_realm_cx;
+  t.prelude <- prelude_texts;
+  Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
+  s
 
 let rec spawn_worker owner url code =
   incr workers_made;
@@ -535,7 +569,7 @@ and end_worker s id =
     | None -> ()
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
+let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
   let t0 = Unix.gettimeofday () in
@@ -566,6 +600,9 @@ let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ~(lo
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
+      t.set_realm_cx <- set_realm_cx;
+      t.prelude <- prelude_texts;
+      on_session s;
       t.geometry <- geometry_of s;
       let ran = ref 0 and failed = ref 0 in
       (* each run [around]: the tree held, when the page is shown already *)

@@ -184,6 +184,9 @@ let current_sheets ?(wait = false) ?get c doc =
           end)
     (Style.sources doc)
 
+(* realm_frame, defined below (it loads a page itself) *)
+let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+
 let load ?post ?html ?base_url ?framed ?early url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
@@ -242,7 +245,9 @@ let load ?post ?html ?base_url ?framed ?early url =
     match get u with
     | r when Loader.ok r -> Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
     | _ -> None in
-  let scripts = Scripts.run ?framed ~around ~shown:show ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
+  (* its frames' about:blank realms, from its first script on *)
+  let on_session ss = ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss in
+  let scripts = Scripts.run ?framed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       ~sheets:(fun () -> current_sheets css doc) doc in
   show ();   (* no scripts: shown now *)
@@ -252,6 +257,7 @@ let load ?post ?html ?base_url ?framed ?early url =
   around (fun () ->
       l.console <- (match scripts with Some (r, _) -> r.Scripts.console | None -> "");
       l.session <- Option.map snd scripts;
+
       l.title <- title_of ();
       l.times <- l.times @ [ "scripts", ms t4 t5 ];
       if scripts <> None then (l.laid <- None; l.styled <- None);
@@ -619,6 +625,32 @@ let route_messages ~top l (node : Dom.node) c =
           Scripts.message rs ~data ~origin:(origin_of c) ~source
         | _ -> ()) (List.rev up)
   | _ -> ()
+
+(* an iframe with no document asked for (no src, no srcdoc): its initial
+   about:blank document, made at once when its parent's script reaches
+   into it (contentWindow), its realm in the parent's runtime, so the two
+   share their objects as same-origin frames do. The realm's session, URL
+   and size for the script; nothing for another frame *)
+let realm_frame l (ps : Scripts.session) (node : Dom.node) =
+  match frame_source l node with
+  | Blank ->
+    let f = match Hashtbl.find_opt l.frames node.Dom.id with
+      | Some f -> f
+      | None ->
+        let f = { asked = Blank; current = Blank; fbase = l.base; gen = 0; child = None; started = false;
+                  fscroll = 0; fw = 300; fh = 150 } in
+        Hashtbl.replace l.frames node.Dom.id f; f in
+    let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
+    Option.iter close_page old;
+    let c = load ~framed:true ~html:"" ~base_url:l.base "about:blank" in
+    let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
+    c.session <- Some s;
+    Mutex.protect frames_lock (fun () -> f.child <- Some c);
+    f.started <- false;
+    [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
+  | _ -> []
+
+let () = realm_frame_ref := realm_frame
 
 (* an iframe's frame (the tree held): made, and loaded, when first met;
    loaded again when its attributes ask for something else *)

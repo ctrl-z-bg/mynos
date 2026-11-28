@@ -43,6 +43,10 @@ type t = {
   mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
   mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
+  mutable frame_realm : Dom.node -> string list;
+  (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
+  mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
+  mutable prelude : unit -> string list;               (* the prelude's texts, for a realm to run *)
   mutable ever_active : bool;                          (* the user has clicked in it (navigator.userActivation) *)
   mutable storage : string list -> string list;        (* localStorage: the origin's, kept by Ariadne *)
   mutable submit_request : (Dom.node * Dom.node option * bool) option;
@@ -57,16 +61,32 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
   let t = { doc; cookies; fetch; prefetch; ready; nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
-            ever_active = false; storage = (fun _ -> []); submit_request = None } in
+            ever_active = false; storage = (fun _ -> []); submit_request = None;
+            frame_realm = (fun _ -> []); set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
-let handle t (n : Dom.node) = Hashtbl.replace t.nodes n.id n; string_of_int n.id
+(* every handle given out, in any session: a same-origin frame's realm
+   and its parent's share their objects, so a node one hands out may come
+   back through the other *)
+let all_nodes : (int, Dom.node) Hashtbl.t = Hashtbl.create 1024
+let all_lock = Mutex.create ()
+
+let handle t (n : Dom.node) =
+  Hashtbl.replace t.nodes n.id n;
+  Mutex.protect all_lock (fun () -> Hashtbl.replace all_nodes n.id n);
+  string_of_int n.id
 
 let node t s =
-  match Option.bind (int_of_string_opt s) (Hashtbl.find_opt t.nodes) with
-  | Some n -> n
+  match int_of_string_opt s with
   | None -> failwith ("no node " ^ s)
+  | Some i ->
+    match Hashtbl.find_opt t.nodes i with
+    | Some n -> n
+    | None ->
+      match Mutex.protect all_lock (fun () -> Hashtbl.find_opt all_nodes i) with
+      | Some n -> Hashtbl.replace t.nodes i n; n
+      | None -> failwith ("no node " ^ s)
 
 let fail fmt = Printf.ksprintf failwith fmt
 
@@ -330,6 +350,9 @@ let call t op (args : string list) : string list =
   | "worker", [ url; code ] -> [ t.start_worker url code ]
   | "workerEnd", [ id ] -> t.end_worker id; []
   | "portClaim", [ gid ] -> t.claim_port gid; []
+  | "frameRealm", [ n ] -> t.frame_realm (node t n)
+  | "frameRealmCx", [ sid; id ] -> t.set_realm_cx sid id; []
+  | "preludeSource", [] -> t.prelude ()
   | "elementAt", [ x; y ] ->
     opt (t.geometry.element_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0))
   | "matchMedia", [ q ] -> [ (if t.geometry.media q then "1" else "0") ]
