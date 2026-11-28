@@ -2417,6 +2417,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `VERBOSE` works again on both. On the owner's Pi 400: 4032 MB
   counted, 3.97 GB free (was about 800 MB); a program held 3000 MB
   (free down to 870 MB) and read it back intact.
+- **2026-11-28** — The top bar's network icon (mynos-7l5y): left of the
+  volume, light on the Internet, amber on a local network only, grey with
+  a cross on none; Wi-Fi's bars by its signal on a Pi; a click, a panel
+  (the state, the card, the network: the Wi-Fi's name and dBm or QEMU's
+  user network, the addresses, the MAC). displayd asks in a thread of
+  its own (netd and wifid every 5 s, a name resolved every 30 s). New:
+  net/1's `interface` (15: the card, its link), wifi/1's 4 (the RSSI).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

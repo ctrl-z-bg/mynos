@@ -25,6 +25,7 @@ type _ request =
   | Send_to : int * string * int * string -> int request
   | Recv_from : int * int -> (string * int * string) request
   | Poll : (int * int) list * int -> int list request
+  | Interface : (string * int) request
 
 let config_codec =
   Wire.(conv
@@ -101,7 +102,11 @@ module Protocol = struct
          data or a connection to take, 2 a send would not wait), or after \
          timeout_ms (0: at once, negative: no limit): each one's flags, \
          those and 4 the peer closed, 8 failed, 16 not a socket of ours."
-        poll_args Wire.(list int) ]
+        poll_args Wire.(list int);
+      request ~safe:true 15 "interface"
+        "The card netd drives (ne2k, virtio, genet or wifi) and whether its \
+         link is up (1)."
+        Wire.unit Wire.(pair (field "card" string) (field "link" int)) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -125,6 +130,7 @@ module Protocol = struct
     | Send_to (s, a, p, d) -> case 12; int s; str a; int p; str d
     | Recv_from (s, n) -> case 13; int s; int n
     | Poll (l, t) -> case 14; Wire.write w poll_args (l, t)
+    | Interface -> case 15
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -146,6 +152,7 @@ module Protocol = struct
       Request (Send_to (s, a, p, str ()))
     | 13 -> let s = int () in Request (Recv_from (s, int ()))
     | 14 -> let l, t = Wire.read r poll_args in Request (Poll (l, t))
+    | 15 -> Request Interface
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -164,6 +171,7 @@ module Protocol = struct
     | Close _ -> Wire.unit
     | Set_timeout _ -> Wire.unit
     | Poll _ -> Wire.(list int)
+    | Interface -> Wire.(pair string int)
 end
 
 module I = Ipc.Make (Protocol)
