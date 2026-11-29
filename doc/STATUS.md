@@ -2527,3 +2527,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   scenario (keys poked, the great hall's door opened into the armory)
   gives msxdsl's ROM's screens at the same frames; the route to the exit
   is mynos-3rsx.16.
+- **2026-11-30** — Zeta phase 3 closed (mynos-3rsx.4): the engine for
+  MSX1, The Rooms and Castle of Shadows running and matching msxdsl's
+  ROMs on the paths tested. Castle played to the exit: mynos-3rsx.16.
