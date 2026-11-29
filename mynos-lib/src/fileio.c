@@ -1312,9 +1312,17 @@ int rename(const char * from, const char * to)
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
 }
 
+/* mkdir: what exists already is EEXIST, before anything else, as on
+   Linux: a service's root (/disk, /tmp, /: their services would answer
+   EBUSY or EROFS) and what the RAM disk holds (EROFS). A program that
+   makes each folder of a path in turn, ignoring EEXIST (ScummVM's
+   $HOME/.config/scummvm), stopped at /disk. */
 int mkdir(const char * path, mode_t mode)
 {
+  struct stat st;
+
   (void)mode;
+  if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
   return name_call(path, FS_MKDIR);
 }
 
