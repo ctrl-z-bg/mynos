@@ -285,6 +285,7 @@ type session = {
   log : string -> unit;
   out : Buffer.t;                          (* console, errors *)
   mutable layout : unit -> Layout.page * Style.styles;   (* a layout of the page as it is now *)
+  mutable styles : (unit -> Style.styles) option;        (* ... its styles alone (no layout): the window's *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
@@ -314,6 +315,14 @@ let laid_out s =
     s.laid <- Some (s.dom.version, page, idx, styles);
     (page, idx, styles)
 
+(* the styles as the tree is now, without a layout if the window can give
+   them (a script's style reads among its writes: no layout each time) *)
+let styled_now s =
+  match s.laid, s.styles with
+  | Some (v, _, _, styles), _ when v = s.dom.version -> styles
+  | _, Some f -> f ()
+  | _, None -> let _, _, styles = laid_out s in styles
+
 let css_color c =
   if c lsr 24 = 255 then
     Printf.sprintf "rgb(%d, %d, %d)" ((c lsr 16) land 255) ((c lsr 8) land 255) (c land 255)
@@ -332,8 +341,10 @@ let position_name = function
 
 let geometry_of s : Dom_api.geometry =
   let px f = Printf.sprintf "%gpx" f in
+  (* (the width a percentage is of, laid out only if there is one) *)
   let len (l : Style.length) ~of_ = match l with
-    | Style.Len (p, q) -> px (p +. q *. float of_ /. 100.) | Auto -> "auto" in
+    | Style.Len (p, 0.) -> px p
+    | Style.Len (p, q) -> px (p +. q *. float (Lazy.force of_) /. 100.) | Auto -> "auto" in
   let box n =
     let _, idx, styles = laid_out s in
     match Layout.element_box idx n with
@@ -349,7 +360,7 @@ let geometry_of s : Dom_api.geometry =
     let sx, sy = s.scroll and w, h = s.view in
     (sx, sy, w, h, page.height) in
   let offset_parent (n : Dom.node) =
-    let _, _, styles = laid_out s in
+    let styles = styled_now s in
     match Style.get styles n with
     | Some st when st.position = Fixed -> None
     | None -> None
@@ -365,11 +376,14 @@ let geometry_of s : Dom_api.geometry =
            | _ -> up p) in
       up n in
   let computed n prop =
-    let page, idx, styles = laid_out s in
+    (* the styles alone, but for what the layout resolves (width, height,
+       percentages of the containing block's width) *)
+    let styles = styled_now s in
+    let box n = let _, idx, _ = laid_out s in Layout.element_box idx n in
     match Style.get styles n with
     | None -> ""
     | Some st ->
-      let w = match Layout.element_box idx n with Some r -> r.rw | None -> 0 in
+      let w_ = lazy (match box n with Some r -> r.rw | None -> 0) in
       let side i = [| "top"; "right"; "bottom"; "left" |].(i) in
       let find a name = let rec go i = if i = 4 then None else if name = side i then Some a.(i) else go (i + 1) in go 0 in
       match prop with
@@ -388,13 +402,13 @@ let geometry_of s : Dom_api.geometry =
       | "overflow" -> if st.overflow_clip then "hidden" else "visible"
       | "box-sizing" -> if st.border_box then "border-box" else "content-box"
       | "width" | "height" ->
-        (match Layout.element_box idx n with
+        (match box n with
          | Some r -> px (float (if prop = "width" then r.rw else r.rh))
          | None -> "auto")
       | p when String.length p > 7 && String.sub p 0 7 = "margin-" ->
-        (match find st.margin (String.sub p 7 (String.length p - 7)) with Some l -> len l ~of_:w | None -> "")
+        (match find st.margin (String.sub p 7 (String.length p - 7)) with Some l -> len l ~of_:w_ | None -> "")
       | p when String.length p > 8 && String.sub p 0 8 = "padding-" ->
-        (match find st.padding (String.sub p 8 (String.length p - 8)) with Some l -> len l ~of_:w | None -> "")
+        (match find st.padding (String.sub p 8 (String.length p - 8)) with Some l -> len l ~of_:w_ | None -> "")
       | p when String.length p > 7 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
         (match find st.border_width (String.sub p 7 (String.length p - 13)) with Some f -> px f | None -> "")
       | "z-index" -> "auto"
@@ -407,12 +421,12 @@ let geometry_of s : Dom_api.geometry =
       | "align-content" -> st.align_content
       | "flex-grow" -> Printf.sprintf "%g" st.flex_grow
       | "flex-shrink" -> Printf.sprintf "%g" st.flex_shrink
-      | "flex-basis" -> if st.basis_content then "content" else (match st.flex_basis with Style.Auto -> "auto" | l -> len l ~of_:w)
+      | "flex-basis" -> if st.basis_content then "content" else (match st.flex_basis with Style.Auto -> "auto" | l -> len l ~of_:w_)
       | "order" -> string_of_int st.order
       (* grid's (CSS Grid Layout §7, §8): a grid container's tracks as
          laid out (resolved values), else as specified *)
       | "grid-template-columns" | "grid-template-rows" ->
-        (match List.assoc_opt n.Dom.id page.Layout.grids with
+        (match List.assoc_opt n.Dom.id (let page, _, _ = laid_out s in page).Layout.grids with
          | Some (c, r) when st.display = Style.Grid || st.display = Style.Inline_grid -> if prop = "grid-template-columns" then c else r
          | _ ->
            (match (if prop = "grid-template-columns" then st.grid_columns else st.grid_rows) with
@@ -434,11 +448,11 @@ let geometry_of s : Dom_api.geometry =
       | "justify-self" -> st.justify_self
       | "row-gap" | "column-gap" ->
         (match (if prop = "row-gap" then st.row_gap else st.column_gap) with
-         | Style.Len (0., 0.) -> "normal" | l -> len l ~of_:w)
+         | Style.Len (0., 0.) -> "normal" | l -> len l ~of_:w_)
       | "min-width" | "min-height" ->
-        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w)
+        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
       | "max-width" | "max-height" ->
-        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w)
+        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
       | _ -> "" in
   let scroll_to x y = s.want_scroll <- Some (max 0 x, max 0 y) in
   (* the element at a point of the viewport: the layout's hit test *)
@@ -470,8 +484,22 @@ let storage_for origin args =
       | _ -> failwith "storage: its arguments")
 
 let eval s ~name code =
+  let t0 = Unix.gettimeofday () in
+  if Dom_api.profiling then ignore (Dom_api.take_op_times ());
   match Js.eval ~name s.cx code with
   | r ->
+    (* a slow one (ARIADNE_DEBUG): its time, and its calls to the page's
+       tree (the service's, every page's: those of others too) *)
+    let ms = (Unix.gettimeofday () -. t0) *. 1000. in
+    if Dom_api.profiling && ms > 1000. then begin
+      let ops = Dom_api.take_op_times () in
+      let calls = List.fold_left (fun a (_, (n, _)) -> a + n) 0 ops
+      and in_calls = List.fold_left (fun a (_, (_, d)) -> a +. d) 0. ops in
+      s.log (Printf.sprintf "slow script %s: %.0f ms; %d calls to the tree, %.0f ms in them: %s"
+               (if String.length name > 120 then String.sub name 0 120 else name) ms calls (in_calls *. 1000.)
+               (String.concat ", " (List.filteri (fun i _ -> i < 8) ops |> List.map (fun (op, (n, d)) ->
+                    Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))))
+    end;
     Buffer.add_string s.out r.Js.console;
     (* what the scripts printed, in the trace too (ARIADNE_DEBUG) *)
     List.iteri (fun i l ->
@@ -728,7 +756,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = [] } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
@@ -768,7 +796,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = [] } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None } in
         Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -847,7 +875,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
         (Layout.layout ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = [] } in
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = None } in
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;

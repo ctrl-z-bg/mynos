@@ -91,6 +91,12 @@ type loaded = {
   mutable font_gen : int;              (* the web fonts it was laid out with *)
   mutable lh : int;                    (* the view height [laid] and [styled] are for (vh) *)
   mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
+  (* restyles since the last layout (restyle_at, a script's style read
+     among them): whether any, the nodes they changed (None: all), whether
+     each changed nothing a layout reads *)
+  mutable restyled_since : bool;
+  mutable changed_since : (int, unit) Hashtbl.t option;
+  mutable unchanged_since : bool;
   mutable relaying : bool;             (* a layout being made in the background *)
   lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
   progress : Loader.progress;          (* its requests (its frames' too): asked, answered *)
@@ -323,7 +329,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
@@ -414,25 +420,24 @@ let layout_free name =
   let pre p = String.length name > String.length p && String.sub name 0 (String.length p) = p in
   pre "data-" || pre "aria-" || List.mem name [ "title"; "class"; "id"; "role"; "tabindex"; "href"; "target"; "rel" ]
 
-let rec layout_at l ~width ~height =
-  (* another view height: styled and laid out again (vh's lengths) *)
+(* another view height: styled and laid out again (vh's lengths) *)
+let view_height l height =
   if l.lh <> height then begin
     if l.lh <> 0 then (l.laid <- None; l.styled <- None);
     l.lh <- height
-  end;
-  match l.laid with
-  | Some (w, p) when w = width -> p
-  | _ ->
-    (* the scripts' changes restyled nothing, and touched no attribute a
-       layout reads, nor the tree: the last layout stands *)
-    let unchanged = ref false and restyled = ref false in
-    (* the nodes the scripts changed (None: anything may have changed) *)
-    let changed = ref None in
-    let t0 = now () in
-    let styles = match l.styled with
-      | Some (w, s) when w = width && not l.restyle -> s
-      | before ->
-        restyled := true;
+  end
+
+(* the page's styles as its document is now (its scripts' changes: their
+   parts restyled, the rest kept), without a layout: what a script's
+   offsetParent or getComputedStyle needs; what changed kept for the
+   next layout *)
+let restyle_at l ~width ~height =
+  view_height l height;
+  let changed = ref None and unchanged = ref false in
+  match l.styled with
+  | Some (w, s) when w = width && not l.restyle -> s
+  | before ->
+        let styles = begin
         (* the sheets as the document is now: scripts may have added some *)
         let ts0 = now () in
         let sheets = current_sheets l.css l.doc in
@@ -467,7 +472,32 @@ let rec layout_at l ~width ~height =
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts);
-        s in
+        s end in
+        (* kept for the next layout *)
+        if not l.restyled_since then begin
+          l.restyled_since <- true; l.changed_since <- !changed; l.unchanged_since <- !unchanged
+        end else begin
+          l.unchanged_since <- l.unchanged_since && !unchanged;
+          l.changed_since <- (match l.changed_since, !changed with
+              | Some a, Some b -> Hashtbl.iter (fun k () -> Hashtbl.replace a k ()) b; Some a
+              | _ -> None)
+        end;
+        styles
+
+let rec layout_at l ~width ~height =
+  view_height l height;
+  match l.laid with
+  | Some (w, p) when w = width -> p
+  | _ ->
+    let t0 = now () in
+    let styles = restyle_at l ~width ~height in
+    (* the scripts' changes restyled nothing, and touched no attribute a
+       layout reads, nor the tree: the last layout stands; the nodes they
+       changed (None: anything may have) *)
+    let restyled = ref l.restyled_since in
+    let changed = ref (if l.restyled_since then l.changed_since else None) in
+    let unchanged = ref (l.restyled_since && l.unchanged_since) in
+    l.restyled_since <- false; l.changed_since <- None; l.unchanged_since <- true;
     let t1 = now () in
     match !unchanged, l.last with
     | true, Some p ->
@@ -1104,6 +1134,10 @@ let attach l ~width ~height =
   (match l.session with
    | Some s ->
      let seen = ref s.Scripts.dom.version in
+     (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
+     s.styles <- Some (fun () ->
+         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
+         restyle_at l ~width:(width ()) ~height:(height ()));
      s.layout <- (fun () ->
          if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
          let page = layout_at l ~width:(width ()) ~height:(height ()) in

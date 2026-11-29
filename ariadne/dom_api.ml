@@ -1016,7 +1016,7 @@ let take_changes () =
       String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %d" k v) l))
 
 (* the DOM Standard's exceptions, as the script will throw them *)
-let call t op args =
+let call_measured t op args =
   (* an input's type changed by an attribute change: its type change steps *)
   let input = match op, args with
     | ("setAttr" | "setAttrNS" | "removeAttr" | "removeAttrNS" | "toggleAttr" | "setAttrNode" | "removeAttrNode" | "setAttrValue"), n :: _ ->
@@ -1054,3 +1054,26 @@ let call t op args =
         if Forms.type_of e <> ty then Forms.type_changed e ~old_mode ~old_value) input;
     r
   with Nodes.Dom_error (name, m) -> failwith ("DOMException:" ^ name ^ ":" ^ m)
+
+(* the calls a page's scripts make, by operation: how many, how long
+   (ARIADNE_DEBUG: a slow script's trace says where its time went) *)
+let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
+let op_lock = Mutex.create ()
+let call t op args =
+  if not profiling then call_measured t op args
+  else begin
+    let t0 = t.clock () in
+    Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
+        let d = t.clock () -. t0 in
+        Mutex.protect op_lock (fun () ->
+            let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
+            Hashtbl.replace op_times op (n + 1, s +. d)))
+  end
+(* the counts since the last call, the costliest first *)
+let take_op_times () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq op_times) in
+      Hashtbl.reset op_times;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+

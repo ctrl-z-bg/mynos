@@ -2,7 +2,8 @@
 # web-platform-tests in Ariadne, in MyNOS (x86-64, under QEMU): the tests of
 # LIST, from a WPT checkout, served from the host (serve.py, at 10.0.2.2 for
 # the guest); their results in OUT/results.jsonl, summed up in OUT/summary.txt.
-#   ariadne/wpt/run.sh WPT_ROOT LIST OUT     (after tools/build-x86_64.sh)
+#   ariadne/wpt/run.sh WPT_ROOT LIST OUT     (after tools/build-x86_64.sh;
+#   ARIADNE_BYTE: another build's ariadne.byte, to compare)
 # Environment: PORT (8123), TEST_TIMEOUT (s a test may take: 120), STALL (s with no
 # new result before giving up: 300)
 set -e
@@ -35,7 +36,7 @@ trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; pk
 # Ariadne, a package (packages/ariadne): this build's, where pkg install
 # ariadne would put it
 mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
-mcopy -o -i "$OUT/disk.img" "$TREE/ariadne/ariadne.byte" ::/bin/ariadne.byte
+mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin/ariadne.byte
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1\n" "keys:ariadne http://$HOST:$PORT/__next\n"
 # until all are done; a test with no result for TEST_TIMEOUT seconds is
