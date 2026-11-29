@@ -79,7 +79,9 @@ let codes s out lencode distcode =
     end in
   go ()
 
-let fixed = lazy (
+(* built once, at start (a lazy value forced by two threads at once
+   raises: fonts, sheets and pictures inflate in threads of their own) *)
+let fixed = Lazy.from_val (
   let l = Array.make 288 0 in
   for i = 0 to 143 do l.(i) <- 8 done;
   for i = 144 to 255 do l.(i) <- 9 done;

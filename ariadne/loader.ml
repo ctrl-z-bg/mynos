@@ -158,6 +158,37 @@ let script_set_cookie url header = store_cookie url header
 (* a page's answer: read up to this, shown as far as it came *)
 let page_limit = 64 * 1024 * 1024
 
+(* ---- content codings (HTTP's Content-Encoding): gzip, deflate (zlib,
+   or bare), br (Brotli); asked for by every request, as browsers do ---- *)
+let accept_encoding = ("Accept-Encoding", "gzip, deflate, br")
+
+let gunzip d =
+  let n = String.length d in
+  if n < 18 || d.[0] <> '\x1f' || d.[1] <> '\x8b' || d.[2] <> '\x08' then failwith "not gzip";
+  let flags = Char.code d.[3] in
+  let pos = ref 10 in
+  if flags land 4 <> 0 then pos := !pos + 2 + Char.code d.[!pos] + 256 * Char.code d.[!pos + 1];
+  let skip_z () = while !pos < n && d.[!pos] <> '\000' do incr pos done; incr pos in
+  if flags land 8 <> 0 then skip_z ();
+  if flags land 16 <> 0 then skip_z ();
+  if flags land 2 <> 0 then pos := !pos + 2;
+  Inflate.inflate ~pos:!pos d
+
+let decode_content (headers : (string * string) list) body =
+  match List.assoc_opt "content-encoding" headers with
+  | None -> body
+  | Some e ->
+    (* codings in the order applied: undone last first *)
+    let codings = List.rev (List.filter (fun c -> c <> "" && c <> "identity")
+                              (List.map (fun c -> String.lowercase_ascii (String.trim c)) (String.split_on_char ',' e))) in
+    (try
+       List.fold_left (fun b c -> match c with
+           | "br" -> Brotli.decompress b
+           | "gzip" | "x-gzip" -> gunzip b
+           | "deflate" -> (try Inflate.zlib b with _ -> Inflate.inflate b)
+           | _ -> b) body codings
+     with _ -> body)
+
 (* ---- downloads (the HTML Standard's: a hyperlink's download attribute;
    an answer to show as a download: Content-Disposition's attachment, a
    type Ariadne does not show), saved in /disk/Downloads as they come ---- *)
@@ -305,7 +336,7 @@ let load ?post ?download ?on_download url =
             { url; status = "a file"; content_type = ct; body }
           | exception Sys_error m -> html ~status:m url (message "Cannot open" m))
     | Some ("http" | "https") ->
-      let headers = [ "User-Agent", user_agent; "Accept", "text/html,text/plain;q=0.9,*/*;q=0.5" ]
+      let headers = [ "User-Agent", user_agent; "Accept", "text/html,text/plain;q=0.9,*/*;q=0.5"; accept_encoding ]
                     @ (match cookie_header url with Some c -> [ "Cookie", c ] | None -> []) in
       (* the cookies an answer sets: kept, a redirect's too *)
       let keep_cookies (r : Http.response) =
@@ -325,6 +356,16 @@ let load ?post ?download ?on_download url =
            | None -> Http.request ~timeout:20000 ~max_body:page_limit ?stream ~headers url) with
        | r when (match finish () with
            | Some d ->
+             (* a coded download: decoded once whole *)
+             (if List.mem_assoc "content-encoding" r.Http.headers && not r.truncated then
+                try
+                  let raw = In_channel.with_open_bin d.d_path In_channel.input_all in
+                  let dec = decode_content r.headers raw in
+                  if dec != raw then begin
+                    Out_channel.with_open_bin d.d_path (fun oc -> output_string oc dec);
+                    Mutex.protect downloads_lock (fun () -> d.d_got <- String.length dec)
+                  end
+                with Sys_error _ -> ());
              end_download d ?error:(if r.Http.truncated then Some "the connection ended early" else None) ();
              keep_cookies r; raise (Downloaded d)
            | None -> false) -> assert false
@@ -336,7 +377,7 @@ let load ?post ?download ?on_download url =
          keep_cookies r;
          { url; status = Printf.sprintf "%d %s" r.status r.reason;
            content_type = Option.value (Http.header "content-type" r) ~default:"";
-           body = r.body }
+           body = decode_content r.headers r.body }
        | exception (Downloaded _ as e) -> raise e
        | exception Http.Error m ->
          (match finish () with Some d -> end_download d ~error:m (); raise (Downloaded d) | None -> ());
@@ -392,7 +433,7 @@ let fetch ?(credentials = true) ~meth ~headers ?body url =
   let rec go meth body url redirects =
     match Url.scheme_of url with
     | Some ("http" | "https") ->
-      let headers = headers @ [ "User-Agent", user_agent ]
+      let headers = headers @ [ "User-Agent", user_agent; accept_encoding ]
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
       (match Http.request ~meth ~headers ?body ~timeout:20000 ~max_body:body_limit url with
        | r ->
@@ -410,7 +451,8 @@ let fetch ?(credentials = true) ~meth ~headers ?body url =
                go (if to_get then "GET" else meth) (if to_get then None else body) target (redirects + 1)
              | _ -> net_error ("a redirect to " ^ loc ^ ": not an HTTP(S) URL"))
           | _ ->
-            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body = r.body;
+            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers;
+              a_body = (if r.truncated then r.body else decode_content r.headers r.body);
               a_truncated = r.truncated })
        | exception (Http.Error m) -> { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = ""; a_truncated = false }
        | exception e -> { a_url = url; a_status = 0; a_reason = Printexc.to_string e; a_headers = []; a_body = ""; a_truncated = false })

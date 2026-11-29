@@ -192,6 +192,9 @@ Remarks on using Ariadne, as the owner gives them (their words, dated), while sp
 
 ## Network speed (netd)
 
+- [x] Compressed answers (2026-11-29): every request asks for gzip, deflate and br (Accept-Encoding, as browsers do); pages, sheets, scripts' fetches, fonts and downloads decoded (Brotli and inflate, both Ariadne's). Repubblica's page: 81 KB instead of 483, loaded in 564 ms (from 6.7 s); Wikipedia's article 487 ms, Google's 439. Inflate's fixed tables were a lazy value: forced by two threads at once it raised (sheets fetched in parallel came out garbled)
+- [ ] DNS: a lookup that fails ("host not found" after 6 s) or takes 6-7 s now and then (www.repubblica.it, 2026-11-29), where the same name answered at once before; netd's resolver, its retries and timeouts (lanes c, e, h)
+
 Measured 2026-11-27 under KVM (`netbench`, a throwaway program, and `ARIADNE_DEBUG`): an HTTPS GET of a 22 KB picture from upload.wikimedia.org takes about 1.1 s in MyNOS against 0.2 s on the host, and the TLS handshake is 860–1010 ms of it (about 50 ms on the host); request to first byte 80–150 ms, DNS 1 ms once cached. Three handshakes at once take as long as three in a row (3.1 s against 3.3 s).
 
 - [x] Why a TLS handshake costs about 0.9 s: not netd. Each handshake step and frame timed in netd (2026-11-27): the handshake's computation is about 35 ms in all, netd sends each packet within a few ms; the time is between a packet out and the answer in, with QEMU's NE2000 (SYN to SYN-ACK 270 ms, ClientHello to the server's answer 502 ms). With a virtio card (`VIRTIO=1`) the same handshake takes 94–125 ms, and Wikipedia's Ariadne page shows in 1.4 s (7.9 s with the NE2000), all its 30 pictures in 5.0 s (about 16 s).
