@@ -379,6 +379,24 @@ let geometry_of s : Dom_api.geometry =
       | p when String.length p > 7 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
         (match find st.border_width (String.sub p 7 (String.length p - 13)) with Some f -> px f | None -> "")
       | "z-index" -> "auto"
+      (* flexbox's (CSS Flexible Box Layout, Box Alignment): as specified *)
+      | "flex-direction" -> st.flex_direction
+      | "flex-wrap" -> if st.wrap_reverse then "wrap-reverse" else if st.flex_wrap then "wrap" else "nowrap"
+      | "justify-content" -> st.justify
+      | "align-items" -> st.align_items
+      | "align-self" -> st.align_self
+      | "align-content" -> st.align_content
+      | "flex-grow" -> Printf.sprintf "%g" st.flex_grow
+      | "flex-shrink" -> Printf.sprintf "%g" st.flex_shrink
+      | "flex-basis" -> if st.basis_content then "content" else (match st.flex_basis with Style.Auto -> "auto" | l -> len l ~of_:w)
+      | "order" -> string_of_int st.order
+      | "row-gap" | "column-gap" ->
+        (match (if prop = "row-gap" then st.row_gap else st.column_gap) with
+         | Style.Len (0., 0.) -> "normal" | l -> len l ~of_:w)
+      | "min-width" | "min-height" ->
+        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w)
+      | "max-width" | "max-height" ->
+        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w)
       | _ -> "" in
   let scroll_to x y = s.want_scroll <- Some (max 0 x, max 0 y) in
   (* the element at a point of the viewport: the layout's hit test *)
@@ -458,9 +476,10 @@ let scrolled_to s (x, y) =
   if not s.shown then (s.shown <- true; s.scroll <- (x, y))
   else if s.scroll <> (x, y) then begin
     s.scroll <- (x, y);
-    s.log (Printf.sprintf "scroll to %d" y);
+    let t0 = Unix.gettimeofday () in
     ignore (eval s ~name:"scroll" "__scrolled()");
-    refresh_pending s
+    refresh_pending s;
+    s.log (Printf.sprintf "scroll to %d: its events in %.0f ms" y ((Unix.gettimeofday () -. t0) *. 1000.))
   end
 
 (* an event at a node (click, input, submit, change): whether its default

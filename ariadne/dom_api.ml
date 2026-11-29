@@ -50,6 +50,12 @@ type t = {
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
+  (* what the scripts changed since the last cascade: elements whose
+     subtrees need their style again (all: dirt_all) *)
+  dirt : (int, Dom.node) Hashtbl.t;
+  check : (int, Dom.node) Hashtbl.t;
+  attr_changes : (int, Dom.node * (string * string option) list) Hashtbl.t;   (* attributes changed: their old values *)                   (* elements whose own style to compute again (their subtrees kept if it is the same) *)
+  mutable dirt_all : bool;
   (* an iframe's window: its context, if a realm of this one's runtime *)
   (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
   mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
@@ -69,7 +75,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -917,6 +923,77 @@ let call_ t op (args : string list) : string list =
   | "setCookie", [ c ] -> (snd t.cookies) c; []
   | op, args -> fail "no DOM operation %s/%d" op (List.length args)
 
+(* what changed, for the cascade: an element's subtree and its later
+   siblings' (their sibling selectors, :nth-child, :empty); anything else
+   (form states, focus, shadow trees, sheets): all *)
+let dirty t (n : Dom.node) =
+  match n.kind with
+  | Dom.Element _ ->
+    Hashtbl.replace t.dirt n.id n;
+    let rec after (x : Dom.node option) = match x with
+      | Some x -> Hashtbl.replace t.dirt x.id x; after x.next
+      | None -> () in
+    after n.next
+  | _ -> t.dirt_all <- true
+
+(* a parent whose children changed: its style and its children's again
+   (:empty, :nth-child, :last-child...), their subtrees kept if the same *)
+let recheck_children t (p : Dom.node) =
+  match p.kind with
+  | Dom.Element _ ->
+    Hashtbl.replace t.check p.id p;
+    List.iter (fun (c : Dom.node) -> match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
+      (Dom.children p)
+  | Dom.Document _ | Dom.Fragment -> ()
+  | _ -> t.dirt_all <- true
+
+let mark_dirt ?old t op args =
+  let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
+  let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
+  match op, args with
+  (* the style attribute: its element's subtree (no selector reads it) *)
+  | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
+    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+  (* an attribute: the cascade asks the rules what it changes *)
+  | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: name :: _ when old <> None ->
+    (match arg 0 with
+     | Some n when elem n ->
+       let prev = match Hashtbl.find_opt t.attr_changes n.id with Some (_, l) -> l | None -> [] in
+       (* the first old value counts (it is what the last cascade saw) *)
+       if not (List.mem_assoc name prev) then
+         Hashtbl.replace t.attr_changes n.id (n, (name, Option.get old) :: prev)
+     | _ -> t.dirt_all <- true)
+  | ("setAttr" | "setAttrNS" | "removeAttr" | "removeAttrNS" | "toggleAttr" | "setAttrNode" | "removeAttrNode"
+    | "setAttrValue"), _ ->
+    (match arg 0 with Some n -> dirty t n | None -> t.dirt_all <- true)
+  (* a child in or out: the parent and its children rechecked; a node
+     moved in, its subtree again *)
+  | ("insert" | "replaceChild"), _ ->
+    (match arg 0, arg 1 with
+     | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
+     | Some p, None -> recheck_children t p
+     | _ -> t.dirt_all <- true)
+  | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
+    (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
+  | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+  | _ -> t.dirt_all <- true
+
+(* the cascade's: the elements to restyle (None: all), now forgotten *)
+let take_dirt t =
+  let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
+  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
+  r
+
+(* the operations that changed trees since the trace last asked *)
+let changes_by_op : (string, int) Hashtbl.t = Hashtbl.create 16
+let changes_lock = Mutex.create ()
+let take_changes () =
+  Mutex.protect changes_lock (fun () ->
+      let l = List.sort (fun (_, a) (_, b) -> compare b a) (List.of_seq (Hashtbl.to_seq changes_by_op)) in
+      Hashtbl.reset changes_by_op;
+      String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %d" k v) l))
+
 (* the DOM Standard's exceptions, as the script will throw them *)
 let call t op args =
   (* an input's type changed by an attribute change: its type change steps *)
@@ -933,7 +1010,25 @@ let call t op args =
      | ("setAttr" | "removeAttr" | "toggleAttr"), n :: "form" :: _ ->
        (match node t n with e -> Hashtbl.remove Nodes.parser_form e.id | exception _ -> ())
      | _ -> ());
+    let v0 = t.version in
+    (* an attribute's value before (the cascade's invalidation) *)
+    let old_attr = match op, args with
+      | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
+        (match node t n with e -> Some (Dom.attr e (String.lowercase_ascii name)) | exception _ -> None)
+      | _ -> None in
+    let key = match op, args with
+      | "setAttr", [ n; k; v ] ->
+        (match node t n with
+         | e -> Printf.sprintf "setAttr %s.%s%s" (node_name e) k (if Dom.attr e k = Some v then " (same)" else "")
+         | exception _ -> op)
+      | "removeChild", [ _; c ] -> (match node t c with e -> "removeChild " ^ node_name e | exception _ -> op)
+      | _ -> op in
     let r = call_ t op args in
+    if t.version <> v0 then mark_dirt ?old:old_attr t op args;
+    (* (the operations that changed the tree, counted: the trace's) *)
+    if t.version <> v0 then
+      Mutex.protect changes_lock (fun () ->
+          Hashtbl.replace changes_by_op key (1 + Option.value (Hashtbl.find_opt changes_by_op key) ~default:0));
     Option.iter (fun (e, ty, old_mode, old_value) ->
         if Forms.type_of e <> ty then Forms.type_changed e ~old_mode ~old_value) input;
     r

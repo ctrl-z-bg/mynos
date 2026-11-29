@@ -72,6 +72,9 @@ type loaded = {
   frames : (int, frame) Hashtbl.t;     (* its iframes' documents, by element (the window's thread) *)
   mutable t_relayout : float;          (* when laid out again for pictures' sizes *)
   mutable t_changed : float;           (* ... for its scripts' changes *)
+  mutable font_gen : int;              (* the web fonts it was laid out with *)
+  mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
+  mutable relaying : bool;             (* a layout being made in the background *)
 }
 
 (* an iframe's browsing context: the page it holds, loaded in a thread of
@@ -297,7 +300,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
             pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.;
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
@@ -355,6 +358,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
       if scripts <> None then (l.laid <- None; l.styled <- None);
       l.scripts_done <- true;
       if l.closed then Option.iter Scripts.close l.session);
+  trace "page %s: heap %d MB" url ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576);
   trace "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
     (ms t0 t1) (ms t1 t2) (ms t2 t3) (ms t3 t4) (List.length sheets) (ms t4 t5);
   l
@@ -368,24 +372,76 @@ let pic_size l src =
   Mutex.protect pics_lock (fun () -> match Hashtbl.find_opt l.pics u with
       | Some (Some p) -> Some (p.nw, p.nh) | _ -> None)
 
-let layout_at l ~width ~height =
+(* attributes no layout reads (once no style changed with them) *)
+let layout_free name =
+  let pre p = String.length name > String.length p && String.sub name 0 (String.length p) = p in
+  pre "data-" || pre "aria-" || List.mem name [ "title"; "class"; "id"; "role"; "tabindex"; "href"; "target"; "rel" ]
+
+let rec layout_at l ~width ~height =
   match l.laid with
   | Some (w, p) when w = width -> p
   | _ ->
+    (* the scripts' changes restyled nothing, and touched no attribute a
+       layout reads, nor the tree: the last layout stands *)
+    let unchanged = ref false in
     let t0 = now () in
     let styles = match l.styled with
-      | Some (w, s) when w = width -> s
-      | _ ->
+      | Some (w, s) when w = width && not l.restyle -> s
+      | before ->
         (* the sheets as the document is now: scripts may have added some *)
-        l.sheets <- current_sheets l.css l.doc;
-        let s = Style.compute ~width ~height l.sheets l.doc in l.styled <- Some (width, s); s in
+        let ts0 = now () in
+        let sheets = current_sheets l.css l.doc in
+        if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
+        let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
+        let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
+        let only_free = match dirt with
+          | Some (roots, checks, changes) ->
+            Hashtbl.length roots = 0 && Hashtbl.length checks = 0
+            && Hashtbl.fold (fun _ (_, l) ok -> ok && List.for_all (fun (n, _) -> layout_free n) l) changes true
+          | None -> false in
+        (* the scripts' changes alone: their parts restyled, the rest kept *)
+        let prev = match before, dirt with
+          | Some (w, ps), Some (roots, checks, changes) when w = width && same && l.restyle -> Some (ps, roots, checks, changes)
+          | _ -> None in
+        if debug && prev = None && before <> None then
+          trace "cascade: all of it (%s)" (String.concat ", " (List.filter_map (fun (c, w) -> if c then Some w else None)
+            [ (match before with Some (w, _) -> w <> width | None -> true), "another width"; not same, "other sheets";
+              dirt = None, "a change of all"; not l.restyle, "not the scripts'" ]));
+        if debug && prev <> None then trace "cascade: %d elements' subtrees" (match dirt with Some (r, _, _) -> Hashtbl.length r | None -> 0);
+        l.restyle <- false;
+        l.sheets <- sheets;
+        let tc0 = now () in
+        let s = Style.compute ?prev ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
+        if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed)" ((now () -. tc0) *. 1000.)
+            (fst !Style.last_counts) (snd !Style.last_counts);
+        s in
     let t1 = now () in
+    match !unchanged, l.last with
+    | true, Some p ->
+      if debug then trace "laid out: the last layout stands (changed by: %s)" (Dom_api.take_changes ());
+      l.laid <- Some (width, p); p
+    | _ ->
     l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
     let p = Layout.layout ~image:(pic_size l) ~width ~height styles l.doc in
-    trace "laid out %d wide: cascade %.0f, layout %.0f ms" width ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.);
+    let real, dry, meas = Layout.take_stats () in
+    trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures; changed by: %s)" width
+      ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas (if debug then Dom_api.take_changes () else "");
     l.laid <- Some (width, p);
     l.last <- Some p;
     p
+
+(* a new layout made in a thread of its own (the tree held), the window
+   drawing and scrolling the last one meanwhile (as browsers do: scrolling
+   never waits for layout) *)
+and relayout_behind l ~width ~height =
+  if not l.relaying then begin
+    l.relaying <- true;
+    ignore (Thread.create (fun () ->
+        Mutex.lock Scripts.dom_lock;
+        Fun.protect ~finally:(fun () -> Mutex.unlock Scripts.dom_lock; l.relaying <- false) (fun () ->
+            if not l.closed then ignore (layout_at l ~width ~height))) ())
+  end
 
 (* the pictures' work, in threads of their own: fetching a page's
    pictures and asking imaged their size, then their pixels at the sizes
@@ -810,7 +866,7 @@ let attach l ~width ~height =
    | Some s ->
      let seen = ref s.Scripts.dom.version in
      s.layout <- (fun () ->
-         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.styled <- None);
+         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
          let page = layout_at l ~width:(width ()) ~height:(height ()) in
          (page, match l.styled with
            | Some (_, st) -> st
@@ -857,7 +913,22 @@ let rec frames_tick l =
    for arrived (at most every second), when a sheet a script asked for
    arrived, when its scripts changed it (at most every second: scripts
    that keep changing it, ads...) *)
+(* web fonts (@font-face): fetched when a page's text first asks for them;
+   each arrival a generation more: the pages laid out again *)
+let fonts_gen = ref 0
+let fetch_fonts () =
+  List.iter (fun url ->
+      ignore (Thread.create (fun () ->
+          let r = Loader.load url in
+          trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
+          Fonts.fetched url (if Loader.ok r then r.body else "")) ())) (Fonts.take_wanted ());
+  if Fonts.took_arrival () then incr fonts_gen
+
 let refresh l ~locked =
+  if l.font_gen <> !fonts_gen then begin
+    l.font_gen <- !fonts_gen; l.laid <- None;
+    Option.iter (fun s -> s.Scripts.laid <- None) l.session
+  end;
   (match l.laid with
    | Some (_, p) when p.unsized <> [] && now () -. l.t_relayout > 1.
                       && Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized ->
@@ -869,7 +940,7 @@ let refresh l ~locked =
   | Some s when locked && s.Scripts.dom.changed && now () -. l.t_changed >= 1. ->
     ignore (Scripts.changed s);
     l.t_changed <- now ();
-    l.laid <- None; l.styled <- None
+    l.laid <- None; l.restyle <- true
   | _ -> ()
 
 let offset = ref 0          (* how far the page is scrolled, as last drawn *)
@@ -1064,11 +1135,17 @@ let window first =
       let box_w = width - 8 in
       page_width := box_w - 14;
       fetch_width := !page_width;
+      fetch_fonts ();
       refresh st.shown ~locked;
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
       view_h := box_h;
       let page =
+        let l = st.shown in
+        match l.laid, l.last with
+        | Some (w, p), _ when w = !page_width && locked -> p
+        | _, Some last when locked -> relayout_behind l ~width:!page_width ~height:box_h; last
+        | _ ->
         if locked then layout_at st.shown ~width:!page_width ~height:box_h
         else match st.shown.last with
           | Some p -> p

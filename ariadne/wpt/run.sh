@@ -25,7 +25,13 @@ if command -v mcopy >/dev/null 2>&1; then
   echo "10.0.2.2$names" > "$OUT/hosts"
   mcopy -o -i "$OUT/disk.img" "$OUT/hosts" ::/hosts && HOST=web-platform.test
 fi
-trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; kill $SERVER 2>/dev/null || true; rm -f "$OUT/disk.img"' EXIT
+# WPT's Ahem, installed as its setup asks of a test machine (a user's font,
+# /disk/fonts: Ariadne uses those): the layout tests' text
+if command -v mcopy >/dev/null 2>&1 && [ -f "$WPT/fonts/Ahem.ttf" ]; then
+  mmd -i "$OUT/disk.img" ::/fonts 2>/dev/null || true
+  mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/fonts/Ahem.ttf
+fi
+trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; pkill -P $SERVER 2>/dev/null; kill $SERVER 2>/dev/null || true; rm -f "$OUT/disk.img"' EXIT
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1\n" "keys:ariadne http://$HOST:$PORT/__next\n"
 # until all are done; a test with no result for TEST_TIMEOUT seconds is

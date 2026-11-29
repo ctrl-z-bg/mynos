@@ -566,7 +566,10 @@ let source = {js|
         }
         // the event handler (onclick, onload...): with the bubbling listeners
         if (phase !== 1) {
-          const on = n["on" + ev.type];
+          let on = n["on" + ev.type];
+          // the window's: <body>'s (or <frameset>'s) content attribute too
+          // (the HTML Standard's Window-reflecting body element event handlers)
+          if (n === g && typeof on !== "function" && windowReflecting.has(ev.type)) on = bodyHandler(ev.type);
           if (typeof on === "function") {
             try { if (on.call(n, ev) === false) ev.preventDefault(); } catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
           } else if (n.nodeType === 1 && typeof n.getAttribute === "function") {
@@ -1415,9 +1418,31 @@ let source = {js|
     get scrollTop() { return this === g.document.documentElement || this === g.document.body ? view().sy : 0; }
     set scrollTop(v) { if (this === g.document.documentElement || this === g.document.body) g.scrollTo(0, v); }
     get scrollLeft() { return 0; } set scrollLeft(v) {}
-    scrollIntoView() { const b = boxOf(this); if (b) g.scrollTo(0, b[1]); }
+    // CSSOM View's scrollIntoView (the viewport): true or block "start", false
+    // or "end", "center", "nearest" (only what it takes to show it)
+    scrollIntoView(arg) {
+      const block = arg === false ? "end" : arg && typeof arg === "object" && arg.block ? String(arg.block) : "start";
+      scrollToShow(this, block);
+    }
   }
 
+  function scrollToShow(el, block) {
+    const b = boxOf(el);
+    if (!b) return;
+    const v = view(), top = b[1], h = b[3], bottom = top + h;
+    let y;
+    if (block === "if-needed") {
+      if (top >= v.sy && bottom <= v.sy + v.h) return;
+      y = top + (h - v.h) / 2;
+    } else if (block === "end") y = bottom - v.h;
+    else if (block === "center") y = top + (h - v.h) / 2;
+    else if (block === "nearest") {
+      if (top >= v.sy && bottom <= v.sy + v.h) return;
+      if (h > v.h) { if (top <= v.sy && bottom >= v.sy + v.h) return; y = top < v.sy ? bottom - v.h : top; }
+      else y = top < v.sy ? top : bottom - v.h;
+    } else y = top;
+    g.scrollTo(v.sx, Math.max(0, Math.round(y)));
+  }
   // Document: the page's (g.document), or another (new Document(),
   // DOMImplementation's); its members the DOM Standard's core's below
   class Document extends Node {
@@ -6320,7 +6345,8 @@ let source = {js|
       const doc = el.ownerDocument;
       if (!doc) return;
       focusUpdate(doc, el);
-      if (!(options && options.preventScroll) && el.scrollIntoView) { try { el.scrollIntoView(); } catch (e) {} }
+      // (scrolled to it only if it is not in view: centered then)
+      if (!(options && options.preventScroll)) { try { scrollToShow(el, "if-needed"); } catch (e) {} }
     },
     blur() {
       const doc = this.ownerDocument;
@@ -6361,14 +6387,41 @@ let source = {js|
   const windowHandlers = ["afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message",
     "messageerror", "offline", "online", "pagehide", "pagereveal", "pageshow", "pageswap", "popstate", "rejectionhandled",
     "storage", "unhandledrejection", "unload"];
+  // <body>'s and <frameset>'s handlers that are the window's
+  const windowReflecting = new Set(["blur", "error", "focus", "load", "resize", "scroll", "afterprint", "beforeprint",
+    "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide",
+    "pagereveal", "pageshow", "pageswap", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"]);
+  // a <body onload="...">: compiled (once per text), as the window's handler
+  const bodyCompiled = new Map();
+  function bodyHandler(type) {
+    const d = g.document, b = d && d.body;
+    if (!b || !(b.localName === "body" || b.localName === "frameset")) return null;
+    const code = b.getAttribute("on" + type);
+    if (code === null) return null;
+    const key = type + "\u0000" + code;
+    if (!bodyCompiled.has(key)) {
+      let f = null;
+      try { f = new Function("event", code); } catch (e) { g.reportError(e); }
+      bodyCompiled.set(key, f);
+    }
+    return bodyCompiled.get(key);
+  }
   const handler = name => ({ configurable: true, enumerable: true,
     get() { return (this.__on && this.__on[name]) || null; },
     set(v) { (this.__on || (this.__on = {}))[name] = typeof v === "function" ? v : null; } });
   for (const h of handlerNames) {
     for (const C of [Element, Document]) Object.defineProperty(C.prototype, "on" + h, handler(h));
+    // <body>'s and <frameset>'s Window-reflecting ones: the window's (below)
     if (!Object.getOwnPropertyDescriptor(g, "on" + h)) Object.defineProperty(g, "on" + h, handler(h));
   }
   for (const h of windowHandlers) if (!Object.getOwnPropertyDescriptor(g, "on" + h)) Object.defineProperty(g, "on" + h, handler(h));
+  for (const name of ["HTMLBodyElement", "HTMLFrameSetElement"]) {
+    const C = ifaces[name];
+    if (!C) continue;
+    for (const h of windowReflecting) Object.defineProperty(C.prototype, "on" + h, { configurable: true, enumerable: true,
+      get() { const w = this.ownerDocument && this.ownerDocument.defaultView; return w && w.document === this.ownerDocument ? w["on" + h] : null; },
+      set(v) { const w = this.ownerDocument && this.ownerDocument.defaultView; if (w && w.document === this.ownerDocument) w["on" + h] = v; } });
+  }
   for (const h of ["readystatechange", "visibilitychange", "fullscreenchange", "fullscreenerror", "pointerlockchange", "pointerlockerror", "freeze", "resume"])
     Object.defineProperty(Document.prototype, "on" + h, handler(h));
   // Screen, its orientation; the visual viewport; the window's bars

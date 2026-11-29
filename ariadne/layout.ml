@@ -31,9 +31,7 @@ open Style
 
 module Metrics = struct
   (* the font a style's text is in *)
-  let font (st : Style.t) =
-    Fonts.get ~family:(Fonts.family_of st.font_family) ~bold:(st.font_weight >= 600) ~italic:st.italic
-      ~size:(max 1 (int_of_float (Float.round st.font_size)))
+  let font (st : Style.t) = Fonts.font_for st
   let width st s = Fonts.width (font st) s
   let line_height (st : Style.t) =
     max 1 (match st.line_height with
@@ -671,8 +669,31 @@ let establishes_bfc (st : Style.t) =
 let ctx_of o (st : Style.t) = { vw = float o.vw; vh = float o.vh; root_fs = 16.; fs = st.font_size;
                                  parent_fs = st.font_size }
 
+(* the last layout's work (the trace's): blocks laid out for real, dry
+   (measuring), measurements not in the cache *)
+let stats_real = ref 0 and stats_dry = ref 0 and stats_measures = ref 0
+let take_stats () =
+  let r = (!stats_real, !stats_dry, !stats_measures) in
+  stats_real := 0; stats_dry := 0; stats_measures := 0; r
+
 (* a flex or grid item: an element, or a run of text *)
 type fitem = Item of Dom.node * Style.t | Txt of string * Style.t
+
+(* a flex item in the flex layout algorithm (sizes of its border box, in
+   the main and cross axes; margins: None, auto) *)
+type flexed = {
+  fit : fitem;
+  mms : float option; mme : float option; mcs : float option; mce : float option;
+  mmain : float; mcross : float;          (* its margins, auto ones 0 *)
+  frame_m : float;                        (* its borders and padding, main axis *)
+  base : float; minm : float; maxm : float; hyp : float;
+  grow : float; shrink : float;
+  falign : string;                        (* its align-self, resolved *)
+  cross_w : float;                        (* a column's item: its width, as measured *)
+  mutable target : float; mutable frozen : bool;
+  mutable hcross : float; mutable cross : float; mutable stretched : bool;
+  mutable pmain : float; mutable pcross : float;
+}
 
 (* ---- the layout itself ---- *)
 
@@ -681,6 +702,7 @@ let rec measure_forced o (node : Dom.node) st ~bw =
   match Hashtbl.find_opt o.measures (node.id, bw) with
   | Some r -> r
   | None ->
+    incr stats_measures;
     o.dry <- o.dry + 1;
     let r = block o ~force_w:bw ~bfc:{ floats = [] } node st ~x:0 ~y:0 ~cw:bw ~depth:0 in
     o.dry <- o.dry - 1;
@@ -801,6 +823,7 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
 
 (* a block box at (x, y) in a containing block [cw] wide *)
 and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  (if o.dry > 0 then incr stats_dry else incr stats_real);
   (* a picture: a box of its size, drawn in its content box *)
   let repl = replaced o n st ~cw in
   let st = match repl with
@@ -1302,143 +1325,246 @@ and item_height o it ~bw ~depth =
     y'
 
 and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
+  (* CSS Flexible Box Layout's §9, the flex layout algorithm *)
   abs_children o n ~x ~y;
   let items = flex_items o n in
   let column = st.flex_direction = "column" || st.flex_direction = "column-reverse" in
   let reverse = st.flex_direction = "row-reverse" || st.flex_direction = "column-reverse" in
-  let items = if reverse then List.rev items else items in
-  let gap_main = px (if column then st.row_gap else st.column_gap) ~of_:cw in
-  let gap_cross = px (if column then st.column_gap else st.row_gap) ~of_:cw in
+  let fl = float_of_int in
+  let near a b = Float.abs (a -. b) < 1e-6 in
+  (* the container's inner main size (definite, or not: None) and cross size *)
+  let main_avail = if column then Option.map fl ch else Some (fl cw) in
+  let cross_def = if column then Some (fl cw) else Option.map fl ch in
+  let gap_main = fl (px (if column then st.row_gap else st.column_gap) ~of_:(if column then Option.value ch ~default:0 else cw)) in
+  let gap_cross = fl (px (if column then st.column_gap else st.row_gap) ~of_:(if column then cw else Option.value ch ~default:0)) in
   let style_of = function Item (_, s) -> s | Txt (_, s) -> s in
-  let align it =
+  let align_of it = match it with
+    | Item (_, s) when s.align_self <> "auto" -> if s.align_self = "normal" then "stretch" else s.align_self
+    | _ -> if st.align_items = "normal" then "stretch" else st.align_items in
+  let marg it i = match it with
+    | Item (_, s) -> (match s.margin.(i) with Auto -> None | l -> Some (fl (px l ~of_:cw)))
+    | Txt _ -> Some 0. in
+  (* margins' sides: main start and end, cross start and end *)
+  let ms, me, cs, ce = if column then (0, 2, 3, 1) else (3, 1, 0, 2) in
+  let vframe (s : Style.t) = int_of_float (border s 0 +. border s 2) + px s.padding.(0) ~of_:cw + px s.padding.(2) ~of_:cw in
+  (* a length as a border-box size (None: auto, or a percentage of what
+     is not definite) *)
+  let to_border it (l : length) ~of_ ~frame =
+    match l, it with
+    | Auto, _ -> None
+    | Len (_, pct), _ when pct <> 0. && of_ = None -> None
+    | Len (p, pct), Item (_, s) ->
+      let v = p +. pct *. Option.value of_ ~default:0. /. 100. in
+      Some (if s.border_box then Float.max v frame else Float.max 0. v +. frame)
+    | Len (p, _), Txt _ -> Some p in
+  let margins_w (s : Style.t) = hframe s ~cw:0 ~margins:true - hframe s ~cw:0 ~margins:false in
+  let mk it =
     let s = style_of it in
-    let a = match it with Item _ when s.align_self <> "auto" -> s.align_self | _ -> st.align_items in
-    if a = "normal" then "stretch" else a in
-  let margin it i = match it with Item (_, s) -> s.margin.(i) | Txt _ -> Len (0., 0.) in
-  if not column then begin
-    (* ---- in a row ---- *)
-    let info = List.map (fun it ->
-        let mlp = px (margin it 3) ~of_:cw and mrp = px (margin it 1) ~of_:cw in
-        let mn, mx = item_intrinsic o it in
-        let mn = max 0 (mn - mlp - mrp) and mx = max 0 (mx - mlp - mrp) in
-        match it with
-        | Item (_, cst) ->
-          let frame = hframe cst ~cw ~margins:false in
-          let to_border l = let v = px l ~of_:cw in if cst.border_box then v else v + frame in
-          let basis = match cst.flex_basis, cst.width with
-            | Auto, Auto -> mx
-            | Auto, w -> to_border w
-            | b, _ -> to_border b in
-          (* min-width: auto is the content's minimum, unless it scrolls *)
-          let minw = match cst.min_width with
-            | Len (0., 0.) -> if cst.overflow_bfc then 0 else min mn basis
-            | l -> to_border l in
-          let maxw = match cst.max_width with Auto -> max_int | l -> to_border l in
-          (it, mlp, mrp, cst.flex_grow, cst.flex_shrink, basis, minw, maxw)
-        | Txt _ -> (it, 0, 0, 0., 1., mx, mn, max_int)) items in
-    let hyp (_, _, _, _, _, basis, minw, maxw) = max minw (min maxw basis) in
-    let lines =
-      if not st.flex_wrap then [ info ]
-      else begin
-        let out = ref [] and cur = ref [] and used = ref 0 in
-        List.iter (fun ((_, ml, mr, _, _, _, _, _) as i) ->
-            let h = hyp i + ml + mr in
-            if !cur <> [] && !used + gap_main + h > cw then (out := List.rev !cur :: !out; cur := [ i ]; used := h)
-            else (used := !used + (if !cur = [] then 0 else gap_main) + h; cur := i :: !cur)) info;
-        if !cur <> [] then out := List.rev !cur :: !out;
-        List.rev !out
-      end in
-    let cur_y = ref y in
-    List.iteri (fun li line ->
-        if li > 0 then cur_y := !cur_y + gap_cross;
-        let n = List.length line in
-        let gaps = gap_main * max 0 (n - 1) in
-        let hyps = List.map hyp line in
-        let outer = List.fold_left2 (fun s (_, ml, mr, _, _, _, _, _) h -> s + h + ml + mr) 0 line hyps in
-        let free = cw - outer - gaps in
-        let sizes =
-          if free > 0 then
-            let total = List.fold_left (fun s (_, _, _, g, _, _, _, _) -> s +. g) 0. line in
-            if total > 0. then
-              List.map2 (fun (_, _, _, g, _, _, _, maxw) h ->
-                  min maxw (h + int_of_float (float free *. g /. total))) line hyps
-            else hyps
-          else if free < 0 then
-            let total = List.fold_left2 (fun s (_, _, _, _, sh, _, _, _) h -> s +. sh *. float h) 0. line hyps in
-            if total > 0. then
-              List.map2 (fun (_, _, _, _, sh, _, minw, _) h ->
-                  max minw (h + int_of_float (float free *. sh *. float h /. total))) line hyps
-            else hyps
-          else hyps in
-        let used = List.fold_left2 (fun s (_, ml, mr, _, _, _, _, _) w -> s + w + ml + mr) 0 line sizes + gaps in
-        let remaining = max 0 (cw - used) in
-        (* auto margins take the free space first *)
-        let autos = List.fold_left (fun k (it, _, _, _, _, _, _, _) ->
-            k + (if is_auto (margin it 3) then 1 else 0) + (if is_auto (margin it 1) then 1 else 0)) 0 line in
-        let start, between =
-          if autos > 0 then (0, 0)
-          else match st.justify with
-            | "flex-end" | "end" | "right" -> (remaining, 0)
-            | "center" -> (remaining / 2, 0)
-            | "space-between" -> (0, if n > 1 then remaining / (n - 1) else 0)
-            | "space-around" -> ((if n > 0 then remaining / (2 * n) else 0), if n > 0 then remaining / n else 0)
-            | "space-evenly" -> (remaining / (n + 1), remaining / (n + 1))
-            | _ -> ((if reverse then remaining else 0), 0) in
-        let heights = List.map2 (fun (it, _, _, _, _, _, _, _) w -> item_height o it ~bw:w ~depth) line sizes in
-        let cross = List.fold_left max 0 (List.map2 (fun (it, _, _, _, _, _, _, _) h ->
-            h + px (margin it 0) ~of_:cw + px (margin it 2) ~of_:cw) line heights) in
-        let cross = match ch with Some h when not st.flex_wrap -> max cross h | _ -> cross in
-        let cx = ref (x + start) in
-        let share = if autos > 0 then remaining / autos else 0 in
-        List.iter2 (fun ((it, ml, mr, _, _, _, _, _), w) h ->
-            let ml = if is_auto (margin it 3) then share else ml
-            and mr = if is_auto (margin it 1) then share else mr in
-            let mt = px (margin it 0) ~of_:cw and mb = px (margin it 2) ~of_:cw in
-            let a = align it in
-            let stretch = a = "stretch" && (match it with Item (_, s) -> is_auto s.height | Txt _ -> true) in
-            let iy = match a with
-              | "flex-end" | "end" | "self-end" -> !cur_y + cross - h - mb
-              | "center" -> !cur_y + (cross - h - mt - mb) / 2 + mt
-              | _ -> !cur_y + mt in
-            let bh = if stretch then Some (max h (cross - mt - mb)) else None in
-            lay_item o it ~ix:(!cx + ml) ~iy ~bw:w ?bh ~depth ();
-            cx := !cx + ml + w + mr + gap_main + between) (List.combine line sizes) heights;
-        cur_y := !cur_y + cross) lines;
-    (match ch with Some h -> max h (!cur_y - y) | None -> !cur_y - y)
-  end else begin
-    (* ---- in a column ---- *)
-    let placed = List.map (fun it ->
-        let ml = px (margin it 3) ~of_:cw and mr = px (margin it 1) ~of_:cw in
-        let a = align it in
-        let bw = match it with
-          | Item (c, cst) ->
-            (match cst.width with
-             | Auto -> if a = "stretch" then max 0 (cw - ml - mr)
-               else shrink_to_fit o c cst ~avail:(max 0 (cw - ml - mr))
-             | l -> let v = px l ~of_:cw in if cst.border_box then v else v + hframe cst ~cw ~margins:false)
-          | Txt _ -> cw in
-        let h = item_height o it ~bw ~depth in
-        (it, bw, h, ml, mr, px (margin it 0) ~of_:cw, px (margin it 2) ~of_:cw, a)) items in
-    let n = List.length placed in
-    let total = List.fold_left (fun s (_, _, h, _, _, mt, mb, _) -> s + h + mt + mb) 0 placed + gap_main * max 0 (n - 1) in
-    let free = match ch with Some h -> max 0 (h - total) | None -> 0 in
-    let grow it = match it with Item (_, c) -> c.flex_grow | Txt _ -> 0. in
-    let grow_total = List.fold_left (fun s (it, _, _, _, _, _, _, _) -> s +. grow it) 0. placed in
-    let start = if grow_total > 0. then 0 else match st.justify with
-        | "flex-end" | "end" -> free | "center" -> free / 2 | _ -> 0 in
-    let cur_y = ref (y + start) in
-    List.iteri (fun i (it, bw, h, ml, mr, mt, mb, a) ->
-        if i > 0 then cur_y := !cur_y + gap_main;
-        let extra = if grow_total > 0. then int_of_float (float free *. grow it /. grow_total) else 0 in
-        let ix = match a with
-          | "flex-end" | "end" | "self-end" -> x + cw - mr - bw
-          | "center" -> x + (cw - bw) / 2
-          | _ -> x + ml in
-        let bh = h + extra in
-        lay_item o it ~ix ~iy:(!cur_y + mt) ~bw ?bh:(if extra > 0 then Some bh else None) ~depth ();
-        cur_y := !cur_y + mt + bh + mb) placed;
-    (match ch with Some h -> max h (!cur_y - y) | None -> !cur_y - y)
-  end
+    let is_item = match it with Item _ -> true | Txt _ -> false in
+    let mms = marg it ms and mme = marg it me and mcs = marg it cs and mce = marg it ce in
+    let v o = Option.value o ~default:0. in
+    let mmain = v mms +. v mme and mcross = v mcs +. v mce in
+    let frame_m = if not is_item then 0. else fl (if column then vframe s else hframe s ~cw ~margins:false) in
+    let falign = align_of it in
+    (* a column's item: its width (stretched, its own, or fit-content) *)
+    let cross_w =
+      if not column then 0.
+      else match it with
+        | Item (c, s) ->
+          let frame = fl (hframe s ~cw ~margins:false) in
+          (match to_border it s.width ~of_:(Some (fl cw)) ~frame with
+           | Some w -> w
+           | None ->
+             if falign = "stretch" && mcs <> None && mce <> None then Float.max frame (fl cw -. mcross)
+             else fl (shrink_to_fit o c s ~avail:(max 0 (cw - int_of_float mcross))))
+        | Txt _ -> fl cw in
+    let main_prop = if not is_item then Auto else if column then s.height else s.width in
+    (* its content's main size: max-content (a row), its height at its
+       width (a column); and its min-content *)
+    let content = lazy (
+      if column then fl (item_height o it ~bw:(int_of_float (Float.round cross_w)) ~depth)
+      else let _, mx = item_intrinsic o it in fl (mx - (if is_item then margins_w s else 0))) in
+    let content_min = lazy (
+      if column then Lazy.force content
+      else let mn, _ = item_intrinsic o it in fl (mn - (if is_item then margins_w s else 0))) in
+    let basis_content = is_item && s.basis_content in
+    (* the flex base size: flex-basis, else the main size property, else
+       the content's *)
+    let base =
+      let from_basis = if basis_content || not is_item then None else to_border it s.flex_basis ~of_:main_avail ~frame:frame_m in
+      match from_basis with
+      | Some b -> b
+      | None ->
+        let prop = if basis_content || (is_item && s.flex_basis <> Auto) then None
+          else to_border it main_prop ~of_:main_avail ~frame:frame_m in
+        (match prop with Some b -> b | None -> Float.max frame_m (Lazy.force content)) in
+    let max_prop = if not is_item then Auto else if column then s.max_height else s.max_width in
+    let min_prop = if not is_item then Auto else if column then s.min_height else s.min_width in
+    let maxm = match to_border it max_prop ~of_:main_avail ~frame:frame_m with Some m -> m | None -> infinity in
+    (* the automatic minimum size: the content's (or the specified size, if
+       smaller), unless the item scrolls *)
+    let minm = match min_prop with
+      | Auto ->
+        if is_item && s.overflow_bfc then frame_m
+        else begin
+          let sugg = Lazy.force content_min in
+          let sugg = match to_border it main_prop ~of_:main_avail ~frame:frame_m with
+            | Some spec -> Float.min spec sugg
+            | None -> sugg in
+          Float.min sugg maxm
+        end
+      | l -> Option.value (to_border it l ~of_:main_avail ~frame:frame_m) ~default:frame_m in
+    let minm = Float.max minm frame_m in
+    let hyp = Float.max minm (Float.min maxm base) in
+    { fit = it; mms; mme; mcs; mce; mmain; mcross; frame_m; base; minm; maxm; hyp;
+      grow = (if is_item then s.flex_grow else 0.); shrink = (if is_item then s.flex_shrink else 1.);
+      falign; cross_w; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
+  let fitems = List.map mk items in
+  let avail = match main_avail with Some a -> a | None -> infinity in
+  (* §9.3.5: the lines *)
+  let lines =
+    if not st.flex_wrap || avail = infinity then [ fitems ]
+    else begin
+      let out = ref [] and cur = ref [] and used = ref 0. in
+      List.iter (fun i ->
+          let w = i.hyp +. i.mmain in
+          if !cur <> [] && !used +. gap_main +. w > avail +. 1e-6 then (out := List.rev !cur :: !out; cur := [ i ]; used := w)
+          else (used := !used +. (if !cur = [] then 0. else gap_main) +. w; cur := i :: !cur)) fitems;
+      if !cur <> [] then out := List.rev !cur :: !out;
+      List.rev !out
+    end in
+  let lines = List.filter (fun l -> l <> []) lines in
+  (* §9.7: resolving flexible lengths, a line at a time *)
+  let resolve line =
+    let k = List.length line in
+    let gaps = gap_main *. fl (max 0 (k - 1)) in
+    if avail = infinity then List.iter (fun i -> i.target <- i.hyp; i.frozen <- true) line
+    else begin
+      let sum_hyp = List.fold_left (fun s i -> s +. i.hyp +. i.mmain) 0. line in
+      let growing = sum_hyp +. gaps < avail in
+      List.iter (fun i ->
+          let f = if growing then i.grow else i.shrink in
+          i.frozen <- f = 0. || (growing && i.base > i.hyp) || ((not growing) && i.base < i.hyp);
+          i.target <- (if i.frozen then i.hyp else i.base)) line;
+      let space () = avail -. gaps -. List.fold_left (fun s i -> s +. i.mmain +. (if i.frozen then i.target else i.base)) 0. line in
+      let initial = space () in
+      let rec loop round =
+        let open_ = List.filter (fun i -> not i.frozen) line in
+        if open_ <> [] && round < 64 then begin
+          let free = space () in
+          let factors = List.fold_left (fun s i -> s +. (if growing then i.grow else i.shrink)) 0. open_ in
+          let free = if factors < 1. && Float.abs (initial *. factors) < Float.abs free then initial *. factors else free in
+          if not (near free 0.) then begin
+            if growing then List.iter (fun i -> i.target <- i.base +. free *. i.grow /. factors) open_
+            else begin
+              let scaled = List.fold_left (fun s i -> s +. (i.base -. i.frame_m) *. i.shrink) 0. open_ in
+              List.iter (fun i ->
+                  i.target <- (if scaled > 0. then i.base +. free *. ((i.base -. i.frame_m) *. i.shrink /. scaled) else i.base)) open_
+            end
+          end else List.iter (fun i -> i.target <- i.base) open_;
+          (* min and max violations: frozen, the total's way *)
+          let total = ref 0. in
+          let clamped = List.map (fun i ->
+              let c = Float.max i.minm (Float.min i.maxm i.target) in
+              total := !total +. (c -. i.target); (i, c, c -. i.target)) open_ in
+          List.iter (fun (i, c, v) ->
+              i.target <- c;
+              if near !total 0. || (!total > 0. && v > 1e-9) || (!total < 0. && v < -1e-9) then i.frozen <- true) clamped;
+          loop (round + 1)
+        end in
+      loop 0
+    end in
+  List.iter resolve lines;
+  (* §9.4: cross sizes. Hypothetical: the item laid out at its main size *)
+  List.iter (fun i ->
+      i.hcross <- (if column then i.cross_w
+                   else fl (item_height o i.fit ~bw:(int_of_float (Float.round i.target)) ~depth))) fitems;
+  let single = not st.flex_wrap in
+  let line_cross = List.map (fun line ->
+      match cross_def with
+      | Some c when single -> c
+      | _ -> List.fold_left (fun m i -> Float.max m (i.hcross +. i.mcross)) 0. line) lines in
+  let nl = List.length lines in
+  let gaps_c = gap_cross *. fl (max 0 (nl - 1)) in
+  let total_c = List.fold_left ( +. ) 0. line_cross +. gaps_c in
+  (* align-content: the lines in the container's cross size *)
+  let line_cross, c_start, c_between =
+    match cross_def with
+    | Some c when not single ->
+      let free = c -. total_c in
+      (match st.align_content with
+       | ("normal" | "stretch") when free > 0. -> (List.map (fun l -> l +. free /. fl nl) line_cross, 0., 0.)
+       | "flex-end" | "end" -> (line_cross, free, 0.)
+       | "center" -> (line_cross, free /. 2., 0.)
+       | "space-between" when free > 0. && nl > 1 -> (line_cross, 0., free /. fl (nl - 1))
+       | "space-around" when free > 0. -> (line_cross, free /. fl (2 * nl), free /. fl nl)
+       | "space-around" -> (line_cross, free /. 2., 0.)
+       | "space-evenly" when free > 0. -> (line_cross, free /. fl (nl + 1), free /. fl (nl + 1))
+       | "space-evenly" -> (line_cross, free /. 2., 0.)
+       | _ -> (line_cross, 0., 0.))
+    | _ -> (line_cross, 0., 0.) in
+  let container_cross = match cross_def with Some c -> c | None -> total_c in
+  (* the container's main size *)
+  let container_main = match main_avail with
+    | Some a -> a
+    | None -> List.fold_left (fun m line ->
+        Float.max m (List.fold_left (fun s i -> s +. i.target +. i.mmain) 0. line +. gap_main *. fl (max 0 (List.length line - 1)))) 0. lines in
+  let justify = match st.justify, reverse with
+    | ("start" | "left"), true -> "flex-end" | ("end" | "right"), true -> "flex-start"
+    | ("start" | "left"), false -> "flex-start" | ("end" | "right"), false -> "flex-end"
+    | j, _ -> j in
+  (* §9.5, §9.6: each line's items, along it and across it *)
+  let off = ref c_start in
+  List.iter2 (fun line lc ->
+      let k = List.length line in
+      let used = List.fold_left (fun s i -> s +. i.target +. i.mmain) 0. line +. gap_main *. fl (max 0 (k - 1)) in
+      let free = container_main -. used in
+      let autos = List.fold_left (fun a i -> a + (if i.mms = None then 1 else 0) + (if i.mme = None then 1 else 0)) 0 line in
+      let share = if free > 0. && autos > 0 then free /. fl autos else 0. in
+      let start, between =
+        if autos > 0 && free > 0. then (0., 0.)
+        else match justify with
+          | "flex-end" -> (free, 0.)
+          | "center" -> (free /. 2., 0.)
+          | "space-between" -> if free > 0. && k > 1 then (0., free /. fl (k - 1)) else (0., 0.)
+          | "space-around" -> if free > 0. then (free /. fl (2 * k), free /. fl k) else (free /. 2., 0.)
+          | "space-evenly" -> if free > 0. then (free /. fl (k + 1), free /. fl (k + 1)) else (free /. 2., 0.)
+          | _ -> (0., 0.) in
+      let pos = ref start in
+      List.iter (fun i ->
+          let m_s = match i.mms with Some m -> m | None -> share and m_e = match i.mme with Some m -> m | None -> share in
+          i.pmain <- !pos +. m_s;
+          pos := !pos +. m_s +. i.target +. m_e +. gap_main +. between;
+          (* across: stretched, or aligned *)
+          let s = style_of i.fit in
+          let cross_prop = match i.fit with Item _ -> if column then s.width else s.height | Txt _ -> Auto in
+          if i.falign = "stretch" && cross_prop = Auto && i.mcs <> None && i.mce <> None then begin
+            i.cross <- Float.max 0. (lc -. i.mcross);
+            i.stretched <- true
+          end else i.cross <- i.hcross;
+          let room = lc -. i.cross -. i.mcross in
+          let c_autos = (if i.mcs = None then 1 else 0) + (if i.mce = None then 1 else 0) in
+          let c_off =
+            if c_autos > 0 && room > 0. then (if i.mcs = None then room /. fl c_autos else 0.)
+            else match i.falign with
+              | "flex-end" | "end" | "self-end" | "last baseline" -> room
+              | "center" -> room /. 2.
+              | _ -> 0. in
+          i.pcross <- !off +. (match i.mcs with Some m -> m | None -> 0.) +. c_off) line;
+      off := !off +. lc +. gap_cross +. c_between) lines line_cross;
+  (* placed: reversed along the main axis, or across (wrap-reverse) *)
+  let r = Float.round in
+  List.iter (fun i ->
+      let m = if reverse then container_main -. i.pmain -. i.target else i.pmain in
+      let c = if st.wrap_reverse then container_cross -. i.pcross -. i.cross else i.pcross in
+      let m0 = r m and m1 = r (m +. i.target) and c0 = r c and c1 = r (c +. i.cross) in
+      if column then
+        lay_item o i.fit ~ix:(x + int_of_float c0) ~iy:(y + int_of_float m0) ~bw:(int_of_float (c1 -. c0))
+          ~bh:(int_of_float (m1 -. m0)) ~depth ()
+      else
+        lay_item o i.fit ~ix:(x + int_of_float m0) ~iy:(y + int_of_float c0) ~bw:(int_of_float (m1 -. m0))
+          ?bh:(if i.stretched then Some (int_of_float (c1 -. c0)) else None) ~depth ()) fitems;
+  int_of_float (r (if column then container_main else container_cross))
 
 (* ---- grid ---- *)
 

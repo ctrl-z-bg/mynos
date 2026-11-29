@@ -232,6 +232,41 @@ let key (c : complex) =
    ancestors must have for the selector to match it ("#id", ".class",
    "tag"); taken from the compounds joined to the right by a descendant or
    child combinator *)
+(* a selector with :has() in it (an element's style then hangs on its
+   descendants and later siblings: no restyle of a part) *)
+let rec uses_has (c : complex) =
+  Array.exists (List.exists (function
+      | Has _ -> true
+      | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.exists uses_has l
+      | _ -> false)) c.comps
+
+(* the features a selector reads (classes "c:", ids "i:", attribute
+   names "a:"), each with where it sits: 1 its subject (the element
+   itself), 2 before a descendant or child combinator (its subtree), 4
+   before a sibling combinator (its later siblings); in :is(), :not(),
+   :has()...: anywhere (7) *)
+let features (c : complex) (add : string -> int -> unit) =
+  let n = Array.length c.comps in
+  Array.iteri (fun i comp ->
+      let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
+      let rec simple w = function
+        | Class k -> add ("c:" ^ k) w
+        | Id k -> add ("i:" ^ k) w
+        | Attr (name, _, _, _) -> add ("a:" ^ name) w
+        | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
+          List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
+        | Has l -> List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l
+        | _ -> () in
+      List.iter (simple where) comp) c.comps
+
+(* what a selector's subject needs: a class, an id, a type (any of
+   them: enough to rule an element out); None: it may be any element *)
+let subject_keys (c : complex) =
+  let last = c.comps.(Array.length c.comps - 1) in
+  let keys = List.filter_map (function
+      | Class k -> Some ("c:" ^ k) | Id k -> Some ("i:" ^ k) | Type t -> Some ("t:" ^ t) | _ -> None) last in
+  match keys with [] -> None | k :: _ -> Some k
+
 let ancestor_keys (c : complex) =
   let keys = ref [] in
   Array.iteri (fun i comp ->

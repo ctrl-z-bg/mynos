@@ -584,7 +584,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
          ui.focused <- f;
          if not f then begin ui.released <- ui.held; ui.held <- [] end;
          loop state
-       | Display.Wheel n -> ui.wheel <- n; loop state
+       | Display.Wheel n -> ui.wheel <- ui.wheel + n; loop state   (* notches add up: a slow frame loses none *)
        | Display.Resize (nw, nh) ->
          (* the user's size: new pixels, drawn at once *)
          (match Display.resize ui.window nw nh with

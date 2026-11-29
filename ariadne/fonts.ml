@@ -205,3 +205,179 @@ and glyphs_uncached font s =
         else Some (int_of_float (Float.round x) + b.left, - b.top, b)) run
 
 let available () = face (file_name Sans false false) <> None
+
+(* ---- web fonts (CSS Fonts' @font-face): a document's declared faces
+   (by its scope: its node's id), fetched by the window when its text asks
+   for them (wanted), kept by URL; TrueType and OpenType, and WOFF (its
+   tables inflated) ---- *)
+
+(* WOFF 1.0 to an sfnt: the tables, inflated, in an sfnt's directory *)
+let sfnt_of_woff d =
+  let u16 i = (Char.code d.[i] lsl 8) lor Char.code d.[i + 1] in
+  let u32 i = (u16 i lsl 16) lor u16 (i + 2) in
+  if String.length d < 44 || String.sub d 0 4 <> "wOFF" then failwith "not WOFF";
+  let n = u16 12 in
+  let tables = List.init n (fun k ->
+      let e = 44 + 20 * k in
+      let tag = String.sub d e 4 and off = u32 (e + 4) and comp = u32 (e + 8) and orig = u32 (e + 12) in
+      let raw = String.sub d off comp in
+      (tag, if comp < orig then Inflate.zlib raw else raw)) in
+  let b = Buffer.create (2 * String.length d) in
+  let put16 v = Buffer.add_char b (Char.chr ((v lsr 8) land 255)); Buffer.add_char b (Char.chr (v land 255)) in
+  let put32 v = put16 ((v lsr 16) land 0xFFFF); put16 (v land 0xFFFF) in
+  let pad l = (l + 3) land lnot 3 in
+  Buffer.add_string b (String.sub d 4 4);
+  let rec lg x k = if x >= 2 then lg (x / 2) (k + 1) else k in
+  let sel = lg n 0 in
+  put16 n; put16 (16 lsl sel); put16 sel; put16 (n * 16 - (16 lsl sel));
+  let off = ref (12 + 16 * n) in
+  List.iter (fun (tag, data) ->
+      Buffer.add_string b tag; put32 0; put32 !off; put32 (String.length data);
+      off := !off + pad (String.length data)) tables;
+  List.iter (fun (_, data) ->
+      Buffer.add_string b data;
+      Buffer.add_string b (String.make (pad (String.length data) - String.length data) '\000')) tables;
+  Buffer.contents b
+
+(* a font file's face: TrueType, OpenType (glyf), WOFF *)
+let face_of_data data =
+  let data = if String.length data >= 4 && String.sub data 0 4 = "wOFF" then sfnt_of_woff data else data in
+  Ttf.load data
+
+let web : (string, Ttf.t option) Hashtbl.t = Hashtbl.create 16      (* by URL: None, it failed *)
+let wanted : string Queue.t = Queue.create ()
+let asked : (string, unit) Hashtbl.t = Hashtbl.create 16
+let arrived = ref false
+
+(* fonts the user installed: /disk/fonts's TrueType and OpenType files,
+   their families their names ("Ahem.ttf": Ahem) *)
+let read_installed () =
+  let dirs = (match Sys.getenv_opt "ARIADNE_USER_FONTS" with Some d -> [ d ] | None -> []) @ [ "/disk/fonts" ] in
+  List.concat_map (fun d ->
+      match Sys.readdir d with
+      | files ->
+        List.filter_map (fun f ->
+            let l = String.lowercase_ascii f in
+            if Filename.check_suffix l ".ttf" || Filename.check_suffix l ".otf" || Filename.check_suffix l ".woff" then
+              (match face_of_data (In_channel.with_open_bin (Filename.concat d f) In_channel.input_all) with
+               | t -> Some (Filename.remove_extension l, t)
+               | exception _ -> None)
+            else None) (Array.to_list files)
+      | exception Sys_error _ -> []) dirs
+
+(* read once, whichever thread asks first (the others wait for it) *)
+let installed_lock = Mutex.create ()
+let installed_list = ref None
+let installed () =
+  Mutex.protect installed_lock (fun () ->
+      match !installed_list with
+      | Some l -> l
+      | None -> let l = read_installed () in installed_list := Some l; l)
+
+(* the fonts the window should fetch now (each once) *)
+let take_wanted () = locked (fun () -> let l = List.of_seq (Queue.to_seq wanted) in Queue.clear wanted; l)
+let took_arrival () = locked (fun () -> let a = !arrived in arrived := false; a)
+
+(* a fetched font file: its face (or none, if it is not a font we read) *)
+let fetched url data =
+  let f = try Some (face_of_data data) with _ -> None in
+  locked (fun () -> Hashtbl.replace web url f; arrived := true)
+
+(* the source to use: the first of a format this reader knows *)
+let usable (url, format) =
+  match format with
+  | Some ("truetype" | "opentype" | "woff" | "truetype-variations" | "opentype-variations") -> true
+  | Some _ -> false
+  | None ->
+    let u = String.lowercase_ascii (List.hd (String.split_on_char '?' url)) in
+    not (Filename.check_suffix u ".woff2" || Filename.check_suffix u ".eot" || Filename.check_suffix u ".svg")
+
+(* CSS Fonts' font matching (§5.2), among a family's faces: the style, then
+   the weight (a range holding it; else the nearest, the standard's way) *)
+type web_face = { srcs : (string * string option) list; wmin : int; wmax : int; fitalic : bool }
+
+let pick faces ~weight ~italic =
+  let style_ok = List.filter (fun f -> f.fitalic = italic) faces in
+  let faces = if style_ok <> [] then style_ok else faces in
+  match List.find_opt (fun f -> weight >= f.wmin && weight <= f.wmax) faces with
+  | Some f -> Some f
+  | None ->
+    let below = List.filter (fun f -> f.wmax < weight) faces and above = List.filter (fun f -> f.wmin > weight) faces in
+    let nearest_below = List.fold_left (fun b f -> match b with Some g when g.wmax >= f.wmax -> b | _ -> Some f) None below in
+    let nearest_above = List.fold_left (fun b f -> match b with Some g when g.wmin <= f.wmin -> b | _ -> Some f) None above in
+    let up_to_500 = List.filter (fun f -> f.wmin > weight && f.wmin <= 500) faces in
+    if weight >= 400 && weight <= 500 && up_to_500 <> [] then
+      List.fold_left (fun b f -> match b with Some g when g.wmin <= f.wmin -> b | _ -> Some f) None up_to_500
+    else if weight <= 500 then (match nearest_below with Some f -> Some f | None -> nearest_above)
+    else (match nearest_above with Some f -> Some f | None -> nearest_below)
+
+let web_fonts : (string, font) Hashtbl.t = Hashtbl.create 16
+
+let font_of_face key t size =
+  let s v = float v *. float size /. float t.Ttf.upem in
+  { ttf = Some t; key; size; ascent = int_of_float (Float.ceil (s t.ascent)); descent = int_of_float (Float.ceil (s (- t.descent)));
+    line = int_of_float (Float.round (s (t.ascent - t.descent + t.line_gap))) }
+
+(* a style's font: the first of its families its document declared (and
+   loaded: one still to come is wanted, and the next family stands in),
+   else the built-in families *)
+let names_cache : (string, string list) Hashtbl.t = Hashtbl.create 64
+
+let names_of css =
+  match locked (fun () -> Hashtbl.find_opt names_cache css) with
+  | Some l -> l
+  | None ->
+    let l = List.map (fun n ->
+        let n = String.trim n in
+        let n = if String.length n >= 2 && (n.[0] = '"' || n.[0] = '\'') then String.sub n 1 (String.length n - 2) else n in
+        String.lowercase_ascii n) (String.split_on_char ',' css) in
+    locked (fun () -> Hashtbl.replace names_cache css l);
+    l
+
+let rec font_for (st : Style.t) =
+  let declared = Style.faces_of st.scope in
+  if declared = [] && installed () = [] then
+    get ~family:(family_of st.font_family) ~bold:(st.font_weight >= 600) ~italic:st.italic
+      ~size:(max 1 (int_of_float (Float.round st.font_size)))
+  else font_for_named st declared
+
+and font_for_named (st : Style.t) declared =
+  let size = max 1 (int_of_float (Float.round st.font_size)) in
+  let names = names_of st.font_family in
+  let web_font =
+    if declared = [] then None
+    else locked (fun () ->
+        List.find_map (fun name ->
+            match List.filter_map (fun (f : Style.font_face) ->
+                if f.ff_family = name then Some { srcs = f.ff_src; wmin = f.ff_wmin; wmax = f.ff_wmax; fitalic = f.ff_italic }
+                else None) declared with
+            | [] -> None
+            | faces ->
+              match pick faces ~weight:st.font_weight ~italic:st.italic with
+              | None -> None
+              | Some f ->
+                match List.find_opt usable f.srcs with
+                | None -> None
+                | Some (url, _) ->
+                  match Hashtbl.find_opt web url with
+                  | Some (Some t) ->
+                    let key = Printf.sprintf "web:%s %d" url size in
+                    (match Hashtbl.find_opt web_fonts key with
+                     | Some f -> Some f
+                     | None -> let f = font_of_face key t size in Hashtbl.replace web_fonts key f; Some f)
+                  | Some None -> None
+                  | None ->
+                    if not (Hashtbl.mem asked url) then (Hashtbl.replace asked url (); Queue.add url wanted);
+                    None) names) in
+  match web_font with
+  | Some f -> f
+  | None ->
+    (* an installed font of one of its names, else the built-in families *)
+    let inst = installed () in
+    match List.find_map (fun n -> List.assoc_opt n inst) names with
+    | Some t ->
+      let key = Printf.sprintf "installed:%s %d" (List.find (fun n -> List.mem_assoc n inst) names) size in
+      locked (fun () -> match Hashtbl.find_opt web_fonts key with
+          | Some f -> f
+          | None -> let f = font_of_face key t size in Hashtbl.replace web_fonts key f; f)
+    | None -> get ~family:(family_of st.font_family) ~bold:(st.font_weight >= 600) ~italic:st.italic ~size
