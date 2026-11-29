@@ -82,7 +82,7 @@ full screen.
 | 0 | `access` in libmynos | the stdio test's checks pass (2026-11-29) |
 | 1 | `ports/sdl`: SDL 1.2.15 and its MyNOS drivers shared with DOSBox | DOSBox and an SDL test program link with it |
 | 2 | `ports/scummvm`: zlib, libvorbis, ScummVM built for x86-64 | the launcher in a window, a game added (2026-11-29) |
-| 3 | A game through | BASS played, saved, loaded; music and speech |
+| 3 | A game through | BASS played, saved, loaded; music and speech (2026-11-29) |
 | 4 | AArch64 | the same in QEMU; the Pi 400 measured |
 | 5 | The keys | ScummVM's defaults, after mynos-qih6.6 |
 
@@ -102,6 +102,18 @@ libmynos appeared on the way, both fixed on `v1.x` first: `access`
 (ENOSYS) and `mkdir` of `/disk` (EBUSY instead of EEXIST: no settings
 kept). The SDL mixer gets 22050 Hz, soundd's rate, instead of the
 44100 it asks for: ScummVM resamples.
+
+A game through, by hand on the headless machine (the QEMU monitor's
+keys and pointer, screen dumps): Beneath a Steel Sky's F5 opens its
+panel (display/1's raw keys), a game saved under a typed name, Foster
+walked away, the game restored where it was saved;
+`/disk/.local/share/scummvm/saves` holds SKY-VM.001 after the machine
+is off. The CD version speaks: with music and effects at 0, its intro
+is loud (RMS 4300-8400 in soundd's recording), with speech at 0 too,
+silent. Typed at 50 ms a key, the save's name lost one key in two: the
+engine's panel keeps one key per pass of its loop (`_keyPressed =
+event.kbd`, engines/sky/control.cpp), not MyNOS's; at a person's pace,
+none.
 
 ## Licences
 

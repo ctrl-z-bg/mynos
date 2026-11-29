@@ -1512,3 +1512,31 @@ program ran, its state was lost.
 
 **Lesson.** A port that runs is not a port that works: look at what it
 leaves on the disk after it quits.
+
+---
+
+## 2026-11-29 — ScummVM: a save, a restore, and a voice
+
+**What was checked.** Beneath a Steel Sky on the headless machine, one
+step at a time (a small driver of the QEMU monitor, a screen dump after
+each step): F5 opens the game's panel (the raw keys, mynos-qih6.6, made
+that possible the same afternoon), a game saved under a typed name,
+Foster walked off, the game restored with him back where he was. After
+the machine was off, `mdir` showed SKY-VM.001 and SKY-VM.SAV under
+`/disk/.local/share/scummvm/saves`.
+
+**Speech, without ears.** The CD version (bass-cd-1.2, 70 MB) was run
+twice on soundd's recording: music and effects at 0, speech at 255, then
+everything at 0. The first intro is loud (RMS 4300-8400 every five
+seconds), the second silent: what is heard is the voice. (soundd pauses
+in silence, so the recording is shorter than the session: its timeline
+is the card's, not the clock's.)
+
+**A false alarm.** The save's name, typed by tools/type-keys.py (50 ms a
+key), came out "MNSne" for "MyNOS one". At 300 ms a key it was whole. The
+panel's loop keeps a single key (`_keyPressed = event.kbd` in
+engines/sky/control.cpp): two keys in one pass, the first is lost. The
+engine's habit, on any system; MyNOS delivered every key.
+
+**Lesson.** Before blaming the new driver, read how the program takes
+its input: a slot of one is a design, not a bug.

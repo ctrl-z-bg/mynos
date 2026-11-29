@@ -2709,3 +2709,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the launcher, Lure, Beneath a Steel Sky and Flight of the Amazon Queen
   in their windows, with the mouse and their music; scummvm.ini and the
   log kept on /disk.
+- **2026-11-29** — ScummVM: Beneath a Steel Sky saved and restored on
+  MyNOS (F5, its panel, a typed name; the save on /disk after the
+  machine is off), music and, in the CD version, speech (mynos-n34g.4).
