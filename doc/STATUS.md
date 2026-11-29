@@ -2592,3 +2592,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   instructions), then shown at a frame's start (~150-265 kT, the old room
   meanwhile). An ordinary frame of The Rooms: 48 → 42 kT (the erase
   12.4 → 9.2).
+- **2026-11-30** — Zeta's software sprites on the Spectrum, bounded: each
+  frame's box of pixels and, per shift, the bytes it touches computed at
+  build time (spr_zx_box, spr_zx_desc); the drawing records its rectangle
+  of cells, the erase walks those. balls.zt (16 sprites) now runs on zx48
+  at 50 frames a second (64.6 kT of 69.9; it was ~132 kT, two frames);
+  The Rooms 42 → 31.5 kT a frame.

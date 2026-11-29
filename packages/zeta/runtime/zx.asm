@@ -598,38 +598,12 @@ rt_dl_swap:
     ret
 
 ;@@ rt_dl_mux
-;@deps rt_dl_vars zx_erase zx_spr
-;@ram zs_drawn 1
-; the flush: right after rt_dl_swap the list drawn the frame before is the
-; new back list's buffer (rv_dl_base), still whole: its cells drawn again;
-; then the front list drawn
+;@deps rt_dl_vars zx_erase_rects zx_spr
+; the flush: the cells the sprites covered the frame before drawn again
+; (zx_spr recorded them), then the front list drawn
 rt_dl_mux:
-    ld a,(zs_drawn)
-    rrca
-    rrca
-    and 63
-    jr z,.draw
-    ld b,a
-    ld hl,(rv_dl_base)
-.er:
-    push bc
-    push hl
-    ld a,(hl)
-    inc a                   ; y
-    ld d,a
-    inc hl
-    ld e,(hl)               ; x
-    call zx_erase
-    pop hl
-    pop bc
-    inc hl
-    inc hl
-    inc hl
-    inc hl
-    djnz .er
-.draw:
+    call zx_erase_rects
     ld a,(rv_dl_len)
-    ld (zs_drawn),a
     rrca
     rrca
     and 63
@@ -647,22 +621,6 @@ rt_dl_mux:
     ld c,(hl)               ; pattern
     inc hl
     ld b,(hl)               ; colour
-    push af
-    push bc
-    ld a,c                  ; the frame: pattern / 4, 384 bytes each
-    rrca
-    rrca
-    and 63
-    ld h,a
-    ld l,0
-    srl h
-    rr l                    ; frame * 128
-    add a,h
-    ld h,a                  ; + frame * 256
-    ld bc,spr_zx
-    add hl,bc
-    pop bc
-    pop af
     call zx_spr
     pop hl
     pop bc
@@ -673,6 +631,44 @@ rt_dl_mux:
     djnz .dr
     ret
 
+;@@ zx_erase_rects
+;@deps zx_erase
+;@ram zs_rects 128
+;@ram zs_nrect 1
+;@ram zs_rp 2
+; the rectangles of cells the sprites drawn cover (zx_spr records one a
+; sprite: first row, rows, first column, columns) drawn again from the
+; maps; the list emptied for the next drawing
+zx_erase_rects:
+    ld hl,zs_rects
+    ld (zs_rp),hl
+    ld a,(zs_nrect)
+    or a
+    ret z
+    ld b,a
+    xor a
+    ld (zs_nrect),a
+.l: push bc
+    ld a,(hl)
+    ld (ze_r),a
+    inc hl
+    add a,(hl)
+    dec a
+    ld (ze_r1),a
+    inc hl
+    ld a,(hl)
+    ld (ze_c),a
+    inc hl
+    ld a,(hl)
+    ld (ze_n),a
+    inc hl
+    push hl
+    call zx_erase
+    pop hl
+    pop bc
+    djnz .l
+    ret
+
 ;@@ zx_erase
 ;@deps zx_cell rt_txt_vars zx_glinit
 ;@ram ze_r 1
@@ -680,49 +676,10 @@ rt_dl_mux:
 ;@ram ze_c 1
 ;@ram ze_n 1
 ;@ram ze_k 1
-; D = y, E = x of a sprite gone: the cells it covered drawn again from the
-; maps, a row of cells at a time (their addresses advanced, not computed)
+; the cells of rows ze_r to ze_r1, columns ze_c on ze_n of them, drawn
+; again from the maps, a row of cells at a time (their addresses
+; advanced, not computed)
 zx_erase:
-    ld a,d
-    cp 192
-    ret nc
-    rrca
-    rrca
-    rrca
-    and 31
-    ld (ze_r),a
-    ld a,d
-    add a,15
-    jr c,.yb
-    cp 192
-    jr c,.y1
-.yb:
-    ld a,191
-.y1:
-    rrca
-    rrca
-    rrca
-    and 31
-    ld (ze_r1),a
-    ld a,e
-    rrca
-    rrca
-    rrca
-    and 31
-    ld (ze_c),a
-    ld b,a
-    ld a,e
-    add a,15
-    jr nc,.x1
-    ld a,255
-.x1:
-    rrca
-    rrca
-    rrca
-    and 31
-    sub b
-    inc a
-    ld (ze_n),a             ; columns
 .row:
     ld a,(ze_r)
     ld d,a
@@ -806,53 +763,140 @@ zx_erase:
 ;@ram zs_y 1
 ;@ram zs_rows 1
 ;@ram zs_ink 1
+;@deps zx_erase_rects
+;@if CLASH
 ;@deps zx_clash
-; A = y, E = x, HL = the frame's pre-shifted data (8 shifts of 16 rows of
-; 3 bytes), B = its colour: ORed into the bitmap (clipped at the right and
-; at the bottom); with sprites clash its ink into the cells it covers
+;@endif
+; A = y, E = x, C = the pattern, B = the colour (a display list's entry):
+; the rows of its frame's box (spr_zx_box) and the bytes its pixels touch
+; at this shift (spr_zx_desc: where, the first, how many) ORed into the
+; bitmap, clipped at the right and at the bottom; its rectangle of cells
+; recorded for the erase; with sprites clash its ink into those cells
 zx_spr:
-    ld (zs_y),a
+    ld d,a
     ld a,b
     ld (zs_ink),a
-;@if CLASH
-    push hl
-    push de
-    call zx_clash
-    pop de
-    pop hl
-;@endif
-    ld a,e                  ; the shift's data: + (x & 7) * 48
-    and 7
-    push hl
-    ld l,a
+    ld a,c                  ; the frame
+    rrca
+    rrca
+    and 63
+    ld c,a
+    ld l,a                  ; its box: spr_zx_box + frame * 4
     ld h,0
     add hl,hl
     add hl,hl
+    push hl
+    ld a,l
+    add a,spr_zx_box & 255
+    ld l,a
+    ld a,h
+    adc a,spr_zx_box >> 8
+    ld h,a
+    ld a,(hl)               ; the first row
+    add a,d
+    pop hl
+    ret c
+    cp 192
+    ret nc
+    ld (zs_y),a             ; the box's top
+    ld d,a
+    push hl
+    ld a,l
+    add a,(spr_zx_box + 1) & 255
+    ld l,a
+    ld a,h
+    adc a,(spr_zx_box + 1) >> 8
+    ld h,a
+    ld a,(hl)               ; rows - 1 (255: an empty frame)
+    pop hl
+    inc a
+    ret z
+    ld b,a
+    ld a,192
+    sub d                   ; rows to the bottom
+    cp b
+    jr nc,.r
+    ld b,a
+.r: ld a,b
+    ld (zs_rows),a
+    add hl,hl               ; the shift's descriptor: spr_zx_desc + frame * 32 + (x & 7) * 4
     add hl,hl
     add hl,hl
-    ld b,h
-    ld c,l
-    add hl,hl
+    ld a,e
+    and 7
+    add a,a
+    add a,a
+    add a,l
+    ld l,a
+    ld bc,spr_zx_desc
     add hl,bc
-    pop bc
-    add hl,bc
-    push hl                 ; the source
+    ld c,(hl)               ; the source
+    inc hl
+    ld b,(hl)
+    inc hl
     ld a,e
     rrca
     rrca
     rrca
     and 31
-    ld b,a                  ; the first column
+    add a,(hl)              ; + its first byte: the first column
+    cp 32
+    ret nc
+    inc hl
+    ld e,(hl)               ; the bytes
+    ld h,b
+    ld l,c
+    ld c,a
+    ld b,e
+    ld a,32                 ; at most to the right edge
+    sub c
+    cp b
+    jr nc,.wok
+    ld b,a
+.wok:
+    push hl
+    push bc                 ; its rectangle of cells, for the erase (and the clash)
+    ld hl,(zs_rp)
     ld a,(zs_y)
-    cp 192
-    jr c,.on
-    pop hl
-    ret
-.on:
-    ld c,a                  ; the pixel row's address
+    rrca
+    rrca
+    rrca
+    and 31
+    ld (hl),a               ; the first row
+    ld d,a
+    ld a,(zs_rows)
+    dec a
+    ld e,a
+    ld a,(zs_y)
+    add a,e
+    rrca
+    rrca
+    rrca
+    and 31
+    sub d
+    inc a
+    inc hl
+    ld (hl),a               ; rows
+    inc hl
+    ld (hl),c               ; the first column
+    inc hl
+    ld (hl),b               ; columns
+    inc hl
+    ld (zs_rp),hl
+    ld hl,zs_nrect
+    inc (hl)
+;@if CLASH
+    ld (zc_n),a
+    ld a,d
+    ld (zc_r),a
+    call zx_clash
+;@endif
+    pop bc
+    ld a,(zs_y)             ; the pixel row's address
+    ld e,a
     and 7
     ld h,a
-    ld a,c
+    ld a,e
     and 0xC0
     rrca
     rrca
@@ -860,48 +904,22 @@ zx_spr:
     or h
     or 0x40                 ;@scr 1
     ld h,a
-    ld a,c
+    ld a,e
     and 0x38
     rlca
     rlca
-    or b
+    or c
     ld l,a
-    ld a,192                ; rows: 16, fewer at the bottom
-    sub c
-    cp 16
-    jr c,.r
-    ld a,16
-.r: ld (zs_rows),a
     pop de                  ; DE = the source
-    ld a,b                  ; columns: 3, fewer at the right
-    cp 30
-    jr c,.w3
+    ld a,b
+    ld b,0
+    ld c,a
+    ld a,(zs_rows)
+    ld b,a                  ; B = the rows
+    ld a,c
+    cp 2
+    jr c,.w1
     jr z,.w2
-.w1:
-    ld a,(de)
-    or (hl)
-    ld (hl),a
-    inc de
-    inc de
-    inc de
-    call .down
-    jr nz,.w1
-    ret
-.w2:
-    ld a,(de)
-    or (hl)
-    ld (hl),a
-    inc de
-    inc l
-    ld a,(de)
-    or (hl)
-    ld (hl),a
-    dec l
-    inc de
-    inc de
-    call .down
-    jr nz,.w2
-    ret
 .w3:
     ld a,(de)
     or (hl)
@@ -919,36 +937,84 @@ zx_spr:
     inc de
     dec l
     dec l
-    call .down
-    jr nz,.w3
-    ret
-; the next pixel row, and the rows left (Z: none)
-.down:
     inc h
     ld a,h
     and 7
-    jr nz,.ok
+    jr z,.x3
+.n3:
+    djnz .w3
+    ret
+.x3:
     ld a,l
     add a,32
     ld l,a
-    jr c,.ok
+    jr c,.n3
     ld a,h
     sub 8
     ld h,a
-.ok:
-    ld a,(zs_rows)
-    dec a
-    ld (zs_rows),a
+    jr .n3
+.w2:
+    ld a,(de)
+    or (hl)
+    ld (hl),a
+    inc de
+    inc l
+    ld a,(de)
+    or (hl)
+    ld (hl),a
+    inc de
+    inc de
+    dec l
+    inc h
+    ld a,h
+    and 7
+    jr z,.x2
+.n2:
+    djnz .w2
     ret
+.x2:
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.n2
+    ld a,h
+    sub 8
+    ld h,a
+    jr .n2
+.w1:
+    ld a,(de)
+    or (hl)
+    ld (hl),a
+    inc de
+    inc de
+    inc de
+    inc h
+    ld a,h
+    and 7
+    jr z,.x1
+.n1:
+    djnz .w1
+    ret
+.x1:
+    ld a,l
+    add a,32
+    ld l,a
+    jr c,.n1
+    ld a,h
+    sub 8
+    ld h,a
+    jr .n1
 
 ;@@ zx_clash
 ;@deps zx_coltab
 ;@ram zc_r 1
 ;@ram zc_n 1
 ; sprites clash: the sprite's ink (zs_ink, a colour of the game) into the
-; attributes of the cells it covers (zs_y, E = x); their paper kept. The
-; cells' maps keep the old attribute, so the erase puts it back.
+; attributes of the cells its box covers (zc_r, zc_n rows; C = the first
+; column, B = the columns); their paper kept. The cells' maps keep the old
+; attribute, so the erase puts it back.
 zx_clash:
+    push bc
     ld a,(zs_ink)
     and 15
     ld hl,zx_coltab
@@ -959,36 +1025,9 @@ zx_clash:
     ld h,a
     ld a,(hl)
     and 7
+    pop bc
+    ld e,c
     ld c,a                  ; the ink
-    ld a,(zs_y)
-    cp 192
-    ret nc
-    ld d,a
-    and 7
-    ld b,3                  ; rows of cells: 2, or 3 when not aligned
-    jr nz,.r3
-    dec b
-.r3:
-    ld a,d
-    rrca
-    rrca
-    rrca
-    and 31
-    ld (zc_r),a
-    ld a,b
-    ld (zc_n),a
-    ld a,e
-    and 7
-    ld b,3                  ; columns likewise
-    jr nz,.c3
-    dec b
-.c3:
-    ld a,e
-    rrca
-    rrca
-    rrca
-    and 31
-    ld e,a
 .row:
     ld a,(zc_r)
     cp 24
@@ -1340,35 +1379,11 @@ zx_redraw:
     ret
 
 ;@@ zx_unsprite
-;@deps rt_dl_vars zx_erase
-;@ram zs_drawn 1
-; the sprites drawn at the last flush (the front list) erased: the screen
-; shown as its maps say (the next flush erases them again, harmlessly)
+;@deps zx_erase_rects
+; the sprites drawn at the last flush erased: the screen shown as its
+; maps say
 zx_unsprite:
-    ld a,(zs_drawn)
-    rrca
-    rrca
-    and 63
-    ret z
-    ld b,a
-    ld hl,(rv_dl_front)
-.er:
-    push bc
-    push hl
-    ld a,(hl)
-    inc a
-    ld d,a
-    inc hl
-    ld e,(hl)
-    call zx_erase
-    pop hl
-    pop bc
-    inc hl
-    inc hl
-    inc hl
-    inc hl
-    djnz .er
-    ret
+    jp zx_erase_rects
 
 ;@@ zx_flip
 ;@ram rv_shadow 1

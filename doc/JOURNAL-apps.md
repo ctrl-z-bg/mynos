@@ -1063,3 +1063,26 @@ first time, when screen 7 has shown nothing).
 **Lesson.** The SPEC's estimates (D12: ~16 kT and "two frames") were
 not measured; the floor here is 168 T for a cell's 8 bytes, and what
 saves time is not drawing what is already there.
+
+## 2026-11-30 — Sixteen sprites on a 48K: computing at build time
+
+**Symptom.** balls.zt on zx48: 16 balls of 6 × 6 pixels, a game frame
+~132 kT, the game at 25 frames a second or less.
+
+**Diagnosis.** Each sprite was treated as the MSX's 16 × 16: 16 rows of
+3 bytes ORed, 3 × 3 cells erased; and per sprite ~1,000 T went into
+working out its shift, columns, addresses.
+
+**Fix.** At build time, each frame's box of pixels (first row, rows,
+first column, width: spr_zx_box) and, for each of its 8 shifts, the
+address of the box's first byte, the first byte and how many it touches
+(spr_zx_desc). zx_spr takes the display list's entry as it is (y, x,
+pattern, colour), reads the two tables, draws the box's rows only, the
+row counter in B and the cell crossing inline (no call a row). It records
+the rectangle of cells it covered; the next flush's erase walks those
+rectangles (no box, no pixel arithmetic), and the clash uses the same
+rectangle. Steps measured: 132 → 75 kT (boxes) → 72 (rectangles) → 64.6
+(descriptors): one frame.
+
+**Lesson.** On the Z80 a sprite's fixed cost matters as much as its
+rows: what the compiler knows (the pattern) belongs in a table.

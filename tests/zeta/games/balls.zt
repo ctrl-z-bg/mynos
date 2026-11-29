@@ -5,7 +5,7 @@
 # expect sprites: 16
 # expect log: balls 16
 
-game "Balls" for msx1
+game "Balls" for msx1, zx48
 
 sprite ball color light_yellow:
     .XXXX.

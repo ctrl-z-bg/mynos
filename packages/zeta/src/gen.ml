@@ -1200,6 +1200,39 @@ let build (g : game) =
               let v = ((b.(f * 32 + r) lsl 16) lor (b.(f * 32 + 16 + r) lsl 8)) lsr sh in
               [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255 ])))
         done
+      done;
+      (* each frame's box: its first row, rows - 1, first pixel column,
+         width - 1 (an empty frame: 0, 255, 0, 0), so that the drawing, the
+         erase and the clash cover its pixels only *)
+      pr "spr_zx_box:\n";
+      for f = 0 to Array.length b / 32 - 1 do
+        let row r = (b.(f * 32 + r) lsl 8) lor b.(f * 32 + 16 + r) in
+        let used = List.filter (fun r -> row r <> 0) (List.init 16 Fun.id) in
+        match used with
+        | [] -> pr "    db 0,255,0,0\n"
+        | r0 :: _ ->
+          let r1 = List.fold_left max r0 used in
+          let m = List.fold_left (fun m r -> m lor row r) 0 used in
+          let cols = List.filter (fun c -> m land (0x8000 lsr c) <> 0) (List.init 16 Fun.id) in
+          let p0 = List.hd cols and p1 = List.fold_left max 0 cols in
+          pr "    db %d,%d,%d,%d\n" r0 (r1 - r0) p0 (p1 - p0)
+      done;
+      (* each frame's shifts: the box's first row's bytes that its pixels
+         touch: where they are (dw), the first (0-2), how many (1-3) *)
+      pr "spr_zx_desc:\n";
+      for f = 0 to Array.length b / 32 - 1 do
+        let row r = (b.(f * 32 + r) lsl 8) lor b.(f * 32 + 16 + r) in
+        let used = List.filter (fun r -> row r <> 0) (List.init 16 Fun.id) in
+        let m = List.fold_left (fun m r -> m lor row r) 0 used in
+        let cols = List.filter (fun c -> m land (0x8000 lsr c) <> 0) (List.init 16 Fun.id) in
+        for sh = 0 to 7 do
+          match used, cols with
+          | r0 :: _, p0 :: _ ->
+            let p1 = List.fold_left max 0 cols in
+            let c0 = (p0 + sh) / 8 and c1 = (p1 + sh) / 8 in
+            pr "    dw spr_zx + %d\n    db %d,%d\n" (f * 384 + sh * 48 + r0 * 3 + c0) c0 (c1 - c0 + 1)
+          | _ -> pr "    dw spr_zx\n    db 0,1\n"
+        done
       done
     end
   end;
