@@ -1504,3 +1504,33 @@ game's menu comes up.
 musl call the kernel lacks fails quietly as ENOSYS. Fixes found for
 one port belong on next at once, and the other ports' branches merge
 next often.
+
+## 2026-11-29 — "MyNOS freezes" with DOSBox's sound: QEMU's GTK window stops drawing
+
+**Symptom.** The owner's try.sh, with sound: DOSBox's window black, the
+Terminal stopped at its first lines, the clock still. Never headless,
+never with SOUND=, and the ScummVM session's GTK run did not freeze.
+
+**Diagnosis.** At the freeze, QEMU's monitor answered (`VM status:
+running`), its screendump showed DOSBox at its prompt and the clock
+going on, the four processors in HLT: MyNOS was fine. QEMU's main
+thread was at 80-100% of a host CPU, in its main loop (gdb: in
+`main_loop_wait`). The same measure, here, with the GTK window and
+SOUND=pa: the main thread at 100% from the moment the Sound Blaster
+starts until 20 s after the last sound, when soundd pauses the card
+(then 2%); headless with the same sound 1%; with `-display sdl` 2-7%
+while DOSBox plays all the time.
+
+**Cause.** QEMU 10.2's GTK display with the SB16's DMA running: the main
+loop spins and the GTK window is not redrawn (QEMU's own matter; the
+exact source not found, it has no symbols here). DOSBox's SDL plays
+continuously, its silence too, so soundd never pauses the card and the
+window never comes back.
+
+**Fix.** `ports/dosbox/try.sh` takes SDL's window when there is sound
+(DISPLAY_QEMU to choose). Every program's sound shows it under GTK for
+20 s after each sound: the system's launchers, mynos-qih6.8.
+
+**Lesson.** "The machine froze" under QEMU: ask the monitor before
+believing it. A screendump that moves while the window doesn't is the
+window's problem, not the guest's.

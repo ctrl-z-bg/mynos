@@ -64,7 +64,16 @@ EOF
     chmod +x $vm/bin/$q
     PATH=$vm/bin:$PATH
 fi
+# The window: SDL's, with sound. Under QEMU's GTK window (10.2) the
+# Sound Blaster's DMA, while it runs, keeps QEMU's main thread at 100%
+# and the window is no longer redrawn: MyNOS seems frozen, its clock
+# still (it runs: the monitor's screendump shows it). soundd pauses the
+# card after 20 s of silence, but DOSBox's SDL plays all the time, its
+# silence too (mynos-qih6.7). DISPLAY_QEMU=gtk to choose.
+disp=${DISPLAY_QEMU-}
+if [ -z "$disp" ] && [ -n "$SOUND" ] &&
+   qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
 ARCH=$arch KVM=${KVM-1} NET=1 DISK=$vm/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
-    system/ramdisk.dsk -- -serial null -serial "file:$vm/serial.log" \
+    system/ramdisk.dsk -- ${disp:+-display $disp} -serial null -serial "file:$vm/serial.log" \
     -monitor "unix:$vm/mon,server,nowait"

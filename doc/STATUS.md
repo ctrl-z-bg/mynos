@@ -2702,6 +2702,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-n34g.3). `tests/stdio` checks it.
 - **2026-11-29** — DOSBox: Arcade Volleyball runs (next's access merged
   into dosbox: DOSBox's `cd` had refused every folder). Started with
-  sound under a QEMU window, the whole machine stops (not headless, not
-  with SOUND=): being looked at (mynos-qih6). `ports/dosbox/try.sh`
-  keeps MyNOS's console in vm/serial.log and QEMU's monitor on vm/mon.
+  sound under QEMU's GTK window, MyNOS seemed to stop: QEMU's GTK
+  display stops drawing while the SB16's DMA runs (its main loop at
+  100%; MyNOS runs on), and DOSBox's SDL never lets the card pause.
+  `ports/dosbox/try.sh` takes SDL's window with sound (mynos-qih6.7;
+  the system's launchers, qih6.8), keeps MyNOS's console in
+  vm/serial.log, QEMU's monitor on vm/mon, GDB=1 for QEMU under gdb.
