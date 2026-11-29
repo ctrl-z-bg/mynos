@@ -819,6 +819,10 @@ let rec elab sc want (e : Syntax.expr) : ex =
       scroller_call sc line v m args
     | Field ({ e = Name v; _ }, m) when is_scroller v && not (List.mem_assoc v sc.vars) ->
       scroller_call sc line v m []
+    | Call ({ e = Field ({ e = Name "vdp"; _ }, m); _ }, args) when not (List.mem_assoc "vdp" sc.vars) ->
+      vdp_call sc line m args
+    | Field ({ e = Name "vdp"; _ }, m) when not (List.mem_assoc "vdp" sc.vars) ->
+      vdp_call sc line m []
     | Call ({ e = Field ({ e = Name "ula"; _ }, m); _ }, args) when not (List.mem_assoc "ula" sc.vars) ->
       ula_call sc line m args
     | Field ({ e = Name "ula"; _ }, m) when not (List.mem_assoc "ula" sc.vars) ->
@@ -1090,6 +1094,51 @@ and scroller_call sc line v m args =
   | _ -> err line "%s.%s: a Scroller cells has start, show(top), step(d), tile_at(px, py), row_tile(x, y), \
                    flags_at(px, py), span_v(px, y0, y1), span_h(x0, x1, py), progress(), remaining(), at_end(), \
                    top, atop, ROWS, TOP, LAST" v m
+
+(* the MSX's VDP (LIBRARY L24a): vdp.reg(n, v), vdp.write(a, v),
+   vdp.read(a), vdp.fill(a, v, n), vdp.copy(T, a [, n]), vdp.blit(T, a, w,
+   h), vdp.show(), vdp.hide(), vdp.palette_color(i, r, g, b) (MSX2); the
+   tables' addresses: NAMES, PATTERNS, COLORS, SPRITE_ATTRS,
+   SPRITE_PATTERNS *)
+and vdp_call sc line m args =
+  if String.starts_with ~prefix:"zx" !build_target then
+    err line "vdp.%s: the MSX's (this build is for %s): put it under when msx:" m !build_target;
+  let msx2 = !build_target = "msx2" in
+  let u8 e = convert line U8 (elab sc (Some U8) e) and u16 e = convert line U16 (elab sc (Some U16) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "vdp.%s: no named arguments (%s)" m n) args in
+  let rt r a t = mk (Rt (r, a)) t in
+  let table (e : Syntax.expr) = match e.e with
+    | Name n -> (match Hashtbl.find_opt globals n with
+        | Some (GRom s, _) -> s
+        | _ -> err line "vdp.%s: %s is not a ROM table (const %s: rom u8[] = …)" m n n)
+    | _ -> err line "vdp.%s: a ROM table's name" m in
+  let size (s : sym) = match s.sty with Rom (_, n) | Arr (_, n) -> n | _ -> 0 in
+  match m, pos with
+  | "NAMES", [] -> mk (K 0x1800) U16
+  | "PATTERNS", [] -> mk (K 0x0000) U16
+  | "COLORS", [] -> mk (K 0x2000) U16
+  | "SPRITE_ATTRS", [] -> mk (K (if msx2 then 0x1E00 else 0x1B00)) U16
+  | "SPRITE_PATTERNS", [] -> mk (K 0x3800) U16
+  | "reg", [ n; v ] -> rt "zt_vreg" [ "c", u8 n; "b", u8 v ] Void
+  | "write", [ a; v ] -> rt "zt_vpoke" [ "hl", u16 a; "e", u8 v ] Void
+  | "read", [ a ] -> rt "zt_vpeek" [ "hl", u16 a ] U8
+  | "fill", [ a; v; n ] -> rt "zt_vfill" [ "hl", u16 a; "e", u8 v; "bc", u16 n ] Void
+  | "copy", (t :: a :: rest) ->
+    let s = table t in
+    let n = match rest with [] -> mk (K (size s)) U16 | [ n ] -> u16 n | _ -> err line "vdp.copy(T, address [, bytes])" in
+    rt "zt_vcopy" [ "hl", mk (KStr s.label) U16; "de", u16 a; "bc", n ] Void
+  | "blit", [ t; a; w; h ] ->
+    let s = table t in
+    rt "zt_vblit" [ "hl", mk (KStr s.label) U16; "de", u16 a; "c", u8 w; "b", u8 h ] Void
+  | "show", [] -> rt "zt_vshow" [ "a", mk (K 1) U8 ] Void
+  | "hide", [] -> rt "zt_vshow" [ "a", mk (K 0) U8 ] Void
+  | "palette_color", [ i; r; g; b ] ->
+    if not msx2 then err line "vdp.palette_color: the MSX2's (this build is for %s)" !build_target;
+    let rb = mk (B ("|", mk (B ("<<", u8 r, mk (K 4) U8)) U8, u8 b)) U8 in
+    rt "zt_pal_color" [ "c", u8 i; "e", rb; "a", u8 g ] Void
+  | _ -> err line "vdp.%s: the vdp has reg(n, v), write(a, v), read(a), fill(a, v, n), copy(T, a [, n]), \
+                   blit(T, a, w, h), show(), hide(), palette_color(i, r, g, b), NAMES, PATTERNS, COLORS, \
+                   SPRITE_ATTRS, SPRITE_PATTERNS" m
 
 (* the Spectrum's hardware (LIBRARY L24c): ula.border(c), ula.attr(x, y,
    a), ula.attr_at(x, y), ula.addr(x, py), ula.beep(hz, ms) (constants),

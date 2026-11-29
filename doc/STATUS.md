@@ -2695,6 +2695,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   in the second plane, a CC sprite, OR-mixed); a plane's colour id is
   its colour, or a 16-byte block of spr2_blocks (16 up, each once).
   Castle on msx2: 3 blocks, its six scenarios pass.
+- **2026-11-29** — Zeta: `vdp.*` on the MSX (LIBRARY L24a): reg, write,
+  read, fill, copy, blit, show, hide, palette_color (MSX2), the tables'
+  addresses; msxdsl's routines wrapped in DI/EI. The generator passes a
+  runtime routine 16-bit inputs in DE and BC too. tests/zeta/games/vdp.zt
+  (msx1, msx2), pal2.zt (msx2: entry 4 red). Seen there, to check:
+  `color dark_blue on black` on the MSX2 gave a background of entry 4
+  and white text.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,

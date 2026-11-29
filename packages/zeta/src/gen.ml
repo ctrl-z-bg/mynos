@@ -307,24 +307,32 @@ and rt_call r args =
      routine, so the method keeps its registers *)
   let keep = List.sort_uniq Stdlib.compare ((if !self_in_c <> None then [ "bc" ] else []) @ !protect) in
   List.iter (fun x -> emit "push %s" x) keep;
-  let trivial (_, a) = match a.k with K _ | V _ -> true | _ -> false in
+  (* a variable into DE or BC goes through HL: done first, with the hard ones *)
+  let trivial (r, a) = match a.k with K _ -> true | V _ -> r <> "de" && r <> "bc" | _ -> false in
   let hard, easy = List.partition (fun x -> not (trivial x)) args in
+  (* a 16-bit input in HL, DE or BC; the others 8-bit *)
+  let wide r = r = "hl" || r = "de" || r = "bc" in
+  let from_hl r = if r <> "hl" then (emit "ld %c,h" r.[0]; emit "ld %c,l" r.[1]) in
   let to_reg (reg, a) =
-    if reg = "hl" then gen16 a
+    if wide reg then (gen16 a; from_hl reg)
     else (gen8 a; if reg <> "a" then emit "ld %s,a" reg) in
   (match hard with
    | [ x ] -> to_reg x
    | _ ->
      (* "a" pushed first, popped last *)
      let hard = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (r1 <> "a") (r2 <> "a")) hard in
-     List.iter (fun (reg, a) -> if reg = "hl" then (gen16 a; emit "push hl") else (gen8 a; emit "push af")) hard;
+     List.iter (fun (reg, a) -> if wide reg then (gen16 a; emit "push hl") else (gen8 a; emit "push af")) hard;
      List.iter (fun (reg, _) ->
-         if reg = "hl" then emit "pop hl" else (emit "pop af"; if reg <> "a" then emit "ld %s,a" reg)) (List.rev hard));
-  (* easy: the others first, A's last; they must not clobber the hard ones *)
+         if wide reg then emit "pop %s" reg else (emit "pop af"; if reg <> "a" then emit "ld %s,a" reg)) (List.rev hard));
+  (* easy: DE's and BC's first (through HL), then the others, A's last;
+     they must not clobber the hard ones *)
   let hard_a = List.mem_assoc "a" hard in
-  let easy = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (r1 = "a") (r2 = "a")) easy in
+  let rank r = if r = "de" || r = "bc" then 0 else if r = "a" then 2 else 1 in
+  let easy = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (rank r1) (rank r2)) easy in
   List.iter (fun (reg, a) ->
       match reg, a.k with
+      | ("de" | "bc"), K n -> emit "ld %s,%d" reg (n land 0xFFFF)
+      | ("de" | "bc"), _ -> gen16 a; from_hl reg
       | "hl", _ -> gen16 a
       | "a", _ -> gen8 a
       | _, K n -> emit "ld %s,%d" reg (n land 0xFF)

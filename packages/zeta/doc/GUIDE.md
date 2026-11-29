@@ -92,7 +92,10 @@ A song or an AY `sfx` on zx48 without its zx48 form is a build error that
 says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
 `ula.attr_at(x, y)`, `ula.addr(x, py)`, `ula.beep(hz, ms)`,
 `ula.keys(row)`, `ula.kempston()` reach the hardware (LIBRARY L24c), under
-`when zx:` in a game also for the MSX. Time constants of the vocabulary are rescaled to 50 Hz; numbers
+`when zx:` in a game also for the MSX; on the MSX, `vdp.write(a, v)`,
+`vdp.read(a)`, `vdp.fill`, `vdp.copy(T, a)`, `vdp.blit(T, a, w, h)`,
+`vdp.reg(n, v)`, `vdp.show()`, `vdp.hide()`, and on the MSX2
+`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). Time constants of the vocabulary are rescaled to 50 Hz; numbers
 in code written by hand are not (use `hz`).
 
 ## Build, test, look

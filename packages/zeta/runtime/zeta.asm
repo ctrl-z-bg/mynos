@@ -970,3 +970,88 @@ zs_at_end:
     ret nz
     inc a
     ret
+
+; ---------------------------------------------------------------- vdp.*
+; LIBRARY L24a: the MSX's VDP from the game's code, msxdsl's routines with
+; the interrupts off around them (the BIOS's interrupt reads the status
+; through the same port latch)
+
+;@@ zt_vreg
+;@deps rt_wrvdp
+; C = a register, B = its value (and its BIOS copy)
+zt_vreg:
+    di
+    call rt_wrvdp
+    ei
+    ret
+
+;@@ zt_vpoke
+;@deps rt_vpoke
+; VRAM[HL] = E
+zt_vpoke:
+    di
+    call rt_vpoke
+    ei
+    ret
+
+;@@ zt_vpeek
+;@deps rt_vpeek
+; A = VRAM[HL]
+zt_vpeek:
+    di
+    call rt_vpeek
+    ei
+    ret
+
+;@@ zt_vfill
+;@deps rt_vfill
+; HL = a VRAM address, E = a value, BC = how many
+zt_vfill:
+    di
+    call rt_vfill
+    ei
+    ret
+
+;@@ zt_vcopy
+;@deps rt_vcopy
+; HL = a ROM table, DE = a VRAM address, BC = how many bytes
+zt_vcopy:
+    di
+    call rt_vcopy
+    ei
+    ret
+
+;@@ zt_vblit
+;@deps rt_vblit
+; HL = a ROM table (rows of C bytes), DE = a VRAM address in a name table
+; (rows of 32), C = width, B = height
+zt_vblit:
+    push hl
+    ld l,c
+    ld h,0
+    ld (rv_blit_ss),hl
+    ld hl,32
+    ld (rv_blit_ds),hl
+    pop hl
+    di
+    call rt_vblit
+    ei
+    ret
+
+;@@ zt_vshow
+;@deps rt_vdp_blank
+; A = 0: the display off, else on
+zt_vshow:
+    di
+    call rt_vdp_blank
+    ei
+    ret
+
+;@@ zt_pal_color
+;@deps rt_pal_color
+; C = a palette entry, E = R << 4 | B, A = G (MSX2)
+zt_pal_color:
+    di
+    call rt_pal_color
+    ei
+    ret

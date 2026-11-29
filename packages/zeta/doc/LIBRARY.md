@@ -1265,6 +1265,17 @@ alternative (§A10).
 | `vdp.cmd.busy() -> bool`, `vdp.cmd.wait()` | ~150 T; S#2 CE |
 | constants | `vdp.NAMES`, `NAMES2`, `PATTERNS`, `COLORS`, `SPRITE_ATTRS`, `SPRITE_PATTERNS` of the scene's screen |
 
+**Built** (2026-11-29): `vdp.reg(n, v)`, `vdp.write(a, v)`, `vdp.read(a)`,
+`vdp.fill(a, v, n)`, `vdp.copy(T, a [, n])` and `vdp.blit(T, a, w, h)`
+(T a ROM table: `const T: rom u8[] = […]`; blit into a name table, rows
+of 32), `vdp.show()`, `vdp.hide()` (for `vdp.display on | off`),
+`vdp.palette_color(i, r, g, b)` (MSX2), the constants `NAMES`,
+`PATTERNS`, `COLORS`, `SPRITE_ATTRS` (0x1E00 on the MSX2's screen 4),
+`SPRITE_PATTERNS`; msxdsl's routines, the interrupts off around them. On
+the Spectrum each is an error. Not built: `status`, `stream`, `names`,
+`border` and `color` (Zeta's `border`, `color` are), `scroll_y`,
+`line_irq`, the pages, `sprite_tables`, `hz`, `palette(P)`, `vdp.cmd.*`.
+
 ## L24b. `ay` (MSX, ZX 128K)
 
 | Operation | Effect |
