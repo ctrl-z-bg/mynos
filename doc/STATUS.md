@@ -2628,3 +2628,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
   emulators write their "no window" line to a file of their own, not
   into its output. mynos-3rsx.5 (phase 4, the tools) closed.
+- **2026-11-29** — msx 2.4: the MSX's M1 wait state counted (a T-state
+  more for each opcode fetch, prefixes and an interrupt's acknowledge
+  too; mynos-3rsx.15): the machine runs at a real MSX's speed, frame
+  costs read as openMSX's (balls 16.3 → 18.5 kT, pool 16.9 → 19.3);
+  tests/msx and tests/zeta pass unchanged (the screens, the VRAM check).

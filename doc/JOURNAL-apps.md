@@ -1129,3 +1129,28 @@ right"), and a tool to check its work (`zt test`, every machine).
 **Lesson.** For a language whose design runs ahead of its compiler, the
 agent's documentation must say which part is real.
 
+## 2026-11-29 — The MSX's M1 wait state, and a sum evaluated backwards
+
+**Symptom.** The msx emulator ran ~10% faster than an MSX (mynos-3rsx.15):
+it added Z80.step's T-states only, while an MSX holds every M1 cycle (an
+opcode fetch, each prefix, an interrupt's acknowledge) for one more.
+The VRAM check (mynos-3rsx.9) already counted the M1s apart, for its
+own clock only.
+
+**Fix.** The bus's fetch counts every M1; an instruction's time is its
+T-states plus the fetches it made; an interrupt, one more. The VRAM
+check's clock is now the frame's own.
+
+**Second symptom.** The first version made every Zeta game fail the
+VRAM check at the BIOS (thousands of accesses "too fast"), as if the
+waits had vanished from both clocks.
+
+**Cause.** `Z80.step z + t.m1 - m`: OCaml evaluates the operands of an
+application from right to left, so `t.m1 - m` was read before the
+step ran, always 0; and the check's clock had lost its `+ t.m1`.
+
+**Fix.** The step in a `let` of its own, then the difference.
+
+**Lesson.** In OCaml, an expression with side effects on both sides of
+an operator has no order a reader can rely on: name the effect first.
+

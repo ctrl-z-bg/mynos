@@ -104,7 +104,9 @@ a method's slot in C and a loop's counter in B, E or D when the code
 allows it (generated, checked, generated again without), a method's slot
 passed in A, fields changed in place, jumps made short. The README's
 sixteen balls, the same program in both, measured in the same harness:
-14.8 kT a frame (msxdsl 13.7), 886 bytes of ROM (msxdsl 695; Zeta's
+14.8 kT a frame (msxdsl 13.7; both without the MSX's M1 wait states,
+which the emulator counts since msx 2.4: Zeta's is 16.7 kT with them),
+886 bytes of ROM (msxdsl 695; Zeta's
 `screen tiles` loads the font, about 150 of them).
 
 ```
