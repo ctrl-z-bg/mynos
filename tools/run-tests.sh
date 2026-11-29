@@ -1191,8 +1191,10 @@ history_saved= kilo_saved= edit_saved= edit_utf8= log_shown= sh_saved= trace_cal
 disk_reads=
 serial_same_sh=
 if [ -f system/ramdisk.dsk ]; then
-    # a disk, for /disk and the shell's history: a copy of the FAT16 test image
-    [ -f tests/fat/fat16.img ] && cp tests/fat/fat16.img $img
+    # a disk, for /disk and the shell's history: a copy of the FAT32 test
+    # image (64 MB: the packages installed there, Ariadne's 5 MB among them,
+    # did not fit the FAT16 one's 16)
+    [ -f tests/fat/fat32.img ] && cp tests/fat/fat32.img $img
     # the agent's model: the fake provider (tests/net/llm-test.env); a file
     # of characters the screen's font lacks (doc/decisions/console.md)
     if [ -f $img ]; then
@@ -1534,6 +1536,10 @@ s7_packages() {
     # sound (mynos-7jn): soundd's protocol as module Sound has it, a WAV
     # file converted and played, a tone; the recording is checked below
     waitfor "Directions: north" 90; sleep 2
+    # Ariadne, a package since 2026-11-29 (packages/ariadne): installed,
+    # then its checks of imaged, compd, fontd and jsd
+    tools/type-keys.py "$mon7" 'pkg install ariadne\n'
+    waitfor "pkg: ariadne 0.1 installed" 120
     shcmd 'ariadne --check-images; ariadne --check-js; play check; play /disk/a440.wav; play -t 1320 300' 40
     waitfor "Directions: north, south" 60
 }
@@ -1817,6 +1823,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "1. file:/tmp/x.html"                      # links made absolute
     expect "[hi____] [ Go ]"                          # a form's fields
     expect "ccc  d"                                   # a table as a grid
+    expect "pkg: ariadne 0.1 installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne

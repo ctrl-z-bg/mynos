@@ -39,7 +39,7 @@
 #   tests/ariadne/ramdisk.dsk        Ariadne's core: the test pages, URLs, a deep tree
 #   tests/ramdisk/ramdisk.dsk        RAM disk image for memrofs
 #   fetch/fetch.byte                 HTTP and HTTPS from the command line
-#   ariadne/ariadne.byte             Ariadne, the new browser (doc/decisions/browser.md)
+#   ariadne/ariadne.byte             Ariadne, the browser (doc/decisions/browser.md): the package ariadne
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: WAV files, tones (soundd)
 set -eu

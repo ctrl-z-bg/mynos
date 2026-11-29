@@ -32,6 +32,10 @@ if command -v mcopy >/dev/null 2>&1 && [ -f "$WPT/fonts/Ahem.ttf" ]; then
   mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/fonts/Ahem.ttf
 fi
 trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; pkill -P $SERVER 2>/dev/null; kill $SERVER 2>/dev/null || true; rm -f "$OUT/disk.img"' EXIT
+# Ariadne, a package (packages/ariadne): this build's, where pkg install
+# ariadne would put it
+mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
+mcopy -o -i "$OUT/disk.img" "$TREE/ariadne/ariadne.byte" ::/bin/ariadne.byte
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1\n" "keys:ariadne http://$HOST:$PORT/__next\n"
 # until all are done; a test with no result for TEST_TIMEOUT seconds is

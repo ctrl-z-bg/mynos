@@ -34,6 +34,10 @@ if command -v mcopy >/dev/null 2>&1; then
     mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/fonts/Ahem.ttf
   fi
 fi
+# Ariadne, a package (packages/ariadne): this build's, where pkg install
+# ariadne would put it
+mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
+mcopy -o -i "$OUT/disk.img" "$TREE/ariadne/ariadne.byte" ::/bin/ariadne.byte
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:ariadne http://$HOST:$PORT/__next\n" >/dev/null
 state() { curl -s "http://127.0.0.1:$PORT/__state"; }
