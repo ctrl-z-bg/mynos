@@ -50,6 +50,12 @@ if [ ! -f $inst/lib/libSDL.a ] || [ -n "$(find $sdl/src -newer $inst/lib/libSDL.
 /* MyNOS (ports/dosbox): its drivers */
 #define SDL_VIDEO_DRIVER_MYNOS 1
 #define SDL_AUDIO_DRIVER_MYNOS 1
+/* no CD-ROM and no joystick, but their calls there (DOSBox's SDL_Init
+   asks for the CD-ROM): SDL's dummy drivers, which find none */
+#undef SDL_CDROM_DISABLED
+#define SDL_CDROM_DUMMY 1
+#undef SDL_JOYSTICK_DISABLED
+#define SDL_JOYSTICK_DUMMY 1
 CFG
     touch $sdl/include/SDL_config.h.mynos
   fi
@@ -151,3 +157,19 @@ $CC -O2 $w/sdltest.c -o $stage/sdltest $($inst/bin/sdl-config --cflags) $ldflags
     $($inst/bin/sdl-config --libs)
 $STRIP $stage/sdltest
 echo "inside.sh: hello++ and sdltest built"
+
+# ---- DOSBox: its configure (SDL through our sdl-config), its make ----
+db=$w/dosbox-0.74-3
+if [ ! -f $db/Makefile ]; then
+  # (C++98: DOSBox's tables narrow in braces, an error since C++11)
+  (cd $db && ./configure --host=$t --with-sdl-prefix=$inst \
+     --disable-opengl --disable-alsa-midi --disable-debug --enable-core-inline \
+     CXXFLAGS="-O2 -std=gnu++98 -Wno-narrowing -w" CFLAGS="-O2 -w" \
+     LDFLAGS="$ldflags" LIBS="$mynos_libs" >/tmp/dosbox-configure.log 2>&1) ||
+    { tail -30 /tmp/dosbox-configure.log; exit 1; }
+  grep -e 'checking for SDL' -e 'dynamic' -e 'core' /tmp/dosbox-configure.log | tail -8
+fi
+make -C $db -j"$(nproc)" >/tmp/dosbox-make.log 2>&1 ||
+  { grep -B2 -A6 -e 'error' /tmp/dosbox-make.log | head -60; exit 1; }
+$STRIP -o $stage/dosbox.elf $db/src/dosbox
+echo "inside.sh: dosbox.elf, $(wc -c < $stage/dosbox.elf) bytes"

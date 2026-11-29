@@ -1,2 +1,0 @@
-#!sh
-HOME=/disk/dosbox /disk/dosbox/dosbox.elf -conf /disk/dosbox/dosbox.conf $1

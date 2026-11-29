@@ -1,0 +1,35 @@
+#!/bin/sh
+# Try DOSBox (ports/dosbox) in MyNOS: a clean disk of its own (never
+# system/disk.img) with build/dosbox-ARCH/stage's program as
+# /disk/dosbox/dosbox, its configuration (ports/dosbox/files) where it
+# looks, /disk/.dosbox/dosbox-0.74-3.conf, a C: drive in /disk/dos (DOSDIR: a folder of the
+# host's DOS programs copied there; two tests of ours otherwise), MyNOS in
+# a QEMU window. In MyNOS, start the graphical session (gui), open a
+# Terminal, and type:
+#   /disk/dosbox/dosbox          (or /disk/dosbox/dosbox GAME.EXE)
+# Usage: ports/dosbox/try.sh [ARCH]   (x86_64, the default); KVM=1 by
+# default; MEM in MB (1024).
+set -eu
+cd "$(dirname "$0")/../.."
+arch=${1:-x86_64}
+w=build/dosbox-$arch/vm
+s=build/dosbox-$arch/stage
+[ -x $s/dosbox.elf ] || { echo "try.sh: build it first (ports/dosbox/build.sh $arch)" >&2; exit 1; }
+case $arch in
+    x86_64|aarch64) tree=build/$arch/tree ;;
+    *) tree=. ;;
+esac
+rm -rf $w; mkdir -p $w/dos
+if [ -n "${DOSDIR:-}" ]; then
+    cp -r "$DOSDIR"/. $w/dos/
+else
+    # HELLO.COM: a line through DOS (int 21h, 09h); MODE13.COM: 320x200 in
+    # 256 colours (int 10h), stripes, a key (int 16h), text mode again
+    printf '\264\011\272\010\001\315\041\303Hello from DOS on MyNOS\r\n$' > $w/dos/HELLO.COM
+    printf '\270\023\000\315\020\270\000\240\216\300\061\377\271\000\372\211\370\252\342\373\264\000\315\026\270\003\000\315\020\303' > $w/dos/MODE13.COM
+fi
+tools/in-container.sh dev sh -c "make -s -C system DISK=../$w/disk.img ../$w/disk.img && mmd -i $w/disk.img ::/dosbox ::/.dosbox && mcopy -i $w/disk.img $s/dosbox.elf ::/dosbox/dosbox && mcopy -i $w/disk.img ports/dosbox/files/dosbox.conf ::/.dosbox/dosbox-0.74-3.conf && mmd -i $w/disk.img ::/dos && mcopy -s -i $w/disk.img $w/dos/* ::/dos/"
+cd $tree
+ARCH=$arch KVM=${KVM-1} NET=1 DISK=$OLDPWD/$w/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
+    "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
+    system/ramdisk.dsk

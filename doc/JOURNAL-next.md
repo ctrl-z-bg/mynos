@@ -1429,3 +1429,30 @@ letter, Shift and a letter, arrows, Ctrl-C, Page Down, Delete, Escape.
 **Lesson.** Port the real library and give it MyNOS's drivers: SDL does
 the conversions, the shadow surface and the events' queue itself; what
 MyNOS has to say is a window, its pixels and its keys.
+
+## 2026-11-29 — DOSBox runs on MyNOS x86-64
+
+**What.** DOSBox 0.74-3, built by `ports/dosbox/build.sh` with
+musl-cross-make's g++ 14.2 (static libstdc++, libmynos at 0x40000000):
+one 3.7 MB program. In the graphical session, `/disk/dosbox/dosbox`
+opens its window (640x400), reads its configuration, mounts `/disk/dos`
+as C:, and runs DOS programs: a `.COM` that prints through int 21h, one
+that draws in mode 13h (320x200, 256 colours, through SDL's shadow
+surface and normal2x), one that plays 440 Hz on the PC speaker for a
+second: QEMU's Sound Blaster recorded it (through DOSBox's mixer, SDL,
+the `mynos` audio driver, soundd). A C++ test (iostream, an exception, a
+std::thread) runs too.
+
+**Found on the way.**
+- DOSBox's `SDL_Init` asks for the CD-ROM: SDL built without it fails
+  ("SDL not built with cdrom support"). SDL's dummy CD-ROM and joystick
+  drivers find no device and let it go on.
+- MyNOS's sh passes an empty `$1` as an argument (DOSBox mounted `""`),
+  and has no `if`: no launcher script. DOSBox reads
+  `$HOME/.dosbox/dosbox-0.74-3.conf` itself, and sh's HOME is `/disk`.
+- DOSBox's static data is 48 MB (its dynamic core's cache): far over the
+  i386's 4 MB for a program. It is for the 64-bit MyNOS (the owner's
+  call, 2026-11-29).
+
+**Lesson.** A big C++ program needed nothing new of the kernel: the
+work was SDL's drivers and a C++ compiler for musl.
