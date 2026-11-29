@@ -2678,3 +2678,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   mynos-qih6.1 and qih6.2. Its first gap, access, is closed
   (mynos-n34g.1). display/1 sends no F1-F12 and no modifiers alone: the
   menus bound to other keys until raw keys (mynos-qih6.6).
+- **2026-11-29** — libmynos: mkdir of what exists is EEXIST, before
+  anything else, as on Linux (a service's root, /disk, gave EBUSY; a
+  file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
+  folder at a time, stopped at /disk and kept its settings nowhere
+  (mynos-n34g.3). `tests/stdio` checks it.
