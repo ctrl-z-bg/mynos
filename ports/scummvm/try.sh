@@ -73,8 +73,8 @@ export SOUND
 # and the window is no longer redrawn: MyNOS seems frozen, its clock
 # still, though it runs on (mynos-qih6.7, found with DOSBox). soundd
 # pauses the card after 20 s of silence, but a game's music goes on.
-# DISPLAY_QEMU=gtk to choose.
-disp=${DISPLAY_QEMU-}
+# QEMU_DISPLAY=gtk to choose.
+disp=${QEMU_DISPLAY-}
 if [ -z "$disp" ] && [ -n "$SOUND" ] &&
    qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
 cd $tree

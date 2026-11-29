@@ -1556,8 +1556,11 @@ ScummVM in GTK's window and `SOUND=pa`, it did not freeze for two
 minutes: how much the window suffers depends on the host.
 
 **Fix.** try.sh asks for `-display sdl` when there is sound
-(`DISPLAY_QEMU=gtk` to keep GTK's), as DOSBox's try.sh. The system's
-launchers: mynos-qih6.8.
+(`QEMU_DISPLAY=gtk` to keep GTK's), as DOSBox's try.sh, and as
+run-demo.sh and run-mynos.sh have done since 2026-11-22 (8584c6d,
+JOURNAL.md: "QEMU's GTK window froze with the sound card playing"):
+the ports' try.sh call run-qemu.sh directly and missed it.
 
 **Lesson.** A frozen picture is not a frozen machine: ask the monitor
 first (`info status`, a screen dump) before reading the guest's code.
+And search the journal for the symptom: this one was already there.

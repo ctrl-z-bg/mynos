@@ -2722,7 +2722,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-29** — ScummVM's try.sh: QEMU's SDL window when there is
   sound, as DOSBox's. The owner's "everything freezes" was QEMU's GTK
   window no longer redrawn while the Sound Blaster plays; MyNOS ran on
-  (mynos-qih6.7). `DISPLAY_QEMU=gtk` to choose.
+  (mynos-qih6.7), as run-demo.sh already chooses since 2026-11-22.
+  `QEMU_DISPLAY=gtk` to choose.
 - **2026-11-29** — ScummVM on the owner's Pi 400: the AArch64 build,
   with the three freeware games, on a card with the dosbox branch's
   system (next and the raw keys); it works (mynos-n34g.5).
