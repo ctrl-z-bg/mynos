@@ -466,3 +466,26 @@ zw_anim:
     call rt_vcopy3
     ei
     ret
+
+;@@ zt_fill
+;@deps rt_vfill
+; HL = a VRAM address, A = the byte, D = how many (fill's rows)
+zt_fill:
+    ld e,a
+    ld c,d
+    ld b,0
+    di
+    call rt_vfill
+    ei
+    ret
+
+;@@ zt_ink
+;@deps rt_vfill
+; HL = a third's colours of the font (characters 32 to 127), A = ink << 4 | paper
+zt_ink:
+    ld e,a
+    ld bc,96 * 8
+    di
+    call rt_vfill
+    ei
+    ret

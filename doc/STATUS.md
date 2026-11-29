@@ -2503,3 +2503,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   platformer is now building blocks (`walk_`, `ladder_`, `hop_`, `move_`,
   `pose_`, `look_`); `body` and `moves patrol` for actors without a
   controller. tests/zeta/games/tiled.zt walks Castle's map.
+- **2026-11-29** — Castle of Shadows in Zeta (tests/zeta/games/castle.zt,
+  ~330 lines; ROM 31.7 of 32 KB): title, play, the knight, sword, bats
+  and ghost on scripts, skeletons, keys and doors, HUD, four songs, eight
+  effects. Given the same keys as msxdsl's ROM of castle.py: the same
+  title (to the letter typed) and the same frame 900 but for the bats
+  (random waits); 20.0 kT a frame against 18.0. Not yet played through
+  (game over, victory). Added for it: `on room:`, `fill`, `ink … third`,
+  a hero's `hazard:`, tables of strings, tile names as values, nested
+  comprehensions, spawn procedures per set of fields, one stepping
+  procedure per `move to` speed; "the ROM is full" names the largest
+  parts.

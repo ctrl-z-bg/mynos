@@ -1100,6 +1100,9 @@ let build (g : game) =
   pr "; ---- tables\n";
   List.iter (fun s ->
       match s.sty with
+      | Rom (Str, _) ->
+        pr "%s:\n" s.label;
+        List.iter (function Check.VStr l -> pr "    dw %s\n" l | _ -> ()) s.rom
       | Rom (et, _) ->
         pr "%s:\n" s.label;
         let vals = List.map (Check.raw_of 0 et) s.rom in
@@ -1130,6 +1133,24 @@ let build (g : game) =
     try Zasm.assemble ~file:"zeta" asm
     with Zasm.Error (_, line, m) ->
       let lines = String.split_on_char '\n' asm in
+      if String.length m >= 15 && String.sub m (String.length m - 15) 15 = "the ROM is full" then begin
+        (* how much over, and the largest parts (the ROM's labels' sizes) *)
+        let free = String.concat "\n" (List.filter (fun l ->
+            let t = String.trim l in
+            not (String.starts_with ~prefix:"ASSERT rom_end" t || String.starts_with ~prefix:"ds 0x" t)) lines) in
+        match Zasm.assemble ~file:"zeta" free with
+        | o ->
+          let syms = List.filter (fun (n, a) -> a >= 0x4000 && a < 0x10000 && not (String.contains n '.')) o.Zasm.symbols
+                     |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
+          let rec sizes = function
+            | (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest
+            | _ -> [] in
+          let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 8) in
+          let over = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - (0x4000 + g.rom_size) in
+          fail "the ROM is full: %d bytes over %d KB; the largest parts: %s" over (g.rom_size / 1024)
+            (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
+        | exception Zasm.Error _ -> fail "the ROM is full"
+      end else
       fail "the assembly fails at its line %d (%s): %s" line
         (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
   (* jr where the target is near: assemble, shorten, again until nothing

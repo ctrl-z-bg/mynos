@@ -425,8 +425,23 @@ and atom st =
         let v = name st in
         expect_name st "in";
         let it = range st in
+        (* [e for a in A for b in B]: the inner lists flattened *)
+        let rec more () =
+          if is_name st "for" then begin
+            advance st;
+            let v2 = name st in
+            expect_name st "in";
+            let it2 = range st in
+            (v2, it2) :: more ()
+          end else [] in
+        let inner = more () in
         expect st "]";
-        mk st (Comp (first, v, it))
+        let rec build body = function
+          | [] -> body
+          | (v2, it2) :: rest -> mk st (Comp (build body rest, v2, it2)) in
+        if inner = [] then mk st (Comp (first, v, it))
+        else
+          mk st (Call (mk st (Name "__flat"), [ Pos (mk st (Comp (build first inner, v, it))) ]))
       end else begin
         let rec go acc =
           match next st with
@@ -476,7 +491,7 @@ let split_colon toks =
 
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
-let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music" ]
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music"; "ink" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
 
@@ -681,7 +696,13 @@ and simple_stmt st src _indent =
     let rec opts acc =
       match peek st with
       | None -> List.rev acc
-      | Some (TName ("flip" | "first" as w)) -> advance st; opts ((w, None) :: acc)
+      | Some (TName "flip") ->
+        (* draw flip: the actor's flip; draw flip EXPR *)
+        advance st;
+        (match peek st with
+         | None | Some (TName ("frame" | "color" | "first" | "at")) -> opts (("flip", None) :: acc)
+         | _ -> let e = expr st in opts (("flip", Some e) :: acc))
+      | Some (TName ("first" as w)) -> advance st; opts ((w, None) :: acc)
       | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
       | Some t -> err no "%s is not expected in draw" (show t) in
     mk (Cmd ("draw", sheet, opts []))
@@ -1030,6 +1051,7 @@ let rec decl ?(at = 0) src =
              src.i <- src.i + 1;
              (match tokenize m.no m.text with
               | TInt c :: TOp ":" :: rest -> legend := (c, rest, m.no) :: !legend
+              | TName "on" :: TName "room" :: TOp ":" :: rest -> named := ("on room", rest, m.no) :: !named
               | TName n :: TOp ":" :: rest -> named := (n, rest, m.no) :: !named
               | _ -> err m.no "a legend line: 'c': tile [flags] [action], or (tiled) NAME: [flags] [action]");
              go ()

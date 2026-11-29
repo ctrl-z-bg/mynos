@@ -822,3 +822,21 @@ by Zeta and by msxdsl: the same pattern and colour bytes.
 **Finding.** A test logged nothing at frame 640 of 700: C-BIOS's boot
 takes ~150 frames before the cartridge runs, so a scene's counter lags
 the emulator's frames by that much.
+
+## 2026-11-29 — Castle of Shadows in Zeta, and a ROM 986 bytes too big
+
+**Symptom.** The first build of castle.zt overflowed the 32 KB ROM.
+
+**Diagnosis.** "the ROM is full" now reassembles without the assertion
+and lists the largest labels: the ghost's script was 2.4 KB (each `move
+to` expanded its stepping inline) and the world's `show` 2.3 KB (each
+spawn passed all of an actor's ~25 fields, most of them zero).
+
+**Fix.** One stepping method per script and speed, called at the resume
+point; spawn procedures per set of fields given, the constant defaults
+inside them. The ROM: 31.7 KB.
+
+**Check.** Same keys as msxdsl's ROM: same title screen and same play
+frame (bats aside, whose waits are random).
+
+**Lesson.** A size error should say where the size went.
