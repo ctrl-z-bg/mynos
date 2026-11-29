@@ -48,6 +48,7 @@ type t = {
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
+  mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   (* an iframe's window: its context, if a realm of this one's runtime *)
   (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
   mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
@@ -67,7 +68,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -650,6 +651,15 @@ let call_ t op (args : string list) : string list =
   | "value", [ n ] -> [ Forms.value (node t n) ]
   | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
+  | "selected", [ o ] -> [ if Nodes.selectedness (node t o) then "1" else "0" ]
+  (* a document's focused element (a script's focus steps): "" none *)
+  | "setFocus", [ d; n ] ->
+    let d = node t d in
+    if n = "" then (Hashtbl.remove Nodes.focused d.id; t.focus_request <- Some None)
+    else (let n = node t n in Hashtbl.replace Nodes.focused d.id n; t.focus_request <- Some (Some n));
+    changed (); []
+  | "setSelected", [ o; v ] -> Forms.set_selected (node t o) (v = "1"); changed (); []
+  | "formReset", [ f ] -> List.iter Forms.reset_control (Forms.controls (node t f)); changed (); []
   | "setChecked", [ n; v ] ->
     let n = node t n in
     if v = "1" && Forms.kind n = Forms.Radio then (Forms.toggle n) else Forms.set_checked n (v = "1"); []

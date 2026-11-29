@@ -26,7 +26,7 @@ type simple =
   | Is of complex list                     (* :is :matches :any *)
   | Where of complex list
   | Has of (combinator * complex) list
-  | Empty | Link | Checked | Disabled | Enabled | Defined
+  | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
   | Never                                  (* :hover, :focus...: no state yet *)
   | Anchor                                 (* :has's subject, while it is matched *)
   | Pseudo_element of string
@@ -146,8 +146,9 @@ and pseudo_class = function
   | "checked" -> Checked
   | "disabled" -> Disabled | "enabled" -> Enabled
   | "defined" -> Defined
+  | "focus" -> Focus | "focus-within" -> Focus_within | "focus-visible" -> Focus_visible
   | "scope" -> Root
-  | "hover" | "focus" | "focus-within" | "focus-visible" | "active" | "visited" | "target"
+  | "hover" | "active" | "visited" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate"
   | "default" | "in-range" | "out-of-range" | "fullscreen" | "modal" | "popover-open"
@@ -326,13 +327,21 @@ let rec simple_matches (n : Dom.node) s =
         | Element _ -> false | Text { data } -> data = "" | _ -> true) (Dom.children n)
   | Link -> (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None
   | Checked ->
-    (Dom.is_html n "input" && Dom.attr n "checked" <> None)
-    || (Dom.is_html n "option" && Dom.attr n "selected" <> None)
+    (* checkedness and selectedness (the controls' state), not the attributes *)
+    (Dom.is_html n "input" && Nodes.checkedness n)
+    || (Dom.is_html n "option" && Nodes.selectedness n)
   | Disabled -> List.mem (Dom.name n) [ "button"; "input"; "select"; "textarea"; "optgroup"; "option"; "fieldset" ]
                 && Dom.attr n "disabled" <> None
   | Enabled -> List.mem (Dom.name n) [ "button"; "input"; "select"; "textarea"; "optgroup"; "option"; "fieldset" ]
                && Dom.attr n "disabled" = None
   | Defined -> Nodes.defined n
+  | Focus -> Nodes.is_focused n
+  | Focus_within -> Nodes.focus_within n
+  (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
+  | Focus_visible ->
+    Nodes.is_focused n && (Dom.is_html n "textarea" || (Dom.is_html n "input"
+                                                         && not (List.mem (String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"text"))
+                                                                   [ "checkbox"; "radio"; "button"; "submit"; "reset"; "image"; "file"; "range"; "color" ])))
   | Never -> false
   | Anchor -> (match !anchor with Some a -> a == n | None -> false)
   | Pseudo_element _ -> true

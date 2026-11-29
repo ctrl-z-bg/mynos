@@ -54,39 +54,166 @@ let set_attr (n : Dom.node) k v =
       | Some v -> others @ [ { Dom.name = k; value = v; ans = Dom.No_ns } ]
       | None -> others)
 
-(* a text field's or textarea's value *)
-let value (n : Dom.node) =
-  if Dom.is_html n "textarea" then Dom.text_content n
+(* the HTML Standard's value modes, by input type *)
+type mode = Mode_value | Mode_default | Mode_default_on | Mode_filename
+
+let known_types = [ "hidden"; "text"; "search"; "tel"; "url"; "email"; "password"; "date"; "month"; "week"; "time";
+                    "datetime-local"; "number"; "range"; "color"; "checkbox"; "radio"; "file"; "submit"; "image";
+                    "reset"; "button" ]
+
+(* an input's type, as its IDL type says (an unknown one: text) *)
+let type_of n = let t = input_type n in if List.mem t known_types then t else "text"
+
+let value_mode n = match type_of n with
+  | "hidden" | "submit" | "image" | "reset" | "button" -> Mode_default
+  | "checkbox" | "radio" -> Mode_default_on
+  | "file" -> Mode_filename
+  | _ -> Mode_value
+
+let strip_newlines v = String.concat "" (String.split_on_char '\n' (String.concat "" (String.split_on_char '\r' v)))
+let is_digits s = s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s
+let valid_float s =
+  (* the HTML Standard's valid floating-point number *)
+  let n = String.length s in
+  n > 0 && (let i = ref 0 in
+            if s.[0] = '-' then incr i;
+            let st = !i in
+            while !i < n && s.[!i] >= '0' && s.[!i] <= '9' do incr i done;
+            let int_digits = !i - st in
+            let frac_ok =
+              if !i < n && s.[!i] = '.' then (incr i; let f = !i in while !i < n && s.[!i] >= '0' && s.[!i] <= '9' do incr i done; !i > f)
+              else true in
+            let exp_ok =
+              if !i < n && (s.[!i] = 'e' || s.[!i] = 'E') then begin
+                incr i; if !i < n && (s.[!i] = '+' || s.[!i] = '-') then incr i;
+                let e = !i in while !i < n && s.[!i] >= '0' && s.[!i] <= '9' do incr i done; !i > e
+              end else true in
+            (int_digits > 0 || (st < n && s.[st] = '.')) && frac_ok && exp_ok && !i = n)
+
+(* the value sanitization algorithms *)
+let sanitize n v =
+  let trim s = String.trim s in
+  match type_of n with
+  | "text" | "search" | "tel" | "password" -> strip_newlines v
+  | "url" -> trim (strip_newlines v)
+  | "email" ->
+    let v = strip_newlines v in
+    if attr n "multiple" <> None then String.concat "," (List.map trim (String.split_on_char ',' v)) else trim v
+  | "number" -> if valid_float v then v else ""
+  | "range" ->
+    let num s d = match float_of_string_opt s with Some f -> f | None -> d in
+    let mn = num (Option.value (attr n "min") ~default:"0") 0. and mx = num (Option.value (attr n "max") ~default:"100") 100. in
+    let mx = if mx < mn then mn else mx in
+    let f = if valid_float v then float_of_string v else mn +. (mx -. mn) /. 2. in
+    let f = Float.max mn (Float.min mx f) in
+    if Float.is_integer f then Printf.sprintf "%.0f" f else Printf.sprintf "%g" f
+  | "color" ->
+    if String.length v = 7 && v.[0] = '#'
+       && String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) (String.sub v 1 6)
+    then String.lowercase_ascii v else "#000000"
+  | "date" ->
+    (match String.split_on_char '-' v with
+     | [ y; m; d ] when String.length y >= 4 && is_digits y && String.length m = 2 && is_digits m && String.length d = 2 && is_digits d
+                        && int_of_string m >= 1 && int_of_string m <= 12 && int_of_string d >= 1 && int_of_string d <= 31 -> v
+     | _ -> "")
+  | "month" ->
+    (match String.split_on_char '-' v with
+     | [ y; m ] when String.length y >= 4 && is_digits y && String.length m = 2 && is_digits m
+                     && int_of_string m >= 1 && int_of_string m <= 12 -> v
+     | _ -> "")
+  | "time" ->
+    let ok = match String.split_on_char ':' v with
+      | [ h; m ] -> String.length h = 2 && is_digits h && String.length m = 2 && is_digits m && int_of_string h < 24 && int_of_string m < 60
+      | [ h; m; sec ] ->
+        String.length h = 2 && is_digits h && String.length m = 2 && is_digits m && int_of_string h < 24 && int_of_string m < 60
+        && (match String.split_on_char '.' sec with
+            | [ s2 ] -> String.length s2 = 2 && is_digits s2 && int_of_string s2 < 60
+            | [ s2; f ] -> String.length s2 = 2 && is_digits s2 && int_of_string s2 < 60 && is_digits f && String.length f <= 3
+            | _ -> false)
+      | _ -> false in
+    if ok then v else ""
+  | _ -> v
+
+(* a textarea's API value: its newlines LF *)
+let lf v =
+  let b = Buffer.create (String.length v) in
+  let n = String.length v in
+  let i = ref 0 in
+  while !i < n do
+    (if v.[!i] = '\r' then (Buffer.add_char b '\n'; if !i + 1 < n && v.[!i + 1] = '\n' then incr i) else Buffer.add_char b v.[!i]);
+    incr i
+  done;
+  Buffer.contents b
+
+(* a control's value (the IDL's): a textarea's raw value (its text until
+   dirty), an input's by its value mode, a select's chosen option's *)
+let rec value (n : Dom.node) =
+  if Dom.is_html n "textarea" then
+    (match Hashtbl.find_opt Nodes.dirty_value n.id with Some v -> v | None -> lf (Dom.text_content n))
+  else if Dom.is_html n "select" then (match selected n with Some o -> option_value o | None -> "")
+  else if Dom.is_html n "input" then
+    match value_mode n with
+    | Mode_value -> (match Hashtbl.find_opt Nodes.dirty_value n.id with Some v -> v | None -> sanitize n (Option.value (attr n "value") ~default:""))
+    | Mode_default -> Option.value (attr n "value") ~default:""
+    | Mode_default_on -> Option.value (attr n "value") ~default:"on"
+    | Mode_filename -> ""
   else Option.value (attr n "value") ~default:""
 
-let set_value (n : Dom.node) v =
-  if Dom.is_html n "textarea" then begin
-    List.iter Dom.remove (Dom.children n);
-    Dom.append n (Dom.text v)
-  end else set_attr n "value" (Some v)
+(* setting it: the value (dirty, sanitized); default modes set the attribute *)
+and set_value (n : Dom.node) v =
+  if Dom.is_html n "textarea" then Hashtbl.replace Nodes.dirty_value n.id (lf v)
+  else if Dom.is_html n "select" then begin
+    (* the first option of that value chosen; none: none *)
+    let found = ref false in
+    List.iter (fun o ->
+        let pick = not !found && option_value o = v in
+        if pick then found := true;
+        Hashtbl.replace Nodes.dirty_selected o.Dom.id pick) (options n)
+  end
+  else if Dom.is_html n "input" then
+    match value_mode n with
+    | Mode_value -> Hashtbl.replace Nodes.dirty_value n.id (sanitize n v)
+    | Mode_default | Mode_default_on -> set_attr n "value" (Some v)
+    | Mode_filename -> ()
+  else set_attr n "value" (Some v)
 
-let checked n = attr n "checked" <> None
-let set_checked n b = set_attr n "checked" (if b then Some "" else None)
+and checked n = Nodes.checkedness n
+and set_checked (n : Dom.node) b = Hashtbl.replace Nodes.dirty_checked n.id b
 
 (* a select's options (in its optgroups too), in order *)
-let options (sel : Dom.node) =
+and options (sel : Dom.node) =
   let out = ref [] in
   Dom.walk ~leave:ignore sel ~enter:(fun o ->
       if Dom.is_html o "option" then (out := o :: !out; false) else true);
   List.rev !out
 
-let option_label o = String.trim (Text.collapse (Dom.text_content o))
-let option_value o = match attr o "value" with Some v -> v | None -> option_label o
+and option_label o = String.trim (Text.collapse (Dom.text_content o))
+and option_value o = match attr o "value" with Some v -> v | None -> option_label o
 
-(* the chosen option: the last one marked selected, else the first *)
-let selected sel =
+(* the chosen option (a single select's): the last one selected, else the
+   first one not disabled *)
+and selected sel =
   let opts = options sel in
-  match List.rev (List.filter (fun o -> attr o "selected" <> None) opts) with
+  match List.rev (List.filter Nodes.selectedness opts) with
   | o :: _ -> Some o
-  | [] -> (match opts with o :: _ -> Some o | [] -> None)
+  | [] -> List.find_opt (fun o -> attr o "disabled" = None) opts
 
+(* an option chosen (a single select's: the others not) *)
 let select sel (o : Dom.node) =
-  List.iter (fun p -> set_attr p "selected" (if p == o then Some "" else None)) (options sel)
+  if attr sel "multiple" <> None then Hashtbl.replace Nodes.dirty_selected o.id true
+  else List.iter (fun (p : Dom.node) -> Hashtbl.replace Nodes.dirty_selected p.id (p == o)) (options sel)
+
+let set_selected (o : Dom.node) b =
+  let rec up (x : Dom.node) = match x.parent with Some p when Dom.is_html p "select" -> Some p | Some p -> up p | None -> None in
+  match up o with
+  | Some sel when b -> select sel o
+  | _ -> Hashtbl.replace Nodes.dirty_selected o.id b
+
+(* the reset algorithm: a control's dirty state dropped *)
+let reset_control (n : Dom.node) =
+  Hashtbl.remove Nodes.dirty_value n.id;
+  Hashtbl.remove Nodes.dirty_checked n.id;
+  if Dom.is_html n "select" then List.iter (fun (o : Dom.node) -> Hashtbl.remove Nodes.dirty_selected o.id) (options n)
 
 (* ---- the form ---- *)
 

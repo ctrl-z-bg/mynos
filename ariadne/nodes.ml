@@ -97,6 +97,42 @@ let node_name (n : Dom.node) = match n.kind with
 let is_values : (int, string) Hashtbl.t = Hashtbl.create 8
 let ce_custom : (int, unit) Hashtbl.t = Hashtbl.create 8
 
+(* ---- form controls' state (the HTML Standard's): a control's value and
+   checkedness, an option's selectedness, once dirty (typed, clicked, set
+   by a script; else the attributes say); Forms' rules, kept here for the
+   selector engine (:checked) and cloning ---- *)
+let dirty_value : (int, string) Hashtbl.t = Hashtbl.create 16
+let dirty_checked : (int, bool) Hashtbl.t = Hashtbl.create 16
+let dirty_selected : (int, bool) Hashtbl.t = Hashtbl.create 16
+
+let checkedness (n : Dom.node) =
+  match Hashtbl.find_opt dirty_checked n.id with Some b -> b | None -> Dom.attr n "checked" <> None
+let selectedness (n : Dom.node) =
+  match Hashtbl.find_opt dirty_selected n.id with Some b -> b | None -> Dom.attr n "selected" <> None
+
+(* ---- focus (the HTML Standard's): each document's focused element, as
+   its scripts' focus steps left it (the window's clicks run them too) ---- *)
+let focused : (int, Dom.node) Hashtbl.t = Hashtbl.create 4
+
+let is_focused (n : Dom.node) =
+  match Dom.node_document n with
+  | Some d -> (match Hashtbl.find_opt focused d.id with Some f -> f == n | None -> false)
+  | None -> false
+
+(* the focused element is it or in it (the flat tree: through shadow hosts) *)
+let focus_within (n : Dom.node) =
+  match Dom.node_document n with
+  | Some d ->
+    (match Hashtbl.find_opt focused d.id with
+     | Some f ->
+       let rec up (x : Dom.node) = x == n || (match x.parent, x.host with
+           | Some p, _ -> up p
+           | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up h
+           | _ -> false) in
+       up f
+     | None -> false)
+  | None -> false
+
 (* ---- template contents: their own document (an inert one, the
    Standard's "appropriate template contents owner document") ---- *)
 
@@ -463,6 +499,9 @@ let clone_single (n : Dom.node) (doc : Dom.node) =
       let e = create_element doc ~prefix ns name in
       Dom.set_attrs e attrs;
       Option.iter (Hashtbl.replace is_values e.id) (Hashtbl.find_opt is_values n.id);
+      (* the HTML Standard's cloning steps: a control's state, its dirty flags *)
+      List.iter (fun t -> Option.iter (Hashtbl.replace t e.id) (Hashtbl.find_opt t n.id)) [ dirty_value ];
+      List.iter (fun t -> Option.iter (Hashtbl.replace t e.id) (Hashtbl.find_opt t n.id)) [ dirty_checked; dirty_selected ];
       e
     | Document { quirks; ctype } -> let d = Dom.document ~ctype () in Dom.set_quirks d quirks; d
     | Doctype { name; public_id; system_id } -> Dom.doctype ~public_id ~system_id name

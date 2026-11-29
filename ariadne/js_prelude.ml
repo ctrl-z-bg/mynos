@@ -22,7 +22,8 @@ let source = {js|
   // records (a microtask: the Standard's "notify mutation observers")
   const mutating = new Set(["insert", "replaceChild", "removeChild", "remove", "replaceAll", "setHtml", "insertHtml",
     "setText", "setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "adopt", "setTitle", "replaceData", "setData",
-    "splitText", "rangeExtract", "rangeDelete", "rangeInsert", "rangeSurround", "slotAssign"]);
+    "splitText", "rangeExtract", "rangeDelete", "rangeInsert", "rangeSurround", "slotAssign", "setValue", "setChecked",
+    "setSelected", "formReset"]);
   let observing = false, notifyQueued = false;   // MutationObserver's (below)
   let customConstruct = null, ceAfter = null, ceAttrBefore = null, ceAttrAfter = null;   // custom elements' (below)
   let slotCheck = null;                           // shadow trees' slotchange (below)
@@ -1029,7 +1030,6 @@ let source = {js|
     getElementsByClassName(c) { c = String(c); return liveList(HTMLCollection, () => D("byClass", this.__h, c)); }
     matches(s) { return D("matches", this.__h, s)[0] === "1"; }
     closest(s) { return one(D("closest", this.__h, s)); }
-    focus() {} blur() {}
     click() { this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); }
     // the layout (the browser's, of the page as it is now): border box on
     // the page [x, y, w, h, top, right, bottom, left borders], or null
@@ -1093,7 +1093,6 @@ let source = {js|
     // the page is shown (a background tab's too: Ariadne runs them alike)
     get visibilityState() { return "visible"; }
     get hidden() { return false; }
-    hasFocus() { return true; }
     get currentScript() { return g.__currentScript || null; }
     get cookie() { return D("cookie")[0]; } set cookie(v) { D("setCookie", str(v)); }
     get referrer() { return ""; }
@@ -1106,8 +1105,12 @@ let source = {js|
     get images() { return this.__images || (this.__images = this.getElementsByTagName("img")); }
     get links() { return this.__links || (this.__links = liveList(HTMLCollection, () => D("queryAll", this.__h, "a[href], area[href]"))); }
     get scripts() { return this.__scripts || (this.__scripts = this.getElementsByTagName("script")); }
-    get activeElement() { return this.body; }
-    hasFocus() { return true; }
+    // the focused element (retargeted out of shadow trees), else the body
+    get activeElement() {
+      const f = this.__focused;
+      if (f && f.isConnected && f.ownerDocument === this) return retargetTo(f, this);
+      return this.body || this.documentElement;
+    }
     // after the page was parsed: what it writes goes at the end of the body
     write(...s) { const b = this.body; if (b) b.insertAdjacentHTML("beforeend", s.join("")); }
     writeln(...s) { this.write(...s, "\n"); }
@@ -1836,12 +1839,14 @@ let source = {js|
       const t = g.setTimeout(() => done(null, request(method, url, headers, body, mode, true)), 0);
       return () => g.clearTimeout(t);
     }
-    let cancelled = false, timer = 0;
+    let cancelled = false, timer = 0, wait = 5;
     const id = D("fetchStart", ...wireArgs(method, url, headers, body, mode, true))[0];
+    // polled, less and less often (the page's other work, and the window's
+    // own, take the tree meanwhile)
     const poll = () => {
       if (cancelled) return;
       const r = D("fetchPoll", id);
-      if (!r.length) { timer = g.setTimeout(poll, 10); return; }
+      if (!r.length) { timer = g.setTimeout(poll, wait); wait = Math.min(50, wait * 2); return; }
       if (r[0] === "!") done(new TypeError(r[1]), null);
       else done(null, answerOf(r, true));
     };
@@ -3001,7 +3006,14 @@ let source = {js|
     get() { return tokenList(this, "rel", this.localName === "link" ? linkRels : anchorRels); },
     set(v) { this.relList.value = v; } });
   const controlValue = cls => Object.defineProperty(cls.prototype, "value", { configurable: true, enumerable: true,
-    get() { return D("value", this.__h)[0]; }, set(v) { D("setValue", this.__h, str(v)); } });
+    get() { return D("value", this.__h)[0]; },
+    set(v) {
+      v = v === null ? "" : String(v);
+      // a file input's value: only "" (it empties the chosen files)
+      if (this.localName === "input" && (this.getAttribute("type") || "").toLowerCase() === "file" && v !== "")
+        throw new g.DOMException("value: a file input's value can only be emptied", "InvalidStateError");
+      D("setValue", this.__h, v);
+    } });
   const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true,
     get() { const id = this.getAttribute("form"); return id ? g.document.getElementById(id) : this.closest("form"); } });
   const ref = ["referrerPolicy", "s", "referrerpolicy"], co = ["crossOrigin", "c", "crossorigin"];
@@ -3094,8 +3106,9 @@ let source = {js|
       set(v) { this.setAttribute("value", v); } },
     text: { configurable: true, get() { return this.textContent.replace(/\s+/g, " ").trim(); },
             set(v) { this.textContent = v; } },
-    selected: { configurable: true, get() { const s = this.closest("select"); return !!s && s.value === this.value; },
-                set(v) { const s = this.closest("select"); if (s && v) s.value = this.value; } },
+    // its selectedness (the attribute's until set)
+    selected: { configurable: true, get() { return D("selected", this.__h)[0] === "1"; },
+                set(v) { D("setSelected", this.__h, v ? "1" : "0"); } },
     index: { configurable: true, get() { const s = this.closest("select"); return s ? [...s.options].indexOf(this) : 0; } } });
   formOwner(option);
   const select = iface("HTMLSelectElement", ["SELECT"], [["name", "s"], ["disabled", "b"], ["required", "b"],
@@ -3107,8 +3120,13 @@ let source = {js|
     length: { configurable: true, get() { return this.options.length; } },
     type: { configurable: true, get() { return this.multiple ? "select-multiple" : "select-one"; } },
     selectedIndex: { configurable: true,
-      get() { const v = this.value; return [...this.options].findIndex(o => o.value === v); },
-      set(i) { const o = this.options[i]; if (o) this.value = o.value; } },
+      get() { return [...this.options].findIndex(o => o.selected); },
+      set(i) {
+        i = i | 0;
+        const opts = [...this.options];
+        if (opts[i]) opts[i].selected = true;
+        else for (const o of opts) o.selected = false;
+      } },
     selectedOptions: { configurable: true, get() {
       return this.__selected || (this.__selected = collection(HTMLCollection, () => [...this.options].filter(o => o.selected), "always")); } } });
   select.prototype.item = function (i) { return this.options[i] || null; };
@@ -3129,14 +3147,15 @@ let source = {js|
     if (submitter && submitter.form !== this) throw new g.DOMException("requestSubmit: not this form's button", "NotFoundError");
     D("submitForm", this.__h, submitter ? submitter.__h : "", "1");
   };
+  // the HTML Standard's reset: the event, then each control's reset
+  // algorithm (its dirty state dropped: its default value, checkedness,
+  // selectedness again)
   form.prototype.reset = function () {
-    if (!this.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }))) return;
-    for (const c of this.elements) {
-      if (c.nodeName === "INPUT" && (c.type === "checkbox" || c.type === "radio")) c.checked = c.defaultChecked;
-      else if (c.nodeName === "INPUT") c.value = c.defaultValue;
-      else if (c.nodeName === "TEXTAREA") c.value = c.defaultValue;
-      else if (c.nodeName === "SELECT") { const d = [...c.options].find(o => o.defaultSelected) || c.options[0]; if (d) c.value = d.value; }
-    }
+    if (this.__resetting) return;
+    this.__resetting = true;
+    try {
+      if (this.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }))) D("formReset", this.__h);
+    } finally { this.__resetting = false; }
   };
   iface("HTMLFieldSetElement", ["FIELDSET"], [["disabled", "b"], ["name", "s"]]);
   iface("HTMLOutputElement", ["OUTPUT"], [["name", "s"], ["htmlFor", "s", "for"]]);
@@ -4081,7 +4100,13 @@ let source = {js|
     set innerHTML(v) { D("setHtml", this.__h, v === null ? "" : String(v)); markStarted(this); }
     getHTML() { return this.innerHTML; }
     setHTMLUnsafe(v) { this.innerHTML = v; }
-    get activeElement() { return null; }
+    // the focused element, if in this shadow tree (retargeted to it)
+    get activeElement() {
+      const f = this.host && this.host.ownerDocument && this.host.ownerDocument.__focused;
+      if (!f || !f.isConnected) return null;
+      const r = retargetTo(f, this);
+      return r && r.getRootNode() === this ? r : null;
+    }
     get onslotchange() { return this.__onslotchange || null; } set onslotchange(f) { this.__onslotchange = f; }
   }
   g.ShadowRoot = ShadowRoot;
@@ -5349,6 +5374,83 @@ let source = {js|
     return i;
   };
   Object.assign(g, { ElementInternals, CustomStateSet });
+  // ---- focus (the HTML Standard's §6.6): a document's focused element,
+  // the focus update steps' events (blur and focusout at the old, focus
+  // and focusin at the new, each the other's relatedTarget), focusable
+  // areas, tabIndex; Ariadne told (its keys go there; :focus) ----
+  const retargetTo = (a, b) => shadows > 0 ? retarget(a, b) : a;
+  const focusableByDefault = el => {
+    const ln = el.localName;
+    if (el.namespaceURI === XHTML_NS) {
+      if (ln === "a" || ln === "area") return el.hasAttribute("href");
+      if (["button", "select", "textarea", "iframe", "embed", "object"].includes(ln)) return true;
+      if (ln === "input") return (el.getAttribute("type") || "").toLowerCase() !== "hidden";
+      if (ln === "summary") { const p = el.parentElement; return !!p && p.localName === "details" && p.querySelector("summary") === el; }
+    }
+    if (el.namespaceURI === SVG_NS && ln === "a") return el.hasAttribute("href") || el.hasAttribute("xlink:href");
+    const ce = el.getAttribute("contenteditable");
+    return ce !== null && ce.toLowerCase() !== "false";
+  };
+  const disabledControl = el => el.namespaceURI === XHTML_NS && el.hasAttribute("disabled")
+    && ["button", "input", "select", "textarea", "optgroup", "option", "fieldset"].includes(el.localName);
+  function focusable(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected || disabledControl(el)) return false;
+    const ti = el.getAttribute("tabindex");
+    if (!(ti !== null && /^\s*[-+]?\d+/.test(ti)) && !focusableByDefault(el)) return false;
+    // being rendered (a box)
+    return el.getRootNode({ composed: true }) === g.document ? !!boxOf(el) || el.localName === "area" : true;
+  }
+  function fireFocus(target, type, related, bubbles) {
+    target.dispatchEvent(new FocusEvent(type, { bubbles, composed: true, relatedTarget: related, view: g }));
+  }
+  // the focus update steps: from the old focused element to the new one (or none)
+  function focusUpdate(doc, el) {
+    const old = doc.__focused && doc.__focused.isConnected ? doc.__focused : null;
+    if (old === el) return;
+    doc.__focused = el;
+    D("setFocus", doc.__h, el ? el.__h : "");
+    if (old) { fireFocus(old, "blur", el, false); fireFocus(old, "focusout", el, true); }
+    if (el && doc.__focused === el) { fireFocus(el, "focus", old, false); fireFocus(el, "focusin", old, true); }
+  }
+  // a shadow host that delegates focus: its first focusable descendant
+  const delegate = el => {
+    const r = el.__shadow;
+    if (!r || !r.delegatesFocus) return null;
+    for (const c of r.querySelectorAll("*")) if (focusable(c)) return c;
+    return null;
+  };
+  const focusMixin = {
+    focus(options = {}) {
+      let el = this;
+      if (!focusable(el)) { el = delegate(this); if (!el) return; }
+      const doc = el.ownerDocument;
+      if (!doc) return;
+      focusUpdate(doc, el);
+      if (!(options && options.preventScroll) && el.scrollIntoView) { try { el.scrollIntoView(); } catch (e) {} }
+    },
+    blur() {
+      const doc = this.ownerDocument;
+      if (doc && doc.__focused === this) focusUpdate(doc, null);
+    },
+  };
+  for (const C of [HTMLElement, SVGElement, g.MathMLElement].filter(Boolean)) {
+    Object.assign(C.prototype, focusMixin);
+    Object.defineProperty(C.prototype, "tabIndex", { configurable: true, enumerable: true,
+      get() {
+        const v = parseInt(this.getAttribute("tabindex"), 10);
+        if (!Number.isNaN(v)) return v;
+        return focusableByDefault(this) ? 0 : -1;
+      },
+      set(v) { this.setAttribute("tabindex", String(v | 0)); } });
+  }
+  Document.prototype.hasFocus = function () { return this === g.document; };
+  // the window's own: the user's click on a control (Ariadne): focused
+  // there (""): nothing
+  g.__focusTo = function (h) {
+    const el = h ? one(D("node", h)) : null;
+    if (el && !focusable(el)) return;
+    focusUpdate(g.document, el);
+  };
   // the event handlers as properties (onclick...: their own; a page's
   // onclick="..." still answers when none is set)
   const handlerNames = ["abort", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "canplay",

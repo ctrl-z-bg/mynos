@@ -907,6 +907,7 @@ let window first =
       navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form))
     | _ -> () in
   let view_h = ref 600 in
+  let held_keys = ref [] in
   (* the frames drawn: their visible box, and their page's origin on the
      screen (the innermost first) *)
   let frames_drawn : (int * int * int * int * frame * loaded * Layout.page * int * int) list ref = ref [] in
@@ -1019,7 +1020,10 @@ let window first =
       (* a text control with the keys: typed into; else the keys scroll the
          page, when the address does not have them *)
       if ui.Gui.field = 1 then st.focus <- None;
-      (* typing changes the tree: only while the frame holds it *)
+      (* typing changes the tree: only while the frame holds it; the keys
+         typed meanwhile wait (none lost while the scripts have the tree) *)
+      let typed = if st.focus <> None then (let k = !held_keys @ ui.Gui.keys in held_keys := []; k) else ui.Gui.keys in
+      if not locked && st.focus <> None then held_keys := typed;
       (match (if locked then st.focus else None) with
        | Some (node, caret) ->
          let v = ref (Forms.value node) in
@@ -1040,7 +1044,7 @@ let window first =
              | "\027[F" | "\027[4~" | "\005" -> c := String.length !v
              | "\027" -> st.focus <- None
              | k when String.length k > 0 && k.[0] <> '\027' && Char.code k.[0] >= 32 -> insert k
-             | _ -> ()) ui.Gui.keys;
+             | _ -> ()) typed;
          if !v <> Forms.value node then (Forms.set_value node !v; ignore (event node "input"));
          (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
        | None -> ());
@@ -1346,7 +1350,10 @@ let window first =
       let allowed =
         if page_clicked && locked && st.popup = None && st.shown.session <> None then
           let px, py = ui.Gui.press in
-          match click_target px py with Some n -> event ~at:(px - box_x, py - box_y) n "click" | None -> true
+          let target = click_target px py in
+          (* focus first (as at a mousedown), then the click *)
+          Option.iter (fun s -> Scripts.focus_to s target) st.shown.session;
+          match target with Some n -> event ~at:(px - box_x, py - box_y) n "click" | None -> true
         else true in
       let control_clicked =
         page_clicked && locked && (st.popup <> None
@@ -1409,6 +1416,18 @@ let window first =
                  s.dom.navigation <- None;
                  if replace then (t.want_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~tab:t url)
                  else go ~tab:t url
+               | None -> ());
+              (* a script's focus(): the keys go to the text control it focused *)
+              (match s.dom.focus_request with
+               | Some req ->
+                 s.dom.focus_request <- None;
+                 if t == st then
+                   (match req with
+                    | Some n when (match Forms.kind n with Forms.Field _ | Forms.Area -> true | _ -> false) ->
+                      if (match t.focus with Some (f, _) -> f != n | None -> true) then
+                        t.focus <- Some (n, String.length (Forms.value n))
+                    | Some _ -> ()
+                    | None -> t.focus <- None)
                | None -> ());
               (* form.submit() (no submit event), requestSubmit() (one, which
                  may cancel it): the form sent, as a click on its button *)

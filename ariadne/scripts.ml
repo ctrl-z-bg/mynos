@@ -369,6 +369,13 @@ let window_load s =
   ignore (eval s ~name:"load" "__windowLoad()");
   refresh_pending s
 
+(* a click's focus (the HTML Standard's: the clicked element's nearest
+   focusable ancestor, else none), before the click's own events *)
+let focus_to s (n : Dom.node option) =
+  let h = match n with Some n -> Dom_api.handle s.dom n | None -> "" in
+  ignore (eval s ~name:"focus" (Printf.sprintf "__focusTo(%S)" h));
+  refresh_pending s
+
 let event ?(at = (0, 0)) s (n : Dom.node) typ =
   let h = Dom_api.handle s.dom n in
   (* the user's act: what lets the page open a tab for a while *)

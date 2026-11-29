@@ -69,7 +69,7 @@ cssgrammar.cmo: css.cmo css_data.cmo
 selector.cmo: css.cmo dom.cmi nodes.cmo
 style.cmo: css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
 fonts.cmo: ttf.cmo
-forms.cmo: dom.cmi text.cmo url.cmo
+forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
 dom_api.cmo: dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
 svg.cmo: style.cmo dom.cmi
 layout.cmo: style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo

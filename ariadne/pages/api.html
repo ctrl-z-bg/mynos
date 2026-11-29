@@ -122,6 +122,26 @@ check("shadow DOM: getRootNode composed, closed roots hidden", () => {
   const c = document.createElement("span"); c.attachShadow({ mode: "closed" });
   return inner.getRootNode() === sr && inner.getRootNode({ composed: true }) === document && c.shadowRoot === null;
 });
+const fm = document.createElement("form");
+fm.innerHTML = "<input name=a value=one><input type=checkbox name=c><select name=s><option>x<option selected>y</select>";
+document.body.appendChild(fm);
+check("forms: value and checkedness apart from the attributes; reset", () => {
+  const [a, c, sel] = [fm.elements[0], fm.elements[1], fm.querySelector("select")];
+  a.value = "two"; c.checked = true; sel.selectedIndex = 0;
+  const mid = a.getAttribute("value") === "one" && a.defaultValue === "one" && a.value === "two" && c.defaultChecked === false
+    && sel.value === "x";
+  fm.reset();
+  return mid && a.value === "one" && c.checked === false && sel.value === "y" && sel.selectedIndex === 1;
+});
+check("focus: focus(), activeElement, :focus, the events", () => {
+  const a = fm.elements[0], seen = [];
+  a.addEventListener("focus", () => seen.push("focus"));
+  fm.elements[1].addEventListener("blur", () => seen.push("blur"));
+  fm.elements[1].focus(); a.focus();
+  const ok = document.activeElement === a && a.matches(":focus") && fm.matches(":focus-within") && seen.join() === "blur,focus";
+  a.blur();
+  return ok && document.activeElement === document.body;
+});
 const fr = document.createElement("iframe");
 fr.style.cssText = "width: 300px; height: 40px";
 document.body.appendChild(fr);
