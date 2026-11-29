@@ -292,3 +292,32 @@ let sfx ~noise (vol : int list) (per : int list) =
     err "sfx: periods are 0..%d%s" lim (if noise then " (noise)" else "");
   ((if noise then 1 else 0) :: List.concat (List.mapi (fun i v -> let p = List.nth per i in [ v; p land 0xFF; p lsr 8 ]) vol))
   @ [ 0xFF ]
+
+(* {1 The beeper (ZX 48K)}
+
+   An effect a step a frame, each sounding [ms] milliseconds within the
+   frame (SPEC §B3): a flags byte (1: noise), then per step the delay of a
+   half period in the player's loop (26 T an iteration; 1 for a silent
+   step) and the half periods to play (0: silent), two little-endian
+   words each, then a 0 word. *)
+let beep ~noise ~ms (steps : int option list) =
+  let w v = [ v land 0xFF; (v lsr 8) land 0xFF ] in
+  let step = function
+    | None -> w 1 @ w 0
+    | Some hz ->
+      let hz = max 50 (min 20000 hz) in
+      let half = 3_500_000 / (2 * hz) in
+      w (max 1 ((half - 40) / 26)) @ w (max 1 (ms * 3500 / half)) in
+  ((if noise then 1 else 0) :: List.concat_map step steps) @ w 0
+
+(* a tone's beep (the derived beep): the AY's period as a frequency on the
+   MSX's clock, a step at volume 0 silent; noise steps for noise *)
+let beep_of_tone ~noise (vol : int list) (per : int list) =
+  let per = if per = [] then [ 0 ] else per in
+  let last = List.nth per (List.length per - 1) in
+  let per = per @ List.init (max 0 (List.length vol - List.length per)) (fun _ -> last) in
+  beep ~noise ~ms:3 (List.mapi (fun i v ->
+      let p = List.nth per i in
+      if v = 0 then None
+      else if noise then Some (1200 + 60 * (p land 31))
+      else Some (fround (1789772.5 /. (16. *. float_of_int (max 1 p))))) vol)

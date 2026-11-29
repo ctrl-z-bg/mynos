@@ -14,7 +14,16 @@ let () =
       | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))
       | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' v)) in
   let env k = Option.value (Sys.getenv_opt k) ~default:"" in
-  let keys = pairs (env "KEYS") and input = pairs (env "INPUT") in
+  (* a test's keys are the default controls' (SPEC §B4), named as on the
+     MSX: the directions become the Spectrum's cursor keys 7 6 5 8 *)
+  let zx_names k =
+    String.concat "+" (List.map (fun n ->
+        let n, rest = match String.index_opt n ':' with
+          | Some i -> String.sub n 0 i, String.sub n i (String.length n - i) | None -> n, "" in
+        (match n with "UP" -> "7" | "DOWN" -> "6" | "LEFT" -> "5" | "RIGHT" -> "8" | n -> n) ^ rest)
+        (String.split_on_char '+' k)) in
+  let keys = List.map (fun (f, k) -> f, zx_names k) (pairs (env "KEYS"))
+  and input = List.map (fun (f, k) -> f, zx_names k) (pairs (env "INPUT")) in
   let syms = match env "SYM" with
     | f when f <> "" && Sys.file_exists f ->
       In_channel.with_open_bin f In_channel.input_lines |> List.filter_map (fun l ->
@@ -57,15 +66,30 @@ let () =
      the time in halt) *)
   if Array.length Sys.argv > 4 then begin
     let n = int_of_string Sys.argv.(4) and z = Spectrum.z80 m in
+    (* PROF (with SYM): each routine's T-states a frame, as run_rom's *)
+    let prof = Hashtbl.create 64 in
+    let table = List.filter (fun (n, a) -> a >= 0x5B00 && not (String.contains n '.') && not (String.ends_with ~suffix:"_end" n)) syms
+                |> List.map (fun (n, a) -> a, n) |> List.sort compare |> Array.of_list in
+    let owner pc =
+      if pc < 0x4000 then "(rom)" else begin
+        let lo = ref 0 and hi = ref (Array.length table - 1) in
+        if !hi < 0 || pc < fst table.(0) then "(below)" else begin
+          while !lo < !hi do let mid = (!lo + !hi + 1) / 2 in if fst table.(mid) <= pc then lo := mid else hi := mid - 1 done;
+          snd table.(!lo) end end in
+    let profiling = env "PROF" <> "" in
     let costs = List.init n (fun _ ->
-        let last = ref (Spectrum.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) in
-        ignore (Spectrum.run_checked m ~check:(fun _ ->
+        let last = ref (Spectrum.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
+        ignore (Spectrum.run_checked m ~check:(fun pc ->
             let c = Spectrum.cycles m in
-            if !halted then idle := !idle + (c - !last);
-            last := c; halted := Z80.halted z; false));
+            if !halted then idle := !idle + (c - !last)
+            else if profiling && !lpc >= 0 then begin
+              let o = owner !lpc in Hashtbl.replace prof o ((try Hashtbl.find prof o with Not_found -> 0) + c - !last) end;
+            last := c; lpc := pc; halted := Z80.halted z; false));
         Buffer.add_string dbg (Spectrum.debug_output m);
         69888 - !idle) in
     let sorted = List.sort compare costs in
-    Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n
+    Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n;
+    Hashtbl.fold (fun k v acc -> (v, k) :: acc) prof [] |> List.sort compare |> List.rev
+    |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n))
   end;
   String.split_on_char '\n' (Buffer.contents dbg) |> List.iter (fun l -> if l <> "" then print_endline ("log: " ^ l))

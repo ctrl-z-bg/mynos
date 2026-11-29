@@ -918,3 +918,40 @@ changes become the ones `render` shows, and a new list begins.
 
 **Lesson.** A renderer that consumes state when called is right only for
 callers that call it at the rate the state is produced.
+
+## 2026-11-30 — The Rooms on the Spectrum: software sprites, and a lost column
+
+**Goal.** The Rooms, unchanged, built for zx48.
+
+**Design.** Tiles become the Spectrum's cells: the MSX's pattern and row
+colours give each cell's pixels; the most frequent colour is the paper,
+the other the ink (a one-colour cell gets a white ink, so that a sprite
+over it, which takes the cell's ink, shows). Every drawn cell (text,
+world, fill) goes through one routine that also writes a map of the
+cell's code and attribute. Sprites keep the MSX's display list: the
+flush, right after the swap, draws again from the maps the cells of the
+entries drawn last frame, then ORs the new entries into the bitmap; with
+`sprites clash` their ink goes into the cells' attributes, which the maps
+put back. The beeper plays one step of an effect a frame inside the
+interrupt (port 0xFE's bit 4, the border kept); a `tone` without a
+`beep` becomes one (the AY's period to a frequency on the MSX's clock).
+
+**Symptom.** With `sprites clash` the sprites left trails; without it
+(world.zt, balls.zt) they did not.
+
+**Cause.** zx_spr kept the first column in B and called zx_clash, which
+uses B, before drawing: the sprite went to a wrong column while the
+erase, a frame later, cleaned the right one.
+
+**Fix.** BC saved around the call.
+
+**Cost.** Shifting each row bit by bit cost 20 kT a frame for four
+sprites; pre-shifted frames (8 shifts of 16 rows of 3 bytes, 384 bytes a
+frame, made at build time) and a loop per width brought it to 10 kT.
+The erase, which computed each cell's addresses again, went from ~18 to
+12 kT by walking a row of cells with advancing pointers. The Rooms: 63 →
+48 kT a frame of 69.9.
+
+**Lesson.** A runtime routine that calls another must say which
+registers survive; the MSX runtime's convention (a call clobbers all)
+holds for the generated code, not inside the runtime.

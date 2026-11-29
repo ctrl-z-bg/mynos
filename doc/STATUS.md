@@ -2558,3 +2558,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   other frames' when the picture is asked for seldom. tests/zeta runs the
   games whose game line names zx48 on the Spectrum too (run_zx.ml):
   hello and counter pass there.
+- **2026-11-30** — Zeta on zx48, Z2-Z4: tiles converted to the
+  Spectrum's cells (an ink and a paper a cell, a third colour an error),
+  worlds drawn in the bitmap, software sprites (pre-shifted, ORed,
+  erased by drawing their cells again from a map of codes and
+  attributes; `sprites clash` puts their ink in the cells), the beeper
+  (`sfx = beep …`, a tone's derived beep, a step a frame in the
+  interrupt), `music none on zx48`, `when zx:`. The Rooms builds for zx48
+  from the same source and, given the same keys, ends frame 900 where
+  the MSX's does. 48 kT a frame of the Spectrum's 69.9 (the sprites
+  ~26); a room change takes about three frames.

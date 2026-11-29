@@ -765,7 +765,7 @@ and at x y = gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit 
 
 and command = function
   | Screen _ when zx () ->
-    if !has_sprites then fail "sprites on the ZX Spectrum: not yet (bd mynos-3rsx.7)";
+    (* the sprites are drawn in software from spr_patterns: nothing to load *)
     use "rt_screen"; di (); emit "call rt_screen"; ei ()
   | Screen m ->
     use "rt_screen";
@@ -811,7 +811,6 @@ and command = function
     use "zt_color";
     gen8 paper; emit "push af"; gen8 ink; emit "pop bc"; emit "call zt_color";
     (match border with Some b -> use "zt_border"; gen8 b; emit "call zt_border" | None -> ())
-  | (FlushSprites | Draw _) when zx () -> fail "sprites on the ZX Spectrum: not yet (bd mynos-3rsx.7)"
   | Border c ->
     use "rt_wrvdp";
     gen8 c; emit "and 0x0F"; emit "ld (BDRCLR),a"; emit "ld b,a"; emit "ld a,(RG7SAV)"; emit "and 0xF0";
@@ -1015,7 +1014,8 @@ let build (g : game) =
   let code = Buffer.contents buf in
   Buffer.clear buf;
   (* the runtime *)
-  let lib = if zx () then library (String.uppercase_ascii !target) ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []))
+  let lib = if zx () then library (String.uppercase_ascii !target)
+        ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []))
     else library "MSX1" [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
@@ -1135,7 +1135,21 @@ let build (g : game) =
         pr "    db %s\n" (String.concat "," (List.map string_of_int row));
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows g.sprite_bytes;
-    pr "spr_patterns_end:\n"
+    pr "spr_patterns_end:\n";
+    if zx () then begin
+      (* the Spectrum's sprites, pre-shifted (SPEC §B2): each 16 x 16 frame
+         (four patterns, the left column's 16 bytes then the right's) shifted
+         right 0 to 7 pixels, 16 rows of 3 bytes each: 384 bytes a frame *)
+      let b = Array.of_list g.sprite_bytes in
+      pr "spr_zx:\n";
+      for f = 0 to Array.length b / 32 - 1 do
+        for sh = 0 to 7 do
+          rows (List.concat (List.init 16 (fun r ->
+              let v = ((b.(f * 32 + r) lsl 16) lor (b.(f * 32 + 16 + r) lsl 8)) lsr sh in
+              [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255 ])))
+        done
+      done
+    end
   end;
   pr "; ---- tables\n";
   List.iter (fun s ->

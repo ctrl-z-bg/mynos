@@ -6,7 +6,7 @@
 # expect log: ouch
 # expect screen: SCORE
 
-game "World" for msx1
+game "World" for msx1, zx48
 
 tiles wt = txt "world_tiles.txt" names "empty brick blank coin spikes" \
     palette {'.': black, 'R': dark_red, 'O': light_yellow, 'G': gray}

@@ -1075,8 +1075,19 @@ let rec decl ?(at = 0) src =
         | Some t -> err no "%s is not expected in a song" (show t) in
       let p, opts = parts [] [] in
       mk (Song (n, p, opts))
+    | TName "sfx" :: TName n :: TOp "=" :: TName "beep" :: rest ->
+      (* the beeper's: beep [hz, …] [noise] [frames n] [ms m] *)
+      let st = { toks = rest; no } in
+      let rec opts acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName "noise") -> advance st; opts (("noise", None) :: acc)
+        | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+        | Some (TOp "[") -> let e = expr st in opts (("hz", Some e) :: acc)
+        | Some t -> err no "%s is not expected in a beep" (show t) in
+      mk (Sfx (n, ("beep", None) :: opts []))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
-      (* another machine's kind (beep): kept for the check to refuse if chosen *)
+      (* another machine's kind: kept for the check to refuse if chosen *)
       mk (Sfx (n, [ "kind " ^ kind, None ]))
     | TName "sfx" :: TName n :: TOp "=" :: TName "tone" :: rest ->
       let st = { toks = rest; no } in
@@ -1124,6 +1135,7 @@ let rec decl ?(at = 0) src =
         | _ -> [] in
       mk (When (ts, yes, no_))
     | TName "music" :: rest -> mk (Block ("music", rest, []))
+    | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
     | TName (("rules" | "hud") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;

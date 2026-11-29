@@ -80,7 +80,7 @@ for g in ../games/*.zt; do
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
     input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out"
+    INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then

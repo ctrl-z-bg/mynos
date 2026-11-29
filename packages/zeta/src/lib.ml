@@ -396,9 +396,11 @@ let expand ?(target = "msx1") (decls : decl list) =
   let rec flat ds = List.concat_map (fun d ->
       match d.d with
       | When (ts, yes, no) -> flat (if List.exists matches ts then yes else no)
+      | Block ("inline", (TName "sprites" :: m), _) -> [ { d with d = Block ("sprites", m, []) } ]
       | Block ("inline", t, _) -> err d.dline "when …: %s: not yet" (String.concat " " (List.map show t))
       | Block ("music", [ TName "none"; TName "on"; TName t ], _) ->
-        if matches t then err d.dline "music none on %s: not yet" t else []
+        (* this machine has no music (a 48K): the songs are left out *)
+        if matches t then [ { d with d = Block ("nomusic", [], []) } ] else []
       | Block ("music", _, _) -> err d.dline "music none on TARGET"
       | _ -> [ d ]) ds in
   let decls = flat decls in

@@ -134,6 +134,7 @@ type game = {
   uses_dl : bool;                       (* the sprite display list *)
   extra_rom : string;                   (* assembly of data: the world's *)
   equates : (string * int) list;
+  clash : bool;                         (* sprites clash (ZX) *)
 }
 
 (* ---------------------------------------------------------------- the environment *)
@@ -488,6 +489,14 @@ type world_info = {
   w_ex : sym; w_ey : sym;               (* where the hero entered the room (respawn entry) *)
 }
 let worlds : (string * world_info) list ref = ref []
+
+(* the machine built (zt's --target): its game line must name it *)
+let build_target = ref "msx1"
+let buildable = [ "msx1"; "zx48" ]
+(* sprites clash or mono (the ZX's: SPEC §B2) *)
+let sprite_mode = ref "mono"
+let no_music = ref false               (* music none on this machine *)
+let is_zx48 () = !build_target = "zx48"
 let world_procs : (string, proc) Hashtbl.t = Hashtbl.create 8   (* "level.start" -> its procedure *)
 
 let read_rel line path =
@@ -1434,6 +1443,7 @@ and stmt sc (st : Syntax.stmt) : st list =
        if n < 0 || n > 2 then err line "third 0, 1 or 2";
        [ SExpr (mk (Rt ("zt_ink", [ "hl", at n; "a", colour ])) Void) ]
      | _ -> List.init 3 (fun n -> SExpr (mk (Rt ("zt_ink", [ "hl", at n; "a", colour ])) Void)))
+  | Cmd ("music", _, _) when !no_music -> []
   | Cmd ("music", [ { e = Name "stop"; _ } ], []) -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
   | Cmd ("music", [ { e = Name n; _ } ], []) ->
     if not (List.mem n !songs) then err line "%s is not a song" n;
@@ -1692,14 +1702,63 @@ let load_world line (w : Syntax.world) =
     w_ex = wsym "zw_entry_x" U8; w_ey = wsym "zw_entry_y" U8 }
 
 (* the world's data for the assembler *)
+(* the colours of the game as the Spectrum's: ink 0-7, 8 BRIGHT (zx.asm's
+   zx_coltab) *)
+let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
+
+(* the MSX's tiles (a pattern and two colours a row of 8) as the
+   Spectrum's (a pattern, one ink and one paper a cell): the paper the
+   cell's most frequent colour, the ink the other; a third colour in a
+   cell is an error (D13) *)
+let zx_tiles (ts : tileset) =
+  let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
+  let n = Array.length pat / 8 in
+  let pats = ref [] and attrs = ref [] in
+  for k = 0 to n - 1 do
+    let px r b = let p = pat.(k * 8 + r) and c = col.(k * 8 + r) in
+      if p land (0x80 lsr b) <> 0 then c lsr 4 else c land 15 in
+    let hist = Hashtbl.create 4 in
+    for r = 0 to 7 do for b = 0 to 7 do
+        let c = max 1 (px r b) in
+        Hashtbl.replace hist c (1 + try Hashtbl.find hist c with Not_found -> 0) done done;
+    let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) hist [] |> List.sort compare |> List.rev in
+    (match List.nth_opt ts.ts_names k, cs with
+     | name, (_ :: _ :: _ :: _) ->
+       err 0 "tile %s has %d colours: the Spectrum has an ink and a paper a cell"
+         (Option.value name ~default:(string_of_int k)) (List.length cs)
+     | _ -> ());
+    let paper = (match cs with (_, c) :: _ -> c | [] -> 1) in
+    (* one colour: the pattern empty, the ink white, the ink a sprite takes
+       there (sprites mono) *)
+    let ink = (match cs with [ _; (_, c) ] -> c | _ -> if paper = 15 then 1 else 15) in
+    for r = 0 to 7 do
+      let v = ref 0 in
+      for b = 0 to 7 do v := (!v lsl 1) lor (if max 1 (px r b) = ink && ink <> paper then 1 else 0) done;
+      pats := !v :: !pats
+    done;
+    let zi = zx_colour ink and zp = zx_colour paper in
+    let bright = if ink <> paper && ink > 1 then zi land 8 else zp land 8 in
+    attrs := ((if bright <> 0 then 0x40 else 0) lor ((zp land 7) lsl 3) lor (zi land 7)) :: !attrs
+  done;
+  List.rev !pats, List.rev !attrs
+
 let world_rom (w : world_info) =
   let b = Buffer.create 8192 in
   let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';
                            Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
   (* the flags on a page of their own: ld h,zw_flags >> 8 / ld l,tile *)
   Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list w.w_flags);
-  Buffer.add_string b "zw_tile_pat:\n"; db w.w_tiles.ts_pat;
-  Buffer.add_string b "zw_tile_col:\n"; db w.w_tiles.ts_col;
+  if String.length !build_target >= 2 && String.sub !build_target 0 2 = "zx" then begin
+    (* the Spectrum: the patterns' sources, a working copy (animations),
+       an attribute a tile *)
+    let pats, attrs = zx_tiles w.w_tiles in
+    Buffer.add_string b "zw_tile_src:\n"; db pats;
+    Printf.bprintf b "zw_tile_pat:\n    ds %d\n" (List.length pats);
+    Buffer.add_string b "zw_tile_attr:\n"; db attrs
+  end else begin
+    Buffer.add_string b "zw_tile_pat:\n"; db w.w_tiles.ts_pat;
+    Buffer.add_string b "zw_tile_col:\n"; db w.w_tiles.ts_col
+  end;
   Buffer.add_string b "zw_rooms_addr:\n";
   List.iteri (fun i _ -> Printf.bprintf b "    dw zw_room_%d\n" i) w.w_rooms;
   (* each room's cells in runs: a count (1..255), its tile; 0 ends *)
@@ -1928,10 +1987,6 @@ let world_bodies (w : world_info) =
                edges @ [ SSet (t, mk (Rt ("zw_tile_at", [ "a", cx; "l", cy ])) U8) ] @ touch @ bumps @ hazard, []) ])
     @ (match hud_step with Some p -> step.calls <- p.pname :: step.calls; [ call p [] ] | None -> [])
 
-(* the machine built (zt's --target): its game line must name it *)
-let build_target = ref "msx1"
-let buildable = [ "msx1"; "zx48" ]
-
 let check (decls : Syntax.decl list) : game =
   Hashtbl.reset globals;
   strings := [];
@@ -1939,7 +1994,8 @@ let check (decls : Syntax.decl list) : game =
   sheets := []; sprite_bytes := []; next_pattern := 0;
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false;
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; Hashtbl.reset spawn_variants; Hashtbl.reset movers;
-  tilesets := []; worlds := []; Hashtbl.reset world_procs;
+  tilesets := []; worlds := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
@@ -2101,8 +2157,12 @@ let check (decls : Syntax.decl list) : game =
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         tilesets := (n, load_tiles line kind path opts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
+      | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
+      | Block ("nomusic", _, _) -> no_music := true
+      | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
       | Block (k, _, _) -> err line "%s: the library did not read it" k
       | When _ -> err line "when: the library did not read it"
+      | Song _ when !no_music -> ()
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
@@ -2114,6 +2174,32 @@ let check (decls : Syntax.decl list) : game =
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
         songs := n :: !songs
+      | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
+        (* the beeper: a beep, or a tone's derived beep on the 48K *)
+        let opt k = List.assoc_opt k opts in
+        let ints k = match opt k with
+          | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
+          | _ -> [] in
+        let one k d = match ints k with [ v ] -> v | _ -> d in
+        if not (String.starts_with ~prefix:"zx" !build_target) then err line "sfx %s = beep: the ZX Spectrum's beeper (put it under when zx48:)" n;
+        let bytes =
+          if List.mem_assoc "beep" opts then begin
+            List.iter (fun (k, _) -> if not (List.mem k [ "beep"; "hz"; "noise"; "frames"; "ms" ]) then
+                          err line "sfx … = beep … %s?" k) opts;
+            let noise = opt "noise" <> None in
+            let steps = if noise then List.init (one "frames" 8) (fun i -> Some (1500 + 300 * (i land 3)))
+              else List.map (fun h -> Some h) (ints "hz") in
+            Mml.beep ~noise ~ms:(one "ms" 3) steps
+          end else begin
+            List.iter (fun (k, _) ->
+                if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
+                if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+            Mml.beep_of_tone ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
+          end in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        sfxs := n :: !sfxs
       | Sfx (n, opts) ->
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) ->
@@ -2374,4 +2460,5 @@ let check (decls : Syntax.decl list) : game =
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds);
     equates = List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty;
-          "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows ]) !worlds }
+          "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;
+    clash = !sprite_mode = "clash" }
