@@ -49,6 +49,7 @@ type t = {
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
+  mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* an iframe's window: its context, if a realm of this one's runtime *)
   (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
   mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
@@ -68,7 +69,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -326,6 +327,13 @@ let bytes_of s =
   done;
   Buffer.contents b
 
+(* a script element's type a classic script's (JavaScript) *)
+let is_js s =
+  match String.lowercase_ascii (String.trim (Option.value (Dom.attr s "type") ~default:"")) with
+  | "" | "text/javascript" | "application/javascript" | "application/ecmascript" | "text/ecmascript"
+  | "application/x-javascript" | "text/jscript" -> true
+  | _ -> false
+
 (* ---- the operations ---- *)
 
 (* nodes are answered as (handle, type, name) triples: the script makes
@@ -335,6 +343,36 @@ let call_ t op (args : string list) : string list =
   let opt = function Some n -> h n | None -> [] in
   let many l = List.concat_map h l in
   let changed () = t.changed <- true; t.version <- t.version + 1 in
+  (* document.write's nested parse: up to the insertion point (or, closed,
+     to the end); a script's end tag: its turn (the writer runs it, unless
+     an outer script runs: then it waits for it, the parse paused) *)
+  let rec doc_continue ?limited (p : Treebuilder.p) =
+    (* a script-created parser's input closed (document.close): to its end *)
+    let limited = match limited with Some l -> l | None -> not (p.script_created && Tokenizer.is_closed p.tok) in
+    if limited then Tokenizer.limit_to_insertion p.tok;
+    let r = Fun.protect ~finally:(fun () -> if limited then Tokenizer.unlimit p.tok) (fun () -> Treebuilder.pump p) in
+    changed ();
+    match r with
+    | Treebuilder.Script_end sc when is_js sc ->
+      Treebuilder.save_insertion p;
+      Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+      p.nesting <- p.nesting + 1;
+      let src = match Dom.attr sc "src" with Some v -> String.trim v <> "" | None -> false in
+      if not src then "run" :: h sc
+      else if Dom.attr sc "async" <> None || Dom.attr sc "defer" <> None then "later" :: h sc
+      else begin
+        (* the pending parsing-blocking script: it waits for the outer
+           script (nested), or for its fetch (the writer is told: "block") *)
+        p.pending_script <- Some sc;
+        p.nesting <- p.nesting - 1;
+        Treebuilder.restore_insertion p;
+        if p.nesting > 0 then [ "done" ] else "block" :: h sc
+      end
+    | Treebuilder.Script_end _ | Treebuilder.Yielded -> doc_continue ~limited p
+    | Treebuilder.Finished ->
+      Hashtbl.filter_map_inplace (fun _ q -> if q == p then None else Some q) Treebuilder.active;
+      [ "done"; "1" ]
+    | Treebuilder.Suspended -> [ "done" ] in
   (* a mutation record: its type, target, added and removed nodes (counted),
      siblings, attribute's name, namespace, old value ("0": null, "1...") *)
   let records l =
@@ -652,6 +690,76 @@ let call_ t op (args : string list) : string list =
   | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
   | "selected", [ o ] -> [ if Nodes.selectedness (node t o) then "1" else "0" ]
+  (* ---- document.write, open, close (the HTML Standard's 8.4): the text
+     at the parser's insertion point, parsed up to it; a script it wrote
+     returned to the writer to run ("run": now; "later": as a script put
+     in by a script), then "docResume"; "done"; "open": no insertion
+     point, the document to be opened first ---- *)
+  | "docWrite", [ d; text ] ->
+    let d = node t d in
+    (match Hashtbl.find_opt Treebuilder.active d.id with
+     | Some p when Tokenizer.insertion p.tok <> None ->
+       Tokenizer.insert p.tok text;
+       changed ();
+       if p.pending_script <> None then [ "done" ] else doc_continue p
+     | Some _ -> [ "done" ]
+     | None -> if t.ignore_writes > 0 then [ "done" ] else [ "open" ])
+  | "docResume", [ d ] ->
+    (match Hashtbl.find_opt Treebuilder.active (node t d).id with
+     | Some p ->
+       p.nesting <- p.nesting - 1;
+       Treebuilder.restore_insertion p;
+       changed ();
+       (match p.pending_script with
+        | Some _ when p.nesting > 0 -> [ "done" ]
+        | Some sc ->
+          (* the pending parsing-blocking script, its turn now *)
+          p.pending_script <- None;
+          Treebuilder.save_insertion p;
+          Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+          p.nesting <- p.nesting + 1;
+          "run" :: h sc
+        | None -> doc_continue p)
+     | None -> [ "done" ])
+  | "ignoreWrites", [ k ] -> t.ignore_writes <- max 0 (t.ignore_writes + int_of_string k); []
+  (* a blocked parser's pending script, fetched: its turn *)
+  | "docUnblock", [ d ] ->
+    (match Hashtbl.find_opt Treebuilder.active (node t d).id with
+     | Some p when p.nesting = 0 ->
+       (match p.pending_script with
+        | Some sc ->
+          p.pending_script <- None;
+          Treebuilder.save_insertion p;
+          Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+          p.nesting <- p.nesting + 1;
+          "run" :: h sc
+        | None -> doc_continue p)
+     | _ -> [ "done" ])
+  | "docParsing", [ d ] -> [ (if Hashtbl.mem Treebuilder.active (node t d).id then "1" else "0") ]
+  | "docCanOpen", [ d ] ->
+    (match Hashtbl.find_opt Treebuilder.active (node t d).id with
+     | Some p when p.nesting > 0 -> [ "0" ]
+     | _ -> [ "1" ])
+  | "docOpen", [ d ] ->
+    let d = node t d in
+    (match Hashtbl.find_opt Treebuilder.active d.id with
+     | Some p when p.nesting > 0 -> []
+     | active ->
+       (* the active parser aborted; the document emptied; a parser of the
+          script's, its input open *)
+       Option.iter (fun (p : Treebuilder.p) -> p.stopped <- true) active;
+       Nodes.replace_all None d;
+       Dom.set_quirks d Dom.No_quirks;
+       Hashtbl.replace Treebuilder.active d.id (Treebuilder.script_created d);
+       changed (); [])
+  | "docClose", [ d ] ->
+    let d = node t d in
+    (match Hashtbl.find_opt Treebuilder.active d.id with
+     | Some p when p.script_created ->
+       Tokenizer.close_input p.tok;
+       changed ();
+       if p.pending_script <> None then [ "done" ] else doc_continue p
+     | _ -> [ "done" ])
   (* a document's focused element (a script's focus steps): "" none *)
   | "setFocus", [ d; n ] ->
     let d = node t d in
@@ -792,5 +900,17 @@ let call_ t op (args : string list) : string list =
 
 (* the DOM Standard's exceptions, as the script will throw them *)
 let call t op args =
-  try call_ t op args
+  (* an input's type changed by an attribute change: its type change steps *)
+  let input = match op, args with
+    | ("setAttr" | "setAttrNS" | "removeAttr" | "removeAttrNS" | "toggleAttr" | "setAttrNode" | "removeAttrNode" | "setAttrValue"), n :: _ ->
+      (match node t n with
+       | e when Dom.is_html e "input" -> Some (e, Forms.type_of e, Forms.value_mode e, Forms.value e)
+       | _ -> None
+       | exception _ -> None)
+    | _ -> None in
+  try
+    let r = call_ t op args in
+    Option.iter (fun (e, ty, old_mode, old_value) ->
+        if Forms.type_of e <> ty then Forms.type_changed e ~old_mode ~old_value) input;
+    r
   with Nodes.Dom_error (name, m) -> failwith ("DOMException:" ^ name ^ ":" ^ m)

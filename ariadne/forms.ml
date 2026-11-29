@@ -90,6 +90,44 @@ let valid_float s =
               end else true in
             (int_digits > 0 || (st < n && s.[st] = '.')) && frac_ok && exp_ok && !i = n)
 
+(* the HTML Standard's dates and times (2.3.5): valid strings *)
+let leap y = (y mod 4 = 0 && y mod 100 <> 0) || y mod 400 = 0
+let days_in y m = match m with 2 -> if leap y then 29 else 28 | 4 | 6 | 9 | 11 -> 30 | _ -> 31
+let year_ok y = String.length y >= 4 && is_digits y && int_of_string_opt y <> None && int_of_string y > 0
+let two_digits x lo hi = String.length x = 2 && is_digits x && int_of_string x >= lo && int_of_string x <= hi
+let valid_date v = match String.split_on_char '-' v with
+  | [ y; m; d ] -> year_ok y && two_digits m 1 12 && two_digits d 1 (days_in (int_of_string y) (int_of_string m))
+  | _ -> false
+let valid_month v = match String.split_on_char '-' v with
+  | [ y; m ] -> year_ok y && two_digits m 1 12
+  | _ -> false
+(* the day of the week (0: Sunday) of a date (Zeller's congruence, Gregorian) *)
+let weekday y m d =
+  let y, m = if m < 3 then (y - 1, m + 12) else (y, m) in
+  let k = y mod 100 and j = y / 100 in
+  let h = (d + (13 * (m + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) mod 7 in
+  (h + 6) mod 7
+let weeks_in y = let jan1 = weekday y 1 1 in if jan1 = 4 || (leap y && jan1 = 3) then 53 else 52
+let valid_week v = match String.split_on_char '-' v with
+  | [ y; w ] when year_ok y && String.length w = 3 && w.[0] = 'W' ->
+    let w = String.sub w 1 2 in two_digits w 1 (weeks_in (int_of_string y))
+  | _ -> false
+(* a valid time string: Some (h, m, s, frac digits) *)
+let parse_time v = match String.split_on_char ':' v with
+  | [ h; m ] when two_digits h 0 23 && two_digits m 0 59 -> Some (h, m, "00", "")
+  | [ h; m; sec ] when two_digits h 0 23 && two_digits m 0 59 ->
+    (match String.split_on_char '.' sec with
+     | [ s2 ] when two_digits s2 0 59 -> Some (h, m, s2, "")
+     | [ s2; f ] when two_digits s2 0 59 && is_digits f && String.length f <= 3 -> Some (h, m, s2, f)
+     | _ -> None)
+  | _ -> None
+(* its shortest form (seconds, a fraction, only if not zero) *)
+let shortest_time (h, m, sec, f) =
+  let f = let r = ref (String.length f) in while !r > 0 && f.[!r - 1] = '0' do decr r done; String.sub f 0 !r in
+  if f <> "" then Printf.sprintf "%s:%s:%s.%s" h m sec f
+  else if sec <> "00" then Printf.sprintf "%s:%s:%s" h m sec
+  else Printf.sprintf "%s:%s" h m
+
 (* the value sanitization algorithms *)
 let sanitize n v =
   let trim s = String.trim s in
@@ -111,27 +149,22 @@ let sanitize n v =
     if String.length v = 7 && v.[0] = '#'
        && String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) (String.sub v 1 6)
     then String.lowercase_ascii v else "#000000"
-  | "date" ->
-    (match String.split_on_char '-' v with
-     | [ y; m; d ] when String.length y >= 4 && is_digits y && String.length m = 2 && is_digits m && String.length d = 2 && is_digits d
-                        && int_of_string m >= 1 && int_of_string m <= 12 && int_of_string d >= 1 && int_of_string d <= 31 -> v
-     | _ -> "")
-  | "month" ->
-    (match String.split_on_char '-' v with
-     | [ y; m ] when String.length y >= 4 && is_digits y && String.length m = 2 && is_digits m
-                     && int_of_string m >= 1 && int_of_string m <= 12 -> v
-     | _ -> "")
-  | "time" ->
-    let ok = match String.split_on_char ':' v with
-      | [ h; m ] -> String.length h = 2 && is_digits h && String.length m = 2 && is_digits m && int_of_string h < 24 && int_of_string m < 60
-      | [ h; m; sec ] ->
-        String.length h = 2 && is_digits h && String.length m = 2 && is_digits m && int_of_string h < 24 && int_of_string m < 60
-        && (match String.split_on_char '.' sec with
-            | [ s2 ] -> String.length s2 = 2 && is_digits s2 && int_of_string s2 < 60
-            | [ s2; f ] -> String.length s2 = 2 && is_digits s2 && int_of_string s2 < 60 && is_digits f && String.length f <= 3
-            | _ -> false)
-      | _ -> false in
-    if ok then v else ""
+  | "date" -> if valid_date v then v else ""
+  | "month" -> if valid_month v then v else ""
+  | "week" -> if valid_week v then v else ""
+  | "time" -> if parse_time v <> None then v else ""
+  | "datetime-local" ->
+    (* a valid local date and time: its normalized form (T, the shortest time) *)
+    let cut = match String.index_opt v 'T', String.index_opt v ' ' with
+      | Some i, _ | None, Some i -> Some i
+      | None, None -> None in
+    (match cut with
+     | Some i ->
+       let d = String.sub v 0 i and t = String.sub v (i + 1) (String.length v - i - 1) in
+       (match valid_date d, parse_time t with
+        | true, Some tm -> d ^ "T" ^ shortest_time tm
+        | _ -> "")
+     | None -> "")
   | _ -> v
 
 (* a textarea's API value: its newlines LF *)
@@ -208,6 +241,18 @@ let set_selected (o : Dom.node) b =
   match up o with
   | Some sel when b -> select sel o
   | _ -> Hashtbl.replace Nodes.dirty_selected o.id b
+
+(* the HTML Standard's type change steps: the value carried from the old
+   value mode to the new one, then sanitized for the new type *)
+let type_changed (n : Dom.node) ~old_mode ~old_value =
+  let dirty = Hashtbl.mem Nodes.dirty_value n.id in
+  match old_mode, value_mode n with
+  | Mode_value, (Mode_default | Mode_default_on) ->
+    Hashtbl.remove Nodes.dirty_value n.id;
+    if old_value <> "" then set_attr n "value" (Some old_value)
+  | Mode_value, Mode_value -> if dirty then Hashtbl.replace Nodes.dirty_value n.id (sanitize n old_value)
+  | _, (Mode_value | Mode_filename) -> Hashtbl.remove Nodes.dirty_value n.id
+  | _ -> ()
 
 (* the reset algorithm: a control's dirty state dropped *)
 let reset_control (n : Dom.node) =

@@ -40,8 +40,12 @@ type state =
   | Numeric_char_ref_end
 
 type t = {
-  s : string;
-  n : int;
+  mutable s : string;
+  mutable n : int;                  (* how far it may read: the input's end, or the insertion point *)
+  mutable closed : bool;            (* the input's end is its end (else more may be written: a script-created parser's) *)
+  mutable limited : bool;           (* reading to the insertion point only: no end of file there *)
+  mutable step_pos : int;           (* where the step began (a suspended one begins again there) *)
+  mutable ip : int option;          (* the insertion point (document.write's) *)
   mutable pos : int;
   mutable state : state;
   mutable return_state : state;
@@ -126,7 +130,7 @@ let create s =
     has_attr = false; attr_name = buf (); attr_value = buf (); self_closing = false;
     comment = buf (); pi_target = ""; pi_data = buf (); dt_name = buf (); dt_has_name = false; dt_public = buf ();
     dt_has_public = false; dt_system = buf (); dt_has_system = false; force_quirks = false;
-    last_start_tag = ""; code = 0; allow_cdata = false }
+    last_start_tag = ""; code = 0; allow_cdata = false; closed = true; limited = false; step_pos = 0; ip = None }
 
 let set_state t st = t.state <- st
 let set_last_start_tag t name = t.last_start_tag <- name
@@ -134,13 +138,29 @@ let set_allow_cdata t b = t.allow_cdata <- b
 
 (* ---- reading ---- *)
 
-let consume t = if t.pos < t.n then (let c = Char.code t.s.[t.pos] in t.pos <- t.pos + 1; c) else eof
+(* the input read so far, with more to come (an insertion point reached,
+   an open input's end): the tokenizer stops there, its state kept *)
+exception Suspend
+
+(* more input may come after what there is (an insertion point, an open input) *)
+let more_may_come t = t.limited || not t.closed || t.n < String.length t.s
+
+let consume t =
+  if t.pos < t.n then (let c = Char.code t.s.[t.pos] in t.pos <- t.pos + 1; c)
+  else if t.closed && not t.limited && t.n = String.length t.s then eof
+  else raise Suspend
 let back t c = if c <> eof then t.pos <- t.pos - 1
 
 (* the next characters are [word] (ASCII case-insensitively if [ci]): they
    are consumed *)
 let next_is ?(ci = false) t word =
   let m = String.length word in
+  (* fewer characters than the word, all of them its start: wait for more *)
+  (if t.pos + m > t.n && more_may_come t then begin
+      let k = t.n - t.pos in
+      let have = String.sub t.s t.pos k and want = String.sub word 0 k in
+      if (if ci then String.lowercase_ascii have = String.lowercase_ascii want else have = want) then raise Suspend
+    end);
   t.pos + m <= t.n
   && (let sub = String.sub t.s t.pos m in
       if ci then String.lowercase_ascii sub = String.lowercase_ascii word else sub = word)
@@ -245,6 +265,7 @@ let step t =
    | Attr_value_sq -> fast_run t (fun c -> c = '\'' || c = '&' || c = '\000') t.attr_value
    | Comment_state -> fast_run t (fun c -> c = '<' || c = '-' || c = '\000') t.comment
    | _ -> ());
+  t.step_pos <- t.pos;
   let c = consume t in
   match t.state with
   | Data ->
@@ -660,6 +681,8 @@ let step t =
        than the run of them here *)
     let run = ref t.pos in
     while !run < t.n && is_alnum (Char.code t.s.[!run]) do incr run done;
+    (* the name may go on in what is written next *)
+    if !run >= t.n && more_may_come t then raise Suspend;
     let longest_possible = !run - t.pos + (if !run < t.n && t.s.[!run] = ';' then 1 else 0) in
     (match longest (min max_entity longest_possible) with
      | Some k ->
@@ -705,7 +728,42 @@ let step t =
      | c -> back t c; numeric_end t)
   | Numeric_char_ref_end -> back t c; numeric_end t
 
-let rec next t =
+(* the next token; None: the input read so far, more to come (the
+   characters read meanwhile emitted) *)
+let rec next_opt t =
   match Queue.take_opt t.queue with
-  | Some tok -> tok
-  | None -> step t; next t
+  | Some tok -> Some tok
+  | None ->
+    match step t with
+    | () -> next_opt t
+    | exception Suspend -> t.pos <- t.step_pos; flush_chars t; Queue.take_opt t.queue
+
+let next t = match next_opt t with Some tok -> tok | None -> Eof
+
+(* ---- the input stream, as document.write and document.open change it ---- *)
+
+let pos t = t.pos
+let length t = String.length t.s
+let insertion t = t.ip
+let set_insertion t ip = t.ip <- ip
+
+(* text written at the insertion point, which then follows it *)
+let insert t text =
+  match t.ip with
+  | None -> ()
+  | Some ip ->
+    let text = normalize text in
+    let k = String.length text in
+    t.s <- String.sub t.s 0 ip ^ text ^ String.sub t.s ip (String.length t.s - ip);
+    if t.n >= ip then t.n <- t.n + k;
+    t.ip <- Some (ip + k)
+
+(* reading up to the insertion point only (document.write's nested
+   parse), or to the end again *)
+let limit_to_insertion t = match t.ip with Some ip -> t.n <- min ip (String.length t.s); t.limited <- true | None -> ()
+let unlimit t = t.n <- String.length t.s; t.limited <- false
+
+(* an input more may be written to (document.open's), its end then given *)
+let open_input t = t.closed <- false
+let close_input t = t.closed <- true; t.n <- String.length t.s
+let is_closed t = t.closed

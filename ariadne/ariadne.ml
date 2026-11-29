@@ -203,6 +203,42 @@ let current_sheets ?(wait = false) ?get c doc =
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 
+(* the preload scanner (as browsers' speculative parsers): a document's
+   text read ahead by its tokens alone, for what it will fetch: its <base>,
+   its sheets, its scripts' srcs (a script's, a style's text skipped) *)
+let preload_scan text =
+  let tok = Tokenizer.create text in
+  let base = ref None and urls = ref [] in
+  let rec go k =
+    if k > 0 then
+      match Tokenizer.next tok with
+      | Tokenizer.Eof -> ()
+      | Tokenizer.Start_tag { name; attrs; self_closing } ->
+        let a n = List.assoc_opt n attrs in
+        (match name with
+         | "base" -> if !base = None then base := a "href"
+         | "link" ->
+           (match a "rel", a "href" with
+            | Some rel, Some h when List.mem "stylesheet" (String.split_on_char ' ' (String.lowercase_ascii rel))
+                                    && not (List.mem "alternate" (String.split_on_char ' ' (String.lowercase_ascii rel))) ->
+              urls := `Sheet h :: !urls
+            | _ -> ())
+         | "script" ->
+           (match a "src", String.lowercase_ascii (String.trim (Option.value (a "type") ~default:"")) with
+            | Some src, ("" | "text/javascript" | "application/javascript" | "application/ecmascript" | "text/ecmascript"
+                        | "application/x-javascript" | "text/jscript") when String.trim src <> "" && a "nomodule" = None ->
+              urls := `Script (String.trim src) :: !urls
+            | _ -> ());
+           if not self_closing then Tokenizer.set_state tok Tokenizer.Script_data
+         | "style" | "xmp" | "iframe" | "noembed" | "noframes" -> Tokenizer.set_state tok Tokenizer.Rawtext
+         | "title" | "textarea" -> Tokenizer.set_state tok Tokenizer.Rcdata
+         | "plaintext" -> Tokenizer.set_state tok Tokenizer.Plaintext
+         | _ -> ());
+        go (k - 1)
+      | _ -> go (k - 1) in
+  go 200_000;
+  (!base, List.rev !urls)
+
 let load ?post ?html ?base_url ?framed ?parent ?early url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
@@ -213,7 +249,9 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
   let text, _ = Loader.document response in
   let t2 = now () in
   (* an XHTML page: the XML parser's (a page that is not well-formed: its
-     error, as browsers show it); else the HTML parser's *)
+     error, as browsers show it); else the HTML parser's, run by the
+     scripts (Scripts.run: it returns to them at each script's end tag) *)
+  let parser = ref None in
   let doc =
     let ct = String.lowercase_ascii (List.hd (String.split_on_char ';' response.content_type)) |> String.trim in
     if ct = "application/xhtml+xml" then
@@ -222,28 +260,35 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
       (* an XML document: its tree (the HTML Standard's XML parser), from its text *)
       let raw = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type response.content_type) response.body) in
       (try Xml.parse ~ctype:ct raw with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
-    else Html.parse text in
+    else (let p = Treebuilder.start text in parser := Some p; p.doc) in
+  let parser = !parser in
+  let scanned_base, scanned = match parser with Some _ -> preload_scan text | None -> (None, []) in
   let t3 = now () in
   let doc_base = Option.value base_url ~default:response.url in
-  let base = match Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "href" <> None) doc with
-    | Some b -> Url.resolve doc_base (Option.get (Dom.attr b "href"))
-    | None -> doc_base in
+  let base = match parser with
+    | Some _ -> (match scanned_base with Some h -> Url.resolve doc_base h | None -> doc_base)
+    | None ->
+      match Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "href" <> None) doc with
+      | Some b -> Url.resolve doc_base (Option.get (Dom.attr b "href"))
+      | None -> doc_base in
   (* fetched ahead, all at once (as browsers' preload scanners): the
      sheets, the scripts' srcs; each used in document order *)
   let ahead = Hashtbl.create 16 in
   let start u = if not (Hashtbl.mem ahead u) then Hashtbl.replace ahead u (Loader.ahead (fun () -> Loader.load u)) in
-  List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc);
-  if Scripts.enabled then
-    Dom.iter (fun n ->
-        if Dom.is_html n "script" && Scripts.is_js n then
-          match Dom.attr n "src" with
-          | Some s when String.trim s <> "" -> start (Url.resolve base (String.trim s))
-          | _ -> ()) doc;
+  (match parser with
+   | Some _ ->
+     List.iter (function
+         | `Sheet h -> start (Url.resolve base h)
+         | `Script h -> if Scripts.enabled then start (Url.resolve base h)) scanned
+   | None ->
+     List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
   let get u = match Hashtbl.find_opt ahead u with
     | Some a -> Hashtbl.remove ahead u; Loader.await a
     | None -> Loader.load u in
   let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false } in
-  let sheets = current_sheets ~wait:true ~get css doc in
+  (* the sheets: the document's so far (all of it, unless its parse waits
+     for its scripts: then the head's, when it is shown) *)
+  let sheets = if parser = None then current_sheets ~wait:true ~get css doc else [] in
   let t4 = now () in
   let ms a b = (b -. a) *. 1000. in
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
@@ -260,6 +305,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
   let shown = ref false in
   let show () =
     if not !shown then begin
+      if parser <> None then l.sheets <- current_sheets ~wait:true ~get css doc;
       shown := true;
       match early with
       | Some f -> f l; trace "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ()))
@@ -281,11 +327,22 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
         match Dom.attr n "href" with
         | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
         | None -> None) in
-  let scripts = Scripts.run ?framed ?parent ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
+  (* the parse, once the page is shown: laid out again as it grows (at
+     most every half second) *)
+  let t_parsed = ref 0. in
+  let parsed () =
+    if !shown && early <> None && now () -. !t_parsed > 0.5 then begin
+      t_parsed := now ();
+      around (fun () -> l.laid <- None; l.styled <- None; l.title <- title_of ())
+    end in
+  let scripts = Scripts.run ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       ~sheets:(fun () -> current_sheets css doc) doc in
   show ();   (* no scripts: shown now *)
   let t5 = now () in
+  (* the sheets the rest of the document has (fetched ahead; not waited
+     for with the tree held) *)
+  let rest_sheets = if parser <> None then Some (current_sheets ~wait:true ~get css doc) else None in
   (* what the scripts made: style and layout again; their session for the
      window (closed at once if the page is gone meanwhile) *)
   around (fun () ->
@@ -293,6 +350,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
       l.session <- Option.map snd scripts;
 
       l.title <- title_of ();
+      Option.iter (fun sh -> l.sheets <- sh) rest_sheets;
       l.times <- l.times @ [ "scripts", ms t4 t5 ];
       if scripts <> None then (l.laid <- None; l.styled <- None);
       l.scripts_done <- true;

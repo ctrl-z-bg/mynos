@@ -198,6 +198,8 @@ let registered : (int, registration list) Hashtbl.t = Hashtbl.create 16   (* by 
 let watched : (int, Dom.node) Hashtbl.t = Hashtbl.create 16               (* the nodes with registrations *)
 let queues : (int, record list) Hashtbl.t = Hashtbl.create 8              (* by observer: its records, the last first *)
 let mo_lock = Mutex.create ()
+(* any observer at all (the parser's insertions queue records then) *)
+let observing () = Hashtbl.length registered > 0
 
 let regs (n : Dom.node) = Option.value (Hashtbl.find_opt registered n.id) ~default:[]
 let set_regs (n : Dom.node) l =

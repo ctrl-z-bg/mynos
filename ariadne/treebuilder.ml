@@ -34,6 +34,15 @@ type p = {
   mutable skip_lf : bool;                  (* after <pre>, <listing>, <textarea> *)
   mutable stopped : bool;
   mutable shadow_roots : bool;             (* declarative shadow roots allowed (a document's parse; not innerHTML's) *)
+  (* scripts (the HTML Standard's 13.2.6.4.8): the script whose end tag
+     was just processed (the parse returns to its caller, who runs it);
+     the parser's script nesting level; its pending parsing-blocking
+     script; insertion points saved, from the input's end *)
+  mutable script_ended : Dom.node option;
+  mutable nesting : int;
+  mutable pending_script : Dom.node option;
+  mutable saved : int option list;
+  mutable script_created : bool;           (* document.open's *)
 }
 
 (* ---- the stack of open elements ---- *)
@@ -276,7 +285,12 @@ let insertion_place ?override p =
   | Element { ns = Html; name = "template"; _ }, Some c -> (c, None)
   | _ -> (parent, before)
 
-let insert_at (parent, before) n = Dom.insert_before parent n before
+(* the parser's insertions, as the DOM's: a mutation record each, when
+   anything observes (the HTML Standard's "insert an element at the
+   adjusted insertion location" inserts the node) *)
+let insert_at (parent, before) (n : Dom.node) =
+  Dom.insert_before parent n before;
+  if Nodes.observing () then Nodes.queue_record ~added:[ n ] ?prev:n.prev ?next:n.next "childList" parent
 
 let insert_element p ns name attrs =
   let e = create p ns name attrs in
@@ -304,8 +318,11 @@ let insert_chars p s =
     | _ ->
       let prev = match before with Some b -> b.prev | None -> parent.last_child in
       match prev with
-      | Some { kind = Text t; _ } -> t.data <- t.data ^ s
-      | _ -> Dom.insert_before parent (Dom.text s) before
+      | Some ({ kind = Text t; _ } as tn) ->
+        let old = t.data in
+        t.data <- t.data ^ s;
+        if Nodes.observing () then Nodes.queue_record ~old "characterData" tn
+      | _ -> insert_at (parent, before) (Dom.text s)
   end
 
 (* ---- the list of active formatting elements ---- *)
@@ -639,9 +656,9 @@ and initial p tok =
   | Chars s ->
     let _, rest = split_ws s in
     if rest <> "" then (Dom.set_quirks p.doc Dom.Quirks; p.mode <- Before_html; process p (Chars rest))
-  | (Comment _ | Pi _) as t -> Dom.append p.doc (markup_node t)
+  | (Comment _ | Pi _) as t -> insert_at (p.doc, None) (markup_node t)
   | Doctype { name; public_id; system_id; force_quirks } ->
-    Dom.append p.doc (Dom.doctype ?public_id ?system_id (Option.value name ~default:""));
+    insert_at (p.doc, None) (Dom.doctype ?public_id ?system_id (Option.value name ~default:""));
     Dom.set_quirks p.doc (quirks_of ~name ~public:public_id ~system:system_id ~force:force_quirks);
     p.mode <- Before_html
   | _ ->
@@ -651,17 +668,17 @@ and initial p tok =
 and before_html p tok =
   let anything_else ?(tok = tok) () =
     let e = create p Dom.Html "html" [] in
-    Dom.append p.doc e; push p e;
+    insert_at (p.doc, None) e; push p e;
     p.mode <- Before_head; process p tok in
   match tok with
   | Doctype _ -> ()
-  | (Comment _ | Pi _) as t -> Dom.append p.doc (markup_node t)
+  | (Comment _ | Pi _) as t -> insert_at (p.doc, None) (markup_node t)
   | Chars s ->
     let _, rest = split_ws s in
     if rest <> "" then anything_else ~tok:(Chars rest) ()
   | Start_tag { name = "html"; attrs; _ } ->
     let e = create p Dom.Html "html" attrs in
-    Dom.append p.doc e; push p e; p.mode <- Before_head
+    insert_at (p.doc, None) e; push p e; p.mode <- Before_head
   | End_tag ("head" | "body" | "html" | "br") -> anything_else ()
   | End_tag _ -> ()
   | _ -> anything_else ()
@@ -1021,6 +1038,11 @@ and text_mode p tok =
   match tok with
   | Chars s -> insert_chars p s
   | Eof -> pop p; p.mode <- p.original; process p tok
+  | End_tag "script" when Dom.is_html (current p) "script" ->
+    (* the script's turn: its caller runs it, then the parse goes on *)
+    let sc = current p in
+    pop p; p.mode <- p.original;
+    p.script_ended <- Some sc
   | End_tag _ -> pop p; p.mode <- p.original
   | _ -> ()
 
@@ -1243,7 +1265,7 @@ and after_frameset p tok =
 
 and after_after_body p tok =
   match tok with
-  | (Comment _ | Pi _) as t -> Dom.append p.doc (markup_node t)
+  | (Comment _ | Pi _) as t -> insert_at (p.doc, None) (markup_node t)
   | Doctype _ | Start_tag { name = "html"; _ } -> in_body p tok
   | Chars s when all_ws s -> in_body p tok
   | Chars s ->
@@ -1255,7 +1277,7 @@ and after_after_body p tok =
 
 and after_after_frameset p tok =
   match tok with
-  | (Comment _ | Pi _) as t -> Dom.append p.doc (markup_node t)
+  | (Comment _ | Pi _) as t -> insert_at (p.doc, None) (markup_node t)
   | Doctype _ | Start_tag { name = "html"; _ } -> in_body p tok
   | Chars s -> let ws = frameset_ws s in if ws <> "" then in_body p (Chars ws)
   | Eof -> p.stopped <- true
@@ -1308,18 +1330,24 @@ and replacement_utf8 = "\xEF\xBF\xBD"
 
 (* ---- running it ---- *)
 
-let make tok =
-  { tok; doc = Dom.document (); mode = Initial; original = Initial; stack = Dynarray.create ();
+let make ?(doc = Dom.document ()) tok =
+  { tok; doc; mode = Initial; original = Initial; stack = Dynarray.create ();
     counts = Hashtbl.create 64; fmt = Dynarray.create (); templates = []; head = None; form = None;
     frameset_ok = true; foster = false; pending = Buffer.create 64; context = None;
-    skip_lf = false; stopped = false; shadow_roots = true }
+    skip_lf = false; stopped = false; shadow_roots = true; script_ended = None; nesting = 0;
+    pending_script = None; saved = []; script_created = false }
 
-let run p =
-  let rec loop () =
-    (* <![CDATA[ opens a section only in foreign content *)
-    Tokenizer.set_allow_cdata p.tok
-      (match adjusted_current p with Some n -> Dom.ns n <> Some Dom.Html | None -> false);
-    let tok = Tokenizer.next p.tok in
+(* why a parse returned: a script's end tag (the script's turn), the input
+   read so far used up (more may come), a budget of tokens spent, the end *)
+type outcome = Script_end of Dom.node | Suspended | Yielded | Finished
+
+let step p =
+  (* <![CDATA[ opens a section only in foreign content *)
+  Tokenizer.set_allow_cdata p.tok
+    (match adjusted_current p with Some n -> Dom.ns n <> Some Dom.Html | None -> false);
+  match Tokenizer.next_opt p.tok with
+  | None -> `Suspended
+  | Some tok ->
     let tok =
       if p.skip_lf then begin
         p.skip_lf <- false;
@@ -1328,8 +1356,52 @@ let run p =
         | t -> t
       end else tok in
     (match tok with Chars "" -> () | _ -> process p tok);
-    if tok <> Eof && not p.stopped then loop () in
+    if tok = Eof then p.stopped <- true;
+    `Token
+
+(* the parse, until a script's end tag, the input's end, or [budget] tokens *)
+let pump ?(budget = max_int) p =
+  let rec loop k =
+    if p.stopped then Finished
+    else if k = 0 then Yielded
+    else match step p with
+      | `Suspended -> Suspended
+      | `Token ->
+        match p.script_ended with
+        | Some sc -> p.script_ended <- None; Script_end sc
+        | None -> loop (k - 1) in
+  loop budget
+
+(* the whole parse, its scripts not run (a parse without scripting:
+   innerHTML's, DOMParser's) *)
+let run p =
+  let rec loop () = match pump p with Script_end _ | Yielded -> loop () | Suspended | Finished -> () in
   loop ()
+
+(* the insertion point kept across a script (from the input's end, as text
+   written meanwhile moves it), then given back *)
+let save_insertion p =
+  p.saved <- Option.map (fun ip -> Tokenizer.length p.tok - ip) (Tokenizer.insertion p.tok) :: p.saved
+let restore_insertion p =
+  match p.saved with
+  | d :: rest -> p.saved <- rest; Tokenizer.set_insertion p.tok (Option.map (fun d -> Tokenizer.length p.tok - d) d)
+  | [] -> ()
+
+(* a document's parse, its scripts run by the caller as it goes (the
+   window's document's) *)
+let start text = make (Tokenizer.create text)
+
+(* the documents whose parser is active: document.write reaches it *)
+let active : (int, p) Hashtbl.t = Hashtbl.create 4
+
+(* document.open's: a parser for [doc] (emptied), its input open *)
+let script_created doc =
+  let tok = Tokenizer.create "" in
+  Tokenizer.open_input tok;
+  Tokenizer.set_insertion tok (Some 0);
+  let p = make ~doc tok in
+  p.script_created <- true;
+  p
 
 let parse_document text =
   let p = make (Tokenizer.create text) in

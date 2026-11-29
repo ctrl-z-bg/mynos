@@ -156,3 +156,22 @@ const bc1 = new BroadcastChannel("api"), bc2 = new BroadcastChannel("api");
 bc2.onmessage = e => check("BroadcastChannel: one channel hears another", () => e.data === "hello");
 bc1.postMessage("hello");
 </script>
+<p id="w1">before</p><script id="ws">window.__cs = document.currentScript; document.write("<b id='written'>w</b><script>document.write('<i id=nested>n<\/i>')<\/script>");</script><p id="w2">after</p>
+<script>
+check("document.write: at the insertion point, a written script's writes too; currentScript", () => {
+  const ids = [];
+  for (let n = $("w1"); n; n = n.nextElementSibling) ids.push(n.id || n.localName);
+  return (ids.join(",") === "w1,ws,written,script,nested,w2" || ids.join(",")) && window.__cs === $("ws");
+});
+</script>
+<script>window.__lateSeen = !!document.getElementById("late");</script>
+<p id="late">late</p>
+<script>check("the parser: a script sees only what the parser reached", () => window.__lateSeen === false && !!$("late"));</script>
+<script type="importmap">{"imports": {"lib": "data:text/javascript,export const x = 42;"}}</script>
+<script type="module">import { x } from "lib"; window.__modX = x; window.__modMeta = import.meta.url === document.baseURI;</script>
+<script nomodule>window.__nomoduleRan = true;</script>
+<script>
+document.addEventListener("DOMContentLoaded", () =>
+  check("modules: an import map, an import, import.meta; nomodule not run", () =>
+    window.__modX === 42 && window.__modMeta === true && window.__nomoduleRan === undefined || [window.__modX, window.__modMeta, window.__nomoduleRan].join()));
+</script>

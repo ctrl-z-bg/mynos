@@ -142,11 +142,17 @@ let rec fetch_for ?ah ~page ~log = function
   | _ -> failwith "fetch: its arguments"
 
 (* JavaScript's types for <script> (and none: JavaScript) *)
-let is_js s =
-  match String.lowercase_ascii (String.trim (Option.value (Dom.attr s "type") ~default:"")) with
-  | "" | "text/javascript" | "application/javascript" | "application/ecmascript" | "text/ecmascript"
-  | "application/x-javascript" | "text/jscript" -> true
-  | _ -> false
+let is_js = Dom_api.is_js
+
+(* a script element's kind (the HTML Standard's "prepare the script
+   element"): classic (not nomodule: this browser has modules), module,
+   import map, none *)
+let script_kind sc =
+  if is_js sc then (if Dom.attr sc "nomodule" <> None then `None else `Classic)
+  else match String.lowercase_ascii (String.trim (Option.value (Dom.attr sc "type") ~default:"")) with
+    | "module" -> `Module
+    | "importmap" -> `Importmap
+    | _ -> `None
 
 type report = { ran : int; failed : int; console : string; ms : float; changed : bool }
 
@@ -596,16 +602,20 @@ and end_worker s id =
     | None -> ()
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
+let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+    ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
   let t0 = Unix.gettimeofday () in
-  let scripts = ref [] in
-  Dom.iter (fun n -> if Dom.is_html n "script" && is_js n then scripts := n :: !scripts) doc;
-  let scripts = List.rev !scripts in
-  if not enabled || scripts = [] then None
-  else
-    match Js.connect () with
+  let ran = ref 0 and failed = ref 0 in
+  (* the session: made at the first script (none: no jsd, scripts off) *)
+  let made = ref None and tried = ref false in
+  let setup () =
+    if !tried then !made
+    else begin
+      tried := true;
+      if not enabled then None
+      else match Js.connect () with
     | exception _ -> trace "scripts: no jsd"; None
     | js ->
       let name = Lazy.force service in
@@ -649,7 +659,6 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
       t.prelude <- prelude_texts;
       on_session s;
       t.geometry <- geometry_of s;
-      let ran = ref 0 and failed = ref 0 in
       (* each run [around]: the tree held, when the page is shown already *)
       let run_one ~name code =
         around (fun () -> match eval s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
@@ -664,34 +673,133 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
          match In_channel.with_open_bin "/disk/ariadne-probe.js" In_channel.input_all with
          | probe -> log "probe: /disk/ariadne-probe.js"; run_one ~name:"probe" probe
          | exception Sys_error _ -> ());
+      made := Some (s, run_one);
+      !made
+    end in
+  let deferred sc = Dom.attr sc "defer" <> None && Dom.attr sc "async" = None
+                    && (match Dom.attr sc "src" with Some s -> String.trim s <> "" | None -> false) in
+  let rec in_head (n : Dom.node) = match n.parent with
+    | Some p -> Dom.is_html p "head" || in_head p
+    | None -> false in
+  let src_of sc = match Dom.attr sc "src" with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
+  let count = ref 0 in
+  (* a parser's script run: started, the current script; an ext one's
+     writes ignored (the ignore-destructive-writes counter), its load or
+     error event *)
+  let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
+  let aborted () = match parser with Some (p : Treebuilder.p) -> p.stopped && not (still_active p) | None -> false in
+  let execute ((s : session), run_one) sc =
+    incr count;
+    let hd = js_string (Dom_api.handle s.dom sc) in
+    if script_kind sc = `Module then begin
+      incr ran;
+      let u = match src_of sc with Some src -> js_string (Url.resolve base src) | None -> "null" in
+      run_one ~name:"module" (Printf.sprintf "__runModuleScript(%s, %s)" hd u)
+    end else
+    let code, name, ext = match src_of sc with
+      | Some src -> let u = Url.resolve base src in (fetch u, u, true)
+      | None -> (Some (Dom.text_content sc), Printf.sprintf "%s#script%d" url !count, false) in
+    match code with
+    | Some code ->
+      incr ran;
+      run_one ~name:"begin" (Printf.sprintf "__beginScript(%s)" hd);
+      if ext then s.dom.ignore_writes <- s.dom.ignore_writes + 1;
+      (* (the checkpoint's observers may have opened the document: the
+         parser aborted, its script not run) *)
+      if not (aborted ()) then run_one ~name code;
+      if ext then s.dom.ignore_writes <- max 0 (s.dom.ignore_writes - 1);
+      run_one ~name:"end" (Printf.sprintf "__endScript(%s, %s)" hd (if ext then "\"load\"" else "null"))
+    | None ->
+      trace "script %s: not fetched" name;
+      run_one ~name:"end" (Printf.sprintf "__endScript(%s, \"error\")" hd) in
+  (match parser with
+   | Some (p : Treebuilder.p) ->
+     (* the HTML Standard's parser and its scripts (13.2.6.4.8): the parse
+        returns at each script's end tag; an inline script runs then, the
+        insertion point after it (what it writes parsed there); an ext
+        one not async or defer blocks the parse until it ran; async ones run
+        after the parse (in order), then the defer ones, in order. The page
+        is shown before the first script out of the head (the head's ran
+        first, as nothing is painted before them in browsers) *)
+     Hashtbl.replace Treebuilder.active doc.id p;
+     let asyncs = ref [] and defers = ref [] in
+     let rec drive () =
+       let r = ref Treebuilder.Finished in
+       around (fun () -> r := Treebuilder.pump ~budget:4000 p);
+       match !r with
+       | Treebuilder.Finished | Treebuilder.Suspended -> ()
+       | Treebuilder.Yielded -> parsed (); drive ()
+       | Treebuilder.Script_end sc ->
+         let kind = script_kind sc in
+         (if kind = `Module || kind = `Importmap then
+            match setup () with
+            | Some (s, run_one) ->
+              if kind = `Importmap then
+                run_one ~name:"importmap" (Printf.sprintf "__importMapScript(%s)" (js_string (Dom_api.handle s.dom sc)))
+              else if Dom.attr sc "async" <> None then asyncs := sc :: !asyncs
+              else defers := sc :: !defers
+            | None -> ()
+          else if kind = `Classic then
+            match setup () with
+            | Some sess ->
+              Treebuilder.save_insertion p;
+              Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+              p.nesting <- p.nesting + 1;
+              (match src_of sc with
+               | None -> if not (in_head sc) then shown (); execute sess sc
+               | Some _ when Dom.attr sc "async" <> None -> asyncs := sc :: !asyncs
+               | Some _ when Dom.attr sc "defer" <> None -> defers := sc :: !defers
+               | Some _ -> p.pending_script <- Some sc);
+              p.nesting <- p.nesting - 1;
+              Treebuilder.restore_insertion p;
+              (* the pending parsing-blocking script (this one, or one its
+                 document.write wrote) *)
+              while p.pending_script <> None do
+                let ps = Option.get p.pending_script in
+                p.pending_script <- None;
+                if not (in_head ps) then shown ();
+                Treebuilder.save_insertion p;
+                Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+                p.nesting <- p.nesting + 1;
+                execute sess ps;
+                p.nesting <- p.nesting - 1;
+                Treebuilder.restore_insertion p
+              done
+            | None -> ());
+         parsed (); drive () in
+     drive ();
+     if still_active p then Hashtbl.remove Treebuilder.active doc.id;
+     (match !made with
+      | Some ((_, run_one) as sess) ->
+        run_one ~name:"parsed" "__parseEnded()";
+        List.iter (execute sess) (List.rev !asyncs); List.iter (execute sess) (List.rev !defers)
+      | None -> ())
+   | None ->
+     let scripts = ref [] in
+     Dom.iter (fun n -> if Dom.is_html n "script" && is_js n then scripts := n :: !scripts) doc;
+     let scripts = List.rev !scripts in
+     if scripts <> [] then
+       match setup () with
+       | Some sess ->
       (* the HTML Standard's order: the parser's scripts as they come (async
          ones in it too: any order is theirs), then the defer ones (a src,
          not async), in order *)
-      let deferred sc = Dom.attr sc "defer" <> None && Dom.attr sc "async" = None
-                        && (match Dom.attr sc "src" with Some s -> String.trim s <> "" | None -> false) in
       (* the head's parser-blocking scripts (not async, not defer) come
          before any content: in browsers nothing is painted until they
          ran; then the page is [shown]; then the rest (async ones may run
          at any time: after it) *)
-      let rec in_head (n : Dom.node) = match n.parent with
-        | Some p -> Dom.is_html p "head" || in_head p
-        | None -> false in
       let blocking sc = Dom.attr sc "async" = None && not (deferred sc) in
       let numbered = List.mapi (fun i sc -> (i, sc)) scripts in
       let head, rest = List.partition (fun (_, sc) -> in_head sc && blocking sc) numbered in
       let first, later = List.partition (fun (_, sc) -> not (deferred sc)) rest in
-      let run_script (i, sc) =
-          let code, name = match Dom.attr sc "src" with
-            | Some src when String.trim src <> "" ->
-              let u = Url.resolve base (String.trim src) in
-              (fetch u, u)
-            | _ -> (Some (Dom.text_content sc), Printf.sprintf "%s#script%d" url (i + 1)) in
-          match code with
-          | Some code -> incr ran; run_one ~name:"names" "__refreshNames()"; run_one ~name code
-          | None -> trace "script %s: not fetched" name in
+      let run_script (_, sc) = execute sess sc in
       List.iter run_script head;
       shown ();
-      List.iter run_script (first @ later);
+      List.iter run_script (first @ later)
+       | None -> ());
+  match !made with
+  | None -> None
+  | Some (s, run_one) ->
       run_one ~name:"after" "__afterScripts()";
       (* the timers (and the scripts scripts added): the window's, once the
          page is shown, as browsers do: not before showing it *)
@@ -706,7 +814,7 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
           Dom.iter (fun n -> if Dom.is_html n "noscript" then noscripts := n :: !noscripts) doc;
           List.iter Dom.remove !noscripts);
       let ms = (Unix.gettimeofday () -. t0) *. 1000. in
-      trace "scripts: %d run, %d failed, %.0f ms%s" !ran !failed ms (if t.changed then ", the page changed" else "");
-      let report = { ran = !ran; failed = !failed; console = Buffer.contents s.out; ms; changed = t.changed } in
-      t.changed <- false;
+      trace "scripts: %d run, %d failed, %.0f ms%s" !ran !failed ms (if s.dom.changed then ", the page changed" else "");
+      let report = { ran = !ran; failed = !failed; console = Buffer.contents s.out; ms; changed = s.dom.changed } in
+      s.dom.changed <- false;
       Some (report, s)

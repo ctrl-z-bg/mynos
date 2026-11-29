@@ -281,6 +281,109 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
 static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
 static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
 
+/* ---- module scripts (the HTML Standard's): a specifier resolved and a
+   module fetched by the context's own JavaScript (Ariadne's prelude:
+   __resolveModule, its import maps and the URL Standard's parser;
+   __fetchModule, through the DOM's service); QuickJS links and runs them,
+   each module once a context (its module map) ---- */
+
+/* the global function [fn] of the context, called */
+static JSValue call_global(JSContext * cx, const char * fn, int argc, JSValueConst * argv)
+{
+  JSValue global = JS_GetGlobalObject(cx), f = JS_GetPropertyStr(cx, global, fn), r;
+  if (!JS_IsFunction(cx, f)) r = JS_ThrowReferenceError(cx, "%s is not defined", fn);
+  else r = JS_Call(cx, f, global, argc, argv);
+  JS_FreeValue(cx, f);
+  JS_FreeValue(cx, global);
+  return r;
+}
+
+static char * module_normalize(JSContext * cx, const char * base, const char * name, void * opaque)
+{
+  JSValue a[2], r;
+  const char * u;
+  char * out;
+  (void)opaque;
+  a[0] = JS_NewString(cx, name);
+  a[1] = JS_NewString(cx, base);
+  r = call_global(cx, "__resolveModule", 2, a);
+  JS_FreeValue(cx, a[0]);
+  JS_FreeValue(cx, a[1]);
+  if (JS_IsException(r)) return NULL;
+  u = JS_ToCString(cx, r);
+  JS_FreeValue(cx, r);
+  if (!u) return NULL;
+  out = js_strdup(cx, u);
+  JS_FreeCString(cx, u);
+  return out;
+}
+
+/* a module's code compiled (its name its URL; import.meta made by the
+   prelude's __importMeta): the module, or NULL (an exception) */
+static JSValue compile_module(JSContext * cx, const char * src, size_t len, const char * name, JSValueConst meta_url)
+{
+  char * buf = malloc(len + 1);
+  JSValue f, meta;
+  if (!buf) return JS_ThrowOutOfMemory(cx);
+  memcpy(buf, src, len);
+  buf[len] = 0;
+  f = JS_Eval(cx, buf, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+  free(buf);
+  if (JS_IsException(f)) return f;
+  meta = JS_GetImportMeta(cx, JS_VALUE_GET_PTR(f));
+  if (!JS_IsException(meta)) {
+    JSValue a[2];
+    a[0] = meta;
+    a[1] = JS_IsUndefined(meta_url) ? JS_NewString(cx, name) : JS_DupValue(cx, meta_url);
+    JS_FreeValue(cx, call_global(cx, "__importMeta", 2, a));
+    JS_FreeValue(cx, a[1]);
+  }
+  JS_FreeValue(cx, meta);
+  return f;
+}
+
+static JSModuleDef * module_load(JSContext * cx, const char * url, void * opaque)
+{
+  JSValue a, r, f;
+  const char * code;
+  size_t n;
+  JSModuleDef * m;
+  (void)opaque;
+  a = JS_NewString(cx, url);
+  r = call_global(cx, "__fetchModule", 1, &a);
+  JS_FreeValue(cx, a);
+  if (JS_IsException(r)) return NULL;
+  code = JS_ToCStringLen(cx, &n, r);
+  JS_FreeValue(cx, r);
+  if (!code) return NULL;
+  f = compile_module(cx, code, n, url, JS_UNDEFINED);
+  JS_FreeCString(cx, code);
+  if (JS_IsException(f)) return NULL;
+  m = JS_VALUE_GET_PTR(f);
+  JS_FreeValue(cx, f);
+  return m;
+}
+
+/* __runModule(code, name, url): a module script run (its imports fetched,
+   linked, then its body): its evaluation's promise */
+static JSValue run_module(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  const char * code, * name;
+  size_t n;
+  JSValue f;
+  (void)this;
+  if (argc < 3) return JS_ThrowTypeError(cx, "__runModule: code, name, url");
+  code = JS_ToCStringLen(cx, &n, argv[0]);
+  if (!code) return JS_EXCEPTION;
+  name = JS_ToCString(cx, argv[1]);
+  if (!name) { JS_FreeCString(cx, code); return JS_EXCEPTION; }
+  f = compile_module(cx, code, n, name, argv[2]);
+  JS_FreeCString(cx, code);
+  JS_FreeCString(cx, name);
+  if (JS_IsException(f)) return f;
+  return JS_EvalFunction(cx, f);
+}
+
 /* a context: a runtime of its own, or [share]'s (a realm of the same page:
    its objects pass between them, as a same-origin frame's in a browser) */
 static int new_context(int owner, const char * dom, unsigned int dom_len, struct context * share)
@@ -304,6 +407,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     JS_SetMaxStackSize(c->rt, STACK);
     JS_SetInterruptHandler(c->rt, interrupt, c->rs);
     JS_SetHostPromiseRejectionTracker(c->rt, rejection, NULL);
+    JS_SetModuleLoaderFunc(c->rt, module_normalize, module_load, NULL);
   }
   c->n_unhandled = 0;
   c->cx = JS_NewContext(c->rt);
@@ -333,6 +437,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
     JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
     JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
+    JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
   }
   c->used = 1;
   c->id = next_id++;

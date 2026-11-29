@@ -35,4 +35,7 @@ fill 358,201 175x1 #767676
 fill 358,181 1x21 #767676
 fill 532,181 1x21 #767676
 text 11,220 serif 16 #000000 a
-height 234
+text 8,257 serif 16 #000000 before
+text 8,291 serif 16 #000000 after
+text 8,325 serif 16 #000000 late
+height 344

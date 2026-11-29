@@ -53,6 +53,33 @@ val create : string -> t
 val next : t -> token
 (** The next token; [Eof] at the end, and again after it. *)
 
+val next_opt : t -> token option
+(** The next token; [None] when the input read so far is used up and
+    more may come (an insertion point reached, an open input). *)
+
+(** {2 The input stream as scripts change it} *)
+
+val pos : t -> int
+val length : t -> int
+val insertion : t -> int option
+val set_insertion : t -> int option -> unit
+val insert : t -> string -> unit
+(** Text written at the insertion point (which then follows it). *)
+
+val limit_to_insertion : t -> unit
+(** Reading stops at the insertion point (document.write's nested parse)... *)
+
+val unlimit : t -> unit
+(** ... and reads to the end again. *)
+
+val open_input : t -> unit
+(** An input more may be written to (document.open's)... *)
+
+val close_input : t -> unit
+(** ... and its end (document.close's). *)
+
+val is_closed : t -> bool
+
 val set_state : t -> state -> unit
 (** The tree builder's switches: RCDATA after [<title>], and so on. *)
 
