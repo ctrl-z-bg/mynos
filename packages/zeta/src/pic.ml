@@ -150,6 +150,47 @@ let sprite_frames ~name ~size ~layers ~mirror ~width ?count (im : image) =
     else [] in
   List.length cells, planes @ mirrored, cols
 
+(* the MSX2's sprite mode 2 (msxdsl's _spr2_lines): a colour a line. Each
+   line's most frequent colour (ties: the lower) is the first plane's
+   colour there, and with one layer every pixel of the line is drawn in
+   it; with two, the line's other pixels go to the second plane, in their
+   most frequent colour (a CC sprite, OR-mixed). -> frames, planes (as
+   sprite_frames: a frame's layers in order, then the mirrored ones), and
+   each original plane's line colours *)
+let sprite_frames_lines ~name ~size ~layers ~mirror ~width ?count (im : image) =
+  if layers < 1 || layers > 2 then err "%s: layers 1 or 2" name;
+  let has_alpha = Array.exists (fun a -> a < 255) im.alpha in
+  let transparent = if has_alpha then None else Some im.rgb.(0) in
+  let col = colours ?transparent im in
+  let nx = im.w / size and ny = im.h / size in
+  if nx = 0 || ny = 0 then err "%s is smaller than one %d x %d frame" name size size;
+  let cells = List.concat (List.init ny (fun cy -> List.init nx (fun cx -> cx, cy))) in
+  let cells = match count with Some n -> List.filteri (fun i _ -> i < n) cells | None -> cells in
+  let planes = ref [] and lines = ref [] in
+  List.iter (fun (cx, cy) ->
+      let at x y = col.((cy * size + y) * im.w + cx * size + x) in
+      let c1 = Array.make size 0 and c2 = Array.make size 0 in
+      for y = 0 to size - 1 do
+        let hist = Array.make 16 0 in
+        for x = 0 to size - 1 do let v = at x y in if v > 0 then hist.(v) <- hist.(v) + 1 done;
+        let order = List.sort (fun a b -> compare (- hist.(a), a) (- hist.(b), b))
+            (List.filter (fun c -> hist.(c) > 0) (List.init 16 Fun.id)) in
+        (match order with c :: r -> c1.(y) <- c; (match r with d :: _ -> c2.(y) <- d | [] -> ()) | [] -> ())
+      done;
+      let grid f = Array.init size (fun y -> Array.init size (fun x -> if f y (at x y) then 1 else 0)) in
+      if layers = 1 then begin
+        planes := grid (fun _ v -> v > 0) :: !planes; lines := Array.to_list c1 :: !lines
+      end else begin
+        planes := grid (fun y v -> v > 0 && v <> c1.(y)) :: grid (fun y v -> v = c1.(y)) :: !planes;
+        lines := Array.to_list c2 :: Array.to_list c1 :: !lines
+      end) cells;
+  let planes = List.rev !planes and lines = List.rev !lines in
+  let width = match width with Some w -> w | None -> size in
+  let mirrored = if mirror then
+      List.map (fun g -> Array.map (fun row -> Array.init size (fun x -> if x < width then row.(width - 1 - x) else row.(x))) g) planes
+    else [] in
+  List.length cells, planes @ mirrored, lines
+
 (* a plane as the VDP's bytes: 16 x 16 in the quadrant order (top left,
    bottom left, top right, bottom right), 8 x 8 as it is *)
 let sprite_bytes size (g : int array array) =

@@ -133,6 +133,7 @@ type game = {
   uses_input : bool;
   uses_dl : bool;                       (* the sprite display list *)
   extra_rom : string;                   (* assembly of data: the world's *)
+  spr2 : int list list;                 (* the MSX2's sprite colour blocks *)
   equates : (string * int) list;
   clash : bool;                         (* sprites clash (ZX) *)
 }
@@ -386,6 +387,23 @@ type sheet = { sheet_name : string; base : int; frames : int; colour : int;
                colours : int list }             (* a plane's colour, frame by frame (png) *)
 
 let sheets : (string * sheet) list ref = ref []
+
+(* the MSX2's sprite colour blocks (msxdsl's _spr2_id): a plane's line
+   colours (| 0x40, CC: OR-mixed with the plane above) as an id: one colour
+   and no CC, the colour; else a 16-byte block of the game's (spr2_blocks),
+   id 16 up, the same block once *)
+let spr2_blocks : int list list ref = ref []
+let spr2_id line ~size ~cc lines =
+  let blk = List.map (fun v -> v lor (if cc then 0x40 else 0)) lines @ List.init (16 - size) (fun _ -> 0) in
+  match lines with
+  | c :: rest when not cc && List.for_all (( = ) c) rest -> c
+  | _ ->
+    match List.find_index (( = ) blk) !spr2_blocks with
+    | Some i -> 16 + i
+    | None ->
+      if List.length !spr2_blocks >= 112 then Syntax.err line "more than 112 sprite colour blocks (MSX2)";
+      spr2_blocks := !spr2_blocks @ [ blk ];
+      15 + List.length !spr2_blocks
 let sprite_bytes : int list ref = ref []
 let next_pattern = ref 0
 
@@ -2139,7 +2157,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
-  tilesets := []; worlds := []; scrollers := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  tilesets := []; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
@@ -2197,8 +2215,16 @@ let check (decls : Syntax.decl list) : game =
         (match src with
          | File ("png", path) ->
            let layers = Option.value (ints "layers") ~default:1 in
-           let nf, planes, cols = try Pic.sprite_frames ~name:path ~size ~layers ~mirror:mirrored ~width:(ints "width")
-                                       ?count:(ints "count") (Pic.read_png path (read_rel line path))
+           let im = Pic.read_png path (read_rel line path) in
+           let nf, planes, cols =
+             try
+               if !build_target = "msx2" && ints "color" = None then begin
+                 (* sprite mode 2: a colour a line, each plane's an id *)
+                 let nf, planes, lines = Pic.sprite_frames_lines ~name:path ~size ~layers ~mirror:mirrored
+                     ~width:(ints "width") ?count:(ints "count") im in
+                 nf, planes, List.mapi (fun i l -> spr2_id line ~size ~cc:(layers = 2 && i mod 2 = 1) l) lines
+               end else
+                 Pic.sprite_frames ~name:path ~size ~layers ~mirror:mirrored ~width:(ints "width") ?count:(ints "count") im
              with Pic.Error m -> err line "%s" m in
            let cols = match ints "color" with Some c -> List.map (fun _ -> c) cols | None -> cols in
            let bytes = List.concat_map (Pic.sprite_bytes size) planes in
@@ -2638,6 +2664,7 @@ let check (decls : Syntax.decl list) : game =
     vblank; uses_ticks = !uses_ticks || vblank <> None;
     sprite_bytes = !sprite_bytes; uses_input = !uses_input; uses_dl = !uses_dl;
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom !scrollers);
+    spr2 = !spr2_blocks;
     equates = List.concat_map scroller_equates !scrollers @ List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;

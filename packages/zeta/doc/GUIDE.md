@@ -76,8 +76,9 @@ main:
 
 `when zx: ...`, `when zx48: ... else: ...`; the names are `msx1`,
 `msx2`, `msx`, `zx48`, `zx128`, `zx`. The MSX2 builds what the MSX1 does,
-in screen 4 (one-colour sprites; not yet the scroller, bitmaps,
-palettes, the VDP's commands). What differs:
+in screen 4, its sprites in mode 2: a PNG sheet gets a colour a line
+(`layers 2`: up to three a line); not yet the scroller, bitmaps,
+palettes, the VDP's commands. What differs:
 
 | | MSX1 (and MSX2) | ZX 48K | ZX 128K |
 |---|---|---|---|

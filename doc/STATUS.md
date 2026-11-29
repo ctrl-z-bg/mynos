@@ -2689,6 +2689,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   Tried in MyNOS (KVM, local packages, msx 2.4 and zeta 0.3): zt test
   castle.zt (six scenarios on msx1 and msx2), rooms.zt (msx1, msx2, zx48,
   zx128) and balls.zt (msx2): all ok.
+- **2026-11-29** — Zeta's sprites on the MSX2 in sprite mode 2 (a colour
+  a line, msxdsl's _spr2_lines and _spr2_id): a PNG sheet's planes by
+  each line's most frequent colour (`layers 2`: the line's other pixels
+  in the second plane, a CC sprite, OR-mixed); a plane's colour id is
+  its colour, or a 16-byte block of spr2_blocks (16 up, each once).
+  Castle on msx2: 3 blocks, its six scenarios pass.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,

@@ -1190,7 +1190,10 @@ let build (g : game) =
   List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
   (* the MSX2's sprite mode 2: the sheets' colour blocks (a colour id of
      16 up); Zeta's sprites have one colour (ids 0..15): none yet *)
-  if !target = "msx2" then pr "spr2_blocks:\n";
+  if !target = "msx2" then begin
+    pr "spr2_blocks:\n";
+    List.iter (fun b -> pr "    db %s\n" (String.concat "," (List.map string_of_int b))) g.spr2
+  end;
   if g.sprite_bytes <> [] then begin
     pr "; ---- the sprites' patterns\nspr_patterns:\n";
     let rec rows = function
