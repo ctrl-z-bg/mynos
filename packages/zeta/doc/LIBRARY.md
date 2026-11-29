@@ -224,6 +224,12 @@ twice a normal frame: Castle does not drop frames (m).
 | Colours of a tile | two per row | two per row | two per cell, an ink and a paper; more colours are an error that names the tile (D13) |
 | RAM | buffer of 32·H bytes (736 with `top 1`) | same | same, plus a copy of the attributes to erase the sprites |
 
+On the 128K the room change uses the second screen (bank 7, kept at
+0xC000): the code must end below 0xC000. When it does not, the compiler
+builds again without it, and the rooms change as on the 48K (the world's
+attributes black while it is drawn); `--report` says so, and the code
+may go to 0xFDFD.
+
 ## L2. `BitmapWorld rooms` (MSX2 only)
 
 Rooms of 16×16 cells from an `image` sheet, drawn with HMMM, with palette

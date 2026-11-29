@@ -80,7 +80,7 @@ are `msx1`, `msx`, `zx48`, `zx128`, `zx`. What differs:
 | Frame | 60 Hz, 59,736 T | 50 Hz, 69,888 T | 50 Hz, 70,908 T |
 | Sprites | hardware, 4 on a line | software; `when zx: sprites clash` colours their cells | same |
 | Music, `tone` sfx | AY | none: `music none on zx48`, sfx as `beep [...] ms n` | AY |
-| Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same; with a world, code below 0xC000 |
+| Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same (a world's code past 0xC000: the 48K's room change) |
 
 A song or an AY `sfx` on zx48 without its zx48 form is a build error that
 says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,

@@ -27,6 +27,11 @@ type routine = {
 
 let runtime_dir = ref ""
 
+(* the 128K's second screen for a world's room change: off when the code
+   would pass 0xC000, where bank 7 is (zt builds again without it) *)
+let shadow_ok = ref true
+let shadow_full = "zx128: the code must end below 0xC000"
+
 (* the machine built: msx1, zx48, zx128 *)
 let target = ref "msx1"
 let zx () = String.length !target >= 2 && String.sub !target 0 2 = "zx"
@@ -1062,7 +1067,7 @@ let build (g : game) =
   (* the runtime *)
   (* the 128K with a world: its rooms drawn on the screen not shown (bank 7
      always at 0xC000), then shown (LIBRARY D12) *)
-  let shadow = !target = "zx128" && g.extra_rom <> "" in
+  let shadow = !target = "zx128" && g.extra_rom <> "" && !shadow_ok in
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []))
@@ -1268,7 +1273,7 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"zx128: the code must end below 0xC000 (bank 7, the second screen, is there)\"\n"
+  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
   else if zx () then pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n"
   else
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
@@ -1317,8 +1322,10 @@ let build (g : game) =
   let sym n = Option.value (List.assoc_opt n o.Zasm.symbols) ~default:0 in
   let report = Buffer.create 1024 in
   if zx () then
-    Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0xFDFD), RAM %d bytes from 0x5C00\n"
-      g.title !target (romend - 0x8000) (ram_end - 0x5C00)
+    (Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0x%04X), RAM %d bytes from 0x5C00\n"
+      g.title !target (romend - 0x8000) (if shadow then 0xC000 else 0xFDFD) (ram_end - 0x5C00);
+     if !target = "zx128" && g.extra_rom <> "" && not shadow then
+       Printf.bprintf report "  the code passes 0xC000: the rooms change as on the 48K, without the second screen\n")
   else
   Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"
     g.title (romend - 0x4000) g.rom_size (ram_end - 0xC000) 0xC000;

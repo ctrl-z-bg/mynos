@@ -2645,3 +2645,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   runtime routines in zx.asm; elsewhere an error. tests/zeta/games/ula.zt
   (zx48, zx128). Not built: shadow, draw_to, bank (the compiler's own on
   the 128K), cell; vdp, ay, bios.
+- **2026-11-29** — Zeta on zx128: a world game whose code passes 0xC000
+  (bank 7, the second screen, is there) is no longer an error: zt builds
+  it again without the second screen, its rooms change as on the 48K,
+  the code may go to 0xFDFD (`--report` says so).
+  tests/zeta/games/big128.zt: The Rooms with 12 KB of tables, code to
+  0xE96E, played.

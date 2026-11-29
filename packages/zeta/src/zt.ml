@@ -72,11 +72,20 @@ let game_decls src =
   !parsed
 
 let compile ?(target = "msx1") src =
-  try
+  let go () =
     Check.build_target := target; Gen.target := target;
     let decls = game_decls src in
     let game = Check.check (Lib.expand ~target decls) in
-    Gen.build game
+    Gen.build game in
+  try
+    Gen.shadow_ok := true;
+    (* a 128K's world whose code passes 0xC000: again, without the second
+       screen (the room change of the 48K) *)
+    (try go () with
+     | Gen.Error m when (let n = String.length Gen.shadow_full in
+                        let rec has i = i + n <= String.length m && (String.sub m i n = Gen.shadow_full || has (i + 1)) in
+                        has 0) ->
+       Gen.shadow_ok := false; go ())
   with
   | Syntax.Error (f, l, m) -> Printf.eprintf "%s:%d: %s\n" f l m; exit 1
   | Gen.Error m -> Printf.eprintf "%s: %s\n" src m; exit 1
