@@ -2583,3 +2583,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   zx128 from one source; on the 128K its song sounds (E4 330 Hz, C2 66 Hz
   measured in run_zx's WAV), 47 kT a frame of 70.9. A song on zx48
   without `music none on zx48` is now a build error.
+- **2026-11-30** — Zeta on the Spectrum, the room change (LIBRARY D12):
+  glyph pages (row k of every code on a page of its own, 0x7700) for the
+  cells drawn; zx48: the world's attributes black, the changed cells
+  drawn, the attributes back (~120 kT, two to three frames; no frame
+  shows a room half drawn); zx128: drawn on the hidden screen (bank 7
+  always at 0xC000, the routines' screen flipped by the marked
+  instructions), then shown at a frame's start (~150-265 kT, the old room
+  meanwhile). An ordinary frame of The Rooms: 48 → 42 kT (the erase
+  12.4 → 9.2).

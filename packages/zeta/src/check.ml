@@ -1751,11 +1751,10 @@ let world_rom (w : world_info) =
   (* the flags on a page of their own: ld h,zw_flags >> 8 / ld l,tile *)
   Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list w.w_flags);
   if String.length !build_target >= 2 && String.sub !build_target 0 2 = "zx" then begin
-    (* the Spectrum: the patterns' sources, a working copy (animations),
-       an attribute a tile *)
+    (* the Spectrum: the patterns (zw_tiles puts them in the glyph
+       pages), an attribute a tile *)
     let pats, attrs = zx_tiles w.w_tiles in
     Buffer.add_string b "zw_tile_src:\n"; db pats;
-    Printf.bprintf b "zw_tile_pat:\n    ds %d\n" (List.length pats);
     Buffer.add_string b "zw_tile_attr:\n"; db attrs
   end else begin
     Buffer.add_string b "zw_tile_pat:\n"; db w.w_tiles.ts_pat;

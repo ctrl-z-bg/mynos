@@ -63,6 +63,30 @@ let select machine features text =
     (String.split_on_char '\n' text);
   Buffer.contents out
 
+let scr_sites = ref 0
+
+(* an instruction's words: ";@scr K" after it, K a number *)
+let rec scr_offset = function
+  | ";@scr" :: k :: _ when k <> "" && String.for_all (fun c -> c >= '0' && c <= '9') k && k <> "" -> Some k
+  | w :: rest when w <> "" && w.[0] <> ';' -> scr_offset rest
+  | _ :: rest -> (match rest with [] -> None | _ -> scr_offset rest)
+  | [] -> None
+
+(* the marked instructions' bytes (;@scr) in the routines linked: their
+   full names (the label before them in the routine's scope) *)
+let scr_table routines =
+  List.concat_map (fun r ->
+      let scope = ref "" in
+      List.filter_map (fun ln ->
+          let t = String.trim ln in
+          let n = String.length t in
+          if n > 1 && t.[n - 1] = ':' && t.[0] <> '.' && t.[0] <> ';' then (scope := String.sub t 0 (n - 1); None)
+          else if n > 4 && String.sub t 0 3 = ".zs" && t.[n - 1] = ':' then begin
+            let name = String.sub t 0 (n - 1) in
+            let k = List.nth (String.split_on_char '_' name) 1 in
+            Some (Printf.sprintf "%s%s + %s" !scope name k)
+          end else None) (String.split_on_char '\n' r.text)) routines
+
 let library machine features =
   let dir = find_runtime () in
   (* the MSX: msxdsl's files and Zeta's; the Spectrum: the arithmetic,
@@ -106,6 +130,12 @@ let library machine features =
             (match ay_line ln with
              | Some x -> cur := Some (n, x :: l, (if List.mem "zx_ay" d then d else "zx_ay" :: d), r, p)
              | None -> cur := Some (n, ln :: l, d, r, p))
+          | _, Some (n, l, d, r, p) when scr_offset words <> None ->
+            (* an instruction with the screen's high byte (zx_flip): a
+               label on it, .zsN_K, K its byte's offset *)
+            let k = Option.get (scr_offset words) in
+            incr scr_sites;
+            cur := Some (n, ln :: Printf.sprintf ".zs%d_%s:" !scr_sites k :: l, d, r, p)
           | _, Some (n, l, d, r, p) -> cur := Some (n, ln :: l, d, r, p)
           | _, None -> ()) chunks;
       flush ()) files;
@@ -1030,8 +1060,12 @@ let build (g : game) =
   let code = Buffer.contents buf in
   Buffer.clear buf;
   (* the runtime *)
+  (* the 128K with a world: its rooms drawn on the screen not shown (bank 7
+     always at 0xC000), then shown (LIBRARY D12) *)
+  let shadow = !target = "zx128" && g.extra_rom <> "" in
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []))
+        ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
+         @ (if shadow then [ "SHADOW" ] else []))
     else library "MSX1" [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
@@ -1095,7 +1129,7 @@ let build (g : game) =
   let ram_end = !addr in
   let stack = if zx () then 0x5C00 else 0xF380 in
   if zx () then begin
-    if ram_end > 0x8000 then fail "the RAM is full: %d bytes from 0x5C00, 0x8000 at most (the code's)" (ram_end - 0x5C00)
+    if ram_end > 0x7700 then fail "the RAM is full: %d bytes from 0x5C00, 0x7700 at most (the glyph pages')" (ram_end - 0x5C00)
   end else
   if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X" (ram_end - ram_base) ram_base (stack - 256);
   let init_bytes = List.rev !init_bytes in
@@ -1112,6 +1146,7 @@ let build (g : game) =
        bytes 0xFD) to a jump at 0xFDFD: the ROM's IM1 handler would write
        its system variables, where the RAM is *)
     pr "\n    org 0x8000\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
+    if shadow then pr "    ld a,0x17\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    ld hl,0xFE00\n    ld de,0xFE01\n    ld bc,256\n    ld (hl),0xFD\n    ldir\n";
     pr "    ld a,0xC3\n    ld (0xFDFD),a\n    ld hl,rt_isr\n    ld (0xFDFE),hl\n    ld a,0xFE\n    ld i,a\n    im 2\n"
   end else
@@ -1126,6 +1161,7 @@ let build (g : game) =
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
   if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
   if g.uses_dl then pr "    call rt_dl_reset\n";
+  if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
   if hook && not (zx ()) then pr "    ld a,0xC3\n    ld (H_TIMI),a\n    ld hl,rt_isr\n    ld (H_TIMI+1),hl\n";
   pr "    ei\n    call p_main\nrt_exit:\n    halt\n    jr rt_exit\n\n";
   if zx () then begin
@@ -1188,6 +1224,8 @@ let build (g : game) =
   if g.extra_rom <> "" then pr "; ---- the world\n%s" g.extra_rom;
   pr "; ---- runtime\n";
   List.iter (fun r -> pr ";@@ %s\n%s\n" r.rname r.text) routines;
+  if List.exists (fun r -> r.rname = "zx_flip") routines then
+    pr "zx_scr_tab:\n%s    dw 0\n" (String.concat "" (List.map (fun e -> "    dw " ^ e ^ "\n") (scr_table routines)));
   if init_bytes <> [] then begin
     pr "ram_init_data:\n";
     let rec rows = function
@@ -1197,7 +1235,8 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if zx () then pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n"
+  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"zx128: the code must end below 0xC000 (bank 7, the second screen, is there)\"\n"
+  else if zx () then pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n"
   else
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
   let template = Buffer.contents out in

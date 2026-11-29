@@ -12,10 +12,15 @@
 ;@ram rv_attr3 3 0x070707
 ;@ram zx_map 768
 ;@ram zx_amap 768
+;@if SHADOW
+;@ram zx_hm5 768
+;@ram zx_hm7 768
+;@endif
 ; the cursor (column, row); the attribute text is written in, a third of
 ; the screen each (white on black: 7; ink … third N sets one, color all
 ; three); what each cell shows, its character or tile and its attribute
-; (a sprite's cells are drawn again from them)
+; (a sprite's cells are drawn again from them); with the shadow screen,
+; the codes each screen shows while hidden (zx_map + 1536, + 2304)
 rt_txt_vars:
 
 ;@@ rt_txt_at
@@ -49,14 +54,14 @@ zx_cell:
     ld l,a
     ld a,d
     and 0x18
-    or 0x40
+    or 0x40                 ;@scr 1
     ld h,a
     ld a,d
     rrca
     rrca
     rrca
     and 3
-    or 0x58
+    or 0x58                 ;@scr 1
     ld d,a
     ld e,l
     ret
@@ -89,7 +94,7 @@ zx_glyph:
     jr nc,.tile
 ;@endif
     ld a,d                  ; the third: (DE - 0x5800) >> 8
-    sub 0x58
+    sub 0x58                ;@scr 1
     push hl
     ld hl,rv_attr3
     add a,l
@@ -103,13 +108,8 @@ zx_glyph:
 ;@if TILES
 .tile:
     push hl
-    sub 128
-    ld l,a
-    ld h,0
-    ld a,c
-    ld bc,zw_tile_attr
-    add hl,bc
-    ld c,a
+    ld h,ZX_AT >> 8         ; its attribute: the page of the tiles' attributes
+    ld l,c
     ld b,(hl)
     pop hl
 ;@endif
@@ -117,7 +117,7 @@ zx_glyph:
     push hl
     push de
     ex de,hl
-    ld de,zx_map - 0x5800           ; the attribute's address - 0x5800: its place in the map
+    ld de,zx_map - 0x5800   ;@scr 2 the attribute's address - 0x5800: its place in the map
     add hl,de
     ld (hl),c
     ld de,768
@@ -129,63 +129,65 @@ zx_glyph:
     jp zx_draw
 
 ;@@ zx_draw
+;@deps zx_glinit
 ; A = a character or a tile, B = its attribute, HL = its cell's bitmap, DE
-; = its attribute's address: the cell drawn (not remembered)
+; = its attribute's address: the cell drawn (not remembered), from the
+; glyph pages; HL left on the cell's last line, DE changed
 zx_draw:
     ld c,a
     ld a,b
     ld (de),a
-    push hl
-    ld l,c
-    ld h,0
-    add hl,hl
-    add hl,hl
-    add hl,hl
-;@if TILES
-    ld a,c
-    cp 128
-    jr nc,.tile
-;@endif
-    ld de,0x3C00
-    jr .src
-;@if TILES
-.tile:
-    ld de,zw_tile_pat - 128 * 8
-;@endif
-.src:
-    add hl,de
-    ex de,hl
-    pop hl
-    ld a,(de)               ; 8 rows, unrolled
+    ld e,c
+    ld d,ZX_GL >> 8
+    ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
+    ret
+
+;@@ zx_glinit
+; the glyph pages (ZX_GL: row k of code c at ZX_GL + 256 k + c, so that a
+; cell is drawn without an address computed): the ROM's characters 32-127
+; (the tiles' from 128: zw_tiles). At the boot.
+zx_glinit:
+    ld hl,ROMFONT + 32 * 8
+    ld e,32
+.c: ld d,ZX_GL >> 8
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    inc e
+    bit 7,e
+    jr z,.c
     ret
 
 ;@@ zx_restore
@@ -203,7 +205,7 @@ zx_restore:
     push hl
     ld h,d
     ld l,e
-    ld bc,zx_map - 0x5800
+    ld bc,zx_map - 0x5800   ;@scr 2
     add hl,bc
     ld c,(hl)
     ld b,0
@@ -304,14 +306,14 @@ rt_txt_num:
 ; the screen cleared: the bitmap to 0, every attribute rv_attr (and so the
 ; maps: spaces in it); the cursor home
 rt_txt_clear:
-    ld hl,0x4000
-    ld de,0x4001
+    ld hl,0x4000            ;@scr 2
+    ld de,0x4001            ;@scr 2
     ld bc,6143
     ld (hl),0
     ldir
     ld a,(rv_attr)
-    ld hl,0x5800
-    ld de,0x5801
+    ld hl,0x5800            ;@scr 2
+    ld de,0x5801            ;@scr 2
     ld bc,767
     ld (hl),a
     ldir
@@ -672,13 +674,12 @@ rt_dl_mux:
     ret
 
 ;@@ zx_erase
-;@deps zx_cell rt_txt_vars
+;@deps zx_cell rt_txt_vars zx_glinit
 ;@ram ze_r 1
 ;@ram ze_r1 1
 ;@ram ze_c 1
 ;@ram ze_n 1
 ;@ram ze_k 1
-;@ram ze_map 2
 ; D = y, E = x of a sprite gone: the cells it covered drawn again from the
 ; maps, a row of cells at a time (their addresses advanced, not computed)
 zx_erase:
@@ -731,79 +732,61 @@ zx_erase:
     push hl
     ld h,d
     ld l,e
-    ld bc,zx_map - 0x5800
+    ld bc,zx_map - 0x5800   ;@scr 2
     add hl,bc
-    ld (ze_map),hl
+    ld b,h
+    ld c,l                  ; BC = its place in the map
     pop hl
     ld a,(ze_n)
     ld (ze_k),a
 .cell:
-    push hl
-    push de
-    ld bc,(ze_map)
-    ld a,(bc)               ; the code
-    push af
-    ld hl,768
-    add hl,bc
-    ld a,(hl)               ; the attribute
+    inc b                   ; the attribute map: 768 on
+    inc b
+    inc b
+    ld a,(bc)
     ld (de),a
+    dec b
+    dec b
+    dec b
+    ld a,(bc)               ; the code: its glyph's rows
     inc bc
-    ld (ze_map),bc
-    pop af
-    ld l,a                  ; its glyph: the ROM's font, or a tile's pattern
-    ld h,0
-    add hl,hl
-    add hl,hl
-    add hl,hl
-;@if TILES
-    cp 128
-    jr nc,.tile
-;@endif
-    ld bc,0x3C00
-    jr .src
-;@if TILES
-.tile:
-    ld bc,zw_tile_pat - 128 * 8
-;@endif
-.src:
-    add hl,bc
-    ex de,hl                ; DE = the glyph
-    pop bc                  ; the attribute's address, kept
-    pop hl                  ; the bitmap
-    push hl
-    push bc
+    push de
+    ld e,a
+    ld d,ZX_GL >> 8
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
-    inc de
+    inc d
     inc h
     ld a,(de)
     ld (hl),a
     pop de
-    pop hl
+    ld a,h
+    sub 7
+    ld h,a
     inc l                   ; the next cell along the row
     inc e
     ld a,(ze_k)
@@ -875,7 +858,7 @@ zx_spr:
     rrca
     rrca
     or h
-    or 0x40
+    or 0x40                 ;@scr 1
     ld h,a
     ld a,c
     and 0x38
@@ -1021,7 +1004,7 @@ zx_clash:
     or e
     ld l,a
     ld a,h
-    or 0x58
+    or 0x58                 ;@scr 1
     ld h,a
     push bc
     push de
@@ -1049,15 +1032,29 @@ zx_clash:
     ret
 
 ; ---- the world on the Spectrum: the room's cells drawn in the bitmap
-; (zw_tile_pat, zw_tile_attr), remembered in the maps
+; (the glyph pages, the attribute page), remembered in the maps
 
 ;@@ zw_tiles
-; the tiles' patterns, a working copy of their sources (an animation
-; changes the copy)
+;@deps zx_glinit
+; the tiles' patterns into the glyph pages (codes 128 up), their
+; attributes into their page (an animation changes the pages)
 zw_tiles:
     ld hl,zw_tile_src
-    ld de,zw_tile_pat
-    ld bc,ZW_NT * 8
+    ld e,128
+    ld c,ZW_NT
+.t: ld d,ZX_GL >> 8
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    inc e
+    dec c
+    jr nz,.t
+    ld hl,zw_tile_attr
+    ld de,ZX_AT + 128
+    ld bc,ZW_NT
     ldir
     ret
 
@@ -1069,38 +1066,328 @@ zw_show:
     ld (zw_pending),a
     ret
 
+;@@ zw_rows
+;@deps zx_cell zx_glinit rt_txt_vars
+; the room's rows from its buffer: the maps, the bitmap, the attributes
+; (on the screen with the shadow screen; else in a scratch row, the
+; attribute page's first 32 bytes, zw_present putting them after), a
+; row of cells at a time, its pointers advanced (~315 T a cell; on the
+; 48K a cell whose tile does not change ~70)
+zw_rows:
+    ld bc,zw_room
+    exx
+    ld hl,zx_map + ZW_TOP8 * 4
+    exx
+    ld d,ZW_TOP8 / 8
+.row:
+    push de
+    ld e,0
+    call zx_cell            ; HL bitmap, DE attribute
+;@if SHADOW
+    push de
+    exx
+    pop de
+    exx
+;@else
+    exx
+    ld de,ZX_AT
+    exx
+;@endif
+.cell:
+    ld a,(bc)               ; the tile
+    inc bc
+    ld e,a
+    exx
+;@if SHADOW
+    ld c,a                  ; the same tile as the hidden screen shows: its cell as it is
+    ld b,h
+    ld a,h
+.zh: add a,9                ; the hidden screen's map: 6 pages on (screen 5's) or 9 (7's)
+    ld h,a
+    ld a,c
+    cp (hl)
+    ld h,b
+    jr z,.same
+;@else
+    cp (hl)                 ; the 48K: the same tile as the old room's, its cell as it is
+    jr z,.same              ; (a sprite's trace there goes at the next erase)
+;@endif
+    ld (hl),a               ; the map
+    ld c,a
+    ld b,ZX_AT >> 8
+    ld a,(bc)               ; its attribute
+    ld (de),a
+    inc e
+    inc h
+    inc h
+    inc h
+    ld (hl),a               ; the attribute map
+    dec h
+    dec h
+    dec h
+    inc hl
+    exx
+    ld d,ZX_GL >> 8
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    ld a,h
+    sub 7
+    ld h,a
+    inc l
+    ld a,l
+    and 31
+    jp nz,.cell
+    pop de
+    inc d
+    ld a,d
+    cp (ZW_TOP8 + ZW_H8) / 8
+    jp nz,.row
+    ret
+.same:
+;@if SHADOW
+    ld (hl),a               ; the map and the attribute map still (the old room's)
+    ld c,a
+    ld b,ZX_AT >> 8
+    ld a,(bc)
+    inc h
+    inc h
+    inc h
+    ld (hl),a
+    dec h
+    dec h
+    dec h
+;@endif
+    inc hl
+    inc e
+    exx
+    inc l
+    ld a,l
+    and 31
+    jp nz,.cell
+    pop de
+    inc d
+    ld a,d
+    cp (ZW_TOP8 + ZW_H8) / 8
+    jp nz,.row
+    ret
+
 ;@@ zw_present
-;@deps zw_show zx_cell zx_glyph
-; the pending room drawn, cell by cell (about 250 T a cell)
+;@deps zw_show zw_rows
+;@if SHADOW
+;@deps zx_flip zx_redraw zx_unsprite
+;@endif
+; the pending room drawn (LIBRARY D12). The 48K: the world's attributes
+; black, the room drawn, the attributes back: no frame shows a room half
+; drawn. The 128K: the whole screen drawn on the hidden one (bank 7 or 5),
+; shown at the next frame's start
 zw_present:
     ld a,(zw_pending)
     or a
     ret z
     xor a
     ld (zw_pending),a
-    ld hl,zw_room
-    ld d,ZW_TOP8 / 8
-    ld e,0
-.l: ld a,(hl)
-    push hl
-    push de
-    ld b,a
-    call zx_cell
-    ld a,b
-    call zx_glyph
-    pop de
-    pop hl
-    inc hl
-    inc e
-    ld a,e
-    cp 32
-    jr nz,.l
-    ld e,0
-    inc d
-    ld a,d
-    cp (ZW_TOP8 + ZW_H8) / 8
-    jr nz,.l
+;@if SHADOW
+    call zx_unsprite        ; the shown screen as its maps say: its codes kept
+    ld a,(rv_shadow)
+    or a
+    ld hl,zx_map + ZW_TOP8 * 4
+    ld de,zx_hm5 + ZW_TOP8 * 4
+    ld a,9                  ; screen 5 shown: 7 drawn, its map 9 pages on
+    jr z,.s5
+    ld de,zx_hm7 + ZW_TOP8 * 4
+    ld a,6
+.s5:
+    ld (zw_rows.zh + 1),a
+    ld bc,ZW_SIZE
+    ldir
+    call zx_flip            ; the routines draw on the hidden screen
+    ld d,0
+    ld c,ZW_TOP8 / 8
+    call zx_redraw          ; the rows above the world, from the maps
+    call zw_rows
+    ld d,(ZW_TOP8 + ZW_H8) / 8
+    ld a,24
+    sub d
+    ld c,a
+    call zx_redraw          ; the rows below
+    halt
+    ld a,(rv_shadow)
+    xor 8
+    ld (rv_shadow),a
+    or 0x17                 ; bank 7 at 0xC000, the 48 BASIC's ROM, the screen
+    ld bc,0x7FFD
+    out (c),a
+;@else
+    ld hl,ATTRS + ZW_TOP8 * 4       ;@scr 2
+    ld de,ATTRS + ZW_TOP8 * 4 + 1   ;@scr 2
+    ld bc,ZW_SIZE - 1
+    ld (hl),0
+    ldir
+    call zw_rows
+    ld hl,zx_amap + ZW_TOP8 * 4
+    ld de,ATTRS + ZW_TOP8 * 4       ;@scr 2
+    ld bc,ZW_SIZE
+    ldir
+;@endif
     ret
+
+;@@ zx_redraw
+;@deps zx_cell zx_glinit rt_txt_vars
+; C rows from row D drawn again from the maps (C = 0: none)
+zx_redraw:
+    ld a,c
+    or a
+    ret z
+.row:
+    push bc
+    push de
+    ld e,0
+    call zx_cell
+    push hl
+    ld h,d
+    ld l,e
+    ld bc,zx_map - 0x5800   ;@scr 2
+    add hl,bc
+    ld b,h
+    ld c,l
+    pop hl
+.cell:
+    inc b
+    inc b
+    inc b
+    ld a,(bc)
+    ld (de),a
+    dec b
+    dec b
+    dec b
+    ld a,(bc)
+    inc bc
+    push de
+    ld e,a
+    ld d,ZX_GL >> 8
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ld a,(de)
+    ld (hl),a
+    pop de
+    ld a,h
+    sub 7
+    ld h,a
+    inc e
+    inc l
+    ld a,l
+    and 31
+    jp nz,.cell
+    pop de
+    pop bc
+    inc d
+    dec c
+    jp nz,.row
+    ret
+
+;@@ zx_unsprite
+;@deps rt_dl_vars zx_erase
+;@ram zs_drawn 1
+; the sprites drawn at the last flush (the front list) erased: the screen
+; shown as its maps say (the next flush erases them again, harmlessly)
+zx_unsprite:
+    ld a,(zs_drawn)
+    rrca
+    rrca
+    and 63
+    ret z
+    ld b,a
+    ld hl,(rv_dl_front)
+.er:
+    push bc
+    push hl
+    ld a,(hl)
+    inc a
+    ld d,a
+    inc hl
+    ld e,(hl)
+    call zx_erase
+    pop hl
+    pop bc
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    djnz .er
+    ret
+
+;@@ zx_flip
+;@ram rv_shadow 1
+; the screen the routines draw on, 5 or 7: every instruction marked ;@scr
+; in them (their addresses in zx_scr_tab, made by the compiler) has the
+; screen's high byte, its bit 7 flipped (0x40/0xC0, 0x58/0xD8)
+zx_flip:
+    ld hl,zx_scr_tab
+.l: ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld a,d
+    or e
+    ret z
+    ld a,(de)
+    xor 0x80
+    ld (de),a
+    jr .l
 
 ;@@ zw_set_cell
 ;@deps zx_cell zx_glyph
@@ -1130,7 +1417,7 @@ zw_set_cell:
 ;@@ zw_anim
 ;@deps zx_cell zx_glyph
 ; A = a tile of the sheet (a frame), HL = the animated tile's code * 8:
-; the frame's pattern into the animated tile's working copy, and the
+; the frame's pattern into the animated tile's glyph rows, and the
 ; room's cells of that tile drawn again
 zw_anim:
     ld b,l
@@ -1142,18 +1429,21 @@ zw_anim:
     srl c
     rr b                    ; B = the animated tile's code
     push bc
-    ld de,zw_tile_pat - 1024
-    add hl,de
-    ex de,hl                ; DE = its working pattern
     ld l,a
     ld h,0
     add hl,hl
     add hl,hl
     add hl,hl
-    ld bc,zw_tile_src
-    add hl,bc
-    ld bc,8
-    ldir
+    ld de,zw_tile_src
+    add hl,de               ; HL = the frame's pattern
+    ld e,b
+    ld d,ZX_GL >> 8         ; into the animated tile's rows of the glyph pages
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
     pop bc
     ld hl,zw_room
     ld d,ZW_TOP8 / 8

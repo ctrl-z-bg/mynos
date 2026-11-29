@@ -1022,3 +1022,44 @@ both kinds on a 128K, each with its update in the frame interrupt.
 **Lesson.** On the Spectrum `out (n),a` is not an 8-bit port write: any
 code brought from the MSX that uses it must be looked at, not only
 assembled.
+
+## 2026-11-30 — The room change on the Spectrum: glyph pages, a flipped screen
+
+**Goal.** LIBRARY D12: no frame shows a room half drawn; the 48K behind
+black attributes, the 128K on its second screen.
+
+**Measure first.** A cell through zx_cell, zx_glyph, zx_draw cost ~300
+T, ~170 of them the 8 bytes themselves: the glyph's address (code × 8,
+two fonts), pushes, the map's pointer in memory. 736 cells: ~230 kT.
+
+**Glyph pages.** Row k of every code on a page of its own (0x7700 +
+256 k + code; the ROM's characters copied at the boot, the tiles by
+zw_tiles, an animation writes its 8 rows): `ld e,code; ld d,page`, then
+`ld a,(de); ld (hl),a; inc d; inc h` eight times. A page of attributes
+for the tiles beside (0x7F00). The erase uses them too: 12.4 → 9.2 kT a
+frame in The Rooms.
+
+**zx48.** The world's attributes go black at the frame's start (ahead
+of the beam), the room's cells are drawn into the maps and the bitmap,
+the attributes come back from the map. A cell whose tile is the old
+room's is not drawn (~70 T instead of ~315): a sprite's trace on it goes
+at the next flush's erase. The Rooms: ~85-90 kT of cells, two to three
+frames in all.
+
+**zx128.** Bank 7 stays at 0xC000 (the code must end below it: an ASSERT;
+the IM2 table written after the paging, so it is in bank 7). The
+routines that compute a screen address have the screen's high byte in
+an instruction (`or 0x40`, `ld bc,zx_map - 0x5800`...), marked `;@scr K`
+(K the byte's offset); the compiler puts a local label on each and a
+table of their addresses (zx_scr_tab) after the runtime; zx_flip turns
+bit 7 of each (0x40/0xC0, 0x58/0xD8): no cost in the drawing. The room
+change: the sprites erased from the shown screen, its world codes saved,
+the routines flipped to the hidden one, the rows above and below drawn
+from the maps, the room's cells that differ from what that screen shows
+drawn, then at the next interrupt the swap (port 0x7FFD bit 3). The old
+room stays on screen, still, for three to four frames (~150 kT; 265 the
+first time, when screen 7 has shown nothing).
+
+**Lesson.** The SPEC's estimates (D12: ~16 kT and "two frames") were
+not measured; the floor here is 168 T for a cell's 8 bytes, and what
+saves time is not drawing what is already there.
