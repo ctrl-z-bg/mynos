@@ -115,9 +115,16 @@ type t = {
   mutable grid_columns : cv list;
   mutable grid_rows : cv list;
   mutable grid_areas : string list list;
-  mutable grid_area : cv list;
-  mutable grid_column : cv list;
-  mutable grid_row : cv list;
+  mutable grid_row_start : cv list;    (* each a grid line: [] or auto, <integer> <ident>?, span ..., <ident> *)
+  mutable grid_row_end : cv list;
+  mutable grid_col_start : cv list;
+  mutable grid_col_end : cv list;
+  mutable grid_auto_rows : cv list;    (* the implicit grid's track sizes *)
+  mutable grid_auto_columns : cv list;
+  mutable grid_flow_column : bool;     (* grid-auto-flow: column (else row) *)
+  mutable grid_dense : bool;           (* ... dense *)
+  mutable justify_items : string;
+  mutable justify_self : string;
   (* tables *)
   mutable border_spacing : float;
   mutable border_collapse : bool;
@@ -154,7 +161,9 @@ let initial () = {
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
   basis_content = false; wrap_reverse = false; align_content = "normal"; scope = 0;
   row_gap = Len (0., 0.); column_gap = Len (0., 0.);
-  grid_columns = []; grid_rows = []; grid_areas = []; grid_area = []; grid_column = []; grid_row = [];
+  grid_columns = []; grid_rows = []; grid_areas = []; grid_row_start = []; grid_row_end = []; grid_col_start = []; grid_col_end = [];
+  grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
+  justify_items = "normal"; justify_self = "auto";
   border_spacing = 0.; border_collapse = false; masked = false; transparent = false;
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); shift = None;
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
@@ -466,6 +475,55 @@ let parts v =
     | Tok Whitespace :: r -> go (if cur = [] then acc else List.rev cur :: acc) [] r
     | c :: r -> go acc (c :: cur) r in
   go [] [] v
+
+(* ---- grid values ---- *)
+let trim v =
+  let rec drop = function Tok Whitespace :: r -> drop r | l -> l in
+  List.rev (drop (List.rev (drop v)))
+(* a value's parts between top-level slashes *)
+let slashes v =
+  let rec go acc cur = function
+    | [] -> List.rev (List.rev cur :: acc)
+    | Tok (Delim "/") :: r -> go (List.rev cur :: acc) [] r
+    | c :: r -> go acc (c :: cur) r in
+  List.map trim (go [] [] v)
+(* none: no tracks *)
+let none_empty v = match ident v with Some "none" -> [] | _ -> trim v
+(* a grid line that is a name alone (grid-row's end then the same name) *)
+let line_name p = match List.filter (fun c -> c <> Tok Whitespace) p with
+  | [ Tok (Ident i) ] -> not (List.mem (String.lowercase_ascii i) [ "auto"; "span" ])
+  | _ -> false
+let areas_of v = List.filter_map (function
+    | Tok (String row) -> Some (List.filter (fun x -> x <> "") (String.split_on_char ' ' row))
+    | _ -> None) v
+(* grid-template: none, rows / columns, or areas' strings each with its
+   row's size (auto if none) and names, / columns *)
+let grid_template s v =
+  match ident v with
+  | Some "none" -> s.grid_rows <- []; s.grid_columns <- []; s.grid_areas <- []
+  | _ ->
+    let ps = slashes v in
+    let a = Option.value (List.nth_opt ps 0) ~default:[] and b = Option.value (List.nth_opt ps 1) ~default:[] in
+    if List.exists (function Tok (String _) -> true | _ -> false) a then begin
+      s.grid_areas <- areas_of a;
+      (* the rows: each string's size, else auto; the names kept *)
+      let rec rows acc = function
+        | [] -> List.rev acc
+        | Tok (String _) :: r ->
+          let rec size = function
+            | Tok Whitespace :: r -> size r
+            | (Tok (Dimension _ | Percentage _ | Number _ | Ident _) | Func _) as t :: r -> Some (t, r)
+            | _ -> None in
+          (match size r with
+           | Some (t, r') -> rows (t :: Tok Whitespace :: acc) r'
+           | None -> rows (Tok (Ident "auto") :: Tok Whitespace :: acc) r)
+        | (Css.Block ('[', _) as blk) :: r -> rows (Tok Whitespace :: blk :: acc) r
+        | _ :: r -> rows acc r in
+      s.grid_rows <- trim (rows [] a);
+      s.grid_columns <- none_empty b
+    end else begin
+      s.grid_areas <- []; s.grid_rows <- none_empty a; s.grid_columns <- none_empty b
+    end
 
 (* 1 to 4 values for top, right, bottom, left *)
 let four = function
@@ -947,7 +1005,23 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "align-self" ->
     (match List.rev (idents v) with i :: _ -> s.align_self <- i | [] -> ())
   | "place-items" ->
-    (match idents v with i :: _ -> s.align_items <- i | [] -> ())
+    (match List.map idents (parts v) with
+     | [ a ] -> (match List.rev a with i :: _ -> s.align_items <- i; s.justify_items <- i | [] -> ())
+     | a :: j :: _ ->
+       (match List.rev a with i :: _ -> s.align_items <- i | [] -> ());
+       (match List.rev j with i :: _ -> s.justify_items <- i | [] -> ())
+     | [] -> ())
+  | "place-self" ->
+    (match List.map idents (parts v) with
+     | [ a ] -> (match List.rev a with i :: _ -> s.align_self <- i; s.justify_self <- i | [] -> ())
+     | a :: j :: _ ->
+       (match List.rev a with i :: _ -> s.align_self <- i | [] -> ());
+       (match List.rev j with i :: _ -> s.justify_self <- i | [] -> ())
+     | [] -> ())
+  | "justify-items" ->
+    (match List.rev (idents v) with i :: _ -> s.justify_items <- (if i = "legacy" then "normal" else i) | [] -> ())
+  | "justify-self" ->
+    (match List.rev (idents v) with i :: _ -> s.justify_self <- i | [] -> ())
   | "place-content" ->
     (match idents v with
      | [ a ] -> s.justify <- a; s.align_content <- a | [ a; j ] -> s.align_content <- a; s.justify <- j | _ -> ())
@@ -986,18 +1060,48 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | _ -> ())
   | "row-gap" | "grid-row-gap" -> len (fun l -> s.row_gap <- l)
   | "column-gap" | "grid-column-gap" -> len (fun l -> s.column_gap <- l)
-  | "grid-template-columns" -> s.grid_columns <- v
-  | "grid-template-rows" -> s.grid_rows <- v
-  | "grid-template-areas" ->
-    s.grid_areas <- List.filter_map (function
-        | Tok (String row) -> Some (List.filter (fun x -> x <> "") (String.split_on_char ' ' row))
-        | _ -> None) v
-  | "grid-template" -> ()
-  | "grid-area" -> s.grid_area <- v
-  | "grid-column" -> s.grid_column <- v
-  | "grid-row" -> s.grid_row <- v
-  | "grid-column-start" -> s.grid_column <- v
-  | "grid-row-start" -> s.grid_row <- v
+  | "grid-template-columns" -> s.grid_columns <- none_empty v
+  | "grid-template-rows" -> s.grid_rows <- none_empty v
+  | "grid-template-areas" -> s.grid_areas <- areas_of v
+  | "grid-template" -> grid_template s v
+  | "grid" ->
+    (* the explicit grid's (grid-template's), or an implicit one's flow *)
+    let flowed p = List.exists (function Tok (Ident i) -> String.lowercase_ascii i = "auto-flow" | _ -> false) p in
+    let rest p = trim (List.filter (function Tok (Ident i) -> not (List.mem (String.lowercase_ascii i) [ "auto-flow"; "dense" ]) | _ -> true) p) in
+    let dense p = List.mem "dense" (idents p) in
+    s.grid_auto_rows <- []; s.grid_auto_columns <- []; s.grid_flow_column <- false; s.grid_dense <- false;
+    (match slashes v with
+     | [ a; b ] when flowed a ->
+       s.grid_dense <- dense a; s.grid_auto_rows <- rest a; s.grid_columns <- none_empty b; s.grid_rows <- []; s.grid_areas <- []
+     | [ a; b ] when flowed b ->
+       s.grid_flow_column <- true; s.grid_dense <- dense b; s.grid_auto_columns <- rest b;
+       s.grid_rows <- none_empty a; s.grid_columns <- []; s.grid_areas <- []
+     | _ -> grid_template s v)
+  | "grid-auto-flow" ->
+    let i = idents v in
+    s.grid_flow_column <- List.mem "column" i; s.grid_dense <- List.mem "dense" i
+  | "grid-auto-rows" -> s.grid_auto_rows <- v
+  | "grid-auto-columns" -> s.grid_auto_columns <- v
+  | "grid-area" ->
+    (* row-start / column-start / row-end / column-end: an omitted one is
+       its counterpart's name, if that is a name; else auto *)
+    let ps = slashes v in
+    let nth i = List.nth_opt ps i in
+    let or_name o other = match o with Some p -> p | None -> if line_name other then other else [] in
+    let a = Option.value (nth 0) ~default:[] in
+    let b = or_name (nth 1) a in
+    s.grid_row_start <- a; s.grid_col_start <- b;
+    s.grid_row_end <- or_name (nth 2) a; s.grid_col_end <- or_name (nth 3) b
+  | "grid-column" | "grid-row" ->
+    let ps = slashes v in
+    let a = Option.value (List.nth_opt ps 0) ~default:[] in
+    let b = match List.nth_opt ps 1 with Some p -> p | None -> if line_name a then a else [] in
+    if name = "grid-row" then (s.grid_row_start <- a; s.grid_row_end <- b)
+    else (s.grid_col_start <- a; s.grid_col_end <- b)
+  | "grid-column-start" -> s.grid_col_start <- trim v
+  | "grid-column-end" -> s.grid_col_end <- trim v
+  | "grid-row-start" -> s.grid_row_start <- trim v
+  | "grid-row-end" -> s.grid_row_end <- trim v
   | "content" -> s.content <- Some v
   | "caption-side" -> Option.iter (fun c -> s.caption_bottom <- c = "bottom") (ident v)
   | "opacity" ->
@@ -1070,7 +1174,7 @@ let applied = [
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
   "min-height"; "min-inline-size"; "min-width"; "opacity"; "order"; "overflow"; "overflow-x"; "overflow-y";
   "padding"; "padding-block"; "padding-block-end"; "padding-block-start"; "padding-bottom"; "padding-inline";
-  "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content";
+  "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content"; "place-self"; "justify-items"; "justify-self"; "grid"; "grid-template"; "grid-template-columns"; "grid-template-rows"; "grid-template-areas"; "grid-auto-flow"; "grid-auto-rows"; "grid-auto-columns"; "grid-area"; "grid-row"; "grid-column"; "grid-row-start"; "grid-row-end"; "grid-column-start"; "grid-column-end"; "grid-gap"; "grid-row-gap"; "grid-column-gap";
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
   "translate"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]

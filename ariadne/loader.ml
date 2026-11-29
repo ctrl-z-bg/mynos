@@ -158,7 +158,123 @@ let script_set_cookie url header = store_cookie url header
 (* a page's answer: read up to this, shown as far as it came *)
 let page_limit = 64 * 1024 * 1024
 
-let load ?post url =
+(* ---- downloads (the HTML Standard's: a hyperlink's download attribute;
+   an answer to show as a download: Content-Disposition's attachment, a
+   type Ariadne does not show), saved in /disk/Downloads as they come ---- *)
+type download = {
+  d_url : string;
+  d_name : string;                       (* the file's name *)
+  d_path : string;
+  mutable d_got : int;
+  d_total : int option;                  (* Content-Length's *)
+  mutable d_done : bool;
+  mutable d_error : string option;
+  d_started : float;
+  mutable d_ended : float;
+}
+let downloads : download list ref = ref []          (* the latest first (downloads_lock) *)
+let downloads_lock = Mutex.create ()
+let downloads_dir = "/disk/Downloads"
+exception Downloaded of download
+
+(* Content-Disposition: its type, and its filename (filename*'s first) *)
+let disposition v =
+  let parts = List.map String.trim (String.split_on_char ';' v) in
+  let kind = match parts with k :: _ -> String.lowercase_ascii k | [] -> "" in
+  let param name = List.find_map (fun p ->
+      match String.index_opt p '=' with
+      | Some i when String.lowercase_ascii (String.trim (String.sub p 0 i)) = name ->
+        let v = String.trim (String.sub p (i + 1) (String.length p - i - 1)) in
+        let v = if String.length v >= 2 && v.[0] = '"' && v.[String.length v - 1] = '"' then String.sub v 1 (String.length v - 2) else v in
+        Some v
+      | _ -> None) parts in
+  let star = match param "filename*" with
+    | Some v ->
+      (* charset'lang'percent-encoded *)
+      (match String.split_on_char '\'' v with
+       | [ _; _; enc ] -> Some (percent_decode enc)
+       | _ -> None)
+    | None -> None in
+  (kind, match star with Some n -> Some n | None -> param "filename")
+
+(* a file name from a suggestion: no folders, no characters FAT refuses *)
+let safe_name n =
+  let n = match String.rindex_opt n '/' with Some i -> String.sub n (i + 1) (String.length n - i - 1) | None -> n in
+  let n = match String.rindex_opt n '\\' with Some i -> String.sub n (i + 1) (String.length n - i - 1) | None -> n in
+  let n = String.map (fun c -> if Char.code c < 32 || String.contains ":*?\"<>|" c then '_' else c) n in
+  let n = String.trim n in
+  let n = if String.length n > 0 && n.[0] = '.' then "_" ^ n else n in
+  let n = if String.length n > 180 then String.sub n 0 180 else n in
+  if n = "" then "download" else n
+
+let name_for ~url ~suggested ~cd =
+  match suggested, cd with
+  | Some s, _ when String.trim s <> "" -> safe_name s
+  | _, Some f when String.trim f <> "" -> safe_name f
+  | _ ->
+    let path, _ = Url.strip_fragment url in
+    let path = match String.index_opt path '?' with Some i -> String.sub path 0 i | None -> path in
+    let last = match String.rindex_opt path '/' with Some i -> String.sub path (i + 1) (String.length path - i - 1) | None -> "" in
+    safe_name (percent_decode last)
+
+(* a path in the downloads folder, not taken: name (1).ext ... *)
+let free_path name =
+  (try if not (Sys.file_exists downloads_dir) then Sys.mkdir downloads_dir 0o755 with Sys_error _ -> ());
+  let base, ext = match String.rindex_opt name '.' with
+    | Some i when i > 0 -> (String.sub name 0 i, String.sub name i (String.length name - i))
+    | _ -> (name, "") in
+  let rec go k =
+    let p = Filename.concat downloads_dir (if k = 0 then name else Printf.sprintf "%s (%d)%s" base k ext) in
+    if Sys.file_exists p && k < 1000 then go (k + 1) else p in
+  go 0
+
+let begin_download ~url ~name ~total =
+  let path = free_path name in
+  let d = { d_url = url; d_name = Filename.basename path; d_path = path; d_got = 0; d_total = total; d_done = false;
+            d_error = None; d_started = Unix.gettimeofday (); d_ended = 0. } in
+  Mutex.protect downloads_lock (fun () -> downloads := d :: !downloads);
+  d
+
+let end_download d ?error () =
+  Mutex.protect downloads_lock (fun () -> d.d_done <- true; d.d_error <- error; d.d_ended <- Unix.gettimeofday ())
+
+(* bytes in hand (a blob's, a data: URL's) saved as a download *)
+let save_download ~url ~name data =
+  let d = begin_download ~url ~name ~total:(Some (String.length data)) in
+  (match Out_channel.with_open_bin d.d_path (fun oc -> Out_channel.output_string oc data) with
+   | () -> Mutex.protect downloads_lock (fun () -> d.d_got <- String.length data); end_download d ()
+   | exception Sys_error m -> end_download d ~error:m ());
+  d
+
+(* types Ariadne shows as pages (else: a download) *)
+let shown_type ct =
+  let ct = String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' ct))) in
+  ct = "" || String.starts_with ~prefix:"text/" ct || ct = "application/xhtml+xml" || ct = "application/xml"
+  || String.ends_with ~suffix:"+xml" ct || String.ends_with ~suffix:"/xml" ct
+  || ct = "application/json" || ct = "application/javascript" || ct = "application/x-javascript"
+  || (String.starts_with ~prefix:"image/" ct)
+
+(* the writer for an answer that is a download (None: shown); [forced]: a
+   download attribute's (its suggested name) *)
+let download_stream ~url ~forced ~(on_download : download -> unit) (cell : (download * out_channel) option ref) st hs =
+  let h n = List.assoc_opt n hs in
+  let kind, cd_name = match h "content-disposition" with Some v -> disposition v | None -> ("", None) in
+  let ct = Option.value (h "content-type") ~default:"" in
+  if st / 100 = 2 && (forced <> None || kind = "attachment" || not (shown_type ct)) then begin
+    let suggested = match forced with Some (Some s) -> Some s | _ -> None in
+    let total = Option.bind (h "content-length") (fun v -> int_of_string_opt (String.trim v)) in
+    let d = begin_download ~url ~name:(name_for ~url ~suggested ~cd:cd_name) ~total in
+    match open_out_bin d.d_path with
+    | oc ->
+      cell := Some (d, oc);
+      on_download d;
+      Some (fun data ->
+          output_string oc data;
+          Mutex.protect downloads_lock (fun () -> d.d_got <- d.d_got + String.length data))
+    | exception Sys_error m -> end_download d ~error:m (); on_download d; None
+  end else None
+
+let load ?post ?download ?(on_download = ignore) url =
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
     let url, _ = Url.strip_fragment url in
@@ -194,10 +310,20 @@ let load ?post url =
       (* the cookies an answer sets: kept, a redirect's too *)
       let keep_cookies (r : Http.response) =
         List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.headers in
+      let cell = ref None in
+      let stream = download_stream ~url ~forced:download ~on_download cell in
+      let finish () = match !cell with
+        | Some (d, oc) -> cell := None; close_out_noerr oc; Some d
+        | None -> None in
       (match (match post with
            | Some (ctype, body) ->
-             Http.request ~meth:"POST" ~timeout:20000 ~max_body:page_limit ~headers:(("Content-Type", ctype) :: headers) ~body url
-           | None -> Http.request ~timeout:20000 ~max_body:page_limit ~headers url) with
+             Http.request ~meth:"POST" ~timeout:20000 ~max_body:page_limit ~stream ~headers:(("Content-Type", ctype) :: headers) ~body url
+           | None -> Http.request ~timeout:20000 ~max_body:page_limit ~stream ~headers url) with
+       | r when (match finish () with
+           | Some d ->
+             end_download d ?error:(if r.Http.truncated then Some "the connection ended early" else None) ();
+             keep_cookies r; raise (Downloaded d)
+           | None -> false) -> assert false
        | r when r.Http.status >= 300 && r.status < 400 && redirects < 8
                 && Http.header "location" r <> None ->
          keep_cookies r;
@@ -207,8 +333,13 @@ let load ?post url =
          { url; status = Printf.sprintf "%d %s" r.status r.reason;
            content_type = Option.value (Http.header "content-type" r) ~default:"";
            body = r.body }
-       | exception Http.Error m -> html ~status:m url (message "Not reached" (url ^ ": " ^ m))
-       | exception e -> html ~status:"error" url (message "Not reached" (Printexc.to_string e)))
+       | exception (Downloaded _ as e) -> raise e
+       | exception Http.Error m ->
+         (match finish () with Some d -> end_download d ~error:m (); raise (Downloaded d) | None -> ());
+         html ~status:m url (message "Not reached" (url ^ ": " ^ m))
+       | exception e ->
+         (match finish () with Some d -> end_download d ~error:(Printexc.to_string e) (); raise (Downloaded d) | None -> ());
+         html ~status:"error" url (message "Not reached" (Printexc.to_string e)))
     | Some s -> html ~status:"not shown" url (message "Not shown" ("Ariadne does not open " ^ s ^ ": addresses."))
     | None -> go ?post (Url.of_typed url) redirects in
   go ?post url 0
@@ -225,6 +356,11 @@ let document r =
   else if String.starts_with ~prefix:"text/" ct then
     let e, text = Encoding.to_utf8 ?transport:charset r.body in
     ("<pre>" ^ escape text ^ "</pre>", Encoding.name e)
+  else if String.starts_with ~prefix:"image/" ct then
+    (* a picture alone: shown on a dark page, as browsers do *)
+    ("<!doctype html><title>" ^ escape (Filename.basename (fst (Url.strip_fragment r.url))) ^ "</title>"
+     ^ "<body style=\"margin:0;background:#1e1e1e;display:flex;align-items:center;justify-content:center;min-height:100vh\">"
+     ^ "<img src=\"" ^ escape r.url ^ "\" style=\"max-width:100%\"></body>", "UTF-8")
   else (message "Not a page"
           (Printf.sprintf "This is %s, %d bytes: Ariadne shows only pages for now." r.content_type
              (String.length r.body)), "UTF-8")

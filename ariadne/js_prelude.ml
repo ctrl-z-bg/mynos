@@ -1828,6 +1828,19 @@ let source = {js|
   const interactive = n => n.nodeType === 1 && (["button", "details", "embed", "iframe", "label", "select", "textarea"].includes(n.localName)
     || (n.localName === "a" && n.hasAttribute("href")) || (n.localName === "input" && n.type !== "hidden")
     || ((n.localName === "audio" || n.localName === "video") && n.hasAttribute("controls")) || (n.localName === "img" && n.hasAttribute("usemap")));
+  function downloadHyperlink(href, name) {
+    let u;
+    try { u = new URL(href); } catch (e) { return false; }
+    if (u.protocol === "blob:") {
+      const b = blobs.get(u.href.split("#")[0]);
+      if (!b) return false;
+      D("saveDownload", u.href, name || "", wireOf(b.__bytes));
+      return true;
+    }
+    if (u.protocol === "data:" || u.origin === g.location.origin) { D("download", u.href, name || ""); return true; }
+    return false;
+  }
+  g.__downloadHyperlink = (href, name) => downloadHyperlink(href, name);
   function activate(el, ev, s) {
     const ln = el.localName;
     if (ln === "input") {
@@ -1849,6 +1862,9 @@ let source = {js|
     } else if (ln === "a" || ln === "area") {
       const href = el.href, target = el.getAttribute("target") || "";
       if (!href) return;
+      // a download attribute: the hyperlink downloaded (same origin, blob:
+      // and data: URLs; another origin's: followed)
+      if (el.hasAttribute("download") && downloadHyperlink(href, el.getAttribute("download"))) return;
       if (target === "_blank" || (target && target !== "_self" && target !== "_parent" && target !== "_top")) g.open(href, target);
       else g.location.href = href;
     } else if (ln === "summary") { const d = el.parentNode; d.open = !d.open; }

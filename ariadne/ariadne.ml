@@ -73,6 +73,7 @@ type loaded = {
   mutable t_relayout : float;          (* when laid out again for pictures' sizes *)
   mutable t_changed : float;           (* ... for its scripts' changes *)
   mutable font_gen : int;              (* the web fonts it was laid out with *)
+  mutable lh : int;                    (* the view height [laid] and [styled] are for (vh) *)
   mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
   mutable relaying : bool;             (* a layout being made in the background *)
   lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
@@ -245,12 +246,12 @@ let preload_scan text =
   go 200_000;
   (!base, List.rev !urls)
 
-let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_progress ()) url =
+let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_progress ()) ?on_download url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
     | Some body -> { Loader.url; status = "200 OK"; content_type = "text/html; charset=utf-8"; body }
-    | None -> Loader.counted progress (fun () -> Loader.load ?post (Url.of_typed url)) in
+    | None -> Loader.counted progress (fun () -> Loader.load ?post ?on_download (Url.of_typed url)) in
   let t1 = now () in
   let text, _ = Loader.document response in
   let t2 = now () in
@@ -304,7 +305,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
             pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache (); progress; settled = false;
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
@@ -394,6 +395,11 @@ let layout_free name =
   pre "data-" || pre "aria-" || List.mem name [ "title"; "class"; "id"; "role"; "tabindex"; "href"; "target"; "rel" ]
 
 let rec layout_at l ~width ~height =
+  (* another view height: styled and laid out again (vh's lengths) *)
+  if l.lh <> height then begin
+    if l.lh <> 0 then (l.laid <- None; l.styled <- None);
+    l.lh <- height
+  end;
   match l.laid with
   | Some (w, p) when w = width -> p
   | _ ->
@@ -990,9 +996,11 @@ let window first =
   (* the page's width in the window's first size (900, as below): the
      first page is laid out once, at the width it is shown *)
   let page_width = ref (900 - 8 - 14) in
+  let page_height = ref (640 - 28 - 44 - 24) in    (* the view's (vh), as last drawn *)
   let new_tab () = { shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
                      want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0 } in
   (* the tabs, in their order; the one shown *)
+  let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
   let st0 = new_tab () in
   st0.address <- first;
   let tabs = ref [ st0 ] and cur = ref st0 in
@@ -1004,13 +1012,29 @@ let window first =
     st.address <- url;
     let progress = Loader.new_progress () in
     st.fetching <- progress;
-    let width = !page_width in
+    let width = !page_width and height = !page_height in
+    let on_download _ = Mutex.protect lock (fun () -> became_downloads := n :: !became_downloads) in
     ignore (Thread.create (fun () ->
         (* given to the window once parsed and styled (laid out here, for
-           the width the window has now), before its scripts *)
-        ignore (load ?post ~progress url ~early:(fun l ->
-            ignore (layout_at l ~width ~height:600);
-            Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))) ()) in
+           the width the window has now), before its scripts; an answer
+           that is a download: saved, the page shown staying *)
+        try
+          ignore (load ?post ~progress ~on_download url ~early:(fun l ->
+              ignore (layout_at l ~width ~height);
+              Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))
+        with Loader.Downloaded _ -> ()) ()) in
+  (* a hyperlink downloaded (its download attribute): bytes in hand (a
+     blob's), a data: URL's, or fetched *)
+  let download_link url name data =
+    ignore (Thread.create (fun () ->
+        match data, Url.scheme_of url with
+        | Some d, _ -> ignore (Loader.save_download ~url ~name:(Loader.name_for ~url ~suggested:(Some name) ~cd:None) d)
+        | None, Some "data" ->
+          let r = Loader.load url in
+          ignore (Loader.save_download ~url ~name:(Loader.name_for ~url ~suggested:(Some name) ~cd:None) r.Loader.body)
+        | None, _ ->
+          (try ignore (Loader.load ~download:(if String.trim name = "" then None else Some name) url)
+           with Loader.Downloaded _ -> ())) ()) in
   let go ?post ?(tab = !cur) url =
     let st = tab in
     st.back <- (st.shown.response.url, (if st == !cur then !offset else st.scroll)) :: st.back;
@@ -1094,6 +1118,12 @@ let window first =
       let t_frame = now () in
       let g = ui.Gui.g and width = Gui.width ui and height = Gui.height ui in
       (* a page arrived: shown, if it is the one asked for last *)
+      (* navigations that became downloads: over (the page shown stays) *)
+      (let became = Mutex.protect lock (fun () -> let b = !became_downloads in became_downloads := []; b) in
+       List.iter (fun t -> match t.loading with
+           | Some (_, m) when List.mem m became ->
+             t.loading <- None; t.arrival_scroll <- None; t.address <- t.shown.response.url
+           | _ -> ()) !tabs);
       (* pages arrived: each shown in the tab that asked for it last (one
          no tab waits for any more: closed) *)
       if locked then
@@ -1212,7 +1242,7 @@ let window first =
       refresh st.shown ~locked;
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
-      view_h := box_h;
+      view_h := box_h; page_height := box_h;
       let page =
         let l = st.shown in
         match l.laid, l.last with
@@ -1609,6 +1639,27 @@ let window first =
               (match List.assoc_opt f page.anchors with
                | Some y -> Gui.scroll_to ui 2 y | None -> ())
             | _ ->
+              (* a download attribute: the hyperlink downloaded (same
+                 origin, data: and blob: URLs; another origin's followed) *)
+              let origin u = match Url.scheme_of u with
+                | Some ("http" | "https") -> (match Http.parse_url u with tls, h, port, _ -> Some (tls, h, port) | exception _ -> None)
+                | _ -> None in
+              let download = match Dom.attr k.anode "download" with
+                | Some name ->
+                  (match Url.scheme_of target with
+                   | Some "blob" ->
+                     (match st.shown.session with
+                      | Some s ->
+                        ignore (Scripts.eval s ~name:"download"
+                                  (Printf.sprintf "__downloadHyperlink(%s, %s)" (Scripts.js_string target) (Scripts.js_string name)));
+                        true
+                      | None -> false)
+                   | Some "data" -> download_link target name None; true
+                   | _ when origin target <> None && origin target = origin st.shown.response.url ->
+                     download_link target name None; true
+                   | _ -> false)
+                | None -> false in
+              if not download then
               match Url.scheme_of target with
               | Some ("mailto" | "javascript" | "tel") -> ()
               | _ -> navigate_to named (`Get target))
@@ -1622,6 +1673,9 @@ let window first =
         List.iter (fun t ->
             match t.shown.session with
             | Some s ->
+              (match s.Scripts.dom.downloads_asked with
+               | [] -> ()
+               | l -> s.dom.downloads_asked <- []; List.iter (fun (u, name, data) -> download_link u name data) l);
               (match s.Scripts.dom.navigation with
                | Some (url, replace) ->
                  s.dom.navigation <- None;
@@ -1669,7 +1723,31 @@ let window first =
         | None, None ->
           (if st.shown.title <> "" then st.shown.title ^ "  \xc2\xb7  " else "") ^ st.shown.response.status
           ^ (if not locked then "  \xc2\xb7  scripts running..." else "") in
-      ignore (Gfx.text ~max:((width - 16) / Gfx.char_w) g 8 (height - 19) status Gui.muted);
+      (* a download: under way (its progress), or done in the last 10 s *)
+      let dl = Mutex.protect Loader.downloads_lock (fun () ->
+          List.find_opt (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads
+          |> Option.map (fun (d : Loader.download) -> (d, d.d_got, d.d_done, d.d_error))) in
+      let mb b = Printf.sprintf "%.1f MB" (float b /. 1048576.) in
+      let dl_text = match dl with
+        | Some (d, got, false, _) ->
+          "Downloading " ^ d.Loader.d_name ^ ": " ^ mb got ^ (match d.d_total with Some t -> " of " ^ mb t | None -> "")
+        | Some (d, got, true, None) -> "Saved " ^ d.Loader.d_path ^ " (" ^ mb got ^ ")"
+        | Some (d, _, true, Some e) -> "Download of " ^ d.Loader.d_name ^ " failed: " ^ e
+        | None -> "" in
+      (* the download on the right, the rest on the left *)
+      let cols = (width - 16) / Gfx.char_w in
+      let dl_cols = min (cols / 2) (Gfx.cells dl_text) in
+      ignore (Gfx.text ~max:(if dl_text = "" then cols else cols - dl_cols - 2) g 8 (height - 19) status Gui.muted);
+      if dl_text <> "" then
+        ignore (Gfx.text ~max:dl_cols g (width - 8 - dl_cols * Gfx.char_w) (height - 19) dl_text 0x1F6F3F);
+      (match dl with
+       | Some (d, got, false, _) when not busy ->
+         (match d.Loader.d_total with
+          | Some t when t > 0 ->
+            Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
+            Gfx.fill g 0 (height - 22) (width * min got t / t) 3 0x3A9D5B
+          | _ -> ())
+       | _ -> ());
       (* the progress bar: the requests answered over those asked for (it
          goes back when the page asks for more) *)
       if busy then begin

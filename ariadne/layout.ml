@@ -79,6 +79,7 @@ type page = {
   hits : hit array;                  (* the block-level boxes, in the order laid out (inner after outer) *)
   frags : hit array;                 (* the inline boxes: words, pictures, inline-blocks, and their elements *)
   unsized : string list;             (* pictures whose size was asked for and not known *)
+  grids : (int * (string * string)) list;   (* grid containers' tracks as getComputedStyle resolves them *)
 }
 
 (* a float's margin box, in page coordinates *)
@@ -89,7 +90,9 @@ type bfc = { mutable floats : flt list }
 
 (* an absolutely positioned box waiting for its containing block, with its
    static position *)
-type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int }
+type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int;
+                 parea : (int option * int option * int option * int option) option }
+                 (* a grid container's child: its grid area's left, right, top, bottom (None: the padding edge) *)
 
 type out = {
   items_ : item Dynarray.t;
@@ -107,6 +110,8 @@ type out = {
   mutable abs : pending list ref list;                (* per containing block, innermost first *)
   image : string -> (int * int) option;               (* a picture's own size, by its src *)
   mutable unsized_ : string list;
+  mutable grids_ : (int * (string * string)) list;    (* grid containers' tracks, resolved (columns, rows) *)
+  mutable grid_names : string list list * int * string list list * int;   (* the last grid's explicit lines' names, offsets *)
 }
 
 let rgb c = c land 0xFFFFFF
@@ -695,6 +700,120 @@ type flexed = {
   mutable pmain : float; mutable pcross : float;
 }
 
+(* ---- CSS Grid Layout: track sizing functions and track lists (§7.2) ---- *)
+
+(* a track's breadth: a length (px, %), fr, min-content, max-content, auto,
+   fit-content(length) *)
+type gbreadth = G_len of float * float | G_fr of float | G_min | G_max | G_auto | G_fit of float * float
+type gtrack = { gmin : gbreadth; gmax : gbreadth }
+(* tracks, and the names of the lines around them (one more than tracks) *)
+type gseg = { gtracks : gtrack list; gnames : string list list }
+(* a track list: before an auto repetition, the repetition (auto-fit?), after *)
+type glist = { gpre : gseg; grep : (bool * gseg) option; gpost : gseg }
+
+let gseg_empty = { gtracks = []; gnames = [ [] ] }
+let gseg_cat a b =
+  let rec split_last = function [ x ] -> ([], x) | x :: r -> let l, y = split_last r in (x :: l, y) | [] -> ([], []) in
+  let init, last = split_last a.gnames in
+  match b.gnames with
+  | first :: rest -> { gtracks = a.gtracks @ b.gtracks; gnames = init @ [ last @ first ] @ rest }
+  | [] -> a
+let rec gseg_times s k = if k <= 0 then gseg_empty else gseg_cat s (gseg_times s (k - 1))
+
+let grid_breadth ctx (v : Css.cv) =
+  match v with
+  | Css.Tok (Css.Dimension (f, u)) when String.lowercase_ascii u = "fr" -> if f >= 0. then Some (G_fr f) else None
+  | Css.Tok (Css.Ident i) ->
+    (match String.lowercase_ascii i with
+     | "auto" -> Some G_auto | "min-content" -> Some G_min | "max-content" -> Some G_max | _ -> None)
+  | v -> (match Style.length ctx [ v ] with Some (Len (p, pct)) when p >= 0. && pct >= 0. -> Some (G_len (p, pct)) | _ -> None)
+
+let grid_track ctx (v : Css.cv) =
+  let one a = match List.filter (fun t -> t <> Css.Tok Css.Whitespace) a with [ t ] -> grid_breadth ctx t | _ -> None in
+  match v with
+  | Css.Func (f, args) when String.lowercase_ascii f = "minmax" ->
+    (match Style.split_commas args with
+     | [ a; b ] ->
+       (match one a, one b with
+        | Some (G_fr _), _ | None, _ | _, None -> None
+        | Some lo, Some hi -> Some { gmin = lo; gmax = hi })
+     | _ -> None)
+  | Css.Func (f, args) when String.lowercase_ascii f = "fit-content" ->
+    (match Style.length ctx (Css.trim args) with
+     | Some (Len (p, pct)) -> Some { gmin = G_auto; gmax = G_fit (p, pct) }
+     | _ -> None)
+  | v ->
+    (match grid_breadth ctx v with
+     | Some (G_fr f) -> Some { gmin = G_auto; gmax = G_fr f }
+     | Some b -> Some { gmin = b; gmax = b }
+     | None -> None)
+
+(* grid-template-rows/columns, grid-auto-rows/columns: names in brackets,
+   tracks, repeat(n | auto-fill | auto-fit, ...) *)
+let grid_track_list ctx (vs : Css.cv list) =
+  let names inner = List.filter_map (function Css.Tok (Css.Ident i) -> Some i | _ -> None) inner in
+  let rec seg acc = function
+    | [] -> acc
+    | Css.Tok Css.Whitespace :: r -> seg acc r
+    | Css.Block ('[', inner) :: r -> seg (gseg_cat acc { gtracks = []; gnames = [ names inner ] }) r
+    | Css.Func (f, args) :: r when String.lowercase_ascii f = "repeat" ->
+      (match Style.split_commas args with
+       | count :: rest ->
+         let inner = seg gseg_empty (List.concat (List.mapi (fun i x -> if i > 0 then Css.Tok Css.Comma :: x else x) rest)) in
+         (match List.filter (fun t -> t <> Css.Tok Css.Whitespace) count with
+          | [ Css.Tok (Css.Number (k, _)) ] when k >= 1. -> seg (gseg_cat acc (gseg_times inner (min 10000 (int_of_float k)))) r
+          | _ -> seg acc r)
+       | [] -> seg acc r)
+    | v :: r ->
+      (match grid_track ctx v with
+       | Some t -> seg (gseg_cat acc { gtracks = [ t ]; gnames = [ []; [] ] }) r
+       | None -> seg acc r) in
+  (* an auto repetition splits the list: before it, it, after it *)
+  let rec find_auto before = function
+    | [] -> None
+    | (Css.Func (f, args) as x) :: r when String.lowercase_ascii f = "repeat" ->
+      (match Style.split_commas args with
+       | count :: rest ->
+         (match List.filter (fun t -> t <> Css.Tok Css.Whitespace) count with
+          | [ Css.Tok (Css.Ident k) ] when List.mem (String.lowercase_ascii k) [ "auto-fill"; "auto-fit" ] ->
+            let inner = List.concat (List.mapi (fun i x -> if i > 0 then Css.Tok Css.Comma :: x else x) rest) in
+            Some (List.rev before, String.lowercase_ascii k = "auto-fit", inner, r)
+          | _ -> find_auto (x :: before) r)
+       | [] -> find_auto (x :: before) r)
+    | x :: r -> find_auto (x :: before) r in
+  match vs with
+  | [ Css.Tok (Css.Ident i) ] when List.mem (String.lowercase_ascii i) [ "none"; "subgrid"; "masonry" ] ->
+    { gpre = gseg_empty; grep = None; gpost = gseg_empty }
+  | _ ->
+    match find_auto [] vs with
+    | Some (before, fit, inner, after) ->
+      { gpre = seg gseg_empty before; grep = Some (fit, seg gseg_empty inner); gpost = seg gseg_empty after }
+    | None -> { gpre = seg gseg_empty vs; grep = None; gpost = gseg_empty }
+
+(* a grid line's value: auto, <integer> <name>?, span <integer>? <name>?, <name> *)
+type gline = L_auto | L_int of int * string option | L_span of int * string option | L_name of string
+let grid_line (v : Css.cv list) =
+  let toks = List.filter (fun t -> t <> Css.Tok Css.Whitespace) v in
+  let ints = List.filter_map (function Css.Tok (Css.Number (k, _)) -> Some (int_of_float k) | _ -> None) toks in
+  let ids = List.filter_map (function Css.Tok (Css.Ident i) -> Some i | _ -> None) toks in
+  let span = List.exists (fun i -> String.lowercase_ascii i = "span") ids in
+  let names = List.filter (fun i -> not (List.mem (String.lowercase_ascii i) [ "span"; "auto" ])) ids in
+  let name = match names with n :: _ -> Some n | [] -> None in
+  match toks with
+  | [] -> L_auto
+  | [ Css.Tok (Css.Ident i) ] when String.lowercase_ascii i = "auto" -> L_auto
+  | _ when span ->
+    (match ints with
+     | k :: _ when k <= 0 -> L_auto
+     | k :: _ -> L_span (k, name)
+     | [] -> L_span (1, name))
+  | _ ->
+    (match ints, name with
+     | 0 :: _, _ -> L_auto
+     | k :: _, n -> L_int (k, n)
+     | [], Some n -> L_name n
+     | [], None -> L_auto)
+
 (* ---- the layout itself ---- *)
 
 (* a box's border-box size, laid out dry [bw] wide (forced) *)
@@ -736,6 +855,7 @@ and intrinsic o (n : Dom.node) (st : Style.t) =
               ((if st.flex_wrap then List.fold_left (fun m (a, _) -> max m a) 0 sizes
                 else List.fold_left (fun s (a, _) -> s + a) 0 sizes + total_gap),
                List.fold_left (fun s (_, b) -> s + b) 0 sizes + total_gap)
+          | Grid | Inline_grid -> grid_intrinsic o n st
           | Table ->
             let t = table_grid o n in
             let mins, maxs = table_columns o t ~avail:None in
@@ -790,7 +910,7 @@ and resolve_atom o a ~cw =
 (* an absolutely positioned box, to lay out with its containing block *)
 and register_abs o (n : Dom.node) (st : Style.t) ~x ~y =
   if o.dry = 0 then begin
-    let p = { pn = n; pst = st; sx = x; sy = y } in
+    let p = { pn = n; pst = st; sx = x; sy = y; parea = None } in
     match st.position, o.abs with
     | Fixed, l ->
       (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
@@ -799,6 +919,13 @@ and register_abs o (n : Dom.node) (st : Style.t) ~x ~y =
   end
 
 and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
+  (* in a grid container: its grid area is its containing block *)
+  let cbx, cby, cbw, cbh = match p.parea with
+    | None -> (cbx, cby, cbw, cbh)
+    | Some (l, r, t, b) ->
+      let x0 = Option.value l ~default:cbx and x1 = Option.value r ~default:(cbx + cbw) in
+      let y0 = Option.value t ~default:cby and y1 = Option.value b ~default:(cby + cbh) in
+      (x0, y0, max 0 (x1 - x0), max 0 (y1 - y0)) in
   let st = p.pst in
   let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:(if i = 0 || i = 2 then cbh else cbw)) in
   let ml = px st.margin.(3) ~of_:cbw and mr = px st.margin.(1) ~of_:cbw in
@@ -807,17 +934,30 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
     | Auto, Some l, Some r -> max 0 (cbw - l - r - ml - mr)
     | Auto, _, _ -> shrink_to_fit o p.pn st ~avail:(max 0 (cbw - ml - mr))
     | w, _, _ -> let v = px w ~of_:cbw in if st.border_box then v else v + hframe st ~cw:cbw ~margins:false in
-  let _, bh = measure_forced o p.pn st ~bw in
+  let mb = px st.margin.(2) ~of_:cbw in
+  (* the height (CSS Position §4): a length or a percentage of the
+     containing block's, or stretched between top and bottom, or the
+     content's *)
+  let vframe = int_of_float (border st 0 +. border st 2) + px st.padding.(0) ~of_:cbw + px st.padding.(2) ~of_:cbw in
+  let force_h = match st.height, ins 0, ins 2 with
+    | Len (hp, pct), _, _ ->
+      let v = int_of_float (hp +. pct *. float cbh /. 100.) in
+      Some (if st.border_box then max v vframe else max 0 v + vframe)
+    | Auto, Some t, Some b -> Some (max vframe (cbh - t - b - mt - mb))
+    | Auto, _, _ -> None in
+  let bh = match force_h with Some h -> h | None -> snd (measure_forced o p.pn st ~bw) in
+  (* auto insets: the static position (in a grid area: its start) *)
+  let sx, sy = if p.parea <> None then (cbx, cby) else (p.sx, p.sy) in
   let x = match ins 3, ins 1 with
     | Some l, _ -> cbx + l + ml
     | None, Some r -> cbx + cbw - r - mr - bw
-    | None, None -> p.sx + ml in
+    | None, None -> sx + ml in
   let y = match ins 0, ins 2 with
     | Some t, _ -> cby + t + mt
-    | None, Some b -> cby + cbh - b - bh
-    | None, None -> p.sy + mt in
+    | None, Some b -> cby + cbh - b - mb - bh
+    | None, None -> sy + mt in
   (* laid out where it goes, as a positioned (relative, not moved) box *)
-  ignore (block o ~force_w:bw ~bfc:{ floats = [] } p.pn
+  ignore (block o ~force_w:bw ?force_h ~bfc:{ floats = [] } p.pn
             { st with position = Relative; inset = Array.make 4 Auto; margin = zero_margins }
             ~x ~y ~cw:bw ~depth)
 
@@ -925,7 +1065,7 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
     if repl <> None then (0, 0, 0) else
     match st.display with
     | Flex | Inline_flex -> (flex o n st ~x:cx ~y:cy ~cw:content_w ~ch:definite_h ~depth, 0, 0)
-    | Grid | Inline_grid -> (grid o n st ~x:cx ~y:cy ~cw:content_w ~depth, 0, 0)
+    | Grid | Inline_grid -> (grid o n st ~x:cx ~y:cy ~cw:content_w ~ch:definite_h ~depth, 0, 0)
     | Table -> (table o n st ~x:cx ~y:cy ~cw:content_w ~depth, 0, 0)
     | _ -> flow o ~bfc:bfc' n st ~x:cx ~y:cy ~cw:content_w ~depth ~collapse_top ~collapse_bottom in
   (* a formatting context's height holds its floats *)
@@ -1480,10 +1620,21 @@ and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       i.hcross <- (if column then i.cross_w
                    else fl (item_height o i.fit ~bw:(int_of_float (Float.round i.target)) ~depth))) fitems;
   let single = not st.flex_wrap in
+  (* a single line: within the container's min and max cross sizes
+     (§9.4 step 8: min-height: 100vh centres a row's items) *)
+  let clamp_single c =
+    if column || not single then c
+    else begin
+      let inner (l : length) = match l with
+        | Len (p, 0.) -> Some (if st.border_box then p -. fl (vframe st) else p)
+        | _ -> None in
+      let c = match inner st.max_height with Some m -> Float.min c m | None -> c in
+      match inner st.min_height with Some m -> Float.max c m | None -> c
+    end in
   let line_cross = List.map (fun line ->
       match cross_def with
       | Some c when single -> c
-      | _ -> List.fold_left (fun m i -> Float.max m (i.hcross +. i.mcross)) 0. line) lines in
+      | _ -> clamp_single (List.fold_left (fun m i -> Float.max m (i.hcross +. i.mcross)) 0. line)) lines in
   let nl = List.length lines in
   let gaps_c = gap_cross *. fl (max 0 (nl - 1)) in
   let total_c = List.fold_left ( +. ) 0. line_cross +. gaps_c in
@@ -1566,175 +1717,622 @@ and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
           ?bh:(if i.stretched then Some (int_of_float (c1 -. c0)) else None) ~depth ()) fitems;
   int_of_float (r (if column then container_main else container_cross))
 
-(* ---- grid ---- *)
+(* ---- grid: CSS Grid Layout's algorithm. The explicit grid (§7: track
+   lists with their line names, auto repetitions, areas), placement (§8:
+   lines resolved, the auto-placement algorithm, sparse or dense, rows or
+   columns), the track sizing algorithm (§11-12: intrinsic sizes, items
+   spanning several tracks, maximizing, flexible tracks, stretching),
+   alignment (§10: the items in their areas, the tracks in the container) ---- *)
 
-and grid o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
-  abs_children o n ~x ~y;
-  let items = List.filter_map (function Item (c, s) -> Some (c, s) | Txt _ -> None) (flex_items o n) in
+(* the grid's set-up: items placed, the tracks of both axes. [cw]: the
+   container's inner width (None: sizing it under a content constraint) *)
+and grid_setup o (n : Dom.node) (st : Style.t) ~cw ~ch =
   let ctx = ctx_of o st in
-  let col_gap = px st.column_gap ~of_:cw and row_gap = px st.row_gap ~of_:cw in
-  let open Css in
-  (* the column tracks *)
-  let rec track (v : cv) =
-    match v with
-    | Tok (Dimension (f, "fr")) -> Some (`Fr f)
-    | Tok (Ident i) -> (match String.lowercase_ascii i with
-        | "auto" -> Some `Auto | "min-content" -> Some `Min | "max-content" -> Some `Max | _ -> None)
-    | Func ("minmax", args) ->
-      (match Style.split_commas args with
-       | [ a; b ] ->
-         (match List.filter_map track (Css.trim a), List.filter_map track (Css.trim b) with
-          | [ lo ], [ hi ] -> Some (`Minmax (lo, hi))
-          | _ -> None)
-       | _ -> None)
-    | Func ("fit-content", args) ->
-      (match Style.length ctx args with Some (Len _ as l) -> Some (`Fit (px l ~of_:cw)) | _ -> Some `Auto)
-    | v -> (match Style.length ctx [ v ] with Some (Len _ as l) -> Some (`Px (px l ~of_:cw)) | _ -> None) in
-  let fixed_size = function `Px p -> p | `Minmax (`Px p, _) -> p | `Fit p -> p | _ -> 0 in
-  let rec tracks (vs : cv list) =
-    List.concat_map (fun v ->
-        match v with
-        | Tok Whitespace | Css.Block ('[', _) -> []
-        | Func ("repeat", args) ->
-          (match Style.split_commas args with
-           | count :: rest ->
-             let inner = tracks (List.concat (List.mapi (fun i r -> if i > 0 then Tok Comma :: r else r) rest)) in
-             let k = match Css.trim count with
-               | [ Tok (Number (k, _)) ] -> int_of_float k
-               | [ Tok (Ident ("auto-fill" | "auto-fit")) ] ->
-                 let unit = List.fold_left (fun s t -> s + max 1 (fixed_size t)) 0 inner in
-                 max 1 ((cw + col_gap) / max 1 (unit + col_gap * List.length inner))
-               | _ -> 1 in
-             List.concat (List.init (max 0 k) (fun _ -> inner))
-           | [] -> [])
-        | v -> Option.to_list (track v)) vs in
-  let col_tracks = tracks st.grid_columns in
-  let areas = st.grid_areas in
-  let ncols = max (max 1 (List.length col_tracks)) (List.fold_left (fun m r -> max m (List.length r)) 0 areas) in
-  let cols = Array.init ncols (fun i -> match List.nth_opt col_tracks i with Some t -> t | None -> `Auto) in
-  (* where each item goes: row, column, spans (0-based) *)
-  let area_rect name =
-    let r0 = ref max_int and r1 = ref (-1) and c0 = ref max_int and c1 = ref (-1) in
-    List.iteri (fun ri row -> List.iteri (fun ci a ->
-        if a = name then (r0 := min !r0 ri; r1 := max !r1 ri; c0 := min !c0 ci; c1 := max !c1 ci)) row) areas;
-    if !r1 < 0 then None else Some (!r0, !c0, !r1 - !r0 + 1, !c1 - !c0 + 1) in
-  (* "a / b", "a / span n", "span n", "n": a start line (0-based, -1: auto) and a span *)
-  let lines (v : cv list) total =
-    let parts = Style.split_commas (List.map (function Tok (Delim "/") -> Tok Comma | t -> t) v) in
-    let one p = match List.filter (fun t -> t <> Tok Whitespace) p with
-      | [ Tok (Number (k, _)) ] -> `Line (int_of_float k)
-      | [ Tok (Ident s); Tok (Number (k, _)) ] when String.lowercase_ascii s = "span" -> `Span (int_of_float k)
-      | [ Tok (Number (k, _)); Tok (Ident s) ] when String.lowercase_ascii s = "span" -> `Span (int_of_float k)
-      | _ -> `Auto in
-    let line k = if k < 0 then total + 1 + k else k - 1 in
-    match List.map one parts with
-    | [ `Line a ] -> Some (line a, 1)
-    | [ `Line a; `Line b ] -> let a = line a and b = line b in Some (min a b, max 1 (abs (b - a)))
-    | [ `Line a; `Span s ] | [ `Line a; `Auto; `Span s ] -> Some (line a, max 1 s)
-    | [ `Span s ] | [ `Span s; _ ] | [ `Auto; `Span s ] -> Some (-1, max 1 s)
-    | _ -> None in
-  let wanted = List.map (fun (c, cst) ->
-      match (match List.filter (fun t -> t <> Tok Whitespace) cst.grid_area with
-          | [ Tok (Ident name) ] -> area_rect name | _ -> None) with
-      | Some r -> (c, cst, `At r)
-      | None ->
-        (match lines cst.grid_column ncols, lines cst.grid_row 1000 with
-         | Some (c0, cs), Some (r0, rs) when c0 >= 0 && r0 >= 0 -> (c, cst, `At (r0, c0, rs, cs))
-         | Some (c0, cs), _ when c0 >= 0 -> (c, cst, `Col (c0, cs))
-         | Some (_, cs), _ -> (c, cst, `Span cs)
-         | None, _ -> (c, cst, `Span 1))) items in
+  let items = flex_items o n in
+  let col_gap = float (px st.column_gap ~of_:(Option.value cw ~default:0)) in
+  let row_gap = float (px st.row_gap ~of_:(Option.value ch ~default:0)) in
+  let cols_l = grid_track_list ctx st.grid_columns and rows_l = grid_track_list ctx st.grid_rows in
+  (* an auto repetition: as many as fit the definite size (else one) *)
+  let expand (l : glist) avail gap =
+    match l.grep with
+    | None -> (gseg_cat l.gpre l.gpost, None)
+    | Some (fit, r) ->
+      let k = match avail with
+        | None -> 1
+        | Some a ->
+          let size (t : gtrack) =
+            let b = match t.gmax with G_len _ -> t.gmax | _ -> t.gmin in
+            match b with G_len (p, pct) -> p +. pct *. a /. 100. | _ -> 0. in
+          let fixed = List.fold_left (fun s t -> s +. size t) 0. (l.gpre.gtracks @ l.gpost.gtracks) in
+          let rep = List.fold_left (fun s t -> s +. size t) 0. r.gtracks in
+          let nfixed = List.length l.gpre.gtracks + List.length l.gpost.gtracks and nrep = List.length r.gtracks in
+          let fits k = fixed +. float k *. rep +. gap *. float (max 0 (nfixed + k * nrep - 1)) <= a in
+          if rep <= 0. then 1
+          else begin
+            let k = ref 1 in
+            while !k < 10000 && fits (!k + 1) do incr k done;
+            !k
+          end in
+      let start = List.length l.gpre.gtracks in
+      (gseg_cat (gseg_cat l.gpre (gseg_times r k)) l.gpost,
+       if fit then Some (start, start + k * List.length r.gtracks) else None) in
+  let cols_s, cols_fit = expand cols_l (Option.map float cw) col_gap in
+  let rows_s, rows_fit = expand rows_l (Option.map float ch) row_gap in
+  (* the areas: rectangles of names (lines [name]-start, [name]-end) *)
+  let areas = Hashtbl.create 8 in
+  List.iteri (fun ri row -> List.iteri (fun ci a ->
+      if a <> "." && not (String.length a > 0 && String.for_all (fun c -> c = '.') a) then
+        match Hashtbl.find_opt areas a with
+        | None -> Hashtbl.replace areas a (ri, ci, ri + 1, ci + 1)
+        | Some (r0, c0, r1, c1) -> Hashtbl.replace areas a (min r0 ri, min c0 ci, max r1 (ri + 1), max c1 (ci + 1))) row)
+    st.grid_areas;
+  let area_rows = List.length st.grid_areas
+  and area_cols = List.fold_left (fun m r -> max m (List.length r)) 0 st.grid_areas in
+  let ncols = max (List.length cols_s.gtracks) area_cols and nrows = max (List.length rows_s.gtracks) area_rows in
+  (* each axis's explicit lines' names *)
+  let line_names (s : gseg) count ~rows =
+    let a = Array.make (count + 1) [] in
+    List.iteri (fun i ns -> if i <= count then a.(i) <- ns) s.gnames;
+    Hashtbl.iter (fun name (r0, c0, r1, c1) ->
+        let s0, s1 = if rows then (r0, r1) else (c0, c1) in
+        a.(s0) <- (name ^ "-start") :: a.(s0); a.(s1) <- (name ^ "-end") :: a.(s1)) areas;
+    a in
+  let col_names = line_names cols_s ncols ~rows:false and row_names = line_names rows_s nrows ~rows:true in
+  (* a line (0-based; may be outside the explicit grid: implicit lines,
+     every one of them having any name) *)
+  let nth_named names count name k =
+    let found = ref [] in
+    Array.iteri (fun i ns -> if List.mem name ns then found := i :: !found) names;
+    let found = List.rev !found in
+    let nf = List.length found in
+    if k > 0 then (if k <= nf then List.nth found (k - 1) else count + (k - nf))
+    else (let k = -k in if k <= nf then List.nth (List.rev found) (k - 1) else - (k - nf)) in
+  let resolve names count side = function
+    | L_int (k, None) -> Some (if k > 0 then k - 1 else count + 1 + k)
+    | L_int (k, Some name) -> Some (nth_named names count name k)
+    | L_name name ->
+      let suffixed = name ^ (if side = `Start then "-start" else "-end") in
+      if Array.exists (List.mem suffixed) names then Some (nth_named names count suffixed 1)
+      else Some (nth_named names count name 1)
+    | L_auto | L_span _ -> None in
+  (* a span by name: the k-th line of that name from [from], forward or back *)
+  let span_named names count name k from ~forward =
+    let found = ref [] in
+    Array.iteri (fun i ns -> if List.mem name ns && (if forward then i > from else i < from) then found := i :: !found) names;
+    let found = if forward then List.rev !found else !found in
+    let nf = List.length found in
+    if k <= nf then List.nth found (k - 1)
+    else if forward then max (from + 1) count + (k - nf) else min (from - 1) 0 - (k - nf) in
+  (* an axis's placement: Some (start, end), or None and a span (auto) *)
+  let place names count (s : gline) (e : gline) =
+    match resolve names count `Start s, resolve names count `End e with
+    | Some a, Some b -> `Fixed (if a = b then (a, a + 1) else (min a b, max a b))
+    | Some a, None ->
+      (match e with
+       | L_span (k, None) -> `Fixed (a, a + k)
+       | L_span (k, Some name) -> `Fixed (a, span_named names count name k a ~forward:true)
+       | _ -> `Fixed (a, a + 1))
+    | None, Some b ->
+      (match s with
+       | L_span (k, None) -> `Fixed (b - k, b)
+       | L_span (k, Some name) -> `Fixed (span_named names count name k b ~forward:false, b)
+       | _ -> `Fixed (b - 1, b))
+    | None, None ->
+      (match s, e with
+       | L_span (k, None), _ -> `Auto k
+       | _, L_span (k, None) -> `Auto k
+       | _ -> `Auto 1) in
+  let style_of = function Item (_, s) -> s | Txt (_, s) -> s in
+  let placed = List.map (fun it ->
+      let s = style_of it in
+      let is_item = match it with Item _ -> true | Txt _ -> false in
+      let line v = if is_item then grid_line v else L_auto in
+      (it, place row_names nrows (line s.grid_row_start) (line s.grid_row_end),
+       place col_names ncols (line s.grid_col_start) (line s.grid_col_end))) items in
+  (* auto-placement (§8.5), in the flow's axes: x across (columns for
+     row flow), y along *)
+  let flow_col = st.grid_flow_column and dense = st.grid_dense in
+  let xy (r, c) = if flow_col then (r, c) else (c, r) in
+  let items_xy = List.map (fun (it, r, c) -> let x, y = xy (r, c) in (it, x, y)) placed in
+  let xcount = if flow_col then nrows else ncols in
+  (* the x axis's extent: the explicit grid, items' definite positions,
+     the widest auto span *)
+  let xmin = ref 0 and xmax = ref xcount in
+  List.iter (fun (_, x, _) -> match x with
+      | `Fixed (a, b) -> xmin := min !xmin a; xmax := max !xmax b
+      | `Auto k -> xmax := max !xmax (!xmin + k)) items_xy;
+  let ymin = ref 0 in
+  List.iter (fun (_, _, y) -> match y with `Fixed (a, _) -> ymin := min !ymin a | `Auto _ -> ()) items_xy;
+  let xoff = - !xmin and yoff = - !ymin in
+  let xn = ref (!xmax + xoff) in
   let taken = Hashtbl.create 64 in
-  let free r c rs cs =
-    c >= 0 && c + cs <= ncols
-    && (let ok = ref true in
-        for i = r to r + rs - 1 do for j = c to c + cs - 1 do if Hashtbl.mem taken (i, j) then ok := false done done;
-        !ok) in
-  let take r c rs cs = for i = r to r + rs - 1 do for j = c to c + cs - 1 do Hashtbl.replace taken (i, j) () done done in
-  List.iter (function (_, _, `At (r, c, rs, cs)) -> take r c rs (min cs (max 1 (ncols - c))) | _ -> ()) wanted;
-  let cursor = ref (0, 0) in
-  let placed = List.map (fun (c, cst, w) ->
-      match w with
-      | `At (r, col, rs, cs) -> (c, cst, (r, min col (ncols - 1), rs, max 1 (min cs (ncols - min col (ncols - 1)))))
-      | `Col (col, cs) ->
-        let col = min col (ncols - 1) in
-        let cs = max 1 (min cs (ncols - col)) in
-        let r = ref 0 in
-        while not (free !r col 1 cs) do incr r done;
-        take !r col 1 cs; (c, cst, (!r, col, 1, cs))
-      | `Span cs ->
-        let cs = max 1 (min cs ncols) in
-        let r = ref (fst !cursor) and col = ref (snd !cursor) in
-        while not (free !r !col 1 cs) do
-          incr col; if !col + cs > ncols then (col := 0; incr r)
-        done;
-        take !r !col 1 cs;
-        cursor := (!r, !col + cs);
-        (c, cst, (!r, !col, 1, cs))) wanted in
-  let nrows = List.fold_left (fun m (_, _, (r, _, rs, _)) -> max m (r + rs)) (List.length areas) placed in
-  (* column widths *)
-  let widths = Array.map fixed_size cols in
-  let single = List.filter (fun (_, _, (_, _, _, cs)) -> cs = 1) placed in
-  let content i f = List.fold_left (fun m (c, cst, (_, col, _, _)) ->
-      if col = i then max m (f (intrinsic o c cst) + hframe cst ~cw ~margins:true - hframe cst ~cw ~margins:false)
-      else m) 0 single in
-  Array.iteri (fun i t ->
-      match t with
-      | `Auto | `Max | `Minmax (_, (`Auto | `Max)) -> widths.(i) <- max widths.(i) (content i snd)
-      | `Min | `Minmax (`Min, _) -> widths.(i) <- max widths.(i) (content i fst)
-      | `Fit limit -> widths.(i) <- min limit (content i snd)
-      | _ -> ()) cols;
-  let gaps = col_gap * (ncols - 1) in
-  let flexible t = match t with `Fr _ | `Minmax (_, `Fr _) -> true | _ -> false in
-  let fr_total = Array.fold_left (fun s t -> match t with `Fr f | `Minmax (_, `Fr f) -> s +. f | _ -> s) 0. cols in
-  let fixed = Array.fold_left ( + ) 0 (Array.mapi (fun i t -> if flexible t then 0 else widths.(i)) cols) in
-  let leftover = cw - gaps - fixed in
-  if fr_total > 0. then
-    Array.iteri (fun i t -> match t with
-        | `Fr f | `Minmax (_, `Fr f) -> widths.(i) <- max widths.(i) (int_of_float (float (max 0 leftover) *. f /. fr_total))
-        | _ -> ()) cols
-  else if leftover > 0 then begin
-    let autos = Array.fold_left (fun k t -> if t = `Auto then k + 1 else k) 0 cols in
-    if autos > 0 then Array.iteri (fun i t -> if t = `Auto then widths.(i) <- widths.(i) + leftover / autos) cols
-  end else if leftover < 0 then
-    Array.iteri (fun i t -> if t = `Auto then
-                    widths.(i) <- max (content i fst) (widths.(i) + leftover / ncols)) cols;
-  let col_x = Array.make (ncols + 1) 0 in
-  for i = 1 to ncols do col_x.(i) <- col_x.(i - 1) + widths.(i - 1) + col_gap done;
-  let span_w col cs = col_x.(col + cs) - col_x.(col) - col_gap in
-  (* row heights: the items' heights at their widths *)
-  let nr = max 1 nrows in
-  let heights = Array.make nr 0 in
-  let measured = List.map (fun (c, cst, (r, col, rs, cs)) ->
-      let w = span_w col cs in
-      let ml = px cst.margin.(3) ~of_:cw and mr = px cst.margin.(1) ~of_:cw in
-      let mt = px cst.margin.(0) ~of_:cw and mb = px cst.margin.(2) ~of_:cw in
-      let bw = max 0 (w - ml - mr) in
-      let _, h = measure_forced o c { cst with margin = zero_margins } ~bw in
-      let oh = h + mt + mb in
-      if rs = 1 then heights.(r) <- max heights.(r) oh;
-      (c, cst, (r, col, rs, cs), bw, h, ml, mt, mb)) placed in
-  List.iter (fun (_, _, (r, _, rs, _), _, h, _, mt, mb) ->
-      if rs > 1 then begin
-        let last = min (nr - 1) (r + rs - 1) in
-        let have = ref (row_gap * (last - r)) in
-        for i = r to last do have := !have + heights.(i) done;
-        if h + mt + mb > !have then heights.(last) <- heights.(last) + h + mt + mb - !have
-      end) measured;
-  (* empty rows take no gap *)
-  let row_y = Array.make (nr + 1) 0 in
-  for i = 1 to nr do
-    row_y.(i) <- row_y.(i - 1) + heights.(i - 1) + (if heights.(i - 1) > 0 then row_gap else 0)
+  let free x0 x1 y0 y1 =
+    let ok = ref true in
+    for x = x0 to x1 - 1 do for y = y0 to y1 - 1 do if Hashtbl.mem taken (x, y) then ok := false done done;
+    !ok in
+  let take x0 x1 y0 y1 = for x = x0 to x1 - 1 do for y = y0 to y1 - 1 do Hashtbl.replace taken (x, y) () done done in
+  let result = Hashtbl.create 64 in    (* item index -> (x0, x1, y0, y1) *)
+  let indexed = List.mapi (fun i (it, x, y) -> (i, it, x, y)) items_xy in
+  (* those with both positions definite first *)
+  List.iter (fun (i, _, x, y) -> match x, y with
+      | `Fixed (x0, x1), `Fixed (y0, y1) ->
+        let p = (x0 + xoff, x1 + xoff, y0 + yoff, y1 + yoff) in
+        let a, b, c, d = p in take a b c d; Hashtbl.replace result i p
+      | _ -> ()) indexed;
+  (* 1. those locked to a y (a row, in row flow) *)
+  let row_cursor = Hashtbl.create 8 in
+  List.iter (fun (i, _, x, y) -> match x, y with
+      | `Auto k, `Fixed (y0, y1) ->
+        let y0 = y0 + yoff and y1 = y1 + yoff in
+        let start = if dense then 0 else Option.value (Hashtbl.find_opt row_cursor y0) ~default:0 in
+        let x = ref start in
+        while not (free !x (!x + k) y0 y1) do incr x done;
+        xn := max !xn (!x + k);
+        take !x (!x + k) y0 y1;
+        Hashtbl.replace row_cursor y0 (!x + k);
+        Hashtbl.replace result i (!x, !x + k, y0, y1)
+      | _ -> ()) indexed;
+  (* 3. the others, by the cursor *)
+  let cx = ref 0 and cy = ref 0 in
+  List.iter (fun (i, _, x, y) ->
+      if not (Hashtbl.mem result i) then begin
+        let ys = match y with `Auto k -> k | `Fixed (a, b) -> b - a in
+        match x with
+        | `Fixed (x0, x1) ->
+          let x0 = x0 + xoff and x1 = x1 + xoff in
+          if dense then cy := 0 else if x0 < !cx then incr cy;
+          cx := x0;
+          while not (free x0 x1 !cy (!cy + ys)) do incr cy done;
+          take x0 x1 !cy (!cy + ys);
+          Hashtbl.replace result i (x0, x1, !cy, !cy + ys)
+        | `Auto k ->
+          if dense then (cx := 0; cy := 0);
+          let k = min k !xn in
+          let rec search () =
+            if !cx + k > !xn then (cx := 0; incr cy; search ())
+            else if free !cx (!cx + k) !cy (!cy + ys) then ()
+            else (incr cx; search ()) in
+          search ();
+          take !cx (!cx + k) !cy (!cy + ys);
+          Hashtbl.replace result i (!cx, !cx + k, !cy, !cy + ys)
+      end) indexed;
+  let ycount = if flow_col then ncols else nrows in
+  let yn = Hashtbl.fold (fun _ (_, _, _, y1) m -> max m y1) result (ycount + yoff) in
+  (* back to rows and columns *)
+  let area i = let x0, x1, y0, y1 = Hashtbl.find result i in if flow_col then (x0, x1, y0, y1) else (y0, y1, x0, x1) in
+  let roff, coff = if flow_col then (xoff, yoff) else (yoff, xoff) in
+  let nr, nc = if flow_col then (!xn, yn) else (yn, !xn) in
+  let placed = List.mapi (fun i (it, _, _) -> (it, area i)) placed in
+  (* the tracks: implicit ones before (the auto list's last first) and
+     after the explicit grid; auto-fit's empty repetitions collapsed *)
+  let tracks (s : gseg) explicit off total auto fit occupied =
+    let auto = match (grid_track_list ctx auto).gpre.gtracks with [] -> [ { gmin = G_auto; gmax = G_auto } ] | l -> l in
+    let na = List.length auto in
+    let tl = Array.of_list s.gtracks in
+    let tr = Array.init total (fun i ->
+        let e = i - off in
+        if e >= 0 && e < Array.length tl then tl.(e)
+        else if e >= 0 then List.nth auto ((e - Array.length tl) mod na)
+        else List.nth auto (((e mod na) + na) mod na)) in
+    ignore explicit;
+    let collapsed = Array.init total (fun i ->
+        match fit with
+        | Some (a, b) -> i - off >= a && i - off < b && not (occupied i)
+        | None -> false) in
+    (tr, collapsed) in
+  let occ_row i = List.exists (fun (_, (r0, r1, _, _)) -> r0 <= i && i < r1) placed
+  and occ_col i = List.exists (fun (_, (_, _, c0, c1)) -> c0 <= i && i < c1) placed in
+  let rtracks, rcoll = tracks rows_s nrows roff nr st.grid_auto_rows rows_fit occ_row in
+  let ctracks, ccoll = tracks cols_s ncols coff nc st.grid_auto_columns cols_fit occ_col in
+  o.grid_names <- (cols_s.gnames, coff, rows_s.gnames, roff);
+  (* a positioned child's lines (§9.1): each definite one, else None (auto:
+     the padding edge); one past the grid's: auto too *)
+  let abs_lines (s : Style.t) =
+    let axis names count off total sv ev =
+      let a = resolve names count `Start (grid_line sv) and b = resolve names count `End (grid_line ev) in
+      let a, b = match a, b, grid_line sv, grid_line ev with
+        | Some a, None, _, L_span (k, _) -> (Some a, Some (a + k))
+        | None, Some b, L_span (k, _), _ -> (Some (b - k), Some b)
+        | Some a, Some b, _, _ when a > b -> (Some b, Some a)
+        | a, b, _, _ -> (a, b) in
+      let inside v = match v with Some v when v + off >= 0 && v + off <= total -> Some (v + off) | _ -> None in
+      (inside a, inside b) in
+    (axis col_names ncols coff nc s.grid_col_start s.grid_col_end,
+     axis row_names nrows roff nr s.grid_row_start s.grid_row_end) in
+  (placed, ctracks, ccoll, rtracks, rcoll, col_gap, row_gap, abs_lines)
+
+(* the track sizing algorithm (§12) for one axis: [items] (first track,
+   past the last, its contribution: `Min (min-content), `Max
+   (max-content), `Minimum (the minimum contribution)); [mode]: sized
+   under a min-content or max-content constraint, or normally in [avail] *)
+and grid_tracks (tracks : gtrack array) (collapsed : bool array) ~avail ~gap ~mode ~stretch items =
+  let n = Array.length tracks in
+  let resolve = function
+    | G_len (p, pct) -> (match avail with Some a -> Some (p +. pct *. a /. 100.) | None -> if pct = 0. then Some p else None)
+    | _ -> None in
+  (* percentages of an indefinite size: auto *)
+  let fn b = match b with
+    | G_len _ when resolve b = None -> G_auto
+    | G_fit (p, pct) when pct <> 0. && avail = None -> ignore p; G_max
+    | b -> b in
+  let tmin = Array.init n (fun i -> if collapsed.(i) then G_len (0., 0.) else fn tracks.(i).gmin)
+  and tmax = Array.init n (fun i -> if collapsed.(i) then G_len (0., 0.) else fn tracks.(i).gmax) in
+  let intrinsic_min i = match tmin.(i) with G_min | G_max | G_auto -> true | _ -> false in
+  let intrinsic_max i = match tmax.(i) with G_min | G_max | G_auto | G_fit _ -> true | _ -> false in
+  let flexible i = match tmax.(i) with G_fr _ -> true | _ -> false in
+  let fr i = match tmax.(i) with G_fr f -> f | _ -> 0. in
+  let base = Array.init n (fun i -> match resolve tmin.(i) with Some v -> v | None -> 0.) in
+  let limit = Array.init n (fun i ->
+      match tmax.(i) with
+      | G_len _ -> (match resolve tmax.(i) with Some v -> Float.max v base.(i) | None -> infinity)
+      | _ -> infinity) in
+  let fit_cap i = match tmax.(i) with G_fit _ -> (match resolve (match tmax.(i) with G_fit (p, pct) -> G_len (p, pct) | b -> b) with Some v -> v | None -> infinity) | _ -> infinity in
+  let gaps_in a b = gap *. float (max 0 (b - a - 1)) in
+  let crosses_flex (a, b, _) = let r = ref false in for i = a to b - 1 do if flexible i then r := true done; !r in
+  (* contributions under the constraint: auto minimums limited (§12.4) *)
+  let minimum c = match mode with `Min -> c `Min | `Max -> c `Max | `Normal -> c `Minimum in
+  (* 2. items in one track *)
+  for i = 0 to n - 1 do
+    if not collapsed.(i) && (intrinsic_min i || intrinsic_max i) then begin
+      let here = List.filter (fun ((a, b, _) as it) -> a = i && b = i + 1 && not (crosses_flex it)) items in
+      if here <> [] then begin
+        let mx f = List.fold_left (fun m (_, _, c) -> Float.max m (f c)) 0. here in
+        (match tmin.(i) with
+         | G_min -> base.(i) <- Float.max base.(i) (mx (fun c -> c `Min))
+         | G_max -> base.(i) <- Float.max base.(i) (mx (fun c -> c `Max))
+         | G_auto -> base.(i) <- Float.max base.(i) (mx minimum)
+         | _ -> ());
+        let set v = limit.(i) <- (if limit.(i) = infinity then v else Float.max limit.(i) v) in
+        (match tmax.(i) with
+         | G_min -> set (mx (fun c -> c `Min))
+         | G_max | G_auto -> set (mx (fun c -> c `Max))
+         | G_fit _ -> set (Float.min (fit_cap i) (mx (fun c -> c `Max)))
+         | _ -> ());
+        if limit.(i) < base.(i) then limit.(i) <- base.(i)
+      end
+    end
   done;
-  List.iter (fun (c, cst, (r, col, rs, _), bw, h, ml, mt, mb) ->
-      let last = min nr (r + rs) in
-      let rh = row_y.(last) - row_y.(r) - (if heights.(last - 1) > 0 then row_gap else 0) in
-      let a = if cst.align_self <> "auto" then cst.align_self else st.align_items in
-      let stretch = (a = "normal" || a = "stretch") && is_auto cst.height in
-      let bh = if stretch then Some (max h (rh - mt - mb)) else None in
-      let iy = y + row_y.(r) + mt in
-      let iy = match a with "center" -> iy + (rh - h - mt - mb) / 2 | "end" | "flex-end" -> iy + rh - h - mt - mb | _ -> iy in
-      lay_item o (Item (c, cst)) ~ix:(x + col_x.(col) + ml) ~iy ~bw ?bh ~depth ()) measured;
-  max 0 (row_y.(nr) - (if heights.(nr - 1) > 0 then row_gap else 0))
+  (* 3. items spanning several tracks, by span (§12.5's distribution) *)
+  let distribute group pred field contrib =
+    let planned = Array.make n 0. in
+    List.iter (fun (a, b, c) ->
+        let size i = match field with `Base -> base.(i) | `Limit -> if limit.(i) = infinity then base.(i) else limit.(i) in
+        let have = ref (gaps_in a b) in
+        for i = a to b - 1 do have := !have +. size i done;
+        let extra = ref (contrib c -. !have) in
+        let aff = List.filter (fun i -> not collapsed.(i) && pred i) (List.init (b - a) (fun k -> a + k)) in
+        if !extra > 0. && aff <> [] then begin
+          let inc = Hashtbl.create 4 in
+          let get i = Option.value (Hashtbl.find_opt inc i) ~default:0. in
+          let cap i = match field with
+            | `Base -> if limit.(i) = infinity then infinity else limit.(i) -. base.(i)
+            | `Limit -> let c = fit_cap i in if c = infinity then infinity else c -. size i in
+          (* equally, each up to its limit *)
+          let rec share () =
+            let open_ = List.filter (fun i -> get i < cap i) aff in
+            if !extra > 1e-6 && open_ <> [] then begin
+              let each = !extra /. float (List.length open_) in
+              List.iter (fun i -> let d = Float.min each (cap i -. get i) in Hashtbl.replace inc i (get i +. d); extra := !extra -. d) open_;
+              share ()
+            end in
+          share ();
+          (* past their limits: the tracks whose maximum is intrinsic (else all) *)
+          if !extra > 1e-6 then begin
+            let beyond = match field with
+              | `Base -> (match List.filter intrinsic_max aff with [] -> aff | l -> l)
+              | `Limit -> aff in
+            let beyond = List.filter (fun i -> fit_cap i = infinity) beyond in
+            if beyond <> [] then begin
+              let each = !extra /. float (List.length beyond) in
+              List.iter (fun i -> Hashtbl.replace inc i (get i +. each)) beyond
+            end
+          end;
+          Hashtbl.iter (fun i v -> planned.(i) <- Float.max planned.(i) v) inc
+        end) group;
+    Array.iteri (fun i p ->
+        if p > 0. then match field with
+          | `Base -> base.(i) <- base.(i) +. p
+          | `Limit -> limit.(i) <- (if limit.(i) = infinity then base.(i) +. p else limit.(i) +. p)) planned in
+  let spans = List.filter (fun ((a, b, _) as it) -> b - a > 1 && not (crosses_flex it)) items in
+  let max_span = List.fold_left (fun m (a, b, _) -> max m (b - a)) 1 spans in
+  for s = 2 to max_span do
+    let group = List.filter (fun (a, b, _) -> b - a = s) spans in
+    if group <> [] then begin
+      distribute group intrinsic_min `Base minimum;
+      distribute group (fun i -> match tmin.(i) with G_min | G_max -> true | _ -> false) `Base (fun c -> c `Min);
+      distribute group (fun i -> match tmin.(i) with G_max -> true | G_auto -> mode = `Max | _ -> false) `Base (fun c -> c `Max);
+      Array.iteri (fun i l -> if l < base.(i) then limit.(i) <- base.(i)) limit;
+      distribute group intrinsic_max `Limit (fun c -> c `Min);
+      distribute group (fun i -> match tmax.(i) with G_max | G_auto | G_fit _ -> true | _ -> false) `Limit (fun c -> c `Max);
+      Array.iteri (fun i l -> if l < base.(i) then limit.(i) <- base.(i)) limit
+    end
+  done;
+  (* 4. items crossing flexible tracks: their flexible tracks' base sizes,
+     by their flex factors *)
+  let flex_items = List.filter crosses_flex items in
+  let planned = Array.make n 0. in
+  List.iter (fun (a, b, c) ->
+      let have = ref (gaps_in a b) in
+      for i = a to b - 1 do have := !have +. base.(i) done;
+      let extra = minimum c -. !have in
+      let aff = List.filter (fun i -> flexible i && intrinsic_min i && not collapsed.(i)) (List.init (b - a) (fun k -> a + k)) in
+      let total = List.fold_left (fun s i -> s +. fr i) 0. aff in
+      if extra > 0. && aff <> [] then
+        List.iter (fun i ->
+            let share = if total > 0. then extra *. fr i /. total else extra /. float (List.length aff) in
+            planned.(i) <- Float.max planned.(i) share) aff) flex_items;
+  Array.iteri (fun i p -> base.(i) <- base.(i) +. p) planned;
+  (* 5. the growth limits left infinite *)
+  Array.iteri (fun i l -> if l = infinity then limit.(i) <- base.(i) else if l < base.(i) then limit.(i) <- base.(i)) limit;
+  let used () =
+    let s = ref 0. and k = ref 0 in
+    Array.iteri (fun i b -> if not collapsed.(i) then (s := !s +. b; incr k)) base;
+    !s +. gap *. float (max 0 (!k - 1)) in
+  (* maximize (§12.6): the free space to the tracks, up to their limits *)
+  (match mode, avail with
+   | `Min, _ -> ()
+   | `Max, _ | _, None -> Array.iteri (fun i l -> if not (flexible i) then base.(i) <- Float.max base.(i) l) limit
+   | `Normal, Some a ->
+     let free = ref (a -. used ()) in
+     let rec grow () =
+       let open_ = List.filter (fun i -> not collapsed.(i) && base.(i) < limit.(i) -. 1e-6) (List.init n Fun.id) in
+       if !free > 1e-6 && open_ <> [] then begin
+         let each = !free /. float (List.length open_) in
+         List.iter (fun i -> let d = Float.min each (limit.(i) -. base.(i)) in base.(i) <- base.(i) +. d; free := !free -. d) open_;
+         grow ()
+       end in
+     grow ());
+  (* flexible tracks (§12.7): the size of an fr *)
+  let flex_all = List.filter (fun i -> flexible i && not collapsed.(i)) (List.init n Fun.id) in
+  if flex_all <> [] && mode <> `Min then begin
+    let find_fr range space =
+      let rec go inflexible =
+        let flex = List.filter (fun i -> flexible i && not (List.mem i inflexible)) range in
+        let fixed = List.fold_left (fun s i -> if flexible i && not (List.mem i inflexible) then s else s +. base.(i)) 0. range in
+        let sum = Float.max 1. (List.fold_left (fun s i -> s +. fr i) 0. flex) in
+        let hyp = (space -. fixed) /. sum in
+        match List.filter (fun i -> base.(i) > hyp *. fr i) flex with
+        | [] -> Float.max 0. hyp
+        | more -> go (more @ inflexible) in
+      go [] in
+    let all = List.filter (fun i -> not collapsed.(i)) (List.init n Fun.id) in
+    let size = match avail, mode with
+      | Some a, `Normal ->
+        let k = List.length all in
+        find_fr all (a -. gap *. float (max 0 (k - 1)))
+      | _ ->
+        let from_tracks = List.fold_left (fun m i -> Float.max m (if fr i > 1. then base.(i) /. fr i else base.(i))) 0. flex_all in
+        List.fold_left (fun m ((a, b, c) as it) ->
+            if crosses_flex it then
+              Float.max m (find_fr (List.filter (fun i -> not collapsed.(i)) (List.init (b - a) (fun k -> a + k))) (c `Max -. gaps_in a b))
+            else m) from_tracks items in
+    List.iter (fun i -> base.(i) <- Float.max base.(i) (size *. fr i)) flex_all
+  end;
+  (* stretch the auto tracks (§12.8) *)
+  (match avail with
+   | Some a when stretch && mode = `Normal ->
+     let autos = List.filter (fun i -> not collapsed.(i) && tmax.(i) = G_auto) (List.init n Fun.id) in
+     let free = a -. used () in
+     if free > 0. && autos <> [] then List.iter (fun i -> base.(i) <- base.(i) +. free /. float (List.length autos)) autos
+   | _ -> ());
+  base
+
+(* an item's contributions in each axis (§6.6, §12): the content's sizes
+   (or the specified size), margins included; the minimum contribution
+   (min-width/min-height, or the automatic minimum: the content's
+   minimum, unless the item scrolls) *)
+and grid_contrib_w o it ~cw ~spans_auto_min ~fixed_max =
+  let fl = float_of_int in
+  match it with
+  | Txt _ -> let a, b = item_intrinsic o it in (fun k -> match k with `Min -> fl a | `Max -> fl b | `Minimum -> fl a)
+  | Item (c, s) ->
+    let frame = fl (hframe s ~cw:(Option.value cw ~default:0) ~margins:false) in
+    let margins = fl (hframe s ~cw:(Option.value cw ~default:0) ~margins:true) -. frame in
+    (* (a percentage of the grid area, not known yet: auto) *)
+    let to_border (l : length) = match l with
+      | Auto -> None
+      | Len (_, pct) when pct <> 0. -> None
+      | Len (p, _) -> Some (if s.border_box then Float.max p frame else Float.max 0. p +. frame) in
+    let mn, mx = intrinsic o c s in
+    let spec = to_border s.width in
+    let maxw = match to_border s.max_width with Some m -> m | None -> infinity in
+    let clamp v = Float.min maxw v in
+    let cmin = clamp (match spec with Some w -> w | None -> fl mn) and cmax = clamp (match spec with Some w -> w | None -> fl mx) in
+    let minimum = match s.min_width with
+      | Auto ->
+        if s.overflow_bfc || not spans_auto_min then 0.
+        else begin
+          (* the specified size suggestion, else the content's *)
+          let content = match spec with Some w -> w | None -> fl mn in
+          let content = match fixed_max with Some m -> Float.min content m | None -> content in
+          clamp content
+        end
+      | l -> Option.value (to_border l) ~default:0. in
+    (* the minimum contribution (§12.3): with a definite preferred size,
+       the min-content contribution; else the used minimum size *)
+    let minimum = if spec <> None then Float.max cmin minimum else minimum in
+    (fun k -> margins +. match k with `Min -> Float.max cmin minimum | `Max -> Float.max cmax minimum | `Minimum -> minimum)
+
+(* the width an item takes in its area: stretched, its own, or fit-content *)
+and grid_item_width o it ~area ~cw ~(container : Style.t) =
+  ignore cw;
+  (* the grid area is the item's containing block: its percentages' *)
+  let cw = max 0 area in
+  match it with
+  | Txt _ -> (max 0 area, 0, 0)
+  | Item (c, s) ->
+    let ml = (match s.margin.(3) with Auto -> None | l -> Some (px l ~of_:cw)) and mr = (match s.margin.(1) with Auto -> None | l -> Some (px l ~of_:cw)) in
+    let m = Option.value ml ~default:0 + Option.value mr ~default:0 in
+    let frame = hframe s ~cw ~margins:false in
+    let just = if s.justify_self = "auto" then container.justify_items else s.justify_self in
+    let replaced_ = replaced o c s ~cw:0 <> None in
+    let stretch = (just = "stretch" || (just = "normal" && not replaced_)) && ml <> None && mr <> None in
+    let w = match s.width with
+      | Len (p, pct) ->
+        let v = int_of_float (p +. pct *. float cw /. 100.) in
+        if s.border_box then max v frame else max 0 v + frame
+      | Auto ->
+        if stretch then max frame (area - m)
+        else shrink_to_fit o c s ~avail:(max 0 (area - m)) in
+    let w = match s.max_width with
+      | Len (p, pct) -> let v = int_of_float (p +. pct *. float cw /. 100.) in min w (if s.border_box then v else v + frame)
+      | Auto -> w in
+    let w = match s.min_width with
+      | Len (p, pct) -> let v = int_of_float (p +. pct *. float cw /. 100.) in max w (if s.border_box then v else v + frame)
+      | Auto -> w in
+    (* its place in the area: auto margins first, then justify-self *)
+    let free = area - w - m in
+    let left = match ml, mr with
+      | None, None -> max 0 free / 2
+      | None, Some _ -> max 0 free
+      | Some _, None -> 0
+      | Some _, Some _ ->
+        (match just with
+         | "center" -> free / 2
+         | "end" | "flex-end" | "self-end" | "right" -> free
+         | _ -> 0) in
+    (w, Option.value ml ~default:0 + left, m)
+
+(* a grid container's min-content and max-content widths: its columns
+   sized under those constraints *)
+and grid_intrinsic o (n : Dom.node) (st : Style.t) =
+  let placed, ctracks, ccoll, _, _, col_gap, _, _ = grid_setup o n st ~cw:None ~ch:None in
+  let items = List.map (fun (it, (_, _, c0, c1)) ->
+      let spans_auto_min = List.exists (fun i -> match ctracks.(i).gmin with G_auto -> true | _ -> false) (List.init (c1 - c0) (fun k -> c0 + k)) in
+      (c0, c1, grid_contrib_w o it ~cw:None ~spans_auto_min ~fixed_max:None)) placed in
+  let total mode =
+    let sizes = grid_tracks ctracks ccoll ~avail:None ~gap:col_gap ~mode ~stretch:false items in
+    let k = ref 0 and s = ref 0. in
+    Array.iteri (fun i v -> if not ccoll.(i) then (incr k; s := !s +. v)) sizes;
+    int_of_float (Float.ceil (!s +. col_gap *. float (max 0 (!k - 1)))) in
+  (total `Min, total `Max)
+
+and grid o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
+  let placed, ctracks, ccoll, rtracks, rcoll, col_gap, row_gap, abs_lines = grid_setup o n st ~cw:(Some cw) ~ch in
+  let gnames = o.grid_names in     (* (the items' own grids set it again) *)
+  let stretch_of v = v = "normal" || v = "stretch" in
+  (* the columns *)
+  let citems = List.map (fun (it, (_, _, c0, c1)) ->
+      let range = List.init (c1 - c0) (fun k -> c0 + k) in
+      let spans_auto_min = List.exists (fun i -> match ctracks.(i).gmin with G_auto -> true | _ -> false) range in
+      let fixed_max =
+        if List.for_all (fun i -> match ctracks.(i).gmax with G_len (_, 0.) -> true | _ -> false) range
+        then Some (List.fold_left (fun s i -> match ctracks.(i).gmax with G_len (p, _) -> s +. p | _ -> s) (col_gap *. float (max 0 (c1 - c0 - 1))) range)
+        else None in
+      (c0, c1, grid_contrib_w o it ~cw:(Some cw) ~spans_auto_min ~fixed_max)) placed in
+  let cols = grid_tracks ctracks ccoll ~avail:(Some (float cw)) ~gap:col_gap ~mode:`Normal ~stretch:(stretch_of st.justify) citems in
+  (* track positions, with the content's alignment (justify-content,
+     align-content) *)
+  let positions sizes coll gap avail align =
+    let k = Array.length sizes in
+    let live = List.filter (fun i -> not coll.(i)) (List.init k Fun.id) in
+    let nl = List.length live in
+    let used = Array.fold_left ( +. ) 0. sizes +. gap *. float (max 0 (nl - 1)) in
+    let free = match avail with Some a -> a -. used | None -> 0. in
+    let start, between = match align with
+      | "end" | "flex-end" -> (free, 0.)
+      | "center" -> (free /. 2., 0.)
+      | "space-between" when free > 0. && nl > 1 -> (0., free /. float (nl - 1))
+      | "space-around" when free > 0. && nl > 0 -> (free /. float nl /. 2., free /. float nl)
+      | "space-evenly" when free > 0. -> (free /. float (nl + 1), free /. float (nl + 1))
+      | _ -> (0., 0.) in
+    (* each track's start and end *)
+    let s = Array.make k 0. and e = Array.make k 0. in
+    let pos = ref start and seen = ref 0 in
+    for i = 0 to k - 1 do
+      s.(i) <- !pos; e.(i) <- !pos +. sizes.(i);
+      if not coll.(i) then begin
+        incr seen;
+        pos := e.(i) +. (if !seen < nl then gap +. between else 0.)
+      end else pos := e.(i)
+    done;
+    (s, e, !pos) in
+  let cs, ce, _ = positions cols ccoll col_gap (Some (float cw)) st.justify in
+  let area_w c0 c1 = if c1 > c0 then int_of_float (Float.round (ce.(c1 - 1) -. cs.(c0))) else 0 in
+  (* the rows: the items' heights at their widths *)
+  let widths = List.map (fun (it, (_, _, c0, c1)) -> grid_item_width o it ~area:(area_w c0 c1) ~cw ~container:st) placed in
+  let heights = List.map2 (fun (it, _) (w, _, _) ->
+      match it with
+      | Txt _ -> item_height o it ~bw:w ~depth
+      | Item (c, s) -> snd (measure_forced o c { s with margin = zero_margins } ~bw:w)) placed widths in
+  let vmargins ?(of_ = cw) it = match it with
+    | Txt _ -> (Some 0, Some 0)
+    | Item (_, s) -> ((match s.margin.(0) with Auto -> None | l -> Some (px l ~of_)), (match s.margin.(2) with Auto -> None | l -> Some (px l ~of_))) in
+  let ritems = List.map2 (fun (it, (r0, r1, _, _)) h ->
+      let mt, mb = vmargins it in
+      let m = float (Option.value mt ~default:0 + Option.value mb ~default:0) in
+      let minimum = match it with
+        | Item (_, s) when s.overflow_bfc -> m
+        | _ -> float h +. m in
+      (r0, r1, (fun k -> match k with `Min | `Max -> float h +. m | `Minimum -> minimum))) placed heights in
+  let rows = grid_tracks rtracks rcoll ~avail:(Option.map float ch) ~gap:row_gap ~mode:`Normal ~stretch:(stretch_of st.align_content) ritems in
+  let rs, re, total = positions rows rcoll row_gap (Option.map float ch) st.align_content in
+  (* the items, in their areas *)
+  List.iter2 (fun ((it, (r0, r1, c0, c1)), h) (w, left, _) ->
+      let area_w = area_w c0 c1 in
+      let top = rs.(r0) and bottom = re.(r1 - 1) in
+      let area_h = int_of_float (Float.round (bottom -. top)) in
+      let mt, mb = vmargins it in
+      let m = Option.value mt ~default:0 + Option.value mb ~default:0 in
+      let s = match it with Item (_, s) -> Some s | Txt _ -> None in
+      let align = match s with
+        | Some s -> if s.align_self = "auto" then st.align_items else s.align_self
+        | None -> st.align_items in
+      let replaced_ = match it with Item (c, s) -> replaced o c s ~cw:0 <> None | Txt _ -> false in
+      let auto_h = match s with Some s -> is_auto s.height | None -> true in
+      let stretch = (align = "stretch" || (align = "normal" && not replaced_)) && auto_h && mt <> None && mb <> None in
+      let pct_h = match s with
+        | Some s ->
+          (match s.height with
+           | Len (p, pct) when pct <> 0. ->
+             let v = int_of_float (p +. pct *. float area_h /. 100.) in
+             let vf = int_of_float (border s 0 +. border s 2) + px s.padding.(0) ~of_:area_w + px s.padding.(2) ~of_:area_w in
+             Some (if s.border_box then max v vf else max 0 v + vf)
+           | _ -> None)
+        | None -> None in
+      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (max h (area_h - m)) else None in
+      let hh = Option.value bh ~default:h in
+      let free = area_h - hh - m in
+      let dy = match mt, mb with
+        | None, None -> max 0 free / 2
+        | None, Some _ -> max 0 free
+        | Some _, None -> 0
+        | Some _, Some _ ->
+          (match align with
+           | "center" -> free / 2
+           | "end" | "flex-end" | "self-end" -> free
+           | _ -> 0) in
+      let ix = x + int_of_float (Float.round cs.(c0)) + left in
+      let iy = y + int_of_float (Float.round top) + Option.value mt ~default:0 + dy in
+      lay_item o it ~ix ~iy ~bw:w ?bh ~depth ()) (List.combine placed heights) widths;
+  ignore re;
+  (* positioned children: in their grid areas, if this container is their
+     containing block; else as any box's *)
+  List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
+      | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
+        if st.position <> Static && cst.position = Absolute && o.dry = 0 then begin
+          let (cl, cr), (rt, rb) = abs_lines cst in
+          let nc = Array.length cols and nr = Array.length rows in
+          let line_x i = if i >= nc then ce.(nc - 1) else cs.(i) and line_y i = if i >= nr then re.(nr - 1) else rs.(i) in
+          let at f v k = match v with Some i when k > 0 -> Some (f i) | _ -> None in
+          let fx v = at (fun i -> x + int_of_float (Float.round (line_x i))) v nc
+          and fy v = at (fun i -> y + int_of_float (Float.round (line_y i))) v nr in
+          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (fx cl, fx cr, fy rt, fy rb) } in
+          match o.abs with l :: _ -> l := p :: !l | [] -> ()
+        end else register_abs o c cst ~x ~y
+      | _ -> ()) (Nodes.flat_children n);
+  (if o.dry = 0 then
+     let cnames, coff, rnames, roff = gnames in
+     let serialize sizes names off =
+       let buf = Buffer.create 64 in
+       let add_names i = match List.nth_opt names (i - off) with
+         | Some (_ :: _ as ns) when i - off >= 0 -> Buffer.add_string buf ("[" ^ String.concat " " ns ^ "] ")
+         | _ -> () in
+       Array.iteri (fun i v -> add_names i; Buffer.add_string buf (Printf.sprintf "%gpx " (Float.round (v *. 100.) /. 100.))) sizes;
+       add_names (Array.length sizes);
+       String.trim (Buffer.contents buf) in
+     o.grids_ <- (n.Dom.id, (serialize cols cnames coff, serialize rows rnames roff)) :: o.grids_);
+  max 0 (int_of_float (Float.ceil total))
 
 (* ---- tables ---- *)
 
@@ -1948,7 +2546,7 @@ let layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Sty
   let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
             anchors_ = []; styles;
             vw = width; vh = height; dry = 0; clip = None; measures;
-            intrinsics; abs = [ ref [] ]; image; unsized_ = [] } in
+            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0) } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with
@@ -1977,7 +2575,7 @@ let layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Sty
       | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
       | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m) total o.items_ in
   { items = Dynarray.to_array o.items_; links = Dynarray.to_array o.links_; height = max total bottom; background; canvas;
-    anchors = o.anchors_; unsized = o.unsized_; hits = Dynarray.to_array o.hits_;
+    anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = Dynarray.to_array o.hits_;
     frags = Dynarray.to_array o.frags_ }
 
 (* ---- the display list as text, for the tests ---- *)

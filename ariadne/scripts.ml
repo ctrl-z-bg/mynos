@@ -356,7 +356,7 @@ let geometry_of s : Dom_api.geometry =
            | _ -> up p) in
       up n in
   let computed n prop =
-    let _, idx, styles = laid_out s in
+    let page, idx, styles = laid_out s in
     match Style.get styles n with
     | None -> ""
     | Some st ->
@@ -400,6 +400,29 @@ let geometry_of s : Dom_api.geometry =
       | "flex-shrink" -> Printf.sprintf "%g" st.flex_shrink
       | "flex-basis" -> if st.basis_content then "content" else (match st.flex_basis with Style.Auto -> "auto" | l -> len l ~of_:w)
       | "order" -> string_of_int st.order
+      (* grid's (CSS Grid Layout §7, §8): a grid container's tracks as
+         laid out (resolved values), else as specified *)
+      | "grid-template-columns" | "grid-template-rows" ->
+        (match List.assoc_opt n.Dom.id page.Layout.grids with
+         | Some (c, r) when st.display = Style.Grid || st.display = Style.Inline_grid -> if prop = "grid-template-columns" then c else r
+         | _ ->
+           (match (if prop = "grid-template-columns" then st.grid_columns else st.grid_rows) with
+            | [] -> "none" | v -> String.trim (Css.to_string v)))
+      | "grid-template-areas" ->
+        (match st.grid_areas with
+         | [] -> "none"
+         | rows -> String.concat " " (List.map (fun r -> "\"" ^ String.concat " " r ^ "\"") rows))
+      | "grid-auto-flow" -> (if st.grid_flow_column then "column" else "row") ^ (if st.grid_dense then " dense" else "")
+      | "grid-auto-columns" | "grid-auto-rows" ->
+        (match (if prop = "grid-auto-columns" then st.grid_auto_columns else st.grid_auto_rows) with
+         | [] -> "auto" | v -> String.trim (Css.to_string v))
+      | "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" ->
+        (match (match prop with
+             | "grid-row-start" -> st.grid_row_start | "grid-row-end" -> st.grid_row_end
+             | "grid-column-start" -> st.grid_col_start | _ -> st.grid_col_end) with
+         | [] -> "auto" | v -> String.trim (Css.to_string v))
+      | "justify-items" -> st.justify_items
+      | "justify-self" -> st.justify_self
       | "row-gap" | "column-gap" ->
         (match (if prop = "row-gap" then st.row_gap else st.column_gap) with
          | Style.Len (0., 0.) -> "normal" | l -> len l ~of_:w)

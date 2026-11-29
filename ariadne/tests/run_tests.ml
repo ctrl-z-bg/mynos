@@ -332,6 +332,20 @@ let () =
     (match List.assoc_opt name Pages.pages with
      | Some html -> print_string (layout_of html)
      | None -> prerr_endline ("no test page " ^ name); exit 2)
+  (* a page from a file, its linked sheets read from beside it (a
+     developer's look at the layout: WPT's tests on the host) *)
+  | [ "--layout-file"; path ] ->
+    let read f = In_channel.with_open_bin f In_channel.input_all in
+    let html = read path in
+    let doc = Html.parse html in
+    let root = try Sys.getenv "WPT_ROOT" with Not_found -> Filename.dirname path in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked (h, media) ->
+          let f = if String.length h > 0 && h.[0] = '/' then Filename.concat root h else Filename.concat (Filename.dirname path) h in
+          (try [ Style.parse_sheet ?media (read f) ] with Sys_error _ -> [])
+        | Style.Linked_text _ -> []) (Style.sources doc) in
+    print_string (Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc))
   | [ "--print"; name ] ->
     (match List.assoc_opt name Pages.pages with
      | Some html -> print_string (dump_of html)

@@ -275,7 +275,13 @@ let any_value = [ "declaration-value"; "any-value"; "declaration"; "declaration-
 
 (* ---- matching ---- *)
 
-let strip (l : cv list) = Array.of_list (List.filter (fun c -> c <> Tok Whitespace) l)
+(* the components, without whitespace; a [ ] block's as its brackets and
+   contents (the grammars' '[' ... ']': grid's line names) *)
+let strip (l : cv list) =
+  Array.of_list (List.concat_map (function
+      | Tok Whitespace -> []
+      | Css.Block ('[', inner) -> (Tok Lbracket :: List.filter (fun c -> c <> Tok Whitespace) inner) @ [ Tok Rbracket ]
+      | c -> [ c ]) l)
 
 let is_lit l (c : cv) = match l, c with
   | ",", Tok Comma -> true | ":", Tok Colon -> true | ";", Tok Semicolon -> true

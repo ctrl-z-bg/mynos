@@ -203,7 +203,7 @@ let give_back k =
 (* a reused connection the server had closed: tried again on a new one *)
 exception Stale
 
-let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body url =
+let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
   let tls, host, port, path = parse_url url in
   let meth = match meth, body with
     | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
@@ -252,9 +252,51 @@ let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body url =
        answer parsed again after every piece (quadratic on large ones) *)
     let ending = ref None in
     let cut = ref false in
+    (* a body streamed ([stream]'s writer, once the head is in): Content-
+       Length's bytes, chunks decoded as they come, or all to the close *)
+    let streaming = ref None and decided = ref (stream = None) in
+    let left = ref (-1) and chunked = ref false and cbuf = Buffer.create 64 and cstate = ref `Size and fed_all = ref false in
+    let feed w data =
+      if !chunked then begin
+        Buffer.add_string cbuf data;
+        let s = Buffer.contents cbuf in
+        let pos = ref 0 and stop = ref false in
+        while not !stop && not !fed_all do
+          match !cstate with
+          | `Size ->
+            (match find_sub s "\r\n" !pos with
+             | None -> stop := true
+             | Some eol ->
+               let line = String.sub s !pos (eol - !pos) in
+               let line = match String.index_opt line ';' with Some i -> String.sub line 0 i | None -> line in
+               (match int_of_string_opt ("0x" ^ String.trim line) with
+                | Some 0 -> fed_all := true
+                | Some k -> cstate := `Data k; pos := eol + 2
+                | None -> error "HTTP: bad chunk size %S" line))
+          | `Data k ->
+            let avail = String.length s - !pos in
+            if avail = 0 then stop := true
+            else begin
+              let t = min k avail in
+              w (String.sub s !pos t); pos := !pos + t;
+              cstate := if t = k then `Crlf else `Data (k - t)
+            end
+          | `Crlf -> if String.length s - !pos >= 2 then (pos := !pos + 2; cstate := `Size) else stop := true
+        done;
+        let rest = String.sub s !pos (String.length s - !pos) in
+        Buffer.clear cbuf; Buffer.add_string cbuf rest
+      end else if !left >= 0 then begin
+        let t = min !left (String.length data) in
+        if t > 0 then w (String.sub data 0 t);
+        left := !left - t;
+        if !left = 0 then fed_all := true
+      end else w data in
     let rec read () =
       match recv () with
       | "" -> ()
+      | data when !streaming <> None ->
+        feed (Option.get !streaming) data;
+        if not !fed_all then read ()
       | data ->
         Buffer.add_string answer data;
         if !ending = None then
@@ -271,21 +313,47 @@ let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body url =
                     | exception Error _ -> e)
                  | None -> e)
               | None -> None);
-        let n = Buffer.length answer in
-        let finished = match !ending with
-          | None | Some `Close -> false
-          | Some (`Length total) -> n >= total
-          | Some `Chunked ->
-            n >= 5 && Buffer.sub answer (n - 5) 5 = "0\r\n\r\n"
-            && complete (Buffer.contents answer) in
-        (* past [max_body]: no more read (the connection not kept) *)
-        let over = match max_body with Some m -> n > m | None -> false in
-        if over then cut := true
-        else if not finished then read () in
+        (* the head in: streamed, if [stream] takes the body *)
+        if not !decided && !ending <> None then begin
+          decided := true;
+          match split_head (Buffer.contents answer), stream with
+          | Some (head, rest), Some f ->
+            (match parse_head head with
+             | st, _, hs ->
+               (match f st hs with
+                | Some w ->
+                  streaming := Some w;
+                  (match !ending with
+                   | Some (`Length total) -> left := total - String.length head - 4
+                   | Some `Chunked -> chunked := true
+                   | _ -> ());
+                  Buffer.clear answer; Buffer.add_string answer (head ^ "\r\n\r\n");
+                  if !left = 0 then fed_all := true else feed w rest
+                | None -> ())
+             | exception Error _ -> ())
+          | _ -> ()
+        end;
+        if !streaming <> None then (if not !fed_all then read ())
+        else begin
+          let n = Buffer.length answer in
+          let finished = match !ending with
+            | None | Some `Close -> false
+            | Some (`Length total) -> n >= total
+            | Some `Chunked ->
+              n >= 5 && Buffer.sub answer (n - 5) 5 = "0\r\n\r\n"
+              && complete (Buffer.contents answer) in
+          (* past [max_body]: no more read (the connection not kept) *)
+          let over = match max_body with Some m -> n > m | None -> false in
+          if over then cut := true
+          else if not finished then read ()
+        end in
     read ();
-    let r = parse_response ~truncated:!cut (Buffer.contents answer) in
+    let streamed = !streaming <> None in
+    let r = parse_response ~truncated:(!cut || streamed) (Buffer.contents answer) in
+    (* a streamed body: cut if it ended before its end *)
+    let r = if streamed then { r with truncated = not !fed_all && (!left > 0 || !chunked) } else r in
     let again = (match !ending with Some (`Length _ | `Chunked) -> true | _ -> false)
-                && not !cut && not asked_close
+                && not !cut && not streamed && not asked_close
                 && (match header "connection" r with Some c -> lower (String.trim c) <> "close" | None -> true) in
     (r, again) in
   let run k ~reused =

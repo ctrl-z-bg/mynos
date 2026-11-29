@@ -37,7 +37,8 @@ type t = {
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
-  mutable runtime_nodes : (int, Dom.node) Hashtbl.t;   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
+  mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
+  mutable downloads_asked : (string * string * string option) list;   (* a script's hyperlink downloads: URL, name, a blob's bytes *)   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
   mutable changed : bool;                    (* the tree, an attribute or a text changed *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
@@ -72,7 +73,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -890,6 +891,9 @@ let call_ t op (args : string list) : string list =
   | "scrollTo", [ x; y ] ->
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "navigate", [ url; replace ] -> t.navigation <- Some (url, replace = "1"); []
+  (* the HTML Standard's "download the hyperlink": a URL, or a blob's bytes *)
+  | "download", [ url; name ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, None) ]; []
+  | "saveDownload", [ url; name; data ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, Some (bytes_of data)) ]; []
   (* a tab opened: only within 5 s of the user's click, which it uses up
      (the HTML Standard's transient activation: popups' blocker) *)
   | "open", [ url ] ->
