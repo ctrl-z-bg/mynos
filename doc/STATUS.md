@@ -2651,3 +2651,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the code may go to 0xFDFD (`--report` says so).
   tests/zeta/games/big128.zt: The Rooms with 12 KB of tables, code to
   0xE96E, played.
+- **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
+  files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
+  unsaved change saved before the build; its error in two.zt, not open,
+  opened it underlined. Found and fixed there: the machine was a tab's
+  (two.zt opened showing msx1), now the game's; the status line named
+  the file shown, now the game. The window's questions about a game's
+  file and machines are kept until a save or a build.

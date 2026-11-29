@@ -24,7 +24,21 @@ let read file = try In_channel.with_open_bin file In_channel.input_all with Sys_
 (* a game of several files (Zeta's SPEC A1): the file of its game line,
    for a file without one the folder's (if one only); built, run and
    tested for any of its files *)
-let zeta_root file =
+let roots : (string, string) Hashtbl.t = Hashtbl.create 8
+let lines : (string, string list) Hashtbl.t = Hashtbl.create 8
+
+(* the window asks at every frame: the answers kept until a file is saved
+   or built (forget) *)
+(* (the window's domain and the service's, the agent's, both ask) *)
+let cache_lock = Mutex.create ()
+let forget () = Mutex.protect cache_lock (fun () -> Hashtbl.reset roots; Hashtbl.reset lines)
+
+let rec zeta_root file =
+  match Mutex.protect cache_lock (fun () -> Hashtbl.find_opt roots file) with
+  | Some r -> r
+  | None -> let r = find_root file in Mutex.protect cache_lock (fun () -> Hashtbl.replace roots file r); r
+
+and find_root file =
   if has_game_line (read file) then file
   else
     let dir = Filename.dirname file in
@@ -36,8 +50,14 @@ let zeta_root file =
 
 (* a game's machines: those of its game line (game "X" for msx1, zx48),
    msx1 if it names none *)
-let zeta_machines file =
-  let text = read (zeta_root file) in
+let rec zeta_machines file =
+  let root = zeta_root file in
+  match Mutex.protect cache_lock (fun () -> Hashtbl.find_opt lines root) with
+  | Some ms -> ms
+  | None -> let ms = machines_of root in Mutex.protect cache_lock (fun () -> Hashtbl.replace lines root ms); ms
+
+and machines_of root =
+  let text = read root in
   let line = List.find_opt (fun l -> String.starts_with ~prefix:"game " (String.trim l))
       (String.split_on_char '\n' text) in
   let words = match line with

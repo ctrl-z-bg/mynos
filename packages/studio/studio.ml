@@ -23,9 +23,14 @@ let bar = 34 and tabs_h = 24 and status_h = 22
 
 (* ---- the files: tabs, shared with the service's domain ---- *)
 
-(* machine: a Zeta game's, chosen in the bar ("": its game line's first) *)
-type tab = { path : string; area : Textarea.t; mutable errors : Build.error list;
-             mutable machine : string }
+type tab = { path : string; area : Textarea.t; mutable errors : Build.error list }
+
+(* a Zeta game's machine, chosen in the bar: the game's (its game line's
+   file), whichever of its files is shown; none: the game line's first *)
+let machines : (string, string) Hashtbl.t = Hashtbl.create 4
+let machine_of path =
+  if not (Build.is_zeta path) then "" else
+    Option.value (Hashtbl.find_opt machines (Build.zeta_root path)) ~default:""
 
 let lock = Mutex.create ()
 let tabs : tab list ref = ref []
@@ -91,7 +96,7 @@ let open_tab path =
     let area = if is_ocaml path then Textarea.create ~tab:2 ~numbers:true ~highlight:Textarea.ocaml s
       else if Build.is_zeta path then Textarea.create ~tab:4 ~numbers:true ~highlight:zeta_highlight s
       else Textarea.create ~numbers:true s in
-    tabs := !tabs @ [ { path; area; errors = []; machine = "" } ];
+    tabs := !tabs @ [ { path; area; errors = [] } ];
     current := List.length !tabs - 1;
     !current
 
@@ -99,6 +104,7 @@ let tab_at i = List.nth_opt !tabs i
 let shown () = tab_at !current
 
 let save_tab t =
+  Build.forget ();
   match Out_channel.with_open_bin t.path (fun oc -> output_string oc (Textarea.text t.area)) with
   | () -> Textarea.set_modified t.area false; message := "saved " ^ t.path; Ok ()
   | exception Sys_error e -> message := e; Error e
@@ -142,10 +148,11 @@ let numbered t first last =
 (* a file's build, from the service (it waits) or the window: the text
    saved first, so that the compiler sees what Studio shows *)
 let build_and_mark path =
+  Build.forget ();
   let machine = Mutex.protect lock (fun () ->
       match find_tab path with
       | Some i -> (match tab_at i with
-          | Some t -> (if Textarea.modified t.area then ignore (save_tab t)); t.machine
+          | Some t -> (if Textarea.modified t.area then ignore (save_tab t)); machine_of t.path
           | None -> "")
       | None -> "") in
   let messages, errors = Build.run ~machine path in
@@ -253,7 +260,7 @@ let send task =
                              machines: %s; Studio builds and runs it for %s. The zeta \
                              tool tests it (its scenarios, on each machine) and profiles it."
                (String.concat ", " (Build.zeta_machines t.path))
-               (Build.zeta_machine ~machine:t.machine t.path))
+               (Build.zeta_machine ~machine:(machine_of t.path) t.path))
       | None -> "[In MyNOS Studio, no file open.] " in
     conversation := !conversation @ [ You task ];
     working := true;
@@ -302,8 +309,10 @@ let start_build after =
     if Build.is_zeta t.path then
       List.iter (fun u -> if Build.is_zeta u.path && Textarea.modified u.area then ignore (save_tab u)) !tabs;
     let out = Printf.sprintf "/tmp/studio-build-%d.txt" (Mynos.getpid ()) in
-    (match Build.spawn ~machine:t.machine t.path out with
-     | pid -> job := Some (Building (pid, t.path, t.machine, out, after)); message := "building " ^ t.path
+    Build.forget ();
+    let machine = machine_of t.path in
+    (match Build.spawn ~machine t.path out with
+     | pid -> job := Some (Building (pid, t.path, machine, out, after)); message := "building " ^ t.path
      | exception Mynos.Error _ -> message := "cannot start the compiler"
      | exception Failure m -> message := m)
 
@@ -321,7 +330,8 @@ let poll_job () =
     let failed = List.exists (fun (e : Build.error) -> e.is_error) errors
                  || (errors = [] && String.trim messages <> "" && not (Sys.file_exists (Build.target ~machine path))) in
     if failed then begin
-      message := Printf.sprintf "%s: %d problem%s" (Filename.basename path) (List.length errors)
+      message := Printf.sprintf "%s: %d problem%s"
+          (Filename.basename (if Build.is_zeta path then Build.zeta_root path else path)) (List.length errors)
           (if List.length errors = 1 then "" else "s");
       pane := Problems
     end else begin
@@ -511,12 +521,13 @@ let () =
       (match game with
        | Some t ->
          let ms = Build.zeta_machines t.path in
-         let m = Build.zeta_machine ~machine:t.machine t.path in
+         let m = Build.zeta_machine ~machine:(machine_of t.path) t.path in
          if button ("for " ^ m) 96 then begin
            let rec next = function
              | a :: (b :: _ as r) -> if a = m then b else next r
              | _ -> List.hd ms in
-           t.machine <- next ms; message := "builds and runs for " ^ t.machine
+           let n = next ms in
+           Hashtbl.replace machines (Build.zeta_root t.path) n; message := "builds and runs for " ^ n
          end
        | None -> ());
       bx := !bx + 8;
