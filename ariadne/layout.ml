@@ -294,18 +294,81 @@ let is_atomic n = List.mem (Dom.name n) [ "img"; "input"; "button"; "select"; "t
 
 (* the candidates of a srcset: (url, density or width) *)
 let srcset_candidates v =
-  List.filter_map (fun c ->
-      match List.filter (fun w -> w <> "") (String.split_on_char ' ' (String.trim c)) with
-      | [] -> None
-      | [ u ] -> Some (u, `X 1.)
-      | u :: d :: _ ->
-        let n = String.length d in
-        let num s = float_of_string_opt s in
-        (match d.[n - 1] with
-         | 'x' -> Option.map (fun x -> (u, `X x)) (num (String.sub d 0 (n - 1)))
-         | 'w' -> Option.map (fun w -> (u, `W w)) (num (String.sub d 0 (n - 1)))
-         | _ -> Some (u, `X 1.))) (String.split_on_char ',' v)
-  (* a URL with a comma in it (data:) breaks this split: such candidates are lost *)
+  (* the HTML Standard's "parse a srcset attribute": a URL, up to white
+     space (commas ending it dropped), then its descriptors (a tokenizer:
+     parentheses keep commas), each candidate kept only if they are valid
+     (one width "Nw" or one density "Nx", a height "Nh" with a width);
+     ASCII white space is tab, LF, FF, CR, space *)
+  let n = String.length v in
+  let ws c = c = ' ' || c = '\t' || c = '\n' || c = '\012' || c = '\r' in
+  let pos = ref 0 and out = ref [] in
+  let digits s = s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s in
+  (* a valid floating-point number: -? (D+ (. D+)? | . D+) ([eE] [+-]? D+)? *)
+  let float_valid s =
+    let m = String.length s and i = ref 0 in
+    let run () = let j = !i in while !i < m && s.[!i] >= '0' && s.[!i] <= '9' do incr i done; !i > j in
+    if !i < m && s.[!i] = '-' then incr i;
+    let int_part = run () in
+    let ok = if !i < m && s.[!i] = '.' then (incr i; run ()) else int_part in
+    let ok = ok && (if !i < m && (s.[!i] = 'e' || s.[!i] = 'E') then begin
+        incr i; if !i < m && (s.[!i] = '+' || s.[!i] = '-') then incr i; run () end else true) in
+    ok && !i = m in
+  let parse_descriptors url descs =
+    let width = ref None and density = ref None and height = ref None and error = ref false in
+    List.iter (fun d ->
+        let m = String.length d in
+        let last = if m > 0 then d.[m - 1] else ' ' and rest = if m > 0 then String.sub d 0 (m - 1) else "" in
+        if last = 'w' && digits rest then
+          (if !width <> None || !density <> None then error := true
+           else match int_of_string_opt rest with Some 0 | None -> error := true | Some w -> width := Some w)
+        else if last = 'x' && float_valid rest then
+          (if !width <> None || !density <> None || !height <> None then error := true
+           else match float_of_string_opt rest with Some x when x >= 0. -> density := Some x | _ -> error := true)
+        else if last = 'h' && digits rest then
+          (if !height <> None || !density <> None then error := true
+           else match int_of_string_opt rest with Some 0 | None -> error := true | Some h -> height := Some h)
+        else error := true) descs;
+    if !height <> None && !width = None then error := true;
+    if not !error then
+      out := (url, match !width, !density with
+        | Some w, _ -> `W (float w) | None, Some x -> `X x | None, None -> `X 1.) :: !out in
+  let rec split () =
+    while !pos < n && (ws v.[!pos] || v.[!pos] = ',') do incr pos done;
+    if !pos < n then begin
+      let start = !pos in
+      while !pos < n && not (ws v.[!pos]) do incr pos done;
+      let url = String.sub v start (!pos - start) in
+      if String.ends_with ~suffix:"," url then begin
+        let k = ref (String.length url) in
+        while !k > 0 && url.[!k - 1] = ',' do decr k done;
+        parse_descriptors (String.sub url 0 !k) [];
+        split ()
+      end else begin
+        (* the descriptors' tokenizer *)
+        while !pos < n && ws v.[!pos] do incr pos done;
+        let cur = Buffer.create 8 and descs = ref [] in
+        let push () = if Buffer.length cur > 0 then (descs := Buffer.contents cur :: !descs; Buffer.clear cur) in
+        let state = ref `In and fin = ref false in
+        while not !fin do
+          if !pos >= n then (push (); fin := true)
+          else begin
+            let c = v.[!pos] in
+            (match !state with
+             | `In ->
+               if ws c then (push (); state := `After)
+               else if c = ',' then (push (); fin := true)
+               else (Buffer.add_char cur c; if c = '(' then state := `Parens)
+             | `Parens -> Buffer.add_char cur c; if c = ')' then state := `In
+             | `After -> if not (ws c) then (state := `In; decr pos));
+            incr pos
+          end
+        done;
+        parse_descriptors url (List.rev !descs);
+        split ()
+      end
+    end in
+  split ();
+  List.rev !out
 
 (* the one for a screen of one pixel a CSS pixel, a page [vw] wide: the
    density nearest above 1 (else the highest), or the narrowest width
@@ -314,7 +377,10 @@ let pick_candidate ~vw cands =
   let xs = List.filter_map (function (u, `X x) -> Some (x, u) | _ -> None) cands
   and ws = List.filter_map (function (u, `W w) -> Some (w, u) | _ -> None) cands in
   let best l ~at_least =
-    let l = List.sort compare l in
+    (* (of candidates of one density, or width, the first: the Standard's
+       "remove the later duplicates") *)
+    let l = List.fold_left (fun acc (v, u) -> if List.mem_assoc v acc then acc else (v, u) :: acc) [] l |> List.rev in
+    let l = List.stable_sort (fun (a, _) (b, _) -> compare a b) l in
     match List.find_opt (fun (v, _) -> v >= at_least) l with
     | Some (_, u) -> Some u
     | None -> (match List.rev l with (_, u) :: _ -> Some u | [] -> None) in

@@ -525,6 +525,9 @@ let source = {js|
       ev.__dispatching = true;
       ev.__trusted = !!ev.__byUser;
       const target = this;
+      // an element's resource fetched (loaded, or an error status): its
+      // Resource Timing entry, first
+      if ((ev.type === "load" || ev.type === "error") && g.__perfElementLoad && isNodeObject(this)) g.__perfElementLoad(this, ev.type === "error");
       ev.target = target;
       // the path: each node's parent as the DOM Standard gets it (a slotted
       // node's slot, a shadow root's host unless the event stays in its
@@ -588,8 +591,6 @@ let source = {js|
       for (let i = 0; i < path.length && !ev.__stopped; i++) if (atTarget(path[i]) || ev.bubbles) invoke(path[i], 3);
       ev.__dispatching = false;
       g.__currentEvent = outer;
-      // an element's resource loaded: its Resource Timing entry
-      if (ev.type === "load" && g.__perfElementLoad && isNodeObject(this)) g.__perfElementLoad(this);
       // a target in a shadow tree is not told after (the Standard's clearTargets)
       ev.target = tRoot instanceof ShadowRoot ? null : target;
       ev.eventPhase = 0; ev.currentTarget = null; ev.__path = null;
@@ -2823,8 +2824,11 @@ let source = {js|
       const uploadDone = bytes === null;
       const gen = this.__gen;
       if (!this.__async) {
+        const syncStart = typeof g.performance === "object" ? g.performance.now() : 0;
         try { this.__res = request(this.__method, this.__url, hs, bytes, xhrMode(this), true); }
         catch (e) { this.__res = null; this.__sending = false; this.__ready(4); throw new g.DOMException("send: " + (e && e.message), "NetworkError"); }
+        const r = this.__res;
+        if (r && g.__perfResource) g.__perfResource(r.url, "xmlhttprequest", syncStart, { status: r.status, size: r.body ? r.body.length : 0 });
         this.__sending = false; this.__cache = null;
         this.__ready(4);
         progress(this, "load", this.__res.body.length, this.__res.body.length);
@@ -3792,9 +3796,24 @@ let source = {js|
              set(v) { this.setAttribute("width", String(v)); } },
     height: { configurable: true, get() { const b = boxOf(this); return b ? b[3] : parseInt(this.getAttribute("height"), 10) || 0; },
               set(v) { this.setAttribute("height", String(v)); } },
-    currentSrc: { configurable: true, get() { return this.src; } },
-    complete: { configurable: true, get() { return true; } },
-    decode: { configurable: true, value() { return Promise.resolve(); } } });
+    // the current request's URL: the source Ariadne picked (a picture's
+    // source, the srcset's candidate, the src)
+    currentSrc: { configurable: true, enumerable: true, get() { const u = D("imageState", this.__h)[3]; return u === undefined ? this.src : u; } },
+    // the image request's state, Ariadne's (its picture fetched and sized)
+    complete: { configurable: true, enumerable: true, get() { return D("imageState", this.__h)[0] === "1"; } },
+    naturalWidth: { configurable: true, enumerable: true, get() { return Number(D("imageState", this.__h)[1]); } },
+    naturalHeight: { configurable: true, enumerable: true, get() { return Number(D("imageState", this.__h)[2]); } },
+    // decode(): once the picture is in (an EncodingError if it is broken
+    // or the img has none)
+    decode: { configurable: true, value() {
+      const broken = () => new g.DOMException("The image could not be decoded", "EncodingError");
+      return new Promise((resolve, reject) => {
+        const settle = () => { const st = D("imageState", this.__h); if (st[0] === "1" && Number(st[1]) > 0) resolve(); else reject(broken()); };
+        if (D("imageState", this.__h)[0] === "1") { g.queueMicrotask(settle); return; }
+        const done = () => { this.removeEventListener("load", done); this.removeEventListener("error", done); settle(); };
+        this.addEventListener("load", done); this.addEventListener("error", done);
+      });
+    } } });
   iface("HTMLIFrameElement", ["IFRAME"], [["src", "u"], ["srcdoc", "s"], ["name", "s"], ["allow", "s"],
     ["allowFullscreen", "b", "allowfullscreen"], ["width", "s"], ["height", "s"], ["loading", "s"], ref]);
   Object.defineProperties(ifaces.HTMLIFrameElement.prototype, {
@@ -4332,14 +4351,15 @@ let source = {js|
       get deliveryType() { return ""; }
       get renderBlockingStatus() { return this.__blocking || "non-blocking"; }
       get contentType() { return this.__ctype || ""; }
+      get contentEncoding() { return this.__coding || ""; }
       get responseStatus() { return this.__status || 0; }
-      get transferSize() { return this.__size || 0; }
-      get encodedBodySize() { return this.__size || 0; }
-      get decodedBodySize() { return this.__size || 0; }
+      get transferSize() { return this.__xfer !== undefined ? this.__xfer : this.__size || 0; }
+      get encodedBodySize() { return this.__enc !== undefined ? this.__enc : this.__size || 0; }
+      get decodedBodySize() { return this.__dec !== undefined ? this.__dec : this.__size || 0; }
       get serverTiming() { return Object.freeze([]); }
       toJSON() {
         const o = super.toJSON();
-        for (const k of ["initiatorType", "nextHopProtocol", "deliveryType", "renderBlockingStatus", "contentType", "responseStatus",
+        for (const k of ["initiatorType", "nextHopProtocol", "deliveryType", "renderBlockingStatus", "contentType", "contentEncoding", "responseStatus",
                          "transferSize", "encodedBodySize", "decodedBodySize"].concat(netFields)) o[k] = this[k];
         o.serverTiming = [];
         return o;
@@ -4351,36 +4371,67 @@ let source = {js|
         if (f === "secureConnectionStart") return /^https:/.test(this.__name) ? this.__start : 0;
         return f === "responseEnd" ? this.__start + this.__dur : f === "responseStart" || f === "finalResponseHeadersStart" ? this.__start + this.__dur : this.__start;
       } });
-    let resourceLimit = 250;
+    // the buffer (Resource Timing's "add a PerformanceResourceTiming
+    // entry"): full, the entries wait in a secondary buffer while
+    // resourcetimingbufferfull fires (in a task), copied in as room is
+    // made, dropped if none is; observers told of each regardless
+    let resourceLimit = 250, secondary = [], bufferFullPending = false;
     const resources = () => buffer.filter(e => e.entryType === "resource").length;
-    let bufferFullPending = false;
+    const canAdd = () => resources() < resourceLimit;
+    const copySecondary = () => { while (secondary.length && canAdd()) buffer.push(secondary.shift()); };
+    const fireBufferFull = () => {
+      while (secondary.length) {
+        const before = secondary.length;
+        if (!canAdd()) P.dispatchEvent(new Event("resourcetimingbufferfull"));
+        copySecondary();
+        if (before <= secondary.length) { secondary = []; break; }
+      }
+      bufferFullPending = false;
+    };
     g.__perfResource = function (name, initiatorType, start, extra = {}) {
       const e = mkEntry(PerformanceResourceTiming);
-      Object.assign(e, { __name: String(name), __type: "resource", __start: start, __dur: Math.max(0, P.now() - start),
-                         __init: initiatorType, __proto: "http/1.1", __status: extra.status, __size: extra.size, __ctype: extra.type });
-      if (resources() >= resourceLimit) {
-        // the buffer full: resourcetimingbufferfull, once, in a task
-        if (!bufferFullPending) {
-          bufferFullPending = true;
-          g.setTimeout(() => { bufferFullPending = false; P.dispatchEvent && P.dispatchEvent(new Event("resourcetimingbufferfull")); }, 0);
-        }
-        for (const o of perfObservers) if (o.__types.has("resource")) { o.__queue.push(e); o.__notify(); }
-        return e;
+      Object.assign(e, { __name: String(name), __type: "resource", __start: start,
+                         __dur: Math.max(0, (extra.end !== undefined ? extra.end : P.now()) - start),
+                         __init: initiatorType, __proto: "http/1.1", __status: extra.status, __size: extra.size, __ctype: extra.type,
+                         __xfer: extra.transfer, __enc: extra.encoded, __dec: extra.decoded, __coding: extra.coding });
+      for (const o of perfObservers) if (o.__types.has("resource")) { o.__queue.push(e); o.__notify(); }
+      if (canAdd() && !bufferFullPending) buffer.push(e);
+      else {
+        if (!bufferFullPending) { bufferFullPending = true; g.setTimeout(fireBufferFull, 0); }
+        secondary.push(e);
       }
-      return record(e);
+      return e;
     };
     P.setResourceTimingBufferSize = function (n) { resourceLimit = Math.max(0, Number(n) >>> 0); };
     P.clearResourceTimings = clear("resource");
     // elements' loads: their resources
     const loadInitiators = new Set(["img", "script", "link", "iframe", "frame", "embed", "object", "video", "audio", "input", "image"]);
-    const seenLoads = new WeakSet();
-    g.__perfElementLoad = function (el) {
-      if (!el || seenLoads.has(el) || !loadInitiators.has(el.localName)) return;
-      seenLoads.add(el);
+    const seenLoads = new WeakMap();   // element -> the URL of its last entry
+    // (an error: an entry only if a fetch was made, its answer an error)
+    g.__perfElementLoad = function (el, failed) {
+      if (!el || !loadInitiators.has(el.localName)) return;
       const url = el.currentSrc || el.src || el.href || el.data;
-      if (!url || /^(data|blob|about|javascript):/.test(String(url))) return;
-      g.__perfResource(url, el.localName === "image" ? "img" : el.localName, 0);
+      if (seenLoads.get(el) === url) return;
+      if (failed && !(url && D("resourceTiming", String(url)).length)) return;
+      seenLoads.set(el, url);
+      loaderEntry(url, el.localName === "image" ? "img" : el.localName);
     };
+    // resources the page's sheets fetched (Ariadne's: backgrounds, fonts)
+    g.__perfCss = urls => { for (const u of urls) loaderEntry(u, "css"); };
+    function loaderEntry(url, initiator) {
+      if (!url || /^(data|blob|about|javascript):/.test(String(url))) return;
+      // its times, from Ariadne's loader (ms ago, as the clocks differ);
+      // fetched before this document began: from a cache, sized 0
+      const now = P.now(), t = D("resourceTiming", String(url));
+      let start = now, extra = {};
+      if (t.length) {
+        const s = now - Number(t[0]), e = now - Number(t[1]);
+        const common = { status: Number(t[2]), encoded: Number(t[3]), decoded: Number(t[4]), type: t[5], coding: t[6] };
+        if (s >= 0) { start = s; extra = Object.assign(common, { end: e, transfer: Number(t[3]) + 300 }); }
+        else { start = now; extra = Object.assign(common, { end: now, transfer: 0 }); }
+      }
+      g.__perfResource(url, initiator, start, extra);
+    }
     // the document's navigation entry, its times filled as it goes
     class PerformanceNavigationTiming extends PerformanceResourceTiming {
       get unloadEventStart() { return 0; } get unloadEventEnd() { return 0; }
@@ -4457,6 +4508,23 @@ let source = {js|
     Object.defineProperty(P, "navigation", { configurable: true, enumerable: true, get() { return navigation; } });
     P.toJSON = () => ({ timeOrigin: P.timeOrigin, timing: timing.toJSON(), navigation: navigation.toJSON(), eventCounts: {} });
     Object.assign(g, { PerformanceResourceTiming, PerformanceNavigationTiming, PerformancePaintTiming, PerformanceTiming, PerformanceNavigation });
+    // the Performance interface (an EventTarget: resourcetimingbufferfull),
+    // its members on its prototype (QuickJS's object has them as its own)
+    class Performance extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } }
+    const origin = P.timeOrigin;
+    Object.defineProperty(Performance.prototype, "timeOrigin", { configurable: true, enumerable: true, get() { return origin; } });
+    for (const k of Object.getOwnPropertyNames(P)) {
+      const d = Object.getOwnPropertyDescriptor(P, k);
+      if (k === "timeOrigin" || !(typeof d.value === "function" || d.get)) continue;
+      Object.defineProperty(Performance.prototype, k, { configurable: true, enumerable: true,
+        ...(d.get ? { get: d.get } : { writable: true, value: d.value }) });
+      if (d.configurable) delete P[k];
+    }
+    let onfull = null;
+    Object.defineProperty(Performance.prototype, "onresourcetimingbufferfull", { configurable: true, enumerable: true,
+      get() { return onfull; }, set(f) { onfull = typeof f === "function" || (f && typeof f === "object") ? f : null; } });
+    Object.setPrototypeOf(P, Performance.prototype);
+    g.Performance = Performance;
   }
 
   // posted to this window itself: a message event, soon
@@ -7093,6 +7161,16 @@ let source = {js|
     // the user's edit (too long, too short count only after one)
     if (what === "input") n.__userEdited = true;
     return n.dispatchEvent(ev);
+  };
+  // resources in (or not): their elements' load or error events (trusted,
+  // not bubbling; imgs' pictures, links' sheets), [h, type, name, ok] each
+  g.__loadsDone = function (list) {
+    g.__refreshNames();
+    for (const [h, type, name, ok] of list) {
+      const ev = new Event(ok ? "load" : "error");
+      ev.__byUser = true;
+      wrap(h, type, name).dispatchEvent(ev);
+    }
   };
   // the document's readiness (the HTML Standard's "the end"): interactive
   // (readystatechange, then DOMContentLoaded), complete (readystatechange,

@@ -2050,6 +2050,19 @@ let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
 let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
 let overrides_lock = Mutex.create ()
 
+(* a link's sheet source, if it is a stylesheet link (as [sources] has it) *)
+let sources_of_link (n : Dom.node) =
+  match Dom.attr n "rel", Dom.attr n "href" with
+  | Some rel, Some href ->
+    let rels = String.split_on_char ' ' (String.lowercase_ascii rel) in
+    if List.mem "stylesheet" rels && not (List.mem "alternate" rels) && Dom.attr n "disabled" = None then
+      let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
+      [ (match over with
+          | Some (was, now) when was = href -> Linked_text (href, Dom.attr n "media", now)
+          | _ -> Linked (href, Dom.attr n "media")) ]
+    else []
+  | _ -> []
+
 let sources (doc : Dom.node) =
   let out = ref [] in
   let over n = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
@@ -2057,14 +2070,6 @@ let sources (doc : Dom.node) =
       if Dom.is_html n "style" then
         let t = Dom.text_content n in
         out := Inline_sheet ((match over n with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media") :: !out
-      else if Dom.is_html n "link" then
-        match Dom.attr n "rel", Dom.attr n "href" with
-        | Some rel, Some href ->
-          let rels = String.split_on_char ' ' (String.lowercase_ascii rel) in
-          if List.mem "stylesheet" rels && not (List.mem "alternate" rels) && Dom.attr n "disabled" = None then
-            out := (match over n with
-                | Some (was, now) when was = href -> Linked_text (href, Dom.attr n "media", now)
-                | _ -> Linked (href, Dom.attr n "media")) :: !out
-        | _ -> ()) doc;
+      else if Dom.is_html n "link" then out := List.rev_append (sources_of_link n) !out) doc;
   let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
   List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra

@@ -40,6 +40,8 @@ type t = {
   mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
   mutable downloads_asked : (string * string * string option) list;   (* a script's hyperlink downloads: URL, name, a blob's bytes *)   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
   mutable changed : bool;                    (* the tree, an attribute or a text changed *)
+  mutable image_state : Dom.node -> string list;   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
+  images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
   mutable activation : float;                (* the user's last click (a time): what lets a page open a tab *)
@@ -73,7 +75,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -346,6 +348,11 @@ let is_js s =
 
 (* nodes are answered as (handle, type, name) triples: the script makes
    its object of the right class without asking again *)
+(* a request's times, by URL (Loader's, set by Scripts: Loader comes
+   after this module): seconds since it began and since it ended, status,
+   sizes, type; [] if none *)
+let resource_timing : (string -> string list) ref = ref (fun _ -> [])
+
 let call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
@@ -628,7 +635,15 @@ let call_ t op (args : string list) : string list =
   | "getAttr", [ n; k ] -> (match Nodes.find_attr (node t n) k with Some a -> [ a.value ] | None -> [])
   | "getAttrNS", [ n; ns; local ] ->
     (match Nodes.find_attr_ns (node t n) (Some ns) local with Some a -> [ a.value ] | None -> [])
-  | "setAttr", [ n; k; v ] -> Nodes.set_attribute (node t n) k v; changed (); []
+  | "setAttr", [ n; k; v ] ->
+    let e = node t n in
+    Nodes.set_attribute e k v; changed ();
+    (* an img's source: fetched even out of the document (the HTML
+       Standard's "update the image data") *)
+    let k = String.lowercase_ascii k in
+    if (k = "src" || k = "srcset") && Dom.is_html e "img" then Hashtbl.replace t.images_watched e.id e;
+    []
+  | "imageState", [ n ] -> t.image_state (node t n)
   | "setAttrNS", [ n; ns; k; v ] -> Nodes.set_attribute_ns (node t n) (Some ns) k v; changed (); []
   | "removeAttr", [ n; k ] -> Nodes.remove_attribute (node t n) k; changed (); []
   | "removeAttrNS", [ n; ns; local ] -> Nodes.remove_attribute_ns (node t n) (Some ns) local; changed (); []
@@ -890,6 +905,7 @@ let call_ t op (args : string list) : string list =
   | "computed", [ n; prop ] -> [ t.geometry.computed (node t n) (String.lowercase_ascii prop) ]
   | "scrollTo", [ x; y ] ->
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
+  | "resourceTiming", [ url ] -> !resource_timing url
   | "navigate", [ url; replace ] -> t.navigation <- Some (url, replace = "1"); []
   (* the HTML Standard's "download the hyperlink": a URL, or a blob's bytes *)
   | "download", [ url; name ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, None) ]; []

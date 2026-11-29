@@ -43,6 +43,13 @@ type sheet_cache = {
 }
 let sheets_lock = Mutex.create ()
 
+(* an img's request (the HTML Standard's "current request"): the URL it
+   asked for, and whether its load or error event has been sent *)
+type img_req = { inode : Dom.node; iurl : string; mutable isettled : bool }
+(* a stylesheet link's: its sheet's key in the page's cache (source_key),
+   its URL; None: its text given (CSSOM), loaded *)
+type link_req = { lnode : Dom.node; lkey : string option; lurl : string; mutable lsettled : bool }
+
 type loaded = {
   response : Loader.response;
   doc : Dom.node;
@@ -55,6 +62,15 @@ type loaded = {
   mutable styled : (int * Style.styles) option;   (* for a width *)
   pics : (string, pic option) Hashtbl.t;          (* under pics_lock *)
   started : (string, unit) Hashtbl.t;             (* fetches begun (pics_lock) *)
+  ended : (string, unit) Hashtbl.t;               (* fetches over, a picture or not (pics_lock) *)
+  imgs : (int, img_req) Hashtbl.t;                (* its imgs' requests, by element (the window's thread) *)
+  lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
+  mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
+  mutable load_waits : string;                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
+  links : (int, link_req) Hashtbl.t;              (* its sheet links', by element (the window's thread) *)
+  mutable links_version : int;
+  reported : (string, unit) Hashtbl.t;            (* resources its scripts have a timing entry of (css's) *)
+  mutable imgs_version : int;                     (* its tree's version when its imgs were last looked at *)
   hurried : (string, unit) Hashtbl.t;             (* fetches asked for first: on screen (pics_lock) *)
   mutable sized : int;                            (* pictures whose size arrived (pics_lock) *)
   mutable laid_sized : int;                       (* ... when laid out *)
@@ -208,6 +224,8 @@ let current_sheets ?(wait = false) ?get c doc =
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+(* an img's state for the page's scripts (image_state, below) *)
+let image_state_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [ "1"; "0"; "0" ])
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 
 (* the preload scanner (as browsers' speculative parsers): a document's
@@ -302,7 +320,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -329,6 +347,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   (* its frames' about:blank realms, from its first script on *)
   let on_session ss =
     l.js <- Some ss;
+    ss.Scripts.dom.image_state <- image_state_ref.contents l;
     ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
     ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
     ss.Scripts.dom.sheet_text <- (fun n ->
@@ -364,7 +383,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
       l.scripts_done <- true;
       if l.closed then Option.iter Scripts.close l.session);
   (* memory (ARIADNE_DEBUG): its own heap, the system's free pages, the
-     pages jsd and Ariadne have taken (their page faults) *)
+     pages jsd and Ariadne have faulted in since they started (a running
+     total: pages given back are still counted) *)
   if debug then begin
     let free = try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1 in
     let taken name = try
@@ -373,7 +393,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
         | None -> -1
       with _ -> -1 in
     let mine = try fst (Mynos.faults (Unix.getpid ())) * 4 / 1024 with _ -> -1 in
-    trace "page %s: heap %d MB, free %d MB, jsd %d MB, ariadne %d MB" url
+    trace "page %s: heap %d MB, free %d MB; faulted in since started (a running total, not held): jsd %d MB, ariadne %d MB" url
       ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576) free (taken "js") mine
   end;
   trace "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
@@ -515,7 +535,8 @@ let cache_add url p =
 let register l u =
   if Hashtbl.mem l.pics u then false
   else match Hashtbl.find_opt cache u with
-    | Some p -> Hashtbl.replace l.pics u (Some p); Hashtbl.replace l.started u (); l.sized <- l.sized + 1; false
+    | Some p -> Hashtbl.replace l.pics u (Some p); Hashtbl.replace l.started u (); Hashtbl.replace l.ended u ();
+      l.sized <- l.sized + 1; false
     | None -> Hashtbl.replace l.pics u None; Loader.ask l.progress; true
 
 
@@ -543,7 +564,7 @@ let worker () =
          with e -> trace "failed %s: %s" url (Printexc.to_string e); None in
        Loader.got l.progress;
        Mutex.protect pics_lock (fun () ->
-           Hashtbl.replace l.pics url p;
+           Hashtbl.replace l.pics url p; Hashtbl.replace l.ended url ();
            match p with Some p -> l.sized <- l.sized + 1; cache_add url p | None -> ())
      | Scale (p, w, h), Some images ->
        let t0 = now () in
@@ -555,6 +576,10 @@ let worker () =
             p.scaled <- ((w, h), d.image) :: (match p.scaled with x :: _ -> [ x ] | [] -> []))
         | exception e -> trace "decode failed: %s" (Printexc.to_string e))
      | Fetch _, Some _ -> ()
+     (* no imaged: no pictures (their fetches over, failed) *)
+     | Fetch (l, url), None ->
+       Mutex.protect pics_lock (fun () ->
+           if not (Hashtbl.mem l.ended url) then (Hashtbl.replace l.ended url (); Loader.got l.progress))
      | _, None -> ());
     loop () in
   loop ()
@@ -901,6 +926,177 @@ let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
     | None, None -> Option.bind (Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "target" <> None) doc) (fun b -> Dom.attr b "target") in
   String.trim (Option.value t ~default:"")
 
+(* the HTML Standard's images: each img with a src (or srcset) fetches
+   its picture whether it is drawn or not, in the document or not (one a
+   script made: Dom_api's images_watched); once it is in, or failed, its
+   load or error event; an img given another source asks again. Those of
+   the document delay its window's load event (true: none waits). Past
+   max_pics a page's pictures are not fetched, nor waited for. The tree
+   held *)
+let rec in_document l (n : Dom.node) = n == l.doc || (match n.parent with Some p -> in_document l p | None -> false)
+
+let images_tick l =
+  match l.session with
+  | None -> true
+  | Some s ->
+    (* an img's picture asked for *)
+    let request (node : Dom.node) url =
+      Hashtbl.remove l.lazy_imgs node.id;
+      (* (enqueue takes pics_lock itself: after it) *)
+      let fresh = ref false in
+      let fetched = url = "" || Mutex.protect pics_lock (fun () ->
+          if Hashtbl.mem l.pics url then true
+          else if Hashtbl.length l.pics >= max_pics then false
+          else (fresh := register l url; true)) in
+      if !fresh then enqueue (Fetch (l, url));
+      if fetched then Hashtbl.replace l.imgs node.id { inode = node; iurl = url; isettled = false }
+      else Hashtbl.remove l.imgs node.id in
+    (* the HTML Standard's lazy loading: a loading=lazy img in the document
+       (scripts on), its picture asked for once its box comes within a
+       margin of the viewport (1250 px, as Chrome's); one not rendered,
+       never. Not waited for by the load event *)
+    let is_lazy (node : Dom.node) =
+      (match Dom.attr node "loading" with Some v -> String.lowercase_ascii v = "lazy" | None -> false)
+      && in_document l node in
+    (* (from the last layout the window made, and the scroll it gave: never
+       a layout here, which the window's frame would wait for) *)
+    let index () = match l.last with
+      | None -> None
+      | Some p ->
+        (match l.lazy_index with
+         | Some (q, idx) when q == p -> Some idx
+         | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
+    let near (node : Dom.node) =
+      match Option.bind (index ()) (fun idx -> Layout.element_box idx node) with
+      | None -> false
+      | Some r ->
+        let x = r.rx and y = r.ry and w = r.rw and h = r.rh in
+        let sx, sy = s.scroll and vw, vh = s.view in
+        let m = 1250 in
+        y + h >= sy - m && y <= sy + vh + m && x + w >= sx - m && x <= sx + vw + m in
+    if s.Scripts.dom.version <> l.imgs_version then begin
+      l.imgs_version <- s.dom.version;
+      let seen = Hashtbl.create 16 in
+      let consider (node : Dom.node) =
+        if Dom.is_html node "img" && not (Hashtbl.mem seen node.id) then begin
+          Hashtbl.replace seen node.id ();
+          let url = match Layout.img_source ~vw:!fetch_width node with Some src -> resolve_pic l src | None -> "" in
+          match Hashtbl.find_opt l.imgs node.id with
+          | Some r when r.iurl = url -> ()
+          | _ when Dom.attr node "src" = None && Dom.attr node "srcset" = None ->
+            Hashtbl.remove l.imgs node.id; Hashtbl.remove l.lazy_imgs node.id
+          | _ when url <> "" && is_lazy node -> Hashtbl.replace l.lazy_imgs node.id (node, url)
+          | _ -> request node url
+        end in
+      Dom.iter consider l.doc;
+      Hashtbl.iter (fun _ n -> consider n) s.dom.images_watched;
+      (* imgs gone (from the tree, unwatched): forgotten *)
+      let gone = Hashtbl.fold (fun id _ acc -> if Hashtbl.mem seen id then acc else id :: acc) l.imgs [] in
+      List.iter (Hashtbl.remove l.imgs) gone;
+      let gone = Hashtbl.fold (fun id _ acc -> if Hashtbl.mem seen id then acc else id :: acc) l.lazy_imgs [] in
+      List.iter (Hashtbl.remove l.lazy_imgs) gone
+    end;
+    (* lazy ones come near (a scroll, a layout) *)
+    if Hashtbl.length l.lazy_imgs > 0 then begin
+      let come = Hashtbl.fold (fun _ (n, u) acc -> if near n then (n, u) :: acc else acc) l.lazy_imgs [] in
+      List.iter (fun (n, u) -> request n u) come
+    end;
+    let settled = ref [] and waiting = ref false in
+    Hashtbl.iter (fun _ r ->
+        if not r.isettled then begin
+          let over, ok = if r.iurl = "" then (true, false) else Mutex.protect pics_lock (fun () ->
+              (Hashtbl.mem l.ended r.iurl, match Hashtbl.find_opt l.pics r.iurl with Some (Some _) -> true | _ -> false)) in
+          if over then (r.isettled <- true; settled := (r.inode, ok) :: !settled)
+          else if in_document l r.inode then waiting := true
+        end) l.imgs;
+    (* a watched img settled: no longer watched (asked again if its src changes) *)
+    List.iter (fun ((n : Dom.node), _) -> Hashtbl.remove s.dom.images_watched n.id) !settled;
+    (let l' = List.rev !settled in if l' <> [] then Scripts.post s (fun () -> Scripts.loads_done s l'));
+    (* Resource Timing's "css" entries: the pictures no img asked for
+       (backgrounds), the page's web fonts, once fetched *)
+    let mine = Hashtbl.create 16 in
+    Hashtbl.iter (fun _ r -> Hashtbl.replace mine r.iurl ()) l.imgs;
+    let css = Mutex.protect pics_lock (fun () ->
+        Hashtbl.fold (fun u () acc ->
+            if Hashtbl.mem l.reported u || Hashtbl.mem mine u then acc else u :: acc) l.ended []) in
+    let fonts = List.concat_map (fun (sh : Style.sheet) ->
+        List.concat_map (fun (f : Style.font_face) -> List.map fst f.ff_src) sh.faces) l.sheets
+                |> List.filter (fun u -> not (Hashtbl.mem l.reported u) && Loader.timing u <> None) in
+    let css = List.sort_uniq compare (css @ fonts) in
+    List.iter (fun u -> Hashtbl.replace l.reported u ()) css;
+    Hashtbl.iter (fun u () -> Hashtbl.replace l.reported u ()) mine;
+    let css = List.filter (fun u -> not (String.starts_with ~prefix:"data:" u)) css in
+    if css <> [] then Scripts.post s (fun () -> Scripts.css_loads s css);
+    not !waiting
+
+(* the HTML Standard's stylesheet links: once a link's sheet (and its
+   imports) is in, its load event; not fetched (a network error, an error
+   status), its error event; a link given another href asks again. Those
+   being fetched delay the window's load event (true: none waits) *)
+let links_tick l =
+  match l.session with
+  | None -> true
+  | Some s ->
+    if s.Scripts.dom.version <> l.links_version then begin
+      l.links_version <- s.dom.version;
+      let seen = Hashtbl.create 8 in
+      Dom.iter (fun (n : Dom.node) ->
+          if Dom.is_html n "link" then
+            let src = List.find_opt (fun _ -> true) (Style.sources_of_link n) in
+            match src with
+            | None -> ()
+            | Some src ->
+              Hashtbl.replace seen n.id ();
+              let key, url = match src with
+                | Style.Linked (h, _) -> (Some (source_key src), Url.resolve l.css.sheet_base h)
+                | Style.Linked_text (h, _, _) -> (None, Url.resolve l.css.sheet_base h)
+                | Style.Inline_sheet _ -> (None, "") in
+              match Hashtbl.find_opt l.links n.id with
+              | Some r when r.lkey = key && r.lurl = url -> ()
+              | _ -> Hashtbl.replace l.links n.id { lnode = n; lkey = key; lurl = url; lsettled = false }) l.doc;
+      let gone = Hashtbl.fold (fun id _ acc -> if Hashtbl.mem seen id then acc else id :: acc) l.links [] in
+      List.iter (Hashtbl.remove l.links) gone
+    end;
+    let settled = ref [] and waiting = ref false in
+    Hashtbl.iter (fun _ r ->
+        if not r.lsettled then
+          match r.lkey with
+          | None -> r.lsettled <- true; settled := (r.lnode, true) :: !settled
+          | Some k ->
+            let over, fetching, ok = Mutex.protect sheets_lock (fun () ->
+                (Hashtbl.mem l.css.parsed k, Hashtbl.mem l.css.fetching k, Hashtbl.mem css_texts r.lurl)) in
+            if over then (r.lsettled <- true; settled := (r.lnode, ok) :: !settled)
+            else if fetching then waiting := true) l.links;
+    (let l' = List.rev !settled in if l' <> [] then Scripts.post s (fun () -> Scripts.loads_done s l'));
+    not !waiting
+
+(* an img's state as its scripts see it: complete, its natural size *)
+(* (a same-origin frame's scripts share its parent's: the page whose
+   document the img is in, a frame's; one out of any, [l]) *)
+let rec page_with l (d : Dom.node) =
+  if l.doc == d then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> page_with c d)) l.frames None
+
+let image_state l (n : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let l = Option.value (page_with l (root n)) ~default:l in
+  match Layout.img_source ~vw:!fetch_width n with
+  | None -> [ "1"; "0"; "0"; "" ]   (* no source: complete, broken *)
+  | Some src ->
+    let u = resolve_pic l src in
+    (* a picture of no size of its own (an SVG without width, height):
+       the default object size, 300 x 150 *)
+    let sized (p : pic) =
+      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else (p.nw, p.nh) in
+      [ "1"; string_of_int w; string_of_int h; u ] in
+    Mutex.protect pics_lock (fun () ->
+        match Hashtbl.find_opt l.pics u with
+        | Some (Some p) -> sized p
+        | _ when Hashtbl.mem l.ended u -> [ "1"; "0"; "0"; u ]
+        | _ -> match Hashtbl.find_opt cache u with Some p -> sized p | None -> [ "0"; "0"; "0"; u ])
+
 (* a page shown (the window's, or a frame's): its scripts' layout is the
    window's, at the size it is shown; their timers; its pictures *)
 let attach l ~width ~height =
@@ -916,6 +1112,8 @@ let attach l ~width ~height =
            | None -> Style.compute ~width:(width ()) ~height:(height ()) l.sheets l.doc));
      Scripts.start s
    | None -> ())
+
+let () = image_state_ref := image_state
 
 (* the HTML Standard's iframes: each connected one loads once it is in the
    document (not when drawn); a frame's page, once loaded, runs (its
@@ -946,10 +1144,25 @@ let rec frames_tick l =
         end;
         if not c.load_sent then all_loaded := false
       | None -> all_loaded := false) l.frames;
-  (* the window's load, once its frames have loaded *)
-  if l.scripts_done && not l.window_loaded && !all_loaded then begin
+  (* the window's load, once its frames have loaded, and its pictures *)
+  (* (a failure there logged: the browser stays) *)
+  let guarded name f = try f l with e -> trace "%s: %s" name (Printexc.to_string e); true in
+  let pictures_in = l.scripts_done && (let i = guarded "images" images_tick in guarded "links" links_tick && i) in
+  (* (ARIADNE_DEBUG: what the window's load waits for, when that changes) *)
+  if debug && l.scripts_done && not l.window_loaded then begin
+    let frames_waiting = Hashtbl.fold (fun _ f acc -> match Mutex.protect frames_lock (fun () -> f.child) with
+        | Some c when c.load_sent -> acc | Some c -> c.response.url :: acc | None -> "(not loaded)" :: acc) l.frames [] in
+    let pics = Hashtbl.fold (fun _ r acc -> if r.isettled || not (in_document l r.inode) then acc else r.iurl :: acc) l.imgs [] in
+    let links = Hashtbl.fold (fun _ r acc -> if r.lsettled then acc else r.lurl :: acc) l.links [] in
+    let why = Printf.sprintf "%d frames (%s), %d pictures (%s), %d sheets (%s)"
+        (List.length frames_waiting) (String.concat " " frames_waiting) (List.length pics)
+        (String.concat " " (List.filteri (fun i _ -> i < 3) pics)) (List.length links) (String.concat " " links) in
+    if why <> l.load_waits then (l.load_waits <- why; trace "page %s: its load waits for %s" l.response.url why)
+  end;
+  if l.scripts_done && not l.window_loaded && !all_loaded && pictures_in then begin
     l.window_loaded <- true;
-    Option.iter Scripts.window_load l.session
+    (* (by its thread: after its elements' load events, the window not waiting) *)
+    Option.iter (fun s -> Scripts.post s (fun () -> Scripts.window_load s)) l.session
   end
 
 (* a shown page, each frame: laid out again when pictures' sizes it waited

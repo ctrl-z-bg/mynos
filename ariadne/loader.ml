@@ -118,6 +118,19 @@ let jar = lazy (
 
 let now () = Unix.gettimeofday ()
 
+(* ---- the requests' times (Resource Timing): by the URL asked for, its
+   start and end (this clock's), status, sizes (as sent, decoded) and
+   type; a page's scripts read those of its elements' loads ---- *)
+type timing = { t_start : float; t_end : float; t_status : int; t_encoded : int; t_decoded : int; t_ctype : string;
+                t_coding : string }
+let timings : (string, timing) Hashtbl.t = Hashtbl.create 64
+let timings_lock = Mutex.create ()
+let note_timing url t =
+  Mutex.protect timings_lock (fun () ->
+      if Hashtbl.length timings > 4000 then Hashtbl.reset timings;
+      Hashtbl.replace timings (fst (Url.strip_fragment url)) t)
+let timing url = Mutex.protect timings_lock (fun () -> Hashtbl.find_opt timings (fst (Url.strip_fragment url)))
+
 let save_cookies () =
   match cookie_file with
   | Some f ->
@@ -322,6 +335,7 @@ let download_stream ~url ~forced ~(on_download : download -> unit) (cell : (down
   end else None
 
 let load ?post ?download ?on_download url =
+  let asked = url and t0 = now () in
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
     let url, _ = Url.strip_fragment url in
@@ -391,9 +405,12 @@ let load ?post ?download ?on_download url =
          go (Url.resolve url (Option.get (Http.header "location" r))) (redirects + 1)
        | r ->
          keep_cookies r;
-         { url; status = Printf.sprintf "%d %s" r.status r.reason;
-           content_type = Option.value (Http.header "content-type" r) ~default:"";
-           body = decode_content r.headers r.body }
+         let content_type = Option.value (Http.header "content-type" r) ~default:"" in
+         let body = decode_content r.headers r.body in
+         note_timing asked { t_start = t0; t_end = now (); t_status = r.status; t_encoded = String.length r.body;
+                             t_decoded = String.length body; t_ctype = content_type;
+                             t_coding = Option.value (Http.header "content-encoding" r) ~default:"" };
+         { url; status = Printf.sprintf "%d %s" r.status r.reason; content_type; body }
        | exception (Downloaded _ as e) -> raise e
        | exception Http.Error m ->
          (match finish () with Some d -> end_download d ~error:m (); raise (Downloaded d) | None -> ());
@@ -446,6 +463,7 @@ type answer = {
    after POST: then GET); cookies sent and kept when [credentials]. data:,
    about: and file: URLs answer as load does *)
 let fetch ?(credentials = true) ~meth ~headers ?body url =
+  let asked = url and t0 = now () in
   let rec go meth body url redirects =
     match Url.scheme_of url with
     | Some ("http" | "https") ->
@@ -467,8 +485,12 @@ let fetch ?(credentials = true) ~meth ~headers ?body url =
                go (if to_get then "GET" else meth) (if to_get then None else body) target (redirects + 1)
              | _ -> net_error ("a redirect to " ^ loc ^ ": not an HTTP(S) URL"))
           | _ ->
-            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers;
-              a_body = (if r.truncated then r.body else decode_content r.headers r.body);
+            let a_body = if r.truncated then r.body else decode_content r.headers r.body in
+            note_timing asked { t_start = t0; t_end = now (); t_status = r.status; t_encoded = String.length r.body;
+                                t_decoded = String.length a_body;
+                                t_ctype = Option.value (Http.header "content-type" r) ~default:"";
+                                t_coding = Option.value (Http.header "content-encoding" r) ~default:"" };
+            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body;
               a_truncated = r.truncated })
        | exception (Http.Error m) -> { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = ""; a_truncated = false }
        | exception e -> { a_url = url; a_status = 0; a_reason = Printexc.to_string e; a_headers = []; a_body = ""; a_truncated = false })

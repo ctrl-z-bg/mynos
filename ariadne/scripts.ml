@@ -34,6 +34,14 @@ module S = Ipc.Make (Protocol)
 
 let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
 
+let () = Dom_api.resource_timing := fun url ->
+    match Loader.timing url with
+    | Some t ->
+      let n = Loader.now () in
+      [ Printf.sprintf "%.3f" ((n -. t.t_start) *. 1000.); Printf.sprintf "%.3f" ((n -. t.t_end) *. 1000.);
+        string_of_int t.t_status; string_of_int t.t_encoded; string_of_int t.t_decoded; t.t_ctype; t.t_coding ]
+    | None -> []
+
 (* the pages with scripts, by session (a page loading and the one shown
    both have one: the first argument of every call says whose); the
    service, started once *)
@@ -287,6 +295,7 @@ type session = {
   origin : string;                                (* its document's (BroadcastChannel's reach) *)
   mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
   mutable realm_of : int;   (* a same-origin frame's: its parent's context, whose runtime it shares; else -1 *)
+  mutable posted : (unit -> unit) list;   (* the window's calls, the last first: run by its thread (post) *)
 }
 
 (* the shown page's tree: its scripts' timers (a thread of their own) and
@@ -546,6 +555,18 @@ let implicit_submit s (field : Dom.node) =
   ignore (eval s ~name:"submit" (Printf.sprintf "__implicitSubmit(%S)" (Dom_api.handle s.dom field)));
   refresh_pending s
 
+(* elements whose resources are in, or failed (imgs' pictures, links'
+   sheets): their load or error events, in one call *)
+let loads_done s (l : (Dom.node * bool) list) =
+  let item (n, ok) = Printf.sprintf "[%S,%S,%S,%b]" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n) ok in
+  ignore (eval s ~name:"loads" ("__loadsDone([" ^ String.concat "," (List.map item l) ^ "])"));
+  refresh_pending s
+
+(* resources the page's sheets fetched (pictures, fonts): their Resource
+   Timing entries ("css") *)
+let css_loads s urls =
+  ignore (eval s ~name:"css loads" ("__perfCss([" ^ String.concat "," (List.map Dom_api.json_string urls) ^ "])"))
+
 let event ?(at = (0, 0)) s (n : Dom.node) typ =
   let h = Dom_api.handle s.dom n in
   (* the user's act: what lets the page open a tab for a while *)
@@ -633,16 +654,23 @@ let route s =
     | _ -> s.dom.outbox <- rest
   end
 
+(* the window's call, made by the page's thread (start): the window
+   never waits for jsd, which a frame's long script may hold *)
+let post s f = Mutex.protect lock (fun () -> s.posted <- f :: s.posted)
+let take_posted s = Mutex.protect lock (fun () -> let l = List.rev s.posted in s.posted <- []; l)
+
 let start s =
   ignore (Thread.create (fun () ->
       let last = ref (Unix.gettimeofday ()) in
       while not s.closed do
         Thread.delay 0.1;
-        (* its timers due, and messages for its workers or its page *)
-        if s.pending > 0 || s.dom.outbox <> [] then begin
+        (* its timers due, messages for its workers or its page, the
+           window's calls *)
+        if s.pending > 0 || s.dom.outbox <> [] || s.posted <> [] then begin
           Mutex.lock dom_lock;
           Fun.protect ~finally:(fun () -> Mutex.unlock dom_lock) (fun () ->
               if not s.closed then begin
+                List.iter (fun f -> try f () with e -> s.log ("posted: " ^ Printexc.to_string e)) (take_posted s);
                 let now = Unix.gettimeofday () in
                 if s.pending > 0 then tick s (int_of_float ((now -. !last) *. 1000.));
                 last := now;
@@ -700,7 +728,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = [] } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
@@ -740,7 +768,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1 } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = [] } in
         Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -819,7 +847,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
         (Layout.layout ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of } in
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = [] } in
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;
