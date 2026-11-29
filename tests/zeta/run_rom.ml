@@ -48,17 +48,46 @@ let () =
   if Array.length Sys.argv > 4 then begin
     let n = int_of_string Sys.argv.(4) in
     let z = Msx.z80 m in
+    (* PROF=FILE.sym: the T-states of each routine (the symbol at or below
+       the instruction's address, local labels left out), over the N frames *)
+    let prof = match Sys.getenv_opt "PROF" with
+      | Some f when f <> "" ->
+        let syms = In_channel.with_open_bin f In_channel.input_lines |> List.filter_map (fun l ->
+            match String.index_opt l ':' with
+            | Some i when not (String.contains (String.sub l 0 i) '.')
+                          && not (String.ends_with ~suffix:"_end" (String.sub l 0 i)) ->
+              (try Some (int_of_string (String.trim (List.nth (String.split_on_char ' ' (String.trim (String.sub l (i + 1) (String.length l - i - 1)))) 1)), String.sub l 0 i)
+               with _ -> None)
+            | _ -> None) in
+        let syms = Array.of_list (List.sort compare (List.filter (fun (a, _) -> a >= 0x4000 && a < 0xC000) syms)) in
+        Some (syms, Hashtbl.create 64)
+      | _ -> None in
+    let owner syms pc =
+      let lo = ref 0 and hi = ref (Array.length syms - 1) in
+      if !hi < !lo || pc < fst syms.(0) then "(below)" else begin
+        while !lo < !hi do let mid = (!lo + !hi + 1) / 2 in if fst syms.(mid) <= pc then lo := mid else hi := mid - 1 done;
+        snd syms.(!lo) end in
     let costs = List.init n (fun _ ->
-        let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) in
-        ignore (Msx.run_checked m ~check:(fun _ ->
+        let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
+        ignore (Msx.run_checked m ~check:(fun pc ->
             let c = Msx.cycles m in
-            if !halted then idle := !idle + (c - !last);
-            last := c; halted := Z80.halted z; false));
+            if !halted then idle := !idle + (c - !last)
+            else (match prof with
+                | Some (syms, h) when !lpc >= 0 ->
+                  let o = if !lpc < 0x4000 then "(bios)" else owner syms !lpc in
+                  Hashtbl.replace h o ((try Hashtbl.find h o with Not_found -> 0) + (c - !last))
+                | _ -> ());
+            last := c; lpc := pc; halted := Z80.halted z; false));
         59736 - !idle) in
     let sorted = List.sort compare costs in
     (* the mean: C-BIOS scans the keyboard in some frames' interrupts, a
        step a median can land on *)
     Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n;
+    (match prof with
+     | Some (_, h) ->
+       Hashtbl.fold (fun k v acc -> (v, k) :: acc) h [] |> List.sort compare |> List.rev
+       |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n))
+     | None -> ());
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;

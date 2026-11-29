@@ -113,7 +113,7 @@ zt_input_poll:
 
 ;@@ zw_flags_at
 ; A = px, L = py: A = the flags of the tile under that pixel (0 outside the
-; room). Clobbers C, DE, HL.
+; room). zw_flags is page-aligned. Clobbers C, DE, HL.
 zw_flags_at:
     ld c,a
     ld a,l
@@ -135,9 +135,7 @@ zw_flags_at:
     ld de,zw_room
     add hl,de
     ld l,(hl)
-    ld h,0
-    ld de,zw_flags
-    add hl,de
+    ld h,zw_flags >> 8
     ld a,(hl)
     ret
 .zero:
@@ -178,87 +176,119 @@ zw_tile_at:
     ret
 
 ;@@ zw_span_v
-;@deps zw_flags_at
-;@ram zw_t_a 1
-;@ram zw_t_y 1
-;@ram zw_t_y1 1
-;@ram zw_t_acc 1
-; A = px, D = y0, E = y1: the OR of the flags down column px from y0 to y1
+; A = px, D = y0, E = y1: the OR of the flags down column px from row y0 to
+; row y1 (pixels, inclusive); y0 outside the room gives 0, y1 is clipped to
+; the room (msxdsl's World.span_v). Clobbers BC, DE, HL.
 zw_span_v:
-    ld (zw_t_a),a
+    ld c,a
     ld a,d
-    ld (zw_t_y),a
+    sub ZW_TOP8
+    cp ZW_H8
+    jr nc,.zero
+    and 0xF8
+    ld d,a              ; the first row, x 8
     ld a,e
-    ld (zw_t_y1),a
-    xor a
-    ld (zw_t_acc),a
-.l: ld a,(zw_t_y)
+    sub ZW_TOP8
+    jr nc,.in
+    ld a,255            ; y1 above the room: wrapped, to the bottom
+.in:
+    cp ZW_H8
+    jr c,.ok
+    ld a,ZW_H8 - 1
+.ok:
+    and 0xF8
+    sub d
+    jr c,.zero
+    rrca
+    rrca
+    rrca
+    inc a
+    ld b,a              ; rows
+    ld l,d
+    ld h,0
+    add hl,hl
+    add hl,hl           ; row x 32
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 31
+    or l
     ld l,a
-    ld a,(zw_t_a)
-    call zw_flags_at
-    ld hl,zw_t_acc
+    ld de,zw_room
+    add hl,de
+    ex de,hl            ; DE = the cell
+    ld h,zw_flags >> 8
+    ld c,0
+.row:
+    ld a,(de)
+    ld l,a
+    ld a,c
     or (hl)
-    ld (hl),a
-    ld a,(zw_t_y1)
-    ld hl,zw_t_y
-    sub (hl)
-    jr c,.done
-    cp 8
-    jr c,.last
-    ld a,(hl)
-    add a,8
-    ld (hl),a
-    jr .l
-.last:
-    or a
-    jr z,.done
-    ld a,(zw_t_y1)
-    ld (hl),a
-    jr .l
-.done:
-    ld a,(zw_t_acc)
+    ld c,a
+    ld a,e
+    add a,32
+    ld e,a
+    jr nc,.nc
+    inc d
+.nc:
+    djnz .row
+    ld a,c
+    ret
+.zero:
+    xor a
     ret
 
 ;@@ zw_span_h
-;@deps zw_flags_at
-;@ram zw_t_a 1
-;@ram zw_t_y 1
-;@ram zw_t_y1 1
-;@ram zw_t_acc 1
-; A = py, D = x0, E = x1: the OR of the flags along row py from x0 to x1
+; A = py, D = x0, E = x1: the OR of the flags along row py from column x0
+; to column x1 (pixels, inclusive; x1 < x0: to the right edge); 0 outside
+; the room. Clobbers BC, DE, HL.
 zw_span_h:
-    ld (zw_t_a),a
-    ld a,d
-    ld (zw_t_y),a
-    ld a,e
-    ld (zw_t_y1),a
-    xor a
-    ld (zw_t_acc),a
-.l: ld a,(zw_t_a)
+    sub ZW_TOP8
+    cp ZW_H8
+    jr nc,.zero
+    and 0xF8
     ld l,a
-    ld a,(zw_t_y)
-    call zw_flags_at
-    ld hl,zw_t_acc
+    ld h,0
+    add hl,hl
+    add hl,hl           ; row x 32
+    ld a,d
+    rrca
+    rrca
+    rrca
+    and 31
+    ld c,a              ; the first column
+    or l
+    ld l,a
+    ld a,e
+    cp d
+    jr nc,.ok
+    ld a,255
+.ok:
+    rrca
+    rrca
+    rrca
+    and 31
+    sub c
+    inc a
+    ld b,a              ; columns
+    ld de,zw_room
+    add hl,de
+    ex de,hl
+    ld h,zw_flags >> 8
+    ld c,0
+.col:
+    ld a,(de)
+    ld l,a
+    ld a,c
     or (hl)
-    ld (hl),a
-    ld a,(zw_t_y1)
-    ld hl,zw_t_y
-    sub (hl)
-    jr c,.done
-    cp 8
-    jr c,.last
-    ld a,(hl)
-    add a,8
-    ld (hl),a
-    jr .l
-.last:
-    or a
-    jr z,.done
-    ld a,(zw_t_y1)
-    ld (hl),a
-    jr .l
-.done:
-    ld a,(zw_t_acc)
+    ld c,a
+    inc de
+    djnz .col
+    ld a,c
+    ret
+.zero:
+    xor a
     ret
 
 ;@@ zw_set_cell
@@ -282,7 +312,8 @@ zw_set_cell:
 
 ;@@ zw_load
 ; A = the room's number: its cells from the ROM into zw_room, the pickups
-; taken there back to the empty tile
+; taken there back to the empty tile (a byte of zw_taken at a time: most
+; are 0)
 zw_load:
     ld (zw_cur),a
     ld l,a
@@ -310,6 +341,15 @@ zw_load:
     ld c,ZW_TB
 .byte:
     ld a,(hl)
+    or a
+    jr nz,.bits
+    ld a,e              ; none taken in these 8 cells
+    add a,8
+    ld e,a
+    jr nc,.next
+    inc d
+    jr .next
+.bits:
     ld b,8
 .bit:
     rrca
@@ -321,20 +361,59 @@ zw_load:
 .no:
     inc de
     djnz .bit
+.next:
     inc hl
     dec c
     jr nz,.byte
     ret
 
 ;@@ zw_show
-;@deps rt_vcopy
-; the room's buffer to the name table, under the top rows
+;@deps rt_vdp_blank
+;@ram zw_pending 1
+; a new room in the buffer: the display off now (no frame shows the old
+; room with the new actors), the upload at the next frame's start
+; (zw_present), msxdsl's room change in two frames
 zw_show:
-    ld hl,zw_room
-    ld de,0x1800 + ZW_TOP8 * 4
-    ld bc,ZW_SIZE
+    ld a,1
+    ld (zw_pending),a
     di
-    call rt_vcopy
+    xor a
+    call rt_vdp_blank
+    ei
+    ret
+
+;@@ zw_present
+;@deps rt_vdp_blank rt_vram_wr zw_show
+; the pending room's buffer to the name table, under the top rows, with
+; the display off (otir's speed), then the display on
+zw_present:
+    ld a,(zw_pending)
+    or a
+    ret z
+    xor a
+    ld (zw_pending),a
+    di
+    ld hl,0x1800 + ZW_TOP8 * 4
+    call rt_vram_wr
+    ld hl,zw_room
+    ld c,VDP_DATA
+    ld a,ZW_SIZE >> 8
+    or a
+    jr z,.part
+.page:
+    ld b,0
+    otir
+    dec a
+    jr nz,.page
+.part:
+    ld b,ZW_SIZE & 255
+    inc b
+    dec b
+    jr z,.on
+    otir
+.on:
+    ld a,1
+    call rt_vdp_blank
     ei
     ret
 

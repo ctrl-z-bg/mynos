@@ -1,12 +1,12 @@
 (* zt: Zeta's compiler from the command line (doc/SPEC.md, Part D).
 
-     zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--report]
+     zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--sym OUT.sym] [--report]
 
    The runtime is found beside zt, in /disk/pkg/zeta/runtime, or where
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--report]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* zasm (zasm.mli) from the command line *)
@@ -40,10 +40,11 @@ let () =
   match args with
   | "asm" :: rest -> asm rest
   | "build" :: rest ->
-    let out = ref "" and asm = ref "" and report = ref false and src = ref "" in
+    let out = ref "" and asm = ref "" and report = ref false and src = ref "" and sym = ref "" in
     let rec opts = function
       | "-o" :: f :: r -> out := f; opts r
       | "--asm" :: f :: r -> asm := f; opts r
+      | "--sym" :: f :: r -> sym := f; opts r
       | "--report" :: r -> report := true; opts r
       | f :: r when f <> "" && f.[0] <> '-' && !src = "" -> src := f; opts r
       | [] -> ()
@@ -58,6 +59,7 @@ let () =
        let o = Gen.build game in
        Out_channel.with_open_bin out (fun oc -> output_string oc o.Gen.rom);
        if !asm <> "" then Out_channel.with_open_bin !asm (fun oc -> output_string oc o.Gen.asm);
+       if !sym <> "" then Out_channel.with_open_bin !sym (fun oc -> output_string oc (Zasm.sym_file o.Gen.symbols));
        if !report then print_string o.Gen.report
      with
      | Syntax.Error (f, l, m) -> Printf.eprintf "%s:%d: %s\n" f l m; exit 1

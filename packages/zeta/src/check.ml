@@ -1017,7 +1017,9 @@ let run_loop sc line first =
   let v s = mk (V s) s.sty in
   [ SCmd (Screen "tiles");
     SSet (zt_next, mk (K (first.sc_index + 1)) U8);
-    SLoop ([ SCmd WaitFrame ] @ (if !uses_dl then [ SCmd FlushSprites ] else [])
+    SLoop ([ SCmd WaitFrame ]
+           @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
+           @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
                     [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16);
                       SExpr (mk (Callp (enter, [])) Void) ],
@@ -1323,7 +1325,8 @@ let world_rom (w : world_info) =
   let b = Buffer.create 8192 in
   let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';
                            Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
-  Buffer.add_string b "zw_flags:\n"; db (Array.to_list w.w_flags);
+  (* the flags on a page of their own: ld h,zw_flags >> 8 / ld l,tile *)
+  Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list w.w_flags);
   Buffer.add_string b "zw_tile_pat:\n"; db w.w_tiles.ts_pat;
   Buffer.add_string b "zw_tile_col:\n"; db w.w_tiles.ts_col;
   Buffer.add_string b "zw_rooms_addr:\n";
@@ -1383,7 +1386,8 @@ let world_bodies (w : world_info) =
   let hr = match List.find_opt (fun (_, sp) -> List.exists (fun (a, _, _) -> Some a = w.w_hero) sp) w.w_spawns with
     | Some (r, _) -> r | None -> 0 in
   start.body <- [ SSet (w.w_rx, k (hr mod w.w_cols) U8); SSet (w.w_ry, k (hr / w.w_cols) U8);
-                  rt "zw_tiles" []; call show [ k 1 U8 ] ] @ entry
+                  rt "zw_tiles" []; call show [ k 1 U8 ] ]
+                @ (if !scenes = [] then [ rt "zw_present" [] ] else []) @ entry
                 @ (if !scenes <> [] then [ SSet (w.w_scene, v zt_scene) ] else [])
                 @ (match hud_reset with Some p -> [ call p [] ] | None -> []);
   start.calls <- show.pname :: (match hud_reset with Some p -> [ p.pname ] | None -> []);
@@ -1402,7 +1406,9 @@ let world_bodies (w : world_info) =
         step.locals <- [ x; c; t ];
         let room dx dy place =
           [ SSet (w.w_rx, mk (B ("+", v w.w_rx, k dx U8)) U8); SSet (w.w_ry, mk (B ("+", v w.w_ry, k dy U8)) U8);
-            call show [ k 0 U8 ]; place ] @ entry @ [ SReturn None ] in
+            call show [ k 0 U8 ]; place ]
+          @ (if !scenes = [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
+          @ entry @ [ SReturn None ] in
         let pix e t = if is_fix t then mk (K (e * 256)) t else mk (K e) t in
         let xt = match field "x" with Some s -> elem_ty s | None -> U8 in
         let yt = match field "y" with Some s -> elem_ty s | None -> U8 in

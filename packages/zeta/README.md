@@ -33,7 +33,7 @@ same, byte for byte, as one made on a host from the same source.
 ## zt
 
 ```
-zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--report]
+zt build GAME.zt [-o OUT.rom] [--asm OUT.asm] [--sym OUT.sym] [--report]
 zt asm SOURCE [--raw=OUT] [--sym=SYM]          (also: zasm)
 ```
 

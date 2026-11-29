@@ -699,3 +699,30 @@ bats and the hero within a frame or two of each other.
 **Lesson.** The library as source text costs nothing in the compiler and
 keeps the behaviour readable next to msxdsl's; the price is speed (23.3
 kT a frame against 18.4), which is the generator's to recover.
+
+## 2026-11-29 — A profiler in the test harness, and the world's routines
+
+**Symptom.** The Rooms cost 23.3 kT a frame (msxdsl's ROM 18.4) and a
+room change took a whole frame (59,736 T: one dropped).
+
+**Tool.** tests/zeta/run_rom.ml takes PROF=FILE.sym (`zt build --sym`):
+each instruction's T-states go to the symbol at or below its address
+(local labels and `_end` markers left out; two labels at one address
+made the first profile blame `p_main__end` for a hit test).
+
+**Diagnosis.** `zw_flags_at`, `zw_span_v` and `zw_span_h` took 6.4 kT: the
+spans called `zw_flags_at` once per row or column, recomputing the cell's
+address each time. The room change: `zw_load` tested the 736 "taken" bits
+one at a time (~28 kT) and the upload ran at the display's safe pace,
+both in the same frame as the game.
+
+**Fix.** The spans walk the buffer (a row is +32, a column +1) and read
+the flags with `ld h,zw_flags >> 8 / ld l,tile`, the flag table aligned
+on a page (`ds (256 - ($ & 255)) & 255`): 2.6 kT. `zw_load` skips a zero
+byte of taken bits in one test. `zw_show` only turns the display off and
+marks the room pending; `zw_present`, at the top of the next frame in
+run's loop, uploads it with `otir` (the VDP takes any speed with the
+display off) and turns the display on: msxdsl's two-frame room change.
+
+**Lesson.** Measure per routine before guessing: the first guess (the
+generated code of the controller) was not where the time went.

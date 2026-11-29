@@ -2473,3 +2473,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   same keys give the same room, lives and positions within a frame or two.
   It costs 23.3 kT a frame against msxdsl's 18.4, with one frame over
   budget at a room change: next.
+- **2026-11-29** — Zeta's world routines rewritten after a profile
+  (tests/zeta: PROF=GAME.sym, `zt build --sym`): span_v/h walk the room
+  buffer with the flags on a page of their own, a room change is decoded
+  in one frame and uploaded with the display off at the next (msxdsl's
+  two frames). The Rooms: 19.5 kT a frame (msxdsl 18.4), the worst frame
+  41.9 kT (msxdsl 37.1), no frame dropped.
