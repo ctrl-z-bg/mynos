@@ -3821,3 +3821,30 @@ then compiled native on the Pi (86 s). `tests/stdio` checks getrlimit and
 reads whatever comes back. And an error path needs its resources kept
 aside from the ones it reports running out of.
 
+
+---
+
+## 2026-11-29 — access(): ENOSYS, and every file unreadable
+
+**Symptom.** None seen yet: found while weighing ScummVM for MyNOS
+(mynos-n34g). ScummVM's POSIX file nodes answer isReadable and
+isWritable with access(path, R_OK) and access(path, W_OK), and refuse to
+open what is not readable; its launcher would have found no game.
+
+**Cause.** libmynos replaces the C library's file functions (open, stat,
+opendir, mkdir...) but not access, so musl's made the Linux call: the
+kernel has neither access (33 on the i386, 21 on x86-64) nor faccessat
+(48 on AArch64), and every access failed with ENOSYS.
+
+**Fix.** access in libmynos, on stat: MyNOS has no users and no
+permissions, so a file that exists can be read and run (there is no
+execute bit: spawn decides); it can be written unless its service is read
+only. stat already says which (the RAM disk's 0444 and 0555, the others'
+0644 and 0755): W_OK there fails with EROFS, as Linux on a read-only
+mount. `tests/stdio` checks a missing file, /tmp, /disk and the RAM
+disk.
+
+**Lesson.** The same as getrlimit's, the day before: a C program asks
+the system more than it uses, and the questions nobody answers come back
+as ENOSYS, which the program reads as a "no". Every call a port needs is
+worth a look down the list of what libmynos replaces.

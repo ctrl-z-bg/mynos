@@ -12,7 +12,7 @@ Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
 found along the way, bug by bug, is in `doc/JOURNAL.md`.
 
-Last updated: 2026-11-28
+Last updated: 2026-11-29
 
 ---
 
@@ -2035,3 +2035,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 descriptors instead of 64, the last 3 kept for redirected 0-2 (GNU
   ld kept its inputs open and ran out, its error lost with them:
   mynos-ejb8; camlboy then compiled native on the Pi 400).
+- **2026-11-29** — libmynos: access (no permissions on MyNOS: what
+  exists can be read and run, written unless its service is read only,
+  EROFS on the RAM disk, as stat's modes say); musl's made a call the
+  kernel lacks, ENOSYS, and a program that asks before opening (ScummVM's
+  files, mynos-n34g) took every file for unreadable. mynos-n34g.1;
+  `tests/stdio` checks it.
