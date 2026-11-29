@@ -169,6 +169,11 @@ if [ ! -f $db/Makefile ]; then
     { tail -30 /tmp/dosbox-configure.log; exit 1; }
   grep -e 'checking for SDL' -e 'dynamic' -e 'core' /tmp/dosbox-configure.log | tail -8
 fi
+# no nice levels on MyNOS: no setpriority (Linux's call 141, which the
+# kernel lacks: a message on the console each time DOSBox started)
+if grep -q '^#define C_SET_PRIORITY 1' $db/config.h; then
+  sed -i 's|^#define C_SET_PRIORITY 1|/* MyNOS: no setpriority */|' $db/config.h
+fi
 # linked again every time: libSDL.a and libmynos may have changed, which its
 # make does not know
 rm -f $db/src/dosbox
