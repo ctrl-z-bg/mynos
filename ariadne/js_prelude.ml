@@ -342,7 +342,12 @@ let source = {js|
   const liveList = (kind, f) => collection(kind, () => nodesOf(f()), true);
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
-  function view() { const v = D("viewport").map(Number); return { sx: v[0], sy: v[1], w: v[2], h: v[3], ph: v[4] }; }
+  // the scroll and the window's size (no layout); the page's height only
+  // when asked (it needs one)
+  function view() {
+    const v = D("viewport").map(Number);
+    return { sx: v[0], sy: v[1], w: v[2], h: v[3], get ph() { return Number(D("pageHeight")[0]); } };
+  }
   // ---- Geometry Interfaces (points, rectangles, quads, 4x4 matrices) ----
   class DOMRectReadOnly {
     constructor(x = 0, y = 0, w = 0, h = 0) { this.__r = [+x, +y, +w, +h]; }

@@ -27,6 +27,9 @@ type pic = { data : string; nw : int; nh : int; mutable scaled : ((int * int) * 
 (* the pictures, by URL (None: not a picture, or not fetched); one lock
    for them all, the window's thread and the workers' *)
 let pics_lock = Mutex.create ()
+(* one more each time a picture arrives or is scaled (pics_lock): the
+   window's kept painting is then stale *)
+let pics_gen = ref 0
 
 (* ---- a page and its style sheets ---- *)
 
@@ -596,7 +599,7 @@ let worker () =
          with e -> trace "failed %s: %s" url (Printexc.to_string e); None in
        Loader.got l.progress;
        Mutex.protect pics_lock (fun () ->
-           Hashtbl.replace l.pics url p; Hashtbl.replace l.ended url ();
+           Hashtbl.replace l.pics url p; Hashtbl.replace l.ended url (); incr pics_gen;
            match p with Some p -> l.sized <- l.sized + 1; cache_add url p | None -> ())
      | Scale (p, w, h), Some images ->
        let t0 = now () in
@@ -605,7 +608,7 @@ let worker () =
           trace "decoded %dx%d (from %dx%d, %d bytes) in %.0f ms" w h p.nw p.nh (String.length p.data)
             ((now () -. t0) *. 1000.);
           Mutex.protect pics_lock (fun () ->
-            p.scaled <- ((w, h), d.image) :: (match p.scaled with x :: _ -> [ x ] | [] -> []))
+            p.scaled <- ((w, h), d.image) :: (match p.scaled with x :: _ -> [ x ] | [] -> []); incr pics_gen)
         | exception e -> trace "decode failed: %s" (Printexc.to_string e))
      | Fetch _, Some _ -> ()
      (* no imaged: no pictures (their fetches over, failed) *)
@@ -1285,6 +1288,18 @@ let full_mask w h =
     full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
     m
 
+(* the page as last painted: its pixels in the window's page box, and what
+   they were painted from (the layout, the scroll, the box, the pictures,
+   the fonts, the tree's version, its frames'): the same again, copied
+   instead of painted (an idle page's frames, ten a second, cost a copy;
+   the window's thread, which the DOM service shares the runtime with,
+   free for the scripts' calls) *)
+let page_painted : (Gfx.t * Obj.t list) option ref = ref None
+let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
+(* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
+   them, told every 10 s) *)
+let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
+
 let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
     | Some v -> (match String.rindex_opt v ':' with
         | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
@@ -1832,8 +1847,31 @@ let window first =
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           offset := box_y - top;
-          frames_drawn := [];
-          paint_items st.shown page ~ox:box_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+          let l = st.shown in
+          let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in
+          let frames = Hashtbl.fold (fun _ f acc ->
+              let c = Mutex.protect frames_lock (fun () -> f.child) in
+              Obj.repr (Option.map (fun c -> c.last) c) :: Obj.repr f.fscroll :: Obj.repr f.fw :: Obj.repr f.fh
+              :: Obj.repr (match c with Some c -> version c | None -> -1) :: acc) l.frames [] in
+          let key = Obj.repr page :: Obj.repr top :: Obj.repr box_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
+                    :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
+                    :: Obj.repr (version l) :: frames in
+          (* (a focused field's caret, and frames' lives while the tree is
+             held, need the painting) *)
+          let keepable = st.focus = None && not (locked && Hashtbl.length l.frames > 0) in
+          (match !page_painted with
+           | Some (buf, k) when keepable && same_key k key ->
+             incr frames_kept;
+             Gfx.blit buf 0 0 g box_x box_y box_w box_h
+           | _ ->
+             incr frames_painted;
+             frames_drawn := [];
+             paint_items l page ~ox:box_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+             let buf = match !page_painted with
+               | Some (b, _) when b.Gfx.width = box_w && b.Gfx.height = box_h -> b
+               | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
+             Gfx.blit g box_x box_y buf 0 0 box_w box_h;
+             page_painted := Some (buf, key));
           (* a select's options, over the page *)
           (match st.popup with
            | Some (sel, px, py, pw, font) ->
@@ -2102,6 +2140,12 @@ let window first =
         let w = if asked = 0 then 0 else width * min got asked / asked in
         Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
         Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
+      end;
+      frames_time := !frames_time +. (now () -. t_frame);
+      if debug && now () -. !frames_told >= 10. then begin
+        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s" !frames_painted !frames_kept
+          (!frames_time *. 1000.) (now () -. !frames_told);
+        frames_painted := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
       end;
       if now () -. t_frame > 0.05 then
         trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"

@@ -94,7 +94,7 @@ static long long now_us(void)
    styles and its layout, with no effect ---- */
 static const char * const reads[] = {
   "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
-  "computed", "box", "viewport", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "computed", "box", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf", NULL
 };
 static int is_read(const char * op, size_t n)

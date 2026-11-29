@@ -355,10 +355,10 @@ let geometry_of s : Dom_api.geometry =
         | None -> [| 0; 0; 0; 0 |] in
       Some (r.rx, r.ry, r.rw, r.rh, b)
     | None -> None in
-  let viewport () =
-    let page, _, _ = laid_out s in
-    let sx, sy = s.scroll and w, h = s.view in
-    (sx, sy, w, h, page.height) in
+  (* the scroll and the window's size: no layout (innerHeight, scrollY);
+     the page's height, which needs one, apart (scrollHeight) *)
+  let viewport () = let sx, sy = s.scroll and w, h = s.view in (sx, sy, w, h) in
+  let page_height () = let page, _, _ = laid_out s in page.height in
   let offset_parent (n : Dom.node) =
     let styles = styled_now s in
     match Style.get styles n with
@@ -462,7 +462,7 @@ let geometry_of s : Dom_api.geometry =
     Layout.element_at () page ~x:(x + sx) ~y:(y + sy) in
   (* a media query as the viewport is: the cascade's own test *)
   let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
-  { box; viewport; offset_parent; computed; scroll_to; element_at; media }
+  { box; viewport; page_height; offset_parent; computed; scroll_to; element_at; media }
 
 (* localStorage (the HTML Standard's): an origin's, every page of it sees
    it while Ariadne runs; keys in the order they were set *)

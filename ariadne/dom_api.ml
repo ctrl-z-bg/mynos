@@ -12,7 +12,8 @@ type geometry = {
   box : Dom.node -> (int * int * int * int * int array) option;
       (* the border box on the page, and the borders' widths (top, right,
          bottom, left); None: no box (display: none) *)
-  viewport : unit -> int * int * int * int * int;   (* scroll x, y; width, height; the page's height *)
+  viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
+  page_height : unit -> int;                        (* the page's height (a layout) *)
   offset_parent : Dom.node -> Dom.node option;
   computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
@@ -21,7 +22,7 @@ type geometry = {
 }
 
 let no_geometry = {
-  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0, 0)); offset_parent = (fun _ -> None);
+  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); media = (fun _ -> false);
 }
@@ -899,8 +900,9 @@ let call_ t op (args : string list) : string list =
     (match t.geometry.box (node t n) with
      | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
      | None -> [])
+  | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "viewport", [] ->
-    let sx, sy, w, h, ph = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h; ph ]
+    let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
   | "computed", [ n; prop ] -> [ t.geometry.computed (node t n) (String.lowercase_ascii prop) ]
   | "scrollTo", [ x; y ] ->
