@@ -2712,3 +2712,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-29** — ScummVM: Beneath a Steel Sky saved and restored on
   MyNOS (F5, its panel, a typed name; the save on /disk after the
   machine is off), music and, in the CD version, speech (mynos-n34g.4).
+- **2026-11-29** — ScummVM on AArch64 (QEMU's virt): built by
+  `ports/scummvm/build.sh aarch64` (9.8 MB); `check.sh aarch64` (waits
+  three times longer, the relative pointer): the games added, the
+  launcher, Lure, Beneath a Steel Sky, Queen in their windows; muted,
+  virt having no sound card. The Pi 400 remains (mynos-n34g.5).
+  ScummVM's own keys checked: F5 (a game's panel), Ctrl-F5 (its global
+  menu, back to the launcher) (mynos-n34g.6, waits for qih6.6's close).

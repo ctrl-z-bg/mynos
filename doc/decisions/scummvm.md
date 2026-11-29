@@ -83,7 +83,7 @@ full screen.
 | 1 | `ports/sdl`: SDL 1.2.15 and its MyNOS drivers shared with DOSBox | DOSBox and an SDL test program link with it |
 | 2 | `ports/scummvm`: zlib, libvorbis, ScummVM built for x86-64 | the launcher in a window, a game added (2026-11-29) |
 | 3 | A game through | BASS played, saved, loaded; music and speech (2026-11-29) |
-| 4 | AArch64 | the same in QEMU; the Pi 400 measured |
+| 4 | AArch64 | the same in QEMU (2026-11-29); the Pi 400 measured |
 | 5 | The keys | ScummVM's defaults, after mynos-qih6.6 |
 
 ## State (2026-11-29)
@@ -114,6 +114,14 @@ silent. Typed at 50 ms a key, the save's name lost one key in two: the
 engine's panel keeps one key per pass of its loop (`_keyPressed =
 event.kbd`, engines/sky/control.cpp), not MyNOS's; at a person's pace,
 none.
+
+AArch64: `build.sh aarch64` builds it the same way (9.8 MB);
+`check.sh aarch64` on QEMU's virt (emulated, every wait three times
+longer, the relative pointer) gives the same screens as on x86-64: the
+three games added, the launcher, each game in its window, the settings
+and log on `/disk`. virt has no sound card: ScummVM says "Could not open
+audio device" and plays muted. A Pi 400 (HDMI's sound) is the owner's
+to try.
 
 ## Licences
 
