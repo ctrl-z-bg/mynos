@@ -31,7 +31,7 @@
 
 #define SERVICE  "js"
 #define PROTOCOL "js/1"
-#define MAXCTX 32
+#define MAXCTX 256   /* contexts, all pages' (a page of ad iframes passes 32) */
 #define MEMORY (64 * 1024 * 1024)       /* a context's heap */
 #define STACK (256 * 1024)               /* JavaScript's recursion */
 #define RUN_MS 5000                      /* a run's time, then an exception */
@@ -39,10 +39,16 @@
 
 /* a runtime's state, shared by its contexts (a page's, and its same-origin
    frames' realms): the run's deadline, the context whose run it is */
+/* a run's reads of the page (dcache): a request's bytes, its reply's */
+struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
+#define DCACHE 2048                      /* entries (a power of 2); full: emptied */
+
 struct rtstate {
   long deadline;                         /* ms, while running */
   struct context * running;
   int users;
+  struct dentry * dcache;                /* DCACHE entries, or NULL */
+  int dcache_n;
 };
 
 struct context {
@@ -53,6 +59,7 @@ struct context {
   char * out;                            /* console's text in this run */
   size_t out_len, out_cap;
   char dom[64];                          /* the DOM's service (the browser's), or "" */
+  int dom_port;                          /* ... its port, once looked up (-1: not yet) */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
@@ -68,6 +75,88 @@ static long now_ms(void)
   clock_gettime(CLOCK_MONOTONIC, &t);
   return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
+
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+/* ---- a run's reads of the page, remembered until it writes: each call
+   is a round trip to the browser (Repubblica's timers make 17 000 a run,
+   6 000 of them getComputedStyle's, 9 000 body, documentElement,
+   ownerDocument), and within a run (its jobs too) the page changes only
+   by the run's own writes. Per runtime (a page and its same-origin
+   frames' realms: one's write empties it for all); emptied at each run's
+   start (the browser's changes, the user's, come between runs) and at any
+   call not in [reads]: only operations that answer from the tree, its
+   styles and its layout, with no effect ---- */
+static const char * const reads[] = {
+  "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
+  "computed", "box", "viewport", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf", NULL
+};
+static int is_read(const char * op, size_t n)
+{
+  int i;
+  for (i = 0; reads[i]; i++) if (strlen(reads[i]) == n && !memcmp(reads[i], op, n)) return 1;
+  return 0;
+}
+static unsigned int dhash(const char * k, unsigned int n)
+{
+  unsigned int h = 2166136261u, i;
+  for (i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 16777619u;
+  return h;
+}
+static void dcache_clear(struct rtstate * rs)
+{
+  int i;
+  if (!rs->dcache || rs->dcache_n == 0) return;
+  for (i = 0; i < DCACHE; i++)
+    if (rs->dcache[i].key) { free(rs->dcache[i].key); free(rs->dcache[i].val); rs->dcache[i].key = NULL; }
+  rs->dcache_n = 0;
+}
+static struct dentry * dcache_find(struct rtstate * rs, const char * k, unsigned int n)
+{
+  unsigned int i, j;
+  if (!rs->dcache) return NULL;
+  for (j = 0, i = dhash(k, n) & (DCACHE - 1); j < DCACHE && rs->dcache[i].key; j++, i = (i + 1) & (DCACHE - 1))
+    if (rs->dcache[i].klen == n && !memcmp(rs->dcache[i].key, k, n)) return &rs->dcache[i];
+  return NULL;
+}
+static void dcache_add(struct rtstate * rs, const char * k, unsigned int n, const char * v, unsigned int vn)
+{
+  unsigned int i;
+  char * kc, * vc;
+  if (!rs->dcache && !(rs->dcache = calloc(DCACHE, sizeof *rs->dcache))) return;
+  if (rs->dcache_n >= DCACHE / 2) dcache_clear(rs);
+  kc = malloc(n); vc = malloc(vn ? vn : 1);
+  if (!kc || !vc) { free(kc); free(vc); return; }
+  memcpy(kc, k, n); memcpy(vc, v, vn);
+  for (i = dhash(k, n) & (DCACHE - 1); rs->dcache[i].key; i = (i + 1) & (DCACHE - 1)) ;
+  rs->dcache[i].key = kc; rs->dcache[i].klen = n; rs->dcache[i].val = vc; rs->dcache[i].vlen = vn;
+  rs->dcache_n++;
+}
+static long dom_cached;
+/* JSD_NO_DCACHE (set at build): no reads remembered (to compare) */
+#ifdef JSD_NO_DCACHE
+static const int dcache_on = 0;
+#else
+static const int dcache_on = 1;
+#endif
+
+/* a run's calls to the DOM's service: how many, the time waited for them,
+   that of the registry's lookups among it (a slow run logs them) */
+static long dom_calls, dom_lookups;
+static long long dom_us, lookup_us;
+/* JSD_NO_PORT_CACHE (set at build): each call looks the service up (to
+   measure the cache) */
+#ifdef JSD_NO_PORT_CACHE
+static const int port_cache = 0;
+#else
+static const int port_cache = 1;
+#endif
 
 /* ---- replies ---- */
 
@@ -246,6 +335,8 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
 #define DOM_PROTOCOL "dom/1"
 #define DOM_WAIT_MS 30000                /* a fetch through the DOM's service may take a while */
 
+static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, mynos_msg_t * msg);
+
 static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
 {
   struct context * c = JS_GetContextOpaque(cx);
@@ -268,28 +359,73 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
     JS_FreeCString(cx, s);
   }
   if (argc == 1) wire_put_int(&w, 0);
+  /* a read remembered in this run: answered from there; any other call
+     forgets them */
+  int read;
+  {
+    size_t n;
+    const char * op = JS_ToCStringLen(cx, &n, argv[0]);
+    read = dcache_on && op && is_read(op, n);
+    if (op) JS_FreeCString(cx, op);
+  }
+  if (!w.error) {
+    if (!read) dcache_clear(c->rs);
+    else {
+      struct dentry * e = dcache_find(c->rs, w.buf, w.len);
+      if (e) {
+        wire_writer_free(&w);
+        dom_cached++;
+        return dom_reply(cx, e->val, e->vlen, NULL);
+      }
+    }
+  }
   /* the time waited for the browser does not count against the run's */
   long t0 = now_ms();
-  port = mynos_registryLookUp(c->dom);
-  if (w.error || port < 0 || (ch = mynos_connectToPort(port)) < 0) {
-    wire_writer_free(&w);
-    return JS_ThrowInternalError(cx, "the DOM's service is not there");
+  long long u0 = now_us();
+  /* the service's port: looked up once (again if it no longer answers) */
+  ch = -1;
+  if (port_cache && c->dom_port >= 0) ch = mynos_connectToPort(c->dom_port);
+  if (ch < 0) {
+    long long l0 = now_us();
+    port = mynos_registryLookUp(c->dom);
+    lookup_us += now_us() - l0; dom_lookups++;
+    c->dom_port = port;
+    if (w.error || port < 0 || (ch = mynos_connectToPort(port)) < 0) {
+      wire_writer_free(&w);
+      c->dom_port = -1;
+      return JS_ThrowInternalError(cx, "the DOM's service is not there");
+    }
   }
   mynos_send(ch, w.buf, w.len, 0);
-  wire_writer_free(&w);
   if (mynos_recv(ch, &msg, 0, DOM_WAIT_MS) < 0) {
     mynos_freeChannel(ch);
+    wire_writer_free(&w);
     return JS_ThrowInternalError(cx, "the DOM's service did not answer");
   }
   mynos_freeChannel(ch);
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
-  wire_reader_init(&r, msg->start, msg->size);
+  dom_calls++; dom_us += now_us() - u0;
+  if (read && !w.error) {
+    /* (the request's bytes: its key; the reply kept if not an error) */
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) dcache_add(c->rs, w.buf, w.len, msg->start, msg->size);
+  }
+  wire_writer_free(&w);
+  return dom_reply(cx, msg->start, msg->size, msg);
+}
+
+/* a DOM reply (its bytes; [msg], freed after, if it is a message): an
+   array of strings, or the error thrown */
+static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, mynos_msg_t * msg)
+{
+  wire_reader r;
+  wire_reader_init(&r, bytes, size);
   if (wire_get_int(&r) != 0) {
     unsigned int n;
     const char * m = wire_get_string(&r, &n);
     JSValue e = r.error ? JS_ThrowPlainError(cx, "the DOM's service failed")
                         : JS_ThrowPlainError(cx, "%.*s", (int)n, m);
-    mynos_freeMsg(&msg);
+    if (msg) mynos_freeMsg(&msg);
     return e;
   } else {
     long long count = wire_get_int(&r), k;
@@ -300,7 +436,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
       if (r.error) break;
       JS_SetPropertyUint32(cx, arr, (uint32_t)k, JS_NewStringLen(cx, s, n));
     }
-    mynos_freeMsg(&msg);
+    if (msg) mynos_freeMsg(&msg);
     return arr;
   }
 }
@@ -467,6 +603,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
     JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
   }
+  c->dom_port = -1;
   c->used = 1;
   c->id = next_id++;
   JS_SetPropertyStr(c->cx, global, "__ctxId", JS_NewInt32(c->cx, c->id));
@@ -483,7 +620,7 @@ static void free_context(struct context * c)
   if (rs->running == c) rs->running = NULL;
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
-  if (--rs->users == 0) { JS_FreeRuntime(c->rt); free(rs); }
+  if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }
   free(c->out);
   memset(c, 0, sizeof *c);
 }
@@ -667,6 +804,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     c->out_len = 0;
     c->rs->deadline = now_ms() + RUN_MS;
     c->rs->running = c;
+    long long run0 = now_us();
+    dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+    dcache_clear(c->rs);
     v = JS_Eval(c->cx, src, clen, nlen ? fname : "<eval>", JS_EVAL_TYPE_GLOBAL);
     /* then the jobs it queued: promises' callbacks, async functions (their
        exceptions go to the console) */
@@ -697,6 +837,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     c->rs->deadline = 0;
     c->rs->running = NULL;
+    {
+      long long run = now_us() - run0;
+      if (run > 1000000)
+        mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
+                  run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
+    }
     free(src);
     wire_writer_init(&w);
     wire_reply_ok(&w);

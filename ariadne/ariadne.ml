@@ -1227,7 +1227,9 @@ let () =
             let draw () = match Fontd.glyphs ~fontd !face ~size [ g ] with
               | [ b ] -> { Ttf.left = b.Fontd.left; top = b.top; width = b.width; height = b.height; grey = b.grey }
               | _ -> Ttf.empty in
-            try draw () with Ipc.Remote_error _ -> face := Fontd.load ~fontd data; draw () in
+            (* (fontd gone mid-call, or restarted: the face loaded again; failing again, nothing drawn) *)
+            try draw () with Ipc.Remote_error _ | Mynos.Error _ ->
+              (try face := Fontd.load ~fontd data; draw () with Ipc.Remote_error _ | Mynos.Error _ -> Ttf.empty) in
           trace "fontd: a face of %d glyphs" f.glyphs;
           Some (Some (Ttf.of_remote ~upem:f.upem ~ascent:f.ascent ~descent:f.descent ~line_gap:f.line_gap
                         ~glyphs:f.glyphs ~cmap:(Fontd.glyph_index f) ~kerning:f.kerning ~advance ~raster))
@@ -1386,7 +1388,12 @@ let window first =
      screen (the innermost first) *)
   let frames_drawn : (int * int * int * int * frame * loaded * Layout.page * int * int) list ref = ref [] in
   if first <> "about:start" then go first;
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) 900 640 st0 (fun ui _ ->
+  (* a frame that fails (a service gone mid-call, a bug) logged and
+     skipped: the browser and its tabs stay *)
+  let guarded f ui st = try f ui st with
+    | Gui.Quit -> raise Gui.Quit
+    | e -> Mynos.log (Printf.sprintf "ariadne: a frame failed: %s\n" (Printexc.to_string e)); st in
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       let locked = Mutex.try_lock Scripts.dom_lock in
