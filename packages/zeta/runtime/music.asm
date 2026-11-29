@@ -269,11 +269,10 @@ rt_music_update:
     jr z,.tempo
     dec a
     jr z,.release
-    ld (hl),0               ; 0x99 parked (stopped): ticks wrap
-    dec hl
-    dec hl
-    dec hl
-    ld (hl),0
+    dec hl                  ; 0x99 parked (stopped): ticks wrap. HL = +8,
+    dec hl                  ; the stream pointer, which stays on .park
+    dec hl                  ; (msxdsl wrote 0 into its high byte: the
+    ld (hl),0               ; channel then read the BIOS ROM 256 ticks on)
     ret
 .vol:
     and 15

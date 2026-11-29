@@ -229,6 +229,9 @@ and ddesc =
   | Tiles of string * string * string * (string * expr option) list   (* name, kind (txt), file, options *)
   | World of world
   | Block of string * tok list * (tok list * int) list   (* rules:, hud top: — the library reads them *)
+  | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
+  | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
+  | When of string list * decl list * decl list          (* when zx48: … else: … *)
 and world = {
   wname : string;
   wfile : string;
@@ -465,7 +468,7 @@ let split_colon toks =
 
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
-let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink" ]
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
 
@@ -824,12 +827,12 @@ let scene_body src (l : line) scname screen_ keep sopts =
   { scname; screen_; keep; sopts; svars = List.rev !vars; smethods = List.rev !methods;
     shows = List.rev !shows; handlers = List.rev !handlers }
 
-let decl src =
+let rec decl ?(at = 0) src =
   skip_blank src;
   match cur src with
   | None -> None
   | Some l ->
-    if l.indent > 0 then err l.no "a declaration is not indented";
+    if l.indent > at then err l.no "a declaration is not indented";
     src.i <- src.i + 1;
     let toks = tokenize l.no l.text in
     let no = l.no in
@@ -998,6 +1001,71 @@ let decl src =
          go ()
        | _ -> err no "a world needs its legend");
       mk (World { wname = n; wfile = path; wopts; legend = List.rev !legend })
+    | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
+      (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
+      let st = { toks = rest; no } in
+      let rec parts acc opts =
+        match peek st with
+        | None -> List.rev acc, List.rev opts
+        | Some (TName (("a" | "b" | "c") as c)) ->
+          advance st; expect st ":";
+          (match next st with
+           | TStr t -> parts ((c.[0], t) :: acc) opts
+           | t -> err no "%s: the channel's MML in quotes, not %s" c (show t))
+        | Some (TName "once") -> advance st; parts acc (("once", None) :: opts)
+        | Some (TName w) -> advance st; let e = expr st in parts acc ((w, Some e) :: opts)
+        | Some t -> err no "%s is not expected in a song" (show t) in
+      let p, opts = parts [] [] in
+      mk (Song (n, p, opts))
+    | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
+      (* another machine's kind (beep): kept for the check to refuse if chosen *)
+      mk (Sfx (n, [ "kind " ^ kind, None ]))
+    | TName "sfx" :: TName n :: TOp "=" :: TName "tone" :: rest ->
+      let st = { toks = rest; no } in
+      let rec opts acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName "noise") -> advance st; opts (("noise", None) :: acc)
+        | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected in an sfx" (show t) in
+      mk (Sfx (n, opts []))
+    | TName "when" :: _ ->
+      (* when T, T: declarations (indented, or one on the line) [else: …] *)
+      let h, rest = header src l toks in
+      let st = { toks = List.tl h; no } in
+      let rec targets acc =
+        let t = name st in
+        if is_op st "," then (advance st; targets (t :: acc)) else List.rev (t :: acc) in
+      let ts = targets [] in
+      finish st;
+      let block rest =
+        if rest <> [] then [ { d = Block ("inline", rest, []); dline = no } ]
+        else begin
+          skip_blank src;
+          match cur src with
+          | Some l2 when l2.indent > l.indent ->
+            let bi = l2.indent in
+            let rec go acc =
+              skip_blank src;
+              match cur src with
+              | Some m when m.indent = bi -> (match decl ~at:bi src with Some d -> go (d :: acc) | None -> List.rev acc)
+              | _ -> List.rev acc in
+            go []
+          | _ -> err no "when …: its declarations below it, indented"
+        end in
+      let yes = block rest in
+      skip_blank src;
+      let no_ = match cur src with
+        | Some m when m.indent = l.indent ->
+          (match tokenize m.no m.text with
+           | TName "else" :: _ as et ->
+             src.i <- src.i + 1;
+             let _, erest = header src m et in
+             block erest
+           | _ -> [])
+        | _ -> [] in
+      mk (When (ts, yes, no_))
+    | TName "music" :: rest -> mk (Block ("music", rest, []))
     | TName (("rules" | "hud") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;

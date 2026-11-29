@@ -5,6 +5,8 @@
 #   the lines "# expect screen: …" and "# expect log: …" must appear, and
 #   no VRAM access may come too fast (msx's check: 29 T on the TMS9918)
 #   unless the game says "# expect vram too fast";
+# - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
+#   expected bytes made on the host by mml/make.sh);
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
 #   and zasm (tests/zeta/roundtrip.ml);
 # - asm/*.asm: assembled by zasm, compared with the bytes and symbols
@@ -33,7 +35,11 @@ fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
 for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
 cp ../../../packages/zeta/runtime -r .
-ocamlc zasm.mli zasm.ml syntax.ml lib.ml check.ml gen.ml zt.ml -o zt.byte
+ocamlc zasm.mli zasm.ml syntax.ml mml.ml lib.ml check.ml gen.ml zt.ml -o zt.byte
+# the MML compiler against msxdsl (tests/zeta/mml, made by its make.sh)
+ocamlc mml.ml ../mml/check.ml -o mml_check.byte
+if ocamlrun mml_check.byte ../mml/cases.txt | cmp -s - ../mml/cases.out; then echo "ok   mml ($(grep -vc "^#" ../mml/cases.txt) songs)"
+else echo "FAIL mml: not the bytes of msxdsl (tests/zeta/mml/cases.out)"; fail=1; fi
 for f in vdp_cmd vdp rtc scc cartridge msx_keys msx; do cp ../../../packages/msx/$f.mli ../../../packages/msx/$f.ml .; done
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../run_rom.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml

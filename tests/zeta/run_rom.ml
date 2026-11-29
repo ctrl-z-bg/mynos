@@ -21,6 +21,13 @@ let () =
   for f = 1 to frames do
     List.iter (fun (at, k) -> if at = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     ignore (Msx.run_fast m);
+    (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
+    if Sys.getenv_opt "PSG" <> None then begin
+      let r = Msx.psg_registers m in
+      Printf.printf "psg %d: %03X %03X %03X n%02X m%02X v%X %X %X\n" f
+        ((r.(1) land 15) lsl 8 lor r.(0)) ((r.(3) land 15) lsl 8 lor r.(2)) ((r.(5) land 15) lsl 8 lor r.(4))
+        (r.(6) land 31) (r.(7) land 63) (r.(8) land 15) (r.(9) land 15) (r.(10) land 15)
+    end;
     Buffer.add_string dbg (Msx.debug_output m)
   done;
   (* PNG=file: the last frame's picture *)

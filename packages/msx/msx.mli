@@ -94,6 +94,10 @@ val screen_text : t -> string
     table's characters; [Failure] in the other modes, where there are no
     characters to read. *)
 
+val psg_registers : t -> int array
+(** The PSG's 16 registers as the program last wrote them (a copy): the
+    tests compare what two programs play, frame by frame. *)
+
 val set_audio : t -> bool -> unit
 val audio_samples : t -> string
 (** The PSG's sound, as the Spectrum's beeper's, and a Konami SCC

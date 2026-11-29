@@ -2479,3 +2479,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   in one frame and uploaded with the display off at the next (msxdsl's
   two frames). The Rooms: 19.5 kT a frame (msxdsl 18.4), the worst frame
   41.9 kT (msxdsl 37.1), no frame dropped.
+- **2026-11-29** — Zeta's sound (mynos-3rsx.4, P3.5): `song … = mml`
+  (msxdsl's mml.py ported to OCaml, packages/zeta/src/mml.ml, byte for byte
+  on 4000 random channels), `sfx … = tone`, `music` on scenes, `sound S
+  priority p` (statement, platformer jump and hurt, pickups), the players
+  in the frame interrupt; `when TARGET: … else: …` picks the declarations
+  of the machine built. tests/zeta/games/rooms.zt is now the round-2
+  program itself; its PSG, frame by frame (PSG=1), is msxdsl's ROM's. A
+  bug of msxdsl's music player (a stopped channel plays the BIOS ROM 256
+  ticks later) is fixed in Zeta's copy of the runtime.

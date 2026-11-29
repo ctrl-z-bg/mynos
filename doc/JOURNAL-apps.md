@@ -726,3 +726,47 @@ display off) and turns the display on: msxdsl's two-frame room change.
 
 **Lesson.** Measure per routine before guessing: the first guess (the
 generated code of the controller) was not where the time went.
+
+## 2026-11-29 — Zeta's sound, and a bug in msxdsl's music player
+
+**Goal.** The Rooms' songs and effects: `song tune = mml a: "…" b: "…"`,
+`sfx jump_s = tone volume […] period […]`, `scene Play music tune`,
+`jump sound jump_s`, `hurt sound hurt_s priority 2`, a pickup's `sound
+coin_s priority 1`.
+
+**Design.** msxdsl's runtime plays them (music.asm, sfx.asm); the work was
+the build-time side. mml.py became mml.ml: exact fractions for the
+lengths, Python's round-half-to-even on the running total, the same
+stream (articulated notes, loops kept in the stream only when every pass
+compiles to the same bytes). Compared with msxdsl's compile_song on the
+song of rooms.py, hand-written edge cases and 4000 random channels: the
+same bytes and the same errors. The players go first in the frame
+interrupt (music, then effects), as msxdsl's hook puts them; a scene
+without `music` stops the song (`music keep` lets it play). Declarations
+for another machine sit in `when zx48: … else: …` and are parsed but not
+checked unless chosen.
+
+**Check.** tests/zeta's harness prints the PSG's registers after every
+frame (PSG=1; a `Msx.psg_registers` accessor). Zeta's Rooms and
+msxdsl's ROM of rooms.py, same keys: channels A and B, the mixer and the
+effects identical for 900 frames, except one frame where msxdsl sets an
+effect's mixer one frame earlier (its frame's work ends sooner; the
+volume is 0 then).
+
+**Symptom.** From frame 533 both ROMs played a steady tone on channel C,
+which the song leaves empty: msxdsl period 0x7C3 then 0x218 at volume 15,
+Zeta 0x100 at volume 8.
+
+**Cause.** In rt_music_update the parked marker (0x99, read by a stopped
+channel) is handled with HL at the record's +8, the stream pointer's high
+byte, and wrote 0 there before stepping back to +5. The channel's stream
+became 0x00xx, the BIOS ROM, read 256 ticks later: channel C stopped at
+tick 25, read garbage at tick 281, the music having started at frame 252:
+frame 533.
+
+**Fix.** Zeta's copy no longer writes +8 (runtime/README.md lists it).
+msxdsl has the same bug in its own runtime.
+
+**Lesson.** Comparing two implementations finds the bugs they share only
+if the comparison is against what the program means, not against each
+other: here the reference was wrong in the same place.

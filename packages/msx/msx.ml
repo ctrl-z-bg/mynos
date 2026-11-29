@@ -259,6 +259,8 @@ let z80 t = t.z
 let frame t = t.frame
 let cycles t = t.frame * frame_t + t.ft
 
+let psg_registers t = Array.copy (Ay8910.registers t.psg)
+
 let set_vram_check t on = t.vcheck <- on; t.too_fast <- []
 let vram_too_fast t = List.rev t.too_fast
 

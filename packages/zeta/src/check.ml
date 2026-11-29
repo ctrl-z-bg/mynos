@@ -429,6 +429,9 @@ let zt_scene = hidden "zt_scene" U8
 let zt_next = hidden "zt_next" U8
 let zt_timer = hidden "zt_timer" U16
 let per_game : (sym * value option) list ref = ref []
+(* the songs and the effects (ROM tables) *)
+let songs : string list ref = ref []
+let sfxs : string list ref = ref []
 let helper_by_name : (string, proc) Hashtbl.t = Hashtbl.create 4
 let helpers : proc list ref = ref []
 let pools : (string, actor_info) Hashtbl.t = Hashtbl.create 16    (* a slot variable's label: its pool *)
@@ -1006,6 +1009,19 @@ let new_local sc line name t =
   sc.proc.locals <- sc.proc.locals @ [ s ];
   s
 
+(* a scene's music (SPEC §A8, AMB §L19): music S plays S as the scene
+   begins, music keep lets the song go on, no music stops it *)
+let scene_music (sd : Syntax.scene) =
+  if !songs = [] then []
+  else match List.assoc_opt "music" sd.sopts with
+    | Some (Some { Syntax.e = Name "keep"; _ }) -> []
+    | Some (Some { Syntax.e = Name n; at }) ->
+      (match Hashtbl.find_opt globals n with
+       | Some (GRom s, _) when List.mem n !songs -> [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+       | _ -> err at "%s is not a song" n)
+    | Some _ -> err 0 "music SONG, or music keep"
+    | None -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
+
 (* the main loop of run (SPEC §A8): wait for the frame, the sprites, then
    either the next scene's enter (in a frame of its own) or the scene's
    update and every live actor's *)
@@ -1168,6 +1184,23 @@ and stmt sc (st : Syntax.stmt) : st list =
     [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
             [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]) ]
   | Cmd ("flush_sprites", [], []) -> uses_dl := true; [ SCmd FlushSprites ]
+  | Cmd ("sound", [ { e = Name n; _ } ], opts) ->
+    (* sound S [priority p] [channel c]: msxdsl's sfx.play, channel 2 *)
+    if not (List.mem n !sfxs) then err line "%s is not an sfx" n;
+    let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not an sfx" n in
+    let prio = match List.assoc_opt "priority" opts with Some (Some e) -> convert line U8 (elab sc (Some U8) e) | _ -> mk (K 0) U8 in
+    let ch = match List.assoc_opt "channel" opts with
+      | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
+      | _ -> 2 in
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
+    [ SExpr (mk (Rt ("rt_sfx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+  | Cmd ("sound", _, _) -> err line "sound S [priority p]"
+  | Cmd ("music", [ { e = Name "stop"; _ } ], []) -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
+  | Cmd ("music", [ { e = Name n; _ } ], []) ->
+    if not (List.mem n !songs) then err line "%s is not a song" n;
+    let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
+    [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+  | Cmd ("music", _, _) -> err line "music SONG, or music stop"
   | Cmd ("draw", sheet, opts) ->
     let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
     let name = match sheet, a.asprite with
@@ -1441,7 +1474,12 @@ let world_bodies (w : world_info) =
                 let st = { Syntax.toks; no = l } in
                 match toks with
                 | [] -> []
-                | Syntax.TName "sound" :: _ -> []
+                | Syntax.TName "sound" :: Syntax.TName s :: rest ->
+                  let st = { Syntax.toks = rest; no = l } in
+                  let opts = ref [] in
+                  while not (Syntax.at_end st) do
+                    let w = Syntax.name st in let e = Syntax.expr st in opts := (w, Some e) :: !opts done;
+                  stmt sc { Syntax.s = Cmd ("sound", [ { Syntax.e = Name s; at = l } ], List.rev !opts); line = l }
                 | Syntax.TName "score" :: _ ->
                   Syntax.advance st; let e = Syntax.expr st in
                   stmt sc { Syntax.s = Aug ("+", { Syntax.e = Name "score"; at = l }, e); line = l }
@@ -1477,7 +1515,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0;
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name;
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := [];
   tilesets := []; worlds := []; Hashtbl.reset world_procs;
   let world_decls = ref [] in
   let actor_decls = ref [] in
@@ -1495,7 +1533,9 @@ let check (decls : Syntax.decl list) : game =
       | Game (t, ts, opts) ->
         if !title <> "" then err line "a second game line";
         title := t; targets := ts;
-        List.iter (fun t -> if t <> "msx1" then err line "%s: only msx1 is built so far (msx2, zx48, zx128 come later)" t) ts;
+        List.iter (fun t -> if not (List.mem t [ "msx1"; "msx2"; "zx48"; "zx128" ]) then
+                      err line "%s: the machines are msx1, msx2, zx48, zx128" t) ts;
+        if not (List.mem "msx1" ts) then err line "only msx1 is built so far (msx2, zx48, zx128 come later)";
         List.iter (function
             | "rom16", None -> rom_size := 16 | "rom32", None -> rom_size := 32
             | o, _ -> err line "%s: not a game option (rom16, rom32)" o) opts
@@ -1594,6 +1634,32 @@ let check (decls : Syntax.decl list) : game =
         tilesets := (n, load_tiles line kind path opts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
       | Block (k, _, _) -> err line "%s: the library did not read it" k
+      | When _ -> err line "when: the library did not read it"
+      | Song (n, parts, opts) ->
+        let opt k = List.assoc_opt k opts in
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
+        let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
+        let ch c = match List.assoc_opt c parts with Some t -> t | None -> "" in
+        let bytes, _ = try Mml.compile_song ~loop:(opt "once" = None) ?volume [ ch 'a'; ch 'b'; ch 'c' ]
+          with Mml.Error m -> err line "%s: %s" n m in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        songs := n :: !songs
+      | Sfx (n, opts) ->
+        let opt k = List.assoc_opt k opts in
+        List.iter (fun (k, _) ->
+            if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
+            if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+        let ints k = match opt k with
+          | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
+          | _ -> [] in
+        let bytes = try Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
+          with Mml.Error m -> err line "%s: %s" n m in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        sfxs := n :: !sfxs
       | Main _ -> mains := d :: !mains
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
     decls;
@@ -1709,7 +1775,7 @@ let check (decls : Syntax.decl list) : game =
                                      [ SIf (mk (Cmp ("==", phase, mk (K n) U16)) Bool, hide, []) ]) ];
                 show
               | _ -> stmt se st) sd.shows in
-          pe.body <- (if sd.keep then [] else [ SCmd Cls ]) @ shows;
+          pe.body <- scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows;
           let handlers = List.concat_map (fun (kind, arg, body) ->
               let b = stmts su body in
               match kind, arg with
@@ -1726,8 +1792,14 @@ let check (decls : Syntax.decl list) : game =
               let pr = new_scene_proc m.name in
               pr.body <- stmts (scope pr) m.body;
               typed := pr :: !typed;
-              if m.name = "enter" then x.sc_enter <- Some pr
-              else if m.name = "update" then x.sc_update <- Some pr) sd.smethods) !scenes;
+              if m.name = "enter" then (pr.body <- scene_music sd @ pr.body; x.sc_enter <- Some pr)
+              else if m.name = "update" then x.sc_update <- Some pr) sd.smethods;
+        if x.sc_enter = None && !songs <> [] then begin
+          let pr = new_scene_proc "enter" in
+          pr.body <- scene_music sd;
+          typed := pr :: !typed;
+          x.sc_enter <- Some pr
+        end) !scenes;
     let v s = mk (V s) s.sty in
     let call p = SExpr (mk (Callp (p, [])) Void) in
     let dispatch get =
@@ -1783,6 +1855,13 @@ let check (decls : Syntax.decl list) : game =
       p.body <- stmts sc b; Some p
     | _ :: d :: _ -> err d.dline "a second on vblank"
     | _ -> assert false in
+  (* the players in the frame interrupt, music first (msxdsl's hook) *)
+  let players = (if !songs <> [] then [ SExpr (mk (Rt ("rt_music_update", [])) Void) ] else [])
+                @ (if !sfxs <> [] then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else []) in
+  let vblank = match vblank, players with
+    | _, [] -> vblank
+    | Some p, _ -> p.body <- players @ p.body; Some p
+    | None, _ -> let p = new_proc "vblank" "p_vblank" None 0 in p.body <- players; Some p in
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
   let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
   let globals_l = globals_l @ (if !scenes <> [] then [ zt_scene; zt_next; zt_timer ] else []) in

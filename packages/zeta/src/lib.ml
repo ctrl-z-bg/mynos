@@ -217,6 +217,18 @@ let expand_actor ctx (dline : int) (a : actor) =
     pr "actor __lib:\n";
     List.iter (fun (f, t) -> pr "    %s: %s\n" f t) fields;
     pr "%s" (move_text w hb);
+    (* `jump sound S [priority p]`, `hurt sound S …`: the sound statement *)
+    let sound_of k indent =
+      match List.find_opt (fun (k', _, _) -> k' = k) a.alines with
+      | Some (_, t, l) ->
+        let ws = words l [ "entry" ] t in
+        (match opt_of ws "sound" with
+         | Some { e = Name snd; _ } ->
+           let pri = match opt_of ws "priority" with Some e -> Printf.sprintf " priority %d" (int_of l e) | None -> "" in
+           Printf.sprintf "%ssound %s%s\n" indent snd pri
+         | Some _ -> err l "%s sound S" k
+         | None -> if k = "jump" then err l "jump sound S" else "")
+      | None -> "" in
     let blink = match opt_of a.aopts "blink" with Some e -> int_of dline e | None -> 4 in
     let draw = [ Printf.sprintf "if safe & %d == 0: draw%s" blink (if mirrored then " flip" else "") ] in
     let tables, look =
@@ -272,16 +284,21 @@ let expand_actor ctx (dline : int) (a : actor) =
             on_ladder = false
             on_ground = false
             coyote = 0
-        elif vy < P_CUT and not held fire:
+%s        elif vy < P_CUT and not held fire:
             vy = P_CUT
         move_()
         look_()
 |} (bx + bw / 2) (let _, by, _, bh = hb in by + bh / 2) w w (let _, by, _, bh = hb in by + bh)
-        (bx + (bw - 8) / 2);
+        (bx + (bw - 8) / 2) (sound_of "jump" "            ");
       if not (has_method "update") then pr "    update:\n        control()\n";
       if not (has_method "hurt") then begin
-        let safe = match opt_of a.aopts "safe" with Some e -> int_of dline e | None -> 90 in
-        pr "    hurt:\n        if safe > 0: return\n";
+        let hw = match List.find_opt (fun (k, _, _) -> k = "hurt") a.alines with
+          | Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
+        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry" ]) then
+                      err dline "hurt … %s: not yet" k) hw;
+        let safe = match opt_of hw "safe", opt_of a.aopts "safe" with
+          | Some e, _ | None, Some e -> int_of dline e | None, None -> 90 in
+        pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
         (match ctx.lives with
          | Some (l, out) ->
            pr "        %s -= 1\n" l;
@@ -344,7 +361,20 @@ let expand_actor ctx (dline : int) (a : actor) =
 
 (* rules: score digits 6, lives 3 out Over, counter coins (§L20): the
    variables, per game; hud top: its entries (§L18) *)
-let expand (decls : decl list) =
+let expand ?(target = "msx1") (decls : decl list) =
+  (* when T: the declarations of the target built (zx: zx48 and zx128, msx:
+     msx1 and msx2) *)
+  let matches t = t = target || (t = "zx" && String.starts_with ~prefix:"zx" target)
+                  || (t = "msx" && String.starts_with ~prefix:"msx" target) in
+  let rec flat ds = List.concat_map (fun d ->
+      match d.d with
+      | When (ts, yes, no) -> flat (if List.exists matches ts then yes else no)
+      | Block ("inline", t, _) -> err d.dline "when …: %s: not yet" (String.concat " " (List.map show t))
+      | Block ("music", [ TName "none"; TName "on"; TName t ], _) ->
+        if matches t then err d.dline "music none on %s: not yet" t else []
+      | Block ("music", _, _) -> err d.dline "music none on TARGET"
+      | _ -> [ d ]) ds in
+  let decls = flat decls in
   let world = List.find_map (fun d -> match d.d with World w -> Some w.wname | _ -> None) decls in
   let mirrored = List.filter_map (fun d -> match d.d with
       | Sprite (n, opts, _) when List.mem_assoc "mirror" opts -> Some n | _ -> None) decls in
