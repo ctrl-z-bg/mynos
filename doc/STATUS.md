@@ -2746,3 +2746,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (one subtraction and comparison an axis a slot): Robotron's frame
   45.9 → 40.9 kT (pool.zt 19.3 → 16.5). robotron.zt builds for the MSX1 too (one colour a
   sprite, no glow: `when msx2:`).
+- **2026-11-29** — Zeta's package (examples robotron.zt, twin.zt,
+  controls.zt) tried in MyNOS (QEMU, x86-64): `zt test` of Robotron, six
+  scenarios ok on the msx2 and msx1; twin.zt and controls.zt ok on the
+  msx1, msx2 and zx48.
