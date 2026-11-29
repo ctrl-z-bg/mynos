@@ -7,7 +7,9 @@ The Z80 routines Zeta's compiler links into a game, a routine at a time
 The `.asm` files and `bios.inc` are msxdsl's runtime
 (the sibling checkout `../msx/msxdsl`, its `msxdsl/runtime/`), under the MIT
 licence in `LICENSE.msxdsl`, copied at msxdsl commit 03e0fed (2026-10-12).
-Zeta's own routines are in `zeta.asm`. Changes to the copied files are
+Zeta's own routines are in `zeta.asm`; the ZX Spectrum's in `zx.asm`
+(with `zx.inc`), which a ZX target reads with `math.asm` and `zeta.asm`
+instead of the MSX's files. Changes to the copied files are
 listed here:
 
 - `music.asm`, `rt_music_update`, the parked channel (0x99): msxdsl wrote 0

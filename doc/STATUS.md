@@ -2549,3 +2549,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   cannot express). castle.zt's "jumps" scenario: right held with two
   jumps, the same screen as msxdsl's ROM. The window's recording not yet
   tried in a graphical session.
+- **2026-11-30** — Zeta phase 6 begun (mynos-3rsx.7), Z1: `zt build
+  --target zx48` makes a .z80 snapshot (code from 0x8000, RAM from
+  0x5C00, IM2 through 0xFE00); runtime/zx.asm gives the MSX routines'
+  names on the Spectrum (text with the ROM's font, numbers, colours,
+  border, the debug port, the keys QAOP, 5-8, space, M). zxspectrum: a
+  debug port 0x2F for tests; the border of a frame no longer mixed with
+  other frames' when the picture is asked for seldom. tests/zeta runs the
+  games whose game line names zx48 on the Spectrum too (run_zx.ml):
+  hello and counter pass there.

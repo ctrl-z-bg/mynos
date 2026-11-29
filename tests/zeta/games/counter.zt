@@ -4,7 +4,7 @@
 # expect log: sec 1 score 420
 # expect log: sec 4 score 1680
 
-game "Counter" for msx1
+game "Counter" for msx1, zx48
 
 var score: u16 = 0
 var count: u8 = 0

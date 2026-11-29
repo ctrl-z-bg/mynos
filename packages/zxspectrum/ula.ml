@@ -17,11 +17,13 @@ type t = {
   mutable border : int;                 (* now *)
   mutable start_border : int;           (* at the frame's start *)
   mutable changes : (int * int) list;   (* (T-state, colour), latest first *)
+  mutable shown_start : int;            (* the last frame done: its border at the start *)
+  mutable shown_changes : (int * int) list;   (* and its changes *)
 }
 
 let create () =
   { pixels = Array.make (width * height) 0; changed = Array.make height true;
-    border = 7; start_border = 7; changes = [] }
+    border = 7; start_border = 7; changes = []; shown_start = 7; shown_changes = [] }
 
 let border t = t.border
 
@@ -45,10 +47,20 @@ let row_border t y colour =
   if y < 24 || y >= 216 then fill 0 width else begin fill 0 32; fill 288 width end;
   if !before then t.changed.(y) <- true
 
+(* a frame done: its border's changes are the ones the picture shows,
+   whenever it is asked for (a window asks after each frame; a test, or
+   emu/1's screenshot, once in a while: then the frames between are not
+   mixed) *)
+let frame_done t =
+  t.shown_start <- t.start_border;
+  t.shown_changes <- t.changes;
+  t.changes <- [];
+  t.start_border <- t.border
+
 let render t mem ~flash =
   (* the border, line by line: the colour at each line's start *)
-  let changes = List.rev t.changes in
-  let rest = ref changes and colour = ref t.start_border in
+  let changes = List.rev t.shown_changes in
+  let rest = ref changes and colour = ref t.shown_start in
   for y = 0 to height - 1 do
     let start = (first_line + y) * line_t in
     while (match !rest with (ts, _) :: _ -> ts <= start | [] -> false) do
@@ -56,8 +68,6 @@ let render t mem ~flash =
     done;
     row_border t y !colour
   done;
-  t.changes <- [];
-  t.start_border <- t.border;
   (* the picture *)
   for y = 0 to 191 do
     let row = 0x4000 lor ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in

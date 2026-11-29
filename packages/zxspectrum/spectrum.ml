@@ -2,7 +2,9 @@
    16 (writes there ignored). Port 0xFE (any even port): the keyboard's
    half-rows and EAR in, the border, MIC and the beeper out. Port 0x1F: a
    Kempston joystick, none held. Others read 0xFF (the floating bus is
-   not followed: no game here needs it).
+   not followed: no game here needs it). Port 0x2F out: a debug port that
+   is not the Spectrum's, ASCII for the tests (Zeta's log, as the MSX's
+   openMSX debugdevice); a real machine ignores it.
 
    A frame: 69,888 T-states; /INT for its first 32: asked again after
    each instruction while it lasts and the CPU has not taken it (EI just
@@ -34,6 +36,7 @@ type t = {
   mutable tape : Tape.t option;
   mutable watch_hit : int;              (* an address a watchpoint saw, -1 none *)
   font : (string, string) Hashtbl.t;    (* the ROM's characters, as cells *)
+  dbg : Buffer.t;                       (* port 0x2F's text since debug_output *)
 }
 
 let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
@@ -60,7 +63,8 @@ let make_bus t_ref mem =
       Ula.set_border t.ula ~tstate:t.ft (v land 7);
       t.ear_out <- v land 0x10;
       Beeper.level t.beeper ~tstate:t.ft (v land 0x10 <> 0)
-    end in
+    end
+    else if port land 0xFF = 0x2F then Buffer.add_char t.dbg (Char.chr (v land 0xFF)) in
   Z80.{ fetch = rd; read = rd; write = wr; input; output }
 
 (* the ROM's font (0x3D00: characters 32 to 127, 8 bytes each), as the
@@ -87,7 +91,7 @@ let create ~rom =
   let t = { mem; z = Z80.create direct; direct; ula = Ula.create (); beeper = Beeper.create ();
             kb = Keyboard.create (); kq = Keyboard.create (); keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
-            tape = None; watch_hit = -1; font = font_of rom } in
+            tape = None; watch_hit = -1; font = font_of rom; dbg = Buffer.create 256 } in
   t_ref := Some t;
   t
 
@@ -101,7 +105,7 @@ let reset t =
 let z80 t = t.z
 let frame t = t.frame
 let cycles t = t.frame * frame_t + t.ft
-let debug_output _ = ""
+let debug_output t = let s = Buffer.contents t.dbg in Buffer.clear t.dbg; s
 
 (* ---- keys: emu/1's, a group at a time, by frames ---- *)
 
@@ -136,6 +140,7 @@ let keys_frame t =
 
 (* the frame's end: its picture, the next frame begun *)
 let end_frame t =
+  Ula.frame_done t.ula;
   t.ft <- t.ft - frame_t;
   t.frame <- t.frame + 1;
   t.int_taken <- false;

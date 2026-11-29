@@ -27,6 +27,10 @@ type routine = {
 
 let runtime_dir = ref ""
 
+(* the machine built: msx1, zx48, zx128 *)
+let target = ref "msx1"
+let zx () = String.length !target >= 2 && String.sub !target 0 2 = "zx"
+
 let find_runtime () =
   if !runtime_dir <> "" then !runtime_dir
   else
@@ -61,7 +65,11 @@ let select machine features text =
 
 let library machine features =
   let dir = find_runtime () in
+  (* the MSX: msxdsl's files and Zeta's; the Spectrum: the arithmetic,
+     Zeta's, and its own (zx.asm), whose routines replace Zeta's *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
+  let files = if zx () then List.filter (fun f -> List.mem f [ "math.asm"; "zeta.asm"; "zx.asm" ]) files
+    else List.filter (( <> ) "zx.asm") files in
   let lib = Hashtbl.create 256 in
   List.iter (fun f ->
       let src = select machine features (read (Filename.concat dir f)) in
@@ -756,6 +764,9 @@ and for_loop marked s lo hi step incl body =
 and at x y = gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit "ld e,a"
 
 and command = function
+  | Screen _ when zx () ->
+    if !has_sprites then fail "sprites on the ZX Spectrum: not yet (bd mynos-3rsx.7)";
+    use "rt_screen"; di (); emit "call rt_screen"; ei ()
   | Screen m ->
     use "rt_screen";
     emit "ld a,%d" (if m = "tiles" then 2 else 1);
@@ -795,6 +806,12 @@ and command = function
     emit "ld c,%d" digits;
     emit "call rt_txt_num";
     ei ()
+  | Border c when zx () -> use "zt_border"; gen8 c; emit "call zt_border"
+  | Color (ink, paper, border) when zx () ->
+    use "zt_color";
+    gen8 paper; emit "push af"; gen8 ink; emit "pop bc"; emit "call zt_color";
+    (match border with Some b -> use "zt_border"; gen8 b; emit "call zt_border" | None -> ())
+  | (FlushSprites | Draw _) when zx () -> fail "sprites on the ZX Spectrum: not yet (bd mynos-3rsx.7)"
   | Border c ->
     use "rt_wrvdp";
     gen8 c; emit "and 0x0F"; emit "ld (BDRCLR),a"; emit "ld b,a"; emit "ld a,(RG7SAV)"; emit "and 0xF0";
@@ -850,7 +867,8 @@ and command = function
 
 (* ---------------------------------------------------------------- the program *)
 
-type output = { rom : string; asm : string; symbols : (string * int) list; report : string }
+type output = { rom : string; asm : string; symbols : (string * int) list; report : string;
+                origin : int }     (* where rom's first byte goes: 0x4000 (MSX), 0x8000 (ZX) *)
 
 (* an instruction that writes C (a call may) *)
 (* what writes C (self kept there): writes_reg's rule, and an asm block *)
@@ -968,7 +986,10 @@ let build (g : game) =
      a pair of pages at the same offset, the 8-bit ones on single pages *)
   Hashtbl.reset columns;
   let col_syms = List.filter (fun s -> String.length s.label > 2 && String.sub s.label 0 2 = "f_") g.globals in
-  let next_page = ref 0xC0 in
+  (* the RAM's start: the MSX's page 3; on the Spectrum above the stack,
+     0x5C00 (the ROM's system variables, unused: an IM2 handler of ours) *)
+  let ram_page = if zx () then 0x5C else 0xC0 in
+  let next_page = ref ram_page in
   let pairs = ref [] and singles = ref [] in   (* (page, used) *)
   let place s =
     let n = match s.sty with Arr (_, n) -> n | _ -> 1 in
@@ -994,7 +1015,8 @@ let build (g : game) =
   let code = Buffer.contents buf in
   Buffer.clear buf;
   (* the runtime *)
-  let lib = library "MSX1" [] in
+  let lib = if zx () then library (String.uppercase_ascii !target) ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []))
+    else library "MSX1" [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1055,29 +1077,48 @@ let build (g : game) =
     reachable;
   addr := frames_end;
   let ram_end = !addr in
-  let stack = 0xF380 in
+  let stack = if zx () then 0x5C00 else 0xF380 in
+  if zx () then begin
+    if ram_end > 0x8000 then fail "the RAM is full: %d bytes from 0x5C00, 0x8000 at most (the code's)" (ram_end - 0x5C00)
+  end else
   if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X" (ram_end - ram_base) ram_base (stack - 256);
   let init_bytes = List.rev !init_bytes in
   (* the assembly *)
   let out = Buffer.create 65536 in
   let pr fmt = Printf.bprintf out fmt in
-  pr "; %s: Zeta, for MSX1\n" g.title;
-  Buffer.add_string out (read (Filename.concat (find_runtime ()) "bios.inc"));
+  pr "; %s: Zeta, for %s\n" g.title (if zx () then "the ZX Spectrum" else "MSX1");
+  Buffer.add_string out (read (Filename.concat (find_runtime ()) (if zx () then "zx.inc" else "bios.inc")));
   pr "\n";
   Buffer.add_buffer out equs;
+  let ram0 = ram_page lsl 8 in
+  if zx () then begin
+    (* a snapshot's code from 0x8000; IM2 through a table at 0xFE00 (257
+       bytes 0xFD) to a jump at 0xFDFD: the ROM's IM1 handler would write
+       its system variables, where the RAM is *)
+    pr "\n    org 0x8000\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
+    pr "    ld hl,0xFE00\n    ld de,0xFE01\n    ld bc,256\n    ld (hl),0xFD\n    ldir\n";
+    pr "    ld a,0xC3\n    ld (0xFDFD),a\n    ld hl,rt_isr\n    ld (0xFDFE),hl\n    ld a,0xFE\n    ld i,a\n    im 2\n"
+  end else
   pr "\n    org 0x4000\nrom_header:\n    db \"AB\"\n    dw rt_boot\n    dw 0,0,0\n    ds 6,0\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
-  if g.rom_size > 0x4000 then
+  if g.rom_size > 0x4000 && not (zx ()) then
     pr "    ; page 2 (0x8000-0xBFFF) from the cartridge's slot\n    call RSLREG\n    rrca\n    rrca\n    and 3\n    ld c,a\n    ld b,0\n    ld hl,EXPTBL\n    add hl,bc\n    ld a,(hl)\n    and 0x80\n    or c\n    ld c,a\n    inc hl\n    inc hl\n    inc hl\n    inc hl\n    ld a,(hl)\n    and 0x0C\n    or c\n    ld h,0x80\n    call ENASLT\n    di\n";
-  if columns_end > 0xC000 then
-    pr "    ld hl,0xC000\n    ld de,0xC001\n    ld bc,%d\n    ld (hl),0\n    ldir\n" (columns_end - 0xC000 - 1);
+  if columns_end > ram0 then
+    pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" ram0 (ram0 + 1) (columns_end - ram0 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
-  if Hashtbl.mem rt_ram "rv_txtpos" then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
+  if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
   if g.uses_dl then pr "    call rt_dl_reset\n";
-  if hook then pr "    ld a,0xC3\n    ld (H_TIMI),a\n    ld hl,rt_isr\n    ld (H_TIMI+1),hl\n";
+  if hook && not (zx ()) then pr "    ld a,0xC3\n    ld (H_TIMI),a\n    ld hl,rt_isr\n    ld (H_TIMI+1),hl\n";
   pr "    ei\n    call p_main\nrt_exit:\n    halt\n    jr rt_exit\n\n";
+  if zx () then begin
+    (* the frame interrupt: every register kept (ours, not the ROM's) *)
+    pr "; the frame interrupt (IM2): the frame counter, the handler\nrt_isr:\n    push af\n    push bc\n    push de\n    push hl\n    push ix\n    push iy\n    ex af,af'\n    push af\n    exx\n    push bc\n    push de\n    push hl\n";
+    if hook then pr "    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
+    (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
+    pr "    pop hl\n    pop de\n    pop bc\n    exx\n    pop af\n    ex af,af'\n    pop iy\n    pop ix\n    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n\n"
+  end else
   if hook then begin
     pr "; the frame interrupt (H.TIMI): the frame counter, the handler\nrt_isr:\n    push af\n    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
@@ -1126,6 +1167,8 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
+  if zx () then pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n"
+  else
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
   let template = Buffer.contents out in
   let assemble asm =
@@ -1171,6 +1214,10 @@ let build (g : game) =
   let romend = List.assoc "rom_end" o.Zasm.symbols in
   let sym n = Option.value (List.assoc_opt n o.Zasm.symbols) ~default:0 in
   let report = Buffer.create 1024 in
+  if zx () then
+    Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0xFDFD), RAM %d bytes from 0x5C00\n"
+      g.title !target (romend - 0x8000) (ram_end - 0x5C00)
+  else
   Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"
     g.title (romend - 0x4000) g.rom_size (ram_end - 0xC000) 0xC000;
   List.iter (fun (p : proc) ->
@@ -1179,4 +1226,4 @@ let build (g : game) =
         (if Hashtbl.mem irq_world p.pname then "  (interrupt)" else "")) reachable;
   Printf.bprintf report "  runtime: %s\n" (String.concat " " (List.map (fun r -> r.rname) routines));
   let report = Buffer.contents report in
-  { rom = o.Zasm.bytes; asm; symbols = o.Zasm.symbols; report }
+  { rom = o.Zasm.bytes; asm; symbols = o.Zasm.symbols; report; origin = (if zx () then 0x8000 else 0x4000) }

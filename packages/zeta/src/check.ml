@@ -1928,6 +1928,10 @@ let world_bodies (w : world_info) =
                edges @ [ SSet (t, mk (Rt ("zw_tile_at", [ "a", cx; "l", cy ])) U8) ] @ touch @ bumps @ hazard, []) ])
     @ (match hud_step with Some p -> step.calls <- p.pname :: step.calls; [ call p [] ] | None -> [])
 
+(* the machine built (zt's --target): its game line must name it *)
+let build_target = ref "msx1"
+let buildable = [ "msx1"; "zx48" ]
+
 let check (decls : Syntax.decl list) : game =
   Hashtbl.reset globals;
   strings := [];
@@ -1954,7 +1958,10 @@ let check (decls : Syntax.decl list) : game =
         title := t; targets := ts;
         List.iter (fun t -> if not (List.mem t [ "msx1"; "msx2"; "zx48"; "zx128" ]) then
                       err line "%s: the machines are msx1, msx2, zx48, zx128" t) ts;
-        if not (List.mem "msx1" ts) then err line "only msx1 is built so far (msx2, zx48, zx128 come later)";
+        if not (List.mem !build_target ts) then
+          err line "the game is for %s, not %s" (String.concat ", " ts) !build_target;
+        if not (List.mem !build_target buildable) then
+          err line "%s is not built yet (%s are)" !build_target (String.concat ", " buildable);
         List.iter (function
             | "rom16", None -> rom_size := 16 | "rom32", None -> rom_size := 32
             | o, _ -> err line "%s: not a game option (rom16, rom32)" o) opts

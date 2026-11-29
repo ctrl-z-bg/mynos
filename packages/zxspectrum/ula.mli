@@ -16,10 +16,12 @@ val set_border : t -> tstate:int -> int -> unit
 (** A write to port 0xFE: the border's colour from this T-state of the
     frame. *)
 
+val frame_done : t -> unit
+(** A frame's end: its border's changes become those [render] shows. *)
+
 val render : t -> Bytes.t -> flash:bool -> unit
-(** The frame's picture, from the memory (64 KB: the screen at 0x4000,
-    the attributes at 0x5800); then the border's changes forgotten, its
-    colour kept for the next frame. *)
+(** The picture of the last frame done, from the memory (64 KB: the
+    screen at 0x4000, the attributes at 0x5800), its border line by line. *)
 
 val pixels : t -> int array
 (** [width * height], 0xRRGGBB, row by row. *)

@@ -885,3 +885,36 @@ gives the host's 19.4 kT a frame.
 **Lesson.** A protocol request that blocks until something happens in
 real time (keys typed) cannot drive a frame-exact test; the test needs a
 request that only queues.
+
+## 2026-11-30 — Zeta on the ZX Spectrum, first light; a border from other frames
+
+**Goal.** Phase 6 (mynos-3rsx.7): the same game source built for the
+Spectrum. First milestone: text, numbers, colours, the log.
+
+**Design.** The generator stays one: a ZX target changes the memory map
+(a snapshot's code from 0x8000, the RAM's actor columns from 0x5C00 over
+the ROM's system variables, the stack below them), the boot (IM2 through
+a vector table at 0xFE00, since the ROM's IM1 handler writes those
+system variables), the frame interrupt (ours: every register saved) and
+the few commands the MSX code did inline (border, colours, screen). The
+rest goes through runtime routines with the MSX runtime's names and
+registers, written again in runtime/zx.asm (text with the ROM's font at
+0x3C00, a cell's bitmap and attribute addresses, the keyboard's
+half-rows), which a ZX target reads with math.asm and zeta.asm instead
+of msxdsl's MSX files. The log needs a port: the emulator gains 0x2F (A0
+set, so not the ULA; A5 set, so not the Kempston), the MSX debugdevice's
+data port, which a real Spectrum ignores.
+
+**Symptom.** hello.zt's picture on the Spectrum had a black border above
+a red one, though the game set red once and then only waited.
+
+**Cause.** The ULA kept the border's changes, by T-state within a frame,
+until the picture was asked for, and forgot them then. The window asks
+after every frame; a test asks once at the end, and the changes of every
+frame were laid on one frame.
+
+**Fix.** Ula.frame_done at each frame's end: the finished frame's
+changes become the ones `render` shows, and a new list begins.
+
+**Lesson.** A renderer that consumes state when called is right only for
+callers that call it at the rate the state is produced.

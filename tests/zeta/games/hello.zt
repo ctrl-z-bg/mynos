@@ -1,9 +1,10 @@
-# hello.zt: msxdsl's smoke 01 in Zeta: text on screen 2, the border, the log.
+# hello.zt: msxdsl's smoke 01 in Zeta: text on screen 2 (the ZX: the bitmap,
+# the ROM's font), the border, the log; built for msx1 and zx48.
 # expect screen: HELLO MSX
 # expect screen: ZETA V0.1
 # expect log: hello 42
 
-game "Hello" for msx1
+game "Hello" for msx1, zx48
 
 const GREETING = "HELLO MSX"
 

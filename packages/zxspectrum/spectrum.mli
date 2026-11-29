@@ -43,7 +43,8 @@ val cycles : t -> int
     frame's). *)
 
 val debug_output : t -> string
-(** The Spectrum has no debug port: always "". *)
+(** What a program wrote on port 0x2F (not the Spectrum's: a debug port
+    for tests, as an MSX's debugdevice) since the last call. *)
 
 (** {2 Keys} *)
 

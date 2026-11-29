@@ -50,10 +50,21 @@ cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../pa
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
   rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml run_rom.ml -o run_rom.byte
+# the emulator of the Spectrum, for the zx48 builds
+for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
+cp ../run_zx.ml .
+ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
+  tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
 for g in ../games/*.zt; do
   n=$(basename "$g" .zt)
-  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" -o "$n.rom" --asm "$n.asm" --sym "$n.sym" >build.txt 2>&1; then
-    echo "FAIL games/$n: $(cat build.txt)"; fail=1; continue
+  # each machine of its game line that zt builds: msx1 (a cartridge, run by
+  # run_rom), zx48 (a snapshot, run by run_zx: the same scenarios, without
+  # the sprites: lines, which are about the MSX VDP)
+  for t in msx1 zx48; do
+  grep -q "^game .* for .*$t" "$g" || continue
+  if [ $t = msx1 ]; then img=$n.rom; run=run_rom.byte; sfx=; else img=$n.z80; run=run_zx.byte; sfx=@$t; fi
+  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
+    echo "FAIL games/$n$sfx: $(cat build.txt)"; fail=1; continue
   fi
   # the scenarios: the header up to the first "# scenario: NAME", then each
   # one (its frames, keys, cost and expect lines)
@@ -61,25 +72,27 @@ for g in ../games/*.zt; do
   k=0
   while [ $k -le $ns ]; do
     awk -v k=$k "/^# scenario: /{c++} c==k" "$g" >hdr.txt
-    if [ $k = 0 ]; then r=$n; else r="$n:$(sed -n "s/^# scenario: //p" hdr.txt)"; fi
-    o=$(echo "$r" | tr ":" "_")
+    if [ $k = 0 ]; then r=$n$sfx; else r="$n:$(sed -n "s/^# scenario: //p" hdr.txt)$sfx"; fi
+    o=$(echo "$r" | tr ":@" "__")
     k=$((k + 1))
     frames=$(sed -n "s/^# frames: //p" hdr.txt); frames=${frames:-200}
     cost=$(sed -n "s/^# cost: //p" hdr.txt)
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
     input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n.sym" PNG="$o.png" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$o.out"
+    INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
       echo "FAIL games/$r: $(grep "^vram too fast" "$o.out")"; fail=1; continue
     fi
     sed -n "s/^# expect //p" hdr.txt >"$o.want"
+    [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
     while IFS= read -r w; do
       grep -qF -- "$w" "$o.out" || { echo "FAIL games/$r: no \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; ok=0; fail=1; break; }
     done <"$o.want"
     [ $ok = 1 ] && echo "ok   games/$r"
+  done
   done
 done
 check() {   # NAME SOURCE BIN SYM
