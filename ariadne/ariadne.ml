@@ -88,7 +88,7 @@ and frame = {
   fpage : loaded;                      (* the page whose iframe it is *)
   felement : Dom.node;                 (* the iframe *)
 }
-and source = Src of string | Srcdoc of string | Blank
+and source = Src of string | Srcdoc of string | Blank | Post of string * string   (* a form's POST: url, body *)
 
 let frames_lock = Mutex.create ()
 
@@ -608,7 +608,8 @@ let start_frame f =
       let c = match src with
         | Src u -> load ~framed:true ?parent ~early u
         | Srcdoc h -> load ~framed:true ?parent ~early ~html:h ~base_url:f.fbase "about:srcdoc"
-        | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank" in
+        | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank"
+        | Post (u, body) -> load ~framed:true ?parent ~early ~post:body u in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
@@ -721,6 +722,27 @@ let frame_of l (node : Dom.node) =
     Hashtbl.replace l.frames node.Dom.id f;
     start_frame f;
     f
+
+(* the frame of a page (or of its frames') named [name] (its iframe's name
+   attribute): a target's navigable (the HTML Standard's rules for
+   choosing a navigable, among the tab's frames) *)
+let rec frame_named l name =
+  Hashtbl.fold (fun _ f acc ->
+      match acc with
+      | Some _ -> acc
+      | None ->
+        if Dom.attr f.felement "name" = Some name then Some f
+        else match Mutex.protect frames_lock (fun () -> f.child) with
+          | Some c -> frame_named c name
+          | None -> None) l.frames None
+
+(* a form's target: its submitter's formtarget, its own target, else the
+   base element's *)
+let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
+  let t = match Option.bind submitter (fun b -> Dom.attr b "formtarget"), Dom.attr form "target" with
+    | Some t, _ | None, Some t -> Some t
+    | None, None -> Option.bind (Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "target" <> None) doc) (fun b -> Dom.attr b "target") in
+  String.trim (Option.value t ~default:"")
 
 (* a page shown (the window's, or a frame's): its scripts' layout is the
    window's, at the size it is shown; their timers; its pictures *)
@@ -841,6 +863,22 @@ let window first =
     if url <> "about:start" then go ~tab:t url;
     if shown then show t;
     t in
+  (* a navigation to a target (the HTML Standard's rules for choosing a
+     navigable), from the tab's page or from a frame: "" or _self that
+     page's, _top or _parent the tab's, _blank a new tab, a name the tab's
+     frame of that name (none: a new tab) *)
+  let navigate_to ?(tab = !cur) ?frame target nav =
+    let go_frame f =
+      f.current <- (match nav with `Get u -> Src u | `Post (u, b) -> Post (u, b));
+      start_frame f in
+    let go_tab () = match nav with `Get u -> go ~tab u | `Post (u, b) -> go ~tab ~post:b u in
+    let url = match nav with `Get u | `Post (u, _) -> u in
+    match String.lowercase_ascii target with
+    | "" | "_self" -> (match frame with Some f -> go_frame f | None -> go_tab ())
+    | "_top" | "_parent" -> go_tab ()
+    | "_blank" -> ignore (open_tab url)
+    | _ -> (match frame_named tab.shown target with Some f -> go_frame f | None -> ignore (open_tab url)) in
+  let nav_of = function Forms.Get u -> `Get u | Forms.Post (u, b) -> `Post (u, b) in
   let close_tab t =
     let rec others prev = function
       | x :: r when x == t -> (List.rev prev, r)
@@ -866,9 +904,7 @@ let window first =
     match Forms.form_of node with
     | Some form when event form "submit" ->
       let submitter = match submitter with Some s -> Some s | None -> Forms.default_button form in
-      (match Forms.submit ~base:st.shown.base ?submitter form with
-       | Forms.Get url -> go url
-       | Forms.Post (url, body) -> go ~post:body url)
+      navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form))
     | _ -> () in
   let view_h = ref 600 in
   (* the frames drawn: their visible box, and their page's origin on the
@@ -1178,6 +1214,13 @@ let window first =
                 let u, _ = Option.get s.dom.navigation in
                 s.dom.navigation <- None;
                 f.current <- Src u; start_frame f
+              | Some ({ Scripts.dom = { submit_request = Some (form, submitter, fire); _ }; _ } as s) when locked ->
+                (* a form of the frame's sent: to its target, else the frame *)
+                s.dom.submit_request <- None;
+                if not fire || Scripts.event s form "submit" then begin
+                  let submitter = match submitter with Some b -> Some b | None -> if fire then Forms.default_button form else None in
+                  navigate_to ~frame:f (form_target ?submitter form c.doc) (nav_of (Forms.submit ~base:c.base ?submitter form))
+                end
               | _ ->
                 let cp = if locked then Some (layout_at c ~width:w ~height:h) else c.last in
                 match cp with
@@ -1290,14 +1333,10 @@ let window first =
            (match link_in cp x y, link_in cp (ui.Gui.mx - cox) (ui.Gui.my - coy) with
             | Some k, Some k2 when allowed && k.href = k2.href ->
               let url = Url.resolve c.base k.href in
-              let target = match Dom.attr k.anode "target" with
-                | Some t -> String.lowercase_ascii (String.trim t) | None -> "" in
+              let target = match Dom.attr k.anode "target" with Some t -> String.trim t | None -> "" in
               (match Url.scheme_of url with
                | Some ("mailto" | "javascript" | "tel") -> ()
-               | _ ->
-                 if target = "_blank" then ignore (open_tab url)
-                 else if List.mem target [ "_top"; "_parent" ] then go url
-                 else (f.current <- Src url; start_frame f))
+               | _ -> navigate_to ~frame:f target (`Get url))
             | _ -> ())
          | None -> ());
       let page_clicked = ui.Gui.clicked && not frame_clicked in
@@ -1343,8 +1382,7 @@ let window first =
          match link_record_at px py, link_at ui.Gui.mx ui.Gui.my with
          | Some k, Some h2 when k.Layout.href = h2 ->
            let h = k.href in
-           let blank = match Dom.attr k.anode "target" with
-             | Some t -> String.lowercase_ascii (String.trim t) = "_blank" | None -> false in
+           let named = match Dom.attr k.anode "target" with Some t -> String.trim t | None -> "" in
            let target = Url.resolve st.shown.base h in
            let here, _ = Url.strip_fragment st.shown.response.url in
            (match Url.strip_fragment target with
@@ -1355,7 +1393,7 @@ let window first =
             | _ ->
               match Url.scheme_of target with
               | Some ("mailto" | "javascript" | "tel") -> ()
-              | _ -> if blank then ignore (open_tab target) else go target)
+              | _ -> navigate_to named (`Get target))
          | _ -> ());
       let t_painted = now () in
       (* the scripts: the viewport as it is now (their observers, scroll
@@ -1379,9 +1417,8 @@ let window first =
                  s.dom.submit_request <- None;
                  if not fire || Scripts.event s form "submit" then begin
                    let submitter = match submitter with Some b -> Some b | None -> if fire then Forms.default_button form else None in
-                   match Forms.submit ~base:t.shown.base ?submitter form with
-                   | Forms.Get url -> go ~tab:t url
-                   | Forms.Post (url, body) -> go ~tab:t ~post:body url
+                   navigate_to ~tab:t (form_target ?submitter form t.shown.doc)
+                     (nav_of (Forms.submit ~base:t.shown.base ?submitter form))
                  end
                | None -> ());
               (* window.open: a tab (only after the user's click: the

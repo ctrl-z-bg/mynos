@@ -1277,7 +1277,8 @@ h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, fie
 optgroup, frameset, frame, address { display: block }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,
 style, template, title, [hidden]:not([hidden=until-found i]), input[type=hidden i],
-dialog:not([open]), slot, embed[hidden] { display: none }
+dialog:not([open]), embed[hidden] { display: none }
+slot { display: contents }
 li { display: list-item }
 table { display: table } caption { display: table-caption }
 colgroup, col { display: table-column }
@@ -1580,11 +1581,82 @@ let compute ~width ~height sheets (doc : Dom.node) =
             | Some k -> reset d k
             | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
       s in
+  (* shadow trees (CSS Scoping): an element in one is matched against its
+     tree's own sheets (its <style>s, and the browser's), not the document's *)
+  let scoped = Nodes.any_shadow () in
+  let scope_of = Hashtbl.create 64 and scope_ix = Hashtbl.create 4 in
+  let rec tree_root (n : Dom.node) =
+    match Hashtbl.find_opt scope_of n.id with
+    | Some r -> r
+    | None ->
+      let r = match n.parent with Some p -> tree_root p | None -> n in
+      Hashtbl.replace scope_of n.id r; r in
+  let index_for (n : Dom.node) =
+    if not scoped then ix
+    else
+      let r = tree_root n in
+      if not (Nodes.is_shadow_root r) then ix
+      else match Hashtbl.find_opt scope_ix r.id with
+        | Some x -> x
+        | None ->
+          let own = ref [] in
+          Dom.iter (fun e -> if Dom.is_html e "style" then own := parse_sheet (Dom.text_content e) :: !own) r;
+          let x = build_index ~width ~height (Lazy.force ua_sheet :: List.rev !own) in
+          Hashtbl.replace scope_ix r.id x; x in
+  (* CSS Scoping's :host, :host(...) and ::slotted(...): a shadow tree's
+     rules for its host and for the elements assigned to its slots (their
+     declarations before the outer tree's: for normal ones, the outer wins) *)
+  let extras = Hashtbl.create 4 in
+  let extras_for (r : Dom.node) =
+    match Hashtbl.find_opt extras r.id with
+    | Some x -> x
+    | None ->
+      let host = ref [] and slotted = ref [] in
+      let split cvs =
+        let rec go cur acc = function
+          | [] -> List.rev (List.rev cur :: acc)
+          | Tok Comma :: rest -> go [] (List.rev cur :: acc) rest
+          | c :: rest -> go (c :: cur) acc rest in
+        List.map Css.trim (go [] [] cvs) in
+      Dom.iter (fun e ->
+          if Dom.is_html e "style" then
+            List.iter (function
+                | Css.Style { prelude; decls } ->
+                  let decls = valid_decls decls in
+                  List.iter (fun sel ->
+                      match List.rev (List.filter (fun c -> c <> Tok Whitespace) sel) with
+                      | [ Tok (Ident h); Tok Colon ] when String.lowercase_ascii h = "host" -> host := (None, decls) :: !host
+                      | [ Func ("host", args); Tok Colon ] -> host := (Some args, decls) :: !host
+                      | Func ("slotted", args) :: Tok Colon :: Tok Colon :: before ->
+                        slotted := (List.rev before, args, decls) :: !slotted
+                      | _ -> ()) (split prelude)
+                | _ -> ()) (Css.parse_stylesheet (Dom.text_content e))) r;
+      let x = (List.rev !host, List.rev !slotted) in
+      Hashtbl.replace extras r.id x; x in
+  let matches args (n : Dom.node) = match Selector.parse_list args with Some sels -> Selector.any sels n | None -> false in
+  let scoped_decls (n : Dom.node) =
+    if not scoped then []
+    else
+      (* its own shadow tree's :host rules *)
+      let host_decls = match n.shadow with
+        | Some r -> List.concat_map (fun (args, d) -> match args with
+            | None -> d | Some a -> if matches a n then d else []) (fst (extras_for r))
+        | None -> [] in
+      (* its slot's tree's ::slotted rules *)
+      let slotted_decls = match n.parent with
+        | Some { shadow = Some r; _ } ->
+          (match Nodes.find_slot n with
+           | Some slot ->
+             List.concat_map (fun (before, args, d) ->
+                 if matches args n && (before = [] || matches before slot) then d else []) (snd (extras_for r))
+           | None -> [])
+        | _ -> [] in
+      host_decls @ slotted_decls in
   let enter (n : Dom.node) =
     match n.kind with
     | Element _ ->
       let parent = List.hd !stack in
-      let decls = declarations_for ~filter ix n in
+      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~is_root parent decls in
       Hashtbl.replace table n.id s;
@@ -1607,7 +1679,8 @@ let compute ~width ~height sheets (doc : Dom.node) =
     match n.kind with
     | Element _ -> stack := List.tl !stack; filter_add filter n (-1)
     | _ -> () in
-  Dom.walk ~enter ~leave doc;
+  (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
+  Nodes.flat_walk ~enter ~leave doc;
   { table; pseudos; root = root_style }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)

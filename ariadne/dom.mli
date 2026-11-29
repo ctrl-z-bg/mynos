@@ -47,7 +47,8 @@ type node = private {
   mutable cls : string list option;   (** the class attribute, split: see {!classes} *)
   mutable owner : node option;
   (** its node document (the DOM's), which inserting it sets; a document's: None *)
-  mutable host : node option;      (** a template's contents: the template *)
+  mutable host : node option;      (** a template's contents: the template; a shadow root: its host *)
+  mutable shadow : node option;    (** a shadow host: its shadow root (a fragment whose host it is) *)
 }
 
 (** {1 Making nodes} *)
@@ -65,6 +66,13 @@ val pi : string -> string -> node
 val doctype : ?public_id:string -> ?system_id:string -> string -> node
 val set_content : node -> node -> unit
 (** [set_content template fragment] *)
+
+val set_shadow : node -> node -> unit
+(** [set_shadow host root]: a shadow root (a fragment) attached *)
+
+val set_content_target : node -> node -> unit
+(** [set_content_target template root]: what a template's children go in
+    (a declarative shadow root: its host stays its host) *)
 
 (** {1 Namespaces, documents} *)
 

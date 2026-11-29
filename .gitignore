@@ -97,6 +97,7 @@ ariadne/pages.ml
 ariadne/expected.ml
 ariadne/expected_layout.ml
 ariadne/entities_data.ml
+ariadne/encoding_data.ml
 ariadne/tests/json.ml
 ariadne/tests/json.mli
 

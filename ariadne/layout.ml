@@ -542,7 +542,7 @@ let pieces o (container : Dom.node) ~cw ~depth =
           if right > 0 then add (P_space (right, st))
         end
       | _ -> () in
-  Dom.walk ~enter ~leave container;
+  Nodes.flat_walk ~enter ~leave container;
   List.rev !out
 
 let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012'
@@ -1254,7 +1254,7 @@ and flex_items o (n : Dom.node) =
     | Element _ ->
       (match Style.get o.styles c with
        | Some cst when cst.display <> None_ && not cst.clipped && not (positioned cst) ->
-         if cst.display = Contents then List.iter add (Dom.children c)
+         if cst.display = Contents then List.iter add (Nodes.flat_children c)
          else items := Item (c, cst) :: !items
        | _ -> ())
     | Text { data } when String.exists (fun ch -> not (is_ws ch)) data ->
@@ -1262,7 +1262,7 @@ and flex_items o (n : Dom.node) =
        | Some st -> items := Txt (data, st) :: !items
        | None -> ())
     | _ -> () in
-  List.iter add (Dom.children n);
+  List.iter add (Nodes.flat_children n);
   let items = List.rev !items in
   let keyed = List.mapi (fun i it -> ((match it with Item (_, s) -> s.order | Txt _ -> 0), i, it)) items in
   List.map (fun (_, _, it) -> it) (List.stable_sort (fun (a, i, _) (b, j, _) -> compare (a, i) (b, j)) keyed)
@@ -1281,7 +1281,7 @@ and item_intrinsic o it =
 and abs_children o (n : Dom.node) ~x ~y =
   List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped -> register_abs o c cst ~x ~y
-      | _ -> ()) (Dom.children n)
+      | _ -> ()) (Nodes.flat_children n)
 
 (* an item laid out at (ix, iy), its border box bw wide (and bh high) *)
 and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
@@ -1625,11 +1625,11 @@ and table_grid o (n : Dom.node) =
         match c.kind, Style.get o.styles c with
         | Element _, Some cst when cst.display <> None_ && not (positioned cst) ->
           Some (c, cst, span c "colspan", span c "rowspan")
-        | _ -> None) (Dom.children tr) in
+        | _ -> None) (Nodes.flat_children tr) in
   let add_rows target (g : Dom.node) =
     List.iter (fun (r : Dom.node) -> match r.kind, Style.get o.styles r with
         | Element _, Some rst when rst.display <> None_ -> target := (Some (r, rst), cells_of r) :: !target
-        | _ -> ()) (Dom.children g) in
+        | _ -> ()) (Nodes.flat_children g) in
   let loose = ref [] in
   let flush_loose () = if !loose <> [] then (bodies := (None, List.rev !loose) :: !bodies; loose := []) in
   List.iter (fun (c : Dom.node) ->
@@ -1645,7 +1645,7 @@ and table_grid o (n : Dom.node) =
          | Table_row -> flush_loose (); bodies := (Some (c, cst), cells_of c) :: !bodies
          | Table_column -> ()
          | _ -> loose := (c, cst, span c "colspan", span c "rowspan") :: !loose)
-      | _ -> ()) (Dom.children n);
+      | _ -> ()) (Nodes.flat_children n);
   flush_loose ();
   let rows = List.rev !heads @ List.rev !bodies @ List.rev !feet in
   let taken = Hashtbl.create 64 in
@@ -1966,7 +1966,7 @@ let element_box idx (n : Dom.node) =
   | Some r -> Some r
   | None ->
     let acc = ref None in
-    Dom.walk n ~leave:ignore ~enter:(fun x ->
+    Nodes.flat_walk n ~leave:ignore ~enter:(fun x ->
         (match Hashtbl.find_opt idx.inline x.id with
          | Some r -> acc := Some (match !acc with Some u -> union u r | None -> r)
          | None -> ());

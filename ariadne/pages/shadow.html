@@ -1,0 +1,14 @@
+<!doctype html>
+<title>Shadow trees</title>
+<style>
+p { color: #0000ff }
+.light { font-weight: bold }
+</style>
+<h1>Shadow trees</h1>
+<div id="host"><template shadowrootmode="open">
+<style>p { color: #ff0000 } :host { display: block; border: 2px solid #00ff00 } ::slotted(span) { color: #ff00ff }</style>
+<p>inside the shadow tree: red, its own sheet's</p>
+<div>[<slot name="a">fallback a</slot>]</div>
+<div>(<slot>fallback default</slot>)</div>
+</template><span class="light" slot="a">slotted into a</span>the rest, in the default slot</div>
+<p>outside it: blue, the document's sheet's</p>

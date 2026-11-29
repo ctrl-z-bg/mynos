@@ -33,6 +33,7 @@ type p = {
   mutable context : Dom.node option;       (* the fragment case *)
   mutable skip_lf : bool;                  (* after <pre>, <listing>, <textarea> *)
   mutable stopped : bool;
+  mutable shadow_roots : bool;             (* declarative shadow roots allowed (a document's parse; not innerHTML's) *)
 }
 
 (* ---- the stack of open elements ---- *)
@@ -243,6 +244,8 @@ let make_attrs ns attrs =
 
 let create p ns name attrs =
   let e = Dom.element_with ns name (make_attrs ns attrs) in
+  (* its is value: the is attribute's (a customized built-in's name) *)
+  (match List.assoc_opt "is" attrs with Some v when ns = Dom.Html -> Hashtbl.replace Nodes.is_values e.id v | _ -> ());
   if ns = Dom.Html && name = "template" then begin
     (* its contents: in its document's inert one (the HTML Standard's) *)
     let f = Dom.fragment () in
@@ -700,7 +703,24 @@ and in_head p tok =
   | End_tag "head" -> pop p; p.mode <- After_head
   | End_tag ("body" | "html" | "br") -> anything_else ()
   | Start_tag { name = "template"; attrs; _ } ->
-    ignore (insert_html p "template" attrs);
+    (* a declarative shadow root (shadowrootmode open or closed): the
+       template not inserted, only open; its contents the shadow root it
+       attaches to the current node (the HTML Standard's steps) *)
+    let mode = Option.map String.lowercase_ascii (List.assoc_opt "shadowrootmode" attrs) in
+    let declared = match mode, adjusted_current p with
+      | Some (("open" | "closed") as m), Some host when p.shadow_roots ->
+        (match Nodes.attach_shadow host ~mode:m ~delegates_focus:(List.mem_assoc "shadowrootdelegatesfocus" attrs)
+                 ~slot_assignment:"named" ~clonable:(List.mem_assoc "shadowrootclonable" attrs)
+                 ~serializable:(List.mem_assoc "shadowrootserializable" attrs) with
+         | r ->
+           (match Nodes.shadow_info r with Some i -> i.declarative <- true | None -> ());
+           let t = create p Dom.Html "template" (List.filter (fun (k, _) -> k <> "shadowrootmode") attrs) in
+           Dom.set_content_target t r;
+           push p t;
+           true
+         | exception Nodes.Dom_error _ -> false)
+      | _ -> false in
+    if not declared then ignore (insert_html p "template" attrs);
     push_marker p;
     p.frameset_ok <- false;
     p.mode <- In_template;
@@ -1292,7 +1312,7 @@ let make tok =
   { tok; doc = Dom.document (); mode = Initial; original = Initial; stack = Dynarray.create ();
     counts = Hashtbl.create 64; fmt = Dynarray.create (); templates = []; head = None; form = None;
     frameset_ok = true; foster = false; pending = Buffer.create 64; context = None;
-    skip_lf = false; stopped = false }
+    skip_lf = false; stopped = false; shadow_roots = true }
 
 let run p =
   let rec loop () =
@@ -1323,6 +1343,7 @@ let parse_fragment ~context text =
   let p = make tok in
   Dom.set_quirks p.doc Dom.No_quirks;
   p.context <- Some context;
+  p.shadow_roots <- false;
   (match context.kind with
    | Element { ns = Html; name; _ } ->
      (match name with

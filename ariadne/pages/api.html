@@ -79,6 +79,49 @@ check("a constructed sheet, adopted", () => {
 });
 check("CSS.supports: the grammar's answer", () =>
   CSS.supports("color", "red") && !CSS.supports("color", "nope") && CSS.supports("(margin: 0 auto)") && !CSS.supports("(margin: x)"));
+const early = document.createElement("x-probe");
+document.body.appendChild(early);
+const seenCE = [];
+class XProbe extends HTMLElement {
+  static get observedAttributes() { return ["mode"]; }
+  constructor() { super(); this.made = true; }
+  connectedCallback() { seenCE.push("connected"); }
+  disconnectedCallback() { seenCE.push("disconnected"); }
+  attributeChangedCallback(n, o, v) { seenCE.push(n + ":" + o + ">" + v); }
+}
+customElements.define("x-probe", XProbe);
+check("custom elements: an element in the page upgraded, then its reactions", () => {
+  const upgraded = early instanceof XProbe && early.made === true;
+  early.setAttribute("mode", "on");
+  early.remove();
+  return upgraded && seenCE.join(",") === "connected,mode:null>on,disconnected" || seenCE.join(",");
+});
+check("custom elements: createElement constructs a defined one", () => {
+  const e = document.createElement("x-probe");
+  return e instanceof XProbe && e.made && customElements.get("x-probe") === XProbe && customElements.getName(XProbe) === "x-probe";
+});
+const sh = document.createElement("div");
+sh.innerHTML = "<b>light</b>";
+document.body.appendChild(sh);
+const sr = sh.attachShadow({ mode: "open" });
+sr.innerHTML = "<i id='inner'>shadow</i><slot></slot>";
+check("shadow DOM: attachShadow, the slot's assigned nodes", () =>
+  sh.shadowRoot === sr && sr.host === sh && sr.querySelector("slot").assignedNodes()[0] === sh.firstChild
+  && sh.firstChild.assignedSlot === sr.querySelector("slot"));
+check("shadow DOM: an event retargeted to the host outside its tree", () => {
+  let outside = null, inside = null;
+  const f = e => { outside = e.target; };
+  document.addEventListener("ping2", f);
+  sr.addEventListener("ping2", e => { inside = e.target; });
+  sr.getElementById("inner").dispatchEvent(new Event("ping2", { bubbles: true, composed: true }));
+  document.removeEventListener("ping2", f);
+  return inside === sr.getElementById("inner") && outside === sh;
+});
+check("shadow DOM: getRootNode composed, closed roots hidden", () => {
+  const inner = sr.getElementById("inner");
+  const c = document.createElement("span"); c.attachShadow({ mode: "closed" });
+  return inner.getRootNode() === sr && inner.getRootNode({ composed: true }) === document && c.shadowRoot === null;
+});
 const fr = document.createElement("iframe");
 fr.style.cssText = "width: 300px; height: 40px";
 document.body.appendChild(fr);

@@ -84,7 +84,18 @@ let encodings () =
   check "encoding: bad UTF-8 becomes U+FFFD"
     (Encoding.decode Encoding.Utf8 "a\xC3(\xF0\x9F\x98" = "a\xEF\xBF\xBD(\xEF\xBF\xBD");
   check "encoding: UTF-16 with a surrogate pair"
-    (Encoding.decode Encoding.Utf16le "A\000\x3D\xD8\x00\xDE" = "A\xF0\x9F\x98\x80")
+    (Encoding.decode Encoding.Utf16le "A\000\x3D\xD8\x00\xDE" = "A\xF0\x9F\x98\x80");
+  let dec label bytes = Encoding.decode (Option.get (Encoding.of_label label)) bytes in
+  check "encoding: the Standard's legacy decoders (Japanese, Korean, Chinese, Cyrillic)"
+    (dec "shift_jis" "\x82\xa0" = "\xE3\x81\x82" && dec "euc-jp" "\xA4\xA2" = "\xE3\x81\x82"
+     && dec "iso-2022-jp" "\x1B$B\x24\x22\x1B(B" = "\xE3\x81\x82" && dec "euc-kr" "\xB0\xA1" = "\xEA\xB0\x80"
+     && dec "gbk" "\xC4\xE3" = "\xE4\xBD\xA0" && dec "gb18030" "\x81\x30\x81\x30" = "\xC2\x80"
+     && dec "big5" "\xA4\x40" = "\xE4\xB8\x80" && dec "big5" "\x88\x62" = "\xC3\x8A\xCC\x84"
+     && dec "windows-1251" "\xC0" = "\xD0\x90" && Encoding.of_label " Latin1 " = Some Encoding.Windows_1252);
+  check "encoding: errors replaced, or fatal"
+    (dec "shift_jis" "\x82" = "\xEF\xBF\xBD"
+     && (match Encoding.run (Encoding.decoder ~fatal:true Encoding.Euc_kr) ~flush:true (Buffer.create 4) "\xFF" with
+         | () -> false | exception Encoding.Fatal -> true))
 
 (* the fonts: values checked against fontTools *)
 let fonts () =

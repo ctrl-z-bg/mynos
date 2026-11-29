@@ -332,7 +332,7 @@ let rec simple_matches (n : Dom.node) s =
                 && Dom.attr n "disabled" <> None
   | Enabled -> List.mem (Dom.name n) [ "button"; "input"; "select"; "textarea"; "optgroup"; "option"; "fieldset" ]
                && Dom.attr n "disabled" = None
-  | Defined -> true
+  | Defined -> Nodes.defined n
   | Never -> false
   | Anchor -> (match !anchor with Some a -> a == n | None -> false)
   | Pseudo_element _ -> true

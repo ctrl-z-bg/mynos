@@ -91,8 +91,11 @@ let ready_for ah ~page url =
   | Some a -> Loader.ready a
   | None -> true
 
-let fetch_for ?ah ~page ~log = function
-  | [ meth; url; headers; has_body; body; mode ] ->
+let rec fetch_for ?ah ~page ~log = function
+  | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
+  (* raw: the body's bytes, each a code point 0-255 (the script decodes
+     them: Fetch's UTF-8, XHR's charset, an ArrayBuffer's bytes) *)
+  | [ meth; url; headers; has_body; body; mode; raw ] ->
     let meth = String.uppercase_ascii meth in
     let url = Url.resolve page url in
     let headers = List.filter_map (fun l ->
@@ -116,7 +119,10 @@ let fetch_for ?ah ~page ~log = function
       | _ -> None in
     let a = match fetched_ahead with
       | Some a -> Loader.await a
-      | None -> Loader.fetch ~credentials:same ~meth ~headers ?body:(if has_body = "1" then Some body else None) url in
+      | None ->
+        (* a body as text (UTF-8), or as bytes ("2": code points 0-255) *)
+        let body = match has_body with "1" -> Some body | "2" -> Some (Dom_api.bytes_of body) | _ -> None in
+        Loader.fetch ~credentials:same ~meth ~headers ?body url in
     log (Printf.sprintf "request %s %s: %d %s, %d bytes" meth url a.Loader.a_status a.a_reason (String.length a.a_body));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
     (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
@@ -126,7 +132,12 @@ let fetch_for ?ah ~page ~log = function
       | _ -> failwith ("NetworkError: " ^ theirs ^ " does not let " ^ mine ^ " read its answer (CORS)")
     end;
     let ct = Option.value (List.assoc_opt "content-type" a.a_headers) ~default:"" in
-    let text = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type ct) a.a_body) in
+    let text =
+      if raw = "1" then begin
+        let b = Buffer.create (String.length a.a_body + 16) in
+        String.iter (fun c -> Encoding.add_utf8 b (Char.code c)) a.a_body;
+        Buffer.contents b
+      end else snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type ct) a.a_body) in
     [ string_of_int a.a_status; a.a_reason; a.a_url; text ] @ List.concat_map (fun (k, v) -> [ k; v ]) a.a_headers
   | _ -> failwith "fetch: its arguments"
 
@@ -511,6 +522,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
+  t.spawn <- (fun f -> ignore (Thread.create f ()));
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -540,6 +552,7 @@ let rec spawn_worker owner url code =
         let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create () } in
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
+        t.spawn <- (fun f -> ignore (Thread.create f ()));
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
@@ -624,6 +637,7 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
+      t.spawn <- (fun f -> ignore (Thread.create f ()));
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;
@@ -666,7 +680,7 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
               (fetch u, u)
             | _ -> (Some (Dom.text_content sc), Printf.sprintf "%s#script%d" url (i + 1)) in
           match code with
-          | Some code -> incr ran; run_one ~name code
+          | Some code -> incr ran; run_one ~name:"names" "__refreshNames()"; run_one ~name code
           | None -> trace "script %s: not fetched" name in
       List.iter run_script head;
       shown ();

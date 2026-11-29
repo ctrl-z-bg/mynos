@@ -90,6 +90,13 @@ let node_name (n : Dom.node) = match n.kind with
   | Text _ -> "#text" | Comment _ -> "#comment" | Document _ -> "#document"
   | Doctype { name; _ } -> name | Fragment -> "#document-fragment" | Pi { target; _ } -> target
 
+(* ---- custom elements' state, as the style system needs it: an element's
+   is value (a customized built-in's name), the elements that are custom
+   (constructed, upgraded): an element with a custom element name or an is
+   value that is not one is undefined (CSS's :defined) ---- *)
+let is_values : (int, string) Hashtbl.t = Hashtbl.create 8
+let ce_custom : (int, unit) Hashtbl.t = Hashtbl.create 8
+
 (* ---- template contents: their own document (an inert one, the
    Standard's "appropriate template contents owner document") ---- *)
 
@@ -247,6 +254,79 @@ let mo_notify ob =
         (Hashtbl.copy watched));
   mo_take ob
 
+(* ---- §5 live ranges: their boundary points, kept here so that the
+   mutation algorithms update them as the Standard says ---- *)
+
+type range = { mutable sc : Dom.node; mutable so : int; mutable ec : Dom.node; mutable eo : int }
+
+let ranges : (int, range) Hashtbl.t = Hashtbl.create 8
+let ranges_lock = Mutex.create ()
+let each_range f = Mutex.protect ranges_lock (fun () -> Hashtbl.iter (fun _ r -> f r) ranges)
+
+(* text's UTF-16 code units (offsets in CharacterData are those): the
+   bytes are UTF-8 as QuickJS gives them (WTF-8: a lone surrogate as three
+   bytes, one unit; a four-byte character two units) *)
+let seq_len c = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4
+let units s =
+  let n = String.length s in
+  let rec go i u = if i >= n then u else let l = seq_len (Char.code s.[i]) in go (i + l) (u + if l = 4 then 2 else 1) in
+  go 0 0
+
+(* the text cut at a unit: inside a four-byte character, its two
+   surrogates, each three bytes *)
+let split16 s k =
+  let n = String.length s in
+  let rec go i u =
+    if u >= k || i >= n then (String.sub s 0 (min i n), String.sub s (min i n) (n - min i n))
+    else
+      let l = seq_len (Char.code s.[i]) in
+      if l = 4 && u + 1 = k then begin
+        let cp = ((Char.code s.[i] land 7) lsl 18) lor ((Char.code s.[i + 1] land 63) lsl 12)
+                 lor ((Char.code s.[i + 2] land 63) lsl 6) lor (Char.code s.[i + 3] land 63) in
+        let v = cp - 0x10000 in
+        let enc x = String.init 3 (fun j -> Char.chr (match j with
+            | 0 -> 0xE0 lor (x lsr 12) | 1 -> 0x80 lor ((x lsr 6) land 63) | _ -> 0x80 lor (x land 63))) in
+        (String.sub s 0 i ^ enc (0xD800 + (v lsr 10)), enc (0xDC00 + (v land 0x3FF)) ^ String.sub s (i + 4) (n - i - 4))
+      end else go (i + l) (u + if l = 4 then 2 else 1) in
+  go 0 0
+
+let sub16 s off count = let _, rest = split16 s off in fst (split16 rest count)
+
+(* a node's length (the Standard's): a doctype's 0, character data's
+   units, else its children *)
+let length (n : Dom.node) = match n.kind with
+  | Doctype _ -> 0
+  | Text { data; _ } | Comment { data } | Pi { data; _ } -> units data
+  | _ -> List.length (Dom.children n)
+
+let index (n : Dom.node) =
+  let rec go i (x : Dom.node option) = match x with Some y when y != n -> go (i + 1) y.next | _ -> i in
+  match n.parent with Some p -> go 0 p.first_child | None -> 0
+
+let rec inclusive_ancestor (a : Dom.node) (b : Dom.node) =
+  a == b || (match b.parent with Some p -> inclusive_ancestor a p | None -> false)
+
+(* the ranges' boundaries as a node goes in before [child] ([count]
+   nodes), and as one goes out *)
+let ranges_insert (parent : Dom.node) (child : Dom.node option) count =
+  match child with
+  | None -> ()
+  | Some c ->
+    let i = index c in
+    each_range (fun r ->
+        if r.sc == parent && r.so > i then r.so <- r.so + count;
+        if r.ec == parent && r.eo > i then r.eo <- r.eo + count)
+
+let ranges_remove (node : Dom.node) (parent : Dom.node) =
+  if Hashtbl.length ranges > 0 then begin
+    let i = index node in
+    each_range (fun r ->
+        if inclusive_ancestor node r.sc then (r.sc <- parent; r.so <- i);
+        if inclusive_ancestor node r.ec then (r.ec <- parent; r.eo <- i);
+        if r.sc == parent && r.so > i then r.so <- r.so - 1;
+        if r.ec == parent && r.eo > i then r.eo <- r.eo - 1)
+  end
+
 (* ---- §4.2.3 the mutation algorithms ---- *)
 
 (* the host-including inclusive ancestors: up through parents, and from a
@@ -312,6 +392,7 @@ let remove ?(suppress = false) (node : Dom.node) =
   | Some parent ->
     let prev = node.prev and next = node.next in
     add_transients node parent;
+    ranges_remove node parent;
     Dom.remove node;
     if not suppress then tree_record ~added:[] ~removed:[ node ] ~prev ~next parent
 
@@ -327,6 +408,7 @@ let insert ?(suppress = false) (node : Dom.node) (parent : Dom.node) (child : Do
       kids
     | _ -> remove node; [ node ] in
   let prev = match child with Some c -> c.prev | None -> parent.last_child in
+  ranges_insert parent child (List.length nodes);
   List.iter (fun n -> Dom.insert_before parent n child) nodes;
   if not suppress then tree_record ~added:nodes ~removed:[] ~prev ~next:child parent;
   nodes
@@ -379,7 +461,9 @@ let clone_single (n : Dom.node) (doc : Dom.node) =
   let copy = match n.kind with
     | Element { name; ns; prefix; attrs } ->
       let e = create_element doc ~prefix ns name in
-      Dom.set_attrs e attrs; e
+      Dom.set_attrs e attrs;
+      Option.iter (Hashtbl.replace is_values e.id) (Hashtbl.find_opt is_values n.id);
+      e
     | Document { quirks; ctype } -> let d = Dom.document ~ctype () in Dom.set_quirks d quirks; d
     | Doctype { name; public_id; system_id } -> Dom.doctype ~public_id ~system_id name
     | Text { data; cdata } -> if cdata then Dom.cdata data else Dom.text data
@@ -542,8 +626,25 @@ let remove_attr_value (e : Dom.node) (a : Dom.attr) =
   attr_record e a (Some a.value);
   Dom.set_attrs e (List.filter (fun x -> x != a) (Dom.attrs e))
 
+(* the Standard's replace data: [count] units from [offset] replaced by
+   [data] (its record; the ranges' boundaries in it moved) *)
+let rec replace_data (n : Dom.node) offset count data =
+  let old = match n.kind with Text { data; _ } | Comment { data } | Pi { data; _ } -> data | _ -> "" in
+  let len = units old in
+  if offset > len then error "IndexSizeError" "the offset is past the data";
+  let count = if offset + count > len then len - offset else count in
+  let before, rest = split16 old offset in
+  let _, after = split16 rest count in
+  set_data n (before ^ data ^ after);
+  let dl = units data in
+  each_range (fun r ->
+      if r.sc == n && r.so > offset && r.so <= offset + count then r.so <- offset;
+      if r.ec == n && r.eo > offset && r.eo <= offset + count then r.eo <- offset;
+      if r.sc == n && r.so > offset + count then r.so <- r.so + dl - count;
+      if r.ec == n && r.eo > offset + count then r.eo <- r.eo + dl - count)
+
 (* character data replaced: its record *)
-let set_data (n : Dom.node) data =
+and set_data (n : Dom.node) data =
   match n.kind with
   | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
   | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data
@@ -568,3 +669,374 @@ let set_attribute_ns (e : Dom.node) ns q v =
 
 let remove_attribute (e : Dom.node) q = Option.iter (remove_attr_value e) (find_attr e q)
 let remove_attribute_ns (e : Dom.node) ns local = Option.iter (remove_attr_value e) (find_attr_ns e ns local)
+
+(* ---- shadow trees (the DOM Standard's §4.2.2, §4.8) ---- *)
+
+type shadow_info = {
+  mode : string;                  (* "open", "closed" *)
+  delegates_focus : bool;
+  slot_assignment : string;       (* "named", "manual" *)
+  clonable : bool;
+  serializable : bool;
+  mutable declarative : bool;
+}
+
+let shadows : (int, shadow_info) Hashtbl.t = Hashtbl.create 8     (* by the shadow root's id *)
+(* a slot's manually assigned nodes (slotAssignment "manual") *)
+let manual : (int, Dom.node list) Hashtbl.t = Hashtbl.create 4
+
+let is_shadow_root (n : Dom.node) =
+  match n.kind, n.host with
+  | Fragment, Some h -> (match h.shadow with Some s -> s == n | None -> false)
+  | _ -> false
+
+let shadow_info (r : Dom.node) = Hashtbl.find_opt shadows r.id
+
+let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> n
+
+let rec shadow_including_root (n : Dom.node) =
+  let r = root n in
+  if is_shadow_root r then match r.host with Some h -> shadow_including_root h | None -> r else r
+
+(* the elements a shadow root may be attached to: HTML's sectioning and
+   text containers, and autonomous custom elements *)
+let shadow_hosts = [ "article"; "aside"; "blockquote"; "body"; "div"; "footer"; "h1"; "h2"; "h3"; "h4"; "h5"; "h6";
+                     "header"; "main"; "nav"; "p"; "section"; "span" ]
+
+let valid_custom_name n =
+  n <> "" && n.[0] >= 'a' && n.[0] <= 'z' && String.contains n '-'
+  && String.for_all (fun c -> not (c >= 'A' && c <= 'Z') && not (ascii_whitespace c) && c <> '/' && c <> '>') n
+  && not (List.mem n [ "annotation-xml"; "color-profile"; "font-face"; "font-face-src"; "font-face-uri";
+                       "font-face-format"; "font-face-name"; "missing-glyph" ])
+
+let attach_shadow (e : Dom.node) ~mode ~delegates_focus ~slot_assignment ~clonable ~serializable =
+  (match e.kind with
+   | Element { ns = Dom.Html; name; _ } when List.mem name shadow_hosts || valid_custom_name name -> ()
+   | _ -> error "NotSupportedError" "this element cannot have a shadow root");
+  match e.shadow with
+  | Some r ->
+    (* a declarative one of the same mode: emptied, and given *)
+    (match shadow_info r with
+     | Some i when i.declarative && i.mode = mode ->
+       List.iter Dom.remove (Dom.children r); i.declarative <- false; r
+     | _ -> error "NotSupportedError" "this element has a shadow root already")
+  | None ->
+    let r = Dom.fragment () in
+    Dom.set_owner r (Dom.node_document e);
+    Dom.set_shadow e r;
+    Hashtbl.replace shadows r.id { mode; delegates_focus; slot_assignment; clonable; serializable; declarative = false };
+    r
+
+(* ---- slots ---- *)
+
+let is_slot (n : Dom.node) = Dom.is_html n "slot"
+let slot_name (n : Dom.node) = Option.value (Dom.attr n "name") ~default:""
+let slottable (n : Dom.node) = match n.kind with Element _ | Text _ -> true | _ -> false
+let slottable_name (n : Dom.node) = match n.kind with Element _ -> Option.value (Dom.attr n "slot") ~default:"" | _ -> ""
+
+(* find a slot: the slot of the parent's shadow tree a slottable goes in *)
+let find_slot ?(open_only = false) (n : Dom.node) =
+  match n.parent with
+  | None -> None
+  | Some p ->
+    match p.shadow with
+    | None -> None
+    | Some r ->
+      let info = shadow_info r in
+      if open_only && (match info with Some i -> i.mode <> "open" | None -> true) then None
+      else if (match info with Some i -> i.slot_assignment = "manual" | None -> false) then
+        Dom.find (fun s -> is_slot s && List.exists (fun x -> x == n) (Option.value (Hashtbl.find_opt manual s.id) ~default:[])) r
+      else
+        let nm = slottable_name n in
+        Dom.find (fun s -> is_slot s && slot_name s = nm) r
+
+(* find slottables: a slot's, from its shadow tree's host's children *)
+let find_slottables (slot : Dom.node) =
+  let r = root slot in
+  if not (is_shadow_root r) then []
+  else match r.host with
+    | None -> []
+    | Some host ->
+      if (match shadow_info r with Some i -> i.slot_assignment = "manual" | None -> false) then
+        List.filter (fun (x : Dom.node) -> match x.parent with Some p -> p == host | None -> false)
+          (Option.value (Hashtbl.find_opt manual slot.id) ~default:[])
+      else
+        List.filter (fun c -> slottable c && match find_slot c with Some s -> s == slot | None -> false) (Dom.children host)
+
+(* flattened: slots inside replaced by their own; a slot with none, its
+   children (its fallback) *)
+let rec flattened (slot : Dom.node) =
+  let out = List.concat_map (fun s -> if is_slot s && is_shadow_root (root s) then flattened s else [ s ]) (find_slottables slot) in
+  if out <> [] then out
+  else List.concat_map (fun c ->
+      if is_slot c && is_shadow_root (root c) then flattened c else if slottable c then [ c ] else []) (Dom.children slot)
+
+(* the flat tree's children (CSS Scoping): a shadow host's are its shadow
+   root's; a slot's (in a shadow tree), its assigned nodes, else its own *)
+let flat_children (n : Dom.node) =
+  match n.shadow with
+  | Some r -> Dom.children r
+  | None ->
+    if is_slot n && is_shadow_root (root n) then
+      (match find_slottables n with [] -> Dom.children n | l -> l)
+    else Dom.children n
+
+(* a walk of the flat tree, as Dom.walk is of the node tree: enter (true:
+   its children too), leave; an explicit stack (a slot's assigned nodes are
+   not its children: no pointers to follow) *)
+let rec flat_walk ~enter ~leave (root : Dom.node) =
+  (* no shadow trees anywhere: the flat tree is the node tree *)
+  if Hashtbl.length shadows = 0 then Dom.walk ~enter ~leave root
+  else flat_walk_stack ~enter ~leave root
+
+and flat_walk_stack ~enter ~leave (root : Dom.node) =
+  let stack = Stack.create () in
+  if enter root then Stack.push (root, ref (flat_children root)) stack else leave root;
+  while not (Stack.is_empty stack) do
+    let n, kids = Stack.top stack in
+    match !kids with
+    | [] -> ignore (Stack.pop stack); leave n
+    | c :: rest ->
+      kids := rest;
+      if enter c then Stack.push (c, ref (flat_children c)) stack else leave c
+  done
+
+let any_shadow () = Hashtbl.length shadows > 0
+
+(* :defined: not an element awaiting its definition *)
+let defined (n : Dom.node) =
+  match n.kind with
+  | Element { ns = Dom.Html; name; _ } ->
+    not ((valid_custom_name name || Hashtbl.mem is_values n.id) && not (Hashtbl.mem ce_custom n.id))
+  | _ -> true
+
+(* ---- §4.11 splitting a Text node (its ranges' updates too) ---- *)
+
+let split_text (n : Dom.node) offset =
+  let data = match n.kind with Text { data; _ } -> data | _ -> "" in
+  let len = units data in
+  if offset > len then error "IndexSizeError" "the offset is past the data";
+  let count = len - offset in
+  let _, rest = split16 data offset in
+  let doc = Option.value (Dom.node_document n) ~default:(Dom.document ()) in
+  let nw = made doc (match n.kind with Text { cdata = true; _ } -> Dom.cdata rest | _ -> Dom.text rest) in
+  (match n.parent with
+   | Some parent ->
+     ignore (insert nw parent n.next);
+     let i = index n in
+     each_range (fun r ->
+         if r.sc == n && r.so > offset then (r.sc <- nw; r.so <- r.so - offset);
+         if r.ec == n && r.eo > offset then (r.ec <- nw; r.eo <- r.eo - offset);
+         if r.sc == parent && r.so = i + 1 then r.so <- r.so + 1;
+         if r.ec == parent && r.eo = i + 1 then r.eo <- r.eo + 1)
+   | None -> ());
+  replace_data n offset count "";
+  nw
+
+(* ---- §5 ranges' algorithms ---- *)
+
+let range_new (doc : Dom.node) =
+  Mutex.protect ranges_lock (fun () ->
+      let id = 1 + Hashtbl.fold (fun k _ m -> max k m) ranges 0 in
+      Hashtbl.replace ranges id { sc = doc; so = 0; ec = doc; eo = 0 }; id)
+
+let range id = match Mutex.protect ranges_lock (fun () -> Hashtbl.find_opt ranges id) with
+  | Some r -> r | None -> error "InvalidStateError" "no such range"
+
+let is_char_data = is_character_data
+
+(* a boundary point's position against another (§5.2): -1 before, 0
+   equal, 1 after *)
+let rec bp_position (na, oa) (nb, ob) =
+  if na == nb then compare oa ob
+  else if (position nb na) land 4 <> 0 then - (bp_position (nb, ob) (na, oa))   (* na follows nb *)
+  else if inclusive_ancestor na nb then begin
+    let rec up (c : Dom.node) = match c.parent with Some p when p != na -> up p | _ -> c in
+    let child = up nb in
+    if index child < oa then 1 else -1
+  end else -1
+
+let collapsed r = r.sc == r.ec && r.so = r.eo
+
+let set_boundary r ~start (node : Dom.node) offset =
+  (match node.kind with Doctype _ -> error "InvalidNodeTypeError" "a doctype is not a boundary" | _ -> ());
+  if offset > length node then error "IndexSizeError" "the offset is past the node's length";
+  if start then begin
+    if root r.sc != root node || bp_position (node, offset) (r.ec, r.eo) > 0 then (r.ec <- node; r.eo <- offset);
+    r.sc <- node; r.so <- offset
+  end else begin
+    if root r.sc != root node || bp_position (node, offset) (r.sc, r.so) < 0 then (r.sc <- node; r.so <- offset);
+    r.ec <- node; r.eo <- offset
+  end
+
+let parent_of (n : Dom.node) = match n.parent with Some p -> p | None -> error "InvalidNodeTypeError" "the node has no parent"
+
+let select_node r (n : Dom.node) =
+  let p = parent_of n in
+  let i = index n in
+  r.sc <- p; r.so <- i; r.ec <- p; r.eo <- i + 1
+
+let select_contents r (n : Dom.node) =
+  (match n.kind with Doctype _ -> error "InvalidNodeTypeError" "a doctype" | _ -> ());
+  r.sc <- n; r.so <- 0; r.ec <- n; r.eo <- length n
+
+let common_ancestor r =
+  let rec up (c : Dom.node) = if inclusive_ancestor c r.ec then c else match c.parent with Some p -> up p | None -> c in
+  up r.sc
+
+(* contained: (node, 0) after the start, (node, length) before the end;
+   partially: an inclusive ancestor of one boundary's node, not of the other's *)
+let contained r (n : Dom.node) =
+  root n == root r.sc && bp_position (n, 0) (r.sc, r.so) > 0 && bp_position (n, length n) (r.ec, r.eo) < 0
+let partially r (n : Dom.node) = inclusive_ancestor n r.sc <> inclusive_ancestor n r.ec
+
+let clone_part (n : Dom.node) offset count =
+  let c = clone ~deep:false n in
+  (match n.kind, c.kind with
+   | (Text { data; _ } | Comment { data } | Pi { data; _ }), (Text t) -> t.data <- sub16 data offset count
+   | (Text { data; _ } | Comment { data } | Pi { data; _ }), (Comment t) -> t.data <- sub16 data offset count
+   | (Text { data; _ } | Comment { data } | Pi { data; _ }), (Pi t) -> t.data <- sub16 data offset count
+   | _ -> ());
+  c
+
+let new_range_like ~sc ~so ~ec ~eo = { sc; so; ec; eo }
+
+(* extract (and clone: [keep]) the contents (§5.5's algorithms) *)
+let rec contents ~keep r =
+  let doc = Option.value (Dom.node_document r.sc) ~default:(Dom.document ()) in
+  let frag = made doc (Dom.fragment ()) in
+  if collapsed r then frag
+  else begin
+    let osn = r.sc and oso = r.so and oen = r.ec and oeo = r.eo in
+    if osn == oen && is_char_data osn then begin
+      ignore (append (clone_part osn oso (oeo - oso)) frag);
+      if not keep then replace_data osn oso (oeo - oso) "";
+      frag
+    end else begin
+      let ca = common_ancestor r in
+      let kids = Dom.children ca in
+      let first_partial = if inclusive_ancestor osn oen then None else List.find_opt (partially r) kids in
+      let last_partial = if inclusive_ancestor oen osn then None else List.find_opt (partially r) (List.rev kids) in
+      let contained_children = List.filter (contained r) kids in
+      if List.exists is_doctype contained_children then error "HierarchyRequestError" "a doctype in the range";
+      if not keep then begin
+        let nn, no =
+          if inclusive_ancestor osn oen then (osn, oso)
+          else
+            let rec up (x : Dom.node) = match x.parent with
+              | Some p when not (inclusive_ancestor p oen) -> up p | _ -> x in
+            let rn = up osn in
+            (parent_of rn, index rn + 1) in
+        r.sc <- nn; r.so <- no; r.ec <- nn; r.eo <- no
+      end;
+      (match first_partial with
+       | Some c when is_char_data c ->
+         ignore (append (clone_part osn oso (length osn - oso)) frag);
+         if not keep then replace_data osn oso (length osn - oso) ""
+       | Some c ->
+         let cl = clone ~deep:false c in
+         ignore (append cl frag);
+         let sub = new_range_like ~sc:osn ~so:oso ~ec:c ~eo:(length c) in
+         ignore (append (contents ~keep sub) cl)
+       | None -> ());
+      List.iter (fun c -> ignore (append (if keep then clone ~deep:true c else c) frag)) contained_children;
+      (match last_partial with
+       | Some c when is_char_data c ->
+         ignore (append (clone_part oen 0 oeo) frag);
+         if not keep then replace_data oen 0 oeo ""
+       | Some c ->
+         let cl = clone ~deep:false c in
+         ignore (append cl frag);
+         let sub = new_range_like ~sc:c ~so:0 ~ec:oen ~eo:oeo in
+         ignore (append (contents ~keep sub) cl)
+       | None -> ());
+      frag
+    end
+  end
+
+let delete_contents r =
+  if not (collapsed r) then begin
+    let osn = r.sc and oso = r.so and oen = r.ec and oeo = r.eo in
+    if osn == oen && is_char_data osn then replace_data osn oso (oeo - oso) ""
+    else begin
+      (* the contained nodes whose parents are not contained, in tree order *)
+      let out = ref [] in
+      Dom.walk (common_ancestor r) ~leave:ignore ~enter:(fun n ->
+          if contained r n then (out := n :: !out; false) else true);
+      let to_remove = List.rev !out in
+      let nn, no =
+        if inclusive_ancestor osn oen then (osn, oso)
+        else
+          let rec up (x : Dom.node) = match x.parent with
+            | Some p when not (inclusive_ancestor p oen) -> up p | _ -> x in
+          let rn = up osn in
+          (parent_of rn, index rn + 1) in
+      if is_char_data osn then replace_data osn oso (length osn - oso) "";
+      List.iter (fun n -> remove n) to_remove;
+      if is_char_data oen then replace_data oen 0 oeo "";
+      r.sc <- nn; r.so <- no; r.ec <- nn; r.eo <- no
+    end
+  end
+
+let insert_node r (node : Dom.node) =
+  (match r.sc.kind with
+   | Pi _ | Comment _ -> error "HierarchyRequestError" "a range in a comment or a processing instruction"
+   | Text _ when r.sc.parent = None -> error "HierarchyRequestError" "a range in a text with no parent"
+   | _ -> ());
+  if r.sc == node then error "HierarchyRequestError" "the node is the range's start";
+  let reference = match r.sc.kind with
+    | Text _ -> Some r.sc
+    | _ -> List.nth_opt (Dom.children r.sc) r.so in
+  let parent = match reference with Some x -> parent_of x | None -> r.sc in
+  ensure_pre_insert_validity node parent reference [];
+  let reference = match r.sc.kind with Text _ -> Some (split_text r.sc r.so) | _ -> reference in
+  let reference = match reference with Some x when x == node -> node.next | x -> x in
+  if node.parent <> None then remove node;
+  let new_offset = (match reference with Some x -> index x | None -> length parent)
+                   + (match node.kind with Fragment -> length node | _ -> 1) in
+  let was_collapsed = collapsed r in
+  ignore (pre_insert node parent reference);
+  if was_collapsed then (r.ec <- parent; r.eo <- new_offset)
+
+let surround r (np : Dom.node) =
+  let partial_non_text = ref false in
+  Dom.walk (common_ancestor r) ~leave:ignore ~enter:(fun n ->
+      if partially r n && not (is_text n) && n != common_ancestor r then partial_non_text := true; true);
+  if !partial_non_text then error "InvalidStateError" "a node other than text is partly in the range";
+  (match np.kind with
+   | Document _ | Doctype _ | Fragment -> error "InvalidNodeTypeError" "this node cannot surround"
+   | _ -> ());
+  let frag = contents ~keep:false r in
+  if np.first_child <> None then replace_all None np;
+  insert_node r np;
+  ignore (append frag np);
+  select_node r np
+
+let range_text r =
+  let piece (n : Dom.node) a b = match n.kind with Text { data; _ } -> sub16 data a (b - a) | _ -> "" in
+  if r.sc == r.ec && is_text r.sc then piece r.sc r.so r.eo
+  else begin
+    let b = Buffer.create 64 in
+    if is_text r.sc then Buffer.add_string b (piece r.sc r.so (length r.sc));
+    Dom.walk (common_ancestor r) ~leave:ignore ~enter:(fun n ->
+        (if is_text n && contained r n then match n.kind with Text { data; _ } -> Buffer.add_string b data | _ -> ());
+        true);
+    if is_text r.ec then Buffer.add_string b (piece r.ec 0 r.eo);
+    Buffer.contents b
+  end
+
+let compare_point r (n : Dom.node) offset =
+  if root n != root r.sc then error "WrongDocumentError" "another tree's node";
+  (match n.kind with Doctype _ -> error "InvalidNodeTypeError" "a doctype" | _ -> ());
+  if offset > length n then error "IndexSizeError" "the offset is past the node's length";
+  if bp_position (n, offset) (r.sc, r.so) < 0 then -1
+  else if bp_position (n, offset) (r.ec, r.eo) > 0 then 1
+  else 0
+
+let intersects r (n : Dom.node) =
+  if root n != root r.sc then false
+  else match n.parent with
+    | None -> true
+    | Some p ->
+      let i = index n in
+      bp_position (p, i) (r.ec, r.eo) < 0 && bp_position (p, i + 1) (r.sc, r.so) > 0

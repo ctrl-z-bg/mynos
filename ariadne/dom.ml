@@ -25,7 +25,8 @@ type node = {
   mutable content : node option;
   mutable cls : string list option;   (* the class attribute, split: a cache *)
   mutable owner : node option;        (* its node document (a document's: None) *)
-  mutable host : node option;         (* a template's contents: the template *)
+  mutable host : node option;         (* a template's contents: the template; a shadow root: its host *)
+  mutable shadow : node option;       (* a shadow host: its shadow root *)
 }
 
 let next_id = ref 0
@@ -33,7 +34,7 @@ let next_id = ref 0
 let make kind =
   incr next_id;
   { id = !next_id; kind; parent = None; first_child = None; last_child = None;
-    prev = None; next = None; content = None; cls = None; owner = None; host = None }
+    prev = None; next = None; content = None; cls = None; owner = None; host = None; shadow = None }
 
 let document ?(ctype = "text/html") () = make (Document { quirks = No_quirks; ctype })
 let fragment () = make Fragment
@@ -47,6 +48,8 @@ let pi target data = make (Pi { target; data })
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
 let set_content t f = t.content <- Some f; f.host <- Some t
+let set_shadow e r = e.shadow <- Some r; r.host <- Some e
+let set_content_target t f = t.content <- Some f
 
 let html_ns = "http://www.w3.org/1999/xhtml"
 let svg_ns = "http://www.w3.org/2000/svg"

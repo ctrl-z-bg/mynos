@@ -17,7 +17,7 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
-CORE = url.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
+CORE = url.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
 	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo fonts.cmo forms.cmo cookies.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
 
 all: ariadne.byte
@@ -40,6 +40,10 @@ expected.ml: FORCE
 expected_layout.ml: FORCE
 	sh gen-strings.sh expected_layout $(EXPECTED_LAYOUT) > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+encoding_data.ml: FORCE
+	ocaml gen-encodings.ml ../third_party/whatwg-encoding/encodings.json ../third_party/whatwg-encoding/indexes.json > $@.new
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+encoding.cmo: encoding_data.cmo
 entities_data.ml: FORCE
 	sh gen-entities.sh ../third_party/whatwg-entities/entities.json > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
@@ -62,13 +66,13 @@ text.cmi: dom.cmi
 text.cmo: text.cmi
 css.cmo: encoding.cmo
 cssgrammar.cmo: css.cmo css_data.cmo
-selector.cmo: css.cmo dom.cmi
-style.cmo: css.cmo cssgrammar.cmo selector.cmo dom.cmi
+selector.cmo: css.cmo dom.cmi nodes.cmo
+style.cmo: css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
 fonts.cmo: ttf.cmo
 forms.cmo: dom.cmi text.cmo url.cmo
-dom_api.cmo: dom.cmi nodes.cmo xml.cmo cssgrammar.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
+dom_api.cmo: dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
 svg.cmo: style.cmo dom.cmi
-layout.cmo: style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi
+layout.cmo: style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo
 
 # the checks, on the host's ocamlrun: the core's (tests/run_tests.ml), and
 # html5lib-tests (tests/html5lib.ml, with a copy of MyNOS's Json)
@@ -111,7 +115,7 @@ expected: tests/run_tests.byte
 
 clean:
 	rm -f *.cm[io] tests/*.cm[io] *.byte tests/*.byte *.new
-	rm -f pages.ml expected.ml expected_layout.ml entities_data.ml tests/json.ml tests/json.mli
+	rm -f pages.ml expected.ml expected_layout.ml entities_data.ml encoding_data.ml tests/json.ml tests/json.mli
 
 FORCE:
 .PHONY: all core test test-html5lib-verbose expected clean FORCE

@@ -32,6 +32,8 @@ type t = {
   mutable version : int;                           (* one more at each change: a layout's freshness *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
+  fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
+  mutable spawn : (unit -> unit) -> unit;              (* work in a thread of its own (Scripts'); here, at once *)
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
@@ -61,7 +63,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; prefetch; ready; nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -202,10 +204,14 @@ let node_name = Nodes.node_name
    (1: HTML's, 1s: SVG's, 1m: MathML's, 1n: another or none), so that it
    makes its object of the right interface at once *)
 let type_tag (n : Dom.node) = match n.kind with
+  (* an HTML element whose local name is not in lower case (createElementNS's):
+     its interface HTMLUnknownElement, which its nodeName cannot tell *)
+  | Element { ns = Dom.Html; name; _ } when name <> String.lowercase_ascii name -> "1u"
   | Element { ns = Dom.Html; _ } -> "1"
   | Element { ns = Dom.Svg; _ } -> "1s"
   | Element { ns = Dom.Mathml; _ } -> "1m"
   | Element _ -> "1n"
+  | Fragment when Nodes.is_shadow_root n -> "11s"
   | _ -> string_of_int (node_type n)
 
 (* replace all (the DOM's, its mutation record too): [n]'s children, the
@@ -297,6 +303,28 @@ let rec sheet_json (rules : Css.rule list) =
           Some (obj [ ("t", json_string "keyframes"); ("cond", cond); ("rules", frames) ])
         | _ -> None) rules) ^ "]"
 
+(* ---- TextDecoder's decoders (the Encoding Standard's): their state kept
+   between a stream's chunks ---- *)
+
+type text_decoder = { d : Encoding.decoder; enc : Encoding.t; ignore_bom : bool; mutable bom_seen : bool }
+
+let text_decoders : (int, text_decoder) Hashtbl.t = Hashtbl.create 4
+let text_decoder_next = ref 0
+
+(* a string of code points 0-255 (the script's bytes, as jsd sends them, in
+   UTF-8) back to its bytes *)
+let bytes_of s =
+  let b = Buffer.create (String.length s) in
+  let n = String.length s and i = ref 0 in
+  while !i < n do
+    let c = Char.code s.[!i] in
+    if c < 0x80 then (Buffer.add_char b s.[!i]; incr i)
+    else if c land 0xE0 = 0xC0 && !i + 1 < n then
+      (Buffer.add_char b (Char.chr (((c land 0x1F) lsl 6) lor (Char.code s.[!i + 1] land 0x3F) land 255)); i := !i + 2)
+    else incr i
+  done;
+  Buffer.contents b
+
 (* ---- the operations ---- *)
 
 (* nodes are answered as (handle, type, name) triples: the script makes
@@ -358,6 +386,109 @@ let call_ t op (args : string list) : string list =
      | Some a -> [ Option.value (Dom.attr_ns_uri a.ans) ~default:""; Option.value (Dom.attr_prefix a) ~default:""; Dom.attr_local a ]
      | None -> [])
   | "content", [ n ] -> opt (node t n).content
+  (* ---- character data, by UTF-16 offsets (the ranges in it follow) ---- *)
+  | "replaceData", [ n; offset; count; data ] ->
+    Nodes.replace_data (node t n) (int_of_string offset) (int_of_string count) data; changed (); []
+  | "setData", [ n; data ] ->
+    let n = node t n in Nodes.replace_data n 0 (Nodes.length n) data; changed (); []
+  | "splitText", [ n; offset ] -> let r = Nodes.split_text (node t n) (int_of_string offset) in changed (); h r
+  (* ---- live ranges (§5): by number ---- *)
+  | "rangeNew", [ d ] -> [ string_of_int (Nodes.range_new (node t d)) ]
+  | "rangeGet", [ id ] ->
+    let r = Nodes.range (int_of_string id) in
+    h r.sc @ [ string_of_int r.so ] @ h r.ec @ [ string_of_int r.eo ]
+  | "rangeSet", [ id; which; n; offset ] ->
+    let off = match int_of_string_opt offset with Some o when o >= 0 -> o | _ -> max_int in
+    Nodes.set_boundary (Nodes.range (int_of_string id)) ~start:(which = "start") (node t n) off; []
+  | "rangeSetRel", [ id; which; n ] ->
+    (* setStartBefore, setStartAfter, setEndBefore, setEndAfter *)
+    let n = node t n and r = Nodes.range (int_of_string id) in
+    let p = Nodes.parent_of n and i = Nodes.index n in
+    (match which with
+     | "startBefore" -> Nodes.set_boundary r ~start:true p i
+     | "startAfter" -> Nodes.set_boundary r ~start:true p (i + 1)
+     | "endBefore" -> Nodes.set_boundary r ~start:false p i
+     | _ -> Nodes.set_boundary r ~start:false p (i + 1));
+    []
+  | "rangeCollapse", [ id; to_start ] ->
+    let r = Nodes.range (int_of_string id) in
+    if to_start = "1" then (r.ec <- r.sc; r.eo <- r.so) else (r.sc <- r.ec; r.so <- r.eo); []
+  | "rangeSelect", [ id; n ] -> Nodes.select_node (Nodes.range (int_of_string id)) (node t n); []
+  | "rangeSelectContents", [ id; n ] -> Nodes.select_contents (Nodes.range (int_of_string id)) (node t n); []
+  | "rangeCompare", [ id; how; other ] ->
+    let a = Nodes.range (int_of_string id) and b = Nodes.range (int_of_string other) in
+    if Nodes.root a.sc != Nodes.root b.sc then raise (Nodes.Dom_error ("WrongDocumentError", "ranges in different trees"));
+    let this_pt, other_pt = match how with
+      | "0" -> ((a.sc, a.so), (b.sc, b.so)) | "1" -> ((a.ec, a.eo), (b.sc, b.so))
+      | "2" -> ((a.ec, a.eo), (b.ec, b.eo)) | _ -> ((a.sc, a.so), (b.ec, b.eo)) in
+    [ string_of_int (Nodes.bp_position this_pt other_pt) ]
+  | "rangeComparePoint", [ id; n; offset ] ->
+    let off = match int_of_string_opt offset with Some o when o >= 0 -> o | _ -> max_int in
+    [ string_of_int (Nodes.compare_point (Nodes.range (int_of_string id)) (node t n) off) ]
+  | "rangeIntersects", [ id; n ] -> [ (if Nodes.intersects (Nodes.range (int_of_string id)) (node t n) then "1" else "0") ]
+  | "rangeCommon", [ id ] -> h (Nodes.common_ancestor (Nodes.range (int_of_string id)))
+  | "rangeExtract", [ id ] -> let f = Nodes.contents ~keep:false (Nodes.range (int_of_string id)) in changed (); h f
+  | "rangeClone", [ id ] -> h (Nodes.contents ~keep:true (Nodes.range (int_of_string id)))
+  | "rangeDelete", [ id ] -> Nodes.delete_contents (Nodes.range (int_of_string id)); changed (); []
+  | "rangeInsert", [ id; n ] -> Nodes.insert_node (Nodes.range (int_of_string id)) (node t n); changed (); []
+  | "rangeSurround", [ id; n ] -> Nodes.surround (Nodes.range (int_of_string id)) (node t n); changed (); []
+  | "rangeText", [ id ] -> [ Nodes.range_text (Nodes.range (int_of_string id)) ]
+  | "rangeCopy", [ id ] ->
+    let r = Nodes.range (int_of_string id) in
+    let d = Option.value (Dom.node_document r.sc) ~default:r.sc in
+    let c = Nodes.range_new d in
+    let rc = Nodes.range c in
+    rc.sc <- r.sc; rc.so <- r.so; rc.ec <- r.ec; rc.eo <- r.eo;
+    [ string_of_int c ]
+  (* ---- shadow trees: "1" true *)
+  | "attachShadow", [ e; mode; df; sa; cl; se ] ->
+    h (Nodes.attach_shadow (node t e) ~mode ~delegates_focus:(df = "1") ~slot_assignment:sa ~clonable:(cl = "1")
+         ~serializable:(se = "1"))
+  | "shadowRootOf", [ e ] -> opt (node t e).shadow
+  (* ---- the window's named properties (the HTML Standard's §7.2.2.3):
+     ids, and embed's, form's, img's, object's names ---- *)
+  | "namedProps", [ d ] ->
+    let seen = Hashtbl.create 64 and out = ref [] in
+    let add v = if v <> "" && not (Hashtbl.mem seen v) then (Hashtbl.replace seen v (); out := v :: !out) in
+    Dom.iter (fun n ->
+        if is_element n then begin
+          (match Dom.ns n, Dom.attr n "name" with
+           | Some Dom.Html, Some v when List.mem (Dom.name n) [ "embed"; "form"; "img"; "object" ] -> add v
+           | _ -> ());
+          Option.iter add (Dom.attr n "id")
+        end) (node t d);
+    List.rev !out
+  | "namedGet", [ d; name ] ->
+    let out = ref [] in
+    Dom.iter (fun n ->
+        if is_element n
+        && (Dom.attr n "id" = Some name
+            || (Dom.ns n = Some Dom.Html && List.mem (Dom.name n) [ "embed"; "form"; "img"; "object" ]
+                && Dom.attr n "name" = Some name)) then out := n :: !out) (node t d);
+    many (List.rev !out)
+  (* ---- custom elements' state ---- *)
+  | "setIs", [ n; v ] -> Hashtbl.replace Nodes.is_values (node t n).id v; []
+  | "isValue", [ n ] -> (match Hashtbl.find_opt Nodes.is_values (node t n).id with Some v -> [ v ] | None -> [])
+  | "ceDefined", [ n ] -> Hashtbl.replace Nodes.ce_custom (node t n).id (); changed (); []
+  | "shadowInfo", [ r ] ->
+    (match Nodes.shadow_info (node t r) with
+     | Some i -> [ i.mode; (if i.delegates_focus then "1" else ""); i.slot_assignment; (if i.clonable then "1" else "");
+                   (if i.serializable then "1" else "") ]
+     | None -> [])
+  | "shadowHost", [ r ] -> opt (node t r).host
+  | "assignedSlot", [ n ] -> opt (Nodes.find_slot ~open_only:true (node t n))
+  | "assignedSlotAny", [ n ] -> opt (Nodes.find_slot (node t n))
+  | "assignedNodes", [ s; flatten ] ->
+    let s = node t s in
+    many (if flatten = "1" then Nodes.flattened s else Nodes.find_slottables s)
+  | "slotAssign", s :: nodes ->
+    (* assign(): these nodes now this slot's, taken from any other's *)
+    let s = node t s and nodes = List.map (node t) nodes in
+    let keys = Hashtbl.fold (fun k _ acc -> k :: acc) Nodes.manual [] in
+    List.iter (fun k ->
+        let l = Hashtbl.find Nodes.manual k in
+        Hashtbl.replace Nodes.manual k (List.filter (fun x -> not (List.exists (fun y -> y == x) nodes)) l)) keys;
+    Hashtbl.replace Nodes.manual s.id nodes; changed (); []
   | "replaceAll", [ p; c ] ->
     let p = node t p and c = node t c in
     Nodes.ensure_pre_insert_validity c p None [];
@@ -475,7 +606,9 @@ let call_ t op (args : string list) : string list =
   | "outerHtml", [ n ] -> [ outer_html (node t n) ]
   | "setHtml", [ n; s ] ->
     let n = node t n in
-    let frag = Html.parse_fragment ~context:n s in
+    (* a shadow root's: parsed in its host's context *)
+    let context = if Nodes.is_shadow_root n then Option.value n.host ~default:n else n in
+    let frag = Html.parse_fragment ~context s in
     (* a template's: into its contents *)
     replace_children t (Option.value n.content ~default:n) (Some frag); []
   | "insertHtml", [ n; where; s ] ->
@@ -557,10 +690,56 @@ let call_ t op (args : string list) : string list =
   | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
   | "cssSupports", [ prop; value ] ->
     [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]
+  | "decoderNew", [ label; fatal; ignore_bom ] ->
+    (match Encoding.of_label label with
+     | None | Some Encoding.Replacement -> []
+     | Some enc ->
+       incr text_decoder_next;
+       Hashtbl.replace text_decoders !text_decoder_next
+         { d = Encoding.decoder ~fatal:(fatal = "1") enc; enc; ignore_bom = ignore_bom = "1"; bom_seen = false };
+       [ string_of_int !text_decoder_next; String.lowercase_ascii (Encoding.name enc) ])
+  | "decode", [ id; bytes; stream ] ->
+    (match Hashtbl.find_opt text_decoders (int_of_string id) with
+     | None -> fail "TypeError: no such decoder"
+     | Some td ->
+       let b = Buffer.create 64 in
+       (match Encoding.run td.d ~flush:(stream <> "1") b (bytes_of bytes) with
+        | () -> ()
+        | exception Encoding.Fatal ->
+          Hashtbl.replace text_decoders (int_of_string id)
+            { td with d = Encoding.decoder ~fatal:true td.enc; bom_seen = false };
+          fail "TypeError: the data is not valid %s" (Encoding.name td.enc));
+       let out = Buffer.contents b in
+       (* the byte order mark: the first decoded U+FEFF, once (UTF-8, UTF-16) *)
+       let out =
+         if td.bom_seen || td.ignore_bom || out = ""
+            || not (List.mem td.enc [ Encoding.Utf8; Encoding.Utf16le; Encoding.Utf16be ]) then out
+         else (td.bom_seen <- true;
+               if String.length out >= 3 && String.sub out 0 3 = "\xEF\xBB\xBF" then String.sub out 3 (String.length out - 3) else out) in
+       if out <> "" then td.bom_seen <- true;
+       (* a stream's end: a fresh decoder for the next *)
+       if stream <> "1" then
+         Hashtbl.replace text_decoders (int_of_string id) { td with d = Encoding.decoder ~fatal:td.d.fatal td.enc; bom_seen = false };
+       [ out ])
   | "cssProperties", [] ->
     (* each property: its name, its CSSOM attributes' names (space-separated) *)
     List.concat_map (fun (n, _, _, _, names) -> [ n; String.concat " " names ]) Css_data.properties
   | "fetch", args -> t.fetch args
+  (* a request in a thread of its own (the page's scripts go on): its
+     number; then its answer, once in ([] until then; "!" and the error) *)
+  | "fetchStart", args ->
+    let id = Hashtbl.length t.fetches + 1 + Random.int 1_000_000 in
+    let cell = ref None in
+    Hashtbl.replace t.fetches id cell;
+    t.spawn (fun () ->
+        let r = try t.fetch args with Failure m -> [ "!"; m ] | e -> [ "!"; Printexc.to_string e ] in
+        cell := Some r);
+    [ string_of_int id ]
+  | "fetchPoll", [ id ] ->
+    (match Hashtbl.find_opt t.fetches (int_of_string id) with
+     | Some { contents = Some r } -> Hashtbl.remove t.fetches (int_of_string id); r
+     | Some _ -> []
+     | None -> [ "!"; "no such request" ])
   | "box", [ n ] ->
     (match t.geometry.box (node t n) with
      | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
