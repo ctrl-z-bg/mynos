@@ -183,5 +183,11 @@ noise (0.08 a MB; 12 at a program's start). Next, if wanted: the
 connection's wake-up as a send's (`sync_wake`), then idle polling
 before `hlt` (doc/JOURNAL-next.md).
 
+2026-11-29 (mynos-23lz): a connection's two wake-ups (`connectToPort`'s
+of the service, `listenPort`'s of the connector) are now a send's
+(`sync_wake`): four processors, KVM, `/tmp` written 400 to 520 MB/s, a
+file made 79 to 53 µs (one processor: 46), a program started 8.4 to 7.6
+ms. Left: the futex's thread switch, a wake-up on an idle processor.
+
 The suite (TCG, multi-threaded) takes the same 230 s at four processors:
 its time is set by fixed waits, not by the processor.

@@ -1375,3 +1375,29 @@ looked the most expensive (the kernel's shootdowns to every processor)
 is noise, and the biggest (`/tmp`'s connections) was not on the list.
 The counters stay in the kernel: two `rdtsc` a switch, bench unchanged
 within its noise on one processor.
+
+## 2026-11-29 — A connection's two wake-ups, on the processor that waits
+
+**Symptom.** The counters above: `/tmp`'s connections woke the listening
+service, then the connector, on another processor by an IPI, half the
+time each, though the side that wakes blocks the next instant.
+
+**Fix.** Both of `port.c`'s wake-ups as a send's (`sync_wake`, mynos-ccl7):
+`connectToPort`'s (the connector blocks in `privP` at once) and
+`listenPort`'s (its server most often waits next for the first message;
+if it goes on, the next tick gives the connector to an idle processor).
+With only the first, the remote wake-ups halved and the time did not
+move: the second one brought the pair back together.
+
+**Measured.** Wake-ups on another processor in `/tmp` from 66 a MB to
+0.3; IPIs from 134 a MB to 0.3; the big lock's waits from 258 to 60 µs a
+MB. bench, x86-64 under KVM, four processors, the two kernels in turns
+three times each on a loaded host (another session compiling): `/tmp`
+written 400 to 520 MB/s, read 305 to 379, a file made and removed 79 to
+53 µs (one processor: 46), a program started 8.4 to 7.6 ms, the system
+score 684 to 768; IPC and OCaml's domains unchanged. What stays is the
+futex's thread switch (an idle processor's `hlt`: idle polling, if ever).
+
+**Lesson.** A rendezvous wakes the other side and waits for it: every
+such call (a send, a connection, its answer) should say so to the
+scheduler, or four processors pass the work around by IPI.

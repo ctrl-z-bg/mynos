@@ -2467,6 +2467,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   goes to wake-ups on another processor (about 2 µs each, then the big
   lock): every futex's, and half of `connectToPort`'s, which `/tmp` does
   every 16 KB; TLB shootdowns are noise (doc/JOURNAL-next.md).
+- **2026-11-29** — A connection's wake-ups on the processor that waits
+  (mynos-23lz): `connectToPort` and `listenPort` wake as a send does
+  (`sync_wake`). x86-64, KVM, four processors: `/tmp` written 400 to
+  520 MB/s, read 305 to 379, a file made 79 to 53 µs, a program started
+  8.4 to 7.6 ms, bench system 684 to 768 (the same loaded host). The
+  futex's thread switch stays slower on four processors (idle `hlt`).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

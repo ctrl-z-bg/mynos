@@ -189,7 +189,14 @@ int32_t __OS_port_connectToPort(int32_t p) {
   while (port->queue[*pun] != NULL) *pun = ((*pun) + 1) % MAXREQ;
   port->queue[*pun] = req;
   port->free--;
+  /* the port's owner woken, to run here: the connector waits for it at
+     once (privP), as a send's sender for the answer (sync_wake,
+     sched.c: mynos-ccl7). On another processor, woken by an IPI, it
+     made /tmp a third slower on four processors: a connection every
+     16 KB (mynos-23lz) */
+  arch_cpu()->sync_wake = 1;
   KSTAT_WAKE(KSTAT_PORT, __OS_sem_V(port->sem));  // wake up the port owner
+  arch_cpu()->sync_wake = 0;
   privP();
   return currThread->lastChannel;
 }
@@ -213,7 +220,12 @@ int32_t __OS_port_listenPort(int32_t p) {
   channel = allocChannel(processTable[currProcess]->pid, req->pid);
   TRACE(TRACE_CONNECT, req->pid, CURRPID, channel, 0, p, NULL, 0);
   *(req->chan) = channel < 0 ? channel : channel + 1;  /* the other end */
+  /* the connector, to run here: its server most often waits next for
+     its first message (a recv); if it goes on, the next tick gives the
+     connector to an idle processor (sync_wake, sched.c: mynos-23lz) */
+  arch_cpu()->sync_wake = 1;
   KSTAT_WAKE(KSTAT_PORT, __OS_sem_V(req->sem));
+  arch_cpu()->sync_wake = 0;
   kfree(req);   /* (it was never freed: one leak per connection) */
   UNLOCK_PORT(port);
   return channel;
