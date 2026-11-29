@@ -61,6 +61,7 @@ type loaded = {
   mutable times : (string * float) list;  (* the stages' times, in ms *)
   mutable console : string;            (* what the page's scripts printed, their errors *)
   mutable session : Scripts.session option;  (* its scripts, kept while it is shown *)
+  mutable js : Scripts.session option;       (* ... from the moment they start (its frames' realms are of it) *)
   mutable scripts_done : bool;         (* its scripts have run (shown before, as browsers do) *)
   mutable attached : bool;             (* ... and the window has their session *)
   mutable closed : bool;
@@ -80,6 +81,8 @@ and frame = {
   mutable started : bool;              (* its scripts' timers and its pictures started *)
   mutable fscroll : int;
   mutable fw : int; mutable fh : int;  (* its size, as last drawn *)
+  fpage : loaded;                      (* the page whose iframe it is *)
+  felement : Dom.node;                 (* the iframe *)
 }
 and source = Src of string | Srcdoc of string | Blank
 
@@ -186,8 +189,9 @@ let current_sheets ?(wait = false) ?get c doc =
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+let frame_window_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [])
 
-let load ?post ?html ?base_url ?framed ?early url =
+let load ?post ?html ?base_url ?framed ?parent ?early url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
@@ -224,7 +228,7 @@ let load ?post ?html ?base_url ?framed ?early url =
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
             pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
-            sized = 0; laid_sized = 0; console = ""; session = None; scripts_done = false; attached = false;
+            sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
@@ -246,8 +250,11 @@ let load ?post ?html ?base_url ?framed ?early url =
     | r when Loader.ok r -> Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
     | _ -> None in
   (* its frames' about:blank realms, from its first script on *)
-  let on_session ss = ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss in
-  let scripts = Scripts.run ?framed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
+  let on_session ss =
+    l.js <- Some ss;
+    ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
+    ss.Scripts.dom.frame_window <- frame_window_ref.contents l in
+  let scripts = Scripts.run ?framed ?parent ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       ~sheets:(fun () -> current_sheets css doc) doc in
   show ();   (* no scripts: shown now *)
@@ -570,10 +577,11 @@ let start_frame f =
         let keep = Mutex.protect frames_lock (fun () ->
             if f.gen = gen then (f.child <- Some c; true) else false) in
         if not keep then c.closed <- true in
+      let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
       let c = match src with
-        | Src u -> load ~framed:true ~early u
-        | Srcdoc h -> load ~framed:true ~early ~html:h ~base_url:f.fbase "about:srcdoc"
-        | Blank -> load ~framed:true ~early ~html:"" ~base_url:f.fbase "about:blank" in
+        | Src u -> load ~framed:true ?parent ~early u
+        | Srcdoc h -> load ~framed:true ?parent ~early ~html:h ~base_url:f.fbase "about:srcdoc"
+        | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank" in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
@@ -638,19 +646,33 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
       | Some f -> f
       | None ->
         let f = { asked = Blank; current = Blank; fbase = l.base; gen = 0; child = None; started = false;
-                  fscroll = 0; fw = 300; fh = 150 } in
+                  fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
         Hashtbl.replace l.frames node.Dom.id f; f in
     let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
     Option.iter close_page old;
     let c = load ~framed:true ~html:"" ~base_url:l.base "about:blank" in
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
-    c.session <- Some s;
+    c.session <- Some s; c.js <- Some s;
     Mutex.protect frames_lock (fun () -> f.child <- Some c);
     f.started <- false;
     [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
   | _ -> []
 
 let () = realm_frame_ref := realm_frame
+
+(* an iframe's window, for its parent's script: the context of its page,
+   if a realm of the parent's runtime (a same-origin page's); else nothing
+   (the script then has a proxy, which carries postMessage) *)
+let frame_window l (node : Dom.node) =
+  match Hashtbl.find_opt l.frames node.Dom.id with
+  | None -> []
+  | Some f ->
+    match Mutex.protect frames_lock (fun () -> f.child) with
+    | Some { js = Some s; _ } when (not s.Scripts.closed) && s.realm_of >= 0 && s.cx.Js.id >= 0 ->
+      [ string_of_int s.cx.Js.id ]
+    | _ -> []
+
+let () = frame_window_ref := frame_window
 
 (* an iframe's frame (the tree held): made, and loaded, when first met;
    loaded again when its attributes ask for something else *)
@@ -662,7 +684,7 @@ let frame_of l (node : Dom.node) =
     f
   | None ->
     let f = { asked; current = asked; fbase = l.base; gen = 0; child = None; started = false;
-              fscroll = 0; fw = 300; fh = 150 } in
+              fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
     Hashtbl.replace l.frames node.Dom.id f;
     start_frame f;
     f

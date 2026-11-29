@@ -279,6 +279,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
 }
 
 static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
+static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
 
 /* a context: a runtime of its own, or [share]'s (a realm of the same page:
    its objects pass between them, as a same-origin frame's in a browser) */
@@ -323,10 +324,12 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     c->dom[dom_len] = 0;
     JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
     JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
+    JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
   }
-  JS_FreeValue(c->cx, global);
   c->used = 1;
   c->id = next_id++;
+  JS_SetPropertyStr(c->cx, global, "__ctxId", JS_NewInt32(c->cx, c->id));
+  JS_FreeValue(c->cx, global);
   c->owner = owner;
   return i;
 }
@@ -342,6 +345,20 @@ static void free_context(struct context * c)
   if (--rs->users == 0) { JS_FreeRuntime(c->rt); free(rs); }
   free(c->out);
   memset(c, 0, sizeof *c);
+}
+
+/* __realmGlobal(id): the global object of context [id], if it is a realm
+   of this one's runtime (the same agent's: a same-origin frame's); else
+   undefined */
+static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  struct context * me = JS_GetContextOpaque(cx);
+  int id, i;
+  (void)this;
+  if (argc < 1 || JS_ToInt32(cx, &id, argv[0])) return JS_UNDEFINED;
+  for (i = 0; i < MAXCTX; i++)
+    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) return JS_GetGlobalObject(ctxs[i].cx);
+  return JS_UNDEFINED;
 }
 
 /* __realm(): a new context in this one's runtime (a same-origin frame's
@@ -438,6 +455,9 @@ static const wire_request_doc requests[] = {
     "Run code (a script; name: its file, for the stack) in the context: whether it ended without an "
     "exception, its value (or the exception, with the stack), and what console printed." },
   { 0, "destroy", "context:I", "U", "Free a context." },
+  { 0, "realm", "context:I", "context:I",
+    "A context in another's runtime (a realm of the same agent: a same-origin frame's, for Ariadne): "
+    "their objects pass between them (__realmGlobal(id), in each). Its number." },
 };
 
 static void describe(int ch)
@@ -550,6 +570,18 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     JS_FreeValue(c->cx, v);
     wire_put_string(&w, c->out ? c->out : "", (unsigned int)c->out_len);
+    send_reply(ch, &w);
+    break;
+  }
+  case 3: {                                        /* realm */
+    int cid = wire_get_int(&r), i;
+    wire_writer w;
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    if ((i = new_context(caller, c->dom, (unsigned int)strlen(c->dom), c)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, ctxs[i].id);
     send_reply(ch, &w);
     break;
   }

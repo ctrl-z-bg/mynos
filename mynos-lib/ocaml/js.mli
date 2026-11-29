@@ -19,6 +19,8 @@ type _ request =
       (** [(context, code, name)]: ended without an exception, the value
           (or the exception and its stack), what console printed *)
   | Destroy : int -> unit request
+  | Realm : int -> int request
+      (** a context in another's runtime: their objects pass between them *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -46,3 +48,8 @@ val eval : ?name:string -> context -> string -> result
 (** Run a script in the context ([name]: its file, for the stack). *)
 
 val destroy : context -> unit
+
+val realm : context -> context
+(** A new context in [c]'s runtime (a realm of the same agent, as a
+    same-origin frame's window is its parent's): the two reach each
+    other's global through [__realmGlobal(id)]. Its DOM service is [c]'s. *)

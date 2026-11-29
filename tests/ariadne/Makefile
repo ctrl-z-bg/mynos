@@ -7,7 +7,7 @@ STRIP ?= strip
 
 ARIADNE = ../../ariadne
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I $(ARIADNE)
-CORE = $(addprefix $(ARIADNE)/, url.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo \
+CORE = $(addprefix $(ARIADNE)/, url.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo \
 	treebuilder.cmo html.cmo text.cmo css.cmo selector.cmo style.cmo ttf.cmo fonts.cmo forms.cmo cookies.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo expected.cmo expected_layout.cmo)
 
 all: ramdisk.dsk

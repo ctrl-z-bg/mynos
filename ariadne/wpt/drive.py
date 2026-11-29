@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Drive x86-64 MyNOS headless through QEMU's monitor: boot it to its
+GUI and a Terminal, then type, move and click the mouse, take screenshots.
+
+  drive.py boot TREE OUT          boot (QEMU stays running), gui, a Terminal
+  drive.py do TREE OUT ACTION...  actions, in order:
+      keys:TEXT  send:QEMU-KEY  click:X,Y  to:X,Y  down  up  wheel:N  sleep:S  shot:NAME  quit
+The pointer's position is kept in OUT/pos (moves are relative).
+Environment: DISK (the disk image), MEM (MB), KVM (set: -accel kvm),
+VIRTIO (passed on to run-qemu.sh)."""
+import os, socket, subprocess, sys, time
+
+cmd, tree, out = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(out, exist_ok=True)
+log, mon_path, pos_file = (os.path.join(out, n) for n in ("log", "mon", "pos"))
+
+def mon(c):
+    s = socket.socket(socket.AF_UNIX); s.connect(mon_path)
+    s.sendall((c + "\n").encode()); time.sleep(0.15); s.close()
+
+def get_pos():
+    try: return [int(v) for v in open(pos_file).read().split()]
+    except OSError: return [512, 384]
+
+def to(x, y):
+    px, py = get_pos(); dx, dy = x - px, y - py
+    while dx or dy:
+        sx, sy = max(-40, min(40, dx)), max(-40, min(40, dy))
+        mon("mouse_move %d %d" % (sx, sy)); dx -= sx; dy -= sy
+    open(pos_file, "w").write("%d %d" % (x, y))
+
+def keys(t): subprocess.run([os.path.join(tree, "tools/type-keys.py"), mon_path, t], check=True)
+
+def shot(name):
+    ppm = os.path.join(out, name + ".ppm")
+    mon("screendump " + ppm); time.sleep(1.5)
+    subprocess.run(["python3", os.path.join(tree, "tools/ppm2png.py"), ppm,
+                    os.path.join(out, name + ".png")], check=True)
+    print(os.path.join(out, name + ".png"), flush=True)
+
+if cmd == "boot":
+    for f in (log, mon_path, pos_file):
+        if os.path.exists(f): os.remove(f)
+    ocamlrun = subprocess.check_output(["tools/ocamlrun-path.sh"], cwd=tree, text=True).strip()
+    env = dict(os.environ, ARCH="x86_64", NET="1", MEM=os.environ.get("MEM", "256"),
+               DISK=os.environ.get("DISK", "system/disk.img"))
+    q = subprocess.Popen(["tools/run-qemu.sh", ocamlrun, "services/registry/registry",
+                          "services/fs/memrofs/memrofsd", "system/ramdisk.dsk", "--",
+                          "-machine", "vmport=off"] + (["-accel", "kvm"] if os.environ.get("KVM") else []) +
+                         ["-display", "none", "-serial", "null",
+                          "-serial", "file:" + log, "-monitor", "unix:%s,server,nowait" % mon_path],
+                         cwd=tree, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    for _ in range(90):
+        time.sleep(1)
+        if os.path.exists(log) and b"mynos:/" in open(log, "rb").read(): break
+    keys("gui\\n"); time.sleep(12)
+    to(20, 10); mon("mouse_button 1"); mon("mouse_button 0"); time.sleep(1)   # the menu
+    to(40, 39); mon("mouse_button 1"); mon("mouse_button 0"); time.sleep(4)   # its Terminal
+    to(400, 300); mon("mouse_button 1"); mon("mouse_button 0")
+    print("qemu pid", q.pid, flush=True)
+else:
+    for a in sys.argv[4:]:
+        k, _, v = a.partition(":")
+        if k == "keys": keys(v)
+        elif k in ("click", "to"):
+            x, y = (int(n) for n in v.split(",")); to(x, y)
+            if k == "click": mon("mouse_button 1"); mon("mouse_button 0")
+        elif k == "wheel": mon("mouse_move 0 0 %d" % int(v))
+        elif k == "send": mon("sendkey " + v)
+        elif k == "down": mon("mouse_button 1")
+        elif k == "up": mon("mouse_button 0")
+        elif k == "sleep": time.sleep(float(v))
+        elif k == "shot": shot(v)
+        elif k == "quit": mon("quit")

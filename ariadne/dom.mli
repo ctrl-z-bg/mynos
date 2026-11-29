@@ -6,28 +6,32 @@
     (the plan's rule 3). Each node has an [id], unique in the program:
     the handle by which JavaScript will name it (rule 2). *)
 
-type ns = Html | Svg | Mathml
-(** An element's namespace *)
+type ns = Html | Svg | Mathml | Other_ns of string | Null_ns
+(** An element's namespace: HTML's, SVG's, MathML's, another (a URI), none *)
 
-type attr_ns = No_ns | Xlink | Xml | Xmlns
-(** An attribute's namespace: only the attributes of SVG and MathML
-    elements the parser adjusts ([xlink:href], [xml:lang], [xmlns]...)
-    have one *)
+type attr_ns = No_ns | Xlink | Xml | Xmlns | Attr_ns of string
+(** An attribute's namespace: the attributes of SVG and MathML elements
+    the parser adjusts ([xlink:href], [xml:lang], [xmlns]...), those
+    setAttributeNS gives one (another: a URI) *)
 
 type attr = { name : string; value : string; ans : attr_ns }
 (** [name]: the qualified name, as [getAttribute] knows it ([xlink:href]);
-    in lower case on HTML elements *)
+    in lower case on HTML elements. In a namespace, its prefix the part
+    before its first colon: {!attr_local}, {!attr_prefix} *)
 
 type quirks = No_quirks | Quirks | Limited_quirks
 
 type kind =
-  | Document of { mutable quirks : quirks }
+  | Document of { mutable quirks : quirks; mutable ctype : string }
+      (** [ctype]: its content type ("text/html": an HTML document, else an XML one) *)
   | Fragment                (** a document fragment: a template's contents, a parsed fragment *)
   | Doctype of { name : string; public_id : string; system_id : string }
-  | Element of { name : string; ns : ns; mutable attrs : attr list }
+  | Element of { name : string; ns : ns; prefix : string; mutable attrs : attr list }
       (** [name]: the local name, in lower case for HTML elements, with
-          SVG's camel case where the specification adjusts it *)
-  | Text of { mutable data : string }
+          SVG's camel case where the specification adjusts it; [prefix]:
+          its namespace prefix, or "" *)
+  | Text of { mutable data : string; cdata : bool }
+      (** [cdata]: a CDATA section (the DOM's: a kind of text; an XML document's) *)
   | Comment of { mutable data : string }
   | Pi of { target : string; mutable data : string }   (* a processing instruction *)
 
@@ -41,15 +45,20 @@ type node = private {
   mutable next : node option;
   mutable content : node option;   (** a template's contents (a [Fragment]) *)
   mutable cls : string list option;   (** the class attribute, split: see {!classes} *)
+  mutable owner : node option;
+  (** its node document (the DOM's), which inserting it sets; a document's: None *)
+  mutable host : node option;      (** a template's contents: the template *)
 }
 
 (** {1 Making nodes} *)
 
-val document : unit -> node
+val document : ?ctype:string -> unit -> node
+(** a document, of a content type ("text/html", the default: an HTML document) *)
 val fragment : unit -> node
 val element : ?ns:ns -> ?attrs:(string * string) list -> string -> node
-val element_with : ns -> string -> attr list -> node
+val element_with : ?prefix:string -> ns -> string -> attr list -> node
 val text : string -> node
+val cdata : string -> node
 val comment : string -> node
 val pi : string -> string -> node
 (** [pi target data]: a processing instruction *)
@@ -57,11 +66,37 @@ val doctype : ?public_id:string -> ?system_id:string -> string -> node
 val set_content : node -> node -> unit
 (** [set_content template fragment] *)
 
+(** {1 Namespaces, documents} *)
+
+val html_ns : string
+val svg_ns : string
+val mathml_ns : string
+val xlink_ns : string
+val xml_ns : string
+val xmlns_ns : string
+val ns_uri : ns -> string option
+val ns_of_uri : string option -> ns
+val attr_ns_uri : attr_ns -> string option
+val attr_ns_of_uri : string option -> attr_ns
+val attr_local : attr -> string
+val attr_prefix : attr -> string option
+
+val node_document : node -> node option
+(** A node's document: a document's is itself; a node's never inserted
+    nor given one, None *)
+
+val set_owner : node -> node option -> unit
+val set_owner_tree : node -> node option -> unit
+(** The node and its descendants', a document's excepted (adopting) *)
+
+val content_type : node -> string
+val is_html_document : node -> bool
+
 (** {1 Changing the tree} *)
 
 val append : node -> node -> unit
 (** [append parent child]: [child] (taken from where it was) as the last
-    child of [parent]. *)
+    child of [parent], its document (and its descendants') the parent's. *)
 
 val insert_before : node -> node -> node option -> unit
 (** [insert_before parent child reference]: before [reference], a child of

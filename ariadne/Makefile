@@ -17,7 +17,7 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
-CORE = url.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo treebuilder.cmo \
+CORE = url.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo treebuilder.cmo \
 	html.cmo text.cmo css.cmo selector.cmo style.cmo ttf.cmo fonts.cmo forms.cmo cookies.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
 
 all: ariadne.byte
@@ -53,7 +53,8 @@ entities_data.ml: FORCE
 dom.cmo: dom.cmi
 tokenizer.cmi: tokenizer.mli
 tokenizer.cmo: tokenizer.cmi encoding.cmo entities_data.cmo
-treebuilder.cmo: tokenizer.cmi dom.cmi
+nodes.cmo: dom.cmi
+treebuilder.cmo: tokenizer.cmi dom.cmi nodes.cmo
 html.cmi: dom.cmi encoding.cmo
 html.cmo: html.cmi treebuilder.cmo encoding.cmo
 text.cmi: dom.cmi
@@ -63,7 +64,7 @@ selector.cmo: css.cmo dom.cmi
 style.cmo: css.cmo selector.cmo dom.cmi
 fonts.cmo: ttf.cmo
 forms.cmo: dom.cmi text.cmo url.cmo
-dom_api.cmo: dom.cmi html.cmi selector.cmo css.cmo forms.cmo text.cmo
+dom_api.cmo: dom.cmi nodes.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
 svg.cmo: style.cmo dom.cmi
 layout.cmo: style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi
 

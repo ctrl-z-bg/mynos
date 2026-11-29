@@ -20,7 +20,7 @@ let serialize ?(fragment = false) (root : Dom.node) =
   let attr_name (a : Dom.attr) =
     match a.ans with
     | Dom.No_ns -> a.name
-    | Dom.Xlink | Dom.Xml | Dom.Xmlns ->
+    | Dom.Xlink | Dom.Xml | Dom.Xmlns | Dom.Attr_ns _ ->
       (match String.index_opt a.name ':' with
        | Some i -> String.sub a.name 0 i ^ " " ^ String.sub a.name (i + 1) (String.length a.name - i - 1)
        | None -> a.name) in
@@ -34,7 +34,7 @@ let serialize ?(fragment = false) (root : Dom.node) =
      | Pi { target; data } -> line depth (Printf.sprintf "<?%s %s?>" target data)
      | Text { data } -> line depth (Printf.sprintf "\"%s\"" data)
      | Element { name; ns; attrs } ->
-       let prefix = match ns with Dom.Html -> "" | Dom.Svg -> "svg " | Dom.Mathml -> "math " in
+       let prefix = match ns with Dom.Html -> "" | Dom.Svg -> "svg " | Dom.Mathml -> "math " | Dom.Other_ns _ | Dom.Null_ns -> "" in
        line depth (Printf.sprintf "<%s%s>" prefix name);
        let shown = List.sort compare (List.map (fun a -> (attr_name a, a.Dom.value)) attrs) in
        List.iter (fun (k, v) -> line (depth + 1) (Printf.sprintf "%s=\"%s\"" k v)) shown;

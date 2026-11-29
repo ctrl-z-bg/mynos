@@ -44,6 +44,8 @@ type t = {
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
   mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
   mutable frame_realm : Dom.node -> string list;
+  mutable frame_window : Dom.node -> string list;
+  (* an iframe's window: its context, if a realm of this one's runtime *)
   (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
   mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
   mutable prelude : unit -> string list;               (* the prelude's texts, for a realm to run *)
@@ -62,7 +64,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
-            frame_realm = (fun _ -> []); set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -116,7 +118,10 @@ let escape ~attr s =
   Buffer.contents b
 
 (* a node's children as HTML (a loop: Dom.walk) *)
-let inner_html (root : Dom.node) =
+let rec inner_html (root : Dom.node) =
+  match root.kind, root.content with
+  | Element _, Some c -> inner_html c
+  | _ ->
   let b = Buffer.create 1024 in
   let raw = ref 0 in
   Dom.walk root
@@ -129,6 +134,8 @@ let inner_html (root : Dom.node) =
                 Printf.bprintf b " %s=\"%s\"" a.name (escape ~attr:true a.value)) attrs;
             Buffer.add_char b '>';
             if List.mem name raw_text then incr raw;
+            (* a template: its contents (a recursion as deep as templates nest) *)
+            (match n.content with Some c -> Buffer.add_string b (inner_html c) | None -> ());
             not (List.mem name void_elements)
           | Text { data } ->
             let parent_raw = match n.parent with
@@ -187,51 +194,154 @@ let query ?(first = false) root sels =
 
 let is_element (n : Dom.node) = match n.kind with Element _ -> true | _ -> false
 
-let node_type (n : Dom.node) = match n.kind with
-  | Element _ -> 1 | Text _ -> 3 | Pi _ -> 7 | Comment _ -> 8 | Document _ -> 9 | Doctype _ -> 10 | Fragment -> 11
+let node_type = Nodes.node_type
+let node_name = Nodes.node_name
 
-let node_name (n : Dom.node) = match n.kind with
-  | Element { name; ns = Dom.Html; _ } -> String.uppercase_ascii name
-  | Element { name; _ } -> name
-  | Text _ -> "#text" | Comment _ -> "#comment" | Document _ -> "#document"
-  | Doctype { name; _ } -> name | Fragment -> "#document-fragment" | Pi { target; _ } -> target
-
-let set_attr (n : Dom.node) k v =
-  let others = List.filter (fun (a : Dom.attr) -> a.name <> k) (Dom.attrs n) in
-  (* in place, if it was there: attributes keep their order *)
-  let existing = List.exists (fun (a : Dom.attr) -> a.name = k) (Dom.attrs n) in
-  Dom.set_attrs n (match v with
-      | Some v when existing ->
-        List.map (fun (a : Dom.attr) -> if a.name = k then { a with value = v } else a) (Dom.attrs n)
-      | Some v -> others @ [ { Dom.name = k; value = v; ans = Dom.No_ns } ]
-      | None -> others)
+(* the type as the script is told it: an element's, with its namespace
+   (1: HTML's, 1s: SVG's, 1m: MathML's, 1n: another or none), so that it
+   makes its object of the right interface at once *)
+let type_tag (n : Dom.node) = match n.kind with
+  | Element { ns = Dom.Html; _ } -> "1"
+  | Element { ns = Dom.Svg; _ } -> "1s"
+  | Element { ns = Dom.Mathml; _ } -> "1m"
+  | Element _ -> "1n"
+  | _ -> string_of_int (node_type n)
 
 let replace_children t (n : Dom.node) (nodes : Dom.node list) =
   List.iter Dom.remove (Dom.children n);
   List.iter (Dom.append n) nodes;
   t.changed <- true; t.version <- t.version + 1
 
-(* the html, head, body elements *)
-let html_element t = Dom.find (fun n -> Dom.is_html n "html") t.doc
-let body t = Dom.find (fun n -> Dom.is_html n "body") t.doc
-let head t = Dom.find (fun n -> Dom.is_html n "head") t.doc
+(* a document's html, head, body elements (the HTML Standard's: the
+   document element, if an html; its first head, body child) *)
+let html_element_of (d : Dom.node) =
+  match Nodes.document_element d with Some e when Dom.is_html e "html" -> Some e | _ -> None
+let child_of d name = Option.bind (html_element_of d) (fun h ->
+    List.find_opt (fun c -> List.exists (fun n -> Dom.is_html c n) name) (Dom.children h))
+let body_of d = child_of d [ "body"; "frameset" ]
+let head_of d = child_of d [ "head" ]
+let html_element t = html_element_of t.doc
+let body t = body_of t.doc
+let head t = head_of t.doc
+
+(* the XML Name production, as far as a byte test goes: what
+   createProcessingInstruction's target must be *)
+let xml_name s =
+  let start c = Nodes.ascii_alpha c || c = '_' || c = ':' || Char.code c >= 0x80 in
+  s <> "" && start s.[0]
+  && String.for_all (fun c -> start c || Nodes.ascii_digit c || c = '-' || c = '.') s
+
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  go 0
 
 (* ---- the operations ---- *)
 
 (* nodes are answered as (handle, type, name) triples: the script makes
    its object of the right class without asking again *)
-let call t op (args : string list) : string list =
-  let h n = [ handle t n; string_of_int (node_type n); node_name n ] in
+let call_ t op (args : string list) : string list =
+  let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
   let many l = List.concat_map h l in
   let changed () = t.changed <- true; t.version <- t.version + 1 in
   match op, args with
   | "document", [] -> h t.doc
-  | "documentElement", [] -> opt (html_element t)
-  | "body", [] -> opt (body t)
-  | "head", [] -> opt (head t)
-  | "byId", [ id ] ->
-    opt (Dom.find (fun n -> is_element n && Dom.attr n "id" = Some id) t.doc)
+  | "documentElement", [ d ] -> opt (Nodes.document_element (node t d))
+  | "body", [ d ] -> opt (body_of (node t d))
+  | "head", [ d ] -> opt (head_of (node t d))
+  | "byId", [ root; id ] ->
+    let root = node t root in
+    if id = "" then []
+    else opt (Dom.find (fun n -> n != root && is_element n && Dom.attr n "id" = Some id) root)
+  | "byTagName", [ root; q ] ->
+    (* the Standard's "list of elements with qualified name": HTML
+       elements in an HTML document by its lower case *)
+    let root = node t root in
+    let html = match Dom.node_document root with Some d -> Dom.is_html_document d | None -> true in
+    let lq = String.lowercase_ascii q in
+    let out = ref [] in
+    Dom.walk root ~leave:ignore ~enter:(fun n ->
+        (match n.kind with
+         | Element { ns; _ } when n != root ->
+           let qn = Nodes.qualified_name n in
+           if (html && ns = Dom.Html && qn = lq) || ((not html || ns <> Dom.Html) && qn = q) then out := n :: !out
+         | _ -> ());
+        true);
+    many (List.rev !out)
+  | "byTagNameNS", [ root; ns; local ] ->
+    (* "*": any; "" the null namespace *)
+    let root = node t root in
+    let out = ref [] in
+    Dom.walk root ~leave:ignore ~enter:(fun n ->
+        (match n.kind with
+         | Element { ns = ens; name; _ } when n != root ->
+           let ns_ok = ns = "*" || Dom.ns_uri ens = (if ns = "" then None else Some ns) in
+           if ns_ok && (local = "*" || name = local) then out := n :: !out
+         | _ -> ());
+        true);
+    many (List.rev !out)
+  | "getAttrNode", [ n; q ] ->
+    (match Nodes.find_attr (node t n) q with
+     | Some a -> [ Option.value (Dom.attr_ns_uri a.ans) ~default:""; Option.value (Dom.attr_prefix a) ~default:""; Dom.attr_local a ]
+     | None -> [])
+  | "content", [ n ] -> opt (node t n).content
+  | "replaceAll", [ p; c ] ->
+    let p = node t p and c = node t c in
+    Nodes.ensure_pre_insert_validity c p None [];
+    Nodes.replace_all (Some c) p; changed (); []
+  | "parseDocument", [ text; ctype ] ->
+    if ctype <> "text/html" then raise (Nodes.Dom_error ("NotSupportedError", "XML parsing: not in Ariadne yet"));
+    h (Html.parse text)
+  (* ---- documents, nodes made (the DOM Standard's §4.5, §4.5.1) ---- *)
+  | "newDocument", [ ctype ] -> h (Dom.document ~ctype ())
+  | "docInfo", [ d ] ->
+    let d = node t d in
+    [ Dom.content_type d;
+      (match d.kind with Document { quirks = Dom.Quirks; _ } -> "BackCompat" | _ -> "CSS1Compat") ]
+  | "setQuirks", [ d; q ] ->
+    Dom.set_quirks (node t d) (match q with "quirks" -> Dom.Quirks | "limited" -> Dom.Limited_quirks | _ -> Dom.No_quirks); []
+  | "create", [ d; name ] -> h (Nodes.create_element_simple (node t d) name)
+  | "createNS", [ d; ns; qname ] -> h (Nodes.create_element_ns (node t d) (Some ns) qname)
+  | "createText", [ d; s ] -> h (Nodes.made (node t d) (Dom.text s))
+  | "createCdata", [ d; s ] -> h (Nodes.made (node t d) (Dom.cdata s))
+  | "createComment", [ d; s ] -> h (Nodes.made (node t d) (Dom.comment s))
+  | "createFragment", [ d ] -> h (Nodes.made (node t d) (Dom.fragment ()))
+  | "createPi", [ d; target; data ] ->
+    if not (xml_name target) then raise (Nodes.Dom_error ("InvalidCharacterError", "'" ^ target ^ "' is not a name"));
+    if contains data "?>" then raise (Nodes.Dom_error ("InvalidCharacterError", "the data has ?>"));
+    h (Nodes.made (node t d) (Dom.pi target data))
+  | "createDoctype", [ d; name; public_id; system_id ] ->
+    if not (Nodes.valid_doctype_name name) then
+      raise (Nodes.Dom_error ("InvalidCharacterError", "'" ^ name ^ "' is not a valid doctype name"));
+    h (Nodes.made (node t d) (Dom.doctype ~public_id ~system_id name))
+  | "doctypeInfo", [ n ] ->
+    (match (node t n).kind with
+     | Doctype { name; public_id; system_id } -> [ name; public_id; system_id ]
+     | _ -> [])
+  | "ownerDocument", [ n ] ->
+    let n = node t n in
+    (match n.kind with
+     | Document _ -> []
+     | _ -> h (Option.value (Dom.node_document n) ~default:t.doc))
+  | "elementNs", [ n ] ->
+    (match (node t n).kind with
+     | Element { name; ns; prefix; _ } ->
+       [ (match Dom.ns_uri ns with Some u -> "1" ^ u | None -> "0"); prefix; name ]
+     | _ -> [])
+  | "adopt", [ d; n ] -> Nodes.adopt (node t n) (node t d); changed (); []
+  | "clone", [ n; deep ] -> h (Nodes.clone ~deep:(deep = "1") (node t n))
+  | "import", [ d; n; deep ] -> h (Nodes.clone ~doc:(node t d) ~deep:(deep = "1") (node t n))
+  | "isEqual", [ a; b ] -> [ (if Nodes.equals (node t a) (node t b) then "1" else "0") ]
+  | "position", [ a; b ] -> [ string_of_int (Nodes.position (node t a) (node t b)) ]
+  | "lookupNs", [ n; prefix ] ->
+    (* prefix: "0" null, "1..." a string *)
+    let prefix = if prefix = "0" then None else Some (String.sub prefix 1 (String.length prefix - 1)) in
+    (match Nodes.locate_namespace (node t n) prefix with Some u -> [ u ] | None -> [])
+  | "lookupPrefix", [ n; ns ] -> (match Nodes.lookup_prefix (node t n) ns with Some p -> [ p ] | None -> [])
+  | "replaceChild", [ p; nw; old ] ->
+    let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
+  | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
   | "query", [ root; sel ] -> many (query ~first:true (node t root) (selectors sel))
   | "queryAll", [ root; sel ] -> many (query (node t root) (selectors sel))
   | "byTag", [ root; tag ] ->
@@ -258,29 +368,44 @@ let call t op (args : string list) : string list =
   | "elements", [ n ] -> many (List.filter is_element (Dom.children (node t n)))
   | "next", [ n ] -> opt (node t n).next
   | "prev", [ n ] -> opt (node t n).prev
-  | "getAttr", [ n; k ] -> (match Dom.attr (node t n) (String.lowercase_ascii k) with Some v -> [ v ] | None -> [])
-  | "setAttr", [ n; k; v ] -> set_attr (node t n) (String.lowercase_ascii k) (Some v); changed (); []
-  | "removeAttr", [ n; k ] -> set_attr (node t n) (String.lowercase_ascii k) None; changed (); []
+  (* ---- attributes (§4.9): ns "" is null ---- *)
+  | "getAttr", [ n; k ] -> (match Nodes.find_attr (node t n) k with Some a -> [ a.value ] | None -> [])
+  | "getAttrNS", [ n; ns; local ] ->
+    (match Nodes.find_attr_ns (node t n) (Some ns) local with Some a -> [ a.value ] | None -> [])
+  | "setAttr", [ n; k; v ] -> Nodes.set_attribute (node t n) k v; changed (); []
+  | "setAttrNS", [ n; ns; k; v ] -> Nodes.set_attribute_ns (node t n) (Some ns) k v; changed (); []
+  | "removeAttr", [ n; k ] -> Nodes.remove_attribute (node t n) k; changed (); []
+  | "removeAttrNS", [ n; ns; local ] -> Nodes.remove_attribute_ns (node t n) (Some ns) local; changed (); []
   | "attrNames", [ n ] -> List.map (fun (a : Dom.attr) -> a.name) (Dom.attrs (node t n))
+  | "attrList", [ n ] ->
+    (* each: its namespace ("" none), prefix ("" none), local name, value *)
+    List.concat_map (fun (a : Dom.attr) ->
+        [ Option.value (Dom.attr_ns_uri a.ans) ~default:""; Option.value (Dom.attr_prefix a) ~default:"";
+          Dom.attr_local a; a.value ]) (Dom.attrs (node t n))
   | "text", [ n ] ->
     let n = node t n in
     (match n.kind with
-     | Text { data } | Comment { data } -> [ data ]
-     | Document _ -> []
+     | Text { data } | Comment { data } | Pi { data; _ } -> [ data ]
+     | Document _ | Doctype _ -> []
      | _ -> [ Dom.text_content n ])
   | "setText", [ n; s ] ->
     let n = node t n in
     (match n.kind with
      | Text r -> r.data <- s; changed ()
      | Comment r -> r.data <- s
-     | _ -> replace_children t n (if s = "" then [] else [ Dom.text s ]));
+     | Pi r -> r.data <- s
+     | Document _ | Doctype _ -> ()
+     | _ ->
+       let txt = if s = "" then [] else [ Nodes.made (Option.value (Dom.node_document n) ~default:t.doc) (Dom.text s) ] in
+       replace_children t n txt);
     []
   | "html", [ n ] -> [ inner_html (node t n) ]
   | "outerHtml", [ n ] -> [ outer_html (node t n) ]
   | "setHtml", [ n; s ] ->
     let n = node t n in
     let frag = Html.parse_fragment ~context:n s in
-    replace_children t n (Dom.children frag); []
+    (* a template's: into its contents *)
+    replace_children t (Option.value n.content ~default:n) (Dom.children frag); []
   | "insertHtml", [ n; where; s ] ->
     (* insertAdjacentHTML *)
     let n = node t n in
@@ -293,24 +418,9 @@ let call t op (args : string list) : string list =
      | "afterend" -> Option.iter (fun p -> let next = n.next in List.iter (fun c -> Dom.insert_before p c next) nodes) n.parent
      | w -> fail "SyntaxError: '%s' is not a position" w);
     changed (); []
-  | "create", [ name ] -> h (Dom.element (String.lowercase_ascii name))
-  | "createText", [ s ] -> h (Dom.text s)
-  | "createComment", [ s ] -> h (Dom.comment s)
-  | "createFragment", [] -> h (Dom.fragment ())
   | "insert", [ p; c; before ] ->
-    let p = node t p and c = node t c in
     let before = if before = "" then None else Some (node t before) in
-    (* an ancestor cannot go inside its descendant *)
-    let rec inside (x : Dom.node) = x == c || (match x.parent with Some q -> inside q | None -> false) in
-    if inside p then fail "HierarchyRequestError: the new child contains the parent";
-    (match before with
-     | Some b when not (match b.parent with Some q -> q == p | None -> false) ->
-       fail "NotFoundError: the reference is not a child"
-     | _ -> ());
-    (* a fragment's children move, not the fragment *)
-    (match c.kind with
-     | Fragment -> List.iter (fun x -> Dom.insert_before p x before) (Dom.children c)
-     | _ -> Dom.insert_before p c before);
+    ignore (Nodes.pre_insert (node t c) (node t p) before);
     changed (); []
   | "remove", [ n ] -> Dom.remove (node t n); changed (); []
   | "value", [ n ] -> [ Forms.value (node t n) ]
@@ -319,13 +429,17 @@ let call t op (args : string list) : string list =
   | "setChecked", [ n; v ] ->
     let n = node t n in
     if v = "1" && Forms.kind n = Forms.Radio then (Forms.toggle n) else Forms.set_checked n (v = "1"); []
-  | "title", [] ->
-    (match Dom.find (fun n -> Dom.is_html n "title") t.doc with
+  | "title", [ d ] ->
+    (match Dom.find (fun n -> Dom.is_html n "title") (node t d) with
      | Some n -> [ String.trim (Text.collapse (Dom.text_content n)) ] | None -> [ "" ])
-  | "setTitle", [ s ] ->
-    (match Dom.find (fun n -> Dom.is_html n "title") t.doc with
-     | Some n -> replace_children t n [ Dom.text s ]
-     | None -> Option.iter (fun hd -> let ti = Dom.element "title" in Dom.append ti (Dom.text s); Dom.append hd ti) (head t));
+  | "setTitle", [ d; s ] ->
+    let d = node t d in
+    (match Dom.find (fun n -> Dom.is_html n "title") d with
+     | Some n -> replace_children t n [ Nodes.made d (Dom.text s) ]
+     | None ->
+       Option.iter (fun hd ->
+           let ti = Nodes.create_element d Dom.Html "title" in
+           Dom.append ti (Nodes.made d (Dom.text s)); Dom.append hd ti) (head_of d));
     []
   | "fetch", args -> t.fetch args
   | "box", [ n ] ->
@@ -351,6 +465,8 @@ let call t op (args : string list) : string list =
   | "workerEnd", [ id ] -> t.end_worker id; []
   | "portClaim", [ gid ] -> t.claim_port gid; []
   | "frameRealm", [ n ] -> t.frame_realm (node t n)
+  | "frameWindow", [ n ] -> t.frame_window (node t n)
+  | "node", [ n ] -> h (node t n)
   | "frameRealmCx", [ sid; id ] -> t.set_realm_cx sid id; []
   | "preludeSource", [] -> t.prelude ()
   | "elementAt", [ x; y ] ->
@@ -365,3 +481,8 @@ let call t op (args : string list) : string list =
   | "cookie", [] -> [ (fst t.cookies) () ]
   | "setCookie", [ c ] -> (snd t.cookies) c; []
   | op, args -> fail "no DOM operation %s/%d" op (List.length args)
+
+(* the DOM Standard's exceptions, as the script will throw them *)
+let call t op args =
+  try call_ t op args
+  with Nodes.Dom_error (name, m) -> failwith ("DOMException:" ^ name ^ ":" ^ m)

@@ -157,6 +157,7 @@ type session = {
   workers : (string, session option) Hashtbl.t;   (* its workers, by id (None: starting) *)
   origin : string;                                (* its document's (BroadcastChannel's reach) *)
   mutable owner : (session * string) option;     (* a worker's: its page's session, its id there *)
+  mutable realm_of : int;   (* a same-origin frame's: its parent's context, whose runtime it shares; else -1 *)
 }
 
 (* the shown page's tree: its scripts' timers (a thread of their own) and
@@ -500,7 +501,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
@@ -537,7 +538,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1 } in
         Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -569,7 +570,7 @@ and end_worker s id =
     | None -> ()
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
+let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
   let t0 = Unix.gettimeofday () in
@@ -586,7 +587,24 @@ let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
-      let cx = Js.create ~js ~dom:name () in
+      (* a same-origin frame (its parent's origin, an about:blank's or a
+         srcdoc's too): a realm in its parent's runtime, the HTML Standard's
+         similar-origin window agent, so that each reaches the other's
+         window; else a context of its own *)
+      let my_origin = match parent with
+        | Some ((ps : session), _) when url = "about:blank" || url = "about:srcdoc" -> ps.origin
+        | _ -> origin url in
+      let shared = match parent with
+        | Some ((ps : session), _) ->
+          (not ps.closed) && ps.cx.Js.id >= 0 && ps.origin = my_origin
+          && (String.starts_with ~prefix:"http://" my_origin || String.starts_with ~prefix:"https://" my_origin)
+        | None -> false in
+      let cx, realm_of, frame_h = match parent with
+        | Some (ps, el) when shared ->
+          (match Js.realm ps.cx with
+           | cx -> (cx, ps.cx.Js.id, Dom_api.handle ps.dom el)
+           | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
+        | _ -> (Js.create ~js ~dom:name (), -1, "") in
       (* while loading: a layout of its own (no picture sizes yet); the
          window gives it its own when the page is shown *)
       let layout () =
@@ -594,7 +612,7 @@ let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on
         (Layout.layout ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = origin url } in
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of } in
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;
@@ -611,7 +629,8 @@ let run ?(framed = false) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
-      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b)" (quote url) width height sid framed);
+      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b, %d, %s)" (quote url) width height sid framed
+                              realm_of (quote frame_h));
       (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then

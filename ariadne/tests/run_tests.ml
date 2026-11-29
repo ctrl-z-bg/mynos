@@ -156,14 +156,15 @@ let dom_api () =
   let t = Dom_api.create doc in
   let call op args = Dom_api.call t op args in
   let handles l = List.filteri (fun i _ -> i mod 3 = 0) l in
-  let a = call "byId" [ "a" ] in
+  let d = List.hd (call "document" []) in
+  let a = call "byId" [ d; "a" ] in
   check "dom api: a node, as handle, type, name" (List.length a = 3 && List.nth a 1 = "1" && List.nth a 2 = "DIV");
   let a = List.hd a in
   check "dom api: querySelectorAll" (List.length (handles (call "queryAll" [ a; "p" ])) = 2
-                                    && List.length (handles (call "byClass" [ List.hd (call "document" []); "x" ])) = 2);
+                                    && List.length (handles (call "byClass" [ d; "x" ])) = 2);
   call "setAttr" [ a; "title"; "t" ] |> ignore;
   check "dom api: attributes" (call "getAttr" [ a; "title" ] = [ "t" ] && call "getAttr" [ a; "nope" ] = []);
-  let li = List.hd (call "create" [ "li" ]) in
+  let li = List.hd (call "create" [ d; "li" ]) in
   ignore (call "setText" [ li; "new <one>" ]);
   ignore (call "insert" [ a; li; "" ]);
   check "dom api: innerHTML, as the page now is"
@@ -173,7 +174,36 @@ let dom_api () =
   check "dom api: a node into its own child is refused"
     (match call "insert" [ List.hd (call "children" [ a ]); a; "" ] with _ -> false | exception Failure _ -> true);
   check "dom api: a bad selector is an error"
-    (match call "query" [ a; "p[" ] with _ -> false | exception Failure m -> String.length m > 0)
+    (match call "query" [ a; "p[" ] with _ -> false | exception Failure m -> String.length m > 0);
+  (* the DOM Standard's core (Nodes) *)
+  let throws name f = match f () with _ -> false | exception Failure m -> m = "DOMException:" ^ name ^ ":" ^ (String.concat ":" (List.tl (List.tl (String.split_on_char ':' m)))) in
+  check "dom core: names validated (createElement, createElementNS)"
+    (throws "InvalidCharacterError" (fun () -> call "create" [ d; "1a" ])
+     && throws "NamespaceError" (fun () -> call "createNS" [ d; ""; "p:x" ])
+     && throws "NamespaceError" (fun () -> call "createNS" [ d; "urn:x"; "xmlns" ])
+     && List.nth (call "create" [ d; "A" ]) 2 = "A" && List.nth (call "create" [ d; "\xc3\xa9" ]) 1 = "1");
+  let x = List.hd (call "newDocument" [ "application/xml" ]) in
+  let e = List.hd (call "createNS" [ x; "urn:x"; "p:Foo" ]) in
+  check "dom core: an XML document's element: its case, namespace, prefix"
+    (call "elementNs" [ e ] = [ "1urn:x"; "p"; "Foo" ] && List.nth (call "create" [ x; "Bar" ]) 2 = "Bar"
+     && List.nth (call "create" [ x; "Bar" ]) 1 = "1n");
+  ignore (call "insert" [ x; e; "" ]);
+  check "dom core: a document has one element"
+    (throws "HierarchyRequestError" (fun () -> call "insert" [ x; List.hd (call "createNS" [ x; ""; "b" ]); "" ])
+     && throws "HierarchyRequestError" (fun () -> call "insert" [ x; List.hd (call "createText" [ x; "t" ]); "" ])
+     && throws "NotFoundError" (fun () -> call "removeChild" [ a; e ]));
+  check "dom core: namespaces looked up"
+    (call "lookupNs" [ e; "1p" ] = [ "urn:x" ] && call "lookupPrefix" [ e; "urn:x" ] = [ "p" ] && call "lookupNs" [ e; "0" ] = []);
+  ignore (call "setAttrNS" [ e; "urn:y"; "q:k"; "v" ]);
+  check "dom core: attributes by namespace"
+    (call "getAttrNS" [ e; "urn:y"; "k" ] = [ "v" ] && call "getAttr" [ e; "q:k" ] = [ "v" ]
+     && call "attrList" [ e ] = [ "urn:y"; "q"; "k"; "v" ]);
+  let c = List.hd (call "import" [ d; a; "1" ]) in
+  check "dom core: clone, equal, owner"
+    (call "isEqual" [ a; c ] = [ "1" ] && call "ownerDocument" [ c ] = call "document" [] && c <> a
+     && List.hd (call "ownerDocument" [ e ]) = x);
+  ignore (call "adopt" [ x; c ]);
+  check "dom core: adopted" (List.hd (call "ownerDocument" [ c ]) = x)
 
 (* cookies (RFC 6265) *)
 let cookies () =

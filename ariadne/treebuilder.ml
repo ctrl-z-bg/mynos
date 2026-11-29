@@ -238,12 +238,17 @@ let make_attrs ns attrs =
         { Dom.name; value; ans = foreign_attr name }
       | Dom.Mathml ->
         let name = if name = "definitionurl" then "definitionURL" else name in
-        { Dom.name; value; ans = foreign_attr name }) attrs
+        { Dom.name; value; ans = foreign_attr name }
+      | Dom.Other_ns _ | Dom.Null_ns -> { Dom.name; value; ans = No_ns }) attrs
 
 let create p ns name attrs =
   let e = Dom.element_with ns name (make_attrs ns attrs) in
-  if ns = Dom.Html && name = "template" then Dom.set_content e (Dom.fragment ());
-  ignore p;
+  if ns = Dom.Html && name = "template" then begin
+    (* its contents: in its document's inert one (the HTML Standard's) *)
+    let f = Dom.fragment () in
+    Dom.set_owner f (Some (Nodes.template_document p.doc));
+    Dom.set_content e f
+  end;
   e
 
 (* the appropriate place for inserting a node: a parent, and the node to

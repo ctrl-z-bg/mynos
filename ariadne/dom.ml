@@ -1,16 +1,16 @@
 (* The document's tree: see dom.mli. *)
 
-type ns = Html | Svg | Mathml
-type attr_ns = No_ns | Xlink | Xml | Xmlns
+type ns = Html | Svg | Mathml | Other_ns of string | Null_ns
+type attr_ns = No_ns | Xlink | Xml | Xmlns | Attr_ns of string
 type attr = { name : string; value : string; ans : attr_ns }
 type quirks = No_quirks | Quirks | Limited_quirks
 
 type kind =
-  | Document of { mutable quirks : quirks }
+  | Document of { mutable quirks : quirks; mutable ctype : string }
   | Fragment
   | Doctype of { name : string; public_id : string; system_id : string }
-  | Element of { name : string; ns : ns; mutable attrs : attr list }
-  | Text of { mutable data : string }
+  | Element of { name : string; ns : ns; prefix : string; mutable attrs : attr list }
+  | Text of { mutable data : string; cdata : bool }   (* cdata: a CDATA section (an XML document's) *)
   | Comment of { mutable data : string }
   | Pi of { target : string; mutable data : string }   (* a processing instruction *)
 
@@ -24,6 +24,8 @@ type node = {
   mutable next : node option;
   mutable content : node option;
   mutable cls : string list option;   (* the class attribute, split: a cache *)
+  mutable owner : node option;        (* its node document (a document's: None) *)
+  mutable host : node option;         (* a template's contents: the template *)
 }
 
 let next_id = ref 0
@@ -31,19 +33,69 @@ let next_id = ref 0
 let make kind =
   incr next_id;
   { id = !next_id; kind; parent = None; first_child = None; last_child = None;
-    prev = None; next = None; content = None; cls = None }
+    prev = None; next = None; content = None; cls = None; owner = None; host = None }
 
-let document () = make (Document { quirks = No_quirks })
+let document ?(ctype = "text/html") () = make (Document { quirks = No_quirks; ctype })
 let fragment () = make Fragment
-let element_with ns name attrs = make (Element { name; ns; attrs })
+let element_with ?(prefix = "") ns name attrs = make (Element { name; ns; prefix; attrs })
 let element ?(ns = Html) ?(attrs = []) name =
   element_with ns name (List.map (fun (name, value) -> { name; value; ans = No_ns }) attrs)
-let text data = make (Text { data })
+let text data = make (Text { data; cdata = false })
+let cdata data = make (Text { data; cdata = true })
 let comment data = make (Comment { data })
 let pi target data = make (Pi { target; data })
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
-let set_content t f = t.content <- Some f
+let set_content t f = t.content <- Some f; f.host <- Some t
+
+let html_ns = "http://www.w3.org/1999/xhtml"
+let svg_ns = "http://www.w3.org/2000/svg"
+let mathml_ns = "http://www.w3.org/1998/Math/MathML"
+let xlink_ns = "http://www.w3.org/1999/xlink"
+let xml_ns = "http://www.w3.org/XML/1998/namespace"
+let xmlns_ns = "http://www.w3.org/2000/xmlns/"
+
+let ns_uri = function
+  | Html -> Some html_ns | Svg -> Some svg_ns | Mathml -> Some mathml_ns
+  | Other_ns u -> Some u | Null_ns -> None
+let ns_of_uri = function
+  | None | Some "" -> Null_ns
+  | Some u when u = html_ns -> Html | Some u when u = svg_ns -> Svg | Some u when u = mathml_ns -> Mathml
+  | Some u -> Other_ns u
+let attr_ns_uri = function
+  | No_ns -> None | Xlink -> Some xlink_ns | Xml -> Some xml_ns | Xmlns -> Some xmlns_ns | Attr_ns u -> Some u
+let attr_ns_of_uri = function
+  | None | Some "" -> No_ns
+  | Some u when u = xlink_ns -> Xlink | Some u when u = xml_ns -> Xml | Some u when u = xmlns_ns -> Xmlns
+  | Some u -> Attr_ns u
+
+(* an attribute's local name and prefix: its qualified name split at its
+   first colon, when it is in a namespace (the HTML parser's attributes,
+   in none, keep a colon in their local name) *)
+let attr_local (a : attr) =
+  match a.ans, String.index_opt a.name ':' with
+  | No_ns, _ | _, None -> a.name
+  | _, Some i -> String.sub a.name (i + 1) (String.length a.name - i - 1)
+let attr_prefix (a : attr) =
+  match a.ans, String.index_opt a.name ':' with
+  | No_ns, _ | _, None -> None
+  | _, Some i -> Some (String.sub a.name 0 i)
+
+(* a node's node document: a document's is itself *)
+let node_document n = match n.kind with Document _ -> Some n | _ -> n.owner
+
+(* the DOM Standard's adopt, its last step: [n] and its descendants'
+   node document [d] *)
+let set_owner n d = match n.kind with Document _ -> () | _ -> n.owner <- d
+
+(* the DOM Standard's adopt, its last step: [root] and its descendants'
+   node document [d] (tail calls only, as walk below) *)
+let set_owner_tree root d =
+  let rec down n = set_owner n d; match n.first_child with Some c -> down c | None -> up n
+  and up n =
+    if n != root then
+      match n.next with Some s -> down s | None -> (match n.parent with Some p -> up p | None -> ()) in
+  down root
 
 let remove n =
   (match n.parent with
@@ -56,6 +108,10 @@ let remove n =
 let insert_before parent child reference =
   remove child;
   child.parent <- Some parent;
+  (* into the parent's document (the DOM's insert adopts it) *)
+  (let d = node_document parent in
+   let same = match child.owner, d with Some a, Some b -> a == b | None, None -> true | _ -> false in
+   if not same && Option.is_some d then set_owner_tree child d);
   match reference with
   | None ->
     child.prev <- parent.last_child;
@@ -71,6 +127,9 @@ let append parent child = insert_before parent child None
 
 let set_attrs n a = match n.kind with Element e -> e.attrs <- a; n.cls <- None | _ -> ()
 let set_quirks n q = match n.kind with Document d -> d.quirks <- q | _ -> ()
+let content_type n = match n.kind with Document d -> d.ctype | _ -> ""
+(* an HTML document (not an XML one) *)
+let is_html_document n = content_type n = "text/html"
 
 let name n = match n.kind with Element e -> e.name | _ -> ""
 let ns n = match n.kind with Element e -> Some e.ns | _ -> None
