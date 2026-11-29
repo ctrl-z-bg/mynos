@@ -2717,3 +2717,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   piece of Robotron's twin-stick controls (mynos-3rsx.6):
   tests/zeta/games/controls.zt. tests/zeta/run.sh: `ONLY=NAME` runs one
   game.
+- **2026-11-29** — Zeta: the `twinstick` controller (LIBRARY L15) with
+  `fire S every N dirs 8 [speed v] [from …] [sound S]`, `move stick`,
+  `aim stick`, `lock button` (Robotron's SPACE: it fires the way the
+  hero faces and keeps that way); `arena (x0, y0)..(x1, y1)` and
+  `arena.x0…`; `moves straight` and `bounds kill` for the shots. On all
+  machines, without a world: tests/zeta/games/twin.zt (msx1, msx2,
+  zx48; a frame with four shots 18.2 kT on the MSX1, 26.6 on the zx48),
+  now among the package's examples with controls.zt. Found while doing
+  it: the SPEC's 50 Hz rescaling (C13) is not built, though GUIDE.md
+  said so (corrected; mynos-85sq).

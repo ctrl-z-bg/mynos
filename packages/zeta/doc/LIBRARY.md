@@ -753,6 +753,23 @@ The fields of `ship` plus `aim_dir` (0..D−1) and `locked`; states `walk`,
 `stand` with `facing` in 8 directions (`facing K`: frame + K·direction);
 ~1 kT plus the shots (s).
 
+**Built** (2026-11-29, all machines): `actor A twinstick speed v` with
+the lines `fire S every N [dirs 8] [speed v] [from (dx, dy)] [sound S
+[priority p]]` (speed 4 by default), `move stick S` (`move`), `aim stick
+S` (`aim` when `controls:` declares it), `lock button B` (`fire`),
+`bounds clamp` (the default: the arena's, or the screen's 0..256 by
+0..192). Fields: `x`, `y`, `dx`, `dy`, `reload`, `aim_dir` (0 right, 2
+down, 4 left, 6 up), `locked`, `facing` (the same directions, from the
+last move while the lock is not held; 0 at the spawn), `safe`; states
+`stand`, `walk` (not yet `facing K`). Building blocks for an `update:`:
+`control()`, `walk_(mx, my)`, `aim_() -> u8` (the direction to shoot,
+255 none), `shoot_(d)`, `look_()`. `hurt` as the platformer's, the actor
+staying where it is. A shot every N frames while the aim is off centre
+or the lock held, when the pool has a free slot. Diagonals are not
+slowed. tests/zeta/games/twin.zt: a whole frame with the hero moving
+and four shots, 18.2 kT mean on the MSX1, 16.3 on the MSX2, 26.6 on the
+zx48 (the sprites in software).
+
 ## L16. `racer`
 
 The car stays at a fixed y of the screen and pushes the road.
@@ -1110,6 +1127,16 @@ per slot (a field, `grunt_delay`), where the table allows it.
 
 Cost: ~150 T (s).
 
+**Built** (2026-11-29): `arena (x0, y0)..(x1, y1)` at the game level
+only (not a scene's), whole numbers inside 0..256 by 0..192, with
+`arena.x0`, `arena.y0`, `arena.x1`, `arena.y1` (not `arena.center`);
+`bounds kill` on an actor without a controller (its `hitbox` against
+the arena, or the screen; a step past 0 or 255 wraps beyond the far
+side, so it dies there too), `bounds clamp` on a twinstick. Of the
+`moves`: `moves straight` (x += vx, y += vy, the spawn's values; no
+options yet), implied on an actor that a `fire … every` spawns and that
+has no `moves`.
+
 ### `scrolls with view [keep]`
 
 The actor has `wy: u16` (`wx` horizontally), its world row; `y`, the
@@ -1142,6 +1169,12 @@ single table). The actor fired takes `vx, vy: fix`, with `dirs D` also
 `dir: u8` (0..D−1, the frame of Robotron's shot) and, without `moves`,
 `moves straight` (D45). With a full pool the `fire` does nothing. The
 controllers' `fire … every N` clause is in §L11.
+
+**Built** (2026-11-29): the controllers' clause `fire A every N dirs 8`
+(§L11), on the `twinstick` only: the actor fired gets `vx`, `vy` (fix)
+and `dir` (u8) if it does not declare them; the speeds come from a table
+of 8 directions at v. Not built: the statement `fire A from … at B`,
+`dir S`, `dirs` other than 8, `Aim`.
 
 ### `emits`
 
@@ -1488,6 +1521,7 @@ adds to it, it says so here.
 | Art (§B1, §B2) | `tiles = txt` (a palette), `tiles = png [bg C]`, `sprite = txt / png` with `layers 2`, `mirror [width W]`, `count` | msxdsl's conversions, byte for byte |
 | Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
 | `when T: … else: …` | the declarations of the machine built (msx1) | |
+| `twinstick` (§L15), `arena`, `fire … every` | see their "Built" notes | Robotron's controls; `topdown`, `ship`, `racer` not yet |
 | Controls (SPEC §B4) | `controls:` with `stick` and `button` lines: `cursors`, `joy N [a \| b]`, `keys "UDLR"`, `key K`, `on M` | the game's own reading routine (Controls.asm); without the block, the runtime's defaults |
 
 Not built yet: the other controllers, `fire … every`, combat words

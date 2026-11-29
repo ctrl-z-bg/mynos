@@ -11,7 +11,8 @@ writing or changing a game; the rest is in this folder:
 - `../examples/*.zt`: games that build and pass their tests. When the SPEC
   and an example disagree, the example is right. `rooms.zt` (a world of
   rooms, a platformer hero, bats, a HUD, songs; for msx1, zx48, zx128) and
-  `castle.zt` (PNG art, a Tiled map) are whole games; `hello.zt`,
+  `castle.zt` (PNG art, a Tiled map) are whole games; `twin.zt` (a
+  twinstick hero, `controls:`, an arena), `hello.zt`,
   `counter.zt`, `pool.zt`, `scenes.zt`, `scripts.zt`, `tables.zt` show one
   thing each.
 
@@ -79,6 +80,11 @@ controls:
     button lock = key space, joy 1 a          # held lock, pressed lock
 ```
 
+- Twin-stick shooters (LIBRARY L15, "Built"): `arena (8, 16)..(248, 184)`,
+  `actor Hero twinstick speed 1.5 sprite hero_s:` with the line
+  `fire Shot every 6 dirs 8 speed 4 from (6, 6)`, and
+  `actor Shot max 4 sprite shot_s hitbox (0, 0, 4, 4):` with `bounds kill`:
+  see `twin.zt`.
 - The vocabulary (`world ... = rooms "f.txt"`, `actor Hero platformer ...`,
   `rules:`, `hud top:`, `moves wave ...`, `harms Hero`, `sfx`, `song = mml`)
   does most of the work: see `rooms.zt`, then LIBRARY.
@@ -106,8 +112,9 @@ says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
 `when zx:` in a game also for the MSX; on the MSX, `vdp.write(a, v)`,
 `vdp.read(a)`, `vdp.fill`, `vdp.copy(T, a)`, `vdp.blit(T, a, w, h)`,
 `vdp.reg(n, v)`, `vdp.show()`, `vdp.hide()`, and on the MSX2
-`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). Time constants of the vocabulary are rescaled to 50 Hz; numbers
-in code written by hand are not (use `hz`).
+`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). The SPEC's rescaling to
+50 Hz (C13) is not built: speeds and times are per frame on every
+machine, so on the ZX a game runs at 5/6 of the MSX's pace.
 
 ## Build, test, look
 

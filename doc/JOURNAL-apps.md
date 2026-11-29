@@ -1220,3 +1220,25 @@ keys are 5 6 7 8), and `joy 2` is the Sinclair joystick, read as the keys
 **Lesson.** A source names hardware that differs by machine: test a
 `controls:` block on each machine, since one with no overlap on the MSX
 can have one on the ZX.
+
+## 2026-11-29 — The guide said the ZX's speeds were rescaled; nothing does it
+
+**Symptom.** Writing `twinstick`, I looked for how the platformer turns
+its speeds (written at 60 Hz) into the ZX's 50 Hz frames, as GUIDE.md
+says ("Time constants of the vocabulary are rescaled to 50 Hz … use
+`hz`").
+
+**Diagnosis.** Nothing in lib.ml, check.ml or gen.ml rescales a speed or
+a time, and there is no `hz` constant: The Rooms and Castle on the ZX
+run per frame, at 5/6 of the MSX's pace. The sentence came from SPEC C13
+and LIBRARY D58, which describe the design, not the compiler.
+
+**Cause.** The guide for the agent was written from the SPEC's text
+without checking each claim against the code.
+
+**Fix.** GUIDE.md now says the rescaling is not built; mynos-85sq holds
+the work (it changes the existing games on the ZX: the owner decides).
+
+**Lesson.** A guide that tells an agent what exists must be checked
+against the code, claim by claim: the SPEC is a design, and the
+"Built" notes are the list of what is real.

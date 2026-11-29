@@ -823,6 +823,8 @@ let rec elab sc want (e : Syntax.expr) : ex =
       vdp_call sc line m args
     | Field ({ e = Name "vdp"; _ }, m) when not (List.mem_assoc "vdp" sc.vars) ->
       vdp_call sc line m []
+    | Field ({ e = Name "arena"; _ }, f) when not (List.mem_assoc "arena" sc.vars) && Hashtbl.mem globals ("__arena_" ^ f) ->
+      elab sc want { e with e = Name ("__arena_" ^ f) }
     | Call ({ e = Field ({ e = Name "ula"; _ }, m); _ }, args) when not (List.mem_assoc "ula" sc.vars) ->
       ula_call sc line m args
     | Field ({ e = Name "ula"; _ }, m) when not (List.mem_assoc "ula" sc.vars) ->

@@ -783,10 +783,10 @@ let params st =
 let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
-let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire" ]
+let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick" ]
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -1179,6 +1179,7 @@ let rec decl ?(at = 0) src =
       mk (When (ts, yes, no_))
     | TName "music" :: rest -> mk (Block ("music", rest, []))
     | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
+    | TName "arena" :: rest -> mk (Block ("arena", rest, []))
     | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;
