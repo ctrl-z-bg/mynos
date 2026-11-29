@@ -3848,3 +3848,29 @@ disk.
 the system more than it uses, and the questions nobody answers come back
 as ENOSYS, which the program reads as a "no". Every call a port needs is
 worth a look down the list of what libmynos replaces.
+
+---
+
+## 2026-11-29 — mkdir /disk: EBUSY, and ScummVM's settings kept nowhere
+
+**Symptom.** ScummVM ran on MyNOS (mynos-n34g.3) but said "Default
+configuration file missing, creating a new one" at every start, and its
+`scummvm.ini` was nowhere on the disk.
+
+**Diagnosis.** It finds its folder with Posix::assureDirectoryExists,
+which makes `$HOME/.config/scummvm` one folder at a time: mkdir("/disk"),
+mkdir("/disk/.config"), ..., going on when a mkdir fails with EEXIST.
+The first one failed with EBUSY: libmynos sends a path to the service
+that holds it, and /disk is fatfs's root, which has no name to make, so
+libmynos answered EBUSY (and EROFS for anything on the RAM disk). ScummVM
+gave up and used `scummvm.ini` in the current directory, /, which is
+read only.
+
+**Fix.** mkdir asks stat first: what exists is EEXIST, before any other
+error, as Linux does (a mount point, or a name on a read-only
+filesystem, are EEXIST there too). `tests/stdio` checks /disk, /tmp and
+/, a file of the RAM disk, a new name on it (EROFS), a folder made on
+/disk twice.
+
+**Lesson.** The order of errors is part of the interface: "it exists"
+comes before "you may not". `mkdir -p` everywhere relies on it.

@@ -2041,3 +2041,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   kernel lacks, ENOSYS, and a program that asks before opening (ScummVM's
   files, mynos-n34g) took every file for unreadable. mynos-n34g.1;
   `tests/stdio` checks it.
+- **2026-11-29** — libmynos: mkdir of what exists is EEXIST, before
+  anything else, as on Linux (a service's root, /disk, gave EBUSY; a
+  file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
+  folder at a time, stopped at /disk and kept its settings nowhere
+  (mynos-n34g.3). `tests/stdio` checks it.
