@@ -1,0 +1,62 @@
+# world.zt: a world of two rooms (LIBRARY §L1): tiles from text with a
+# palette, the legend's flags, pickups (score, a counter), a hazard, the
+# spawns of a room; the hero walks right across the edge into the next room.
+# frames: 400
+# expect log: room 2 score 50 coins 5 bats 1
+# expect log: ouch
+# expect screen: SCORE
+
+game "World" for msx1
+
+tiles wt = txt "world_tiles.txt" names "empty brick blank coin spikes" \
+    palette {'.': black, 'R': dark_red, 'O': light_yellow, 'G': gray}
+
+var score: u16 = 0
+var coins: u8 = 0
+
+world level = rooms "world_rooms.txt" tiles wt top 2:
+    '.': empty
+    '#': brick solid
+    'o': coin pickup score 10, coins + 1
+    '^': spikes hazard
+    'b': spawn Bat
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+
+actor Hero hitbox (0, 0, 8, 8) sprite dot:
+    x: ufix
+    vx: fix = 2.0
+    update:
+        x += vx
+        draw
+    hurt:
+        log "ouch"
+        kill
+
+actor Bat max 2 hitbox (0, 0, 8, 8) sprite dot:
+    update:
+        draw
+
+scene Play:
+    var t: u16
+    var room: u8
+    enter:
+        text 0, 0, "SCORE"
+        level.start
+    update:
+        t += 1
+        if t == 200:
+            room = 1
+            if level.flags_at(hero.x, hero.y) == 0: room = 2
+            let n: u8 = 0
+            for b in Bat: n += 1
+            log "room {} score {} coins {} bats {}", room, score, coins, n

@@ -47,7 +47,7 @@ for g in ../games/*.zt; do
   frames=$(sed -n "s/^# frames: //p" "$g"); frames=${frames:-200}
   cost=$(sed -n "s/^# cost: //p" "$g")
   keys=$(sed -n "s/^# keys: //p" "$g")
-  KEYS="$keys" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$n.out"
+  KEYS="$keys" PNG="$n.png" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$n.out"
   grep "^cost:" "$n.out" | sed "s/^/     $n /"
   ok=1
   if grep -q "^vram too fast" "$n.out" && ! grep -q "^# expect vram too fast" "$g"; then

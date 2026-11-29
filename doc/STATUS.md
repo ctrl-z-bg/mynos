@@ -2459,3 +2459,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sooner than 29 T after the last (18 on the V9938), the MSX's M1 wait
   states counted; tests/zeta fails a game that does it (vram_fast.zt does
   it on purpose and is caught).
+- **2026-11-29** — Zeta, phase 3 (mynos-3rsx.4) begun: scenes and screens
+  (run, go, new game, on fire, after N, blink, keep), a world of rooms
+  from text (tiles with a palette, the legend's flags, pickups
+  remembered, hazards, the spawns of each room, the hero across the
+  edges). tests/zeta presses keys at given frames (`# keys:`) and saves
+  each game's last picture (_t/NAME.png).

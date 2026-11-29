@@ -635,3 +635,32 @@ push/pop is marked `;@safe` for the check.
 **Lesson.** A median is not robust to a step every few frames; measure
 the comparison program in the same harness, not against a figure from
 elsewhere.
+
+## 2026-11-29 — Zeta, phase 3: scenes and a world of rooms
+
+**Goal.** mynos-3rsx.4: the engine The Rooms needs, written so that a game
+says what it is and not how: `screen Title: … on fire: go Play`,
+`world level = rooms "rooms.txt" tiles t top 1:` with a legend.
+
+**Design.** Everything the engine adds is generated as the compiler's
+own IR, not as hand-written assembly: a scene's enter and update, the
+dispatchers `zt_enter`/`zt_update` (an if-chain on the scene's number),
+the world's `show`, `start` and `step`. They go through the same
+generator, register allocation and frame overlay as the game's own code,
+and the recursion check sees them. Only the inner loops are runtime
+routines (zeta.asm: `zw_flags_at`, `zw_span_v/h`, `zw_load`, `zw_show`,
+`zw_set_cell`), called through a new IR node `Rt` with the arguments in
+registers. A scene's enter runs in a frame of its own (`go` sets the next
+scene; the main loop switches at the top of a frame), so the old scene's
+update never runs on the new scene's state. `go` empties every pool; a
+world's room change empties all but the hero's.
+
+**Finding.** The world was first stepped only in scenes that named it
+(`scene Play world level`), but the target program (rooms.zt) only says
+`enter: level.start`. The step now belongs to the scene that started the
+world (`zw_scene`), which needs no option and stops by itself when the
+game goes to another scene.
+
+**Lesson.** A test that only checks logs can pass on a wrong picture:
+the harness now saves the last frame as PNG, and the first look at it is
+part of writing a test.

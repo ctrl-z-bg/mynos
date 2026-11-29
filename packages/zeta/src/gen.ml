@@ -174,6 +174,7 @@ let rec has_call e =
   | Callp _ -> true
   | K _ | KStr _ | V _ | Ticks -> false
   | Rand _ -> false                   (* a runtime routine: no procedure's frame *)
+  | Rt (_, args) -> List.exists (fun (_, a) -> has_call a) args
   | Ix (_, i) -> has_call i
   | B (_, a, b) | Cmp (_, a, b) | Log (_, a, b) -> has_call a || has_call b
   | U (_, a) | Not a | Cast a -> has_call a
@@ -205,6 +206,7 @@ and gen8 e =
     label f; emit "xor a";
     label d
   | Callp (p, args) -> call p args
+  | Rt (r, args) -> rt_call r args
   | Ifx (c, a, b) ->
     let f = fresh () and d = fresh () in
     jf c f; gen8 a; jp_ "" d; label f; gen8 b; label d
@@ -232,10 +234,42 @@ and gen16 e =
   | U ("-", a) -> gen16 a; neg16 ()
   | U (_, a) -> gen16 a; emit "ld a,l"; emit "cpl"; emit "ld l,a"; emit "ld a,h"; emit "cpl"; emit "ld h,a"
   | Callp (p, args) -> call p args
+  | Rt (r, args) -> rt_call r args
   | Ifx (c, a, b) ->
     let f = fresh () and d = fresh () in
     jf c f; gen16 a; jp_ "" d; label f; gen16 b; label d
   | Cmp _ | Log _ | Not _ | Rand _ -> fail "a 16-bit value expected"
+
+(* a runtime routine, its arguments in registers: the hard ones on the
+   stack first, then the constants and variables (they touch A, or HL) *)
+and rt_call r args =
+  use r;
+  let trivial (_, a) = match a.k with K _ | V _ -> true | _ -> false in
+  let hard, easy = List.partition (fun x -> not (trivial x)) args in
+  let to_reg (reg, a) =
+    if reg = "hl" then gen16 a
+    else (gen8 a; if reg <> "a" then emit "ld %s,a" reg) in
+  (match hard with
+   | [ x ] -> to_reg x
+   | _ ->
+     (* "a" pushed first, popped last *)
+     let hard = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (r1 <> "a") (r2 <> "a")) hard in
+     List.iter (fun (reg, a) -> if reg = "hl" then (gen16 a; emit "push hl") else (gen8 a; emit "push af")) hard;
+     List.iter (fun (reg, _) ->
+         if reg = "hl" then emit "pop hl" else (emit "pop af"; if reg <> "a" then emit "ld %s,a" reg)) (List.rev hard));
+  (* easy: the others first, A's last; they must not clobber the hard ones *)
+  let hard_a = List.mem_assoc "a" hard in
+  let easy = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (r1 = "a") (r2 = "a")) easy in
+  List.iter (fun (reg, a) ->
+      match reg, a.k with
+      | "hl", _ -> gen16 a
+      | "a", _ -> gen8 a
+      | _, K n -> emit "ld %s,%d" reg (n land 0xFF)
+      | _ ->
+        if hard_a then emit "push af";
+        gen8 a; emit "ld %s,a" reg;
+        if hard_a then emit "pop af") easy;
+  emit "call %s" r
 
 and neg16 () = emit "xor a"; emit "sub l"; emit "ld l,a"; emit "sbc a,a"; emit "sub h"; emit "ld h,a"
 
@@ -977,6 +1011,7 @@ let build (g : game) =
       end) r.ram) routines;
   let equs = Buffer.create 1024 in
   Hashtbl.iter (fun l a -> Printf.bprintf equs "%s equ 0x%04X\n" l a) columns;
+  List.iter (fun (l, v) -> Printf.bprintf equs "%s equ %d\n" l v) g.equates;
   let ram_base = columns_end in
   let addr = ref ram_base in
   let init_bytes = ref [] in
@@ -1067,6 +1102,7 @@ let build (g : game) =
             rows rest in
         rows vals
       | _ -> ()) g.tables;
+  if g.extra_rom <> "" then pr "; ---- the world\n%s" g.extra_rom;
   pr "; ---- runtime\n";
   List.iter (fun r -> pr ";@@ %s\n%s\n" r.rname r.text) routines;
   if init_bytes <> [] then begin

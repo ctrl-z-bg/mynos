@@ -184,6 +184,7 @@ and edesc =
   | Comp of expr * string * expr           (* [e for x in range] *)
   | Range of expr * expr * bool            (* a..b, a..=b *)
   | Spawn of string * arg list             (* spawn Rock(x = 1) *)
+  | Dict of (expr * expr) list             (* {'R': dark_red, ...}: build time *)
   | Probe of string * string               (* hits Rock, hit Rock, held fire, pressed fire *)
 and arg = Pos of expr | Named of string * expr
 
@@ -225,6 +226,14 @@ and ddesc =
   | Sprite of string * (string * expr option) list * sprite_src
   | Actor of actor
   | Scene of scene
+  | Tiles of string * string * string * (string * expr option) list   (* name, kind (txt), file, options *)
+  | World of world
+and world = {
+  wname : string;
+  wfile : string;
+  wopts : (string * expr option) list;  (* tiles T, top N *)
+  legend : (int * tok list * int) list; (* the character, the rest of its line, its line *)
+}
 and scene = {
   scname : string;
   screen_ : bool;                       (* a screen: text, waits, keys *)
@@ -383,6 +392,17 @@ and atom st =
         | t -> err st.no ", or ) expected, not %s" (show t) in
       mk st (List (go [ e ]))
     end else (expect st ")"; e)
+  | TOp "{" ->
+    let rec go acc =
+      if is_op st "}" then (advance st; List.rev acc)
+      else begin
+        let k = expr st in
+        expect st ":";
+        let v = expr st in
+        if is_op st "," then advance st;
+        go ((k, v) :: acc)
+      end in
+    mk st (Dict (go []))
   | TOp "[" ->
     if is_op st "]" then (advance st; mk st (List []))
     else begin
@@ -907,6 +927,51 @@ let decl src =
         | Some t -> err no "%s is not expected here" (show t) in
       let keep, sopts = options false [] in
       mk (Scene (scene_body src l n (kind = "screen") keep sopts))
+    | TName "tiles" :: _ ->
+      advance st;
+      let n = name st in
+      expect st "=";
+      let kind = name st in
+      let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
+      let rec options acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      mk (Tiles (n, kind, path, options []))
+    | TName "world" :: _ ->
+      let h, rest = header src l toks in
+      if rest <> [] then err no "a world's legend goes on the lines below";
+      let st = { toks = List.tl h; no } in
+      let n = name st in
+      expect st "=";
+      expect_name st "rooms";
+      let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
+      let rec options acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      let wopts = options [] in
+      (* the legend: 'c': what it is *)
+      skip_blank src;
+      let legend = ref [] in
+      (match cur src with
+       | Some l2 when l2.indent > l.indent ->
+         let bi = l2.indent in
+         let rec go () =
+           skip_blank src;
+           match cur src with
+           | Some m when m.indent = bi ->
+             src.i <- src.i + 1;
+             (match tokenize m.no m.text with
+              | TInt c :: TOp ":" :: rest -> legend := (c, rest, m.no) :: !legend
+              | _ -> err m.no "a legend line: 'c': tile [flags] [action]");
+             go ()
+           | _ -> () in
+         go ()
+       | _ -> err no "a world needs its legend");
+      mk (World { wname = n; wfile = path; wopts; legend = List.rev !legend })
     | TName "main" :: _ ->
       let h, b = body () in
       if List.length h <> 1 then err no "main: takes nothing before its ':'";

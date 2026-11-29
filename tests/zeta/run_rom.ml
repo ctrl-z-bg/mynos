@@ -23,6 +23,14 @@ let () =
     ignore (Msx.run_fast m);
     Buffer.add_string dbg (Msx.debug_output m)
   done;
+  (* PNG=file: the last frame's picture *)
+  (match Sys.getenv_opt "PNG" with
+   | Some f when f <> "" ->
+     let px = Msx.screen m in
+     let width = if Array.length px = 576 * 228 then 576 else 288 in
+     Out_channel.with_open_bin f (fun oc ->
+         output_string oc (Png.to_string ~width ~height:(Array.length px / width) px))
+   | _ -> ());
   (match Msx.screen_text m with
    | s -> String.split_on_char '\n' s |> List.iter (fun l -> if String.trim l <> "" then print_endline ("screen: " ^ String.trim l))
    | exception Failure _ ->
