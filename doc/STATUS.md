@@ -2440,6 +2440,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   x86-64, KVM: round trip 7.32 to 3.07 µs (3.02 on one processor), bench
   system 623 to 808; `/tmp` and a program's start part of the way
   (mynos-23lz).
+- **2026-11-29** — bench on the owner's Pi 400 (1.8 GHz, four
+  processors, Wi-Fi), 15742fe's kernel: 204 (cpu 148, system 251, net
+  227): OCaml's bytecode about 7 times slower than under KVM on the
+  reference PC, the system about 4; a system call 0.53 µs, an IPC round
+  trip 14.5 µs, a thread switch 5.8 µs (mynos-23lz), the SD card written
+  at 1.34 MB/s, read at 57; the gateway's ping over Wi-Fi 6.1 ms. Three
+  times the run of 2026-11-27, at 600 MHz then.
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing
