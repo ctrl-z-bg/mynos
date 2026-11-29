@@ -24,9 +24,11 @@ if [ -n "${DOSDIR:-}" ]; then
     cp -r "$DOSDIR"/. $w/dos/
 else
     # HELLO.COM: a line through DOS (int 21h, 09h); MODE13.COM: 320x200 in
-    # 256 colours (int 10h), stripes, a key (int 16h), text mode again
+    # 256 colours (int 10h), stripes, a key (int 16h), text mode again;
     printf '\264\011\272\010\001\315\041\303Hello from DOS on MyNOS\r\n$' > $w/dos/HELLO.COM
     printf '\270\023\000\315\020\270\000\240\216\300\061\377\271\000\372\211\370\252\342\373\264\000\315\026\270\003\000\315\020\303' > $w/dos/MODE13.COM
+    # BEEP.COM: 440 Hz on the PC speaker for a second (the BIOS's ticks)
+    printf '\260\266\346\103\270\230\012\346\102\210\340\346\102\344\141\014\003\346\141\270\100\000\216\300\046\213\036\154\000\203\303\022\046\071\036\154\000\162\371\344\141\044\374\346\141\303' > $w/dos/BEEP.COM
 fi
 tools/in-container.sh dev sh -c "make -s -C system DISK=../$w/disk.img ../$w/disk.img && mmd -i $w/disk.img ::/dosbox ::/.dosbox && mcopy -i $w/disk.img $s/dosbox.elf ::/dosbox/dosbox && mcopy -i $w/disk.img ports/dosbox/files/dosbox.conf ::/.dosbox/dosbox-0.74-3.conf && mmd -i $w/disk.img ::/dos && mcopy -s -i $w/disk.img $w/dos/* ::/dos/"
 cd $tree
