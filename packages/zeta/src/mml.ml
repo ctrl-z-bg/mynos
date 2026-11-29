@@ -1,0 +1,330 @@
+(* MML (MSX BASIC's PLAY dialect) to the per-channel event streams that
+   runtime/music.asm plays: msxdsl's mml.py (compile_song), byte for byte.
+
+   A-G [#|+|-] [len] [.]  note;  R [len] [.]  rest;  N n  note number;
+   O n  < >  octave;  L n [.]  default length;  T n  tempo;  V n  volume;
+   &  tie;  [ ... ] n  repeat (the outermost a loop in the stream).
+   24 ticks a quarter note; lengths that are not whole ticks are rounded on
+   a running total (Python's round: half to even).
+
+   Stream: 0x00-0x0F p  note (period high, then low); 0x80-0x8F volume;
+   0x90 rest; 0x91 hold; 0x92 d length; 0x93 n repeat; 0x94 repeat end;
+   0x95 loop; 0x96 stop; 0x97 t tempo; 0x98 release. The image: three
+   little-endian offsets, then the streams. *)
+
+exception Error of string
+
+let err fmt = Printf.ksprintf (fun m -> raise (Error m)) fmt
+
+let tpq = 24
+(* the AY's clock, twice (the MSX's: 3,579,545 / 2; a Spectrum 128K's
+   3,546,900 / 2), and the CPU's for the beeper: the machine built's *)
+let psg_clock = ref 3579545.
+let cpu_clock = ref 3_500_000
+
+let op_vol = 0x80 and op_rest = 0x90 and op_hold = 0x91 and op_len = 0x92 and op_rep = 0x93
+and op_endrep = 0x94 and op_loop = 0x95 and op_stop = 0x96 and op_tempo = 0x97 and op_release = 0x98
+let release_min = 6
+
+(* exact fractions *)
+let rec gcd a b = if b = 0 then abs a else gcd b (a mod b)
+let q n d = let g = gcd n d in let g = if g = 0 then 1 else g in
+  if d < 0 then (- n / g, - d / g) else (n / g, d / g)
+let qadd (a, b) (c, d) = q (a * d + c * b) (b * d)
+let qdiv2 (a, b) = q a (b * 2)
+let qmul_int (a, b) k = q (a * k) b
+
+(* Python's round of a Fraction: to the nearest, half to even *)
+let qround (n, d) =
+  let fl = if n >= 0 then n / d else - ((- n + d - 1) / d) in
+  let r2 = 2 * (n - fl * d) in
+  if r2 < d then fl else if r2 > d then fl + 1 else if fl land 1 = 0 then fl else fl + 1
+
+(* Python's round of a float: half to even too *)
+let fround x =
+  let fl = Float.floor x in
+  let diff = x -. fl in
+  if diff < 0.5 then int_of_float fl
+  else if diff > 0.5 then int_of_float fl + 1
+  else let f = int_of_float fl in if f land 1 = 0 then f else f + 1
+
+let period_of pitch =
+  let f = 440.0 *. (2.0 ** (float_of_int (pitch - 57) /. 12.0)) in
+  max 1 (min 4095 (fround (!psg_clock /. 32. /. f)))
+
+(* an AY period of the MSX (SPEC §B3) for the machine built: the same pitch *)
+let rescale p = if !psg_clock = 3579545. then p else max 1 (min 4095 (fround (float_of_int p *. !psg_clock /. 3579545.)))
+
+(* ---------------------------------------------------------------- parser *)
+
+type item =
+  | Note of int option * int option * int * bool ref        (* semitone, length, dots, tie *)
+  | Nabs of int * int * bool ref                            (* N n, dots, tie *)
+  | Oct of int | Down | Up
+  | Len of int * int
+  | Tempo of int
+  | Vol of int
+  | Rep of item list * int
+
+let semi = function 'C' -> Some 0 | 'D' -> Some 2 | 'E' -> Some 4 | 'F' -> Some 5
+                  | 'G' -> Some 7 | 'A' -> Some 9 | 'B' -> Some 11 | _ -> None
+
+let parse ch text =
+  let s = String.uppercase_ascii text |> String.to_seq
+          |> Seq.filter (fun c -> not (List.mem c [ ' '; '\t'; '\n'; '\r'; '\011'; '\012' ])) |> String.of_seq in
+  let n = String.length s in
+  let i = ref 0 in
+  let fail msg =
+    let a = max 0 (!i - 8) in
+    let ctx = String.sub s a (min (n - a) (!i + 8 - a)) in
+    err "MML channel %c: %s at position %d (...%s...)" ch msg !i ctx in
+  let peek () = if !i < n then s.[!i] else '\000' in
+  let num lo hi what =
+    let j = !i in
+    while !i < n && s.[!i] >= '0' && s.[!i] <= '9' do incr i done;
+    if j = !i then None
+    else begin
+      let v = int_of_string (String.sub s j (!i - j)) in
+      if v < lo || v > hi then (i := j; fail (Printf.sprintf "%s %d out of range %d..%d" what v lo hi));
+      Some v
+    end in
+  let dots () = let k = ref 0 in while peek () = '.' do incr i; incr k done; !k in
+  let rec items depth =
+    let out = ref [] in
+    let fin = ref false in
+    while not !fin && !i < n do
+      let c = s.[!i] in
+      incr i;
+      (match semi c with
+       | Some st ->
+         let acc = ref 0 in
+         while peek () = '#' || peek () = '+' || peek () = '-' do
+           acc := !acc + (if peek () = '-' then -1 else 1); incr i done;
+         let ln = num 1 64 "length" in
+         let d = dots () in
+         out := Note (Some (st + !acc), ln, d, ref false) :: !out
+       | None ->
+         match c with
+         | 'R' -> let ln = num 1 64 "length" in out := Note (None, ln, dots (), ref false) :: !out
+         | 'N' ->
+           (match num 0 96 "note number" with
+            | None -> fail "N needs a number"
+            | Some k -> out := Nabs (k, dots (), ref false) :: !out)
+         | 'O' -> (match num 1 8 "octave" with None -> fail "O needs a number" | Some k -> out := Oct k :: !out)
+         | '<' -> out := Down :: !out
+         | '>' -> out := Up :: !out
+         | 'L' -> (match num 1 64 "length" with None -> fail "L needs a number" | Some k -> out := Len (k, dots ()) :: !out)
+         | 'T' -> (match num 32 255 "tempo" with None -> fail "T needs a number" | Some k -> out := Tempo k :: !out)
+         | 'V' -> (match num 0 15 "volume" with None -> fail "V needs a number" | Some k -> out := Vol k :: !out)
+         | '&' ->
+           (match !out with
+            | (Note (_, _, _, t) | Nabs (_, _, t)) :: _ -> t := true
+            | _ -> fail "`&` must follow a note")
+         | '[' ->
+           let body = items (depth + 1) in
+           if !i > n || s.[!i - 1] <> ']' then fail "missing `]`";
+           let k = num 1 255 "repeat count" in
+           out := Rep (body, Option.value k ~default:2) :: !out
+         | ']' -> if depth = 0 then fail "`]` without `[`"; fin := true
+         | c -> decr i; fail (Printf.sprintf "unknown MML command `%c`" c))
+    done;
+    if not !fin && depth > 0 then fail "missing `]`";
+    List.rev !out in
+  items 0
+
+(* ---------------------------------------------------------------- compiler *)
+
+type chan = {
+  ch : char;
+  mutable octave : int;
+  mutable deflen : int * int;
+  out : int Dynarray.t;
+  mutable cur_len : int option;
+  mutable t : int * int;
+  mutable tick : int;
+  mutable pending : (int option * int * bool) option;
+}
+
+let dur c ln dots =
+  let ln, dots = match ln with Some l -> l, dots | None -> let l, d0 = c.deflen in l, (if dots <> 0 then dots else d0) in
+  let qq = q (4 * tpq) ln in
+  let add = ref qq and f = ref qq in
+  for _ = 1 to dots do f := qdiv2 !f; add := qadd !add !f done;
+  !add
+
+let advance c d =
+  c.t <- qadd c.t d;
+  let e = qround c.t in
+  let k = e - c.tick in
+  c.tick <- e; k
+
+let push c l = List.iter (Dynarray.add_last c.out) l
+
+let setlen c k = if c.cur_len <> Some k then (push c [ op_len; k ]; c.cur_len <- Some k)
+
+let flush c =
+  match c.pending with
+  | None -> ()
+  | Some (pitch, ticks, tie) ->
+    c.pending <- None;
+    if ticks > 0 then
+      match pitch with
+      | None ->
+        let t = ref ticks in
+        while !t > 0 do let k = min !t 255 in t := !t - k; setlen c k; push c [ op_rest ] done
+      | Some p ->
+        let per = period_of p in
+        if not tie && release_min <= ticks && ticks <= 256 then begin
+          setlen c (ticks - 1); push c [ per lsr 8; per land 0xFF; op_release ]
+        end else begin
+          let t = ref ticks and first = ref true in
+          while !t > 0 do
+            let k = min !t 255 in
+            t := !t - k; setlen c k;
+            if !first then push c [ per lsr 8; per land 0xFF ] else push c [ op_hold ];
+            first := false
+          done
+        end
+
+let note c pitch d tie =
+  let ticks = advance c d in
+  match c.pending with
+  | Some (pp, pt, true) when pp = pitch && pitch <> None -> c.pending <- Some (pp, pt + ticks, tie)
+  | _ -> flush c; c.pending <- Some (pitch, ticks, tie)
+
+let emit c l = flush c; push c l
+
+let loopable c body =
+  let oct_ = ref c.octave and dl = ref c.deflen and ok = ref true in
+  let rec walk l = List.iter (function
+      | (Note _ | Nabs _) as it ->
+        let ln, dots = match it with Note (_, ln, d, _) -> ln, d | Nabs (_, d, _) -> None, d | _ -> assert false in
+        let ln, dots = match ln with Some l -> l, dots | None -> let l, d0 = !dl in l, (if dots <> 0 then dots else d0) in
+        let qq = q (4 * tpq) ln in
+        let f = ref qq and add = ref qq in
+        for _ = 1 to dots do f := qdiv2 !f; add := qadd !add !f done;
+        if snd !add <> 1 then ok := false
+      | Oct k -> oct_ := k
+      | Down -> decr oct_
+      | Up -> incr oct_
+      | Len (k, d) -> dl := (k, d)
+      | Rep (b, k) -> for _ = 1 to k do walk b done
+      | Tempo _ | Vol _ -> ()) l in
+  walk body;
+  !ok && !oct_ = c.octave && !dl = c.deflen && snd c.t = 1
+
+let rec run c ?(top = true) items =
+  List.iter (fun it ->
+      match it with
+      | Note _ | Nabs _ ->
+        let pitch, ln, dots, tie = match it with
+          | Nabs (k, d, t) -> (if k = 0 then None else Some ((k - 1) / 12 * 12 + 12 + (k - 1) mod 12)), None, d, t
+          | Note (st, ln, d, t) -> Option.map (fun s -> c.octave * 12 + s) st, ln, d, t
+          | _ -> assert false in
+        (match pitch with Some p when p < 11 || p > 108 -> err "MML channel %c: note out of range" c.ch | _ -> ());
+        note c pitch (dur c ln dots) !tie
+      | Oct k -> c.octave <- k
+      | Down -> if c.octave = 1 then err "MML channel %c: `<` below octave 1" c.ch; c.octave <- c.octave - 1
+      | Up -> if c.octave = 8 then err "MML channel %c: `>` above octave 8" c.ch; c.octave <- c.octave + 1
+      | Len (k, d) -> c.deflen <- (k, d)
+      | Tempo k -> emit c [ op_tempo; k ]
+      | Vol k -> emit c [ op_vol lor k ]
+      | Rep (body, k) ->
+        if top && k > 1 && loopable c body then repeat c body k
+        else for _ = 1 to k do run c ~top:false body done) items
+
+and repeat c body k =
+  flush c;
+  push c [ op_rep; k ];
+  let m0 = Dynarray.length c.out and t0 = c.t and tick0 = c.tick and oct0 = c.octave and dl0 = c.deflen in
+  let len0 = c.cur_len in
+  (try
+     List.iter (fun force ->
+         c.cur_len <- (if force then None else len0);
+         run c ~top:false body;
+         flush c;
+         if force || c.cur_len = len0 then raise Exit;
+         Dynarray.truncate c.out m0;
+         c.t <- t0; c.tick <- tick0; c.octave <- oct0; c.deflen <- dl0) [ false; true ]
+   with Exit -> ());
+  let cl = match c.cur_len with Some l -> l | None -> -1 in
+  if Dynarray.length c.out > m0 + 1 && Dynarray.get c.out m0 = op_len && Dynarray.get c.out (m0 + 1) = cl then begin
+    Dynarray.set c.out (m0 - 2) op_len; Dynarray.set c.out (m0 - 1) cl;
+    Dynarray.set c.out m0 op_rep; Dynarray.set c.out (m0 + 1) k
+  end;
+  push c [ op_endrep ];
+  let body_ticks = c.tick - tick0 in
+  c.t <- qadd c.t (qmul_int (body_ticks, 1) (k - 1));
+  c.tick <- c.tick + body_ticks * (k - 1)
+
+(* the song's image and each channel's length in ticks *)
+let compile_song ?(loop = true) ?volume (channels : string list) =
+  let channels = channels @ List.init (max 0 (3 - List.length channels)) (fun _ -> "") in
+  if List.length channels <> 3 then err "a song has at most 3 channels (a, b, c)";
+  let res = List.mapi (fun i text ->
+      let ch = "abc".[i] in
+      let items = parse ch text in
+      let c = { ch; octave = 4; deflen = (4, 0); out = Dynarray.create (); cur_len = None; t = (0, 1); tick = 0;
+                pending = None } in
+      (match volume with Some v -> push c [ op_vol lor v ] | None -> ());
+      run c items;
+      flush c;
+      push c [ (if loop && c.tick > 0 then op_loop else op_stop) ];
+      Dynarray.to_list c.out, c.tick) channels in
+  if loop then begin
+    let sounding = List.sort_uniq compare (List.filter (( <> ) 0) (List.map snd res)) in
+    if List.length sounding > 1 then
+      err "looping song: channels have different lengths (a %d, b %d, c %d ticks, 24 a quarter): pad with rests or say once"
+        (snd (List.nth res 0)) (snd (List.nth res 1)) (snd (List.nth res 2))
+  end;
+  let data = Dynarray.of_list [ 0; 0; 0; 0; 0; 0 ] in
+  List.iteri (fun i (s, _) ->
+      let off = Dynarray.length data in
+      Dynarray.set data (2 * i) (off land 0xFF); Dynarray.set data (2 * i + 1) (off lsr 8);
+      List.iter (Dynarray.add_last data) s) res;
+  Dynarray.to_list data, List.map snd res
+
+(* an effect (msxdsl's Sfx): one entry a frame, volume 0..15 and a period
+   (a tone's 12 bits, or with noise the 5-bit noise period); a shorter
+   period list repeats its last value. Flags byte, then volume, period low,
+   period high a frame, then 0xFF. *)
+let sfx ~noise (vol : int list) (per : int list) =
+  if vol = [] then err "sfx: an empty volume list";
+  if List.exists (fun v -> v < 0 || v > 15) vol then err "sfx: volumes are 0..15";
+  let per = if per = [] then [ 0 ] else per in
+  let last = List.nth per (List.length per - 1) in
+  let per = per @ List.init (max 0 (List.length vol - List.length per)) (fun _ -> last) in
+  let lim = if noise then 31 else 4095 in
+  if List.exists (fun p -> p < 0 || p > lim) per then
+    err "sfx: periods are 0..%d%s" lim (if noise then " (noise)" else "");
+  ((if noise then 1 else 0) :: List.concat (List.mapi (fun i v -> let p = List.nth per i in [ v; p land 0xFF; p lsr 8 ]) vol))
+  @ [ 0xFF ]
+
+(* {1 The beeper (ZX 48K)}
+
+   An effect a step a frame, each sounding [ms] milliseconds within the
+   frame (SPEC §B3): a flags byte (1: noise), then per step the delay of a
+   half period in the player's loop (26 T an iteration; 1 for a silent
+   step) and the half periods to play (0: silent), two little-endian
+   words each, then a 0 word. *)
+let beep ~noise ~ms (steps : int option list) =
+  let w v = [ v land 0xFF; (v lsr 8) land 0xFF ] in
+  let step = function
+    | None -> w 1 @ w 0
+    | Some hz ->
+      let hz = max 50 (min 20000 hz) in
+      let half = !cpu_clock / (2 * hz) in
+      w (max 1 ((half - 40) / 26)) @ w (max 1 (ms * (!cpu_clock / 1000) / half)) in
+  ((if noise then 1 else 0) :: List.concat_map step steps) @ w 0
+
+(* a tone's beep (the derived beep): the AY's period as a frequency on the
+   MSX's clock, a step at volume 0 silent; noise steps for noise *)
+let beep_of_tone ~noise (vol : int list) (per : int list) =
+  let per = if per = [] then [ 0 ] else per in
+  let last = List.nth per (List.length per - 1) in
+  let per = per @ List.init (max 0 (List.length vol - List.length per)) (fun _ -> last) in
+  beep ~noise ~ms:3 (List.mapi (fun i v ->
+      let p = List.nth per i in
+      if v = 0 then None
+      else if noise then Some (1200 + 60 * (p land 31))
+      else Some (fround (1789772.5 /. (16. *. float_of_int (max 1 p))))) vol)

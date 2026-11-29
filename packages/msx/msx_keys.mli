@@ -16,6 +16,9 @@ val read : t -> int -> int
 (** [read k row]: port B for that row. *)
 
 val of_name : string -> key
+
+val name : key -> string
+(** The key's name in [names]: of_name's inverse. *)
 (** "A", "7", "ENTER", "SHIFT", "LEFT"... ([names]); [Failure] for others. *)
 
 val names : string

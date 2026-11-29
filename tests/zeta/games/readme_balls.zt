@@ -1,0 +1,33 @@
+# readme_balls.zt: msxdsl's README program (sixteen bouncing balls), the
+# same work, to compare the code with msxdsl's (tests/zeta: msxdsl's own
+# ROM of it runs in the same harness when made by msxdsl-corpus.sh).
+# frames: 260
+# cost: 60
+# expect sprites: 16
+
+game "Balls" for msx1
+
+sprite ball color light_yellow:
+    .XXXX.
+    XXXXXX
+    XXXXXX
+    XXXXXX
+    XXXXXX
+    .XXXX.
+
+actor Ball max 16:
+    y: ufix
+    vy: fix
+    update:
+        vy += 0.125
+        y += vy
+        if y > 180: vy = -3.5
+        draw ball
+
+main:
+    screen tiles
+    loop:
+        wait frame
+        flush sprites
+        spawn Ball(x = rand(), y = rand(128))
+        update all Ball

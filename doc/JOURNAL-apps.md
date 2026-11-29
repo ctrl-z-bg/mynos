@@ -528,3 +528,579 @@ as openMSX runs it, frame for frame.
 **Lesson.** A flag the chip "always" sets is a guess; a game that reads
 it where it should be clear finds the guess out. And a test that passes
 on what an earlier step left behind is testing that step.
+
+## 2026-11-28 — Zeta: a game language designed on paper first, and its assembler
+
+**Goal.** The user asked for something to define a game "as easily as
+msxdsl" inside MyNOS, not a port of it: msxdsl is Python on the host, and
+MyNOS has no Python. The analysis (outside the repository, tmp/zeta/)
+found msxdsl's back end portable and its front end not: it executes the
+user's Python and works on the live objects (`eval` of constants, class
+introspection, Python text generated and parsed again).
+
+**Design, checked before code.** A dedicated language, Zeta
+(packages/zeta/doc/SPEC.md), rather than a subset of OCaml: games written
+in OCaml would have traded decorators for phantom types and separate
+operators for `u8` and `fix`. Version 0.1 was then tested by rewriting
+real msxdsl games on paper (MSX Robotron, The Rooms, Castle of Shadows,
+LANDFALL, Ruins of Ixtal, Sky Raid), each by an agent that had not seen
+the others. It came out at msxdsl's level, 3–13 % shorter: a
+transliteration. The user then set the criterion, "a lot by writing
+little", and v0.2 added a declarative game vocabulary (rules, flow, a HUD
+bound to variables, controllers, combat, waves, tiles that act). A second
+round of full rewrites against v0.2 measured The Rooms at 51 code lines
+against 156 (without art), Robotron 236 against 851, LANDFALL's Caves 231
+against 823. v0.3 closed what that round found.
+
+**The assembler.** The first code: zasm (packages/zeta/asm), the Z80 and
+the part of sjasmplus's syntax msxdsl's runtime uses. Three checks: every
+instruction through retro's disassembler and back; small sources against
+sjasmplus; and msxdsl's 42 example programs, 154,000 lines of generated
+assembly, byte for byte and symbol for symbol the same as sjasmplus. Two
+of sjasmplus's rules were found by probing it, not from its manual: an
+`equ` label opens a scope for the local labels after it, and `$` inside
+`dw a, b, $` is the address of the line, not of the word. The first
+version of zasm got the second wrong, and only the hand-written test
+caught it: no program of the corpus uses `$` after another item of a
+`dw`.
+
+**Lesson.** A language for users is cheaper to correct on paper:
+independent rewrites of real programs measure it before a line of the
+compiler exists. And a corpus, however large, tests what its programs
+happen to do; the rules found by probing need tests of their own.
+
+## 2026-11-29 — Zeta's compiler, phase 2: tests that run the ROM
+
+**Goal.** zt, the compiler of the language designed on paper
+(packages/zeta/doc/SPEC.md): MSX1 cartridges for msxdsl's first
+programs.
+
+**Design.** Four modules (packages/zeta/src): syntax (indented lines, a
+recursive descent), check (the build-time evaluator, msxdsl's type rules,
+a typed IR), gen (A for 8 bits, HL for 16, conditions as jumps, static
+frames), zt (the command). The runtime is msxdsl's, linked a routine at a
+time. The procedures a pool needs (spawn, a collision test) are made as
+IR in check, so they pass through the same generator as the game's.
+
+**Testing by running.** tests/zeta/run.sh compiles each game of
+tests/zeta/games and runs its ROM in packages/msx's emulator as an OCaml
+library (C-BIOS, no QEMU): the text on the screen, the sprites in the
+SAT, and what the game printed on openMSX's debugdevice, which msx gained
+for this (ports 0x2E/0x2F). A game states what it must show in comments
+(`# expect log: …`). One expected value could not be worked out by hand:
+pool.zt's score after 600 frames of falling rocks, three-shot bursts and
+a pool of six that fills. A Python simulation of the same rules, frame by
+frame, gave the same number before it was written down as the test.
+
+**Found on the way.** A command's options and its values looked alike
+(`text 11, 10, GREETING` took GREETING for an option): an option now
+follows a value without a comma. An asm block's labels are written
+indented like its instructions, and recognised by their colon. On MSX1
+screen 2 there are no characters to read back, so the tests read the name
+table: with the font loaded, a pattern's number is its character.
+
+**Lesson.** A compiler's test is the program running, not the code it
+emits; and a number nobody can compute by hand is checked against a model
+of the rules before it becomes the expectation.
+
+## 2026-11-29 — Zeta's code: from twice msxdsl's cost to 8 % more
+
+**Goal.** mynos-3rsx.14: phase 2's generator was correct and plain. The
+README's sixteen balls cost 26.6 kT a frame; msxdsl's 13.8.
+
+**A measure first.** tests/zeta/run_rom.ml counts a frame's cost in
+T-states: the frame's 59,736 less the time in halt, the instructions
+stepped with Msx.run_checked. The same harness runs msxdsl's own ROM of
+the same program (tests/zeta/_cmp), so the comparison is like for like.
+The first figure was a median, and three different programs gave the same
+one, 15,947 T: C-BIOS scans the keyboard in some frames' interrupts, and
+the median landed on that step. The mean does not.
+
+**What moved the number.** In order of effect:
+
+| Change | Balls, kT a frame |
+|---|---|
+| plain | 26.6 |
+| fields in page-aligned columns (msxdsl's layout): an element is `add a,o / ld l,a / ld h,P`; a 16-bit field's high bytes on the next page (`inc h`) | 20.5 |
+| the slot in C for a whole method | 18.3 |
+| loop counters in B, E or D | 17.6 |
+| fields changed in place (`add`/`adc` on the planes) | 16.5 |
+| the slot in A for the call; a loop's counter kept across a call by push/pop; small peepholes | 14.8 (msxdsl 13.7) |
+
+The registers are msxdsl's method: generate with the value in a register,
+check the text emitted for any instruction that writes it (a call may),
+and generate again without it when one does. A call a loop protects with
+push/pop is marked `;@safe` for the check.
+
+**Lesson.** A median is not robust to a step every few frames; measure
+the comparison program in the same harness, not against a figure from
+elsewhere.
+
+## 2026-11-29 — Zeta, phase 3: scenes and a world of rooms
+
+**Goal.** mynos-3rsx.4: the engine The Rooms needs, written so that a game
+says what it is and not how: `screen Title: … on fire: go Play`,
+`world level = rooms "rooms.txt" tiles t top 1:` with a legend.
+
+**Design.** Everything the engine adds is generated as the compiler's
+own IR, not as hand-written assembly: a scene's enter and update, the
+dispatchers `zt_enter`/`zt_update` (an if-chain on the scene's number),
+the world's `show`, `start` and `step`. They go through the same
+generator, register allocation and frame overlay as the game's own code,
+and the recursion check sees them. Only the inner loops are runtime
+routines (zeta.asm: `zw_flags_at`, `zw_span_v/h`, `zw_load`, `zw_show`,
+`zw_set_cell`), called through a new IR node `Rt` with the arguments in
+registers. A scene's enter runs in a frame of its own (`go` sets the next
+scene; the main loop switches at the top of a frame), so the old scene's
+update never runs on the new scene's state. `go` empties every pool; a
+world's room change empties all but the hero's.
+
+**Finding.** The world was first stepped only in scenes that named it
+(`scene Play world level`), but the target program (rooms.zt) only says
+`enter: level.start`. The step now belongs to the scene that started the
+world (`zw_scene`), which needs no option and stops by itself when the
+game goes to another scene.
+
+**Lesson.** A test that only checks logs can pass on a wrong picture:
+the harness now saves the last frame as PNG, and the first look at it is
+part of writing a test.
+
+## 2026-11-29 — Zeta's library written in Zeta
+
+**Goal.** The Rooms declares its hero as `actor Hero platformer speed 1.5
+jump -4.0 …` with an `anims` line, its bats as `moves wave … bounce
+walls` and `harms Hero`, and has `rules:` and `hud top:` blocks. Each of
+these is a few hundred lines of behaviour in msxdsl (Body, Hud).
+
+**Design.** A new pass, lib.ml, between the parser and the checker. It
+writes each controller as Zeta text (msxdsl's Body.move, walk, ladder,
+hop, as methods `move_`, `climb_`, `control`, `look_`), with the actor's
+parameters as actor constants (`P_SPEED`, `P_JUMP`…) and the body's box
+as numbers, parses it and splices fields and methods into the actor; a
+method the game writes itself (an `update:`, a `hurt:`) wins. `rules`
+become per-game variables; `hud` two procedures, a reset the world's
+start calls and a step its frame calls, which redraw an entry only when
+its value changed. Nothing in the checker or the generator knows about
+platformers: the controller is compiled like the game's code, with the
+same register allocation and frame overlay.
+
+**Finding.** The checker typed a constant operand (`vy += P_GRAVITY`)
+with an empty environment: an actor's own constants were invisible in
+arithmetic. Fixed (elab_lit, const_typed use the scope's constants).
+
+**Finding.** A stray `;` at the end of a top-level OCaml definition made
+the next `let` an expression waiting for `in`: the compiler reported a
+syntax error at the end of the file, and every prefix of the file parsed.
+
+**Check.** msxdsl's own ROM of rooms.py, run in the same harness with the
+same keys (title, space, right held): the same room, the same lives, the
+bats and the hero within a frame or two of each other.
+
+**Lesson.** The library as source text costs nothing in the compiler and
+keeps the behaviour readable next to msxdsl's; the price is speed (23.3
+kT a frame against 18.4), which is the generator's to recover.
+
+## 2026-11-29 — A profiler in the test harness, and the world's routines
+
+**Symptom.** The Rooms cost 23.3 kT a frame (msxdsl's ROM 18.4) and a
+room change took a whole frame (59,736 T: one dropped).
+
+**Tool.** tests/zeta/run_rom.ml takes PROF=FILE.sym (`zt build --sym`):
+each instruction's T-states go to the symbol at or below its address
+(local labels and `_end` markers left out; two labels at one address
+made the first profile blame `p_main__end` for a hit test).
+
+**Diagnosis.** `zw_flags_at`, `zw_span_v` and `zw_span_h` took 6.4 kT: the
+spans called `zw_flags_at` once per row or column, recomputing the cell's
+address each time. The room change: `zw_load` tested the 736 "taken" bits
+one at a time (~28 kT) and the upload ran at the display's safe pace,
+both in the same frame as the game.
+
+**Fix.** The spans walk the buffer (a row is +32, a column +1) and read
+the flags with `ld h,zw_flags >> 8 / ld l,tile`, the flag table aligned
+on a page (`ds (256 - ($ & 255)) & 255`): 2.6 kT. `zw_load` skips a zero
+byte of taken bits in one test. `zw_show` only turns the display off and
+marks the room pending; `zw_present`, at the top of the next frame in
+run's loop, uploads it with `otir` (the VDP takes any speed with the
+display off) and turns the display on: msxdsl's two-frame room change.
+
+**Lesson.** Measure per routine before guessing: the first guess (the
+generated code of the controller) was not where the time went.
+
+## 2026-11-29 — Zeta's sound, and a bug in msxdsl's music player
+
+**Goal.** The Rooms' songs and effects: `song tune = mml a: "…" b: "…"`,
+`sfx jump_s = tone volume […] period […]`, `scene Play music tune`,
+`jump sound jump_s`, `hurt sound hurt_s priority 2`, a pickup's `sound
+coin_s priority 1`.
+
+**Design.** msxdsl's runtime plays them (music.asm, sfx.asm); the work was
+the build-time side. mml.py became mml.ml: exact fractions for the
+lengths, Python's round-half-to-even on the running total, the same
+stream (articulated notes, loops kept in the stream only when every pass
+compiles to the same bytes). Compared with msxdsl's compile_song on the
+song of rooms.py, hand-written edge cases and 4000 random channels: the
+same bytes and the same errors. The players go first in the frame
+interrupt (music, then effects), as msxdsl's hook puts them; a scene
+without `music` stops the song (`music keep` lets it play). Declarations
+for another machine sit in `when zx48: … else: …` and are parsed but not
+checked unless chosen.
+
+**Check.** tests/zeta's harness prints the PSG's registers after every
+frame (PSG=1; a `Msx.psg_registers` accessor). Zeta's Rooms and
+msxdsl's ROM of rooms.py, same keys: channels A and B, the mixer and the
+effects identical for 900 frames, except one frame where msxdsl sets an
+effect's mixer one frame earlier (its frame's work ends sooner; the
+volume is 0 then).
+
+**Symptom.** From frame 533 both ROMs played a steady tone on channel C,
+which the song leaves empty: msxdsl period 0x7C3 then 0x218 at volume 15,
+Zeta 0x100 at volume 8.
+
+**Cause.** In rt_music_update the parked marker (0x99, read by a stopped
+channel) is handled with HL at the record's +8, the stream pointer's high
+byte, and wrote 0 there before stepping back to +5. The channel's stream
+became 0x00xx, the BIOS ROM, read 256 ticks later: channel C stopped at
+tick 25, read garbage at tick 281, the music having started at frame 252:
+frame 533.
+
+**Fix.** Zeta's copy no longer writes +8 (runtime/README.md lists it).
+msxdsl has the same bug in its own runtime.
+
+**Lesson.** Comparing two implementations finds the bugs they share only
+if the comparison is against what the program means, not against each
+other: here the reference was wrong in the same place.
+
+## 2026-11-29 — Zeta's scripts: a state machine in the generator's own IR
+
+**Goal.** Castle's bats and ghost are msxdsl @script generators: `yield
+wait(n)`, `yield self.move_to(x, y, speed, max_frames)`, restarted by a
+sword hit. Zeta has `script NAME:` with `wait`, `next frame`, `until`,
+`move to`.
+
+**Design.** As msxdsl does: the script stays structured code, compiled by
+the usual generator; each suspension stores its number k in the slot's
+`pc` field and returns, and is followed by a resume point (IR `SResume
+k`, a local label `.rk`); the procedure starts with `if pc == 255:
+return` (done) and a dispatch (IR `SDispatch`: `dec a / jp z,.rk` per
+point) that jumps into the middle of the code. Everything that lives
+across a suspension is a field of the slot, never the procedure's static
+frame (which other procedures share): the `wait` counter, `move to`'s
+target and step budget, the script's `let`s (which therefore need a
+type), and the counters of the `for` and `repeat` loops that suspend
+(rewritten as `while` over fields, since a `for`'s counter may live in a
+register the dispatch would skip). `spawn` zeroes every field, so a slot
+starts its scripts at the top.
+
+**Semantics** are msxdsl's ScriptRunner's: `wait n` goes on n frames
+later; `until c` and `move to` test or step at once, in the frame they
+start; `move to` evaluates its target once and goes on in the frame it
+arrives or after max(n, 1) steps. scripts.zt's expected frames were
+first written by hand and were wrong by the first frame (a wait from
+frame 1 ends at 31, not 30); recomputed from the runner, they are what
+the ROM logs.
+
+## 2026-11-29 — PNG and Tiled for Zeta
+
+**Goal.** Castle of Shadows' art is PNG (sprites of two colours, tiles)
+and its map a Tiled .tmx with an external .tsx; msxdsl reads them with
+Pillow and ElementTree.
+
+**Design.** The compiler reads them itself: packages/view's inflate
+(copied, the reading half), a PNG reader that keeps the alpha (view's
+lays it on white), msxdsl's rules for colours (the nearest TMS9918 colour
+by its weighted distance), sprite planes (the frame's most frequent
+colour, the rest in a second plane with `layers 2`, mirrored within
+`width`) and tiles (_encode_cell: the background `bg` where a cell has
+it), and an XML reader small enough for Tiled's files (tiled.ml). A
+drawn sheet of two layers is two display-list entries; the colours,
+which differ by frame, come from a ROM table.
+
+**Check.** The six sprite sheets and the tile sheet of Castle, converted
+by Zeta and by msxdsl: the same pattern and colour bytes.
+
+**Finding.** A test logged nothing at frame 640 of 700: C-BIOS's boot
+takes ~150 frames before the cartridge runs, so a scene's counter lags
+the emulator's frames by that much.
+
+## 2026-11-29 — Castle of Shadows in Zeta, and a ROM 986 bytes too big
+
+**Symptom.** The first build of castle.zt overflowed the 32 KB ROM.
+
+**Diagnosis.** "the ROM is full" now reassembles without the assertion
+and lists the largest labels: the ghost's script was 2.4 KB (each `move
+to` expanded its stepping inline) and the world's `show` 2.3 KB (each
+spawn passed all of an actor's ~25 fields, most of them zero).
+
+**Fix.** One stepping method per script and speed, called at the resume
+point; spawn procedures per set of fields given, the constant defaults
+inside them. The ROM: 31.7 KB.
+
+**Check.** Same keys as msxdsl's ROM: same title screen and same play
+frame (bats aside, whose waits are random).
+
+**Lesson.** A size error should say where the size went.
+
+## 2026-11-30 — Two small things the profile showed
+
+**Symptom.** Castle's knight (a singleton) and its skeletons (a pool) spent
+much of their methods' time reloading `self` from memory.
+
+**Cause.** A singleton's slot is always 0, yet its methods computed every
+field's address from `self`. And a method that called a runtime routine
+(`span_v`, `flags_at`) lost the "self in C" register: the check for C
+(`writes_c`) did not honour the `;@safe` mark that `writes_reg` honours,
+so even a call between `push bc` and `pop bc` counted as writing C.
+
+**Fix.** `self` is the constant 0 in a singleton's methods (its fields at
+fixed addresses); a runtime call saves BC (and the loop registers) when
+the method keeps them, and `writes_c` skips `;@safe` lines.
+
+**Result.** Castle 20.6 → 19.6 kT a frame, 1.3 KB less ROM.
+
+**Lesson.** Two checks of the same thing drift apart: `writes_c` is now
+`writes_reg "c"` (plus the asm blocks).
+
+## 2026-11-30 — zt test inside MyNOS: the same harness over emu/1
+
+**Goal.** Phase 4 (mynos-3rsx.5): the tests that tests/zeta runs on the
+host with the emulator linked in (run_rom.ml) should run inside MyNOS
+against the msx package, through its service emu/1.
+
+**Design.** emu/1 gains four requests, numbered after the twenty it had
+(a client of before still works): `debug_text` (the debugdevice's text,
+Zeta's `log`), `cycles`, `profile n` (n frames, T-states by instruction
+address, halt apart) and `queue_keys`. The last was needed because
+`keys` answers only once the keys are let go and refuses a paused
+machine: a test must put a key down at a given frame, then run frames.
+zt's tools are a module of their own (zt_emu.ml), linked only into the
+package, so the host's zt stays plain OCaml; zt.ml reads the scenarios
+(`# frames`, `# keys`, `# poke`, `# expect`, `# scenario`) the same way
+tests/zeta/run.sh does.
+
+**Check.** In QEMU, with the packages built locally: `zt test castle.zt`
+passes its five scenarios in a headless msx; `zt profile rooms.zt`
+gives the host's 19.4 kT a frame.
+
+**Lesson.** A protocol request that blocks until something happens in
+real time (keys typed) cannot drive a frame-exact test; the test needs a
+request that only queues.
+
+## 2026-11-30 — Zeta on the ZX Spectrum, first light; a border from other frames
+
+**Goal.** Phase 6 (mynos-3rsx.7): the same game source built for the
+Spectrum. First milestone: text, numbers, colours, the log.
+
+**Design.** The generator stays one: a ZX target changes the memory map
+(a snapshot's code from 0x8000, the RAM's actor columns from 0x5C00 over
+the ROM's system variables, the stack below them), the boot (IM2 through
+a vector table at 0xFE00, since the ROM's IM1 handler writes those
+system variables), the frame interrupt (ours: every register saved) and
+the few commands the MSX code did inline (border, colours, screen). The
+rest goes through runtime routines with the MSX runtime's names and
+registers, written again in runtime/zx.asm (text with the ROM's font at
+0x3C00, a cell's bitmap and attribute addresses, the keyboard's
+half-rows), which a ZX target reads with math.asm and zeta.asm instead
+of msxdsl's MSX files. The log needs a port: the emulator gains 0x2F (A0
+set, so not the ULA; A5 set, so not the Kempston), the MSX debugdevice's
+data port, which a real Spectrum ignores.
+
+**Symptom.** hello.zt's picture on the Spectrum had a black border above
+a red one, though the game set red once and then only waited.
+
+**Cause.** The ULA kept the border's changes, by T-state within a frame,
+until the picture was asked for, and forgot them then. The window asks
+after every frame; a test asks once at the end, and the changes of every
+frame were laid on one frame.
+
+**Fix.** Ula.frame_done at each frame's end: the finished frame's
+changes become the ones `render` shows, and a new list begins.
+
+**Lesson.** A renderer that consumes state when called is right only for
+callers that call it at the rate the state is produced.
+
+## 2026-11-30 — The Rooms on the Spectrum: software sprites, and a lost column
+
+**Goal.** The Rooms, unchanged, built for zx48.
+
+**Design.** Tiles become the Spectrum's cells: the MSX's pattern and row
+colours give each cell's pixels; the most frequent colour is the paper,
+the other the ink (a one-colour cell gets a white ink, so that a sprite
+over it, which takes the cell's ink, shows). Every drawn cell (text,
+world, fill) goes through one routine that also writes a map of the
+cell's code and attribute. Sprites keep the MSX's display list: the
+flush, right after the swap, draws again from the maps the cells of the
+entries drawn last frame, then ORs the new entries into the bitmap; with
+`sprites clash` their ink goes into the cells' attributes, which the maps
+put back. The beeper plays one step of an effect a frame inside the
+interrupt (port 0xFE's bit 4, the border kept); a `tone` without a
+`beep` becomes one (the AY's period to a frequency on the MSX's clock).
+
+**Symptom.** With `sprites clash` the sprites left trails; without it
+(world.zt, balls.zt) they did not.
+
+**Cause.** zx_spr kept the first column in B and called zx_clash, which
+uses B, before drawing: the sprite went to a wrong column while the
+erase, a frame later, cleaned the right one.
+
+**Fix.** BC saved around the call.
+
+**Cost.** Shifting each row bit by bit cost 20 kT a frame for four
+sprites; pre-shifted frames (8 shifts of 16 rows of 3 bytes, 384 bytes a
+frame, made at build time) and a loop per width brought it to 10 kT.
+The erase, which computed each cell's addresses again, went from ~18 to
+12 kT by walking a row of cells with advancing pointers. The Rooms: 63 →
+48 kT a frame of 69.9.
+
+**Lesson.** A runtime routine that calls another must say which
+registers survive; the MSX runtime's convention (a call clobbers all)
+holds for the generated code, not inside the runtime.
+
+## 2026-11-30 — The Spectrum 128K: one array, banks copied in
+
+**Goal.** A 128K for Zeta's zx128 target (and for 128K games): banks,
+the AY, its ROMs.
+
+**Design.** The Z80's bus reads one 64 KB array: the fastest path, and
+the 48K's. The 128K keeps it: bank 5 at 0x4000 and bank 2 at 0x8000
+live there always; the bank at 0xC000 is copied in, and the one it
+replaces copied back, at each write to 0x7FFD (32 KB of copying a
+change, a few times a frame at most in real games). The ROM is copied
+in the same way. The second screen (bank 7) is rendered from wherever
+bank 7 is now. The AY is retro's, the MSX's, at the 128K's clock
+(1.7734 MHz); its samples are added to the beeper's.
+
+**Symptom (found writing the test).** Bank 5 paged at 0xC000, a write
+at 0x4020, then bank 0 paged: 0x4020 lost.
+
+**Cause.** Banks 2 and 5 at 0xC000 are in two places of the array; the
+copy back on leaving them overwrote the other place with the stale
+copy.
+
+**Fix.** While 2 or 5 is paged at 0xC000, every write goes to both
+places (one compare per write when not: the 48K pays a test of a ref).
+
+**Also.** The tape trap at 0x0556 is the 48K ROM's loader: on the 128K
+it fires only with ROM 1 paged (ROM 0 has other code there); the
+beeper's samples are counted on the machine's clock (3.5469 MHz), or
+the 128K would make 1.3% too many and drift from the AY's.
+
+**Lesson.** A copy-on-switch memory model is correct only if nothing
+can reach the copy's original while it is out: on the 128K two banks
+can.
+
+## 2026-11-30 — Zeta's music on the 128K: the MSX's players, other ports
+
+**Goal.** zx128: The Rooms' song and effects on the AY, from the source
+that plays them on the MSX.
+
+**Design.** The players are msxdsl's (music.asm, sfx.asm), which write
+the PSG with `out (PSG_ADDR),a` / `out (PSG_WR),a` and read it with
+`in a,(PSG_RD)`. On the Spectrum the AY's ports are 16-bit (0xFFFD,
+0xBFFD), and `out (n),a` puts A on the address's high byte: with a
+register number there (0-13) the port decodes as 0x7FFD, the paging. So
+the library, building a zx128, rewrites those three lines into calls to
+zx_ay_sel / zx_ay_wr / zx_ay_rd (every register and the flags kept: the
+players rely on BC, DE, HL across a write, and `in a,(c)`, unlike
+`in a,(n)`, sets the flags) and adds the routine to their deps; any other
+PSG access is a build error. The players stay msxdsl's, byte for byte on
+the MSX. The tempo: the MSX reads its frequency (BIOS 0x002B, or R#9);
+the Spectrum is 50 Hz, one `;@if ZX`. The pitch: Mml's clock is the
+machine's (3,546,900 / 2 on the 128K) for songs; an effect's periods,
+in the MSX's units (SPEC §B3), are rescaled; the beeper's delays count
+on the 128K's CPU clock.
+
+**Beside the AY, the beeper.** SPEC §B3: a `beep` effect plays on the
+beeper anywhere. On the zx48 the beeper's routines were called
+rt_sfx_*, the AY's names: they are rt_beep_* now, and a game can have
+both kinds on a 128K, each with its update in the frame interrupt.
+
+**Check.** run_zx writes the run's sound (WAV): from The Rooms on the
+128K, the dominant frequencies after the Play scene begins are 330, 392,
+440 Hz (E4 G4 A4, the tune's EGA) and 66, 98 Hz (C2, G2: the bass).
+
+**Lesson.** On the Spectrum `out (n),a` is not an 8-bit port write: any
+code brought from the MSX that uses it must be looked at, not only
+assembled.
+
+## 2026-11-30 — The room change on the Spectrum: glyph pages, a flipped screen
+
+**Goal.** LIBRARY D12: no frame shows a room half drawn; the 48K behind
+black attributes, the 128K on its second screen.
+
+**Measure first.** A cell through zx_cell, zx_glyph, zx_draw cost ~300
+T, ~170 of them the 8 bytes themselves: the glyph's address (code × 8,
+two fonts), pushes, the map's pointer in memory. 736 cells: ~230 kT.
+
+**Glyph pages.** Row k of every code on a page of its own (0x7700 +
+256 k + code; the ROM's characters copied at the boot, the tiles by
+zw_tiles, an animation writes its 8 rows): `ld e,code; ld d,page`, then
+`ld a,(de); ld (hl),a; inc d; inc h` eight times. A page of attributes
+for the tiles beside (0x7F00). The erase uses them too: 12.4 → 9.2 kT a
+frame in The Rooms.
+
+**zx48.** The world's attributes go black at the frame's start (ahead
+of the beam), the room's cells are drawn into the maps and the bitmap,
+the attributes come back from the map. A cell whose tile is the old
+room's is not drawn (~70 T instead of ~315): a sprite's trace on it goes
+at the next flush's erase. The Rooms: ~85-90 kT of cells, two to three
+frames in all.
+
+**zx128.** Bank 7 stays at 0xC000 (the code must end below it: an ASSERT;
+the IM2 table written after the paging, so it is in bank 7). The
+routines that compute a screen address have the screen's high byte in
+an instruction (`or 0x40`, `ld bc,zx_map - 0x5800`...), marked `;@scr K`
+(K the byte's offset); the compiler puts a local label on each and a
+table of their addresses (zx_scr_tab) after the runtime; zx_flip turns
+bit 7 of each (0x40/0xC0, 0x58/0xD8): no cost in the drawing. The room
+change: the sprites erased from the shown screen, its world codes saved,
+the routines flipped to the hidden one, the rows above and below drawn
+from the maps, the room's cells that differ from what that screen shows
+drawn, then at the next interrupt the swap (port 0x7FFD bit 3). The old
+room stays on screen, still, for three to four frames (~150 kT; 265 the
+first time, when screen 7 has shown nothing).
+
+**Lesson.** The SPEC's estimates (D12: ~16 kT and "two frames") were
+not measured; the floor here is 168 T for a cell's 8 bytes, and what
+saves time is not drawing what is already there.
+
+## 2026-11-30 — Sixteen sprites on a 48K: computing at build time
+
+**Symptom.** balls.zt on zx48: 16 balls of 6 × 6 pixels, a game frame
+~132 kT, the game at 25 frames a second or less.
+
+**Diagnosis.** Each sprite was treated as the MSX's 16 × 16: 16 rows of
+3 bytes ORed, 3 × 3 cells erased; and per sprite ~1,000 T went into
+working out its shift, columns, addresses.
+
+**Fix.** At build time, each frame's box of pixels (first row, rows,
+first column, width: spr_zx_box) and, for each of its 8 shifts, the
+address of the box's first byte, the first byte and how many it touches
+(spr_zx_desc). zx_spr takes the display list's entry as it is (y, x,
+pattern, colour), reads the two tables, draws the box's rows only, the
+row counter in B and the cell crossing inline (no call a row). It records
+the rectangle of cells it covered; the next flush's erase walks those
+rectangles (no box, no pixel arithmetic), and the clash uses the same
+rectangle. Steps measured: 132 → 75 kT (boxes) → 72 (rectangles) → 64.6
+(descriptors): one frame.
+
+**Lesson.** On the Z80 a sprite's fixed cost matters as much as its
+rows: what the compiler knows (the pattern) belongs in a table.
+
+## 2026-11-30 — In MyNOS the Spectrum built with the MSX's runtime
+
+**Symptom.** `zt test rooms.zt` in MyNOS: the MSX's scenario ok, then
+"rooms.zt: the runtime has no routine rt_vram_wr" for zx48. On the host
+the same build, even three machines in one process, was fine.
+
+**Diagnosis.** The routine asked for was zeta.asm's MSX zw_present
+(its deps): the library had no zx.asm to replace it. The package's
+runtime/ had every file but zx.asm and zx.inc: the spec's EXTRA names
+its files one by one, and the two were never added (since the first ZX
+commit). On the host the runtime is the repository's folder.
+
+**Fix.** The two files in EXTRA; a loop checked that every file of
+packages/zeta/runtime is listed.
+
+**Lesson.** A package that lists its files by hand must be tried where it
+is installed: the host's tests read the tree, not the package.

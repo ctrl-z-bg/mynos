@@ -1,0 +1,86 @@
+# pool.zt: msxdsl's tutorial 4 without the joystick: rocks fall, the ship
+# fires by itself, shots kill rocks (hit, A[i].kill()), rocks that reach the
+# ship count as crashes (hits); a singleton (ship.x).
+# frames: 760
+# cost: 60
+# expect log: score 50 crashes 0
+# (the same as a Python simulation of the same rules, frame by frame)
+
+game "Pool" for msx1
+
+sprite ship color white:
+    .......XX.......
+    ......XXXX......
+    ......XXXX......
+    .....XXXXXX.....
+    .....XX..XX.....
+    ....XXX..XXX....
+    ...XXXXXXXXXX...
+    ..XXXXXXXXXXXX..
+    .XXXXXXXXXXXXXX.
+    XXXX.XXXXXX.XXXX
+    XXX..XXXXXX..XXX
+    XX....XXXX....XX
+sprite bolt color light_yellow:
+    .......XX.......
+    .......XX.......
+    .......XX.......
+    .......XX.......
+    .......XX.......
+    .......XX.......
+sprite rock color dark_yellow:
+    .....XXXXX......
+    ...XXXXXXXXX....
+    ..XXXX.XXXXXX...
+    .XXXXXXXXX.XXX..
+    .XXX.XXXXXXXXXX.
+    XXXXXXXXXXX.XXXX
+    XXXXXXX.XXXXXXXX
+    XXXXXXXXXXXXXXXX
+    .XXXXXXXX.XXXXX.
+    .XXXXXXXXXXXXXX.
+    ..XXXXX.XXXXX...
+    ....XXXXXX......
+
+var score: u16 = 0
+var crashes: u8 = 0
+
+actor Ship hitbox (2, 2, 12, 10) sprite ship:
+    update:
+        draw
+
+actor Shot max 3 hitbox (7, 0, 2, 6) sprite bolt:
+    update:
+        if y < 8: kill
+        y -= 6
+        let r = hit Rock
+        if r >= 0:
+            Rock[r].kill()
+            score += 10
+            kill
+        draw
+
+actor Rock max 6 hitbox (1, 2, 14, 12) sprite rock:
+    y: ufix
+    vy: fix
+
+    update:
+        y += vy
+        if y > 184: kill
+        if hits Ship:
+            crashes += 1
+            kill
+        draw
+
+main:
+    screen tiles
+    spawn Ship(x = 120, y = 168)
+    loop:
+        wait frame
+        flush sprites
+        if ticks % 16 == 0: spawn Rock(x = 120 + (ticks % 32), y = 0, vy = 1.0)
+        if ticks % 8 == 0: spawn Shot(x = ship.x, y = ship.y - 8)
+        update all Ship
+        update all Shot
+        update all Rock
+        if ticks == 600: log "score {} crashes {}", score, crashes

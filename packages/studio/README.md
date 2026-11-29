@@ -40,6 +40,11 @@ its window: here `counter.ml`, a window with a button.
 
 ![Run: counter.ml's window over Studio, clicked three times](images/run.png)
 
+**Games in Zeta** (`.zt`, with the zeta package): coloured as Zeta;
+**Build** makes the cartridge with `zt build` (`game.rom`, its errors on
+their lines), **Run** builds it and plays it with `zt run`: an msx already
+open loads it, otherwise one opens.
+
 **Watch** runs it under the event recorder. When it ends (or Stop),
 **Watch** shows whom it talked to: its calls by service, how many and
 how long, what those services asked of others meanwhile, the slowest

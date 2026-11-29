@@ -78,7 +78,18 @@ let pack data =
   done;
   Buffer.contents out
 
-let load_z80 s z mem =
+(* a .z80 read: the registers set; its memory as pages (a 48K's at their
+   addresses, a 128K's banks), and what a 128K had on its ports *)
+type image = {
+  border : int;
+  m128 : bool;
+  port_7ffd : int;              (* a 128K's last write to 0x7FFD *)
+  ay : int array option;        (* a 128K's AY: its registers, then the selected one *)
+  ram48 : (int * string) list;  (* a 48K's: address, 16 KB *)
+  banks : (int * string) list;  (* a 128K's: bank 0-7, 16 KB *)
+}
+
+let read_z80 s z =
   let n = String.length s in
   if n < 30 then failwith "snapshot: not a .z80 (too short)";
   let flags1 = if b s 12 = 255 then 1 else b s 12 in
@@ -92,15 +103,18 @@ let load_z80 s z mem =
   if pc0 <> 0 then begin                        (* version 1: 48 KB after the header *)
     let ram = if flags1 land 0x20 <> 0 then unpack s 30 n ~v1:true else String.sub s 30 (n - 30) in
     if String.length ram < 49152 then failwith "snapshot: a .z80 cut short";
-    Bytes.blit_string ram 0 mem 0x4000 49152;
-    Z80.set z Z80.PC pc0
+    Z80.set z Z80.PC pc0;
+    { border; m128 = false; port_7ffd = 0; ay = None; banks = [];
+      ram48 = [ 0x4000, String.sub ram 0 16384; 0x8000, String.sub ram 16384 16384; 0xC000, String.sub ram 32768 16384 ] }
   end else begin
     let extra = w s 30 in
     let version = if extra = 23 then 2 else 3 in
     let mode = b s 34 in
     let is48 = if version = 2 then mode = 0 || mode = 1 else mode = 0 || mode = 1 || mode = 3 in
-    if not is48 then failwith "snapshot: a .z80 of another machine than the 48K";
+    let is128 = if version = 2 then mode = 3 || mode = 4 else mode = 4 || mode = 5 || mode = 6 in
+    if not (is48 || is128) then failwith "snapshot: a .z80 of another machine than the 48K or the 128K";
     Z80.set z Z80.PC (w s 32);
+    let pages = ref [] in
     let i = ref (32 + extra) in
     while !i + 3 <= n do
       let len = w s !i and page = b s (!i + 2) in
@@ -108,12 +122,55 @@ let load_z80 s z mem =
       let data, next =
         if len = 0xFFFF then String.sub s start (min 16384 (n - start)), start + 16384
         else unpack s start (min n (start + len)) ~v1:false, start + len in
-      let at = match page with 8 -> 0x4000 | 4 -> 0x8000 | 5 -> 0xC000 | _ -> -1 in
-      if at >= 0 then Bytes.blit_string data 0 mem at (min 16384 (String.length data));
+      let data = if String.length data >= 16384 then String.sub data 0 16384
+        else data ^ String.make (16384 - String.length data) '\000' in
+      pages := (page, data) :: !pages;
       i := next
-    done
-  end;
-  border
+    done;
+    if is48 then
+      { border; m128 = false; port_7ffd = 0; ay = None; banks = [];
+        ram48 = List.filter_map (fun (p, d) -> match p with
+            | 8 -> Some (0x4000, d) | 4 -> Some (0x8000, d) | 5 -> Some (0xC000, d) | _ -> None) !pages }
+    else
+      { border; m128 = true; port_7ffd = b s 35; ram48 = [];
+        ay = Some (Array.init 17 (fun k -> if k < 16 then b s (39 + k) else b s 38));
+        banks = List.filter_map (fun (p, d) -> if p >= 3 && p <= 10 then Some (p - 3, d) else None) !pages }
+  end
+
+let load_z80 s z mem =
+  let im = read_z80 s z in
+  if im.m128 then failwith "snapshot: a 128K's .z80 (zx128 plays it)";
+  List.iter (fun (at, d) -> Bytes.blit_string d 0 mem at 16384) im.ram48;
+  im.border
+
+(* a 128K's state as a .z80 (version 3, mode 4): its eight banks *)
+let save_z80_128 z (bank : int -> string) ~port_7ffd ~ay ~ay_sel ~border =
+  let h = Bytes.make (32 + 54) '\000' in
+  let pb i v = Bytes.set h i (Char.chr (v land 0xFF)) in
+  let pw i v = pb i v; pb (i + 1) (v lsr 8) in
+  let g r = Z80.get z r in
+  pb 0 (g Z80.A); pb 1 (g Z80.F); pw 2 (g Z80.BC); pw 4 (g Z80.HL); pw 6 0;
+  pw 8 (g Z80.SP); pb 10 (g Z80.I); pb 11 (g Z80.R land 0x7F);
+  pb 12 (((g Z80.R) lsr 7) lor ((border land 7) lsl 1));
+  pw 13 (g Z80.DE); pw 15 (g Z80.BC'); pw 17 (g Z80.DE'); pw 19 (g Z80.HL');
+  pb 21 (g Z80.AF' lsr 8); pb 22 (g Z80.AF'); pw 23 (g Z80.IY); pw 25 (g Z80.IX);
+  pb 27 (g Z80.IFF1); pb 28 (g Z80.IFF2); pb 29 (g Z80.IM);
+  pw 30 54; pw 32 (g Z80.PC); pb 34 4; pb 35 port_7ffd; pb 38 ay_sel;
+  Array.iteri (fun k v -> if k < 16 then pb (39 + k) v) ay;
+  let b = Buffer.create 140000 in
+  Buffer.add_bytes b h;
+  for k = 0 to 7 do
+    let data = bank k in
+    let packed = pack data in
+    if String.length packed >= 16384 then begin
+      Buffer.add_string b "\xFF\xFF"; Buffer.add_char b (Char.chr (k + 3)); Buffer.add_string b data
+    end else begin
+      Buffer.add_char b (Char.chr (String.length packed land 0xFF));
+      Buffer.add_char b (Char.chr (String.length packed lsr 8));
+      Buffer.add_char b (Char.chr (k + 3)); Buffer.add_string b packed
+    end
+  done;
+  Buffer.contents b
 
 let save_z80 z mem ~border =
   let h = Bytes.make (32 + 54) '\000' in

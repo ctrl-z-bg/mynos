@@ -2414,9 +2414,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   of its 2 GB): 1984 MB, 1.5 GB held by four programs. On a Pi the
   modules archive's command line now comes before the firmware's
   bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
+  `VERBOSE` works again on both.
   `VERBOSE` works again on both. On the owner's Pi 400: 4032 MB
   counted, 3.97 GB free (was about 800 MB); a program held 3000 MB
   (free down to 870 MB) and read it back intact.
+- **2026-11-28** — Zeta (bd mynos-3rsx), a game language for the MSX1,
+  MSX2 and ZX Spectrum, the successor of msxdsl inside MyNOS: SPEC and
+  LIBRARY v0.3 in packages/zeta/doc (phase 0, checked by two rounds of
+  paper rewrites of msxdsl games); zasm, its Z80 assembler
+  (packages/zeta/asm, mynos-3rsx.2): msxdsl's 42 example programs
+  assemble byte for byte as with sjasmplus (tests/zeta).
 - **2026-11-28** — The top bar's network icon (mynos-7l5y): left of the
   volume, light on the Internet, amber on a local network only, grey with
   a cross on none; Wi-Fi's bars by its signal on a Pi; a click, a panel
@@ -2458,3 +2465,171 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   SIGALRM, SIGWINCH, SIGCHLD); synchronous ones (SIGSEGV for OCaml's
   Stack_overflow) as Linux's frames from the kernel (phase 2). The owner
   decides.
+- **2026-11-29** — Zeta's compiler, phase 2 (mynos-3rsx.3): zt
+  (packages/zeta/src) compiles MSX1 cartridges: Part A of the SPEC,
+  screen and text, sprites from ASCII art, actors and the default input;
+  tests/zeta/run.sh runs seven games in packages/msx (msxdsl's smoke
+  programs and two of its tutorial steps). msx gained openMSX's
+  debugdevice and a T-state counter (mynos-3rsx.8). The code is plain
+  (the 16 balls 1249 bytes, msxdsl's 695): mynos-3rsx.14.
+- **2026-11-29** — Zeta's code (mynos-3rsx.14): columns of fields,
+  registers for the slot and loop counters, in-place updates; the
+  README's balls 14.8 kT a frame against msxdsl's 13.7 (26.6 before),
+  measured in the same harness (tests/zeta: mean T-states a frame).
+- **2026-11-29** — The package zeta 0.1 (packages/zeta/spec, not
+  published): zt and zasm as commands, the runtime and the examples in
+  /disk/pkg/zeta. Tried in MyNOS (QEMU, KVM, a clean disk, the local
+  repository): pkg install zeta, then zt builds the examples; the
+  cartridges are byte for byte the host's.
+- **2026-11-29** — msx checks the VRAM's timing (mynos-3rsx.9,
+  Msx.set_vram_check): an access through port 0x98 in the active display
+  sooner than 29 T after the last (18 on the V9938), the MSX's M1 wait
+  states counted; tests/zeta fails a game that does it (vram_fast.zt does
+  it on purpose and is caught).
+- **2026-11-29** — Zeta, phase 3 (mynos-3rsx.4) begun: scenes and screens
+  (run, go, new game, on fire, after N, blink, keep), a world of rooms
+  from text (tiles with a palette, the legend's flags, pickups
+  remembered, hazards, the spawns of each room, the hero across the
+  edges). tests/zeta presses keys at given frames (`# keys:`) and saves
+  each game's last picture (_t/NAME.png).
+- **2026-11-29** — Zeta's library (packages/zeta/src/lib.ml): the
+  `platformer` controller, `moves wave … bounce walls`, `harms`, `anims`,
+  `rules` (score, lives … out, counter) and `hud`, written in Zeta and
+  spliced into the program before the check. The Rooms without its sound
+  (tests/zeta/games/rooms.zt) plays like msxdsl's ROM of rooms.py: the
+  same keys give the same room, lives and positions within a frame or two.
+  It costs 23.3 kT a frame against msxdsl's 18.4, with one frame over
+  budget at a room change: next.
+- **2026-11-29** — Zeta's world routines rewritten after a profile
+  (tests/zeta: PROF=GAME.sym, `zt build --sym`): span_v/h walk the room
+  buffer with the flags on a page of their own, a room change is decoded
+  in one frame and uploaded with the display off at the next (msxdsl's
+  two frames). The Rooms: 19.5 kT a frame (msxdsl 18.4), the worst frame
+  41.9 kT (msxdsl 37.1), no frame dropped.
+- **2026-11-29** — Zeta's sound (mynos-3rsx.4, P3.5): `song … = mml`
+  (msxdsl's mml.py ported to OCaml, packages/zeta/src/mml.ml, byte for byte
+  on 4000 random channels), `sfx … = tone`, `music` on scenes, `sound S
+  priority p` (statement, platformer jump and hurt, pickups), the players
+  in the frame interrupt; `when TARGET: … else: …` picks the declarations
+  of the machine built. tests/zeta/games/rooms.zt is now the round-2
+  program itself; its PSG, frame by frame (PSG=1), is msxdsl's ROM's. A
+  bug of msxdsl's music player (a stopped channel plays the BIOS ROM 256
+  ticks later) is fixed in Zeta's copy of the runtime.
+- **2026-11-29** — Zeta's scripts (P3.2): `script NAME:` in an actor with
+  `wait N`, `next frame`, `until C`, `move to (x, y) speed s [max n]`,
+  `step NAME`, `restart NAME`, `X[i].restart NAME`; compiled to a state
+  machine whose state lives in the slot's fields; an actor without
+  `update:` runs its scripts and draws. tests/zeta/games/scripts.zt
+  checks the frames against msxdsl's reference semantics.
+- **2026-11-29** — Zeta's assets (P3.6): `sprite … = png` (layers 2,
+  mirror width W) and `tiles … = png [bg C]`, byte for byte msxdsl's on
+  Castle's pictures; `world … = rooms tiled "f.tmx"` (msxdsl's
+  World.from_tmx: tile properties as flags, objects as spawns with their
+  fields, tile animations); legend actions `key C`, `door opens with C`,
+  `exit if C: …` (LIBRARY §L17); `level.start` forgets the rooms. The
+  platformer is now building blocks (`walk_`, `ladder_`, `hop_`, `move_`,
+  `pose_`, `look_`); `body` and `moves patrol` for actors without a
+  controller. tests/zeta/games/tiled.zt walks Castle's map.
+- **2026-11-29** — Castle of Shadows in Zeta (tests/zeta/games/castle.zt,
+  ~330 lines; ROM 31.7 of 32 KB): title, play, the knight, sword, bats
+  and ghost on scripts, skeletons, keys and doors, HUD, four songs, eight
+  effects. Given the same keys as msxdsl's ROM of castle.py: the same
+  title (to the letter typed) and the same frame 900 but for the bats
+  (random waits); 20.0 kT a frame against 18.0. Not yet played through
+  (game over, victory). Added for it: `on room:`, `fill`, `ink … third`,
+  a hero's `hazard:`, tables of strings, tile names as values, nested
+  comprehensions, spawn procedures per set of fields, one stepping
+  procedure per `move to` speed; "the ROM is full" names the largest
+  parts.
+- **2026-11-30** — Zeta: a scene's `var`s are its own (set as it
+  begins); tests/zeta runs several scenarios of one game (`# scenario:`)
+  and can poke the memory at a frame (`# poke: FRAME:SYMBOL:BYTE`).
+  Castle: game over checked against msxdsl's ROM (same screens, same
+  frames), the victory screen through a poke. A singleton's methods
+  address its fields directly (slot 0), and a method keeps self in C
+  across the runtime's calls (push/pop): Castle 19.6 kT a frame (was
+  20.6; msxdsl 18.0), ROM 30.4 KB.
+- **2026-11-30** — Zeta's rooms are kept in ROM as runs (mynos-3rsx.17):
+  Castle's ROM 30.4 → 25.0 KB, The Rooms' 13.4 → 9.6 KB. Castle's door
+  scenario (keys poked, the great hall's door opened into the armory)
+  gives msxdsl's ROM's screens at the same frames; the route to the exit
+  is mynos-3rsx.16.
+- **2026-11-30** — Zeta phase 3 closed (mynos-3rsx.4): the engine for
+  MSX1, The Rooms and Castle of Shadows running and matching msxdsl's
+  ROMs on the paths tested. Castle played to the exit: mynos-3rsx.16.
+- **2026-11-30** — Zeta phase 4 begun (mynos-3rsx.5): `zt run`, `zt
+  test` and `zt profile` in MyNOS, over emu/1, which gains `debug_text`,
+  `cycles`, `profile` and `queue_keys` (mynos-3rsx.8; msx 2.3,
+  zxspectrum 1.3, camlboy 1.4, zeta 0.2, which now depends on msx). Tried
+  in QEMU (KVM) with the packages built locally: `zt test castle.zt` runs
+  its five scenarios in a headless msx, all ok; `zt profile rooms.zt`
+  gives the host's figures (19.4 kT a frame); `zt run` loads into a
+  running msx (the window case not tried: no graphical session).
+  Remaining: Studio's support for .zt, recorded runs.
+- **2026-11-30** — Studio 1.5 knows Zeta's games (mynos-3rsx.5): `.zt`
+  coloured as Zeta, Build through `zt build` (errors marked on their
+  lines), Run through `zt run`. Built; not yet tried in Studio's window.
+- **2026-11-30** — Recorded runs (mynos-3rsx.5): `msx --record OUT`
+  writes the keys played in the window as `# frames:` and `# input:
+  FRAME:KEY+KEY` lines; emu/1's `hold` (request 24) and the host's
+  harness replay them exactly (keys held together, which the key queue
+  cannot express). castle.zt's "jumps" scenario: right held with two
+  jumps, the same screen as msxdsl's ROM. The window's recording not yet
+  tried in a graphical session.
+- **2026-11-30** — Zeta phase 6 begun (mynos-3rsx.7), Z1: `zt build
+  --target zx48` makes a .z80 snapshot (code from 0x8000, RAM from
+  0x5C00, IM2 through 0xFE00); runtime/zx.asm gives the MSX routines'
+  names on the Spectrum (text with the ROM's font, numbers, colours,
+  border, the debug port, the keys QAOP, 5-8, space, M). zxspectrum: a
+  debug port 0x2F for tests; the border of a frame no longer mixed with
+  other frames' when the picture is asked for seldom. tests/zeta runs the
+  games whose game line names zx48 on the Spectrum too (run_zx.ml):
+  hello and counter pass there.
+- **2026-11-30** — Zeta on zx48, Z2-Z4: tiles converted to the
+  Spectrum's cells (an ink and a paper a cell, a third colour an error),
+  worlds drawn in the bitmap, software sprites (pre-shifted, ORed,
+  erased by drawing their cells again from a map of codes and
+  attributes; `sprites clash` puts their ink in the cells), the beeper
+  (`sfx = beep …`, a tone's derived beep, a step a frame in the
+  interrupt), `music none on zx48`, `when zx:`. The Rooms builds for zx48
+  from the same source and, given the same keys, ends frame 900 where
+  the MSX's does. 48 kT a frame of the Spectrum's 69.9 (the sprites
+  ~26); a room change takes about three frames.
+- **2026-11-30** — zxspectrum: the 128K (`zx128`, service zx128<pid>;
+  mynos-3rsx.10): FUSE's two ROMs (Amstrad's permission, ROM-LICENSE),
+  eight banks paged through 0x7FFD and the second screen, the AY mixed
+  with the beeper, 70,908 T-states a frame, 128K `.z80` read and written,
+  tapes through the menu's Tape Loader. tests/z80/run.sh runs
+  tests/z80/m128.ml (menu, banks through a saved .z80, AY, GLAZX's tape
+  as on a 48K): all ok, on the host; not yet tried on MyNOS.
+- **2026-11-30** — Zeta on zx128 (mynos-3rsx.7): the MSX's song and
+  effect players on the 128K's AY (their port accesses turned into calls,
+  the tempo at 50 Hz, periods rescaled to its 1.7734 MHz clock), `beep`
+  effects on the beeper beside them (rt_beep_*), a 128K `.z80`
+  (`GAME-zx128.z80` beside a 48K's). The Rooms runs on msx1, zx48 and
+  zx128 from one source; on the 128K its song sounds (E4 330 Hz, C2 66 Hz
+  measured in run_zx's WAV), 47 kT a frame of 70.9. A song on zx48
+  without `music none on zx48` is now a build error.
+- **2026-11-30** — Zeta on the Spectrum, the room change (LIBRARY D12):
+  glyph pages (row k of every code on a page of its own, 0x7700) for the
+  cells drawn; zx48: the world's attributes black, the changed cells
+  drawn, the attributes back (~120 kT, two to three frames; no frame
+  shows a room half drawn); zx128: drawn on the hidden screen (bank 7
+  always at 0xC000, the routines' screen flipped by the marked
+  instructions), then shown at a frame's start (~150-265 kT, the old room
+  meanwhile). An ordinary frame of The Rooms: 48 → 42 kT (the erase
+  12.4 → 9.2).
+- **2026-11-30** — Zeta's software sprites on the Spectrum, bounded: each
+  frame's box of pixels and, per shift, the bytes it touches computed at
+  build time (spr_zx_box, spr_zx_desc); the drawing records its rectangle
+  of cells, the erase walks those. balls.zt (16 sprites) now runs on zx48
+  at 50 frames a second (64.6 kT of 69.9; it was ~132 kT, two frames);
+  The Rooms 42 → 31.5 kT a frame.
+- **2026-11-30** — zt run, test and profile drive the Spectrum too
+  (zxspectrum, zx128; `--target T`; test runs every machine of the game
+  line). Tried in MyNOS (KVM, local packages): `zt test rooms.zt` ok on
+  msx1, zx48 and zx128; `zt profile` gives the host's figures (Rooms
+  zx128 32.0 kT, balls zx48 64.7 kT); `zx128 --bench`: 364 frames a
+  second. The zeta package lacked runtime/zx.asm and zx.inc (its EXTRA
+  list): the Spectrum's builds in MyNOS used the MSX's routines; fixed.
+  mynos-3rsx.10 (the 128K) checked in MyNOS.

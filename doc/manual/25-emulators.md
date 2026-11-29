@@ -1,7 +1,7 @@
 # 25. Emulators as services: emu/1
 
 MyNOS's emulators are not only windows. Each one registers a service of
-its own, `<machine><pid>` (`zx1234` for a ZX Spectrum, `camlboy1234` for
+its own, `<machine><pid>` (`zx1234` for a ZX Spectrum, `zx1281234` for a 128K, `camlboy1234` for
 a Game Boy, `msx1234` for an MSX, `msx21234` for an MSX2), and answers the same typed protocol, emu/1
 (`packages/retro/emu_proto.mli`): what the machine is, its registers and
 memory, its screen; pausing it, stepping it, running it for some frames,
@@ -25,6 +25,7 @@ it without slowing down (25.6).
 ```
 zxspectrum [FILE]             a window; FILE a .tap, .sna or .z80
 zxspectrum --headless [FILE]  no window: the machine and its service
+zx128 [FILE]                  a Spectrum 128K (zx128 --headless, as zxspectrum)
 camlboy ROM.gb                a window
 camlboy --headless ROM.gb
 msx [CARTRIDGE]               a window; CARTRIDGE a .rom
