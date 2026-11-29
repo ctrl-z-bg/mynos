@@ -1452,14 +1452,20 @@ let source = {js|
     get offsetParent() { return one(D("offsetParent", this.__h)); }
     get offsetWidth() { const b = boxOf(this); return b ? b[2] : 0; }
     get offsetHeight() { const b = boxOf(this); return b ? b[3] : 0; }
+    // (CSSOM View: relative to the offsetParent's padding edge; to the
+    // initial containing block's origin when it is null or the body)
     get offsetLeft() {
       const b = boxOf(this); if (!b) return 0;
-      const p = this.offsetParent, pb = p && boxOf(p);
+      const p = this.offsetParent;
+      if (!p || p === g.document.body) return b[0];
+      const pb = boxOf(p);
       return b[0] - (pb ? pb[0] + pb[7] : 0);
     }
     get offsetTop() {
       const b = boxOf(this); if (!b) return 0;
-      const p = this.offsetParent, pb = p && boxOf(p);
+      const p = this.offsetParent;
+      if (!p || p === g.document.body) return b[1];
+      const pb = boxOf(p);
       return b[1] - (pb ? pb[1] + pb[4] : 0);
     }
     get clientWidth() {

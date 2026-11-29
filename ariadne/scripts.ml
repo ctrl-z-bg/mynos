@@ -286,6 +286,8 @@ type session = {
   out : Buffer.t;                          (* console, errors *)
   mutable layout : unit -> Layout.page * Style.styles;   (* a layout of the page as it is now *)
   mutable styles : (unit -> Style.styles) option;        (* ... its styles alone (no layout): the window's *)
+  mutable fresh : unit -> int;     (* what else a layout depends on, as a count (pictures in, fonts): the window's *)
+  mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
@@ -307,12 +309,15 @@ let dom_lock = Mutex.create ()
 (* ---- what scripts learn of the layout ---- *)
 
 let laid_out s =
+  let fresh = s.fresh () in
   match s.laid with
-  | Some (v, page, idx, styles) when v = s.dom.version -> (page, idx, styles)
+  | Some (v, page, idx, styles) when v = s.dom.version && s.laid_fresh = fresh -> (page, idx, styles)
   | _ ->
+    (* (laid out again: the tree changed, or a picture's size, a font arrived) *)
     let page, styles = s.layout () in
     let idx = Layout.index page in
     s.laid <- Some (s.dom.version, page, idx, styles);
+    s.laid_fresh <- fresh;
     (page, idx, styles)
 
 (* the styles as the tree is now, without a layout if the window can give
@@ -761,7 +766,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
@@ -801,7 +806,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
         Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -880,7 +885,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
         (Layout.layout ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = None } in
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;

@@ -448,8 +448,10 @@ let restyle_at l ~width ~height =
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
         let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
+        (* (the scripts' changes: all there is once the parser is done, even
+           when the styles were dropped for another reason, a sheet arrived) *)
         (match dirt with
-         | Some (roots, checks, changes) when l.restyle ->
+         | Some (roots, checks, changes) when l.restyle || l.scripts_done ->
            let c = Hashtbl.create 64 in
            List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
            Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
@@ -493,6 +495,12 @@ let rec layout_at l ~width ~height =
   match l.laid with
   | Some (w, p) when w = width -> p
   | _ ->
+    (* the scripts changed the tree since the last cascade (the window's
+       restyle waits up to a second): restyled now, incrementally, so that
+       the layout's kept measures and boxes know what changed *)
+    (match l.session with
+     | Some s when Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
+     | _ -> ());
     let t0 = now () in
     let styles = restyle_at l ~width ~height in
     (* the scripts' changes restyled nothing, and touched no attribute a
@@ -514,8 +522,15 @@ let rec layout_at l ~width ~height =
     if not !restyled && !changed = None then changed := Some (Hashtbl.create 1);
     let p = Layout.layout ~cache:l.lcache ?changed:!changed ~image:(pic_size l) ~width ~height styles l.doc in
     let real, dry, meas = Layout.take_stats () in
-    trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures; changed by: %s)" width
-      ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas (if debug then Dom_api.take_changes () else "");
+    let replayed = !Layout.stats_replayed in
+    Layout.stats_replayed := 0;
+    if debug then begin
+      let w = Layout.why_not in
+      trace "replay: %d not self-contained, %d changed, %d new, %d laid out otherwise" w.(0) w.(1) w.(2) w.(3);
+      Array.fill w 0 4 0
+    end;
+    trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures, %d replayed; changed by: %s)" width
+      ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas replayed (if debug then Dom_api.take_changes () else "");
     l.laid <- Some (width, p);
     l.last <- Some p;
     l.relaid <- true;
@@ -1143,8 +1158,12 @@ let attach l ~width ~height =
      s.styles <- Some (fun () ->
          if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
          restyle_at l ~width:(width ()) ~height:(height ()));
+     (* the pictures arrived since (fonts: refresh): a script's layout is
+        made again with them (its window's waits up to a second) *)
+     s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized));
      s.layout <- (fun () ->
          if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
+         if Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized then l.laid <- None;
          let page = layout_at l ~width:(width ()) ~height:(height ()) in
          (page, match l.styled with
            | Some (_, st) -> st
@@ -1299,6 +1318,9 @@ let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
+
+(* a layout whose replayed boxes differ from the whole one (ARIADNE_LAYOUT_CHECK) *)
+let () = Layout.on_check_fail := fun m -> Mynos.log (Printf.sprintf "ariadne: layout check failed: %s\n" m)
 
 let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
     | Some v -> (match String.rindex_opt v ':' with

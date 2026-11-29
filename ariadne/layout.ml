@@ -90,9 +90,34 @@ type bfc = { mutable floats : flt list }
 
 (* an absolutely positioned box waiting for its containing block, with its
    static position *)
+(* a flex container's positioned child: where its static position goes
+   (CSS Flexbox §4.1: as the container's sole flex item), the container's
+   axis and alignment, its content box's size *)
+type flex_static = { fcolumn : bool; freverse : bool; fwrap_rev : bool; fjustify : string; falign : string;
+                     fw : int; fh : int }
+
 type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int;
-                 parea : (int option * int option * int option * int option) option }
+                 parea : (int option * int option * int option * int option) option;
+                 pflex : flex_static option }
                  (* a grid container's child: its grid area's left, right, top, bottom (None: the padding edge) *)
+
+(* what [block] gives back *)
+type result = {
+  h : int;            (* the border box's height *)
+  w : int;            (* the border box's width *)
+  mt : int;           (* the top margin, with what collapsed in through it *)
+  mb : int;
+}
+
+(* a box laid out before (incremental layout): where and how, and what it
+   gave: its items, links, boxes, anchors, its result *)
+type recorded = {
+  r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int;
+  r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
+  r_items : item array; r_links : link array; r_hits : hit array; r_frags : hit array;
+  r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
+  r_result : result;
+}
 
 type out = {
   items_ : item Dynarray.t;
@@ -113,6 +138,9 @@ type out = {
   mutable unsized_ : string list;
   mutable grids_ : (int * (string * string)) list;    (* grid containers' tracks, resolved (columns, rows) *)
   mutable grid_names : string list list * int * string list list * int;   (* the last grid's explicit lines' names, offsets *)
+  replay : (int, recorded) Hashtbl.t;                 (* the last layout's boxes, for those whose subtree is clean *)
+  dirty : (int, unit) Hashtbl.t option;               (* ... the elements whose subtree changed (None: all) *)
+  recorded_ : (int, recorded) Hashtbl.t;              (* this layout's, for the next *)
 }
 
 let rgb c = c land 0xFFFFFF
@@ -758,13 +786,7 @@ let hframe (st : Style.t) ~cw ~margins =
   (if margins then px st.margin.(3) ~of_:cw + px st.margin.(1) ~of_:cw else 0)
   + int_of_float (border st 1 +. border st 3) + px st.padding.(1) ~of_:cw + px st.padding.(3) ~of_:cw
 
-(* what [block] gives back *)
-type result = {
-  h : int;            (* the border box's height *)
-  w : int;            (* the border box's width *)
-  mt : int;           (* the top margin, with what collapsed in through it *)
-  mb : int;
-}
+
 
 let establishes_bfc (st : Style.t) =
   st.overflow_bfc || st.float_ <> "none" || positioned st
@@ -777,6 +799,15 @@ let ctx_of o (st : Style.t) = { vw = float o.vw; vh = float o.vh; root_fs = 16.;
 (* the last layout's work (the trace's): blocks laid out for real, dry
    (measuring), measurements not in the cache *)
 let stats_real = ref 0 and stats_dry = ref 0 and stats_measures = ref 0
+(* incremental layout: boxes whose subtree is clean replayed from the last
+   layout (ARIADNE_NO_REPLAY: never); ARIADNE_LAYOUT_CHECK: each layout
+   made whole too and compared, a difference told by [on_check_fail] *)
+let stats_replayed = ref 0
+(* (why not: not self-contained, its subtree changed, not laid out before, laid out otherwise) *)
+let why_not = Array.make 4 0
+let replaying = Sys.getenv_opt "ARIADNE_NO_REPLAY" = None
+let checking = Sys.getenv_opt "ARIADNE_LAYOUT_CHECK" <> None
+let on_check_fail : (string -> unit) ref = ref prerr_endline
 let take_stats () =
   let r = (!stats_real, !stats_dry, !stats_measures) in
   stats_real := 0; stats_dry := 0; stats_measures := 0; r
@@ -1008,9 +1039,9 @@ and resolve_atom o a ~cw =
   | _ -> a
 
 (* an absolutely positioned box, to lay out with its containing block *)
-and register_abs o (n : Dom.node) (st : Style.t) ~x ~y =
+and register_abs ?pflex o (n : Dom.node) (st : Style.t) ~x ~y =
   if o.dry = 0 then begin
-    let p = { pn = n; pst = st; sx = x; sy = y; parea = None } in
+    let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex } in
     match st.position, o.abs with
     | Fixed, l ->
       (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
@@ -1046,8 +1077,30 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
     | Auto, Some t, Some b -> Some (max vframe (cbh - t - b - mt - mb))
     | Auto, _, _ -> None in
   let bh = match force_h with Some h -> h | None -> snd (measure_forced o p.pn st ~bw) in
-  (* auto insets: the static position (in a grid area: its start) *)
+  (* auto insets: the static position (in a grid area: its start; in a
+     flex container: where it would go as its sole item, along its main
+     axis by justify-content, across by align-self, wrap-reverse and the
+     reverse directions flipping flex-start and flex-end) *)
   let sx, sy = if p.parea <> None then (cbx, cby) else (p.sx, p.sy) in
+  let sx, sy = match p.pflex with
+    | None -> (sx, sy)
+    | Some f ->
+      let ow = bw + ml + mr and oh = bh + mt + mb in
+      let free_main = if f.fcolumn then f.fh - oh else f.fw - ow
+      and free_cross = if f.fcolumn then f.fw - ow else f.fh - oh in
+      let main = match f.fjustify with
+        | "flex-end" -> if f.freverse then 0 else free_main
+        | "flex-start" | "space-between" | "normal" | "stretch" -> if f.freverse then free_main else 0
+        | "end" | "right" -> free_main
+        | "center" | "space-around" | "space-evenly" -> free_main / 2
+        | _ -> 0 in
+      let cross = match f.falign with
+        | "flex-end" -> if f.fwrap_rev then 0 else free_cross
+        | "flex-start" | "baseline" | "first baseline" | "normal" | "stretch" -> if f.fwrap_rev then free_cross else 0
+        | "end" | "self-end" | "last baseline" -> free_cross
+        | "center" -> free_cross / 2
+        | _ -> 0 in
+      if f.fcolumn then (sx + cross, sy + main) else (sx + main, sy + cross) in
   let x = match ins 3, ins 1 with
     | Some l, _ -> cbx + l + ml
     | None, Some r -> cbx + cbw - r - mr - bw
@@ -1062,7 +1115,62 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
             ~x ~y ~cw:bw ~depth)
 
 (* a block box at (x, y) in a containing block [cw] wide *)
+(* incremental layout: a box whose subtree did not change since the last
+   layout (Style's and the scripts' changes, pictures' sizes: prepare_cache's
+   dirty set), laid out where it was (the same x, width, given sizes,
+   alignment, clip), its items, links and boxes replayed from then (moved
+   down or up), not laid out again. Only a self-contained one: its own
+   block formatting context, or no floats around it nor escaping from it,
+   and no positioned descendant placed by a box outside it; not a list
+   item (its marker counts its siblings). Each box laid out (or replayed)
+   recorded, as it is at its end, before its ancestors move it, which a
+   replay is subject to as well *)
 and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  let own = establishes_bfc st in
+  (* (not a replaced element: one box, nothing to gain, and its picture may
+     change with nothing in its subtree) *)
+  let candidate = o.dry = 0 && (own || bfc.floats = []) && st.display <> List_item && st.display <> None_
+                  && not (is_atomic n) in
+  let clean = match o.dirty with Some d -> not (Hashtbl.mem d n.id) | None -> false in
+  let found =
+    if not candidate then (if o.dry = 0 then why_not.(0) <- why_not.(0) + 1; None)
+    else if not clean then (why_not.(1) <- why_not.(1) + 1; None)
+    else match Hashtbl.find_opt o.replay n.id with
+      | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign
+                    && r.r_legacy = legacy && r.r_own = own
+                    && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
+      | Some _ -> why_not.(3) <- why_not.(3) + 1; None
+      | None -> why_not.(2) <- why_not.(2) + 1; None in
+  let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ in
+  let record res =
+    let slice d from = Array.init (Dynarray.length d - from) (fun i -> Dynarray.get d (from + i)) in
+    let fresh l n0 = List.filteri (fun i _ -> i < List.length l - n0) l in
+    Hashtbl.replace o.recorded_ n.id
+      { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_legacy = legacy;
+        r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_links = slice o.links_ m.ml;
+        r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
+        r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_result = res } in
+  match found with
+  | Some r ->
+    incr stats_replayed;
+    Array.iter (Dynarray.add_last o.items_) r.r_items;
+    Array.iter (Dynarray.add_last o.links_) r.r_links;
+    Array.iter (Dynarray.add_last o.hits_) r.r_hits;
+    Array.iter (Dynarray.add_last o.frags_) r.r_frags;
+    o.anchors_ <- r.r_anchors @ o.anchors_;
+    o.unsized_ <- r.r_unsized @ o.unsized_;
+    o.grids_ <- r.r_grids @ o.grids_;
+    translate o m 0 (y - r.r_y);
+    record r.r_result;
+    r.r_result
+  | None ->
+    let abs0 = List.map (fun l -> List.length !l) o.abs in
+    let res = block_whole o ?force_w ?force_h ~valign ?legacy ~bfc n st ~x ~y ~cw ~depth in
+    (* (nothing escaped: no positioned descendant for a box outside, no float) *)
+    if candidate && List.map (fun l -> List.length !l) o.abs = abs0 && (own || bfc.floats = []) then record res;
+    res
+
+and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
   (* its opacity for what is emitted within it, the enclosing box's again after *)
   let op0 = o.op in
   o.op <- op_of st;
@@ -1572,8 +1680,8 @@ and item_height o it ~bw ~depth =
     y'
 
 and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
-  (* CSS Flexible Box Layout's §9, the flex layout algorithm *)
-  abs_children o n ~x ~y;
+  (* CSS Flexible Box Layout's §9, the flex layout algorithm (its
+     positioned children registered at the end, its size known) *)
   let items = flex_items o n in
   let column = st.flex_direction = "column" || st.flex_direction = "column-reverse" in
   let reverse = st.flex_direction = "row-reverse" || st.flex_direction = "column-reverse" in
@@ -1822,7 +1930,15 @@ and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       else
         lay_item o i.fit ~ix:(x + int_of_float m0) ~iy:(y + int_of_float c0) ~bw:(int_of_float (m1 -. m0))
           ?bh:(if i.stretched then Some (int_of_float (c1 -. c0)) else None) ~depth ()) fitems;
-  int_of_float (r (if column then container_main else container_cross))
+  let height = int_of_float (r (if column then container_main else container_cross)) in
+  List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
+      | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
+        let a = match cst.align_self with "auto" -> st.align_items | a -> a in
+        register_abs o c cst ~x ~y
+          ~pflex:{ fcolumn = column; freverse = reverse; fwrap_rev = st.wrap_reverse; fjustify = st.justify;
+                   falign = a; fw = cw; fh = height }
+      | _ -> ()) (Nodes.flat_children n);
+  height
 
 (* ---- grid: CSS Grid Layout's algorithm. The explicit grid (§7: track
    lists with their line names, auto repetitions, areas), placement (§8:
@@ -2424,7 +2540,7 @@ and grid o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
           let at f v k = match v with Some i when k > 0 -> Some (f i) | _ -> None in
           let fx v = at (fun i -> x + int_of_float (Float.round (line_x i))) v nc
           and fy v = at (fun i -> y + int_of_float (Float.round (line_y i))) v nr in
-          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (fx cl, fx cr, fy rt, fy rb) } in
+          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (fx cl, fx cr, fy rt, fy rb); pflex = None } in
           match o.abs with l :: _ -> l := p :: !l | [] -> ()
         end else register_abs o c cst ~x ~y
       | _ -> ()) (Nodes.flat_children n);
@@ -2599,33 +2715,53 @@ type cache = {
   mutable c_styles : Style.styles option;
   mutable c_size : int * int;
   c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
+  mutable c_boxes : (int, recorded) Hashtbl.t;         (* the last layout's boxes (incremental layout) *)
+  mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
 }
 
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
-                     c_pics = Hashtbl.create 64 }
+                     c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None }
 
-let reset_cache c = Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None
+let reset_cache c =
+  Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
 let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
+  (* (its source as the layout picks it: a srcset's, a picture's, the src;
+     each source looked at once, for all the imgs that show it) *)
+  let looked = Hashtbl.create 64 in
   let pic_changed (n : Dom.node) =
-    Dom.is_html n "img" && (match Dom.attr n "src" with
+    Dom.is_html n "img" && (match img_source ~vw:width n with
         | Some src ->
-          let now = image src in
-          let was = Hashtbl.find_opt c.c_pics src in
-          Hashtbl.replace c.c_pics src now;
-          was <> Some now
+          (match Hashtbl.find_opt looked src with
+           | Some changed -> changed
+           | None ->
+             let now = image src in
+             let was = Hashtbl.find_opt c.c_pics src in
+             Hashtbl.replace c.c_pics src now;
+             let changed = was <> Some now in
+             Hashtbl.replace looked src changed;
+             changed)
         | None -> false) in
   match c.c_styles, changed with
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
        scripts did not change it, and its children are clean *)
-    let rec clean (n : Dom.node) =
-      let kids = List.fold_left (fun ok k -> clean k && ok) true (Nodes.flat_children n) in
+    (* [force]: within a shadow host whose own children changed (their
+       slotting may have: a slot shows other nodes, though none of its own
+       changed), dirty *)
+    let rec clean ?(force = false) (n : Dom.node) =
+      let force = force || (n.shadow <> None && (Hashtbl.mem changed n.id
+                                                 || List.exists (fun (k : Dom.node) -> Hashtbl.mem changed k.id) (Dom.children n))) in
+      let kids = List.fold_left (fun ok k -> clean ~force k && ok) true (Nodes.flat_children n) in
       let own = match n.kind with
+        (* an SVG <use>: it draws what it refers to, elsewhere in the
+           document: never clean *)
+        | Dom.Element _ when Dom.name n = "use" -> false
         | Dom.Element _ ->
           (match Style.get prev n, Style.get styles n with
            (* the same style, or an equal one (a cascade made anew, after a
@@ -2636,59 +2772,16 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
            | _ -> false)
           && not (Hashtbl.mem changed n.id) && not (pic_changed n)
         | _ -> not (Hashtbl.mem changed n.id) in
-      let ok = own && kids in
+      let ok = own && kids && not force in
       if not ok then Hashtbl.replace dirty n.id ();
       ok in
     ignore (clean doc);
     Hashtbl.filter_map_inplace (fun (id, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics
+    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    c.c_dirty <- Some dirty
   | _ ->
     reset_cache c;
     Dom.iter (fun n -> ignore (pic_changed n)) doc
-
-let layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Style.styles) (doc : Dom.node) =
-  let measures, intrinsics = match cache with
-    | Some c ->
-      prepare_cache c ~image ~width ~height styles doc changed;
-      c.c_styles <- Some styles; c.c_size <- (width, height);
-      (c.c_measures, c.c_intrinsics)
-    | None -> (Hashtbl.create 1024, Hashtbl.create 1024) in
-  let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
-            anchors_ = []; styles;
-            vw = width; vh = height; dry = 0; clip = None; op = 255; measures;
-            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0) } in
-  let root = Dom.find (fun n -> Dom.is_html n "html") doc in
-  let total =
-    match root with
-    | Some html ->
-      (match Style.get styles html with
-       | Some st when st.display <> None_ ->
-         let m0 = mark o in
-         let r = block o ~bfc:{ floats = [] } html st ~x:0 ~y:0 ~cw:width ~depth:0 in
-         (* the margins that collapsed out through the root: from the canvas's top *)
-         translate o m0 0 (max 0 r.mt);
-         max 0 r.mt + r.h + max 0 r.mb
-       | _ -> 0)
-    | None -> 0 in
-  (* the initial containing block's absolutely positioned boxes *)
-  (match o.abs with
-   | l :: _ -> List.iter (layout_abs o (0, 0, width, max height total) ~depth:1) (List.rev !l)
-   | [] -> ());
-  let bg_of n = match Option.bind n (Style.get styles) with
-    | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
-  let canvas = match bg_of root with
-    | Some c -> Some c
-    | None -> bg_of (Dom.find (fun n -> Dom.is_html n "body") doc) in
-  let background = Option.value canvas ~default:0xFFFFFF in
-  (* positioned boxes may reach below the flow *)
-  let bottom = Dynarray.fold_left (fun m it -> match it with
-      | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
-      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m) total o.items_ in
-  { items = Dynarray.to_array o.items_; links = Dynarray.to_array o.links_; height = max total bottom; background; canvas;
-    anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = Dynarray.to_array o.hits_;
-    frags = Dynarray.to_array o.frags_ }
-
-(* ---- the display list as text, for the tests ---- *)
 
 (* an item's opacity in the dump, if it has one *)
 let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
@@ -2727,6 +2820,80 @@ let dump p =
   Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
+
+let rec layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  (* (ARIADNE_LAYOUT_CHECK: the pictures' sizes as this layout saw them,
+     for the whole one it is compared with: one arriving between the two
+     is no difference) *)
+  let image = if checking && cache <> None then begin
+      let seen = Hashtbl.create 64 in
+      fun u -> match Hashtbl.find_opt seen u with Some v -> v | None -> let v = image u in Hashtbl.replace seen u v; v
+    end else image in
+  let measures, intrinsics, replay, dirty = match cache with
+    | Some c ->
+      prepare_cache c ~image ~width ~height styles doc changed;
+      c.c_styles <- Some styles; c.c_size <- (width, height);
+      (c.c_measures, c.c_intrinsics, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
+    | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 1, None) in
+  let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
+            anchors_ = []; styles;
+            vw = width; vh = height; dry = 0; clip = None; op = 255; measures;
+            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0);
+            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256) } in
+  let root = Dom.find (fun n -> Dom.is_html n "html") doc in
+  let total =
+    match root with
+    | Some html ->
+      (match Style.get styles html with
+       | Some st when st.display <> None_ ->
+         let m0 = mark o in
+         let r = block o ~bfc:{ floats = [] } html st ~x:0 ~y:0 ~cw:width ~depth:0 in
+         (* the margins that collapsed out through the root: from the canvas's top *)
+         translate o m0 0 (max 0 r.mt);
+         max 0 r.mt + r.h + max 0 r.mb
+       | _ -> 0)
+    | None -> 0 in
+  (* the initial containing block's absolutely positioned boxes *)
+  (match o.abs with
+   | l :: _ -> List.iter (layout_abs o (0, 0, width, max height total) ~depth:1) (List.rev !l)
+   | [] -> ());
+  let bg_of n = match Option.bind n (Style.get styles) with
+    | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
+  let canvas = match bg_of root with
+    | Some c -> Some c
+    | None -> bg_of (Dom.find (fun n -> Dom.is_html n "body") doc) in
+  let background = Option.value canvas ~default:0xFFFFFF in
+  (* positioned boxes may reach below the flow *)
+  let bottom = Dynarray.fold_left (fun m it -> match it with
+      | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
+      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m) total o.items_ in
+  let page = { items = Dynarray.to_array o.items_; links = Dynarray.to_array o.links_; height = max total bottom; background; canvas;
+    anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = Dynarray.to_array o.hits_;
+    frags = Dynarray.to_array o.frags_ } in
+  (match cache with
+   | Some c ->
+     c.c_boxes <- o.recorded_;
+     (* ARIADNE_LAYOUT_CHECK: the same page laid out whole, compared *)
+     if checking && c.c_dirty <> None then begin
+       let whole = layout ~image ~width ~height styles doc in
+       let a = dump page and b = dump whole in
+       if a <> b then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
+     end
+   | None -> ());
+  page
+
+(* where two dumps first differ: the lines there *)
+and first_difference a b =
+  let la = String.split_on_char '\n' a and lb = String.split_on_char '\n' b in
+  let rec go i = function
+    | x :: xs, y :: ys -> if x = y then go (i + 1) (xs, ys) else Printf.sprintf "line %d: %S (replayed) vs %S (whole)" i x y
+    | [], y :: _ -> Printf.sprintf "line %d: missing %S" i y
+    | x :: _, [] -> Printf.sprintf "line %d: extra %S" i x
+    | [], [] -> "no difference" in
+  go 1 (la, lb)
+
+(* ---- the display list as text, for the tests ---- *)
+
 
 (* ---- background pictures' tiles ---- *)
 

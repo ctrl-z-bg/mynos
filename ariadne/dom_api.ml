@@ -497,8 +497,10 @@ let call_ t op (args : string list) : string list =
     [ string_of_int c ]
   (* ---- shadow trees: "1" true *)
   | "attachShadow", [ e; mode; df; sa; cl; se ] ->
-    h (Nodes.attach_shadow (node t e) ~mode ~delegates_focus:(df = "1") ~slot_assignment:sa ~clonable:(cl = "1")
-         ~serializable:(se = "1"))
+    (* a change: the host's light children no longer drawn unless slotted *)
+    let r = h (Nodes.attach_shadow (node t e) ~mode ~delegates_focus:(df = "1") ~slot_assignment:sa ~clonable:(cl = "1")
+                 ~serializable:(se = "1")) in
+    changed (); r
   | "shadowRootOf", [ e ] -> opt (node t e).shadow
   (* ---- the window's named properties (the HTML Standard's §7.2.2.3):
      ids, and embed's, form's, img's, object's names ---- *)
@@ -998,11 +1000,17 @@ let mark_dirt ?old t op args =
      | _ -> t.dirt_all <- true)
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
     (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
+  (* a shadow root attached: the host's subtree again *)
+  | "attachShadow", _ ->
+    (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
   | _ -> t.dirt_all <- true
 
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
+(* changes not yet taken (take_dirt): the tree is not as last restyled *)
+let has_dirt t = t.dirt_all || Hashtbl.length t.dirt > 0 || Hashtbl.length t.check > 0 || Hashtbl.length t.attr_changes > 0
+
 let take_dirt t =
   let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
   Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.attr_changes; t.dirt_all <- false;

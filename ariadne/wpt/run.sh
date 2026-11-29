@@ -38,6 +38,8 @@ trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; pk
 mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
 mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin/ariadne.byte
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
+# GUEST_ENV: more variables for Ariadne in MyNOS (ARIADNE_LAYOUT_CHECK=1...)
+[ -n "${GUEST_ENV:-}" ] && python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export $GUEST_ENV\n"
 python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1\n" "keys:ariadne http://$HOST:$PORT/__next\n"
 # until all are done; a test with no result for TEST_TIMEOUT seconds is
 # moved past (the address field: /__next), and STALL seconds with none at
