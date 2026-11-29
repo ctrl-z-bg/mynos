@@ -1896,8 +1896,14 @@ let scroller_rom (s : scroller) =
   let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';
                            Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
   Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list s.s_flags);
-  Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
-  Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col;
+  if String.starts_with ~prefix:"zx" !build_target then begin
+    let pats, attrs = zx_tiles s.s_tiles in
+    Buffer.add_string b "zw_tile_src:\n"; db pats;
+    Buffer.add_string b "zw_tile_attr:\n"; db attrs
+  end else begin
+    Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
+    Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col
+  end;
   Buffer.add_string b "zs_map:\n"; db (Array.to_list s.s_cells);
   let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
   Buffer.add_string b "zs_hudrows:\n"; db (if hud = [] then [ 0 ] else hud);
@@ -1906,7 +1912,9 @@ let scroller_rom (s : scroller) =
 let scroller_equates (s : scroller) =
   let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
   [ "ZS_ROW0", s.s_top; "ZS_ROWS", s.s_rows; "ZS_VIEW", 32 * s.s_rows; "ZS_CHUNK", s.s_chunk;
-    "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud ]
+    "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud;
+    (* the Spectrum's redraw is the world's (zw_rows, zw_tiles) *)
+    "ZW_TOP8", 8 * s.s_top; "ZW_H8", 8 * s.s_rows; "ZW_SIZE", 32 * s.s_rows; "ZW_NT", List.length s.s_tiles.ts_names ]
 
 let new_proc name label decl line =
   { pname = name; plabel = label; params = []; ret = Void; locals = []; body = []; inline = false;
@@ -2440,7 +2448,6 @@ let check (decls : Syntax.decl list) : game =
       if h < rows then err line "the map has %d rows, the view %d" h rows;
       let chunk = num "chunk" 92 in
       if chunk < 1 || chunk > 32 * rows then err line "chunk %d: 1 to %d" chunk (32 * rows);
-      if String.starts_with ~prefix:"zx" !build_target then err line "Scroller cells on the Spectrum: not yet";
       scrollers := [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
                        s_tiles = ts; s_flags = flags } ]) (List.rev !object_decls);
   (* the procedures' signatures *)
@@ -2615,6 +2622,10 @@ let check (decls : Syntax.decl list) : game =
       @ List.concat (List.mapi (fun i _ ->
           [ { sname = Printf.sprintf "zw_at%d" i; label = Printf.sprintf "zw_at%d" i; sty = U8; owner = ""; init = None; rom = [] };
             { sname = Printf.sprintf "zw_ai%d" i; label = Printf.sprintf "zw_ai%d" i; sty = U8; owner = ""; init = None; rom = [] } ]) w.w_anims)) !worlds in
+  (* a scroller on the Spectrum: the view's buffer, which zw_rows draws *)
+  let globals_l = globals_l @ (if String.starts_with ~prefix:"zx" !build_target then
+                                 List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
+                                                      owner = ""; init = None; rom = [] }) !scrollers else []) in
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
   { title = !title; targets = !targets; rom_size = !rom_size * 1024;

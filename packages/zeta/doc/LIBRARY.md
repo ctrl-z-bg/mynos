@@ -392,9 +392,14 @@ view of the next frame), `progress()`, `remaining()`, `at_end()`,
 `top`, `atop`, `ROWS`, `TOP`, `LAST`. The two name tables are 0x1800 and
 0x1C00; NAMBAS follows the one shown, so `text` and the HUD write
 there, and the rows outside the view are copied across at each swap.
-One scroller a game, and not with a world. Not built yet: `axis x`,
-`auto`, `follow`, `checkpoints`, `poke`, `blit`, `bank`, `screen_y`, the
-Spectrum.
+One scroller a game, and not with a world. On the Spectrum (zx48 and
+zx128 alike, one screen): the steps count the MSX's bytes (the same
+frames on every machine), and at the swap the view is redrawn on the
+screen shown, only its cells that changed (the world's zw_rows), the HUD
+untouched; that frame lasts two (tests/zeta/games/scroll.zt: 15.1 kT a
+frame on average, the swap over 70 kT; the MSX1 6.1 kT, at most 13.7).
+Not built yet: `axis x`, `auto`, `follow`, `checkpoints`, `poke`,
+`blit`, `bank`, `screen_y`, the 128K's second screen for the view.
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 

@@ -2660,7 +2660,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a frame, NAMBAS following the one shown, the HUD rows copied at each
   swap. tests/zeta/games/scroll.zt: 48 rows through 23, 25 steps, the
   HUD kept, the flags; the VRAM check passes. Not yet: axis x, auto,
-  follow, the Spectrum.
+  follow.
+- **2026-11-29** — Scroller cells on the Spectrum (zx48, zx128): the
+  steps count the MSX's bytes (the same frames everywhere); at the swap
+  the view goes into zw_room and the world's zw_rows redraws its changed
+  cells on the screen shown, attributes included (feature SCROLL); the
+  128K without its second screen for now. scroll.zt on msx1, zx48,
+  zx128: the same picture; zx48 15.1 kT a frame, the swap frame two.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,

@@ -1067,10 +1067,13 @@ let build (g : game) =
   (* the runtime *)
   (* the 128K with a world: its rooms drawn on the screen not shown (bank 7
      always at 0xC000), then shown (LIBRARY D12) *)
-  let shadow = !target = "zx128" && g.extra_rom <> "" && !shadow_ok in
+  (* a world (its rooms) or a scroller (LIBRARY L5): the scroller redraws
+     its view on the screen shown, without the second screen *)
+  let world = List.mem_assoc "ZW_TAKEN" g.equates and scroll = List.mem_assoc "ZS_ROWS" g.equates in
+  let shadow = !target = "zx128" && world && !shadow_ok in
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
-         @ (if shadow then [ "SHADOW" ] else []))
+         @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else []))
     else library "MSX1" [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
@@ -1324,7 +1327,7 @@ let build (g : game) =
   if zx () then
     (Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0x%04X), RAM %d bytes from 0x5C00\n"
       g.title !target (romend - 0x8000) (if shadow then 0xC000 else 0xFDFD) (ram_end - 0x5C00);
-     if !target = "zx128" && g.extra_rom <> "" && not shadow then
+     if !target = "zx128" && world && not shadow then
        Printf.bprintf report "  the code passes 0xC000: the rooms change as on the 48K, without the second screen\n")
   else
   Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"

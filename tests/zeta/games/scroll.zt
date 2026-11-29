@@ -1,4 +1,4 @@
-# scroll.zt: Scroller cells (LIBRARY L5), vertical, on the MSX1: a map of
+# scroll.zt: Scroller cells (LIBRARY L5), vertical, MSX1 and Spectrum: a map of
 # 48 rows seen through 23, up the map a row each time the name table
 # behind is complete (92 bytes a frame); the HUD row on top copied across
 # at each swap; the flags of the view the next frame shows.
@@ -7,7 +7,7 @@
 # expect log: start 25 flags 1 tile 129
 # expect log: end 0 steps 25 progress 25
 
-game "Scroll" for msx1
+game "Scroll" for msx1, zx48, zx128
 
 tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
 

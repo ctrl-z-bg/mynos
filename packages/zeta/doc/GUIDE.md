@@ -65,7 +65,7 @@ main:
 - Instead of `main:`, scenes: `screen Title:` (text, `on fire: go Play`),
   `scene Play music tune:` (`enter:`, `update:`), `screen Over keep:`
   (`after 150: go Title`). The first one declared runs first.
-- A vertical scroller (MSX1): `map cave = txt "cave.txt" tiles T:` with
+- A vertical scroller (MSX1, ZX): `map cave = txt "cave.txt" tiles T:` with
   its legend, `object view = Scroller cells(cave, rows 23, top 1)`,
   `view.start`, then `view.step(-1)` each frame (LIBRARY L5, "Built").
 - The vocabulary (`world ... = rooms "f.txt"`, `actor Hero platformer ...`,
