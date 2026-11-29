@@ -251,6 +251,9 @@ and ddesc =
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
   | Use of string                                        (* use "../common": its folder's files *)
+  | Map of world                                         (* map M = txt "f.txt" tiles T: legend *)
+  | Object of string * string * string * (string * expr option) list
+      (* object NAME = CLASS KIND(MAP, option value, …): view = Scroller cells(cave, rows 23) *)
 and world = {
   wname : string;
   wfile : string;
@@ -1038,14 +1041,38 @@ let rec decl ?(at = 0) src =
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Tiles (n, kind, path, options []))
-    | TName "world" :: _ ->
+    | TName "object" :: _ ->
+      (* object NAME = CLASS KIND(MAP, rows 23, top 1) *)
+      let st = { toks = List.tl toks; no } in
+      let n = name st in
+      expect st "=";
+      let cls = name st in
+      let kind = name st in
+      expect st "(";
+      let target = name st in
+      let rec options acc =
+        if is_op st ")" then (advance st; List.rev acc)
+        else begin
+          expect st ",";
+          let w = name st in
+          if is_op st "," || is_op st ")" then options ((w, None) :: acc)
+          else let e = expr st in options ((w, Some e) :: acc)
+        end in
+      let opts = options [] in
+      if not (at_end st) then err no "%s after the object's )" (match peek st with Some t -> show t | None -> "");
+      mk (Object (n, cls ^ " " ^ kind, target, opts))
+    | TName ("world" | "map" as kw) :: _ ->
       let h, rest = header src l toks in
-      if rest <> [] then err no "a world's legend goes on the lines below";
+      if rest <> [] then err no "a %s's legend goes on the lines below" kw;
       let st = { toks = List.tl h; no } in
       let n = name st in
       expect st "=";
-      expect_name st "rooms";
-      let kind = match peek st with Some (TName k) -> advance st; k | _ -> "txt" in
+      let kind =
+        if kw = "map" then (match next st with TName k -> k | t -> err no "map %s = txt \"FILE\", not %s" n (show t))
+        else begin
+          expect_name st "rooms";
+          match peek st with Some (TName k) -> advance st; k | _ -> "txt"
+        end in
       let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
       let rec options acc =
         match peek st with
@@ -1072,8 +1099,9 @@ let rec decl ?(at = 0) src =
              go ()
            | _ -> () in
          go ()
-       | _ -> if kind = "txt" then err no "a world needs its legend");
-      mk (World { wname = n; wfile = path; wkind = kind; wopts; legend = List.rev !legend; named = List.rev !named })
+       | _ -> if kind = "txt" then err no "a %s needs its legend" kw);
+      let w = { wname = n; wfile = path; wkind = kind; wopts; legend = List.rev !legend; named = List.rev !named } in
+      mk (if kw = "map" then Map w else World w)
     | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
       (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
       let st = { toks = rest; no } in

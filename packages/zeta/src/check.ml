@@ -491,6 +491,20 @@ type world_info = {
 }
 let worlds : (string * world_info) list ref = ref []
 
+(* a scroller (LIBRARY L4, L5): Scroller cells over a map, 32 wide *)
+type scroller = {
+  s_name : string;
+  s_cells : int array;                  (* the map's rows, 32 tile numbers each *)
+  s_h : int;                            (* its rows *)
+  s_rows : int;                         (* the view's *)
+  s_top : int;                          (* the screen row of the view's first *)
+  s_chunk : int;                        (* bytes of the table behind filled a frame *)
+  s_tiles : tileset;
+  s_flags : int array;
+}
+let scrollers : scroller list ref = ref []
+let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
+
 (* the machine built (zt's --target): its game line must name it *)
 let build_target = ref "msx1"
 let buildable = [ "msx1"; "zx48"; "zx128" ]
@@ -783,6 +797,10 @@ let rec elab sc want (e : Syntax.expr) : ex =
       (match List.find_index (( = ) m) (List.assoc t !tilesets).ts_names with
        | Some i -> mk (K (tile_base + i)) U8
        | None -> err line "%s has no tile %s" t m)
+    | Call ({ e = Field ({ e = Name v; _ }, m); _ }, args) when is_scroller v && not (List.mem_assoc v sc.vars) ->
+      scroller_call sc line v m args
+    | Field ({ e = Name v; _ }, m) when is_scroller v && not (List.mem_assoc v sc.vars) ->
+      scroller_call sc line v m []
     | Call ({ e = Field ({ e = Name "ula"; _ }, m); _ }, args) when not (List.mem_assoc "ula" sc.vars) ->
       ula_call sc line m args
     | Field ({ e = Name "ula"; _ }, m) when not (List.mem_assoc "ula" sc.vars) ->
@@ -1025,6 +1043,35 @@ and world_call sc line w m args =
   | "span_v", [ x; y0; y1 ] -> mk (Rt ("zw_span_v", [ "a", u8 x; "d", u8 y0; "e", u8 y1 ])) U8
   | "span_h", [ x0; x1; y ] -> mk (Rt ("zw_span_h", [ "a", u8 y; "d", u8 x0; "e", u8 x1 ])) U8
   | _ -> err line "%s.%s: a world has start, flags_at(x, y), tile_at(x, y), span_v(x, y0, y1), span_h(x0, x1, y)" w m
+
+(* a scroller's members (LIBRARY L4, L5): start, show(top), step(d),
+   tile_at(px, py), row_tile(x, y), flags_at, span_v, span_h, progress,
+   remaining, at_end, top, atop; ROWS, TOP, LAST *)
+and scroller_call sc line v m args =
+  let s = List.find (fun s -> s.s_name = v) !scrollers in
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" v m n) args in
+  let rt r a t = mk (Rt (r, a)) t in
+  match m, pos with
+  | "start", [] -> rt "zs_start" [] Void
+  | "show", [ t ] -> rt "zs_show" [ "hl", convert line U16 (elab sc (Some U16) t) ] Void
+  | "step", [ d ] -> rt "zs_step" [ "a", convert line I8 (elab sc (Some I8) d) ] U8
+  | "tile_at", [ x; y ] -> rt "zs_tile_at" [ "a", u8 x; "l", u8 y ] U8
+  | "row_tile", [ x; y ] -> rt "zs_row_tile" [ "d", u8 x; "e", u8 y ] U8
+  | "flags_at", [ x; y ] -> rt "zs_flags_at" [ "a", u8 x; "l", u8 y ] U8
+  | "span_v", [ x; y0; y1 ] -> rt "zs_span_v" [ "a", u8 x; "d", u8 y0; "e", u8 y1 ] U8
+  | "span_h", [ x0; x1; y ] -> rt "zs_span_h" [ "a", u8 y; "d", u8 x0; "e", u8 x1 ] U8
+  | "progress", [] -> rt "zs_progress" [] U16
+  | "remaining", [] -> rt "zs_remaining" [] U16
+  | "top", [] -> rt "zs_remaining" [] U16
+  | "atop", [] -> rt "zs_atop_get" [] U16
+  | "at_end", [] -> mk (Cmp ("!=", rt "zs_at_end" [] U8, mk (K 0) U8)) Bool
+  | "ROWS", [] -> mk (K s.s_rows) U8
+  | "TOP", [] -> mk (K s.s_top) U8
+  | "LAST", [] -> mk (K (s.s_h - s.s_rows)) U16
+  | _ -> err line "%s.%s: a Scroller cells has start, show(top), step(d), tile_at(px, py), row_tile(x, y), \
+                   flags_at(px, py), span_v(px, y0, y1), span_h(x0, x1, py), progress(), remaining(), at_end(), \
+                   top, atop, ROWS, TOP, LAST" v m
 
 (* the Spectrum's hardware (LIBRARY L24c): ula.border(c), ula.attr(x, y,
    a), ula.attr_at(x, y), ula.addr(x, py), ula.beep(hz, ms) (constants),
@@ -1337,7 +1384,7 @@ and stmt sc (st : Syntax.stmt) : st list =
   | Expr e ->
     (match e.e with
      | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
-     | Field ({ e = Name w; _ }, _) when List.mem_assoc w !worlds -> [ SExpr (elab sc None e) ]
+     | Field ({ e = Name w; _ }, _) when List.mem_assoc w !worlds || is_scroller w -> [ SExpr (elab sc None e) ]
      | _ -> err line "this value is computed and dropped: assign it or call something")
   | Local (n, t, e) ->
     let t = Option.map (ty_of line) t in
@@ -1808,6 +1855,59 @@ let world_rom (w : world_info) =
   List.iteri (fun i cells -> Printf.bprintf b "zw_room_%d:\n" i; db (rle cells)) w.w_rooms;
   Buffer.contents b
 
+(* a map (map M = txt "f.txt" tiles T: legend): its rows of 32 tiles, by
+   the legend's characters; a tile's flags (D11: no actions, no spawns) *)
+let load_map line (w : Syntax.world) =
+  let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
+  let ts = match opt "tiles" with
+    | Some { Syntax.e = Name t; _ } -> (match List.assoc_opt t !tilesets with Some ts -> ts | None -> err line "%s is not tiles" t)
+    | _ -> err line "map … tiles T" in
+  List.iter (fun (k, _) -> if k <> "tiles" then err line "map … %s: not yet" k) w.wopts;
+  if w.wkind <> "txt" then err line "map %s = txt \"FILE\" (%s: not yet)" w.wname w.wkind;
+  let tile_no n = match List.find_index (( = ) n) ts.ts_names with
+    | Some i -> tile_base + i | None -> err line "%s is not a tile of the map's tiles" n in
+  let flags = Array.make 256 0 and gflags = ref tile_flags in
+  let legend = List.map (fun (c, toks, l) ->
+      match toks with
+      | Syntax.TName t :: rest ->
+        let n = tile_no t in
+        (match tile_line l flags gflags n rest with
+         | Some _ -> err l "a map's tile has flags, not actions (pickup, key, door, exit)"
+         | None -> ());
+        (Char.chr c, n)
+      | _ -> err l "'c': a tile and its flags") w.legend in
+  let rows = String.split_on_char '\n' (read_rel line w.wfile)
+             |> List.map (fun l -> if String.length l > 0 && l.[String.length l - 1] = '\r' then String.sub l 0 (String.length l - 1) else l)
+             |> List.filter (fun l -> String.trim l <> "") in
+  if rows = [] then err line "%s has no rows" w.wfile;
+  let cells = Array.make (32 * List.length rows) tile_base in
+  List.iteri (fun r l ->
+      if String.length l <> 32 then err line "%s: row %d is %d characters, not 32" w.wfile (r + 1) (String.length l);
+      String.iteri (fun c ch -> match List.assoc_opt ch legend with
+          | Some n -> cells.(r * 32 + c) <- n
+          | None -> err line "%s: '%c' (row %d) is not in the legend" w.wfile ch (r + 1)) l) rows;
+  ts, cells, List.length rows, flags
+
+(* a scroller's data: the flags on a page (zw_flags, as a world's), the
+   tiles' patterns and colours (zw_tiles loads them), the map, the rows
+   outside the view (the HUD, copied at each swap) *)
+let scroller_rom (s : scroller) =
+  let b = Buffer.create 8192 in
+  let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';
+                           Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
+  Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list s.s_flags);
+  Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
+  Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col;
+  Buffer.add_string b "zs_map:\n"; db (Array.to_list s.s_cells);
+  let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
+  Buffer.add_string b "zs_hudrows:\n"; db (if hud = [] then [ 0 ] else hud);
+  Buffer.contents b
+
+let scroller_equates (s : scroller) =
+  let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
+  [ "ZS_ROW0", s.s_top; "ZS_ROWS", s.s_rows; "ZS_VIEW", 32 * s.s_rows; "ZS_CHUNK", s.s_chunk;
+    "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud ]
+
 let new_proc name label decl line =
   { pname = name; plabel = label; params = []; ret = Void; locals = []; body = []; inline = false;
     budget = None; decl; pline = line; calls = [] }
@@ -2031,9 +2131,9 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
-  tilesets := []; worlds := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  tilesets := []; worlds := []; scrollers := []; Hashtbl.reset world_procs; sprite_mode := "mono";
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
-  let world_decls = ref [] in
+  let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
   let mains = ref [] and handlers = ref [] in
@@ -2194,6 +2294,8 @@ let check (decls : Syntax.decl list) : game =
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         tilesets := (n, load_tiles line kind path opts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
+      | Map w -> map_decls := (w, line) :: !map_decls
+      | Object (n, cls, m, opts) -> object_decls := (n, cls, m, opts, line) :: !object_decls
       | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
       | Block ("nomusic", _, _) -> no_music := true
       | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
@@ -2319,6 +2421,28 @@ let check (decls : Syntax.decl list) : game =
       let show = mkp "show" in
       show.params <- [ { sname = "hero"; label = Printf.sprintf "a_%s__show_hero" w.wname; sty = U8; owner = show.pname;
                          init = None; rom = [] } ]) (List.rev !world_decls);
+  (* the objects (SPEC B5): Scroller cells over a map (LIBRARY L5) *)
+  List.iter (fun (n, cls, m, opts, line) ->
+      if cls <> "Scroller cells" then err line "object %s = %s: not yet (Scroller cells is)" n cls;
+      if Hashtbl.mem globals n || List.mem_assoc n !worlds then err line "%s is already defined" n;
+      if !worlds <> [] then err line "a world and a scroller in one game: not yet";
+      if !scrollers <> [] then err line "one scroller a game, for now";
+      let mw, ml = match List.find_opt (fun ((w : Syntax.world), _) -> w.wname = m) !map_decls with
+        | Some x -> x | None -> err line "%s is not a map (map %s = txt \"FILE\" tiles T: …)" m m in
+      let ts, cells, h, flags = load_map ml mw in
+      let num k d = match List.assoc_opt k opts with
+        | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk" ]) then
+                    err line "Scroller cells … %s: not yet (rows, top, bottom, chunk are)" k) opts;
+      let top = num "top" 1 and bottom = num "bottom" 0 in
+      let rows = num "rows" (24 - top - bottom) in
+      if rows < 1 || top < 0 || top + rows > 24 then err line "%d rows from row %d: the screen has 24" rows top;
+      if h < rows then err line "the map has %d rows, the view %d" h rows;
+      let chunk = num "chunk" 92 in
+      if chunk < 1 || chunk > 32 * rows then err line "chunk %d: 1 to %d" chunk (32 * rows);
+      if String.starts_with ~prefix:"zx" !build_target then err line "Scroller cells on the Spectrum: not yet";
+      scrollers := [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
+                       s_tiles = ts; s_flags = flags } ]) (List.rev !object_decls);
   (* the procedures' signatures *)
   Hashtbl.iter (fun _ (d, line) ->
       match d with
@@ -2499,8 +2623,8 @@ let check (decls : Syntax.decl list) : game =
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
     sprite_bytes = !sprite_bytes; uses_input = !uses_input; uses_dl = !uses_dl;
-    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds);
-    equates = List.concat_map (fun (_, w) ->
+    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom !scrollers);
+    equates = List.concat_map scroller_equates !scrollers @ List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;
     clash = !sprite_mode = "clash" }

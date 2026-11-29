@@ -382,6 +382,20 @@ warns when `follow … max` or `auto` ask for more than the step.
 (the "reduced window" of §B5). The sprites are drawn on the screen shown
 and erased by redrawing the cells from the map.
 
+**Built** (2026-11-29, MSX1, vertical): `map M = txt "f.txt" tiles T:`
+with a legend of tiles and flags (rows of 32 characters, as many as the
+map has), `object view = Scroller cells(M, rows R, top N, bottom N,
+chunk C)`; `view.start` (the tiles loaded, the view at the map's
+bottom), `view.show(row)`, `view.step(d)`, `tile_at(px, py)` (the view
+shown), `row_tile(x, y)`, `flags_at(px, py)`, `span_v`, `span_h` (the
+view of the next frame), `progress()`, `remaining()`, `at_end()`,
+`top`, `atop`, `ROWS`, `TOP`, `LAST`. The two name tables are 0x1800 and
+0x1C00; NAMBAS follows the one shown, so `text` and the HUD write
+there, and the rows outside the view are copied across at each swap.
+One scroller a game, and not with a world. Not built yet: `axis x`,
+`auto`, `follow`, `checkpoints`, `poke`, `blit`, `bank`, `screen_y`, the
+Spectrum.
+
 ## L6. `Scroller smooth` (MSX1, MSX2)
 
 Horizontal scrolling in steps of 8/`steps` pixels, on pairs of

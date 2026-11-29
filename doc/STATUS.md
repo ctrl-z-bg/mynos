@@ -2651,6 +2651,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the code may go to 0xFDFD (`--report` says so).
   tests/zeta/games/big128.zt: The Rooms with 12 KB of tables, code to
   0xE96E, played.
+- **2026-11-29** — Zeta: Scroller cells, vertical, on the MSX1 (LIBRARY
+  L5): `map M = txt "f.txt" tiles T:` (a legend of tiles and flags),
+  `object view = Scroller cells(M, rows, top, bottom, chunk)`, its
+  members (start, show, step, tile_at, row_tile, flags_at, span_v,
+  span_h, progress, remaining, at_end, top, atop); msxdsl's Scroller in
+  zeta.asm (zs_*): two name tables, the one behind filled `chunk` bytes
+  a frame, NAMBAS following the one shown, the HUD rows copied at each
+  swap. tests/zeta/games/scroll.zt: 48 rows through 23, 25 steps, the
+  HUD kept, the flags; the VRAM check passes. Not yet: axis x, auto,
+  follow, the Spectrum.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,
