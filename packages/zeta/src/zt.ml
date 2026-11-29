@@ -33,11 +33,48 @@ let targets_of src =
 
 (* a game compiled for a machine: its image, symbols, report; the errors
    said and exit 1 *)
+(* a game's files (SPEC A1): the game line's, then the other .zt files of
+   its folder that have no game line of their own (another game's, in a
+   folder of several, as the examples), in the order of their names; and
+   those of each folder a use "DIR" names, relative to its file's *)
+let has_game_line text =
+  List.exists (fun l -> String.starts_with ~prefix:"game " l || String.starts_with ~prefix:"game\t" l)
+    (String.split_on_char '\n' text)
+
+let read_file f = In_channel.with_open_bin f In_channel.input_all
+
+let game_decls src =
+  Syntax.files := [];
+  let seen = Hashtbl.create 8 in
+  let parsed = ref [] in
+  let rec add f =
+    if not (Hashtbl.mem seen f) then begin
+      Hashtbl.replace seen f ();
+      let ds = Syntax.parse ~file:f (read_file f) in
+      parsed := !parsed @ ds;
+      List.iter (fun (d : Syntax.decl) -> match d.d with
+          | Syntax.Use dir ->
+            let dir = if Filename.is_relative dir then Filename.concat (Filename.dirname f) dir else dir in
+            if not (Sys.file_exists dir && Sys.is_directory dir) then
+              Syntax.err d.dline "use \"%s\": no such folder" dir;
+            folder ~root:false dir
+          | _ -> ()) ds
+    end
+  and folder ~root dir =
+    Array.to_list (Sys.readdir dir) |> List.sort compare
+    |> List.filter (fun n -> Filename.check_suffix n ".zt")
+    |> List.iter (fun n ->
+        let f = Filename.concat dir n in
+        if not (Hashtbl.mem seen f) && (not root || f <> src) && not (has_game_line (read_file f)) then add f) in
+  add src;
+  folder ~root:true (Filename.dirname src);
+  Syntax.file := src;
+  !parsed
+
 let compile ?(target = "msx1") src =
   try
     Check.build_target := target; Gen.target := target;
-    let text = In_channel.with_open_bin src In_channel.input_all in
-    let decls = Syntax.parse ~file:src text in
+    let decls = game_decls src in
     let game = Check.check (Lib.expand ~target decls) in
     Gen.build game
   with

@@ -10,7 +10,20 @@
 exception Error of string * int * string     (* file, line, message *)
 
 let file = ref ""
-let err line fmt = Printf.ksprintf (fun m -> raise (Error (!file, line, m))) fmt
+
+(* A game of several files (SPEC A1): a line's number carries its file,
+   the k-th file parsed (from 0, the game line's) numbering its lines from
+   k * line_span; so a declaration, a statement, an expression keeps its
+   file wherever it goes, and the errors name it. *)
+let line_span = 1_000_000
+let files : string list ref = ref []
+let base = ref 0
+let file_of line = match List.nth_opt !files (line / line_span) with Some f -> f | None -> !file
+let line_of line = line mod line_span
+(* where a line is, for a message about another place *)
+let where line = Printf.sprintf "%s:%d" (Filename.basename (file_of line)) (line_of line)
+
+let err line fmt = Printf.ksprintf (fun m -> raise (Error (file_of line, line_of line, m))) fmt
 
 (* ---------------------------------------------------------------- lines *)
 
@@ -64,7 +77,7 @@ let lines_of text =
   while !i < n do
     let raw = phys.(!i) in
     let raw = if String.length raw > 0 && raw.[String.length raw - 1] = '\r' then String.sub raw 0 (String.length raw - 1) else raw in
-    let no = !i + 1 in
+    let no = !base + !i + 1 in
     let body = String.trim (strip_comment raw) in
     incr i;
     if body = "" then out := { no; indent = -1; text = ""; raw } :: !out    (* blank: kept for raw blocks *)
@@ -237,6 +250,7 @@ and ddesc =
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
+  | Use of string                                        (* use "../common": its folder's files *)
 and world = {
   wname : string;
   wfile : string;
@@ -897,6 +911,7 @@ let rec decl ?(at = 0) src =
       let h, rest = header src l toks in
       h, stmt_block src l.indent rest no in
     match toks with
+    | [ TName "use"; TStr d ] -> mk (Use d)
     | TName "game" :: _ ->
       advance st;
       let title = match next st with TStr s -> s | t -> err no "the game's name, in quotes, not %s" (show t) in
@@ -1155,6 +1170,11 @@ let rec decl ?(at = 0) src =
 
 let parse ~file:f text =
   file := f;
+  let rec index k = function
+    | g :: _ when g = f -> k
+    | _ :: r -> index (k + 1) r
+    | [] -> files := !files @ [ f ]; k in
+  base := index 0 !files * line_span;
   let src = { lines = lines_of text; i = 0 } in
   src_ref := src;
   let rec go acc = match decl src with Some d -> go (d :: acc) | None -> List.rev acc in

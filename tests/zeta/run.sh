@@ -55,7 +55,10 @@ for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxs
 cp ../run_zx.ml .
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
   tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
-for g in ../games/*.zt; do
+# a game in a folder of its own (games/two: several files) too; a file
+# without a game line is part of another game, not one
+for g in ../games/*.zt ../games/*/*.zt; do
+  grep -q "^game " "$g" || continue
   n=$(basename "$g" .zt)
   # each machine of its game line that zt builds: msx1 (a cartridge, run by
   # run_rom), zx48 and zx128 (a snapshot, run by run_zx: the same scenarios,

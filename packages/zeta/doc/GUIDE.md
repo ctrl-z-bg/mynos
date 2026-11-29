@@ -22,8 +22,13 @@ Python-like but it is not Python.
 
 ## A game
 
-One file today (SPEC A1's game as a folder, and `use`, are not built);
-its assets (`txt`, `png`, `tmx`, `csv`) are beside it.
+The file with the `game` line, and the other `.zt` files of its folder
+that have none (a file with its own `game` line is another game);
+`use "../common"` adds the files of another folder. Names are global to
+the game: a file uses what another declares, in any order; a name
+declared twice is an error that says both places. The scenarios are
+read from the game line's file. Its assets (`txt`, `png`, `tmx`, `csv`)
+are in its folder.
 
 ```
 game "Balls" for msx1, zx48         # the machines, the first is the default

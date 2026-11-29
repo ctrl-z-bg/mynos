@@ -396,6 +396,7 @@ let expand ?(target = "msx1") (decls : decl list) =
   let rec flat ds = List.concat_map (fun d ->
       match d.d with
       | When (ts, yes, no) -> flat (if List.exists matches ts then yes else no)
+      | Use _ -> []                               (* zt read its files *)
       | Block ("inline", (TName "sprites" :: m), _) -> [ { d with d = Block ("sprites", m, []) } ]
       | Block ("inline", t, _) -> err d.dline "when …: %s: not yet" (String.concat " " (List.map show t))
       | Block ("music", [ TName "none"; TName "on"; TName t ], _) ->

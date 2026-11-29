@@ -43,6 +43,10 @@ zxspectrum /disk/pkg/zeta/examples/rooms.z80
 zx128 /disk/pkg/zeta/examples/rooms-zx128.z80
 ```
 
+A game may be several files: the one with the `game` line, the other
+`.zt` files of its folder without one, and those of a folder that `use
+"../common"` names (SPEC A1).
+
 `zt test` runs a game's scenarios on each machine of its game line
 (`msx`, `zxspectrum`, `zx128` headless; `--target T` for one); `zt run`
 and `zt profile` take the first, or `--target T`.

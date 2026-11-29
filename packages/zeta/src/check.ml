@@ -2005,7 +2005,7 @@ let check (decls : Syntax.decl list) : game =
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
-     | Some (_, l) -> err line "%s is already defined (line %d)" name l
+     | Some (_, l) -> err line "%s is already defined (%s)" name (Syntax.where l)
      | None -> ());
     Hashtbl.replace globals name (d, line) in
   (* first: every name, so that order does not matter *)
@@ -2165,6 +2165,7 @@ let check (decls : Syntax.decl list) : game =
       | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
       | Block (k, _, _) -> err line "%s: the library did not read it" k
       | When _ -> err line "when: the library did not read it"
+      | Use _ -> ()                               (* zt read its files *)
       | Song _ when !no_music -> ()
       | Song (n, _, _) when is_zx48 () -> err line "song %s: the 48K has no music (music none on zx48)" n
       | Song (n, parts, opts) ->

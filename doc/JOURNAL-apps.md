@@ -1154,3 +1154,25 @@ step ran, always 0; and the check's clock had lost its `+ t.m1`.
 **Lesson.** In OCaml, an expression with side effects on both sides of
 an operator has no order a reader can rely on: name the effect first.
 
+## 2026-11-29 — A game of several files, and lines that know their file
+
+**Decision.** SPEC A1 made the game a folder; but tests/zeta/games and
+the package's examples are folders of many games. The rule taken: a
+folder's `.zt` files without a game line belong to the game whose file
+has one; a file with its own game line is another game.
+
+**Decision.** Every expression, statement and declaration carries an
+int, its line, and the checker raises its errors from about sixty
+places with it. Rather than a file field everywhere, the k-th file
+parsed numbers its lines from k * 1,000,000: Syntax.err takes the file
+back from the number. The root is file 0, so a game of one file reads
+exactly as before.
+
+**Note.** The checker already collected every name before checking
+anything ("so that order does not matter"): a file using what a later
+one declares needed nothing more.
+
+**Lesson.** A scenario of 120 frames showed the C-BIOS's logo, not the
+game: the MSX's boot takes longer than that (more so with the M1 waits
+counted). A test of the screen needs the frames of the boot.
+

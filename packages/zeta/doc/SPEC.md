@@ -104,7 +104,9 @@ music on the AY. With `zx48` among the targets one more line is enough
 ## A1. Files, modules, two times
 
 - **The game is a folder.** The file with the `game` line is the root; the
-  other `.zt` files in the folder are part of the game. All names are
+  other `.zt` files in the folder are part of the game, except those with
+  a `game` line of their own (other games: a folder of examples holds
+  several). All names are
   **global to the game**, so the scenes, actors and variables of one file
   are used in the others without imports, and two things with the same
   name are an error. A name that starts with `_` is private to its file.

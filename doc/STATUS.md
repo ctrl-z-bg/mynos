@@ -2633,3 +2633,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   too; mynos-3rsx.15): the machine runs at a real MSX's speed, frame
   costs read as openMSX's (balls 16.3 → 18.5 kT, pool 16.9 → 19.3);
   tests/msx and tests/zeta pass unchanged (the screens, the VRAM check).
+- **2026-11-29** — Zeta: a game of several files (SPEC A1): the game
+  line's file, the other `.zt` of its folder without a game line, `use
+  "DIR"`'s; names global, a name twice an error naming both places
+  (`p.zt:3: A is already defined (m.zt:2)`); errors in the right file (a
+  line's number carries its file). tests/zeta/games/two (three files,
+  msx1 and zx48); tests/zeta/run.sh also runs games/*/*.zt. Studio builds,
+  runs and tests a game from any of its files, an error opens its file.
