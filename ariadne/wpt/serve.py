@@ -22,6 +22,40 @@ import http.client, http.server, json, os, re, sys, threading, time, urllib.pars
 
 ROOT, PORT, LIST, RESULTS = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 TESTS = [l.strip() for l in open(LIST) if l.strip() and not l.startswith("#")]
+
+# reftests (a list of "test<TAB>reference<TAB>kind" lines, reflist.py's):
+# each page, test then reference, shown in turn; a script added to them
+# says when it is ready (loaded, its fonts, no reftest-wait), the driver
+# (reftest.sh) takes the screen then, and the page is sent on
+REFTEST = bool(TESTS) and "\t" in TESTS[0]
+PAGES = [p for line in TESTS for p in line.split("\t")[:2]] if REFTEST else []
+ref_state = {"index": 0, "ready": None}
+REFTEST_JS = r"""(function () {
+  function ready() {
+    if (document.documentElement.classList && document.documentElement.classList.contains("reftest-wait")) { setTimeout(ready, 100); return; }
+    var go = function () { var x = new XMLHttpRequest(); x.open("POST", "/__ready", true); x.send(location.pathname); setTimeout(poll, 300); };
+    var f = document.fonts && document.fonts.ready;
+    (f ? f : Promise.resolve()).then(function () { setTimeout(go, 300); });
+  }
+  function poll() {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/__wait?u=" + encodeURIComponent(location.pathname), true);
+    x.onload = function () { if (x.status === 200 && x.responseText) location.href = x.responseText; else setTimeout(poll, 300); };
+    x.onerror = function () { setTimeout(poll, 1000); };
+    x.send();
+  }
+  if (document.readyState === "complete") ready(); else addEventListener("load", ready);
+})();
+"""
+
+def inject(data, ctype):
+    """a reftest's page, with the script that tells it is ready"""
+    if not REFTEST or not ctype.startswith(("text/html", "application/xhtml+xml")): return data
+    tag = b'<script src="/__reftest.js"></script>' if ctype.startswith("text/html") else \
+          b'<script xmlns="http://www.w3.org/1999/xhtml" src="/__reftest.js"/>'
+    i = data.lower().rfind(b"</body>")
+    if i < 0: i = data.lower().rfind(b"</html>")
+    return data[:i] + tag + data[i:] if i >= 0 else data + tag
 lock = threading.Lock()
 done = {}                      # test path -> its result
 state = {"current": None}
@@ -104,6 +138,11 @@ class H(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(n)
         body = raw.decode("utf-8", "replace")
         path = urllib.parse.urlparse(self.path).path
+        if REFTEST and path == "/__ready":
+            with lock:
+                i = ref_state["index"]
+                if i < len(PAGES) and body.strip() == PAGES[i]: ref_state["ready"] = PAGES[i]
+            return self.send(200, b"ok", "text/plain")
         if path == "/__result":
             try: r = json.loads(body)
             except ValueError: r = {"url": "?", "harness": 3, "message": "bad report", "tests": []}
@@ -121,6 +160,31 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
+        if REFTEST and path == "/__reftest.js":
+            return self.send(200, REFTEST_JS.encode(), "text/javascript; charset=utf-8")
+        if REFTEST and path == "/__next":
+            with lock: i = ref_state["index"]
+            return self.send(302, b"", "text/plain", [("Location", PAGES[i] if i < len(PAGES) else "/__done")])
+        if REFTEST and path == "/__done":
+            return self.send(200, b"<!doctype html><title>Reftests: all done</title><p>All done.")
+        if REFTEST and path == "/__wait":
+            u = urllib.parse.parse_qs(u.query).get("u", [""])[0]
+            with lock:
+                i = ref_state["index"]
+                shot = u in PAGES[:i] and (i >= len(PAGES) or PAGES[i] != u)
+            if not shot: return self.send(204, b"", "text/plain")
+            return self.send(200, (PAGES[i] if i < len(PAGES) else "/__done").encode(), "text/plain")
+        if REFTEST and path == "/__state":
+            with lock:
+                i = ref_state["index"]
+                st = {"index": i, "total": len(PAGES), "current": PAGES[i] if i < len(PAGES) else None,
+                      "ready": ref_state["ready"], "done": i >= len(PAGES)}
+            return self.send(200, json.dumps(st).encode(), "application/json")
+        if REFTEST and path == "/__shot":
+            # the driver has the screen of the page now shown: the next
+            with lock:
+                ref_state["index"] += 1; ref_state["ready"] = None
+            return self.send(200, b"ok", "text/plain")
         if path == "/__next":
             with lock:
                 cur = state["current"]
@@ -172,7 +236,7 @@ class H(http.server.BaseHTTPRequestHandler):
             t = re.sub(r"\{\{ports\[http\]\[\d\]\}\}", str(PORT), t)
             t = re.sub(r"\{\{location\[host\]\}\}", host + ":" + str(PORT), t)
             data = t.encode()
-        self.send(200, data, ctype, extra)
+        self.send(200, inject(data, ctype.lower()), ctype, extra)
 
 def start_wptserve():
     """WPT's server, from the checkout (None: not there)"""
@@ -229,6 +293,7 @@ def proxy(h, method):
         c.endheaders(body)
         r = c.getresponse()
         data = r.read()
+        data = inject(data, (r.getheader("Content-Type") or "").lower())
         h.send_response(r.status, r.reason)
         for k, v in r.getheaders():
             if k.lower() not in ("transfer-encoding", "connection", "content-length", "server", "date"): h.send_header(k, v)

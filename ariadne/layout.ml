@@ -1883,11 +1883,72 @@ and table o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
 
 (* ---- the page ---- *)
 
-let layout ?(image = fun _ -> None) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+(* a page's measurements, kept from one layout to the next (incremental
+   layout): an element's sizes at a width, its intrinsic widths; dropped
+   for elements whose subtree changed: a style that is not the one it was
+   (the incremental cascade keeps those it did not change), a node the
+   scripts changed in it *)
+type cache = {
+  c_measures : (int * int, int * int) Hashtbl.t;
+  c_intrinsics : (int, int * int) Hashtbl.t;
+  mutable c_styles : Style.styles option;
+  mutable c_size : int * int;
+  c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
+}
+
+let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
+                     c_pics = Hashtbl.create 64 }
+
+let reset_cache c = Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None
+
+(* the last layout's kept measurements: [changed], the nodes the scripts
+   changed (None: anything may have) *)
+let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
+  (* a picture whose size arrived (or changed) since: its element changed *)
+  let pic_changed (n : Dom.node) =
+    Dom.is_html n "img" && (match Dom.attr n "src" with
+        | Some src ->
+          let now = image src in
+          let was = Hashtbl.find_opt c.c_pics src in
+          Hashtbl.replace c.c_pics src now;
+          was <> Some now
+        | None -> false) in
+  match c.c_styles, changed with
+  | Some prev, Some changed when c.c_size = (width, height) ->
+    let dirty = Hashtbl.create 64 in
+    (* a node's subtree is clean if its style is the one it was, the
+       scripts did not change it, and its children are clean *)
+    let rec clean (n : Dom.node) =
+      let kids = List.fold_left (fun ok k -> clean k && ok) true (Nodes.flat_children n) in
+      let own = match n.kind with
+        | Dom.Element _ ->
+          (match Style.get prev n, Style.get styles n with
+           | Some a, Some b -> a == b
+           | None, None -> true
+           | _ -> false)
+          && not (Hashtbl.mem changed n.id) && not (pic_changed n)
+        | _ -> not (Hashtbl.mem changed n.id) in
+      let ok = own && kids in
+      if not ok then Hashtbl.replace dirty n.id ();
+      ok in
+    ignore (clean doc);
+    Hashtbl.filter_map_inplace (fun (id, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
+    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics
+  | _ ->
+    reset_cache c;
+    Dom.iter (fun n -> ignore (pic_changed n)) doc
+
+let layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  let measures, intrinsics = match cache with
+    | Some c ->
+      prepare_cache c ~image ~width ~height styles doc changed;
+      c.c_styles <- Some styles; c.c_size <- (width, height);
+      (c.c_measures, c.c_intrinsics)
+    | None -> (Hashtbl.create 1024, Hashtbl.create 1024) in
   let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
             anchors_ = []; styles;
-            vw = width; vh = height; dry = 0; clip = None; measures = Hashtbl.create 1024;
-            intrinsics = Hashtbl.create 1024; abs = [ ref [] ]; image; unsized_ = [] } in
+            vw = width; vh = height; dry = 0; clip = None; measures;
+            intrinsics; abs = [ ref [] ]; image; unsized_ = [] } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with

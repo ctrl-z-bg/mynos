@@ -75,6 +75,7 @@ type loaded = {
   mutable font_gen : int;              (* the web fonts it was laid out with *)
   mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
   mutable relaying : bool;             (* a layout being made in the background *)
+  lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
 }
 
 (* an iframe's browsing context: the page it holds, loaded in a thread of
@@ -300,7 +301,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
             pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false;
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache ();
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
@@ -383,17 +384,27 @@ let rec layout_at l ~width ~height =
   | _ ->
     (* the scripts' changes restyled nothing, and touched no attribute a
        layout reads, nor the tree: the last layout stands *)
-    let unchanged = ref false in
+    let unchanged = ref false and restyled = ref false in
+    (* the nodes the scripts changed (None: anything may have changed) *)
+    let changed = ref None in
     let t0 = now () in
     let styles = match l.styled with
       | Some (w, s) when w = width && not l.restyle -> s
       | before ->
+        restyled := true;
         (* the sheets as the document is now: scripts may have added some *)
         let ts0 = now () in
         let sheets = current_sheets l.css l.doc in
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
         let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
+        (match dirt with
+         | Some (roots, checks, changes) when l.restyle ->
+           let c = Hashtbl.create 64 in
+           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
+           Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
+           changed := Some c
+         | _ -> ());
         let only_free = match dirt with
           | Some (roots, checks, changes) ->
             Hashtbl.length roots = 0 && Hashtbl.length checks = 0
@@ -423,7 +434,10 @@ let rec layout_at l ~width ~height =
       l.laid <- Some (width, p); p
     | _ ->
     l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
-    let p = Layout.layout ~image:(pic_size l) ~width ~height styles l.doc in
+    (* the styles kept (pictures' sizes arrived, say): nothing the scripts
+       changed (the cache looks at the pictures itself) *)
+    if not !restyled && !changed = None then changed := Some (Hashtbl.create 1);
+    let p = Layout.layout ~cache:l.lcache ?changed:!changed ~image:(pic_size l) ~width ~height styles l.doc in
     let real, dry, meas = Layout.take_stats () in
     trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures; changed by: %s)" width
       ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas (if debug then Dom_api.take_changes () else "");
@@ -926,7 +940,7 @@ let fetch_fonts () =
 
 let refresh l ~locked =
   if l.font_gen <> !fonts_gen then begin
-    l.font_gen <- !fonts_gen; l.laid <- None;
+    l.font_gen <- !fonts_gen; l.laid <- None; Layout.reset_cache l.lcache;
     Option.iter (fun s -> s.Scripts.laid <- None) l.session
   end;
   (match l.laid with
