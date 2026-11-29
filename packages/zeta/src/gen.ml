@@ -98,12 +98,13 @@ let library machine features =
      Zeta's, and its own (zx.asm), whose routines replace Zeta's; the 128K
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
-  let ay = [ "music.asm"; "sfx.asm" ] in
+  let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm" ] in
   let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm" ] @ (if !target = "zx128" then ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
-    match String.trim ln with
+    let code = match String.index_opt ln ';' with Some k -> String.sub ln 0 k | None -> ln in
+    match String.trim code with
     | "out (PSG_ADDR),a" -> Some "    call zx_ay_sel"
     | "out (PSG_WR),a" -> Some "    call zx_ay_wr"
     | "in a,(PSG_RD)" -> Some "    call zx_ay_rd"
@@ -405,6 +406,7 @@ and bin8 op t a b =
   let alu name =
     match b.k with
     | K n -> gen8 a; emit "%s %d" name (n land 0xFF)
+    | V s when List.mem_assoc s.label !in_reg -> gen8 a; emit "%s %s" name (List.assoc s.label !in_reg)
     | V s -> gen8 a; emit "ld hl,%s" s.label; emit "%s (hl)" name
     | _ -> both (); emit "%s b" name in
   match op with
@@ -502,6 +504,7 @@ and compare a b =
     let flip = signed t in
     (match b.k with
      | K n -> gen8 a; if flip then emit "xor 0x80"; emit "cp %d" ((if flip then n lxor 0x80 else n) land 0xFF)
+     | V s when not flip && List.mem_assoc s.label !in_reg -> gen8 a; emit "cp %s" (List.assoc s.label !in_reg)
      | V s when not flip -> gen8 a; emit "ld hl,%s" s.label; emit "cp (hl)"
      | _ when simple a ->
        gen8 b; if flip then emit "xor 0x80"; emit "ld b,a"; gen8 a; if flip then emit "xor 0x80"; emit "cp b"
@@ -746,8 +749,11 @@ and stmt = function
     label top;
     loops := (top, out) :: !loops; stmts body; loops := List.tl !loops;
     jp_ "" top; label out
-  | SFor (s, lo, hi, step, incl, body) when not (wide s.sty) && not (List.mem_assoc s.label !in_reg) ->
-    (* the counter in a register the body never writes: B, then E, then D *)
+  | SFor (s, lo, hi, step, incl, body)
+    when not (wide s.sty) && not (List.mem_assoc s.label !in_reg) && (match hi.k with K _ -> true | _ -> false) ->
+    (* the counter in a register the body never writes: B, then E, then D;
+       only with a constant end (computing another end at each turn would
+       take any register: the counter's too) *)
     let taken r = (r = "c" && !self_in_c <> None) || List.exists (fun (_, x) -> x = r) !in_reg in
     let rec try_regs = function
       | [] -> for_loop false s lo hi step incl body
@@ -896,8 +902,12 @@ and command = function
     emit "halt";
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
-    use "rt_dl_swap"; use "rt_dl_mux";
-    di (); emit "call rt_dl_swap"; emit "call rt_dl_mux"; ei ()
+    (* rotated (multiplexed) on the TMS9918; on the MSX2 in sprite mode 2
+       in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
+       line, and a rotation would rewrite the colour slots every frame *)
+    let flush = if !target = "msx2" then "rt_dl_auto" else "rt_dl_mux" in
+    use "rt_dl_swap"; use flush;
+    di (); emit "call rt_dl_swap"; emit "call %s" flush; ei ()
   | Draw (x, y, pat, col) ->
     (* an entry of the display list (msxdsl's): y - 1 (208, the list's end,
        becomes 209), x, pattern, colour; dropped when 32 are there *)

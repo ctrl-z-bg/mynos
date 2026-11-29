@@ -89,6 +89,17 @@ zt_fdiv16:
     ex de,hl
     ret
 
+;@@ zt_seed
+;@deps rt_rand
+; HL = the random numbers' new state (sys.seed): 0 would stay 0, it is 1
+zt_seed:
+    ld a,h
+    or l
+    jr nz,.s
+    inc l
+.s: ld (rv_seed),hl
+    ret
+
 ;@@ zt_input_poll
 ;@deps rt_joy
 ;@ram zt_in_cur 1

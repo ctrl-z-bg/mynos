@@ -410,6 +410,10 @@ and atom st =
     mk st (Probe (p, name st))
   | TName "true" -> mk st (Bool true)
   | TName "false" -> mk st (Bool false)
+  | TName "csv" when (match peek st with Some (TStr _) -> true | _ -> false) ->
+    (* csv "f.csv": a table's rows, at build time *)
+    let f = match next st with TStr f -> f | _ -> assert false in
+    mk st (Call (mk st (Name "csv"), [ Pos (mk st (Str f)) ]))
   | TName n when not (List.mem n keywords) -> mk st (Name n)
   | TOp "(" ->
     let e = expr st in
@@ -1011,7 +1015,9 @@ let rec decl ?(at = 0) src =
         match peek st with
         | None -> amax, List.rev acc
         | Some (TName "max") -> advance st; (match next st with TInt k -> options (Some k) acc | t -> err no "max N, not %s" (show t))
-        | Some (TName w) when List.mem w actor_flags -> advance st; options amax ((w, None) :: acc)
+        | Some (TName w) when List.mem w actor_flags
+                              && not (w = "body" && (match st.toks with _ :: TOp "(" :: _ -> true | _ -> false)) ->
+          advance st; options amax ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options amax ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in
@@ -1038,6 +1044,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None -> List.rev acc
+        | Some (TName ("dedupe" as w)) -> advance st; options ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Tiles (n, kind, path, options []))
@@ -1047,20 +1054,22 @@ let rec decl ?(at = 0) src =
       let n = name st in
       expect st "=";
       let cls = name st in
-      let kind = name st in
-      expect st "(";
-      let target = name st in
+      (* CLASS(options): an object without a kind and a map (Aim) *)
+      let kind, target, first = if is_op st "(" then (advance st; "", "", true) else begin
+          let kind = name st in
+          expect st "(";
+          kind, name st, false end in
       let rec options acc =
         if is_op st ")" then (advance st; List.rev acc)
         else begin
-          expect st ",";
+          if acc <> [] || not first then expect st ",";
           let w = name st in
           if is_op st "," || is_op st ")" then options ((w, None) :: acc)
           else let e = expr st in options ((w, Some e) :: acc)
         end in
       let opts = options [] in
       if not (at_end st) then err no "%s after the object's )" (match peek st with Some t -> show t | None -> "");
-      mk (Object (n, cls ^ " " ^ kind, target, opts))
+      mk (Object (n, (if kind = "" then cls else cls ^ " " ^ kind), target, opts))
     | TName ("world" | "map" as kw) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "a %s's legend goes on the lines below" kw;
@@ -1116,7 +1125,10 @@ let rec decl ?(at = 0) src =
         | Some (TName "once") -> advance st; parts acc (("once", None) :: opts)
         | Some (TName w) -> advance st; let e = expr st in parts acc ((w, Some e) :: opts)
         | Some t -> err no "%s is not expected in a song" (show t) in
-      let p, opts = parts [] [] in
+      (* or: song NAME = mml "f.mml" [once] [volume n] (msxdsl's Song.from_file) *)
+      let file = match peek st with Some (TStr f) -> advance st; [ ('f', f) ] | _ -> [] in
+      let p, opts = parts file [] in
+      if file <> [] && List.length p > 1 then err no "song %s = mml \"%s\": the channels are in the file" n (snd (List.hd file));
       mk (Song (n, p, opts))
     | TName "sfx" :: TName n :: TOp "=" :: TName "beep" :: rest ->
       (* the beeper's: beep [hz, …] [noise] [frames n] [ms m] *)
@@ -1129,6 +1141,14 @@ let rec decl ?(at = 0) src =
         | Some (TOp "[") -> let e = expr st in opts (("hz", Some e) :: acc)
         | Some t -> err no "%s is not expected in a beep" (show t) in
       mk (Sfx (n, ("beep", None) :: opts []))
+    | TName "sfx" :: TName n :: TOp "=" :: TName "afb" :: TStr path :: rest ->
+      (* an ayFX bank: n.NAME of each effect, by its name in the bank or
+         by names "a b c" *)
+      let names = match rest with
+        | [] -> []
+        | [ TName "names"; TStr s ] -> [ "names", Some { e = Str s; at = no } ]
+        | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"]" n in
+      mk (Sfx (n, ("afb", Some { e = Str path; at = no }) :: names))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
       (* another machine's kind: kept for the check to refuse if chosen *)
       mk (Sfx (n, [ "kind " ^ kind, None ]))
@@ -1180,6 +1200,7 @@ let rec decl ?(at = 0) src =
     | TName "music" :: rest -> mk (Block ("music", rest, []))
     | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
     | TName "arena" :: rest -> mk (Block ("arena", rest, []))
+    | TName "type" :: rest -> mk (Block ("type", rest, []))
     | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;

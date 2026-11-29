@@ -525,6 +525,58 @@ let expand_actor ctx (dline : int) (a : actor) =
      extra)
   end
 
+(* object A = Aim(dirs N, speeds [v, …], cell C) (§L10, msxdsl's Aim): the
+   direction table (atan2 of each cell's centre, 512/C by 384/C), the
+   steps vx, vy per speed, A.dir(dx, dy) and A.toward(x, y, tx, ty); its
+   members are the globals __A_member *)
+let aim_text line n opts =
+  let get k = List.assoc_opt k opts in
+  List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell" ]) then err line "Aim(dirs N, speeds [v, …], cell C): not %s" k) opts;
+  let dirs = match get "dirs" with Some (Some e) -> int_of line e | Some None -> err line "dirs N" | None -> 32 in
+  let cell = match get "cell" with Some (Some e) -> int_of line e | Some None -> err line "cell C" | None -> 16 in
+  let speeds = match get "speeds" with
+    | Some (Some { e = List l; _ }) -> List.map (fun (x : expr) -> match x.e with
+        | Int k -> float_of_int k | Fix f -> f | _ -> err line "speeds [v, …]: numbers") l
+    | Some (Some { e = Int k; _ }) -> [ float_of_int k ] | Some (Some { e = Fix f; _ }) -> [ f ]
+    | Some _ -> err line "speeds [v, …]" | None -> [ 1.0 ] in
+  if not (List.mem dirs [ 4; 8; 16; 32; 64 ]) then err line "Aim: dirs 4, 8, 16, 32 or 64";
+  if not (List.mem cell [ 4; 8; 16; 32 ]) then err line "Aim: cell 4, 8, 16 or 32";
+  if speeds = [] || List.length speeds * dirs > 256 then err line "Aim: 1 to 256 / dirs speeds";
+  List.iter (fun v -> if not (v > 0. && v < 128.) then err line "Aim: a speed in 0 .. 128 pixels a frame") speeds;
+  let cols = 512 / cell and rows = 384 / cell in
+  let pi = 4.0 *. atan 1.0 in
+  (* Python's round (half to even) and %: as msxdsl computes them *)
+  let pyround x = let r = Float.round x in if Float.abs (x -. Float.trunc x) = 0.5 then 2. *. Float.round (x /. 2.) else r in
+  let table = List.concat (List.init rows (fun dyq -> List.init cols (fun dxq ->
+      let a = atan2 (float_of_int (dyq * cell + cell / 2 - 192)) (float_of_int (dxq * cell + cell / 2 - 256)) in
+      let d = int_of_float (pyround (a *. float_of_int dirs /. (2. *. pi))) in
+      ((d mod dirs) + dirs) mod dirs))) in
+  let steps f = List.concat_map (fun v -> List.init dirs (fun d ->
+      let x = pyround (v *. f (float_of_int d *. 2. *. pi /. float_of_int dirs) *. 256.) /. 256. in
+      Printf.sprintf "%.8f" (if Float.abs x < 1e-12 then 0. else x))) speeds in
+  let bits k = let rec go b = if 1 lsl b >= k then b else go (b + 1) in go 0 in
+  let sh = bits cell and csh = bits cols in
+  Printf.sprintf {|const __%s_table: rom u8[] = [%s]
+const __%s_vx: rom fix[] = [%s]
+const __%s_vy: rom fix[] = [%s]
+const __%s_N = %d
+proc __%s_dir(dx: i16, dy: i16) -> u8:
+    let x: i16 = dx + 256
+    let y: i16 = dy + 192
+    if x < 0: x = 0
+    elif x > 511: x = 511
+    if y < 0: y = 0
+    elif y > 383: y = 383
+    return __%s_table[((u16(y) >> %d) << %d) + (u16(x) >> %d)]
+proc __%s_toward(x: u8, y: u8, tx: u8, ty: u8) -> u8:
+    let yy: u16 = u16(ty) + 192 - y
+    if yy > 383:
+        if ty < y: yy = 0
+        else: yy = 383
+    return __%s_table[((yy >> %d) << %d) + ((u16(tx) + 256 - x) >> %d)]
+|} n (String.concat ", " (List.map string_of_int table)) n (String.concat ", " (steps cos)) n (String.concat ", " (steps sin))
+    n dirs n n sh csh sh n n sh csh sh
+
 (* rules: score digits 6, lives 3 out Over, counter coins (§L20): the
    variables, per game; hud top: its entries (§L18) *)
 let expand ?(target = "msx1") (decls : decl list) =
@@ -601,13 +653,13 @@ let expand ?(target = "msx1") (decls : decl list) =
          | Some { e = Str s; _ } -> Some (n, List.filter (( <> ) "") (String.split_on_char ' ' s))
          | _ -> Some (n, []))
       | _ -> None) decls in
+  (* a tile: T.name, written as it is (the check numbers it), or a number *)
   let tile_no l = function
     | { e = Field ({ e = Name t; _ }, n); _ } ->
       (match List.assoc_opt t tiles with
-       | Some names -> (match List.find_index (( = ) n) names with
-           | Some i -> 128 + i | None -> err l "%s has no tile %s" t n)
+       | Some names -> if not (List.mem n names) then err l "%s has no tile %s" t n; t ^ "." ^ n
        | None -> err l "%s is not tiles" t)
-    | e -> int_of l e in
+    | e -> string_of_int (int_of l e) in
   let hud = List.concat_map (fun d -> match d.d with
       | Block ("hud", h, lines) ->
         let row = match h with [ TName "top" ] -> 0 | [ TName "bottom" ] -> 23 | [] -> 0
@@ -627,7 +679,7 @@ let expand ?(target = "msx1") (decls : decl list) =
             expect_name st "at";
             let x = int_of l (expr st) in
             finish st;
-            Printf.bprintf reset "    tile %d, %d, %d\n" x row (tile_no l e)
+            Printf.bprintf reset "    tile %d, %d, %s\n" x row (tile_no l e)
           | TName v :: TName "at" :: rest ->
             let st = { toks = rest; no = l } in
             let x = int_of l (expr st) in
@@ -638,7 +690,7 @@ let expand ?(target = "msx1") (decls : decl list) =
             (match opt_of ws "icon" with
              | Some icon ->
                let mx = match opt_of ws "max" with Some n -> int_of l n | None -> 5 in
-               Printf.bprintf step "        for i in 0..%d:\n            if i < %s: tile %d + i, %d, %d\n            else: tile %d + i, %d, 32\n"
+               Printf.bprintf step "        for i in 0..%d:\n            if i < %s: tile %d + i, %d, %s\n            else: tile %d + i, %d, 32\n"
                  mx v x row (tile_no l icon) x row
              | None ->
                let dg = match opt_of ws "digits" with
@@ -655,6 +707,7 @@ let expand ?(target = "msx1") (decls : decl list) =
   let out = List.concat_map (fun d ->
       match d.d with
       | Block (("rules" | "hud" | "arena"), _, _) -> []
+      | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Actor a -> let a', extra = expand_actor ctx d.dline a in extra @ [ { d with d = Actor a' } ]
       | _ -> [ d ]) decls in
   (* the new variables after the game line, the hud at the end *)

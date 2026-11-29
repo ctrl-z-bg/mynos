@@ -11,7 +11,9 @@ writing or changing a game; the rest is in this folder:
 - `../examples/*.zt`: games that build and pass their tests. When the SPEC
   and an example disagree, the example is right. `rooms.zt` (a world of
   rooms, a platformer hero, bats, a HUD, songs; for msx1, zx48, zx128) and
-  `castle.zt` (PNG art, a Tiled map) are whole games; `twin.zt` (a
+  `castle.zt` (PNG art, a Tiled map) and `robotron.zt` (MSX2: twinstick,
+  waves from a CSV, ayFX sounds, MML files, tile sheets, Aim) are whole
+  games; `twin.zt` (a
   twinstick hero, `controls:`, an arena), `hello.zt`,
   `counter.zt`, `pool.zt`, `scenes.zt`, `scripts.zt`, `tables.zt` show one
   thing each.
@@ -69,6 +71,11 @@ main:
 - A vertical scroller (MSX1, ZX): `map cave = txt "cave.txt" tiles T:` with
   its legend, `object view = Scroller cells(cave, rows 23, top 1)`,
   `view.start`, then `view.step(-1)` each frame (LIBRARY L5, "Built").
+- Assets and tables: `song S = mml "f.mml"`, `sfx fx = afb "f.afb"` (then
+  `sound fx.shoot priority 2`), `tiles T = png "f.png" bg black [at N]
+  [dedupe]` with `T.load()`, `T.base`, `T.map`; `type R: a: u8, b: u8` and
+  `const W: rom R[] = csv "f.csv"` (`W[i].a`, `len(W)`); `seed(n)`,
+  `rand(n)`; `object aim = Aim(dirs 16, speeds [0.75, 1.75])`.
 - Controls (SPEC B4): without a `controls:` block, `move.x`, `move.y`
   (-1, 0, 1), `held fire`, `pressed fire`, `released fire2`; with one, your
   own sticks and buttons:

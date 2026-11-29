@@ -228,6 +228,14 @@ fn bonus(k: int) -> int: return 100 * (k + 1)
 - **CSV:** the first line gives the names of the columns; lines that start
   with `#` are comments; a column is converted to the type of the
   record's field (an enum by member name, `Color` by number or name).
+
+**Built** (2026-11-29): `type R: f: T, g: T` on one line (numbers and
+`bool`), `const W: rom R[] = csv "f.csv"` or `= [(1, 2), …]`: a table per
+field, read in the game as `W[i].f`; `len(W)` at build time. The CSV's
+columns are the fields, no more and no fewer, in any order; a cell is a
+whole number, a fraction (for `fix`), `true`/`false` or a colour's name.
+Not built: enums, `flags`, records in RAM, `csv` inside other build
+expressions.
 - **Properties of assets and objects** are read at build time: the number
   of frames of a sprite, the names and numbers of the tiles, the spawn
   records of a world, the width, height and cells of a map (`level.w`,
@@ -519,6 +527,15 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 - **`reduce`:** where a cell (ZX) or a row of 8 (MSX) has more colours
   than allowed it keeps the two most frequent, with a warning; without
   it, it is an error that names the tile (D13).
+- **Built** (2026-11-29): `tiles T = png "f.png" [bg C] [names "…"]
+  [count n] [at N] [dedupe]`; each sheet's first tile is `at N`, or
+  follows the sheets declared before it (128 the first; a world's or a
+  map's sheet must start at 128). `T.base` (its first number, a u16),
+  `T.count`, `T.width`, `T.height` (the picture's cells), `T.map[i]`
+  (each cell's tile number: with `dedupe` equal cells are one tile, as
+  msxdsl's `Tiles.from_png(dedupe=True)`), `vdp.blit(T.map, …)`, and the
+  statement `T.load()`: the patterns and colours into the three thirds
+  (the MSX; on the ZX a world loads its own sheet, the others not yet).
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
@@ -563,6 +580,13 @@ sprites clash                                           # ZX: the sprite's colou
 | Colours | one per sprite; more colours with layers | one per line | from the cell's attribute (`sprites mono` or `clash`) |
 | Beyond the per-line limit | rotating multiplexer | same | — |
 
+**Built** (2026-11-29): the MSX2 (sprite mode 2) flushes the display
+list in its order, without the rotation (msxdsl's scenes, `rt_dl_auto`):
+with 8 sprites a line a rotation is rarely needed, and it rewrote the
+colour slots of every sprite each frame (Robotron: 4.8 kT a frame).
+The order of the actors' declarations is the order of the list: the
+hero first is never the one dropped on a crowded line.
+
 The software sprite on the ZX works like this (L27):
 - it is masked and pre-shifted (4 or 8 positions);
 - it is erased by redrawing the cells underneath from the map, not by
@@ -592,6 +616,15 @@ sfx crash = beep noise frames 8 [ms 3]
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
   `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
 - **A song repeats**; `once` stops it at the end.
+- **Built** (2026-11-29): `song S = mml "f.mml" [once] [volume n]`,
+  msxdsl's `Song.from_file` (`A:`, `B:`, `C:` lines, `;` comments, the
+  header `loop: yes|no`, which `once` overrides); `sfx B = afb "f.afb"
+  [names "a b …"]`, the effects as `B.name` (their names in the bank,
+  or those given), `sound B.name [priority p] [channel c]` (without a
+  channel, the quietest music channel) played by msxdsl's ayFX player,
+  on the MSX and the ZX 128K (the 48K: an error). The bytes are
+  msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
+  = afb` by position, `pt3`, `.afx` files.
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).

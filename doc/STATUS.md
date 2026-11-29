@@ -2727,3 +2727,22 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   now among the package's examples with controls.zt. Found while doing
   it: the SPEC's 50 Hz rescaling (C13) is not built, though GUIDE.md
   said so (corrected; mynos-85sq).
+- **2026-11-29** — Zeta: MSX Robotron (msxrobotron, written with msxdsl)
+  in Zeta, tests/zeta/games/robotron.zt for the MSX2 with its assets in
+  robotron/: title, waves, hero, grunts, hulks, enforcers and sparks,
+  electrodes, the family, game over. Its title and HUD match the
+  original ROM to the letter; with the same keys the hero walks and
+  shoots as there (the robots elsewhere: the seed is a frame). A frame
+  of wave 1 costs 45.9 kT mean, msxdsl's 32.9 (both under the 59.7 kT
+  frame). New in the compiler for it: `song = mml "f.mml"`, `sfx = afb`
+  (msxdsl's ayFX player, also on the zx128), records and `csv` tables,
+  tile sheets with `at`, `dedupe`, `T.map`, `T.load()`, `object =
+  Aim(…)`, `seed(n)`, `body (…)` with `hitbox (…)`; tests assets.zt,
+  tilesaim.zt, and the MML files and the .afb against msxdsl's bytes.
+  Two code generator bugs fixed (a loop counter kept in a register):
+  `fill` drew one row; a `for` up to a variable ran wrong.
+  The MSX2 now flushes the sprites without rotating them (msxdsl's
+  choice in sprite mode 2), and a `hits` test computes the box once
+  (one subtraction and comparison an axis a slot): Robotron's frame
+  45.9 → 40.9 kT (pool.zt 19.3 → 16.5). robotron.zt builds for the MSX1 too (one colour a
+  sprite, no glow: `when msx2:`).

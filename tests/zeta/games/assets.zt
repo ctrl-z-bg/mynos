@@ -1,0 +1,54 @@
+# assets.zt: Robotron's assets (msxrobotron's, in robotron/): a table of
+# records from a CSV (SPEC A3, A4), a table of records from a list, a
+# song from an .mml file (msxdsl's Song.from_file) and an ayFX bank
+# (Sfx.from_afb), its effects by name. The player's flags, read in asm,
+# say the song and the effect are playing.
+# frames: 300
+# expect screen: ASSETS
+# expect log: waves 8 grunts 10 14 color 7 3
+# expect log: sum 106
+# expect log: pts 2 3
+# expect log: music 1 afx 1
+
+game "Assets" for msx1, msx2, zx128
+
+type Wave: grunts: u8, hulks: u8, electrodes: u8, family: u8, enforcers: u8, delay: u8, color: u8
+const waves: rom Wave[] = csv "robotron/waves.csv"
+const N = len(waves)
+
+type Pt: x: u8, v: fix
+const PTS: rom Pt[] = [(1, 1.5), (2, -0.5)]
+
+song title_m = mml "robotron/music/title.mml"
+sfx fx = afb "robotron/sfx.afb"
+
+var probe: u8 = 0
+
+proc flag_music() -> u8:
+    asm:
+        ld a,(rv_mus_on)
+        ld ({&probe}),a
+    return probe
+
+proc flag_afx() -> u8:
+    asm:
+        ld a,(rv_afx_on)
+        ld ({&probe}),a
+    return probe
+
+main:
+    screen tiles
+    text 13, 2, "ASSETS"
+    log "waves {} grunts {} {} color {} {}", N, waves[0].grunts, waves[1].grunts, waves[0].color, waves[2].color
+    let s: u16 = 0
+    for i in 0..N:
+        s += waves[i].grunts
+    log "sum {}", s
+    log "pts {} {}", PTS[1].x, int(PTS[0].v * 2)
+    music title_m
+    sound fx.explode priority 2
+    wait frame
+    wait frame
+    log "music {} afx {}", flag_music(), flag_afx()
+    loop:
+        wait frame

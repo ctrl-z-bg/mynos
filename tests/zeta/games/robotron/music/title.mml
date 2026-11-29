@@ -1,0 +1,15 @@
+; MSX Robotron, title theme: A minor, 8 bars of 4/4, loops.
+; A melody, B bass, C a quiet arpeggio (the sound effects may borrow a channel).
+loop: yes
+
+A: T140 V12 L8
+A: O4A4O5CO4B A4E4   F4ED E4R4      A4O5CO4B A4O5E4  O5D4CO4B O5C4R4
+A: O5E4DC O4B4A4     O4G4FE F4D4    O4E4AB O5C4O4B4  O4A2R2
+
+B: V11 O2 L8
+B: [AA>A<A]2 [DD>D<D]2 [AA>A<A]2 [GG>G<G]2
+B: [AA>A<A]2 [DD>D<D]2 [EE>E<E]2 [AA>A<A]2
+
+C: V7 L16
+C: [O3AO4CEA]4 [O4DFAO5D]4 [O3AO4CEA]4 [O3GBO4DG]4
+C: [O3AO4CEA]4 [O4DFAO5D]4 [O3BO4EG#B]4 [O3AO4CEA]4

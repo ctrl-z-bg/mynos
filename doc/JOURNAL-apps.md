@@ -1242,3 +1242,32 @@ the work (it changes the existing games on the ZX: the owner decides).
 **Lesson.** A guide that tells an agent what exists must be checked
 against the code, claim by claim: the SPEC is a design, and the
 "Built" notes are the list of what is real.
+
+## 2026-11-29 — A loop counter in a register, read from the RAM
+
+**Symptom.** Robotron's arena kept the title's text and its frame had no
+sides: `fill 1, 2, 30, 21, 32` and `fill 0, 2, 1, 21, …` drew their first
+row only. Then no electrode was placed: `for i in 0..waves[r].electrodes`
+never ran its body.
+
+**Diagnosis.** The generator keeps a `for`'s counter in B, E or D when the
+body never writes that register (`attempt` checks the body's lines).
+Two paths ignored it. `fill` computes each row's address as `y + j`, and
+`bin8`'s operand form `add a,(hl)` read `j` from its RAM cell, which the
+register loop never updates (it is stored after the loop): every row
+went to the first. The second: with an end that is not a constant, the
+test at the top evaluates the end with `ld b,a` as scratch, over the
+counter in B, then compares B with itself.
+
+**Cause.** The register allocation was checked against the body's code
+only, while the loop's own test and the operand shortcuts (`op (hl)`,
+`cp (hl)`) read the variable by its address.
+
+**Fix.** `bin8` and the comparison use the register when the variable is
+in one; a counter goes in a register only when the loop's end is a
+constant.
+
+**Lesson.** Castle's `fill 0, 22, 32, 2, brick` had the same missing row
+for weeks: its tests compare text lines, not that band. A test that
+draws must check every row it draws: tests/zeta/games/tilesaim.zt now
+reads back each row of a fill and counts a loop up to a variable.

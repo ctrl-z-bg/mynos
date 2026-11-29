@@ -565,6 +565,11 @@ object aim = Aim(dirs 32, speeds [1.25, 1.75], cell 16)
 
 # Controllers (§C5)
 
+**Built** (2026-11-29): `object A = Aim(dirs N, speeds [v, …], cell C)`,
+msxdsl's tables (its rounding, checked against msxdsl's values in
+tests/zeta/games/tilesaim.zt), `A.toward(x, y, tx, ty)`, `A.dir(dx, dy)`,
+`A.vx[d + k * N]`, `A.vy[…]`, `A.N`. Not yet shared with `fire … at`.
+
 ## L11. The common part
 
 ```
@@ -1522,6 +1527,7 @@ adds to it, it says so here.
 | Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
 | `when T: … else: …` | the declarations of the machine built (msx1) | |
 | `twinstick` (§L15), `arena`, `fire … every` | see their "Built" notes | Robotron's controls; `topdown`, `ship`, `racer` not yet |
+| Robotron (msxrobotron) | tests/zeta/games/robotron.zt, the whole game for the MSX2 | written by hand like the original, with `twinstick`, `controls:`, `Aim`, records from CSV, ayFX, MML files, tile sheets; its title and its HUD are the original's to the letter |
 | Controls (SPEC §B4) | `controls:` with `stick` and `button` lines: `cursors`, `joy N [a \| b]`, `keys "UDLR"`, `key K`, `on M` | the game's own reading routine (Controls.asm); without the block, the runtime's defaults |
 
 Not built yet: the other controllers, `fire … every`, combat words

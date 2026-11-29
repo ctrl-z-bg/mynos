@@ -328,3 +328,65 @@ let beep_of_tone ~noise (vol : int list) (per : int list) =
       if v = 0 then None
       else if noise then Some (1200 + 60 * (p land 31))
       else Some (fround (1789772.5 /. (16. *. float_of_int (max 1 p))))) vol)
+
+(* a song kept in a text file (msxdsl's Song.from_file, mml.parse_file):
+   `;` comments, `A: <mml>`, `B:`, `C:` append to that channel (over
+   several lines too, any case), blank lines ignored, an optional header
+   `loop: yes|no`. The three channels' texts, and the header's loop *)
+let parse_file name text =
+  let chans = Array.make 3 [] and loop = ref None in
+  List.iteri (fun i raw ->
+      let n = i + 1 in
+      let line = String.trim (match String.index_opt raw ';' with Some k -> String.sub raw 0 k | None -> raw) in
+      if line <> "" then begin
+        let key, body = match String.index_opt line ':' with
+          | Some k -> String.lowercase_ascii (String.trim (String.sub line 0 k)),
+                      String.trim (String.sub line (k + 1) (String.length line - k - 1))
+          | None -> "", "" in
+        match key with
+        | "a" | "b" | "c" -> let c = Char.code key.[0] - Char.code 'a' in chans.(c) <- body :: chans.(c)
+        | "loop" ->
+          (match String.lowercase_ascii body with
+           | "yes" | "true" | "1" -> loop := Some true
+           | "no" | "false" | "0" -> loop := Some false
+           | _ -> err "%s:%d: loop: %s: yes or no" name n body)
+        | _ -> err "%s:%d: unknown tag %s (a line is `A: <mml>`, `B:`, `C:`, `loop: yes|no` or a `;` comment)"
+                 name n (List.hd (String.split_on_char ' ' line))
+      end) (String.split_on_char '\n' text);
+  Array.to_list (Array.map (fun l -> String.concat " " (List.rev l)) chans), !loop
+
+(* an ayFX bank (.afb, AY Sound FX Editor; msxdsl's audio.parse_afb): its
+   effects, each its name (None: none) and its bytes, to the D0 20 end *)
+let afx_end (d : string) start =
+  let n = String.length d in
+  let rec go i =
+    if i >= n then err "an ayFX effect without the D0 20 end marker";
+    let f = Char.code d.[i] in
+    let i = i + 1 in
+    let i = if f land 0x20 <> 0 then i + 2 else i in
+    if f land 0x40 <> 0 then begin
+      if i >= n then err "an ayFX effect cut in the middle of a frame";
+      if Char.code d.[i] >= 0x20 then i + 1 else go (i + 1)
+    end else go i in
+  go start
+
+let parse_afb (d : string) =
+  let len = String.length d in
+  if len = 0 then err "an empty ayFX bank";
+  let n = match Char.code d.[0] with 0 -> 256 | n -> n in
+  if len < 1 + 2 * n then err "ayFX bank: %d effects but the offset table is cut" n;
+  let w i = Char.code d.[i] lor (Char.code d.[i + 1] lsl 8) in
+  let off k = (w (1 + 2 * k) + 2 + 2 * k) land 0xFFFF in
+  List.init n (fun k ->
+      let o = off k in
+      if o >= len then err "ayFX bank: effect %d points outside the file" k;
+      let e = afx_end d o in
+      let name =
+        if e >= len then None
+        else
+          let later = List.filter (fun x -> x > o) (List.init n off) in
+          let lim = List.fold_left min len later in
+          match String.index_from_opt d e '\000' with
+          | Some z when z < lim && z > e -> Some (String.sub d e (z - e))
+          | _ -> None in
+      name, List.init (e - o) (fun i -> Char.code d.[o + i]))

@@ -46,6 +46,10 @@ ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml contr
 ocamlc mml.ml ../mml/check.ml -o mml_check.byte
 if ocamlrun mml_check.byte ../mml/cases.txt | cmp -s - ../mml/cases.out; then echo "ok   mml ($(grep -vc "^#" ../mml/cases.txt) songs)"
 else echo "FAIL mml: not the bytes of msxdsl (tests/zeta/mml/cases.out)"; fail=1; fi
+if ocamlrun mml_check.byte --files ../games/*/music/*.mml | cmp -s - ../mml/files.out; then echo "ok   mml files ($(ls ../games/*/music/*.mml | wc -l) songs)"
+else echo "FAIL mml files: not the bytes of msxdsl (tests/zeta/mml/files.out)"; fail=1; fi
+if ocamlrun mml_check.byte --afb ../games/*/*.afb | cmp -s - ../mml/afb.out; then echo "ok   afb ($(wc -l <../mml/afb.out) effects)"
+else echo "FAIL afb: not the effects of msxdsl (tests/zeta/mml/afb.out)"; fail=1; fi
 for f in vdp_cmd vdp rtc scc cartridge msx_keys msx; do cp ../../../packages/msx/$f.mli ../../../packages/msx/$f.ml .; done
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../run_rom.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
