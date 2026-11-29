@@ -4,7 +4,8 @@
 exception Error of string
 let error fmt = Printf.ksprintf (fun s -> raise (Error s)) fmt
 
-type input = { data : string; mutable pos : int; mutable bitbuf : int; mutable bitcnt : int }
+type input = { data : string; mutable pos : int; mutable bitbuf : int; mutable bitcnt : int;
+               limit : int }   (* the most output allowed (a compression bomb stopped) *)
 
 let bits s need =
   let v = ref s.bitbuf in
@@ -74,6 +75,7 @@ let codes s out lencode distcode =
       let dist = dbase.(dsym) + bits s dext.(dsym) in
       let start = Buffer.length out - dist in
       if start < 0 then error "a distance too far back";
+      if Buffer.length out + len > s.limit then error "more output than allowed";
       for i = 0 to len - 1 do Buffer.add_char out (Buffer.nth out (start + i)) done;
       go ()
     end in
@@ -123,11 +125,12 @@ let stored s out =
   let len = b 0 lor (b 1 lsl 8) in
   s.pos <- s.pos + 4;
   if s.pos + len > String.length s.data then error "the data ends too soon";
+  if Buffer.length out + len > s.limit then error "more output than allowed";
   Buffer.add_string out (String.sub s.data s.pos len);
   s.pos <- s.pos + len
 
-let inflate ?(pos = 0) data =
-  let s = { data; pos; bitbuf = 0; bitcnt = 0 } in
+let inflate ?(pos = 0) ?(limit = 256 * 1024 * 1024) data =
+  let s = { data; pos; bitbuf = 0; bitcnt = 0; limit } in
   let out = Buffer.create (4 * String.length data) in
   let rec go () =
     let last = bits s 1 in
@@ -141,9 +144,9 @@ let inflate ?(pos = 0) data =
   Buffer.contents out
 
 (* zlib: two bytes of header, then DEFLATE *)
-let zlib data =
+let zlib ?limit data =
   if String.length data < 2 then error "too short";
   let cmf = Char.code data.[0] and flg = Char.code data.[1] in
   if cmf land 15 <> 8 || ((cmf lsl 8) lor flg) mod 31 <> 0 then error "not zlib data";
   if flg land 0x20 <> 0 then error "a preset dictionary";
-  inflate ~pos:2 data
+  inflate ~pos:2 ?limit data

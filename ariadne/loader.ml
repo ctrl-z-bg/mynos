@@ -162,6 +162,10 @@ let page_limit = 64 * 1024 * 1024
    or bare), br (Brotli); asked for by every request, as browsers do ---- *)
 let accept_encoding = ("Accept-Encoding", "gzip, deflate, br")
 
+(* what a coded body may expand to (a compression bomb: a few KB that
+   would fill the memory) *)
+let decoded_limit = 64 * 1024 * 1024
+
 let gunzip d =
   let n = String.length d in
   if n < 18 || d.[0] <> '\x1f' || d.[1] <> '\x8b' || d.[2] <> '\x08' then failwith "not gzip";
@@ -172,7 +176,7 @@ let gunzip d =
   if flags land 8 <> 0 then skip_z ();
   if flags land 16 <> 0 then skip_z ();
   if flags land 2 <> 0 then pos := !pos + 2;
-  Inflate.inflate ~pos:!pos d
+  Inflate.inflate ~pos:!pos ~limit:decoded_limit d
 
 let decode_content (headers : (string * string) list) body =
   match List.assoc_opt "content-encoding" headers with
@@ -183,9 +187,9 @@ let decode_content (headers : (string * string) list) body =
                               (List.map (fun c -> String.lowercase_ascii (String.trim c)) (String.split_on_char ',' e))) in
     (try
        List.fold_left (fun b c -> match c with
-           | "br" -> Brotli.decompress b
+           | "br" -> Brotli.decompress ~limit:decoded_limit b
            | "gzip" | "x-gzip" -> gunzip b
-           | "deflate" -> (try Inflate.zlib b with _ -> Inflate.inflate b)
+           | "deflate" -> (try Inflate.zlib ~limit:decoded_limit b with _ -> Inflate.inflate ~limit:decoded_limit b)
            | _ -> b) body codings
      with _ -> body)
 
