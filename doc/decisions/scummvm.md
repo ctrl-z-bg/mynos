@@ -2,10 +2,10 @@
 
 - **Issues:** mynos-n34g (the epic), mynos-n34g.1-.6 (the plan's steps)
 - **Date:** 2026-11-29
-- **Status:** proposed (the owner asked for the analysis, 2026-11-29);
-  it waits for DOSBox's toolchain and SDL (mynos-qih6.1, mynos-qih6.2,
-  `doc/decisions/dosbox.md` on the `dosbox` branch). How it reaches
-  users (a port, as NetSurf, or a package) is decided once it runs.
+- **Status:** accepted by the owner once DOSBox's toolchain and SDL ran
+  (2026-11-29: "if it looks feasible, go on"); work on the `scummvm`
+  branch, made from `dosbox`. It runs on x86-64 (State, below). How it
+  reaches users (a port, as NetSurf, or a package) is decided later.
 
 ## The question
 
@@ -49,18 +49,21 @@ now that DOSBox brings a C++ toolchain and SDL to MyNOS?
    `scumm` (for whoever has the games):
    `--disable-all-engines --enable-engine=... --disable-detection-full`.
    Their data files (`sky.cpt`, `queen.tbl`, `lure.dat`, `drascula.dat`)
-   from ScummVM's `dists/engine-data`, given with `--extrapath`.
-4. **Libraries:** zlib (saved games, themes) and Tremor (the freeware
-   releases' OGG speech and music: Queen, BASS CD); music by ScummVM's
+   from ScummVM's `dists/engine-data`, in `/disk/scummvm/data`, the
+   build's `DATA_PATH` (`--datadir`): no `--extrapath` to type.
+4. **Libraries:** zlib (saved games, themes) and libvorbis with libogg
+   (the freeware releases' OGG speech and music: Queen, BASS CD; the
+   reference decoder rather than Tremor: both 64-bit machines have
+   floating point); music by ScummVM's
    AdLib emulation. No FluidSynth, no MT-32 (ROMs that may not be given,
    and much processor), no FreeType or PNG at first: the built-in classic
    theme.
 5. **64 bits only.** x86-64 first, then AArch64: with no processor to
    emulate, the Pi 400 should run it (to be measured). On the i386 the
    program's 4 MB would hold ScummVM's common code and little else.
-6. **The keys, until mynos-qih6.6:** the game's and ScummVM's menus
-   bound in `scummvm.ini` (the keymapper) to keys display/1 sends. With
-   raw keys, the defaults.
+6. **The keys:** display/1's raw keys (mynos-qih6.6, 2026-11-29) came
+   before ScummVM ran: F5, Ctrl-F5 and the modifiers reach it through
+   SDL's driver, ScummVM's defaults stand.
 7. **Its own disk to try it** (`ports/scummvm/try.sh`, as NetSurf's):
    the games' data pass the 64 MB of `system/disk.img`. No games in the
    repository; a package of a freeware game's data only after its licence
@@ -78,15 +81,32 @@ full screen.
 |---|---|---|
 | 0 | `access` in libmynos | the stdio test's checks pass (2026-11-29) |
 | 1 | `ports/sdl`: SDL 1.2.15 and its MyNOS drivers shared with DOSBox | DOSBox and an SDL test program link with it |
-| 2 | `ports/scummvm`: zlib, Tremor, ScummVM built for x86-64 | the launcher in a window, a game added |
+| 2 | `ports/scummvm`: zlib, libvorbis, ScummVM built for x86-64 | the launcher in a window, a game added (2026-11-29) |
 | 3 | A game through | BASS played, saved, loaded; music and speech |
 | 4 | AArch64 | the same in QEMU; the Pi 400 measured |
 | 5 | The keys | ScummVM's defaults, after mynos-qih6.6 |
 
+## State (2026-11-29)
+
+`ports/scummvm/build.sh` builds it in the mynos-dosbox image (SDL from
+the DOSBox port's drivers, by their path; zlib 1.3.1, libogg 1.3.5,
+libvorbis 1.3.7): a static 10.3 MB program, eight engines, at the first
+try. `ports/scummvm/try.sh` makes a disk with it and three freeware
+games (Lure of the Temptress, Beneath a Steel Sky's floppy version,
+Flight of the Amazon Queen's), fetched from ScummVM's site with their
+hashes fixed; `ports/scummvm/check.sh` drives it without a window:
+`--add` finds the three, the launcher lists them, each game opens its
+window, takes the mouse, plays its music (soundd records it), and
+`scummvm.ini` and ScummVM's log are on `/disk` afterwards. Two gaps of
+libmynos appeared on the way, both fixed on `v1.x` first: `access`
+(ENOSYS) and `mkdir` of `/disk` (EBUSY instead of EEXIST: no settings
+kept). The SDL mixer gets 22050 Hz, soundd's rate, instead of the
+44100 it asks for: ScummVM resamples.
+
 ## Licences
 
-ScummVM: GPL v3 or later; SDL 1.2: LGPL 2.1; zlib's and Tremor's (BSD)
-licences. Linked statically with libmynos (GPL v2 or later), the
+ScummVM: GPL v3 or later; SDL 1.2: LGPL 2.1; zlib's, libogg's and
+libvorbis's (BSD) licences. Linked statically with libmynos (GPL v2 or later), the
 program as a whole is under GPL v3, which libmynos's "or later" allows;
 the toolchain (GCC, binutils) stays in its container. ScummVM's port
 lives in `ports/scummvm` with its sources fetched, as NetSurf's. The freeware games' licences differ from game to

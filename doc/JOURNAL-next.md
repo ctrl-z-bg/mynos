@@ -1482,3 +1482,33 @@ X (with Alt's modifier), the keypad's 5, each pressed and released.
 
 **Lesson.** Add a new kind of event as something a client asks for: the
 programs built before it never see it.
+
+---
+
+## 2026-11-29 — ScummVM runs on MyNOS x86-64
+
+**What was done.** ScummVM 2026.4.0 (mynos-n34g, doc/decisions/scummvm.md)
+on the DOSBox port's pieces: the mynos-dosbox image's musl g++, SDL 1.2.15
+with MyNOS's drivers, taken by their path from ports/dosbox/sdl. ScummVM's
+own configure still takes SDL 1.2; with `--disable-all-engines` and eight
+engines, zlib and Ogg Vorbis built static beside it, it compiled and
+linked the first time: 10.3 MB, at 0x40000000 as every MyNOS program.
+
+**How it was checked.** `ports/scummvm/check.sh` boots MyNOS headless on
+try.sh's disk (three freeware games from ScummVM's site), opens terminal
+windows in the graphical session through the QEMU monitor, runs
+`scummvm --add`, the launcher, then each game; the focused window's close
+box is found on the screen dump by its colour, so the steps do not depend
+on where the windows cascade. The Sound Blaster is recorded: each game's
+music is there (RMS per five seconds).
+
+**What MyNOS lacked.** Two calls of libmynos, both found by ScummVM's
+POSIX file code and fixed on v1.x first (doc/JOURNAL.md): `access` made a
+Linux call the kernel lacks (ENOSYS: every file unreadable), and
+`mkdir("/disk")` gave EBUSY instead of EEXIST, so ScummVM could not make
+$HOME/.config/scummvm and kept its settings nowhere. The second one
+showed only as "Default configuration file missing" at every start: the
+program ran, its state was lost.
+
+**Lesson.** A port that runs is not a port that works: look at what it
+leaves on the disk after it quits.

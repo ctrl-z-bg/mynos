@@ -2700,3 +2700,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
   folder at a time, stopped at /disk and kept its settings nowhere
   (mynos-n34g.3). `tests/stdio` checks it.
+- **2026-11-29** — ScummVM runs on MyNOS x86-64 (mynos-n34g.3, branch
+  scummvm, made from dosbox; doc/decisions/scummvm.md accepted):
+  `ports/scummvm` builds ScummVM 2026.4.0 (eight engines: SCUMM, Sky,
+  Queen, Lure, Drascula, Dreamweb, CGE, CGE2; zlib, Ogg Vorbis; 10.3 MB,
+  static) on the DOSBox port's SDL 1.2 and musl g++; `try.sh` gives it a
+  disk with three freeware games; `check.sh`, headless: the games added,
+  the launcher, Lure, Beneath a Steel Sky and Flight of the Amazon Queen
+  in their windows, with the mouse and their music; scummvm.ini and the
+  log kept on /disk.
