@@ -69,8 +69,8 @@ fi
 # and the window is no longer redrawn: MyNOS seems frozen, its clock
 # still (it runs: the monitor's screendump shows it). soundd pauses the
 # card after 20 s of silence, but DOSBox's SDL plays all the time, its
-# silence too (mynos-qih6.7). DISPLAY_QEMU=gtk to choose.
-disp=${DISPLAY_QEMU-}
+# silence too (mynos-qih6.7). As run-demo.sh: QEMU_DISPLAY=gtk to choose.
+disp=${QEMU_DISPLAY-}
 if [ -z "$disp" ] && [ -n "$SOUND" ] &&
    qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
 ARCH=$arch KVM=${KVM-1} NET=1 DISK=$vm/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \

@@ -1527,10 +1527,13 @@ exact source not found, it has no symbols here). DOSBox's SDL plays
 continuously, its silence too, so soundd never pauses the card and the
 window never comes back.
 
-**Fix.** `ports/dosbox/try.sh` takes SDL's window when there is sound
-(DISPLAY_QEMU to choose). Every program's sound shows it under GTK for
-20 s after each sound: the system's launchers, mynos-qih6.8.
+**Fix.** It was known: JOURNAL.md, 2026-11-22, "QEMU's GTK window froze
+with the sound card playing" (8584c6d), where run-demo.sh and
+run-mynos.sh took SDL's window with sound. The ports' try.sh call
+run-qemu.sh directly and missed it: `ports/dosbox/try.sh` (and
+scummvm's) now choose as run-demo.sh does, `QEMU_DISPLAY` included.
 
 **Lesson.** "The machine froze" under QEMU: ask the monitor before
 believing it. A screendump that moves while the window doesn't is the
-window's problem, not the guest's.
+window's problem, not the guest's. And search the journals for the
+symptom first: this one was a week old.

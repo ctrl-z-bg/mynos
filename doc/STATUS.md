@@ -2705,6 +2705,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sound under QEMU's GTK window, MyNOS seemed to stop: QEMU's GTK
   display stops drawing while the SB16's DMA runs (its main loop at
   100%; MyNOS runs on), and DOSBox's SDL never lets the card pause.
-  `ports/dosbox/try.sh` takes SDL's window with sound (mynos-qih6.7;
-  the system's launchers, qih6.8), keeps MyNOS's console in
+  `ports/dosbox/try.sh` takes SDL's window with sound, as run-demo.sh
+  has since 2026-11-22 (mynos-qih6.7), keeps MyNOS's console in
   vm/serial.log, QEMU's monitor on vm/mon, GDB=1 for QEMU under gdb.
+- **2026-11-29** — DOSBox and ScummVM run on the Pi 400 (the owner's
+  card, the dosbox branch's aarch64 system; mynos-qih6.5): Arcade
+  Volleyball in DOSBox, ScummVM's three freeware games.
