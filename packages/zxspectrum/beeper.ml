@@ -1,13 +1,12 @@
-(* The beeper (beeper.mli). The CPU's clock, 3,500,000 T-states a second,
-   at 22050 samples a second: 158.73 T-states a sample; a frame's share
+(* The beeper (beeper.mli). The CPU's clock, 3,500,000 T-states a second
+   (a 128K's 3,546,900), at 22050 samples a second: 158.73 T-states a
+   sample (160.86); a frame's share
    kept as a fraction, so that the samples come out at the right rate.
    Each sample is the speaker's mean level over its T-states (a box
    filter), then a high-pass filter (the output's capacitor), then 16
    bits. *)
 
-let clock = 3_500_000.
 let rate = 22050.
-let per_sample = clock /. rate
 
 type t = {
   mutable on : bool;
@@ -18,10 +17,11 @@ type t = {
   mutable prev_in : float;              (* the high-pass filter's state *)
   mutable prev_out : float;
   buf : Buffer.t;
+  per_sample : float;                   (* T-states a sample *)
 }
 
-let create () =
-  { on = false; lvl = false; changes = []; carry = 0.; carry_sum = 0.;
+let create ?(clock = 3_500_000) () =
+  { per_sample = float clock /. rate; on = false; lvl = false; changes = []; carry = 0.; carry_sum = 0.;
     prev_in = 0.; prev_out = 0.; buf = Buffer.create 2048 }
 
 let on t = t.on
@@ -54,14 +54,14 @@ let samples t ~frame_tstates =
       add16 t.buf v; add16 t.buf v in
     while !pos < ft do
       let next_change = match !changes with (ts, _) :: _ -> float ts | [] -> ft in
-      let sample_end = !pos +. (per_sample -. !filled) in
+      let sample_end = !pos +. (t.per_sample -. !filled) in
       let upto = min ft (min next_change sample_end) in
       let span = upto -. !pos in
       if !lvl then acc := !acc +. span;
       filled := !filled +. span;
       pos := upto;
-      if !filled >= per_sample -. 1e-9 then begin
-        emit (!acc /. per_sample);
+      if !filled >= t.per_sample -. 1e-9 then begin
+        emit (!acc /. t.per_sample);
         acc := 0.; filled := 0.
       end;
       (match !changes with

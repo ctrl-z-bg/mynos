@@ -2568,3 +2568,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   from the same source and, given the same keys, ends frame 900 where
   the MSX's does. 48 kT a frame of the Spectrum's 69.9 (the sprites
   ~26); a room change takes about three frames.
+- **2026-11-30** — zxspectrum: the 128K (`zx128`, service zx128<pid>;
+  mynos-3rsx.10): FUSE's two ROMs (Amstrad's permission, ROM-LICENSE),
+  eight banks paged through 0x7FFD and the second screen, the AY mixed
+  with the beeper, 70,908 T-states a frame, 128K `.z80` read and written,
+  tapes through the menu's Tape Loader. tests/z80/run.sh runs
+  tests/z80/m128.ml (menu, banks through a saved .z80, AY, GLAZX's tape
+  as on a 48K): all ok, on the host; not yet tried on MyNOS.

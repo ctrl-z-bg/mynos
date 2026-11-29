@@ -955,3 +955,36 @@ The erase, which computed each cell's addresses again, went from ~18 to
 **Lesson.** A runtime routine that calls another must say which
 registers survive; the MSX runtime's convention (a call clobbers all)
 holds for the generated code, not inside the runtime.
+
+## 2026-11-30 — The Spectrum 128K: one array, banks copied in
+
+**Goal.** A 128K for Zeta's zx128 target (and for 128K games): banks,
+the AY, its ROMs.
+
+**Design.** The Z80's bus reads one 64 KB array: the fastest path, and
+the 48K's. The 128K keeps it: bank 5 at 0x4000 and bank 2 at 0x8000
+live there always; the bank at 0xC000 is copied in, and the one it
+replaces copied back, at each write to 0x7FFD (32 KB of copying a
+change, a few times a frame at most in real games). The ROM is copied
+in the same way. The second screen (bank 7) is rendered from wherever
+bank 7 is now. The AY is retro's, the MSX's, at the 128K's clock
+(1.7734 MHz); its samples are added to the beeper's.
+
+**Symptom (found writing the test).** Bank 5 paged at 0xC000, a write
+at 0x4020, then bank 0 paged: 0x4020 lost.
+
+**Cause.** Banks 2 and 5 at 0xC000 are in two places of the array; the
+copy back on leaving them overwrote the other place with the stale
+copy.
+
+**Fix.** While 2 or 5 is paged at 0xC000, every write goes to both
+places (one compare per write when not: the 48K pays a test of a ref).
+
+**Also.** The tape trap at 0x0556 is the 48K ROM's loader: on the 128K
+it fires only with ROM 1 paged (ROM 0 has other code there); the
+beeper's samples are counted on the machine's clock (3.5469 MHz), or
+the 128K would make 1.3% too many and drift from the AY's.
+
+**Lesson.** A copy-on-switch memory model is correct only if nothing
+can reach the copy's original while it is out: on the 128K two banks
+can.

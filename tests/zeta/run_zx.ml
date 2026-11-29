@@ -6,9 +6,11 @@
 
 let () =
   let root = Sys.argv.(1) and file = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
-  let rom = In_channel.with_open_bin (Filename.concat root "packages/zxspectrum/48.rom") In_channel.input_all in
+  (* MODEL=128: a 128K (its two ROMs); FILE "-": none loaded *)
+  let rd n = In_channel.with_open_bin (Filename.concat root ("packages/zxspectrum/" ^ n)) In_channel.input_all in
+  let rom = if Sys.getenv_opt "MODEL" = Some "128" then rd "128-0.rom" ^ rd "128-1.rom" else rd "48.rom" in
   let m = Spectrum.create ~rom in
-  print_endline ("loaded: " ^ Spectrum.load m file);
+  if file <> "-" then print_endline ("loaded: " ^ Spectrum.load m file);
   let pairs v = List.filter_map (fun w ->
       match String.index_opt w ':' with
       | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))

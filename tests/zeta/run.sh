@@ -53,7 +53,7 @@ ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp
 # the emulator of the Spectrum, for the zx48 builds
 for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
 cp ../run_zx.ml .
-ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
+ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
   tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
 for g in ../games/*.zt; do
   n=$(basename "$g" .zt)

@@ -1,12 +1,14 @@
 (** A ZX Spectrum 48K (doc/decisions/retro-emulators.md, section 4): 16 KB
     of ROM, 48 KB of RAM, the ULA's screen and border, the keyboard, the
     beeper. Frames of 69,888 T-states, the interrupt at their start; no
-    memory contention. *)
+    memory contention. Or a 128K: its two ROMs, eight banks of RAM paged
+    through port 0x7FFD (and its second screen, bank 7), the AY on 0xFFFD
+    and 0xBFFD, frames of 70,908 T-states. *)
 
 type t
 
 val create : rom:string -> t
-(** [rom]: its 16 KB. *)
+(** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1). *)
 
 val reset : t -> unit
 val z80 : t -> Z80.t

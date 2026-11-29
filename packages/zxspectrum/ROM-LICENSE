@@ -1,6 +1,10 @@
 48.rom: the ROM of the Sinclair ZX Spectrum 48K (16384 bytes,
-MD5 4c42a2f075212361c3117015b107ff68), as FUSE (the Free Unix Spectrum
-Emulator) distributes it.
+MD5 4c42a2f075212361c3117015b107ff68); 128-0.rom and 128-1.rom: the two
+ROMs of the ZX Spectrum 128K (its editor and 128 BASIC, MD5
+b4d2692115a9f2924df92a3cbfb358fb; its 48 BASIC, MD5
+6e09e5d3c4aef166601669feaaadc01c; 16384 bytes each, fetched on 2026-11-30
+from FUSE's repository, roms/); as FUSE (the Free Unix Spectrum Emulator)
+distributes them.
 
 Amstrad have kindly given their permission for the redistribution of their
 copyrighted material but retain that copyright.
