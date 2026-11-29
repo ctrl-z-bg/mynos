@@ -8,9 +8,48 @@ let () =
   let root = Sys.argv.(1) and rom = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
   let cb f = read (Filename.concat root ("third_party/cbios/" ^ f)) in
   (* MODEL=msx2: an MSX2 (C-BIOS's, its SUB-ROM) *)
-  let m = if Sys.getenv_opt "MODEL" = Some "msx2" then
+  let msx2 = Sys.getenv_opt "MODEL" = Some "msx2" in
+  let machine two = if two then
       Msx.create ~sub:(cb "cbios_sub.rom") ~bios:(cb "cbios_main_msx2.rom") ~logo:(cb "cbios_logo_msx2.rom") ()
     else Msx.create ~bios:(cb "cbios_main_msx1.rom") ~logo:(cb "cbios_logo_msx1.rom") () in
+  let m = machine msx2 in
+  (* a scenario's frames are the MSX1's; the MSX2's C-BIOS takes longer
+     to start a cartridge, and its screen 4 longer to set up: on the MSX2
+     the events come later by the difference between the frames at which
+     the game counts its first (sys_frame, in its symbols: REF="ROM SYM",
+     the MSX1's image and symbols, and SYM, this one's), else at which its
+     INIT (the header's bytes 2-3) runs *)
+  let sym_of file name =
+    try In_channel.with_open_bin file In_channel.input_lines |> List.find_map (fun l ->
+        match String.index_opt l ':' with
+        | Some i when String.sub l 0 i = name ->
+          int_of_string_opt (List.nth (List.filter (( <> ) "") (String.split_on_char ' ' (String.sub l (i + 1) (String.length l - i - 1)))) 1)
+        | _ -> None)
+    with _ -> None in
+  let start two rom sym =
+    let m = machine two in
+    ignore (Msx.load m rom);
+    let r = read rom in
+    let init = Char.code r.[2] lor (Char.code r.[3] lsl 8) in
+    (* its INIT *)
+    let rec boot f = if f > 2000 then f else
+        match Msx.run_checked m ~check:(fun pc -> pc = init) with
+        | Msx.Breakpoint _ -> f
+        | _ -> boot (f + 1) in
+    let f0 = boot 0 in
+    match Option.bind sym (fun f -> sym_of f "sys_frame") with
+    | Some a ->
+      (* then the frame its counter, cleared by the game, reaches 1 *)
+      let is v = Msx.peek m Emu_proto.Cpu a = v && Msx.peek m Emu_proto.Cpu (a + 1) = 0 in
+      let rec until v f = if f > f0 + 2000 || is v then f else (ignore (Msx.run_fast m); until v (f + 1)) in
+      until 1 (until 0 f0)
+    | None -> f0 in
+  let offset =
+    if not msx2 then 0
+    else match Option.map (String.split_on_char ' ') (Sys.getenv_opt "REF") with
+      | Some [ r; s ] -> start true rom (Sys.getenv_opt "SYM") - start false r (Some s)
+      | _ -> start true rom None - start false rom None in
+  if Sys.getenv_opt "OFFSET" <> None then Printf.printf "offset %d\n" offset;
   print_endline ("loaded: " ^ Msx.load m rom);
   Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
@@ -49,16 +88,16 @@ let () =
         | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' k))
     | None -> [] in
   let held = ref [] in
-  for f = 1 to frames do
+  for f = 1 to frames + offset do
     List.iter (fun (at, k) ->
-        if at = f then begin
+        if at + offset = f then begin
           let ks = if k = "" then [] else List.concat_map fst (Msx_keys.parse k) in
           List.iter (fun x -> if not (List.mem x ks) then Msx.press m x false) !held;
           List.iter (fun x -> Msx.press m x true) ks;
           held := ks
         end) input;
-    List.iter (fun (at, k) -> if at = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
-    List.iter (fun (at, a, v) -> if at = f then Msx.poke m Emu_proto.Cpu a v) pokes;
+    List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
+    List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     ignore (Msx.run_fast m);
     (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
     if Sys.getenv_opt "PSG" <> None then begin

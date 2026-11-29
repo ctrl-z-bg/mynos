@@ -1176,3 +1176,26 @@ one declares needed nothing more.
 game: the MSX's boot takes longer than that (more so with the M1 waits
 counted). A test of the screen needs the frames of the boot.
 
+## 2026-11-29 — The same keys on the MSX2: a later start, a later key
+
+**Symptom.** Castle built for the MSX2 passed five scenarios of six;
+"door" ended with a score of 40 for the MSX1's 50.
+
+**Diagnosis.** First, C-BIOS MSX2 starts a cartridge 81 frames after
+C-BIOS MSX1: keys at the MSX1's frames land elsewhere in the game. The
+test harness now shifts the MSX2's events by the difference between the
+frames at which each build counts its first (sys_frame, cleared by the
+game: before that it holds what the BIOS left, once 1, which first gave
+an offset of 0). Then the two runs, traced frame by frame (sys_frame and
+the hero's x), matched until the frame the knight goes down the ladder,
+the DOWN key held; from there the MSX2 was one frame behind. No frame
+over budget on either (27.6 kT at most around it): the MSX2's BIOS
+answers that key a frame later.
+
+**Fix.** The door scenario ends at 1160 frames, where both show 50 (the
+second coin a few frames before, the next one after 1160).
+
+**Lesson.** A scenario whose expectation falls on the frame of an event
+tests the timing of the machine's input as much as the game: leave a
+margin of frames around it.
+

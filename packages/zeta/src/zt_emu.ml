@@ -88,11 +88,27 @@ let screen_lines c =
   List.filter_map (fun l -> let l = String.trim l in if l = "" then None else Some ("screen: " ^ l))
     (String.split_on_char '\n' text)
 
-(* the sprites shown: the attribute table's entries before y = 208 *)
+(* the sprites shown: the attribute table's entries (ATRBAS: 0x1B00,
+   screen 4's 0x1E00) before the terminator, y = 208 (sprite mode 2: 216) *)
 let sprites c =
-  let b = Array.of_list (call c (E.Peek (E.Vram, 0x1B00, 128))) in
-  let rec count i = if i >= 32 || b.(4 * i) = 208 then i else count (i + 1) in
+  let ram a = List.hd (call c (E.Peek (E.Cpu, a, 1))) in
+  let sat = ram 0xF928 lor (ram 0xF929 lsl 8) and stop = if ram 0xFCAF >= 4 then 216 else 208 in
+  let b = Array.of_list (call c (E.Peek (E.Vram, sat, 128))) in
+  let rec count i = if i >= 32 || b.(4 * i) = stop then i else count (i + 1) in
   count 0
+
+(* the frame at which the game counts its first (sys_frame, cleared by
+   it, at 1): a scenario's frames are the MSX1's, and the MSX2's C-BIOS
+   takes longer to start a cartridge *)
+let first_tick c (o : Gen.output) rom =
+  match List.assoc_opt "sys_frame" o.Gen.symbols with
+  | None -> 0
+  | Some a ->
+    ignore (call c E.Pause);
+    ignore (call c (E.Load rom));
+    let is v = call c (E.Peek (E.Cpu, a, 2)) = [ v; 0 ] in
+    let rec until v f = if f > 2000 || is v then f else (ignore (call c (E.Frames 1)); until v (f + 1)) in
+    until 1 (until 0 0)
 
 (* a test's keys are the default controls', named as on the MSX: on the
    Spectrum the directions are its cursor keys 7 6 5 8 (run_zx.ml's rule) *)
@@ -107,14 +123,14 @@ let keys_for m k =
 (* a scenario on the machine: the image again, frame by frame to each
    key and poke (applied before its frame, as run_rom does), then what it
    shows *)
-let play m c (o : Gen.output) rom (s : Zt.scenario) =
+let play ?(offset = 0) m c (o : Gen.output) rom (s : Zt.scenario) =
   ignore (call c E.Pause);
   ignore (call c (E.Load rom));
   call c (E.Hold "");
   ignore (call c E.Debug_text);
   let events = List.sort_uniq compare (List.map fst s.keys @ List.map fst s.inputs @ List.map (fun (f, _, _) -> f) s.pokes) in
   let cur = ref 0 in
-  let run_to f = if f > !cur then (ignore (call c (E.Frames (f - !cur))); cur := f) in
+  let run_to f = let f = f + offset in if f > !cur then (ignore (call c (E.Frames (f - !cur))); cur := f) in
   List.iter (fun f ->
       if f <= s.frames then begin
         run_to (f - 1);
@@ -146,10 +162,18 @@ let test src args =
   List.iter (fun m ->
   let o, rom = build src m in
   let suffix = if m.target = "msx1" then "" else "@" ^ m.target in
+  (* the MSX2: its scenarios later by its start's frames more than the
+     MSX1's (when the game is for both) *)
+  let reference = if m.target = "msx2" && List.mem "msx1" (Zt.targets_of src) then
+      let m1 = machine "msx1" in
+      let o1, rom1 = build src m1 in
+      Some (with_headless m1 (fun c -> first_tick c o1 rom1))
+    else None in
   with_headless m (fun c ->
+      let offset = match reference with Some f1 -> first_tick c o rom - f1 | None -> 0 in
       List.iter (fun (s : Zt.scenario) ->
           let name = Filename.basename (Filename.remove_extension src) ^ (if s.name = "" then "" else ":" ^ s.name) ^ suffix in
-          let shown = play m c o rom s in
+          let shown = play ~offset m c o rom s in
           let expects = if zx m then List.filter (fun w -> not (String.starts_with ~prefix:"sprites:" w)) s.expects else s.expects in
           match List.find_opt (fun w ->
               not (List.exists (fun l -> let n = String.length w in

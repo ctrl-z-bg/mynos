@@ -2676,6 +2676,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests/zeta: MODEL=msx2 (C-BIOS MSX2), the sprites counted at ATRBAS.
   Not yet on msx2: Scroller cells (screen 4's sprite tables are where its
   second name table goes), multi-colour sprites.
+- **2026-11-29** — Castle of Shadows on the MSX2 too: its six scenarios
+  pass (layers 2: two one-colour sprites, as on the MSX1). A scenario's
+  frames are the MSX1's: on the MSX2 (its C-BIOS starts a cartridge 81
+  frames later) tests/zeta's run_rom and zt test (zt_emu) shift them by
+  the difference between the frames at which each game counts its first
+  (sys_frame); zt test counts the sprites at ATRBAS (screen 4: 0x1E00,
+  terminator 216). The door scenario ends at 1160 frames, not 1150:
+  there the MSX2, answering the ladder's key a frame later, took the
+  second coin a frame later.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,

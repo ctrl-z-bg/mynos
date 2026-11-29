@@ -27,7 +27,9 @@
 # Two keys given at frame 400; right to the gallery's ladder, down it
 # into the great hall, left past a skeleton: the bump opens the door (a
 # key spent) and the knight is in the armory (msxdsl's ROM: the same).
-# frames: 1150
+# 1160 frames, not 1150: there the MSX2 (its C-BIOS answers the ladder's
+# key a frame later) was taking the armory's second coin.
+# frames: 1160
 # keys: 300:SPACE 320:RIGHT:300 621:DOWN:250 790:LEFT:600
 # poke: 400:g_keys:2
 # expect screen: 1           SCORE 000050
@@ -49,7 +51,7 @@
 # expect screen: YOU ESCAPED THE CASTLE
 # expect screen: SCORE 01500
 
-game "Castle of Shadows" for msx1
+game "Castle of Shadows" for msx1, msx2
 
 # ---------------------------------------------------------------- art
 tiles castle_t = png "castle/tiles.png" bg black names "empty stone brick ladder ladtop platform spikes flame_a flame_b holder door_t door_b coin key exit window back chain heart bar0 bar1 bar2 flame1_a flame1_b flame2_a flame2_b flame3_a flame3_b cobweb banner skull crack"
