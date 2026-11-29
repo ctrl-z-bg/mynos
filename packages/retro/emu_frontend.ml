@@ -38,6 +38,8 @@ module type MACHINE = sig
   val screen_text : t -> string
   val cycles : t -> int
   val debug_output : t -> string
+  val key_name : key -> string
+  val keys_named : string -> key list
   val set_audio : t -> bool -> unit
   val audio_samples : t -> string
   val load : t -> string -> string
@@ -88,6 +90,7 @@ module Make (M : MACHINE) = struct
     mutable waiters : (Emu_service.reply_to * float) list;
     mutable key_waiters : Emu_service.reply_to list;
     mutable last_stop : Emu_proto.stop;
+    mutable held : M.key list;          (* emu/1's hold *)
   }
 
   let pc st = Z80.get (M.z80 st.m) Z80.PC
@@ -222,6 +225,11 @@ module Make (M : MACHINE) = struct
         ok ()
       | Reset -> M.reset st.m; if not M.reset_keeps_loaded then st.loaded <- ""; ok ()
       | Queue_keys k -> M.queue_keys st.m k; ok ()
+      | Hold k ->
+        let ks = M.keys_named k in
+        List.iter (fun x -> if not (List.mem x ks) then M.press st.m x false) st.held;
+        List.iter (fun x -> M.press st.m x true) ks;
+        st.held <- ks; ok ()
       | Debug_text -> ok (M.debug_output st.m)
       | Cycles -> ok (M.cycles st.m)
       | Profile n ->
@@ -262,7 +270,7 @@ module Make (M : MACHINE) = struct
                paused = false; loaded = ""; fps = 0.;
                breaks = []; next_id = 1; exec_map = Bytes.make 0x10000 '\000';
                watch_map = Bytes.make 0x10000 '\000'; waiters = []; key_waiters = [];
-               last_stop = Emu_proto.Running } in
+               last_stop = Emu_proto.Running; held = [] } in
     (match file with
      | Some f ->
        (try st.loaded <- M.load m (resolve f)
@@ -313,8 +321,17 @@ module Make (M : MACHINE) = struct
 
   (* ---- in a window ---- *)
 
-  let windowed file =
+  let windowed ?record file =
     let st = make file in
+    (* --record FILE: the keys held from the window, each time they
+       change, as "FRAME:KEY+KEY" (the frame the machine first sees
+       them; "FRAME:" none): a test's # input lines, written on quitting *)
+    let recorded = ref [] and rec_last = ref [] in
+    let record_keys keys =
+      if record <> None && keys <> !rec_last then begin
+        rec_last := keys;
+        recorded := (M.frame st.m + 1, String.concat "+" (List.map M.key_name keys)) :: !recorded
+      end in
     let scale = 2 in
     let width = M.width * M.x_scale and pic_h = M.height * scale in
     let screen = Gfx.create width pic_h in
@@ -389,6 +406,7 @@ module Make (M : MACHINE) = struct
                audio ()
              | _ -> ()) ui.Gui.keys;
          let now_down = List.sort_uniq compare (List.concat (List.filter_map M.keys_of ui.Gui.held)) in
+         record_keys now_down;
          List.iter (fun k ->
              if not (List.mem_assoc k !down) then begin
                M.press st.m k true; down := (k, ref 2) :: !down
@@ -428,6 +446,19 @@ module Make (M : MACHINE) = struct
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
                        else if !muted then ", sound off" else ", sound")
                       (Emu_service.name st.svc)) 0xB0BEC5));
+    Option.iter (fun f ->
+        (* frames strictly after each other, 2 apart at least (a key the
+           window held for less than a frame is held 2, as there) *)
+        let rec fix last = function
+          | [] -> []
+          | (fr, k) :: r -> let fr = if fr < last + 2 && last >= 0 then last + 2 else fr in (fr, k) :: fix fr r in
+        let entries = List.map (fun (fr, k) -> Printf.sprintf "%d:%s" fr k) (fix (-1) (List.rev !recorded)) in
+        let rec lines acc cur n = function
+          | [] -> List.rev (if cur = [] then acc else String.concat " " (List.rev cur) :: acc)
+          | e :: r -> if n = 8 then lines (String.concat " " (List.rev cur) :: acc) [ e ] 1 r else lines acc (e :: cur) (n + 1) r in
+        Out_channel.with_open_bin f (fun oc ->
+            Printf.fprintf oc "# frames: %d\n" (M.frame st.m);
+            List.iter (fun l -> Printf.fprintf oc "# input: %s\n" l) (lines [] [] 0 entries))) record;
     Option.iter (fun s -> try Sound.stop s with _ -> ()) stream;
     exit 0
 
@@ -438,6 +469,7 @@ module Make (M : MACHINE) = struct
       let service = not (List.mem "--no-service" rest) in
       bench (int_of_string n) service
         (match List.filter (( <> ) "--no-service") rest with f :: _ -> Some f | [] -> None)
+    | "--record" :: r :: rest -> windowed ~record:r (match rest with f :: _ -> Some f | [] -> None)
     | f :: _ -> windowed (Some f)
     | [] -> windowed None
 end

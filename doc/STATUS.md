@@ -2542,3 +2542,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — Studio 1.5 knows Zeta's games (mynos-3rsx.5): `.zt`
   coloured as Zeta, Build through `zt build` (errors marked on their
   lines), Run through `zt run`. Built; not yet tried in Studio's window.
+- **2026-11-30** — Recorded runs (mynos-3rsx.5): `msx --record OUT`
+  writes the keys played in the window as `# frames:` and `# input:
+  FRAME:KEY+KEY` lines; emu/1's `hold` (request 24) and the host's
+  harness replay them exactly (keys held together, which the key queue
+  cannot express). castle.zt's "jumps" scenario: right held with two
+  jumps, the same screen as msxdsl's ROM. The window's recording not yet
+  tried in a graphical session.

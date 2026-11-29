@@ -49,6 +49,11 @@ zt profile GAME.zt [--from F] [--frames N]
                             (with the first scenario's keys), over N frames
 ```
 
+A play can be recorded and kept as a test: `msx --record play.txt
+game.rom` writes, on quitting, `# frames:` and `# input: FRAME:KEY+KEY …`
+lines (the keys held from each frame on), to paste among a game's first
+lines as a scenario.
+
 They drive the msx package's emulator through its service emu/1
 (`debug_text`, `queue_keys`, `profile`: doc/decisions/retro-emulators.md),
 so they need msx 2.3 or later.

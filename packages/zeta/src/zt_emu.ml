@@ -66,13 +66,15 @@ let sprites c =
 let play c (o : Gen.output) rom (s : Zt.scenario) =
   ignore (call c E.Pause);
   ignore (call c (E.Load rom));
+  call c (E.Hold "");
   ignore (call c E.Debug_text);
-  let events = List.sort_uniq compare (List.map fst s.keys @ List.map (fun (f, _, _) -> f) s.pokes) in
+  let events = List.sort_uniq compare (List.map fst s.keys @ List.map fst s.inputs @ List.map (fun (f, _, _) -> f) s.pokes) in
   let cur = ref 0 in
   let run_to f = if f > !cur then (ignore (call c (E.Frames (f - !cur))); cur := f) in
   List.iter (fun f ->
       if f <= s.frames then begin
         run_to (f - 1);
+        List.iter (fun (at, k) -> if at = f then call c (E.Hold k)) s.inputs;
         List.iter (fun (at, k) -> if at = f then call c (E.Queue_keys k)) s.keys;
         List.iter (fun (at, sym, v) ->
             if at = f then
@@ -121,7 +123,7 @@ let profile src args =
   opts args;
   let o, rom = build src in
   let text = In_channel.with_open_bin src In_channel.input_all in
-  let keys = match Zt.scenarios text with s :: _ -> s.keys | [] -> [] in
+  let keys, inputs = match Zt.scenarios text with s :: _ -> s.keys, s.inputs | [] -> [], [] in
   let syms = List.filter (fun (n, a) -> a >= 0x4000 && a < 0xC000 && not (String.contains n '.')
                                          && not (String.ends_with ~suffix:"_end" n)) o.Gen.symbols
              |> List.map (fun (n, a) -> a, n) |> List.sort compare |> Array.of_list in
@@ -136,7 +138,7 @@ let profile src args =
       end
     end in
   with_headless (fun c ->
-      let s = { Zt.name = ""; frames = !from; keys; pokes = []; expects = [] } in
+      let s = { Zt.name = ""; frames = !from; keys; pokes = []; inputs; expects = [] } in
       ignore (play c o rom s);
       let samples = call c (E.Profile !frames) in
       let by = Hashtbl.create 64 in

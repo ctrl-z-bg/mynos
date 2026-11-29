@@ -8,6 +8,8 @@
 #   "# keys: FRAME:KEY …" drive the run, and each "# scenario: NAME" line
 #   starts another run of the same ROM with its own frames, keys, expects;
 #   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut);
+#   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
+#   play recorded by msx --record);
 # - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
 #   expected bytes made on the host by mml/make.sh);
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
@@ -66,7 +68,8 @@ for g in ../games/*.zt; do
     cost=$(sed -n "s/^# cost: //p" hdr.txt)
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
-    KEYS="$keys" POKES="$pokes" SYM="$n.sym" PNG="$o.png" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$o.out"
+    input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
+    INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n.sym" PNG="$o.png" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then

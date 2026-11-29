@@ -98,6 +98,8 @@ module Machine = struct
   let screen_text = Spectrum.screen_text
   let cycles = Spectrum.cycles
   let debug_output = Spectrum.debug_output
+  let key_name = Keyboard.name
+  let keys_named s = if s = "" then [] else List.concat_map fst (Keyboard.parse s)
   let set_audio = Spectrum.set_audio
   let audio_samples = Spectrum.audio_samples
   let load = Spectrum.load

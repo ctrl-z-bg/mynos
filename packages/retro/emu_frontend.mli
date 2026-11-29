@@ -7,6 +7,8 @@
     {[
       msx [FILE|GAME]               a window
       msx --headless [FILE|GAME]    no window: the machine and its service
+      msx --record OUT [FILE|GAME]  a window; on quitting, OUT has the keys
+                                    played (# frames, # input lines: zt test)
       msx --bench N [--no-service] [FILE|GAME]
     ]}
 
@@ -87,6 +89,13 @@ module type MACHINE = sig
   val debug_output : t -> string
   (** What the program printed on the machine's debug port since the last
       call (an MSX's debugdevice; "" if it has none). *)
+
+  val key_name : key -> string
+  (** A key's name in emu/1's notation (recordings). *)
+
+  val keys_named : string -> key list
+  (** Names joined by + ("RIGHT+SPACE"), as keys; "" none; [Failure] for
+      a name it does not know. *)
 
   val set_audio : t -> bool -> unit
   val audio_samples : t -> string

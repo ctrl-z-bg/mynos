@@ -35,6 +35,7 @@ type _ request =
   | Cycles : int request
   | Profile : int -> (int * int) list request
   | Queue_keys : string -> unit request
+  | Hold : string -> unit request
 
 (* ---- codecs: names as text, for the Services window and the agent ---- *)
 
@@ -145,7 +146,11 @@ module Protocol = struct
         Wire.(field "n" int) Wire.(list (pair (field "addr" int) (field "t" int)));
       request 23 "queue_keys"
         "As keys, but answered at once and allowed when paused: the next frames \
-         play them, from a known frame (tests)." Wire.(field "keys" string) Wire.unit ]
+         play them, from a known frame (tests)." Wire.(field "keys" string) Wire.unit;
+      request 24 "hold"
+        "The keys held from now on, exactly (names joined by +; empty: none), until \
+         the next hold; allowed when paused (a recorded play, frame by frame)."
+        Wire.(field "keys" string) Wire.unit ]
 
   type 'a r = 'a request
   type 'a request = 'a r
@@ -178,6 +183,7 @@ module Protocol = struct
     | Cycles -> case 21
     | Profile n -> case 22; Wire.write w Wire.int n
     | Queue_keys k -> case 23; Wire.write w Wire.string k
+    | Hold k -> case 24; Wire.write w Wire.string k
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -205,6 +211,7 @@ module Protocol = struct
     | 21 -> Request Cycles
     | 22 -> Request (Profile (Wire.read r Wire.int))
     | 23 -> Request (Queue_keys (Wire.read r Wire.string))
+    | 24 -> Request (Hold (Wire.read r Wire.string))
     | n -> raise (Wire.Error (Printf.sprintf "emu: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -232,6 +239,7 @@ module Protocol = struct
     | Cycles -> Wire.int
     | Profile _ -> Wire.(list (pair int int))
     | Queue_keys _ -> Wire.unit
+    | Hold _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

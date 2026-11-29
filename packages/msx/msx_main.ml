@@ -114,6 +114,8 @@ module Machine (P : sig val msx2 : bool end) = struct
   let screen_text t = Msx.screen_text t.m
   let cycles t = Msx.cycles t.m
   let debug_output t = Msx.debug_output t.m
+  let key_name = Msx_keys.name
+  let keys_named s = if s = "" then [] else List.concat_map fst (Msx_keys.parse s)
   let set_audio t on = Msx.set_audio t.m on
   let audio_samples t = Msx.audio_samples t.m
   let load t f = Msx.load t.m f

@@ -37,7 +37,23 @@ let () =
           Some (int_of_string f, addr, int_of_string v)
         | _ -> None) (String.split_on_char ' ' p)
     | None -> [] in
+  (* INPUT="F:KEY+KEY F: …": the keys held from frame F on, exactly (a
+     recorded play: msx --record) *)
+  let input = match Sys.getenv_opt "INPUT" with
+    | Some k -> List.filter_map (fun w ->
+        match String.index_opt w ':' with
+        | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))
+        | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' k))
+    | None -> [] in
+  let held = ref [] in
   for f = 1 to frames do
+    List.iter (fun (at, k) ->
+        if at = f then begin
+          let ks = if k = "" then [] else List.concat_map fst (Msx_keys.parse k) in
+          List.iter (fun x -> if not (List.mem x ks) then Msx.press m x false) !held;
+          List.iter (fun x -> Msx.press m x true) ks;
+          held := ks
+        end) input;
     List.iter (fun (at, k) -> if at = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     ignore (Msx.run_fast m);

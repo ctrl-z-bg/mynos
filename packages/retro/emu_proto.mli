@@ -92,6 +92,10 @@ type _ request =
   | Queue_keys : string -> unit request
       (** as [Keys], but answered at once and allowed when paused: the
           next [Frames] play them, at a known frame (tests) *)
+  | Hold : string -> unit request
+      (** the keys held from now on, exactly ("RIGHT+SPACE"; "" none),
+          until the next [Hold]; allowed when paused: a recorded play
+          replayed frame by frame *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 module I : module type of Ipc.Make (Protocol)

@@ -22,6 +22,8 @@ let set t k down =
 let clear t = Array.fill t 0 11 0
 let read t row = if row < 11 then (lnot t.(row)) land 0xFF else 0xFF
 
+let name k = rows.(k lsr 3).(k land 7)
+
 let names =
   "A-Z 0-9 ENTER SPACE SHIFT CTRL GRAPH CAPS CODE ESC TAB STOP BS SELECT HOME INS DEL \
    UP DOWN LEFT RIGHT F1-F5 MINUS EQUAL BSLASH LBRACKET RBRACKET SEMICOLON QUOTE \

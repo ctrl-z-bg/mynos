@@ -222,7 +222,7 @@ let () =
       | Load _ -> failwith "camlboy: start camlboy with another ROM"
       | Save_state _ | Load_state _ -> failwith "camlboy: no saved states (yet)"
       | Debug_text -> ok ""
-      | Queue_keys _ -> failwith "camlboy: keys, not queue_keys"
+      | Queue_keys _ | Hold _ -> failwith "camlboy: keys, not queue_keys or hold"
       | Cycles | Profile _ -> failwith "camlboy: no T-state counter (a Game Boy's CPU is not a Z80)"
       | Reset ->
         gb := C.create_with_rom ~rom_bytes ~print_serial_port:false;

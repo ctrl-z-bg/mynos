@@ -38,6 +38,7 @@ type scenario = {
   frames : int;
   keys : (int * string) list;
   pokes : (int * string * int) list;
+  inputs : (int * string) list;      (* # input: the keys held from a frame *)
   expects : string list;
 }
 
@@ -45,7 +46,7 @@ let scenarios text =
   let lines = String.split_on_char '\n' text in
   let header = List.filter (fun l -> String.length l > 2 && String.sub l 0 2 = "# ") lines in
   let after p l = if String.starts_with ~prefix:p l then Some (String.sub l (String.length p) (String.length l - String.length p)) else None in
-  let blank = { name = ""; frames = 200; keys = []; pokes = []; expects = [] } in
+  let blank = { name = ""; frames = 200; keys = []; pokes = []; inputs = []; expects = [] } in
   let rec go cur acc = function
     | [] -> List.rev (cur :: acc)
     | l :: rest ->
@@ -64,7 +65,14 @@ let scenarios text =
              | [ f; sym; v ] -> (try { cur with pokes = cur.pokes @ [ int_of_string f, sym, int_of_string v ] } with _ -> cur)
              | _ -> cur)
           | _, _, _, Some e -> { cur with expects = cur.expects @ [ e ] }
-          | _ -> cur in
+          | _ ->
+            match after "# input: " l with
+            | Some k ->
+              { cur with inputs = cur.inputs @ List.filter_map (fun w ->
+                    match String.index_opt w ':' with
+                    | Some i -> (try Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1)) with _ -> None)
+                    | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' (String.trim k))) }
+            | None -> cur in
         go cur acc rest in
   go blank [] header
 

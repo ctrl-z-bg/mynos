@@ -32,6 +32,13 @@
 # poke: 400:g_keys:2
 # expect screen: 1           SCORE 000050
 # expect screen: ARMORY
+# scenario: jumps
+# Keys held together (# input: as msx --record writes them): right held,
+# two jumps on the way; the same screen as msxdsl's ROM.
+# frames: 900
+# input: 300:SPACE 302: 320:RIGHT 400:RIGHT+SPACE 404:RIGHT 470:RIGHT+SPACE 474:RIGHT 510:
+# expect screen: 0           SCORE 000030
+# expect screen: GALLERY OF COINS
 # scenario: victory
 # The victory screen, the play sent there at frame 400 (the route through
 # the three doors is not in the test): the bonus of 500 a heart.
