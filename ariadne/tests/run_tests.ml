@@ -125,9 +125,20 @@ let sources () =
   check "img: srcset by density" (src {|<img srcset="a.png 2x, b.png 1x, c.png 1.5x">|} = Some "b.png");
   check "img: srcset by width" (src ~vw:500 {|<img srcset="s.jpg 320w, m.jpg 640w, l.jpg 1280w">|} = Some "m.jpg"
                                 && src ~vw:2000 {|<img srcset="s.jpg 320w, l.jpg 1280w">|} = Some "l.jpg");
-  check "img: picture: not WebP"
+  check "img: picture: WebP (imaged decodes it)"
     (src {|<picture><source srcset="a.webp" type="image/webp"><source srcset="a.jpg" type="image/jpeg"><img src="z.png"></picture>|}
+     = Some "a.webp");
+  check "img: picture: not AVIF"
+    (src {|<picture><source srcset="a.avif" type="image/avif"><source srcset="a.jpg" type="image/jpeg"><img src="z.png"></picture>|}
      = Some "a.jpg");
+  (* opacity (CSS Color 4): an element's items drawn with it, nested ones
+     multiplied; a translucent background's alpha kept *)
+  (let d = layout_of {|<style>body{margin:0}#a{opacity:.5;background:#f00;height:20px}#b{opacity:.5}#b p{margin:0;opacity:50%;background:#00f;height:10px}#c{background:rgba(0,0,0,.05);height:5px}</style><div id=a>hi</div><div id=b><p></p></div><div id=c></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "opacity: a box and its text at half" (has "fill 0,0 800x20 #ff0000/80" && has "#000000/80 hi");
+   check "opacity: nested, multiplied (a quarter)" (has "#0000ff/40");
+   check "opacity: rgba()'s alpha kept for the painter" (has "#000000/0d"));
   check "img: picture: a media query's source skipped, then src"
     (src {|<picture><source srcset="w.png" media="(min-width: 800px)"><img src="z.png"></picture>|} = Some "z.png")
 

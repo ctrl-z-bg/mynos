@@ -141,6 +141,8 @@ type t = {
   mutable border_outset : length array;      (* border-image-outset: top, right, bottom, left *)
   mutable mask : layer;               (* mask-image and the rest *)
   mutable transparent : bool;         (* opacity: 0 here or on an ancestor: nothing painted *)
+  mutable own_opacity : float;        (* its opacity property (not inherited), 0 to 1 *)
+  mutable opacity : float;            (* what it is painted with: its own times its ancestors' *)
   mutable content : cv list option;   (* a ::before's or ::after's content *)
   mutable caption_bottom : bool;      (* caption-side: bottom *)
 }
@@ -164,7 +166,7 @@ let initial () = {
   grid_columns = []; grid_rows = []; grid_areas = []; grid_row_start = []; grid_row_end = []; grid_col_start = []; grid_col_end = [];
   grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
   justify_items = "normal"; justify_self = "auto";
-  border_spacing = 0.; border_collapse = false; masked = false; transparent = false;
+  border_spacing = 0.; border_collapse = false; masked = false; transparent = false; own_opacity = 1.; opacity = 1.;
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); shift = None;
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)) }
@@ -180,6 +182,7 @@ let inherit_from p =
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
   s.transparent <- p.transparent;
+  s.opacity <- p.opacity;
   s.caption_bottom <- p.caption_bottom;
   s.fill <- p.fill; s.stroke <- p.stroke; s.stroke_width <- p.stroke_width;
   (* text decorations are drawn through descendants: inherited here *)
@@ -1105,9 +1108,11 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "content" -> s.content <- Some v
   | "caption-side" -> Option.iter (fun c -> s.caption_bottom <- c = "bottom") (ident v)
   | "opacity" ->
-    (match v with
-     | [ Tok (Number (a, _)) ] -> if a <= 0.01 then s.transparent <- true
-     | [ Tok (Percentage a) ] -> if a <= 1. then s.transparent <- true
+    (* (CSS Color 4: a number or a percentage, clamped to 0..1) *)
+    let set a = s.own_opacity <- Float.min 1. (Float.max 0. a); if a <= 0.01 then s.transparent <- true in
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Number (a, _)) ] -> set a
+     | [ Tok (Percentage a) ] -> set (a /. 100.)
      | _ -> ())
   | "transform" | "-webkit-transform" | "-ms-transform" ->
     (* the translations, added up; the other functions (scale, rotate...)
@@ -1866,6 +1871,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "position" -> s.position <- src.position
         | "vertical-align" -> s.vertical_align <- src.vertical_align
         | "float" -> s.float_ <- src.float_
+        | "opacity" -> s.own_opacity <- src.own_opacity
         | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc
         | _ -> () in
       List.iter (fun d ->
@@ -1880,6 +1886,8 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
             match keyword d.value with
             | Some k -> reset d k
             | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+      (* the opacity it is painted with: its own, within its ancestors' *)
+      s.opacity <- s.opacity *. s.own_opacity;
       s in
   (* shadow trees (CSS Scoping): an element in one is matched against its
      tree's own sheets (its <style>s, and the browser's), not the document's *)

@@ -85,15 +85,23 @@ let () =
         for i = max 0 x to min (w - 1) (x + fw - 1) do put i j c 255 done done in
     fill 0 0 w h page.Layout.background;
     Array.iter (function
-        | Layout.Fill { x; y; w = fw; h = fh; color } -> fill x y fw fh color
+        | Layout.Fill { x; y; w = fw; h = fh; color } ->
+          (* (a translucent background's alpha kept: blended) *)
+          let a = (color lsr 24) land 255 in
+          if a = 0 || a = 255 then fill x y fw fh (color land 0xFFFFFF)
+          else for j = max 0 y to min (h - 1) (y + fh - 1) do
+              for i = max 0 x to min (w - 1) (x + fw - 1) do put i j (color land 0xFFFFFF) a done done
         | Layout.Text { x; y; s; color; font } ->
+          (* (a translucent one's alpha in its top byte: opacity) *)
+          let ta = (color lsr 24) land 255 and color = color land 0xFFFFFF in
+          let ta = if ta = 0 then 255 else ta in
           List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
               for j = 0 to b.height - 1 do
                 for i = 0 to b.width - 1 do
-                  put (x + dx + i) (y + dy + j) color (255 - Char.code b.grey.[j * b.width + i])
+                  put (x + dx + i) (y + dy + j) color ((255 - Char.code b.grey.[j * b.width + i]) * ta / 255)
                 done
               done) (Fonts.glyphs font s)
-        | Layout.Image { x; y; w = iw; h = ih; src; clip } ->
+        | Layout.Image { x; y; w = iw; h = ih; src; clip; op } ->
           let x0, y0, x1, y1 = Option.value clip ~default:(min_int, min_int, max_int, max_int) in
           (match picture src iw ih with
            | Some (_, (pw, ph, px)) ->
@@ -103,7 +111,7 @@ let () =
                  if px_x >= x0 && px_x < x1 && px_y >= y0 && px_y < y1 then begin
                    let o = (j * pw + i) * 4 in
                    let c k = Char.code px.[o + k] in
-                   put px_x px_y ((c 2 lsl 16) lor (c 1 lsl 8) lor c 0) (c 3)
+                   put px_x px_y ((c 2 lsl 16) lor (c 1 lsl 8) lor c 0) (c 3 * op / 255)
                  end
                done
              done
@@ -135,13 +143,16 @@ let () =
               done) (Fonts.glyphs font (List.hd (String.split_on_char '\n' sh.text)))
         | Layout.Control _ -> ()
         | Layout.Frame _ -> ()   (* a frame's document: the window's (not drawn here) *)
-        | Layout.Gradient { x; y; w = gw; h = gh; g = gr; clip } ->
+        | Layout.Gradient { x; y; w = gw; h = gh; g = gr; clip; op } ->
           let cx0, cy0, cx1, cy1 = Option.value clip ~default:(min_int, min_int, max_int, max_int) in
           List.iter (fun (bx, by, bw, bh, c) ->
               let x0 = max bx cx0 and y0 = max by cy0 and x1 = min (bx + bw) cx1 and y1 = min (by + bh) cy1 in
-              if x1 > x0 && y1 > y0 && c lsr 24 <> 0 then fill x0 y0 (x1 - x0) (y1 - y0) (c land 0xFFFFFF))
+              let a = ((c lsr 24) land 255) * op / 255 in
+              if x1 > x0 && y1 > y0 && a > 0 then
+                for j = max 0 y0 to min (h - 1) (y1 - 1) do
+                  for i = max 0 x0 to min (w - 1) (x1 - 1) do put i j (c land 0xFFFFFF) a done done)
             (Layout.bands ~x ~y ~w:gw ~h:gh gr)
-        | Layout.Bg { x; y; w = bw; h = bh; layer; tint; clip } ->
+        | Layout.Bg { x; y; w = bw; h = bh; layer; tint; clip; op } ->
           (match layer.image with
            | Some src ->
              (match picture src 0 0 with
@@ -160,7 +171,7 @@ let () =
                             let c k = Char.code px.[o + k] in
                             let colour = match tint with
                               | Some t -> t | None -> (c 2 lsl 16) lor (c 1 lsl 8) lor c 0 in
-                            put px_x px_y colour (c 3)
+                            put px_x px_y colour (c 3 * op / 255)
                           end
                         done
                       done

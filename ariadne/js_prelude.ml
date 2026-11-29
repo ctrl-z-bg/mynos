@@ -9,6 +9,9 @@
 let source = {js|
 (function () {
   "use strict";
+  // the engine's own globals (ECMAScript's Object, Array, Error...), as
+  // they are before this prelude: not WebIDL's, so not given a class string
+  const intrinsicNames = new Set(Object.getOwnPropertyNames(globalThis));
   const raw = globalThis.__dom;
   // the page's session first; the DOM's errors thrown as the DOMExceptions
   // they are ("DOMException:Name:message", or "Name: message")
@@ -67,6 +70,55 @@ let source = {js|
   };
   const objects = new Map();
   const g = globalThis;
+  // the Console Standard's namespace (jsd's console has log, warn, error):
+  // the rest, written through those (pages bind them: console.assert.bind)
+  (function () {
+    const c = g.console;
+    if (!c) return;
+    const log = c.log, warn = c.warn, error = c.error;
+    const counts = new Map(), timers = new Map();
+    const clockNow = () => typeof g.performance === "object" ? g.performance.now() : Date.now();
+    const def = (name, f) => {
+      if (typeof c[name] !== "function")
+        Object.defineProperty(c, name, { value: f, writable: true, enumerable: true, configurable: true });
+    };
+    def("debug", (...a) => log.apply(c, a));
+    def("info", (...a) => log.apply(c, a));
+    def("dir", (x) => log.call(c, x));
+    def("dirxml", (...a) => log.apply(c, a));
+    def("table", (d, ...a) => log.call(c, d, ...a));
+    def("trace", (...a) => log.apply(c, ["Trace" + (a.length ? ":" : ""), ...a]));
+    def("assert", (cond, ...a) => { if (!cond) error.apply(c, ["Assertion failed" + (a.length ? ":" : ""), ...a]); });
+    def("clear", () => {});
+    def("count", (label = "default") => {
+      label = String(label);
+      const n = (counts.get(label) || 0) + 1;
+      counts.set(label, n);
+      log.call(c, label + ": " + n);
+    });
+    def("countReset", (label = "default") => {
+      label = String(label);
+      if (counts.has(label)) counts.set(label, 0); else warn.call(c, "Count for '" + label + "' does not exist");
+    });
+    def("group", (...a) => { if (a.length) log.apply(c, a); });
+    def("groupCollapsed", (...a) => { if (a.length) log.apply(c, a); });
+    def("groupEnd", () => {});
+    def("time", (label = "default") => {
+      label = String(label);
+      if (timers.has(label)) warn.call(c, "Timer '" + label + "' already exists"); else timers.set(label, clockNow());
+    });
+    def("timeLog", (label = "default", ...a) => {
+      label = String(label);
+      if (!timers.has(label)) { warn.call(c, "Timer '" + label + "' does not exist"); return; }
+      log.call(c, label + ": " + (clockNow() - timers.get(label)) + " ms", ...a);
+    });
+    def("timeEnd", (label = "default") => {
+      label = String(label);
+      if (!timers.has(label)) { warn.call(c, "Timer '" + label + "' does not exist"); return; }
+      log.call(c, label + ": " + (clockNow() - timers.get(label)) + " ms");
+      timers.delete(label);
+    });
+  })();
 
   // a node's object: made here only (internal: its interface's
   // constructor, which a script may not call, lets it be). The type: an
@@ -3657,6 +3709,12 @@ let source = {js|
       }
     }
   }
+  // the page laid out anew (Ariadne calls it): the observers look again,
+  // as at each of the Standard's rendering updates
+  g.__relaid = function () {
+    if (!observers.size) return;
+    for (const o of [...observers]) o.__check();
+  };
   // the page scrolled: the observers, and scroll events (the document's,
   // bubbling to the window)
   g.__scrolled = function () {
@@ -3976,7 +4034,190 @@ let source = {js|
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
   iface("HTMLCanvasElement", ["CANVAS"], [["width", "n", null, 300], ["height", "n", null, 150]]);
-  Object.assign(ifaces.HTMLCanvasElement.prototype, { getContext() { return null; }, toDataURL() { return "data:,"; } });
+  // ---- canvas (the HTML Standard's 2D context), a first part: a pixel
+  // buffer of the canvas's size with ImageData (createImageData,
+  // getImageData, putImageData), fillRect and clearRect in a colour, and
+  // toDataURL (a PNG of it); paths, text, transforms and drawImage accepted
+  // and not drawn yet. The window does not draw a canvas's pixels yet.
+  // No WebGL (getContext answers null, as a browser without it) ----
+  class ImageData {
+    constructor(a, b, c) {
+      if (typeof a === "number") {
+        const w = a >>> 0, h = b >>> 0;
+        if (!w || !h) throw new g.DOMException("ImageData: a zero size", "IndexSizeError");
+        this.__w = w; this.__h = h; this.__d = new Uint8ClampedArray(w * h * 4);
+      } else {
+        if (!(a instanceof Uint8ClampedArray)) throw new TypeError("ImageData: not a Uint8ClampedArray");
+        const w = b >>> 0;
+        if (!w || a.length % (4 * w)) throw new g.DOMException("ImageData: a bad width", "IndexSizeError");
+        const h = c === undefined ? a.length / 4 / w : c >>> 0;
+        if (h * w * 4 !== a.length) throw new g.DOMException("ImageData: a bad height", "IndexSizeError");
+        this.__w = w; this.__h = h; this.__d = a;
+      }
+    }
+    get width() { return this.__w; } get height() { return this.__h; } get data() { return this.__d; }
+    get colorSpace() { return "srgb"; }
+  }
+  g.ImageData = ImageData;
+  // a CSS colour as [r, g, b, a] (hex and rgb()/rgba(), names black, white, transparent; else black)
+  function parseColor(c) {
+    c = String(c).trim().toLowerCase();
+    let m;
+    if ((m = /^#([0-9a-f]{3,8})$/.exec(c))) {
+      let h = m[1];
+      if (h.length === 3 || h.length === 4) h = h.split("").map(x => x + x).join("");
+      const n = i => parseInt(h.slice(i, i + 2), 16);
+      return [n(0), n(2), n(4), h.length === 8 ? n(6) : 255];
+    }
+    if ((m = /^rgba?\(([^)]*)\)$/.exec(c))) {
+      const p = m[1].split(/[\s,\/]+/).filter(Boolean);
+      const ch = v => v.endsWith("%") ? Math.round(parseFloat(v) * 2.55) : Math.round(parseFloat(v));
+      const al = p[3] === undefined ? 255 : Math.round((p[3].endsWith("%") ? parseFloat(p[3]) / 100 : parseFloat(p[3])) * 255);
+      return [ch(p[0]), ch(p[1]), ch(p[2]), al];
+    }
+    if (c === "white") return [255, 255, 255, 255];
+    if (c === "transparent") return [0, 0, 0, 0];
+    return [0, 0, 0, 255];
+  }
+  class CanvasRenderingContext2D {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get canvas() { return this.__canvas; }
+    __buf() {
+      const c = this.__canvas, w = c.width, h = c.height;
+      if (!this.__px || this.__w !== w || this.__h !== h) {
+        this.__w = w; this.__h = h; this.__px = new Uint8ClampedArray(Math.max(0, w * h * 4));
+      }
+      return this.__px;
+    }
+    createImageData(a, b) {
+      if (a instanceof ImageData) return new ImageData(a.width, a.height);
+      return new ImageData(Math.abs(a | 0) || 1, Math.abs(b | 0) || 1);
+    }
+    getImageData(x, y, w, h) {
+      x |= 0; y |= 0; w |= 0; h |= 0;
+      if (!w || !h) throw new g.DOMException("getImageData: a zero size", "IndexSizeError");
+      const px = this.__buf(), out = new ImageData(Math.abs(w), Math.abs(h));
+      for (let j = 0; j < out.height; j++)
+        for (let i = 0; i < out.width; i++) {
+          const sx = x + i, sy = y + j;
+          if (sx < 0 || sy < 0 || sx >= this.__w || sy >= this.__h) continue;
+          const s = (sy * this.__w + sx) * 4, d = (j * out.width + i) * 4;
+          for (let k = 0; k < 4; k++) out.data[d + k] = px[s + k];
+        }
+      return out;
+    }
+    putImageData(img, dx, dy) {
+      const px = this.__buf();
+      dx |= 0; dy |= 0;
+      for (let j = 0; j < img.height; j++)
+        for (let i = 0; i < img.width; i++) {
+          const x = dx + i, y = dy + j;
+          if (x < 0 || y < 0 || x >= this.__w || y >= this.__h) continue;
+          const s = (j * img.width + i) * 4, d = (y * this.__w + x) * 4;
+          for (let k = 0; k < 4; k++) px[d + k] = img.data[s + k];
+        }
+    }
+    __rect(x, y, w, h, rgba) {
+      const px = this.__buf();
+      const x0 = Math.max(0, Math.round(Math.min(x, x + w))), x1 = Math.min(this.__w, Math.round(Math.max(x, x + w)));
+      const y0 = Math.max(0, Math.round(Math.min(y, y + h))), y1 = Math.min(this.__h, Math.round(Math.max(y, y + h)));
+      for (let j = y0; j < y1; j++)
+        for (let i = x0; i < x1; i++) {
+          const d = (j * this.__w + i) * 4;
+          if (!rgba) { px[d] = px[d + 1] = px[d + 2] = px[d + 3] = 0; continue; }
+          const a = rgba[3] * this.globalAlpha / 255, b = 1 - a;
+          px[d] = rgba[0] * a + px[d] * b; px[d + 1] = rgba[1] * a + px[d + 1] * b; px[d + 2] = rgba[2] * a + px[d + 2] * b;
+          px[d + 3] = 255 * a + px[d + 3] * b;
+        }
+    }
+    fillRect(x, y, w, h) { this.__rect(+x, +y, +w, +h, typeof this.fillStyle === "string" ? parseColor(this.fillStyle) : [0, 0, 0, 255]); }
+    clearRect(x, y, w, h) { this.__rect(+x, +y, +w, +h, null); }
+    strokeRect() {}
+    measureText(t) {
+      const size = parseFloat(/(\d+(?:\.\d+)?)px/.exec(this.font || "") ? /(\d+(?:\.\d+)?)px/.exec(this.font)[1] : 10);
+      const width = String(t).length * size * 0.5;
+      return { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.8,
+               actualBoundingBoxDescent: size * 0.2, fontBoundingBoxAscent: size * 0.8, fontBoundingBoxDescent: size * 0.2 };
+    }
+    getTransform() { return new (g.DOMMatrix || Object)(); }
+    isPointInPath() { return false; } isPointInStroke() { return false; }
+    createLinearGradient() { return { addColorStop() {} }; }
+    createRadialGradient() { return { addColorStop() {} }; }
+    createConicGradient() { return { addColorStop() {} }; }
+    createPattern() { return null; }
+    getLineDash() { return []; }
+    getContextAttributes() { return { alpha: true, colorSpace: "srgb", desynchronized: false, willReadFrequently: false }; }
+  }
+  for (const k of ["save", "restore", "reset", "beginPath", "closePath", "moveTo", "lineTo", "bezierCurveTo", "quadraticCurveTo",
+                   "arc", "arcTo", "ellipse", "rect", "roundRect", "fill", "stroke", "clip", "translate", "scale", "rotate",
+                   "transform", "setTransform", "resetTransform", "drawImage", "fillText", "strokeText", "setLineDash", "drawFocusIfNeeded"])
+    CanvasRenderingContext2D.prototype[k] = function () {};
+  g.CanvasRenderingContext2D = CanvasRenderingContext2D;
+  // Notifications API: none shown here, the permission denied (as a user
+  // who said no); a notification made fires its error event
+  class Notification extends EventTarget {
+    constructor(title, options = {}) {
+      super();
+      if (arguments.length < 1) throw new TypeError("Notification: a title is needed");
+      this.title = String(title); this.body = String(options.body || ""); this.tag = String(options.tag || "");
+      this.icon = String(options.icon || ""); this.data = options.data === undefined ? null : options.data;
+      this.onclick = this.onshow = this.onerror = this.onclose = null;
+      g.setTimeout(() => this.dispatchEvent(new Event("error")), 0);
+    }
+    close() {}
+    static get permission() { return "denied"; }
+    static get maxActions() { return 0; }
+    static requestPermission(cb) { if (typeof cb === "function") g.setTimeout(() => cb("denied"), 0); return Promise.resolve("denied"); }
+  }
+  g.Notification = Notification;
+  // a PNG of RGBA pixels (deflate's stored blocks: no compression)
+  function pngOf(w, h, px) {
+    const crcTable = pngOf.t || (pngOf.t = Array.from({ length: 256 }, (_, n) => {
+      let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }));
+    const crc = (bytes) => { let c = 0xffffffff; for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const chunk = (type, data) => { const t = Array.from(type, ch => ch.charCodeAt(0)); return [...u32(data.length), ...t, ...data, ...u32(crc([...t, ...data]))]; };
+    const raw = [];
+    for (let y = 0; y < h; y++) { raw.push(0); for (let i = 0; i < w * 4; i++) raw.push(px[y * w * 4 + i]); }
+    const z = [0x78, 0x01];
+    for (let i = 0; i < raw.length || i === 0; i += 65535) {
+      const n = Math.min(65535, raw.length - i), last = i + 65535 >= raw.length ? 1 : 0;
+      z.push(last, n & 255, n >>> 8, ~n & 255, (~n >>> 8) & 255);
+      for (let k = 0; k < n; k++) z.push(raw[i + k]);
+    }
+    let a = 1, b = 0; for (const v of raw) { a = (a + v) % 65521; b = (b + a) % 65521; }
+    z.push(...u32(((b << 16) | a) >>> 0));
+    const bytes = [137, 80, 78, 71, 13, 10, 26, 10, ...chunk("IHDR", [...u32(w), ...u32(h), 8, 6, 0, 0, 0]), ...chunk("IDAT", z), ...chunk("IEND", [])];
+    let bin = ""; for (const v of bytes) bin += String.fromCharCode(v);
+    return "data:image/png;base64," + g.btoa(bin);
+  }
+  Object.assign(ifaces.HTMLCanvasElement.prototype, {
+    getContext(type) {
+      if (String(type) !== "2d") return null;
+      if (!this.__ctx) {
+        internal = true;
+        try { this.__ctx = new CanvasRenderingContext2D(); } finally { internal = false; }
+        Object.assign(this.__ctx, { __canvas: this, fillStyle: "#000000", strokeStyle: "#000000", globalAlpha: 1, lineWidth: 1,
+                                    font: "10px sans-serif", textAlign: "start", textBaseline: "alphabetic",
+                                    globalCompositeOperation: "source-over", imageSmoothingEnabled: true, lineCap: "butt",
+                                    lineJoin: "miter", miterLimit: 10, shadowBlur: 0, shadowColor: "rgba(0, 0, 0, 0)",
+                                    shadowOffsetX: 0, shadowOffsetY: 0, filter: "none", direction: "inherit" });
+      }
+      return this.__ctx;
+    },
+    toDataURL() {
+      const w = this.width, h = this.height;
+      if (!w || !h) return "data:,";
+      const px = this.__ctx ? this.__ctx.__buf() : new Uint8ClampedArray(w * h * 4);
+      return pngOf(w, h, px);
+    },
+    toBlob(cb) { const u = this.toDataURL(); g.setTimeout(() => cb(u === "data:," ? null : dataUrlBlob(u)), 0); }
+  });
+  function dataUrlBlob(u) {
+    const bin = g.atob(u.slice(u.indexOf(",") + 1)), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new g.Blob([bytes], { type: "image/png" });
+  }
   iface("HTMLTableCellElement", ["TD", "TH"], [["colSpan", "n", "colspan", 1], ["rowSpan", "n", "rowspan", 1],
     ["headers", "s"], ["scope", "s"], ["abbr", "s"]]);
   iface("HTMLTableElement", ["TABLE"]);
@@ -7206,7 +7447,7 @@ let source = {js|
   // (Object.prototype.toString: "[object HTMLDivElement]"); the window's
   // Window; a document's by its kind
   for (const k of Object.getOwnPropertyNames(g)) {
-    if (!/^[A-Z]/.test(k)) continue;
+    if (!/^[A-Z]/.test(k) || intrinsicNames.has(k)) continue;
     const C = Object.getOwnPropertyDescriptor(g, k).value;
     if (typeof C !== "function" || !C.prototype || C.prototype === Function.prototype) continue;
     if (Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag)) continue;

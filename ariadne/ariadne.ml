@@ -66,7 +66,8 @@ type loaded = {
   imgs : (int, img_req) Hashtbl.t;                (* its imgs' requests, by element (the window's thread) *)
   lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
   mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
-  mutable load_waits : string;                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
+  mutable load_waits : string;
+  mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
   links : (int, link_req) Hashtbl.t;              (* its sheet links', by element (the window's thread) *)
   mutable links_version : int;
   reported : (string, unit) Hashtbl.t;            (* resources its scripts have a timing entry of (css's) *)
@@ -326,7 +327,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -514,6 +515,7 @@ let rec layout_at l ~width ~height =
       ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas (if debug then Dom_api.take_changes () else "");
     l.laid <- Some (width, p);
     l.last <- Some p;
+    l.relaid <- true;
     p
 
 (* a new layout made in a thread of its own (the tree held), the window
@@ -1178,6 +1180,12 @@ let rec frames_tick l =
         end;
         if not c.load_sent then all_loaded := false
       | None -> all_loaded := false) l.frames;
+  (* a new layout: the scripts' IntersectionObservers look again (the
+     Standard's "update the rendering"; by the page's thread) *)
+  if l.relaid then begin
+    l.relaid <- false;
+    Option.iter (fun s -> Scripts.post s (fun () -> Scripts.relaid s)) l.session
+  end;
   (* the window's load, once its frames have loaded, and its pictures *)
   (* (a failure there logged: the browser stays) *)
   let guarded name f = try f l with e -> trace "%s: %s" name (Printexc.to_string e); true in
@@ -1265,6 +1273,24 @@ let refresh l ~locked =
   | _ -> ()
 
 let offset = ref 0          (* how far the page is scrolled, as last drawn *)
+
+(* a mask that covers all of a w x h box (a translucent fill: drawn with
+   its alpha as the opacity); the last few kept *)
+let full_masks : ((int * int) * Gfx.mask) list ref = ref []
+let full_mask w h =
+  match List.assoc_opt (w, h) !full_masks with
+  | Some m -> m
+  | None ->
+    let m = { Gfx.mask_width = w; mask_height = h; grey = String.make (w * h) '\255' } in
+    full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
+    m
+
+let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
+    | Some v -> (match String.rindex_opt v ':' with
+        | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
+                      (float_of_string_opt (String.sub v (i + 1) (String.length v - i - 1)))
+        | None -> None)
+    | None -> None)
 
 let window first =
   let lock = Mutex.create () in
@@ -1399,6 +1425,17 @@ let window first =
       let locked = Mutex.try_lock Scripts.dom_lock in
       Fun.protect ~finally:(fun () -> if locked then Mutex.unlock Scripts.dom_lock) (fun () ->
       let t_frame = now () in
+      (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
+         written to path that long after the start (a page as its timers
+         left it, which --layout does not wait for) *)
+      (match !dump_at with
+       | Some (path, at) when t_frame >= at ->
+         dump_at := None;
+         (match !cur.shown.last with
+          | Some p -> (try Out_channel.with_open_bin path (fun oc -> output_string oc (Layout.dump p))
+                       with Sys_error m -> trace "dump: %s" m)
+          | None -> ())
+       | _ -> ());
       let g = ui.Gui.g and width = Gui.width ui and height = Gui.height ui in
       (* a page arrived: shown, if it is the one asked for last *)
       (* navigations that became downloads: over (the page shown stays) *)
@@ -1593,12 +1630,17 @@ let window first =
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
-      (* the wheel over a frame whose page is taller: that page scrolls *)
+      (* the wheel over a frame whose page is taller: that page scrolls;
+         one at its end that way, or scrolling="no" (an ad's), leaves it
+         to the page (as browsers chain scrolls) *)
       (if ui.Gui.wheel <> 0 then
          match frame_at ui.Gui.mx ui.Gui.my with
-         | Some (_, _, _, _, f, _, cp, _, _) when cp.height > f.fh ->
-           f.fscroll <- max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48));
-           ui.Gui.wheel <- 0
+         | Some (_, _, _, _, f, _, cp, _, _)
+           when cp.height > f.fh
+                && (match Dom.attr f.felement "scrolling" with
+                    | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
+           let target = max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48)) in
+           if target <> f.fscroll then (f.fscroll <- target; ui.Gui.wheel <- 0)
          | _ -> ());
       let top_ref = ref box_y in
       let t_paint = now () and drawn = ref 0 in
@@ -1613,31 +1655,44 @@ let window first =
             paint_frame l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
           | Fill { x; y; w; h; color } ->
             let yy = oy + y in
-            if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then
-              (incr drawn; Gfx.fill g (ox + x) yy w h color)
+            if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then begin
+              incr drawn;
+              let a = (color lsr 24) land 255 in
+              if a = 0 || a = 255 then Gfx.fill g (ox + x) yy w h (color land 0xFFFFFF)
+              else begin
+                (* translucent: blended, over what it covers on the screen *)
+                let x0 = max (ox + x) 0 and x1 = min (ox + x + w) g.Gfx.width
+                and y0 = max yy (max vy0 0) and y1 = min (yy + h) (min vy1 g.Gfx.height) in
+                if x1 > x0 && y1 > y0 then
+                  Gfx.draw_mask ~opacity:a g x0 y0 (full_mask (x1 - x0) (y1 - y0)) (color land 0xFFFFFF)
+              end
+            end
           | Text { x; y; s; color; font } ->
             (* y is the baseline: each glyph's mask, from the fonts *)
             let yy = oy + y in
             if yy + font.descent > vy0 && yy - font.ascent < vy1 then begin
               incr drawn;
+              (* (a translucent one's alpha in its top byte: opacity) *)
+              let a = (color lsr 24) land 255 and color = color land 0xFFFFFF in
+              let opacity = if a = 0 then 255 else a in
               match font.ttf with
               | Some _ ->
                 List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
-                    Gfx.draw_mask g (ox + x + dx) (yy + dy)
+                    Gfx.draw_mask ~opacity g (ox + x + dx) (yy + dy)
                       { Gfx.mask_width = b.width; mask_height = b.height; grey = b.grey } color)
                   (Fonts.glyphs font s)
               | None -> ignore (Gfx.text g (ox + x) (yy - font.ascent) s color)
             end
-          | Image { x; y; w; h; src; clip } ->
+          | Image { x; y; w; h; src; clip; op } ->
             let yy = oy + y in
-            if yy + h > vy0 && yy < vy1 then
+            if yy + h > vy0 && yy < vy1 && op > 0 then
               (match pic_image l src w h with
               | Some img ->
                 (match clip with
                  | Some (x0, y0, x1, y1) ->
                    Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0)
-                     (fun () -> Gfx.draw_image g (ox + x) yy img)
-                 | None -> Gfx.draw_image g (ox + x) yy img)
+                     (fun () -> Gfx.draw_image ~opacity:op g (ox + x) yy img)
+                 | None -> Gfx.draw_image ~opacity:op g (ox + x) yy img)
               | None -> ())
           | Control { x; y; w; h; node; font; color; paint } ->
             let sx = ox + x and sy = oy + y in
@@ -1692,7 +1747,7 @@ let window first =
                         Gfx.fill g (sx + 4 - shift + caret_px) (base - font.ascent) 1
                           (font.ascent + font.descent) color)
             end
-          | Gradient { x; y; w; h; g = gr; clip } ->
+          | Gradient { x; y; w; h; g = gr; clip; op } ->
             let yy = oy + y in
             if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then begin
               incr drawn;
@@ -1700,11 +1755,20 @@ let window first =
               List.iter (fun (bx, by, bw, bh, c) ->
                   let x0 = max bx cx0 and y0 = max by cy0 in
                   let x1 = min (bx + bw) cx1 and y1 = min (by + bh) cy1 in
-                  if x1 > x0 && y1 > y0 && c lsr 24 <> 0 then
-                    Gfx.fill g (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) (c land 0xFFFFFF))
+                  if x1 > x0 && y1 > y0 && c lsr 24 <> 0 then begin
+                    (* a stop's alpha times the box's opacity *)
+                    let a = ((c lsr 24) land 255) * op / 255 in
+                    if a >= 255 then Gfx.fill g (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) (c land 0xFFFFFF)
+                    else if a > 0 then begin
+                      let sx0 = max (ox + x0) 0 and sx1 = min (ox + x1) g.Gfx.width
+                      and sy0 = max (oy + y0) (max vy0 0) and sy1 = min (oy + y1) (min vy1 g.Gfx.height) in
+                      if sx1 > sx0 && sy1 > sy0 then
+                        Gfx.draw_mask ~opacity:a g sx0 sy0 (full_mask (sx1 - sx0) (sy1 - sy0)) (c land 0xFFFFFF)
+                    end
+                  end)
                 (Layout.bands ~x ~y ~w ~h gr)
             end
-          | Bg { x; y; w; h; layer; tint; clip } ->
+          | Bg { x; y; w; h; layer; tint; clip; op } ->
             let yy = oy + y in
             (match layer.image with
              | Some src when yy + h > vy0 && yy < vy1 && w > 0 && h > 0 ->
@@ -1719,7 +1783,7 @@ let window first =
                         List.iter (fun (tx, ty, tw, th) ->
                             if oy + ty + th > vy0 && oy + ty < vy1 then
                               match pic_image l src tw th with
-                              | Some img -> Gfx.draw_image ?tint g (ox + tx) (oy + ty) img
+                              | Some img -> Gfx.draw_image ~opacity:op ?tint g (ox + tx) (oy + ty) img
                               | None -> ())
                           (Layout.tiles ~x ~y ~w ~h layer ~natural))
                 | None -> ())

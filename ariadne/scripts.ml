@@ -541,6 +541,11 @@ let refresh_pending s =
   | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
   | _ -> ()
 
+(* the page laid out anew: its intersection observers look again *)
+let relaid s =
+  ignore (eval s ~name:"relaid" "__relaid()");
+  refresh_pending s
+
 (* the window scrolled: the scripts' observers and scroll events *)
 let scrolled_to s (x, y) =
   if not s.shown then (s.shown <- true; s.scroll <- (x, y))

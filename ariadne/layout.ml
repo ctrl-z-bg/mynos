@@ -46,14 +46,14 @@ type item =
   | Fill of { x : int; y : int; w : int; h : int; color : int }
   | Text of { x : int; y : int; s : string; color : int; font : Fonts.font }
       (** [y]: the baseline *)
-  | Image of { x : int; y : int; w : int; h : int; src : string; clip : (int * int * int * int) option }
+  | Image of { x : int; y : int; w : int; h : int; src : string; clip : (int * int * int * int) option; op : int }
       (** a picture (its src attribute as written) drawn w x h; [clip]: x0,
           y0, x1, y1, outside which it is not drawn *)
   | Bg of { x : int; y : int; w : int; h : int; layer : Style.layer; tint : int option;
-            clip : (int * int * int * int) option }
+            clip : (int * int * int * int) option; op : int }
   | Control of { x : int; y : int; w : int; h : int; node : Dom.node; font : Fonts.font; color : int;
                  paint : bool }
-  | Gradient of { x : int; y : int; w : int; h : int; g : Style.gradient; clip : (int * int * int * int) option }
+  | Gradient of { x : int; y : int; w : int; h : int; g : Style.gradient; clip : (int * int * int * int) option; op : int }
   | Frame of { x : int; y : int; w : int; h : int; node : Dom.node; clip : (int * int * int * int) option }
       (** an iframe's content box: the window draws the document it holds
           there (a page of its own) *)
@@ -105,6 +105,7 @@ type out = {
   vh : int;
   mutable dry : int;                                  (* > 0: measuring, nothing emitted *)
   mutable clip : (int * int * int * int) option;      (* x0, y0, x1, y1 *)
+  mutable op : int;                                   (* the opacity what is emitted now is painted with, 0-255 *)
   measures : (int * int, int * int) Hashtbl.t;         (* element, width -> border box w, h *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
   mutable abs : pending list ref list;                (* per containing block, innermost first *)
@@ -115,6 +116,10 @@ type out = {
 }
 
 let rgb c = c land 0xFFFFFF
+(* a background's colour for a Fill: opaque, its RGB (as every Fill has
+   it); translucent (rgba(0,0,0,.05)), its alpha kept (0xAARRGGBB), which
+   the painter blends *)
+let bg_color c = if c lsr 24 >= 255 then c land 0xFFFFFF else c
 let visible_color c = c lsr 24 <> 0
 
 let px (l : length) ~of_ = match l with
@@ -126,7 +131,30 @@ let zero_margins = [| Len (0., 0.); Len (0., 0.); Len (0., 0.); Len (0., 0.) |]
 
 let max_depth = 150
 
+(* CSS Color's opacity, as an item's: a Fill's or a Text's colour carries
+   it in its top byte (0: opaque, as every colour without it), the
+   others in [op]; an element's is its own times its ancestors' (Style),
+   so a translucent box's descendants are each drawn translucent (not as
+   one group, which browsers composite first) *)
+let op_of (st : Style.t) = max 0 (min 255 (int_of_float (Float.round (st.opacity *. 255.))))
+let with_op o it =
+  if o.op >= 255 then it
+  else
+    let mul c =
+      let a0 = (c lsr 24) land 255 in
+      let a = (if a0 = 0 then 255 else a0) * o.op / 255 in
+      if a >= 255 then c land 0xFFFFFF else (max 1 a lsl 24) lor (c land 0xFFFFFF) in
+    match it with
+    | Fill f -> Fill { f with color = mul f.color }
+    | Text t -> Text { t with color = mul t.color }
+    | Image i -> Image { i with op = i.op * o.op / 255 }
+    | Bg b -> Bg { b with op = b.op * o.op / 255 }
+    | Gradient g -> Gradient { g with op = g.op * o.op / 255 }
+    | Control _ | Frame _ -> it
+let set_slot o i it = Dynarray.set o.items_ i (with_op o it)
+
 let emit o it =
+  let it = with_op o it in
   if o.dry = 0 then
     match o.clip with
     | None -> Dynarray.add_last o.items_ it
@@ -386,10 +414,11 @@ let pick_candidate ~vw cands =
     | None -> (match List.rev l with (_, u) :: _ -> Some u | [] -> None) in
   if ws <> [] then best ws ~at_least:(float vw) else best xs ~at_least:1.
 
-(* pictures imaged decodes (by their type): not WebP, AVIF, JPEG XL *)
+(* pictures imaged decodes (by their type): not AVIF, JPEG XL *)
 let decodable_type t =
   match String.lowercase_ascii (String.trim t) with
-  | "" | "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/svg+xml" | "image/bmp" | "image/apng" -> true
+  | "" | "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/svg+xml" | "image/bmp" | "image/apng"
+  | "image/webp" -> true
   | _ -> false
 
 (* an img's source: a <source> of its <picture> that imaged decodes (and
@@ -493,7 +522,12 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     let w, h = size 300 150 in
     let w, h = if st.border_box then (w, h) else (w + 2 * b, h + 2 * b) in
     Some (Box { w; h; label = ""; frame = b > 0; img = None; ctl = None; nested = Some (n, b) })
-  | "video" | "canvas" | "embed" | "object" | "audio" ->
+  | "canvas" ->
+    (* its pixels are its scripts' (not drawn yet): transparent, as a
+       canvas nothing was drawn on *)
+    let w, h = size 300 150 in
+    Some (Box { w; h; label = ""; frame = false; img = None; ctl = None; nested = None })
+  | "video" | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
     Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
   | "svg" ->
@@ -1029,6 +1063,9 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
 
 (* a block box at (x, y) in a containing block [cw] wide *)
 and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  (* its opacity for what is emitted within it, the enclosing box's again after *)
+  let op0 = o.op in
+  o.op <- op_of st;
   (if o.dry > 0 then incr stats_dry else incr stats_real);
   (* a picture: a box of its size, drawn in its content box *)
   let repl = replaced o n st ~cw in
@@ -1146,9 +1183,11 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
     | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))
     | _ -> content_h in
   let h = vframe + valign + content_h in
+  (* what follows is the box's own (its children's are emitted): its opacity *)
+  o.op <- op_of st;
   (match repl with
    | Some (_, _, Some src) when st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
-     emit o (Image { x = cx; y = cy; w = content_w; h = content_h; src; clip = None })
+     emit o (Image { x = cx; y = cy; w = content_w; h = content_h; src; clip = None; op = 255 })
    | Some _ when Dom.is_html n "iframe" && st.visible && content_w > 0 && content_h > 0 ->
      emit o (Frame { x = cx; y = cy; w = content_w; h = content_h; node = n; clip = None })
    | _ -> ());
@@ -1163,11 +1202,11 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
   end;
   o.clip <- saved_clip;
   if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n };
-  if has_bg then Dynarray.set o.items_ bg_slot (Fill { x = bx; y; w = bw; h; color = rgb st.background });
+  if has_bg then set_slot o bg_slot (Fill { x = bx; y; w = bw; h; color = bg_color st.background });
   (match st.bg.gradient with
    | Some g when has_grad ->
-     Dynarray.set o.items_ grad_slot
-       (Gradient { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); g; clip = o.clip })
+     set_slot o grad_slot
+       (Gradient { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); g; clip = o.clip; op = 255 })
    | _ -> ());
   (match st.border_image with
    | Some g when has_band ->
@@ -1177,12 +1216,12 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
      let w = max 0 (x1 - x0) and hh = max 0 (y1 - y0) in
      if st.border_fill then
        (* the whole of it: a band, often the page's width (outset 100vw) *)
-       Dynarray.set o.items_ band_slot (Gradient { x = x0; y = y0; w; h = hh; g; clip = o.clip })
+       set_slot o band_slot (Gradient { x = x0; y = y0; w; h = hh; g; clip = o.clip; op = 255 })
      else if b 0 + b 1 + b 2 + b 3 > 0 then begin
        (* the border's strips only, the gradient across the whole area *)
        let strip sx sy sw sh =
          if sw > 0 && sh > 0 then
-           emit o (Gradient { x = x0; y = y0; w; h = hh; g; clip = Some (sx, sy, sx + sw, sy + sh) }) in
+           emit o (Gradient { x = x0; y = y0; w; h = hh; g; clip = Some (sx, sy, sx + sw, sy + sh); op = 255 }) in
        strip x0 y0 w (b 0); strip x0 (y1 - b 2) w (b 2);
        strip x0 y0 (b 3) hh; strip (x1 - b 1) y0 (b 1) hh
      end
@@ -1190,9 +1229,9 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
   (match picture with
    | Some (layer, tint) ->
      (* the padding box *)
-     Dynarray.set o.items_ pic_slot
+     set_slot o pic_slot
        (Bg { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); layer; tint;
-             clip = o.clip })
+             clip = o.clip; op = 255 })
    | None -> ());
   (* a border-image draws the border instead *)
   if st.visible && not st.transparent && o.dry = 0 && st.border_image = None then begin
@@ -1233,6 +1272,7 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
    | Some (tx, ty) -> translate o start (px tx ~of_:bw) (px ty ~of_:h)
    | None -> ());
   let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
+  o.op <- op0;
   { h; w = bw;
     mt = (if collapse_top && esc_top <> 0 then collapse mt esc_top else mt);
     mb = (if collapse_bottom && esc_bottom <> 0 then collapse mb esc_bottom else mb) }
@@ -1364,6 +1404,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            Dynarray.add_last o.frags_ { hx = !cx; hy = fy; hw = aw; hh = fh; hnode = owner }
          | _ -> ());
         if st.visible && not st.transparent then begin
+          o.op <- op_of st;
           if a.bg <> 0 && aw > 0 then
             emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = rgb a.bg });
           (match a.kind with
@@ -1372,16 +1413,16 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              let by = max line_y (baseline - box_above a) in
              (match ctl with
               | Some _ when visible_color st.background && bw > 2 && bh > 2 && Forms.kind (Option.get ctl) <> Forms.Radio ->
-                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = rgb st.background })
+                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
               | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
                 (* an iframe's own background, under its document's *)
-                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = rgb st.background })
+                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
               | _ -> ());
              (match ctl with
               | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
               | None -> ());
              (match img with
-              | Some src when bw > 0 && bh > 0 -> emit o (Image { x = !cx; y = by; w = bw; h = bh; src; clip = None })
+              | Some src when bw > 0 && bh > 0 -> emit o (Image { x = !cx; y = by; w = bw; h = bh; src; clip = None; op = 255 })
               | _ -> ());
              (match nested with
               | Some (node, b) when bw > 2 * b && bh > 2 * b ->
@@ -2611,7 +2652,7 @@ let layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Sty
     | None -> (Hashtbl.create 1024, Hashtbl.create 1024) in
   let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
             anchors_ = []; styles;
-            vw = width; vh = height; dry = 0; clip = None; measures;
+            vw = width; vh = height; dry = 0; clip = None; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0) } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
@@ -2646,34 +2687,40 @@ let layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Sty
 
 (* ---- the display list as text, for the tests ---- *)
 
+(* an item's opacity in the dump, if it has one *)
+let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
+
 let dump p =
   let b = Buffer.create 4096 in
   Array.iter (function
-      | Fill { x; y; w; h; color } -> Printf.bprintf b "fill %d,%d %dx%d #%06x\n" x y w h color
+      | Fill { x; y; w; h; color } ->
+        Printf.bprintf b "fill %d,%d %dx%d #%06x%s\n" x y w h (color land 0xFFFFFF)
+          (if color lsr 24 = 0 then "" else Printf.sprintf "/%02x" (color lsr 24))
       | Text { x; y; s; color; font } ->
-        Printf.bprintf b "text %d,%d %s #%06x %s\n" x y font.key color s
-      | Image { x; y; w; h; src; _ } ->
+        Printf.bprintf b "text %d,%d %s #%06x%s %s\n" x y font.key (color land 0xFFFFFF)
+          (if color lsr 24 = 0 then "" else Printf.sprintf "/%02x" (color lsr 24)) s
+      | Image { x; y; w; h; src; op; _ } ->
         (* a data: URL (an inline svg's): its type and length *)
         let src = if String.starts_with ~prefix:"data:" src then
             Printf.sprintf "%s (%d bytes)" (List.hd (String.split_on_char ';' (List.hd (String.split_on_char ',' src))))
               (String.length src)
           else src in
-        Printf.bprintf b "image %d,%d %dx%d %s\n" x y w h src
+        Printf.bprintf b "image %d,%d %dx%d %s%s\n" x y w h src (op_note op)
       | Control { x; y; w; h; node; paint; _ } ->
         let sh = Forms.shown node in
         Printf.bprintf b "control %d,%d %dx%d %s%s%s\n" x y w h (Dom.name node)
           (if paint then " " ^ sh.text else "")
           (match sh.mark with `Check -> " [x]" | `Dot -> " (o)" | `None -> "")
-      | Gradient { x; y; w; h; g; _ } ->
-        Printf.bprintf b "gradient %d,%d %dx%d %.0fdeg %s\n" x y w h g.angle
+      | Gradient { x; y; w; h; g; op; _ } ->
+        Printf.bprintf b "gradient %d,%d %dx%d %.0fdeg %s%s\n" x y w h g.angle
           (String.concat " " (List.map (fun (c, p) -> Printf.sprintf "#%08x%s" c (match p with
-               | Some (Style.Len (a, q)) -> Printf.sprintf "@%g+%g%%" a q | _ -> "")) g.stops))
+               | Some (Style.Len (a, q)) -> Printf.sprintf "@%g+%g%%" a q | _ -> "")) g.stops)) (op_note op)
       | Frame { x; y; w; h; node; _ } ->
         Printf.bprintf b "frame %d,%d %dx%d %s\n" x y w h
           (match Dom.attr node "src" with Some u -> u | None -> if Dom.attr node "srcdoc" <> None then "srcdoc" else "about:blank")
-      | Bg { x; y; w; h; layer; tint; _ } ->
-        Printf.bprintf b "%s %d,%d %dx%d %s\n" (if tint = None then "bg" else "mask") x y w h
-          (Option.value layer.image ~default:"")) p.items;
+      | Bg { x; y; w; h; layer; tint; op; _ } ->
+        Printf.bprintf b "%s %d,%d %dx%d %s%s\n" (if tint = None then "bg" else "mask") x y w h
+          (Option.value layer.image ~default:"") (op_note op)) p.items;
   Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b

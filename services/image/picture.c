@@ -11,8 +11,9 @@
 
 /*
  * Pictures decoded: JPEG (baseline and progressive), PNG, GIF (its first
- * frame) and BMP by stb_image, SVG by NanoSVG (third_party/stb,
- * third_party/nanosvg); scaled to the size asked for (an SVG drawn at it,
+ * frame) and BMP by stb_image, SVG by NanoSVG, WebP (lossy, lossless, with
+ * alpha; not an animation's frames) by libwebp's decoder (third_party/stb,
+ * third_party/nanosvg, third_party/libwebp); scaled to the size asked for (an SVG drawn at it,
  * sharp). The pixels come out as Gfx's buffers hold theirs: 4 bytes a
  * pixel, blue, green, red, alpha (255: opaque), not premultiplied.
  * No MyNOS here: imaged (the service) and picture (the host's tool) use it.
@@ -33,6 +34,8 @@
 #define STBI_MAX_DIMENSIONS 16384
 #include "../../third_party/stb/stb_image.h"
 
+#include "src/webp/decode.h"
+
 #define NANOSVG_IMPLEMENTATION
 #include "../../third_party/nanosvg/nanosvg.h"
 #define NANOSVGRAST_IMPLEMENTATION
@@ -40,6 +43,12 @@
 
 /* the most pixels a picture may have, decoded or asked for: 16 M (64 MB) */
 #define MAX_PIXELS (16 * 1024 * 1024)
+
+/* a WebP file: RIFF, its size, WEBP */
+static int is_webp(const unsigned char * d, int n)
+{
+  return n >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4);
+}
 
 /* an SVG file: its text starts (after a BOM, spaces, an XML declaration,
    comments) with an svg element within its first 4 KB */
@@ -118,11 +127,21 @@ int picture_decode(const unsigned char * data, int len, int want_w, int want_h, 
     nsvgDelete(img);
   } else {
     int w, h, n;
-    if (!stbi_info_from_memory(data, len, &w, &h, &n)) {
-      *err = stbi_failure_reason() ? stbi_failure_reason() : "not a picture";
+    int webp = is_webp(data, len);
+    if (webp ? !WebPGetInfo(data, (size_t)len, &w, &h) : !stbi_info_from_memory(data, len, &w, &h, &n)) {
+      *err = webp ? "not a WebP picture libwebp reads" : stbi_failure_reason() ? stbi_failure_reason() : "not a picture";
       return -1;
     }
     if ((long long)w * h > MAX_PIXELS) { *err = "too many pixels"; return -1; }
+    if (webp) {
+      /* libwebp's buffer (WebPFree's): a copy in ours */
+      unsigned char * d = WebPDecodeRGBA(data, (size_t)len, &w, &h);
+      if (!d) { *err = "a WebP picture libwebp cannot decode (an animation?)"; return -1; }
+      rgba = malloc((size_t)w * h * 4);
+      if (rgba) memcpy(rgba, d, (size_t)w * h * 4);
+      WebPFree(d);
+      if (!rgba) { *err = "out of memory"; return -1; }
+    } else
     rgba = stbi_load_from_memory(data, len, &w, &h, &n, 4);
     if (!rgba) { *err = stbi_failure_reason() ? stbi_failure_reason() : "not a picture"; return -1; }
     out->natural_width = w; out->natural_height = h;
@@ -168,6 +187,10 @@ int picture_size(const unsigned char * data, int len, int * w, int * h, const ch
     if (img->width > 0 && img->height > 0) { *w = (int)ceilf(img->width); *h = (int)ceilf(img->height); }
     else { *w = 300; *h = 150; }
     nsvgDelete(img);
+    return 0;
+  }
+  if (is_webp(data, len)) {
+    if (!WebPGetInfo(data, (size_t)len, w, h)) { *err = "not a WebP picture libwebp reads"; return -1; }
     return 0;
   }
   if (!stbi_info_from_memory(data, len, w, h, &n)) {
