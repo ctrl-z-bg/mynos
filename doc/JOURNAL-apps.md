@@ -1086,3 +1086,21 @@ rectangle. Steps measured: 132 → 75 kT (boxes) → 72 (rectangles) → 64.6
 
 **Lesson.** On the Z80 a sprite's fixed cost matters as much as its
 rows: what the compiler knows (the pattern) belongs in a table.
+
+## 2026-11-30 — In MyNOS the Spectrum built with the MSX's runtime
+
+**Symptom.** `zt test rooms.zt` in MyNOS: the MSX's scenario ok, then
+"rooms.zt: the runtime has no routine rt_vram_wr" for zx48. On the host
+the same build, even three machines in one process, was fine.
+
+**Diagnosis.** The routine asked for was zeta.asm's MSX zw_present
+(its deps): the library had no zx.asm to replace it. The package's
+runtime/ had every file but zx.asm and zx.inc: the spec's EXTRA names
+its files one by one, and the two were never added (since the first ZX
+commit). On the host the runtime is the repository's folder.
+
+**Fix.** The two files in EXTRA; a loop checked that every file of
+packages/zeta/runtime is listed.
+
+**Lesson.** A package that lists its files by hand must be tried where it
+is installed: the host's tests read the tree, not the package.

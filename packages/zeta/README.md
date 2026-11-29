@@ -43,7 +43,9 @@ zxspectrum /disk/pkg/zeta/examples/rooms.z80
 zx128 /disk/pkg/zeta/examples/rooms-zx128.z80
 ```
 
-(`zt run`, `test` and `profile` drive the msx package only, for now.)
+`zt test` runs a game's scenarios on each machine of its game line
+(`msx`, `zxspectrum`, `zx128` headless; `--target T` for one); `zt run`
+and `zt profile` take the first, or `--target T`.
 
 The examples are the tests' games (`/disk/pkg/zeta/examples`); the
 language is `/disk/pkg/zeta/doc/SPEC.md`. A cartridge made in MyNOS is the
@@ -52,11 +54,13 @@ same, byte for byte, as one made on a host from the same source.
 ## Run, test, profile (MyNOS)
 
 ```
-zt run GAME.zt              built, then played: an msx already running
-                            (msx<pid>) loads it, else one opens in a window
+zt run GAME.zt              built, then played: its machine's emulator already
+                            running (msx<pid>, zx<pid>, zx128<pid>) loads it,
+                            else one opens in a window
 zt test GAME.zt             the scenarios of its first lines (# frames, # keys,
                             # poke, # expect, # scenario: as tests/zeta/run.sh)
-                            in a headless msx: ok or FAIL each
+                            on each machine of its game line, headless: ok or
+                            FAIL each (GAME@zx48, GAME@zx128)
 zt profile GAME.zt [--from F] [--frames N]
                             T-states a frame by routine, from frame F
                             (with the first scenario's keys), over N frames

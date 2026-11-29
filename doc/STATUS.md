@@ -2598,3 +2598,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   of cells, the erase walks those. balls.zt (16 sprites) now runs on zx48
   at 50 frames a second (64.6 kT of 69.9; it was ~132 kT, two frames);
   The Rooms 42 → 31.5 kT a frame.
+- **2026-11-30** — zt run, test and profile drive the Spectrum too
+  (zxspectrum, zx128; `--target T`; test runs every machine of the game
+  line). Tried in MyNOS (KVM, local packages): `zt test rooms.zt` ok on
+  msx1, zx48 and zx128; `zt profile` gives the host's figures (Rooms
+  zx128 32.0 kT, balls zx48 64.7 kT); `zx128 --bench`: 364 frames a
+  second. The zeta package lacked runtime/zx.asm and zx.inc (its EXTRA
+  list): the Spectrum's builds in MyNOS used the MSX's routines; fixed.
+  mynos-3rsx.10 (the 128K) checked in MyNOS.

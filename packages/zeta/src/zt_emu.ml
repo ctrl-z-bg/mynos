@@ -1,7 +1,8 @@
-(* zt run, zt test, zt profile: a game built, then played by the msx
-   package's emulator, driven over its service emu/1 (msx<pid>,
-   packages/retro/emu_proto.mli). MyNOS only: the host's tests use
-   tests/zeta/run_rom.ml, the same rules. *)
+(* zt run, zt test, zt profile: a game built, then played by an emulator
+   driven over its service emu/1 (packages/retro/emu_proto.mli): the msx
+   package's for msx1 (msx<pid>), zxspectrum's for zx48 (zx<pid>) and
+   zx128 (zx128<pid>). MyNOS only: the host's tests use tests/zeta's
+   run_rom.ml and run_zx.ml, the same rules. *)
 
 module E = Emu_proto
 
@@ -9,28 +10,56 @@ let die fmt = Printf.ksprintf (fun m -> prerr_endline ("zt: " ^ m); exit 1) fmt
 
 let absolute f = if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f
 
-(* the game built; its cartridge beside it *)
-let build src =
-  let o = Zt.compile src in
-  let rom = absolute (Filename.remove_extension src ^ ".rom") in
-  Out_channel.with_open_bin rom (fun oc -> output_string oc o.Gen.rom);
-  o, rom
+(* a machine: its emulator's command and program, its service's prefix,
+   its frame in T-states *)
+type machine = { target : string; command : string; program : string; service : string; frame : int }
 
-(* the msx program (its native build if pkg optimize made one), as the
-   command msx starts it: [program; /disk/bin/msx; args] *)
-let spawn_msx args =
+let machine t = match t with
+  | "msx1" -> { target = t; command = "msx"; program = "msx"; service = "msx"; frame = 59736 }
+  | "zx48" -> { target = t; command = "zxspectrum"; program = "zxspectrum"; service = "zx"; frame = 69888 }
+  | "zx128" -> { target = t; command = "zx128"; program = "zxspectrum"; service = "zx128"; frame = 70908 }
+  | t -> die "%s: zt run, test and profile play msx1, zx48 and zx128" t
+
+let zx m = m.target <> "msx1"
+
+(* the machines: --target T, or those of the game line zt builds (all of
+   them, or the first) *)
+let targets src args ~all =
+  let rec opt = function "--target" :: t :: _ -> Some t | _ :: r -> opt r | [] -> None in
+  match opt args with
+  | Some t -> [ machine t ]
+  | None ->
+    let named = List.filter (fun t -> List.mem t [ "msx1"; "zx48"; "zx128" ]) (Zt.targets_of src) in
+    let named = if named = [] then [ "msx1" ] else named in
+    List.map machine (if all then named else [ List.hd named ])
+
+let rec drop_target = function "--target" :: _ :: r -> r | a :: r -> a :: drop_target r | [] -> []
+
+(* the game built for the machine; its image beside it, named as zt build
+   names it *)
+let build src m =
+  let o = Zt.compile ~target:m.target src in
+  let named = Zt.targets_of src in
+  let first = match List.find_opt (fun t -> Zt.image_ext t = Zt.image_ext m.target) named with
+    | Some t -> t = m.target | None -> true in
+  let img = absolute (Filename.remove_extension src ^ (if first then "" else "-" ^ m.target) ^ Zt.image_ext m.target) in
+  Out_channel.with_open_bin img (fun oc -> output_string oc (Zt.image m.target o));
+  o, img
+
+(* the emulator's program (its native build if pkg optimize made one), as
+   its command starts it: [program; /disk/bin/COMMAND; args] *)
+let spawn m args =
   let env = Array.of_list (List.filter (fun kv -> not (String.starts_with ~prefix:"OCAMLLIB=" kv))
                              (Array.to_list (Mynos.environment ())) @ [ "OCAMLLIB=/" ]) in
-  let script = "/disk/bin/msx" in
-  if Sys.file_exists "/disk/bin/msx.opt" then
-    Mynos.spawn ~env "/disk/bin/msx.opt" (Array.of_list ("/disk/bin/msx.opt" :: script :: args))
-  else if Sys.file_exists "/disk/bin/msx.byte" then
-    Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/disk/bin/msx.byte" :: script :: args))
-  else die "the msx package is not installed (pkg install msx)"
+  let script = "/disk/bin/" ^ m.command in
+  let opt = "/disk/bin/" ^ m.program ^ ".opt" and byte = "/disk/bin/" ^ m.program ^ ".byte" in
+  if Sys.file_exists opt then Mynos.spawn ~env opt (Array.of_list (opt :: script :: args))
+  else if Sys.file_exists byte then Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: byte :: script :: args))
+  else die "the %s package is not installed (pkg install %s)" m.program m.program
 
 (* its service, once it has registered (a few seconds at most) *)
-let connect pid =
-  let name = Printf.sprintf "msx%d" pid in
+let connect m pid =
+  let name = Printf.sprintf "%s%d" m.service pid in
   let rec go k =
     match E.I.connect name with
     | c -> c
@@ -60,10 +89,20 @@ let sprites c =
   let rec count i = if i >= 32 || b.(4 * i) = 208 then i else count (i + 1) in
   count 0
 
-(* a scenario on the machine: the cartridge again, frame by frame to each
+(* a test's keys are the default controls', named as on the MSX: on the
+   Spectrum the directions are its cursor keys 7 6 5 8 (run_zx.ml's rule) *)
+let keys_for m k =
+  if not (zx m) then k
+  else String.concat "+" (List.map (fun n ->
+      let n, rest = match String.index_opt n ':' with
+        | Some i -> String.sub n 0 i, String.sub n i (String.length n - i) | None -> n, "" in
+      (match n with "UP" -> "7" | "DOWN" -> "6" | "LEFT" -> "5" | "RIGHT" -> "8" | n -> n) ^ rest)
+      (String.split_on_char '+' k))
+
+(* a scenario on the machine: the image again, frame by frame to each
    key and poke (applied before its frame, as run_rom does), then what it
    shows *)
-let play c (o : Gen.output) rom (s : Zt.scenario) =
+let play m c (o : Gen.output) rom (s : Zt.scenario) =
   ignore (call c E.Pause);
   ignore (call c (E.Load rom));
   call c (E.Hold "");
@@ -74,8 +113,8 @@ let play c (o : Gen.output) rom (s : Zt.scenario) =
   List.iter (fun f ->
       if f <= s.frames then begin
         run_to (f - 1);
-        List.iter (fun (at, k) -> if at = f then call c (E.Hold k)) s.inputs;
-        List.iter (fun (at, k) -> if at = f then call c (E.Queue_keys k)) s.keys;
+        List.iter (fun (at, k) -> if at = f then call c (E.Hold (keys_for m k))) s.inputs;
+        List.iter (fun (at, k) -> if at = f then call c (E.Queue_keys (keys_for m k))) s.keys;
         List.iter (fun (at, sym, v) ->
             if at = f then
               match List.assoc_opt sym o.Gen.symbols with
@@ -85,50 +124,56 @@ let play c (o : Gen.output) rom (s : Zt.scenario) =
   run_to s.frames;
   let logs = List.filter_map (fun l -> if l = "" then None else Some ("log: " ^ l))
       (String.split_on_char '\n' (call c E.Debug_text)) in
-  screen_lines c @ [ Printf.sprintf "sprites: %d" (sprites c) ] @ logs
+  (* the sprites line: the MSX's VDP's (the Spectrum's are in software) *)
+  screen_lines c @ (if zx m then [] else [ Printf.sprintf "sprites: %d" (sprites c) ]) @ logs
 
-let with_headless f =
-  let pid = spawn_msx [ "--headless" ] in
-  let c = connect pid in
+let with_headless m f =
+  let pid = spawn m [ "--headless" ] in
+  let c = connect m pid in
   Fun.protect ~finally:(fun () -> try Mynos.kill pid with Mynos.Error _ -> ()) (fun () -> f c)
 
-let test src =
-  let o, rom = build src in
+let test src args =
   let text = In_channel.with_open_bin src In_channel.input_all in
   let failed = ref 0 in
-  with_headless (fun c ->
+  List.iter (fun m ->
+  let o, rom = build src m in
+  let suffix = if m.target = "msx1" then "" else "@" ^ m.target in
+  with_headless m (fun c ->
       List.iter (fun (s : Zt.scenario) ->
-          let name = Filename.basename (Filename.remove_extension src) ^ (if s.name = "" then "" else ":" ^ s.name) in
-          let shown = play c o rom s in
+          let name = Filename.basename (Filename.remove_extension src) ^ (if s.name = "" then "" else ":" ^ s.name) ^ suffix in
+          let shown = play m c o rom s in
+          let expects = if zx m then List.filter (fun w -> not (String.starts_with ~prefix:"sprites:" w)) s.expects else s.expects in
           match List.find_opt (fun w ->
               not (List.exists (fun l -> let n = String.length w in
                                  let rec has i = i + n <= String.length l && (String.sub l i n = w || has (i + 1)) in
-                                 has 0) shown)) s.expects with
+                                 has 0) shown)) expects with
           | None -> Printf.printf "ok   %s\n%!" name
           | Some w ->
             incr failed;
             Printf.printf "FAIL %s: no \"%s\" in what it showed:\n" name w;
-            List.iter (fun l -> Printf.printf "    %s\n" l) shown) (Zt.scenarios text));
+            List.iter (fun l -> Printf.printf "    %s\n" l) shown) (Zt.scenarios text))) (targets src args ~all:true);
   if !failed > 0 then exit 1
 
 (* where the time goes: each instruction's T-states to the routine (the
    symbol at or below it) *)
 let profile src args =
+  let m = List.hd (targets src args ~all:false) in
   let from = ref 300 and frames = ref 100 in
   let rec opts = function
     | "--from" :: n :: r -> from := int_of_string n; opts r
     | "--frames" :: n :: r -> frames := int_of_string n; opts r
     | [] -> ()
     | a :: _ -> die "profile: %s?" a in
-  opts args;
-  let o, rom = build src in
+  opts (drop_target args);
+  let o, rom = build src m in
   let text = In_channel.with_open_bin src In_channel.input_all in
   let keys, inputs = match Zt.scenarios text with s :: _ -> s.keys, s.inputs | [] -> [], [] in
-  let syms = List.filter (fun (n, a) -> a >= 0x4000 && a < 0xC000 && not (String.contains n '.')
+  let lo, hi = if zx m then 0x8000, 0x10000 else 0x4000, 0xC000 in
+  let syms = List.filter (fun (n, a) -> a >= lo && a < hi && not (String.contains n '.')
                                          && not (String.ends_with ~suffix:"_end" n)) o.Gen.symbols
              |> List.map (fun (n, a) -> a, n) |> List.sort compare |> Array.of_list in
   let owner pc =
-    if pc < 0 then "(halt)" else if pc < 0x4000 then "(bios)"
+    if pc < 0 then "(halt)" else if pc < 0x4000 then (if zx m then "(rom)" else "(bios)")
     else begin
       let lo = ref 0 and hi = ref (Array.length syms - 1) in
       if !hi < 0 || pc < fst syms.(0) then "(below)"
@@ -137,33 +182,41 @@ let profile src args =
         snd syms.(!lo)
       end
     end in
-  with_headless (fun c ->
+  with_headless m (fun c ->
       let s = { Zt.name = ""; frames = !from; keys; pokes = []; inputs; expects = [] } in
-      ignore (play c o rom s);
+      ignore (play m c o rom s);
       let samples = call c (E.Profile !frames) in
       let by = Hashtbl.create 64 in
       List.iter (fun (a, t) -> let n = owner a in Hashtbl.replace by n (t + try Hashtbl.find by n with Not_found -> 0)) samples;
       let rows = Hashtbl.fold (fun n t acc -> (t, n) :: acc) by [] |> List.sort compare |> List.rev in
-      let frame = 59736 in
+      let frame = m.frame in
       let busy = List.fold_left (fun acc (t, n) -> if n = "(halt)" then acc else acc + t) 0 rows / !frames in
-      Printf.printf "%s, frames %d to %d: %d T a frame of %d (%d%%)\n" (Filename.basename src) !from (!from + !frames)
+      Printf.printf "%s (%s), frames %d to %d: %d T a frame of %d (%d%%)\n" (Filename.basename src) m.target !from (!from + !frames)
         busy frame (100 * busy / frame);
       List.iter (fun (t, n) -> if n <> "(halt)" && t / !frames > 0 then Printf.printf "  %-28s %7d T\n" n (t / !frames)) rows)
 
-(* zt run: an msx already open loads it; else one in a window *)
-let run src =
-  let _, rom = build src in
-  match E.find "msx" with
+(* zt run: the machine's emulator already open loads it; else one in a
+   window. find "zx" also finds the zx128s, find "msx" the msx2s: the
+   service's name is checked *)
+let run src args =
+  let m = List.hd (targets src args ~all:false) in
+  let _, rom = build src m in
+  let mine name =
+    let n = String.length m.service in
+    String.length name > n && String.for_all (fun ch -> ch >= '0' && ch <= '9') (String.sub name n (String.length name - n))
+    && (m.service <> "zx" || not (String.starts_with ~prefix:"zx128" name))
+    && (m.service <> "msx" || not (String.starts_with ~prefix:"msx2" name)) in
+  match List.filter mine (E.find m.service) with
   | name :: _ ->
     let c = E.I.connect name in
     Printf.printf "%s: %s\n%!" name (call c (E.Load rom));
     (try ignore (E.I.call c E.Resume) with _ -> ())
-  | [] -> ignore (spawn_msx [ rom ]); Printf.printf "msx: %s\n%!" rom
+  | [] -> ignore (spawn m [ rom ]); Printf.printf "%s: %s\n%!" m.command rom
 
 let () =
   Zt.tools := Some (fun cmd args ->
       match cmd, args with
-      | "run", [ src ] -> run src
-      | "test", [ src ] -> test src
+      | "run", src :: rest -> run src rest
+      | "test", src :: rest -> test src rest
       | "profile", src :: rest -> profile src rest
       | _ -> Zt.usage ())

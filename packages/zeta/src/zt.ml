@@ -4,10 +4,12 @@
                                     a cartridge (msx1: GAME.rom) or a snapshot
                                     (zx48: GAME.z80; zx128: a 128K's) for each machine of its
                                     game line, or for T
-     zt run GAME.zt                 built, then played in the msx package's
-                                    window (one already open loads it)
-     zt test GAME.zt                its scenarios (the # lines on top) run
-                                    in a headless msx over emu/1
+     zt run GAME.zt [--target T]    built, then played in its machine's
+                                    window (msx, zxspectrum, zx128; one
+                                    already open loads it)
+     zt test GAME.zt [--target T]   its scenarios (the # lines on top) run
+                                    on each machine of its game line, in a
+                                    headless emulator over emu/1
      zt profile GAME.zt [--from F] [--frames N]
                                     T-states a frame by routine
 
@@ -16,7 +18,7 @@
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run GAME.zt | zt test GAME.zt | zt profile GAME.zt [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* a game compiled: its cartridge, symbols, report; the errors said and
