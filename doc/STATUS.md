@@ -2644,3 +2644,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   any agent (`tool.json`: zt build, test or profile, one machine or all;
   an empty `--target` is none). The JOURNAL's and this file's entries of
   the day had been dated 2026-11-30: corrected.
+- **2026-11-29** — retro merged into main (66e338e; build-all and
+  run-tests.sh: all passed); published from it: msx 2.3, zxspectrum 1.3
+  (zx128), camlboy 1.4, studio 1.5, zeta 0.2 (its first publication). The
+  other packages keep their archives: a build of main gives them all new
+  hashes (the library, the build's stamp), and publishing those would
+  make every MyNOS download them again for nothing.
