@@ -1488,6 +1488,7 @@ adds to it, it says so here.
 | Art (§B1, §B2) | `tiles = txt` (a palette), `tiles = png [bg C]`, `sprite = txt / png` with `layers 2`, `mirror [width W]`, `count` | msxdsl's conversions, byte for byte |
 | Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
 | `when T: … else: …` | the declarations of the machine built (msx1) | |
+| Controls (SPEC §B4) | `controls:` with `stick` and `button` lines: `cursors`, `joy N [a \| b]`, `keys "UDLR"`, `key K`, `on M` | the game's own reading routine (Controls.asm); without the block, the runtime's defaults |
 
 Not built yet: the other controllers, `fire … every`, combat words
 (`strikes`, `hp`, `knock`), `say`, switches, scrollers, MSX2 and ZX.

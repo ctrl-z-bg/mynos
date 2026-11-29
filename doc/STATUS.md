@@ -2709,3 +2709,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (two.zt opened showing msx1), now the game's; the status line named
   the file shown, now the game. The window's questions about a game's
   file and machines are kept until a save or a build.
+- **2026-11-29** — Zeta: the `controls:` block (SPEC B4) on the MSX1,
+  MSX2 and ZX: `stick` and `button` lines from `cursors`, `joy N [a|b]`,
+  `keys "UDLR"`, `key K`, `on M`; each stick's `.x`, `.y`, each button's
+  `held`/`pressed`/`released`. The compiler writes the game's reading
+  routine (src/controls.ml); without the block nothing changes. The first
+  piece of Robotron's twin-stick controls (mynos-3rsx.6):
+  tests/zeta/games/controls.zt. tests/zeta/run.sh: `ONLY=NAME` runs one
+  game.

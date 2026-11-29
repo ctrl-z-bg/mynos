@@ -1200,3 +1200,23 @@ second coin a few frames before, the next one after 1160).
 tests the timing of the machine's input as much as the game: leave a
 margin of frames around it.
 
+
+## 2026-11-29 — A second stick on the Spectrum's joystick 2 is its cursors
+
+**Symptom.** controls.zt, with `stick move = cursors, joy 1` and `stick
+aim = keys "WSAD", joy 2`, logged `aim 0 1` on the zx48 when the test
+held RIGHT; the MSX1 and MSX2 logged only `move 1 0`.
+
+**Diagnosis.** On the Spectrum the test's RIGHT is the key 8 (the cursor
+keys are 5 6 7 8), and `joy 2` is the Sinclair joystick, read as the keys
+6 7 8 9 0, where 8 is down. The routine did what the declaration said.
+
+**Cause.** The two sources share keys on that machine only.
+
+**Fix.** None in the compiler: the game writes `joy 2 on msx`; the SPEC's
+"Built" note in B4 says so. A source shared by two buttons stays allowed
+(`key space` for both `fire` and a lock), so overlaps are not an error.
+
+**Lesson.** A source names hardware that differs by machine: test a
+`controls:` block on each machine, since one with no overlap on the MSX
+can have one on the ZX.

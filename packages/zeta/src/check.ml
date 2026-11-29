@@ -131,6 +131,7 @@ type game = {
   uses_ticks : bool;
   sprite_bytes : int list;              (* the sprites' patterns, loaded at screen *)
   uses_input : bool;
+  controls : bool;                      (* a controls: block (Controls.table): our zt_input_poll *)
   uses_dl : bool;                       (* the sprite display list *)
   extra_rom : string;                   (* assembly of data: the world's *)
   spr2 : int list list;                 (* the MSX2's sprite colour blocks *)
@@ -469,8 +470,7 @@ let uses_dl = ref false
 
 (* the input (SPEC §B4, the default controls): the runtime's bytes *)
 let input_sym name = { sname = name; label = name; sty = U8; owner = ""; init = None; rom = [] }
-let in_cur = input_sym "zt_in_cur"
-let in_prev = input_sym "zt_in_prev"
+let in_sym base k = input_sym (if k = 0 then base else Printf.sprintf "%s+%d" base k)
 
 (* ---------------------------------------------------------------- tiles and worlds *)
 
@@ -834,10 +834,12 @@ let rec elab sc want (e : Syntax.expr) : ex =
        | Some p -> call_method sc line p slot args
        | None -> err line "%s has no method %s" a.an m)
     | Call _ -> err line "only a named procedure can be called"
-    | Field ({ e = Name "move"; _ }, ("x" | "y" as axis)) when not (List.mem_assoc "move" sc.vars) ->
+    | Field ({ e = Name s; _ }, ("x" | "y" as axis))
+      when not (List.mem_assoc s sc.vars) && (match Controls.find s with Some c -> c.stick | None -> false) ->
       uses_input := true;
+      let c = Option.get (Controls.find s) in
       (* +1 right/down, -1 left/up, 0 (left wins over right, up over down) *)
-      let bit b = mk (Cmp ("!=", mk (B ("&", mk (V in_cur) U8, mk (K b) U8)) U8, mk (K 0) U8)) Bool in
+      let bit b = mk (Cmp ("!=", mk (B ("&", mk (V (in_sym "zt_in_cur" c.byte)) U8, mk (K (b lsl c.bit)) U8)) U8, mk (K 0) U8)) Bool in
       let neg, pos = if axis = "x" then 4, 8 else 1, 2 in
       mk (Ifx (bit neg, mk (K (-1)) I8, mk (Ifx (bit pos, mk (K 1) I8, mk (K 0) I8)) I8)) I8
     | Field (obj, f) ->
@@ -858,10 +860,12 @@ let rec elab sc want (e : Syntax.expr) : ex =
       if p = "hit" then c else mk (Cmp (">=", c, mk (K 0) I8)) Bool
     | Probe (("held" | "pressed" | "released") as p, button) ->
       uses_input := true;
-      let bit = match button with
-        | "fire" -> 16 | "fire2" -> 32
-        | b -> err line "%s: the buttons are fire and fire2 (the controls block comes later)" b in
-      let cur = mk (V in_cur) U8 and prev = mk (V in_prev) U8 in
+      let c = match Controls.find button with
+        | Some c when not c.stick -> c
+        | _ -> err line "%s: the buttons are %s" button
+                 (String.concat ", " (List.filter_map (fun (c : Controls.control) -> if c.stick then None else Some c.name) !Controls.table)) in
+      let bit = 1 lsl c.bit in
+      let cur = mk (V (in_sym "zt_in_cur" c.byte)) U8 and prev = mk (V (in_sym "zt_in_prev" c.byte)) U8 in
       let v = match p with
         | "held" -> cur
         | "pressed" -> mk (B ("&", cur, mk (U ("~", prev)) U8)) U8
@@ -2202,7 +2206,7 @@ let check (decls : Syntax.decl list) : game =
   strings := [];
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0;
-  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false;
+  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; Controls.reset ();
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
@@ -2381,6 +2385,8 @@ let check (decls : Syntax.decl list) : game =
       | Object (n, cls, m, opts) -> object_decls := (n, cls, m, opts, line) :: !object_decls
       | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
       | Block ("nomusic", _, _) -> no_music := true
+      | Block ("controls", [], lines) -> Controls.declare !build_target lines
+      | Block ("controls", _, _) -> err line "controls: takes nothing before its ':'"
       | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
       | Block (k, _, _) -> err line "%s: the library did not read it" k
       | When _ -> err line "when: the library did not read it"
@@ -2711,7 +2717,7 @@ let check (decls : Syntax.decl list) : game =
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
-    sprite_bytes = !sprite_bytes; uses_input = !uses_input; uses_dl = !uses_dl;
+    sprite_bytes = !sprite_bytes; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom !scrollers);
     spr2 = !spr2_blocks;
     equates = List.concat_map scroller_equates !scrollers @ List.concat_map (fun (_, w) ->

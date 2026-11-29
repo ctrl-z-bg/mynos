@@ -68,6 +68,17 @@ main:
 - A vertical scroller (MSX1, ZX): `map cave = txt "cave.txt" tiles T:` with
   its legend, `object view = Scroller cells(cave, rows 23, top 1)`,
   `view.start`, then `view.step(-1)` each frame (LIBRARY L5, "Built").
+- Controls (SPEC B4): without a `controls:` block, `move.x`, `move.y`
+  (-1, 0, 1), `held fire`, `pressed fire`, `released fire2`; with one, your
+  own sticks and buttons:
+
+```
+controls:
+    stick move = cursors, joy 1
+    stick aim = keys "WSAD", joy 2 on msx     # aim.x, aim.y
+    button lock = key space, joy 1 a          # held lock, pressed lock
+```
+
 - The vocabulary (`world ... = rooms "f.txt"`, `actor Hero platformer ...`,
   `rules:`, `hud top:`, `moves wave ...`, `harms Hero`, `sfx`, `song = mml`)
   does most of the work: see `rooms.zt`, then LIBRARY.

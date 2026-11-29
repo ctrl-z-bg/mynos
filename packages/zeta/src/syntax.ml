@@ -1179,7 +1179,7 @@ let rec decl ?(at = 0) src =
       mk (When (ts, yes, no_))
     | TName "music" :: rest -> mk (Block ("music", rest, []))
     | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
-    | TName (("rules" | "hud") as k) :: _ ->
+    | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;
       mk (Block (k, List.tl h, block_lines src l))

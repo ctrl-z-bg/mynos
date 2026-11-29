@@ -1,6 +1,6 @@
 #!/bin/sh
 # Zeta's tests on the host, in the dev container (bd mynos-3rsx):
-#   tests/zeta/run.sh [CORPUS]
+#   tests/zeta/run.sh [CORPUS]      (ONLY=NAME: of the games, games/NAME.zt only)
 # - games/*.zt: compiled by zt and run in packages/msx's emulator (C-BIOS):
 #   the lines "# expect screen: …" and "# expect log: …" must appear, and
 #   no VRAM access may come too fast (msx's check: 29 T on the TMS9918)
@@ -27,6 +27,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 corpus=${1:-}
 exec "$root/tools/in-container.sh" dev sh -euc '
+only="'"${ONLY:-}"'"
 cd tests/zeta
 rm -rf _t && mkdir _t
 cp ../../packages/zeta/asm/zasm.mli ../../packages/zeta/asm/zasm.ml ../../packages/zeta/asm/zasm_main.ml \
@@ -40,7 +41,7 @@ fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
 for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
 cp ../../../packages/zeta/runtime -r .
-ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
+ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
 # the MML compiler against msxdsl (tests/zeta/mml, made by its make.sh)
 ocamlc mml.ml ../mml/check.ml -o mml_check.byte
 if ocamlrun mml_check.byte ../mml/cases.txt | cmp -s - ../mml/cases.out; then echo "ok   mml ($(grep -vc "^#" ../mml/cases.txt) songs)"
@@ -60,6 +61,7 @@ ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula
 for g in ../games/*.zt ../games/*/*.zt; do
   grep -q "^game " "$g" || continue
   n=$(basename "$g" .zt)
+  [ -z "$only" ] || [ "$n" = "$only" ] || continue
   # each machine of its game line that zt builds: msx1 (a cartridge, run by
   # run_rom), zx48 and zx128 (a snapshot, run by run_zx: the same scenarios,
   # without the sprites: lines, which are about the MSX VDP)

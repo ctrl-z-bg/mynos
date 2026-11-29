@@ -633,6 +633,23 @@ controls:
   joystick 1, on ZX also QAOP), `button fire` (space and A), `button
   fire2` (M and B).
 
+**Built** (2026-11-29, MSX1, MSX2, ZX): `controls:` with `stick NAME =`
+and `button NAME =` lines; the sources `cursors`, `joy N` (a stick),
+`joy N a`, `joy N b` (a button), `keys "UDLR"`, `key K` (the letters, the
+digits, `space`, `enter`, `up`, `down`, `left`, `right`), each with `on M`
+(`msx`, `msx1`, `msx2`, `zx`, `zx48`, `zx128`). `S.x`, `S.y` of each
+stick, `held`, `pressed`, `released` of each button. `move`, `fire`,
+`fire2` not declared keep their defaults (on the ZX: `move` the cursors
+and QAOP, `fire` space and 0, `fire2` M). On the ZX `joy 1` is the
+Kempston (ignored when the port reads 0xFF bits 5-7, no interface) and
+`joy 2` the Sinclair, the keys 6 7 8 9 0: they are also the cursors, so
+a second stick on `joy 2` needs `on msx` (tests/zeta/games/controls.zt).
+A source may feed two controls (`key space` for `fire` and `lock`). Not
+built: `pressed key f5`, the keys outside that list. The reading, once
+a frame, costs (from the instructions' times, not measured) about 55 T
+for each keyboard row or port read and 20 T for each bit tested, 40 when
+it is pressed.
+
 ## B5. Library objects
 
 ```

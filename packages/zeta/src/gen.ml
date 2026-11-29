@@ -219,6 +219,7 @@ let rec light e =
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
 let has_input = ref false
+let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
 
 (* in the interrupt's world no di/ei is put around the VRAM *)
 let in_irq = ref false
@@ -893,7 +894,7 @@ and command = function
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
     emit "halt";
-    if !has_input then (use "zt_input_poll"; di (); emit "call zt_input_poll"; ei ())
+    if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
     use "rt_dl_swap"; use "rt_dl_mux";
     di (); emit "call rt_dl_swap"; emit "call rt_dl_mux"; ei ()
@@ -1012,7 +1013,7 @@ let string_db s =
 
 let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
-  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input;
+  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
     let seen = Hashtbl.create 32 in
@@ -1071,6 +1072,12 @@ let build (g : game) =
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   List.iter (fun (p : proc) -> proc_text ~irq:(Hashtbl.mem irq_world p.pname) p) reachable;
   let hook = g.uses_ticks || g.vblank <> None in
+  (* the controls of a controls: block: the routine that reads them *)
+  if !custom_input then begin
+    let text, joy = Controls.asm ~zx:(zx ()) in
+    if joy then use "rt_joy_port";
+    Buffer.add_string buf text
+  end;
   let code = Buffer.contents buf in
   Buffer.clear buf;
   (* the runtime *)
@@ -1099,6 +1106,7 @@ let build (g : game) =
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
   if hook then add_zero "sys_frame" 2;
+  if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
       if not (Hashtbl.mem rt_ram n) then begin
