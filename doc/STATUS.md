@@ -2623,3 +2623,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   other packages keep their archives: a build of main gives them all new
   hashes (the library, the build's stamp), and publishing those would
   make every MyNOS download them again for nothing.
+- **2026-11-29** — Studio's agent tried in MyNOS with a language model
+  (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
+  --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
+  emulators write their "no window" line to a file of their own, not
+  into its output. mynos-3rsx.5 (phase 4, the tools) closed.

@@ -49,9 +49,12 @@ let build src m =
 
 (* the emulator's program (its native build if pkg optimize made one), as
    its command starts it: [program; /disk/bin/COMMAND; args] *)
-let spawn m args =
-  let env = Array.of_list (List.filter (fun kv -> not (String.starts_with ~prefix:"OCAMLLIB=" kv))
-                             (Array.to_list (Mynos.environment ())) @ [ "OCAMLLIB=/" ]) in
+let spawn ?out m args =
+  (* [out]: its output there, not in ours (a headless one says "no window") *)
+  let set = "OCAMLLIB=/" :: (match out with Some f -> [ "MYNOS_STDOUT=" ^ f ] | None -> []) in
+  let env = Array.of_list (List.filter (fun kv ->
+      not (List.exists (fun s -> String.starts_with ~prefix:(String.sub s 0 (String.index s '=' + 1)) kv) set))
+      (Array.to_list (Mynos.environment ())) @ set) in
   let script = "/disk/bin/" ^ m.command in
   let opt = "/disk/bin/" ^ m.program ^ ".opt" and byte = "/disk/bin/" ^ m.program ^ ".byte" in
   if Sys.file_exists opt then Mynos.spawn ~env opt (Array.of_list (opt :: script :: args))
@@ -129,9 +132,12 @@ let play m c (o : Gen.output) rom (s : Zt.scenario) =
   screen_lines c @ (if zx m then [] else [ Printf.sprintf "sprites: %d" (sprites c) ]) @ logs
 
 let with_headless m f =
-  let pid = spawn m [ "--headless" ] in
+  let out = Printf.sprintf "/tmp/zt-%s-%d.txt" m.target (Mynos.getpid ()) in
+  let pid = spawn ~out m [ "--headless" ] in
   let c = connect m pid in
-  Fun.protect ~finally:(fun () -> try Mynos.kill pid with Mynos.Error _ -> ()) (fun () -> f c)
+  Fun.protect ~finally:(fun () ->
+      (try Mynos.kill pid with Mynos.Error _ -> ());
+      try Sys.remove out with Sys_error _ -> ()) (fun () -> f c)
 
 let test src args =
   let text = In_channel.with_open_bin src In_channel.input_all in
