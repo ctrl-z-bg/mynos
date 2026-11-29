@@ -4,8 +4,8 @@
    side. A line's border takes the colour it has when the line starts. *)
 
 let width = 320 and height = 240
-let first_line = 40                     (* the first line shown *)
-let line_t = 224
+let first_line = 40                     (* the first line shown (a 48K's; a 128K's 39) *)
+let line_t = 224                        (* a 48K's; a 128K's 228 *)
 
 let palette = [|
   0x000000; 0x0000D7; 0xD70000; 0xD700D7; 0x00D700; 0x00D7D7; 0xD7D700; 0xD7D7D7;
@@ -14,14 +14,19 @@ let palette = [|
 type t = {
   pixels : int array;
   changed : bool array;
+  l_t : int;                            (* T-states a line *)
+  first : int;                          (* the first line shown *)
   mutable border : int;                 (* now *)
   mutable start_border : int;           (* at the frame's start *)
   mutable changes : (int * int) list;   (* (T-state, colour), latest first *)
+  mutable shown_start : int;            (* the last frame done: its border at the start *)
+  mutable shown_changes : (int * int) list;   (* and its changes *)
 }
 
-let create () =
+let create ?(m128 = false) () =
   { pixels = Array.make (width * height) 0; changed = Array.make height true;
-    border = 7; start_border = 7; changes = [] }
+    border = 7; start_border = 7; changes = []; shown_start = 7; shown_changes = [];
+    l_t = (if m128 then 228 else line_t); first = (if m128 then 39 else first_line) }
 
 let border t = t.border
 
@@ -45,23 +50,31 @@ let row_border t y colour =
   if y < 24 || y >= 216 then fill 0 width else begin fill 0 32; fill 288 width end;
   if !before then t.changed.(y) <- true
 
-let render t mem ~flash =
+(* a frame done: its border's changes are the ones the picture shows,
+   whenever it is asked for (a window asks after each frame; a test, or
+   emu/1's screenshot, once in a while: then the frames between are not
+   mixed) *)
+let frame_done t =
+  t.shown_start <- t.start_border;
+  t.shown_changes <- t.changes;
+  t.changes <- [];
+  t.start_border <- t.border
+
+let render ?(base = 0x4000) t mem ~flash =
   (* the border, line by line: the colour at each line's start *)
-  let changes = List.rev t.changes in
-  let rest = ref changes and colour = ref t.start_border in
+  let changes = List.rev t.shown_changes in
+  let rest = ref changes and colour = ref t.shown_start in
   for y = 0 to height - 1 do
-    let start = (first_line + y) * line_t in
+    let start = (t.first + y) * t.l_t in
     while (match !rest with (ts, _) :: _ -> ts <= start | [] -> false) do
       (match !rest with (_, c) :: r -> colour := c; rest := r | [] -> ())
     done;
     row_border t y !colour
   done;
-  t.changes <- [];
-  t.start_border <- t.border;
   (* the picture *)
   for y = 0 to 191 do
-    let row = 0x4000 lor ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in
-    let attrs = 0x5800 + (y lsr 3) * 32 in
+    let row = base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) in
+    let attrs = base + 0x1800 + (y lsr 3) * 32 in
     let base = (y + 24) * width + 32 in
     let any = ref false in
     for col = 0 to 31 do

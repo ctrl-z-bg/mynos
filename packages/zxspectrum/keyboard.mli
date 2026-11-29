@@ -20,6 +20,9 @@ val read : t -> int -> int
     [high] is 0 (a key down: its bit 0), the others 1. *)
 
 val names : string
+
+val name : key -> string
+(** A key's name as [parse] reads it ("CS", "SS", "ENTER", "Q", "5"). *)
 (** The names [parse] knows: "A".."Z" "0".."9" "ENTER" "SPACE" "CS" "SS". *)
 
 val parse : string -> (key list * int) list

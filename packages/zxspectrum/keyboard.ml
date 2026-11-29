@@ -20,6 +20,11 @@ let half_rows = [|
   [| Space; Symbol_shift; Letter 'M'; Letter 'N'; Letter 'B' |];
 |]
 
+(* a key's name, as parse reads it *)
+let name = function
+  | Caps_shift -> "CS" | Symbol_shift -> "SS" | Enter -> "ENTER" | Space -> "SPACE"
+  | Digit n -> string_of_int n | Letter c -> String.make 1 c
+
 let where key =
   let rec find r =
     if r = 8 then invalid_arg "Keyboard: no such key"

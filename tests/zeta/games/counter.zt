@@ -1,0 +1,33 @@
+# counter.zt: msxdsl's smoke 02: u16 arithmetic, number, a procedure.
+# frames: 400
+# expect screen: SCORE
+# expect log: sec 1 score 420
+# expect log: sec 4 score 1680
+
+game "Counter" for msx1, zx48
+
+var score: u16 = 0
+var count: u8 = 0
+var seconds: u16 = 0
+const LIMIT = 9999
+
+proc add_score(n: u8):
+    score += n
+    if score > LIMIT:
+        score = LIMIT
+
+main:
+    screen text
+    cls
+    text 2, 2, "SCORE"
+    text 2, 4, "SECONDS"
+    loop:
+        wait frame
+        add_score(7)
+        number 10, 2, score digits 5
+        count += 1
+        if count == 60:
+            count = 0
+            seconds += 1
+            number 10, 4, seconds
+            log "sec {} score {}", seconds, score

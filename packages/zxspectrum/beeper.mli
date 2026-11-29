@@ -3,7 +3,8 @@
 
 type t
 
-val create : unit -> t
+val create : ?clock:int -> unit -> t
+(** [clock]: the CPU's, T-states a second (a 48K's 3,500,000 by default). *)
 val set_on : t -> bool -> unit
 val on : t -> bool
 

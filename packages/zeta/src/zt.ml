@@ -1,0 +1,207 @@
+(* zt: Zeta's compiler from the command line (doc/SPEC.md, Part D).
+
+     zt build GAME.zt [-o OUT] [--target T] [--asm OUT.asm] [--sym OUT.sym] [--report]
+                                    a cartridge (msx1: GAME.rom) or a snapshot
+                                    (zx48: GAME.z80; zx128: a 128K's) for each machine of its
+                                    game line, or for T
+     zt run GAME.zt [--target T]    built, then played in its machine's
+                                    window (msx, zxspectrum, zx128; one
+                                    already open loads it)
+     zt test GAME.zt [--target T]   its scenarios (the # lines on top) run
+                                    on each machine of its game line, in a
+                                    headless emulator over emu/1
+     zt profile GAME.zt [--from F] [--frames N]
+                                    T-states a frame by routine
+
+   run, test and profile are MyNOS's (zt_emu.ml); zt_main.ml starts zt.
+   The runtime is found beside zt, in /disk/pkg/zeta/runtime, or where
+   ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
+
+let usage () =
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  exit 2
+
+(* a game compiled: its cartridge, symbols, report; the errors said and
+   exit 1 *)
+(* the machines a game is for (its game line), and those zt builds *)
+let targets_of src =
+  let text = try In_channel.with_open_bin src In_channel.input_all with Sys_error m -> Printf.eprintf "zt: %s\n" m; exit 1 in
+  match List.find_map (fun (d : Syntax.decl) -> match d.d with Syntax.Game (_, ts, _) -> Some ts | _ -> None)
+          (try Syntax.parse ~file:src text with Syntax.Error (f, l, m) -> Printf.eprintf "%s:%d: %s\n" f l m; exit 1) with
+  | Some ts -> ts
+  | None -> [ "msx1" ]
+
+(* a game compiled for a machine: its image, symbols, report; the errors
+   said and exit 1 *)
+let compile ?(target = "msx1") src =
+  try
+    Check.build_target := target; Gen.target := target;
+    let text = In_channel.with_open_bin src In_channel.input_all in
+    let decls = Syntax.parse ~file:src text in
+    let game = Check.check (Lib.expand ~target decls) in
+    Gen.build game
+  with
+  | Syntax.Error (f, l, m) -> Printf.eprintf "%s:%d: %s\n" f l m; exit 1
+  | Gen.Error m -> Printf.eprintf "%s: %s\n" src m; exit 1
+  | Sys_error m -> Printf.eprintf "zt: %s\n" m; exit 1
+
+(* a ZX Spectrum's snapshot (.z80, version 1, 48K, uncompressed): the
+   code at its origin, the registers as at power-on, PC at the boot *)
+let z80_snapshot (o : Gen.output) =
+  let mem = Bytes.make 0xC000 '\000' in
+  Bytes.blit_string o.Gen.rom 0 mem (o.Gen.origin - 0x4000) (String.length o.Gen.rom);
+  let h = Bytes.make 30 '\000' in
+  let w16 i v = Bytes.set h i (Char.chr (v land 0xFF)); Bytes.set h (i + 1) (Char.chr ((v lsr 8) land 0xFF)) in
+  w16 6 o.Gen.origin;              (* PC *)
+  w16 8 0x5C00;                    (* SP *)
+  Bytes.set h 10 '\x3F';           (* I *)
+  Bytes.set h 12 '\x00';           (* R's bit 7, border 0, not compressed *)
+  w16 23 0x5C3A;                   (* IY *)
+  Bytes.set h 29 '\x01';           (* IM 1, interrupts off *)
+  Bytes.to_string h ^ Bytes.to_string mem
+
+(* a 128K's (.z80, version 3, mode 4, pages stored whole): the 48 KB of
+   the 48K's in banks 5, 2 and 0, the others empty; port 0x7FFD 0x10 (bank
+   0 at 0xC000, the 48 BASIC's ROM, not locked); the AY silent *)
+let z80_snapshot_128 (o : Gen.output) =
+  let v1 = z80_snapshot o in
+  let h = Bytes.make 86 '\000' in
+  Bytes.blit_string v1 0 h 0 30;
+  let w16 i v = Bytes.set h i (Char.chr (v land 0xFF)); Bytes.set h (i + 1) (Char.chr ((v lsr 8) land 0xFF)) in
+  w16 6 0;                         (* version 2 and 3: PC below *)
+  w16 30 54;
+  w16 32 o.Gen.origin;
+  Bytes.set h 34 '\004';           (* a 128K *)
+  Bytes.set h 35 '\x10';
+  let ram = String.sub v1 30 0xC000 in
+  let page n data = "\xFF\xFF" ^ String.make 1 (Char.chr n) ^ data in
+  let bank b = match b with
+    | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000 | 0 -> String.sub ram 0x8000 0x4000
+    | _ -> String.make 0x4000 '\000' in
+  Bytes.to_string h ^ String.concat "" (List.init 8 (fun b -> page (b + 3) (bank b)))
+
+(* the file of a machine's image: a cartridge, or a snapshot *)
+let image_ext t = if String.length t >= 2 && String.sub t 0 2 = "zx" then ".z80" else ".rom"
+let image t (o : Gen.output) =
+  if t = "zx128" then z80_snapshot_128 o else if image_ext t = ".z80" then z80_snapshot o else o.Gen.rom
+
+(* a game's scenarios, from the comment lines on its top (tests/zeta's
+   harness): # frames: N, # keys: FRAME:KEYS …, # poke: FRAME:SYMBOL:BYTE,
+   # expect screen: … / log: … / sprites: N, # scenario: NAME starting
+   another *)
+type scenario = {
+  name : string;
+  frames : int;
+  keys : (int * string) list;
+  pokes : (int * string * int) list;
+  inputs : (int * string) list;      (* # input: the keys held from a frame *)
+  expects : string list;
+}
+
+let scenarios text =
+  let lines = String.split_on_char '\n' text in
+  let header = List.filter (fun l -> String.length l > 2 && String.sub l 0 2 = "# ") lines in
+  let after p l = if String.starts_with ~prefix:p l then Some (String.sub l (String.length p) (String.length l - String.length p)) else None in
+  let blank = { name = ""; frames = 200; keys = []; pokes = []; inputs = []; expects = [] } in
+  let rec go cur acc = function
+    | [] -> List.rev (cur :: acc)
+    | l :: rest ->
+      match after "# scenario: " l with
+      | Some n -> go { blank with name = String.trim n } (cur :: acc) rest
+      | None ->
+        let cur = match after "# frames: " l, after "# keys: " l, after "# poke: " l, after "# expect " l with
+          | Some n, _, _, _ -> { cur with frames = (try int_of_string (String.trim n) with _ -> cur.frames) }
+          | _, Some k, _, _ ->
+            { cur with keys = cur.keys @ List.filter_map (fun w ->
+                  match String.index_opt w ':' with
+                  | Some i -> (try Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1)) with _ -> None)
+                  | None -> None) (String.split_on_char ' ' (String.trim k)) }
+          | _, _, Some pk, _ ->
+            (match String.split_on_char ':' (String.trim pk) with
+             | [ f; sym; v ] -> (try { cur with pokes = cur.pokes @ [ int_of_string f, sym, int_of_string v ] } with _ -> cur)
+             | _ -> cur)
+          | _, _, _, Some e -> { cur with expects = cur.expects @ [ e ] }
+          | _ ->
+            match after "# input: " l with
+            | Some k ->
+              { cur with inputs = cur.inputs @ List.filter_map (fun w ->
+                    match String.index_opt w ':' with
+                    | Some i -> (try Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1)) with _ -> None)
+                    | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' (String.trim k))) }
+            | None -> cur in
+        go cur acc rest in
+  go blank [] header
+
+(* run, test, profile: given by zt_emu.ml in MyNOS *)
+let tools : (string -> string list -> unit) option ref = ref None
+
+(* zasm (zasm.mli) from the command line *)
+let asm args =
+  let raw = ref "" and sym = ref "" and files = ref [] in
+  let opt a key r =
+    let k = key ^ "=" in
+    if String.length a > String.length k && String.sub a 0 (String.length k) = k then
+      (r := String.sub a (String.length k) (String.length a - String.length k); true)
+    else false in
+  List.iter (fun a -> if not (opt a "--raw" raw || opt a "--sym" sym) then files := a :: !files) args;
+  match !files with
+  | [ f ] ->
+    let text = try In_channel.with_open_bin f In_channel.input_all
+      with Sys_error m -> prerr_endline ("zasm: " ^ m); exit 1 in
+    (match Zasm.assemble ~file:f text with
+     | o ->
+       List.iter print_endline o.Zasm.messages;
+       if !raw <> "" then Out_channel.with_open_bin !raw (fun oc -> output_string oc o.Zasm.bytes);
+       if !sym <> "" then Out_channel.with_open_bin !sym (fun oc -> output_string oc (Zasm.sym_file o.Zasm.symbols))
+     | exception Zasm.Error (file, line, m) -> Printf.eprintf "%s:%d: %s\n" file line m; exit 1)
+  | _ -> usage ()
+
+let main () =
+  (match Sys.getenv_opt "ZETA_RUNTIME" with Some d -> Gen.runtime_dir := d | None -> ());
+  (* in MyNOS a command is a script of one line: zeta.byte /disk/bin/zt ARGS *)
+  let args = match List.tl (Array.to_list Sys.argv) with
+    | s :: rest when String.contains s '/' && List.mem (Filename.basename s) [ "zt"; "zasm" ] ->
+      if Filename.basename s = "zasm" then "asm" :: rest else rest
+    | l -> l in
+  match args with
+  | "asm" :: rest -> asm rest
+  | ("run" | "test" | "profile" as c) :: rest ->
+    (match !tools with
+     | Some f -> f c rest
+     | None -> prerr_endline ("zt " ^ c ^ ": in MyNOS, with the msx package (its emulator over emu/1)"); exit 2)
+  | "build" :: rest ->
+    let out = ref "" and asm = ref "" and report = ref false and src = ref "" and sym = ref "" and tgt = ref "" in
+    let rec opts = function
+      | "-o" :: f :: r -> out := f; opts r
+      | "--asm" :: f :: r -> asm := f; opts r
+      | "--sym" :: f :: r -> sym := f; opts r
+      | "--target" :: t :: r -> tgt := t; opts r
+      | "--report" :: r -> report := true; opts r
+      | f :: r when f <> "" && f.[0] <> '-' && !src = "" -> src := f; opts r
+      | [] -> ()
+      | a :: _ -> prerr_endline ("zt: " ^ a ^ "?"); usage () in
+    opts rest;
+    if !src = "" then usage ();
+    (* --target or -o: one machine (the first the game names that zt
+       builds); else each of them, GAME.rom, GAME.z80 (a second machine of
+       the same extension: GAME-zx128.z80) *)
+    let named = targets_of !src in
+    let ours = List.filter (fun t -> List.mem t Check.buildable) named in
+    let targets =
+      if !tgt <> "" then [ !tgt ]
+      else if !out <> "" then (match ours with t :: _ -> [ t ] | [] -> [ List.hd named ])
+      else if ours = [] then [ List.hd named ] else ours in
+    let many = List.length targets > 1 in
+    List.iter (fun t ->
+        let o = compile ~target:t !src in
+        let suffix f = if many then Filename.remove_extension f ^ "-" ^ t ^ Filename.extension f else f in
+        let first_of_ext = List.find (fun u -> image_ext u = image_ext t) targets = t in
+        let out = if !out <> "" then !out
+          else Filename.remove_extension !src ^ (if first_of_ext then "" else "-" ^ t) ^ image_ext t in
+        (try
+           Out_channel.with_open_bin out (fun oc -> output_string oc (image t o));
+           if !asm <> "" then Out_channel.with_open_bin (suffix !asm) (fun oc -> output_string oc o.Gen.asm);
+           if !sym <> "" then Out_channel.with_open_bin (suffix !sym) (fun oc -> output_string oc (Zasm.sym_file o.Gen.symbols))
+         with Sys_error m -> Printf.eprintf "zt: %s\n" m; exit 1);
+        if !report then print_string o.Gen.report) targets
+  | _ -> usage ()

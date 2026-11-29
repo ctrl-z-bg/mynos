@@ -749,7 +749,7 @@ user.
 ## E.18 emu/1: the emulators
 
 **emu/1** (`packages/retro/emu_proto.mli`) is served by each emulator a
-package brings, under `<machine><pid>`: `zxspectrum` as `zx<pid>`,
+package brings, under `<machine><pid>`: `zxspectrum` as `zx<pid>` (`zx128`: `zx128<pid>`),
 `camlboy` as `camlboy<pid>`, `msx` as `msx<pid>` (`msx2`: `msx2<pid>`). They are programs a user starts, not
 services `init` keeps, and their names change with their pids:
 `Emu_proto.find "zx"` lists those running. Twenty requests: `info`,

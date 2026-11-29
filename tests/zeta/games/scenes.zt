@@ -1,0 +1,34 @@
+# scenes.zt: screens and scenes (SPEC §A8, §C4): a title waiting for fire,
+# a play scene, a GAME OVER screen over it, back to the title; new game
+# puts the per-game values back.
+# frames: 600
+# keys: 250:SPACE 430:SPACE
+# expect log: play 1 round 1
+# expect log: play 2 round 1
+# expect screen: SCENES
+
+game "Scenes" for msx1
+
+var round: u8 = 0 per game
+var plays: u8 = 0
+
+screen Title:
+    text center 8, "SCENES"
+    blink center 16, "PRESS SPACE" every 20
+    on fire: new game; go Play
+
+scene Play:
+    var t: u8
+    enter:
+        plays += 1
+        round += 1
+        t = 0
+        text 1, 1, "PLAYING"
+        log "play {} round {}", plays, round
+    update:
+        t += 1
+        if t == 50: go Over
+
+screen Over keep:
+    text center 12, "GAME OVER"
+    after 30: go Title

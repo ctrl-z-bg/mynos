@@ -1,12 +1,14 @@
 (** A ZX Spectrum 48K (doc/decisions/retro-emulators.md, section 4): 16 KB
     of ROM, 48 KB of RAM, the ULA's screen and border, the keyboard, the
     beeper. Frames of 69,888 T-states, the interrupt at their start; no
-    memory contention. *)
+    memory contention. Or a 128K: its two ROMs, eight banks of RAM paged
+    through port 0x7FFD (and its second screen, bank 7), the AY on 0xFFFD
+    and 0xBFFD, frames of 70,908 T-states. *)
 
 type t
 
 val create : rom:string -> t
-(** [rom]: its 16 KB. *)
+(** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1). *)
 
 val reset : t -> unit
 val z80 : t -> Z80.t
@@ -37,6 +39,14 @@ val set_watch : t -> (int -> bool -> bool) option -> unit
 
 val frame : t -> int
 (** Frames done since the start. *)
+
+val cycles : t -> int
+(** The T-states run since the start (frames times 69888, plus the
+    frame's). *)
+
+val debug_output : t -> string
+(** What a program wrote on port 0x2F (not the Spectrum's: a debug port
+    for tests, as an MSX's debugdevice) since the last call. *)
 
 (** {2 Keys} *)
 

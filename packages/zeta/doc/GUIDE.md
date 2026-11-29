@@ -1,0 +1,110 @@
+# Zeta: a short guide (for an agent, or a programmer in a hurry)
+
+Zeta is a language for Z80 games: one source, built for the MSX1 and the
+ZX Spectrum 48K and 128K (MSX2 to come). This page is what to know before
+writing or changing a game; the rest is in this folder:
+
+- `SPEC.md`: the language as designed (v0.3). **Not all of it is built**:
+  Part A mostly is; of Parts B and C, what The Rooms and Castle use.
+- `LIBRARY.md`: the objects, controllers and vocabulary. Its last section,
+  "What the compiler does today", is the list of what is built.
+- `../examples/*.zt`: games that build and pass their tests. When the SPEC
+  and an example disagree, the example is right. `rooms.zt` (a world of
+  rooms, a platformer hero, bats, a HUD, songs; for msx1, zx48, zx128) and
+  `castle.zt` (PNG art, a Tiled map) are whole games; `hello.zt`,
+  `counter.zt`, `pool.zt`, `scenes.zt`, `scripts.zt`, `tables.zt` show one
+  thing each.
+
+Read the SPEC's section for what you are about to write (the headings:
+A3 types, A6 statements, A7 actors, A8 scenes, A10 machines, B1 screen,
+B2 sprites, B3 sound, C3 HUD...) rather than guessing: the syntax is
+Python-like but it is not Python.
+
+## A game
+
+One file today (SPEC A1's game as a folder, and `use`, are not built);
+its assets (`txt`, `png`, `tmx`, `csv`) are beside it.
+
+```
+game "Balls" for msx1, zx48         # the machines, the first is the default
+
+sprite ball color light_yellow:     # ASCII art; . is transparent
+    .XXXX.
+    XXXXXX
+    .XXXX.
+
+actor Ball max 16:                  # a pool of 16 (without max: one, a singleton)
+    y: ufix                         # x, y are an actor's own; types: u8 i8 u16 i16 bool fix ufix
+    vy: fix                         # fix: 8.8 fixed point (1.5, -0.125)
+    update:
+        vy += 0.125
+        y += vy
+        if y > 180: vy = -3.5
+        draw ball
+
+main:
+    screen tiles
+    loop:
+        wait frame
+        flush sprites
+        spawn Ball(x = rand(), y = rand(128))
+        update all Ball
+```
+
+- Blocks by indentation, after `:`; `#` comments; `;` joins statements.
+- `const` (evaluated at build time, with `fn`, lists, `round`, `sin`...),
+  `var` (RAM; `per game`: reset by `new game`), `proc NAME(a: u8) -> u8:`.
+- Statements: `= += -=...`, `if/elif/else`, `while`, `loop`, `repeat N`,
+  `for i in a..b`, `for e in Pool`, `break`, `continue`, `return`,
+  `wait frame`, `asm:`.
+- Instead of `main:`, scenes: `screen Title:` (text, `on fire: go Play`),
+  `scene Play music tune:` (`enter:`, `update:`), `screen Over keep:`
+  (`after 150: go Title`). The first one declared runs first.
+- The vocabulary (`world ... = rooms "f.txt"`, `actor Hero platformer ...`,
+  `rules:`, `hud top:`, `moves wave ...`, `harms Hero`, `sfx`, `song = mml`)
+  does most of the work: see `rooms.zt`, then LIBRARY.
+
+## Machines
+
+`when zx: ...`, `when zx48: ... else: ...`, `if zx:` in code; the names
+are `msx1`, `msx`, `zx48`, `zx128`, `zx`. What differs:
+
+| | MSX1 | ZX 48K | ZX 128K |
+|---|---|---|---|
+| Image | `GAME.rom` (cartridge) | `GAME.z80` | `GAME-zx128.z80` (or `.z80` if first) |
+| Frame | 60 Hz, 59,736 T | 50 Hz, 69,888 T | 50 Hz, 70,908 T |
+| Sprites | hardware, 4 on a line | software; `when zx: sprites clash` colours their cells | same |
+| Music, `tone` sfx | AY | none: `music none on zx48`, sfx as `beep [...] ms n` | AY |
+| Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same; with a world, code below 0xC000 |
+
+A song or an AY `sfx` on zx48 without its zx48 form is a build error that
+says so. Time constants of the vocabulary are rescaled to 50 Hz; numbers
+in code written by hand are not (use `hz`).
+
+## Build, test, look
+
+- `zt build GAME.zt [--target T]`: the images; errors as `FILE:LINE: message`.
+  `--report`: the code's and RAM's sizes, procedure by procedure.
+- `zt test GAME.zt [--target T]`: the scenarios in the comment lines at the
+  top of the file, on each machine of the game line (headless):
+
+```
+# frames: 900                   frames to run (default 200)
+# keys: 250:SPACE 300:RIGHT:500 typed at a frame (KEY:N: held N frames)
+# input: 100:RIGHT+SPACE 160:   held from a frame on (empty: released)
+# poke: 120:g_lives:1           a byte into a symbol at a frame (g_NAME: a var)
+# expect screen: GAME OVER      text that must be on the screen at the end
+# expect log: score 420         a line `log "score {}", score` printed
+# scenario: second              another scenario starts here
+```
+
+  Key names: the letters and digits, SPACE, ENTER, UP, DOWN, LEFT, RIGHT
+  (on the Spectrum the cursor keys 7 6 5 8). `log "x {} y {}", x, y` in
+  the game is the way to see values: `zt test` shows the log (and the
+  screen's text) of a failing scenario.
+- `zt profile GAME.zt [--target T] [--from F] [--frames N]`: T-states a
+  frame by routine: if it is over the frame (above), the game slows down.
+- `zt run GAME.zt [--target T]`: played in a window, for the user.
+
+Change a little, build, test. A scenario that shows the change (an
+`expect log:` line) is the proof that it works on every machine.

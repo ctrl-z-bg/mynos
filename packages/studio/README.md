@@ -40,6 +40,16 @@ its window: here `counter.ml`, a window with a button.
 
 ![Run: counter.ml's window over Studio, clicked three times](images/run.png)
 
+**Games in Zeta** (`.zt`, with the zeta package): coloured as Zeta, and
+the bar changes for them. **for msx1** is the machine Studio builds and
+runs the game for: a click goes to the next one its game line names
+(`game "The Rooms" for msx1, zx48, zx128`). **Build** makes its image with
+`zt build` (`game.rom`, `game.z80`, `game-zx128.z80`, as zt names them;
+its errors on their lines), **Run** builds it and plays it with `zt run`:
+that machine's emulator, if one is open, loads it, otherwise one opens.
+**Test** (in place of Watch) runs `zt test`: the game's scenarios on each
+of its machines, ok or FAIL, in Output.
+
 **Watch** runs it under the event recorder. When it ends (or Stop),
 **Watch** shows whom it talked to: its calls by service, how many and
 how long, what those services asked of others meanwhile, the slowest
@@ -83,7 +93,10 @@ read, replace, open, save, build, errors, goto, find. Its agent pane is
 MyNOS's agent given that service: those requests are its tools. Ask it
 to fix the error at the cursor, or to add a function: it reads the file,
 proposes lines to replace (shown as lines removed and added, waiting for
-Allow), builds, reads the errors. A Terminal, a script or the Services
+Allow), builds, reads the errors. With a Zeta game shown, it is told so, and where the language is
+written: `GUIDE.md` of the zeta package first, then its SPEC and LIBRARY,
+its examples; the zeta package's tool (`tool.json`) lets it test and
+profile the game. A Terminal, a script or the Services
 window can use `ide/1` too. The agent needs a language model
 (`/disk/llm.env`).
 

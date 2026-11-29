@@ -1,0 +1,51 @@
+# tables.zt: msxdsl's smoke 05: ROM tables made at build time, loops,
+# multiplication, division (rounded down, SPEC §A3), min and max.
+# expect log: acc 0
+# expect log: sine64 100 sine192 -100
+# expect log: prod 50000
+# expect log: u8mul 143
+# expect log: sqsum 1240
+# expect log: hist4 10 hist0 2
+# expect log: q 142 r 6
+# expect log: div8 22 mod8 2
+# expect log: minmax 63
+# expect log: floor -4 1
+
+game "Tables" for msx1
+
+const SINE: rom i8[] = [int(100 * sin(i * PI / 128)) for i in 0..256]
+const SQUARES: rom u16[] = [i * i for i in 0..16]
+
+var acc: i16 = 0
+var prod: u16 = 0
+var hist: u8[8]
+var sq_sum: u16 = 0
+
+proc mul(a: u8, b: u8) -> u16:
+    return u16(a) * b
+
+main:
+    for i in 0..256:
+        acc += SINE[i]
+    log "acc {}", acc
+    let k: u8 = 192
+    log "sine64 {} sine192 {}", SINE[64], SINE[k]
+    prod = mul(200, 250)
+    log "prod {}", prod
+    let small: u8 = 13
+    log "u8mul {}", small * 11
+    for i in 0..16:
+        sq_sum += SQUARES[i]
+    log "sqsum {}", sq_sum
+    for i in 10..0 step -2:
+        hist[i // 2 - 1] = i
+    log "hist4 {} hist0 {}", hist[4], hist[0]
+    let d: u16 = 1000
+    log "q {} r {}", d // 7, d % 7
+    let n: u8 = 200
+    log "div8 {} mod8 {}", n // 9, n % 9
+    log "minmax {}", min(n, 50) + max(small, 3)
+    let neg: i8 = -7
+    log "floor {} {}", neg // 2, neg % 2
+    loop:
+        wait frame

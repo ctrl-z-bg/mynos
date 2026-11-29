@@ -61,7 +61,41 @@ type t = {
   mutable line_at : int;                (* the T-state it begins at *)
   mutable frame : int;
   mutable watch_hit : int;
+  mutable dbg_mode : int;               (* openMSX's debugdevice: port 0x2E *)
+  dbg_out : Buffer.t;                   (* what it printed, not yet taken *)
+  (* the VRAM's timing checked (set_vram_check): the M1 cycles counted
+     (an MSX waits a T-state on each), the start of the instruction now
+     run, the last VRAM access, the ones too close *)
+  mutable vcheck : bool;
+  mutable m1 : int;
+  mutable instr_at : int;
+  mutable instr_pc : int;
+  mutable last_vram : int;
+  mutable too_fast : (int * int) list;  (* PC, frame; the latest first *)
 }
+
+(* openMSX's debugdevice (port 0x2E the mode, 0x2F the data): ASCII mode
+   (bits 0-1 = 3) prints the byte as a character; the single- and
+   multi-byte modes (1, 2) print it in hex, a line each in mode 1 *)
+let debug_byte t v =
+  match t.dbg_mode land 3 with
+  | 3 -> Buffer.add_char t.dbg_out (Char.chr (v land 0xFF))
+  | 1 -> Buffer.add_string t.dbg_out (Printf.sprintf "0x%02X\n" (v land 0xFF))
+  | 2 -> Buffer.add_string t.dbg_out (Printf.sprintf "0x%02X " (v land 0xFF))
+  | _ -> ()
+
+(* a VRAM access (port 0x98) during the active display, too soon after the
+   last one: on a real MSX the VDP drops it. msxdsl's rule (openMSX's
+   too_fast_vram_access): 29 T between accesses on the TMS9918, 18 on the
+   V9938, the M1 wait states counted, from the instructions' starts *)
+let vram_access t =
+  let now = t.instr_at in
+  let line = t.ft / 228 in
+  let shown = if t.msx2 && Vdp.register t.vdp 9 land 0x80 <> 0 then 212 else 192 in
+  let active = line < shown && Vdp.register t.vdp 1 land 0x40 <> 0 in
+  if active && now - t.last_vram < (if t.msx2 then 18 else 29) then
+    t.too_fast <- (t.instr_pc, t.frame) :: t.too_fast;
+  t.last_vram <- now
 
 let segments = 32                       (* the MSX2's 512 KB, 16 KB a segment *)
 
@@ -129,7 +163,7 @@ let make_bus t =
     | _ -> if a = 0xFFFF && at_ffff t then begin t.sslot <- v; remap t end in
   let input port =
     match port land 0xFF with
-    | 0x98 -> Vdp.read_data t.vdp
+    | 0x98 -> if t.vcheck then vram_access t; Vdp.read_data t.vdp
     | 0x99 -> Vdp.read_status t.vdp
     | 0xA2 -> Ay8910.read t.psg
     | 0xA8 -> t.pslot
@@ -142,12 +176,14 @@ let make_bus t =
     | _ -> 0xFF in
   let output port v =
     match port land 0xFF with
-    | 0x98 -> Vdp.write_data t.vdp v
+    | 0x98 -> if t.vcheck then vram_access t; Vdp.write_data t.vdp v
     | 0x99 -> Vdp.write_ctrl t.vdp v
     | 0x9A -> Vdp.write_palette t.vdp v
     | 0x9B -> Vdp.write_indirect t.vdp v
     | 0xA0 -> Ay8910.select t.psg v
     | 0xA1 -> Ay8910.write t.psg ~tstate:t.ft v
+    | 0x2E -> t.dbg_mode <- v
+    | 0x2F -> debug_byte t v
     | 0xA8 -> t.pslot <- v; remap t
     | 0xAA -> t.port_c <- v
     | 0xAB ->
@@ -159,7 +195,8 @@ let make_bus t =
     | 0xB5 when t.msx2 -> Rtc.write t.rtc v
     | p when t.msx2 && p >= 0xFC -> t.mapper.(p - 0xFC) <- v land (segments - 1); remap t
     | _ -> () in
-  Z80.{ fetch = rd; read = rd; write = wr; input; output }
+  let fetch a = if t.vcheck then t.m1 <- t.m1 + 1; rd a in
+  Z80.{ fetch; read = rd; write = wr; input; output }
 
 let dummy_bus = Z80.{ fetch = (fun _ -> 0xFF); read = (fun _ -> 0xFF); write = (fun _ _ -> ());
                       input = (fun _ -> 0xFF); output = (fun _ _ -> ()) }
@@ -190,7 +227,8 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
             vdp = Vdp.create ~v9938:msx2 (); psg; scc = Scc.create (); scc_block = Bytes.make 0x2000 '\xFF'; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
             direct = dummy_bus; kb = Msx_keys.create (); kq = Msx_keys.create ();
             keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; line = 0; line_at = 0;
-            frame = 0; watch_hit = -1 } in
+            frame = 0; watch_hit = -1; dbg_mode = 0; dbg_out = Buffer.create 256;
+            vcheck = false; m1 = 0; instr_at = 0; instr_pc = 0; last_vram = 0; too_fast = [] } in
   t.direct <- make_bus t;
   Z80.set_bus t.z t.direct;
   Vdp.set_clock t.vdp (fun () -> if t.line = 0 then 0 else t.ft - (t.line - 1) * line_t);
@@ -219,6 +257,17 @@ let msx2 t = t.msx2
 let set_draw t b = Vdp.set_draw t.vdp b
 let z80 t = t.z
 let frame t = t.frame
+let cycles t = t.frame * frame_t + t.ft
+
+let psg_registers t = Array.copy (Ay8910.registers t.psg)
+
+let set_vram_check t on = t.vcheck <- on; t.too_fast <- []
+let vram_too_fast t = List.rev t.too_fast
+
+let debug_output t =
+  let s = Buffer.contents t.dbg_out in
+  Buffer.clear t.dbg_out;
+  s
 let cartridge t = t.cart_name
 
 (* ---- keys: emu/1's, a group at a time, by frames (as the Spectrum's) ---- *)
@@ -272,6 +321,10 @@ let end_frame t =
    breakpoint on 0x0038 sees it *)
 let one t =
   let z = t.z in
+  if t.vcheck then begin
+    t.instr_at <- t.frame * frame_t + t.ft + t.m1;
+    t.instr_pc <- Z80.get z Z80.PC
+  end;
   let n = if Vdp.irq t.vdp then Z80.interrupt z 0xFF else 0 in
   t.ft <- t.ft + (if n > 0 then n else Z80.step z);
   if t.ft >= t.line_at then lines t

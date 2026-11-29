@@ -46,6 +46,26 @@ val set_watch : t -> (int -> bool -> bool) option -> unit
 
 val frame : t -> int
 
+val cycles : t -> int
+(** The T-states run since the machine started (frames times 59736, plus
+    the frame's): a frame's cost is the difference at two points. *)
+
+val set_vram_check : t -> bool -> unit
+(** Check the VRAM's timing from now on (off at first): an access through
+    port 0x98 during the active display, sooner than 29 T-states after
+    the last one on the TMS9918 (18 on the V9938), the MSX's M1 wait
+    states counted, is one a real VDP drops (msxdsl's rule, openMSX's
+    too_fast_vram_access). *)
+
+val vram_too_fast : t -> (int * int) list
+(** The accesses too soon since the check began: the instruction's PC, the
+    frame. *)
+
+val debug_output : t -> string
+(** What the program printed on openMSX's debugdevice (port 0x2E its mode,
+    0x2F its data: 0x63, ASCII, as msxdsl and Zeta's runtime use it) since
+    the last call. *)
+
 (** {2 Keys} *)
 
 val press : t -> Msx_keys.key -> bool -> unit
@@ -73,6 +93,10 @@ val screen_text : t -> string
 (** The text modes' screen (40, 80 or 32 columns, 24 lines), the names'
     table's characters; [Failure] in the other modes, where there are no
     characters to read. *)
+
+val psg_registers : t -> int array
+(** The PSG's 16 registers as the program last wrote them (a copy): the
+    tests compare what two programs play, frame by frame. *)
 
 val set_audio : t -> bool -> unit
 val audio_samples : t -> string

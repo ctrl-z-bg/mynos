@@ -1,9 +1,11 @@
 (* zxspectrum: a ZX Spectrum 48K in a window, and the service zx<pid>
+   (zx128: a 128K, the service zx128<pid>)
    (emu/1) that lets anyone else look at it and drive it
    (doc/decisions/retro-emulators.md); the window, the service and the
    command line are Emu_frontend's.
 
      zxspectrum [FILE|GAME]               a window; FILE a .tap, .sna or .z80
+     zx128 [FILE|GAME]                    the same, a 128K (its ROMs, banks, AY)
      zxspectrum --headless [FILE|GAME]    no window: the machine and its service
      zxspectrum --bench N [--no-service] [FILE|GAME]
                                           N frames as fast as it can, the screen
@@ -17,9 +19,9 @@
    CAPS SHIFT and 5-8. Page Up pauses, Page Down turns the sound on and
    off, Escape quits (P and M are the Spectrum's). *)
 
-let rom_path () =
-  let beside = Filename.concat (Filename.dirname Sys.argv.(0)) "48.rom" in
-  if Sys.file_exists beside then beside else "/disk/pkg/zxspectrum/48.rom"
+let rom_path name =
+  let beside = Filename.concat (Filename.dirname Sys.argv.(0)) name in
+  if Sys.file_exists beside then beside else "/disk/pkg/zxspectrum/" ^ name
 
 let read_file f =
   let ic = open_in_bin f in
@@ -54,13 +56,13 @@ let keys_of s =
         | None -> None)
   | _ -> None
 
-module Machine = struct
+module Machine (P : sig val m128 : bool end) = struct
   type t = Spectrum.t
   type key = Keyboard.key
 
   let program = "zxspectrum"
-  let service = "zx"
-  let title = "ZX Spectrum"
+  let service = if P.m128 then "zx128" else "zx"
+  let title = if P.m128 then "ZX Spectrum 128K" else "ZX Spectrum"
   let hz = 50.
   let width = Ula.width
   let height = Ula.height
@@ -68,13 +70,16 @@ module Machine = struct
   let game_exts = [ ".tap"; ".z80"; ".sna" ]
 
   let create () =
-    let rom = rom_path () in
-    if not (Sys.file_exists rom) then
-      failwith "no ROM: 48.rom is not in /disk/pkg/zxspectrum (pkg install zxspectrum)";
-    Spectrum.create ~rom:(read_file rom)
+    let names = if P.m128 then [ "128-0.rom"; "128-1.rom" ] else [ "48.rom" ] in
+    let roms = List.map (fun n ->
+        let f = rom_path n in
+        if not (Sys.file_exists f) then
+          failwith ("no ROM: " ^ n ^ " is not in /disk/pkg/zxspectrum (pkg install zxspectrum)");
+        read_file f) names in
+    Spectrum.create ~rom:(String.concat "" roms)
 
-  let machine _ = "ZX Spectrum 48K"
-  let rom_name _ = "Sinclair 48K BASIC (Amstrad)"
+  let machine _ = if P.m128 then "ZX Spectrum 128K" else "ZX Spectrum 48K"
+  let rom_name _ = if P.m128 then "Sinclair 128K (Amstrad)" else "Sinclair 48K BASIC (Amstrad)"
   let z80 = Spectrum.z80
   let frame = Spectrum.frame
   let conv = function
@@ -96,6 +101,10 @@ module Machine = struct
   let set_draw _ _ = ()                       (* the ULA draws when asked *)
   let changed = Spectrum.changed
   let screen_text = Spectrum.screen_text
+  let cycles = Spectrum.cycles
+  let debug_output = Spectrum.debug_output
+  let key_name = Keyboard.name
+  let keys_named s = if s = "" then [] else List.concat_map fst (Keyboard.parse s)
   let set_audio = Spectrum.set_audio
   let audio_samples = Spectrum.audio_samples
   let load = Spectrum.load
@@ -104,6 +113,15 @@ module Machine = struct
   let reset_keeps_loaded = false              (* the tape is gone *)
 end
 
-module F = Emu_frontend.Make (Machine)
+module F48 = Emu_frontend.Make (Machine (struct let m128 = false end))
+module F128 = Emu_frontend.Make (Machine (struct let m128 = true end))
 
-let () = F.main ()
+(* zxspectrum and zx128 are scripts of one line that run this program
+   (pkg's COMMANDS): their path comes first *)
+let () =
+  match List.tl (Array.to_list Sys.argv) with
+  | script :: rest when String.contains script '/' && Filename.basename script = "zx128" -> F128.main ~args:rest ()
+  | script :: rest when String.contains script '/' && Filename.basename script = "zxspectrum" ->
+    (match rest with "--128" :: r -> F128.main ~args:r () | _ -> F48.main ~args:rest ())
+  | "--128" :: rest -> F128.main ~args:rest ()
+  | args -> F48.main ~args ()

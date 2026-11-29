@@ -1,13 +1,23 @@
 # zxspectrum
 
-A ZX Spectrum 48K, in a window: MyNOS's own emulator, written in OCaml
-(MIT), with the Spectrum's ROM (Amstrad's permission: ROM-LICENSE).
+A ZX Spectrum 48K or 128K, in a window: MyNOS's own emulator, written in
+OCaml (MIT), with the Spectrum's ROMs (Amstrad's permission:
+ROM-LICENSE).
 
 ```
 mynos:/$ pkg install zxspectrum
 mynos:/$ zxspectrum glazx             a game that comes with it
 mynos:/$ zxspectrum /disk/roms/zx/game.tap
+mynos:/$ zx128 /disk/roms/zx/game.z80 a 128K
 ```
+
+**The 128K** (`zx128`, or `zxspectrum --128`): its two ROMs (the menu,
+128 BASIC, 48 BASIC), its eight banks of RAM paged at 0xC000 and its
+second screen (port 0x7FFD), the AY sound chip (ports 0xFFFD and 0xBFFD,
+mixed with the beeper), frames of 70,908 T-states. Its service is
+`zx128<pid>`. A tape loads through the menu's Tape Loader; snapshots of a
+128K (`.z80`) and of a 48K load. No contention, as on the 48K; the +2 and
++3 are not emulated.
 
 **Games that come with it** (in `/disk/pkg/zxspectrum/games`, named
 without their extension): `glazx`, GLAZX (Eugeny Novikov, 2019, MIT), an
@@ -18,7 +28,7 @@ them.
 **Other games and ROMs.** Nothing proprietary is needed: the Spectrum's
 ROM comes with the package (Amstrad allows it to be given with an
 emulator: `ROM-LICENSE`). Tapes (`.tap`) and snapshots (`.z80`, `.sna`,
-of a 48K) of your own: copy them to `/disk/roms/zx/` (not into
+of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `/disk/roms/zx/` (not into
 `/disk/pkg/zxspectrum`, which `pkg` empties when it updates the
 package) and give the path. Many free ones are on
 https://spectrumcomputing.co.uk; `.tzx` tapes are not read.
