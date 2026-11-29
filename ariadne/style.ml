@@ -1694,6 +1694,13 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
          before n.Dom.prev;
          up n) roots
    | _ -> ());
+  match prev with
+  | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
+    (* changes no rule reads (a script's data- attribute...): the styles
+       as they were, without a walk of the tree *)
+    last_counts := (Hashtbl.length ps.table, 0);
+    ps
+  | _ ->
   let same_style (a : t) (b : t) = try a = b with _ -> false in
   let dirty_depth = ref 0 and marks = ref [] and kept_n = ref 0 and computed_n = ref 0 in
   let root_style = initial () in
