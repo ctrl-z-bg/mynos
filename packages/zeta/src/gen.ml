@@ -244,6 +244,10 @@ and gen16 e =
    stack first, then the constants and variables (they touch A, or HL) *)
 and rt_call r args =
   use r;
+  (* self kept in C (or loop counters in B, D, E): saved around the
+     routine, so the method keeps its registers *)
+  let keep = List.sort_uniq Stdlib.compare ((if !self_in_c <> None then [ "bc" ] else []) @ !protect) in
+  List.iter (fun x -> emit "push %s" x) keep;
   let trivial (_, a) = match a.k with K _ | V _ -> true | _ -> false in
   let hard, easy = List.partition (fun x -> not (trivial x)) args in
   let to_reg (reg, a) =
@@ -269,7 +273,11 @@ and rt_call r args =
         if hard_a then emit "push af";
         gen8 a; emit "ld %s,a" reg;
         if hard_a then emit "pop af") easy;
-  emit "call %s" r
+  if keep = [] then emit "call %s" r
+  else begin
+    emit "call %s ;@safe" r;
+    List.iter (fun x -> emit "pop %s ;@safe" x) (List.rev keep)
+  end
 
 and neg16 () = emit "xor a"; emit "sub l"; emit "ld l,a"; emit "sbc a,a"; emit "sub h"; emit "ld h,a"
 
@@ -845,17 +853,8 @@ and command = function
 type output = { rom : string; asm : string; symbols : (string * int) list; report : string }
 
 (* an instruction that writes C (a call may) *)
-let writes_c line =
-  let t = String.trim line in
-  let w = match String.index_opt t ' ' with Some i -> String.sub t 0 i | None -> t in
-  let ops = match String.index_opt t ' ' with Some i -> String.trim (String.sub t i (String.length t - i)) | None -> "" in
-  let first = match String.index_opt ops ',' with Some i -> String.sub ops 0 i | None -> ops in
-  List.mem w [ "call"; "rst"; "exx"; "ldir"; "lddr"; "cpir"; "cpdr"; "inir"; "indr"; "otir"; "otdr";
-               "ldi"; "ldd"; "cpi"; "cpd"; "ini"; "ind"; "outi"; "outd" ]
-  || ((first = "c" || first = "bc") && List.mem w [ "ld"; "inc"; "dec"; "pop"; "in"; "rl"; "rr"; "rlc"; "rrc";
-                                                    "sla"; "sra"; "sll"; "srl"; "res"; "set"; "add"; "adc"; "sbc" ])
-  || (w = "ex" && ops = "(sp),hl" && false)
-  || w = "@@asm"
+(* what writes C (self kept there): writes_reg's rule, and an asm block *)
+let writes_c line = writes_reg "c" line || String.trim line = "@@asm"
 
 let proc_text ~irq (p : proc) =
   in_irq := irq;

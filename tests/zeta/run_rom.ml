@@ -18,8 +18,28 @@ let () =
         | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))
         | None -> None) (String.split_on_char ' ' k)
     | None -> [] in
+  (* POKES="400:g_zt_next:4 …" with SYM=GAME.sym: a byte written into the
+     memory at that frame (a test's shortcut to a state) *)
+  let syms = match Sys.getenv_opt "SYM" with
+    | Some f when f <> "" && Sys.file_exists f ->
+      In_channel.with_open_bin f In_channel.input_lines |> List.filter_map (fun l ->
+          match String.index_opt l ':' with
+          | Some i -> (try Some (String.sub l 0 i, int_of_string (String.trim (List.nth (String.split_on_char ' ' (String.trim (String.sub l (i + 1) (String.length l - i - 1)))) 1)))
+                       with _ -> None)
+          | None -> None)
+    | _ -> [] in
+  let pokes = match Sys.getenv_opt "POKES" with
+    | Some p -> List.filter_map (fun w ->
+        match String.split_on_char ':' w with
+        | [ f; a; v ] ->
+          let addr = match int_of_string_opt a with Some n -> n | None ->
+            (match List.assoc_opt a syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ a)) in
+          Some (int_of_string f, addr, int_of_string v)
+        | _ -> None) (String.split_on_char ' ' p)
+    | None -> [] in
   for f = 1 to frames do
     List.iter (fun (at, k) -> if at = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
+    List.iter (fun (at, a, v) -> if at = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     ignore (Msx.run_fast m);
     (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
     if Sys.getenv_opt "PSG" <> None then begin

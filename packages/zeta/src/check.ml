@@ -430,7 +430,8 @@ let actors : (string * actor_info) list ref = ref []
 
 (* the scenes, in their order: their number is 1 + the index *)
 type scene_info = { sc_name : string; sc_index : int; sc_screen : bool; sc_decl : Syntax.scene;
-                    mutable sc_enter : proc option; mutable sc_update : proc option }
+                    mutable sc_enter : proc option; mutable sc_update : proc option;
+                    sc_vars : (sym * Syntax.expr option) list }   (* its own variables: set as it begins *)
 let scenes : scene_info list ref = ref []
 let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; init = None; rom = [] }
 let zt_scene = hidden "zt_scene" U8
@@ -622,9 +623,10 @@ let rec is_const_expr (e : Syntax.expr) (sc : scope) =
 let elem_ty s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
 
 let self_ex sc line =
-  match List.assoc_opt "self" sc.vars with
-  | Some s -> mk (V s) U8
-  | None -> err line "self: only in an actor's method"
+  match sc.actor, List.assoc_opt "self" sc.vars with
+  | Some a, Some _ when a.single -> mk (K 0) U8      (* a singleton's slot: its fields at fixed addresses *)
+  | _, Some s -> mk (V s) U8
+  | _, None -> err line "self: only in an actor's method"
 
 let actor_named n = List.assoc_opt n !actors
 let singleton_named n =
@@ -1700,7 +1702,16 @@ let world_rom (w : world_info) =
   Buffer.add_string b "zw_tile_col:\n"; db w.w_tiles.ts_col;
   Buffer.add_string b "zw_rooms_addr:\n";
   List.iteri (fun i _ -> Printf.bprintf b "    dw zw_room_%d\n" i) w.w_rooms;
-  List.iteri (fun i cells -> Printf.bprintf b "zw_room_%d:\n" i; db (Array.to_list cells)) w.w_rooms;
+  (* each room's cells in runs: a count (1..255), its tile; 0 ends *)
+  let rle cells =
+    let out = ref [] and i = ref 0 and n = Array.length cells in
+    while !i < n do
+      let t = cells.(!i) and k = ref 1 in
+      while !i + !k < n && cells.(!i + !k) = t && !k < 255 do incr k done;
+      out := t :: !k :: !out; i := !i + !k
+    done;
+    List.rev (0 :: !out) in
+  List.iteri (fun i cells -> Printf.bprintf b "zw_room_%d:\n" i; db (rle cells)) w.w_rooms;
   Buffer.contents b
 
 let new_proc name label decl line =
@@ -2073,11 +2084,12 @@ let check (decls : Syntax.decl list) : game =
       | Scene sd ->
         if List.exists (fun x -> x.sc_name = sd.scname) !scenes || Hashtbl.mem globals sd.scname then
           err line "%s is already defined" sd.scname;
-        List.iter (fun (n, t, _) ->
-            define n (GVar { sname = n; label = "g_" ^ n; sty = ty_of line t; owner = ""; init = None; rom = [] }) line)
-          sd.svars;
+        let vars = List.map (fun (n, t, init) ->
+            if Hashtbl.mem globals n then err line "%s: a global has that name" n;
+            { sname = n; label = Printf.sprintf "g_%s_%s" sd.scname n; sty = ty_of line t; owner = ""; init = None; rom = [] }, init)
+            sd.svars in
         scenes := !scenes @ [ { sc_name = sd.scname; sc_index = List.length !scenes; sc_screen = sd.screen_;
-                                sc_decl = sd; sc_enter = None; sc_update = None } ]
+                                sc_decl = sd; sc_enter = None; sc_update = None; sc_vars = vars } ]
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         tilesets := (n, load_tiles line kind path opts) :: !tilesets
@@ -2223,7 +2235,10 @@ let check (decls : Syntax.decl list) : game =
         let sline = 0 in
         let new_scene_proc suffix =
           let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in p in
-        let scope p = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
+        let scope p = { proc = p; vars = List.map (fun (s, _) -> s.sname, s) x.sc_vars; loop_depth = 0; actor = None; cenv = [] } in
+        (* the scene's variables, as it begins: their values, or 0 *)
+        let set_vars p = List.map (fun (s, init) ->
+            SSet (s, match init with Some e -> convert 0 s.sty (elab (scope p) (Some s.sty) e) | None -> mk (K 0) s.sty)) x.sc_vars in
         if sd.screen_ then begin
           let pe = new_scene_proc "enter" and pu = new_scene_proc "update" in
           let se = scope pe and su = scope pu in
@@ -2246,7 +2261,7 @@ let check (decls : Syntax.decl list) : game =
                                      [ SIf (mk (Cmp ("==", phase, mk (K n) U16)) Bool, hide, []) ]) ];
                 show
               | _ -> stmt se st) sd.shows in
-          pe.body <- scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows;
+          pe.body <- set_vars pe @ scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows;
           let handlers = List.concat_map (fun (kind, arg, body) ->
               let b = stmts su body in
               match kind, arg with
@@ -2263,11 +2278,11 @@ let check (decls : Syntax.decl list) : game =
               let pr = new_scene_proc m.name in
               pr.body <- stmts (scope pr) m.body;
               typed := pr :: !typed;
-              if m.name = "enter" then (pr.body <- scene_music sd @ pr.body; x.sc_enter <- Some pr)
+              if m.name = "enter" then (pr.body <- set_vars pr @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
               else if m.name = "update" then x.sc_update <- Some pr) sd.smethods;
-        if x.sc_enter = None && !songs <> [] then begin
+        if x.sc_enter = None && (!songs <> [] || x.sc_vars <> []) then begin
           let pr = new_scene_proc "enter" in
-          pr.body <- scene_music sd;
+          pr.body <- set_vars pr @ scene_music sd;
           typed := pr :: !typed;
           x.sc_enter <- Some pr
         end) !scenes;
@@ -2336,6 +2351,7 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
   let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
   let globals_l = globals_l @ (if !scenes <> [] then [ zt_scene; zt_next; zt_timer ] else []) in
+  let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in
   let globals_l = globals_l @ List.concat_map (fun (_, w) -> [ w.w_room; w.w_taken; w.w_cur; w.w_rx; w.w_ry; w.w_scene; w.w_ex; w.w_ey ]
       @ List.concat (List.mapi (fun i _ ->
           [ { sname = Printf.sprintf "zw_at%d" i; label = Printf.sprintf "zw_at%d" i; sty = U8; owner = ""; init = None; rom = [] };

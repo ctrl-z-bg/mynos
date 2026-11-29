@@ -15,8 +15,14 @@ games about a third of the length (bd epic mynos-3rsx).
 | The library | [doc/LIBRARY.md](doc/LIBRARY.md) | v0.3 |
 | The Z80 assembler | `asm/` (`zasm`) | done |
 | The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input |
-| The runtime | `runtime/` | msxdsl's (MIT), and `zeta.asm` |
-| The engine, MSX2, ZX | | to come (mynos-3rsx.4 to .7) |
+| The engine, MSX1 | `src/lib.ml`, `src/mml.ml`, `src/pic.ml`, `src/tiled.ml` | scenes, worlds of rooms (text, Tiled), the platformer, scripts, rules, HUD, songs and effects, PNG (mynos-3rsx.4) |
+| The runtime | `runtime/` | msxdsl's (MIT, one fix listed there), and `zeta.asm` |
+| MSX2, ZX | | to come (mynos-3rsx.6, .7) |
+
+Two whole games are in the examples: The Rooms (`rooms.zt`, ~100 lines
+of code) and Castle of Shadows (`castle.zt`, ~330, its art and Tiled map
+in `castle/`); given the same keys, their pictures and sound are those of
+msxdsl's ROMs of the same games.
 
 ## In MyNOS
 

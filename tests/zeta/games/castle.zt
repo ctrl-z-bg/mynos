@@ -11,6 +11,36 @@
 # expect screen: 0           SCORE 000030
 # expect screen: GALLERY OF COINS
 # expect sprites: 4
+# scenario: over
+# Right held on: the belfry's spikes and its bats take the three hearts,
+# GAME OVER over the room, then the title again (msxdsl's ROM: the same
+# screens at the same frames).
+# frames: 900
+# keys: 300:SPACE 320:RIGHT:2000
+# expect screen: BELFRY
+# expect screen: GAME OVER
+# scenario: title again
+# frames: 1250
+# keys: 300:SPACE 320:RIGHT:2000
+# expect screen: CASTLE OF SHADOWS
+# scenario: door
+# Two keys given at frame 400; right to the gallery's ladder, down it
+# into the great hall, left past a skeleton: the bump opens the door (a
+# key spent) and the knight is in the armory (msxdsl's ROM: the same).
+# frames: 1150
+# keys: 300:SPACE 320:RIGHT:300 621:DOWN:250 790:LEFT:600
+# poke: 400:g_keys:2
+# expect screen: 1           SCORE 000050
+# expect screen: ARMORY
+# scenario: victory
+# The victory screen, the play sent there at frame 400 (the route through
+# the three doors is not in the test): the bonus of 500 a heart.
+# frames: 700
+# keys: 300:SPACE
+# poke: 400:g_zt_next:4
+# expect screen: VICTORY!
+# expect screen: YOU ESCAPED THE CASTLE
+# expect screen: SCORE 01500
 
 game "Castle of Shadows" for msx1
 

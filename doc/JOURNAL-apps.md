@@ -840,3 +840,23 @@ inside them. The ROM: 31.7 KB.
 frame (bats aside, whose waits are random).
 
 **Lesson.** A size error should say where the size went.
+
+## 2026-11-30 — Two small things the profile showed
+
+**Symptom.** Castle's knight (a singleton) and its skeletons (a pool) spent
+much of their methods' time reloading `self` from memory.
+
+**Cause.** A singleton's slot is always 0, yet its methods computed every
+field's address from `self`. And a method that called a runtime routine
+(`span_v`, `flags_at`) lost the "self in C" register: the check for C
+(`writes_c`) did not honour the `;@safe` mark that `writes_reg` honours,
+so even a call between `push bc` and `pop bc` counted as writing C.
+
+**Fix.** `self` is the constant 0 in a singleton's methods (its fields at
+fixed addresses); a runtime call saves BC (and the loop registers) when
+the method keeps them, and `writes_c` skips `;@safe` lines.
+
+**Result.** Castle 20.6 → 19.6 kT a frame, 1.3 KB less ROM.
+
+**Lesson.** Two checks of the same thing drift apart: `writes_c` is now
+`writes_reg "c"` (plus the asm blocks).

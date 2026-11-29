@@ -311,8 +311,8 @@ zw_set_cell:
     ret
 
 ;@@ zw_load
-; A = the room's number: its cells from the ROM into zw_room, the pickups
-; taken there back to the empty tile (a byte of zw_taken at a time: most
+; A = the room's number: its cells from the ROM (in runs) into zw_room,
+; the pickups taken there back to the empty tile (a byte of zw_taken at a time: most
 ; are 0)
 zw_load:
     ld (zw_cur),a
@@ -326,8 +326,20 @@ zw_load:
     ld h,(hl)
     ld l,a
     ld de,zw_room
-    ld bc,ZW_SIZE
-    ldir
+.run:                       ; the room in runs: a count, a tile; 0 ends
+    ld a,(hl)
+    or a
+    jr z,.end
+    ld b,a
+    inc hl
+    ld a,(hl)
+    inc hl
+.put:
+    ld (de),a
+    inc de
+    djnz .put
+    jr .run
+.end:
     ld a,(zw_cur)
     ld hl,zw_taken
     ld de,ZW_TB

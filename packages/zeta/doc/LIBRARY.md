@@ -1418,3 +1418,28 @@ frame (≥ 1) and to 8.8; the `period`s of the waves become comparisons.
 With `tick every 2` the factors multiply. Code written by hand does not
 change: it uses `hz` (§A4). The `mml`s are compiled for the target's
 frequency.
+
+# What the compiler does today (MSX1)
+
+Phase 3 (bd mynos-3rsx.4) built the part of this annex that The Rooms and
+Castle of Shadows use. Where the compiler departs from the text above, or
+adds to it, it says so here.
+
+| Part | Built | Notes |
+|---|---|---|
+| Scenes and screens (§A8, §C4, §L19) | `scene`, `screen [keep]`, `on fire:`, `after N:`, `blink … every N`, `run`, `go`, `new game`, `music S` / `music keep` | a scene's `var`s are its own and are set (to their value, or 0) each time it begins |
+| `World rooms` (§L1) | `rooms "f.txt"`, `rooms tiled "f.tmx"`; `top`; the hero; `start` (forget and enter), `step`, `animate`, `load_tiles`, `flags_at`, `tile_at`, `span_v`, `span_h`, `clear_column`, `entry_x/y`, `rx`, `ry`, `cur`, a flag's bit by name (`level.door`) | rooms are in runs in ROM (a count, a tile); a room change decodes in its frame and uploads with the display off at the next; `on room: STATEMENT` in the legend; a born actor with `home_x`/`home_y` gets its birthplace |
+| Tile actions (§L17) | `pickup …`, `key C, …`, `door opens with C …`, `exit if C: STATEMENT`, `hazard` | a game's own flags take bits 5..7 in order; the hero's `hazard:` method, if it has one, runs instead of `hurt` (Castle: spikes send it back to the room's entry) |
+| `platformer` (§L12) | speed, jump, cut, gravity, fall, climb, coyote; `anims`; `jump sound`, `hurt sound … safe N` | the building blocks are the methods `walk_(mx)`, `ladder_(my) -> bool`, `hop_() -> bool`, `move_()`, `pose_()` (state and frame), `look_()` (pose and draw), `at_ledge_()`; an `update:` of the actor uses them |
+| Movements (§L22) | `moves wave … bounce walls`, `moves patrol speed v`; `body` gives an actor without a controller the same physics | |
+| `harms A` | the actor's update calls `a.hurt()` on contact | |
+| Scripts (§A7) | `wait N`, `next frame`, `until C`, `move to (x, y) speed s [max n]`, `step`, `restart`, `X[i].restart` | msxdsl's ScriptRunner's frames; a script's `let` needs a type (it lives in the actor) |
+| `rules` (§L20) | `score [digits n]`, `lives N [out Scene]`, `counter NAME` | |
+| `hud` (§L18) | `NAME at x [digits n] [zeros]`, `tile T.name at x`, `NAME at x icon T.name max n`; `top`, `bottom` | redrawn only when the value changes |
+| Sound (§B3) | `song = mml a: … b: … c: … [once] [volume n]`, `sfx = tone volume […] period […] [noise]`, `sound S [priority p] [channel c]`, `music S`, `music stop` | the MML compiler is msxdsl's, byte for byte |
+| Art (§B1, §B2) | `tiles = txt` (a palette), `tiles = png [bg C]`, `sprite = txt / png` with `layers 2`, `mirror [width W]`, `count` | msxdsl's conversions, byte for byte |
+| Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
+| `when T: … else: …` | the declarations of the machine built (msx1) | |
+
+Not built yet: the other controllers, `fire … every`, combat words
+(`strikes`, `hp`, `knock`), `say`, switches, scrollers, MSX2 and ZX.

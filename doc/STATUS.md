@@ -2514,3 +2514,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   comprehensions, spawn procedures per set of fields, one stepping
   procedure per `move to` speed; "the ROM is full" names the largest
   parts.
+- **2026-11-30** — Zeta: a scene's `var`s are its own (set as it
+  begins); tests/zeta runs several scenarios of one game (`# scenario:`)
+  and can poke the memory at a frame (`# poke: FRAME:SYMBOL:BYTE`).
+  Castle: game over checked against msxdsl's ROM (same screens, same
+  frames), the victory screen through a poke. A singleton's methods
+  address its fields directly (slot 0), and a method keeps self in C
+  across the runtime's calls (push/pop): Castle 19.6 kT a frame (was
+  20.6; msxdsl 18.0), ROM 30.4 KB.
+- **2026-11-30** — Zeta's rooms are kept in ROM as runs (mynos-3rsx.17):
+  Castle's ROM 30.4 → 25.0 KB, The Rooms' 13.4 → 9.6 KB. Castle's door
+  scenario (keys poked, the great hall's door opened into the armory)
+  gives msxdsl's ROM's screens at the same frames; the route to the exit
+  is mynos-3rsx.16.

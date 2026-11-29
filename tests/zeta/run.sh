@@ -4,7 +4,10 @@
 # - games/*.zt: compiled by zt and run in packages/msx's emulator (C-BIOS):
 #   the lines "# expect screen: …" and "# expect log: …" must appear, and
 #   no VRAM access may come too fast (msx's check: 29 T on the TMS9918)
-#   unless the game says "# expect vram too fast";
+#   unless the game says "# expect vram too fast"; "# frames: N" and
+#   "# keys: FRAME:KEY …" drive the run, and each "# scenario: NAME" line
+#   starts another run of the same ROM with its own frames, keys, expects;
+#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut);
 # - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
 #   expected bytes made on the host by mml/make.sh);
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
@@ -47,23 +50,34 @@ ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp
   rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml run_rom.ml -o run_rom.byte
 for g in ../games/*.zt; do
   n=$(basename "$g" .zt)
-  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" -o "$n.rom" --asm "$n.asm" >build.txt 2>&1; then
+  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" -o "$n.rom" --asm "$n.asm" --sym "$n.sym" >build.txt 2>&1; then
     echo "FAIL games/$n: $(cat build.txt)"; fail=1; continue
   fi
-  frames=$(sed -n "s/^# frames: //p" "$g"); frames=${frames:-200}
-  cost=$(sed -n "s/^# cost: //p" "$g")
-  keys=$(sed -n "s/^# keys: //p" "$g")
-  KEYS="$keys" PNG="$n.png" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$n.out"
-  grep "^cost:" "$n.out" | sed "s/^/     $n /"
-  ok=1
-  if grep -q "^vram too fast" "$n.out" && ! grep -q "^# expect vram too fast" "$g"; then
-    echo "FAIL games/$n: $(grep "^vram too fast" "$n.out")"; fail=1; continue
-  fi
-  sed -n "s/^# expect //p" "$g" >"$n.want"
-  while IFS= read -r w; do
-    grep -qF -- "$w" "$n.out" || { echo "FAIL games/$n: no \"$w\" in what it showed:"; sed "s/^/    /" "$n.out"; ok=0; fail=1; break; }
-  done <"$n.want"
-  [ $ok = 1 ] && echo "ok   games/$n"
+  # the scenarios: the header up to the first "# scenario: NAME", then each
+  # one (its frames, keys, cost and expect lines)
+  ns=$(grep -c "^# scenario: " "$g" || true)
+  k=0
+  while [ $k -le $ns ]; do
+    awk -v k=$k "/^# scenario: /{c++} c==k" "$g" >hdr.txt
+    if [ $k = 0 ]; then r=$n; else r="$n:$(sed -n "s/^# scenario: //p" hdr.txt)"; fi
+    o=$(echo "$r" | tr ":" "_")
+    k=$((k + 1))
+    frames=$(sed -n "s/^# frames: //p" hdr.txt); frames=${frames:-200}
+    cost=$(sed -n "s/^# cost: //p" hdr.txt)
+    keys=$(sed -n "s/^# keys: //p" hdr.txt)
+    pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
+    KEYS="$keys" POKES="$pokes" SYM="$n.sym" PNG="$o.png" ocamlrun run_rom.byte /mynos "$n.rom" "$frames" $cost >"$o.out"
+    grep "^cost:" "$o.out" | sed "s/^/     $r /"
+    ok=1
+    if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
+      echo "FAIL games/$r: $(grep "^vram too fast" "$o.out")"; fail=1; continue
+    fi
+    sed -n "s/^# expect //p" hdr.txt >"$o.want"
+    while IFS= read -r w; do
+      grep -qF -- "$w" "$o.out" || { echo "FAIL games/$r: no \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; ok=0; fail=1; break; }
+    done <"$o.want"
+    [ $ok = 1 ] && echo "ok   games/$r"
+  done
 done
 check() {   # NAME SOURCE BIN SYM
   if ! ocamlrun zasm.byte --raw=out.bin --sym=out.sym "$2" >out.txt 2>err.txt; then
