@@ -8,7 +8,7 @@
 # Terminal, and type:
 #   /disk/dosbox/dosbox          (or /disk/dosbox/dosbox GAME.EXE)
 # Usage: ports/dosbox/try.sh [ARCH]   (x86_64, the default); KVM=1 by
-# default; MEM in MB (1024).
+# default; MEM in MB (1024); SOUND as run-demo.sh's.
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -31,6 +31,19 @@ else
     printf '\260\266\346\103\270\230\012\346\102\210\340\346\102\344\141\014\003\346\141\270\100\000\216\300\046\213\036\154\000\203\303\022\046\071\036\154\000\162\371\344\141\044\374\346\141\303' > $w/dos/BEEP.COM
 fi
 tools/in-container.sh dev sh -c "make -s -C system DISK=../$w/disk.img ../$w/disk.img && mmd -i $w/disk.img ::/dosbox ::/.dosbox && mcopy -i $w/disk.img $s/dosbox.elf ::/dosbox/dosbox && mcopy -i $w/disk.img ports/dosbox/files/dosbox.conf ::/.dosbox/dosbox-0.74-3.conf && mmd -i $w/disk.img ::/dos && mcopy -s -i $w/disk.img $w/dos/* ::/dos/"
+# sound, as run-demo.sh chooses it: the host's audio, by a backend this
+# QEMU has (SOUND= for none)
+if [ -z "${SOUND+set}" ]; then
+    backends=$(qemu-system-x86_64 -audiodev help 2>/dev/null)
+    has() { printf '%s\n' "$backends" | grep -qx "$1"; }
+    run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+    if [ -S "$run/pipewire-0" ] && has pipewire; then SOUND=pipewire
+    elif [ -S "$run/pulse/native" ] && has pa; then SOUND=pa
+    elif [ -d /dev/snd ] && has alsa; then SOUND=alsa
+    else SOUND=
+    fi
+fi
+export SOUND
 cd $tree
 ARCH=$arch KVM=${KVM-1} NET=1 DISK=$OLDPWD/$w/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
