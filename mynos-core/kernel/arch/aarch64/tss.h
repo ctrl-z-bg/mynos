@@ -54,6 +54,11 @@ typedef struct {
   /* its ways into the kernel when switched out (smp.c's big lock): a
      new thread's first is 1, which trap_return ends */
   uint32_t kdepth;
+
+  /* the counters' (kstat.h, sched.c): when it was made ready, by which
+     processor; the processor that ran it last (+ 1; 0: none yet) */
+  uint64_t ks_ready;
+  uint32_t ks_waker, ks_last_cpu, ks_kind;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

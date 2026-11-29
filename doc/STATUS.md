@@ -2451,6 +2451,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ld, about 35 MB) on every Raspberry Pi's card by default:
   `tools/make-sd-raspi.sh` builds or updates it, `TOOLCHAIN=0` leaves it
   out (`doc/decisions/ocaml-native.md`).
+- **2026-11-29** — Kernel counters for SMP (mynos-23lz, measured):
+  `kstat.h` counts the big lock's waits, IPIs, TLB shootdowns, thread
+  switches and migrations, and each wake-up by its path and where it
+  first ran; `mynos_trace(MYNOS_TRACE_COUNTERS)` reads them,
+  `tests/smp/kcount` around a command, `tests/smp/smpwork.byte` runs
+  bench's system measures alone. On four processors under KVM the time
+  goes to wake-ups on another processor (about 2 µs each, then the big
+  lock): every futex's, and half of `connectToPort`'s, which `/tmp` does
+  every 16 KB; TLB shootdowns are noise (doc/JOURNAL-next.md).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

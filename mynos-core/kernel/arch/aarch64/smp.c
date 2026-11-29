@@ -16,15 +16,25 @@
 
 #include "global.h"
 #include "process.h"
+#include "kstat.h"
 
 static volatile int big_lock;
 
 void kernel_enter(void)
 {
   struct cpu * c = arch_cpu();
-  if (c->depth++ == 0)
-    while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE))
-      while (big_lock) __asm__ volatile ("yield");
+  if (c->depth++ == 0) {
+    struct kstat_cpu * k = &kstat.cpu[c->id];
+    k->lock_enter++;
+    if (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE)) {
+      uint64_t t0 = kstat_now();
+      k->lock_wait++;
+      do
+        while (big_lock) __asm__ volatile ("yield");
+      while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE));
+      k->lock_cycles += kstat_now() - t0;
+    }
+  }
 }
 
 void kernel_exit(void)
@@ -199,14 +209,14 @@ void arch_smp_kick(void)
   if (ncpus < 2) return;
   for (i = 0; i < ncpus; i++)
     if (&cpus[i] != me && cpus[i].thread == cpus[i].idle) {
-      gic_sgi(i, 0);
+      { gic_sgi(i, 0); kstat.cpu[arch_cpu()->id].ipi_sent++; }
       return;
     }
 }
 
 void arch_smp_kick_cpu(uint32_t i)
 {
-  if (i < ncpus) gic_sgi(i, 0);
+  if (i < ncpus) { gic_sgi(i, 0); kstat.cpu[arch_cpu()->id].ipi_sent++; }
 }
 
 /* a process ended: the processors running its threads leave them */
@@ -217,5 +227,5 @@ void arch_smp_kick_process(pid_t pid)
   if (ncpus < 2) return;
   for (i = 0; i < ncpus; i++)
     if (&cpus[i] != me && cpus[i].thread && cpus[i].thread->pid == pid)
-      gic_sgi(i, 0);
+      { gic_sgi(i, 0); kstat.cpu[arch_cpu()->id].ipi_sent++; }
 }

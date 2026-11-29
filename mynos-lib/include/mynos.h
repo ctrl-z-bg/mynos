@@ -151,6 +151,8 @@ void mynos_log(const char * fmt, ...);
 #define MYNOS_TRACE_INFO  3   /* arg1: 9 words */
 #define MYNOS_TRACE_FREE  4
 #define MYNOS_TRACE_MARK  5   /* arg1: a label, arg2: its length */
+#define MYNOS_TRACE_COUNTERS 6 /* arg1: a buffer, arg2: its size -> the
+                              counters' size (the kernel's kstat.h) */
 #define MYNOS_TRACE_EVENT_SIZE 96
 
 /* the live processes (native 33): 32 bytes each, at most max: how many */

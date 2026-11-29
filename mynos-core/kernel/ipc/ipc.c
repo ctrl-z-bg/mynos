@@ -27,6 +27,7 @@
 #include "mem/externalmem.h"
 #include "mem/mem.h"
 #include "process.h"
+#include "kstat.h"
 #include "kutils.h"
 #include "sem.h"
 #include "sched.h"
@@ -125,7 +126,7 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
       /* its sender will most often wait for an answer next: the
          receiver runs here then (sync_wake, sched.c: mynos-ccl7) */
       arch_cpu()->sync_wake = 1;
-      __OS_sem_V(channel->sem);
+      KSTAT_WAKE(KSTAT_SEND, __OS_sem_V(channel->sem));
       arch_cpu()->sync_wake = 0;
     }
     channel->sem = -1;   // he's no longer waiting
@@ -196,7 +197,7 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
 
   // check if sender his waiting
   if (msg->sem != -1) {
-    __OS_sem_V(msg->sem);
+    KSTAT_WAKE(KSTAT_RECV, __OS_sem_V(msg->sem));
   }
 
   /* the description into the receiver's memory: it may have waited, and

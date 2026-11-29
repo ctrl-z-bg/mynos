@@ -26,6 +26,7 @@
 #include "sem.h"
 #include "softtaskswitch.h"
 #include "video.h"
+#include "kstat.h"
 
 static process_queue_t readyQueue;
 static process_queue_t timerQueue;
@@ -41,6 +42,10 @@ static int another_idles(void) {
 void readyQueueInsert(tss_t * t) {
   struct cpu * c = arch_cpu();
   pqInsert(&readyQueue, t);
+  kstat.wakes++;
+  t->ks_ready = kstat_now();
+  t->ks_waker = c->id;
+  t->ks_kind = kstat.cpu[c->id].kind;
   /* a message to a receiver that waits, whose sender waits next for the
      answer (sync_wake: a send's, ipc.c): it runs here when its sender
      blocks, as on one processor, instead of on another processor that
@@ -220,6 +225,37 @@ void sched1() {
 }
 #endif
 
+/* the counters of a thread switch on this processor (kstat.h): its idle
+   time, threads that changed processor, how long a woken one waited */
+static void count_switch(tss_t * old, tss_t * new) {
+  struct cpu * c = arch_cpu();
+  struct kstat_cpu * k = &kstat.cpu[c->id];
+  uint64_t now = kstat_now();
+  k->switches++;
+  if (old == c->idle && k->idle_since) k->idle_cycles += now - k->idle_since;
+  if (new == c->idle) {
+    k->to_idle++;
+    k->idle_since = now;
+    return;
+  }
+  if (new->ks_last_cpu && new->ks_last_cpu != c->id + 1) k->migrated++;
+  new->ks_last_cpu = c->id + 1;
+  if (new->ks_ready) {
+    uint32_t kind = new->ks_kind < KSTAT_KINDS ? new->ks_kind : KSTAT_OTHER;
+    if (new->ks_waker == c->id) {
+      kstat.wake_local++;
+      kstat.wake_local_cycles += now - new->ks_ready;
+      kstat.kind_local[kind]++;
+    } else {
+      kstat.wake_remote++;
+      kstat.wake_remote_cycles += now - new->ks_ready;
+      kstat.kind_remote[kind]++;
+      kstat.kind_remote_cycles[kind] += now - new->ks_ready;
+    }
+    new->ks_ready = 0;
+  }
+}
+
 void sched() {
   tss_t * oldThread = currThread;
   tss_t * awaken;
@@ -242,8 +278,10 @@ void sched() {
     arch_cpu()->wakee = NULL;
     /* the thread its thread woke first, if still ready and free
        (sched_wake_soon) */
-    if (w && w != oldThread && in_ready_queue(w) && !running_elsewhere(w))
+    if (w && w != oldThread && in_ready_queue(w) && !running_elsewhere(w)) {
       next = w, n = 0;
+      kstat.cpu[arch_cpu()->id].wakee++;
+    }
     for (k = 0; k < n; k++) {
       tss_t * t = readyQueueNext();
       if (t->pid == 0) continue;
@@ -256,7 +294,9 @@ void sched() {
   }
   currProcess = PSLOT(currThread->pid);
 
-  if (currThread != oldThread)
+  if (currThread != oldThread) {
+    count_switch(oldThread, currThread);
     switchTo(oldThread, currThread);
+  }
 }
 

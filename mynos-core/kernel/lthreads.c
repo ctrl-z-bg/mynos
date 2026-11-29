@@ -28,6 +28,7 @@
 #include "gdt.h"
 #include "tss.h"
 #include "process.h"
+#include "kstat.h"
 #include "threads.h"
 #include "sched.h"
 #include "sem.h"
@@ -83,7 +84,7 @@ static int futexWake(int32_t * addr, int n) {
       /* a waiter whose timeout expired was woken by the timer already:
 	 waking it twice would leave its private semaphore at 1 */
       if (!waiters[i].timed || timerQueueExtractThread(t) != NULL) {
-	privV(t);
+	KSTAT_WAKE(KSTAT_FUTEX, privV(t));
 	if (!firstWoken) firstWoken = t;
       }
     }

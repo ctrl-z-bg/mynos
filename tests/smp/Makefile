@@ -1,13 +1,22 @@
-# Several processors at once (mynos-btq.5), built like the services (musl, libmynos, 0x40000000)
+# Several processors at once (mynos-btq.5), built like the services (musl, libmynos, 0x40000000);
+# kcount and smpwork: the kernel's counters around bench's system measures (mynos-23lz)
 include ../../mynos.mk
 CC = $(MYNOS_CC)
 CFLAGS = -Wall -I../../mynos-lib/include
 LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
+OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
+	-I +unix -I +threads -noautolink
 
-all: smp
+all: smp kcount
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
 
+kcount: kcount.o ../../mynos-lib/lib/libmynos.a
+	$(CC) kcount.o -o kcount $(LDFLAGS)
+
+smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
+
 clean:
-	rm -f *~ *.o smp
+	rm -f *~ *.o *.cm[io] smp kcount smpwork.byte

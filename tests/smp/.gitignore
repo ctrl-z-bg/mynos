@@ -1,1 +1,4 @@
 smp
+kcount
+smpwork.byte
+*.cm[io]

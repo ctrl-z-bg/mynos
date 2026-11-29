@@ -24,6 +24,7 @@
 #include "mem/dynalloc.h"
 #include "sem.h"
 #include "process.h"
+#include "kstat.h"
 #include "channel.h"
 #include "video.h"
 #include "mynos.h"
@@ -145,7 +146,7 @@ void __OS_port_freeDead(int32_t p) {
   while ((req = nextReq(port)) != NULL) {
     if (reqAlive(req)) {
       *(req->chan) = MYNOS_ERR_BROKEN;
-      __OS_sem_V(req->sem);
+      KSTAT_WAKE(KSTAT_PORT, __OS_sem_V(req->sem));
     }
     kfree(req);
   }
@@ -188,7 +189,7 @@ int32_t __OS_port_connectToPort(int32_t p) {
   while (port->queue[*pun] != NULL) *pun = ((*pun) + 1) % MAXREQ;
   port->queue[*pun] = req;
   port->free--;
-  __OS_sem_V(port->sem);  // wake up the port owner
+  KSTAT_WAKE(KSTAT_PORT, __OS_sem_V(port->sem));  // wake up the port owner
   privP();
   return currThread->lastChannel;
 }
@@ -212,7 +213,7 @@ int32_t __OS_port_listenPort(int32_t p) {
   channel = allocChannel(processTable[currProcess]->pid, req->pid);
   TRACE(TRACE_CONNECT, req->pid, CURRPID, channel, 0, p, NULL, 0);
   *(req->chan) = channel < 0 ? channel : channel + 1;  /* the other end */
-  __OS_sem_V(req->sem);
+  KSTAT_WAKE(KSTAT_PORT, __OS_sem_V(req->sem));
   kfree(req);   /* (it was never freed: one leak per connection) */
   UNLOCK_PORT(port);
   return channel;

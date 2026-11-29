@@ -20,6 +20,9 @@
 
 #include "stats.h"
 #include "mem/mem.h"
+#include "kstat.h"
+
+struct kstat kstat;
 
 void __OS_fillStats(mynos_stats_t * st) {
   if (!__mem_userArea(st, sizeof(mynos_stats_t))) return;

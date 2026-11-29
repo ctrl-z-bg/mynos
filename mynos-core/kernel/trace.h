@@ -55,6 +55,8 @@ enum {
 			   tsc and timer ticks at the start (3 words), now (3) */
 #define TRACE_FREE_BUFFER 4
 #define TRACE_MARK_OP 5 /* arg1: a label, arg2: its length (at most 56 kept) */
+#define TRACE_COUNTERS 6 /* arg1: a buffer, arg2: its size: the kernel's counters
+                            (kstat.h), as many bytes as fit; their size */
 
 extern int trace_on;
 

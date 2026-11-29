@@ -1318,3 +1318,60 @@ of `/tmp`'s gap is elsewhere (mynos-23lz).
 **Lesson.** On several processors "a thread became ready, wake an idle
 processor" is right for parallel work and wrong for a conversation: the
 call that wakes knows which it is, the scheduler does not.
+
+## 2026-11-29 — Where four processors' time goes: counters in the kernel
+
+**Symptom.** After mynos-ccl7, x86-64 under KVM was still slower on four
+processors than on one for a futex's thread switch (3.45 µs against
+0.88), `/tmp` (465 against 607 MB/s written) and a file made and
+removed (68 against 45 µs) (mynos-23lz). The suspects were four: the
+IPIs to idle processors and their way out of `hlt`, the big lock passed
+between processors, TLB shootdowns of the kernel's half, and wake-ups by
+other paths than a send.
+
+**Measured, not guessed.** The kernel now counts (`kstat.h`, read whole
+with `mynos_trace(MYNOS_TRACE_COUNTERS)`): the big lock's waits and their
+cycles per processor, IPIs sent and received, shootdowns of either half
+and the wait for them, thread switches, switches to idle, threads that
+changed processor, and every wake-up: by which path (send, recv, futex,
+port, other), whether it first ran on the processor that woke it, and
+the time from ready to running. `tests/smp/kcount` prints them around a
+command; `tests/smp/smpwork.byte` runs bench's system measures one at a
+time, N times. Per operation, KVM, four processors against one:
+
+| | 4 / 1 | woken on another processor, and its wait | big lock waited | shootdowns |
+|---|---|---|---|---|
+| thread switch (futex) | 3.64 / 0.93 µs | 0.98 (futex), 1.9 µs each | 0.80 µs | 0 |
+| IPC round trip 4 B | 3.48 / 3.32 µs | 0.02 | 0.16 µs | 0 |
+| IPC round trip 4 KB | 10.2 / 9.4 µs | 0.01 | 0.39 µs | 0 |
+| `/tmp`, 1 MB written | 2287 / 1737 µs | 66 (port), 2.0 µs each | 258 µs | 0.08 |
+| `/tmp`, 1 MB read | 2970 / 2420 µs | 70 (port) | 235 µs | 0.08 |
+| a file made, removed | 75 / 46 µs | 4 (port) | 13.6 µs | 0 |
+| a program started | 25.0 / 24.7 ms | 86 (port), 1.8 (recv) | 1.8 ms | 12 of the kernel's half, 15 µs each |
+
+**Cause.** Two, and the TLB is not one of them (under one shootdown per
+10 MB of `/tmp`; a program's start has twelve, 0.8% of it):
+1. **A wake-up on another processor** costs about 2 µs from ready to
+   running (an IPI, a vCPU out of `hlt`), and the woken processor then
+   waits for the big lock that its waker still holds (most of the lock's
+   waits). A futex's waiter is always woken so (another processor
+   idles), and its waker blocks at once.
+2. **`/tmp`'s requests are connections**: each (16 KB of a file, or a
+   file made) connects to the service's port. `connectToPort` wakes the
+   listening service with an IPI to an idle processor, although the
+   connector blocks the next instant (`privP`), as a send's sender did
+   before mynos-ccl7: half the port's wake-ups go elsewhere, and with
+   them the service: 133 threads a MB change processor.
+
+**Fix.** None yet: this was the measurement (the owner's request). The
+candidates, in order: `connectToPort`'s wake-up as a send's
+(`sync_wake`: the connector always blocks), a few lines; then an idle
+processor that polls the ready queue a while before `hlt` (Linux's
+haltpoll), which a futex's waker would find without an IPI; the
+shootdowns can stay.
+
+**Lesson.** Counters first: of four plausible causes, the one that
+looked the most expensive (the kernel's shootdowns to every processor)
+is noise, and the biggest (`/tmp`'s connections) was not on the list.
+The counters stay in the kernel: two `rdtsc` a switch, bench unchanged
+within its noise on one processor.

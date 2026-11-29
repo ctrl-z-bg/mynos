@@ -171,5 +171,17 @@ processors: IPC round trip 7.32 to 3.07 µs (one processor: 3.02).
 Futexes keep the IPI: deferred, two OCaml domains on four processors
 took 0.12 s instead of 0.08.
 
+2026-11-29 (mynos-23lz, measured): the kernel's counters (`kstat.h`,
+`tests/smp/kcount`) say where four processors lose time on x86-64 under
+KVM. A thread woken on another processor waits about 2 µs to run (the
+IPI, `hlt`), then for the big lock its waker holds: every futex wake-up
+(thread switch 3.64 µs against 0.93), and half of `connectToPort`'s,
+which wakes the listening service with an IPI though the connector
+blocks at once: `/tmp` makes a connection every 16 KB and every file,
+hence its gap (2287 against 1737 µs a MB written). TLB shootdowns are
+noise (0.08 a MB; 12 at a program's start). Next, if wanted: the
+connection's wake-up as a send's (`sync_wake`), then idle polling
+before `hlt` (doc/JOURNAL-next.md).
+
 The suite (TCG, multi-threaded) takes the same 230 s at four processors:
 its time is set by fixed waits, not by the processor.
