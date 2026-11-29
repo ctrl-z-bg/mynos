@@ -12,11 +12,19 @@ type error = {
   is_error : bool;
 }
 
-let target file = Filename.remove_extension file ^ ".byte"
+(* a game in Zeta (the zeta package): built by zt into a cartridge *)
+let is_zeta file = Filename.check_suffix file ".zt"
+
+let target file = Filename.remove_extension file ^ (if is_zeta file then ".rom" else ".byte")
+
+(* zt, the zeta package's program, as its command zt starts it *)
+let zt_program = "/disk/bin/zeta.byte"
+let zt_argv args = "ocamlrun" :: zt_program :: "/disk/bin/zt" :: args
 
 (* the compiler, as a process: its messages into [out]; [args] what it
    is asked (by default: build [file] beside it) *)
-let spawn ?args file out =
+let rec spawn ?args file out =
+  if is_zeta file && args = None then spawn_zt file out else
   let code = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
   let dir = Filename.dirname file in
   let args = match args with Some a -> a | None -> [ "-o"; target file; file ] in
@@ -31,6 +39,20 @@ let spawn ?args file out =
              @ Agent.ocamlc_libraries code
              @ [ "-I"; dir ] @ args in
   Mynos.spawn ~env "ocamlrun" (Array.of_list argv)
+
+(* zt build FILE -o FILE.rom, its messages into [out]; the old cartridge
+   removed first, so that a failure leaves none *)
+and spawn_zt file out =
+  if not (Sys.file_exists zt_program) then failwith "zt: pkg install zeta";
+  (try Sys.remove (target file) with Sys_error _ -> ());
+  let env = Array.of_list (
+      List.filter (fun kv ->
+          not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
+                 [ "OCAMLLIB"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "MYNOS_STDIN"; "MYNOS_CONSOLE" ]))
+        (Array.to_list (Mynos.environment ()))
+      @ [ "OCAMLLIB=/"; "MYNOS_STDOUT=" ^ out; "MYNOS_STDERR=" ^ out ]) in
+  Out_channel.with_open_bin out (fun _ -> ());
+  Mynos.spawn ~env "ocamlrun" (Array.of_list (zt_argv [ "build"; file; "-o"; target file ]))
 
 (* a module's interface, as the compiler knows it from its .cmi (the
    system's, OCaml's, or one beside the files in [dir]): "include M"
@@ -48,7 +70,8 @@ let interface ~dir m =
 (* ocamlc's messages: a header (File "f", line L, characters A-B:, or
    lines L1-L2), the code shown, then the error or warning, until the
    next header *)
-let parse file messages =
+let rec parse file messages =
+  if is_zeta file then parse_zt file messages else
   let lines = String.split_on_char '\n' messages in
   let header l =
     try
@@ -85,6 +108,15 @@ let parse file messages =
              go acc (Some { e with text; is_error }) rest
          | None -> go acc None rest) in
   go [] None lines
+
+(* zt's messages: FILE:LINE: message (a line of the game), or FILE:
+   message (the build's); each an error *)
+and parse_zt file messages =
+  List.filter_map (fun l ->
+      match String.split_on_char ':' l with
+      | f :: n :: rest when (f = file || Filename.basename f = Filename.basename file) && int_of_string_opt n <> None ->
+        Some { line = int_of_string n; first = 0; last = 0; text = String.trim (String.concat ":" rest); is_error = true }
+      | _ -> None) (String.split_on_char '\n' messages)
 
 let marks errors =
   List.map (fun e -> { Textarea.mline = e.line; first = e.first; last = e.last; message = e.text })

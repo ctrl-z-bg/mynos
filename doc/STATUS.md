@@ -2539,3 +2539,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   gives the host's figures (19.4 kT a frame); `zt run` loads into a
   running msx (the window case not tried: no graphical session).
   Remaining: Studio's support for .zt, recorded runs.
+- **2026-11-30** — Studio 1.5 knows Zeta's games (mynos-3rsx.5): `.zt`
+  coloured as Zeta, Build through `zt build` (errors marked on their
+  lines), Run through `zt run`. Built; not yet tried in Studio's window.

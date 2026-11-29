@@ -32,6 +32,45 @@ let message = ref ""
 
 let is_ocaml p = Filename.check_suffix p ".ml" || Filename.check_suffix p ".mli"
 
+(* Zeta's colours (the zeta package's games, .zt): its words, # comments,
+   strings and characters, numbers; the colours of Textarea's OCaml *)
+let zeta_words = [ "game"; "for"; "var"; "const"; "per"; "proc"; "fn"; "main"; "actor"; "max"; "sprite";
+                   "tiles"; "world"; "rooms"; "tiled"; "scene"; "screen"; "keep"; "song"; "sfx"; "rules"; "hud";
+                   "when"; "else"; "elif"; "if"; "while"; "loop"; "repeat"; "in"; "return"; "break"; "continue";
+                   "pass"; "and"; "or"; "not"; "true"; "false"; "let"; "spawn"; "kill"; "draw"; "update"; "enter";
+                   "script"; "wait"; "next"; "frame"; "until"; "move"; "to"; "step"; "restart"; "go"; "run"; "new";
+                   "on"; "after"; "music"; "sound"; "asm"; "rom"; "platformer"; "body"; "moves"; "harms"; "anims";
+                   "hitbox"; "mirror"; "layers"; "txt"; "png"; "mml"; "tone"; "u8"; "i8"; "u16"; "i16"; "bool";
+                   "fix"; "ufix"; "str" ]
+let zeta_highlight =
+  let line _ (e : string) =
+    let n = String.length e and spans = ref [] in
+    let add a k c = if k > 0 then spans := (a, k, c) :: !spans in
+    let rec go i =
+      if i < n then
+        match e.[i] with
+        | '#' -> add i (n - i) 0x8A96A3
+        | '"' ->
+          let j = ref (i + 1) in
+          while !j < n && e.[!j] <> '"' do (if e.[!j] = '\\' then incr j); incr j done;
+          let j = min n (!j + 1) in add i (j - i) 0x2E7D32; go j
+        | '\'' when i + 2 < n && e.[i + 2] = '\'' -> add i 3 0x2E7D32; go (i + 3)
+        | '0' .. '9' ->
+          let j = ref i in
+          while !j < n && (match e.[!j] with '0' .. '9' | '.' | 'x' | 'a' .. 'f' | 'A' .. 'F' | '_' -> true | _ -> false) do incr j done;
+          add i (!j - i) 0xB35C00; go !j
+        | 'a' .. 'z' | 'A' .. 'Z' | '_' ->
+          let j = ref i in
+          while !j < n && (match e.[!j] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false) do incr j done;
+          let w = String.sub e i (!j - i) in
+          if List.mem w zeta_words then add i (!j - i) 0x8E3BAF
+          else if e.[i] >= 'A' && e.[i] <= 'Z' then add i (!j - i) 0x1F5F99;
+          go !j
+        | _ -> go (i + 1) in
+    go 0;
+    List.rev !spans, 0 in
+  { Textarea.start = 0; colour = line }
+
 (* Studio's files: in a folder of their own, unless a path says otherwise *)
 let home = "/disk/studio"
 let make_home () = try Sys.mkdir home 0o755 with Sys_error _ -> ()
@@ -48,6 +87,7 @@ let open_tab path =
   | None ->
     let s = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> "" in
     let area = if is_ocaml path then Textarea.create ~tab:2 ~numbers:true ~highlight:Textarea.ocaml s
+      else if Build.is_zeta path then Textarea.create ~tab:4 ~numbers:true ~highlight:zeta_highlight s
       else Textarea.create ~numbers:true s in
     tabs := !tabs @ [ { path; area; errors = [] } ];
     current := List.length !tabs - 1;
@@ -235,7 +275,8 @@ let start_build after =
     let out = Printf.sprintf "/tmp/studio-build-%d.txt" (Mynos.getpid ()) in
     (match Build.spawn t.path out with
      | pid -> job := Some (Building (pid, t.path, out, after)); message := "building " ^ t.path
-     | exception Mynos.Error _ -> message := "cannot start ocamlc")
+     | exception Mynos.Error _ -> message := "cannot start the compiler"
+     | exception Failure m -> message := m)
 
 let poll_job () =
   match !job with
@@ -256,6 +297,9 @@ let poll_job () =
       let target = Build.target path in
       match after with
       | Show -> if errors <> [] then pane := Problems
+      | Run_it when Build.is_zeta path ->
+        (* zt run: an msx already open loads the cartridge, else one opens *)
+        ignore (Runner.run ~args:[ "/disk/bin/zt"; "run"; path ] Build.zt_program); pane := Output
       | Run_it -> ignore (Runner.run target); pane := Output
       | Watch_it ->
         (match Watch.start () with
