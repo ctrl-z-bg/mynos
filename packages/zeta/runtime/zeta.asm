@@ -433,3 +433,36 @@ zw_tiles:
     call rt_vcopy3
     ei
     ret
+
+;@@ zw_forget
+; every pickup and door of every room back (level.start, a new game)
+zw_forget:
+    ld hl,zw_taken
+    ld bc,ZW_TAKEN
+.l: ld (hl),0
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jr nz,.l
+    ret
+
+;@@ zw_anim
+;@deps rt_vcopy3
+; A = a tile of the world's tiles (its number in the sheet), HL = the
+; animated tile's pattern address: that tile's 8 bytes there, in the three
+; banks of screen 2
+zw_anim:
+    ex de,hl
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld bc,zw_tile_pat
+    add hl,bc
+    ld bc,8
+    di
+    call rt_vcopy3
+    ei
+    ret

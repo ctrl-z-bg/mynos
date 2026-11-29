@@ -240,8 +240,10 @@ and ddesc =
 and world = {
   wname : string;
   wfile : string;
+  wkind : string;                       (* txt, tiled *)
   wopts : (string * expr option) list;  (* tiles T, top N *)
   legend : (int * tok list * int) list; (* the character, the rest of its line, its line *)
+  named : (string * tok list * int) list;   (* a tile by its name (tiled): its flags, its action *)
 }
 and scene = {
   scname : string;
@@ -746,7 +748,7 @@ let src_ref = ref { lines = [||]; i = 0 }
 let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown" ]
+let actor_flags = [ "platformer"; "topdown"; "body" ]
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -1007,6 +1009,7 @@ let rec decl ?(at = 0) src =
       let n = name st in
       expect st "=";
       expect_name st "rooms";
+      let kind = match peek st with Some (TName k) -> advance st; k | _ -> "txt" in
       let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
       let rec options acc =
         match peek st with
@@ -1016,7 +1019,7 @@ let rec decl ?(at = 0) src =
       let wopts = options [] in
       (* the legend: 'c': what it is *)
       skip_blank src;
-      let legend = ref [] in
+      let legend = ref [] and named = ref [] in
       (match cur src with
        | Some l2 when l2.indent > l.indent ->
          let bi = l2.indent in
@@ -1027,12 +1030,13 @@ let rec decl ?(at = 0) src =
              src.i <- src.i + 1;
              (match tokenize m.no m.text with
               | TInt c :: TOp ":" :: rest -> legend := (c, rest, m.no) :: !legend
-              | _ -> err m.no "a legend line: 'c': tile [flags] [action]");
+              | TName n :: TOp ":" :: rest -> named := (n, rest, m.no) :: !named
+              | _ -> err m.no "a legend line: 'c': tile [flags] [action], or (tiled) NAME: [flags] [action]");
              go ()
            | _ -> () in
          go ()
-       | _ -> err no "a world needs its legend");
-      mk (World { wname = n; wfile = path; wopts; legend = List.rev !legend })
+       | _ -> if kind = "txt" then err no "a world needs its legend");
+      mk (World { wname = n; wfile = path; wkind = kind; wopts; legend = List.rev !legend; named = List.rev !named })
     | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
       (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
       let st = { toks = rest; no } in

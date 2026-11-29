@@ -2494,3 +2494,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   machine whose state lives in the slot's fields; an actor without
   `update:` runs its scripts and draws. tests/zeta/games/scripts.zt
   checks the frames against msxdsl's reference semantics.
+- **2026-11-29** — Zeta's assets (P3.6): `sprite … = png` (layers 2,
+  mirror width W) and `tiles … = png [bg C]`, byte for byte msxdsl's on
+  Castle's pictures; `world … = rooms tiled "f.tmx"` (msxdsl's
+  World.from_tmx: tile properties as flags, objects as spawns with their
+  fields, tile animations); legend actions `key C`, `door opens with C`,
+  `exit if C: …` (LIBRARY §L17); `level.start` forgets the rooms. The
+  platformer is now building blocks (`walk_`, `ladder_`, `hop_`, `move_`,
+  `pose_`, `look_`); `body` and `moves patrol` for actors without a
+  controller. tests/zeta/games/tiled.zt walks Castle's map.

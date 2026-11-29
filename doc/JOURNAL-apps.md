@@ -799,3 +799,26 @@ arrives or after max(n, 1) steps. scripts.zt's expected frames were
 first written by hand and were wrong by the first frame (a wait from
 frame 1 ends at 31, not 30); recomputed from the runner, they are what
 the ROM logs.
+
+## 2026-11-29 — PNG and Tiled for Zeta
+
+**Goal.** Castle of Shadows' art is PNG (sprites of two colours, tiles)
+and its map a Tiled .tmx with an external .tsx; msxdsl reads them with
+Pillow and ElementTree.
+
+**Design.** The compiler reads them itself: packages/view's inflate
+(copied, the reading half), a PNG reader that keeps the alpha (view's
+lays it on white), msxdsl's rules for colours (the nearest TMS9918 colour
+by its weighted distance), sprite planes (the frame's most frequent
+colour, the rest in a second plane with `layers 2`, mirrored within
+`width`) and tiles (_encode_cell: the background `bg` where a cell has
+it), and an XML reader small enough for Tiled's files (tiled.ml). A
+drawn sheet of two layers is two display-list entries; the colours,
+which differ by frame, come from a ROM table.
+
+**Check.** The six sprite sheets and the tile sheet of Castle, converted
+by Zeta and by msxdsl: the same pattern and colour bytes.
+
+**Finding.** A test logged nothing at frame 640 of 700: C-BIOS's boot
+takes ~150 frames before the cartridge runs, so a scene's counter lags
+the emulator's frames by that much.

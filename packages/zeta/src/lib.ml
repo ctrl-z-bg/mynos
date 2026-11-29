@@ -86,7 +86,7 @@ let look_text actor anims ~choose ~draw =
   let b = Buffer.create 1024 in
   let p fmt = Printf.bprintf b fmt in
   let consts = Buffer.create 256 in
-  p "    proc look_():\n";
+  p "    proc pose_():\n";
   p "        let st: u8 = 0\n";
   List.iter (fun l -> p "        %s\n" l) choose;
   p "        if st != state:\n            state = st\n            anim_t = 0\n            anim_i = 0\n";
@@ -103,6 +103,7 @@ let look_text actor anims ~choose ~draw =
         p "            anim_t += 1\n            if anim_t >= %d:\n                anim_t = 0\n                anim_i += 1\n" every;
         p "                if anim_i >= %d: anim_i = 0\n" (List.length frames);
         p "            look = %s[anim_i]\n" tbl) (resolve anims);
+  p "    proc look_():\n        pose_()\n";
   List.iter (fun l -> p "        %s\n" l) draw;
   Buffer.contents consts, Buffer.contents b
 
@@ -185,12 +186,13 @@ let opt_of opts k = match List.assoc_opt k opts with Some (Some e) -> Some e | _
 let expand_actor ctx (dline : int) (a : actor) =
   let flags = List.filter_map (fun (k, v) -> if v = None then Some k else None) a.aopts in
   let platformer = List.mem "platformer" flags in
+  let body = List.mem "body" flags in
   if List.mem "topdown" flags then err dline "topdown: not yet";
   let moves = List.find_opt (fun (k, _, _) -> k = "moves") a.alines in
   let harms = List.filter_map (fun (k, t, l) -> if k = "harms" then Some (t, l) else None) a.alines in
   let anims_l = List.find_opt (fun (k, _, _) -> k = "anims") a.alines in
   let header_anim = opt_of a.aopts "anim" in
-  if not platformer && moves = None && anims_l = None && header_anim = None && harms = [] then (a, [])
+  if not platformer && not body && moves = None && anims_l = None && header_anim = None && harms = [] then (a, [])
   else begin
     let w = match ctx.world with Some w -> w | None -> err dline "%s: its controller needs a world" a.aname in
     let hb = match opt_of a.aopts "body", opt_of a.aopts "hitbox" with
@@ -249,15 +251,13 @@ let expand_actor ctx (dline : int) (a : actor) =
       const "P_CLIMB" (p "climb" 1.0);
       const "P_COYOTE" (match opt_of a.aopts "coyote" with Some e -> num dline e | None -> { e = Int 4; at = dline });
       let bx, _, bw, _ = hb in
+      let _, by, _, bh = hb in
       pr {|    proc climb_(my: i8):
         on_ladder = true
         vy = 0
         if my < 0: vy = -P_CLIMB
         elif my > 0: vy = P_CLIMB
-    proc control():
-        if safe > 0: safe -= 1
-        let mx: i8 = move.x
-        let my: i8 = move.y
+    proc walk_(mx: i8):
         if mx > 0:
             vx = P_SPEED
             flip = false
@@ -266,9 +266,9 @@ let expand_actor ctx (dline : int) (a : actor) =
             flip = true
         else:
             vx = 0
+    proc ladder_(my: i8) -> bool:
         let cx: u8 = int(x) + %d
-        let cy: u8 = int(y) + %d
-        let lad_c: u8 = %s.flags_at(cx, cy) & 2
+        let lad_c: u8 = %s.flags_at(cx, int(y) + %d) & 2
         let lad_f: u8 = %s.flags_at(cx, int(y) + %d) & 2
         if on_ladder:
             if lad_c | lad_f == 0 or vx != 0: on_ladder = false
@@ -277,6 +277,9 @@ let expand_actor ctx (dline : int) (a : actor) =
             x = ufix((cx & 0xF8) - %d)
             vx = 0
             climb_(my)
+            return true
+        return false
+    proc hop_() -> bool:
         if on_ground: coyote = P_COYOTE
         elif coyote > 0: coyote -= 1
         if pressed fire and (coyote > 0 or on_ladder):
@@ -284,12 +287,17 @@ let expand_actor ctx (dline : int) (a : actor) =
             on_ladder = false
             on_ground = false
             coyote = 0
-%s        elif vy < P_CUT and not held fire:
-            vy = P_CUT
+%s            return true
+        if vy < P_CUT and not held fire: vy = P_CUT
+        return false
+    proc control():
+        if safe > 0: safe -= 1
+        walk_(move.x)
+        ladder_(move.y)
+        hop_()
         move_()
         look_()
-|} (bx + bw / 2) (let _, by, _, bh = hb in by + bh / 2) w w (let _, by, _, bh = hb in by + bh)
-        (bx + (bw - 8) / 2) (sound_of "jump" "            ");
+|} (bx + bw / 2) w (by + bh / 2) w (by + bh) (bx + (bw - 8) / 2) (sound_of "jump" "            ");
       if not (has_method "update") then pr "    update:\n        control()\n";
       if not (has_method "hurt") then begin
         let hw = match List.find_opt (fun (k, _, _) -> k = "hurt") a.alines with
@@ -308,11 +316,23 @@ let expand_actor ctx (dline : int) (a : actor) =
         pr "        vx = 0\n        vy = 0\n        on_ladder = false\n        safe = %d\n" safe
       end
     end else begin
+      let bx, _, bw, _ = hb in
+      (* at_ledge_: moving with no floor under the pixel just ahead, or the
+         screen's edge ahead (msxdsl's Body.at_ledge) *)
+      pr {|    proc at_ledge_() -> bool:
+        let ahead: u8 = 0
+        if vx > 0: ahead = int(x) + %d
+        elif vx < 0: ahead = int(x) + %d
+        else: return false
+        if ahead >= 248: return true
+        return %s.flags_at(ahead, int(y) + %d) & 17 == 0
+|} (bx + bw) ((bx - 1) land 255) w (let _, by, _, bh = hb in by + bh);
       (* moves wave vx A period P vy B period Q [bounce walls] (§L22): the
          speeds' signs flip every P frames (P a power of 2: the bit P of a
          counter, msxdsl's t & 64); bounce walls flips the phase on x *)
-      const "P_GRAVITY" (fixe dline 0.0);
-      const "P_FALL" (fixe dline 4.0);
+      (* a body falls (gravity, fall); a moves wave flies *)
+      const "P_GRAVITY" (if body then p "gravity" 0.25 else fixe dline 0.0);
+      const "P_FALL" (p "fall" 4.0);
       let mv = match moves with
         | Some (_, t, l) ->
           (match t with
@@ -336,7 +356,14 @@ let expand_actor ctx (dline : int) (a : actor) =
               ^ (match bounce, px with
                   | true, Some n -> Printf.sprintf "        if blocked_left or blocked_right: mt = mt ^ %d\n" n
                   | _ -> ""))
-           | _ -> err l "moves wave …: the other moves are not yet")
+           | TName "patrol" :: rest ->
+             (* moves patrol speed v: along its floor, turning at walls,
+                ledges and the screen's edge (flip says which way) *)
+             let ws = words l [] rest in
+             const "P_PATROL" (match opt_of ws "speed" with Some e -> num l e | None -> fixe l 0.5);
+             "        if flip: vx = -P_PATROL\n        else: vx = P_PATROL\n        move_()\n"
+             ^ "        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip\n"
+           | _ -> err l "moves wave …, moves patrol …: the other moves are not yet")
         | None -> "" in
       let hm = String.concat "" (List.concat_map (fun (t, l) ->
           List.map (fun (k, _) ->
@@ -349,7 +376,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     let lib_actor, extra = List.partition (fun d -> match d.d with Actor _ -> true | _ -> false) ds in
     let la = match lib_actor with [ { d = Actor x; _ } ] -> x | _ -> assert false in
     let taken = List.map (fun (m : proc) -> m.name) a.methods in
-    let lib_keys = [ "platformer"; "speed"; "jump"; "cut"; "gravity"; "fall"; "climb"; "coyote"; "safe"; "blink";
+    let lib_keys = [ "platformer"; "body"; "speed"; "jump"; "cut"; "gravity"; "fall"; "climb"; "coyote"; "safe"; "blink";
                      "anim"; "every"; "body" ] in
     ({ a with fields = a.fields @ la.fields;
               aconsts = a.aconsts @ List.rev !consts;

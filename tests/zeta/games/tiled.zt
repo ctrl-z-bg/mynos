@@ -1,0 +1,46 @@
+# tiled.zt: a world from a Tiled map (Castle of Shadows' castle.tmx,
+# after msxdsl's World.from_tmx): tiles from a PNG, flags from the
+# tileset's properties, objects as spawns with their fields (flip), the
+# torches' animation, a key and a door; sprites from PNGs, two layers.
+# The knight walks right through the gate hall into the gallery.
+# frames: 700
+# keys: 250:RIGHT:400
+# expect log: room 2 keys 0 score 30
+# expect sprites: 5
+
+game "Tiled" for msx1
+
+tiles castle_t = png "castle/tiles.png" bg black names "empty stone brick ladder ladtop platform spikes flame_a flame_b holder door_t door_b coin key exit window back chain heart bar0 bar1 bar2 flame1_a flame1_b flame2_a flame2_b flame3_a flame3_b cobweb banner skull crack"
+sprite hero_s = png "castle/hero.png" size 16 layers 2 mirror width 12
+sprite skel_s = png "castle/skeleton.png" size 16 mirror width 12
+sprite bat_s = png "castle/bat.png" size 16
+sprite ghost_s = png "castle/ghost.png" size 16 layers 2 mirror
+
+var score: u16 = 0
+var keys: u8 = 0
+
+world castle = rooms tiled "castle/castle.tmx" tiles castle_t top 2:
+    coin: pickup score 10
+    key: key keys
+    door_t: door opens with keys
+
+actor Hero platformer speed 1.5 jump -3.75 cut -1.5 hitbox (0, 0, 12, 16) sprite hero_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 3, climb [4, 7] every 8, hang 4
+
+actor Bat max 4 sprite bat_s anim [0, 1] every 8 hitbox (2, 3, 12, 8):
+    update: look_()
+
+actor Skeleton max 3 body sprite skel_s hitbox (0, 0, 12, 16):
+    anims stand [0, 1] every 10
+    moves patrol speed 0.5
+
+actor Ghost sprite ghost_s:
+    update:
+        draw
+
+scene Play:
+    var t: u16
+    enter: castle.start
+    update:
+        t += 1
+        if t == 500: log "room {} keys {} score {}", castle.rx + castle.ry * 4, keys, score
