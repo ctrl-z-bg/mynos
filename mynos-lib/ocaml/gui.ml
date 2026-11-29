@@ -522,6 +522,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
                      || List.mem "\027" ui.keys in
         if cancel && not close then begin closing := false; decr modals end;
         close) in
+  let first_broken = ref 0. and last_broken = ref neg_infinity in
   let rec loop state =
     if tick > 0. && Mynos.uptime () >= !next_tick then begin
       ui.tick <- true;
@@ -591,7 +592,15 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
           | win -> ui.window <- win; ui.g <- win.Display.pixels
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
-       | exception Ipc.Remote_error _ -> ()) in
+       | exception Ipc.Remote_error _ -> ()
+       (* a channel to displayd broken now and then (a long run of pages,
+          Ariadne's): asked again; failing on, the display is gone *)
+       | exception Mynos.Error _ ->
+         (* (failing for 5 s on end: given up) *)
+         let now = Mynos.uptime () in
+         if now -. !last_broken > 2. then first_broken := now;
+         last_broken := now;
+         if now -. !first_broken < 5. then loop state else destroy ()) in
   loop state
 
 let spawn ?(args = []) program =

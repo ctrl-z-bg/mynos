@@ -98,7 +98,8 @@ type flex_static = { fcolumn : bool; freverse : bool; fwrap_rev : bool; fjustify
 
 type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int;
                  parea : (int option * int option * int option * int option) option;
-                 pflex : flex_static option }
+                 pflex : flex_static option;
+                 pkeep : bool }   (* a grid container's descendant (not child): its own static position kept *)
                  (* a grid container's child: its grid area's left, right, top, bottom (None: the padding edge) *)
 
 (* what [block] gives back *)
@@ -1041,7 +1042,7 @@ and resolve_atom o a ~cw =
 (* an absolutely positioned box, to lay out with its containing block *)
 and register_abs ?pflex o (n : Dom.node) (st : Style.t) ~x ~y =
   if o.dry = 0 then begin
-    let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex } in
+    let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex; pkeep = false } in
     match st.position, o.abs with
     | Fixed, l ->
       (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
@@ -1081,7 +1082,7 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
      flex container: where it would go as its sole item, along its main
      axis by justify-content, across by align-self, wrap-reverse and the
      reverse directions flipping flex-start and flex-end) *)
-  let sx, sy = if p.parea <> None then (cbx, cby) else (p.sx, p.sy) in
+  let sx, sy = if p.parea <> None && not p.pkeep then (cbx, cby) else (p.sx, p.sy) in
   let sx, sy = match p.pflex with
     | None -> (sx, sy)
     | Some f ->
@@ -1707,7 +1708,7 @@ and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
   let to_border it (l : length) ~of_ ~frame =
     match l, it with
     | Auto, _ -> None
-    | Len (_, pct), _ when pct <> 0. && of_ = None -> None
+    | Len (_, pct), _ when (pct <> 0. || Float.sign_bit pct) && of_ = None -> None
     | Len (p, pct), Item (_, s) ->
       let v = p +. pct *. Option.value of_ ~default:0. /. 100. in
       Some (if s.border_box then Float.max v frame else Float.max 0. v +. frame)
@@ -2530,17 +2531,30 @@ and grid o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       lay_item o it ~ix ~iy ~bw:w ?bh ~depth ()) (List.combine placed heights) widths;
   ignore re;
   (* positioned children: in their grid areas, if this container is their
-     containing block; else as any box's *)
+     containing block; else as any box's. Its positioned descendants too
+     (registered as its items were laid out): their grid-placement
+     properties give their containing block, a grid area (CSS Grid §9.1),
+     their static position their own *)
+  let nc = Array.length cols and nr = Array.length rows in
+  let line_x i = if i >= nc then ce.(nc - 1) else cs.(i) and line_y i = if i >= nr then re.(nr - 1) else rs.(i) in
+  let at f v k = match v with Some i when k > 0 -> Some (f i) | _ -> None in
+  let fx v = at (fun i -> x + int_of_float (Float.round (line_x i))) v nc
+  and fy v = at (fun i -> y + int_of_float (Float.round (line_y i))) v nr in
+  let area cst = let (cl, cr), (rt, rb) = abs_lines cst in (fx cl, fx cr, fy rt, fy rb) in
+  (if st.position <> Static && o.dry = 0 then
+     match o.abs with
+     | l :: _ ->
+       l := List.map (fun (p : pending) ->
+           if p.parea = None && p.pflex = None && p.pst.position = Absolute then
+             (match area p.pst with
+              | (None, None, None, None) -> p
+              | a -> { p with parea = Some a; pkeep = true })
+           else p) !l
+     | [] -> ());
   List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
         if st.position <> Static && cst.position = Absolute && o.dry = 0 then begin
-          let (cl, cr), (rt, rb) = abs_lines cst in
-          let nc = Array.length cols and nr = Array.length rows in
-          let line_x i = if i >= nc then ce.(nc - 1) else cs.(i) and line_y i = if i >= nr then re.(nr - 1) else rs.(i) in
-          let at f v k = match v with Some i when k > 0 -> Some (f i) | _ -> None in
-          let fx v = at (fun i -> x + int_of_float (Float.round (line_x i))) v nc
-          and fy v = at (fun i -> y + int_of_float (Float.round (line_y i))) v nr in
-          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (fx cl, fx cr, fy rt, fy rb); pflex = None } in
+          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (area cst); pflex = None; pkeep = false } in
           match o.abs with l :: _ -> l := p :: !l | [] -> ()
         end else register_abs o c cst ~x ~y
       | _ -> ()) (Nodes.flat_children n);

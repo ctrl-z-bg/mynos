@@ -203,7 +203,7 @@ let source_key = function
 
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
-let current_sheets ?(wait = false) ?get c doc =
+let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
   List.concat_map (fun src ->
       let k = source_key src in
       match Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) with
@@ -218,7 +218,7 @@ let current_sheets ?(wait = false) ?get c doc =
         | Style.Linked (href, media) ->
           let u = Url.resolve c.sheet_base href in
           let fetched () = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
-          if wait then (let s = fetched () in store s; s)
+          if wait || wait_for u then (let s = fetched () in store s; s)
           else begin
             let start = Mutex.protect sheets_lock (fun () ->
                 if Hashtbl.mem c.fetching k then false else (Hashtbl.replace c.fetching k (); true)) in
@@ -318,6 +318,10 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
          | `Script h -> if Scripts.enabled then start (Url.resolve base h)) scanned
    | None ->
      List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
+  let parser_sheets = Hashtbl.create 8 in
+  (match parser with
+   | Some _ -> List.iter (function `Sheet h -> Hashtbl.replace parser_sheets (Url.resolve base h) () | `Script _ -> ()) scanned
+   | None -> ());
   let get u = match Hashtbl.find_opt ahead u with
     | Some a -> Hashtbl.remove ahead u; Loader.await a
     | None -> Loader.counted progress (fun () -> Loader.load u) in
@@ -374,7 +378,10 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
     end in
   let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
-      ~sheets:(fun () -> current_sheets css doc) doc in
+      (* (the parser's own sheets, the preload scanner's, waited for: the
+         HTML Standard's script-blocking style sheets, a script seeing the
+         styles of the sheets before it; those scripts add, not) *)
+      ~sheets:(fun () -> current_sheets ~wait_for:(fun u -> Hashtbl.mem parser_sheets u) ~get css doc) doc in
   show ();   (* no scripts: shown now *)
   let t5 = now () in
   (* the sheets the rest of the document has (fetched ahead; not waited
@@ -2175,6 +2182,16 @@ let window first =
           !drawn (Array.length page.items);
       st))
 
+(* the window's end by an exception: told in the system's log (where a
+   window's program has no terminal to read), with where it was raised *)
+let windowed f =
+  Printexc.record_backtrace true;
+  try f () with e ->
+    let bt = Printexc.get_backtrace () in
+    Mynos.log (Printf.sprintf "ariadne: ended by %s\n%s" (Printexc.to_string e) bt);
+    prerr_endline ("ariadne: " ^ Printexc.to_string e);
+    exit 2
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "--dump"; url ] -> dump url
@@ -2183,6 +2200,6 @@ let () =
   | [ "--time"; url ] -> time url
   | [ "--check-images" ] -> Check_images.run ()
   | [ "--check-js" ] -> Check_js.run ()
-  | [ url ] when url <> "" && url.[0] <> '-' -> window (Url.of_typed url)
-  | [] -> window "about:start"
+  | [ url ] when url <> "" && url.[0] <> '-' -> windowed (fun () -> window (Url.of_typed url))
+  | [] -> windowed (fun () -> window "about:start")
   | _ -> usage ()

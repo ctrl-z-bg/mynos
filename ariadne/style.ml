@@ -418,6 +418,9 @@ let length ctx (v : cv list) : length option =
   match List.filter (fun c -> c <> Tok Whitespace) v with
   | [ Tok (Ident "auto") ] | [ Tok (Ident "none") ] -> Some Auto
   | [ Tok (Ident ("fit-content" | "max-content" | "min-content" | "stretch" | "-webkit-fill-available")) ] -> Some Auto
+  (* (0%: a percentage still, its zero negative: it equals 0 everywhere,
+     but a percentage of an indefinite size is not resolved; Float.sign_bit) *)
+  | [ Tok (Percentage z) ] when z = 0. -> Some (Len (0., -0.))
   | [ x ] -> (match length_value ctx x with
       | Some (Px (p, q)) -> Some (Len (p, q))
       | Some (Num 0.) -> Some (Len (0., 0.))
@@ -1053,7 +1056,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
            | c -> length ctx [ c ]) parts in
        (match nums with
         | g :: rest -> s.flex_grow <- g; s.flex_shrink <- (match rest with sh :: _ -> sh | [] -> 1.);
-          s.flex_basis <- (match basis with Some b -> b | None -> Len (0., 0.))
+          s.flex_basis <- (match basis with Some b -> b | None -> Len (0., -0.))   (* 0% *)
         | [] -> (match basis with Some b -> s.flex_grow <- 1.; s.flex_shrink <- 1.; s.flex_basis <- b | None -> ())))
   | "order" -> (match v with [ Tok (Number (o, _)) ] -> s.order <- int_of_float o | _ -> ())
   | "gap" | "grid-gap" ->

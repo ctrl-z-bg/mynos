@@ -392,7 +392,15 @@ let geometry_of s : Dom_api.geometry =
       let side i = [| "top"; "right"; "bottom"; "left" |].(i) in
       let find a name = let rec go i = if i = 4 then None else if name = side i then Some a.(i) else go (i + 1) in go 0 in
       match prop with
-      | "display" -> display_name st.display
+      (* (CSS Display §2.7: an absolutely positioned or floated box blockified) *)
+      | "display" ->
+        let d = display_name st.display in
+        if st.position = Style.Absolute || st.position = Style.Fixed || st.float_ <> "none" then
+          (match d with
+           | "inline" | "inline-block" | "run-in" -> "block"
+           | "inline-flex" -> "flex" | "inline-grid" -> "grid" | "inline-table" -> "table"
+           | d -> d)
+        else d
       | "position" -> position_name st.position
       | "visibility" -> if st.visible then "visible" else "hidden"
       | "opacity" -> if st.transparent then "0" else "1"
