@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-28
+Last updated: 2026-11-29
 
 ---
 
@@ -2424,6 +2424,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   user network, the addresses, the MAC). displayd asks in a thread of
   its own (netd and wifid every 5 s, a name resolved every 30 s). New:
   net/1's `interface` (15: the card, its link), wifi/1's 4 (the RSSI).
+- **2026-11-29** — The network icon checked on the owner's Pi 400 over
+  Wi-Fi (mynos-7l5y): the bars, the panel's network name and signal.
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing
