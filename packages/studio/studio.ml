@@ -23,7 +23,9 @@ let bar = 34 and tabs_h = 24 and status_h = 22
 
 (* ---- the files: tabs, shared with the service's domain ---- *)
 
-type tab = { path : string; area : Textarea.t; mutable errors : Build.error list }
+(* machine: a Zeta game's, chosen in the bar ("": its game line's first) *)
+type tab = { path : string; area : Textarea.t; mutable errors : Build.error list;
+             mutable machine : string }
 
 let lock = Mutex.create ()
 let tabs : tab list ref = ref []
@@ -89,7 +91,7 @@ let open_tab path =
     let area = if is_ocaml path then Textarea.create ~tab:2 ~numbers:true ~highlight:Textarea.ocaml s
       else if Build.is_zeta path then Textarea.create ~tab:4 ~numbers:true ~highlight:zeta_highlight s
       else Textarea.create ~numbers:true s in
-    tabs := !tabs @ [ { path; area; errors = [] } ];
+    tabs := !tabs @ [ { path; area; errors = []; machine = "" } ];
     current := List.length !tabs - 1;
     !current
 
@@ -129,11 +131,13 @@ let numbered t first last =
 (* a file's build, from the service (it waits) or the window: the text
    saved first, so that the compiler sees what Studio shows *)
 let build_and_mark path =
-  Mutex.protect lock (fun () ->
+  let machine = Mutex.protect lock (fun () ->
       match find_tab path with
-      | Some i -> (match tab_at i with Some t when Textarea.modified t.area -> ignore (save_tab t) | _ -> ())
-      | None -> ());
-  let messages, errors = Build.run path in
+      | Some i -> (match tab_at i with
+          | Some t -> (if Textarea.modified t.area then ignore (save_tab t)); t.machine
+          | None -> "")
+      | None -> "") in
+  let messages, errors = Build.run ~machine path in
   Mutex.protect lock (fun () ->
       let t = List.nth !tabs (open_tab path) in
       set_errors t errors);
@@ -227,8 +231,17 @@ let send task =
         let l, _ = Textarea.cursor t.area in
         Printf.sprintf "[In MyNOS Studio: the file shown is %s, the cursor on line %d. \
                         Read and change files with the %s tools (read, replace, build, \
-                        errors); a replace shows in Studio and waits for the user.] "
+                        errors); a replace shows in Studio and waits for the user.%s] "
           t.path l (service_name ())
+          (if not (Build.is_zeta t.path) then "" else
+             Printf.sprintf " It is a game in Zeta, a language for Z80 games, not Python: \
+                             read /disk/pkg/zeta/doc/GUIDE.md before writing Zeta, then \
+                             the section of /disk/pkg/zeta/doc/SPEC.md or LIBRARY.md you \
+                             need, and the examples in /disk/pkg/zeta/examples. Its \
+                             machines: %s; Studio builds and runs it for %s. The zeta \
+                             tool tests it (its scenarios, on each machine) and profiles it."
+               (String.concat ", " (Build.zeta_machines t.path))
+               (Build.zeta_machine ~machine:t.machine t.path))
       | None -> "[In MyNOS Studio, no file open.] " in
     conversation := !conversation @ [ You task ];
     working := true;
@@ -247,8 +260,9 @@ let send task =
 
 (* ---- jobs: a build, then maybe a run ---- *)
 
-type after = Show | Run_it | Watch_it | Serve_it
-type job = Building of int * string * string * after   (* the compiler, the file, its output *)
+type after = Show | Run_it | Watch_it | Serve_it | Test_it
+(* the compiler, the file, its machine (a game's), its output *)
+type job = Building of int * string * string * string * after
 
 let job : job option ref = ref None
 let watching : int option ref = ref None
@@ -273,33 +287,39 @@ let start_build after =
   | Some t ->
     if Textarea.modified t.area then ignore (save_tab t);
     let out = Printf.sprintf "/tmp/studio-build-%d.txt" (Mynos.getpid ()) in
-    (match Build.spawn t.path out with
-     | pid -> job := Some (Building (pid, t.path, out, after)); message := "building " ^ t.path
+    (match Build.spawn ~machine:t.machine t.path out with
+     | pid -> job := Some (Building (pid, t.path, t.machine, out, after)); message := "building " ^ t.path
      | exception Mynos.Error _ -> message := "cannot start the compiler"
      | exception Failure m -> message := m)
 
 let poll_job () =
   match !job with
-  | Some (Building (pid, path, out, after)) when not (alive pid) ->
+  | Some (Building (pid, path, machine, out, after)) when not (alive pid) ->
     job := None;
     let messages = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
     let errors = Build.parse path messages in
     (match find_tab path with Some i -> set_errors (List.nth !tabs i) errors | None -> ());
     let failed = List.exists (fun (e : Build.error) -> e.is_error) errors
-                 || (errors = [] && String.trim messages <> "" && not (Sys.file_exists (Build.target path))) in
+                 || (errors = [] && String.trim messages <> "" && not (Sys.file_exists (Build.target ~machine path))) in
     if failed then begin
       message := Printf.sprintf "%s: %d problem%s" (Filename.basename path) (List.length errors)
           (if List.length errors = 1 then "" else "s");
       pane := Problems
     end else begin
-      message := "built " ^ Build.target path
+      message := "built " ^ Build.target ~machine path
                  ^ (if errors <> [] then Printf.sprintf " (%d warnings)" (List.length errors) else "");
-      let target = Build.target path in
+      let target = Build.target ~machine path in
+      let m = Build.zeta_machine ~machine path in
       match after with
       | Show -> if errors <> [] then pane := Problems
       | Run_it when Build.is_zeta path ->
-        (* zt run: an msx already open loads the cartridge, else one opens *)
-        ignore (Runner.run ~args:[ "/disk/bin/zt"; "run"; path ] Build.zt_program); pane := Output
+        (* zt run: the machine's emulator already open loads the image,
+           else one opens *)
+        ignore (Runner.run ~args:[ "/disk/bin/zt"; "run"; path; "--target"; m ] Build.zt_program); pane := Output
+      | Test_it ->
+        (* zt test: the scenarios on each machine of the game line *)
+        ignore (Runner.run ~args:[ "/disk/bin/zt"; "test"; path ] Build.zt_program); pane := Output;
+        message := "testing on " ^ String.concat ", " (Build.zeta_machines path)
       | Run_it -> ignore (Runner.run target); pane := Output
       | Watch_it ->
         (match Watch.start () with
@@ -456,7 +476,12 @@ let () =
       if button "Save" 50 then (match shown () with Some t -> ignore (save_tab t) | None -> ());
       if button "Build" 56 then start_build Show;
       if button "Run" 44 then start_build Run_it;
-      if button "Watch" 56 then start_build Watch_it;
+      (* a Zeta game: Test instead of Watch, and the machine (a click: the
+         next of its game line) *)
+      let game = match shown () with Some t when Build.is_zeta t.path -> Some t | _ -> None in
+      (match game with
+       | Some _ -> if button "Test" 48 then start_build Test_it
+       | None -> if button "Watch" 56 then start_build Watch_it);
       if button "Stop" 48 then begin
         Runner.stop ();
         (match !watching with
@@ -464,6 +489,17 @@ let () =
            message := "stopped and recorded: Watch shows whom it talked to"
          | None -> message := "stopped")
       end;
+      (match game with
+       | Some t ->
+         let ms = Build.zeta_machines t.path in
+         let m = Build.zeta_machine ~machine:t.machine t.path in
+         if button ("for " ^ m) 96 then begin
+           let rec next = function
+             | a :: (b :: _ as r) -> if a = m then b else next r
+             | _ -> List.hd ms in
+           t.machine <- next ms; message := "builds and runs for " ^ t.machine
+         end
+       | None -> ());
       bx := !bx + 8;
       if button "New service" 104 then begin us.naming <- Some (true, "myservice"); ui.Gui.field <- 4 end;
       if button (if alive !service_pid then "Restart" else "Run as service") 124 then start_build Serve_it;

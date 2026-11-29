@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-28
+Last updated: 2026-11-29
 
 ---
 
@@ -2514,7 +2514,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   comprehensions, spawn procedures per set of fields, one stepping
   procedure per `move to` speed; "the ROM is full" names the largest
   parts.
-- **2026-11-30** — Zeta: a scene's `var`s are its own (set as it
+- **2026-11-29** — Zeta: a scene's `var`s are its own (set as it
   begins); tests/zeta runs several scenarios of one game (`# scenario:`)
   and can poke the memory at a frame (`# poke: FRAME:SYMBOL:BYTE`).
   Castle: game over checked against msxdsl's ROM (same screens, same
@@ -2522,15 +2522,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   address its fields directly (slot 0), and a method keeps self in C
   across the runtime's calls (push/pop): Castle 19.6 kT a frame (was
   20.6; msxdsl 18.0), ROM 30.4 KB.
-- **2026-11-30** — Zeta's rooms are kept in ROM as runs (mynos-3rsx.17):
+- **2026-11-29** — Zeta's rooms are kept in ROM as runs (mynos-3rsx.17):
   Castle's ROM 30.4 → 25.0 KB, The Rooms' 13.4 → 9.6 KB. Castle's door
   scenario (keys poked, the great hall's door opened into the armory)
   gives msxdsl's ROM's screens at the same frames; the route to the exit
   is mynos-3rsx.16.
-- **2026-11-30** — Zeta phase 3 closed (mynos-3rsx.4): the engine for
+- **2026-11-29** — Zeta phase 3 closed (mynos-3rsx.4): the engine for
   MSX1, The Rooms and Castle of Shadows running and matching msxdsl's
   ROMs on the paths tested. Castle played to the exit: mynos-3rsx.16.
-- **2026-11-30** — Zeta phase 4 begun (mynos-3rsx.5): `zt run`, `zt
+- **2026-11-29** — Zeta phase 4 begun (mynos-3rsx.5): `zt run`, `zt
   test` and `zt profile` in MyNOS, over emu/1, which gains `debug_text`,
   `cycles`, `profile` and `queue_keys` (mynos-3rsx.8; msx 2.3,
   zxspectrum 1.3, camlboy 1.4, zeta 0.2, which now depends on msx). Tried
@@ -2539,17 +2539,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   gives the host's figures (19.4 kT a frame); `zt run` loads into a
   running msx (the window case not tried: no graphical session).
   Remaining: Studio's support for .zt, recorded runs.
-- **2026-11-30** — Studio 1.5 knows Zeta's games (mynos-3rsx.5): `.zt`
+- **2026-11-29** — Studio 1.5 knows Zeta's games (mynos-3rsx.5): `.zt`
   coloured as Zeta, Build through `zt build` (errors marked on their
   lines), Run through `zt run`. Built; not yet tried in Studio's window.
-- **2026-11-30** — Recorded runs (mynos-3rsx.5): `msx --record OUT`
+- **2026-11-29** — Recorded runs (mynos-3rsx.5): `msx --record OUT`
   writes the keys played in the window as `# frames:` and `# input:
   FRAME:KEY+KEY` lines; emu/1's `hold` (request 24) and the host's
   harness replay them exactly (keys held together, which the key queue
   cannot express). castle.zt's "jumps" scenario: right held with two
   jumps, the same screen as msxdsl's ROM. The window's recording not yet
   tried in a graphical session.
-- **2026-11-30** — Zeta phase 6 begun (mynos-3rsx.7), Z1: `zt build
+- **2026-11-29** — Zeta phase 6 begun (mynos-3rsx.7), Z1: `zt build
   --target zx48` makes a .z80 snapshot (code from 0x8000, RAM from
   0x5C00, IM2 through 0xFE00); runtime/zx.asm gives the MSX routines'
   names on the Spectrum (text with the ROM's font, numbers, colours,
@@ -2558,7 +2558,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   other frames' when the picture is asked for seldom. tests/zeta runs the
   games whose game line names zx48 on the Spectrum too (run_zx.ml):
   hello and counter pass there.
-- **2026-11-30** — Zeta on zx48, Z2-Z4: tiles converted to the
+- **2026-11-29** — Zeta on zx48, Z2-Z4: tiles converted to the
   Spectrum's cells (an ink and a paper a cell, a third colour an error),
   worlds drawn in the bitmap, software sprites (pre-shifted, ORed,
   erased by drawing their cells again from a map of codes and
@@ -2568,14 +2568,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   from the same source and, given the same keys, ends frame 900 where
   the MSX's does. 48 kT a frame of the Spectrum's 69.9 (the sprites
   ~26); a room change takes about three frames.
-- **2026-11-30** — zxspectrum: the 128K (`zx128`, service zx128<pid>;
+- **2026-11-29** — zxspectrum: the 128K (`zx128`, service zx128<pid>;
   mynos-3rsx.10): FUSE's two ROMs (Amstrad's permission, ROM-LICENSE),
   eight banks paged through 0x7FFD and the second screen, the AY mixed
   with the beeper, 70,908 T-states a frame, 128K `.z80` read and written,
   tapes through the menu's Tape Loader. tests/z80/run.sh runs
   tests/z80/m128.ml (menu, banks through a saved .z80, AY, GLAZX's tape
   as on a 48K): all ok, on the host; not yet tried on MyNOS.
-- **2026-11-30** — Zeta on zx128 (mynos-3rsx.7): the MSX's song and
+- **2026-11-29** — Zeta on zx128 (mynos-3rsx.7): the MSX's song and
   effect players on the 128K's AY (their port accesses turned into calls,
   the tempo at 50 Hz, periods rescaled to its 1.7734 MHz clock), `beep`
   effects on the beeper beside them (rt_beep_*), a 128K `.z80`
@@ -2583,7 +2583,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   zx128 from one source; on the 128K its song sounds (E4 330 Hz, C2 66 Hz
   measured in run_zx's WAV), 47 kT a frame of 70.9. A song on zx48
   without `music none on zx48` is now a build error.
-- **2026-11-30** — Zeta on the Spectrum, the room change (LIBRARY D12):
+- **2026-11-29** — Zeta on the Spectrum, the room change (LIBRARY D12):
   glyph pages (row k of every code on a page of its own, 0x7700) for the
   cells drawn; zx48: the world's attributes black, the changed cells
   drawn, the attributes back (~120 kT, two to three frames; no frame
@@ -2592,13 +2592,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   instructions), then shown at a frame's start (~150-265 kT, the old room
   meanwhile). An ordinary frame of The Rooms: 48 → 42 kT (the erase
   12.4 → 9.2).
-- **2026-11-30** — Zeta's software sprites on the Spectrum, bounded: each
+- **2026-11-29** — Zeta's software sprites on the Spectrum, bounded: each
   frame's box of pixels and, per shift, the bytes it touches computed at
   build time (spr_zx_box, spr_zx_desc); the drawing records its rectangle
   of cells, the erase walks those. balls.zt (16 sprites) now runs on zx48
   at 50 frames a second (64.6 kT of 69.9; it was ~132 kT, two frames);
   The Rooms 42 → 31.5 kT a frame.
-- **2026-11-30** — zt run, test and profile drive the Spectrum too
+- **2026-11-29** — zt run, test and profile drive the Spectrum too
   (zxspectrum, zx128; `--target T`; test runs every machine of the game
   line). Tried in MyNOS (KVM, local packages): `zt test rooms.zt` ok on
   msx1, zx48 and zx128; `zt profile` gives the host's figures (Rooms
@@ -2606,3 +2606,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   second. The zeta package lacked runtime/zx.asm and zx.inc (its EXTRA
   list): the Spectrum's builds in MyNOS used the MSX's routines; fixed.
   mynos-3rsx.10 (the 128K) checked in MyNOS.
+- **2026-11-29** — Studio and Zeta's machines (mynos-3rsx.5): with a
+  `.zt` shown, the bar has the machine (`for zx48`: a click, the game
+  line's next), Build and Run use it (`zt build --target`, `zt run
+  --target`; the image named as zt names it), Test replaces Watch (`zt
+  test`, every machine). Other files: the bar as before. Studio's agent,
+  with a game shown, is pointed at the zeta package's new `doc/GUIDE.md`
+  (the language in a page: what is built, the machines, the scenarios),
+  then SPEC, LIBRARY and the examples; the zeta package has a tool for
+  any agent (`tool.json`: zt build, test or profile, one machine or all;
+  an empty `--target` is none). The JOURNAL's and this file's entries of
+  the day had been dated 2026-11-30: corrected.

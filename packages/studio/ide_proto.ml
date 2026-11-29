@@ -42,7 +42,8 @@ module Protocol = struct
         file_f Wire.unit;
       request 4 "save" "Save a file open in Studio." file_f Wire.unit;
       request ~safe:true 5 "build"
-        "Compile a file with ocamlc (its program beside it, .byte): the compiler's \
+        "Compile a file with ocamlc (its program beside it, .byte), or a Zeta game \
+         (.zt) with zt build for the machine chosen in Studio: the compiler's \
          messages, \"\" when it compiled cleanly. The errors are marked in Studio."
         file_f Wire.string;
       request ~safe:true 6 "errors" "The last build's errors of a file, one a line."
