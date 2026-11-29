@@ -83,7 +83,10 @@ are `msx1`, `msx`, `zx48`, `zx128`, `zx`. What differs:
 | Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same; with a world, code below 0xC000 |
 
 A song or an AY `sfx` on zx48 without its zx48 form is a build error that
-says so. Time constants of the vocabulary are rescaled to 50 Hz; numbers
+says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
+`ula.attr_at(x, y)`, `ula.addr(x, py)`, `ula.beep(hz, ms)`,
+`ula.keys(row)`, `ula.kempston()` reach the hardware (LIBRARY L24c), under
+`when zx:` in a game also for the MSX. Time constants of the vocabulary are rescaled to 50 Hz; numbers
 in code written by hand are not (use `hz`).
 
 ## Build, test, look

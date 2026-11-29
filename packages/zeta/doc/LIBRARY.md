@@ -1270,6 +1270,18 @@ On zx48 the error proposes `beep`. R14 and R15 on MSX belong to the input.
 | `ula.kempston() -> u8` | port 0x1F |
 | constants, build functions | `ula.SCREEN` (0x4000), `ula.ATTRS` (0x5800); `attr(ink, paper [, bright] [, flash])` |
 
+**Built** (2026-11-29): `ula.border(c)` (0–7), `ula.attr(x, y, a)`,
+`ula.attr_at(x, y)`, `ula.addr(x, py)`, `ula.beep(hz, ms)` (both
+constants; the clock of the machine built), `ula.keys(row)` (the port's
+high byte: 0xFE … 0x7F), `ula.kempston()`, `ula.SCREEN`, `ula.ATTRS`. On
+another machine each is an error that says to put it under `when zx:`.
+Not built: `ula.cell` (`tile x, y, t` draws a glyph or a tile, then
+`ula.attr`), `ula.shadow`, `ula.draw_to` and `ula.bank` (on the 128K the
+compiler uses bank 7 and the second screen itself, for the room change:
+the game's code would fight it), and `attr(…)` (an attribute is `ink +
+8 * paper + 64 * bright + 128 * flash`). The other namespaces (`vdp`,
+`ay`, `bios`) are not built yet.
+
 ## L24d. `bios` (MSX)
 
 | Operation | Effect |

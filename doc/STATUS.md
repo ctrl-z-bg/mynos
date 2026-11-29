@@ -2640,3 +2640,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   line's number carries its file). tests/zeta/games/two (three files,
   msx1 and zx48); tests/zeta/run.sh also runs games/*/*.zt. Studio builds,
   runs and tests a game from any of its files, an error opens its file.
+- **2026-11-29** — Zeta: `ula.*` on the Spectrum (LIBRARY L24c):
+  border, attr, attr_at, addr, beep, keys, kempston, SCREEN, ATTRS;
+  runtime routines in zx.asm; elsewhere an error. tests/zeta/games/ula.zt
+  (zx48, zx128). Not built: shadow, draw_to, bank (the compiler's own on
+  the 128K), cell; vdp, ay, bios.

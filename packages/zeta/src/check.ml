@@ -783,6 +783,10 @@ let rec elab sc want (e : Syntax.expr) : ex =
       (match List.find_index (( = ) m) (List.assoc t !tilesets).ts_names with
        | Some i -> mk (K (tile_base + i)) U8
        | None -> err line "%s has no tile %s" t m)
+    | Call ({ e = Field ({ e = Name "ula"; _ }, m); _ }, args) when not (List.mem_assoc "ula" sc.vars) ->
+      ula_call sc line m args
+    | Field ({ e = Name "ula"; _ }, m) when not (List.mem_assoc "ula" sc.vars) ->
+      ula_call sc line m []
     | Call ({ e = Field (obj, m); _ }, args) ->
       let a, slot = slot_of sc line obj in
       if m = "kill" then err line "kill is a statement";
@@ -1021,6 +1025,36 @@ and world_call sc line w m args =
   | "span_v", [ x; y0; y1 ] -> mk (Rt ("zw_span_v", [ "a", u8 x; "d", u8 y0; "e", u8 y1 ])) U8
   | "span_h", [ x0; x1; y ] -> mk (Rt ("zw_span_h", [ "a", u8 y; "d", u8 x0; "e", u8 x1 ])) U8
   | _ -> err line "%s.%s: a world has start, flags_at(x, y), tile_at(x, y), span_v(x, y0, y1), span_h(x0, x1, y)" w m
+
+(* the Spectrum's hardware (LIBRARY L24c): ula.border(c), ula.attr(x, y,
+   a), ula.attr_at(x, y), ula.addr(x, py), ula.beep(hz, ms) (constants),
+   ula.keys(row), ula.kempston(), ula.SCREEN, ula.ATTRS *)
+and ula_call sc line m args =
+  if not (String.starts_with ~prefix:"zx" !build_target) then
+    err line "ula.%s: the ZX Spectrum's (this build is for %s): put it under when zx:" m !build_target;
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "ula.%s: no named arguments (%s)" m n) args in
+  let const e = match (elab sc None e).k with K n -> n | _ -> err line "ula.%s: a constant" m in
+  match m, pos with
+  | "SCREEN", [] -> mk (K 0x4000) U16
+  | "ATTRS", [] -> mk (K 0x5800) U16
+  | "border", [ c ] -> mk (Rt ("zx_ula_border", [ "a", u8 c ])) Void
+  | "attr", [ x; y; a ] -> mk (Rt ("zx_ula_attr", [ "d", u8 x; "e", u8 y; "a", u8 a ])) Void
+  | "attr_at", [ x; y ] -> mk (Rt ("zx_ula_attr_at", [ "d", u8 x; "e", u8 y ])) U8
+  | "addr", [ x; py ] -> mk (Rt ("zx_ula_addr", [ "a", u8 x; "e", u8 py ])) U16
+  | "keys", [ r ] -> mk (Rt ("zx_ula_keys", [ "a", u8 r ])) U8
+  | "kempston", [] -> mk (Rt ("zx_ula_kempston", [])) U8
+  | "beep", [ hz; ms ] ->
+    (* half periods, and each one's delay in 26 T iterations (less the
+       half period's own ~70 T), at the machine's clock *)
+    let hz = const hz and ms = const ms in
+    if hz < 20 || hz > 20000 then err line "ula.beep: %d Hz (20 to 20000)" hz;
+    let clock = if !build_target = "zx128" then 3546900 else 3500000 in
+    let halves = max 1 (2 * hz * ms / 1000) in
+    if halves > 65535 then err line "ula.beep: too long";
+    let delay = max 1 ((clock / (2 * hz) - 70) / 26) in
+    mk (Rt ("zx_ula_beep", [ "hl", mk (K halves) U16; "d", mk (K (delay lsr 8)) U8; "e", mk (K (delay land 255)) U8 ])) Void
+  | _ -> err line "ula.%s: the ula has border(c), attr(x, y, a), attr_at(x, y), addr(x, py), beep(hz, ms), keys(row), kempston(), SCREEN, ATTRS" m
 
 (* a slot of a pool: A[i], a loop's g, a singleton's name *)
 and slot_of sc line (obj : Syntax.expr) =

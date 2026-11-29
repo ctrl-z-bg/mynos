@@ -1689,3 +1689,113 @@ zx_ay_rd:
     pop hl
     pop bc
     ret
+
+; ---------------------------------------------------------------- ula.*
+; LIBRARY L24c: the Spectrum's hardware from the game's code
+
+;@@ zx_ula_border
+;@ram rv_border 1
+; A = a colour of the Spectrum's (0-7): the border (kept for the beeper)
+zx_ula_border:
+    and 7
+    ld (rv_border),a
+    out (0xFE),a
+    ret
+
+;@@ zx_ula_aaddr
+; D = column (0-31), E = row (0-23): HL = the cell's attribute
+zx_ula_aaddr:
+    ld l,e
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    or d
+    ld l,a
+    ld a,h
+    or 0x58                 ;@scr 1
+    ld h,a
+    ret
+
+;@@ zx_ula_attr
+;@deps zx_ula_aaddr
+; D = column, E = row, A = an attribute: written
+zx_ula_attr:
+    ld c,a
+    call zx_ula_aaddr
+    ld (hl),c
+    ret
+
+;@@ zx_ula_attr_at
+;@deps zx_ula_aaddr
+; D = column, E = row: A = its attribute
+zx_ula_attr_at:
+    call zx_ula_aaddr
+    ld a,(hl)
+    ret
+
+;@@ zx_ula_addr
+; A = column (0-31), E = pixel line (0-191): HL = the bitmap's byte
+zx_ula_addr:
+    ld d,a
+    ld a,e
+    and 7
+    ld h,a
+    ld a,e
+    rra
+    rra
+    rra
+    and 0x18
+    or h
+    or 0x40                 ;@scr 1
+    ld h,a
+    ld a,e
+    rla
+    rla
+    and 0xE0
+    or d
+    ld l,a
+    ret
+
+;@@ zx_ula_beep
+;@ram rv_border 1
+; HL = half periods, DE = each one's delay, in iterations of 26 T: the
+; beeper, blocking (the border kept)
+zx_ula_beep:
+    ld a,(rv_border)
+    ld c,a
+.half:
+    ld a,c
+    xor 0x10
+    ld c,a
+    out (0xFE),a
+    push de
+.wait:
+    dec de
+    ld a,d
+    or e
+    jr nz,.wait
+    pop de
+    dec hl
+    ld a,h
+    or l
+    jr nz,.half
+    ld a,(rv_border)
+    out (0xFE),a
+    ret
+
+;@@ zx_ula_keys
+; A = a half-row's port high byte (0xFE: CAPS SHIFT..V, ..., 0x7F:
+; SPACE..B): A = its five keys (bits 0-4, 0 = held)
+zx_ula_keys:
+    in a,(0xFE)
+    ret
+
+;@@ zx_ula_kempston
+; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)
+zx_ula_kempston:
+    in a,(0x1F)
+    ret

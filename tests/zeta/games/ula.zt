@@ -1,0 +1,25 @@
+# ula.zt: the Spectrum's hardware from Zeta (LIBRARY L24c): the border,
+# an attribute written and read back, a bitmap address, the constants,
+# the keyboard's port, a blocking beep.
+# frames: 200
+# expect screen: ULA
+# expect log: attr 71
+# expect log: addr 19589
+# expect log: screen 16384 attrs 22528
+# expect log: beeped
+
+game "Ula" for zx48, zx128
+
+main:
+    screen tiles
+    text 2, 2, "ULA"
+    ula.border(2)
+    ula.attr(3, 2, 71)
+    log "attr {}", ula.attr_at(3, 2)
+    log "addr {}", ula.addr(5, 100)
+    log "screen {} attrs {}", ula.SCREEN, ula.ATTRS
+    log "keys {} joystick {}", ula.keys(0x7F), ula.kempston()
+    ula.beep(440, 50)
+    log "beeped"
+    loop:
+        wait frame
