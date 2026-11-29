@@ -83,7 +83,7 @@ full screen.
 | 1 | `ports/sdl`: SDL 1.2.15 and its MyNOS drivers shared with DOSBox | DOSBox and an SDL test program link with it |
 | 2 | `ports/scummvm`: zlib, libvorbis, ScummVM built for x86-64 | the launcher in a window, a game added (2026-11-29) |
 | 3 | A game through | BASS played, saved, loaded; music and speech (2026-11-29) |
-| 4 | AArch64 | the same in QEMU (2026-11-29); the Pi 400 measured |
+| 4 | AArch64 | the same in QEMU (2026-11-29); on the owner's Pi 400 (2026-11-29) |
 | 5 | The keys | ScummVM's defaults, after mynos-qih6.6 |
 
 ## State (2026-11-29)
@@ -120,8 +120,9 @@ AArch64: `build.sh aarch64` builds it the same way (9.8 MB);
 longer, the relative pointer) gives the same screens as on x86-64: the
 three games added, the launcher, each game in its window, the settings
 and log on `/disk`. virt has no sound card: ScummVM says "Could not open
-audio device" and plays muted. A Pi 400 (HDMI's sound) is the owner's
-to try.
+audio device" and plays muted. On the owner's Pi 400 (the same
+program, on a card with the dosbox branch's AArch64 system: next and the
+raw keys) ScummVM works; frames and underruns were not measured.
 
 ## Licences
 
