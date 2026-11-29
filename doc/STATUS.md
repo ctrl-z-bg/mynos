@@ -2488,3 +2488,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   program itself; its PSG, frame by frame (PSG=1), is msxdsl's ROM's. A
   bug of msxdsl's music player (a stopped channel plays the BIOS ROM 256
   ticks later) is fixed in Zeta's copy of the runtime.
+- **2026-11-29** — Zeta's scripts (P3.2): `script NAME:` in an actor with
+  `wait N`, `next frame`, `until C`, `move to (x, y) speed s [max n]`,
+  `step NAME`, `restart NAME`, `X[i].restart NAME`; compiled to a state
+  machine whose state lives in the slot's fields; an actor without
+  `update:` runs its scripts and draws. tests/zeta/games/scripts.zt
+  checks the frames against msxdsl's reference semantics.

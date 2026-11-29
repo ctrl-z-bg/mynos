@@ -89,6 +89,8 @@ and st =
   | SExpr of ex
   | SAsm of (string * ex) list * string option * string * proc
   | SCmd of cmd
+  | SResume of int                      (* a script's resume point k *)
+  | SDispatch of ex * int               (* a script's start: to resume point pc (1..n), 0 falls through *)
 
 and cmd =
   | Screen of string                    (* "tiles" "text" *)
@@ -414,6 +416,7 @@ type actor_info = {
   adefaults : (string * Syntax.expr option) list;
   acenv : (string * value ref) list;    (* its constants *)
   mutable amethods : (string * proc) list;
+  mutable ascripts : (string * (proc * sym)) list;   (* a script's state machine, its pc field *)
   mutable aspawn : proc option;
   mutable ahits : (string * proc) list;
 }
@@ -1042,6 +1045,79 @@ let run_loop sc line first =
                     [ SSet (zt_timer, mk (B ("+", v zt_timer, mk (K 1) U16)) U16);
                       SExpr (mk (Callp (update, [])) Void) ]) ]) ]
 
+(* ---- scripts (SPEC §A7, msxdsl's @script): a state machine; its state
+   (pc: 0 the start, k a resume point, 255 done; the wait's counter; move
+   to's target; the lets and the loops across a suspension) in fields *)
+type sctx = { s_name : string; s_pc : sym; s_w : sym; mutable s_k : int }
+let cur_script : sctx option ref = ref None
+let script_bodies : (string * string, Syntax.stmt list) Hashtbl.t = Hashtbl.create 8
+
+let rec suspends (l : Syntax.stmt list) =
+  List.exists (fun (st : Syntax.stmt) ->
+      match st.s with
+      | Cmd ("wait", [ { e = Name "frame"; _ } ], _) -> false
+      | Cmd ("wait", [ _ ], _) | NextFrame | Until _ | MoveTo _ -> true
+      | If (arms, els) -> List.exists (fun (_, b) -> suspends b) arms || suspends els
+      | While (_, b) | Loop b | Repeat (_, b) | For (_, _, b) -> suspends b
+      | _ -> false) l
+
+(* a suspension in the script being typed: its context, a new resume
+   point, self *)
+let script_point sc line =
+  match !cur_script with
+  | None -> err line "wait N, next frame, until and move to belong to a script"
+  | Some c ->
+    c.s_k <- c.s_k + 1;
+    if c.s_k > 254 then err line "a script has 254 suspensions at most";
+    let self = match List.assoc_opt "self" sc.vars with
+      | Some s -> mk (V s) U8 | None -> err line "a script runs in an actor" in
+    c, c.s_k, self
+
+(* the fields a script needs, and its body with the lets made assignments
+   and the loops that suspend made whiles over fields *)
+let script_fields (sname : string) line (body : Syntax.stmt list) =
+  let fields = ref [ "__" ^ sname ^ "_pc", Syntax.TyName "u8"; "__" ^ sname ^ "_w", Syntax.TyName "u8" ] in
+  let add n t = if not (List.mem_assoc n !fields) then fields := !fields @ [ n, t ] in
+  let mk s l = { Syntax.s; line = l } and e x l = { Syntax.e = x; at = l } in
+  let rec no_jump (b : Syntax.stmt list) =
+    List.iter (fun (st : Syntax.stmt) -> match st.s with
+        | Break | Continue -> err st.line "break or continue in a script's for or repeat that suspends: write a while"
+        | If (arms, els) -> List.iter (fun (_, b) -> no_jump b) arms; no_jump els
+        | _ -> ()) b in
+  let rec tr (b : Syntax.stmt list) =
+    List.concat_map (fun (st : Syntax.stmt) ->
+        let l = st.line in
+        match st.s with
+        | Local (n, Some t, x) -> add n t; [ mk (Assign (e (Name n) l, x)) l ]
+        | Local (n, None, _) -> err l "let %s: in a script a let lives in the actor: give its type (let %s: u8 = …)" n n
+        | MoveTo _ ->
+          add ("__" ^ sname ^ "_tx") (Syntax.TyName "__x"); add ("__" ^ sname ^ "_ty") (Syntax.TyName "__y");
+          add ("__" ^ sname ^ "_m") (Syntax.TyName "u8"); [ st ]
+        | For (v, { e = Range (a, z, incl); _ }, body) when suspends body ->
+          no_jump body;
+          let fin = "__" ^ v ^ "_end" in
+          add v (Syntax.TyName "u8"); add fin (Syntax.TyName "u8");
+          [ mk (Assign (e (Name v) l, a)) l; mk (Assign (e (Name fin) l, z)) l;
+            mk (While (e (Compare (e (Name v) l, [ (if incl then "<=" else "<"), e (Name fin) l ])) l,
+                       tr body @ [ mk (Aug ("+", e (Name v) l, e (Int 1) l)) l ])) l ]
+        | For (_, _, body) when suspends body -> err l "a script's for that suspends counts over a range (for i in a..b)"
+        | Repeat (n, body) when suspends body ->
+          no_jump body;
+          let c = Printf.sprintf "__rep%d" l in
+          add c (Syntax.TyName "u8");
+          [ mk (Assign (e (Name c) l, n)) l;
+            mk (While (e (Compare (e (Name c) l, [ "!=", e (Int 0) l ])) l,
+                       mk (Aug ("-", e (Name c) l, e (Int 1) l)) l :: tr body)) l ]
+        | If (arms, els) -> [ mk (If (List.map (fun (c, b) -> c, tr b) arms, tr els)) l ]
+        | While (c, b) -> [ mk (While (c, tr b)) l ]
+        | Loop b -> [ mk (Loop (tr b)) l ]
+        | For (v, it, b) -> [ mk (For (v, it, tr b)) l ]
+        | Repeat (n, b) -> [ mk (Repeat (n, tr b)) l ]
+        | _ -> [ st ]) b in
+  ignore line;
+  let body = tr body in
+  !fields, body
+
 let rec stmts sc (l : Syntax.stmt list) = List.concat_map (stmt sc) l
 
 and stmt sc (st : Syntax.stmt) : st list =
@@ -1051,9 +1127,65 @@ and stmt sc (st : Syntax.stmt) : st list =
   | Pass -> []
   | Break -> if sc.loop_depth = 0 then err line "break outside a loop"; [ SBreak ]
   | Continue -> if sc.loop_depth = 0 then err line "continue outside a loop"; [ SContinue ]
+  | Return None when !cur_script <> None ->
+    let c = Option.get !cur_script in
+    [ SSetIx (c.s_pc, self_ex sc line, mk (K 255) U8); SReturn None ]
   | Return None ->
     if sc.proc.ret <> Void then err line "%s returns a %s" sc.proc.pname (show_ty sc.proc.ret);
     [ SReturn None ]
+  | Cmd ("wait", [ e ], []) when !cur_script <> None && e.e <> Name "frame" ->
+    let c, k, self = script_point sc line in
+    let w = mk (Ix (c.s_w, self)) U8 in
+    [ SSetIx (c.s_w, self, convert line U8 (elab sc (Some U8) e)); SResume k;
+      SIf (mk (Cmp ("!=", w, mk (K 0) U8)) Bool,
+           [ SSetIx (c.s_w, self, mk (B ("-", w, mk (K 1) U8)) U8); SSetIx (c.s_pc, self, mk (K k) U8); SReturn None ], []) ]
+  | NextFrame ->
+    let c, k, self = script_point sc line in
+    [ SSetIx (c.s_pc, self, mk (K k) U8); SReturn None; SResume k ]
+  | Until cnd ->
+    let c, k, self = script_point sc line in
+    [ SResume k; SIf (mk (Not (cond sc cnd)) Bool, [ SSetIx (c.s_pc, self, mk (K k) U8); SReturn None ], []) ]
+  | MoveTo (x, y, opts) ->
+    (* the target once; a step a frame of at most speed on each axis; on
+       in the frame it is reached or after max(n, 1) steps (msxdsl's
+       MoveTo) *)
+    let c, k, self = script_point sc line in
+    let l = line in
+    let e d = { Syntax.e = d; at = l } and mks d = { Syntax.s = d; line = l } in
+    let f n = "__" ^ c.s_name ^ "_" ^ n in
+    let speed = match List.assoc_opt "speed" opts with Some (Some s) -> s | _ -> err line "move to (x, y) speed s [max n]" in
+    let mx = match List.assoc_opt "max" opts with Some (Some n) -> n | _ -> e (Int 255) in
+    List.iter (fun (o, _) -> if not (List.mem o [ "speed"; "max" ]) then err line "move to … %s?" o) opts;
+    let setup = [ mks (Assign (e (Name (f "tx")), x)); mks (Assign (e (Name (f "ty")), y));
+                  mks (Assign (e (Name (f "m")), e (Call (e (Name "max"), [ Pos mx; Pos (e (Int 1)) ])))) ] in
+    let axis v t =
+      let vv = e (Name v) and tt = e (Name t) in
+      mks (If ([ e (Compare (vv, [ "<", tt ])),
+                 [ mks (If ([ e (Compare (e (Binop ("-", tt, vv)), [ ">", speed ])), [ mks (Aug ("+", vv, speed)) ] ],
+                            [ mks (Assign (vv, tt)) ])) ];
+                 e (Compare (vv, [ ">", tt ])),
+                 [ mks (If ([ e (Compare (e (Binop ("-", vv, tt)), [ ">", speed ])), [ mks (Aug ("-", vv, speed)) ] ],
+                            [ mks (Assign (vv, tt)) ])) ] ], [])) in
+    let stepping = [ axis "x" (f "tx"); axis "y" (f "ty"); mks (Aug ("-", e (Name (f "m")), e (Int 1))) ] in
+    let arrived = e (Binop ("or", e (Binop ("and", e (Compare (e (Name "x"), [ "==", e (Name (f "tx")) ])),
+                                            e (Compare (e (Name "y"), [ "==", e (Name (f "ty")) ])))),
+                            e (Compare (e (Name (f "m")), [ "==", e (Int 0) ])))) in
+    stmts sc setup @ [ SResume k ] @ stmts sc stepping
+    @ [ SIf (mk (Not (cond sc arrived)) Bool, [ SSetIx (c.s_pc, self, mk (K k) U8); SReturn None ], []) ]
+  | Step n ->
+    let a = match sc.actor with Some a -> a | None -> err line "step %s: in an actor's method" n in
+    (match List.assoc_opt n a.ascripts with
+     | Some (p, _) ->
+       if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+       [ SExpr (mk (Callp (p, [ self_ex sc line ])) Void) ]
+     | None -> err line "%s has no script %s" a.an n)
+  | Restart (obj, n) ->
+    let a, slot = match obj with
+      | None -> (match sc.actor with Some a -> a, self_ex sc line | None -> err line "restart %s: in an actor's method, or X[i].restart %s" n n)
+      | Some o -> slot_of sc line o in
+    (match List.assoc_opt n a.ascripts with
+     | Some (_, pc) -> [ SSetIx (pc, slot, mk (K 0) U8) ]
+     | None -> err line "%s has no script %s" a.an n)
   | Return (Some e) ->
     if sc.proc.ret = Void then err line "%s returns nothing" sc.proc.pname;
     [ SReturn (Some (convert line sc.proc.ret (elab sc (Some sc.proc.ret) e))) ]
@@ -1596,7 +1728,22 @@ let check (decls : Syntax.decl list) : game =
         let asprite = match opt "sprite" with Some { e = Name s; _ } -> Some s | Some _ -> err line "sprite NAME" | None -> None in
         List.iter (fun (k, _) -> if not (List.mem k [ "hitbox"; "sprite" ]) then err line "actor … %s: not yet" k) a.aopts;
         List.iter (fun (k, _, l) -> if k <> "fire" then err l "%s …: not yet" k else err l "fire …: not yet") a.alines;
+        (* the scripts: their fields, their bodies made ready; an actor
+           without update: runs them and draws *)
+        let scr = List.map (fun (n, body, l) -> let flds, b = script_fields n l body in n, flds, b, l) a.ascripts in
+        let a = if scr <> [] && not (List.exists (fun (m : Syntax.proc) -> m.name = "update") a.methods) then
+            { a with methods = a.methods @ [ { Syntax.name = "update"; params = []; ret = None; inline = false; budget = None;
+                                               body = List.map (fun (n, _, _, l) -> { Syntax.s = Step n; line = l }) scr
+                                                      @ (if List.mem_assoc "sprite" a.aopts
+                                                         then [ { Syntax.s = Cmd ("draw", [], []); line = line } ] else []) } ] }
+          else a in
         let declared = List.map (fun (f, t, d) -> f, ty_of line t, d) a.fields in
+        let xy f = match List.find_opt (fun (n, _, _) -> n = f) declared with Some (_, t, _) -> t | None -> U8 in
+        let declared = declared @ List.concat_map (fun (_, flds, _, l) ->
+            List.filter_map (fun (f, t) ->
+                if List.exists (fun (n, _, _) -> n = f) declared then
+                  (if String.starts_with ~prefix:"__" f then None else err l "%s: the script's let is also a field of %s" f a.aname)
+                else Some (f, (match t with Syntax.TyName "__x" -> xy "x" | Syntax.TyName "__y" -> xy "y" | t -> ty_of l t), None)) flds) scr in
         let fields =
           (if List.exists (fun (f, _, _) -> f = "x") declared then [] else [ "x", U8, None ])
           @ (if List.exists (fun (f, _, _) -> f = "y") declared then [] else [ "y", U8, None ])
@@ -1609,7 +1756,7 @@ let check (decls : Syntax.decl list) : game =
                      alive = arr "alive" U8; hitbox; asprite;
                      adefaults = List.map (fun (f, _, d) -> f, d) fields;
                      acenv = List.map (fun (n, e) -> n, ref (eval [] e)) a.aconsts;
-                     amethods = []; aspawn = None; ahits = [] } in
+                     amethods = []; aspawn = None; ahits = []; ascripts = [] } in
         info.amethods <- List.map (fun (m : Syntax.proc) ->
             let name = a.aname ^ "_" ^ m.name in
             let pr = new_proc name ("p_" ^ name) (Some m) line in
@@ -1619,6 +1766,13 @@ let check (decls : Syntax.decl list) : game =
                   owner = name; init = None; rom = [] }) m.params;
             pr.ret <- (match m.ret with Some t -> ty_of line t | None -> Void);
             m.name, pr) a.methods;
+        info.ascripts <- List.map (fun (n, _, _, l) ->
+            let name = a.aname ^ "_script_" ^ n in
+            let pr = new_proc name ("p_" ^ name) None l in
+            pr.params <- [ { sname = "self"; label = Printf.sprintf "a_%s_self" name; sty = U8; owner = name; init = None; rom = [] } ];
+            pr.ret <- Void;
+            n, (pr, List.assoc ("__" ^ n ^ "_pc") info.afields)) scr;
+        List.iter (fun (n, _, b, _) -> Hashtbl.replace script_bodies (a.aname, n) b) scr;
         actors := (a.aname, info) :: !actors;
         actor_decls := (info, a) :: !actor_decls
       | Scene sd ->
@@ -1742,7 +1896,20 @@ let check (decls : Syntax.decl list) : game =
           let sc = { proc = pr; vars = List.map (fun s -> s.sname, s) pr.params; loop_depth = 0;
                      actor = Some info; cenv = info.acenv } in
           pr.body <- stmts sc m.body;
-          typed := pr :: !typed) a.methods info.amethods) !actor_decls;
+          typed := pr :: !typed) a.methods info.amethods;
+      (* the scripts' state machines *)
+      List.iter (fun (n, ((p : proc), pc)) ->
+          let self = List.hd p.params in
+          let sc = { proc = p; vars = [ "self", self ]; loop_depth = 0; actor = Some info; cenv = info.acenv } in
+          let ctx = { s_name = n; s_pc = pc; s_w = List.assoc ("__" ^ n ^ "_w") info.afields; s_k = 0 } in
+          cur_script := Some ctx;
+          let b = (try stmts sc (Hashtbl.find script_bodies (info.an, n)) with x -> cur_script := None; raise x) in
+          cur_script := None;
+          let sv = mk (V self) U8 in
+          let pcx = mk (Ix (pc, sv)) U8 in
+          p.body <- [ SIf (mk (Cmp ("==", pcx, mk (K 255) U8)) Bool, [ SReturn None ], []); SDispatch (pcx, ctx.s_k) ]
+                    @ b @ [ SSetIx (pc, sv, mk (K 255) U8) ];
+          typed := p :: !typed) info.ascripts) !actor_decls;
   (* the scenes: their enter and update, the dispatchers run calls *)
   if !scenes <> [] then begin
     let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in

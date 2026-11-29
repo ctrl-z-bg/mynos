@@ -208,6 +208,11 @@ and sdesc =
   | Go of string                           (* go Scene *)
   | Run of string                          (* run Scene: the main loop *)
   | NewGame                                (* new game: the per-game values back *)
+  | NextFrame                              (* in a script: suspend for a frame *)
+  | Until of expr                          (* in a script: suspend until c *)
+  | MoveTo of expr * expr * (string * expr option) list   (* move to (x, y) speed s [max n] *)
+  | Step of string                         (* step NAME: a frame of this slot's script *)
+  | Restart of expr option * string        (* restart NAME, X[i].restart NAME *)
   | Cmd of string * expr list * (string * expr option) list
   (* a command: text 10, 2, s / number x, y, v digits 5 / screen tiles /
      color white on black / wait frame / log "x={}", x *)
@@ -257,6 +262,7 @@ and actor = {
   aconsts : (string * expr) list;
   methods : proc list;
   alines : (string * tok list * int) list;   (* anims …, jump sound S, moves …, harms A: the library's *)
+  ascripts : (string * stmt list * int) list;  (* script NAME: its body, its line *)
 }
 and proc = {
   name : string;
@@ -639,6 +645,29 @@ and simple_stmt st src _indent =
   | [ TName "go"; TName n ] -> mk (Go n)
   | [ TName "run"; TName n ] -> mk (Run n)
   | [ TName "new"; TName "game" ] -> mk NewGame
+  | [ TName "next"; TName "frame" ] -> mk NextFrame
+  | TName "until" :: rest -> let st = { toks = rest; no } in let c = expr st in finish st; mk (Until c)
+  | TName "move" :: TName "to" :: rest ->
+    let st = { toks = rest; no } in
+    let x, y = match (expr st).e with
+      | List [ x; y ] -> x, y
+      | _ -> err no "move to (x, y) speed s [max n]" in
+    let rec opts acc =
+      match peek st with
+      | None -> List.rev acc
+      | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+      | Some t -> err no "%s is not expected here" (show t) in
+    mk (MoveTo (x, y, opts []))
+  | [ TName "step"; TName n ] -> mk (Step n)
+  | [ TName "restart"; TName n ] -> mk (Restart (None, n))
+  | toks when (match List.rev toks with TName _ :: TName "restart" :: TOp "." :: _ :: _ -> true | _ -> false) ->
+    (* X[i].restart NAME *)
+    let r = List.rev toks in
+    let n = match r with TName n :: _ -> n | _ -> assert false in
+    let obj = List.rev (List.tl (List.tl (List.tl r))) in
+    let st = { toks = obj; no } in
+    let e = expr st in finish st;
+    mk (Restart (Some e, n))
   | [ TName "update"; TName "all"; TName n ] -> mk (Cmd ("update_all", [ { e = Name n; at = no } ], []))
   | [ TName "flush"; TName "sprites" ] -> mk (Cmd ("flush_sprites", [], []))
   | TName "draw" :: rest ->
@@ -738,7 +767,7 @@ let block_lines src (l : line) =
    proc name(…):) *)
 let actor_body src (l : line) aname amax aopts =
   skip_blank src;
-  let fields = ref [] and consts = ref [] and methods = ref [] and alines = ref [] in
+  let fields = ref [] and consts = ref [] and methods = ref [] and alines = ref [] and scripts = ref [] in
   (match cur src with
    | Some l2 when l2.indent > l.indent ->
      let bi = l2.indent in
@@ -757,6 +786,9 @@ let actor_body src (l : line) aname amax aopts =
             advance st;
             let n = name st in expect st "="; let e = expr st in finish st;
             consts := (n, e) :: !consts
+          | TName "script" :: TName n :: TOp ":" :: rest ->
+            let body = stmt_block src m.indent rest m.no in
+            scripts := (n, body, m.no) :: !scripts
           | TName "proc" :: _ ->
             let h, rest = header src m toks in
             let st = { toks = List.tl h; no = m.no } in
@@ -782,7 +814,7 @@ let actor_body src (l : line) aname amax aopts =
      go ()
    | _ -> ());
   { aname; amax; aopts; fields = List.rev !fields; aconsts = List.rev !consts; methods = List.rev !methods;
-    alines = List.rev !alines }
+    alines = List.rev !alines; ascripts = List.rev !scripts }
 
 (* a scene's lines: var, enter:, update:; a screen's: statements, and
    on fire: / after N: *)

@@ -770,3 +770,32 @@ msxdsl has the same bug in its own runtime.
 **Lesson.** Comparing two implementations finds the bugs they share only
 if the comparison is against what the program means, not against each
 other: here the reference was wrong in the same place.
+
+## 2026-11-29 — Zeta's scripts: a state machine in the generator's own IR
+
+**Goal.** Castle's bats and ghost are msxdsl @script generators: `yield
+wait(n)`, `yield self.move_to(x, y, speed, max_frames)`, restarted by a
+sword hit. Zeta has `script NAME:` with `wait`, `next frame`, `until`,
+`move to`.
+
+**Design.** As msxdsl does: the script stays structured code, compiled by
+the usual generator; each suspension stores its number k in the slot's
+`pc` field and returns, and is followed by a resume point (IR `SResume
+k`, a local label `.rk`); the procedure starts with `if pc == 255:
+return` (done) and a dispatch (IR `SDispatch`: `dec a / jp z,.rk` per
+point) that jumps into the middle of the code. Everything that lives
+across a suspension is a field of the slot, never the procedure's static
+frame (which other procedures share): the `wait` counter, `move to`'s
+target and step budget, the script's `let`s (which therefore need a
+type), and the counters of the `for` and `repeat` loops that suspend
+(rewritten as `while` over fields, since a `for`'s counter may live in a
+register the dispatch would skip). `spawn` zeroes every field, so a slot
+starts its scripts at the top.
+
+**Semantics** are msxdsl's ScriptRunner's: `wait n` goes on n frames
+later; `until c` and `move to` test or step at once, in the frame they
+start; `move to` evaluates its target once and goes on in the frame it
+arrives or after max(n, 1) steps. scripts.zt's expected frames were
+first written by hand and were wrong by the first frame (a wait from
+frame 1 ends at 31, not 30); recomputed from the runner, they are what
+the ROM logs.

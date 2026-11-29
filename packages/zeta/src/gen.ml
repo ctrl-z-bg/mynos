@@ -702,6 +702,13 @@ and stmt = function
      | None, None -> ());
     Buffer.add_string buf (asm_text p text); Buffer.add_char buf '\n'
   | SCmd c -> command c
+  | SResume k -> label (Printf.sprintf ".r%d" k)
+  | SDispatch (pc, n) ->
+    (* pc 0 falls through to the start, k jumps to resume point k *)
+    if n > 0 then begin
+      gen8 pc;
+      for k = 1 to n do emit "dec a"; emit "jp z,.r%d" k done
+    end
 
 and for_loop marked s lo hi step incl body =
     let top = fresh () and next = fresh () and out = fresh () in
