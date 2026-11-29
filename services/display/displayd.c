@@ -438,12 +438,13 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
 
 /* ---- windows, events ---- */
 
-enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE };
+enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN };
 
 struct event {
   int kind;
   char text[32];                       /* EV_KEY, EV_KEY_UP */
-  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size; x: EV_FOCUS's bool */
+  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size; x: EV_FOCUS's bool,
+                                          EV_SCAN's scan code */
 };
 
 struct window {
@@ -464,6 +465,7 @@ struct window {
   int resizable, min_w, min_h;         /* a grip, a double click on the title */
   int maximized, rx, ry, rw, rh;       /* maximized: where and how big it was */
   long title_click;                    /* the last click on its title (ms) */
+  int raw_keys;                        /* scan codes too (raw_keys: EV_SCAN) */
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1113,7 +1115,7 @@ static void reply_event(int ch, const struct event * e)
     wire_put_int(&w, e->x);
     wire_put_int(&w, e->y);
     break;
-  case EV_WHEEL: wire_put_int(&w, e->x); break;
+  case EV_WHEEL: case EV_SCAN: wire_put_int(&w, e->x); break;
   }
   send_reply(ch, &w);
 }
@@ -1870,6 +1872,7 @@ static void * keys_thread(void * arg)
   t.c_cc[VTIME] = 1;                               /* 0.1 s: then look again */
   tcsetattr(0, TCSANOW, &t);
   mynos_consoleKeyReleases(1);
+  mynos_consoleKeyScancodes(1);      /* for the windows that ask (raw_keys) */
   for (;;) {
     /* a sequence a read ended in the middle of (a serial terminal's
        bytes come as they come), kept for the next: buf starts with it */
@@ -1903,6 +1906,18 @@ static void * keys_thread(void * arg)
       }
       if (focus < 0) break;
       memset(&e, 0, sizeof e);
+      /* a scan code (ESC [ > code k, CONSOLE_SCANCODES): to the focused
+         window if it asked for raw keys, else nothing */
+      if (len >= 5 && buf[i + 1] == '[' && buf[i + 2] == '>' && buf[i + len - 1] == 'k') {
+        int k;
+        for (k = i + 3; k < i + len - 1; k++) e.x = e.x * 10 + (buf[k] - '0');
+        if (win[focus].raw_keys) {
+          e.kind = EV_SCAN;
+          post(&win[focus], &e);
+        }
+        i += len;
+        continue;
+      }
       if (release_text(buf + i, len, e.text)) e.kind = EV_KEY_UP;
       else {
         e.kind = EV_KEY;
@@ -1913,6 +1928,7 @@ static void * keys_thread(void * arg)
     }
     pthread_mutex_unlock(&lock);
   }
+  mynos_consoleKeyScancodes(0);
   mynos_consoleKeyReleases(0);
   saved.c_lflag |= ICANON | ECHO;
   tcsetattr(0, TCSANOW, &saved);
@@ -1990,12 +2006,13 @@ static const wire_request_doc requests[] = {
     "A part of the window's pixels changed: it is shown again." },
   { 0, "next_event", "(window:I,timeout_ms:I)",
     "V(0:key=S,1:mouse=(x:I,y:I,buttons:I),2:close=U,3:tick=U,4:focus=B,5:wheel=I,"
-    "6:key_up=S,7:resize=(width:I,height:I))",
+    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I)",
     "The window's next event: keys (UTF-8, VT100 sequences for the others) and their "
     "releases (key_up: the same text), the "
     "mouse in the window (buttons: 1 left, 2 right, 4 middle), close, focus, the "
     "wheel over it (its notches, positive towards the user: down), resize (the size "
-    "the user asked for: answer with resize); tick when none "
+    "the user asked for: answer with resize), scan (a key's scan code, set 1: "
+    "0x80 on its release, 0xE000 + the grey keys', after raw_keys); tick when none "
     "came within timeout_ms (0: wait forever; negative: do not wait). Waits." },
   { 0, "destroy", "window:I", "U", "Close a window." },
   { 0, "set_title", "(window:I,title:S)", "U", "A window's title." },
@@ -2014,6 +2031,9 @@ static const wire_request_doc requests[] = {
     "multiple of 8, within the video memory)." },
   { 1, "sizes", "U", "L<(width:I,height:I)>",
     "The usual screen sizes the video memory holds (start_at takes others too)." },
+  { 0, "raw_keys", "(window:I,on:B)", "U",
+    "A window's keys as they are too: a scan event for every key pressed, repeated "
+    "and released, Shift, Ctrl and Alt alone included (an emulator's keyboard)." },
 };
 
 static void describe(int ch)
@@ -2199,6 +2219,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         wire_put_int(&o, usual[k][1]);
       }
     send_reply(ch, &o);
+    break;
+  }
+  case 15: {                                       /* raw_keys */
+    int wid = wire_get_int(&r), on = wire_get_bool(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    w->raw_keys = on;
+    reply_unit(ch);
     break;
   }
   case 13: {                                       /* start_at */
