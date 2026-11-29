@@ -2810,3 +2810,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   controls.zt) tried in MyNOS (QEMU, x86-64): `zt test` of Robotron, six
   scenarios ok on the msx2 and msx1; twin.zt and controls.zt ok on the
   msx1, msx2 and zx48.
+- **2026-11-29** — retro merged into main (ee08324; build-all and
+  run-tests.sh: all passed); published from it: msx 2.4, studio 1.6,
+  zeta 0.3 (mynos-packages 461310e), only these three, their index
+  entries replaced in place, as before.
