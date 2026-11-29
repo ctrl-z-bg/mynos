@@ -33,7 +33,7 @@ fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
 for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
 cp ../../../packages/zeta/runtime -r .
-ocamlc zasm.mli zasm.ml syntax.ml check.ml gen.ml zt.ml -o zt.byte
+ocamlc zasm.mli zasm.ml syntax.ml lib.ml check.ml gen.ml zt.ml -o zt.byte
 for f in vdp_cmd vdp rtc scc cartridge msx_keys msx; do cp ../../../packages/msx/$f.mli ../../../packages/msx/$f.ml .; done
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../run_rom.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml

@@ -1,0 +1,62 @@
+# rooms.zt: The Rooms (after msxdsl's examples/games/rooms.py) without its
+# sound: the title, the platformer hero walking right through the rooms
+# (a key held), the spikes and the bats, the rules (lives, out) and the
+# hud. Art: rooms_*.txt, from rooms.py.
+# frames: 900
+# keys: 250:SPACE 300:RIGHT:500
+# expect log: play
+# expect screen: 000000
+
+game "The Rooms" for msx1
+
+tiles rooms_t = txt "rooms_tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'.': black, 'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite hero_s = txt "rooms_hero.txt" size 16 mirror color light_green
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta
+
+rules:
+    score digits 6
+    lives 3 out Over
+    counter coins
+
+world level = rooms "rooms_rooms.txt" tiles rooms_t top 1:
+    '.': empty
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes hazard
+    'o': coin pickup score 10, coins + 1
+    '=': platform platform
+    'b': spawn Bat
+    '@': spawn Hero
+
+actor Hero platformer speed 1.5 jump -4.0 cut -4.0 hitbox (0, 0, 12, 16) sprite hero_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 1, climb [3, 4] every 10, hang 3
+
+actor Bat max 3 sprite bat_s anim [0, 1] every 8 hitbox (0, 0, 16, 8):
+    moves wave vx -1.0 period 64 vy -0.5 period 16 bounce walls
+    harms Hero
+
+hud top:
+    score at 0
+    tile rooms_t.coin at 10; coins at 11 digits 3 zeros
+    lives at 26 icon rooms_t.heart max 5
+
+screen Title:
+    text 11, 8, "THE ROOMS"
+    text 5, 11, "COINS, LADDERS AND BATS"
+    text 10, 16, "PRESS SPACE"
+    on fire: new game; go Play
+
+scene Play:
+    var t: u16
+    enter:
+        t = 0
+        log "play"
+        level.start
+    update:
+        t += 1
+        if t == 600: log "room {} {} lives {} score {}", level.rx, level.ry, lives, score
+
+screen Over keep:
+    text 11, 12, "GAME OVER"
+    after 150: go Title

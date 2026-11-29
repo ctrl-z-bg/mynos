@@ -2465,3 +2465,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   remembered, hazards, the spawns of each room, the hero across the
   edges). tests/zeta presses keys at given frames (`# keys:`) and saves
   each game's last picture (_t/NAME.png).
+- **2026-11-29** — Zeta's library (packages/zeta/src/lib.ml): the
+  `platformer` controller, `moves wave … bounce walls`, `harms`, `anims`,
+  `rules` (score, lives … out, counter) and `hud`, written in Zeta and
+  spliced into the program before the check. The Rooms without its sound
+  (tests/zeta/games/rooms.zt) plays like msxdsl's ROM of rooms.py: the
+  same keys give the same room, lives and positions within a frame or two.
+  It costs 23.3 kT a frame against msxdsl's 18.4, with one frame over
+  budget at a room change: next.

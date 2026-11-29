@@ -54,7 +54,7 @@ let () =
     (try
        let text = In_channel.with_open_bin !src In_channel.input_all in
        let decls = Syntax.parse ~file:!src text in
-       let game = Check.check decls in
+       let game = Check.check (Lib.expand decls) in
        let o = Gen.build game in
        Out_channel.with_open_bin out (fun oc -> output_string oc o.Gen.rom);
        if !asm <> "" then Out_channel.with_open_bin !asm (fun oc -> output_string oc o.Gen.asm);

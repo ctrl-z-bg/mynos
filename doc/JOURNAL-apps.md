@@ -664,3 +664,38 @@ game goes to another scene.
 **Lesson.** A test that only checks logs can pass on a wrong picture:
 the harness now saves the last frame as PNG, and the first look at it is
 part of writing a test.
+
+## 2026-11-29 — Zeta's library written in Zeta
+
+**Goal.** The Rooms declares its hero as `actor Hero platformer speed 1.5
+jump -4.0 …` with an `anims` line, its bats as `moves wave … bounce
+walls` and `harms Hero`, and has `rules:` and `hud top:` blocks. Each of
+these is a few hundred lines of behaviour in msxdsl (Body, Hud).
+
+**Design.** A new pass, lib.ml, between the parser and the checker. It
+writes each controller as Zeta text (msxdsl's Body.move, walk, ladder,
+hop, as methods `move_`, `climb_`, `control`, `look_`), with the actor's
+parameters as actor constants (`P_SPEED`, `P_JUMP`…) and the body's box
+as numbers, parses it and splices fields and methods into the actor; a
+method the game writes itself (an `update:`, a `hurt:`) wins. `rules`
+become per-game variables; `hud` two procedures, a reset the world's
+start calls and a step its frame calls, which redraw an entry only when
+its value changed. Nothing in the checker or the generator knows about
+platformers: the controller is compiled like the game's code, with the
+same register allocation and frame overlay.
+
+**Finding.** The checker typed a constant operand (`vy += P_GRAVITY`)
+with an empty environment: an actor's own constants were invisible in
+arithmetic. Fixed (elab_lit, const_typed use the scope's constants).
+
+**Finding.** A stray `;` at the end of a top-level OCaml definition made
+the next `let` an expression waiting for `in`: the compiler reported a
+syntax error at the end of the file, and every prefix of the file parsed.
+
+**Check.** msxdsl's own ROM of rooms.py, run in the same harness with the
+same keys (title, space, right held): the same room, the same lives, the
+bats and the hero within a frame or two of each other.
+
+**Lesson.** The library as source text costs nothing in the compiler and
+keeps the behaviour readable next to msxdsl's; the price is speed (23.3
+kT a frame against 18.4), which is the generator's to recover.

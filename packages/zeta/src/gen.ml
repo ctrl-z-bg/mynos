@@ -759,6 +759,9 @@ and command = function
     (match s.k with
      | KStr _ -> at x y; di (); emit "call rt_txt_at"; gen16 s; emit "call rt_txt_puts"; ei ()
      | _ -> gen16 s; emit "push hl"; at x y; di (); emit "call rt_txt_at"; emit "pop hl"; emit "call rt_txt_puts"; ei ())
+  | Put (x, y, t) ->
+    use "rt_txt_at"; use "rt_txt_putc";
+    gen8 t; emit "push af"; at x y; di (); emit "call rt_txt_at"; emit "pop af"; emit "call rt_txt_putc"; ei ()
   | Number (x, y, v, digits) ->
     use "rt_txt_at"; use "rt_txt_num";
     gen v;

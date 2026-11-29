@@ -228,6 +228,7 @@ and ddesc =
   | Scene of scene
   | Tiles of string * string * string * (string * expr option) list   (* name, kind (txt), file, options *)
   | World of world
+  | Block of string * tok list * (tok list * int) list   (* rules:, hud top: — the library reads them *)
 and world = {
   wname : string;
   wfile : string;
@@ -252,6 +253,7 @@ and actor = {
   fields : (string * ty * expr option) list;
   aconsts : (string * expr) list;
   methods : proc list;
+  alines : (string * tok list * int) list;   (* anims …, jump sound S, moves …, harms A: the library's *)
 }
 and proc = {
   name : string;
@@ -708,11 +710,32 @@ let params st =
 
 let src_ref = ref { lines = [||]; i = 0 }
 
+(* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
+let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire" ]
+
+(* the actor's options that take no value *)
+let actor_flags = [ "platformer"; "topdown" ]
+
+(* the lines of a block below line l, tokenized *)
+let block_lines src (l : line) =
+  skip_blank src;
+  match cur src with
+  | Some l2 when l2.indent > l.indent ->
+    let bi = l2.indent in
+    let rec go acc =
+      skip_blank src;
+      match cur src with
+      | Some m when m.indent = bi -> src.i <- src.i + 1; go ((tokenize m.no m.text, m.no) :: acc)
+      | Some m when m.indent > bi -> err m.no "this line is indented more than the block's"
+      | _ -> List.rev acc in
+    go []
+  | _ -> []
+
 (* an actor's lines: fields (x: u8 = 0), constants, methods (update:,
    proc name(…):) *)
 let actor_body src (l : line) aname amax aopts =
   skip_blank src;
-  let fields = ref [] and consts = ref [] and methods = ref [] in
+  let fields = ref [] and consts = ref [] and methods = ref [] and alines = ref [] in
   (match cur src with
    | Some l2 when l2.indent > l.indent ->
      let bi = l2.indent in
@@ -748,13 +771,15 @@ let actor_body src (l : line) aname amax aopts =
             finish st;
             fields := (n, t, init) :: !fields
           | TName n :: TOp ":" :: rest -> method_ n [] None rest
+          | TName k :: rest when List.mem k actor_lines -> alines := (k, rest, m.no) :: !alines
           | _ -> err m.no "an actor holds fields (x: u8), constants (const) and methods (update:)");
          go ()
        | Some m when m.indent > bi -> err m.no "this line is indented more than the actor's"
        | _ -> () in
      go ()
    | _ -> ());
-  { aname; amax; aopts; fields = List.rev !fields; aconsts = List.rev !consts; methods = List.rev !methods }
+  { aname; amax; aopts; fields = List.rev !fields; aconsts = List.rev !consts; methods = List.rev !methods;
+    alines = List.rev !alines }
 
 (* a scene's lines: var, enter:, update:; a screen's: statements, and
    on fire: / after N: *)
@@ -910,6 +935,7 @@ let decl src =
         match peek st with
         | None -> amax, List.rev acc
         | Some (TName "max") -> advance st; (match next st with TInt k -> options (Some k) acc | t -> err no "max N, not %s" (show t))
+        | Some (TName w) when List.mem w actor_flags -> advance st; options amax ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options amax ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in
@@ -972,6 +998,10 @@ let decl src =
          go ()
        | _ -> err no "a world needs its legend");
       mk (World { wname = n; wfile = path; wopts; legend = List.rev !legend })
+    | TName (("rules" | "hud") as k) :: _ ->
+      let h, rest = header src l toks in
+      if rest <> [] then err no "%s's lines go below it" k;
+      mk (Block (k, List.tl h, block_lines src l))
     | TName "main" :: _ ->
       let h, b = body () in
       if List.length h <> 1 then err no "main: takes nothing before its ':'";
