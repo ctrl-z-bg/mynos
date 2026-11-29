@@ -588,6 +588,8 @@ let source = {js|
       for (let i = 0; i < path.length && !ev.__stopped; i++) if (atTarget(path[i]) || ev.bubbles) invoke(path[i], 3);
       ev.__dispatching = false;
       g.__currentEvent = outer;
+      // an element's resource loaded: its Resource Timing entry
+      if (ev.type === "load" && g.__perfElementLoad && isNodeObject(this)) g.__perfElementLoad(this);
       // a target in a shadow tree is not told after (the Standard's clearTargets)
       ev.target = tRoot instanceof ShadowRoot ? null : target;
       ev.eventPhase = 0; ev.currentTarget = null; ev.__path = null;
@@ -2213,7 +2215,17 @@ let source = {js|
           : l.slice(0, -1).join(", ") + ", " + w + " " + l[l.length - 1];
       }
     }
-    g.Intl = { DateTimeFormat, NumberFormat, PluralRules, Collator, RelativeTimeFormat, ListFormat,
+    // DateTimeFormat, NumberFormat and Collator: called without new too
+    // (ECMA-402), as functions with their classes' prototypes
+    const callable = C => {
+      const F = { [C.name]: function (...a) { return new C(...a); } }[C.name];
+      F.prototype = C.prototype;
+      Object.defineProperty(C.prototype, "constructor", { value: F, writable: true, configurable: true });
+      for (const k of Object.getOwnPropertyNames(C)) if (!["length", "name", "prototype"].includes(k)) Object.defineProperty(F, k, Object.getOwnPropertyDescriptor(C, k));
+      return F;
+    };
+    g.Intl = { DateTimeFormat: callable(DateTimeFormat), NumberFormat: callable(NumberFormat), PluralRules, Collator: callable(Collator),
+               RelativeTimeFormat, ListFormat,
                getCanonicalLocales: l => [].concat(l || []).map(String),
                supportedValuesOf: k => k === "timeZone" ? ["UTC"] : k === "calendar" ? ["gregory"] : [] };
   })();
@@ -2705,11 +2717,13 @@ let source = {js|
       if (signal && signal.aborted) { reject(signal.reason); return; }
       if (req.__bytes !== null) req.__used = true;
       let finished = false;
+      const perfStart = typeof g.performance === "object" ? g.performance.now() : 0;
       const cancel = requestAsync(req.method, req.url, req.headers, req.__bytes,
         (["no-cors", "same-origin"].includes(req.mode) ? req.mode : "cors") + "|" + req.credentials, (err, r) => {
         if (finished) return;
         finished = true;
         if (err) { reject(new TypeError("Failed to fetch: " + err.message)); return; }
+        if (g.__perfResource) g.__perfResource(r.url, "fetch", perfStart, { status: r.status, size: r.body ? r.body.length : 0, type: r.headers.get("content-type") || "" });
         resolve(makeResponse({ __status: r.status, __statusText: r.statusText, __url: r.url, __type: "basic",
                                __redirected: r.url.split("#")[0] !== req.url.split("#")[0],
                                __bytes: nullBodyStatus.includes(r.status) || req.method === "HEAD" ? null : r.body,
@@ -2828,8 +2842,10 @@ let source = {js|
         if (this.__timeout) timer = g.setTimeout(expire, Math.max(0, started + this.__timeout - Date.now()));
       };
       this.__rearm();
+      const perfStart = typeof g.performance === "object" ? g.performance.now() : 0;
       this.__cancel = requestAsync(this.__method, this.__url, hs, bytes, xhrMode(this), (err, r) => {
         if (gen !== this.__gen) return;
+        if (!err && r && g.__perfResource) g.__perfResource(r.url, "xmlhttprequest", perfStart, { status: r.status, size: r.body ? r.body.length : 0 });
         g.clearTimeout(timer);
         this.__cancel = null;
         // (a cut body: a network error, XHR's)
@@ -4176,6 +4192,8 @@ let source = {js|
   // the Performance Timeline and User Timing (QuickJS-ng's performance has
   // now and timeOrigin): entries of their interfaces, the buffer in time
   // order, PerformanceObserver (its entries delivered in a task)
+  // the document's moments (Navigation Timing's), as "the end" passes them
+  const navMarks = {};
   if (typeof g.performance === "object") {
     const P = g.performance, buffer = [];
     class PerformanceEntry {
@@ -4250,9 +4268,6 @@ let source = {js|
     P.getEntriesByName = (name, type) => buffer.filter(e => e.name === String(name) && (type === undefined || e.entryType === String(type))).sort(byTime);
     const clear = type => name => { for (let i = buffer.length - 1; i >= 0; i--) if (buffer[i].entryType === type && (name === undefined || buffer[i].name === String(name))) buffer.splice(i, 1); };
     P.clearMarks = clear("mark"); P.clearMeasures = clear("measure");
-    P.toJSON = () => ({ timeOrigin: P.timeOrigin });
-    P.timing = { navigationStart: Math.round(P.timeOrigin) };
-    P.navigation = { type: 0, redirectCount: 0 };
     // PerformanceObserver
     const perfObservers = new Set();
     class PerformanceObserverEntryList {
@@ -4300,6 +4315,148 @@ let source = {js|
       static get supportedEntryTypes() { return Object.freeze(supported.slice()); }
     }
     Object.assign(g, { PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceObserver, PerformanceObserverEntryList });
+
+    // ---- Resource Timing (Level 2): an entry for each resource the page
+    // fetched (fetch, XHR; scripts, sheets, pictures, frames as their load
+    // events come), in a buffer of its own size; Navigation Timing (Level
+    // 2): the document's entry, its times as the document passes "the
+    // end" (the network's: 0, its document fetched before the page's time
+    // origin); Paint Timing: first-paint and first-contentful-paint ----
+    const mkEntry = C => { internal = true; try { return new C(); } finally { internal = false; } };
+    const netFields = ["redirectStart", "redirectEnd", "workerStart", "fetchStart", "domainLookupStart", "domainLookupEnd",
+      "connectStart", "connectEnd", "secureConnectionStart", "requestStart", "firstInterimResponseStart",
+      "finalResponseHeadersStart", "responseStart", "responseEnd"];
+    class PerformanceResourceTiming extends PerformanceEntry {
+      get initiatorType() { return this.__init; }
+      get nextHopProtocol() { return this.__proto || ""; }
+      get deliveryType() { return ""; }
+      get renderBlockingStatus() { return this.__blocking || "non-blocking"; }
+      get contentType() { return this.__ctype || ""; }
+      get responseStatus() { return this.__status || 0; }
+      get transferSize() { return this.__size || 0; }
+      get encodedBodySize() { return this.__size || 0; }
+      get decodedBodySize() { return this.__size || 0; }
+      get serverTiming() { return Object.freeze([]); }
+      toJSON() {
+        const o = super.toJSON();
+        for (const k of ["initiatorType", "nextHopProtocol", "deliveryType", "renderBlockingStatus", "contentType", "responseStatus",
+                         "transferSize", "encodedBodySize", "decodedBodySize"].concat(netFields)) o[k] = this[k];
+        o.serverTiming = [];
+        return o;
+      }
+    }
+    for (const f of netFields) Object.defineProperty(PerformanceResourceTiming.prototype, f, { configurable: true, enumerable: true,
+      get() {
+        if (f === "workerStart" || f === "redirectStart" || f === "redirectEnd" || f === "firstInterimResponseStart") return 0;
+        if (f === "secureConnectionStart") return /^https:/.test(this.__name) ? this.__start : 0;
+        return f === "responseEnd" ? this.__start + this.__dur : f === "responseStart" || f === "finalResponseHeadersStart" ? this.__start + this.__dur : this.__start;
+      } });
+    let resourceLimit = 250;
+    const resources = () => buffer.filter(e => e.entryType === "resource").length;
+    let bufferFullPending = false;
+    g.__perfResource = function (name, initiatorType, start, extra = {}) {
+      const e = mkEntry(PerformanceResourceTiming);
+      Object.assign(e, { __name: String(name), __type: "resource", __start: start, __dur: Math.max(0, P.now() - start),
+                         __init: initiatorType, __proto: "http/1.1", __status: extra.status, __size: extra.size, __ctype: extra.type });
+      if (resources() >= resourceLimit) {
+        // the buffer full: resourcetimingbufferfull, once, in a task
+        if (!bufferFullPending) {
+          bufferFullPending = true;
+          g.setTimeout(() => { bufferFullPending = false; P.dispatchEvent && P.dispatchEvent(new Event("resourcetimingbufferfull")); }, 0);
+        }
+        for (const o of perfObservers) if (o.__types.has("resource")) { o.__queue.push(e); o.__notify(); }
+        return e;
+      }
+      return record(e);
+    };
+    P.setResourceTimingBufferSize = function (n) { resourceLimit = Math.max(0, Number(n) >>> 0); };
+    P.clearResourceTimings = clear("resource");
+    // elements' loads: their resources
+    const loadInitiators = new Set(["img", "script", "link", "iframe", "frame", "embed", "object", "video", "audio", "input", "image"]);
+    const seenLoads = new WeakSet();
+    g.__perfElementLoad = function (el) {
+      if (!el || seenLoads.has(el) || !loadInitiators.has(el.localName)) return;
+      seenLoads.add(el);
+      const url = el.currentSrc || el.src || el.href || el.data;
+      if (!url || /^(data|blob|about|javascript):/.test(String(url))) return;
+      g.__perfResource(url, el.localName === "image" ? "img" : el.localName, 0);
+    };
+    // the document's navigation entry, its times filled as it goes
+    class PerformanceNavigationTiming extends PerformanceResourceTiming {
+      get unloadEventStart() { return 0; } get unloadEventEnd() { return 0; }
+      get domInteractive() { return navMarks.domInteractive || 0; }
+      get domContentLoadedEventStart() { return navMarks.dclStart || 0; }
+      get domContentLoadedEventEnd() { return navMarks.dclEnd || 0; }
+      get domComplete() { return navMarks.domComplete || 0; }
+      get loadEventStart() { return navMarks.loadStart || 0; }
+      get loadEventEnd() { return navMarks.loadEnd || 0; }
+      get type() { return navMarks.type || "navigate"; }
+      get redirectCount() { return 0; }
+      get criticalCHRestart() { return 0; }
+      get notRestoredReasons() { return null; }
+      get duration() { return navMarks.loadEnd || 0; }
+      toJSON() {
+        const o = super.toJSON();
+        for (const k of ["unloadEventStart", "unloadEventEnd", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd",
+                         "domComplete", "loadEventStart", "loadEventEnd", "type", "redirectCount", "criticalCHRestart"]) o[k] = this[k];
+        o.duration = this.duration;
+        return o;
+      }
+    }
+    const navEntry = mkEntry(PerformanceNavigationTiming);
+    Object.assign(navEntry, { __name: String(g.location && g.location.href), __type: "navigation", __start: 0, __dur: 0,
+                              __init: "navigation", __proto: "http/1.1", __status: 200, __ctype: "text/html" });
+    buffer.push(navEntry);
+    class PerformancePaintTiming extends PerformanceEntry {}
+    g.__perfPaint = function () {
+      if (navMarks.painted) return;
+      navMarks.painted = true;
+      const t = P.now();
+      for (const name of ["first-paint", "first-contentful-paint"]) {
+        const e = mkEntry(PerformancePaintTiming);
+        Object.assign(e, { __name: name, __type: "paint", __start: t, __dur: 0 });
+        record(e);
+      }
+    };
+    supported.push("navigation", "resource", "paint");
+    // the legacy PerformanceTiming and PerformanceNavigation (Navigation
+    // Timing Level 1): times since the epoch
+    const epoch = v => v ? Math.round(P.timeOrigin + v) : 0;
+    class PerformanceTiming {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get navigationStart() { return Math.round(P.timeOrigin); }
+      get unloadEventStart() { return 0; } get unloadEventEnd() { return 0; }
+      get redirectStart() { return 0; } get redirectEnd() { return 0; }
+      get fetchStart() { return Math.round(P.timeOrigin); }
+      get domainLookupStart() { return Math.round(P.timeOrigin); } get domainLookupEnd() { return Math.round(P.timeOrigin); }
+      get connectStart() { return Math.round(P.timeOrigin); } get connectEnd() { return Math.round(P.timeOrigin); }
+      get secureConnectionStart() { return /^https:/.test(String(g.location && g.location.href)) ? Math.round(P.timeOrigin) : 0; }
+      get requestStart() { return Math.round(P.timeOrigin); }
+      get responseStart() { return Math.round(P.timeOrigin); } get responseEnd() { return Math.round(P.timeOrigin); }
+      get domLoading() { return Math.round(P.timeOrigin); }
+      get domInteractive() { return epoch(navMarks.domInteractive); }
+      get domContentLoadedEventStart() { return epoch(navMarks.dclStart); }
+      get domContentLoadedEventEnd() { return epoch(navMarks.dclEnd); }
+      get domComplete() { return epoch(navMarks.domComplete); }
+      get loadEventStart() { return epoch(navMarks.loadStart); }
+      get loadEventEnd() { return epoch(navMarks.loadEnd); }
+      toJSON() { const o = {}; for (const k of timingNames) o[k] = this[k]; return o; }
+    }
+    class PerformanceNavigation {
+      constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+      get type() { return navMarks.type === "reload" ? 1 : navMarks.type === "back_forward" ? 2 : 0; }
+      get redirectCount() { return 0; }
+      toJSON() { return { type: this.type, redirectCount: this.redirectCount }; }
+    }
+    [["TYPE_NAVIGATE", 0], ["TYPE_RELOAD", 1], ["TYPE_BACK_FORWARD", 2], ["TYPE_RESERVED", 255]].forEach(([k, v]) => {
+      Object.defineProperty(PerformanceNavigation, k, { value: v, enumerable: true });
+      Object.defineProperty(PerformanceNavigation.prototype, k, { value: v, enumerable: true });
+    });
+    const timing = mkEntry(PerformanceTiming), navigation = mkEntry(PerformanceNavigation);
+    Object.defineProperty(P, "timing", { configurable: true, enumerable: true, get() { return timing; } });
+    Object.defineProperty(P, "navigation", { configurable: true, enumerable: true, get() { return navigation; } });
+    P.toJSON = () => ({ timeOrigin: P.timeOrigin, timing: timing.toJSON(), navigation: navigation.toJSON(), eventCounts: {} });
+    Object.assign(g, { PerformanceResourceTiming, PerformanceNavigationTiming, PerformancePaintTiming, PerformanceTiming, PerformanceNavigation });
   }
 
   // posted to this window itself: a message event, soon
@@ -6940,10 +7097,16 @@ let source = {js|
   // the document's readiness (the HTML Standard's "the end"): interactive
   // (readystatechange, then DOMContentLoaded), complete (readystatechange,
   // then the window's load)
+  const perfNow = () => typeof g.performance === "object" ? g.performance.now() : 0;
   g.__afterScripts = function () {
+    navMarks.domInteractive = perfNow();
     g.__readyState = "interactive";
     g.document.dispatchEvent(new Event("readystatechange"));
+    // (painted by now: the page is shown before its scripts end)
+    if (g.__perfPaint && g.document.body && g.document.body.textContent.trim()) g.__perfPaint();
+    navMarks.dclStart = perfNow();
     g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+    navMarks.dclEnd = perfNow();
     // the load event: now, unless iframes delay it (Ariadne calls
     // __windowLoad once they have loaded)
     if (!g.document.querySelector("iframe")) g.__windowLoad();
@@ -6952,9 +7115,12 @@ let source = {js|
   g.__windowLoad = function () {
     if (windowLoaded) return;
     windowLoaded = true;
+    navMarks.domComplete = perfNow();
     g.__readyState = "complete";
     g.document.dispatchEvent(new Event("readystatechange"));
+    navMarks.loadStart = perfNow();
     g.dispatchEvent(new Event("load"));
+    navMarks.loadEnd = perfNow();
     const ps = new Event("pageshow"); ps.persisted = false;
     g.dispatchEvent(ps);
   };
