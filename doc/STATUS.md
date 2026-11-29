@@ -2473,6 +2473,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   520 MB/s, read 305 to 379, a file made 79 to 53 µs, a program started
   8.4 to 7.6 ms, bench system 684 to 768 (the same loaded host). The
   futex's thread switch stays slower on four processors (idle `hlt`).
+- **2026-11-29** — DOSBox on MyNOS begun (branch `dosbox`,
+  `doc/decisions/dosbox.md`, mynos-qih6): SDL 1.2.15 with MyNOS's video
+  (a displayd window), event and audio drivers (`ports/dosbox`) draws a
+  window and gets keys with their releases on x86-64; a musl C++
+  toolchain image (`tools/containers/dosbox`, musl-cross-make) for
+  DOSBox's C++.
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

@@ -1401,3 +1401,31 @@ futex's thread switch (an idle processor's `hlt`: idle polling, if ever).
 **Lesson.** A rendezvous wakes the other side and waits for it: every
 such call (a send, a connection, its answer) should say so to the
 scheduler, or four processors pass the work around by IPI.
+
+## 2026-11-29 — SDL 1.2 on MyNOS: a window and keys for DOSBox
+
+**What.** DOSBox (doc/decisions/dosbox.md, mynos-qih6) needs SDL 1.2.
+SDL 1.2.15 itself, given two MyNOS drivers (`ports/dosbox/sdl`): video,
+a window of displayd (display/1, pixels shared, 32 bits a pixel, as
+NetSurf's surface), and events; audio, a soundd stream. A test program
+(`sdltest`, built by `ports/dosbox/inside.sh`) opens a 320x200 window in
+8 bits: SDL's shadow surface converts the palette, the colours are right,
+the title too. Keys arrive as SDL keysyms with press and release: a
+letter, Shift and a letter, arrows, Ctrl-C, Page Down, Delete, Escape.
+
+**Found on the way.**
+- SDL's `config.sub` is 2012's and does not know `*-linux-musl`:
+  automake's replaces it.
+- GCC 14 makes errors of what 2012's C was allowed (incompatible pointer
+  types, an int as a pointer, implicit declarations): warnings again.
+- display/1's keys are their text: F1-F12, Shift, Ctrl and Alt alone,
+  and Alt and a key never arrive (consoled sends no sequence for them).
+  DOS programs want them: a raw key event in display/1 (mynos-qih6.6).
+- The C++ compiler for musl cannot be built inside an image's layer
+  here: GCC's build takes gigabytes, and `/home` had 4 GB. The image
+  (`tools/containers/dosbox`) builds musl-cross-make's toolchains with
+  their work in a volume of the host's `/tmp`.
+
+**Lesson.** Port the real library and give it MyNOS's drivers: SDL does
+the conversions, the shadow surface and the events' queue itself; what
+MyNOS has to say is a window, its pixels and its keys.

@@ -1,0 +1,22 @@
+# DOSBox's build for MyNOS (ports/dosbox, doc/decisions/dosbox.md): C and
+# C++ for musl, which MyNOS's own containers lack (their gcc is musl's C
+# wrapper). musl-cross-make builds GCC 14.2 with musl 1.2.5 (MyNOS's
+# musl) and binutils 2.44 for each target, into /opt/cross/TARGET; its
+# sources are fetched and checked by its own hashes. Build it with
+# tools/containers/build-image.sh dosbox (about 15 minutes a target the
+# first time). GCC and binutils are GPL v3: they stay in this image.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl wget gcc g++ make \
+      patch xz-utils bzip2 file rsync python3 autoconf automake libtool pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+ARG MCM=5e8042e63de29f8473fc3b0b831a587ba284e1a8
+RUN curl -fsSL -o /tmp/mcm.tar.gz https://github.com/richfelker/musl-cross-make/archive/$MCM.tar.gz \
+ && echo "c4553b236d4acb4e7990860597421f51bfb6ba2a7942f97388af335774397b7e  /tmp/mcm.tar.gz" | sha256sum -c - \
+ && mkdir /src && tar xzf /tmp/mcm.tar.gz -C /src && mv /src/musl-cross-make-$MCM /src/mcm && rm /tmp/mcm.tar.gz
+# one target a layer: a new one does not rebuild the others
+COPY cross.sh /src/cross.sh
+RUN sh /src/cross.sh x86_64-linux-musl
+RUN sh /src/cross.sh aarch64-linux-musl
+RUN sh /src/cross.sh i686-linux-musl
+ENV PATH=/opt/cross/bin:$PATH
