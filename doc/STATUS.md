@@ -2683,8 +2683,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the difference between the frames at which each game counts its first
   (sys_frame); zt test counts the sprites at ATRBAS (screen 4: 0x1E00,
   terminator 216). The door scenario ends at 1160 frames, not 1150:
-  there the MSX2, answering the ladder's key a frame later, took the
-  second coin a frame later.
+  there the MSX2, a frame behind from the ladder's key on (most likely
+  its BIOS's keyboard scan; not verified), took the second coin a frame
+  later.
+  Tried in MyNOS (KVM, local packages, msx 2.4 and zeta 0.3): zt test
+  castle.zt (six scenarios on msx1 and msx2), rooms.zt (msx1, msx2, zx48,
+  zx128) and balls.zt (msx2): all ok.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,

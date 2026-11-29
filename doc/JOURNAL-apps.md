@@ -1189,8 +1189,9 @@ game: before that it holds what the BIOS left, once 1, which first gave
 an offset of 0). Then the two runs, traced frame by frame (sys_frame and
 the hero's x), matched until the frame the knight goes down the ladder,
 the DOWN key held; from there the MSX2 was one frame behind. No frame
-over budget on either (27.6 kT at most around it): the MSX2's BIOS
-answers that key a frame later.
+over budget on either (27.6 kT at most around it). Most likely the
+MSX2's BIOS answers that key a frame later (not verified: its keyboard
+scan against the MSX1's).
 
 **Fix.** The door scenario ends at 1160 frames, where both show 50 (the
 second coin a few frames before, the next one after 1160).
