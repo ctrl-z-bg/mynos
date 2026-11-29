@@ -1312,9 +1312,17 @@ int rename(const char * from, const char * to)
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
 }
 
+/* mkdir: what exists already is EEXIST, before anything else, as on
+   Linux: a service's root (/disk, /tmp, /: their services would answer
+   EBUSY or EROFS) and what the RAM disk holds (EROFS). A program that
+   makes each folder of a path in turn, ignoring EEXIST (ScummVM's
+   $HOME/.config/scummvm), stopped at /disk. */
 int mkdir(const char * path, mode_t mode)
 {
+  struct stat st;
+
   (void)mode;
+  if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
   return name_call(path, FS_MKDIR);
 }
 
@@ -1421,6 +1429,23 @@ int stat(const char * path, struct stat * st)
 int lstat(const char * path, struct stat * st)
 {
   return stat(path, st);
+}
+
+/* access: MyNOS has no users and no permissions. A file can be read if it
+   exists, and run (spawn decides, there is no execute bit); it can be
+   written unless its service is read only, as stat's modes say (the RAM
+   disk's 0444 and 0555): EROFS, as Linux on a read-only mount. musl's
+   would make a call the kernel does not have (access, faccessat on
+   AArch64): ENOSYS, and programs that ask (ScummVM's files) take every
+   file for unreadable. */
+int access(const char * path, int mode)
+{
+  struct stat st;
+
+  if (mode & ~(R_OK | W_OK | X_OK)) { errno = EINVAL; return -1; }
+  if (stat(path, &st) < 0) return -1;
+  if ((mode & W_OK) && !(st.st_mode & S_IWUSR)) { errno = EROFS; return -1; }
+  return 0;
 }
 
 /* ---- directories ---- */

@@ -2682,3 +2682,21 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   other packages keep their archives: a build of main gives them all new
   hashes (the library, the build's stamp), and publishing those would
   make every MyNOS download them again for nothing.
+- **2026-11-29** — libmynos: access (no permissions on MyNOS: what
+  exists can be read and run, written unless its service is read only,
+  EROFS on the RAM disk, as stat's modes say); musl's made a call the
+  kernel lacks, ENOSYS, and a program that asks before opening (ScummVM's
+  files, mynos-n34g) took every file for unreadable. mynos-n34g.1;
+  `tests/stdio` checks it.
+- **2026-11-29** — ScummVM weighed for MyNOS, at the owner's request
+  (doc/decisions/scummvm.md, proposed; epic mynos-n34g): ScummVM
+  2026.4.0 on DOSBox's musl g++ and SDL 1.2 (its `configure` still takes
+  1.2), the freeware games' engines and SCUMM, 64 bits only; it waits for
+  mynos-qih6.1 and qih6.2. Its first gap, access, is closed
+  (mynos-n34g.1). display/1 sends no F1-F12 and no modifiers alone: the
+  menus bound to other keys until raw keys (mynos-qih6.6).
+- **2026-11-29** — libmynos: mkdir of what exists is EEXIST, before
+  anything else, as on Linux (a service's root, /disk, gave EBUSY; a
+  file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
+  folder at a time, stopped at /disk and kept its settings nowhere
+  (mynos-n34g.3). `tests/stdio` checks it.

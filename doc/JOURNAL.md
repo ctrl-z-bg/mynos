@@ -3851,3 +3851,56 @@ then compiled native on the Pi (86 s). `tests/stdio` checks getrlimit and
 reads whatever comes back. And an error path needs its resources kept
 aside from the ones it reports running out of.
 
+
+---
+
+## 2026-11-29 — access(): ENOSYS, and every file unreadable
+
+**Symptom.** None seen yet: found while weighing ScummVM for MyNOS
+(mynos-n34g). ScummVM's POSIX file nodes answer isReadable and
+isWritable with access(path, R_OK) and access(path, W_OK), and refuse to
+open what is not readable; its launcher would have found no game.
+
+**Cause.** libmynos replaces the C library's file functions (open, stat,
+opendir, mkdir...) but not access, so musl's made the Linux call: the
+kernel has neither access (33 on the i386, 21 on x86-64) nor faccessat
+(48 on AArch64), and every access failed with ENOSYS.
+
+**Fix.** access in libmynos, on stat: MyNOS has no users and no
+permissions, so a file that exists can be read and run (there is no
+execute bit: spawn decides); it can be written unless its service is read
+only. stat already says which (the RAM disk's 0444 and 0555, the others'
+0644 and 0755): W_OK there fails with EROFS, as Linux on a read-only
+mount. `tests/stdio` checks a missing file, /tmp, /disk and the RAM
+disk.
+
+**Lesson.** The same as getrlimit's, the day before: a C program asks
+the system more than it uses, and the questions nobody answers come back
+as ENOSYS, which the program reads as a "no". Every call a port needs is
+worth a look down the list of what libmynos replaces.
+
+---
+
+## 2026-11-29 — mkdir /disk: EBUSY, and ScummVM's settings kept nowhere
+
+**Symptom.** ScummVM ran on MyNOS (mynos-n34g.3) but said "Default
+configuration file missing, creating a new one" at every start, and its
+`scummvm.ini` was nowhere on the disk.
+
+**Diagnosis.** It finds its folder with Posix::assureDirectoryExists,
+which makes `$HOME/.config/scummvm` one folder at a time: mkdir("/disk"),
+mkdir("/disk/.config"), ..., going on when a mkdir fails with EEXIST.
+The first one failed with EBUSY: libmynos sends a path to the service
+that holds it, and /disk is fatfs's root, which has no name to make, so
+libmynos answered EBUSY (and EROFS for anything on the RAM disk). ScummVM
+gave up and used `scummvm.ini` in the current directory, /, which is
+read only.
+
+**Fix.** mkdir asks stat first: what exists is EEXIST, before any other
+error, as Linux does (a mount point, or a name on a read-only
+filesystem, are EEXIST there too). `tests/stdio` checks /disk, /tmp and
+/, a file of the RAM disk, a new name on it (EROFS), a folder made on
+/disk twice.
+
+**Lesson.** The order of errors is part of the interface: "it exists"
+comes before "you may not". `mkdir -p` everywhere relies on it.
