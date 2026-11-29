@@ -2484,6 +2484,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   DOS text, mode 13h graphics and the PC speaker through soundd. One
   3.7 MB program, 48 MB of static data: 64-bit only (the i386's limit is
   4 MB). F-keys and lone modifiers do not reach it yet (mynos-qih6.6).
+  AArch64 builds it too and runs it under QEMU (the interpreter core).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

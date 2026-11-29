@@ -74,6 +74,16 @@ asks of its host is SDL.
 | 5 | i386 (if it fits) and AArch64 (the interpreter; the Pi 400 measured) | the same on each |
 | 6 | Raw keys in display/1 | Shift alone reaches a game |
 
+## Where it stands (2026-11-29)
+
+Steps 1 to 4 done on x86-64 (QEMU, KVM): the C++ toolchain, SDL's
+drivers, DOSBox at its prompt with C: in `/disk/dos`, text and mode 13h,
+the PC speaker heard through soundd. AArch64 builds and runs the same
+under QEMU (the interpreter core); the Pi 400 is to be measured. The
+i386 is out: DOSBox's static data is 48 MB, a 32-bit program has 4 MB.
+Next: raw keys (step 6), without which F-keys, Alt and Shift alone do
+not reach DOS programs.
+
 ## Licences
 
 DOSBox: GPL v2 or later; SDL 1.2: LGPL 2.1; both as MyNOS's GPL v2 or
