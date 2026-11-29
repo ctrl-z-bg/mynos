@@ -424,10 +424,20 @@ let ensure_pre_insert_validity (node : Dom.node) (parent : Dom.node) (child : Do
   end
 
 (* remove: out of its parent, with its record (unless suppressed) *)
+(* the HTML parser's form associations (an element's form owner the form
+   element pointer gave: the HTML Standard's "parser inserted flag"), until
+   the element or an ancestor is taken out of its parent *)
+let parser_form : (int, Dom.node) Hashtbl.t = Hashtbl.create 16
+
+(* form-associated custom elements (their definitions' formAssociated) *)
+let face : (int, unit) Hashtbl.t = Hashtbl.create 4
+
 let remove ?(suppress = false) (node : Dom.node) =
   match node.parent with
   | None -> ()
   | Some parent ->
+    if Hashtbl.length parser_form > 0 then
+      Dom.walk ~leave:ignore node ~enter:(fun (n : Dom.node) -> Hashtbl.remove parser_form n.id; true);
     let prev = node.prev and next = node.next in
     add_transients node parent;
     ranges_remove node parent;

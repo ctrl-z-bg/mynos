@@ -43,6 +43,7 @@ type p = {
   mutable pending_script : Dom.node option;
   mutable saved : int option list;
   mutable script_created : bool;           (* document.open's *)
+  mutable aborted : bool;                  (* document.open aborted it (its scripts not run) *)
 }
 
 (* ---- the stack of open elements ---- *)
@@ -292,9 +293,20 @@ let insert_at (parent, before) (n : Dom.node) =
   Dom.insert_before parent n before;
   if Nodes.observing () then Nodes.queue_record ~added:[ n ] ?prev:n.prev ?next:n.next "childList" parent
 
+let listed_names = [ "button"; "fieldset"; "input"; "object"; "output"; "select"; "textarea" ]
+
 let insert_element p ns name attrs =
   let e = create p ns name attrs in
-  insert_at (insertion_place p) e;
+  let place = insertion_place p in
+  (* a form-associated element: the form element pointer's form, when it
+     is in the same tree, no template open, and no form attribute *)
+  (match p.form with
+   | Some f when ns = Dom.Html && (List.mem name listed_names || name = "img") && p.templates = []
+                 && not (List.mem name listed_names && List.mem_assoc "form" attrs) ->
+     let rec root (x : Dom.node) = match x.parent with Some q -> root q | None -> x in
+     if root (fst place) == root f then Hashtbl.replace Nodes.parser_form e.Dom.id f
+   | _ -> ());
+  insert_at place e;
   push p e;
   e
 
@@ -1335,7 +1347,7 @@ let make ?(doc = Dom.document ()) tok =
     counts = Hashtbl.create 64; fmt = Dynarray.create (); templates = []; head = None; form = None;
     frameset_ok = true; foster = false; pending = Buffer.create 64; context = None;
     skip_lf = false; stopped = false; shadow_roots = true; script_ended = None; nesting = 0;
-    pending_script = None; saved = []; script_created = false }
+    pending_script = None; saved = []; script_created = false; aborted = false }
 
 (* why a parse returned: a script's end tag (the script's turn), the input
    read so far used up (more may come), a budget of tokens spent, the end *)

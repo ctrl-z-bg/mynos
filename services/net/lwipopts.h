@@ -26,6 +26,10 @@
 #define DNS_TABLE_SIZE          16
 #define DNS_MAX_REQUESTS        64
 #define DNS_MAX_SOURCE_PORTS    4
+/* the hosts file's names (netd: /disk/hosts), answered before DNS */
+#define DNS_LOCAL_HOSTLIST      1
+#define DNS_LOCAL_HOSTLIST_IS_DYNAMIC 1
+#define MEMP_NUM_LOCALHOSTLIST  64
 #define LWIP_NETIF_STATUS_CALLBACK 1
 
 /* memory: lwIP's heap from malloc, its pools static */

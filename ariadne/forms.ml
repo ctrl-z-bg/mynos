@@ -263,16 +263,68 @@ let reset_control (n : Dom.node) =
 (* ---- the form ---- *)
 
 (* its form: the form attribute's (an id), else the nearest form ancestor *)
+(* the HTML Standard's form-associated elements: listed ones (the form's
+   elements), and img *)
+let listed (n : Dom.node) =
+  List.exists (fun k -> Dom.is_html n k) [ "button"; "fieldset"; "input"; "object"; "output"; "select"; "textarea" ]
+  || Hashtbl.mem Nodes.face n.id
+
+
+
+(* an element's form owner: its form attribute's form (the first element
+   of that id in its tree, if a form; none else), its parser's form (the
+   form element pointer's, while in the same tree), its nearest form *)
 let form_of (n : Dom.node) =
   let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
-  match attr n "form" with
-  | Some id -> Dom.find (fun f -> Dom.is_html f "form" && attr f "id" = Some id) (root n)
-  | None ->
+  let nearest () =
     let rec up (x : Dom.node) = match x.parent with
       | Some p when Dom.is_html p "form" -> Some p
       | Some p -> up p
       | None -> None in
-    up n
+    up n in
+  match (if listed n then attr n "form" else None) with
+  | Some id ->
+    let r = root n in
+    let connected = match r.kind with Dom.Document _ -> true | _ -> r.host <> None in
+    if connected then
+      match Dom.find (fun x -> (match x.kind with Dom.Element _ -> true | _ -> false) && attr x "id" = Some id) r with
+      | Some f when Dom.is_html f "form" -> Some f
+      | _ -> None
+    else nearest ()
+  | None ->
+    match Hashtbl.find_opt Nodes.parser_form n.id with
+    | Some f when root f == root n -> Some f
+    | _ -> nearest ()
+
+(* the form's listed elements (form.elements: not image buttons), and its
+   names (its listed elements' ids and names, then its imgs'), in tree
+   order *)
+let listed_elements (form : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let out = ref [] in
+  Dom.walk ~leave:ignore (root form) ~enter:(fun n ->
+      if listed n && not (Dom.is_html n "input" && input_type n = "image")
+         && (match form_of n with Some f -> f == form | None -> false) then out := n :: !out;
+      true);
+  List.rev !out
+
+(* the submittable ones, image buttons too (the entry list's) *)
+let submittable_elements (form : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let out = ref [] in
+  Dom.walk ~leave:ignore (root form) ~enter:(fun n ->
+      if listed n && not (Dom.is_html n "fieldset" || Dom.is_html n "output" || Dom.is_html n "object")
+         && (match form_of n with Some f -> f == form | None -> false) then out := n :: !out;
+      true);
+  List.rev !out
+
+let form_imgs (form : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let out = ref [] in
+  Dom.walk ~leave:ignore (root form) ~enter:(fun n ->
+      if Dom.is_html n "img" && (match form_of n with Some f -> f == form | None -> false) then out := n :: !out;
+      true);
+  List.rev !out
 
 (* the form's controls, in document order (those outside it with
    form="its id" too) *)
@@ -381,7 +433,7 @@ let data ?submitter (form : Dom.node) =
       true);
   List.rev !out
 
-type request = Get of string | Post of string * string    (* the URL; the body *)
+type request = Get of string | Post of string * (string * string)    (* the URL; the content type, the body *)
 
 (* a form submitted (by [submitter], or by Enter in a field): where to go.
    [base]: the document's URL. The submitter's formaction and formmethod
@@ -394,7 +446,7 @@ let submit ~base ?submitter (form : Dom.node) =
   let meth = String.lowercase_ascii (match from_submitter "formmethod" with
       | Some m -> m | None -> Option.value (attr form "method") ~default:"get") in
   let body = encode (data ?submitter form) in
-  if meth = "post" then Post (url, body)
+  if meth = "post" then Post (url, ("application/x-www-form-urlencoded", body))
   else
     let url, _ = Url.strip_fragment url in
     let url = match String.index_opt url '?' with Some i -> String.sub url 0 i | None -> url in

@@ -56,7 +56,7 @@ type t = {
   mutable prelude : unit -> string list;               (* the prelude's texts, for a realm to run *)
   mutable ever_active : bool;                          (* the user has clicked in it (navigator.userActivation) *)
   mutable storage : string list -> string list;        (* localStorage: the origin's, kept by Ariadne *)
-  mutable submit_request : (Dom.node * Dom.node option * bool) option;
+  mutable submit_request : (Dom.node * Dom.node option * Forms.request) option;   (* a form sent: where (the scripts' submission algorithm made the request) *)
   (* form.submit() (no submit event) or requestSubmit() (one): the form, the submitter *)
   mutable outbox : (string * string * string) list;
   (* messages posted to other frames, the last first: to ("parent", "top",
@@ -509,6 +509,11 @@ let call_ t op (args : string list) : string list =
   | "setIs", [ n; v ] -> Hashtbl.replace Nodes.is_values (node t n).id v; []
   | "isValue", [ n ] -> (match Hashtbl.find_opt Nodes.is_values (node t n).id with Some v -> [ v ] | None -> [])
   | "ceDefined", [ n ] -> Hashtbl.replace Nodes.ce_custom (node t n).id (); changed (); []
+  | "ceDefined", [ n; fa ] ->
+    let n = node t n in
+    Hashtbl.replace Nodes.ce_custom n.id ();
+    if fa = "1" then Hashtbl.replace Nodes.face n.id ();
+    changed (); []
   | "shadowInfo", [ r ] ->
     (match Nodes.shadow_info (node t r) with
      | Some i -> [ i.mode; (if i.delegates_focus then "1" else ""); i.slot_assignment; (if i.clonable then "1" else "");
@@ -735,6 +740,15 @@ let call_ t op (args : string list) : string list =
           "run" :: h sc
         | None -> doc_continue p)
      | _ -> [ "done" ])
+  (* the form owner (the HTML Standard's), the form's listed elements, its
+     names (name, then the element; listed ones', then imgs') *)
+  | "formOwner", [ n ] -> opt (Forms.form_of (node t n))
+  | "formElements", [ f ] -> many (Forms.listed_elements (node t f))
+  | "formNames", [ f ] ->
+    let f = node t f in
+    let names (e : Dom.node) =
+      List.concat_map (fun k -> match Dom.attr e k with Some v when v <> "" -> v :: h e | _ -> []) [ "id"; "name" ] in
+    List.concat_map names (Forms.listed_elements f) @ [ "" ] @ List.concat_map names (Forms.form_imgs f)
   | "docParsing", [ d ] -> [ (if Hashtbl.mem Treebuilder.active (node t d).id then "1" else "0") ]
   | "docCanOpen", [ d ] ->
     (match Hashtbl.find_opt Treebuilder.active (node t d).id with
@@ -747,7 +761,7 @@ let call_ t op (args : string list) : string list =
      | active ->
        (* the active parser aborted; the document emptied; a parser of the
           script's, its input open *)
-       Option.iter (fun (p : Treebuilder.p) -> p.stopped <- true) active;
+       Option.iter (fun (p : Treebuilder.p) -> p.stopped <- true; p.aborted <- true) active;
        Nodes.replace_all None d;
        Dom.set_quirks d Dom.No_quirks;
        Hashtbl.replace Treebuilder.active d.id (Treebuilder.script_created d);
@@ -891,8 +905,13 @@ let call_ t op (args : string list) : string list =
   | "activation", [] ->
     [ (if t.ever_active then "1" else "0"); (if t.clock () -. t.activation < 5. then "1" else "0") ]
   | "storage", args -> t.storage args
-  | "submitForm", [ f; submitter; fire ] ->
-    t.submit_request <- Some (node t f, (if submitter = "" then None else Some (node t submitter)), fire = "1"); []
+  (* the HTML Standard's form submission, its navigation (the prelude did
+     the rest): GET to the URL made, or POST of the body (bytes, as the
+     wire's code points) *)
+  | "submitNav", [ f; submitter; meth; url; ctype; body ] ->
+    let req = if meth = "post" then Forms.Post (url, (ctype, bytes_of body)) else Forms.Get url in
+    t.submit_request <- Some (node t f, (if submitter = "" then None else Some (node t submitter)), req); []
+  | "formSubmittable", [ f ] -> many (Forms.submittable_elements (node t f))
   | "ready", [ url ] -> [ (if t.ready url then "1" else "0") ]
   | "cookie", [] -> [ (fst t.cookies) () ]
   | "setCookie", [ c ] -> (snd t.cookies) c; []
@@ -909,6 +928,11 @@ let call t op args =
        | exception _ -> None)
     | _ -> None in
   try
+    (* a form attribute set or removed: the parser's form association dropped *)
+    (match op, args with
+     | ("setAttr" | "removeAttr" | "toggleAttr"), n :: "form" :: _ ->
+       (match node t n with e -> Hashtbl.remove Nodes.parser_form e.id | exception _ -> ())
+     | _ -> ());
     let r = call_ t op args in
     Option.iter (fun (e, ty, old_mode, old_value) ->
         if Forms.type_of e <> ty then Forms.type_changed e ~old_mode ~old_value) input;

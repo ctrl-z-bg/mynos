@@ -91,6 +91,53 @@ let ready_for ah ~page url =
   | Some a -> Loader.ready a
   | None -> true
 
+(* ---- the Fetch Standard's CORS protocol: safelisted methods and
+   request headers; the preflight (OPTIONS) and its cache; the CORS check;
+   the headers a cross-origin answer shows ---- *)
+let lower = String.lowercase_ascii
+let safelisted_method m = List.mem m [ "GET"; "HEAD"; "POST" ]
+let cors_unsafe_byte c = (Char.code c < 0x20 && c <> '\t') || c = '\x7f' || String.contains "\"():<>?@[\\]{}" c
+let safelisted_header (n, v) =
+  String.length v <= 128
+  && (match lower n with
+      | "accept" -> not (String.exists cors_unsafe_byte v)
+      | "accept-language" | "content-language" ->
+        String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || String.contains " *,-.;=" c) v
+      | "content-type" ->
+        not (String.exists cors_unsafe_byte v)
+        && List.mem (String.trim (lower (List.hd (String.split_on_char ';' v))))
+             [ "application/x-www-form-urlencoded"; "multipart/form-data"; "text/plain" ]
+      | "range" ->
+        (* a simple range: bytes=N- or bytes=N-M *)
+        let v = String.trim v in
+        String.length v > 6 && String.sub v 0 6 = "bytes="
+        && (match String.split_on_char '-' (String.sub v 6 (String.length v - 6)) with
+            | [ a; b ] -> a <> "" && String.for_all (fun c -> c >= '0' && c <= '9') a && String.for_all (fun c -> c >= '0' && c <= '9') b
+                          && (b = "" || int_of_string_opt a <= int_of_string_opt b)
+            | _ -> false)
+      | _ -> false)
+
+(* a header's comma-separated values (a token list) *)
+let header_list a name =
+  List.concat_map (fun (k, v) -> if lower k = name then List.map String.trim (String.split_on_char ',' v) else []) a
+  |> List.filter (fun x -> x <> "")
+
+(* the CORS check: the answer lets [origin] read it (credentials: only a
+   named origin, and Access-Control-Allow-Credentials: true) *)
+let cors_check ~origin ~with_creds (a : Loader.answer) =
+  match List.assoc_opt "access-control-allow-origin" a.a_headers with
+  | Some o ->
+    let o = String.trim o in
+    (o = "*" && not with_creds) || (o = origin && (not with_creds || List.assoc_opt "access-control-allow-credentials" a.a_headers = Some "true"))
+  | None -> false
+
+(* the CORS-preflight cache: (origin, URL, credentials) -> its methods and
+   header names, until when *)
+let preflights : (string, float * string list * string list) Hashtbl.t = Hashtbl.create 16
+let preflight_lock = Mutex.create ()
+
+let safelisted_response = [ "cache-control"; "content-language"; "content-length"; "content-type"; "expires"; "last-modified"; "pragma" ]
+
 let rec fetch_for ?ah ~page ~log = function
   | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
   (* raw: the body's bytes, each a code point 0-255 (the script decodes
@@ -102,13 +149,60 @@ let rec fetch_for ?ah ~page ~log = function
         match String.index_opt l ':' with
         | Some i -> Some (String.trim (String.sub l 0 i), String.trim (String.sub l (i + 1) (String.length l - i - 1)))
         | None -> None) (String.split_on_char '\n' headers) in
+    (* the mode: cors, no-cors, same-origin, script; then the credentials
+       mode (omit, same-origin, with_creds), then "preflight" (XHR's upload
+       listeners: a preflight in any case) *)
+    let mode, creds, force_preflight = match String.split_on_char '|' mode with
+      | m :: c :: rest -> (m, c, List.mem "preflight" rest)
+      | [ m ] -> (m, "same-origin", false)
+      | [] -> ("cors", "same-origin", false) in
+    let with_creds = creds = "include" in
     let mine = origin page and theirs = origin url in
+    (* the schemes a page's request may have: HTTP(S)'s, data:; a local
+       page's (about:, file:) its own scheme's; any other a network error *)
+    (match Url.scheme_of url, Url.scheme_of page with
+     | Some ("http" | "https" | "data"), _ -> ()
+     | Some s, Some p when s = p && (s = "about" || s = "file") -> ()
+     | _ -> failwith ("NetworkError: " ^ url ^ ": not a URL a page may fetch"));
     (* a data: URL is anyone's (without cookies) *)
     let data = Url.scheme_of url = Some "data" in
     (* a script's src: any origin's (classic scripts are not CORS's), with cookies *)
     let same = mine = theirs || data || mode = "script" in
-    if not same && not (List.mem meth [ "GET"; "HEAD"; "POST" ]) then
-      failwith ("NetworkError: " ^ meth ^ " to another origin (" ^ theirs ^ ") is not allowed here");
+    if not same && mode = "same-origin" then failwith ("NetworkError: " ^ theirs ^ ": not this origin (a same-origin request)");
+    if not same && mode = "no-cors" && not (safelisted_method meth) then
+      failwith ("TypeError: " ^ meth ^ ": not a no-cors method");
+    (* another origin's, in cors mode: a preflight first, unless the request
+       is simple (its method and headers safelisted), or cached *)
+    if not same && mode <> "no-cors" then begin
+      let unsafe = List.sort_uniq compare (List.filter_map (fun (k, v) -> if safelisted_header (k, v) then None else Some (lower k)) headers) in
+      if force_preflight || not (safelisted_method meth) || unsafe <> [] then begin
+        let key = mine ^ " " ^ url ^ " " ^ creds in
+        let cached = Mutex.protect preflight_lock (fun () -> Hashtbl.find_opt preflights key) in
+        let covered = match cached with
+          | Some (until, ms, hs) when Unix.gettimeofday () < until ->
+            (safelisted_method meth || List.mem meth ms || (List.mem "*" ms && not with_creds))
+            && List.for_all (fun h -> List.mem h hs || (List.mem "*" hs && not with_creds && h <> "authorization")) unsafe
+            && not force_preflight
+          | _ -> false in
+        if not covered then begin
+          let pre_headers = [ "Accept", "*/*"; "Access-Control-Request-Method", meth; "Origin", mine ]
+                            @ (if unsafe = [] then [] else [ "Access-Control-Request-Headers", String.concat "," unsafe ]) in
+          let p = Loader.fetch ~credentials:false ~meth:"OPTIONS" ~headers:pre_headers url in
+          log (Printf.sprintf "preflight OPTIONS %s: %d %s" url p.Loader.a_status p.a_reason);
+          let fail why = failwith ("NetworkError: the preflight for " ^ meth ^ " " ^ url ^ ": " ^ why) in
+          if p.Loader.a_status < 200 || p.a_status > 299 then fail (string_of_int p.a_status);
+          if not (cors_check ~origin:mine ~with_creds p) then fail "not allowed (Access-Control-Allow-Origin)";
+          let ms = header_list p.a_headers "access-control-allow-methods" in
+          let hs = List.map lower (header_list p.a_headers "access-control-allow-headers") in
+          if not (safelisted_method meth || List.mem meth ms || (List.mem "*" ms && not with_creds)) then fail ("the method " ^ meth);
+          List.iter (fun h -> if not (List.mem h hs || (List.mem "*" hs && not with_creds && h <> "authorization")) then fail ("the header " ^ h)) unsafe;
+          let age = match List.assoc_opt "access-control-max-age" p.a_headers with
+            | Some v -> (match int_of_string_opt (String.trim v) with Some n -> float (min n 7200) | None -> 5.)
+            | None -> 5. in
+          Mutex.protect preflight_lock (fun () -> Hashtbl.replace preflights key (Unix.gettimeofday () +. age, ms, hs))
+        end
+      end
+    end;
     let headers = if same then headers else ("Origin", mine) :: headers in
     let fetched_ahead = match ah with
       | Some ah when mode = "script" && meth = "GET" ->
@@ -122,15 +216,23 @@ let rec fetch_for ?ah ~page ~log = function
       | None ->
         (* a body as text (UTF-8), or as bytes ("2": code points 0-255) *)
         let body = match has_body with "1" -> Some body | "2" -> Some (Dom_api.bytes_of body) | _ -> None in
-        Loader.fetch ~credentials:same ~meth ~headers ?body url in
+        Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~meth ~headers ?body url in
     log (Printf.sprintf "request %s %s: %d %s, %d bytes" meth url a.Loader.a_status a.a_reason (String.length a.a_body));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
     (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
-    if not same && mode <> "no-cors" then begin
-      match List.assoc_opt "access-control-allow-origin" a.a_headers with
-      | Some o when String.trim o = "*" || String.trim o = mine -> ()
-      | _ -> failwith ("NetworkError: " ^ theirs ^ " does not let " ^ mine ^ " read its answer (CORS)")
-    end;
+    (* (a redirect to another origin: that answer CORS's too) *)
+    let cross = (not same || (mode <> "script" && not data && origin a.Loader.a_url <> mine)) && mode <> "no-cors" in
+    if cross && not (cors_check ~origin:mine ~with_creds a) then
+      failwith ("NetworkError: " ^ origin a.a_url ^ " does not let " ^ mine ^ " read its answer (CORS)");
+    (* a cross-origin answer's headers: the safelisted ones, and those it
+       exposes (Access-Control-Expose-Headers; * without credentials) *)
+    let a = if not cross then a else begin
+        let exposed = List.map lower (header_list a.a_headers "access-control-expose-headers") in
+        let all = List.mem "*" exposed && not with_creds in
+        { a with a_headers = List.filter (fun (k, _) ->
+              let k = lower k in
+              k <> "set-cookie" && k <> "set-cookie2" && (all || List.mem k safelisted_response || List.mem k exposed)) a.a_headers }
+      end in
     let ct = Option.value (List.assoc_opt "content-type" a.a_headers) ~default:"" in
     let text =
       if raw = "1" then begin
@@ -380,6 +482,16 @@ let window_load s =
 let focus_to s (n : Dom.node option) =
   let h = match n with Some n -> Dom_api.handle s.dom n | None -> "" in
   ignore (eval s ~name:"focus" (Printf.sprintf "__focusTo(%S)" h));
+  refresh_pending s
+
+(* the user's submission (a submit button's activation, Enter in a field):
+   the prelude's submission algorithm *)
+let submit_form s (submitter : Dom.node) =
+  ignore (eval s ~name:"submit" (Printf.sprintf "__submitFrom(%S)" (Dom_api.handle s.dom submitter)));
+  refresh_pending s
+
+let implicit_submit s (field : Dom.node) =
+  ignore (eval s ~name:"submit" (Printf.sprintf "__implicitSubmit(%S)" (Dom_api.handle s.dom field)));
   refresh_pending s
 
 let event ?(at = (0, 0)) s (n : Dom.node) typ =
@@ -687,7 +799,7 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
      writes ignored (the ignore-destructive-writes counter), its load or
      error event *)
   let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
-  let aborted () = match parser with Some (p : Treebuilder.p) -> p.stopped && not (still_active p) | None -> false in
+  let aborted () = match parser with Some (p : Treebuilder.p) -> p.aborted | None -> false in
   let execute ((s : session), run_one) sc =
     incr count;
     let hd = js_string (Dom_api.handle s.dom sc) in

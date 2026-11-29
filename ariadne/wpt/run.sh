@@ -14,9 +14,20 @@ rm -f "$OUT/results.jsonl"; touch "$OUT/results.jsonl"
 python3 -I "$HERE/serve.py" "$WPT" "$PORT" "$LIST" "$OUT/results.jsonl" &
 SERVER=$!
 cp "$TREE/system/disk.img" "$OUT/disk.img"
+# WPT's hosts, for the guest (its /disk/hosts: netd answers them, 10.0.2.2
+# being the host): its tests' origins, cross-origin ones too
+HOST=10.0.2.2
+if command -v mcopy >/dev/null 2>&1; then
+  names=""
+  for d in web-platform.test not-web-platform.test; do
+    for s in "" www. www1. www2. xn--n8j6ds53lwwkrqhv28a. xn--lve-6lad.; do names="$names $s$d"; done
+  done
+  echo "10.0.2.2$names" > "$OUT/hosts"
+  mcopy -o -i "$OUT/disk.img" "$OUT/hosts" ::/hosts && HOST=web-platform.test
+fi
 trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; kill $SERVER 2>/dev/null || true; rm -f "$OUT/disk.img"' EXIT
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
-python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1\n" "keys:ariadne http://10.0.2.2:$PORT/__next\n"
+python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1\n" "keys:ariadne http://$HOST:$PORT/__next\n"
 # until all are done; a test with no result for TEST_TIMEOUT seconds is
 # moved past (the address field: /__next), and STALL seconds with none at
 # all end the run
@@ -28,7 +39,7 @@ while :; do
   m=$(wc -l < "$OUT/results.jsonl")
   if [ "$m" = "$n" ]; then quiet=$((quiet + 5)); still=$((still + 5)); else quiet=0; still=0; n=$m; fi
   if [ $still -ge "$TEST_TIMEOUT" ]; then
-    python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" click:600,171 "keys:http://10.0.2.2:$PORT/__next\n" >/dev/null
+    python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" click:600,171 "keys:http://$HOST:$PORT/__next\n" >/dev/null
     still=0
   fi
   [ $quiet -ge "$STALL" ] && { echo "wpt: no result for ${STALL}s, stopped"; break; }

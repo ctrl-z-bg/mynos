@@ -88,7 +88,7 @@ and frame = {
   fpage : loaded;                      (* the page whose iframe it is *)
   felement : Dom.node;                 (* the iframe *)
 }
-and source = Src of string | Srcdoc of string | Blank | Post of string * string   (* a form's POST: url, body *)
+and source = Src of string | Srcdoc of string | Blank | Post of string * (string * string)   (* a form's POST: url, its content type and body *)
 
 let frames_lock = Mutex.create ()
 
@@ -959,11 +959,17 @@ let window first =
     match !cur.shown.session with Some s -> Scripts.event ?at s node typ | None -> true in
   let submit ?submitter node =
     let st = !cur in
-    match Forms.form_of node with
-    | Some form when event form "submit" ->
+    match st.shown.session, Forms.form_of node with
+    | Some s, Some _ ->
+      (* the page's scripts: the HTML Standard's submission (its events, its
+         entry list, its encodings); Enter in a field: implicit submission *)
+      (match submitter with
+       | Some b -> Scripts.submit_form s b
+       | None -> Scripts.implicit_submit s node)
+    | None, Some form ->
       let submitter = match submitter with Some s -> Some s | None -> Forms.default_button form in
       navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form))
-    | _ -> () in
+    | _, None -> () in
   let view_h = ref 600 in
   let held_keys = ref [] in
   (* the frames drawn: their visible box, and their page's origin on the
@@ -1276,13 +1282,10 @@ let window first =
                 let u, _ = Option.get s.dom.navigation in
                 s.dom.navigation <- None;
                 f.current <- Src u; start_frame f
-              | Some ({ Scripts.dom = { submit_request = Some (form, submitter, fire); _ }; _ } as s) when locked ->
+              | Some ({ Scripts.dom = { submit_request = Some (form, submitter, req); _ }; _ } as s) when locked ->
                 (* a form of the frame's sent: to its target, else the frame *)
                 s.dom.submit_request <- None;
-                if not fire || Scripts.event s form "submit" then begin
-                  let submitter = match submitter with Some b -> Some b | None -> if fire then Forms.default_button form else None in
-                  navigate_to ~frame:f (form_target ?submitter form c.doc) (nav_of (Forms.submit ~base:c.base ?submitter form))
-                end
+                navigate_to ~frame:f (form_target ?submitter form c.doc) (nav_of req)
               | _ ->
                 let cp = if locked then Some (layout_at c ~width:w ~height:h) else c.last in
                 match cp with
@@ -1490,13 +1493,9 @@ let window first =
               (* form.submit() (no submit event), requestSubmit() (one, which
                  may cancel it): the form sent, as a click on its button *)
               (match s.dom.submit_request with
-               | Some (form, submitter, fire) ->
+               | Some (form, submitter, req) ->
                  s.dom.submit_request <- None;
-                 if not fire || Scripts.event s form "submit" then begin
-                   let submitter = match submitter with Some b -> Some b | None -> if fire then Forms.default_button form else None in
-                   navigate_to ~tab:t (form_target ?submitter form t.shown.doc)
-                     (nav_of (Forms.submit ~base:t.shown.base ?submitter form))
-                 end
+                 navigate_to ~tab:t (form_target ?submitter form t.shown.doc) (nav_of req)
                | None -> ());
               (* window.open: a tab (only after the user's click: the
                  popups' blocker) *)

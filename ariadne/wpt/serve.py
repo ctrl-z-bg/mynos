@@ -11,8 +11,14 @@ test that was running is then a timeout.
 
   serve.py WPT_ROOT PORT LIST RESULTS.jsonl
 LIST: a file of test paths, one a line (/dom/nodes/Node-contains.html).
-Start at http://HOST:PORT/__next; /__state: done, left, the current test."""
-import http.server, json, os, re, sys, threading, time, urllib.parse
+Start at http://HOST:PORT/__next; /__state: done, left, the current test.
+
+WPT's own server, wptserve (the checkout's tools/wptserve, its third-party
+modules), when the checkout has it: run beside this one (on PORT + 1000,
+with its stash), and given the requests only it can answer: the tests'
+Python handlers (.py), .asis files, ?pipe= URLs. This server passes them
+on and their answers back."""
+import http.client, http.server, json, os, re, sys, threading, time, urllib.parse
 
 ROOT, PORT, LIST, RESULTS = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 TESTS = [l.strip() for l in open(LIST) if l.strip() and not l.startswith("#")]
@@ -95,7 +101,8 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(n).decode("utf-8", "replace")
+        raw = self.rfile.read(n)
+        body = raw.decode("utf-8", "replace")
         path = urllib.parse.urlparse(self.path).path
         if path == "/__result":
             try: r = json.loads(body)
@@ -103,6 +110,11 @@ class H(http.server.BaseHTTPRequestHandler):
             test = r.get("url", "?").split("?")[0]
             self.record(test, r)
             return self.send(200, b"ok", "text/plain")
+        if for_wptserve(urllib.parse.urlparse(self.path)):
+            # (the body read already: given back to the stream)
+            import io
+            self.rfile = io.BytesIO(raw)
+            return proxy(self, "POST")
         # a test's own POSTs (echo services and the like): their body back
         self.send(200, body.encode(), "text/plain")
 
@@ -135,6 +147,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if path.endswith(".any.worker.html"): return self.send(200, worker_page(path))
         if path.endswith(".any.worker.js") and os.path.exists(fs.replace(".any.worker.js", ".any.js")):
             return self.send(200, worker_js(fs.replace(".any.worker.js", ".any.js")), "text/javascript; charset=utf-8")
+        if for_wptserve(u): return proxy(self, "GET")
         if os.path.isdir(fs): fs = os.path.join(fs, "index.html")
         if not os.path.isfile(fs): return self.send(404, b"not found", "text/plain")
         data = open(fs, "rb").read()
@@ -160,6 +173,80 @@ class H(http.server.BaseHTTPRequestHandler):
             t = re.sub(r"\{\{location\[host\]\}\}", host + ":" + str(PORT), t)
             data = t.encode()
         self.send(200, data, ctype, extra)
+
+def start_wptserve():
+    """WPT's server, from the checkout (None: not there)"""
+    tools = os.path.join(ROOT, "tools")
+    paths = ([os.path.join(tools, "wptserve")] + [os.path.join(tools, "third_party", d) for d in ("pywebsocket3", "six")]
+             + [os.path.join(tools, "third_party", d, "src") for d in ("h2", "hpack", "hyperframe")])
+    if not all(os.path.isdir(p) for p in paths): return None
+    sys.path[:0] = paths
+    try:
+        from wptserve import server as ws, stash
+    except Exception as e:
+        print("serve: wptserve not usable (%s): no Python handlers" % e, file=sys.stderr)
+        return None
+    # (its manager forked: a forkserver would import this file again)
+    import multiprocessing
+    global STASH
+    STASH = stash.StashServer(("127.0.0.1", 0), authkey=os.urandom(16), mp_context=multiprocessing.get_context("fork"))
+    STASH.__enter__()            # (kept: its manager lives while it does)
+    # WPT's hosts (the guest's /disk/hosts names them, run.sh writes it):
+    # web-platform.test, its subdomains, not-web-platform.test; one port
+    from wptserve import config as wc
+    import logging
+    builder = wc.ConfigBuilder(logging.getLogger("wptserve"), subdomains={"www", "www1", "www2", "天気の良い日", "élève"},
+                               not_subdomains={"nonexistent"}, browser_host="web-platform.test",
+                               alternate_hosts={"alt": "not-web-platform.test"},
+                               # (every scheme's port this one: those not HTTP's do not answer)
+                               ports={k: [PORT, PORT] for k in ("http", "https", "http-private", "http-public", "https-private",
+                                                                 "https-public", "h2", "ws", "wss", "webtransport-h3")},
+                               doc_root=ROOT)
+    global CONFIG
+    CONFIG = builder.__enter__()
+    # (without TLS the builder leaves https's and wss's out: ours, that do not answer)
+    for k in ("https", "wss"): CONFIG.ports[k] = [PORT, PORT]
+    port = PORT + 1000
+    ws.WebTestHttpd(host="127.0.0.1", port=port, doc_root=ROOT, config=CONFIG).start()
+    return port
+
+WPTSERVE = start_wptserve()
+
+def for_wptserve(u):
+    """a request wptserve answers: all but this server's own (its pages for
+    .any.js and .window.js tests, the report), when there is wptserve"""
+    return WPTSERVE is not None
+
+def proxy(h, method):
+    """the request passed to wptserve, its answer back (as it is)"""
+    n = int(h.headers.get("Content-Length") or 0)
+    body = h.rfile.read(n) if n else None
+    c = http.client.HTTPConnection("127.0.0.1", WPTSERVE, timeout=60)
+    try:
+        c.putrequest(method, h.path, skip_host=True, skip_accept_encoding=True)
+        for k, v in h.headers.items():
+            if k.lower() not in ("connection", "keep-alive", "proxy-connection"): c.putheader(k, v)
+        c.endheaders(body)
+        r = c.getresponse()
+        data = r.read()
+        h.send_response(r.status, r.reason)
+        for k, v in r.getheaders():
+            if k.lower() not in ("transfer-encoding", "connection", "content-length", "server", "date"): h.send_header(k, v)
+        h.send_header("Content-Length", str(len(data)))
+        h.end_headers()
+        if method != "HEAD": h.wfile.write(data)
+    except Exception as e:
+        try: h.send_error(502, "wptserve: %s" % e)
+        except Exception: pass
+    finally:
+        c.close()
+
+# any other method (PUT, OPTIONS, a test's own: CHICKEN...): wptserve's
+def other_method(self, name):
+    if name.startswith("do_") and WPTSERVE is not None:
+        return lambda: proxy(self, name[3:])
+    raise AttributeError(name)
+H.__getattr__ = other_method
 
 http.server.ThreadingHTTPServer.allow_reuse_address = True
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

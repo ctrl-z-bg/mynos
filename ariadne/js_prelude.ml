@@ -87,6 +87,7 @@ let source = {js|
     return o;
   }
   function make(h, type, name, ns) {
+    if (type === 1 && ns === "" && (name === "FORM" || name === "form")) return new Proxy(new (interfaceOf(name, ns))(h, type, name), formHandler);
     return type === 1 ? new (interfaceOf(name, ns))(h, type, name)
       : type === 3 ? new Text(h, type, name)
       : type === 8 ? new Comment(h, type, name)
@@ -104,6 +105,75 @@ let source = {js|
     objects.set(r[0], obj);
     return obj;
   }
+  // ---- a form's collections (the HTML Standard's): HTMLFormControlsCollection,
+  // RadioNodeList; the form's own indexed and named properties (a proxy;
+  // its names over its members: [LegacyOverrideBuiltIns]) ----
+  function formControls(f) {
+    if (f.__controls) return f.__controls;
+    internal = true;
+    let t; try { t = new HTMLFormControlsCollection(); } finally { internal = false; }
+    let cache = null, at = -1;
+    Object.defineProperty(t, "__items", { value: () => {
+      if (cache === null || at !== clock.n) { cache = nodesOf(D("formElements", f.__h)); at = clock.n; }
+      return cache; } });
+    return (f.__controls = new Proxy(t, collectionHandler));
+  }
+  function radioList(items) {
+    internal = true;
+    let t; try { t = new RadioNodeList(); } finally { internal = false; }
+    Object.defineProperty(t, "__items", { value: items });
+    return new Proxy(t, nodeListHandler);
+  }
+  // the form's names: name -> [elements] (its listed elements first)
+  function formNames(f) {
+    return cached(f, "formNames", () => {
+      const r = D("formNames", f.__h), m = new Map();
+      let imgs = false;
+      for (let i = 0; i < r.length; ) {
+        if (r[i] === "") { imgs = true; i++; continue; }
+        const name = r[i], el = wrap(r[i + 1], r[i + 2], r[i + 3]);
+        i += 4;
+        if (!m.has(name)) m.set(name, { listed: [], imgs: [] });
+        const e = m.get(name), a = imgs ? e.imgs : e.listed;
+        if (!a.includes(el)) a.push(el);
+      }
+      return m;
+    });
+  }
+  function formNamed(f, name) {
+    const e = formNames(f).get(name);
+    const past = f.__past || (f.__past = new Map());
+    if (e) {
+      const a = e.listed.length ? e.listed : e.imgs;
+      if (a.length === 1) { past.set(name, a[0]); return a[0]; }
+      if (e.listed.length) return formControls(f).namedItem(name);
+      return radioList(() => formNames(f).get(name) ? formNames(f).get(name).imgs : []);
+    }
+    // the past names map: an element once found by this name, still the form's
+    const p = past.get(name);
+    if (p && p.form === f) return p;
+    return undefined;
+  }
+  const formHandler = {
+    get(t, k, r) {
+      if (isIndexKey(k)) { const a = formControls(t).__items(); return +k < a.length ? a[+k] : undefined; }
+      if (typeof k === "string" && !k.startsWith("__")) { const v = formNamed(t, k); if (v !== undefined) return v; }
+      return Reflect.get(t, k, r);
+    },
+    has(t, k) {
+      if (isIndexKey(k)) return +k < formControls(t).__items().length;
+      if (typeof k === "string" && !k.startsWith("__") && formNamed(t, k) !== undefined) return true;
+      return k in t;
+    },
+    ownKeys(t) { return formControls(t).__items().map((_, i) => String(i)).concat(Reflect.ownKeys(t)); },
+    getOwnPropertyDescriptor(t, k) {
+      if (isIndexKey(k)) { const a = formControls(t).__items(); return +k < a.length ? { value: a[+k], enumerable: true, configurable: true, writable: false } : undefined; }
+      if (typeof k === "string" && !k.startsWith("__")) { const v = formNamed(t, k); if (v !== undefined) return { value: v, enumerable: false, configurable: true, writable: false }; }
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+    defineProperty(t, k, d) { if (isIndexKey(k)) return false; return Reflect.defineProperty(t, k, d); },
+    set(t, k, v, r) { if (isIndexKey(k)) return false; return Reflect.set(t, k, v, r); },
+  };
   // NodeList and HTMLCollection (the DOM Standard's): not arrays; static
   // (querySelectorAll's) or live (childNodes, children, getElementsBy*:
   // their items asked again once the tree changed); indexes, and an
@@ -128,6 +198,31 @@ let source = {js|
       return this.__items().find(e => e.getAttribute("id") === name || (e.namespaceURI === XHTML_NS && e.getAttribute("name") === name)) || null;
     }
     [Symbol.iterator]() { return this.__items().values(); }
+  }
+  // a form's elements: a name many share, a RadioNodeList (live)
+  class HTMLFormControlsCollection extends HTMLCollection {
+    namedItem(name) {
+      name = String(name);
+      if (name === "") return null;
+      const match = e => e.getAttribute("id") === name || e.getAttribute("name") === name;
+      const a = this.__items().filter(match);
+      if (!a.length) return null;
+      if (a.length === 1) return a[0];
+      return radioList(() => this.__items().filter(match));
+    }
+  }
+  // a radio group's value: the checked one's; set, the one of that value checked
+  class RadioNodeList extends NodeList {
+    get value() {
+      for (const e of this.__items())
+        if (e.localName === "input" && e.type === "radio" && e.checked) return e.hasAttribute("value") ? e.value : "on";
+      return "";
+    }
+    set value(v) {
+      v = String(v);
+      for (const e of this.__items())
+        if (e.localName === "input" && e.type === "radio" && (e.hasAttribute("value") ? e.value : "on") === v) { e.checked = true; return; }
+    }
   }
   const XHTML_NS = "http://www.w3.org/1999/xhtml";
   const isIndexKey = k => typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && +k < 4294967295;
@@ -438,6 +533,12 @@ let source = {js|
       const path = [this];
       if (this !== g) for (let n = eventParent(this, ev, tRoot); n; n = eventParent(n, ev, tRoot)) path.push(n);
       ev.__path = path; ev.__target = target;
+      // a script's click (a MouseEvent): its activation target
+      let act = null, actState = null;
+      if (ev.type === "click" && !ev.__byUser && (ev instanceof MouseEvent || ev.__isMouse)) {
+        for (const n of path) if (isNodeObject(n) && hasActivation(n)) { act = n; break; }
+        if (act) actState = preActivate(act);
+      }
       // the target as each listener sees it (retargeted out of shadow trees);
       // at the target: it, and the hosts of the trees it is in
       const seen = n => shadows > 0 ? retarget(target, n) : target;
@@ -488,6 +589,7 @@ let source = {js|
       ev.target = tRoot instanceof ShadowRoot ? null : target;
       ev.eventPhase = 0; ev.currentTarget = null; ev.__path = null;
       ev.__stopped = false; ev.__stopNow = false;
+      if (act) { if (!ev.defaultPrevented) activate(act, ev, actState); else canceledActivation(act, actState); }
       return !ev.defaultPrevented;
     }
   }
@@ -1268,7 +1370,13 @@ let source = {js|
     getElementsByClassName(c) { c = String(c); return liveList(HTMLCollection, () => D("byClass", this.__h, c)); }
     matches(s) { return D("matches", this.__h, s)[0] === "1"; }
     closest(s) { return one(D("closest", this.__h, s)); }
-    click() { this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); }
+    click() {
+      if (["button", "input", "select", "textarea"].includes(this.localName) && this.namespaceURI === XHTML_NS && this.matches(":disabled")) return;
+      if (this.__clicking) return;
+      this.__clicking = true;
+      try { this.dispatchEvent(new (g.PointerEvent || MouseEvent)("click", { bubbles: true, cancelable: true, composed: true, view: g })); }
+      finally { this.__clicking = false; }
+    }
     // the layout (the browser's, of the page as it is now): border box on
     // the page [x, y, w, h, top, right, bottom, left borders], or null
     getBoundingClientRect() {
@@ -1405,6 +1513,12 @@ let source = {js|
   // request-no-cors, response, immutable); names and values validated;
   // iterated sorted, set-cookie's each on its own
   const tokenRe = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  // WebIDL's ByteString: code points 0-255 only
+  const byteString = (v, what) => {
+    v = String(v);
+    if (/[^\u0000-\u00ff]/.test(v)) throw new TypeError(what + ": not a ByteString (a character above U+00FF)");
+    return v;
+  };
   const httpTrim = v => String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
   const forbiddenRequest = new Set(["accept-charset", "accept-encoding", "access-control-request-headers",
     "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host",
@@ -1453,40 +1567,41 @@ let source = {js|
       return false;
     }
     append(n, v) {
-      n = String(n); v = httpTrim(v);
+      n = byteString(n, "Headers"); v = httpTrim(byteString(v, "Headers"));
       this.__check(n, v);
       if (this.__skip(n, v)) return;
-      this.__list.push([n.toLowerCase(), v]);
+      // (its name as given: the list keeps it; compared ignoring case)
+      this.__list.push([n, v]);
     }
     delete(n) {
       n = String(n); this.__check(n);
       if (this.__skip(n, "")) return;
       const l = n.toLowerCase();
-      this.__list = this.__list.filter(([k]) => k !== l);
+      this.__list = this.__list.filter(([k]) => k.toLowerCase() !== l);
     }
     get(n) {
       n = String(n);
       if (!tokenRe.test(n)) throw new TypeError("Headers: '" + n + "' is not a header name");
-      const l = n.toLowerCase(), vs = this.__list.filter(([k]) => k === l).map(([, v]) => v);
+      const l = n.toLowerCase(), vs = this.__list.filter(([k]) => k.toLowerCase() === l).map(([, v]) => v);
       return vs.length ? vs.join(", ") : null;
     }
-    getSetCookie() { return this.__list.filter(([k]) => k === "set-cookie").map(([, v]) => v); }
+    getSetCookie() { return this.__list.filter(([k]) => k.toLowerCase() === "set-cookie").map(([, v]) => v); }
     has(n) {
       n = String(n);
       if (!tokenRe.test(n)) throw new TypeError("Headers: '" + n + "' is not a header name");
-      const l = n.toLowerCase(); return this.__list.some(([k]) => k === l);
+      const l = n.toLowerCase(); return this.__list.some(([k]) => k.toLowerCase() === l);
     }
     set(n, v) {
-      n = String(n); v = httpTrim(v);
+      n = byteString(n, "Headers"); v = httpTrim(byteString(v, "Headers"));
       this.__check(n, v);
       if (this.__skip(n, v)) return;
-      const l = n.toLowerCase(), i = this.__list.findIndex(([k]) => k === l);
-      if (i < 0) this.__list.push([l, v]);
-      else { this.__list[i][1] = v; this.__list = this.__list.filter(([k], j) => j <= i || k !== l); }
+      const l = n.toLowerCase(), i = this.__list.findIndex(([k]) => k.toLowerCase() === l);
+      if (i < 0) this.__list.push([n, v]);
+      else { this.__list[i][1] = v; this.__list = this.__list.filter(([k], j) => j <= i || k.toLowerCase() !== l); }
     }
     // the sorted and combined list (set-cookie's apart)
     __sorted() {
-      const names = [...new Set(this.__list.map(([k]) => k))].sort(), out = [];
+      const names = [...new Set(this.__list.map(([k]) => k.toLowerCase()))].sort(), out = [];
       for (const n of names) {
         if (n === "set-cookie") for (const v of this.getSetCookie()) out.push([n, v]);
         else out.push([n, this.get(n)]);
@@ -1511,40 +1626,222 @@ let source = {js|
   const URLSearchParams = g.URLSearchParams;
   // FormData (the XHR Standard): an entry list, its values strings or
   // Files; from a form, the HTML Standard's "constructing the entry list"
-  class FormData {
-    constructor(form, submitter) {
-      this.__list = [];
-      if (form === undefined) return;
-      if (!(form instanceof Element) || form.localName !== "form") throw new TypeError("FormData: not a form");
-      for (const el of form.querySelectorAll("*")) {
-        if (!(["button", "input", "select", "textarea"].includes(el.localName) || (el.__internals && el.__ceDef && el.__ceDef.formAssociated))) continue;
-        if (el.disabled || el.closest("datalist")) continue;
-        const t = el.localName === "input" ? (el.getAttribute("type") || "text").toLowerCase() : el.localName;
+  // ---- forms' submission (the HTML Standard's 4.10.21): the entry list,
+  // its encodings, the submission algorithm; activation behavior ----
+  const isSubmitButton = el => isNodeObject(el) && el.nodeType === 1 && el.namespaceURI === XHTML_NS
+    && ((el.localName === "button" && el.type === "submit") || (el.localName === "input" && (el.type === "submit" || el.type === "image")));
+  const isButton = el => el.localName === "button" || (el.localName === "input" && ["submit", "reset", "button", "image"].includes(el.type));
+  function dirOf(el) {
+    for (let n = el; n && n.nodeType === 1; n = n.parentNode) {
+      const d = (n.getAttribute("dir") || "").toLowerCase();
+      if (d === "rtl" || d === "ltr") return d;
+    }
+    return "ltr";
+  }
+  function constructEntryList(form, submitter) {
+    if (form.__constructing) return null;
+    form.__constructing = true;
+    try {
+      const list = [];
+      for (const el of nodesOf(D("formSubmittable", form.__h))) {
+        if (el.closest("datalist") || el.matches(":disabled")) continue;
+        const ln = el.localName, t = ln === "input" ? el.type : ln;
+        const face = !!(el.__ceDef && el.__ceDef.formAssociated);
+        if (!face && isButton(el) && el !== submitter) continue;
+        if ((t === "checkbox" || t === "radio") && !el.checked) continue;
         const name = el.getAttribute("name");
         if (t === "image") {
-          if (el !== submitter) continue;
-          const n = name ? name + "." : "";
-          this.__list.push([n + "x", "0"], [n + "y", "0"]);
+          const p = name ? name + "." : "", c = el.__coords || [0, 0];
+          list.push([p + "x", String(c[0])], [p + "y", String(c[1])]);
+          continue;
+        }
+        if (face) {
+          // its form value (a FormData's entries, or one value under its name)
+          const v = el.__internals && el.__internals.__value;
+          if (v instanceof FormData) for (const [k, x] of v) list.push([k, x]);
+          else if (v !== undefined && v !== null && name) list.push([name, v instanceof File ? v : String(v)]);
           continue;
         }
         if (name === null || name === "") continue;
-        if ((t === "button" || t === "submit" || t === "reset") && el !== submitter) continue;
-        if (el.localName === "button" && el !== submitter) continue;
-        if ((t === "checkbox" || t === "radio") && !el.checked) continue;
-        if (el.localName === "select") { for (const o of el.querySelectorAll("option")) if (o.selected && !o.disabled) this.__list.push([name, o.value]); continue; }
-        if (t === "checkbox" || t === "radio") { this.__list.push([name, el.hasAttribute("value") ? el.getAttribute("value") : "on"]); continue; }
-        if (t === "file") { this.__list.push([name, new File([], "", { type: "application/octet-stream" })]); continue; }
-        // a form-associated custom element: its form value
-        if (el.__internals && el.__ceDef && el.__ceDef.formAssociated) {
-          const v = el.__internals.__value;
-          if (v instanceof FormData) for (const [k, x] of v) this.__list.push([k, x]);
-          else if (v !== undefined && v !== null) this.__list.push([name, v instanceof File ? v : String(v)]);
-          continue;
+        if (ln === "select") { for (const o of [...el.options]) if (o.selected && !o.disabled) list.push([name, o.value]); }
+        else if (t === "checkbox" || t === "radio") list.push([name, el.hasAttribute("value") ? el.getAttribute("value") : "on"]);
+        else if (t === "file") {
+          const fs = el.files;
+          if (!fs || !fs.length) list.push([name, new File([], "", { type: "application/octet-stream" })]);
+          else for (const f of fs) list.push([name, f]);
         }
-        this.__list.push([name, String(el.value)]);
-        const dir = el.getAttribute("dirname");
-        if (dir && (t === "text" || t === "search" || el.localName === "textarea")) this.__list.push([dir, "ltr"]);
+        else if (t === "hidden" && name.toLowerCase() === "_charset_") list.push([name, "UTF-8"]);
+        else list.push([name, String(el.value)]);
+        const dn = el.getAttribute("dirname");
+        if (dn && (ln === "textarea" || ["text", "search", "tel", "url", "email", "password", "submit", "reset", "button", "hidden"].includes(t)))
+          list.push([dn, dirOf(el)]);
       }
+      const fd = new FormData();
+      fd.__list = list;
+      form.dispatchEvent(new FormDataEvent("formdata", { bubbles: true, formData: fd }));
+      return fd.__list.slice();
+    } finally { form.__constructing = false; }
+  }
+  // newlines made CRLF; a file: its name (urlencoded, text/plain)
+  const crlfOf = s => String(s).replace(/\r\n|\r|\n/g, "\r\n");
+  const pairsOf = list => list.map(([n, v]) => [crlfOf(n), v instanceof File ? v.name : crlfOf(v)]);
+  // interactive validation: an invalid event at each invalid control
+  function validates(form) {
+    let ok = true;
+    for (const c of nodesOf(D("formSubmittable", form.__h)))
+      if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
+    return ok;
+  }
+  // the form submission algorithm (form, submitter: a submit button or the
+  // form itself; from submit(): no events, no validation)
+  function submitForm(form, submitter, fromSubmitMethod) {
+    if (!form.isConnected || form.__constructing) return;
+    if (!fromSubmitMethod) {
+      if (form.__firing) return;
+      form.__firing = true;
+      try {
+        const noValidate = (submitter !== form && submitter.hasAttribute("formnovalidate")) || form.hasAttribute("novalidate");
+        if (!noValidate && !validates(form)) return;
+        const go = form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: submitter === form ? null : submitter }));
+        if (!go) return;
+      } finally { form.__firing = false; }
+      if (!form.isConnected) return;
+    }
+    const list = constructEntryList(form, submitter);
+    if (list === null || !form.isConnected) return;
+    const own = k => submitter !== form && isSubmitButton(submitter) && submitter.hasAttribute("form" + k)
+      ? submitter.getAttribute("form" + k) : form.getAttribute(k);
+    let method = (own("method") || "").toLowerCase();
+    if (!["get", "post", "dialog"].includes(method)) method = "get";
+    if (method === "dialog") {
+      const d = form.closest("dialog");
+      if (!d) return;
+      let result;
+      if (submitter !== form && submitter.localName === "input" && submitter.type === "image") result = (submitter.__coords || [0, 0]).join(",");
+      else if (submitter !== form && submitter.hasAttribute("value")) result = submitter.value;
+      if (typeof d.close === "function") d.close(result);
+      return;
+    }
+    let action = own("action");
+    const doc = form.ownerDocument;
+    if (action === null || action === "") action = doc.URL;
+    let u;
+    try { u = new URL(action, doc.baseURI); } catch (e) { return; }
+    let enctype = (own("enctype") || "").toLowerCase();
+    if (!["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"].includes(enctype)) enctype = "application/x-www-form-urlencoded";
+    const scheme = u.protocol.slice(0, -1);
+    let url = u.href, body = "", ctype = "";
+    const mutateAction = () => {
+      const frag = u.hash;
+      u.hash = ""; u.search = "";
+      url = u.href + "?" + new URLSearchParams(pairsOf(list)).toString() + frag;
+    };
+    if (scheme === "http" || scheme === "https") {
+      if (method === "get") mutateAction();
+      else if (enctype === "multipart/form-data") {
+        const fd = new FormData(); fd.__list = list;
+        const m = multipart(fd);
+        body = wireOf(m.bytes); ctype = m.type;
+      } else if (enctype === "text/plain") {
+        body = wireOf(utf8Of(pairsOf(list).map(([n, v]) => n + "=" + v + "\r\n").join(""))); ctype = "text/plain";
+      } else {
+        body = wireOf(utf8Of(new URLSearchParams(pairsOf(list)).toString())); ctype = "application/x-www-form-urlencoded";
+      }
+    } else if (scheme === "data") { if (method === "get") mutateAction(); }
+    else if (scheme === "javascript") { g.setTimeout(() => { g.location.href = url; }, 0); return; }
+    else if (scheme !== "file" && scheme !== "about") return;
+    D("submitNav", form.__h, submitter === form ? "" : submitter.__h, method, url, ctype, body);
+  }
+  // the window's: a submit button the user activated; Enter in a field
+  g.__submitFrom = function (h) {
+    const b = one(D("node", h));
+    const f = b && b.form;
+    if (f && !b.matches(":disabled")) submitForm(f, b, false);
+  };
+  g.__implicitSubmit = function (h) {
+    const field = one(D("node", h)), f = field && field.form;
+    if (!f) return;
+    // its default button (the first submit button), clicked; none: the form
+    // itself, unless more than one field blocks implicit submission
+    const def = nodesOf(D("formSubmittable", f.__h)).find(isSubmitButton);
+    if (def) { if (!def.matches(":disabled")) def.click(); return; }
+    const blocking = nodesOf(D("formSubmittable", f.__h)).filter(e => e.localName === "input"
+      && ["text", "search", "url", "tel", "email", "password", "date", "month", "week", "time", "datetime-local", "number"].includes(e.type));
+    if (blocking.length <= 1) submitForm(f, f, false);
+  };
+  // the DOM Standard's activation behavior (a script's clicks; the user's
+  // the window does): the activation target, its legacy pre-activation
+  // (a check box's change, undone if the click is canceled), its activation
+  function hasActivation(el) {
+    if (el.nodeType !== 1 || el.namespaceURI !== XHTML_NS) return false;
+    switch (el.localName) {
+      case "a": case "area": return el.hasAttribute("href");
+      case "button": case "label": return true;
+      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button"].includes(el.type);
+      case "summary": { const d = el.parentNode; return !!d && d.localName === "details" && d.querySelector(":scope > summary") === el; }
+    }
+    return false;
+  }
+  function preActivate(el) {
+    if (el.localName !== "input") return null;
+    if (el.type === "checkbox") { const s = { checked: el.checked, ind: el.indeterminate }; el.checked = !s.checked; el.indeterminate = false; return s; }
+    if (el.type === "radio") {
+      const name = el.name, root = el.form || el.getRootNode();
+      const group = name === "" ? [el] : [...(root.querySelectorAll ? root.querySelectorAll("input") : [])]
+        .filter(r => r.type === "radio" && r.name === name && r.form === el.form);
+      const s = { prev: group.find(r => r.checked) || null, was: el.checked };
+      el.checked = true;
+      return s;
+    }
+    return null;
+  }
+  function canceledActivation(el, s) {
+    if (!s) return;
+    if (el.type === "checkbox") { el.checked = s.checked; el.indeterminate = s.ind; }
+    else if (el.type === "radio") { if (s.prev) s.prev.checked = true; else el.checked = false; }
+  }
+  const interactive = n => n.nodeType === 1 && (["button", "details", "embed", "iframe", "label", "select", "textarea"].includes(n.localName)
+    || (n.localName === "a" && n.hasAttribute("href")) || (n.localName === "input" && n.type !== "hidden")
+    || ((n.localName === "audio" || n.localName === "video") && n.hasAttribute("controls")) || (n.localName === "img" && n.hasAttribute("usemap")));
+  function activate(el, ev, s) {
+    const ln = el.localName;
+    if (ln === "input") {
+      if (el.type === "checkbox" || (el.type === "radio" && s && !s.was)) {
+        if (!el.isConnected) return;
+        el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) submitForm(f, el, false); }
+      else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
+    } else if (ln === "button") {
+      if (el.matches(":disabled")) return;
+      const f = el.form;
+      if (f && el.isConnected) { if (el.type === "submit") submitForm(f, el, false); else if (el.type === "reset") f.reset(); }
+    } else if (ln === "label") {
+      const c = el.control;
+      if (!c) return;
+      for (let n = ev.__target; n && n !== el; n = n.parentNode) if (n === c || interactive(n)) return;
+      c.click();
+    } else if (ln === "a" || ln === "area") {
+      const href = el.href, target = el.getAttribute("target") || "";
+      if (!href) return;
+      if (target === "_blank" || (target && target !== "_self" && target !== "_parent" && target !== "_top")) g.open(href, target);
+      else g.location.href = href;
+    } else if (ln === "summary") { const d = el.parentNode; d.open = !d.open; }
+  }
+  class FormData {
+    // with a form: its entry list (the HTML Standard's), as submitted by
+    // [submitter]
+    constructor(form, submitter) {
+      this.__list = [];
+      if (form === undefined) return;
+      if (!isNodeObject(form) || form.localName !== "form" || form.namespaceURI !== XHTML_NS) throw new TypeError("FormData: not a form");
+      if (submitter !== undefined && submitter !== null) {
+        if (!isSubmitButton(submitter)) throw new TypeError("FormData: the submitter is not a submit button");
+        if (submitter.form !== form) throw new g.DOMException("FormData: the submitter is not this form's", "NotFoundError");
+      }
+      const l = constructEntryList(form, submitter === undefined ? null : submitter);
+      if (l === null) throw new g.DOMException("FormData: the form's entry list is being built", "InvalidStateError");
+      this.__list = l;
     }
     // an entry: a string, or a Blob made a File (its name: filename, its own, "blob")
     static __entry(name, value, filename, n) {
@@ -2060,18 +2357,37 @@ let source = {js|
   function request(method, url, headers, body, mode, raw) {
     // a blob: URL, this context's (URL.createObjectURL)
     if (String(url).startsWith("blob:")) {
+      // the Fetch Standard's blob: scheme fetch: GET only, the blob, or a
+      // range of it (a single range; else a network error)
       const b = blobs.get(String(url).split("#")[0]);
-      const hs = new Headers();
-      if (b) { hs.append("content-type", b.type || "application/octet-stream"); hs.append("content-length", String(b.size)); }
-      return { status: b ? 200 : 404, statusText: b ? "OK" : "Not Found", url: String(url), headers: hs,
-               body: raw ? (b ? b.__bytes.slice() : new Uint8Array(0)) : (b ? b.__text() : "") };
+      if (!b || method !== "GET") throw new TypeError("NetworkError: " + url + ": no such blob, or not a GET");
+      const hs = new Headers(), all = b.__bytes;
+      let rangeH = null;
+      if (headers) for (const [k, v] of (headers instanceof Headers ? headers : new Headers(headers)).__list) if (k.toLowerCase() === "range") rangeH = v;
+      let bytes = all, status = 200, statusText = "OK";
+      if (rangeH !== null) {
+        const m = /^bytes[\t ]*=[\t ]*(\d*)[\t ]*-[\t ]*(\d*)$/.exec(rangeH);
+        if (!m || (m[1] === "" && m[2] === "")) throw new TypeError("NetworkError: a bad Range header: " + rangeH);
+        let start, end;
+        if (m[1] === "") { const n = +m[2]; start = Math.max(0, all.length - n); end = all.length - 1; }
+        else { start = +m[1]; end = m[2] === "" ? all.length - 1 : Math.min(+m[2], all.length - 1); if (m[2] !== "" && +m[2] < start) throw new TypeError("NetworkError: a bad Range header: " + rangeH); }
+        if (start >= all.length) throw new TypeError("NetworkError: a range past the blob: " + rangeH);
+        bytes = all.subarray(start, end + 1);
+        status = 206; statusText = "Partial Content";
+        hs.append("content-range", "bytes " + start + "-" + end + "/" + all.length);
+      }
+      hs.append("content-type", b.type || "");
+      hs.append("content-length", String(bytes.length));
+      const text = () => new TextDecoder().decode(bytes);
+      return { status, statusText, url: String(url), headers: hs, body: raw ? bytes.slice() : text() };
     }
     const r = D("fetch", ...wireArgs(method, url, headers, body, mode, raw));
     return answerOf(r, raw);
   }
   function wireArgs(method, url, headers, body, mode, raw) {
     const h = [];
-    if (headers) for (const [k, v] of (headers instanceof Headers ? headers : new Headers(headers)).__sorted()) h.push(k + ": " + v);
+    // the header list as it is (names as given, each header on its own)
+    if (headers) for (const [k, v] of (headers instanceof Headers ? headers : new Headers(headers)).__list) h.push(k + ": " + v);
     const hasBody = body !== undefined && body !== null && method !== "GET" && method !== "HEAD";
     const bytes = !hasBody ? null : body instanceof Uint8Array ? body : utf8Of(body);
     return [method, String(url), h.join("\n"), hasBody ? "2" : "0", hasBody ? wireOf(bytes) : "", mode || "cors", raw ? "1" : ""];
@@ -2083,6 +2399,9 @@ let source = {js|
   }
   // a request in a thread of its own (the page goes on): done(error,
   // answer) once it is in; the function returned cancels
+  // an XHR's mode: cors; its credentials (withCredentials); a preflight in
+  // any case when its upload has listeners
+  const xhrMode = x => "cors|" + (x.withCredentials ? "include" : "same-origin") + (hasListeners(x.__upload) ? "|preflight" : "");
   function requestAsync(method, url, headers, body, mode, done) {
     if (String(url).startsWith("blob:")) {
       const t = g.setTimeout(() => done(null, request(method, url, headers, body, mode, true)), 0);
@@ -2240,7 +2559,8 @@ let source = {js|
       if (signal && signal.aborted) { reject(signal.reason); return; }
       if (req.__bytes !== null) req.__used = true;
       let finished = false;
-      const cancel = requestAsync(req.method, req.url, req.headers, req.__bytes, req.mode === "no-cors" ? "no-cors" : "cors", (err, r) => {
+      const cancel = requestAsync(req.method, req.url, req.headers, req.__bytes,
+        (["no-cors", "same-origin"].includes(req.mode) ? req.mode : "cors") + "|" + req.credentials, (err, r) => {
         if (finished) return;
         finished = true;
         if (err) { reject(new TypeError("Failed to fetch: " + err.message)); return; }
@@ -2299,8 +2619,10 @@ let source = {js|
       if (this.__state !== 1) this.__ready(1);
     }
     setRequestHeader(name, value) {
+      if (arguments.length < 2) throw new TypeError("setRequestHeader: a name and a value are needed");
+      name = byteString(name, "setRequestHeader"); value = byteString(value, "setRequestHeader");
       if (this.__state !== 1 || this.__sending) throw new g.DOMException("setRequestHeader: not opened", "InvalidStateError");
-      name = String(name); value = httpTrim(value);
+      value = httpTrim(value);
       if (!tokenRe.test(name)) throw new g.DOMException("setRequestHeader: '" + name + "' is not a header name", "SyntaxError");
       if (/[\0\r\n]/.test(value)) throw new g.DOMException("setRequestHeader: a value with NUL, CR or LF", "SyntaxError");
       if (forbiddenRequestHeader(name, value)) return;
@@ -2311,6 +2633,8 @@ let source = {js|
     set timeout(v) {
       if (!this.__async && this.__state === 1) throw new g.DOMException("timeout: a synchronous request", "InvalidAccessError");
       this.__timeout = Number(v) >>> 0;
+      // under way: measured from send() still
+      if (this.__sending && this.__async && this.__rearm) this.__rearm();
     }
     get withCredentials() { return this.__cred; }
     set withCredentials(v) {
@@ -2339,7 +2663,7 @@ let source = {js|
       const uploadDone = bytes === null;
       const gen = this.__gen;
       if (!this.__async) {
-        try { this.__res = request(this.__method, this.__url, hs, bytes, "cors", true); }
+        try { this.__res = request(this.__method, this.__url, hs, bytes, xhrMode(this), true); }
         catch (e) { this.__res = null; this.__sending = false; this.__ready(4); throw new g.DOMException("send: " + (e && e.message), "NetworkError"); }
         this.__sending = false; this.__cache = null;
         this.__ready(4);
@@ -2351,8 +2675,14 @@ let source = {js|
       if (!uploadDone && hasListeners(this.__upload)) progress(this.__upload, "loadstart", 0, bytes.length);
       if (this.__state !== 1 || !this.__sending || gen !== this.__gen) return;
       let timer = 0;
-      if (this.__timeout) timer = g.setTimeout(() => { if (gen !== this.__gen) return; this.__gen++; if (this.__cancel) this.__cancel(); this.__fail("timeout", uploadDone); }, this.__timeout);
-      this.__cancel = requestAsync(this.__method, this.__url, hs, bytes, "cors", (err, r) => {
+      const started = Date.now();
+      const expire = () => { if (gen !== this.__gen) return; this.__gen++; if (this.__cancel) this.__cancel(); this.__fail("timeout", uploadDone); };
+      this.__rearm = () => {
+        g.clearTimeout(timer); timer = 0;
+        if (this.__timeout) timer = g.setTimeout(expire, Math.max(0, started + this.__timeout - Date.now()));
+      };
+      this.__rearm();
+      this.__cancel = requestAsync(this.__method, this.__url, hs, bytes, xhrMode(this), (err, r) => {
         if (gen !== this.__gen) return;
         g.clearTimeout(timer);
         this.__cancel = null;
@@ -2396,7 +2726,7 @@ let source = {js|
       if (!this.__res || this.__state < 2) return null;
       const n = String(name).toLowerCase();
       if (n === "set-cookie" || n === "set-cookie2") return null;
-      const vs = this.__res.headers.__list.filter(([k]) => k === n).map(([, v]) => v);
+      const vs = this.__res.headers.__list.filter(([k]) => k.toLowerCase() === n).map(([, v]) => v);
       return vs.length ? vs.join(", ") : null;
     }
     getAllResponseHeaders() {
@@ -3265,8 +3595,9 @@ let source = {js|
       D("setValue", this.__h, v);
       if (old !== null) valueSetSelection(this, old);
     } });
-  const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true,
-    get() { const id = this.getAttribute("form"); return id ? g.document.getElementById(id) : this.closest("form"); } });
+  // the form owner (the HTML Standard's: Ariadne's form_of)
+  const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true, enumerable: true,
+    get() { return one(D("formOwner", this.__h)); } });
   const ref = ["referrerPolicy", "s", "referrerpolicy"], co = ["crossOrigin", "c", "crossorigin"];
   urlParts(iface("HTMLAnchorElement", ["A"], [["href", "u"], ["target", "s"], ["download", "s"], ["rel", "s"],
     ["hreflang", "s"], ["type", "s"], ["ping", "s"], ref]));
@@ -3361,7 +3692,11 @@ let source = {js|
     selected: { configurable: true, get() { return D("selected", this.__h)[0] === "1"; },
                 set(v) { D("setSelected", this.__h, v ? "1" : "0"); } },
     index: { configurable: true, get() { const s = this.closest("select"); return s ? [...s.options].indexOf(this) : 0; } } });
-  formOwner(option);
+  Object.defineProperty(option.prototype, "form", { configurable: true, enumerable: true, get() {
+    let p = this.parentNode;
+    if (p && p.localName === "optgroup") p = p.parentNode;
+    return p && p.localName === "select" && p.namespaceURI === XHTML_NS ? p.form : null;
+  } });
   const select = iface("HTMLSelectElement", ["SELECT"], [["name", "s"], ["disabled", "b"], ["required", "b"],
     ["multiple", "b"], ["size", "n", null, 0], ["autocomplete", "s"]]);
   controlValue(select); formOwner(select);
@@ -3386,17 +3721,22 @@ let source = {js|
     ["method", "e", null, [["get", "post", "dialog"], "get", "get"]],
     ["enctype", "e", null, [["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"],
       "application/x-www-form-urlencoded", "application/x-www-form-urlencoded"]]]);
+  // its listed elements (HTMLFormControlsCollection: live; a name many
+  // share: a RadioNodeList)
   Object.defineProperties(form.prototype, {
-    elements: { configurable: true, get() { return this.querySelectorAll("input, select, textarea, button, fieldset, output, object"); } },
-    length: { configurable: true, get() { return this.elements.length; } } });
-  form.prototype.checkValidity = form.prototype.reportValidity = function () { return true; };
+    elements: { configurable: true, enumerable: true, get() { return formControls(this); } },
+    length: { configurable: true, enumerable: true, get() { return D("formElements", this.__h).length / 3; } } });
+
   // submit(): sent, no submit event; requestSubmit(): as a click on its
   // button (the event, which may cancel it); reset(): the controls' first
   // values, and the reset event
-  form.prototype.submit = function () { D("submitForm", this.__h, "", "0"); };
+  form.prototype.submit = function () { submitForm(this, this, true); };
   form.prototype.requestSubmit = function (submitter) {
-    if (submitter && submitter.form !== this) throw new g.DOMException("requestSubmit: not this form's button", "NotFoundError");
-    D("submitForm", this.__h, submitter ? submitter.__h : "", "1");
+    if (submitter !== undefined && submitter !== null) {
+      if (!isSubmitButton(submitter)) throw new TypeError("requestSubmit: not a submit button");
+      if (submitter.form !== this) throw new g.DOMException("requestSubmit: not this form's button", "NotFoundError");
+    } else submitter = this;
+    submitForm(this, submitter, false);
   };
   // the HTML Standard's reset: the event, then each control's reset
   // algorithm (its dirty state dropped: its default value, checkedness,
@@ -3408,11 +3748,34 @@ let source = {js|
       if (this.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }))) D("formReset", this.__h);
     } finally { this.__resetting = false; }
   };
-  iface("HTMLFieldSetElement", ["FIELDSET"], [["disabled", "b"], ["name", "s"]]);
-  iface("HTMLOutputElement", ["OUTPUT"], [["name", "s"], ["htmlFor", "s", "for"]]);
+  formOwner(iface("HTMLFieldSetElement", ["FIELDSET"], [["disabled", "b"], ["name", "s"]]));
+  formOwner(iface("HTMLOutputElement", ["OUTPUT"], [["name", "s"], ["htmlFor", "s", "for"]]));
   iface("HTMLLabelElement", ["LABEL"], [["htmlFor", "s", "for"]]);
-  Object.defineProperty(ifaces.HTMLLabelElement.prototype, "control", { configurable: true,
-    get() { const f = this.htmlFor; return f ? g.document.getElementById(f) : this.querySelector("input, select, textarea, button"); } });
+  // a label's labeled control: its for's element (the first of that id in
+  // its tree), if labelable; else its first labelable descendant
+  const labelable = e => e && e.nodeType === 1 && e.namespaceURI === XHTML_NS
+    && (["button", "meter", "output", "progress", "select", "textarea"].includes(e.localName)
+        || (e.localName === "input" && e.type !== "hidden") || (e.__internals && e.__internals.__formAssociated));
+  Object.defineProperties(ifaces.HTMLLabelElement.prototype, {
+    control: { configurable: true, enumerable: true, get() {
+      if (this.hasAttribute("for")) {
+        const id = this.getAttribute("for"), root = this.getRootNode();
+        if (id === "") return null;
+        const e = root.querySelector ? root.querySelector("[id=\"" + CSS.escape(id) + "\"]") : null;
+        return labelable(e) ? e : null;
+      }
+      for (const e of this.querySelectorAll("*")) if (labelable(e)) return e;
+      return null;
+    } },
+    // its control's form owner
+    form: { configurable: true, enumerable: true, get() {
+      const c = this.control;
+      return c && ["button", "input", "select", "textarea", "output", "fieldset", "object"].includes(c.localName) ? c.form : null;
+    } } });
+  // a legend's: its fieldset's
+  iface("HTMLLegendElement", ["LEGEND"], [["align", "s"]]);
+  Object.defineProperty(ifaces.HTMLLegendElement.prototype, "form", { configurable: true, enumerable: true,
+    get() { const p = this.parentNode; return p && p.nodeType === 1 && p.localName === "fieldset" && p.namespaceURI === XHTML_NS ? p.form : null; } });
   iface("HTMLMetaElement", ["META"], [["name", "s"], ["content", "s"], ["httpEquiv", "s", "http-equiv"], ["media", "s"]]);
   iface("HTMLBaseElement", ["BASE"], [["href", "u", null, "document"], ["target", "s"]]);
   iface("HTMLStyleElement", ["STYLE"], [["media", "s"], ["type", "s"], ["disabled", "b"]]);
@@ -3443,7 +3806,7 @@ let source = {js|
     show() { this.open = true; }, showModal() { this.open = true; },
     close(v) { if (this.open) { this.open = false; if (v !== undefined) this.returnValue = String(v); this.dispatchEvent(new Event("close")); } } });
   iface("HTMLTemplateElement", ["TEMPLATE"]);
-  iface("HTMLObjectElement", ["OBJECT"], [["data", "u"], ["type", "s"], ["name", "s"], ["width", "s"], ["height", "s"]]);
+  formOwner(iface("HTMLObjectElement", ["OBJECT"], [["data", "u"], ["type", "s"], ["name", "s"], ["width", "s"], ["height", "s"]]));
   iface("HTMLEmbedElement", ["EMBED"], [["src", "u"], ["type", "s"], ["width", "s"], ["height", "s"]]);
   iface("HTMLDataElement", ["DATA"], [["value", "s"]]);
   iface("HTMLTimeElement", ["TIME"], [["dateTime", "s", "datetime"]]);
@@ -4038,7 +4401,7 @@ let source = {js|
   }
   ifaces.HTMLFormElement.prototype.checkValidity = function () {
     let ok = true;
-    for (const c of this.elements) if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
+    for (const c of nodesOf(D("formElements", this.__h))) if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
     return ok;
   };
   ifaces.HTMLFormElement.prototype.reportValidity = ifaces.HTMLFormElement.prototype.checkValidity;
@@ -5603,7 +5966,7 @@ let source = {js|
   Object.defineProperty(Element.prototype, "__is", { configurable: true,
     get() { const r = D("isValue", this.__h); return r.length ? r[0] : null; },
     set(v) { D("setIs", this.__h, String(v)); } });
-  const madeCustom = el => { el.__ceState = "custom"; D("ceDefined", el.__h); };
+  const madeCustom = el => { el.__ceState = "custom"; D("ceDefined", el.__h, el.__ceDef && el.__ceDef.formAssociated ? "1" : "0"); };
   function upgradeElement(el, def) {
     if (el.__ceState === "custom" || el.__ceState === "failed" || el.__ceState === "precustomized") return;
     el.__ceDef = def; el.__ceState = "failed";
@@ -5857,7 +6220,7 @@ let source = {js|
     __fa() { if (!this.__el.__ceDef || !this.__el.__ceDef.formAssociated) throw new g.DOMException("not a form-associated custom element", "NotSupportedError"); }
     get shadowRoot() { const r = this.__el.__shadow; return r || null; }
     setFormValue(value, state) { this.__fa(); this.__value = value; this.__state = state === undefined ? value : state; }
-    get form() { this.__fa(); return this.__el.closest("form"); }
+    get form() { this.__fa(); return one(D("formOwner", this.__el.__h)); }
     setValidity(flags = {}, message, anchor) {
       this.__fa();
       const any = validityFlags.some(f => flags[f]);
@@ -6051,7 +6414,7 @@ let source = {js|
     // CSS.supports(property, value) or (conditionText): the cascade's own @supports
     supports(a, b) { return (b === undefined ? D("cssSupports", String(a)) : D("cssSupports", String(a), String(b)))[0] === "1"; },
   };
-  Object.assign(g, { NodeList, HTMLCollection, CharacterData, Comment, CDATASection, ProcessingInstruction, DocumentType,
+  Object.assign(g, { NodeList, HTMLCollection, HTMLFormControlsCollection, RadioNodeList, CharacterData, Comment, CDATASection, ProcessingInstruction, DocumentType,
     DocumentFragment, NodeFilter, TreeWalker, NodeIterator, AbstractRange, Range, StaticRange, Selection, FontFace, FontFaceSet,
     Screen, ScreenOrientation, VisualViewport, BarProp, XMLSerializer, DOMTokenList, CSS });
   g.screen = new Screen();

@@ -159,7 +159,7 @@ let forms () =
      = Forms.Get "about:test/basic?name=Grace+Hopper&q=&pw=ab&c=on&d=yes&r=1&s=third&t=hello&h=x+y%26z&out=1");
   check "forms: POST, a button element's value"
     (Forms.submit ~base:"https://a.org/x" ~submitter:(by_name "btn") (List.nth forms 1)
-     = Forms.Post ("https://a.org/post", "a=b&btn=v"))
+     = Forms.Post ("https://a.org/post", ("application/x-www-form-urlencoded", "a=b&btn=v")))
 
 (* the DOM's operations for scripts (M6) *)
 let dom_api () =

@@ -153,8 +153,8 @@ let store_cookie url header =
 let script_cookies url = Option.value (cookie_header ~script:true url) ~default:""
 let script_set_cookie url header = store_cookie url header
 
-(* [post]: a form's body (application/x-www-form-urlencoded), sent with
-   POST; a redirect after it is followed with GET *)
+(* [post]: a form's content type and body, sent with POST; a redirect
+   after it is followed with GET *)
 let load ?post url =
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
@@ -192,9 +192,8 @@ let load ?post url =
       let keep_cookies (r : Http.response) =
         List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.headers in
       (match (match post with
-           | Some body ->
-             Http.post ~timeout:20000 ~headers:(("Content-Type", "application/x-www-form-urlencoded") :: headers)
-               ~body url
+           | Some (ctype, body) ->
+             Http.post ~timeout:20000 ~headers:(("Content-Type", ctype) :: headers) ~body url
            | None -> Http.get ~timeout:20000 ~headers url) with
        | r when r.Http.status >= 300 && r.status < 400 && redirects < 8
                 && Http.header "location" r <> None ->
@@ -249,10 +248,18 @@ let fetch ?(credentials = true) ~meth ~headers ?body url =
       (match Http.request ~meth ~headers ?body ~timeout:20000 url with
        | r ->
          if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.Http.headers;
+         (* the Fetch Standard's HTTP-redirect fetch: at most 20; a Location
+            that is not a URL, or not HTTP(S)'s: a network error *)
+         let net_error m = { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = "" } in
          (match r.status, Http.header "location" r with
-          | (301 | 302 | 303 | 307 | 308), Some loc when redirects < 8 ->
-            let to_get = r.status = 303 || ((r.status = 301 || r.status = 302) && meth = "POST") in
-            go (if to_get then "GET" else meth) (if to_get then None else body) (Url.resolve url loc) (redirects + 1)
+          | (301 | 302 | 303 | 307 | 308), Some _ when redirects >= 20 -> net_error "too many redirects"
+          | (301 | 302 | 303 | 307 | 308), Some loc ->
+            let target = Url.resolve url loc in
+            (match Url.scheme_of target with
+             | Some ("http" | "https") when (match Http.parse_url target with _ -> true | exception _ -> false) ->
+               let to_get = r.status = 303 || ((r.status = 301 || r.status = 302) && meth = "POST") in
+               go (if to_get then "GET" else meth) (if to_get then None else body) target (redirects + 1)
+             | _ -> net_error ("a redirect to " ^ loc ^ ": not an HTTP(S) URL"))
           | _ ->
             { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body = r.body })
        | exception (Http.Error m) -> { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = "" }
