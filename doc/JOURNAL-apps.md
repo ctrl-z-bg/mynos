@@ -860,3 +860,28 @@ the method keeps them, and `writes_c` skips `;@safe` lines.
 
 **Lesson.** Two checks of the same thing drift apart: `writes_c` is now
 `writes_reg "c"` (plus the asm blocks).
+
+## 2026-11-30 — zt test inside MyNOS: the same harness over emu/1
+
+**Goal.** Phase 4 (mynos-3rsx.5): the tests that tests/zeta runs on the
+host with the emulator linked in (run_rom.ml) should run inside MyNOS
+against the msx package, through its service emu/1.
+
+**Design.** emu/1 gains four requests, numbered after the twenty it had
+(a client of before still works): `debug_text` (the debugdevice's text,
+Zeta's `log`), `cycles`, `profile n` (n frames, T-states by instruction
+address, halt apart) and `queue_keys`. The last was needed because
+`keys` answers only once the keys are let go and refuses a paused
+machine: a test must put a key down at a given frame, then run frames.
+zt's tools are a module of their own (zt_emu.ml), linked only into the
+package, so the host's zt stays plain OCaml; zt.ml reads the scenarios
+(`# frames`, `# keys`, `# poke`, `# expect`, `# scenario`) the same way
+tests/zeta/run.sh does.
+
+**Check.** In QEMU, with the packages built locally: `zt test castle.zt`
+passes its five scenarios in a headless msx; `zt profile rooms.zt`
+gives the host's 19.4 kT a frame.
+
+**Lesson.** A protocol request that blocks until something happens in
+real time (keys typed) cannot drive a frame-exact test; the test needs a
+request that only queues.

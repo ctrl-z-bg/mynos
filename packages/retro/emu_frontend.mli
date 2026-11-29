@@ -80,6 +80,14 @@ module type MACHINE = sig
 
   val changed : t -> bool array
   val screen_text : t -> string
+
+  val cycles : t -> int
+  (** T-states since the start: emu/1's [cycles], [profile]. *)
+
+  val debug_output : t -> string
+  (** What the program printed on the machine's debug port since the last
+      call (an MSX's debugdevice; "" if it has none). *)
+
   val set_audio : t -> bool -> unit
   val audio_samples : t -> string
   val load : t -> string -> string

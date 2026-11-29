@@ -36,6 +36,8 @@ module type MACHINE = sig
   val set_draw : t -> bool -> unit
   val changed : t -> bool array
   val screen_text : t -> string
+  val cycles : t -> int
+  val debug_output : t -> string
   val set_audio : t -> bool -> unit
   val audio_samples : t -> string
   val load : t -> string -> string
@@ -219,6 +221,24 @@ module Make (M : MACHINE) = struct
         Tracer.mark (Printf.sprintf "%s: state %s" (Emu_service.name st.svc) what);
         ok ()
       | Reset -> M.reset st.m; if not M.reset_keeps_loaded then st.loaded <- ""; ok ()
+      | Queue_keys k -> M.queue_keys st.m k; ok ()
+      | Debug_text -> ok (M.debug_output st.m)
+      | Cycles -> ok (M.cycles st.m)
+      | Profile n ->
+        (* n frames, each instruction's T-states to its address; the time
+           in halt as address -1. Breakpoints are not looked at. *)
+        pause st;
+        let t = Hashtbl.create 1024 in
+        let z = M.z80 st.m in
+        let add a d = Hashtbl.replace t a (d + try Hashtbl.find t a with Not_found -> 0) in
+        for _ = 1 to max 0 (min n 3600) do
+          let last = ref (M.cycles st.m) and lpc = ref (-1) and halted = ref (Z80.halted z) in
+          ignore (M.run_checked st.m ~check:(fun pc ->
+              let c = M.cycles st.m in
+              if !lpc >= 0 || !halted then add (if !halted then -1 else !lpc) (c - !last);
+              last := c; lpc := pc; halted := Z80.halted z; false))
+        done;
+        ok (List.sort compare (Hashtbl.fold (fun a d acc -> (a, d) :: acc) t []))
     with
     | Failure m | Sys_error m | Invalid_argument m -> Emu_service.fail ch m
     | e -> Emu_service.fail ch (Printexc.to_string e)

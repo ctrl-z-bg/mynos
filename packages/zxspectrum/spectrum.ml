@@ -100,6 +100,8 @@ let reset t =
 
 let z80 t = t.z
 let frame t = t.frame
+let cycles t = t.frame * frame_t + t.ft
+let debug_output _ = ""
 
 (* ---- keys: emu/1's, a group at a time, by frames ---- *)
 

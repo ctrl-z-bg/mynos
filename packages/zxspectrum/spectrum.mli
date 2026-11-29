@@ -38,6 +38,13 @@ val set_watch : t -> (int -> bool -> bool) option -> unit
 val frame : t -> int
 (** Frames done since the start. *)
 
+val cycles : t -> int
+(** The T-states run since the start (frames times 69888, plus the
+    frame's). *)
+
+val debug_output : t -> string
+(** The Spectrum has no debug port: always "". *)
+
 (** {2 Keys} *)
 
 val press : t -> Keyboard.key -> bool -> unit

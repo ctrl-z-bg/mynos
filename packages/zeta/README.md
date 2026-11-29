@@ -36,6 +36,23 @@ The examples are the tests' games (`/disk/pkg/zeta/examples`); the
 language is `/disk/pkg/zeta/doc/SPEC.md`. A cartridge made in MyNOS is the
 same, byte for byte, as one made on a host from the same source.
 
+## Run, test, profile (MyNOS)
+
+```
+zt run GAME.zt              built, then played: an msx already running
+                            (msx<pid>) loads it, else one opens in a window
+zt test GAME.zt             the scenarios of its first lines (# frames, # keys,
+                            # poke, # expect, # scenario: as tests/zeta/run.sh)
+                            in a headless msx: ok or FAIL each
+zt profile GAME.zt [--from F] [--frames N]
+                            T-states a frame by routine, from frame F
+                            (with the first scenario's keys), over N frames
+```
+
+They drive the msx package's emulator through its service emu/1
+(`debug_text`, `queue_keys`, `profile`: doc/decisions/retro-emulators.md),
+so they need msx 2.3 or later.
+
 ## zt
 
 ```

@@ -162,6 +162,16 @@ Requests that change things (confirmed first when the agent asks them):
   never be let go.
 - `poke`, `load` (tape, snapshot, cartridge), `save_state`, `load_state`
   (on the Spectrum the native `.z80` and `.sna`), `reset`.
+- Added for Zeta's tools (2026-11-30, bd mynos-3rsx.8; numbers 20 to 23,
+  after the others, so a client of before still talks to them):
+  `debug_text`, what the program printed on the machine's debug port
+  since the last call (an MSX's openMSX debugdevice, ports 0x2E/0x2F;
+  "" on the Spectrum); `cycles`, the T-states since the start;
+  `profile n`, n frames run with each instruction's T-states summed by
+  its address (the time in halt at -1), breakpoints not looked at;
+  `queue_keys`, as `keys` but answered at once and allowed when paused,
+  so that the next `frames` play them from a known frame (a test's
+  keys). camlboy answers them with an error, but `debug_text` ("").
 
 Breakpoints hit and media loaded are marked in the recording
 (`Tracer.mark`): the recordings window shows them on the timeline.

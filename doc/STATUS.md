@@ -2530,3 +2530,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — Zeta phase 3 closed (mynos-3rsx.4): the engine for
   MSX1, The Rooms and Castle of Shadows running and matching msxdsl's
   ROMs on the paths tested. Castle played to the exit: mynos-3rsx.16.
+- **2026-11-30** — Zeta phase 4 begun (mynos-3rsx.5): `zt run`, `zt
+  test` and `zt profile` in MyNOS, over emu/1, which gains `debug_text`,
+  `cycles`, `profile` and `queue_keys` (mynos-3rsx.8; msx 2.3,
+  zxspectrum 1.3, camlboy 1.4, zeta 0.2, which now depends on msx). Tried
+  in QEMU (KVM) with the packages built locally: `zt test castle.zt` runs
+  its five scenarios in a headless msx, all ok; `zt profile rooms.zt`
+  gives the host's figures (19.4 kT a frame); `zt run` loads into a
+  running msx (the window case not tried: no graphical session).
+  Remaining: Studio's support for .zt, recorded runs.
