@@ -48,4 +48,82 @@ let run () =
   check "not a picture: an error"
     (match Images.decode ~images "not a picture" with _ -> false | exception Ipc.Remote_error _ -> true);
   print_endline (if !ok then "ariadne: imaged: all checks passed" else "ariadne: imaged: FAIL");
-  if not !ok then exit 1
+  (* compd (services/comp): its description, encodings and decodings, a
+     bomb stopped, bad data refused *)
+  let cok = ref true in
+  let check name cond =
+    Printf.printf "ariadne: compd: %-41s %s\n%!" name (if cond then "ok" else "FAIL");
+    if not cond then cok := false in
+  let comp = Comp.connect () in
+  let d = Ipc.describe "comp" in
+  check "described as comp.ml says" (d.Ipc.protocol = Comp.Protocol.id && shape d.requests = shape Comp.Protocol.requests);
+  let text = String.concat "" (List.init 200 (fun i -> Printf.sprintf "line %d of a page, " i)) in
+  let round coding = Comp.decode ~comp ~coding (Comp.encode ~comp ~coding text) = text in
+  check "gzip, zlib, raw: encoded and decoded" (round "gzip" && round "zlib" && round "raw");
+  check "deflate: zlib's, and a bare stream"
+    (Comp.decode ~comp ~coding:"deflate" (Comp.encode ~comp ~coding:"zlib" text) = text
+     && Comp.decode ~comp ~coding:"deflate" (Comp.encode ~comp ~coding:"raw" text) = text);
+  check "br decoded"
+    (Comp.decode ~comp ~coding:"br" "\x1b\x74\x00\x00\x44\xe7\x96\xea\xd7\x19\xa1\x93\x22\x7a\x02\x73\xaa\x03\x53\x20\xa0\x60\x2b\x4b\x2d\x56\xe9\x3c\x01\xef\xd5\x32\xe5\x28\xc1\xbc\xfb\x11\x0c\x36\xd4\xc8\xaf\xa0"
+     = String.concat "" (List.init 3 (fun _ -> "Ariadne asks for br, compd decodes it. ")));
+  let bomb = Comp.encode ~comp ~level:9 ~coding:"gzip" (String.make 4_000_000 '\000') in
+  check "a bomb stopped at its limit"
+    (String.length bomb < 20_000
+     && (match Comp.decode ~comp ~limit:1_000_000 ~coding:"gzip" bomb with _ -> false | exception Ipc.Remote_error _ -> true));
+  check "bad data: an error"
+    (match Comp.decode ~comp ~coding:"gzip" "not gzip at all" with _ -> false | exception Ipc.Remote_error _ -> true);
+  print_endline (if !cok then "ariadne: compd: all checks passed" else "ariadne: compd: FAIL");
+  (* fontd (services/font): its description; Liberation Sans as fontd
+     reads it against Ariadne's own reader; a glyph drawn; WOFF (made by
+     compd's zlib) read; not a font refused *)
+  let fok = ref true in
+  let check name cond =
+    Printf.printf "ariadne: fontd: %-41s %s\n%!" name (if cond then "ok" else "FAIL");
+    if not cond then fok := false in
+  let fontd = Fontd.connect () in
+  let d = Ipc.describe "font" in
+  check "described as fontd.ml says" (d.Ipc.protocol = Fontd.Protocol.id && shape d.requests = shape Fontd.Protocol.requests);
+  let path = List.find_opt Sys.file_exists [ "/LiberationSans-Regular.ttf"; "/disk/LiberationSans-Regular.ttf" ] in
+  (match path with
+   | None -> check "Liberation Sans found" false
+   | Some path ->
+     let data = In_channel.with_open_bin path In_channel.input_all in
+     let local = Ttf.load data in
+     let f = Fontd.load ~fontd data in
+     let same cp = let g = Ttf.glyph_index local cp in Fontd.glyph_index f cp = g && f.advances.(g) = Ttf.advance local g in
+     check "Sans: sizes as Ariadne reads them"
+       (f.upem = local.Ttf.upem && f.ascent = local.ascent && f.descent = local.descent && f.glyphs = local.glyphs);
+     check "Sans: cmap and advances as Ariadne's"
+       (List.for_all same [ 0x41; 0x61; 0x20; 0xe9; 0x20ac; 0x416 ] && Fontd.glyph_index f 0x10ffff = 0);
+     (match Fontd.glyphs ~fontd f ~size:32 [ Fontd.glyph_index f 0x41; Fontd.glyph_index f 0x20 ] with
+      | [ a; sp ] ->
+        let inked = ref 0 in
+        String.iter (fun c -> if Char.code c < 128 then incr inked) a.grey;
+        check "an A drawn at 32 px, a space empty"
+          (a.width > 10 && a.width < 32 && a.height > 15 && a.height < 32 && a.top > 15 && !inked > 50 && sp.width = 0)
+      | _ -> check "an A drawn at 32 px, a space empty" false);
+     (* WOFF 1.0 from the same font: its tables deflated by compd *)
+     let u16 i = (Char.code data.[i] lsl 8) lor Char.code data.[i + 1] in
+     let u32 i = (u16 i lsl 16) lor u16 (i + 2) in
+     let n = u16 4 in
+     let tables = List.init n (fun k ->
+         let r = 12 + 16 * k in
+         (String.sub data r 4, String.sub data (u32 (r + 8)) (u32 (r + 12)))) in
+     let packed = List.map (fun (tag, t) ->
+         let z = Comp.encode ~comp ~coding:"zlib" t in
+         (tag, (if String.length z < String.length t then z else t), String.length t)) tables in
+     let b = Buffer.create (String.length data) in
+     let p16 v = Buffer.add_char b (Char.chr ((v lsr 8) land 255)); Buffer.add_char b (Char.chr (v land 255)) in
+     let p32 v = p16 ((v lsr 16) land 0xffff); p16 (v land 0xffff) in
+     let pad l = (l + 3) land lnot 3 in
+     Buffer.add_string b "wOFF"; p32 0x00010000; p32 0; p16 n; p16 0; p32 0; p16 1; p16 0; p32 0; p32 0; p32 0; p32 0; p32 0;
+     let off = ref (44 + 20 * n) in
+     List.iter (fun (tag, z, orig) -> Buffer.add_string b tag; p32 !off; p32 (String.length z); p32 orig; p32 0;
+                 off := !off + pad (String.length z)) packed;
+     List.iter (fun (_, z, _) -> Buffer.add_string b z; Buffer.add_string b (String.make (pad (String.length z) - String.length z) '\000')) packed;
+     let w = Fontd.load ~fontd (Buffer.contents b) in
+     check "WOFF: read, as the TrueType file" (w.glyphs = f.glyphs && w.advances = f.advances && w.cmap = f.cmap));
+  check "not a font: an error"
+    (match Fontd.load ~fontd "this is not a font, not at all" with _ -> false | exception Ipc.Remote_error _ -> true);
+  print_endline (if !fok then "ariadne: fontd: all checks passed" else "ariadne: fontd: FAIL");
+  if not !ok || not !cok || not !fok then exit 1

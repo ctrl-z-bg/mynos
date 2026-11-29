@@ -959,6 +959,33 @@ let rec frames_tick l =
 (* web fonts (@font-face): fetched when a page's text first asks for them;
    each arrival a generation more: the pages laid out again *)
 let fonts_gen = ref 0
+(* web fonts read and drawn by fontd (doc/decisions/fontd.md), where it
+   runs: a font it refuses or fails on is not read here either (that is
+   what the service is for); without fontd, Ariadne's own reader *)
+let fontd_client = ref None
+let () =
+  Fonts.web_face := (fun data ->
+      let client = match !fontd_client with
+        | Some c -> Some c
+        | None -> (match Fontd.connect () with c -> fontd_client := Some c; Some c | exception _ -> None) in
+      match client with
+      | None -> None
+      | Some fontd ->
+        match Fontd.load ~fontd data with
+        | f ->
+          let advance g = if g >= 0 && g < Array.length f.Fontd.advances then f.advances.(g) else 0 in
+          (* a fontd started again has forgotten the face: loaded once more *)
+          let face = ref f in
+          let raster g size =
+            let draw () = match Fontd.glyphs ~fontd !face ~size [ g ] with
+              | [ b ] -> { Ttf.left = b.Fontd.left; top = b.top; width = b.width; height = b.height; grey = b.grey }
+              | _ -> Ttf.empty in
+            try draw () with Ipc.Remote_error _ -> face := Fontd.load ~fontd data; draw () in
+          trace "fontd: a face of %d glyphs" f.glyphs;
+          Some (Some (Ttf.of_remote ~upem:f.upem ~ascent:f.ascent ~descent:f.descent ~line_gap:f.line_gap
+                        ~glyphs:f.glyphs ~cmap:(Fontd.glyph_index f) ~kerning:f.kerning ~advance ~raster))
+        | exception e -> trace "fontd: refused a font: %s" (Printexc.to_string e); Some None)
+
 let fetch_fonts () =
   List.iter (fun url ->
       ignore (Thread.create (fun () ->

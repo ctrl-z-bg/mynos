@@ -111,6 +111,8 @@ make -C agent
 make -C services/display
 make -C services/sound
 make -C services/image
+make -C services/comp
+make -C services/font
 make -C services/js
 make -C services/sd
 make -C services/usb

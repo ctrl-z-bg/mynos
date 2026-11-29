@@ -10,7 +10,19 @@
    then gives each pixel's coverage. A glyph costs a pass over its edges
    and one over its pixels. Self-contained: no other module of Ariadne. *)
 
+type bitmap = {
+  left : int;       (* from the pen to the bitmap's left, in pixels *)
+  top : int;        (* from the baseline up to its top (positive: above) *)
+  width : int;
+  height : int;
+  grey : string;    (* width x height, 0: full ink, 255: none (Gfx.draw_mask's) *)
+}
+
+(* a face another reader has (fontd's): its advances and glyphs asked of it *)
+type remote = { r_advance : int -> int; r_raster : int -> int -> bitmap }
+
 type t = {
+  remote : remote option;
   data : string;
   tables : (string, int * int) Hashtbl.t;    (* tag -> offset, length *)
   upem : int;
@@ -116,14 +128,20 @@ let load data =
   done;
   let head, _ = table tables "head" and hhea, _ = table tables "hhea" and maxp, _ = table tables "maxp" in
   let cmap, _ = table tables "cmap" in
-  { data = d; tables; upem = u16 d (head + 18); long_loca = i16 d (head + 50) = 1;
+  { remote = None; data = d; tables; upem = u16 d (head + 18); long_loca = i16 d (head + 50) = 1;
     ascent = i16 d (hhea + 4); descent = i16 d (hhea + 6); line_gap = i16 d (hhea + 8);
     metrics = u16 d (hhea + 34); glyphs = u16 d (maxp + 4);
     cmap = read_cmap d cmap; kerning = read_kern d tables }
 
 let glyph_index t cp = t.cmap cp
 
+(* a face from another reader's tables *)
+let of_remote ~upem ~ascent ~descent ~line_gap ~glyphs ~cmap ~kerning ~advance ~raster =
+  { remote = Some { r_advance = advance; r_raster = raster }; data = ""; tables = Hashtbl.create 1;
+    upem; ascent; descent; line_gap; glyphs; long_loca = false; metrics = 0; cmap; kerning }
+
 let advance t g =
+  match t.remote with Some r -> r.r_advance g | None ->
   let hmtx, _ = table t.tables "hmtx" in
   let i = if g < t.metrics then g else t.metrics - 1 in
   u16 t.data (hmtx + 4 * i)
@@ -217,13 +235,6 @@ let rec contours ?(depth = 0) t g : (float * float * bool) array list =
 
 (* ---- the rasterizer ---- *)
 
-type bitmap = {
-  left : int;       (* from the pen to the bitmap's left, in pixels *)
-  top : int;        (* from the baseline up to its top (positive: above) *)
-  width : int;
-  height : int;
-  grey : string;    (* width x height, 0: full ink, 255: none (Gfx.draw_mask's) *)
-}
 
 let empty = { left = 0; top = 0; width = 0; height = 0; grey = "" }
 
@@ -268,6 +279,9 @@ let segments ~scale ~ox ~oy (ctr : (float * float * bool) array) emit =
   end
 
 let rasterize t g ~size =
+  match t.remote with
+  | Some r -> (try r.r_raster g size with _ -> empty)
+  | None ->
   let ctrs = contours t g in
   if ctrs = [] then empty
   else begin

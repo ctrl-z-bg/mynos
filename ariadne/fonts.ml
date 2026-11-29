@@ -280,8 +280,15 @@ let take_wanted () = locked (fun () -> let l = List.of_seq (Queue.to_seq wanted)
 let took_arrival () = locked (fun () -> let a = !arrived in arrived := false; a)
 
 (* a fetched font file: its face (or none, if it is not a font we read) *)
+(* a web font read by fontd (doc/decisions/fontd.md), set by the window
+   where fontd is: Some (Some face), Some None (fontd refused it: not read
+   here either), None (no fontd: read here) *)
+let web_face : (string -> Ttf.t option option) ref = ref (fun _ -> None)
+
 let fetched url data =
-  let f = try Some (face_of_data data) with _ -> None in
+  let f = match !web_face data with
+    | Some f -> f
+    | None -> try Some (face_of_data data) with _ -> None in
   locked (fun () -> Hashtbl.replace web url f; arrived := true)
 
 (* the source to use: the first of a format this reader knows *)

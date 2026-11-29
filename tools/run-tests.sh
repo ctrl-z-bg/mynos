@@ -1818,6 +1818,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect "[hi____] [ Go ]"                          # a form's fields
     expect "ccc  d"                                   # a table as a grid
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
+    expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
+    expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
     expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
     if [ -n "$pc" ]; then                            # no sound card on virt
     expect "soundd: Sound Blaster 16 (DSP 4.05)"

@@ -178,6 +178,9 @@ let gunzip d =
   if flags land 2 <> 0 then pos := !pos + 2;
   Inflate.inflate ~pos:!pos ~limit:decoded_limit d
 
+(* compd answers (until it is found missing once) *)
+let comp_there = ref true
+
 let decode_content (headers : (string * string) list) body =
   match List.assoc_opt "content-encoding" headers with
   | None -> body
@@ -186,11 +189,20 @@ let decode_content (headers : (string * string) list) body =
     let codings = List.rev (List.filter (fun c -> c <> "" && c <> "identity")
                               (List.map (fun c -> String.lowercase_ascii (String.trim c)) (String.split_on_char ',' e))) in
     (try
-       List.fold_left (fun b c -> match c with
-           | "br" -> Brotli.decompress ~limit:decoded_limit b
-           | "gzip" | "x-gzip" -> gunzip b
-           | "deflate" -> (try Inflate.zlib ~limit:decoded_limit b with _ -> Inflate.inflate ~limit:decoded_limit b)
-           | _ -> b) body codings
+       List.fold_left (fun b c ->
+           (* compd's, in C (doc/decisions/compd.md); Ariadne's own
+              decoders if it is not there *)
+           match (if !comp_there then
+                    try Some (Comp.decode ~limit:decoded_limit ~coding:c b)
+                    with Mynos.Error _ -> comp_there := false; None
+                  else None) with
+           | Some d -> d
+           | None ->
+             match c with
+             | "br" -> Brotli.decompress ~limit:decoded_limit b
+             | "gzip" | "x-gzip" -> gunzip b
+             | "deflate" -> (try Inflate.zlib ~limit:decoded_limit b with _ -> Inflate.inflate ~limit:decoded_limit b)
+             | _ -> b) body codings
      with _ -> body)
 
 (* ---- downloads (the HTML Standard's: a hyperlink's download attribute;

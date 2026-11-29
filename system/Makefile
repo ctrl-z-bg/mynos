@@ -28,6 +28,10 @@ soundd: ../services/sound/soundd
 	$(STRIP) -o $@ $<
 imaged: ../services/image/imaged
 	$(STRIP) -o $@ $<
+compd: ../services/comp/compd
+	$(STRIP) -o $@ $<
+fontd: ../services/font/fontd
+	$(STRIP) -o $@ $<
 jsd: ../services/js/jsd
 	$(STRIP) -o $@ $<
 vblkd: ../services/virtio/vblkd
@@ -47,7 +51,7 @@ ocamlc.byte: $(shell command -v ocamlc.byte 2>/dev/null || echo /opt/ocaml-5.5.2
 NUM_CMI = $(addprefix ../third_party/num/, num.cmi big_int.cmi nat.cmi ratio.cmi \
 	arith_status.cmi arith_flags.cmi int_misc.cmi)
 
-FILES = ../init/init.byte ../init/shutdown.byte init.rc ocamlrun consoled kilo netd displayd soundd imaged jsd vblkd sdhcid usbd wifid ../httpd/httpd.byte \
+FILES = ../init/init.byte ../init/shutdown.byte init.rc ocamlrun consoled kilo netd displayd soundd imaged compd fontd jsd vblkd sdhcid usbd wifid ../httpd/httpd.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/text.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/tour.txt \
@@ -93,4 +97,4 @@ $(DISK):
 	rm -f $@.readme
 
 clean:
-	rm -f ocamlrun consoled kilo netd displayd soundd imaged jsd vblkd sdhcid usbd wifid ocamlc.byte ramdisk.dsk
+	rm -f ocamlrun consoled kilo netd displayd soundd imaged compd fontd jsd vblkd sdhcid usbd wifid ocamlc.byte ramdisk.dsk

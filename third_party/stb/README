@@ -3,3 +3,8 @@ stb_image.h, v2.34, from https://github.com/nothings/stb at commit
 domain or under the MIT licence (the choice is the user's: see the end of
 the file). MyNOS's picture service, imaged (services/image), decodes JPEG
 (baseline and progressive), PNG, GIF and BMP with it.
+
+stb_truetype.h, v1.28, from the same commit, unchanged: Sean Barrett's
+TrueType and OpenType (CFF) reader and rasterizer, public domain or MIT
+as above. MyNOS's font service, fontd (services/font), reads fonts' tables
+and draws their glyphs with it.
