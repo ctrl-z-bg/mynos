@@ -25,7 +25,8 @@ let zx m = m.target <> "msx1"
 (* the machines: --target T, or those of the game line zt builds (all of
    them, or the first) *)
 let targets src args ~all =
-  let rec opt = function "--target" :: t :: _ -> Some t | _ :: r -> opt r | [] -> None in
+  (* an empty one (the agent's tool, tool.json, with no machine) is none *)
+  let rec opt = function "--target" :: t :: _ when t <> "" -> Some t | _ :: r -> opt r | [] -> None in
   match opt args with
   | Some t -> [ machine t ]
   | None ->

@@ -48,7 +48,13 @@ zx128 /disk/pkg/zeta/examples/rooms-zx128.z80
 and `zt profile` take the first, or `--target T`.
 
 The examples are the tests' games (`/disk/pkg/zeta/examples`); the
-language is `/disk/pkg/zeta/doc/SPEC.md`. A cartridge made in MyNOS is the
+language is `/disk/pkg/zeta/doc/SPEC.md`, and
+[doc/GUIDE.md](doc/GUIDE.md) is the short guide to it (what is built,
+the machines' differences, the scenarios), the page MyNOS's agent reads
+first. The package gives the agent a tool, `zeta` (`tool.json`): `zt
+build`, `test` or `profile` of a game, for one machine or all of them.
+MyNOS Studio (the studio package) builds, runs and tests a game for the
+machine chosen in its bar. A cartridge made in MyNOS is the
 same, byte for byte, as one made on a host from the same source.
 
 ## Run, test, profile (MyNOS)

@@ -841,7 +841,7 @@ frame (bats aside, whose waits are random).
 
 **Lesson.** A size error should say where the size went.
 
-## 2026-11-30 — Two small things the profile showed
+## 2026-11-29 — Two small things the profile showed
 
 **Symptom.** Castle's knight (a singleton) and its skeletons (a pool) spent
 much of their methods' time reloading `self` from memory.
@@ -861,7 +861,7 @@ the method keeps them, and `writes_c` skips `;@safe` lines.
 **Lesson.** Two checks of the same thing drift apart: `writes_c` is now
 `writes_reg "c"` (plus the asm blocks).
 
-## 2026-11-30 — zt test inside MyNOS: the same harness over emu/1
+## 2026-11-29 — zt test inside MyNOS: the same harness over emu/1
 
 **Goal.** Phase 4 (mynos-3rsx.5): the tests that tests/zeta runs on the
 host with the emulator linked in (run_rom.ml) should run inside MyNOS
@@ -886,7 +886,7 @@ gives the host's 19.4 kT a frame.
 real time (keys typed) cannot drive a frame-exact test; the test needs a
 request that only queues.
 
-## 2026-11-30 — Zeta on the ZX Spectrum, first light; a border from other frames
+## 2026-11-29 — Zeta on the ZX Spectrum, first light; a border from other frames
 
 **Goal.** Phase 6 (mynos-3rsx.7): the same game source built for the
 Spectrum. First milestone: text, numbers, colours, the log.
@@ -919,7 +919,7 @@ changes become the ones `render` shows, and a new list begins.
 **Lesson.** A renderer that consumes state when called is right only for
 callers that call it at the rate the state is produced.
 
-## 2026-11-30 — The Rooms on the Spectrum: software sprites, and a lost column
+## 2026-11-29 — The Rooms on the Spectrum: software sprites, and a lost column
 
 **Goal.** The Rooms, unchanged, built for zx48.
 
@@ -956,7 +956,7 @@ The erase, which computed each cell's addresses again, went from ~18 to
 registers survive; the MSX runtime's convention (a call clobbers all)
 holds for the generated code, not inside the runtime.
 
-## 2026-11-30 — The Spectrum 128K: one array, banks copied in
+## 2026-11-29 — The Spectrum 128K: one array, banks copied in
 
 **Goal.** A 128K for Zeta's zx128 target (and for 128K games): banks,
 the AY, its ROMs.
@@ -989,7 +989,7 @@ the 128K would make 1.3% too many and drift from the AY's.
 can reach the copy's original while it is out: on the 128K two banks
 can.
 
-## 2026-11-30 — Zeta's music on the 128K: the MSX's players, other ports
+## 2026-11-29 — Zeta's music on the 128K: the MSX's players, other ports
 
 **Goal.** zx128: The Rooms' song and effects on the AY, from the source
 that plays them on the MSX.
@@ -1023,7 +1023,7 @@ both kinds on a 128K, each with its update in the frame interrupt.
 code brought from the MSX that uses it must be looked at, not only
 assembled.
 
-## 2026-11-30 — The room change on the Spectrum: glyph pages, a flipped screen
+## 2026-11-29 — The room change on the Spectrum: glyph pages, a flipped screen
 
 **Goal.** LIBRARY D12: no frame shows a room half drawn; the 48K behind
 black attributes, the 128K on its second screen.
@@ -1064,7 +1064,7 @@ first time, when screen 7 has shown nothing).
 not measured; the floor here is 168 T for a cell's 8 bytes, and what
 saves time is not drawing what is already there.
 
-## 2026-11-30 — Sixteen sprites on a 48K: computing at build time
+## 2026-11-29 — Sixteen sprites on a 48K: computing at build time
 
 **Symptom.** balls.zt on zx48: 16 balls of 6 × 6 pixels, a game frame
 ~132 kT, the game at 25 frames a second or less.
@@ -1087,7 +1087,7 @@ rectangle. Steps measured: 132 → 75 kT (boxes) → 72 (rectangles) → 64.6
 **Lesson.** On the Z80 a sprite's fixed cost matters as much as its
 rows: what the compiler knows (the pattern) belongs in a table.
 
-## 2026-11-30 — In MyNOS the Spectrum built with the MSX's runtime
+## 2026-11-29 — In MyNOS the Spectrum built with the MSX's runtime
 
 **Symptom.** `zt test rooms.zt` in MyNOS: the MSX's scenario ok, then
 "rooms.zt: the runtime has no routine rt_vram_wr" for zx48. On the host
@@ -1104,3 +1104,28 @@ packages/zeta/runtime is listed.
 
 **Lesson.** A package that lists its files by hand must be tried where it
 is installed: the host's tests read the tree, not the package.
+
+## 2026-11-29 — Studio and the machines: a choice only where there is one
+
+**Decision.** Studio is an editor for OCaml first; a Zeta game is one
+kind of file among others. So the machine is not a setting of Studio
+but of a game's tab: the bar shows it (and Test in place of Watch) only
+while a `.zt` is shown, and the choices are the machines its own game
+line names, read from the file each time (a game line changed, a choice
+it no longer names: its first). Studio passes `--target` and `-o` both,
+with the image named as zt itself names it (GAME.rom, GAME.z80,
+GAME-zx128.z80 after another .z80), so that what Build makes and what
+Run plays are the same file whichever way it was built.
+
+**Decision.** The agent is not given the language in its prompt: SPEC
+and LIBRARY are ~2,600 lines, and most of them describe what is not
+built yet, which would make it write constructs the compiler refuses.
+It is given a pointer to a page written for it (doc/GUIDE.md: what is
+built, a whole small game, the machines' differences, the scenarios as
+tests), the order to read it in (the guide, the SPEC's section, the
+examples, "when the SPEC and an example disagree, the example is
+right"), and a tool to check its work (`zt test`, every machine).
+
+**Lesson.** For a language whose design runs ahead of its compiler, the
+agent's documentation must say which part is real.
+
