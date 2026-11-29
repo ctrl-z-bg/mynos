@@ -91,6 +91,9 @@ rt_music_play:
     ld a,120
     ld (rv_mus_tempo),a
     call rt_mus_eff
+;@if ZX
+    ld hl,125               ; the Spectrum: 50 Hz
+;@else
 ;@if MSX2
     ld a,(RG9SAV)           ; V9938 R#9 bit 1 (NT): 1 = 50 Hz (vdp.hz may change it)
     rrca
@@ -103,6 +106,7 @@ rt_music_play:
     jr nc,.hz
     ld l,125
 .hz:
+;@endif
     ld (rv_mus_thr),hl
     ld (rv_mus_acc),hl      ; the first update plays a tick at once
     ld c,0                  ; tones on, noise off where no effect plays

@@ -66,10 +66,22 @@ let select machine features text =
 let library machine features =
   let dir = find_runtime () in
   (* the MSX: msxdsl's files and Zeta's; the Spectrum: the arithmetic,
-     Zeta's, and its own (zx.asm), whose routines replace Zeta's *)
+     Zeta's, and its own (zx.asm), whose routines replace Zeta's; the 128K
+     also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
-  let files = if zx () then List.filter (fun f -> List.mem f [ "math.asm"; "zeta.asm"; "zx.asm" ]) files
+  let ay = [ "music.asm"; "sfx.asm" ] in
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm" ] @ (if !target = "zx128" then ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
+  (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
+  let ay_line ln =
+    match String.trim ln with
+    | "out (PSG_ADDR),a" -> Some "    call zx_ay_sel"
+    | "out (PSG_WR),a" -> Some "    call zx_ay_wr"
+    | "in a,(PSG_RD)" -> Some "    call zx_ay_rd"
+    | t when zx () && (let n = String.length t in
+                       let rec has i = i + 4 <= n && (String.sub t i 4 = "PSG_" || has (i + 1)) in has 0) ->
+      fail "runtime: %s: an AY access the Spectrum does not have" t
+    | _ -> None in
   let lib = Hashtbl.create 256 in
   List.iter (fun f ->
       let src = select machine features (read (Filename.concat dir f)) in
@@ -90,6 +102,10 @@ let library machine features =
           | ";@ram" :: name :: sz :: rest, Some (n, l, d, r, p) ->
             let init = match rest with v :: _ -> Some (int_of_string v) | [] -> None in
             cur := Some (n, l, d, (name, int_of_string sz, init) :: r, p)
+          | _, Some (n, l, d, r, p) when zx () && List.mem f ay ->
+            (match ay_line ln with
+             | Some x -> cur := Some (n, x :: l, (if List.mem "zx_ay" d then d else "zx_ay" :: d), r, p)
+             | None -> cur := Some (n, ln :: l, d, r, p))
           | _, Some (n, l, d, r, p) -> cur := Some (n, ln :: l, d, r, p)
           | _, None -> ()) chunks;
       flush ()) files;

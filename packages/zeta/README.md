@@ -17,7 +17,8 @@ games about a third of the length (bd epic mynos-3rsx).
 | The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input |
 | The engine, MSX1 | `src/lib.ml`, `src/mml.ml`, `src/pic.ml`, `src/tiled.ml` | scenes, worlds of rooms (text, Tiled), the platformer, scripts, rules, HUD, songs and effects, PNG (mynos-3rsx.4) |
 | The runtime | `runtime/` | msxdsl's (MIT, one fix listed there), and `zeta.asm` |
-| MSX2, ZX | | to come (mynos-3rsx.6, .7) |
+| The ZX Spectrum | `runtime/zx.asm`, `src/gen.ml` | zx48 and zx128 snapshots: text, tiles, worlds, software sprites (`sprites clash`), the beeper; on the 128K the AY's music and effects (mynos-3rsx.7, in progress) |
+| MSX2 | | to come (mynos-3rsx.6) |
 
 Two whole games are in the examples: The Rooms (`rooms.zt`, ~100 lines
 of code) and Castle of Shadows (`castle.zt`, ~330, its art and Tiled map
@@ -31,6 +32,18 @@ pkg install zeta msx
 zt build /disk/pkg/zeta/examples/pool.zt -o /disk/pool.rom --report
 msx /disk/pool.rom
 ```
+
+For the Spectrum, the game line names the machines; `zt build` makes one
+image for each (`rooms.rom`, `rooms.z80` for the 48K, `rooms-zx128.z80`
+for the 128K), played by the zxspectrum package:
+
+```
+zt build /disk/pkg/zeta/examples/rooms.zt
+zxspectrum /disk/pkg/zeta/examples/rooms.z80
+zx128 /disk/pkg/zeta/examples/rooms-zx128.z80
+```
+
+(`zt run`, `test` and `profile` drive the msx package only, for now.)
 
 The examples are the tests' games (`/disk/pkg/zeta/examples`); the
 language is `/disk/pkg/zeta/doc/SPEC.md`. A cartridge made in MyNOS is the

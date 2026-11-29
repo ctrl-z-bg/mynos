@@ -3,7 +3,7 @@
 NAME=zeta
 VERSION=0.2
 DEPENDS=msx
-DESCRIPTION='Zeta, a language for Z80 games (MSX1 for now; MSX2 and the ZX Spectrum to come), and its compiler: zt build game.zt makes a cartridge; zt run plays it in msx, zt test runs its scenarios, zt profile times it; The Rooms and Castle of Shadows among the examples; zasm, a Z80 assembler'
+DESCRIPTION='Zeta, a language for Z80 games (MSX1 and the ZX Spectrum 48K and 128K for now; MSX2 to come), and its compiler: zt build game.zt makes a cartridge or a snapshot; zt run plays it in msx, zt test runs its scenarios, zt profile times it; The Rooms and Castle of Shadows among the examples; zasm, a Z80 assembler'
 LICENSE='GPL-2.0-or-later; the runtime: MIT (msxdsl)'
 SRC=packages/zeta
 SOURCES='asm/zasm.mli asm/zasm.ml src/syntax.ml src/mml.ml src/inflate.ml src/pic.ml src/tiled.ml src/lib.ml src/check.ml src/gen.ml src/zt.ml ../retro/emu_proto.mli ../retro/emu_proto.ml src/zt_emu.ml src/zt_main.ml'

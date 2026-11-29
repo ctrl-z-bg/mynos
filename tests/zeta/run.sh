@@ -58,11 +58,15 @@ ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula
 for g in ../games/*.zt; do
   n=$(basename "$g" .zt)
   # each machine of its game line that zt builds: msx1 (a cartridge, run by
-  # run_rom), zx48 (a snapshot, run by run_zx: the same scenarios, without
-  # the sprites: lines, which are about the MSX VDP)
-  for t in msx1 zx48; do
+  # run_rom), zx48 and zx128 (a snapshot, run by run_zx: the same scenarios,
+  # without the sprites: lines, which are about the MSX VDP)
+  for t in msx1 zx48 zx128; do
   grep -q "^game .* for .*$t" "$g" || continue
-  if [ $t = msx1 ]; then img=$n.rom; run=run_rom.byte; sfx=; else img=$n.z80; run=run_zx.byte; sfx=@$t; fi
+  case $t in
+    msx1) img=$n.rom; run=run_rom.byte; sfx=; model= ;;
+    zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model= ;;
+    zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128 ;;
+  esac
   if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
     echo "FAIL games/$n$sfx: $(cat build.txt)"; fail=1; continue
   fi
@@ -80,7 +84,7 @@ for g in ../games/*.zt; do
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
     input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
+    MODEL="$model" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then

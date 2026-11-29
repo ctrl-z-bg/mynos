@@ -2575,3 +2575,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tapes through the menu's Tape Loader. tests/z80/run.sh runs
   tests/z80/m128.ml (menu, banks through a saved .z80, AY, GLAZX's tape
   as on a 48K): all ok, on the host; not yet tried on MyNOS.
+- **2026-11-30** — Zeta on zx128 (mynos-3rsx.7): the MSX's song and
+  effect players on the 128K's AY (their port accesses turned into calls,
+  the tempo at 50 Hz, periods rescaled to its 1.7734 MHz clock), `beep`
+  effects on the beeper beside them (rt_beep_*), a 128K `.z80`
+  (`GAME-zx128.z80` beside a 48K's). The Rooms runs on msx1, zx48 and
+  zx128 from one source; on the 128K its song sounds (E4 330 Hz, C2 66 Hz
+  measured in run_zx's WAV), 47 kT a frame of 70.9. A song on zx48
+  without `music none on zx48` is now a build error.

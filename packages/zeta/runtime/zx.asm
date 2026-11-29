@@ -1264,50 +1264,50 @@ zt_ink:
     ld a,(hl)
     ret
 
-; ---- the beeper (ZX 48K: SPEC §B3): an effect a step a frame, played in
+; ---- the beeper (ZX 48K, and a beep anywhere: SPEC §B3): an effect a step a frame, played in
 ; the frame interrupt for the step's milliseconds (data: Mml.beep)
 
-;@@ rt_sfx_vars
-;@ram rv_sfx_on 1
-;@ram rv_sfx_ptr 2
-;@ram rv_sfx_prio 1
-;@ram rv_sfx_noise 1
+;@@ rt_beep_vars
+;@ram rv_beep_on 1
+;@ram rv_beep_ptr 2
+;@ram rv_beep_prio 1
+;@ram rv_beep_noise 1
 ;@ram rv_border 1
-rt_sfx_vars:
+rt_beep_vars:
 
-;@@ rt_sfx_play
-;@deps rt_sfx_vars
+;@@ rt_beep_play
+;@deps rt_beep_vars
 ; HL = an effect, B = its priority (C, the channel, is the AY's): it
 ; replaces the one playing if B >= that one's priority
-rt_sfx_play:
-    ld a,(rv_sfx_on)
+rt_beep_play:
+    ld a,(rv_beep_on)
     or a
     jr z,.go
-    ld a,(rv_sfx_prio)
+    ld a,(rv_beep_prio)
     ld d,a
     ld a,b
     cp d
     ret c
 .go:
     ld a,b
-    ld (rv_sfx_prio),a
+    ld (rv_beep_prio),a
     ld a,(hl)
     inc hl
-    ld (rv_sfx_noise),a
-    ld (rv_sfx_ptr),hl
+    ld (rv_beep_noise),a
+    ld (rv_beep_ptr),hl
     ld a,1
-    ld (rv_sfx_on),a
+    ld (rv_beep_on),a
     ret
 
-;@@ rt_sfx_update
-;@deps rt_sfx_vars
+;@@ rt_beep_update
+;@deps rt_beep_vars
 ; a frame of the effect (the frame interrupt): its step's half periods,
 ; each a delay of DE iterations (26 T) long; noise: the delays varied
-rt_sfx_update:
-    ld a,(rv_sfx_on)
+rt_beep_update:
+    ld a,(rv_beep_on)
     or a
     ret z
-    ld hl,(rv_sfx_ptr)
+    ld hl,(rv_beep_ptr)
     ld e,(hl)
     inc hl
     ld d,(hl)
@@ -1316,14 +1316,14 @@ rt_sfx_update:
     or e
     jr nz,.step
     xor a
-    ld (rv_sfx_on),a
+    ld (rv_beep_on),a
     ret
 .step:
     ld c,(hl)
     inc hl
     ld b,(hl)
     inc hl
-    ld (rv_sfx_ptr),hl
+    ld (rv_beep_ptr),hl
     ld a,b
     or c
     ret z
@@ -1335,7 +1335,7 @@ rt_sfx_update:
     ld l,a
     out (0xFE),a
     push de
-    ld a,(rv_sfx_noise)
+    ld a,(rv_beep_noise)
     or a
     jr z,.d
     ld a,r
@@ -1353,4 +1353,34 @@ rt_sfx_update:
     jr nz,.hp
     ld a,(rv_border)
     out (0xFE),a
+    ret
+
+; ---- the AY of a 128K: its ports are 16-bit (0xFFFD: the register,
+; read; 0xBFFD: written). The MSX's players (music.asm, sfx.asm) call
+; these where they had out (PSG_ADDR),a / out (PSG_WR),a / in a,(PSG_RD):
+; every register but A kept, and the flags
+
+;@@ zx_ay
+zx_ay_sel:
+    push bc
+    ld bc,0xFFFD
+    out (c),a
+    pop bc
+    ret
+zx_ay_wr:
+    push bc
+    ld bc,0xBFFD
+    out (c),a
+    pop bc
+    ret
+zx_ay_rd:
+    push bc
+    push hl
+    push af
+    ld bc,0xFFFD
+    in h,(c)
+    pop af
+    ld a,h
+    pop hl
+    pop bc
     ret

@@ -2,7 +2,9 @@
    in packages/zxspectrum's emulator, as run_rom.ml runs an MSX cartridge:
    ROOT FILE.z80 FRAMES [N]. What it shows: the screen's text (the cells
    that are the ROM's characters), the debug port's log (port 0x2F); with
-   N, N frames' costs. KEYS, INPUT, POKES with SYM, PNG as run_rom's. *)
+   N, N frames' costs. KEYS, INPUT, POKES with SYM, PNG as run_rom's;
+   SOUND: the frames that made a sound (the beeper, a 128K's AY); WAV:
+   the run's sound in this file (22050 Hz, 16-bit, stereo). *)
 
 let () =
   let root = Sys.argv.(1) and file = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
@@ -43,6 +45,9 @@ let () =
       | _ -> None) (List.filter (( <> ) "") (String.split_on_char ' ' (env "POKES"))) in
   let dbg = Buffer.create 256 in
   let held = ref [] in
+  let wav = Buffer.create (if env "WAV" <> "" then 1 lsl 20 else 0) in
+  let sound = env "SOUND" <> "" || env "WAV" <> "" and loud = ref 0 in
+  if sound then Spectrum.set_audio m true;
   for f = 1 to frames do
     List.iter (fun (at, k) ->
         if at = f then begin
@@ -54,8 +59,25 @@ let () =
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
     ignore (Spectrum.run_fast m);
+    if sound then begin
+      let a = Spectrum.audio_samples m in
+      let peak = ref 0 in
+      for k = 0 to String.length a / 2 - 1 do peak := max !peak (abs (String.get_int16_le a (2 * k))) done;
+      if !peak > 500 then incr loud;
+      Buffer.add_string wav a
+    end;
     Buffer.add_string dbg (Spectrum.debug_output m)
   done;
+  if env "SOUND" <> "" then Printf.printf "sound: %d frames of %d\n" !loud frames;
+  (match env "WAV" with
+   | "" -> ()
+   | f ->
+     let n = Buffer.length wav in
+     let h = Buffer.create 44 in
+     let s4 v = Buffer.add_int32_le h (Int32.of_int v) and s2 v = Buffer.add_int16_le h v in
+     Buffer.add_string h "RIFF"; s4 (36 + n); Buffer.add_string h "WAVEfmt "; s4 16; s2 1; s2 2;
+     s4 22050; s4 (22050 * 4); s2 4; s2 16; Buffer.add_string h "data"; s4 n;
+     Out_channel.with_open_bin f (fun oc -> Buffer.output_buffer oc h; Buffer.output_buffer oc wav));
   (match env "PNG" with
    | "" -> ()
    | f -> Out_channel.with_open_bin f (fun oc -> output_string oc (Png.to_string ~width:320 ~height:240 (Spectrum.screen m))));
@@ -64,8 +86,8 @@ let () =
       (* the cells that are not characters ("?"): blanks here *)
       let l = String.trim (String.map (fun c -> if c = '?' then ' ' else c) l) in
       if l <> "" then print_endline ("screen: " ^ l));
-  (* N more frames: each one's cost in T-states (the frame's 69888 less
-     the time in halt) *)
+  (* N more frames: each one's cost in T-states (the frame's 69888, a
+     128K's 70908, less the time in halt) *)
   if Array.length Sys.argv > 4 then begin
     let n = int_of_string Sys.argv.(4) and z = Spectrum.z80 m in
     (* PROF (with SYM): each routine's T-states a frame, as run_rom's *)
@@ -88,7 +110,7 @@ let () =
               let o = owner !lpc in Hashtbl.replace prof o ((try Hashtbl.find prof o with Not_found -> 0) + c - !last) end;
             last := c; lpc := pc; halted := Z80.halted z; false));
         Buffer.add_string dbg (Spectrum.debug_output m);
-        69888 - !idle) in
+        (if Sys.getenv_opt "MODEL" = Some "128" then 70908 else 69888) - !idle) in
     let sorted = List.sort compare costs in
     Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n;
     Hashtbl.fold (fun k v acc -> (v, k) :: acc) prof [] |> List.sort compare |> List.rev

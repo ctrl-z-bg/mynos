@@ -17,7 +17,11 @@ exception Error of string
 let err fmt = Printf.ksprintf (fun m -> raise (Error m)) fmt
 
 let tpq = 24
-let psg_clock = 3579545.
+(* the AY's clock, twice (the MSX's: 3,579,545 / 2; a Spectrum 128K's
+   3,546,900 / 2), and the CPU's for the beeper: the machine built's *)
+let psg_clock = ref 3579545.
+let cpu_clock = ref 3_500_000
+
 let op_vol = 0x80 and op_rest = 0x90 and op_hold = 0x91 and op_len = 0x92 and op_rep = 0x93
 and op_endrep = 0x94 and op_loop = 0x95 and op_stop = 0x96 and op_tempo = 0x97 and op_release = 0x98
 let release_min = 6
@@ -46,7 +50,10 @@ let fround x =
 
 let period_of pitch =
   let f = 440.0 *. (2.0 ** (float_of_int (pitch - 57) /. 12.0)) in
-  max 1 (min 4095 (fround (psg_clock /. 32. /. f)))
+  max 1 (min 4095 (fround (!psg_clock /. 32. /. f)))
+
+(* an AY period of the MSX (SPEC §B3) for the machine built: the same pitch *)
+let rescale p = if !psg_clock = 3579545. then p else max 1 (min 4095 (fround (float_of_int p *. !psg_clock /. 3579545.)))
 
 (* ---------------------------------------------------------------- parser *)
 
@@ -306,8 +313,8 @@ let beep ~noise ~ms (steps : int option list) =
     | None -> w 1 @ w 0
     | Some hz ->
       let hz = max 50 (min 20000 hz) in
-      let half = 3_500_000 / (2 * hz) in
-      w (max 1 ((half - 40) / 26)) @ w (max 1 (ms * 3500 / half)) in
+      let half = !cpu_clock / (2 * hz) in
+      w (max 1 ((half - 40) / 26)) @ w (max 1 (ms * (!cpu_clock / 1000) / half)) in
   ((if noise then 1 else 0) :: List.concat_map step steps) @ w 0
 
 (* a tone's beep (the derived beep): the AY's period as a frequency on the

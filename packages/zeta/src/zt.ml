@@ -2,7 +2,7 @@
 
      zt build GAME.zt [-o OUT] [--target T] [--asm OUT.asm] [--sym OUT.sym] [--report]
                                     a cartridge (msx1: GAME.rom) or a snapshot
-                                    (zx48: GAME.z80) for each machine of its
+                                    (zx48: GAME.z80; zx128: a 128K's) for each machine of its
                                     game line, or for T
      zt run GAME.zt                 built, then played in the msx package's
                                     window (one already open loads it)
@@ -16,7 +16,7 @@
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run GAME.zt | zt test GAME.zt | zt profile GAME.zt [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run GAME.zt | zt test GAME.zt | zt profile GAME.zt [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* a game compiled: its cartridge, symbols, report; the errors said and
@@ -58,9 +58,30 @@ let z80_snapshot (o : Gen.output) =
   Bytes.set h 29 '\x01';           (* IM 1, interrupts off *)
   Bytes.to_string h ^ Bytes.to_string mem
 
+(* a 128K's (.z80, version 3, mode 4, pages stored whole): the 48 KB of
+   the 48K's in banks 5, 2 and 0, the others empty; port 0x7FFD 0x10 (bank
+   0 at 0xC000, the 48 BASIC's ROM, not locked); the AY silent *)
+let z80_snapshot_128 (o : Gen.output) =
+  let v1 = z80_snapshot o in
+  let h = Bytes.make 86 '\000' in
+  Bytes.blit_string v1 0 h 0 30;
+  let w16 i v = Bytes.set h i (Char.chr (v land 0xFF)); Bytes.set h (i + 1) (Char.chr ((v lsr 8) land 0xFF)) in
+  w16 6 0;                         (* version 2 and 3: PC below *)
+  w16 30 54;
+  w16 32 o.Gen.origin;
+  Bytes.set h 34 '\004';           (* a 128K *)
+  Bytes.set h 35 '\x10';
+  let ram = String.sub v1 30 0xC000 in
+  let page n data = "\xFF\xFF" ^ String.make 1 (Char.chr n) ^ data in
+  let bank b = match b with
+    | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000 | 0 -> String.sub ram 0x8000 0x4000
+    | _ -> String.make 0x4000 '\000' in
+  Bytes.to_string h ^ String.concat "" (List.init 8 (fun b -> page (b + 3) (bank b)))
+
 (* the file of a machine's image: a cartridge, or a snapshot *)
 let image_ext t = if String.length t >= 2 && String.sub t 0 2 = "zx" then ".z80" else ".rom"
-let image t (o : Gen.output) = if image_ext t = ".z80" then z80_snapshot o else o.Gen.rom
+let image t (o : Gen.output) =
+  if t = "zx128" then z80_snapshot_128 o else if image_ext t = ".z80" then z80_snapshot o else o.Gen.rom
 
 (* a game's scenarios, from the comment lines on its top (tests/zeta's
    harness): # frames: N, # keys: FRAME:KEYS …, # poke: FRAME:SYMBOL:BYTE,
@@ -160,7 +181,8 @@ let main () =
     opts rest;
     if !src = "" then usage ();
     (* --target or -o: one machine (the first the game names that zt
-       builds); else each of them, GAME.rom, GAME.z80 *)
+       builds); else each of them, GAME.rom, GAME.z80 (a second machine of
+       the same extension: GAME-zx128.z80) *)
     let named = targets_of !src in
     let ours = List.filter (fun t -> List.mem t Check.buildable) named in
     let targets =
@@ -171,7 +193,9 @@ let main () =
     List.iter (fun t ->
         let o = compile ~target:t !src in
         let suffix f = if many then Filename.remove_extension f ^ "-" ^ t ^ Filename.extension f else f in
-        let out = if !out <> "" then !out else Filename.remove_extension !src ^ image_ext t in
+        let first_of_ext = List.find (fun u -> image_ext u = image_ext t) targets = t in
+        let out = if !out <> "" then !out
+          else Filename.remove_extension !src ^ (if first_of_ext then "" else "-" ^ t) ^ image_ext t in
         (try
            Out_channel.with_open_bin out (fun oc -> output_string oc (image t o));
            if !asm <> "" then Out_channel.with_open_bin (suffix !asm) (fun oc -> output_string oc o.Gen.asm);

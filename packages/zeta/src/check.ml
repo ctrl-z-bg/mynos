@@ -442,6 +442,7 @@ let per_game : (sym * value option) list ref = ref []
 (* the songs and the effects (ROM tables) *)
 let songs : string list ref = ref []
 let sfxs : string list ref = ref []
+let beeps : string list ref = ref []     (* the sfxs on the beeper (ZX) *)
 let helper_by_name : (string, proc) Hashtbl.t = Hashtbl.create 4
 let helpers : proc list ref = ref []
 let pools : (string, actor_info) Hashtbl.t = Hashtbl.create 16    (* a slot variable's label: its pool *)
@@ -492,7 +493,7 @@ let worlds : (string * world_info) list ref = ref []
 
 (* the machine built (zt's --target): its game line must name it *)
 let build_target = ref "msx1"
-let buildable = [ "msx1"; "zx48" ]
+let buildable = [ "msx1"; "zx48"; "zx128" ]
 (* sprites clash or mono (the ZX's: SPEC §B2) *)
 let sprite_mode = ref "mono"
 let no_music = ref false               (* music none on this machine *)
@@ -1418,7 +1419,8 @@ and stmt sc (st : Syntax.stmt) : st list =
       | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
       | _ -> 2 in
     List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
-    [ SExpr (mk (Rt ("rt_sfx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+    let play = if List.mem n !beeps then "rt_beep_play" else "rt_sfx_play" in
+    [ SExpr (mk (Rt (play, [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
   | Cmd ("sound", _, _) -> err line "sound S [priority p]"
   | Cmd ("fill", [ x; y; w; h; t ], []) ->
     (* fill x, y, w, h, tile: rows of the name table *)
@@ -1993,7 +1995,9 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0;
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; Hashtbl.reset spawn_variants; Hashtbl.reset movers;
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := [];
+  Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
+  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
   tilesets := []; worlds := []; Hashtbl.reset world_procs; sprite_mode := "mono";
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] in
@@ -2163,6 +2167,7 @@ let check (decls : Syntax.decl list) : game =
       | Block (k, _, _) -> err line "%s: the library did not read it" k
       | When _ -> err line "when: the library did not read it"
       | Song _ when !no_music -> ()
+      | Song (n, _, _) when is_zx48 () -> err line "song %s: the 48K has no music (music none on zx48)" n
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
@@ -2199,7 +2204,7 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
-        sfxs := n :: !sfxs
+        sfxs := n :: !sfxs; beeps := n :: !beeps
       | Sfx (n, opts) ->
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) ->
@@ -2208,7 +2213,9 @@ let check (decls : Syntax.decl list) : game =
         let ints k = match opt k with
           | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
           | _ -> [] in
-        let bytes = try Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
+        (* a tone's periods for this machine's AY (noise periods as they are) *)
+        let periods = if opt "noise" <> None then ints "period" else List.map Mml.rescale (ints "period") in
+        let bytes = try Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") periods
           with Mml.Error m -> err line "%s: %s" n m in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
@@ -2436,7 +2443,8 @@ let check (decls : Syntax.decl list) : game =
     | _ -> assert false in
   (* the players in the frame interrupt, music first (msxdsl's hook) *)
   let players = (if !songs <> [] then [ SExpr (mk (Rt ("rt_music_update", [])) Void) ] else [])
-                @ (if !sfxs <> [] then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else []) in
+                @ (if List.exists (fun n -> not (List.mem n !beeps)) !sfxs then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else [])
+                @ (if !beeps <> [] then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
   let vblank = match vblank, players with
     | _, [] -> vblank
     | Some p, _ -> p.body <- players @ p.body; Some p

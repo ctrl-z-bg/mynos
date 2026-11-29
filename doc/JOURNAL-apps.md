@@ -988,3 +988,37 @@ the 128K would make 1.3% too many and drift from the AY's.
 **Lesson.** A copy-on-switch memory model is correct only if nothing
 can reach the copy's original while it is out: on the 128K two banks
 can.
+
+## 2026-11-30 — Zeta's music on the 128K: the MSX's players, other ports
+
+**Goal.** zx128: The Rooms' song and effects on the AY, from the source
+that plays them on the MSX.
+
+**Design.** The players are msxdsl's (music.asm, sfx.asm), which write
+the PSG with `out (PSG_ADDR),a` / `out (PSG_WR),a` and read it with
+`in a,(PSG_RD)`. On the Spectrum the AY's ports are 16-bit (0xFFFD,
+0xBFFD), and `out (n),a` puts A on the address's high byte: with a
+register number there (0-13) the port decodes as 0x7FFD, the paging. So
+the library, building a zx128, rewrites those three lines into calls to
+zx_ay_sel / zx_ay_wr / zx_ay_rd (every register and the flags kept: the
+players rely on BC, DE, HL across a write, and `in a,(c)`, unlike
+`in a,(n)`, sets the flags) and adds the routine to their deps; any other
+PSG access is a build error. The players stay msxdsl's, byte for byte on
+the MSX. The tempo: the MSX reads its frequency (BIOS 0x002B, or R#9);
+the Spectrum is 50 Hz, one `;@if ZX`. The pitch: Mml's clock is the
+machine's (3,546,900 / 2 on the 128K) for songs; an effect's periods,
+in the MSX's units (SPEC §B3), are rescaled; the beeper's delays count
+on the 128K's CPU clock.
+
+**Beside the AY, the beeper.** SPEC §B3: a `beep` effect plays on the
+beeper anywhere. On the zx48 the beeper's routines were called
+rt_sfx_*, the AY's names: they are rt_beep_* now, and a game can have
+both kinds on a 128K, each with its update in the frame interrupt.
+
+**Check.** run_zx writes the run's sound (WAV): from The Rooms on the
+128K, the dominant frequencies after the Play scene begins are 330, 392,
+440 Hz (E4 G4 A4, the tune's EGA) and 66, 98 Hz (C2, G2: the bass).
+
+**Lesson.** On the Spectrum `out (n),a` is not an 8-bit port write: any
+code brought from the MSX that uses it must be looked at, not only
+assembled.
