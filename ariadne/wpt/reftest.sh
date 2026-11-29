@@ -1,14 +1,17 @@
 #!/bin/sh
-# WPT's reftests in Ariadne, in MyNOS (x86-64, under QEMU): each test and
-# its reference shown in turn (serve.py's reftest mode, LIST from
+# WPT's reftests in Ariadne, in MyNOS (x86-64, under QEMU), against gold
+# standards: each test shown in turn (serve.py's reftest mode, LIST from
 # reflist.py), the screen taken when the page says it is ready (or after
-# READY_TIMEOUT seconds), OUT/shots/NNNN.png (a test even, its reference
-# odd); then compare.py: OUT/results.jsonl, OUT/summary.txt.
-#   ariadne/wpt/reftest.sh WPT_ROOT LIST OUT     (after tools/build-x86_64.sh)
+# READY_TIMEOUT seconds), OUT/shots/NNNN.png; then compare.py against the
+# references as a mainstream engine renders them (GOLD: gold.py's
+# directory): OUT/results.jsonl, OUT/summary.txt. Hours for a directory:
+# overnight only.
+#   ariadne/wpt/gold.py WPT_ROOT LIST GOLD      (once; again when references change)
+#   ariadne/wpt/reftest.sh WPT_ROOT LIST GOLD OUT     (after tools/build-x86_64.sh)
 # Environment: PORT (8124), READY_TIMEOUT (20), SETTLE (s the window gets to
 # draw a ready page: 1.5)
 set -e
-WPT=$(realpath "$1"); LIST=$(realpath "$2"); mkdir -p "$3/shots"; OUT=$(realpath "$3")
+WPT=$(realpath "$1"); LIST=$(realpath "$2"); GOLD=$(realpath "$3"); mkdir -p "$4/shots"; OUT=$(realpath "$4")
 HERE=$(dirname "$(realpath "$0")")
 TREE=$(realpath "$HERE/../../build/x86_64/tree")
 PORT=${PORT:-8124}; READY_TIMEOUT=${READY_TIMEOUT:-20}; SETTLE=${SETTLE:-1.5}
@@ -51,6 +54,6 @@ while :; do
     python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" click:600,171 "keys:http://$HOST:$PORT/__next\n" >/dev/null
   fi
 done
-python3 -I "$HERE/compare.py" "$LIST" "$OUT/shots" "$WPT" > "$OUT/results.jsonl"
+python3 -I "$HERE/compare.py" "$LIST" "$OUT/shots" "$WPT" "$GOLD" > "$OUT/results.jsonl"
 python3 -I "$HERE/compare.py" --summary "$OUT/results.jsonl" > "$OUT/summary.txt"
 head -1 "$OUT/summary.txt"

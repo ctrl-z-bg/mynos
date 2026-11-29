@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""Reftests' screens compared (reftest.sh's): each test's (shots/NNNN.png,
-an even number) against its reference's (the next), in Ariadne's page
-box, within the test's fuzzy allowance (WPT's <meta name=fuzzy>: the
-largest difference of a channel, the number of pixels that differ);
-"==": the same rendering, "!=": another. A screen of one colour tells
-nothing (a page that did not load): BLANK.
+"""Reftests' screens compared (reftest.sh's): each test's (shots/NNNN.png)
+against its reference as a mainstream engine renders it (GOLD, gold.py's:
+never Ariadne against itself), in Ariadne's page box, within the test's
+fuzzy allowance (WPT's <meta name=fuzzy>: the largest difference of a
+channel, the number of pixels that differ) and two engines' own (their
+glyphs' antialiasing: ENGINES); "==": the same rendering, "!=": another.
+A screen of one colour tells nothing (a page that did not load): BLANK.
 
-  compare.py LIST SHOTS WPT_ROOT > results.jsonl
+  compare.py LIST SHOTS WPT_ROOT GOLD > results.jsonl
   compare.py --summary results.jsonl"""
 import collections, json, os, re, sys
 from PIL import Image, ImageChops
 
+import hashlib
+
 BOX = (125, 197, 1000, 735)     # the page's box on MyNOS's 1024 x 768 screen
+# two engines' rendering of the same glyphs differs at their edges: a
+# pixel differs if a channel does by more than ENGINE_DIFF, and up to
+# ENGINE_SHARE of them may (beyond the test's own fuzzy allowance)
+ENGINE_DIFF, ENGINE_SHARE = 96, 0.002
+
+def gold_name(ref):
+    return hashlib.sha1(ref.encode()).hexdigest()[:16] + ".png"
 
 def rng(v):
     a, _, b = v.partition("-")
@@ -63,22 +73,24 @@ def summary(results):
 if sys.argv[1] == "--summary":
     summary(sys.argv[2]); sys.exit(0)
 
-LIST, SHOTS, ROOT = sys.argv[1], sys.argv[2], sys.argv[3]
+LIST, SHOTS, ROOT, GOLD = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 lines = [l.rstrip("\n").split("\t") for l in open(LIST) if l.strip() and not l.startswith("#")]
 for i, (test, ref, kind) in enumerate(lines):
-    a = os.path.join(SHOTS, "%04d.png" % (2 * i)); b = os.path.join(SHOTS, "%04d.png" % (2 * i + 1))
+    a = os.path.join(SHOTS, "%04d.png" % i); b = os.path.join(GOLD, gold_name(ref))
     r: dict = {"test": test, "ref": ref, "kind": kind}
     if not (os.path.exists(a) and os.path.exists(b)) or not os.path.exists(os.path.join(ROOT, ref.lstrip("/"))):
         r["status"] = "MISSING"; print(json.dumps(r)); continue
-    ia = Image.open(a).convert("RGB").crop(BOX); ib = Image.open(b).convert("RGB").crop(BOX)
+    ia = Image.open(a).convert("RGB").crop(BOX); ib = Image.open(b).convert("RGB").crop((1, 1, 1 + BOX[2] - BOX[0], 1 + BOX[3] - BOX[1]))
     diff = ImageChops.difference(ia, ib)
     mx = max(int(hi) for _, hi in diff.getextrema())  # type: ignore[union-attr]
     # (pixels that differ: each pixel's largest channel difference, not 0)
     r_, g_, b_ = diff.split()
     most = ImageChops.lighter(ImageChops.lighter(r_, g_), b_)
     pixels = most.width * most.height - most.histogram()[0]
+    clear = most.width * most.height - sum(most.histogram()[:ENGINE_DIFF + 1])
     (md0, md1), (tp0, tp1) = fuzzy(os.path.join(ROOT, test.lstrip("/")), ref)
-    same = pixels == 0 or (md0 <= mx <= md1 and tp0 <= pixels <= tp1)
+    same = pixels == 0 or (md0 <= mx <= md1 and tp0 <= pixels <= tp1) \
+        or clear <= max(tp1, int(ENGINE_SHARE * most.width * most.height))
     blank = len(ia.getcolors(2) or []) == 1
     r.update(pixels=pixels, max=mx)
     r["status"] = "BLANK" if blank and kind == "==" else ("PASS" if same == (kind == "==") else "FAIL")

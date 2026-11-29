@@ -24,11 +24,12 @@ ROOT, PORT, LIST, RESULTS = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv
 TESTS = [l.strip() for l in open(LIST) if l.strip() and not l.startswith("#")]
 
 # reftests (a list of "test<TAB>reference<TAB>kind" lines, reflist.py's):
-# each page, test then reference, shown in turn; a script added to them
+# each test shown in turn; a script added to them
 # says when it is ready (loaded, its fonts, no reftest-wait), the driver
 # (reftest.sh) takes the screen then, and the page is sent on
 REFTEST = bool(TESTS) and "\t" in TESTS[0]
-PAGES = [p for line in TESTS for p in line.split("\t")[:2]] if REFTEST else []
+# (the tests only: their references are rendered by a mainstream engine, gold.py)
+PAGES = [line.split("\t")[0] for line in TESTS] if REFTEST else []
 ref_state = {"index": 0, "ready": None}
 REFTEST_JS = r"""(function () {
   function ready() {
