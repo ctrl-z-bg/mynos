@@ -2628,7 +2628,10 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       let own = match n.kind with
         | Dom.Element _ ->
           (match Style.get prev n, Style.get styles n with
-           | Some a, Some b -> a == b
+           (* the same style, or an equal one (a cascade made anew, after a
+              sheet a script added: most elements' values are the ones they
+              were, and their measures stand) *)
+           | Some a, Some b -> a == b || (try a = b with Invalid_argument _ -> false)
            | None, None -> true
            | _ -> false)
           && not (Hashtbl.mem changed n.id) && not (pic_changed n)
