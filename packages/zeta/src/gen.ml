@@ -820,7 +820,8 @@ and command = function
     use "rt_screen"; di (); emit "call rt_screen"; ei ()
   | Screen m ->
     use "rt_screen";
-    emit "ld a,%d" (if m = "tiles" then 2 else 1);
+    (* the MSX2: screen 4, screen 2 with sprite mode 2 (SPEC B1) *)
+    emit "ld a,%d" (if m = "tiles" then (if !target = "msx2" then 4 else 2) else 1);
     emit "call rt_screen";
     if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ());
     if !has_sprites then begin
@@ -1074,7 +1075,7 @@ let build (g : game) =
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else []))
-    else library "MSX1" [] in
+    else library (String.uppercase_ascii !target) [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1144,7 +1145,7 @@ let build (g : game) =
   (* the assembly *)
   let out = Buffer.create 65536 in
   let pr fmt = Printf.bprintf out fmt in
-  pr "; %s: Zeta, for %s\n" g.title (if zx () then "the ZX Spectrum" else "MSX1");
+  pr "; %s: Zeta, for %s\n" g.title (if zx () then "the ZX Spectrum" else String.uppercase_ascii !target);
   Buffer.add_string out (read (Filename.concat (find_runtime ()) (if zx () then "zx.inc" else "bios.inc")));
   pr "\n";
   Buffer.add_buffer out equs;
@@ -1187,6 +1188,9 @@ let build (g : game) =
   Buffer.add_string out code;
   pr "; ---- strings\n";
   List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
+  (* the MSX2's sprite mode 2: the sheets' colour blocks (a colour id of
+     16 up); Zeta's sprites have one colour (ids 0..15): none yet *)
+  if !target = "msx2" then pr "spr2_blocks:\n";
   if g.sprite_bytes <> [] then begin
     pr "; ---- the sprites' patterns\nspr_patterns:\n";
     let rec rows = function

@@ -16,11 +16,12 @@ type machine = { target : string; command : string; program : string; service : 
 
 let machine t = match t with
   | "msx1" -> { target = t; command = "msx"; program = "msx"; service = "msx"; frame = 59736 }
+  | "msx2" -> { target = t; command = "msx2"; program = "msx"; service = "msx2"; frame = 59736 }
   | "zx48" -> { target = t; command = "zxspectrum"; program = "zxspectrum"; service = "zx"; frame = 69888 }
   | "zx128" -> { target = t; command = "zx128"; program = "zxspectrum"; service = "zx128"; frame = 70908 }
   | t -> die "%s: zt run, test and profile play msx1, zx48 and zx128" t
 
-let zx m = m.target <> "msx1"
+let zx m = String.starts_with ~prefix:"zx" m.target
 
 (* the machines: --target T, or those of the game line zt builds (all of
    them, or the first) *)
@@ -30,7 +31,7 @@ let targets src args ~all =
   match opt args with
   | Some t -> [ machine t ]
   | None ->
-    let named = List.filter (fun t -> List.mem t [ "msx1"; "zx48"; "zx128" ]) (Zt.targets_of src) in
+    let named = List.filter (fun t -> List.mem t [ "msx1"; "msx2"; "zx48"; "zx128" ]) (Zt.targets_of src) in
     let named = if named = [] then [ "msx1" ] else named in
     List.map machine (if all then named else [ List.hd named ])
 

@@ -18,7 +18,7 @@ games about a third of the length (bd epic mynos-3rsx).
 | The engine, MSX1 | `src/lib.ml`, `src/mml.ml`, `src/pic.ml`, `src/tiled.ml` | scenes, worlds of rooms (text, Tiled), the platformer, scripts, rules, HUD, songs and effects, PNG (mynos-3rsx.4) |
 | The runtime | `runtime/` | msxdsl's (MIT, one fix listed there), and `zeta.asm` |
 | The ZX Spectrum | `runtime/zx.asm`, `src/gen.ml` | zx48 and zx128 snapshots: text, tiles, worlds, software sprites (`sprites clash`), the beeper; on the 128K the AY's music and effects (mynos-3rsx.7, in progress) |
-| MSX2 | | to come (mynos-3rsx.6) |
+| MSX2 | `runtime/msx2.asm` (msxdsl's), `src/gen.ml` | the MSX1's games in screen 4 with sprite mode 2 (The Rooms, balls); bitmaps, palettes, the VDP's commands to come (mynos-3rsx.6) |
 
 Two whole games are in the examples: The Rooms (`rooms.zt`, ~100 lines
 of code) and Castle of Shadows (`castle.zt`, ~330, its art and Tiled map

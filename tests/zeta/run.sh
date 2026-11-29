@@ -63,10 +63,11 @@ for g in ../games/*.zt ../games/*/*.zt; do
   # each machine of its game line that zt builds: msx1 (a cartridge, run by
   # run_rom), zx48 and zx128 (a snapshot, run by run_zx: the same scenarios,
   # without the sprites: lines, which are about the MSX VDP)
-  for t in msx1 zx48 zx128; do
+  for t in msx1 msx2 zx48 zx128; do
   grep -q "^game .* for .*$t" "$g" || continue
   case $t in
     msx1) img=$n.rom; run=run_rom.byte; sfx=; model= ;;
+    msx2) img=${n}_msx2.rom; run=run_rom.byte; sfx=@$t; model=msx2 ;;
     zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model= ;;
     zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128 ;;
   esac

@@ -2667,6 +2667,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   cells on the screen shown, attributes included (feature SCROLL); the
   128K without its second screen for now. scroll.zt on msx1, zx48,
   zx128: the same picture; zx48 15.1 kT a frame, the swap frame two.
+- **2026-11-29** — Zeta builds for the MSX2 (mynos-3rsx.6, first step):
+  `--target msx2`, screen 4 (screen 2 with sprite mode 2) through
+  msxdsl's MSX2 runtime (rt_screen, rt_dl_out2), one-colour sprites as
+  colour ids 0..15 (spr2_blocks empty); zt run/test drive `msx2`.
+  The Rooms on msx1, msx2, zx48 and zx128 from one source, the same
+  picture (mynos-3rsx.7's goal); balls on msx2 19.9 kT a frame.
+  tests/zeta: MODEL=msx2 (C-BIOS MSX2), the sprites counted at ATRBAS.
+  Not yet on msx2: Scroller cells (screen 4's sprite tables are where its
+  second name table goes), multi-colour sprites.
 - **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
   files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
   unsaved change saved before the build; its error in two.zt, not open,

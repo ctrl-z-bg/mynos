@@ -7,7 +7,10 @@ let read f = In_channel.with_open_bin f In_channel.input_all
 let () =
   let root = Sys.argv.(1) and rom = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
   let cb f = read (Filename.concat root ("third_party/cbios/" ^ f)) in
-  let m = Msx.create ~bios:(cb "cbios_main_msx1.rom") ~logo:(cb "cbios_logo_msx1.rom") () in
+  (* MODEL=msx2: an MSX2 (C-BIOS's, its SUB-ROM) *)
+  let m = if Sys.getenv_opt "MODEL" = Some "msx2" then
+      Msx.create ~sub:(cb "cbios_sub.rom") ~bios:(cb "cbios_main_msx2.rom") ~logo:(cb "cbios_logo_msx2.rom") ()
+    else Msx.create ~bios:(cb "cbios_main_msx1.rom") ~logo:(cb "cbios_logo_msx1.rom") () in
   print_endline ("loaded: " ^ Msx.load m rom);
   Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
@@ -137,8 +140,10 @@ let () =
   (match Msx.vram_too_fast m with
    | [] -> ()
    | (pc, f) :: _ as l -> Printf.printf "vram too fast: %d accesses, the first at PC 0x%04X in frame %d\n" (List.length l) pc f);
-  (* the sprites shown: the SAT's entries (screen 1 and 2: 0x1B00) up to
-     the terminator, y = 208 *)
-  let rec count i = if i >= 32 || Msx.peek m Emu_proto.Vram (0x1B00 + 4 * i) = 208 then i else count (i + 1) in
+  (* the sprites shown: the SAT's entries (ATRBAS: screen 1 and 2 0x1B00,
+     screen 4 0x1E00) up to the terminator, y = 208 (sprite mode 2: 216) *)
+  let peek a = Msx.peek m Emu_proto.Cpu a in
+  let sat = peek 0xF928 lor (peek 0xF929 lsl 8) and stop = if peek 0xFCAF >= 4 then 216 else 208 in
+  let rec count i = if i >= 32 || Msx.peek m Emu_proto.Vram (sat + 4 * i) = stop then i else count (i + 1) in
   Printf.printf "sprites: %d\n" (count 0);
   String.split_on_char '\n' (Buffer.contents dbg) |> List.iter (fun l -> if l <> "" then print_endline ("log: " ^ l))

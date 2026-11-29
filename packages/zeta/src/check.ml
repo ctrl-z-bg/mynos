@@ -507,7 +507,7 @@ let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
 (* the machine built (zt's --target): its game line must name it *)
 let build_target = ref "msx1"
-let buildable = [ "msx1"; "zx48"; "zx128" ]
+let buildable = [ "msx1"; "msx2"; "zx48"; "zx128" ]
 (* sprites clash or mono (the ZX's: SPEC §B2) *)
 let sprite_mode = ref "mono"
 let no_music = ref false               (* music none on this machine *)
@@ -2446,6 +2446,9 @@ let check (decls : Syntax.decl list) : game =
       let rows = num "rows" (24 - top - bottom) in
       if rows < 1 || top < 0 || top + rows > 24 then err line "%d rows from row %d: the screen has 24" rows top;
       if h < rows then err line "the map has %d rows, the view %d" h rows;
+      (* screen 4's sprite colours and attributes are at 0x1C00-0x1E7F,
+         where the MSX1's second name table goes *)
+      if !build_target = "msx2" then err line "Scroller cells on the MSX2: not yet (screen 4's sprite tables are where its second name table goes)";
       let chunk = num "chunk" 92 in
       if chunk < 1 || chunk > 32 * rows then err line "chunk %d: 1 to %d" chunk (32 * rows);
       scrollers := [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;

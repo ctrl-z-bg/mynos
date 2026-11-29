@@ -74,14 +74,16 @@ main:
 
 ## Machines
 
-`when zx: ...`, `when zx48: ... else: ...`, `if zx:` in code; the names
-are `msx1`, `msx`, `zx48`, `zx128`, `zx`. What differs:
+`when zx: ...`, `when zx48: ... else: ...`; the names are `msx1`,
+`msx2`, `msx`, `zx48`, `zx128`, `zx`. The MSX2 builds what the MSX1 does,
+in screen 4 (one-colour sprites; not yet the scroller, bitmaps,
+palettes, the VDP's commands). What differs:
 
-| | MSX1 | ZX 48K | ZX 128K |
+| | MSX1 (and MSX2) | ZX 48K | ZX 128K |
 |---|---|---|---|
-| Image | `GAME.rom` (cartridge) | `GAME.z80` | `GAME-zx128.z80` (or `.z80` if first) |
+| Image | `GAME.rom` (cartridge; the MSX2 `GAME-msx2.rom` after an msx1) | `GAME.z80` | `GAME-zx128.z80` (or `.z80` if first) |
 | Frame | 60 Hz, 59,736 T | 50 Hz, 69,888 T | 50 Hz, 70,908 T |
-| Sprites | hardware, 4 on a line | software; `when zx: sprites clash` colours their cells | same |
+| Sprites | hardware, 4 on a line (MSX2: screen 4, sprite mode 2, 8 on a line) | software; `when zx: sprites clash` colours their cells | same |
 | Music, `tone` sfx | AY | none: `music none on zx48`, sfx as `beep [...] ms n` | AY |
 | Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same (a world's code past 0xC000: the 48K's room change) |
 

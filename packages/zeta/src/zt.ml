@@ -18,7 +18,7 @@
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|msx2|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* a game compiled: its cartridge, symbols, report; the errors said and
