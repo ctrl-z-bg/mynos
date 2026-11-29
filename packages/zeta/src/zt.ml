@@ -18,7 +18,7 @@
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|msx2|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* a game compiled: its cartridge, symbols, report; the errors said and
@@ -33,13 +33,59 @@ let targets_of src =
 
 (* a game compiled for a machine: its image, symbols, report; the errors
    said and exit 1 *)
+(* a game's files (SPEC A1): the game line's, then the other .zt files of
+   its folder that have no game line of their own (another game's, in a
+   folder of several, as the examples), in the order of their names; and
+   those of each folder a use "DIR" names, relative to its file's *)
+let has_game_line text =
+  List.exists (fun l -> String.starts_with ~prefix:"game " l || String.starts_with ~prefix:"game\t" l)
+    (String.split_on_char '\n' text)
+
+let read_file f = In_channel.with_open_bin f In_channel.input_all
+
+let game_decls src =
+  Syntax.files := [];
+  let seen = Hashtbl.create 8 in
+  let parsed = ref [] in
+  let rec add f =
+    if not (Hashtbl.mem seen f) then begin
+      Hashtbl.replace seen f ();
+      let ds = Syntax.parse ~file:f (read_file f) in
+      parsed := !parsed @ ds;
+      List.iter (fun (d : Syntax.decl) -> match d.d with
+          | Syntax.Use dir ->
+            let dir = if Filename.is_relative dir then Filename.concat (Filename.dirname f) dir else dir in
+            if not (Sys.file_exists dir && Sys.is_directory dir) then
+              Syntax.err d.dline "use \"%s\": no such folder" dir;
+            folder ~root:false dir
+          | _ -> ()) ds
+    end
+  and folder ~root dir =
+    Array.to_list (Sys.readdir dir) |> List.sort compare
+    |> List.filter (fun n -> Filename.check_suffix n ".zt")
+    |> List.iter (fun n ->
+        let f = Filename.concat dir n in
+        if not (Hashtbl.mem seen f) && (not root || f <> src) && not (has_game_line (read_file f)) then add f) in
+  add src;
+  folder ~root:true (Filename.dirname src);
+  Syntax.file := src;
+  !parsed
+
 let compile ?(target = "msx1") src =
-  try
+  let go () =
     Check.build_target := target; Gen.target := target;
-    let text = In_channel.with_open_bin src In_channel.input_all in
-    let decls = Syntax.parse ~file:src text in
+    let decls = game_decls src in
     let game = Check.check (Lib.expand ~target decls) in
-    Gen.build game
+    Gen.build game in
+  try
+    Gen.shadow_ok := true;
+    (* a 128K's world whose code passes 0xC000: again, without the second
+       screen (the room change of the 48K) *)
+    (try go () with
+     | Gen.Error m when (let n = String.length Gen.shadow_full in
+                        let rec has i = i + n <= String.length m && (String.sub m i n = Gen.shadow_full || has (i + 1)) in
+                        has 0) ->
+       Gen.shadow_ok := false; go ())
   with
   | Syntax.Error (f, l, m) -> Printf.eprintf "%s:%d: %s\n" f l m; exit 1
   | Gen.Error m -> Printf.eprintf "%s: %s\n" src m; exit 1

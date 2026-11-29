@@ -1,0 +1,17 @@
+# two.zt: a game of three files (SPEC A1): this one, parts.zt beside it
+# (no game line: part of this game), and ../common/shared.zt by use; the
+# names go across them, either way.
+# frames: 300
+# expect screen: TWO FILES
+# expect log: total 47
+
+game "Two" for msx1, zx48
+
+use "../common"
+
+main:
+    screen tiles
+    text 2, 2, TITLE
+    log "total {}", total()
+    loop:
+        wait frame

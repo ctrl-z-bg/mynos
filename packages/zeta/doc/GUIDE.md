@@ -11,7 +11,10 @@ writing or changing a game; the rest is in this folder:
 - `../examples/*.zt`: games that build and pass their tests. When the SPEC
   and an example disagree, the example is right. `rooms.zt` (a world of
   rooms, a platformer hero, bats, a HUD, songs; for msx1, zx48, zx128) and
-  `castle.zt` (PNG art, a Tiled map) are whole games; `hello.zt`,
+  `castle.zt` (PNG art, a Tiled map) and `robotron.zt` (MSX2: twinstick,
+  waves from a CSV, ayFX sounds, MML files, tile sheets, Aim) are whole
+  games; `twin.zt` (a
+  twinstick hero, `controls:`, an arena), `hello.zt`,
   `counter.zt`, `pool.zt`, `scenes.zt`, `scripts.zt`, `tables.zt` show one
   thing each.
 
@@ -22,8 +25,13 @@ Python-like but it is not Python.
 
 ## A game
 
-One file today (SPEC A1's game as a folder, and `use`, are not built);
-its assets (`txt`, `png`, `tmx`, `csv`) are beside it.
+The file with the `game` line, and the other `.zt` files of its folder
+that have none (a file with its own `game` line is another game);
+`use "../common"` adds the files of another folder. Names are global to
+the game: a file uses what another declares, in any order; a name
+declared twice is an error that says both places. The scenarios are
+read from the game line's file. Its assets (`txt`, `png`, `tmx`, `csv`)
+are in its folder.
 
 ```
 game "Balls" for msx1, zx48         # the machines, the first is the default
@@ -60,26 +68,60 @@ main:
 - Instead of `main:`, scenes: `screen Title:` (text, `on fire: go Play`),
   `scene Play music tune:` (`enter:`, `update:`), `screen Over keep:`
   (`after 150: go Title`). The first one declared runs first.
+- A vertical scroller (MSX1, ZX): `map cave = txt "cave.txt" tiles T:` with
+  its legend, `object view = Scroller cells(cave, rows 23, top 1)`,
+  `view.start`, then `view.step(-1)` each frame (LIBRARY L5, "Built").
+- Assets and tables: `song S = mml "f.mml"`, `sfx fx = afb "f.afb"` (then
+  `sound fx.shoot priority 2`), `tiles T = png "f.png" bg black [at N]
+  [dedupe]` with `T.load()`, `T.base`, `T.map`; `type R: a: u8, b: u8` and
+  `const W: rom R[] = csv "f.csv"` (`W[i].a`, `len(W)`); `seed(n)`,
+  `rand(n)`; `object aim = Aim(dirs 16, speeds [0.75, 1.75])`.
+- Controls (SPEC B4): without a `controls:` block, `move.x`, `move.y`
+  (-1, 0, 1), `held fire`, `pressed fire`, `released fire2`; with one, your
+  own sticks and buttons:
+
+```
+controls:
+    stick move = cursors, joy 1
+    stick aim = keys "WSAD", joy 2 on msx     # aim.x, aim.y
+    button lock = key space, joy 1 a          # held lock, pressed lock
+```
+
+- Twin-stick shooters (LIBRARY L15, "Built"): `arena (8, 16)..(248, 184)`,
+  `actor Hero twinstick speed 1.5 sprite hero_s:` with the line
+  `fire Shot every 6 dirs 8 speed 4 from (6, 6)`, and
+  `actor Shot max 4 sprite shot_s hitbox (0, 0, 4, 4):` with `bounds kill`:
+  see `twin.zt`.
 - The vocabulary (`world ... = rooms "f.txt"`, `actor Hero platformer ...`,
   `rules:`, `hud top:`, `moves wave ...`, `harms Hero`, `sfx`, `song = mml`)
   does most of the work: see `rooms.zt`, then LIBRARY.
 
 ## Machines
 
-`when zx: ...`, `when zx48: ... else: ...`, `if zx:` in code; the names
-are `msx1`, `msx`, `zx48`, `zx128`, `zx`. What differs:
+`when zx: ...`, `when zx48: ... else: ...`; the names are `msx1`,
+`msx2`, `msx`, `zx48`, `zx128`, `zx`. The MSX2 builds what the MSX1 does,
+in screen 4, its sprites in mode 2: a PNG sheet gets a colour a line
+(`layers 2`: up to three a line); not yet the scroller, bitmaps,
+palettes, the VDP's commands. What differs:
 
-| | MSX1 | ZX 48K | ZX 128K |
+| | MSX1 (and MSX2) | ZX 48K | ZX 128K |
 |---|---|---|---|
-| Image | `GAME.rom` (cartridge) | `GAME.z80` | `GAME-zx128.z80` (or `.z80` if first) |
+| Image | `GAME.rom` (cartridge; the MSX2 `GAME-msx2.rom` after an msx1) | `GAME.z80` | `GAME-zx128.z80` (or `.z80` if first) |
 | Frame | 60 Hz, 59,736 T | 50 Hz, 69,888 T | 50 Hz, 70,908 T |
-| Sprites | hardware, 4 on a line | software; `when zx: sprites clash` colours their cells | same |
+| Sprites | hardware, 4 on a line (MSX2: screen 4, sprite mode 2, 8 on a line) | software; `when zx: sprites clash` colours their cells | same |
 | Music, `tone` sfx | AY | none: `music none on zx48`, sfx as `beep [...] ms n` | AY |
-| Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same; with a world, code below 0xC000 |
+| Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same (a world's code past 0xC000: the 48K's room change) |
 
 A song or an AY `sfx` on zx48 without its zx48 form is a build error that
-says so. Time constants of the vocabulary are rescaled to 50 Hz; numbers
-in code written by hand are not (use `hz`).
+says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
+`ula.attr_at(x, y)`, `ula.addr(x, py)`, `ula.beep(hz, ms)`,
+`ula.keys(row)`, `ula.kempston()` reach the hardware (LIBRARY L24c), under
+`when zx:` in a game also for the MSX; on the MSX, `vdp.write(a, v)`,
+`vdp.read(a)`, `vdp.fill`, `vdp.copy(T, a)`, `vdp.blit(T, a, w, h)`,
+`vdp.reg(n, v)`, `vdp.show()`, `vdp.hide()`, and on the MSX2
+`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). The SPEC's rescaling to
+50 Hz (C13) is not built: speeds and times are per frame on every
+machine, so on the ZX a game runs at 5/6 of the MSX's pace.
 
 ## Build, test, look
 

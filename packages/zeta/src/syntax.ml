@@ -10,7 +10,20 @@
 exception Error of string * int * string     (* file, line, message *)
 
 let file = ref ""
-let err line fmt = Printf.ksprintf (fun m -> raise (Error (!file, line, m))) fmt
+
+(* A game of several files (SPEC A1): a line's number carries its file,
+   the k-th file parsed (from 0, the game line's) numbering its lines from
+   k * line_span; so a declaration, a statement, an expression keeps its
+   file wherever it goes, and the errors name it. *)
+let line_span = 1_000_000
+let files : string list ref = ref []
+let base = ref 0
+let file_of line = match List.nth_opt !files (line / line_span) with Some f -> f | None -> !file
+let line_of line = line mod line_span
+(* where a line is, for a message about another place *)
+let where line = Printf.sprintf "%s:%d" (Filename.basename (file_of line)) (line_of line)
+
+let err line fmt = Printf.ksprintf (fun m -> raise (Error (file_of line, line_of line, m))) fmt
 
 (* ---------------------------------------------------------------- lines *)
 
@@ -64,7 +77,7 @@ let lines_of text =
   while !i < n do
     let raw = phys.(!i) in
     let raw = if String.length raw > 0 && raw.[String.length raw - 1] = '\r' then String.sub raw 0 (String.length raw - 1) else raw in
-    let no = !i + 1 in
+    let no = !base + !i + 1 in
     let body = String.trim (strip_comment raw) in
     incr i;
     if body = "" then out := { no; indent = -1; text = ""; raw } :: !out    (* blank: kept for raw blocks *)
@@ -237,6 +250,10 @@ and ddesc =
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
+  | Use of string                                        (* use "../common": its folder's files *)
+  | Map of world                                         (* map M = txt "f.txt" tiles T: legend *)
+  | Object of string * string * string * (string * expr option) list
+      (* object NAME = CLASS KIND(MAP, option value, …): view = Scroller cells(cave, rows 23) *)
 and world = {
   wname : string;
   wfile : string;
@@ -393,6 +410,10 @@ and atom st =
     mk st (Probe (p, name st))
   | TName "true" -> mk st (Bool true)
   | TName "false" -> mk st (Bool false)
+  | TName "csv" when (match peek st with Some (TStr _) -> true | _ -> false) ->
+    (* csv "f.csv": a table's rows, at build time *)
+    let f = match next st with TStr f -> f | _ -> assert false in
+    mk st (Call (mk st (Name "csv"), [ Pos (mk st (Str f)) ]))
   | TName n when not (List.mem n keywords) -> mk st (Name n)
   | TOp "(" ->
     let e = expr st in
@@ -766,10 +787,10 @@ let params st =
 let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
-let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire" ]
+let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick" ]
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -897,6 +918,7 @@ let rec decl ?(at = 0) src =
       let h, rest = header src l toks in
       h, stmt_block src l.indent rest no in
     match toks with
+    | [ TName "use"; TStr d ] -> mk (Use d)
     | TName "game" :: _ ->
       advance st;
       let title = match next st with TStr s -> s | t -> err no "the game's name, in quotes, not %s" (show t) in
@@ -993,7 +1015,9 @@ let rec decl ?(at = 0) src =
         match peek st with
         | None -> amax, List.rev acc
         | Some (TName "max") -> advance st; (match next st with TInt k -> options (Some k) acc | t -> err no "max N, not %s" (show t))
-        | Some (TName w) when List.mem w actor_flags -> advance st; options amax ((w, None) :: acc)
+        | Some (TName w) when List.mem w actor_flags
+                              && not (w = "body" && (match st.toks with _ :: TOp "(" :: _ -> true | _ -> false)) ->
+          advance st; options amax ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options amax ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in
@@ -1020,17 +1044,44 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None -> List.rev acc
+        | Some (TName ("dedupe" as w)) -> advance st; options ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Tiles (n, kind, path, options []))
-    | TName "world" :: _ ->
+    | TName "object" :: _ ->
+      (* object NAME = CLASS KIND(MAP, rows 23, top 1) *)
+      let st = { toks = List.tl toks; no } in
+      let n = name st in
+      expect st "=";
+      let cls = name st in
+      (* CLASS(options): an object without a kind and a map (Aim) *)
+      let kind, target, first = if is_op st "(" then (advance st; "", "", true) else begin
+          let kind = name st in
+          expect st "(";
+          kind, name st, false end in
+      let rec options acc =
+        if is_op st ")" then (advance st; List.rev acc)
+        else begin
+          if acc <> [] || not first then expect st ",";
+          let w = name st in
+          if is_op st "," || is_op st ")" then options ((w, None) :: acc)
+          else let e = expr st in options ((w, Some e) :: acc)
+        end in
+      let opts = options [] in
+      if not (at_end st) then err no "%s after the object's )" (match peek st with Some t -> show t | None -> "");
+      mk (Object (n, (if kind = "" then cls else cls ^ " " ^ kind), target, opts))
+    | TName ("world" | "map" as kw) :: _ ->
       let h, rest = header src l toks in
-      if rest <> [] then err no "a world's legend goes on the lines below";
+      if rest <> [] then err no "a %s's legend goes on the lines below" kw;
       let st = { toks = List.tl h; no } in
       let n = name st in
       expect st "=";
-      expect_name st "rooms";
-      let kind = match peek st with Some (TName k) -> advance st; k | _ -> "txt" in
+      let kind =
+        if kw = "map" then (match next st with TName k -> k | t -> err no "map %s = txt \"FILE\", not %s" n (show t))
+        else begin
+          expect_name st "rooms";
+          match peek st with Some (TName k) -> advance st; k | _ -> "txt"
+        end in
       let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
       let rec options acc =
         match peek st with
@@ -1057,8 +1108,9 @@ let rec decl ?(at = 0) src =
              go ()
            | _ -> () in
          go ()
-       | _ -> if kind = "txt" then err no "a world needs its legend");
-      mk (World { wname = n; wfile = path; wkind = kind; wopts; legend = List.rev !legend; named = List.rev !named })
+       | _ -> if kind = "txt" then err no "a %s needs its legend" kw);
+      let w = { wname = n; wfile = path; wkind = kind; wopts; legend = List.rev !legend; named = List.rev !named } in
+      mk (if kw = "map" then Map w else World w)
     | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
       (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
       let st = { toks = rest; no } in
@@ -1073,7 +1125,10 @@ let rec decl ?(at = 0) src =
         | Some (TName "once") -> advance st; parts acc (("once", None) :: opts)
         | Some (TName w) -> advance st; let e = expr st in parts acc ((w, Some e) :: opts)
         | Some t -> err no "%s is not expected in a song" (show t) in
-      let p, opts = parts [] [] in
+      (* or: song NAME = mml "f.mml" [once] [volume n] (msxdsl's Song.from_file) *)
+      let file = match peek st with Some (TStr f) -> advance st; [ ('f', f) ] | _ -> [] in
+      let p, opts = parts file [] in
+      if file <> [] && List.length p > 1 then err no "song %s = mml \"%s\": the channels are in the file" n (snd (List.hd file));
       mk (Song (n, p, opts))
     | TName "sfx" :: TName n :: TOp "=" :: TName "beep" :: rest ->
       (* the beeper's: beep [hz, …] [noise] [frames n] [ms m] *)
@@ -1086,6 +1141,14 @@ let rec decl ?(at = 0) src =
         | Some (TOp "[") -> let e = expr st in opts (("hz", Some e) :: acc)
         | Some t -> err no "%s is not expected in a beep" (show t) in
       mk (Sfx (n, ("beep", None) :: opts []))
+    | TName "sfx" :: TName n :: TOp "=" :: TName "afb" :: TStr path :: rest ->
+      (* an ayFX bank: n.NAME of each effect, by its name in the bank or
+         by names "a b c" *)
+      let names = match rest with
+        | [] -> []
+        | [ TName "names"; TStr s ] -> [ "names", Some { e = Str s; at = no } ]
+        | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"]" n in
+      mk (Sfx (n, ("afb", Some { e = Str path; at = no }) :: names))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
       (* another machine's kind: kept for the check to refuse if chosen *)
       mk (Sfx (n, [ "kind " ^ kind, None ]))
@@ -1136,7 +1199,9 @@ let rec decl ?(at = 0) src =
       mk (When (ts, yes, no_))
     | TName "music" :: rest -> mk (Block ("music", rest, []))
     | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
-    | TName (("rules" | "hud") as k) :: _ ->
+    | TName "arena" :: rest -> mk (Block ("arena", rest, []))
+    | TName "type" :: rest -> mk (Block ("type", rest, []))
+    | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;
       mk (Block (k, List.tl h, block_lines src l))
@@ -1155,6 +1220,11 @@ let rec decl ?(at = 0) src =
 
 let parse ~file:f text =
   file := f;
+  let rec index k = function
+    | g :: _ when g = f -> k
+    | _ :: r -> index (k + 1) r
+    | [] -> files := !files @ [ f ]; k in
+  base := index 0 !files * line_span;
   let src = { lines = lines_of text; i = 0 } in
   src_ref := src;
   let rec go acc = match decl src with Some d -> go (d :: acc) | None -> List.rev acc in

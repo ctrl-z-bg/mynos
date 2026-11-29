@@ -63,11 +63,12 @@ type t = {
   mutable watch_hit : int;
   mutable dbg_mode : int;               (* openMSX's debugdevice: port 0x2E *)
   dbg_out : Buffer.t;                   (* what it printed, not yet taken *)
-  (* the VRAM's timing checked (set_vram_check): the M1 cycles counted
-     (an MSX waits a T-state on each), the start of the instruction now
-     run, the last VRAM access, the ones too close *)
-  mutable vcheck : bool;
+  (* the M1 cycles (each opcode fetch, prefixes too): an MSX waits a
+     T-state on each, added to the instruction's (mynos-3rsx.15) *)
   mutable m1 : int;
+  (* the VRAM's timing checked (set_vram_check): the start of the
+     instruction now run, the last VRAM access, the ones too close *)
+  mutable vcheck : bool;
   mutable instr_at : int;
   mutable instr_pc : int;
   mutable last_vram : int;
@@ -195,7 +196,7 @@ let make_bus t =
     | 0xB5 when t.msx2 -> Rtc.write t.rtc v
     | p when t.msx2 && p >= 0xFC -> t.mapper.(p - 0xFC) <- v land (segments - 1); remap t
     | _ -> () in
-  let fetch a = if t.vcheck then t.m1 <- t.m1 + 1; rd a in
+  let fetch a = t.m1 <- t.m1 + 1; rd a in
   Z80.{ fetch; read = rd; write = wr; input; output }
 
 let dummy_bus = Z80.{ fetch = (fun _ -> 0xFF); read = (fun _ -> 0xFF); write = (fun _ _ -> ());
@@ -322,11 +323,19 @@ let end_frame t =
 let one t =
   let z = t.z in
   if t.vcheck then begin
-    t.instr_at <- t.frame * frame_t + t.ft + t.m1;
+    t.instr_at <- t.frame * frame_t + t.ft;
     t.instr_pc <- Z80.get z Z80.PC
   end;
+  (* an interrupt's acknowledge is an M1 cycle too: its wait state *)
   let n = if Vdp.irq t.vdp then Z80.interrupt z 0xFF else 0 in
-  t.ft <- t.ft + (if n > 0 then n else Z80.step z);
+  let c = if n > 0 then n + 1 else begin
+      (* the fetches counted after the step (OCaml evaluates a sum's
+         right operand first) *)
+      let m = t.m1 in
+      let c = Z80.step z in
+      c + t.m1 - m
+    end in
+  t.ft <- t.ft + c;
   if t.ft >= t.line_at then lines t
 
 let run_fast t =

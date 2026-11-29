@@ -1,0 +1,34 @@
+# scroll.zt: Scroller cells (LIBRARY L5), vertical, MSX1 and Spectrum: a map of
+# 48 rows seen through 23, up the map a row each time the name table
+# behind is complete (92 bytes a frame); the HUD row on top copied across
+# at each swap; the flags of the view the next frame shows.
+# frames: 600
+# expect screen: SCROLL
+# expect log: start 25 flags 1 tile 129
+# expect log: end 0 steps 25 progress 25
+
+game "Scroll" for msx1, zx48, zx128
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "scroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, rows 23, top 1, chunk 92)
+
+var steps: u16 = 0
+
+main:
+    screen tiles
+    text 0, 0, "SCROLL"
+    view.start
+    log "start {} flags {} tile {}", view.remaining(), view.flags_at(4, 100), view.tile_at(4, 100)
+    loop:
+        wait frame
+        if view.step(-1) == 2:
+            steps += 1
+        if steps < 1000 and view.at_end():
+            log "end {} steps {} progress {}", view.remaining(), steps, view.progress()
+            steps = 1000

@@ -27,6 +27,11 @@ type routine = {
 
 let runtime_dir = ref ""
 
+(* the 128K's second screen for a world's room change: off when the code
+   would pass 0xC000, where bank 7 is (zt builds again without it) *)
+let shadow_ok = ref true
+let shadow_full = "zx128: the code must end below 0xC000"
+
 (* the machine built: msx1, zx48, zx128 *)
 let target = ref "msx1"
 let zx () = String.length !target >= 2 && String.sub !target 0 2 = "zx"
@@ -93,12 +98,13 @@ let library machine features =
      Zeta's, and its own (zx.asm), whose routines replace Zeta's; the 128K
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
-  let ay = [ "music.asm"; "sfx.asm" ] in
+  let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm" ] in
   let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm" ] @ (if !target = "zx128" then ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
-    match String.trim ln with
+    let code = match String.index_opt ln ';' with Some k -> String.sub ln 0 k | None -> ln in
+    match String.trim code with
     | "out (PSG_ADDR),a" -> Some "    call zx_ay_sel"
     | "out (PSG_WR),a" -> Some "    call zx_ay_wr"
     | "in a,(PSG_RD)" -> Some "    call zx_ay_rd"
@@ -214,6 +220,7 @@ let rec light e =
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
 let has_input = ref false
+let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
 
 (* in the interrupt's world no di/ei is put around the VRAM *)
 let in_irq = ref false
@@ -302,24 +309,32 @@ and rt_call r args =
      routine, so the method keeps its registers *)
   let keep = List.sort_uniq Stdlib.compare ((if !self_in_c <> None then [ "bc" ] else []) @ !protect) in
   List.iter (fun x -> emit "push %s" x) keep;
-  let trivial (_, a) = match a.k with K _ | V _ -> true | _ -> false in
+  (* a variable into DE or BC goes through HL: done first, with the hard ones *)
+  let trivial (r, a) = match a.k with K _ -> true | V _ -> r <> "de" && r <> "bc" | _ -> false in
   let hard, easy = List.partition (fun x -> not (trivial x)) args in
+  (* a 16-bit input in HL, DE or BC; the others 8-bit *)
+  let wide r = r = "hl" || r = "de" || r = "bc" in
+  let from_hl r = if r <> "hl" then (emit "ld %c,h" r.[0]; emit "ld %c,l" r.[1]) in
   let to_reg (reg, a) =
-    if reg = "hl" then gen16 a
+    if wide reg then (gen16 a; from_hl reg)
     else (gen8 a; if reg <> "a" then emit "ld %s,a" reg) in
   (match hard with
    | [ x ] -> to_reg x
    | _ ->
      (* "a" pushed first, popped last *)
      let hard = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (r1 <> "a") (r2 <> "a")) hard in
-     List.iter (fun (reg, a) -> if reg = "hl" then (gen16 a; emit "push hl") else (gen8 a; emit "push af")) hard;
+     List.iter (fun (reg, a) -> if wide reg then (gen16 a; emit "push hl") else (gen8 a; emit "push af")) hard;
      List.iter (fun (reg, _) ->
-         if reg = "hl" then emit "pop hl" else (emit "pop af"; if reg <> "a" then emit "ld %s,a" reg)) (List.rev hard));
-  (* easy: the others first, A's last; they must not clobber the hard ones *)
+         if wide reg then emit "pop %s" reg else (emit "pop af"; if reg <> "a" then emit "ld %s,a" reg)) (List.rev hard));
+  (* easy: DE's and BC's first (through HL), then the others, A's last;
+     they must not clobber the hard ones *)
   let hard_a = List.mem_assoc "a" hard in
-  let easy = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (r1 = "a") (r2 = "a")) easy in
+  let rank r = if r = "de" || r = "bc" then 0 else if r = "a" then 2 else 1 in
+  let easy = List.sort (fun (r1, _) (r2, _) -> Stdlib.compare (rank r1) (rank r2)) easy in
   List.iter (fun (reg, a) ->
       match reg, a.k with
+      | ("de" | "bc"), K n -> emit "ld %s,%d" reg (n land 0xFFFF)
+      | ("de" | "bc"), _ -> gen16 a; from_hl reg
       | "hl", _ -> gen16 a
       | "a", _ -> gen8 a
       | _, K n -> emit "ld %s,%d" reg (n land 0xFF)
@@ -391,6 +406,7 @@ and bin8 op t a b =
   let alu name =
     match b.k with
     | K n -> gen8 a; emit "%s %d" name (n land 0xFF)
+    | V s when List.mem_assoc s.label !in_reg -> gen8 a; emit "%s %s" name (List.assoc s.label !in_reg)
     | V s -> gen8 a; emit "ld hl,%s" s.label; emit "%s (hl)" name
     | _ -> both (); emit "%s b" name in
   match op with
@@ -488,6 +504,7 @@ and compare a b =
     let flip = signed t in
     (match b.k with
      | K n -> gen8 a; if flip then emit "xor 0x80"; emit "cp %d" ((if flip then n lxor 0x80 else n) land 0xFF)
+     | V s when not flip && List.mem_assoc s.label !in_reg -> gen8 a; emit "cp %s" (List.assoc s.label !in_reg)
      | V s when not flip -> gen8 a; emit "ld hl,%s" s.label; emit "cp (hl)"
      | _ when simple a ->
        gen8 b; if flip then emit "xor 0x80"; emit "ld b,a"; gen8 a; if flip then emit "xor 0x80"; emit "cp b"
@@ -732,8 +749,11 @@ and stmt = function
     label top;
     loops := (top, out) :: !loops; stmts body; loops := List.tl !loops;
     jp_ "" top; label out
-  | SFor (s, lo, hi, step, incl, body) when not (wide s.sty) && not (List.mem_assoc s.label !in_reg) ->
-    (* the counter in a register the body never writes: B, then E, then D *)
+  | SFor (s, lo, hi, step, incl, body)
+    when not (wide s.sty) && not (List.mem_assoc s.label !in_reg) && (match hi.k with K _ -> true | _ -> false) ->
+    (* the counter in a register the body never writes: B, then E, then D;
+       only with a constant end (computing another end at each turn would
+       take any register: the counter's too) *)
     let taken r = (r = "c" && !self_in_c <> None) || List.exists (fun (_, x) -> x = r) !in_reg in
     let rec try_regs = function
       | [] -> for_loop false s lo hi step incl body
@@ -815,7 +835,8 @@ and command = function
     use "rt_screen"; di (); emit "call rt_screen"; ei ()
   | Screen m ->
     use "rt_screen";
-    emit "ld a,%d" (if m = "tiles" then 2 else 1);
+    (* the MSX2: screen 4, screen 2 with sprite mode 2 (SPEC B1) *)
+    emit "ld a,%d" (if m = "tiles" then (if !target = "msx2" then 4 else 2) else 1);
     emit "call rt_screen";
     if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ());
     if !has_sprites then begin
@@ -879,10 +900,14 @@ and command = function
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
     emit "halt";
-    if !has_input then (use "zt_input_poll"; di (); emit "call zt_input_poll"; ei ())
+    if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
-    use "rt_dl_swap"; use "rt_dl_mux";
-    di (); emit "call rt_dl_swap"; emit "call rt_dl_mux"; ei ()
+    (* rotated (multiplexed) on the TMS9918; on the MSX2 in sprite mode 2
+       in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
+       line, and a rotation would rewrite the colour slots every frame *)
+    let flush = if !target = "msx2" then "rt_dl_auto" else "rt_dl_mux" in
+    use "rt_dl_swap"; use flush;
+    di (); emit "call rt_dl_swap"; emit "call %s" flush; ei ()
   | Draw (x, y, pat, col) ->
     (* an entry of the display list (msxdsl's): y - 1 (208, the list's end,
        becomes 209), x, pattern, colour; dropped when 32 are there *)
@@ -998,7 +1023,7 @@ let string_db s =
 
 let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
-  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input;
+  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
     let seen = Hashtbl.create 32 in
@@ -1057,16 +1082,25 @@ let build (g : game) =
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   List.iter (fun (p : proc) -> proc_text ~irq:(Hashtbl.mem irq_world p.pname) p) reachable;
   let hook = g.uses_ticks || g.vblank <> None in
+  (* the controls of a controls: block: the routine that reads them *)
+  if !custom_input then begin
+    let text, joy = Controls.asm ~zx:(zx ()) in
+    if joy then use "rt_joy_port";
+    Buffer.add_string buf text
+  end;
   let code = Buffer.contents buf in
   Buffer.clear buf;
   (* the runtime *)
   (* the 128K with a world: its rooms drawn on the screen not shown (bank 7
      always at 0xC000), then shown (LIBRARY D12) *)
-  let shadow = !target = "zx128" && g.extra_rom <> "" in
+  (* a world (its rooms) or a scroller (LIBRARY L5): the scroller redraws
+     its view on the screen shown, without the second screen *)
+  let world = List.mem_assoc "ZW_TAKEN" g.equates and scroll = List.mem_assoc "ZS_ROWS" g.equates in
+  let shadow = !target = "zx128" && world && !shadow_ok in
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
-         @ (if shadow then [ "SHADOW" ] else []))
-    else library "MSX1" [] in
+         @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else []))
+    else library (String.uppercase_ascii !target) [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1082,6 +1116,7 @@ let build (g : game) =
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
   if hook then add_zero "sys_frame" 2;
+  if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
       if not (Hashtbl.mem rt_ram n) then begin
@@ -1136,7 +1171,7 @@ let build (g : game) =
   (* the assembly *)
   let out = Buffer.create 65536 in
   let pr fmt = Printf.bprintf out fmt in
-  pr "; %s: Zeta, for %s\n" g.title (if zx () then "the ZX Spectrum" else "MSX1");
+  pr "; %s: Zeta, for %s\n" g.title (if zx () then "the ZX Spectrum" else String.uppercase_ascii !target);
   Buffer.add_string out (read (Filename.concat (find_runtime ()) (if zx () then "zx.inc" else "bios.inc")));
   pr "\n";
   Buffer.add_buffer out equs;
@@ -1179,6 +1214,12 @@ let build (g : game) =
   Buffer.add_string out code;
   pr "; ---- strings\n";
   List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
+  (* the MSX2's sprite mode 2: the sheets' colour blocks (a colour id of
+     16 up); Zeta's sprites have one colour (ids 0..15): none yet *)
+  if !target = "msx2" then begin
+    pr "spr2_blocks:\n";
+    List.iter (fun b -> pr "    db %s\n" (String.concat "," (List.map string_of_int b))) g.spr2
+  end;
   if g.sprite_bytes <> [] then begin
     pr "; ---- the sprites' patterns\nspr_patterns:\n";
     let rec rows = function
@@ -1268,7 +1309,7 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"zx128: the code must end below 0xC000 (bank 7, the second screen, is there)\"\n"
+  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
   else if zx () then pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n"
   else
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
@@ -1317,8 +1358,10 @@ let build (g : game) =
   let sym n = Option.value (List.assoc_opt n o.Zasm.symbols) ~default:0 in
   let report = Buffer.create 1024 in
   if zx () then
-    Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0xFDFD), RAM %d bytes from 0x5C00\n"
-      g.title !target (romend - 0x8000) (ram_end - 0x5C00)
+    (Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0x%04X), RAM %d bytes from 0x5C00\n"
+      g.title !target (romend - 0x8000) (if shadow then 0xC000 else 0xFDFD) (ram_end - 0x5C00);
+     if !target = "zx128" && world && not shadow then
+       Printf.bprintf report "  the code passes 0xC000: the rooms change as on the 48K, without the second screen\n")
   else
   Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"
     g.title (romend - 0x4000) g.rom_size (ram_end - 0xC000) 0xC000;

@@ -1,0 +1,19 @@
+# pal2.zt: the MSX2's palette from Zeta (vdp.palette_color, LIBRARY L24a):
+# entry 4 (dark blue) made bright red: what shows that entry turns red
+# (here the background: `color dark_blue on black` gave the background
+# entry 4 and white text, to be looked at).
+# frames: 300
+# expect screen: PALETTE
+# expect log: set
+
+game "Pal2" for msx2
+
+main:
+    screen tiles
+    color dark_blue on black
+    text 2, 2, "PALETTE"
+    wait frame
+    vdp.palette_color(4, 7, 0, 0)
+    log "set"
+    loop:
+        wait frame

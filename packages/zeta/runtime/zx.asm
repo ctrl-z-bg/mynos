@@ -1128,9 +1128,16 @@ zw_rows:
     pop de
     exx
 ;@else
+;@if SCROLL
+    push de                 ; a scroller's view: its attributes on the screen
+    exx
+    pop de
+    exx
+;@else
     exx
     ld de,ZX_AT
     exx
+;@endif
 ;@endif
 .cell:
     ld a,(bc)               ; the tile
@@ -1689,3 +1696,250 @@ zx_ay_rd:
     pop hl
     pop bc
     ret
+
+; ---------------------------------------------------------------- ula.*
+; LIBRARY L24c: the Spectrum's hardware from the game's code
+
+;@@ zx_ula_border
+;@ram rv_border 1
+; A = a colour of the Spectrum's (0-7): the border (kept for the beeper)
+zx_ula_border:
+    and 7
+    ld (rv_border),a
+    out (0xFE),a
+    ret
+
+;@@ zx_ula_aaddr
+; D = column (0-31), E = row (0-23): HL = the cell's attribute
+zx_ula_aaddr:
+    ld l,e
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    or d
+    ld l,a
+    ld a,h
+    or 0x58                 ;@scr 1
+    ld h,a
+    ret
+
+;@@ zx_ula_attr
+;@deps zx_ula_aaddr
+; D = column, E = row, A = an attribute: written
+zx_ula_attr:
+    ld c,a
+    call zx_ula_aaddr
+    ld (hl),c
+    ret
+
+;@@ zx_ula_attr_at
+;@deps zx_ula_aaddr
+; D = column, E = row: A = its attribute
+zx_ula_attr_at:
+    call zx_ula_aaddr
+    ld a,(hl)
+    ret
+
+;@@ zx_ula_addr
+; A = column (0-31), E = pixel line (0-191): HL = the bitmap's byte
+zx_ula_addr:
+    ld d,a
+    ld a,e
+    and 7
+    ld h,a
+    ld a,e
+    rra
+    rra
+    rra
+    and 0x18
+    or h
+    or 0x40                 ;@scr 1
+    ld h,a
+    ld a,e
+    rla
+    rla
+    and 0xE0
+    or d
+    ld l,a
+    ret
+
+;@@ zx_ula_beep
+;@ram rv_border 1
+; HL = half periods, DE = each one's delay, in iterations of 26 T: the
+; beeper, blocking (the border kept)
+zx_ula_beep:
+    ld a,(rv_border)
+    ld c,a
+.half:
+    ld a,c
+    xor 0x10
+    ld c,a
+    out (0xFE),a
+    push de
+.wait:
+    dec de
+    ld a,d
+    or e
+    jr nz,.wait
+    pop de
+    dec hl
+    ld a,h
+    or l
+    jr nz,.half
+    ld a,(rv_border)
+    out (0xFE),a
+    ret
+
+;@@ zx_ula_keys
+; A = a half-row's port high byte (0xFE: CAPS SHIFT..V, ..., 0x7F:
+; SPACE..B): A = its five keys (bits 0-4, 0 = held)
+zx_ula_keys:
+    in a,(0xFE)
+    ret
+
+;@@ zx_ula_kempston
+; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)
+zx_ula_kempston:
+    in a,(0x1F)
+    ret
+
+; ---------------------------------------------------------------- Scroller cells
+; LIBRARY L5 on the Spectrum: one screen. The steps count the bytes of
+; the MSX's table behind (ZS_CHUNK a frame, the same frames on every
+; machine); at the swap the new view goes into zw_room and zw_rows
+; redraws its cells that changed, bitmap and attributes, on the screen
+; shown (~315 T a cell changed, ~70 one not)
+
+;@@ zs_vars
+;@ram zs_top 2
+;@ram zs_atop 2
+;@ram zs_from 2
+;@ram zs_state 1
+;@ram zs_dir 1
+;@ram zs_done 2
+zs_vars:
+
+;@@ zs_draw
+;@deps zs_vars zw_rows
+; the view from map row zs_top: into zw_room, its changed cells drawn
+zs_draw:
+    ld hl,(zs_top)
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zs_map
+    add hl,de
+    ld de,zw_room
+    ld bc,ZW_SIZE
+    ldir
+    jp zw_rows
+
+;@@ zs_show
+;@deps zs_draw
+; HL = a row of the map: the view from it, drawn
+zs_show:
+    ld (zs_top),hl
+    ld (zs_atop),hl
+    ld (zs_from),hl
+    xor a
+    ld (zs_state),a
+    jp zs_draw
+
+;@@ zs_start
+;@deps zs_show zw_tiles
+; the tiles in the glyph pages, the view at the map's bottom
+zs_start:
+    call zw_tiles
+    ld hl,ZS_LAST
+    jp zs_show
+
+;@@ zs_step
+;@deps zs_vars zs_draw
+; A = the direction (-1 up the map, +1 down, 0 none): A = 2 the view
+; moved a row (redrawn now), 1 the step complete (the MSX's table behind
+; full), 0 otherwise
+zs_step:
+    ld c,a
+    ld b,0
+    ld a,(zs_state)
+    cp 2
+    jr nz,.moving
+    push bc
+    ld a,(zs_dir)
+    ld e,a
+    rla
+    sbc a,a
+    ld d,a
+    ld hl,(zs_top)
+    add hl,de
+    ld (zs_top),hl
+    xor a
+    ld (zs_state),a
+    call zs_draw
+    pop bc
+    ld b,2
+.moving:
+    ld a,c
+    or a
+    jr z,.ret
+    bit 7,a
+    jr z,.down
+    ld hl,(zs_top)
+    ld a,h
+    or l
+    jr z,.stop
+    jr .go
+.down:
+    ld hl,(zs_top)
+    ld de,ZS_LAST
+    or a
+    sbc hl,de
+    jr nc,.stop
+.go:
+    ld a,(zs_state)
+    or a
+    jr z,.begin
+    ld a,(zs_dir)
+    cp c
+    jr z,.fill
+.begin:
+    ld a,c
+    ld (zs_dir),a
+    ld hl,0
+    ld (zs_done),hl
+    ld a,1
+    ld (zs_state),a
+.fill:
+    ld hl,(zs_done)
+    ld de,ZS_CHUNK
+    add hl,de
+    ld (zs_done),hl
+    ld de,ZS_VIEW
+    or a
+    sbc hl,de
+    jr c,.ret
+    ld a,2
+    ld (zs_state),a
+    ld a,(zs_dir)
+    ld e,a
+    rla
+    sbc a,a
+    ld d,a
+    ld hl,(zs_top)
+    add hl,de
+    ld (zs_atop),hl
+    ld b,1
+    jr .ret
+.stop:
+    xor a
+    ld (zs_state),a
+.ret:
+    ld a,b
+    ret
+

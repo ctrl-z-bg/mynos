@@ -2683,3 +2683,130 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
   folder at a time, stopped at /disk and kept its settings nowhere
   (mynos-n34g.3). `tests/stdio` checks it.
+- **2026-11-29** — Studio's agent tried in MyNOS with a language model
+  (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
+  --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
+  emulators write their "no window" line to a file of their own, not
+  into its output. mynos-3rsx.5 (phase 4, the tools) closed.
+- **2026-11-29** — msx 2.4: the MSX's M1 wait state counted (a T-state
+  more for each opcode fetch, prefixes and an interrupt's acknowledge
+  too; mynos-3rsx.15): the machine runs at a real MSX's speed, frame
+  costs read as openMSX's (balls 16.3 → 18.5 kT, pool 16.9 → 19.3);
+  tests/msx and tests/zeta pass unchanged (the screens, the VRAM check).
+- **2026-11-29** — Zeta: a game of several files (SPEC A1): the game
+  line's file, the other `.zt` of its folder without a game line, `use
+  "DIR"`'s; names global, a name twice an error naming both places
+  (`p.zt:3: A is already defined (m.zt:2)`); errors in the right file (a
+  line's number carries its file). tests/zeta/games/two (three files,
+  msx1 and zx48); tests/zeta/run.sh also runs games/*/*.zt. Studio builds,
+  runs and tests a game from any of its files, an error opens its file.
+- **2026-11-29** — Zeta: `ula.*` on the Spectrum (LIBRARY L24c):
+  border, attr, attr_at, addr, beep, keys, kempston, SCREEN, ATTRS;
+  runtime routines in zx.asm; elsewhere an error. tests/zeta/games/ula.zt
+  (zx48, zx128). Not built: shadow, draw_to, bank (the compiler's own on
+  the 128K), cell; vdp, ay, bios.
+- **2026-11-29** — Zeta on zx128: a world game whose code passes 0xC000
+  (bank 7, the second screen, is there) is no longer an error: zt builds
+  it again without the second screen, its rooms change as on the 48K,
+  the code may go to 0xFDFD (`--report` says so).
+  tests/zeta/games/big128.zt: The Rooms with 12 KB of tables, code to
+  0xE96E, played.
+- **2026-11-29** — Zeta: Scroller cells, vertical, on the MSX1 (LIBRARY
+  L5): `map M = txt "f.txt" tiles T:` (a legend of tiles and flags),
+  `object view = Scroller cells(M, rows, top, bottom, chunk)`, its
+  members (start, show, step, tile_at, row_tile, flags_at, span_v,
+  span_h, progress, remaining, at_end, top, atop); msxdsl's Scroller in
+  zeta.asm (zs_*): two name tables, the one behind filled `chunk` bytes
+  a frame, NAMBAS following the one shown, the HUD rows copied at each
+  swap. tests/zeta/games/scroll.zt: 48 rows through 23, 25 steps, the
+  HUD kept, the flags; the VRAM check passes. Not yet: axis x, auto,
+  follow.
+- **2026-11-29** — Scroller cells on the Spectrum (zx48, zx128): the
+  steps count the MSX's bytes (the same frames everywhere); at the swap
+  the view goes into zw_room and the world's zw_rows redraws its changed
+  cells on the screen shown, attributes included (feature SCROLL); the
+  128K without its second screen for now. scroll.zt on msx1, zx48,
+  zx128: the same picture; zx48 15.1 kT a frame, the swap frame two.
+- **2026-11-29** — Zeta builds for the MSX2 (mynos-3rsx.6, first step):
+  `--target msx2`, screen 4 (screen 2 with sprite mode 2) through
+  msxdsl's MSX2 runtime (rt_screen, rt_dl_out2), one-colour sprites as
+  colour ids 0..15 (spr2_blocks empty); zt run/test drive `msx2`.
+  The Rooms on msx1, msx2, zx48 and zx128 from one source, the same
+  picture (mynos-3rsx.7's goal); balls on msx2 19.9 kT a frame.
+  tests/zeta: MODEL=msx2 (C-BIOS MSX2), the sprites counted at ATRBAS.
+  Not yet on msx2: Scroller cells (screen 4's sprite tables are where its
+  second name table goes), multi-colour sprites.
+- **2026-11-29** — Castle of Shadows on the MSX2 too: its six scenarios
+  pass (layers 2: two one-colour sprites, as on the MSX1). A scenario's
+  frames are the MSX1's: on the MSX2 (its C-BIOS starts a cartridge 81
+  frames later) tests/zeta's run_rom and zt test (zt_emu) shift them by
+  the difference between the frames at which each game counts its first
+  (sys_frame); zt test counts the sprites at ATRBAS (screen 4: 0x1E00,
+  terminator 216). The door scenario ends at 1160 frames, not 1150:
+  there the MSX2, a frame behind from the ladder's key on (most likely
+  its BIOS's keyboard scan; not verified), took the second coin a frame
+  later.
+  Tried in MyNOS (KVM, local packages, msx 2.4 and zeta 0.3): zt test
+  castle.zt (six scenarios on msx1 and msx2), rooms.zt (msx1, msx2, zx48,
+  zx128) and balls.zt (msx2): all ok.
+- **2026-11-29** — Zeta's sprites on the MSX2 in sprite mode 2 (a colour
+  a line, msxdsl's _spr2_lines and _spr2_id): a PNG sheet's planes by
+  each line's most frequent colour (`layers 2`: the line's other pixels
+  in the second plane, a CC sprite, OR-mixed); a plane's colour id is
+  its colour, or a 16-byte block of spr2_blocks (16 up, each once).
+  Castle on msx2: 3 blocks, its six scenarios pass.
+- **2026-11-29** — Zeta: `vdp.*` on the MSX (LIBRARY L24a): reg, write,
+  read, fill, copy, blit, show, hide, palette_color (MSX2), the tables'
+  addresses; msxdsl's routines wrapped in DI/EI. The generator passes a
+  runtime routine 16-bit inputs in DE and BC too. tests/zeta/games/vdp.zt
+  (msx1, msx2), pal2.zt (msx2: entry 4 red). Seen there, to check:
+  `color dark_blue on black` on the MSX2 gave a background of entry 4
+  and white text.
+- **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
+  files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
+  unsaved change saved before the build; its error in two.zt, not open,
+  opened it underlined. Found and fixed there: the machine was a tab's
+  (two.zt opened showing msx1), now the game's; the status line named
+  the file shown, now the game. The window's questions about a game's
+  file and machines are kept until a save or a build.
+- **2026-11-29** — Zeta: the `controls:` block (SPEC B4) on the MSX1,
+  MSX2 and ZX: `stick` and `button` lines from `cursors`, `joy N [a|b]`,
+  `keys "UDLR"`, `key K`, `on M`; each stick's `.x`, `.y`, each button's
+  `held`/`pressed`/`released`. The compiler writes the game's reading
+  routine (src/controls.ml); without the block nothing changes. The first
+  piece of Robotron's twin-stick controls (mynos-3rsx.6):
+  tests/zeta/games/controls.zt. tests/zeta/run.sh: `ONLY=NAME` runs one
+  game.
+- **2026-11-29** — Zeta: the `twinstick` controller (LIBRARY L15) with
+  `fire S every N dirs 8 [speed v] [from …] [sound S]`, `move stick`,
+  `aim stick`, `lock button` (Robotron's SPACE: it fires the way the
+  hero faces and keeps that way); `arena (x0, y0)..(x1, y1)` and
+  `arena.x0…`; `moves straight` and `bounds kill` for the shots. On all
+  machines, without a world: tests/zeta/games/twin.zt (msx1, msx2,
+  zx48; a frame with four shots 18.2 kT on the MSX1, 26.6 on the zx48),
+  now among the package's examples with controls.zt. Found while doing
+  it: the SPEC's 50 Hz rescaling (C13) is not built, though GUIDE.md
+  said so (corrected; mynos-85sq).
+- **2026-11-29** — Zeta: MSX Robotron (msxrobotron, written with msxdsl)
+  in Zeta, tests/zeta/games/robotron.zt for the MSX2 with its assets in
+  robotron/: title, waves, hero, grunts, hulks, enforcers and sparks,
+  electrodes, the family, game over. Its title and HUD match the
+  original ROM to the letter; with the same keys the hero walks and
+  shoots as there (the robots elsewhere: the seed is a frame). A frame
+  of wave 1 costs 45.9 kT mean, msxdsl's 32.9 (both under the 59.7 kT
+  frame). New in the compiler for it: `song = mml "f.mml"`, `sfx = afb`
+  (msxdsl's ayFX player, also on the zx128), records and `csv` tables,
+  tile sheets with `at`, `dedupe`, `T.map`, `T.load()`, `object =
+  Aim(…)`, `seed(n)`, `body (…)` with `hitbox (…)`; tests assets.zt,
+  tilesaim.zt, and the MML files and the .afb against msxdsl's bytes.
+  Two code generator bugs fixed (a loop counter kept in a register):
+  `fill` drew one row; a `for` up to a variable ran wrong.
+  The MSX2 now flushes the sprites without rotating them (msxdsl's
+  choice in sprite mode 2), and a `hits` test computes the box once
+  (one subtraction and comparison an axis a slot): Robotron's frame
+  45.9 → 40.9 kT (pool.zt 19.3 → 16.5). robotron.zt builds for the MSX1 too (one colour a
+  sprite, no glow: `when msx2:`).
+- **2026-11-29** — Zeta's package (examples robotron.zt, twin.zt,
+  controls.zt) tried in MyNOS (QEMU, x86-64): `zt test` of Robotron, six
+  scenarios ok on the msx2 and msx1; twin.zt and controls.zt ok on the
+  msx1, msx2 and zx48.

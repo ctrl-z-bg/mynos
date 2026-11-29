@@ -1,0 +1,80 @@
+# twin.zt: Robotron's controls (LIBRARY L15): a twinstick hero in an arena,
+# moving with the cursors, shooting with W S A D in 8 directions; SPACE
+# (the lock) fires the way it faces and keeps that way while it strafes.
+# The shots move straight and die out of the arena (L22, L23).
+# frames: 900
+# input: 300:RIGHT 380: 400:LEFT 560: 580:W+D 610: 660:SPACE 680: 700:SPACE+UP 790: 800:DOWN 804: 820:SPACE 830:
+# expect screen: TWIN
+# expect log: stop 232 100
+# expect log: stop 8 100
+# expect log: aim 7
+# expect log: shots 4
+# expect log: shots 0
+# expect log: aim 4
+# expect log: stop 8 16
+# expect log: aim 2
+# scenario: cost
+# frames: 400
+# input: 300:RIGHT+W
+# cost: 60
+# expect log: shots 4
+
+game "Twin" for msx1, msx2, zx48
+
+controls:
+    stick move = cursors, joy 1
+    stick aim = keys "WSAD", joy 2 on msx
+
+arena (8, 16)..(248, 184)
+
+sprite hero_s color white:
+    .....XXXXXX.....
+    .....XXXXXX.....
+    ......XXXX......
+    ...XXXXXXXXXX...
+    ..XX..XXXX..XX..
+    ..XX..XXXX..XX..
+    ......XXXX......
+    .....XX..XX.....
+    .....XX..XX.....
+    ....XXX..XXX....
+
+sprite shot_s color light_yellow:
+    XXXX
+    XXXX
+    XXXX
+    XXXX
+
+var last_aim: u8 = 0
+var last_shots: u8 = 0
+var moving: bool = false
+
+actor Shot max 4 sprite shot_s hitbox (0, 0, 4, 4):
+    bounds kill
+
+actor Hero twinstick speed 1.5 sprite hero_s:
+    fire Shot every 6 dirs 8 speed 4 from (6, 6)
+    update:
+        control()
+        if dx != 0 or dy != 0: moving = true
+        elif moving:
+            moving = false
+            log "stop {} {}", int(x), int(y)
+        if aim_dir != last_aim:
+            last_aim = aim_dir
+            log "aim {}", aim_dir
+
+main:
+    screen tiles
+    text 14, 1, "TWIN"
+    spawn Hero(x = 120, y = 100)
+    loop:
+        wait frame
+        flush sprites
+        update all Hero
+        update all Shot
+        let n: u8 = 0
+        for s in Shot: n += 1
+        if n != last_shots:
+            last_shots = n
+            log "shots {}", n

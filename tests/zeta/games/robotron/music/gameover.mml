@@ -1,0 +1,5 @@
+; MSX Robotron, game over: a short falling phrase, played once.
+loop: no
+
+A: T100 V12 O4 L4 EDC O3B A2 R2
+B: V10 O2 L2 A E A1
