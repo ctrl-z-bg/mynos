@@ -10,9 +10,15 @@ Environment: DISK (the disk image), MEM (MB), KVM (set: -accel kvm),
 VIRTIO (passed on to run-qemu.sh)."""
 import os, socket, subprocess, sys, time
 
-cmd, tree, out = sys.argv[1], sys.argv[2], sys.argv[3]
+import hashlib
+cmd, tree, out = sys.argv[1], os.path.abspath(sys.argv[2]), os.path.abspath(sys.argv[3])
 os.makedirs(out, exist_ok=True)
-log, mon_path, pos_file = (os.path.join(out, n) for n in ("log", "mon", "pos"))
+log, pos_file = (os.path.join(out, n) for n in ("log", "pos"))
+# the monitor's socket: a short path from the tree (a socket's path is at
+# most 107 bytes), one for each output directory
+os.chdir(tree)
+os.makedirs("tmp-bench", exist_ok=True)
+mon_path = "tmp-bench/mon-" + hashlib.sha1(out.encode()).hexdigest()[:10]
 
 def mon(c):
     s = socket.socket(socket.AF_UNIX); s.connect(mon_path)
@@ -54,6 +60,8 @@ if cmd == "boot":
     for _ in range(90):
         time.sleep(1)
         if os.path.exists(log) and b"mynos:/" in open(log, "rb").read(): break
+    else:
+        sys.exit("drive.py: MyNOS did not boot (QEMU: %s)" % ("running" if q.poll() is None else "exited %s" % q.returncode))
     keys("gui\\n"); time.sleep(12)
     to(20, 10); mon("mouse_button 1"); mon("mouse_button 0"); time.sleep(1)   # the menu
     to(40, 39); mon("mouse_button 1"); mon("mouse_button 0"); time.sleep(4)   # its Terminal

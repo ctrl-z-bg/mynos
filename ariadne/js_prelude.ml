@@ -18,7 +18,17 @@ let source = {js|
     "NetworkError", "AbortError", "URLMismatchError", "QuotaExceededError", "TimeoutError", "InvalidNodeTypeError",
     "DataCloneError", "EncodingError", "NotReadableError", "UnknownError", "ConstraintError", "DataError",
     "TransactionInactiveError", "ReadOnlyError", "VersionError", "OperationError", "NotAllowedError", "OptOutError"]);
+  // the operations that change the tree: after them, mutation observers'
+  // records (a microtask: the Standard's "notify mutation observers")
+  const mutating = new Set(["insert", "replaceChild", "removeChild", "remove", "replaceAll", "setHtml", "insertHtml",
+    "setText", "setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "adopt", "setTitle"]);
+  let observing = false, notifyQueued = false;   // MutationObserver's (below)
+  // the tree's clock: one more at each change a script makes (a same-origin
+  // frame's realm shares its parent's): live collections' caches are kept
+  // against it
+  let clock = { n: 0 };
   const D = (op, ...a) => {
+    if (mutating.has(op)) { clock.n++; if (observing) queueNotify(); }
     try { return raw(op, g.__sid, ...a); }
     catch (e) {
       const m = e && typeof e.message === "string" ? e.message : "";
@@ -62,22 +72,95 @@ let source = {js|
     objects.set(r[0], obj);
     return obj;
   }
-  // NodeList and HTMLCollection (the DOM Standard's): arrays underneath
-  // (forEach, spread, index), their prototypes the interfaces'
-  class NodeList extends Array {
-    item(i) { return this[i] || null; }
+  // NodeList and HTMLCollection (the DOM Standard's): not arrays; static
+  // (querySelectorAll's) or live (childNodes, children, getElementsBy*:
+  // their items asked again once the tree changed); indexes, and an
+  // HTMLCollection's names, as properties (a proxy)
+  class NodeList {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get length() { return this.__items().length; }
+    item(i) { const a = this.__items(); i = i >>> 0; return i < a.length ? a[i] : null; }
+    forEach(f, thisArg) { const a = this.__items(); for (let i = 0; i < a.length; i++) f.call(thisArg, a[i], i, this); }
+    keys() { return this.__items().keys(); }
+    values() { return this.__items().values(); }
+    entries() { return this.__items().entries(); }
+    [Symbol.iterator]() { return this.__items().values(); }
   }
-  class HTMLCollection extends Array {
-    item(i) { return this[i] || null; }
-    namedItem(name) { return this.find(e => e.id === name || (e.getAttribute && e.getAttribute("name") === name)) || null; }
+  class HTMLCollection {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get length() { return this.__items().length; }
+    item(i) { const a = this.__items(); i = i >>> 0; return i < a.length ? a[i] : null; }
+    namedItem(name) {
+      name = String(name);
+      if (name === "") return null;
+      return this.__items().find(e => e.getAttribute("id") === name || (e.namespaceURI === XHTML_NS && e.getAttribute("name") === name)) || null;
+    }
+    [Symbol.iterator]() { return this.__items().values(); }
   }
-  function list(r, kind) {
+  const XHTML_NS = "http://www.w3.org/1999/xhtml";
+  const isIndexKey = k => typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && +k < 4294967295;
+  const collectionNames = t => {
+    const out = [];
+    for (const e of t.__items()) {
+      const id = e.getAttribute("id"), nm = e.namespaceURI === XHTML_NS ? e.getAttribute("name") : null;
+      if (id && !out.includes(id)) out.push(id);
+      if (nm && !out.includes(nm)) out.push(nm);
+    }
+    return out;
+  };
+  function listHandler(named) {
+    return {
+      get(t, k, r) {
+        if (isIndexKey(k)) { const a = t.__items(); return +k < a.length ? a[+k] : undefined; }
+        if (named && typeof k === "string" && !(k in t)) { const v = t.namedItem(k); if (v) return v; }
+        return Reflect.get(t, k, r);
+      },
+      has(t, k) {
+        if (isIndexKey(k)) return +k < t.__items().length;
+        if (named && typeof k === "string" && !(k in t) && t.namedItem(k)) return true;
+        return k in t;
+      },
+      ownKeys(t) {
+        const keys = t.__items().map((_, i) => String(i));
+        if (named) for (const n of collectionNames(t)) if (!isIndexKey(n)) keys.push(n);
+        return keys.concat(Reflect.ownKeys(t));
+      },
+      getOwnPropertyDescriptor(t, k) {
+        if (isIndexKey(k)) { const a = t.__items(); return +k < a.length ? { value: a[+k], enumerable: true, configurable: true, writable: false } : undefined; }
+        if (named && typeof k === "string" && !Object.prototype.hasOwnProperty.call(t, k)) {
+          const v = t.namedItem(k);
+          if (v) return { value: v, enumerable: false, configurable: true, writable: false };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      set(t, k, v, r) { if (isIndexKey(k)) return false; return Reflect.set(t, k, v, t); },
+      defineProperty(t, k, d) { if (isIndexKey(k)) return false; return Reflect.defineProperty(t, k, d); },
+      deleteProperty(t, k) { if (isIndexKey(k)) return !(+k < t.__items().length); return Reflect.deleteProperty(t, k); },
+    };
+  }
+  const nodeListHandler = listHandler(false), collectionHandler = listHandler(true);
+  // a collection of kind C: its items from get(), asked once (static) or
+  // again after a change of the tree (live)
+  function collection(C, get, live) {
+    internal = true;
+    let t; try { t = new C(); } finally { internal = false; }
+    let cache = null, at = -1;
+    // live: asked again after the tree changed; "always": at each use (a
+    // state that is not the tree's, as options' selectedness)
+    Object.defineProperty(t, "__items", { value: live === "always" ? get
+      : live ? () => { if (cache === null || at !== clock.n) { cache = get(); at = clock.n; } return cache; }
+      : () => cache || (cache = get()) });
+    return new Proxy(t, C === HTMLCollection ? collectionHandler : nodeListHandler);
+  }
+  // the nodes of an operation's answer (handle, type, name triples)
+  function nodesOf(r) {
     const out = [];
     for (let i = 0; i + 2 < r.length; i += 3) out.push(wrap(r[i], r[i + 1], r[i + 2]));
-    Object.setPrototypeOf(out, (kind || NodeList).prototype);
     return out;
   }
+  function list(r, kind) { const a = nodesOf(r); return collection(kind || NodeList, () => a, false); }
   const elementsOf = r => list(r, HTMLCollection);
+  const liveList = (kind, f) => collection(kind, () => nodesOf(f()), true);
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
   function view() { const v = D("viewport").map(Number); return { sx: v[0], sy: v[1], w: v[2], h: v[3], ph: v[4] }; }
@@ -566,7 +649,7 @@ let source = {js|
   // empties into the page); then, once in, run if it is in the page now
   function scriptsOf(n) {
     if (n.nodeType === 1 && n.nodeName === "SCRIPT") return [n];
-    if (n.nodeType === 1 || n.nodeType === 11) return list(D("queryAll", n.__h, "script"));
+    if (n.nodeType === 1 || n.nodeType === 11) return nodesOf(D("queryAll", n.__h, "script"));
     return [];
   }
   function inserted(scripts) {
@@ -580,9 +663,9 @@ let source = {js|
   class Node extends EventTarget {
     constructor(h, type, name) { super(); if (constructed(this)) return; this.__h = h; this.nodeType = type; this.nodeName = name; }
     get parentNode() { return one(D("parent", this.__h)); }
-    get childNodes() { return list(D("children", this.__h)); }
-    get firstChild() { return this.childNodes[0] || null; }
-    get lastChild() { const c = this.childNodes; return c[c.length - 1] || null; }
+    get childNodes() { return this.__cn || (this.__cn = liveList(NodeList, () => D("children", this.__h))); }
+    get firstChild() { return this.childNodes.item(0); }
+    get lastChild() { const c = this.childNodes; return c.item(c.length - 1); }
     get nextSibling() { return one(D("next", this.__h)); }
     get previousSibling() { return one(D("prev", this.__h)); }
   }
@@ -635,61 +718,235 @@ let source = {js|
   }
 
   function camelToKebab(k) { return k.replace(/[A-Z]/g, c => "-" + c.toLowerCase()); }
-  function styleOf(el) {
-    return new Proxy({}, {
-      get(_, k) {
-        if (typeof k !== "string") return undefined;
-        const decls = parseStyle(el.getAttribute("style"));
-        if (k === "cssText") return el.getAttribute("style") || "";
-        if (k === "getPropertyValue") return p => decls[p] || "";
-        if (k === "setProperty") return (p, v) => { decls[p] = str(v); writeStyle(el, decls); };
-        if (k === "removeProperty") return p => { delete decls[p]; writeStyle(el, decls); };
-        return decls[camelToKebab(k)] || "";
-      },
-      set(_, k, v) {
-        if (k === "cssText") { el.setAttribute("style", str(v)); return true; }
-        const decls = parseStyle(el.getAttribute("style"));
-        const p = camelToKebab(String(k));
-        if (v === null || v === "") delete decls[p]; else decls[p] = str(v);
-        writeStyle(el, decls); return true;
+  // CSSStyleDeclaration (CSSOM §6.6): a declaration block, its values the
+  // grammar's (Cssgrammar: an invalid one is not set), serialized; an
+  // element's inline style is its style attribute's (parsed at each use,
+  // written back); a computed style is the cascade's, read-only
+  let cssProps = null;
+  function cssPropertyList() {
+    if (!cssProps) {
+      const r = D("cssProperties");
+      cssProps = new Map();
+      for (let i = 0; i + 1 < r.length; i += 2) cssProps.set(r[i], r[i + 1] ? r[i + 1].split(" ") : []);
+    }
+    return cssProps;
+  }
+  const webkitAliases = new Set(["align-content", "align-items", "align-self", "animation", "animation-delay", "animation-direction",
+    "animation-duration", "animation-fill-mode", "animation-iteration-count", "animation-name", "animation-play-state",
+    "animation-timing-function", "appearance", "backface-visibility", "background-clip", "background-origin", "background-size",
+    "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-radius", "border-top-left-radius",
+    "border-top-right-radius", "box-shadow", "box-sizing", "filter", "flex", "flex-basis", "flex-direction", "flex-flow",
+    "flex-grow", "flex-shrink", "flex-wrap", "justify-content", "mask", "mask-clip", "mask-composite", "mask-image",
+    "mask-origin", "mask-position", "mask-repeat", "mask-size", "order", "perspective", "perspective-origin", "text-size-adjust",
+    "transform", "transform-origin", "transform-style", "transition", "transition-delay", "transition-duration",
+    "transition-property", "transition-timing-function", "user-select"]);
+  const supportedProperty = p => p.startsWith("--") || cssPropertyList().has(p)
+    || (p.startsWith("-webkit-") && webkitAliases.has(p.slice(8)));
+  const normProperty = p => { p = String(p); return p.startsWith("--") ? p : p.toLowerCase(); };
+  const camel = p => p.replace(/-([a-z])/g, (m, c) => c.toUpperCase());
+  class CSSStyleDeclaration {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    // its declarations: [{ name, value, important }]
+    __decls() {
+      if (this.__computed) return [];
+      if (this.__el) {
+        const r = D("cssParseDecls", this.__el.getAttribute("style") || "");
+        const out = [];
+        for (let i = 0; i + 2 < r.length; i += 3) {
+          const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
+          const j = out.findIndex(x => x.name === d.name);
+          if (j >= 0) out.splice(j, 1);
+          out.push(d);
+        }
+        return out;
       }
-    });
-  }
-  function parseStyle(s) {
-    const d = {};
-    for (const part of (s || "").split(";")) {
-      const i = part.indexOf(":");
-      if (i > 0) d[part.slice(0, i).trim().toLowerCase()] = part.slice(i + 1).trim();
+      return this.__list || (this.__list = []);
     }
-    return d;
+    __write(decls) {
+      if (this.__el) this.__el.setAttribute("style", serializeDecls(decls));
+      else { this.__list = decls; if (this.__changed) this.__changed(); }
+    }
+    __writable() { if (this.__computed || this.__readonly) throw new g.DOMException("this declaration block is read-only", "NoModificationAllowedError"); }
+    get cssText() { return this.__computed ? "" : serializeDecls(this.__decls()); }
+    set cssText(v) {
+      this.__writable();
+      const r = D("cssParseDecls", v === null ? "" : String(v)), out = [];
+      for (let i = 0; i + 2 < r.length; i += 3) {
+        const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
+        const j = out.findIndex(x => x.name === d.name);
+        if (j >= 0) out.splice(j, 1);
+        out.push(d);
+      }
+      this.__write(out);
+    }
+    get length() { return this.__computed ? computedNames().length : this.__decls().length; }
+    item(i) {
+      i = i >>> 0;
+      if (this.__computed) return computedNames()[i] || "";
+      const d = this.__decls()[i]; return d ? d.name : "";
+    }
+    getPropertyValue(p) {
+      p = normProperty(p);
+      if (this.__computed) return supportedProperty(p) ? (D("computed", this.__computed.__h, p)[0] || "") : "";
+      const d = this.__decls().find(x => x.name === p); return d ? d.value : "";
+    }
+    getPropertyPriority(p) {
+      p = normProperty(p);
+      const d = this.__decls().find(x => x.name === p); return d && d.important ? "important" : "";
+    }
+    setProperty(p, value, priority = "") {
+      this.__writable();
+      p = normProperty(p);
+      if (!supportedProperty(p)) return;
+      value = value === null ? "" : String(value);
+      if (value === "") { this.removeProperty(p); return; }
+      priority = String(priority);
+      if (priority !== "" && priority.toLowerCase() !== "important") return;
+      const r = D("cssParseValue", p, value);
+      if (!r.length) return;
+      const decls = this.__decls(), d = { name: p, value: r[0], important: priority !== "" };
+      const i = decls.findIndex(x => x.name === p);
+      if (i >= 0) decls[i] = d; else decls.push(d);
+      this.__write(decls);
+    }
+    removeProperty(p) {
+      this.__writable();
+      p = normProperty(p);
+      const decls = this.__decls(), i = decls.findIndex(x => x.name === p);
+      if (i < 0) return "";
+      const v = decls[i].value;
+      decls.splice(i, 1);
+      this.__write(decls);
+      return v;
+    }
+    get cssFloat() { return this.getPropertyValue("float"); }
+    set cssFloat(v) { this.setProperty("float", v === null ? "" : v); }
+    get parentRule() { return this.__rule || null; }
+    *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this.item(i); }
   }
-  function writeStyle(el, d) { el.setAttribute("style", Object.keys(d).map(k => k + ": " + d[k]).join("; ")); }
+  const serializeDecls = decls => decls.map(d => d.name + ": " + d.value + (d.important ? " !important" : "") + ";").join(" ");
+  let computedList = null;
+  const computedNames = () => computedList || (computedList = [...cssPropertyList().keys()].filter(n => !n.startsWith("-")).sort());
+  // every property's attributes (marginTop, margin-top, webkitTransform...)
+  // on the prototype, made with the first declaration block
+  let accessorsMade = false;
+  function makeAccessors() {
+    if (accessorsMade) return;
+    accessorsMade = true;
+    const define = (attr, name) => {
+      if (attr in CSSStyleDeclaration.prototype) return;
+      Object.defineProperty(CSSStyleDeclaration.prototype, attr, { configurable: true, enumerable: true,
+        get() { return this.getPropertyValue(name); },
+        set(v) { this.setProperty(name, v === null ? "" : v); } });
+    };
+    for (const [name, attrs] of cssPropertyList()) { define(name, name); define(camel(name), name); for (const a of attrs) define(a, name); }
+    for (const a of webkitAliases) { const n = "-webkit-" + a; define(n, n); define("webkit" + camel("-" + a), n); define(camel(n), n); }
+  }
+  function declarationBlock(o) {
+    makeAccessors();
+    internal = true;
+    let d; try { d = new CSSStyleDeclaration(); } finally { internal = false; }
+    return Object.assign(d, o);
+  }
 
-  class ClassList {
-    constructor(el, attr) { this.el = el; this.attr = attr || "class"; }
-    get __all() { return (this.el.getAttribute(this.attr) || "").split(/\s+/).filter(Boolean); }
-    __set(l) { this.el.setAttribute(this.attr, l.join(" ")); }
-    get length() { return this.__all.length; }
-    item(i) { return this.__all[i] || null; }
-    contains(c) { return this.__all.includes(c); }
-    add(...cs) { const l = this.__all; let ch = false; for (const c of cs) if (!l.includes(c)) { l.push(c); ch = true; } if (ch) this.__set(l); }
-    remove(...cs) { const l = this.__all, m = l.filter(c => !cs.includes(c)); if (m.length !== l.length) this.__set(m); }
-    toggle(c, force) {
-      const has = this.contains(c), want = force === undefined ? !has : !!force;
-      if (want && !has) this.add(c); else if (!want && has) this.remove(c);
-      return want;
+  // DOMTokenList (the DOM Standard's §7.1): an attribute's tokens, an
+  // ordered set (parsed at each use: the attribute is the truth), written
+  // back by the update steps; one object an element and attribute
+  const tokenSet = v => { const out = []; for (const t of (v || "").split(/[\t\n\f\r ]+/)) if (t && !out.includes(t)) out.push(t); return out; };
+  function checkToken(t) {
+    if (t === "") throw new g.DOMException("an empty token", "SyntaxError");
+    if (/[\t\n\f\r ]/.test(t)) throw new g.DOMException("a token with whitespace", "InvalidCharacterError");
+  }
+  class DOMTokenList {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get __set() { return tokenSet(this.__el.getAttribute(this.__attr)); }
+    __update(set) {
+      if (!this.__el.hasAttribute(this.__attr) && set.length === 0) return;
+      this.__el.setAttribute(this.__attr, set.join(" "));
     }
-    replace(a, b) { if (!this.contains(a)) return false; this.__set(this.__all.map(c => c === a ? b : c)); return true; }
-    forEach(f) { this.__all.forEach(f); }
-    toString() { return this.el.getAttribute("class") || ""; }
+    get length() { return this.__set.length; }
+    item(i) { const l = this.__set; i = i >>> 0; return i < l.length ? l[i] : null; }
+    contains(t) { return this.__set.includes(String(t)); }
+    add(...ts) {
+      ts = ts.map(String); ts.forEach(checkToken);
+      const set = this.__set;
+      for (const t of ts) if (!set.includes(t)) set.push(t);
+      this.__update(set);
+    }
+    remove(...ts) {
+      ts = ts.map(String); ts.forEach(checkToken);
+      this.__update(this.__set.filter(t => !ts.includes(t)));
+    }
+    toggle(t, force) {
+      t = String(t); checkToken(t);
+      const set = this.__set;
+      if (set.includes(t)) {
+        if (force === undefined || !force) { this.__update(set.filter(x => x !== t)); return false; }
+        return true;
+      }
+      if (force === undefined || force) { set.push(t); this.__update(set); return true; }
+      return false;
+    }
+    replace(t, n) {
+      t = String(t); n = String(n);
+      if (t === "" || n === "") throw new g.DOMException("an empty token", "SyntaxError");
+      if (/[\t\n\f\r ]/.test(t) || /[\t\n\f\r ]/.test(n)) throw new g.DOMException("a token with whitespace", "InvalidCharacterError");
+      const set = this.__set;
+      if (!set.includes(t)) return false;
+      // the ordered set's replace: the first of the two becomes n, the rest go
+      const i = set.findIndex(x => x === t || x === n);
+      const out = set.filter((x, j) => j === i || (x !== t && x !== n));
+      out[out.indexOf(set[i])] = n;
+      this.__update(out);
+      return true;
+    }
+    supports(t) {
+      const ok = this.__supported;
+      if (!ok) throw new TypeError("DOMTokenList: " + this.__attr + " has no supported tokens");
+      return ok.includes(String(t).toLowerCase());
+    }
+    get value() { return this.__el.getAttribute(this.__attr) ?? ""; }
+    set value(v) { this.__el.setAttribute(this.__attr, String(v)); }
+    toString() { return this.value; }
+    forEach(f, thisArg) { const l = this.__set; for (let i = 0; i < l.length; i++) f.call(thisArg, l[i], i, this); }
+    keys() { return this.__set.keys(); }
+    values() { return this.__set.values(); }
+    entries() { return this.__set.entries(); }
+    [Symbol.iterator]() { return this.__set.values(); }
+  }
+  const isIndex = k => typeof k === "string" && /^(0|[1-9]\d*)$/.test(k);
+  function tokenList(el, attr, supported) {
+    const key = "__tokens_" + attr;
+    if (el[key]) return el[key];
+    internal = true;
+    let t; try { t = new DOMTokenList(); } finally { internal = false; }
+    t.__el = el; t.__attr = attr; t.__supported = supported || null;
+    const p = new Proxy(t, {
+      get(o, k) {
+        if (isIndex(k)) { const l = o.__set; return +k < l.length ? l[+k] : undefined; }
+        const v = Reflect.get(o, k, o);
+        return typeof v === "function" && k !== "constructor" ? v.bind(o) : v;
+      },
+      set(o, k, v) { if (isIndex(k)) return true; return Reflect.set(o, k, v, o); },
+      has(o, k) { return isIndex(k) ? +k < o.__set.length : k in o; },
+      ownKeys(o) { return [...o.__set.keys()].map(String).concat(Reflect.ownKeys(o)); },
+      getOwnPropertyDescriptor(o, k) {
+        if (isIndex(k)) { const l = o.__set; return +k < l.length ? { value: l[+k], enumerable: true, configurable: true, writable: false } : undefined; }
+        return Reflect.getOwnPropertyDescriptor(o, k);
+      },
+    });
+    Object.defineProperty(el, key, { value: p, configurable: true });
+    return p;
   }
 
   // Element: its names and attributes, the DOM Standard's core's below
   class Element extends Node {
     get id() { return this.getAttribute("id") || ""; } set id(v) { this.setAttribute("id", v); }
     get className() { return this.getAttribute("class") || ""; } set className(v) { this.setAttribute("class", v); }
-    get classList() { return new ClassList(this); }
-    get style() { return styleOf(this); }
+    get classList() { return tokenList(this, "class"); }
+    set classList(v) { this.classList.value = v; }
+    get style() { return this.__style || (this.__style = declarationBlock({ __el: this })); }
+    set style(v) { this.style.cssText = v; }
     get dataset() {
       const el = this;
       const key = k => "data-" + camelToKebab(String(k));
@@ -701,7 +958,7 @@ let source = {js|
     }
     get hidden() { return this.hasAttribute("hidden"); } set hidden(v) { this.toggleAttribute("hidden", !!v); }
     get title() { return this.getAttribute("title") || ""; } set title(v) { this.setAttribute("title", v); }
-    get children() { return elementsOf(D("elements", this.__h)); }
+    get children() { return this.__ch || (this.__ch = liveList(HTMLCollection, () => D("elements", this.__h))); }
     get childElementCount() { return this.children.length; }
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
@@ -726,7 +983,7 @@ let source = {js|
     insertAdjacentText(w, t) { this.insertAdjacentElement(w, g.document.createTextNode(t)); }
     querySelector(s) { return one(D("query", this.__h, s)); }
     querySelectorAll(s) { return list(D("queryAll", this.__h, s)); }
-    getElementsByClassName(c) { return list(D("byClass", this.__h, String(c)), HTMLCollection); }
+    getElementsByClassName(c) { c = String(c); return liveList(HTMLCollection, () => D("byClass", this.__h, c)); }
     matches(s) { return D("matches", this.__h, s)[0] === "1"; }
     closest(s) { return one(D("closest", this.__h, s)); }
     focus() {} blur() {}
@@ -781,8 +1038,8 @@ let source = {js|
     }
     querySelector(s) { return one(D("query", this.__h, String(s))); }
     querySelectorAll(s) { return list(D("queryAll", this.__h, String(s))); }
-    getElementsByClassName(c) { return list(D("byClass", this.__h, String(c)), HTMLCollection); }
-    getElementsByName(n) { return list(D("queryAll", this.__h, "[name=\"" + String(n).replace(/["\\]/g, "\\$&") + "\"]")); }
+    getElementsByClassName(c) { c = String(c); return liveList(HTMLCollection, () => D("byClass", this.__h, c)); }
+    getElementsByName(n) { n = String(n); return liveList(NodeList, () => D("queryAll", this.__h, "[name=\"" + n.replace(/["\\]/g, "\\$&") + "\"]")); }
     get baseURI() {
       if (this !== g.document) return this.URL;
       const b = this.querySelector("base[href]");
@@ -798,11 +1055,14 @@ let source = {js|
     get cookie() { return D("cookie")[0]; } set cookie(v) { D("setCookie", str(v)); }
     get referrer() { return ""; }
     get defaultView() { return g; }
-    get location() { return g.location; } set location(v) { g.location = v; }
-    get forms() { return this.getElementsByTagName("form"); }
-    get images() { return this.getElementsByTagName("img"); }
-    get links() { return this.querySelectorAll("a[href], area[href]"); }
-    get scripts() { return this.getElementsByTagName("script"); }
+    // a document with no browsing context (another than the window's) has none
+    get location() { return this === g.document ? g.location : null; }
+    set location(v) { if (this === g.document) g.location = v; }
+    // the document's collections: live, the same object each time
+    get forms() { return this.__forms || (this.__forms = this.getElementsByTagName("form")); }
+    get images() { return this.__images || (this.__images = this.getElementsByTagName("img")); }
+    get links() { return this.__links || (this.__links = liveList(HTMLCollection, () => D("queryAll", this.__h, "a[href], area[href]"))); }
+    get scripts() { return this.__scripts || (this.__scripts = this.getElementsByTagName("script")); }
     get activeElement() { return this.body; }
     hasFocus() { return true; }
     // after the page was parsed: what it writes goes at the end of the body
@@ -860,38 +1120,96 @@ let source = {js|
     entries() { return this.__h.entries(); } keys() { return this.__h.keys(); } values() { return this.__h.values(); }
     [Symbol.iterator]() { return this.__h.entries(); }
   }
-  class URLSearchParams {
-    constructor(init) {
-      this.__p = [];
-      if (typeof init === "string") {
-        for (const part of init.replace(/^\?/, "").split("&")) if (part) {
-          const i = part.indexOf("="), dec = x => decodeURIComponent(x.replace(/\+/g, " "));
-          this.__p.push(i < 0 ? [dec(part), ""] : [dec(part.slice(0, i)), dec(part.slice(i + 1))]);
+  // URLSearchParams: the URL Standard's (url.js)
+  const URLSearchParams = g.URLSearchParams;
+  // FormData (the XHR Standard): an entry list, its values strings or
+  // Files; from a form, the HTML Standard's "constructing the entry list"
+  class FormData {
+    constructor(form, submitter) {
+      this.__list = [];
+      if (form === undefined) return;
+      if (!(form instanceof Element) || form.localName !== "form") throw new TypeError("FormData: not a form");
+      for (const el of form.querySelectorAll("button, input, select, textarea")) {
+        if (el.disabled || el.closest("datalist")) continue;
+        const t = el.localName === "input" ? (el.getAttribute("type") || "text").toLowerCase() : el.localName;
+        const name = el.getAttribute("name");
+        if (t === "image") {
+          if (el !== submitter) continue;
+          const n = name ? name + "." : "";
+          this.__list.push([n + "x", "0"], [n + "y", "0"]);
+          continue;
         }
-      } else if (init) for (const k of Object.keys(init)) this.__p.push([k, String(init[k])]);
-    }
-    append(k, v) { this.__p.push([String(k), String(v)]); }
-    set(k, v) { this.delete(k); this.append(k, v); }
-    get(k) { const p = this.__p.find(p => p[0] === k); return p ? p[1] : null; }
-    getAll(k) { return this.__p.filter(p => p[0] === k).map(p => p[1]); }
-    has(k) { return this.__p.some(p => p[0] === k); }
-    delete(k) { this.__p = this.__p.filter(p => p[0] !== k); }
-    forEach(f) { this.__p.forEach(p => f(p[1], p[0], this)); }
-    toString() {
-      const enc = x => encodeURIComponent(x).replace(/%20/g, "+");
-      return this.__p.map(p => enc(p[0]) + "=" + enc(p[1])).join("&");
-    }
-  }
-  class FormData extends URLSearchParams {
-    constructor(form) {
-      super();
-      if (form && form.__h) for (const el of form.querySelectorAll("input[name], select[name], textarea[name]")) {
-        const t = el.type;
+        if (name === null || name === "") continue;
+        if ((t === "button" || t === "submit" || t === "reset") && el !== submitter) continue;
+        if (el.localName === "button" && el !== submitter) continue;
         if ((t === "checkbox" || t === "radio") && !el.checked) continue;
-        if (t === "submit" || t === "button" || t === "file") continue;
-        this.append(el.name, el.value);
+        if (el.localName === "select") { for (const o of el.querySelectorAll("option")) if (o.selected && !o.disabled) this.__list.push([name, o.value]); continue; }
+        if (t === "checkbox" || t === "radio") { this.__list.push([name, el.hasAttribute("value") ? el.getAttribute("value") : "on"]); continue; }
+        if (t === "file") { this.__list.push([name, new File([], "", { type: "application/octet-stream" })]); continue; }
+        this.__list.push([name, String(el.value)]);
+        const dir = el.getAttribute("dirname");
+        if (dir && (t === "text" || t === "search" || el.localName === "textarea")) this.__list.push([dir, "ltr"]);
       }
     }
+    // an entry: a string, or a Blob made a File (its name: filename, its own, "blob")
+    static __entry(name, value, filename, n) {
+      name = String(name);
+      if (value instanceof Blob) {
+        if (!(value instanceof File) || filename !== undefined)
+          value = new File([value], filename !== undefined ? String(filename) : value instanceof File ? value.name : "blob", { type: value.type });
+        return [name, value];
+      }
+      if (n > 2) throw new TypeError("FormData: a filename for a value that is not a Blob");
+      return [name, String(value)];
+    }
+    append(name, value, filename) { this.__list.push(FormData.__entry(name, value, filename, arguments.length)); }
+    delete(name) { name = String(name); this.__list = this.__list.filter(e => e[0] !== name); }
+    get(name) { name = String(name); const e = this.__list.find(x => x[0] === name); return e ? e[1] : null; }
+    getAll(name) { name = String(name); return this.__list.filter(x => x[0] === name).map(x => x[1]); }
+    has(name) { name = String(name); return this.__list.some(x => x[0] === name); }
+    set(name, value, filename) {
+      const e = FormData.__entry(name, value, filename, arguments.length);
+      const i = this.__list.findIndex(x => x[0] === e[0]);
+      if (i < 0) this.__list.push(e);
+      else { this.__list[i] = e; this.__list = this.__list.filter((x, j) => j <= i || x[0] !== e[0]); }
+    }
+    forEach(f, thisArg) { for (let i = 0; i < this.__list.length; i++) f.call(thisArg, this.__list[i][1], this.__list[i][0], this); }
+    *entries() { for (let i = 0; i < this.__list.length; i++) yield [this.__list[i][0], this.__list[i][1]]; }
+    *keys() { for (let i = 0; i < this.__list.length; i++) yield this.__list[i][0]; }
+    *values() { for (let i = 0; i < this.__list.length; i++) yield this.__list[i][1]; }
+    [Symbol.iterator]() { return this.entries(); }
+    get [Symbol.toStringTag]() { return "FormData"; }
+  }
+  // the HTML Standard's multipart/form-data encoding (strings' newlines
+  // made CRLF; names' and filenames' quotes and newlines escaped)
+  function multipart(fd) {
+    const bytes = new Uint8Array(16); g.crypto.getRandomValues(bytes);
+    const boundary = "----AriadneFormBoundary" + Array.from(bytes, b => (b & 15).toString(16)).join("");
+    const esc = s => s.replace(/\n/g, "%0A").replace(/\r/g, "%0D").replace(/"/g, "%22");
+    const crlf = s => s.replace(/\r\n|\r|\n/g, "\r\n");
+    let out = "";
+    for (const [name, v] of fd.__list) {
+      out += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + esc(crlf(name)) + "\"";
+      if (v instanceof File) out += "; filename=\"" + esc(v.name) + "\"\r\nContent-Type: " + (v.type || "application/octet-stream") + "\r\n\r\n" + v.__text();
+      else out += "\r\n\r\n" + crlf(v);
+      out += "\r\n";
+    }
+    return { text: out + "--" + boundary + "--\r\n", type: "multipart/form-data; boundary=" + boundary };
+  }
+  // the Fetch Standard's "extract a body": its text, its content type
+  function extractBody(o) {
+    if (o === undefined || o === null) return null;
+    if (o instanceof URLSearchParams) return { text: o.toString(), type: "application/x-www-form-urlencoded;charset=UTF-8" };
+    if (o instanceof FormData) return multipart(o);
+    if (o instanceof Blob) return { text: o.__text(), type: o.type || null };
+    if (o instanceof ArrayBuffer || ArrayBuffer.isView(o)) return { text: new TextDecoder().decode(o), type: null };
+    return { text: String(o), type: "text/plain;charset=UTF-8" };
+  }
+  // the content type a body gives, if the author set none
+  function withType(headers, b) {
+    const h = new Headers(headers);
+    if (b && b.type !== null && !h.has("content-type")) h.set("content-type", b.type);
+    return h;
   }
   // DOMException (WebIDL), if the engine has none
   if (typeof g.DOMException !== "function") {
@@ -1377,16 +1695,15 @@ let source = {js|
   }
 
   // Request (the Fetch Standard): a request's parts, its body readable once
-  const bodyText = b => b === undefined || b === null ? null : b instanceof URLSearchParams ? b.toString()
-    : b instanceof Blob ? b.__text() : (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) ? new TextDecoder().decode(b) : String(b);
   class Request {
     constructor(input, init) {
       init = init || {};
       const from = input instanceof Request ? input : null;
       this.url = new URL(from ? from.url : String(input), (g.document && g.document.baseURI) || g.location.href).href;
       this.method = String(init.method || (from ? from.method : "GET")).toUpperCase();
-      this.headers = new Headers(init.headers || (from ? from.headers : undefined));
-      this.__body = init.body !== undefined ? bodyText(init.body) : from ? from.__body : null;
+      const b = init.body !== undefined ? extractBody(init.body) : null;
+      this.headers = withType(init.headers || (from ? from.headers : undefined), b);
+      this.__body = b ? b.text : from ? from.__body : null;
       if (this.__body !== null && (this.method === "GET" || this.method === "HEAD")) throw new TypeError("Request: a GET or HEAD request has no body");
       for (const [k, d] of [["mode", "cors"], ["credentials", "same-origin"], ["cache", "default"], ["redirect", "follow"],
                             ["referrer", "about:client"], ["referrerPolicy", ""], ["integrity", ""], ["keepalive", false],
@@ -1418,8 +1735,8 @@ let source = {js|
         if (signal && signal.aborted) { reject(signal.reason); return; }
         const url = new URL(typeof input === "string" ? input : (input.url || String(input)), g.location.href).href;
         const method = String(init.method || (input && input.method) || "GET").toUpperCase();
-        const body = bodyText(init.body);
-        const r = request(method, url, init.headers, body === null ? undefined : body);
+        const b = extractBody(init.body);
+        const r = request(method, url, withType(init.headers, b), b === null ? undefined : b.text);
         resolve(new Response(r.body, { status: r.status, statusText: r.statusText, headers: r.headers, url: r.url }));
       } catch (e) { reject(new TypeError("Failed to fetch: " + (e && e.message))); }
     });
@@ -1448,7 +1765,10 @@ let source = {js|
     abort() { this.__aborted = true; }
     __fire(type) { const ev = new Event(type); this.dispatchEvent(ev); }
     send(body) {
-      if (body instanceof URLSearchParams) body = body.toString();
+      // its body, its content type (the author's, else the body's)
+      const b = this.__method === "GET" || this.__method === "HEAD" ? null : extractBody(body);
+      if (b && b.type !== null && !Object.keys(this.__headers).some(k => k.toLowerCase() === "content-type")) this.__headers["Content-Type"] = b.type;
+      body = b ? b.text : undefined;
       const done = () => {
         if (this.__aborted) return;
         let ok = true;
@@ -1587,12 +1907,20 @@ let source = {js|
   }
   // an element's interface, by its namespace ("": HTML's, s: SVG's, m:
   // MathML's, n: another) and its local name (nodeName: maybe prefixed)
+  // the HTML Standard's elements whose interface is HTMLElement itself
+  const plainElements = new Set(("abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em " +
+    "figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby " +
+    "s samp search section small strike strong sub summary sup tt u var wbr").split(" "));
   function interfaceOf(name, ns) {
     const local = name.slice(name.indexOf(":") + 1);
     if (ns === "s") return local === "svg" ? ifaces.SVGSVGElement : SVGElement;
     if (ns === "m") return g.MathMLElement || Element;
     if (ns === "n") return Element;
-    return byTag[local.toUpperCase()] || HTMLElement;
+    // HTML's: by the local name as it is (in lower case: its own interface;
+    // a valid custom element name: HTMLElement; anything else unknown)
+    if (local !== local.toLowerCase()) return ifaces.HTMLUnknownElement || HTMLElement;
+    if (plainElements.has(local)) return byTag[local.toUpperCase()] || HTMLElement;
+    return byTag[local.toUpperCase()] || (/^[a-z][^A-Z\t\n\f\r \/>]*-[^A-Z\t\n\f\r \/>]*$/.test(local) ? HTMLElement : ifaces.HTMLUnknownElement || HTMLElement);
   }
   // a link's URL, in parts (HTMLHyperlinkElementUtils)
   function urlParts(cls) {
@@ -1602,8 +1930,13 @@ let source = {js|
         set(v) { if (k === "origin") return; const u = new URL(this.href || baseUrl()); u[k] = v; this.href = u.href; } });
     cls.prototype.toString = function () { return this.href; };
   }
+  // the rel attribute's supported tokens (the HTML Standard's link types)
+  const linkRels = ["alternate", "dns-prefetch", "expect", "icon", "manifest", "modulepreload", "next", "preconnect",
+                    "prefetch", "preload", "search", "stylesheet"];
+  const anchorRels = ["noreferrer", "noopener", "opener"];
   const relList = cls => Object.defineProperty(cls.prototype, "relList", { configurable: true,
-    get() { return new ClassList(this, "rel"); } });
+    get() { return tokenList(this, "rel", this.localName === "link" ? linkRels : anchorRels); },
+    set(v) { this.relList.value = v; } });
   const controlValue = cls => Object.defineProperty(cls.prototype, "value", { configurable: true, enumerable: true,
     get() { return D("value", this.__h)[0]; }, set(v) { D("setValue", this.__h, str(v)); } });
   const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true,
@@ -1651,17 +1984,20 @@ let source = {js|
     // that carries what crosses origins (postMessage)
     contentWindow: { configurable: true, get() {
       if (!this.isConnected) return null;
-      const r = D("frameWindow", this.__h);
-      if (r.length && typeof g.__realmGlobal === "function") { const w = g.__realmGlobal(+r[0]); if (w) return w; }
-      const b = D("frameRealm", this.__h);
-      if (b.length >= 4 && typeof g.__realm === "function") {
-        const [sid, url, w, h] = b;
+      // a realm made now: its prelude, its init (the frame's page's, or a
+      // fresh iframe's initial about:blank)
+      const made = ([sid, url, w, h]) => {
         const cw = g.__realm();
         for (const src of prelude()) cw.eval(src);
         cw.__init(url, +w, +h, +sid, true, g.__ctxId, this.__h);
         D("frameRealmCx", sid, String(cw.__ctxId));
         return cw;
-      }
+      };
+      const r = D("frameWindow", this.__h);
+      if (r[0] === "ctx" && typeof g.__realmGlobal === "function") { const w = g.__realmGlobal(+r[1]); if (w) return w; }
+      if (r[0] === "new" && typeof g.__realm === "function") return made(r.slice(1));
+      const b = D("frameRealm", this.__h);
+      if (b.length >= 4 && typeof g.__realm === "function") return made(b);
       return proxyFor("frame:" + this.__h);
     } },
     contentDocument: { configurable: true, get() { const w = this.contentWindow; return w && w.__ctxId !== undefined && w.document ? w.document : null; } } });
@@ -1697,19 +2033,21 @@ let source = {js|
             set(v) { this.textContent = v; } },
     selected: { configurable: true, get() { const s = this.closest("select"); return !!s && s.value === this.value; },
                 set(v) { const s = this.closest("select"); if (s && v) s.value = this.value; } },
-    index: { configurable: true, get() { const s = this.closest("select"); return s ? s.options.indexOf(this) : 0; } } });
+    index: { configurable: true, get() { const s = this.closest("select"); return s ? [...s.options].indexOf(this) : 0; } } });
   formOwner(option);
   const select = iface("HTMLSelectElement", ["SELECT"], [["name", "s"], ["disabled", "b"], ["required", "b"],
     ["multiple", "b"], ["size", "n", null, 0], ["autocomplete", "s"]]);
   controlValue(select); formOwner(select);
   Object.defineProperties(select.prototype, {
-    options: { configurable: true, get() { return this.querySelectorAll("option"); } },
+    // the HTML Standard's: live, the same object each time
+    options: { configurable: true, get() { return liveOf(this, "__options", () => [...this.querySelectorAll("option")]); } },
     length: { configurable: true, get() { return this.options.length; } },
     type: { configurable: true, get() { return this.multiple ? "select-multiple" : "select-one"; } },
     selectedIndex: { configurable: true,
-      get() { const v = this.value; return this.options.findIndex(o => o.value === v); },
+      get() { const v = this.value; return [...this.options].findIndex(o => o.value === v); },
       set(i) { const o = this.options[i]; if (o) this.value = o.value; } },
-    selectedOptions: { configurable: true, get() { return this.options.filter(o => o.selected); } } });
+    selectedOptions: { configurable: true, get() {
+      return this.__selected || (this.__selected = collection(HTMLCollection, () => [...this.options].filter(o => o.selected), "always")); } } });
   select.prototype.item = function (i) { return this.options[i] || null; };
   const form = iface("HTMLFormElement", ["FORM"], [["action", "u", null, "document"], ["target", "s"], ["name", "s"],
     ["noValidate", "b", "novalidate"], ["acceptCharset", "s", "accept-charset"], ["autocomplete", "s"],
@@ -1734,7 +2072,7 @@ let source = {js|
       if (c.nodeName === "INPUT" && (c.type === "checkbox" || c.type === "radio")) c.checked = c.defaultChecked;
       else if (c.nodeName === "INPUT") c.value = c.defaultValue;
       else if (c.nodeName === "TEXTAREA") c.value = c.defaultValue;
-      else if (c.nodeName === "SELECT") { const d = c.options.find(o => o.defaultSelected) || c.options[0]; if (d) c.value = d.value; }
+      else if (c.nodeName === "SELECT") { const d = [...c.options].find(o => o.defaultSelected) || c.options[0]; if (d) c.value = d.value; }
     }
   };
   iface("HTMLFieldSetElement", ["FIELDSET"], [["disabled", "b"], ["name", "s"]]);
@@ -1791,6 +2129,7 @@ let source = {js|
   // cross-origin window offers, postMessage (the data as JSON: the
   // structured clone's plain values); Ariadne carries it
   Object.defineProperty(g, "__nodeObject", { configurable: true, value: h => one(D("node", String(h))) });
+  Object.defineProperty(g, "__clock", { configurable: true, get() { return clock; } });
   // the prelude's texts (Ariadne's), for a new realm to run; asked once
   let preludeTexts = null;
   const prelude = () => preludeTexts || (preludeTexts = D("preludeSource"));
@@ -2052,7 +2391,7 @@ let source = {js|
     if (el.required || el.hasAttribute && el.hasAttribute("required")) {
       if (type === "checkbox" || type === "radio") {
         if (type === "checkbox" && !el.checked) v.valueMissing = true;
-        if (type === "radio" && !(el.form || g.document).querySelectorAll("input[type=radio][name=\"" + el.name + "\"]").some(r => r.checked)) v.valueMissing = true;
+        if (type === "radio" && ![...(el.form || g.document).querySelectorAll("input[type=radio][name=\"" + el.name + "\"]")].some(r => r.checked)) v.valueMissing = true;
       } else if (value === "") v.valueMissing = true;
     }
     if (value !== "" && el.nodeName !== "SELECT") {
@@ -2159,7 +2498,8 @@ let source = {js|
   });
   // tables (the HTML Standard's table model): rows, sections, cells
   const tableKids = (el, names) => [...el.children].filter(c => names.includes(c.nodeName));
-  const asCollection = a => { Object.setPrototypeOf(a, HTMLCollection.prototype); return a; };
+  // a live collection, the same one each time (kept on the element by key)
+  const liveOf = (el, key, f) => el[key] || (Object.defineProperty(el, key, { value: collection(HTMLCollection, f, true) }), el[key]);
   const tableRows = t => {
     const out = [];
     const heads = tableKids(t, ["THEAD"]), feet = tableKids(t, ["TFOOT"]);
@@ -2181,8 +2521,8 @@ let source = {js|
     caption: { configurable: true, get() { return tableKids(this, ["CAPTION"])[0] || null; } },
     tHead: { configurable: true, get() { return tableKids(this, ["THEAD"])[0] || null; } },
     tFoot: { configurable: true, get() { return tableKids(this, ["TFOOT"])[0] || null; } },
-    tBodies: { configurable: true, get() { return asCollection(tableKids(this, ["TBODY"])); } },
-    rows: { configurable: true, get() { return asCollection(tableRows(this)); } },
+    tBodies: { configurable: true, get() { return liveOf(this, "__tbodies", () => tableKids(this, ["TBODY"])); } },
+    rows: { configurable: true, get() { return liveOf(this, "__rows", () => tableRows(this)); } },
   });
   Object.assign(ifaces.HTMLTableElement.prototype, {
     createCaption() { return this.caption || this.insertBefore(g.document.createElement("caption"), this.firstChild); },
@@ -2199,13 +2539,13 @@ let source = {js|
     },
     deleteRow(i) { const rows = tableRows(this); const r = rows[i === -1 ? rows.length - 1 : i]; if (r) r.remove(); else if (i !== -1) throw new g.DOMException("deleteRow: no such index", "IndexSizeError"); },
   });
-  Object.defineProperty(ifaces.HTMLTableSectionElement.prototype, "rows", { configurable: true, get() { return asCollection(tableKids(this, ["TR"])); } });
+  Object.defineProperty(ifaces.HTMLTableSectionElement.prototype, "rows", { configurable: true, get() { return liveOf(this, "__rows", () => tableKids(this, ["TR"])); } });
   Object.assign(ifaces.HTMLTableSectionElement.prototype, {
     insertRow(i) { return insertRowIn(this, tableKids(this, ["TR"]), i, this); },
     deleteRow(i) { const rows = tableKids(this, ["TR"]); const r = rows[i === -1 ? rows.length - 1 : i]; if (r) r.remove(); },
   });
   Object.defineProperties(ifaces.HTMLTableRowElement.prototype, {
-    cells: { configurable: true, get() { return asCollection(tableKids(this, ["TD", "TH"])); } },
+    cells: { configurable: true, get() { return liveOf(this, "__cells", () => tableKids(this, ["TD", "TH"])); } },
     rowIndex: { configurable: true, get() { const t = this.closest("table"); return t ? tableRows(t).indexOf(this) : -1; } },
     sectionRowIndex: { configurable: true, get() { const p = this.parentNode; return p ? tableKids(p, ["TR"]).indexOf(this) : -1; } },
   });
@@ -2276,7 +2616,7 @@ let source = {js|
   // ---- the rest of the DOM's and HTML's core ----
   // ParentNode (elements, documents, fragments): their element children
   const parentNode = {
-    children: { get() { return elementsOf(D("elements", this.__h)); } },
+    children: { get() { return this.__ch || (this.__ch = liveList(HTMLCollection, () => D("elements", this.__h))); } },
     firstElementChild: { get() { return this.children[0] || null; } },
     lastElementChild: { get() { const c = this.children; return c[c.length - 1] || null; } },
     childElementCount: { get() { return this.children.length; } },
@@ -2478,7 +2818,7 @@ let source = {js|
     designMode: { configurable: true, get() { return "off"; }, set(v) {} },
     embeds: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     plugins: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
-    anchors: { configurable: true, get() { return elementsOf(D("queryAll", this.__h, "a[name]")); } },
+    anchors: { configurable: true, get() { return this.__anchors || (this.__anchors = liveList(HTMLCollection, () => D("queryAll", this.__h, "a[name]"))); } },
   });
   Object.assign(Document.prototype, {
     elementFromPoint(x, y) { return one(D("elementAt", String(Math.round(+x || 0)), String(Math.round(+y || 0)))); },
@@ -2725,13 +3065,13 @@ let source = {js|
   // in lower case in an HTML document)
   function byTagName(root, qname) {
     qname = String(qname);
-    if (qname === "*") return list(D("byTag", root.__h, "*"), HTMLCollection);
-    return list(D("byTagName", root.__h, qname), HTMLCollection);
+    if (qname === "*") return liveList(HTMLCollection, () => D("byTag", root.__h, "*"));
+    return liveList(HTMLCollection, () => D("byTagName", root.__h, qname));
   }
   Object.assign(Document.prototype, {
     getElementById(id) { return one(D("byId", this.__h, String(id))); },
     getElementsByTagName(q) { return byTagName(this, q); },
-    getElementsByTagNameNS(ns, local) { return list(D("byTagNameNS", this.__h, nullable(ns) ?? "", String(local)), HTMLCollection); },
+    getElementsByTagNameNS(ns, local) { ns = nullable(ns) ?? ""; local = String(local); return liveList(HTMLCollection, () => D("byTagNameNS", this.__h, ns, local)); },
     createElement(local, options) {
       const el = one(D("create", this.__h, String(local)));
       if (el && this === g.document) el.__made = true;
@@ -2828,6 +3168,7 @@ let source = {js|
       return one(D("createDoctype", this.__doc.__h, String(qname), String(publicId), String(systemId)));
     }
     createDocument(ns, qname, doctype = null) {
+      if (arguments.length < 2) throw new TypeError("createDocument: a namespace and a qualified name");
       ns = nullable(ns); qname = qname === null ? "" : String(qname);
       if (doctype !== null) needNode(doctype, "createDocument");
       const ctype = ns === XHTML ? "application/xhtml+xml" : ns === SVG_NS ? "image/svg+xml" : "application/xml";
@@ -2903,7 +3244,7 @@ let source = {js|
       return a;
     },
     getElementsByTagName(q) { return byTagName(this, q); },
-    getElementsByTagNameNS(ns, local) { return list(D("byTagNameNS", this.__h, nullable(ns) ?? "", String(local)), HTMLCollection); },
+    getElementsByTagNameNS(ns, local) { ns = nullable(ns) ?? ""; local = String(local); return liveList(HTMLCollection, () => D("byTagNameNS", this.__h, ns, local)); },
     // the Attr objects: one for each attribute, while it is there
     __attrs() {
       const r = D("attrList", this.__h), out = [];
@@ -3053,7 +3394,7 @@ let source = {js|
   }
   // a template's contents
   Object.defineProperty(Element.prototype, "content", { configurable: true, get() { return one(D("content", this.__h)) || undefined; } });
-  // DOMParser: a document of its own, parsed (HTML; XML: not yet)
+  // DOMParser: a document of its own, parsed by the HTML or the XML parser
   g.DOMParser = class DOMParser {
     parseFromString(text, type) {
       type = String(type);
@@ -3063,6 +3404,315 @@ let source = {js|
       return one(r);
     }
   };
+  // ---- CSSOM: style sheets and their rules (§6). A sheet's rules are
+  // Ariadne's parse of its text (cssParseSheet: their declarations the
+  // grammar's); a sheet a script changes is written back as text, which the
+  // cascade then uses instead of its element's (setSheetText) ----
+  const inst = C => { internal = true; try { return new C(); } finally { internal = false; } };
+  class MediaList {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get mediaText() { return this.__list.join(", "); }
+    set mediaText(v) { this.__list = String(v ?? "").split(",").map(x => x.trim().replace(/\s+/g, " ")).filter(Boolean); this.__changed && this.__changed(); }
+    get length() { return this.__list.length; }
+    item(i) { return this.__list[i >>> 0] ?? null; }
+    appendMedium(m) { m = String(m).trim(); if (m && !this.__list.includes(m)) { this.__list.push(m); this.__changed && this.__changed(); } }
+    deleteMedium(m) {
+      const i = this.__list.indexOf(String(m).trim());
+      if (i < 0) throw new g.DOMException("no medium " + m, "NotFoundError");
+      this.__list.splice(i, 1); this.__changed && this.__changed();
+    }
+    toString() { return this.mediaText; }
+  }
+  const mediaList = (text, changed) => { const m = inst(MediaList); m.__list = []; m.mediaText = text; m.__changed = changed; return m; };
+  class CSSRuleList {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get length() { return this.__items().length; }
+    item(i) { return this.__items()[i >>> 0] ?? null; }
+    [Symbol.iterator]() { return this.__items().values(); }
+  }
+  const ruleList = owner => {
+    const t = inst(CSSRuleList);
+    Object.defineProperty(t, "__items", { value: () => owner.__rules });
+    return new Proxy(t, nodeListHandler);
+  };
+  class CSSRule {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get type() { return 0; }
+    get parentRule() { return this.__parent || null; }
+    get parentStyleSheet() { return this.__sheet || null; }
+    get cssText() { return this.__text || ""; }
+    set cssText(v) {}
+  }
+  const ruleTypes = [["STYLE_RULE", 1], ["CHARSET_RULE", 2], ["IMPORT_RULE", 3], ["MEDIA_RULE", 4], ["FONT_FACE_RULE", 5],
+    ["PAGE_RULE", 6], ["KEYFRAMES_RULE", 7], ["KEYFRAME_RULE", 8], ["MARGIN_RULE", 9], ["NAMESPACE_RULE", 10],
+    ["COUNTER_STYLE_RULE", 11], ["SUPPORTS_RULE", 12], ["FONT_FEATURE_VALUES_RULE", 14]];
+  for (const [k, v] of ruleTypes) { Object.defineProperty(CSSRule, k, { value: v, enumerable: true }); Object.defineProperty(CSSRule.prototype, k, { value: v, enumerable: true }); }
+  const indent = s => s.split("\n").map(l => "  " + l).join("\n");
+  const blockText = (head, rules) => head + " {" + (rules.length ? "\n" + rules.map(r => indent(r.cssText)).join("\n") + "\n" : " ") + "}";
+  // a rule with rules inside (media, supports, layer, container): grouping
+  class CSSGroupingRule extends CSSRule {
+    get cssRules() { return this.__list || (this.__list = ruleList(this)); }
+    insertRule(rule, index = 0) { return insertInto(this, this.__sheet, String(rule), index, false); }
+    deleteRule(index) { deleteFrom(this, index); }
+  }
+  class CSSConditionRule extends CSSGroupingRule { get conditionText() { return this.__cond; } }
+  class CSSMediaRule extends CSSConditionRule {
+    get type() { return 4; }
+    get media() { return this.__media || (this.__media = mediaList(this.__cond, () => { this.__cond = this.__media.mediaText; changed(this); })); }
+    get conditionText() { return this.media.mediaText; }
+    get cssText() { return blockText("@media " + this.media.mediaText, this.__rules); }
+  }
+  class CSSSupportsRule extends CSSConditionRule {
+    get type() { return 12; }
+    get cssText() { return blockText("@supports " + this.__cond, this.__rules); }
+  }
+  class CSSContainerRule extends CSSConditionRule {
+    get containerName() { const m = /^([^\s(]+)\s/.exec(this.__cond); return m && m[1] !== "not" ? m[1] : ""; }
+    get containerQuery() { return this.containerName ? this.__cond.slice(this.containerName.length).trim() : this.__cond; }
+    get cssText() { return blockText("@container " + this.__cond, this.__rules); }
+  }
+  class CSSLayerBlockRule extends CSSGroupingRule {
+    get name() { return this.__cond; }
+    get cssText() { return blockText("@layer" + (this.__cond ? " " + this.__cond : ""), this.__rules); }
+  }
+  class CSSScopeRule extends CSSGroupingRule { get cssText() { return blockText("@scope " + this.__cond, this.__rules); } }
+  class CSSStartingStyleRule extends CSSGroupingRule { get cssText() { return blockText("@starting-style", this.__rules); } }
+  class CSSLayerStatementRule extends CSSRule {
+    get nameList() { return Object.freeze(this.__cond.split(",").map(s => s.trim()).filter(Boolean)); }
+    get cssText() { return "@layer " + this.nameList.join(", ") + ";"; }
+  }
+  class CSSStyleRule extends CSSGroupingRule {
+    get type() { return 1; }
+    get selectorText() { return this.__sel; }
+    set selectorText(v) {
+      v = String(v);
+      // a selector list the selector parser takes, else nothing changes
+      try { g.document.createDocumentFragment().querySelector(v); } catch (e) { return; }
+      this.__sel = v.trim(); changed(this);
+    }
+    get style() { return this.__style; }
+    set style(v) { this.__style.cssText = v; }
+    get cssText() { const d = this.__style.cssText; return this.__sel + " {" + (d ? " " + d : "") + " }"; }
+  }
+  class CSSPageRule extends CSSGroupingRule {
+    get type() { return 6; }
+    get selectorText() { return this.__cond; } set selectorText(v) { this.__cond = String(v).trim(); changed(this); }
+    get style() { return this.__style; }
+    get cssText() { const d = this.__style.cssText; return "@page" + (this.__cond ? " " + this.__cond : "") + " {" + (d ? " " + d : "") + " }"; }
+  }
+  class CSSFontFaceRule extends CSSRule {
+    get type() { return 5; }
+    get style() { return this.__style; }
+    get cssText() { const d = this.__style.cssText; return "@font-face {" + (d ? " " + d : "") + " }"; }
+  }
+  class CSSKeyframeRule extends CSSRule {
+    get type() { return 8; }
+    get keyText() { return this.__sel; } set keyText(v) { this.__sel = String(v).trim(); changed(this); }
+    get style() { return this.__style; }
+    get cssText() { const d = this.__style.cssText; return this.__sel + " {" + (d ? " " + d : "") + " }"; }
+  }
+  class CSSKeyframesRule extends CSSRule {
+    get type() { return 7; }
+    get name() { return this.__cond; } set name(v) { this.__cond = String(v); changed(this); }
+    get cssRules() { return this.__list || (this.__list = ruleList(this)); }
+    get length() { return this.__rules.length; }
+    appendRule(text) {
+      const r = JSON.parse(D("cssParseSheet", "@keyframes x { " + String(text) + " }")[0]);
+      const k = r[0] && r[0].rules && r[0].rules[0];
+      if (!k) return;
+      this.__rules.push(makeRule(k, this.__sheet, this)); changed(this);
+    }
+    deleteRule(key) { const i = this.__rules.findIndex(r => r.keyText === String(key)); if (i >= 0) { this.__rules.splice(i, 1); changed(this); } }
+    findRule(key) { return this.__rules.find(r => r.keyText === String(key)) || null; }
+    get cssText() { return blockText("@keyframes " + this.__cond, this.__rules); }
+  }
+  class CSSImportRule extends CSSRule {
+    get type() { return 3; }
+    get href() { const m = /^(?:url\(\s*)?["']?([^"')\s]*)["']?\)?/.exec(this.__cond); return m ? m[1] : ""; }
+    get media() { return this.__media || (this.__media = mediaList(this.__cond.replace(/^(url\([^)]*\)|"[^"]*"|'[^']*')\s*/, ""), () => changed(this))); }
+    get styleSheet() { return null; }
+    get layerName() { return null; }
+    get supportsText() { return null; }
+    get cssText() { const m = this.media.mediaText; return "@import url(\"" + this.href + "\")" + (m ? " " + m : "") + ";"; }
+  }
+  class CSSNamespaceRule extends CSSRule {
+    get type() { return 10; }
+    get namespaceURI() { const m = /(?:url\(\s*["']?|["'])([^"')]*)/.exec(this.__cond); return m ? m[1] : ""; }
+    get prefix() { const m = /^([^\s"'(]+)\s/.exec(this.__cond); return m && m[1] !== "url" ? m[1] : ""; }
+    get cssText() { return "@namespace " + (this.prefix ? this.prefix + " " : "") + "url(\"" + this.namespaceURI + "\");"; }
+  }
+  class CSSCounterStyleRule extends CSSRule { get type() { return 11; } get name() { return this.__cond; } get cssText() { return "@counter-style " + this.__cond + " { " + this.__style.cssText + " }"; } }
+  class CSSPropertyRule extends CSSRule { get name() { return this.__cond; } get cssText() { return "@property " + this.__cond + " { " + this.__style.cssText + " }"; } }
+  const ruleClasses = { style: CSSStyleRule, media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule,
+    layer: CSSLayerBlockRule, "layer-stmt": CSSLayerStatementRule, scope: CSSScopeRule, "starting-style": CSSStartingStyleRule,
+    page: CSSPageRule, "font-face": CSSFontFaceRule, keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule,
+    import: CSSImportRule, namespace: CSSNamespaceRule, "counter-style": CSSCounterStyleRule, property: CSSPropertyRule };
+  // a rule object from the parse's JSON
+  function makeRule(j, sheet, parent) {
+    const C = ruleClasses[j.t];
+    if (!C) return null;
+    const r = inst(C);
+    r.__sheet = sheet; r.__parent = parent || null; r.__cond = j.cond || ""; r.__sel = j.sel || "";
+    if (j.decls) r.__style = declarationBlock({ __list: j.decls.map(([name, value, important]) => ({ name, value, important })),
+                                                __changed: () => changed(r), __rule: r });
+    if (j.rules) r.__rules = j.rules.map(x => makeRule(x, sheet, r)).filter(Boolean);
+    else if (C.prototype instanceof CSSGroupingRule) r.__rules = [];
+    return r;
+  }
+  const parseRules = (text, sheet, parent) => JSON.parse(D("cssParseSheet", String(text))[0]).map(j => makeRule(j, sheet, parent)).filter(Boolean);
+  // a rule changed: its sheet written back
+  const changed = r => { if (r && r.__sheet) r.__sheet.__changed(); };
+  function insertInto(owner, sheet, text, index, top) {
+    index = index >>> 0;
+    if (index > owner.__rules.length) throw new g.DOMException("the index is past the rules", "IndexSizeError");
+    const j = JSON.parse(D("cssParseRule", text)[0])[0];
+    if (!j) throw new g.DOMException("not a rule Ariadne knows", "SyntaxError");
+    if (sheet && sheet.__constructed && j.t === "import") throw new g.DOMException("@import in a constructed sheet", "SyntaxError");
+    if (!top && (j.t === "import" || j.t === "namespace")) throw new g.DOMException("@" + j.t + " only at the top", "HierarchyRequestError");
+    // @import and @namespace before the others (the hierarchy's constraints)
+    const kinds = owner.__rules.map(r => r instanceof CSSImportRule ? 0 : r instanceof CSSNamespaceRule ? 1 : 2);
+    const k = j.t === "import" ? 0 : j.t === "namespace" ? 1 : 2;
+    if (kinds.slice(0, index).some(x => x > k) || kinds.slice(index).some(x => x < k))
+      throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    owner.__rules.splice(index, 0, makeRule(j, sheet, top ? null : owner));
+    changed(owner.__rules[index]);
+    return index;
+  }
+  function deleteFrom(owner, index) {
+    index = index >>> 0;
+    if (index >= owner.__rules.length) throw new g.DOMException("the index is past the rules", "IndexSizeError");
+    const [r] = owner.__rules.splice(index, 1);
+    r.__parent = null;
+    if (owner.__sheet || owner instanceof CSSStyleSheet) (owner.__sheet || owner).__changed();
+    r.__sheet = null;
+  }
+  class StyleSheet {
+    constructor() { if (!internal && !(this instanceof CSSStyleSheet)) throw new TypeError("Illegal constructor"); }
+    get type() { return "text/css"; }
+    get href() { return this.__href || null; }
+    get ownerNode() { return this.__owner || null; }
+    get parentStyleSheet() { return null; }
+    get title() { const o = this.__owner; return o && o.getAttribute("title") || null; }
+    get media() { return this.__media || (this.__media = mediaList((this.__owner && this.__owner.getAttribute("media")) || this.__mediaText || "", () => {})); }
+    get disabled() { return !!this.__disabled; }
+    set disabled(v) { this.__disabled = !!v; this.__changed(); }
+  }
+  class CSSStyleSheet extends StyleSheet {
+    constructor(options = {}) {
+      super();
+      if (internal) return;
+      // a constructed sheet (constructable stylesheets)
+      this.__constructed = true; this.__rules = []; this.__disabled = !!options.disabled;
+      this.__mediaText = typeof options.media === "string" ? options.media : options.media ? String(options.media.mediaText || "") : "";
+      this.__docs = new Set();
+    }
+    get ownerRule() { return null; }
+    __origin() {
+      // a sheet of another origin: its rules hidden (CSSOM's origin-clean flag)
+      if (this.__href && !this.__clean) throw new g.DOMException("the sheet is another origin's", "SecurityError");
+    }
+    get cssRules() { this.__origin(); return this.__list || (this.__list = ruleList(this)); }
+    get rules() { return this.cssRules; }
+    insertRule(rule, index = 0) { this.__origin(); return insertInto(this, this, String(rule), index, true); }
+    deleteRule(index) { this.__origin(); deleteFrom(this, index); }
+    addRule(selector = "undefined", style = "undefined", index) {
+      this.insertRule(String(selector) + " { " + String(style) + " }", index === undefined ? this.__rules.length : index);
+      return -1;
+    }
+    removeRule(index = 0) { this.deleteRule(index); }
+    replaceSync(text) {
+      if (!this.__constructed) throw new g.DOMException("not a constructed sheet", "NotAllowedError");
+      this.__rules = parseRules(text, this, null).filter(r => !(r instanceof CSSImportRule));
+      this.__changed();
+    }
+    replace(text) {
+      try { this.replaceSync(text); return Promise.resolve(this); } catch (e) { return Promise.reject(e); }
+    }
+    get __text() { return this.__disabled ? "" : this.__rules.map(r => r.cssText).join("\n"); }
+    // its text to the cascade: its element's sheet, or the documents' adopting it
+    __changed() {
+      if (this.__constructed) { for (const d of this.__docs) d.__syncAdopted(); return; }
+      if (this.__owner) D("setSheetText", this.__owner.__h, this.__base, this.__text);
+    }
+  }
+  // an element's sheet: a <style>'s, made again when its text changes; a
+  // <link>'s, once fetched (another origin's: its rules hidden)
+  function elementSheet(el) {
+    if (!el.isConnected) return null;
+    const isLink = el.localName === "link";
+    let base;
+    if (isLink) {
+      const rel = (el.getAttribute("rel") || "").toLowerCase().split(/\s+/);
+      if (!rel.includes("stylesheet") || !el.hasAttribute("href")) return null;
+      base = el.getAttribute("href");
+    } else {
+      const ty = el.getAttribute("type");
+      if (ty !== null && ty !== "" && ty.toLowerCase() !== "text/css") return null;
+      base = el.textContent;
+    }
+    if (el.__sheet && el.__sheet.__base === base) return el.__sheet;
+    let text = base;
+    if (isLink) { const r = D("sheetText", el.__h); if (!r.length) return null; text = r[0]; }
+    if (el.__sheet) D("clearSheetText", el.__h);
+    const s = inst(CSSStyleSheet);
+    s.__owner = el; s.__base = base; s.__docs = new Set();
+    if (isLink) {
+      let u = null;
+      try { u = new URL(base, el.ownerDocument.baseURI); } catch (e) {}
+      s.__href = u ? u.href : base;
+      s.__clean = !u || u.origin === g.location.origin || el.hasAttribute("crossorigin");
+    }
+    s.__rules = parseRules(text, s, null);
+    el.__sheet = s;
+    return s;
+  }
+  for (const k of ["HTMLStyleElement", "HTMLLinkElement"])
+    if (ifaces[k]) Object.defineProperty(ifaces[k].prototype, "sheet", { configurable: true, get() { return elementSheet(this); } });
+  // StyleSheetList: the document's sheets, in tree order, live
+  class StyleSheetList {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get length() { return this.__items().length; }
+    item(i) { return this.__items()[i >>> 0] ?? null; }
+    [Symbol.iterator]() { return this.__items().values(); }
+  }
+  Object.defineProperty(Document.prototype, "styleSheets", { configurable: true, get() {
+    if (this.__sheets) return this.__sheets;
+    const t = inst(StyleSheetList), doc = this;
+    Object.defineProperty(t, "__items", { value: () =>
+      [...doc.querySelectorAll("style, link")].map(elementSheet).filter(Boolean) });
+    return (this.__sheets = new Proxy(t, nodeListHandler));
+  } });
+  // adoptedStyleSheets: constructed sheets only, after the document's own
+  Object.defineProperty(Document.prototype, "adoptedStyleSheets", { configurable: true,
+    get() {
+      if (this.__adopted) return this.__adopted;
+      const doc = this, list = [];
+      this.__adopted = new Proxy(list, {
+        set(t, k, v) { t[k] = v; doc.__adoptedChanged(); return true; },
+        deleteProperty(t, k) { delete t[k]; doc.__adoptedChanged(); return true; },
+      });
+      return this.__adopted;
+    },
+    set(v) {
+      const a = Array.from(v);
+      for (const s of a) if (!(s instanceof CSSStyleSheet) || !s.__constructed)
+        throw new g.DOMException("only constructed sheets can be adopted", "NotAllowedError");
+      const cur = this.adoptedStyleSheets;
+      cur.length = 0;
+      for (const s of a) cur.push(s);
+    } });
+  Object.assign(Document.prototype, {
+    __adoptedChanged() {
+      const list = this.__adopted || [];
+      for (const s of list) if (s && s.__docs) s.__docs.add(this);
+      this.__syncAdopted();
+    },
+    __syncAdopted() { D("setAdopted", this.__h, ...[...(this.__adopted || [])].filter(Boolean).map(s => s.__text)); },
+  });
+  Object.assign(g, { MediaList, CSSRuleList, CSSRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule,
+    CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSScopeRule, CSSStartingStyleRule, CSSStyleRule, CSSPageRule,
+    CSSFontFaceRule, CSSKeyframeRule, CSSKeyframesRule, CSSImportRule, CSSNamespaceRule, CSSCounterStyleRule, CSSPropertyRule,
+    StyleSheet, CSSStyleSheet, StyleSheetList });
   // the event handlers as properties (onclick...: their own; a page's
   // onclick="..." still answers when none is set)
   const handlerNames = ["abort", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "canplay",
@@ -3113,12 +3763,6 @@ let source = {js|
   class BarProp { get visible() { return true; } }
   // XMLSerializer, DOMTokenList, CSS
   class XMLSerializer { serializeToString(n) { return n.nodeType === 9 ? (n.documentElement ? n.documentElement.outerHTML : "") : n.nodeType === 1 ? n.outerHTML : n.textContent; } }
-  ClassList.prototype.supports = function () { return true; };
-  Object.defineProperty(ClassList.prototype, "value", { configurable: true, get() { return this.el.getAttribute(this.attr) || ""; }, set(v) { this.el.setAttribute(this.attr, v); } });
-  ClassList.prototype[Symbol.iterator] = function () { return this.__all[Symbol.iterator](); };
-  ClassList.prototype.entries = function () { return this.__all.entries(); };
-  ClassList.prototype.keys = function () { return this.__all.keys(); };
-  ClassList.prototype.values = function () { return this.__all.values(); };
   const CSS = {
     // CSS.escape (CSSOM's serialize an identifier)
     escape(v) {
@@ -3135,11 +3779,12 @@ let source = {js|
       }
       return out;
     },
-    supports() { return false; },
+    // CSS.supports(property, value) or (conditionText): the cascade's own @supports
+    supports(a, b) { return (b === undefined ? D("cssSupports", String(a)) : D("cssSupports", String(a), String(b)))[0] === "1"; },
   };
   Object.assign(g, { NodeList, HTMLCollection, CharacterData, Comment, CDATASection, ProcessingInstruction, DocumentType,
     DocumentFragment, NodeFilter, TreeWalker, NodeIterator, AbstractRange, Range, StaticRange, Selection, FontFace, FontFaceSet,
-    Screen, ScreenOrientation, VisualViewport, BarProp, XMLSerializer, DOMTokenList: ClassList, CSS });
+    Screen, ScreenOrientation, VisualViewport, BarProp, XMLSerializer, DOMTokenList, CSS });
   g.screen = new Screen();
   g.visualViewport = new VisualViewport();
   for (const b of ["locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar"]) g[b] = new BarProp();
@@ -3151,7 +3796,79 @@ let source = {js|
                      print() {}, captureEvents() {}, releaseEvents() {} });
 
   class ResizeObserver { constructor() {} observe() {} unobserve() {} disconnect() {} }
-  class MutationObserver { constructor() {} observe() {} disconnect() {} takeRecords() { return []; } }
+  // MutationObserver (the DOM Standard's §4.3): registrations and records
+  // are Ariadne's (Nodes: every change of the tree makes its records); the
+  // callbacks called in a microtask after changes, in the observers' order
+  class MutationRecord {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+  }
+  // records from the operation's strings, from index i: [records, next index]
+  function readRecords(r, i, n) {
+    const out = [];
+    const node = j => r[j] === "" ? null : wrap(r[j], r[j + 1], r[j + 2]);
+    const opt = v => v[0] === "1" ? v.slice(1) : null;
+    for (let k = 0; k < n && i < r.length; k++) {
+      internal = true;
+      let rec; try { rec = new MutationRecord(); } finally { internal = false; }
+      const def = (name, value) => Object.defineProperty(rec, name, { value, enumerable: true });
+      def("type", r[i]); def("target", node(i + 1)); i += 4;
+      let c = +r[i++]; const added = list(r.slice(i, i + 3 * c)); i += 3 * c;
+      c = +r[i++]; const removed = list(r.slice(i, i + 3 * c)); i += 3 * c;
+      def("addedNodes", added); def("removedNodes", removed);
+      def("previousSibling", node(i)); i += 3;
+      def("nextSibling", node(i)); i += 3;
+      def("attributeName", opt(r[i])); def("attributeNamespace", opt(r[i + 1])); def("oldValue", opt(r[i + 2])); i += 3;
+      out.push(rec);
+    }
+    return [out, i];
+  }
+  const mutationObservers = [];      // this realm's, in the order made
+  function queueNotify() {
+    if (notifyQueued) return;
+    notifyQueued = true;
+    Promise.resolve().then(notifyObservers);
+  }
+  function notifyObservers() {
+    notifyQueued = false;
+    if (!mutationObservers.length) return;
+    const r = D("moNotify", ...mutationObservers.map(o => o.__id));
+    const byId = new Map();
+    for (let i = 0; i < r.length; ) {
+      const id = r[i], n = +r[i + 1];
+      const [recs, next] = readRecords(r, i + 2, n);
+      byId.set(id, recs); i = next;
+    }
+    for (const mo of mutationObservers.slice()) {
+      const recs = byId.get(mo.__id);
+      if (!recs || !recs.length) continue;
+      try { mo.__cb.call(mo, recs, mo); } catch (e) { g.reportError(e); }
+    }
+  }
+  class MutationObserver {
+    constructor(callback) {
+      if (typeof callback !== "function") throw new TypeError("MutationObserver: the callback is not a function");
+      this.__cb = callback; this.__id = D("moNew")[0];
+      mutationObservers.push(this);
+    }
+    observe(target, options = {}) {
+      needNode(target, "observe");
+      const o = Object.assign({}, options);
+      if ((o.attributeOldValue !== undefined || o.attributeFilter !== undefined) && o.attributes === undefined) o.attributes = true;
+      if (o.characterDataOldValue !== undefined && o.characterData === undefined) o.characterData = true;
+      if (!o.childList && !o.attributes && !o.characterData) throw new TypeError("observe: childList, attributes or characterData must be true");
+      if (o.attributeOldValue && !o.attributes) throw new TypeError("observe: attributeOldValue without attributes");
+      if (o.attributeFilter !== undefined && !o.attributes) throw new TypeError("observe: attributeFilter without attributes");
+      if (o.characterDataOldValue && !o.characterData) throw new TypeError("observe: characterDataOldValue without characterData");
+      const flags = (o.childList ? "c" : "") + (o.attributes ? "a" : "") + (o.characterData ? "d" : "") + (o.subtree ? "s" : "")
+        + (o.attributeOldValue ? "A" : "") + (o.characterDataOldValue ? "D" : "");
+      const filter = o.attributeFilter === undefined ? "-" : Array.from(o.attributeFilter, String).join(" ");
+      D("moObserve", this.__id, target.__h, flags, filter);
+      observing = true;
+    }
+    disconnect() { D("moDisconnect", this.__id); }
+    takeRecords() { const r = D("moTake", this.__id); return readRecords(r, 0, Infinity)[0]; }
+  }
+  g.MutationRecord = MutationRecord;
   g.IntersectionObserver = IntersectionObserver; g.ResizeObserver = ResizeObserver; g.MutationObserver = MutationObserver;
   g.Headers = Headers; g.Response = Response; g.XMLHttpRequest = XMLHttpRequest;
   g.URLSearchParams = URLSearchParams; g.FormData = FormData; g.AbortController = AbortController; g.AbortSignal = AbortSignal;
@@ -3204,10 +3921,8 @@ let source = {js|
     javaEnabled() { return false; }
     sendBeacon(url, data) {
       const u = new URL(String(url), (g.document && g.document.baseURI) || g.location.href).href;
-      let body = data === undefined || data === null ? "" : data;
-      if (body instanceof URLSearchParams) body = body.toString();
-      else if (typeof body !== "string") { try { body = JSON.stringify(body); } catch (e) { body = String(body); } }
-      g.setTimeout(() => { try { request("POST", u, null, body, "no-cors"); } catch (e) {} }, 0);
+      const b = extractBody(data);
+      g.setTimeout(() => { try { request("POST", u, withType(null, b), b ? b.text : "", "no-cors"); } catch (e) {} }, 0);
       return true;
     }
   }
@@ -3220,13 +3935,11 @@ let source = {js|
                         ["pageXOffset", v => v.sx], ["pageYOffset", v => v.sy]])
     Object.defineProperty(g, k, { get: () => f(view()), configurable: true });
   // getComputedStyle: the cascade's computed values (the browser's)
-  g.getComputedStyle = el => new Proxy({}, {
-    get(_, k) {
-      if (typeof k !== "string") return undefined;
-      if (k === "getPropertyValue") return p => D("computed", el.__h, String(p))[0];
-      return D("computed", el.__h, camelToKebab(k))[0];
-    }
-  });
+  g.getComputedStyle = function (el, pseudo) {
+    if (!(el instanceof Element)) throw new TypeError("getComputedStyle: not an Element");
+    return declarationBlock({ __computed: el, __readonly: true });
+  };
+  g.CSSStyleDeclaration = CSSStyleDeclaration;
   // matchMedia: a MediaQueryList, its query evaluated by the cascade's own
   // test against the viewport as it is now
   class MediaQueryList extends EventTarget {
@@ -3286,6 +3999,8 @@ let source = {js|
       const p = parentCtx >= 0 && typeof g.__realmGlobal === "function" ? g.__realmGlobal(parentCtx) : undefined;
       if (p) {
         g.parent = p; g.top = p.top;
+        // one agent: one tree clock (the live collections' caches)
+        if (p.__clock) clock = p.__clock;
         Object.defineProperty(g, "frameElement", { configurable: true, get() { return frameHandle ? p.__nodeObject(frameHandle) : null; } });
       } else {
         g.parent = proxyFor("parent"); g.top = proxyFor("top");
@@ -3393,9 +4108,19 @@ let source = {js|
     g.__readyState = "interactive";
     g.document.dispatchEvent(new Event("readystatechange"));
     g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+    // the load event: now, unless iframes delay it (Ariadne calls
+    // __windowLoad once they have loaded)
+    if (!g.document.querySelector("iframe")) g.__windowLoad();
+  };
+  let windowLoaded = false;
+  g.__windowLoad = function () {
+    if (windowLoaded) return;
+    windowLoaded = true;
     g.__readyState = "complete";
     g.document.dispatchEvent(new Event("readystatechange"));
     g.dispatchEvent(new Event("load"));
+    const ps = new Event("pageshow"); ps.persisted = false;
+    g.dispatchEvent(ps);
   };
 })();
 |js}
@@ -3404,57 +4129,711 @@ let source = {js|
    prelude's location and links *)
 let url_polyfill = {js|
 (function () {
-  if (typeof globalThis.URL === "function") return;
-  function parse(s) {
-    const m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)(?:\/\/([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/.exec(s);
-    if (!m) throw new TypeError("Invalid URL: " + s);
-    const auth = m[2] || "", at = auth.lastIndexOf("@"), hp = at >= 0 ? auth.slice(at + 1) : auth;
-    const c = hp.lastIndexOf(":");
-    return { protocol: m[1].toLowerCase(), host: hp, hostname: c >= 0 ? hp.slice(0, c) : hp, port: c >= 0 ? hp.slice(c + 1) : "",
-             pathname: m[3] || (m[2] !== undefined ? "/" : ""), search: m[4] || "", hash: m[5] || "", hasAuthority: m[2] !== undefined };
+  // The URL Standard (url.spec.whatwg.org): its basic URL parser (the state
+  // machine), host parsing (domains, IPv4, IPv6, opaque hosts), the
+  // serializer, URL and URLSearchParams. IDNA: an approximation of UTS #46
+  // (NFKC, case folding, then Punycode), without its full mapping table
+  "use strict";
+  const G = globalThis;
+  // ---- code points, percent-encoding ----
+  const SPECIAL = { "ftp": 21, "file": null, "http": 80, "https": 443, "ws": 80, "wss": 443 };
+  const isSpecialScheme = s => Object.prototype.hasOwnProperty.call(SPECIAL, s);
+  const isAlpha = c => (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A);
+  const isDigit = c => c >= 0x30 && c <= 0x39;
+  const isHex = c => isDigit(c) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
+  const c0Set = c => c <= 0x1F || c > 0x7E;
+  const fragmentSet = c => c0Set(c) || c === 0x20 || c === 0x22 || c === 0x3C || c === 0x3E || c === 0x60;
+  const querySet = c => c0Set(c) || c === 0x20 || c === 0x22 || c === 0x23 || c === 0x3C || c === 0x3E;
+  const specialQuerySet = c => querySet(c) || c === 0x27;
+  const pathSet = c => querySet(c) || c === 0x3F || c === 0x5E || c === 0x60 || c === 0x7B || c === 0x7D;
+  const userinfoSet = c => pathSet(c) || c === 0x2F || c === 0x3A || c === 0x3B || c === 0x3D || c === 0x40 ||
+    (c >= 0x5B && c <= 0x5D) || c === 0x7C;
+  const componentSet = c => userinfoSet(c) || (c >= 0x24 && c <= 0x26) || c === 0x2B || c === 0x2C;
+  const formSet = c => componentSet(c) || c === 0x21 || (c >= 0x27 && c <= 0x29) || c === 0x7E;
+  function utf8Bytes(c) {
+    if (c < 0x80) return [c];
+    if (c < 0x800) return [0xC0 | c >> 6, 0x80 | c & 63];
+    if (c < 0x10000) return [0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63];
+    return [0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63];
   }
-  function dots(path) {
-    const out = [];
-    for (const seg of path.split("/")) {
-      if (seg === "..") { if (out.length > 1) out.pop(); } else if (seg !== ".") out.push(seg);
+  const hex2 = b => "%" + (b < 16 ? "0" : "") + b.toString(16).toUpperCase();
+  function pctEncode(c, set, spaceAsPlus) {
+    if (spaceAsPlus && c === 0x20) return "+";
+    if (!set(c)) return String.fromCodePoint(c);
+    let s = "";
+    for (const b of utf8Bytes(c)) s += hex2(b);
+    return s;
+  }
+  // a scalar value string: lone surrogates made U+FFFD (WebIDL's USVString)
+  function usv(s) {
+    s = String(s);
+    let out = "";
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF) {
+        const d = s.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) { out += s[i] + s[i + 1]; i++; } else out += "�";
+      } else if (c >= 0xDC00 && c <= 0xDFFF) out += "�";
+      else out += s[i];
     }
-    let p = out.join("/");
-    if (path.endsWith("/.") || path.endsWith("/..")) p += "/";
-    return p;
+    return out;
   }
-  class URL {
-    constructor(s, base) {
-      s = String(s).trim();
-      let u;
-      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) u = parse(s);
-      else {
-        if (base === undefined) throw new TypeError("Invalid URL: " + s);
-        const b = parse(String(base));
-        if (s.startsWith("//")) u = parse(b.protocol + s);
-        else if (s.startsWith("/")) u = parse(b.protocol + "//" + b.host + s);
-        else if (s.startsWith("?")) u = Object.assign({}, b, { search: s.replace(/#.*$/, ""), hash: (s.match(/#.*$/) || [""])[0] });
-        else if (s.startsWith("#")) u = Object.assign({}, b, { hash: s });
-        else if (s === "") u = Object.assign({}, b, { hash: "" });
-        else {
-          const dir = b.pathname.replace(/[^\/]*$/, "");
-          u = parse(b.protocol + "//" + b.host + dir + s);
+  const encodeAll = (s, set, plus) => { let o = ""; for (const ch of s) o += pctEncode(ch.codePointAt(0), set, plus); return o; };
+  // percent-decode: the bytes
+  function pctDecodeBytes(s) {
+    const bytes = [];
+    for (const ch of s) for (const b of utf8Bytes(ch.codePointAt(0))) bytes.push(b);
+    const out = [];
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      if (b === 0x25 && i + 2 < bytes.length && isHex(bytes[i + 1]) && isHex(bytes[i + 2])) {
+        out.push(parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16)); i += 2;
+      } else out.push(b);
+    }
+    return out;
+  }
+  // UTF-8 decode without BOM, errors as U+FFFD (the Encoding Standard's)
+  function utf8Decode(bytes) {
+    let s = "", i = 0;
+    while (i < bytes.length) {
+      const b = bytes[i];
+      let need = 0, cp = 0, lower = 0x80, upper = 0xBF;
+      if (b < 0x80) { s += String.fromCharCode(b); i++; continue; }
+      else if (b >= 0xC2 && b <= 0xDF) { need = 1; cp = b & 0x1F; }
+      else if (b >= 0xE0 && b <= 0xEF) { need = 2; cp = b & 0xF; if (b === 0xE0) lower = 0xA0; if (b === 0xED) upper = 0x9F; }
+      else if (b >= 0xF0 && b <= 0xF4) { need = 3; cp = b & 0x7; if (b === 0xF0) lower = 0x90; if (b === 0xF4) upper = 0x8F; }
+      else { s += "�"; i++; continue; }
+      let j = 1, ok = true;
+      for (; j <= need; j++) {
+        const x = bytes[i + j];
+        if (x === undefined || x < lower || x > upper) { ok = false; break; }
+        lower = 0x80; upper = 0xBF;
+        cp = (cp << 6) | (x & 0x3F);
+      }
+      if (!ok) { s += "�"; i += j; continue; }
+      s += String.fromCodePoint(cp); i += need + 1;
+    }
+    return s;
+  }
+  // ---- hosts ----
+  const forbiddenHost = c => c === 0 || c === 9 || c === 0xA || c === 0xD || c === 0x20 || c === 0x23 || c === 0x2F ||
+    c === 0x3A || c === 0x3C || c === 0x3E || c === 0x3F || c === 0x40 || c === 0x5B || c === 0x5C || c === 0x5D ||
+    c === 0x5E || c === 0x7C;
+  const forbiddenDomain = c => forbiddenHost(c) || c <= 0x1F || c === 0x25 || c === 0x7F;
+  // Punycode (RFC 3492)
+  function punycode(label) {
+    const cps = Array.from(label, ch => ch.codePointAt(0));
+    const base = 36, tmin = 1, tmax = 26, skew = 38, damp = 700;
+    let n = 128, delta = 0, bias = 72, out = "";
+    for (const c of cps) if (c < 0x80) out += String.fromCharCode(c);
+    const b = out.length;
+    let h = b;
+    if (b > 0) out += "-";
+    const digit = d => String.fromCharCode(d + 22 + 75 * (d < 26));
+    const adapt = (delta, num, first) => {
+      delta = first ? Math.floor(delta / damp) : delta >> 1;
+      delta += Math.floor(delta / num);
+      let k = 0;
+      for (; delta > ((base - tmin) * tmax) >> 1; k += base) delta = Math.floor(delta / (base - tmin));
+      return k + Math.floor((base - tmin + 1) * delta / (delta + skew));
+    };
+    while (h < cps.length) {
+      let m = Infinity;
+      for (const c of cps) if (c >= n && c < m) m = c;
+      delta += (m - n) * (h + 1); n = m;
+      for (const c of cps) {
+        if (c < n) delta++;
+        if (c === n) {
+          let q = delta;
+          for (let k = base; ; k += base) {
+            const t = k <= bias ? tmin : k >= bias + tmax ? tmax : k - bias;
+            if (q < t) break;
+            out += digit(t + (q - t) % (base - t));
+            q = Math.floor((q - t) / (base - t));
+          }
+          out += digit(q);
+          bias = adapt(delta, h + 1, h === b);
+          delta = 0; h++;
         }
       }
-      if (u.hasAuthority !== false) u.pathname = dots(u.pathname || "/");
-      Object.assign(this, u);
+      delta++; n++;
     }
-    get origin() { return this.protocol + "//" + this.host; }
-    get href() { return this.protocol + (this.hasAuthority === false ? "" : "//" + this.host) + this.pathname + this.search + this.hash; }
+    return out;
+  }
+  // domain to ASCII (beStrict false): an ASCII domain lower-cased; else
+  // mapped (approximately UTS #46's), each non-ASCII label Punycode
+  function domainToASCII(domain) {
+    let result;
+    if (/^[\x00-\x7F]*$/.test(domain)) result = domain.toLowerCase();
+    else {
+      let mapped = domain.replace(/[­͏᠋-᠍​⁠︀-️﻿]/g, "");
+      mapped = mapped.normalize("NFKC").toLowerCase().normalize("NFKC").replace(/[。．｡]/g, ".");
+      // UTS #46's disallowed classes this approximation knows: controls,
+      // noncharacters, U+FFFD, private use
+      for (const ch of mapped) {
+        const c = ch.codePointAt(0);
+        if ((c >= 0x80 && c <= 0x9F) || (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) === 0xFFFE || c === 0xFFFD ||
+            (c >= 0xE000 && c <= 0xF8FF) || c >= 0xF0000) return null;
+      }
+      result = mapped.split(".").map(l => /^[\x00-\x7F]*$/.test(l) ? l : "xn--" + punycode(l)).join(".");
+    }
+    if (result === "") return null;
+    for (const ch of result) if (forbiddenDomain(ch.codePointAt(0))) return null;
+    return result;
+  }
+  // IPv4: a number in a part (0x: hex, 0: octal)
+  function ipv4Number(s) {
+    if (s === "") return null;
+    let r = 10;
+    if (s.length >= 2 && (s.startsWith("0x") || s.startsWith("0X"))) { s = s.slice(2); r = 16; }
+    else if (s.length >= 2 && s[0] === "0") { s = s.slice(1); r = 8; }
+    if (s === "") return 0;
+    const re = r === 10 ? /^[0-9]+$/ : r === 16 ? /^[0-9a-fA-F]+$/ : /^[0-7]+$/;
+    if (!re.test(s)) return null;
+    return parseInt(s, r);
+  }
+  function endsInNumber(s) {
+    const parts = s.split(".");
+    if (parts[parts.length - 1] === "") { if (parts.length === 1) return false; parts.pop(); }
+    const last = parts[parts.length - 1];
+    if (last !== "" && /^[0-9]+$/.test(last)) return true;
+    return ipv4Number(last) !== null;
+  }
+  function ipv4Parse(s) {
+    const parts = s.split(".");
+    if (parts[parts.length - 1] === "" && parts.length > 1) parts.pop();
+    if (parts.length > 4) return null;
+    const nums = [];
+    for (const p of parts) { const n = ipv4Number(p); if (n === null) return null; nums.push(n); }
+    for (let i = 0; i < nums.length - 1; i++) if (nums[i] > 255) return null;
+    if (nums[nums.length - 1] >= Math.pow(256, 5 - nums.length)) return null;
+    let ip = nums[nums.length - 1];
+    for (let i = 0; i < nums.length - 1; i++) ip += nums[i] * Math.pow(256, 3 - i);
+    return ip;
+  }
+  const ipv4Serialize = ip => [ip >>> 24 & 255, ip >>> 16 & 255, ip >>> 8 & 255, ip & 255].join(".");
+  function ipv6Parse(input) {
+    const a = [0, 0, 0, 0, 0, 0, 0, 0];
+    let piece = 0, compress = null, p = 0;
+    const c = Array.from(input, ch => ch.codePointAt(0));
+    if (c[p] === 0x3A) { if (c[p + 1] !== 0x3A) return null; p += 2; piece++; compress = piece; }
+    while (p < c.length) {
+      if (piece === 8) return null;
+      if (c[p] === 0x3A) { if (compress !== null) return null; p++; piece++; compress = piece; continue; }
+      let value = 0, length = 0;
+      while (length < 4 && p < c.length && isHex(c[p])) { value = value * 16 + parseInt(String.fromCharCode(c[p]), 16); p++; length++; }
+      if (c[p] === 0x2E) {
+        if (length === 0) return null;
+        p -= length;
+        if (piece > 6) return null;
+        let seen = 0;
+        while (p < c.length) {
+          let v4 = null;
+          if (seen > 0) { if (c[p] === 0x2E && seen < 4) p++; else return null; }
+          if (!isDigit(c[p])) return null;
+          while (isDigit(c[p])) {
+            const n = c[p] - 0x30;
+            if (v4 === null) v4 = n; else if (v4 === 0) return null; else v4 = v4 * 10 + n;
+            if (v4 > 255) return null;
+            p++;
+          }
+          a[piece] = a[piece] * 0x100 + v4;
+          seen++;
+          if (seen === 2 || seen === 4) piece++;
+        }
+        if (seen !== 4) return null;
+        break;
+      } else if (c[p] === 0x3A) { p++; if (p >= c.length) return null; }
+      else if (p < c.length) return null;
+      a[piece] = value; piece++;
+    }
+    if (compress !== null) {
+      let swaps = piece - compress;
+      piece = 7;
+      while (piece !== 0 && swaps > 0) { const t = a[compress + swaps - 1]; a[compress + swaps - 1] = a[piece]; a[piece] = t; piece--; swaps--; }
+    } else if (piece !== 8) return null;
+    return a;
+  }
+  function ipv6Serialize(a) {
+    // the first longest run of two or more zeros, compressed
+    let best = null, bestLen = 1;
+    for (let i = 0; i < 8; ) {
+      if (a[i] !== 0) { i++; continue; }
+      let j = i; while (j < 8 && a[j] === 0) j++;
+      if (j - i > bestLen) { best = i; bestLen = j - i; }
+      i = j;
+    }
+    let out = "", ignore0 = false;
+    for (let i = 0; i < 8; i++) {
+      if (ignore0 && a[i] === 0) continue;
+      ignore0 = false;
+      if (best === i) { out += i === 0 ? "::" : ":"; ignore0 = true; continue; }
+      out += a[i].toString(16);
+      if (i !== 7) out += ":";
+    }
+    return out;
+  }
+  // the host parser: the host serialized, or null (failure)
+  function parseHost(input, notSpecial) {
+    if (input.startsWith("[")) {
+      if (!input.endsWith("]")) return null;
+      const a = ipv6Parse(input.slice(1, -1));
+      return a ? "[" + ipv6Serialize(a) + "]" : null;
+    }
+    if (notSpecial) {
+      for (const ch of input) if (forbiddenHost(ch.codePointAt(0))) return null;
+      return encodeAll(input, c0Set);
+    }
+    const domain = utf8Decode(pctDecodeBytes(input));
+    const ascii = domainToASCII(domain);
+    if (ascii === null) return null;
+    if (endsInNumber(ascii)) { const ip = ipv4Parse(ascii); return ip === null ? null : ipv4Serialize(ip); }
+    return ascii;
+  }
+  // ---- the URL record and the basic URL parser ----
+  const newRecord = () => ({ scheme: "", username: "", password: "", host: null, port: null, path: [], opaque: false, query: null, fragment: null });
+  const copyRecord = u => Object.assign(newRecord(), u, { path: u.opaque ? u.path : u.path.slice() });
+  const isWinLetter = (s, normalized) => s.length === 2 && isAlpha(s.charCodeAt(0)) && (s[1] === ":" || (!normalized && s[1] === "|"));
+  function startsWithWinLetter(c, p) {
+    if (c.length - p < 2) return false;
+    if (!isAlpha(c[p]) || (c[p + 1] !== 0x3A && c[p + 1] !== 0x7C)) return false;
+    if (c.length - p === 2) return true;
+    const n = c[p + 2];
+    return n === 0x2F || n === 0x5C || n === 0x3F || n === 0x23;
+  }
+  function shortenPath(u) {
+    if (u.scheme === "file" && u.path.length === 1 && isWinLetter(u.path[0], true)) return;
+    u.path.pop();
+  }
+  const singleDot = s => s === "." || s.toLowerCase() === "%2e";
+  const doubleDot = s => { s = s.toLowerCase(); return s === ".." || s === ".%2e" || s === "%2e." || s === "%2e%2e"; };
+  const includesCredentials = u => u.username !== "" || u.password !== "";
+  const cannotHaveCreds = u => u.host === null || u.host === "" || u.scheme === "file";
+  const S = { schemeStart: 1, scheme: 2, noScheme: 3, specialRelativeOrAuthority: 4, pathOrAuthority: 5, relative: 6,
+              relativeSlash: 7, specialAuthoritySlashes: 8, specialAuthorityIgnoreSlashes: 9, authority: 10, host: 11,
+              hostname: 12, port: 13, file: 14, fileSlash: 15, fileHost: 16, pathStart: 17, path: 18, opaquePath: 19,
+              query: 20, fragment: 21 };
+  // the basic URL parser: a record, or null (failure); with [url] and
+  // [override], the setters' (true/false: done or not)
+  function basicParse(input, base, url, override) {
+    if (!url) {
+      url = newRecord();
+      input = input.replace(/^[\u0000- ]+|[\u0000- ]+$/g, "");
+    }
+    input = input.replace(/[\t\n\r]/g, "");
+    let state = override || S.schemeStart;
+    let buffer = "", atSign = false, insideBrackets = false, passwordToken = false;
+    const c = Array.from(input, ch => ch.codePointAt(0));
+    const EOF = -1;
+    for (let p = 0; ; p++) {
+      const ch = p < c.length ? c[p] : EOF;
+      const chs = ch === EOF ? "" : String.fromCodePoint(ch);
+      switch (state) {
+        case S.schemeStart:
+          if (ch !== EOF && isAlpha(ch)) { buffer += chs.toLowerCase(); state = S.scheme; }
+          else if (!override) { state = S.noScheme; p--; }
+          else return false;
+          break;
+        case S.scheme:
+          if (ch !== EOF && (isAlpha(ch) || isDigit(ch) || ch === 0x2B || ch === 0x2D || ch === 0x2E)) buffer += chs.toLowerCase();
+          else if (ch === 0x3A) {
+            if (override) {
+              if (isSpecialScheme(url.scheme) !== isSpecialScheme(buffer)) return false;
+              if ((includesCredentials(url) || url.port !== null) && buffer === "file") return false;
+              if (url.scheme === "file" && url.host === "") return false;
+            }
+            url.scheme = buffer;
+            if (override) {
+              if (url.port === SPECIAL[url.scheme]) url.port = null;
+              return true;
+            }
+            buffer = "";
+            if (url.scheme === "file") state = S.file;
+            else if (isSpecialScheme(url.scheme) && base && base.scheme === url.scheme) state = S.specialRelativeOrAuthority;
+            else if (isSpecialScheme(url.scheme)) state = S.specialAuthoritySlashes;
+            else if (c[p + 1] === 0x2F) { state = S.pathOrAuthority; p++; }
+            else { url.path = ""; url.opaque = true; state = S.opaquePath; }
+          } else if (!override) { buffer = ""; state = S.noScheme; p = -1; }
+          else return false;
+          break;
+        case S.noScheme:
+          if (!base || (base.opaque && ch !== 0x23)) return null;
+          else if (base.opaque && ch === 0x23) {
+            url.scheme = base.scheme; url.path = base.path; url.opaque = true; url.query = base.query;
+            url.fragment = ""; state = S.fragment;
+          } else if (base.scheme !== "file") { state = S.relative; p--; }
+          else { state = S.file; p--; }
+          break;
+        case S.specialRelativeOrAuthority:
+          if (ch === 0x2F && c[p + 1] === 0x2F) { state = S.specialAuthorityIgnoreSlashes; p++; }
+          else { state = S.relative; p--; }
+          break;
+        case S.pathOrAuthority:
+          if (ch === 0x2F) state = S.authority; else { state = S.path; p--; }
+          break;
+        case S.relative:
+          url.scheme = base.scheme;
+          if (ch === 0x2F) state = S.relativeSlash;
+          else if (isSpecialScheme(url.scheme) && ch === 0x5C) state = S.relativeSlash;
+          else {
+            url.username = base.username; url.password = base.password; url.host = base.host; url.port = base.port;
+            url.path = base.path.slice(); url.query = base.query;
+            if (ch === 0x3F) { url.query = ""; state = S.query; }
+            else if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+            else if (ch !== EOF) { url.query = null; shortenPath(url); state = S.path; p--; }
+          }
+          break;
+        case S.relativeSlash:
+          if (isSpecialScheme(url.scheme) && (ch === 0x2F || ch === 0x5C)) state = S.specialAuthorityIgnoreSlashes;
+          else if (ch === 0x2F) state = S.authority;
+          else {
+            url.username = base.username; url.password = base.password; url.host = base.host; url.port = base.port;
+            state = S.path; p--;
+          }
+          break;
+        case S.specialAuthoritySlashes:
+          if (ch === 0x2F && c[p + 1] === 0x2F) { state = S.specialAuthorityIgnoreSlashes; p++; }
+          else { state = S.specialAuthorityIgnoreSlashes; p--; }
+          break;
+        case S.specialAuthorityIgnoreSlashes:
+          if (ch !== 0x2F && ch !== 0x5C) { state = S.authority; p--; }
+          break;
+        case S.authority:
+          if (ch === 0x40) {
+            if (atSign) buffer = "%40" + buffer;
+            atSign = true;
+            for (const bc of buffer) {
+              const cp = bc.codePointAt(0);
+              if (cp === 0x3A && !passwordToken) { passwordToken = true; continue; }
+              const enc = pctEncode(cp, userinfoSet);
+              if (passwordToken) url.password += enc; else url.username += enc;
+            }
+            buffer = "";
+          } else if (ch === EOF || ch === 0x2F || ch === 0x3F || ch === 0x23 || (isSpecialScheme(url.scheme) && ch === 0x5C)) {
+            if (atSign && buffer === "") return null;
+            p -= Array.from(buffer).length + 1;
+            buffer = "";
+            state = S.host;
+          } else buffer += chs;
+          break;
+        case S.host:
+        case S.hostname:
+          if (override && url.scheme === "file") { p--; state = S.fileHost; }
+          else if (ch === 0x3A && !insideBrackets) {
+            if (buffer === "") return override ? false : null;
+            if (override === S.hostname) return false;
+            const host = parseHost(buffer, !isSpecialScheme(url.scheme));
+            if (host === null) return override ? false : null;
+            url.host = host; buffer = ""; state = S.port;
+          } else if (ch === EOF || ch === 0x2F || ch === 0x3F || ch === 0x23 || (isSpecialScheme(url.scheme) && ch === 0x5C)) {
+            p--;
+            if (isSpecialScheme(url.scheme) && buffer === "") return override ? false : null;
+            else if (override && buffer === "" && (includesCredentials(url) || url.port !== null)) return false;
+            const host = parseHost(buffer, !isSpecialScheme(url.scheme));
+            if (host === null) return override ? false : null;
+            url.host = host; buffer = ""; state = S.pathStart;
+            if (override) return true;
+          } else {
+            if (ch === 0x5B) insideBrackets = true;
+            if (ch === 0x5D) insideBrackets = false;
+            buffer += chs;
+          }
+          break;
+        case S.port:
+          if (ch !== EOF && isDigit(ch)) buffer += chs;
+          else if (ch === EOF || ch === 0x2F || ch === 0x3F || ch === 0x23 || (isSpecialScheme(url.scheme) && ch === 0x5C) || override) {
+            if (buffer !== "") {
+              const port = parseInt(buffer, 10);
+              if (port > 65535) return override ? false : null;
+              url.port = SPECIAL[url.scheme] === port ? null : port;
+              buffer = "";
+              if (override) return true;
+            }
+            if (override) return false;
+            state = S.pathStart; p--;
+          } else return override ? false : null;
+          break;
+        case S.file:
+          url.scheme = "file"; url.host = "";
+          if (ch === 0x2F || ch === 0x5C) state = S.fileSlash;
+          else if (base && base.scheme === "file") {
+            url.host = base.host; url.path = base.path.slice(); url.query = base.query;
+            if (ch === 0x3F) { url.query = ""; state = S.query; }
+            else if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+            else if (ch !== EOF) {
+              url.query = null;
+              if (!startsWithWinLetter(c, p)) shortenPath(url);
+              else url.path = [];
+              state = S.path; p--;
+            }
+          } else { state = S.path; p--; }
+          break;
+        case S.fileSlash:
+          if (ch === 0x2F || ch === 0x5C) state = S.fileHost;
+          else {
+            if (base && base.scheme === "file") {
+              url.host = base.host;
+              if (!startsWithWinLetter(c, p) && base.path.length > 0 && isWinLetter(base.path[0], true)) url.path.push(base.path[0]);
+            }
+            state = S.path; p--;
+          }
+          break;
+        case S.fileHost:
+          if (ch === EOF || ch === 0x2F || ch === 0x5C || ch === 0x3F || ch === 0x23) {
+            p--;
+            if (!override && isWinLetter(buffer, false)) state = S.path;
+            else if (buffer === "") {
+              url.host = "";
+              if (override) return true;
+              state = S.pathStart;
+            } else {
+              let host = parseHost(buffer, false);
+              if (host === null) return override ? false : null;
+              if (host === "localhost") host = "";
+              url.host = host;
+              if (override) return true;
+              buffer = ""; state = S.pathStart;
+            }
+          } else buffer += chs;
+          break;
+        case S.pathStart:
+          if (isSpecialScheme(url.scheme)) { state = S.path; if (ch !== 0x2F && ch !== 0x5C) p--; }
+          else if (!override && ch === 0x3F) { url.query = ""; state = S.query; }
+          else if (!override && ch === 0x23) { url.fragment = ""; state = S.fragment; }
+          else if (ch !== EOF) { state = S.path; if (ch !== 0x2F) p--; }
+          else if (override && url.host === null) url.path.push("");
+          break;
+        case S.path:
+          if (ch === EOF || ch === 0x2F || (isSpecialScheme(url.scheme) && ch === 0x5C) || (!override && (ch === 0x3F || ch === 0x23))) {
+            const slash = ch === 0x2F || (isSpecialScheme(url.scheme) && ch === 0x5C);
+            if (doubleDot(buffer)) {
+              shortenPath(url);
+              if (!slash) url.path.push("");
+            } else if (singleDot(buffer) && !slash) url.path.push("");
+            else if (!singleDot(buffer)) {
+              if (url.scheme === "file" && url.path.length === 0 && isWinLetter(buffer, false)) buffer = buffer[0] + ":";
+              url.path.push(buffer);
+            }
+            buffer = "";
+            if (ch === 0x3F) { url.query = ""; state = S.query; }
+            if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+          } else buffer += pctEncode(ch, pathSet);
+          break;
+        case S.opaquePath:
+          if (ch === 0x3F) { url.query = ""; state = S.query; }
+          else if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+          else if (ch === 0x20) {
+            const n = c[p + 1];
+            if (n === 0x3F || n === 0x23) url.path += "%20"; else url.path += " ";
+          } else if (ch !== EOF) url.path += pctEncode(ch, c0Set);
+          break;
+        case S.query:
+          if ((!override && ch === 0x23) || ch === EOF) {
+            const set = isSpecialScheme(url.scheme) ? specialQuerySet : querySet;
+            url.query += encodeAll(buffer, set);
+            buffer = "";
+            if (ch === 0x23) { url.fragment = ""; state = S.fragment; }
+          } else if (ch !== EOF) buffer += chs;
+          break;
+        case S.fragment:
+          if (ch !== EOF) url.fragment += pctEncode(ch, fragmentSet);
+          break;
+      }
+      // the Standard's: after a run, at the EOF code point (and not moved back), done
+      if (p >= c.length) break;
+    }
+    return override ? true : url;
+  }
+  // ---- serializing ----
+  function serializePath(u) {
+    if (u.opaque) return u.path;
+    let out = "";
+    for (const seg of u.path) out += "/" + seg;
+    return out;
+  }
+  function serialize(u, noFragment) {
+    let out = u.scheme + ":";
+    if (u.host !== null) {
+      out += "//";
+      if (includesCredentials(u)) { out += u.username; if (u.password !== "") out += ":" + u.password; out += "@"; }
+      out += u.host;
+      if (u.port !== null) out += ":" + u.port;
+    } else if (!u.opaque && u.path.length > 1 && u.path[0] === "") out += "/.";
+    out += serializePath(u);
+    if (u.query !== null) out += "?" + u.query;
+    if (!noFragment && u.fragment !== null) out += "#" + u.fragment;
+    return out;
+  }
+  function originOf(u) {
+    if (u.scheme === "blob") {
+      const inner = basicParse(serializePath(u), null);
+      if (inner && (inner.scheme === "http" || inner.scheme === "https")) return originOf(inner);
+      return "null";
+    }
+    if (["ftp", "http", "https", "ws", "wss"].includes(u.scheme))
+      return u.scheme + "://" + u.host + (u.port !== null ? ":" + u.port : "");
+    return "null";
+  }
+  // ---- application/x-www-form-urlencoded ----
+  function formParse(s) {
+    const out = [];
+    for (const seq of s.split("&")) {
+      if (seq === "") continue;
+      const i = seq.indexOf("=");
+      const name = i >= 0 ? seq.slice(0, i) : seq, value = i >= 0 ? seq.slice(i + 1) : "";
+      const dec = x => utf8Decode(pctDecodeBytes(x.replace(/\+/g, " ")));
+      out.push([dec(name), dec(value)]);
+    }
+    return out;
+  }
+  const formSerialize = list => list.map(([k, v]) => encodeAll(k, formSet, true) + "=" + encodeAll(v, formSet, true)).join("&");
+  // ---- URLSearchParams ----
+  const urlOf = new WeakMap(), paramsOf = new WeakMap();
+  class URLSearchParams {
+    constructor(init = "") {
+      this.__list = [];
+      if (init !== null && typeof init === "object" || typeof init === "function") {
+        if (typeof init[Symbol.iterator] === "function") {
+          for (const pair of init) {
+            const p = Array.from(pair);
+            if (p.length !== 2) throw new TypeError("URLSearchParams: a pair must have two items");
+            this.__list.push([usv(p[0]), usv(p[1])]);
+          }
+        } else {
+          for (const k of Reflect.ownKeys(init)) {
+            if (typeof k !== "string") continue;
+            const d = Reflect.getOwnPropertyDescriptor(init, k);
+            if (d && d.enumerable) this.__list.push([usv(k), usv(init[k])]);
+          }
+        }
+      } else {
+        let s = usv(init);
+        if (s.startsWith("?")) s = s.slice(1);
+        this.__list = formParse(s);
+      }
+    }
+    __update() {
+      const u = urlOf.get(this);
+      if (!u) return;
+      const s = formSerialize(this.__list);
+      u.__u.query = s === "" ? null : s;
+      if (s === "") stripTrailingSpaces(u.__u);
+    }
+    get size() { return this.__list.length; }
+    append(k, v) { this.__list.push([usv(k), usv(v)]); this.__update(); }
+    delete(k, v) {
+      k = usv(k); if (v !== undefined) v = usv(v);
+      this.__list = this.__list.filter(([a, b]) => !(a === k && (v === undefined || b === v)));
+      this.__update();
+    }
+    get(k) { k = usv(k); const e = this.__list.find(([a]) => a === k); return e ? e[1] : null; }
+    getAll(k) { k = usv(k); return this.__list.filter(([a]) => a === k).map(e => e[1]); }
+    has(k, v) { k = usv(k); if (v !== undefined) v = usv(v); return this.__list.some(([a, b]) => a === k && (v === undefined || b === v)); }
+    set(k, v) {
+      k = usv(k); v = usv(v);
+      const i = this.__list.findIndex(([a]) => a === k);
+      if (i < 0) this.__list.push([k, v]);
+      else { this.__list[i][1] = v; this.__list = this.__list.filter(([a], j) => j <= i || a !== k); }
+      this.__update();
+    }
+    sort() {
+      // by code units, stable
+      this.__list = this.__list.map((e, i) => [e, i]).sort((x, y) => x[0][0] < y[0][0] ? -1 : x[0][0] > y[0][0] ? 1 : x[1] - y[1]).map(x => x[0]);
+      this.__update();
+    }
+    forEach(f, thisArg) { for (let i = 0; i < this.__list.length; i++) f.call(thisArg, this.__list[i][1], this.__list[i][0], this); }
+    *entries() { for (let i = 0; i < this.__list.length; i++) yield [this.__list[i][0], this.__list[i][1]]; }
+    *keys() { for (let i = 0; i < this.__list.length; i++) yield this.__list[i][0]; }
+    *values() { for (let i = 0; i < this.__list.length; i++) yield this.__list[i][1]; }
+    [Symbol.iterator]() { return this.entries(); }
+    toString() { return formSerialize(this.__list); }
+    get [Symbol.toStringTag]() { return "URLSearchParams"; }
+  }
+  // a URL with no query nor fragment: an opaque path's trailing spaces go
+  function stripTrailingSpaces(u) {
+    if (!u.opaque || u.fragment !== null || u.query !== null) return;
+    u.path = u.path.replace(/ +$/, "");
+  }
+  // ---- URL ----
+  function parseOrNull(url, base) {
+    let b = null;
+    if (base !== undefined) { b = basicParse(usv(base), null); if (!b) return null; }
+    return basicParse(usv(url), b);
+  }
+  class URL {
+    constructor(url, base) {
+      const u = parseOrNull(url, base);
+      if (!u) throw new TypeError("Invalid URL: " + String(url));
+      this.__u = u;
+      const q = new URLSearchParams(u.query || "");
+      urlOf.set(q, this);
+      this.__q = q;
+    }
+    static parse(url, base) { try { return new URL(url, base); } catch (e) { return null; } }
+    static canParse(url, base) { return parseOrNull(url, base) !== null; }
+    get href() { return serialize(this.__u); }
+    set href(v) {
+      const u = basicParse(usv(v), null);
+      if (!u) throw new TypeError("Invalid URL: " + String(v));
+      this.__u = u;
+      this.__q.__list = u.query ? formParse(u.query) : [];
+    }
+    get origin() { return originOf(this.__u); }
+    get protocol() { return this.__u.scheme + ":"; }
+    set protocol(v) { basicParse(usv(v) + ":", null, this.__u, S.schemeStart); }
+    get username() { return this.__u.username; }
+    set username(v) { if (cannotHaveCreds(this.__u)) return; this.__u.username = encodeAll(usv(v), userinfoSet); }
+    get password() { return this.__u.password; }
+    set password(v) { if (cannotHaveCreds(this.__u)) return; this.__u.password = encodeAll(usv(v), userinfoSet); }
+    get host() { const u = this.__u; return u.host === null ? "" : u.port === null ? u.host : u.host + ":" + u.port; }
+    set host(v) { if (this.__u.opaque) return; basicParse(usv(v), null, this.__u, S.host); }
+    get hostname() { return this.__u.host === null ? "" : this.__u.host; }
+    set hostname(v) { if (this.__u.opaque) return; basicParse(usv(v), null, this.__u, S.hostname); }
+    get port() { return this.__u.port === null ? "" : String(this.__u.port); }
+    set port(v) {
+      const u = this.__u;
+      if (cannotHaveCreds(u)) return;
+      v = usv(v);
+      if (v === "") u.port = null; else basicParse(v, null, u, S.port);
+    }
+    get pathname() { return serializePath(this.__u); }
+    set pathname(v) {
+      const u = this.__u;
+      if (u.opaque) return;
+      u.path = [];
+      basicParse(usv(v), null, u, S.pathStart);
+    }
+    get search() { const q = this.__u.query; return q === null || q === "" ? "" : "?" + q; }
+    set search(v) {
+      const u = this.__u;
+      v = usv(v);
+      if (v === "") { u.query = null; this.__q.__list = []; stripTrailingSpaces(u); return; }
+      const input = v[0] === "?" ? v.slice(1) : v;
+      u.query = "";
+      basicParse(input, null, u, S.query);
+      this.__q.__list = formParse(input);
+    }
+    get searchParams() { return this.__q; }
+    get hash() { const f = this.__u.fragment; return f === null || f === "" ? "" : "#" + f; }
+    set hash(v) {
+      const u = this.__u;
+      v = usv(v);
+      if (v === "") { u.fragment = null; stripTrailingSpaces(u); return; }
+      const input = v[0] === "#" ? v.slice(1) : v;
+      u.fragment = "";
+      basicParse(input, null, u, S.fragment);
+    }
     toString() { return this.href; }
     toJSON() { return this.href; }
-    get searchParams() {
-      const q = this.search.replace(/^\?/, "");
-      const pairs = q ? q.split("&").map(p => p.split("=").map(x => decodeURIComponent(x.replace(/\+/g, " ")))) : [];
-      return { get: k => { const p = pairs.find(p => p[0] === k); return p ? (p[1] || "") : null; },
-               has: k => pairs.some(p => p[0] === k), getAll: k => pairs.filter(p => p[0] === k).map(p => p[1] || ""),
-               toString: () => q };
-    }
+    get [Symbol.toStringTag]() { return "URL"; }
   }
-  globalThis.URL = URL;
+  for (const k of ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname",
+                   "search", "searchParams", "hash"])
+    Object.defineProperty(URL.prototype, k, Object.assign(Object.getOwnPropertyDescriptor(URL.prototype, k), { enumerable: true }));
+  G.URL = URL;
+  G.URLSearchParams = URLSearchParams;
+  // for the prelude (forms, location): the parser's pieces
+  G.__urlStd = { basicParse, serialize, formParse, formSerialize, pctEncode, encodeAll, formSet };
 })();
+
 |js}

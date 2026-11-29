@@ -45,6 +45,7 @@ type t = {
   mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
+  mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   (* an iframe's window: its context, if a realm of this one's runtime *)
   (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
   mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
@@ -64,7 +65,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -207,9 +208,10 @@ let type_tag (n : Dom.node) = match n.kind with
   | Element _ -> "1n"
   | _ -> string_of_int (node_type n)
 
-let replace_children t (n : Dom.node) (nodes : Dom.node list) =
-  List.iter Dom.remove (Dom.children n);
-  List.iter (Dom.append n) nodes;
+(* replace all (the DOM's, its mutation record too): [n]'s children, the
+   fragment's or the node's now *)
+let replace_children t (n : Dom.node) (node : Dom.node option) =
+  Nodes.replace_all node n;
   t.changed <- true; t.version <- t.version + 1
 
 (* a document's html, head, body elements (the HTML Standard's: the
@@ -236,6 +238,65 @@ let contains s sub =
   let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
   go 0
 
+(* ---- CSSOM's rule tree: a sheet's rules as JSON for the script ---- *)
+
+let json_string s =
+  let b = Buffer.create (String.length s + 2) in
+  Buffer.add_char b '"';
+  String.iter (fun c -> match c with
+      | '"' -> Buffer.add_string b "\\\""
+      | '\\' -> Buffer.add_string b "\\\\"
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\r' -> Buffer.add_string b "\\r"
+      | '\t' -> Buffer.add_string b "\\t"
+      | c when Char.code c < 0x20 -> Printf.bprintf b "\\u%04x" (Char.code c)
+      | c -> Buffer.add_char b c) s;
+  Buffer.add_char b '"';
+  Buffer.contents b
+
+(* a prelude's text: its tokens, whitespace one space *)
+let prelude_text cvs =
+  let s = Css.to_string (Css.trim cvs) in
+  let b = Buffer.create (String.length s) in
+  String.iteri (fun i c ->
+      if Css.is_ws c then (if i > 0 && not (Css.is_ws s.[i - 1]) then Buffer.add_char b ' ')
+      else Buffer.add_char b c) s;
+  String.trim (Buffer.contents b)
+
+let rec sheet_json (rules : Css.rule list) =
+  let decls ?(check = true) (ds : Css.decl list) =
+    "[" ^ String.concat "," (List.filter_map (fun (d : Css.decl) ->
+        if check && not (Cssgrammar.valid d.name d.value) then None
+        else Some (Printf.sprintf "[%s,%s,%b]" (json_string d.name) (json_string (Cssgrammar.serialize d.value)) d.important)) ds) ^ "]" in
+  let obj fields = "{" ^ String.concat "," (List.map (fun (k, v) -> json_string k ^ ":" ^ v) fields) ^ "}" in
+  "[" ^ String.concat "," (List.filter_map (fun (r : Css.rule) ->
+      match r with
+      | Css.Style { prelude; decls = ds } ->
+        Some (obj [ ("t", json_string "style"); ("sel", json_string (prelude_text prelude)); ("decls", decls ds) ])
+      | Css.At { name; prelude; block } ->
+        let name = String.lowercase_ascii name in
+        let cond = json_string (prelude_text prelude) in
+        let inner () = match block with Some b -> sheet_json (Css.block_rules b) | None -> "[]" in
+        let block_decls ?check () = match block with Some b -> decls ?check (Css.declarations b) | None -> "[]" in
+        match name with
+        | "media" | "supports" | "container" | "scope" | "document" | "-moz-document" | "starting-style" ->
+          Some (obj [ ("t", json_string name); ("cond", cond); ("rules", inner ()) ])
+        | "layer" when block <> None -> Some (obj [ ("t", json_string "layer"); ("cond", cond); ("rules", inner ()) ])
+        | "layer" -> Some (obj [ ("t", json_string "layer-stmt"); ("cond", cond) ])
+        | "import" -> Some (obj [ ("t", json_string "import"); ("cond", cond) ])
+        | "namespace" -> Some (obj [ ("t", json_string "namespace"); ("cond", cond) ])
+        | "font-face" | "page" | "property" | "counter-style" | "font-palette-values" | "view-transition" ->
+          Some (obj [ ("t", json_string name); ("cond", cond); ("decls", block_decls ~check:false ()) ])
+        | "keyframes" | "-webkit-keyframes" ->
+          let frames = match block with
+            | Some b -> "[" ^ String.concat "," (List.filter_map (function
+                | Css.Style { prelude; decls = ds } ->
+                  Some (obj [ ("t", json_string "keyframe"); ("sel", json_string (prelude_text prelude)); ("decls", decls ds) ])
+                | _ -> None) (Css.block_rules b)) ^ "]"
+            | None -> "[]" in
+          Some (obj [ ("t", json_string "keyframes"); ("cond", cond); ("rules", frames) ])
+        | _ -> None) rules) ^ "]"
+
 (* ---- the operations ---- *)
 
 (* nodes are answered as (handle, type, name) triples: the script makes
@@ -245,6 +306,17 @@ let call_ t op (args : string list) : string list =
   let opt = function Some n -> h n | None -> [] in
   let many l = List.concat_map h l in
   let changed () = t.changed <- true; t.version <- t.version + 1 in
+  (* a mutation record: its type, target, added and removed nodes (counted),
+     siblings, attribute's name, namespace, old value ("0": null, "1...") *)
+  let records l =
+    let o = function Some x -> "1" ^ x | None -> "0" in
+    List.concat_map (fun (r : Nodes.record) ->
+        [ r.mtype ] @ h r.target
+        @ (string_of_int (List.length r.added) :: many r.added)
+        @ (string_of_int (List.length r.removed) :: many r.removed)
+        @ (match r.prev with Some n -> h n | None -> [ ""; ""; "" ])
+        @ (match r.next with Some n -> h n | None -> [ ""; ""; "" ])
+        @ [ o r.aname; o r.ans; o r.old ]) l in
   match op, args with
   | "document", [] -> h t.doc
   | "documentElement", [ d ] -> opt (Nodes.document_element (node t d))
@@ -291,8 +363,9 @@ let call_ t op (args : string list) : string list =
     Nodes.ensure_pre_insert_validity c p None [];
     Nodes.replace_all (Some c) p; changed (); []
   | "parseDocument", [ text; ctype ] ->
-    if ctype <> "text/html" then raise (Nodes.Dom_error ("NotSupportedError", "XML parsing: not in Ariadne yet"));
-    h (Html.parse text)
+    (* DOMParser: HTML's parser, or XML's (not well-formed: a parsererror document) *)
+    if ctype = "text/html" then h (Html.parse text)
+    else h (try Xml.parse ~ctype text with Xml.Error (line, m) -> Xml.error_document ~ctype (line, m))
   (* ---- documents, nodes made (the DOM Standard's §4.5, §4.5.1) ---- *)
   | "newDocument", [ ctype ] -> h (Dom.document ~ctype ())
   | "docInfo", [ d ] ->
@@ -391,12 +464,11 @@ let call_ t op (args : string list) : string list =
   | "setText", [ n; s ] ->
     let n = node t n in
     (match n.kind with
-     | Text r -> r.data <- s; changed ()
-     | Comment r -> r.data <- s
-     | Pi r -> r.data <- s
+     | Text _ -> Nodes.set_data n s; changed ()
+     | Comment _ | Pi _ -> Nodes.set_data n s
      | Document _ | Doctype _ -> ()
      | _ ->
-       let txt = if s = "" then [] else [ Nodes.made (Option.value (Dom.node_document n) ~default:t.doc) (Dom.text s) ] in
+       let txt = if s = "" then None else Some (Nodes.made (Option.value (Dom.node_document n) ~default:t.doc) (Dom.text s)) in
        replace_children t n txt);
     []
   | "html", [ n ] -> [ inner_html (node t n) ]
@@ -405,24 +477,43 @@ let call_ t op (args : string list) : string list =
     let n = node t n in
     let frag = Html.parse_fragment ~context:n s in
     (* a template's: into its contents *)
-    replace_children t (Option.value n.content ~default:n) (Dom.children frag); []
+    replace_children t (Option.value n.content ~default:n) (Some frag); []
   | "insertHtml", [ n; where; s ] ->
     (* insertAdjacentHTML *)
     let n = node t n in
     let context = match where with "beforebegin" | "afterend" -> Option.value n.parent ~default:n | _ -> n in
-    let nodes = Dom.children (Html.parse_fragment ~context s) in
+    let frag = Html.parse_fragment ~context s in
+    let put p c = ignore (Nodes.insert frag p c) in
     (match String.lowercase_ascii where with
-     | "beforebegin" -> Option.iter (fun p -> List.iter (fun c -> Dom.insert_before p c (Some n)) nodes) n.parent
-     | "afterbegin" -> let first = n.first_child in List.iter (fun c -> Dom.insert_before n c first) nodes
-     | "beforeend" -> List.iter (Dom.append n) nodes
-     | "afterend" -> Option.iter (fun p -> let next = n.next in List.iter (fun c -> Dom.insert_before p c next) nodes) n.parent
+     | "beforebegin" -> Option.iter (fun p -> put p (Some n)) n.parent
+     | "afterbegin" -> put n n.first_child
+     | "beforeend" -> put n None
+     | "afterend" -> Option.iter (fun p -> put p n.next) n.parent
      | w -> fail "SyntaxError: '%s' is not a position" w);
     changed (); []
   | "insert", [ p; c; before ] ->
     let before = if before = "" then None else Some (node t before) in
     ignore (Nodes.pre_insert (node t c) (node t p) before);
     changed (); []
-  | "remove", [ n ] -> Dom.remove (node t n); changed (); []
+  | "remove", [ n ] -> Nodes.remove (node t n); changed (); []
+  (* ---- mutation observers (§4.3): options as flags (c a d s A D: childList,
+     attributes, characterData, subtree, attributeOldValue,
+     characterDataOldValue), the filter's names joined by spaces ("-": none) ---- *)
+  | "moNew", [] -> [ string_of_int (Nodes.mo_new ()) ]
+  | "moObserve", [ ob; n; flags; filter ] ->
+    let has c = String.contains flags c in
+    let options = { Nodes.child_list = has 'c'; attributes = has 'a'; character_data = has 'd'; subtree = has 's';
+                    attribute_old_value = has 'A'; character_data_old_value = has 'D';
+                    attribute_filter = (if filter = "-" then None
+                                        else Some (List.filter (( <> ) "") (String.split_on_char ' ' filter))) } in
+    Nodes.mo_observe (int_of_string ob) (node t n) options; []
+  | "moDisconnect", [ ob ] -> Nodes.mo_disconnect (int_of_string ob); []
+  | "moTake", [ ob ] -> records (Nodes.mo_take (int_of_string ob))
+  | "moNotify", obs ->
+    (* each observer's records, after its id and their count *)
+    List.concat_map (fun ob ->
+        let r = Nodes.mo_notify (int_of_string ob) in
+        if r = [] then [] else ob :: string_of_int (List.length r) :: records r) obs
   | "value", [ n ] -> [ Forms.value (node t n) ]
   | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
@@ -435,12 +526,40 @@ let call_ t op (args : string list) : string list =
   | "setTitle", [ d; s ] ->
     let d = node t d in
     (match Dom.find (fun n -> Dom.is_html n "title") d with
-     | Some n -> replace_children t n [ Nodes.made d (Dom.text s) ]
+     | Some n -> replace_children t n (Some (Nodes.made d (Dom.text s)))
      | None ->
        Option.iter (fun hd ->
            let ti = Nodes.create_element d Dom.Html "title" in
            Dom.append ti (Nodes.made d (Dom.text s)); Dom.append hd ti) (head_of d));
     []
+  (* ---- CSSOM: declarations validated by the grammar, serialized ---- *)
+  | "cssParseDecls", [ text ] ->
+    (* a declaration block's text: each valid declaration's name, value, priority ("1": important) *)
+    List.concat_map (fun (d : Css.decl) ->
+        if Cssgrammar.valid d.name d.value then [ d.name; Cssgrammar.serialize d.value; (if d.important then "1" else "") ]
+        else []) (Css.parse_declarations text)
+  | "cssParseValue", [ prop; text ] ->
+    let v = Css.parse_values text in
+    if Cssgrammar.valid prop v then [ Cssgrammar.serialize v ] else []
+  | "cssParseSheet", [ text ] -> [ sheet_json (Css.parse_stylesheet text) ]
+  | "cssParseRule", [ text ] ->
+    (* insertRule's: one rule, nothing else *)
+    (match Css.parse_stylesheet text with
+     | [ r ] -> [ sheet_json [ r ] ]
+     | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
+  | "setSheetText", [ n; was; now ] ->
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); changed (); []
+  | "clearSheetText", [ n ] ->
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); changed (); []
+  | "setAdopted", d :: texts ->
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
+  | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
+  | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
+  | "cssSupports", [ prop; value ] ->
+    [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]
+  | "cssProperties", [] ->
+    (* each property: its name, its CSSOM attributes' names (space-separated) *)
+    List.concat_map (fun (n, _, _, _, names) -> [ n; String.concat " " names ]) Css_data.properties
   | "fetch", args -> t.fetch args
   | "box", [ n ] ->
     (match t.geometry.box (node t n) with

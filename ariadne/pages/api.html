@@ -38,7 +38,7 @@ check("DOMMatrix: rotate(90deg) maps (1, 0) to (0, 1)", () => {
   const p = new DOMMatrix("rotate(90deg)").transformPoint(new DOMPoint(1, 0));
   return Math.abs(p.x) < 1e-9 && Math.abs(p.y - 1) < 1e-9;
 });
-check("Request: its method, its body", () => { const r = new Request("/x", { method: "post", body: "a=1" }); return r.method === "POST" && r.url.endsWith("/x"); });
+check("Request: its method, its body", () => { const r = new Request("https://example.com/x", { method: "post", body: "a=1" }); return r.method === "POST" && r.url.endsWith("/x"); });
 check("validity: required and empty", () => $("req").validity.valueMissing && !$("req").checkValidity());
 check("validity: a bad email, a number past its max", () => $("em").validity.typeMismatch && $("num").validity.rangeOverflow);
 check("tables: insertRow, insertCell, rowIndex", () => { const r = $("t").insertRow(); r.insertCell().textContent = "b"; return $("t").rows.length === 2 && r.rowIndex === 1; });
@@ -49,6 +49,36 @@ check("document: URL, compatMode, characterSet", () => document.URL === location
 check("NodeList and HTMLCollection", () => document.querySelectorAll("p") instanceof NodeList && document.body.children instanceof HTMLCollection);
 check("Range: the text of a node's contents", () => { const r = document.createRange(); r.selectNodeContents($("p2")); return r.toString() === "three"; });
 check("CSS.escape", () => CSS.escape("1a b") === "\\31 a\\ b");
+const box = document.createElement("div");
+document.body.appendChild(box);
+check("style: an invalid value is not set, a valid one is", () => {
+  box.style.setProperty("width", "12 apples");
+  box.style.width = "40px";
+  return box.style.width === "40px" && box.style.getPropertyValue("width") === "40px";
+});
+check("style: cssText, colors serialized", () => {
+  box.style.cssText = "color: #ff0000; margin-top: 2px !important; bogus: 1";
+  return box.style.cssText === "color: rgb(255, 0, 0); margin-top: 2px !important;" && box.style.length === 2;
+});
+const sheet = document.createElement("style");
+sheet.textContent = ".cssom-probe { width: 10px }";
+document.head.appendChild(sheet);
+check("styleSheets, insertRule: the cascade sees it", () => {
+  const s = sheet.sheet;
+  s.insertRule(".cssom-probe { width: 33px }", 1);
+  box.className = "cssom-probe";
+  box.style.cssText = "";
+  return document.styleSheets.length >= 1 && s.cssRules.length === 2
+    && s.cssRules[1].selectorText === ".cssom-probe" && getComputedStyle(box).width === "33px";
+});
+check("a constructed sheet, adopted", () => {
+  const c = new CSSStyleSheet();
+  c.replaceSync(".cssom-probe { width: 44px }");
+  document.adoptedStyleSheets = [c];
+  return getComputedStyle(box).width === "44px";
+});
+check("CSS.supports: the grammar's answer", () =>
+  CSS.supports("color", "red") && !CSS.supports("color", "nope") && CSS.supports("(margin: 0 auto)") && !CSS.supports("(margin: x)"));
 const fr = document.createElement("iframe");
 fr.style.cssText = "width: 300px; height: 40px";
 document.body.appendChild(fr);

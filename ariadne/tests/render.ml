@@ -68,7 +68,7 @@ let () =
     let doc = Html.parse text in
     let sheets = List.concat_map (function
         | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
-        | Style.Linked _ -> []) (Style.sources doc)
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc)
       @ List.map (fun f -> Style.parse_sheet (read f)) css in
     let styles = Style.compute ~width:w ~height:h sheets doc in
     let image src = Option.map fst (picture src 0 0) in

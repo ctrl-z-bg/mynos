@@ -131,6 +131,122 @@ let create_element_ns (doc : Dom.node) ns qname =
 
 let made (doc : Dom.node) n = Dom.set_owner n (Some doc); n
 
+(* ---- §4.3 mutation observers: their registrations on nodes, their
+   records' queues (the scripts take them: Dom_api's mo ops) ---- *)
+
+type mo_options = {
+  child_list : bool; attributes : bool; character_data : bool; subtree : bool;
+  attribute_old_value : bool; character_data_old_value : bool; attribute_filter : string list option;
+}
+
+(* a registered observer; a transient one (on a node removed from under a
+   subtree observer) has its source: the node and registration it came from *)
+type registration = { observer : int; options : mo_options; source : (Dom.node * mo_options) option }
+
+type record = {
+  mtype : string;                       (* childList, attributes, characterData *)
+  target : Dom.node;
+  added : Dom.node list; removed : Dom.node list;
+  prev : Dom.node option; next : Dom.node option;
+  aname : string option; ans : string option; old : string option;
+}
+
+let registered : (int, registration list) Hashtbl.t = Hashtbl.create 16   (* by node id *)
+let watched : (int, Dom.node) Hashtbl.t = Hashtbl.create 16               (* the nodes with registrations *)
+let queues : (int, record list) Hashtbl.t = Hashtbl.create 8              (* by observer: its records, the last first *)
+let mo_lock = Mutex.create ()
+
+let regs (n : Dom.node) = Option.value (Hashtbl.find_opt registered n.id) ~default:[]
+let set_regs (n : Dom.node) l =
+  if l = [] then (Hashtbl.remove registered n.id; Hashtbl.remove watched n.id)
+  else (Hashtbl.replace registered n.id l; Hashtbl.replace watched n.id n)
+
+(* queue a mutation record: for each observer interested, on the target's
+   inclusive ancestors (the Standard's steps) *)
+let queue_record ?name ?ns ?old ?(added = []) ?(removed = []) ?prev ?next mtype (target : Dom.node) =
+  Mutex.protect mo_lock (fun () ->
+      if Hashtbl.length registered > 0 then begin
+        let interested = ref [] in                     (* (observer, old value), in order *)
+        let rec up (n : Dom.node) =
+          List.iter (fun r ->
+              let o = r.options in
+              let skip =
+                (n != target && not o.subtree)
+                || (mtype = "attributes" && not o.attributes)
+                || (mtype = "attributes"
+                    && (match o.attribute_filter with
+                        | Some f -> ns <> None || not (List.mem (Option.value name ~default:"") f)
+                        | None -> false))
+                || (mtype = "characterData" && not o.character_data)
+                || (mtype = "childList" && not o.child_list) in
+              if not skip then begin
+                if not (List.mem_assoc r.observer !interested) then interested := !interested @ [ (r.observer, None) ];
+                if (mtype = "attributes" && o.attribute_old_value) || (mtype = "characterData" && o.character_data_old_value) then
+                  interested := List.map (fun (ob, v) -> if ob = r.observer then (ob, old) else (ob, v)) !interested
+              end) (regs n);
+          match n.parent with Some p -> up p | None -> () in
+        up target;
+        List.iter (fun (ob, oldv) ->
+            match Hashtbl.find_opt queues ob with
+            | Some q ->
+              Hashtbl.replace queues ob
+                ({ mtype; target; added; removed; prev; next; aname = name; ans = ns; old = oldv } :: q)
+            | None -> ()) !interested
+      end)
+
+let tree_record ~added ~removed ~prev ~next target =
+  if added <> [] || removed <> [] then queue_record ~added ~removed ?prev ?next "childList" target
+
+(* a node about to leave [parent]: transient registrations for the subtree
+   observers of its ancestors (they still see it until their records go) *)
+let add_transients (node : Dom.node) (parent : Dom.node) =
+  Mutex.protect mo_lock (fun () ->
+      if Hashtbl.length registered > 0 then begin
+        let rec up (n : Dom.node) =
+          List.iter (fun r ->
+              if r.options.subtree && r.source = None then
+                set_regs node (regs node @ [ { observer = r.observer; options = r.options; source = Some (n, r.options) } ]))
+            (regs n);
+          match n.parent with Some p -> up p | None -> () in
+        up parent
+      end)
+
+(* the observer's observe(): its options on the node (replacing its own
+   registration there, and the transient ones that came from it) *)
+let mo_observe ob (target : Dom.node) options =
+  Mutex.protect mo_lock (fun () ->
+      let l = regs target in
+      if List.exists (fun r -> r.observer = ob && r.source = None) l then begin
+        Hashtbl.iter (fun _ (n : Dom.node) ->
+            set_regs n (List.filter (fun r -> not (r.observer = ob && (match r.source with Some (s, _) -> s == target | None -> false))) (regs n)))
+          (Hashtbl.copy watched);
+        set_regs target (List.map (fun r -> if r.observer = ob && r.source = None then { r with options } else r) (regs target))
+      end else set_regs target (l @ [ { observer = ob; options; source = None } ]))
+
+let mo_new =
+  let next = ref 0 in
+  fun () -> Mutex.protect mo_lock (fun () -> incr next; Hashtbl.replace queues !next []; !next)
+
+(* disconnect(): off every node, its records dropped *)
+let mo_disconnect ob =
+  Mutex.protect mo_lock (fun () ->
+      Hashtbl.iter (fun _ (n : Dom.node) -> set_regs n (List.filter (fun r -> r.observer <> ob) (regs n))) (Hashtbl.copy watched);
+      if Hashtbl.mem queues ob then Hashtbl.replace queues ob [])
+
+(* takeRecords(): its records, in order, the queue emptied *)
+let mo_take ob =
+  Mutex.protect mo_lock (fun () ->
+      match Hashtbl.find_opt queues ob with
+      | Some q -> Hashtbl.replace queues ob []; List.rev q
+      | None -> [])
+
+(* notifying: the observer's transient registrations go, then its records *)
+let mo_notify ob =
+  Mutex.protect mo_lock (fun () ->
+      Hashtbl.iter (fun _ (n : Dom.node) -> set_regs n (List.filter (fun r -> not (r.observer = ob && r.source <> None)) (regs n)))
+        (Hashtbl.copy watched));
+  mo_take ob
+
 (* ---- §4.2.3 the mutation algorithms ---- *)
 
 (* the host-including inclusive ancestors: up through parents, and from a
@@ -189,11 +305,30 @@ let ensure_pre_insert_validity (node : Dom.node) (parent : Dom.node) (child : Do
     | Document _ -> ()
   end
 
-(* insert: a fragment's children, else the node; adopted into the parent's
-   document (Dom.insert_before does it) *)
-let insert (node : Dom.node) (parent : Dom.node) (child : Dom.node option) =
-  let nodes = match node.kind with Fragment -> children node | _ -> [ node ] in
+(* remove: out of its parent, with its record (unless suppressed) *)
+let remove ?(suppress = false) (node : Dom.node) =
+  match node.parent with
+  | None -> ()
+  | Some parent ->
+    let prev = node.prev and next = node.next in
+    add_transients node parent;
+    Dom.remove node;
+    if not suppress then tree_record ~added:[] ~removed:[ node ] ~prev ~next parent
+
+(* insert: a fragment's children (their removal from it recorded), else
+   the node (out of its old parent first: adopted); its record for the
+   parent, unless suppressed *)
+let insert ?(suppress = false) (node : Dom.node) (parent : Dom.node) (child : Dom.node option) =
+  let nodes = match node.kind with
+    | Fragment ->
+      let kids = children node in
+      List.iter (fun k -> remove ~suppress:true k) kids;
+      tree_record ~added:[] ~removed:kids ~prev:None ~next:None node;
+      kids
+    | _ -> remove node; [ node ] in
+  let prev = match child with Some c -> c.prev | None -> parent.last_child in
   List.iter (fun n -> Dom.insert_before parent n child) nodes;
+  if not suppress then tree_record ~added:nodes ~removed:[] ~prev ~next:child parent;
   nodes
 
 let pre_insert node parent child =
@@ -207,25 +342,33 @@ let append node parent = pre_insert node parent None
 let replace (child : Dom.node) (node : Dom.node) (parent : Dom.node) =
   ensure_pre_insert_validity node parent (Some child) [ child ];
   let reference = match child.next with Some r when r == node -> node.next | r -> r in
-  if child.parent <> None then Dom.remove child;
-  ignore (insert node parent reference);
+  let prev = child.prev in
+  (* adopted: out of its old parent (recorded), unless it is the child *)
+  if node != child && node.parent <> None && (match node.kind with Fragment -> false | _ -> true) then remove node;
+  let prev = match prev with Some p when p == node -> node.prev | p -> p in
+  let removed = if child.parent <> None then (remove ~suppress:true child; [ child ]) else [] in
+  let added = insert ~suppress:true node parent reference in
+  tree_record ~added ~removed ~prev ~next:reference parent;
   child
 
 let pre_remove (child : Dom.node) (parent : Dom.node) =
   (match child.parent with
    | Some p when p == parent -> ()
    | _ -> error "NotFoundError" "the node is not a child of this node");
-  Dom.remove child;
+  remove child;
   child
 
 (* replace all (textContent, innerHTML): the children out, [node]'s in *)
 let replace_all (node : Dom.node option) (parent : Dom.node) =
-  List.iter Dom.remove (children parent);
-  Option.iter (fun n -> ignore (insert n parent None)) node
+  (match node with Some n when n.parent <> None && (match n.kind with Fragment -> false | _ -> true) -> remove n | _ -> ());
+  let removed = children parent in
+  List.iter (fun c -> remove ~suppress:true c) removed;
+  let added = match node with Some n -> insert ~suppress:true n parent None | None -> [] in
+  tree_record ~added ~removed ~prev:None ~next:None parent
 
 (* adopt: out of its parent, into [doc] *)
 let adopt (node : Dom.node) (doc : Dom.node) =
-  if node.parent <> None then Dom.remove node;
+  if node.parent <> None then remove node;
   Dom.set_owner_tree node (Some doc)
 
 (* ---- §4.4 cloning ---- *)
@@ -384,13 +527,28 @@ let find_attr_ns (e : Dom.node) ns local =
   let ans = Dom.attr_ns_of_uri ns in
   List.find_opt (fun (a : Dom.attr) -> a.ans = ans && Dom.attr_local a = local) (Dom.attrs e)
 
+let attr_record (e : Dom.node) (a : Dom.attr) old =
+  queue_record ~name:(Dom.attr_local a) ?ns:(Dom.attr_ns_uri a.ans) ?old "attributes" e
+
 let replace_attr (e : Dom.node) (old : Dom.attr) (nw : Dom.attr) =
+  attr_record e old (Some old.value);
   Dom.set_attrs e (List.map (fun a -> if a == old then nw else a) (Dom.attrs e))
 
-let append_attr (e : Dom.node) (a : Dom.attr) = Dom.set_attrs e (Dom.attrs e @ [ a ])
+let append_attr (e : Dom.node) (a : Dom.attr) =
+  attr_record e a None;
+  Dom.set_attrs e (Dom.attrs e @ [ a ])
 
 let remove_attr_value (e : Dom.node) (a : Dom.attr) =
+  attr_record e a (Some a.value);
   Dom.set_attrs e (List.filter (fun x -> x != a) (Dom.attrs e))
+
+(* character data replaced: its record *)
+let set_data (n : Dom.node) data =
+  match n.kind with
+  | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
+  | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data
+  | Pi r -> queue_record ~old:r.data "characterData" n; r.data <- data
+  | _ -> ()
 
 (* setAttribute *)
 let set_attribute (e : Dom.node) q v =

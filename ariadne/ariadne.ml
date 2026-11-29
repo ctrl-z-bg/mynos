@@ -62,6 +62,10 @@ type loaded = {
   mutable console : string;            (* what the page's scripts printed, their errors *)
   mutable session : Scripts.session option;  (* its scripts, kept while it is shown *)
   mutable js : Scripts.session option;       (* ... from the moment they start (its frames' realms are of it) *)
+  mutable frames_version : int;              (* its tree's version when its iframes were last looked for *)
+  mutable frames_scanned : bool;
+  mutable load_sent : bool;                  (* a frame's page: its iframe's load event fired *)
+  mutable window_loaded : bool;              (* its window's load event fired (its frames loaded) *)
   mutable scripts_done : bool;         (* its scripts have run (shown before, as browsers do) *)
   mutable attached : bool;             (* ... and the window has their session *)
   mutable closed : bool;
@@ -131,10 +135,15 @@ let trace fmt = Printf.ksprintf (fun m ->
     end) fmt
 
 (* a style sheet's text, fetched ([get]: the page's fetches begun ahead) *)
+(* the sheets' texts, by URL (a <link>'s CSSOM sheet is made from it) *)
+let css_texts : (string, string) Hashtbl.t = Hashtbl.create 32
+
 let fetch_css ?(get = fun u -> Loader.load u) url =
   match get url with
   | r when Loader.ok r ->
-    Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
+    let t = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body) in
+    Mutex.protect sheets_lock (fun () -> Hashtbl.replace css_texts url t);
+    Some t
   | _ -> None
 
 (* a sheet, after the sheets it imports (three levels at most): those
@@ -157,6 +166,7 @@ let rec with_imports ?get ~base ~depth ?media text =
 let source_key = function
   | Style.Inline_sheet (t, m) -> "s" ^ Option.value m ~default:"" ^ "\000" ^ t
   | Style.Linked (h, m) -> "l" ^ Option.value m ~default:"" ^ "\000" ^ h
+  | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ t
 
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
@@ -170,6 +180,8 @@ let current_sheets ?(wait = false) ?get c doc =
         match src with
         | Style.Inline_sheet (t, media) ->
           let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
+        | Style.Linked_text (href, media, t) ->
+          let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s
         | Style.Linked (href, media) ->
           let u = Url.resolve c.sheet_base href in
           let fetched () = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
@@ -189,7 +201,7 @@ let current_sheets ?(wait = false) ?get c doc =
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
-let frame_window_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [])
+let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 
 let load ?post ?html ?base_url ?framed ?parent ?early url =
   let t0 = now () in
@@ -200,7 +212,17 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
   let t1 = now () in
   let text, _ = Loader.document response in
   let t2 = now () in
-  let doc = Html.parse text in
+  (* an XHTML page: the XML parser's (a page that is not well-formed: its
+     error, as browsers show it); else the HTML parser's *)
+  let doc =
+    let ct = String.lowercase_ascii (List.hd (String.split_on_char ';' response.content_type)) |> String.trim in
+    if ct = "application/xhtml+xml" then
+      (try Xml.parse ~ctype:ct text with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
+    else if ct = "text/xml" || ct = "application/xml" || ct = "image/svg+xml" || String.ends_with ~suffix:"+xml" ct then
+      (* an XML document: its tree (the HTML Standard's XML parser), from its text *)
+      let raw = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type response.content_type) response.body) in
+      (try Xml.parse ~ctype:ct raw with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
+    else Html.parse text in
   let t3 = now () in
   let doc_base = Option.value base_url ~default:response.url in
   let base = match Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "href" <> None) doc with
@@ -210,7 +232,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
      sheets, the scripts' srcs; each used in document order *)
   let ahead = Hashtbl.create 16 in
   let start u = if not (Hashtbl.mem ahead u) then Hashtbl.replace ahead u (Loader.ahead (fun () -> Loader.load u)) in
-  List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ -> ()) (Style.sources doc);
+  List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc);
   if Scripts.enabled then
     Dom.iter (fun n ->
         if Dom.is_html n "script" && Scripts.is_js n then
@@ -229,6 +251,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
             pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
+            frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
@@ -253,7 +276,11 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
   let on_session ss =
     l.js <- Some ss;
     ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
-    ss.Scripts.dom.frame_window <- frame_window_ref.contents l in
+    ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
+    ss.Scripts.dom.sheet_text <- (fun n ->
+        match Dom.attr n "href" with
+        | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
+        | None -> None) in
   let scripts = Scripts.run ?framed ?parent ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       ~sheets:(fun () -> current_sheets css doc) doc in
@@ -663,13 +690,19 @@ let () = realm_frame_ref := realm_frame
 (* an iframe's window, for its parent's script: the context of its page,
    if a realm of the parent's runtime (a same-origin page's); else nothing
    (the script then has a proxy, which carries postMessage) *)
-let frame_window l (node : Dom.node) =
+let frame_window l (ps : Scripts.session) (node : Dom.node) =
   match Hashtbl.find_opt l.frames node.Dom.id with
   | None -> []
   | Some f ->
     match Mutex.protect frames_lock (fun () -> f.child) with
     | Some { js = Some s; _ } when (not s.Scripts.closed) && s.realm_of >= 0 && s.cx.Js.id >= 0 ->
-      [ string_of_int s.cx.Js.id ]
+      [ "ctx"; string_of_int s.cx.Js.id ]
+    | Some ({ js = None; scripts_done = true; _ } as c) when origin_of c = ps.Scripts.origin && ps.origin <> "null" ->
+      (* a same-origin page with no scripts: its realm made now, in the
+         parent's runtime (the parent's script runs the prelude in it) *)
+      let s = Scripts.realm_session ~parent:ps ~url:c.response.url ~width:f.fw ~height:f.fh c.doc in
+      c.session <- Some s; c.js <- Some s;
+      [ "new"; string_of_int s.Scripts.sid; c.response.url; string_of_int f.fw; string_of_int f.fh ]
     | _ -> []
 
 let () = frame_window_ref := frame_window
@@ -704,6 +737,41 @@ let attach l ~width ~height =
            | None -> Style.compute ~width:(width ()) ~height:(height ()) l.sheets l.doc));
      Scripts.start s
    | None -> ())
+
+(* the HTML Standard's iframes: each connected one loads once it is in the
+   document (not when drawn); a frame's page, once loaded, runs (its
+   timers) and its iframe's load event fires in the parent's page; an
+   iframe taken out, its page closed. The tree held *)
+let rec frames_tick l =
+  let v = match l.session with Some s -> s.Scripts.dom.version | None -> 0 in
+  if v <> l.frames_version || not l.frames_scanned then begin
+    l.frames_version <- v; l.frames_scanned <- true;
+    let seen = Hashtbl.create 4 in
+    Dom.iter (fun n -> if Dom.is_html n "iframe" then (Hashtbl.replace seen n.Dom.id (); ignore (frame_of l n))) l.doc;
+    let gone = Hashtbl.fold (fun id f acc -> if Hashtbl.mem seen id then acc else (id, f) :: acc) l.frames [] in
+    List.iter (fun (id, f) ->
+        Hashtbl.remove l.frames id;
+        Option.iter close_page (Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c)))
+      gone
+  end;
+  let all_loaded = ref true in
+  Hashtbl.iter (fun _ f ->
+      match Mutex.protect frames_lock (fun () -> f.child) with
+      | Some c ->
+        if c.scripts_done && not c.attached then attach c ~width:(fun () -> f.fw) ~height:(fun () -> f.fh);
+        frames_tick c;
+        (* its window's load first, then its iframe's, in the parent's page *)
+        if c.window_loaded && not c.load_sent then begin
+          c.load_sent <- true;
+          Option.iter (fun ps -> ignore (Scripts.event ps f.felement "load")) l.session
+        end;
+        if not c.load_sent then all_loaded := false
+      | None -> all_loaded := false) l.frames;
+  (* the window's load, once its frames have loaded *)
+  if l.scripts_done && not l.window_loaded && !all_loaded then begin
+    l.window_loaded <- true;
+    Option.iter Scripts.window_load l.session
+  end
 
 (* a shown page, each frame: laid out again when pictures' sizes it waited
    for arrived (at most every second), when a sheet a script asked for
@@ -896,6 +964,8 @@ let window first =
       page_width := box_w - 14;
       fetch_width := !page_width;
       refresh st.shown ~locked;
+      (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
+      if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
       view_h := box_h;
       let page =
         if locked then layout_at st.shown ~width:!page_width ~height:box_h
@@ -1100,11 +1170,6 @@ let window first =
           (match Mutex.protect frames_lock (fun () -> f.child) with
            | Some c ->
              if locked && not f.started then (f.started <- true; fetch_pictures c);
-             if locked && c.scripts_done && not c.attached then begin
-               attach c ~width:(fun () -> f.fw) ~height:(fun () -> f.fh);
-               (* its document loaded: the iframe's load event, in its page *)
-               Option.iter (fun ps -> ignore (Scripts.event ps node "load")) l.session
-             end;
              refresh c ~locked;
              if locked then route_messages ~top:st.shown l node c;
              (match c.session with

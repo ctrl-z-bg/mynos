@@ -311,6 +311,14 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   c->rs->users++;
   JS_SetContextOpaque(c->cx, c);
   global = JS_GetGlobalObject(c->cx);
+  /* DOMException in every context: QuickJS-ng adds it only to a runtime's
+     first (JS_AddIntrinsicAToB adds it while its class is not registered,
+     and a class is the runtime's); this one makes the context's own */
+  {
+    JSValue de = JS_GetPropertyStr(c->cx, global, "DOMException");
+    if (JS_IsUndefined(de)) JS_AddIntrinsicDOMException(c->cx);
+    JS_FreeValue(c->cx, de);
+  }
   console = JS_NewObject(c->cx);
   JS_SetPropertyStr(c->cx, console, "log", JS_NewCFunctionMagic(c->cx, console_print, "log", 1, JS_CFUNC_generic_magic, 0));
   JS_SetPropertyStr(c->cx, console, "info", JS_NewCFunctionMagic(c->cx, console_print, "info", 1, JS_CFUNC_generic_magic, 0));

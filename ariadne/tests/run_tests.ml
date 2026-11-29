@@ -14,7 +14,7 @@ let layout_of html =
   let doc = Html.parse html in
   let sheets = List.concat_map (function
       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
-      | Style.Linked _ -> []) (Style.sources doc) in
+      | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
   Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc)
 
 let failures = ref 0
@@ -205,6 +205,27 @@ let dom_api () =
   ignore (call "adopt" [ x; c ]);
   check "dom core: adopted" (List.hd (call "ownerDocument" [ c ]) = x)
 
+(* the XML parser *)
+let xml () =
+  let doc = Xml.parse {|<?xml version="1.0"?>
+<!DOCTYPE r [ <!ENTITY e "an &#233;ntity"> ]>
+<r xmlns="urn:a" xmlns:p="urn:p"><p:k p:at="1" b="&lt;&e;">t&amp;x<![CDATA[<raw>]]></p:k><!--c--></r>|} in
+  let root = Option.get (Nodes.document_element doc) in
+  let k = List.hd (Dom.children root) in
+  check "xml: namespaces, prefixes"
+    (Dom.ns root = Some (Dom.Other_ns "urn:a") && Dom.ns k = Some (Dom.Other_ns "urn:p") && Nodes.qualified_name k = "p:k"
+     && Nodes.find_attr_ns k (Some "urn:p") "at" <> None && Nodes.find_attr_ns k None "b" <> None);
+  check "xml: references, entities, CDATA, comments"
+    (Dom.attr k "b" = Some "<an \xc3\xa9ntity"
+     && List.map (fun (n : Dom.node) -> match n.kind with Text { data; cdata } -> (data, cdata) | _ -> ("", false)) (Dom.children k)
+        = [ ("t&x", false); ("<raw>", true) ]
+     && List.length (Dom.children root) = 2);
+  let bad s = match Xml.parse s with _ -> false | exception Xml.Error _ -> true in
+  check "xml: not well-formed"
+    (bad "<a><b></a>" && bad "<a>&nope;</a>" && bad "<p:a/>" && bad "<a x='1' x='2'/>" && bad "<a/><b/>" && bad "<a>]]></a>");
+  let x = Xml.parse {|<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "x"><html xmlns="http://www.w3.org/1999/xhtml">&nbsp;</html>|} in
+  check "xml: XHTML's named references" (Dom.text_content x = "\xc2\xa0" && Dom.ns (Option.get (Nodes.document_element x)) = Some Dom.Html)
+
 (* cookies (RFC 6265) *)
 let cookies () =
   check "cookies: dates"
@@ -254,7 +275,7 @@ let svg () =
 <svg id="d" class="x"><path fill="#0000ff" d="M0 0h1v1z"/></svg>|} in
   let doc = Html.parse html in
   let sheets = List.concat_map (function
-      | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | Style.Linked _ -> []) (Style.sources doc) in
+      | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
   let styles = Style.compute ~width:800 ~height:600 sheets doc in
   let text id = Svg.document styles ~w:10 ~h:10 (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc)) in
   let has s sub = let n = String.length s and m = String.length sub in
@@ -269,7 +290,7 @@ let svg () =
     let doc = Html.parse html in
     let sheets = List.concat_map (function
         | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
-        | Style.Linked _ -> []) (Style.sources doc) in
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
     (Layout.layout ~width:400 ~height:100 (Style.compute ~width:400 ~height:100 sheets doc) doc).canvas in
   check "canvas: the body's, the root's first, none"
     (canvas "<style>body{background:#eef4fb}</style><p>x" = Some 0xeef4fb
@@ -312,6 +333,7 @@ let () =
     sources ();
     forms ();
     dom_api ();
+    xml ();
     cookies ();
     svg ();
     deep ();

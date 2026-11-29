@@ -352,12 +352,18 @@ let message s ~data ~origin ~source =
   ignore (eval s ~name:"message" (Printf.sprintf "__message(%s, %s, %s)" (js_string data) (js_string origin) (js_string source)));
   refresh_pending s
 
+(* the window's load event (the HTML Standard's "the end": once what delays
+   it, its iframes, have loaded) *)
+let window_load s =
+  ignore (eval s ~name:"load" "__windowLoad()");
+  refresh_pending s
+
 let event ?(at = (0, 0)) s (n : Dom.node) typ =
   let h = Dom_api.handle s.dom n in
   (* the user's act: what lets the page open a tab for a while *)
   if typ = "click" || typ = "submit" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
   let allowed =
-    match eval s ~name:typ (Printf.sprintf "__event(%S, %d, %S, %S, %d, %d)" h (Dom_api.node_type n) (Dom_api.node_name n) typ
+    match eval s ~name:typ (Printf.sprintf "__event(%S, %S, %S, %S, %d, %d)" h (Dom_api.type_tag n) (Dom_api.node_name n) typ
                               (fst at) (snd at)) with
     | Some r when r.ok -> r.value <> "false"
     | _ -> true in

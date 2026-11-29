@@ -38,7 +38,7 @@ let () =
       let sheets, t_css = time (fun () ->
           List.concat_map (function
               | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
-              | Style.Linked _ -> []) (Style.sources doc)
+              | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc)
           @ List.map (fun f -> Style.parse_sheet (read f)) css) in
       let rules = List.fold_left (fun a (s : Style.sheet) -> a + List.length s.rules) 0 sheets in
       let styles, t_cascade = time (fun () -> Style.compute ~width:866 ~height:600 sheets doc) in

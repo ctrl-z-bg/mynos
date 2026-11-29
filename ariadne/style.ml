@@ -1042,14 +1042,30 @@ and apply_pair s is_margin (a_side, b_side) a b =
   let fix = if is_margin then Fun.id else (function Auto -> Len (0., 0.) | l -> l) in
   arr.(a_side) <- fix a; arr.(b_side) <- fix b
 
-(* the properties Ariadne knows, for @supports *)
-let known = [
-  "display"; "position"; "float"; "color"; "background"; "background-color"; "font"; "font-size";
-  "font-weight"; "font-style"; "font-family"; "line-height"; "text-align"; "text-indent";
-  "white-space"; "text-decoration"; "text-transform"; "margin"; "padding"; "border"; "width";
-  "height"; "min-width"; "max-width"; "min-height"; "max-height"; "box-sizing"; "visibility";
-  "list-style"; "list-style-type"; "background-image"; "background-repeat"; "background-position";
-  "background-size"; "mask"; "mask-image"; "mask-size"; "mask-position"; "mask-repeat" ]
+(* the properties Ariadne applies (apply's), for @supports: a declaration
+   is supported if the grammar takes it and Ariadne does something with it *)
+let applied = [
+  "align-items"; "align-self"; "background"; "background-color"; "background-image"; "background-position";
+  "background-repeat"; "background-size"; "block-size"; "border"; "border-block"; "border-block-end";
+  "border-block-start"; "border-bottom"; "border-bottom-color"; "border-bottom-style"; "border-bottom-width";
+  "border-collapse"; "border-color"; "border-image"; "border-image-outset"; "border-image-slice";
+  "border-image-source"; "border-inline"; "border-inline-end"; "border-inline-start"; "border-left";
+  "border-left-color"; "border-left-style"; "border-left-width"; "border-right"; "border-right-color";
+  "border-right-style"; "border-right-width"; "border-spacing"; "border-style"; "border-top"; "border-top-color";
+  "border-top-style"; "border-top-width"; "border-width"; "bottom"; "box-sizing"; "caption-side"; "clear"; "clip";
+  "clip-path"; "color"; "column-gap"; "content"; "display"; "fill"; "flex"; "flex-basis"; "flex-direction";
+  "flex-flow"; "flex-grow"; "flex-shrink"; "flex-wrap"; "float"; "font"; "font-family"; "font-size"; "font-style";
+  "font-weight"; "gap"; "height"; "inline-size"; "inset"; "justify-content"; "left"; "line-height"; "list-style";
+  "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
+  "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
+  "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
+  "min-height"; "min-inline-size"; "min-width"; "opacity"; "order"; "overflow"; "overflow-x"; "overflow-y";
+  "padding"; "padding-block"; "padding-block-end"; "padding-block-start"; "padding-bottom"; "padding-inline";
+  "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content";
+  "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
+  "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
+  "translate"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]
+let known = applied
 
 (* ---- media queries ---- *)
 
@@ -1159,9 +1175,9 @@ and supports_one inner =
   match Css.trim inner with
   | Tok (Ident p) :: _ when List.exists (function Tok Colon -> true | _ -> false) inner ->
     let p = String.lowercase_ascii p in
-    List.mem p known
+    List.mem (Cssgrammar.unaliased p) known
     && (match Css.declaration inner with
-        | Some d -> (match p with
+        | Some d -> Cssgrammar.valid d.name d.value && (match p with
             | "display" -> List.for_all (fun i -> display_of i <> None
                                                   && not (List.mem i [ "grid"; "inline-grid"; "flex"; "inline-flex" ])) (idents d.value)
             | _ -> true)
@@ -1206,11 +1222,17 @@ and has_url = function
   | (Func (_, a) | Css.Block (_, a)) :: r -> has_url a || has_url r
   | _ :: r -> has_url r
 
+(* the declarations the grammar takes (CSS Syntax: an invalid one is
+   dropped as the sheet is parsed, so that it does not override another) *)
+let valid_decls (decls : decl list) = List.filter (fun (d : decl) -> Cssgrammar.valid d.name d.value) decls
+
 let flatten ~origin ?base ?(media = []) rules_in =
   let out = ref [] and imports = ref [] in
   let rec go media = function
     | [] -> ()
     | Css.Style { prelude; decls } :: rest ->
+      (* the author's checked; the browser's own sheet may use its own values *)
+      let decls = if origin = Author then valid_decls decls else decls in
       let decls = match base with Some b -> resolve_urls b decls | None -> decls in
       (match Selector.parse_list prelude with
        | Some sels ->
@@ -1453,7 +1475,7 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
       !candidates in
   let ua = List.filter (fun r -> r.origin = User_agent) matched
   and author = List.filter (fun r -> r.origin = Author) matched in
-  let inline = match Dom.attr n "style", pseudo with Some s, None -> Css.parse_declarations s | _ -> [] in
+  let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
   let normal ds = List.filter (fun d -> not d.important) ds
   and important ds = List.filter (fun d -> d.important) ds in
   let all_of rules = List.concat_map (fun r -> r.decls) rules in
@@ -1590,18 +1612,36 @@ let compute ~width ~height sheets (doc : Dom.node) =
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 
-type source = Inline_sheet of string * string option | Linked of string * string option
+type source =
+  | Inline_sheet of string * string option   (* a <style>'s text, media *)
+  | Linked of string * string option         (* a <link>'s href, media *)
+  | Linked_text of string * string option * string
+  (* a <link>'s sheet as a script changed it (CSSOM): href, media, its text *)
+
+(* the sheets scripts changed through CSSOM: by their element, the text it
+   had (a <style>'s; for a <link>, its href) and the sheet's text now; it
+   holds while the element's own text is the same (the CSSOM: a new text,
+   a new sheet). A disabled sheet's text: "" *)
+let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
+(* a document's adopted style sheets (constructed ones), their texts, in order *)
+let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
+let overrides_lock = Mutex.create ()
 
 let sources (doc : Dom.node) =
   let out = ref [] in
+  let over n = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Dom.iter (fun n ->
       if Dom.is_html n "style" then
-        out := Inline_sheet (Dom.text_content n, Dom.attr n "media") :: !out
+        let t = Dom.text_content n in
+        out := Inline_sheet ((match over n with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media") :: !out
       else if Dom.is_html n "link" then
         match Dom.attr n "rel", Dom.attr n "href" with
         | Some rel, Some href ->
           let rels = String.split_on_char ' ' (String.lowercase_ascii rel) in
           if List.mem "stylesheet" rels && not (List.mem "alternate" rels) && Dom.attr n "disabled" = None then
-            out := Linked (href, Dom.attr n "media") :: !out
+            out := (match over n with
+                | Some (was, now) when was = href -> Linked_text (href, Dom.attr n "media", now)
+                | _ -> Linked (href, Dom.attr n "media")) :: !out
         | _ -> ()) doc;
-  List.rev !out
+  let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
+  List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra

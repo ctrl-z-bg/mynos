@@ -1,53 +1,44 @@
 #!/usr/bin/env python3
 """web-platform-tests for Ariadne: a small server for a WPT checkout (what
 the tests need of WPT's own server: the .any.js and .window.js tests'
-generated pages, .sub. substitutions, .headers files), our own
-testharnessreport.js (each test's results POSTed back here), and a runner
-page that loads the tests of a list one after another in a frame.
+generated pages, .sub. substitutions, .headers files), and our own
+testharnessreport.js: each test's results POSTed back here, then the
+browser goes on to /__next, which redirects to the next test of the list
+(each test the window's page, as WPT's runners have it: not a frame of a
+runner's, whose agent it would share). A test that never reports is
+moved past by the driver (run.sh), which asks for /__next itself: the
+test that was running is then a timeout.
 
   serve.py WPT_ROOT PORT LIST RESULTS.jsonl
 LIST: a file of test paths, one a line (/dom/nodes/Node-contains.html).
-The runner: http://HOST:PORT/__runner (all done: /__state says "done")."""
+Start at http://HOST:PORT/__next; /__state: done, left, the current test."""
 import http.server, json, os, re, sys, threading, time, urllib.parse
 
 ROOT, PORT, LIST, RESULTS = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 TESTS = [l.strip() for l in open(LIST) if l.strip() and not l.startswith("#")]
 lock = threading.Lock()
 done = {}                      # test path -> its result
-state = {"current": None, "since": 0.0}
+state = {"current": None}
 
 REPORT = r"""
-// Ariadne's report: the results of the test, to the server that served it
+// Ariadne's report: as WPT's runners, no results drawn in the page (the
+// harness's table: thousands of nodes made for no one); the harness's
+// timeouts doubled (QuickJS, under emulation, is slower than the browsers
+// they were set for); the results of the test, to the server that served it
+setup({ output: false, timeout_multiplier: 2 });
 add_completion_callback(function (tests, status) {
   var r = { url: location.pathname + location.search, harness: status.status, message: status.message || "",
             tests: tests.map(function (t) { return { name: t.name, status: t.status, message: t.message || "" }; }) };
   try {
     var x = new XMLHttpRequest();
-    x.open("POST", "/__result");
+    x.open("POST", "/__result", false);
     x.send(JSON.stringify(r));
   } catch (e) { console.log("wpt: could not report: " + e); }
+  // the next test (a task later: the harness finishes its own work first)
+  setTimeout(function () { location.href = "/__next"; }, 0);
 });
 """
 
-RUNNER = r"""<!doctype html><meta charset=utf-8><title>WPT runner</title>
-<p id=s>starting</p>
-<iframe id=f style="width: 800px; height: 600px"></iframe>
-<script>
-// the tests of the list, one at a time in the frame; the next when the
-// server has the result, or after 40 s
-const s = document.getElementById("s"), f = document.getElementById("f");
-let current = null, started = 0;
-function tick() {
-  fetch("/__state").then(r => r.json()).then(st => {
-    if (st.done) { s.textContent = "all done"; return; }
-    if (st.next !== current) { current = st.next; started = Date.now(); f.src = current; s.textContent = current; }
-    else if (Date.now() - started > 40000) { fetch("/__timeout", { method: "POST", body: current }); }
-    setTimeout(tick, 1000);
-  }).catch(() => setTimeout(tick, 2000));
-}
-tick();
-</script>
-"""
 
 def any_page(js_path, url_path, kind):
     """the page WPT generates for X.any.js (window) or X.window.js"""
@@ -112,20 +103,27 @@ class H(http.server.BaseHTTPRequestHandler):
             test = r.get("url", "?").split("?")[0]
             self.record(test, r)
             return self.send(200, b"ok", "text/plain")
-        if path == "/__timeout":
-            self.record(body.split("?")[0], {"url": body, "harness": 2, "message": "no result in 40 s (the runner)", "tests": []})
-            return self.send(200, b"ok", "text/plain")
         # a test's own POSTs (echo services and the like): their body back
         self.send(200, body.encode(), "text/plain")
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
-        if path == "/__runner": return self.send(200, RUNNER.encode())
+        if path == "/__next":
+            with lock:
+                cur = state["current"]
+            # the test running had no result: a timeout (the driver moved on)
+            if cur is not None and cur not in done:
+                self.record(cur, {"url": cur, "harness": 2, "message": "no result (the driver moved on)", "tests": []})
+            with lock:
+                left = [t for t in TESTS if t not in done]
+                state["current"] = left[0] if left else None
+            if not left: return self.send(200, b"<!doctype html><title>WPT: all done</title><p>All done.")
+            return self.send(302, b"", "text/plain", [("Location", left[0])])
         if path == "/__state":
             with lock:
                 left = [t for t in TESTS if t not in done]
-            return self.send(200, json.dumps({"done": not left, "next": left[0] if left else None,
+            return self.send(200, json.dumps({"done": not left, "current": state["current"], "results": len(done),
                                                "left": len(left)}).encode(), "application/json")
         if path == "/resources/testharnessreport.js":
             return self.send(200, REPORT.encode(), "text/javascript; charset=utf-8")
