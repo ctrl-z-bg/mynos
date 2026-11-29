@@ -10,7 +10,7 @@
 #
 # Usage: tools/build-toolchain-mynos.sh      (after tools/build-aarch64.sh)
 # Output: build/toolchain-aarch64/stage/ocaml; tools/make-sd-raspi.sh
-# puts it on the card with TOOLCHAIN=1.
+# runs it and puts it on the card (TOOLCHAIN=0: not).
 #
 # The sources, downloaded once and checked (sums below): GNU binutils
 # 2.44 (GPL v3: on the card the README says where its source is) and

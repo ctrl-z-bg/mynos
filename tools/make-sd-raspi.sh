@@ -24,9 +24,11 @@
 # Never the developer's system/disk.img (it holds llm.env): /disk starts
 # empty but for these files.
 #
-# Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=1] tools/make-sd-raspi.sh [OUT]
-# TOOLCHAIN=1 puts OCaml's native compiler for MyNOS in /disk/ocaml
-# (tools/build-toolchain-mynos.sh first: about 40 MB on the card).
+# Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] tools/make-sd-raspi.sh [OUT]
+# OCaml's native compiler for MyNOS goes in /disk/ocaml (about 35 MB:
+# pkg optimize, the Packages window's Optimize), built or brought up to
+# date first by tools/build-toolchain-mynos.sh (15 minutes and two
+# downloads the first time, seconds after); TOOLCHAIN=0 leaves it out.
 #   (VERBOSE: the kernel's and the services' messages stay on the screen
 #   after boot, for a board without its serial port wired)
 #   (default tmp/mynos-raspi.img, 2048 MB: a card of 2 GB or more)
@@ -53,8 +55,10 @@ bcm2710-rpi-zero-2-w.dtb start4.elf fixup4.dat bcm2711-rpi-4-b.dtb bcm2711-rpi-4
 overlays/disable-bt.dtbo"
 
 toolchain=$root/build/toolchain-aarch64/stage/ocaml
-if [ -n "${TOOLCHAIN:-}" ] && [ ! -x "$toolchain/bin/ocamlopt" ]; then
-    echo "make-sd-raspi.sh: no $toolchain: tools/build-toolchain-mynos.sh first" >&2; exit 1
+[ "${TOOLCHAIN:-1}" = 0 ] && toolchain=
+if [ -n "$toolchain" ]; then
+    "$root/tools/build-toolchain-mynos.sh" >&2 ||
+        { echo "make-sd-raspi.sh: the native compiler did not build (TOOLCHAIN=0: a card without it)" >&2; exit 1; }
 fi
 for f in build/aarch64/kernel8.img system/ramdisk.dsk services/registry/registry \
          services/fs/memrofs/memrofsd; do
@@ -128,9 +132,9 @@ if [ -d "$out" ]; then
     for f in $wifi_files; do cmp -s "$wifi/$f" "$out/wifi/$f" || cp "$wifi/$f" "$out/wifi/$f"; done
     cp "$tree/build/aarch64/kernel8.img" "$out/kernel8.img"
     cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
-    if [ -n "${TOOLCHAIN:-}" ]; then
+    if [ -n "$toolchain" ]; then        # only the files that changed
         mkdir -p "$out/ocaml"
-        cp -r "$toolchain/." "$out/ocaml/"
+        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/ocaml/"
     fi
     sync
     echo "make-sd-raspi.sh: $out updated: $(cat "$tree/VERSION")${VERBOSE:+, verbose}; unmount it before taking the card out"
@@ -165,5 +169,5 @@ for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/wifi/$f"; done
 for f in $files; do mt mcopy -i "$img" "$fw/$f" "::/$f"; done
 mt mcopy -i "$img" "$tree/build/aarch64/kernel8.img" ::/kernel8.img
 mt mcopy -i "$img" "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" ::/
-[ -z "${TOOLCHAIN:-}" ] || mt mcopy -s -i "$img" "$toolchain" ::/ocaml
+[ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/ocaml
 echo "make-sd-raspi.sh: $out ($(du -h --apparent-size "$out" | cut -f1)): firmware $FW_TAG, $(cat "$tree/VERSION")"

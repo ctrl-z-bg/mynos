@@ -106,7 +106,8 @@ The owner asked to "optimize" an installed package, without binaries in
 the packages for now: `pkg optimize NAME` compiles its programs from the
 sources every package already carries (`src/`, the order in
 package.json) with MyNOS's own native compiler, `/disk/ocaml/bin/ocamlopt`
-(a Raspberry Pi's card made with `TOOLCHAIN=1`:
+(on a Raspberry Pi's card by default since 2026-11-29, `TOOLCHAIN=0`
+leaves it out:
 doc/decisions/ocaml-native.md). Agreed with the applications' session:
 - **Names.** `/disk/bin/PROG.opt` beside `PROG.byte` (OCaml's
   convention): `PROG` may be a command's script (msx's). sh looks for

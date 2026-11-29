@@ -2447,6 +2447,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   trip 14.5 µs, a thread switch 5.8 µs (mynos-23lz), the SD card written
   at 1.34 MB/s, read at 57; the gateway's ping over Wi-Fi 6.1 ms. Three
   times the run of 2026-11-27, at 600 MHz then.
+- **2026-11-29** — The native compiler (`/disk/ocaml`: ocamlopt, as,
+  ld, about 35 MB) on every Raspberry Pi's card by default:
+  `tools/make-sd-raspi.sh` builds or updates it, `TOOLCHAIN=0` leaves it
+  out (`doc/decisions/ocaml-native.md`).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

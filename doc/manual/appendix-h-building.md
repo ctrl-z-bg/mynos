@@ -244,8 +244,8 @@ links a native program for MyNOS on AArch64
 builds the compiler for use *inside* MyNOS: `ocamlopt`, GNU `as` and
 `ld` (binutils 2.44, downloaded and checked), the native libraries, the
 C start files, in `build/toolchain-aarch64/stage/ocaml` (about 35 MB;
-15 minutes the first time). `TOOLCHAIN=1 tools/make-sd-raspi.sh` puts it
-on the card's `/disk/ocaml`; then, on the Pi,
+15 minutes the first time, seconds after). `tools/make-sd-raspi.sh` runs it
+and puts it on the card's `/disk/ocaml` (`TOOLCHAIN=0`: a card without it); then, on the Pi,
 `/disk/ocaml/bin/ocamlopt prog.ml -o prog`.
 
 **A release.** `tools/make-release.sh` makes
