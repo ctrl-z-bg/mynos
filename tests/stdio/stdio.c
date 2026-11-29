@@ -77,6 +77,19 @@ int main(void)
     for (i = 0; i < n; i++) close(fds[i]);
   }
 
+  /* access (no permissions on MyNOS): what exists can be read; what is
+     on a writable service, written; the RAM disk is read only */
+  errno = 0;
+  check("access: a missing file, ENOENT",
+        access("/tmp/no-such-file", F_OK) < 0 && errno == ENOENT);
+  check("access: a file of /tmp, read and written",
+        access("/tmp/stdio.txt", F_OK) == 0 && access("/tmp/stdio.txt", R_OK | W_OK) == 0);
+  check("access: /disk, a directory to write in",
+        access("/disk", R_OK | W_OK | X_OK) == 0);
+  errno = 0;
+  check("access: the RAM disk read, not written (EROFS)",
+        access("/init.rc", R_OK) == 0 && access("/init.rc", W_OK) < 0 && errno == EROFS);
+
   /* isatty follows the shell's redirections: 1 on the console, 0 in a
      file */
   printf("stdio: isatty(1) %d\n", isatty(1));

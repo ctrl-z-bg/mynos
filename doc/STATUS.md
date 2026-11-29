@@ -2665,3 +2665,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   other packages keep their archives: a build of main gives them all new
   hashes (the library, the build's stamp), and publishing those would
   make every MyNOS download them again for nothing.
+- **2026-11-29** — libmynos: access (no permissions on MyNOS: what
+  exists can be read and run, written unless its service is read only,
+  EROFS on the RAM disk, as stat's modes say); musl's made a call the
+  kernel lacks, ENOSYS, and a program that asks before opening (ScummVM's
+  files, mynos-n34g) took every file for unreadable. mynos-n34g.1;
+  `tests/stdio` checks it.
