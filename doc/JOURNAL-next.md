@@ -1482,3 +1482,25 @@ X (with Alt's modifier), the keypad's 5, each pressed and released.
 
 **Lesson.** Add a new kind of event as something a client asks for: the
 programs built before it never see it.
+
+## 2026-11-29 — Arcade Volleyball: DOSBox's `cd` refused every folder
+
+**Symptom.** The owner's Arcade Volleyball (AV.BAT: `md AV`, `tunz
+av.zip AV\`, `cd AV`, `Av.exe`) went back to the prompt at once,
+"Thank you for playing". By hand: `md AV` made the folder, `dir` showed
+it, `cd AV` said "Unable to change to: AV.".
+
+**Diagnosis.** DOSBox's `localDrive::TestDir` takes a folder that
+`stat` calls a directory *and* that `access(F_OK)` finds. The dosbox
+branch's libmynos still had musl's access, the Linux call, which the
+kernel lacks: ENOSYS, so no folder was ever enterable, and the game was
+never unpacked where AV.BAT looks.
+
+**Fix.** next's libmynos (access on stat's modes, mynos-n34g.1, found
+for ScummVM) merged into dosbox. AV.BAT now unpacks, enters AV and the
+game's menu comes up.
+
+**Lesson.** The same gap showed up in two ports on the same day: a
+musl call the kernel lacks fails quietly as ENOSYS. Fixes found for
+one port belong on next at once, and the other ports' branches merge
+next often.

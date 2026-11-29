@@ -45,6 +45,10 @@ if [ -z "${SOUND+set}" ]; then
 fi
 export SOUND
 cd $tree
-ARCH=$arch KVM=${KVM-1} NET=1 DISK=$OLDPWD/$w/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
+# MyNOS's console in vm/serial.log; QEMU's monitor on vm/mon (a frozen
+# machine can be asked where it is: socat - UNIX-CONNECT:vm/mon)
+vm=$OLDPWD/$w
+ARCH=$arch KVM=${KVM-1} NET=1 DISK=$vm/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
-    system/ramdisk.dsk
+    system/ramdisk.dsk -- -serial null -serial "file:$vm/serial.log" \
+    -monitor "unix:$vm/mon,server,nowait"

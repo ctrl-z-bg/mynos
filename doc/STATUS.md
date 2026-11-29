@@ -2700,3 +2700,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
   folder at a time, stopped at /disk and kept its settings nowhere
   (mynos-n34g.3). `tests/stdio` checks it.
+- **2026-11-29** — DOSBox: Arcade Volleyball runs (next's access merged
+  into dosbox: DOSBox's `cd` had refused every folder). Started with
+  sound under a QEMU window, the whole machine stops (not headless, not
+  with SOUND=): being looked at (mynos-qih6). `ports/dosbox/try.sh`
+  keeps MyNOS's console in vm/serial.log and QEMU's monitor on vm/mon.
