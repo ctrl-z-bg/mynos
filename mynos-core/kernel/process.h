@@ -121,6 +121,8 @@ struct cpu {
   uint32_t apic_id;               /* its local APIC's */
   tss_t * idle;                   /* its idle thread */
   tss_t * wakee;                  /* a thread its thread woke, to run next (sched.c) */
+  uint32_t wakee_idle;            /* wakee: an idle processor's at the next tick */
+  uint32_t sync_wake;             /* its thread wakes one it will wait for (sched.c) */
   uint32_t depth;                 /* x86-64: its ways into the kernel now (the big lock) */
   volatile uint32_t flush;        /* x86-64: its TLB to flush (another processor asks) */
 };

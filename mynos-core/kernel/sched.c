@@ -30,8 +30,28 @@
 static process_queue_t readyQueue;
 static process_queue_t timerQueue;
 
+/* the processors but this one: one idles */
+static int another_idles(void) {
+  uint32_t i;
+  for (i = 0; i < ncpus; i++)
+    if (&cpus[i] != arch_cpu() && cpus[i].thread == cpus[i].idle) return 1;
+  return 0;
+}
+
 void readyQueueInsert(tss_t * t) {
+  struct cpu * c = arch_cpu();
   pqInsert(&readyQueue, t);
+  /* a message to a receiver that waits, whose sender waits next for the
+     answer (sync_wake: a send's, ipc.c): it runs here when its sender
+     blocks, as on one processor, instead of on another processor that
+     idles and an IPI to wake it, at each message (an IPC round trip
+     twice as slow on four processors: mynos-ccl7). If the sender goes
+     on running, the next tick (1 ms) gives it to an idle processor */
+  if (c->sync_wake && ncpus > 1 && c->thread != c->idle && !c->wakee) {
+    c->wakee = t;
+    c->wakee_idle = 1;
+    return;
+  }
   arch_smp_kick();                /* a processor that idles: woken */
 }
 
@@ -77,20 +97,29 @@ static int in_ready_queue(tss_t * t) {
    still held by its waker, and sleeps again. Nothing to do if another
    processor idles: it takes the thread. */
 void sched_wake_soon(tss_t * t) {
-  uint32_t i;
-  for (i = 0; i < ncpus; i++)
-    if (&cpus[i] != arch_cpu() && cpus[i].thread == cpus[i].idle) return;
-  if (t != currThread) arch_cpu()->wakee = t;
+  if (another_idles() || t == currThread) return;
+  arch_cpu()->wakee = t;
+  arch_cpu()->wakee_idle = 0;
 }
 
 /* at processor 0's tick (1 ms): a wake-up left pending since the last
-   one runs now. 1 if this processor's, which then schedules; another
-   processor's is asked of it (its own timer ticks every 10 ms only) */
+   one runs now: a message's on a processor that idles, if one does (an
+   IPI); else on its own processor: 1 if this one's, which then
+   schedules; another's is asked of it (its own timer ticks every 10 ms
+   only) */
 int sched_tick_wakee(void) {
   uint32_t i;
-  for (i = 0; i < ncpus; i++)
-    if (cpus[i].wakee && &cpus[i] != arch_cpu()) arch_smp_kick_cpu(i);
-  return arch_cpu()->wakee != NULL;
+  int mine = 0;
+  for (i = 0; i < ncpus; i++) {
+    struct cpu * c = &cpus[i];
+    if (!c->wakee) continue;
+    if (c->wakee_idle && another_idles()) {
+      c->wakee = NULL;
+      arch_smp_kick();
+    } else if (c == arch_cpu()) mine = 1;
+    else arch_smp_kick_cpu(i);
+  }
+  return mine;
 }
 
 #if 0

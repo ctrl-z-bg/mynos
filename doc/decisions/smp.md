@@ -163,5 +163,13 @@ processor, i386: 0.13, 2.02, 1.95 s with the immediate handoff, 0.09,
 0.17, 0.17 s deferred, and the thread switch 0.97 µs; more domains than
 processors no longer wait for the time slice. Four processors unchanged.
 
+2026-11-29 (mynos-ccl7): a message's receiver, woken by a send, runs on
+its sender's processor when the sender blocks (most often at once, for
+the answer), instead of on an idle processor woken by an IPI; on an idle
+one at the next tick if the sender goes on. x86-64, KVM, four
+processors: IPC round trip 7.32 to 3.07 µs (one processor: 3.02).
+Futexes keep the IPI: deferred, two OCaml domains on four processors
+took 0.12 s instead of 0.08.
+
 The suite (TCG, multi-threaded) takes the same 230 s at four processors:
 its time is set by fixed waits, not by the processor.

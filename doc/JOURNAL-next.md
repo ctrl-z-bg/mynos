@@ -1280,3 +1280,41 @@ processor: mynos-ccl7).
 measure of its opposite: a wake-up that should preempt and one that
 should not look the same to a scheduler, and only a little time tells
 them apart.
+
+## 2026-11-29 — Four processors, half the IPC: a message's receiver sent to an idle processor
+
+**Symptom.** bench on x86-64 under KVM: an IPC round trip of 4 bytes took
+7.32 µs with four processors, 3.02 µs with one; 4 KB 15.3 against 7.95;
+`/tmp`, a program started, a file made: all slower with four (mynos-ccl7).
+
+**Cause.** A message to a receiver that waits makes it ready, and
+`readyQueueInsert` wakes an idle processor (an IPI) to run it. But the
+sender, in a round trip, waits for the answer at once: its own processor
+would have been free a microsecond later. Each message paid an IPI, an
+idle processor's way out of `hlt` (under KVM, a vCPU the host must wake)
+and the big lock passed between processors, twice per round trip.
+
+**Fix.** A send that wakes a waiting receiver says so (`sync_wake` in
+`struct cpu`, around its `V` in `ipc.c`): the receiver is noted as the
+processor's `wakee` (the futex's mechanism, mynos-ofy3) instead of an
+IPI. When the sender blocks, `sched()` runs the receiver on the same
+processor; if the sender goes on running, processor 0's next tick (1 ms)
+wakes an idle processor for it (`wakee_idle`). Interrupts' wake-ups
+(drivers) and futexes' still wake an idle processor at once.
+
+x86-64, KVM, four processors: IPC round trip 4 B 7.32 to 3.07 µs (one
+processor: 3.02), 4 KB 15.3 to 10.3; `/tmp` written 381 to 465 MB/s
+(one: 607), a file made 91 to 68 µs (45), a program started 8.4 to 7.3
+ms (6.8); bench's system score 623 to 808. OCaml domains unchanged
+(par.byte: 0.07/0.08/0.04 s).
+
+**What was tried and left.** The same deferral for futexes brought the
+thread switch from 3.45 to 0.91 µs, but two and four domains on four
+processors went from 0.08 and 0.04 s to 0.12: a futex's waker often goes
+on running (OCaml's stop-the-world leader spins), and a woken thread
+then waited for the tick instead of taking an idle processor. The rest
+of `/tmp`'s gap is elsewhere (mynos-23lz).
+
+**Lesson.** On several processors "a thread became ready, wake an idle
+processor" is right for parallel work and wrong for a conversation: the
+call that wakes knows which it is, the scheduler does not.

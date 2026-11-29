@@ -2434,6 +2434,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a futex's woken thread runs next, or at the next 1 ms tick, instead of
   at once (`sched_wake_soon`); 0.97 µs again, and OCaml domains faster
   still (two on one processor: 2.02 s to 0.17).
+- **2026-11-29** — Four processors no longer halve IPC's speed
+  (mynos-ccl7): a send's woken receiver runs on the sender's processor
+  when it blocks for the answer, an idle one at the next tick otherwise.
+  x86-64, KVM: round trip 7.32 to 3.07 µs (3.02 on one processor), bench
+  system 623 to 808; `/tmp` and a program's start part of the way
+  (mynos-23lz).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

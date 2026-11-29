@@ -121,8 +121,13 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
        connect) returned at once, with nothing: displayd's heap
        corrupted, on four processors (mynos-btq.6). Whoever wakes it says
        so: sem back to -1 means a message came */
-    if (!channel->timed || timerQueueExtractThread(channel->waiter) != NULL)
+    if (!channel->timed || timerQueueExtractThread(channel->waiter) != NULL) {
+      /* its sender will most often wait for an answer next: the
+         receiver runs here then (sync_wake, sched.c: mynos-ccl7) */
+      arch_cpu()->sync_wake = 1;
       __OS_sem_V(channel->sem);
+      arch_cpu()->sync_wake = 0;
+    }
     channel->sem = -1;   // he's no longer waiting
   }
 
