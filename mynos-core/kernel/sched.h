@@ -29,7 +29,8 @@ void readyQueueInsert(tss_t * t);
 tss_t * readyQueueNext();
 tss_t * readyQueueExtractThread(tss_t * t);
 uint32_t readyQueueNElem();
-void sched_handoff(tss_t * t);
+void sched_wake_soon(tss_t * t);
+int sched_tick_wakee(void);
 void sched();
 
 // timer queue stuff

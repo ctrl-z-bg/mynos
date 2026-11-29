@@ -56,23 +56,41 @@ uint32_t readyQueueNElem() {
   return pqNElem(&readyQueue);
 }
 
-/* a thread just woken (a futex's waiter) runs now, before the thread that
-   woke it, which stays ready: Linux's wake-up preemption, in short. A
-   waker that went on running kept the woken thread waiting until its
-   time slice ended (up to 10 ms): OCaml 5's domains, which wake each
-   other at every stop-the-world section and then spin waiting for the
-   one they woke, were 13 times slower on one processor (mynos-c6a).
-   Nothing to do if another processor idles: it takes the thread. */
-void sched_handoff(tss_t * t) {
-  tss_t * oldThread = currThread;
+/* the thread is in the ready queue (a comparison of pointers: a thread
+   that ended may have been freed) */
+static int in_ready_queue(tss_t * t) {
+  list_elem_t * e;
+  for (e = readyQueue.head; e; e = e->next)
+    if (e->elem == t) return 1;
+  return 0;
+}
+
+/* a thread just woken (a futex's waiter) runs soon: next, when its waker
+   blocks (sched() takes it first), or at the next tick (1 ms) if its
+   waker goes on running. Linux's wake-up preemption, in short, with
+   CFS's granularity: OCaml 5's domains wake each other at every
+   stop-the-world section and then spin waiting for the one they woke,
+   and a woken thread that waited for the time slice's end (10 ms) made
+   them 13 times slower on one processor (mynos-c6a). Run at once, before
+   its waker, it made every thread switch three (mynos-ofy3): a woken
+   waiter of a condition finds the mutex, and OCaml's runtime lock,
+   still held by its waker, and sleeps again. Nothing to do if another
+   processor idles: it takes the thread. */
+void sched_wake_soon(tss_t * t) {
   uint32_t i;
   for (i = 0; i < ncpus; i++)
     if (&cpus[i] != arch_cpu() && cpus[i].thread == cpus[i].idle) return;
-  if (t == oldThread || t->queue != (void *)&readyQueue || running_elsewhere(t))
-    return;
-  currThread = t;
-  currProcess = PSLOT(t->pid);
-  switchTo(oldThread, t);
+  if (t != currThread) arch_cpu()->wakee = t;
+}
+
+/* at processor 0's tick (1 ms): a wake-up left pending since the last
+   one runs now. 1 if this processor's, which then schedules; another
+   processor's is asked of it (its own timer ticks every 10 ms only) */
+int sched_tick_wakee(void) {
+  uint32_t i;
+  for (i = 0; i < ncpus; i++)
+    if (cpus[i].wakee && &cpus[i] != arch_cpu()) arch_smp_kick_cpu(i);
+  return arch_cpu()->wakee != NULL;
 }
 
 #if 0
@@ -191,7 +209,12 @@ void sched() {
      robin waited up to a tick (doc/decisions/smp.md) */
   {
     uint32_t n = readyQueueNElem(), k;
-    tss_t * next = NULL;
+    tss_t * next = NULL, * w = arch_cpu()->wakee;
+    arch_cpu()->wakee = NULL;
+    /* the thread its thread woke first, if still ready and free
+       (sched_wake_soon) */
+    if (w && w != oldThread && in_ready_queue(w) && !running_elsewhere(w))
+      next = w, n = 0;
     for (k = 0; k < n; k++) {
       tss_t * t = readyQueueNext();
       if (t->pid == 0) continue;

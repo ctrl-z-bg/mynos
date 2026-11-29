@@ -77,6 +77,7 @@ void pit_handler() {
   if (processTable[currProcess])
     processTable[currProcess]->cpuTicks++;
   random_event(0);
-  if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue())
+  if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue() ||
+      sched_tick_wakee())
     sched();
 }

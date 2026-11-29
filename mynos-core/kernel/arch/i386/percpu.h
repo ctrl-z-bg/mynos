@@ -22,5 +22,6 @@ static inline void arch_boot_lock(void) { }
 static inline void arch_boot_unlock(void) { }
 static inline void arch_smp_kick(void) { }
 static inline void arch_smp_kick_process(pid_t pid) { (void)pid; }
+static inline void arch_smp_kick_cpu(uint32_t i) { (void)i; }
 
 #endif

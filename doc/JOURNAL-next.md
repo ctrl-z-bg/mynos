@@ -1227,3 +1227,56 @@ stays in the code the next machine runs. And an option that is never
 checked end to end may never have worked: the first try of a new one
 found an old one broken.
 
+
+## 2026-11-29 — A thread switch three times slower than 1.0.1's, and a wake-up deferred by one tick
+
+**Symptom.** bench 1.1 compared across the architectures (QEMU with KVM,
+the same `bench.byte`): "thread switch", an OCaml `Mutex` and
+`Condition` ping-pong between two threads, took 3.36 µs on the i386
+with one processor, against 1.01 µs on `v1.x`'s build on the same
+machine (score 331 against 1095); 3.3-3.8 µs on x86-64. Everything else
+in the system group matched `v1.x`'s (mynos-ofy3).
+
+**Diagnosis.** The same kernel with `sched_handoff` turned off: 0.95 µs.
+The handoff (mynos-c6a, 2026-11-25) runs the thread woken by
+`FUTEX_WAKE` at once, before its waker. In a ping-pong the waker wakes
+the waiter of a condition while it holds the mutex (and OCaml's runtime
+lock): the woken thread runs, finds both taken, sleeps again, and the
+waker runs on to release them, which wakes it again: three switches for
+one. Turned off, though, it lost what it was made for: one domain
+allocating (`par.byte 1 3000000 alloc`) took 1.02 s instead of 0.13 s.
+
+**Fix.** The wake-up is deferred, not immediate (`sched_wake_soon`): the
+processor notes the woken thread (`struct cpu`'s `wakee`). If the waker
+blocks, `sched()` picks that thread first (it was in the round robin's
+queue behind others before c6a). If the waker goes on running (OCaml's
+domain, spinning on the stop-the-world section it opened), processor 0's
+next tick (1 ms; the time slice is 10) schedules it, and asks another
+processor with a pending one through an IPI (their own timers tick every
+10 ms). Linux's wake-up preemption has the same granularity, about a
+millisecond. The pointer is checked against the ready queue by
+comparison only (a thread that ended may be freed).
+
+Measured under KVM, one processor (`par.byte`, seconds, then bench's
+thread switch):
+
+| | immediate (c6a) | none | deferred |
+|---|---:|---:|---:|
+| i386, 1 domain | 0.13 | 1.02 | 0.09 |
+| i386, 2 domains | 2.02 | 2.55 | 0.17 |
+| i386, 4 domains | 1.95 | 2.49 | 0.17 |
+| i386, thread switch | 3.33 µs | 0.97 µs | 0.97 µs |
+| x86-64, 1/2/4 domains | 0.13/2.03/1.97 | | 0.10/0.20/0.16 |
+| x86-64, thread switch | 3.35 µs | | 0.88 µs |
+
+More domains than processors gained the most: c6a's handoff picked only
+the first thread a `FUTEX_WAKE` woke, and the other domains waited for
+the time slice; now a wake-up left pending runs within a millisecond.
+With four processors x86-64 is unchanged (0.08/0.09/0.05 s against
+0.08/0.08/0.04; thread switch 3.5 µs, the woken thread going to an idle
+processor: mynos-ccl7).
+
+**Lesson.** A fix measured on the case that showed the problem needs one
+measure of its opposite: a wake-up that should preempt and one that
+should not look the same to a scheduler, and only a little time tells
+them apart.

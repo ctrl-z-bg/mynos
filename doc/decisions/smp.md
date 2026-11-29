@@ -153,5 +153,15 @@ and the computation of the first table unchanged (3.50 s for one
 domain, 7.01 for two). Not adopted: the time slice is every program's,
 the owner's decision (asked on 2026-11-25).
 
+2026-11-29 (mynos-ofy3): the handoff made a thread switch three times
+slower (bench's Mutex and Condition ping-pong: 3.33 µs against 1.0.1's
+1.01; the woken waiter finds the mutex still held and sleeps again). It
+is now deferred (`sched_wake_soon`): the woken thread runs next when its
+waker blocks, or at processor 0's next tick (1 ms) if the waker goes on
+running. `par.byte N 3000000 alloc` (1,000,000 for four), one
+processor, i386: 0.13, 2.02, 1.95 s with the immediate handoff, 0.09,
+0.17, 0.17 s deferred, and the thread switch 0.97 µs; more domains than
+processors no longer wait for the time slice. Four processors unchanged.
+
 The suite (TCG, multi-threaded) takes the same 230 s at four processors:
 its time is set by fixed waits, not by the processor.

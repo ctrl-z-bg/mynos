@@ -2426,6 +2426,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   net/1's `interface` (15: the card, its link), wifi/1's 4 (the RSSI).
 - **2026-11-29** — The network icon checked on the owner's Pi 400 over
   Wi-Fi (mynos-7l5y): the bars, the panel's network name and signal.
+- **2026-11-29** — bench compared across the architectures (KVM; aarch64
+  emulated): i386 945, x86-64 853 (922 on one processor), virtio's disk
+  and network far ahead of the IDE disk's and the NE2000's (mynos-3j0m:
+  a DNS lookup of 1 s), four processors halving IPC's speed
+  (mynos-ccl7). The thread switch, 3.3 times 1.0.1's, fixed (mynos-ofy3):
+  a futex's woken thread runs next, or at the next 1 ms tick, instead of
+  at once (`sched_wake_soon`); 0.97 µs again, and OCaml domains faster
+  still (two on one processor: 2.02 s to 0.17).
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

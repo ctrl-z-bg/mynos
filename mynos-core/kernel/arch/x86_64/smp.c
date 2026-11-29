@@ -181,6 +181,11 @@ void arch_smp_kick(void)
     }
 }
 
+void arch_smp_kick_cpu(uint32_t i)
+{
+  if (i < ncpus && lapic) lapic_ipi(cpus[i].apic_id, VEC_IPI);
+}
+
 /* a process ended: the processors running its threads leave them */
 void arch_smp_kick_process(pid_t pid)
 {
