@@ -5,6 +5,7 @@ type response = {
   reason : string;
   headers : (string * string) list;
   body : string;
+  truncated : bool;
 }
 
 exception Error of string
@@ -42,11 +43,13 @@ let find_sub s sub from =
     else go (i + 1) in
   go from
 
-(* "1a;ext\r\n" chunks, up to the "0" one *)
-let unchunk s =
+(* "1a;ext\r\n" chunks, up to the "0" one ([partial]: the whole chunks
+   of a cut answer) *)
+let unchunk ?(partial = false) s =
   let b = Buffer.create (String.length s) in
   let rec go pos =
     match find_sub s "\r\n" pos with
+    | None when partial -> Buffer.contents b
     | None -> error "HTTP: a chunk's size is missing"
     | Some eol ->
       let line = String.sub s pos (eol - pos) in
@@ -56,9 +59,14 @@ let unchunk s =
       | None -> error "HTTP: bad chunk size %S" line
       | Some 0 -> Buffer.contents b
       | Some n ->
-        if eol + 2 + n > String.length s then error "HTTP: a chunk is cut";
-        Buffer.add_string b (String.sub s (eol + 2) n);
-        go (eol + 2 + n + 2) in
+        if eol + 2 + n <= String.length s then begin
+          Buffer.add_string b (String.sub s (eol + 2) n);
+          go (eol + 2 + n + 2)
+        end else if partial then begin
+          (* the cut chunk: what came of it *)
+          Buffer.add_string b (String.sub s (eol + 2) (String.length s - eol - 2));
+          Buffer.contents b
+        end else error "HTTP: a chunk is cut" in
   go 0
 
 let split_head s =
@@ -84,20 +92,20 @@ let parse_head head =
         | None -> None) lines in
     status, reason, headers
 
-let parse_response s =
+let parse_response ?(truncated = false) s =
   match split_head s with
   | None -> error "HTTP: the answer has no end of headers"
   | Some (head, rest) ->
     let status, reason, headers = parse_head head in
     let body =
       match List.assoc_opt "transfer-encoding" headers, List.assoc_opt "content-length" headers with
-      | Some te, _ when lower te = "chunked" -> unchunk rest
+      | Some te, _ when lower te = "chunked" -> unchunk ~partial:truncated rest
       | _, Some cl ->
         (match int_of_string_opt (String.trim cl) with
          | Some n when n <= String.length rest -> String.sub rest 0 n
          | _ -> rest)
       | _ -> rest in
-    { status; reason; headers; body }
+    { status; reason; headers; body; truncated }
 
 let header name r = List.assoc_opt (lower name) r.headers
 
@@ -195,7 +203,7 @@ let give_back k =
 (* a reused connection the server had closed: tried again on a new one *)
 exception Stale
 
-let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) url =
+let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body url =
   let tls, host, port, path = parse_url url in
   let meth = match meth, body with
     | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
@@ -243,6 +251,7 @@ let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) url =
     (* the body's end, worked out once the head is in: not the whole
        answer parsed again after every piece (quadratic on large ones) *)
     let ending = ref None in
+    let cut = ref false in
     let rec read () =
       match recv () with
       | "" -> ()
@@ -269,11 +278,14 @@ let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) url =
           | Some `Chunked ->
             n >= 5 && Buffer.sub answer (n - 5) 5 = "0\r\n\r\n"
             && complete (Buffer.contents answer) in
-        if not finished then read () in
+        (* past [max_body]: no more read (the connection not kept) *)
+        let over = match max_body with Some m -> n > m | None -> false in
+        if over then cut := true
+        else if not finished then read () in
     read ();
-    let r = parse_response (Buffer.contents answer) in
+    let r = parse_response ~truncated:!cut (Buffer.contents answer) in
     let again = (match !ending with Some (`Length _ | `Chunked) -> true | _ -> false)
-                && not asked_close
+                && not !cut && not asked_close
                 && (match header "connection" r with Some c -> lower (String.trim c) <> "close" | None -> true) in
     (r, again) in
   let run k ~reused =

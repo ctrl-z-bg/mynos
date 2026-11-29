@@ -195,6 +195,33 @@ static void tell_rejections(struct context * c)
   JS_FreeValue(c->cx, global);
 }
 
+/* __microtaskCheckpoint(): the jobs queued (promises' callbacks), run now:
+   HTML's microtask checkpoint, which "clean up after running script" does
+   once a callback has returned to an empty stack (an IndexedDB request's
+   listeners: their promises' callbacks while the transaction is active).
+   The caller says the stack is otherwise its own; not within itself */
+static int checkpointing;
+static JSValue microtask_checkpoint(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  struct context * c = JS_GetContextOpaque(cx);
+  JSContext * jc;
+  int k;
+  (void)this_val; (void)argc; (void)argv;
+  if (checkpointing) return JS_UNDEFINED;
+  checkpointing = 1;
+  while ((k = JS_ExecutePendingJob(JS_GetRuntime(cx), &jc)) != 0) {
+    if (k < 0) {
+      JSValue e = JS_GetException(jc);
+      const char * m = JS_ToCString(jc, e);
+      out_add(c, "error: (in a promise) ", 22);
+      if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
+      out_add(c, "\n", 1);
+      JS_FreeValue(jc, e);
+    }
+  }
+  checkpointing = 0;
+  return JS_UNDEFINED;
+}
+
 /* __random(n): n random bytes (at most 65536), the kernel's (getrandom),
    as an ArrayBuffer: crypto.getRandomValues's source */
 static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
@@ -431,6 +458,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
     memcpy(c->dom, dom, dom_len);
     c->dom[dom_len] = 0;

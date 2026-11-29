@@ -39,6 +39,9 @@ let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
    service, started once *)
 let sessions : (int, Dom_api.t) Hashtbl.t = Hashtbl.create 8
 let lock = Mutex.create ()
+(* each session's page progress (by its sid, under [lock]): its realms'
+   and workers' requests counted with it *)
+let progresses : (int, Loader.progress) Hashtbl.t = Hashtbl.create 8
 let next_sid = ref 0
 let service = lazy (
   let name = Printf.sprintf "ariadne-dom.%d" (Mynos.getpid ()) in
@@ -75,7 +78,9 @@ let origin u =
    Origin), and only GET, HEAD, POST (there is no preflight) *)
 (* scripts' srcs fetched ahead (from when a script put them in the page),
    by URL: taken by the script's own request *)
-type ahead = { pre : (string, Loader.answer Loader.ahead) Hashtbl.t; pre_lock : Mutex.t }
+type ahead = { pre : (string, Loader.answer Loader.ahead) Hashtbl.t; pre_lock : Mutex.t;
+               progress : Loader.progress option }   (* the page's (the window's bar) *)
+let count ah f = match ah with Some { progress = Some p; _ } -> Loader.counted p f | _ -> f ()
 
 (* a script's src: a GET in the script's mode (any origin, with cookies) *)
 let script_request url = Loader.fetch ~credentials:true ~meth:"GET" ~headers:[] url
@@ -83,7 +88,10 @@ let script_request url = Loader.fetch ~credentials:true ~meth:"GET" ~headers:[] 
 let prefetch_for ah ~page url =
   let u = Url.resolve page url in
   Mutex.protect ah.pre_lock (fun () ->
-      if not (Hashtbl.mem ah.pre u) then Hashtbl.replace ah.pre u (Loader.ahead (fun () -> script_request u)))
+      if not (Hashtbl.mem ah.pre u) then
+        Hashtbl.replace ah.pre u (Loader.ahead (match ah.progress with
+            | Some p -> Loader.counted_later p (fun () -> script_request u)
+            | None -> fun () -> script_request u)))
 
 let ready_for ah ~page url =
   let u = Url.resolve page url in
@@ -187,7 +195,7 @@ let rec fetch_for ?ah ~page ~log = function
         if not covered then begin
           let pre_headers = [ "Accept", "*/*"; "Access-Control-Request-Method", meth; "Origin", mine ]
                             @ (if unsafe = [] then [] else [ "Access-Control-Request-Headers", String.concat "," unsafe ]) in
-          let p = Loader.fetch ~credentials:false ~meth:"OPTIONS" ~headers:pre_headers url in
+          let p = count ah (fun () -> Loader.fetch ~credentials:false ~meth:"OPTIONS" ~headers:pre_headers url) in
           log (Printf.sprintf "preflight OPTIONS %s: %d %s" url p.Loader.a_status p.a_reason);
           let fail why = failwith ("NetworkError: the preflight for " ^ meth ^ " " ^ url ^ ": " ^ why) in
           if p.Loader.a_status < 200 || p.a_status > 299 then fail (string_of_int p.a_status);
@@ -216,7 +224,7 @@ let rec fetch_for ?ah ~page ~log = function
       | None ->
         (* a body as text (UTF-8), or as bytes ("2": code points 0-255) *)
         let body = match has_body with "1" -> Some body | "2" -> Some (Dom_api.bytes_of body) | _ -> None in
-        Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~meth ~headers ?body url in
+        count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~meth ~headers ?body url) in
     log (Printf.sprintf "request %s %s: %d %s, %d bytes" meth url a.Loader.a_status a.a_reason (String.length a.a_body));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
     (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
@@ -240,7 +248,9 @@ let rec fetch_for ?ah ~page ~log = function
         String.iter (fun c -> Encoding.add_utf8 b (Char.code c)) a.a_body;
         Buffer.contents b
       end else snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type ct) a.a_body) in
+    (* a cut body: one more item past the header pairs *)
     [ string_of_int a.a_status; a.a_reason; a.a_url; text ] @ List.concat_map (fun (k, v) -> [ k; v ]) a.a_headers
+    @ (if a.a_truncated then [ "truncated" ] else [])
   | _ -> failwith "fetch: its arguments"
 
 (* JavaScript's types for <script> (and none: JavaScript) *)
@@ -628,7 +638,7 @@ let rec close s =
     Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
     Hashtbl.reset s.workers;
     if s.cx.Js.id >= 0 then (try Js.destroy s.cx with _ -> ());
-    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid)
+    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid)
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -647,15 +657,20 @@ let set_realm_cx sid id =
   | Some s, Some id -> s.cx <- { s.cx with Js.id }
   | _ -> ()
 
+let progress_of (s : session) = Mutex.protect lock (fun () -> Hashtbl.find_opt progresses s.sid)
+
 (* a same-origin frame's about:blank document (the HTML Standard's initial
    one, there as soon as the iframe is): a session of its own, its realm
    in the parent's runtime (made by the parent's script, jsd's __realm),
    its context set when told *)
 let realm_session ~(parent : session) ~url ~width ~height doc =
-  let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create () } in
+  let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create (); progress = progress_of parent } in
   let t = Dom_api.create ~cookies:parent.dom.cookies ~fetch:(fetch_for ~ah ~page:url ~log:parent.log)
       ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
-  let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
+  (* a realm of its parent's runtime: their handles shared *)
+  t.runtime_nodes <- parent.dom.runtime_nodes;
+  let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
+                                     Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
   let layout () =
     let styles = Style.compute ~width ~height [] doc in
     (Layout.layout ~width ~height styles doc, styles) in
@@ -693,11 +708,12 @@ let rec spawn_worker owner url code =
       | None, _ -> fail ("the worker's script could not be fetched: " ^ url)
       | _, None -> fail "no jsd"
       | Some code, Some js ->
-        let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create () } in
+        let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create (); progress = progress_of owner } in
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- (fun f -> ignore (Thread.create f ()));
-        let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
+        let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
+                                     Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
@@ -733,7 +749,7 @@ and end_worker s id =
     | None -> ()
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
-let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
@@ -750,10 +766,11 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
     | exception _ -> trace "scripts: no jsd"; None
     | js ->
       let name = Lazy.force service in
-      let ah = { pre = Hashtbl.create 8; pre_lock = Mutex.create () } in
+      let ah = { pre = Hashtbl.create 8; pre_lock = Mutex.create (); progress } in
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
-      let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t; !next_sid) in
+      let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
+                                     Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
       (* a same-origin frame (its parent's origin, an about:blank's or a
          srcdoc's too): a realm in its parent's runtime, the HTML Standard's
          similar-origin window agent, so that each reaches the other's
@@ -769,7 +786,7 @@ let run ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> 
       let cx, realm_of, frame_h = match parent with
         | Some (ps, el) when shared ->
           (match Js.realm ps.cx with
-           | cx -> (cx, ps.cx.Js.id, Dom_api.handle ps.dom el)
+           | cx -> t.runtime_nodes <- ps.dom.runtime_nodes; (cx, ps.cx.Js.id, Dom_api.handle ps.dom el)
            | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
         | _ -> (Js.create ~js ~dom:name (), -1, "") in
       (* while loading: a layout of its own (no picture sizes yet); the

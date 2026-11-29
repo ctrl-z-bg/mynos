@@ -1091,3 +1091,21 @@ let intersects r (n : Dom.node) =
     | Some p ->
       let i = index n in
       bp_position (p, i) (r.ec, r.eo) < 0 && bp_position (p, i + 1) (r.sc, r.so) > 0
+
+(* ---- a document gone (its page closed): what the tables above keep of
+   its nodes forgotten (one node kept keeps its whole tree) ---- *)
+let forget (doc : Dom.node) =
+  let ids = Hashtbl.create 1024 in
+  let rec walk (n : Dom.node) =
+    Hashtbl.replace ids n.id ();
+    List.iter walk (Dom.children n);
+    Option.iter walk n.content;
+    Option.iter walk n.shadow in
+  walk doc;
+  let drop t = Hashtbl.filter_map_inplace (fun k v -> if Hashtbl.mem ids k then None else Some v) t in
+  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop inert;
+  drop parser_form; drop face; drop shadows; drop manual;
+  Hashtbl.remove focused doc.id;
+  Mutex.protect mo_lock (fun () -> drop registered; drop watched);
+  Mutex.protect ranges_lock (fun () ->
+      Hashtbl.filter_map_inplace (fun _ r -> if Hashtbl.mem ids r.sc.id || Hashtbl.mem ids r.ec.id then None else Some r) ranges)

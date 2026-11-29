@@ -37,6 +37,7 @@ type t = {
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
+  mutable runtime_nodes : (int, Dom.node) Hashtbl.t;   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
   mutable changed : bool;                    (* the tree, an attribute or a text changed *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
@@ -71,7 +72,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; changed = false; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -79,15 +80,15 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
-(* every handle given out, in any session: a same-origin frame's realm
-   and its parent's share their objects, so a node one hands out may come
-   back through the other *)
-let all_nodes : (int, Dom.node) Hashtbl.t = Hashtbl.create 1024
+(* every handle given out in a runtime's sessions: a same-origin frame's
+   realm and its parent's share their objects, so a node one hands out may
+   come back through the other (the table goes with the sessions: one for
+   every session ever would keep every page) *)
 let all_lock = Mutex.create ()
 
 let handle t (n : Dom.node) =
   Hashtbl.replace t.nodes n.id n;
-  Mutex.protect all_lock (fun () -> Hashtbl.replace all_nodes n.id n);
+  Mutex.protect all_lock (fun () -> Hashtbl.replace t.runtime_nodes n.id n);
   string_of_int n.id
 
 let node t s =
@@ -97,7 +98,7 @@ let node t s =
     match Hashtbl.find_opt t.nodes i with
     | Some n -> n
     | None ->
-      match Mutex.protect all_lock (fun () -> Hashtbl.find_opt all_nodes i) with
+      match Mutex.protect all_lock (fun () -> Hashtbl.find_opt t.runtime_nodes i) with
       | Some n -> Hashtbl.replace t.nodes i n; n
       | None -> failwith ("no node " ^ s)
 

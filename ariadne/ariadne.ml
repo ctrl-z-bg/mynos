@@ -76,6 +76,8 @@ type loaded = {
   mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
   mutable relaying : bool;             (* a layout being made in the background *)
   lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
+  progress : Loader.progress;          (* its requests (its frames' too): asked, answered *)
+  mutable settled : bool;              (* loaded: its window's load fired, nothing it asked for pending (or stopped) *)
 }
 
 (* an iframe's browsing context: the page it holds, loaded in a thread of
@@ -243,12 +245,12 @@ let preload_scan text =
   go 200_000;
   (!base, List.rev !urls)
 
-let load ?post ?html ?base_url ?framed ?parent ?early url =
+let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_progress ()) url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
     | Some body -> { Loader.url; status = "200 OK"; content_type = "text/html; charset=utf-8"; body }
-    | None -> Loader.load ?post (Url.of_typed url) in
+    | None -> Loader.counted progress (fun () -> Loader.load ?post (Url.of_typed url)) in
   let t1 = now () in
   let text, _ = Loader.document response in
   let t2 = now () in
@@ -278,7 +280,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
   (* fetched ahead, all at once (as browsers' preload scanners): the
      sheets, the scripts' srcs; each used in document order *)
   let ahead = Hashtbl.create 16 in
-  let start u = if not (Hashtbl.mem ahead u) then Hashtbl.replace ahead u (Loader.ahead (fun () -> Loader.load u)) in
+  let start u = if not (Hashtbl.mem ahead u) then
+      Hashtbl.replace ahead u (Loader.ahead (Loader.counted_later progress (fun () -> Loader.load u))) in
   (match parser with
    | Some _ ->
      List.iter (function
@@ -288,7 +291,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
      List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
   let get u = match Hashtbl.find_opt ahead u with
     | Some a -> Hashtbl.remove ahead u; Loader.await a
-    | None -> Loader.load u in
+    | None -> Loader.counted progress (fun () -> Loader.load u) in
   let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false } in
   (* the sheets: the document's so far (all of it, unless its parse waits
      for its scripts: then the head's, when it is shown) *)
@@ -301,7 +304,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
             pics = Hashtbl.create 16; started = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache ();
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; relaying = false; lcache = Layout.new_cache (); progress; settled = false;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   (* [early]: the page given to the window now, parsed and styled, before
      its scripts (browsers show what they have while scripts load and
@@ -339,7 +342,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
       t_parsed := now ();
       around (fun () -> l.laid <- None; l.styled <- None; l.title <- title_of ())
     end in
-  let scripts = Scripts.run ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
+  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       ~sheets:(fun () -> current_sheets css doc) doc in
   show ();   (* no scripts: shown now *)
@@ -359,7 +362,19 @@ let load ?post ?html ?base_url ?framed ?parent ?early url =
       if scripts <> None then (l.laid <- None; l.styled <- None);
       l.scripts_done <- true;
       if l.closed then Option.iter Scripts.close l.session);
-  trace "page %s: heap %d MB" url ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576);
+  (* memory (ARIADNE_DEBUG): its own heap, the system's free pages, the
+     pages jsd and Ariadne have taken (their page faults) *)
+  if debug then begin
+    let free = try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1 in
+    let taken name = try
+        match List.find_map (fun (n, _, o) -> if n = name then Some o else None) (Mynos.registered ()) with
+        | Some pid -> fst (Mynos.faults pid) * 4 / 1024
+        | None -> -1
+      with _ -> -1 in
+    let mine = try fst (Mynos.faults (Unix.getpid ())) * 4 / 1024 with _ -> -1 in
+    trace "page %s: heap %d MB, free %d MB, jsd %d MB, ariadne %d MB" url
+      ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576) free (taken "js") mine
+  end;
   trace "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
     (ms t0 t1) (ms t1 t2) (ms t2 t3) (ms t3 t4) (List.length sheets) (ms t4 t5);
   l
@@ -495,7 +510,7 @@ let register l u =
   if Hashtbl.mem l.pics u then false
   else match Hashtbl.find_opt cache u with
     | Some p -> Hashtbl.replace l.pics u (Some p); Hashtbl.replace l.started u (); l.sized <- l.sized + 1; false
-    | None -> Hashtbl.replace l.pics u None; true
+    | None -> Hashtbl.replace l.pics u None; Loader.ask l.progress; true
 
 
 let worker () =
@@ -520,6 +535,7 @@ let worker () =
              Some { data = r.body; nw; nh; scaled = []; asked = [] }
            else None
          with e -> trace "failed %s: %s" url (Printexc.to_string e); None in
+       Loader.got l.progress;
        Mutex.protect pics_lock (fun () ->
            Hashtbl.replace l.pics url p;
            match p with Some p -> l.sized <- l.sized + 1; cache_add url p | None -> ())
@@ -657,6 +673,8 @@ type st = {
   mutable back : (string * int) list;                (* url, scroll *)
   mutable forward : (string * int) list;
   mutable want_scroll : int option;
+  mutable arrival_scroll : int option;
+  mutable fetching : Loader.progress;                (* the page coming's requests (the bar before it is shown) *)               (* the scroll of the page coming: given when it is shown (the page shown stays put meanwhile) *)
   mutable hover : string option;
   mutable focus : (Dom.node * int) option;           (* a text control with the keys: its caret (a byte) *)
   mutable popup : (Dom.node * int * int * int * Fonts.font) option;
@@ -705,6 +723,11 @@ let shown_prefix node c =
 let rec close_page l =
   l.closed <- true;
   Option.iter Scripts.close l.session;
+  (* its nodes forgotten by the DOM's tables: under the tree's lock (the
+     scripts' threads may be in them), in a thread of its own (the window
+     may hold the lock as it closes the page) *)
+  let doc = l.doc in
+  ignore (Thread.create (fun () -> Mutex.protect Scripts.dom_lock (fun () -> Nodes.forget doc)) ());
   let kids = Mutex.protect frames_lock (fun () ->
       Hashtbl.fold (fun _ f acc -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c :: acc) l.frames []) in
   List.iter (Option.iter close_page) kids
@@ -734,10 +757,10 @@ let start_frame f =
         if not keep then c.closed <- true in
       let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
       let c = match src with
-        | Src u -> load ~framed:true ?parent ~early u
+        | Src u -> load ~framed:true ?parent ~early ~progress:f.fpage.progress u
         | Srcdoc h -> load ~framed:true ?parent ~early ~html:h ~base_url:f.fbase "about:srcdoc"
         | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank"
-        | Post (u, body) -> load ~framed:true ?parent ~early ~post:body u in
+        | Post (u, body) -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~post:body u in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
@@ -968,7 +991,7 @@ let window first =
      first page is laid out once, at the width it is shown *)
   let page_width = ref (900 - 8 - 14) in
   let new_tab () = { shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
-                     want_scroll = None; hover = None; focus = None; popup = None; scroll = 0 } in
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0 } in
   (* the tabs, in their order; the one shown *)
   let st0 = new_tab () in
   st0.address <- first;
@@ -979,18 +1002,20 @@ let window first =
     let n = !loads in
     st.loading <- Some (url, n);
     st.address <- url;
+    let progress = Loader.new_progress () in
+    st.fetching <- progress;
     let width = !page_width in
     ignore (Thread.create (fun () ->
         (* given to the window once parsed and styled (laid out here, for
            the width the window has now), before its scripts *)
-        ignore (load ?post url ~early:(fun l ->
+        ignore (load ?post ~progress url ~early:(fun l ->
             ignore (layout_at l ~width ~height:600);
             Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))) ()) in
   let go ?post ?(tab = !cur) url =
     let st = tab in
     st.back <- (st.shown.response.url, (if st == !cur then !offset else st.scroll)) :: st.back;
     st.forward <- [];
-    st.want_scroll <- Some 0;
+    st.arrival_scroll <- Some 0;
     st.focus <- None; st.popup <- None;
     start ?post ~tab url in
   (* a tab: opened (after the one shown, and shown), shown, closed (the
@@ -1081,7 +1106,9 @@ let window first =
               fetch_pictures l;
               t.address <- l.response.url ^ (match snd (Url.strip_fragment asked) with
                   | Some f -> "#" ^ f | None -> "");
-              if t.want_scroll = None then t.want_scroll <- Some 0
+              (* the scroll the navigation asked for, now (the top) *)
+              t.want_scroll <- Some (Option.value t.arrival_scroll ~default:0);
+              t.arrival_scroll <- None
             | None -> close_page l)
           (List.rev (Mutex.protect lock (fun () -> let a = !arrived in arrived := []; a)));
       (* pages whose scripts have run since they were shown: the window's
@@ -1122,7 +1149,28 @@ let window first =
       (* the bar: Back, Forward, Reload or Stop, the address, Go *)
       Gfx.fill g 0 strip_h width 40 0x1B3A57;
       let back = Gui.button ui 6 (strip_h + 7) 34 "<" and fwd = Gui.button ui 44 (strip_h + 7) 34 ">" in
-      let reload = Gui.button ui 82 (strip_h + 7) 70 (if st.loading <> None then "Stop" else "Reload") in
+      (* loading (the page coming, or the one shown until it settles): a
+         spinner in the button, which stops it *)
+      let page_settles l =
+        if not l.settled && l.window_loaded then begin
+          let got, asked = Loader.counts l.progress in
+          if got >= asked then (l.settled <- true; trace "page %s: settled (%d of %d requests)" l.response.url got asked)
+        end in
+      if st.loading = None then page_settles st.shown;
+      let busy = st.loading <> None || not st.shown.settled in
+      let reload = Gui.button ui 82 (strip_h + 7) 70 (if busy then "" else "Reload") in
+      if busy then begin
+        (* eight dots in a ring, the lit one going round; "Stop" beside *)
+        let cx = 82 + 18 and cy = strip_h + 7 + 12 in
+        let lit = int_of_float (now () *. 10.) mod 8 in
+        for i = 0 to 7 do
+          let a = float_of_int i *. Float.pi /. 4. in
+          let x = cx + int_of_float (Float.round (5. *. cos a)) and y = cy + int_of_float (Float.round (5. *. sin a)) in
+          let age = (lit - i + 8) mod 8 in
+          Gfx.fill g (x - 1) (y - 1) 3 3 (Gfx.mix 0xFFFFFF 0x3A7DB8 (float_of_int age /. 8.))
+        done;
+        ignore (Gfx.text ~bold:true g (82 + 32) (strip_h + 7 + (26 - Gfx.char_h) / 2) "Stop" 0xFFFFFF)
+      end;
       let field_w = width - 158 - 64 in
       st.address <- Gui.text_field ~select_on_focus:true ui 1 158 (strip_h + 9) field_w st.address;
       let enter = ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
@@ -1133,16 +1181,27 @@ let window first =
       if back then (match st.back with
           | (u, off) :: rest ->
             st.forward <- (st.shown.response.url, !offset) :: st.forward; st.back <- rest;
-            st.want_scroll <- Some off; start u
+            st.arrival_scroll <- Some off; start u
           | [] -> ());
       if fwd then (match st.forward with
           | (u, off) :: rest ->
             st.back <- (st.shown.response.url, !offset) :: st.back; st.forward <- rest;
-            st.want_scroll <- Some off; start u
+            st.arrival_scroll <- Some off; start u
           | [] -> ());
       if reload then begin
-        if st.loading <> None then (st.loading <- None; st.address <- st.shown.response.url)
-        else (st.want_scroll <- Some !offset; start st.shown.response.url)
+        if st.loading <> None then (st.loading <- None; st.arrival_scroll <- None; st.address <- st.shown.response.url)
+        else if busy then begin
+          (* the page shown stops loading: its pictures not fetched yet are
+             not (those already asked for may still come) *)
+          let l = st.shown in
+          l.settled <- true;
+          Mutex.protect pics_lock (fun () ->
+              let keep q = let k = Queue.create () in
+                Queue.iter (function Fetch (l', _) when l' == l -> () | j -> Queue.push j k) q;
+                Queue.clear q; Queue.transfer k q in
+              keep jobs; keep urgent)
+        end
+        else (st.arrival_scroll <- Some !offset; start st.shown.response.url)
       end;
       (* the page, laid out for the width it has *)
       let box_x = 4 and box_y = strip_h + 44 and box_h = height - strip_h - 44 - 24 in
@@ -1566,7 +1625,7 @@ let window first =
               (match s.Scripts.dom.navigation with
                | Some (url, replace) ->
                  s.dom.navigation <- None;
-                 if replace then (t.want_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~tab:t url)
+                 if replace then (t.arrival_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~tab:t url)
                  else go ~tab:t url
                | None -> ());
               (* a script's focus(): the keys go to the text control it focused *)
@@ -1611,6 +1670,14 @@ let window first =
           (if st.shown.title <> "" then st.shown.title ^ "  \xc2\xb7  " else "") ^ st.shown.response.status
           ^ (if not locked then "  \xc2\xb7  scripts running..." else "") in
       ignore (Gfx.text ~max:((width - 16) / Gfx.char_w) g 8 (height - 19) status Gui.muted);
+      (* the progress bar: the requests answered over those asked for (it
+         goes back when the page asks for more) *)
+      if busy then begin
+        let got, asked = Loader.counts (if st.loading <> None then st.fetching else st.shown.progress) in
+        let w = if asked = 0 then 0 else width * min got asked / asked in
+        Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
+        Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
+      end;
       if now () -. t_frame > 0.05 then
         trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"
           ((now () -. t_frame) *. 1000.) ((t_paint -. t_frame) *. 1000.) ((t_painted -. t_paint) *. 1000.)

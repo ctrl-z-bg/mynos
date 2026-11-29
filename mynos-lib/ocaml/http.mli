@@ -25,6 +25,7 @@ type response = {
   reason : string;                      (** ["OK"] *)
   headers : (string * string) list;     (** names in lower case *)
   body : string;
+  truncated : bool;                     (** its body cut at [max_body]: the rest not read *)
 }
 
 exception Error of string
@@ -33,12 +34,13 @@ exception Error of string
 
 val request :
   ?net:Net.t -> ?meth:string -> ?headers:(string * string) list ->
-  ?body:string -> ?timeout:int -> string -> response
+  ?body:string -> ?timeout:int -> ?max_body:int -> string -> response
 (** [request url]: [meth] is ["GET"] by default, or ["POST"] with a
     [body]. [timeout] (ms, default 30000) bounds each wait for the server;
     the connection, with its TLS handshake, waits at most 20 s (netd).
     [Host], [User-Agent] and [Content-Length] are added unless given in
-    [headers]. *)
+    [headers]. Past [max_body] bytes (the head's too) the answer is not
+    read further: [truncated], its body what came. *)
 
 val get : ?net:Net.t -> ?headers:(string * string) list -> ?timeout:int ->
   string -> response
@@ -52,5 +54,5 @@ val header : string -> response -> string option
 val parse_url : string -> bool * string * int * string
 (** [(tls, host, port, path)]. @raise Error for another scheme. *)
 
-val parse_response : string -> response
+val parse_response : ?truncated:bool -> string -> response
 (** The bytes of a whole answer. @raise Error if they are not HTTP. *)

@@ -155,6 +155,9 @@ let script_set_cookie url header = store_cookie url header
 
 (* [post]: a form's content type and body, sent with POST; a redirect
    after it is followed with GET *)
+(* a page's answer: read up to this, shown as far as it came *)
+let page_limit = 64 * 1024 * 1024
+
 let load ?post url =
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
@@ -193,8 +196,8 @@ let load ?post url =
         List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.headers in
       (match (match post with
            | Some (ctype, body) ->
-             Http.post ~timeout:20000 ~headers:(("Content-Type", ctype) :: headers) ~body url
-           | None -> Http.get ~timeout:20000 ~headers url) with
+             Http.request ~meth:"POST" ~timeout:20000 ~max_body:page_limit ~headers:(("Content-Type", ctype) :: headers) ~body url
+           | None -> Http.request ~timeout:20000 ~max_body:page_limit ~headers url) with
        | r when r.Http.status >= 300 && r.status < 400 && redirects < 8
                 && Http.header "location" r <> None ->
          keep_cookies r;
@@ -228,12 +231,18 @@ let document r =
 
 (* ---- a script's request (fetch, XMLHttpRequest) ---- *)
 
+(* what is read of a script's answer at most (an answer goes whole to the
+   script: a larger one, say WPT's 8 GB, would take all the memory). The
+   rest is not read: the body a network error past that *)
+let body_limit = 32 * 1024 * 1024
+
 type answer = {
   a_url : string;                        (* after redirections *)
   a_status : int;                        (* 0: no answer (a network error) *)
   a_reason : string;
   a_headers : (string * string) list;    (* names in lower case *)
   a_body : string;
+  a_truncated : bool;                    (* the body cut at [body_limit] *)
 }
 
 (* any method, headers and body; redirects followed (a 303, or a 301/302
@@ -245,12 +254,12 @@ let fetch ?(credentials = true) ~meth ~headers ?body url =
     | Some ("http" | "https") ->
       let headers = headers @ [ "User-Agent", user_agent ]
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
-      (match Http.request ~meth ~headers ?body ~timeout:20000 url with
+      (match Http.request ~meth ~headers ?body ~timeout:20000 ~max_body:body_limit url with
        | r ->
          if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.Http.headers;
          (* the Fetch Standard's HTTP-redirect fetch: at most 20; a Location
             that is not a URL, or not HTTP(S)'s: a network error *)
-         let net_error m = { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = "" } in
+         let net_error m = { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = ""; a_truncated = false } in
          (match r.status, Http.header "location" r with
           | (301 | 302 | 303 | 307 | 308), Some _ when redirects >= 20 -> net_error "too many redirects"
           | (301 | 302 | 303 | 307 | 308), Some loc ->
@@ -261,13 +270,14 @@ let fetch ?(credentials = true) ~meth ~headers ?body url =
                go (if to_get then "GET" else meth) (if to_get then None else body) target (redirects + 1)
              | _ -> net_error ("a redirect to " ^ loc ^ ": not an HTTP(S) URL"))
           | _ ->
-            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body = r.body })
-       | exception (Http.Error m) -> { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = "" }
-       | exception e -> { a_url = url; a_status = 0; a_reason = Printexc.to_string e; a_headers = []; a_body = "" })
+            { a_url = url; a_status = r.status; a_reason = r.reason; a_headers = r.headers; a_body = r.body;
+              a_truncated = r.truncated })
+       | exception (Http.Error m) -> { a_url = url; a_status = 0; a_reason = m; a_headers = []; a_body = ""; a_truncated = false }
+       | exception e -> { a_url = url; a_status = 0; a_reason = Printexc.to_string e; a_headers = []; a_body = ""; a_truncated = false })
     | _ ->
       let r = load url in
       { a_url = r.url; a_status = (if ok r then 200 else 404); a_reason = r.status;
-        a_headers = [ "content-type", r.content_type ]; a_body = r.body } in
+        a_headers = [ "content-type", r.content_type ]; a_body = r.body; a_truncated = false } in
   go meth body url 0
 
 (* ---- fetching ahead: a request begun in a thread of its own (a page's
@@ -291,3 +301,16 @@ let await a =
       Option.get a.av) with
   | Ok v -> v
   | Error e -> raise e
+
+(* ---- a page's progress: the requests it has asked for, and those
+   answered (the window's progress bar: got / asked, which goes back when
+   the page asks for more) ---- *)
+type progress = { mutable asked : int; mutable got : int; plock : Mutex.t }
+let new_progress () = { asked = 0; got = 0; plock = Mutex.create () }
+let ask p = Mutex.protect p.plock (fun () -> p.asked <- p.asked + 1)
+let got p = Mutex.protect p.plock (fun () -> p.got <- p.got + 1)
+let counts p = Mutex.protect p.plock (fun () -> (p.got, p.asked))
+(* [f] counted: asked now, answered when it returns (or fails) *)
+let counted p f = ask p; Fun.protect ~finally:(fun () -> got p) f
+(* ... asked now, [f] run later (in a thread) *)
+let counted_later p f = ask p; fun () -> Fun.protect ~finally:(fun () -> got p) f
