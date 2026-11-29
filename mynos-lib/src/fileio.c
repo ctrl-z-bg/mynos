@@ -323,8 +323,9 @@ static void tio_init(void)
   tio.c_cc[VINTR] = 3;
 }
 
-/* key releases asked for (mynos_consoleKeyReleases): raw mode only */
-static int key_releases = 0;
+/* key releases asked for (mynos_consoleKeyReleases), scan codes
+   (mynos_consoleKeyScancodes): raw mode only */
+static int key_releases = 0, key_scancodes = 0;
 
 /* set the console's mode: line editing and echo, Ctrl-C an interrupt or a
    character, and for raw reads VMIN and VTIME; -1 without a console */
@@ -335,7 +336,8 @@ static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
   console_start(&w, CONSOLE_MODE);
   wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (echo ? CONSOLE_ECHO : 0)
                | (isig ? 0 : CONSOLE_NOSIG)
-               | (!canon && key_releases ? CONSOLE_RELEASES : 0));
+               | (!canon && key_releases ? CONSOLE_RELEASES : 0)
+               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0));
   wire_put_int(&w, vmin);
   wire_put_int(&w, vtime);
   if (console_simple(console_cache.port, &w) < 0) return -1;
@@ -368,6 +370,15 @@ int mynos_consoleKeyReleases(int on)
 {
   tio_init();
   key_releases = on != 0;
+  return console_mode((tio.c_lflag & ICANON) != 0, (tio.c_lflag & ECHO) != 0,
+                      (tio.c_lflag & ISIG) != 0, tio.c_cc[VMIN], tio.c_cc[VTIME]);
+}
+
+/* the keys' scan codes on or off, as the key releases (CONSOLE_SCANCODES) */
+int mynos_consoleKeyScancodes(int on)
+{
+  tio_init();
+  key_scancodes = on != 0;
   return console_mode((tio.c_lflag & ICANON) != 0, (tio.c_lflag & ECHO) != 0,
                       (tio.c_lflag & ISIG) != 0, tio.c_cc[VMIN], tio.c_cc[VTIME]);
 }

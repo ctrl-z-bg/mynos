@@ -57,6 +57,13 @@
                             H, F for the arrows, Home, End (ESC [ 1 ; 2:3 A
                             with Shift, sent as ESC [ 1 ; 2 A), ESC [ n ; 1:3 ~
                             for the keys sent as ESC [ n ~ (displayd) */
+#define CONSOLE_SCANCODES 16 /* raw mode: every key's scan codes too, pressed,
+                            repeated and released, before what it types:
+                            ESC [ > code k, code a byte of scan code set 1
+                            (0x80 on its release; 0xE000 + the byte for
+                            the grey keys, E0 before them), Shift, Ctrl and
+                            Alt alone too (displayd: the windows that ask
+                            for raw keys, mynos-qih6.6) */
 
 /* the screen (the kernel's terminal, VT100-like) */
 #define CONSOLE_ROWS 25

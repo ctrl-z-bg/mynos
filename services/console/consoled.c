@@ -26,7 +26,9 @@
  * that set it, and a read from another process ends it. With
  * CONSOLE_RELEASES (raw mode, displayd) a key's release follows it, as a
  * sequence of kitty's keyboard protocol: the graphical session's windows
- * know which keys are held.
+ * know which keys are held. With CONSOLE_SCANCODES every key's scan codes
+ * come too (ESC [ > code k), Shift, Ctrl and Alt alone included: the
+ * windows that want a keyboard as it is (DOSBox's, mynos-qih6.6).
  *
  * History: the last HIST_MAX lines typed are kept in memory; Up and Down
  * (or Ctrl-P and Ctrl-N) bring them back for editing, as in a Unix shell.
@@ -107,6 +109,7 @@ static int pending_len = 0;
 static int canon = 1, echo = 1, vmin = 1, vtime = 0, mode_owner = 0;
 static int isig = 1;          /* Ctrl-C ends the foreground program */
 static int releases = 0;      /* raw mode: key releases too (CONSOLE_RELEASES) */
+static int scancodes = 0;     /* raw mode: scan codes too (CONSOLE_SCANCODES) */
 static int foreground = 0;    /* the program a shell waits for (CONSOLE_FOREGROUND) */
 
 /* keys beyond ASCII (keymap_translate: scan code << 8) */
@@ -704,6 +707,24 @@ static int child_of(int pid, int parent)
    release (keyboard thread only) */
 static unsigned int pressed[2][128];
 
+/* a key's scan code as it is (CONSOLE_SCANCODES): ESC [ > code k, code
+   0xE000 + byte for a grey key; without the C library (the keyboard
+   thread) */
+static void queue_scancode(unsigned int code)
+{
+  char s[16], digits[12];
+  int n = 0, d = 0;
+  s[n++] = '\033';
+  s[n++] = '[';
+  s[n++] = '>';
+  do { digits[d++] = '0' + code % 10; code /= 10; } while (code > 0);
+  while (d > 0) s[n++] = digits[--d];
+  s[n++] = 'k';
+  mynos_P(input_lock);
+  queue_input(s, n, 0);
+  mynos_V(input_lock);
+}
+
 /* one byte of scan code set 1, from the PC's keyboard or translated from
    a virtio keyboard's key codes (both threads, one at a time: kb_lock) */
 static int kb_lock;
@@ -716,6 +737,11 @@ static void scancode(unsigned int key)
     extended = 1;
     return;
   }
+  /* the key as it is, for those who asked (not the keyboard's "fake
+     shifts" around the grey keys) */
+  if (!canon && scancodes &&
+      !(extended && (key == 0x2A || key == 0xAA || key == 0x36 || key == 0xB6)))
+    queue_scancode((extended ? 0xE000 : 0) | key);
   if (extended && (key == 0x2A || key == 0xAA || key == 0x36 || key == 0xB6)) {
     /* the keyboard's "fake shifts" around the grey keys: not the user's */
   } else if (extended && (key == 0x38 || key == 0xB8))
@@ -1090,7 +1116,8 @@ static const wire_request_doc requests[] = {
     "end of the input (Ctrl-D, a hang-up) or when VTIME passes." },
   { 0, "mode", "(mode:I,vmin:I,vtime:I)", "U",
     "The input mode: 1 line editing, 2 echo, 4 Ctrl-C is a key (not an interrupt), "
-    "8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's own final); "
+    "8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's own final), "
+    "16 scan codes too (raw mode: ESC [ > code k, set 1, 0xE000 + the grey keys'); "
     "vmin and vtime as termios VMIN and VTIME (raw mode)." },
   { 0, "keymap", "layout:I", "I",
     "The keyboard layout: 0 us, 1 it (-1: unchanged); the one in use." },
@@ -1290,6 +1317,7 @@ int main()
       if (!canon && caller != mode_owner) {
         canon = echo = 1;        /* its program is gone (or did not restore) */
         releases = 0;
+        scancodes = 0;
         vmin = 1;
         vtime = 0;
         isig = 1;
@@ -1342,6 +1370,7 @@ int main()
       echo = (a1 & CONSOLE_ECHO) != 0;
       isig = !(a1 & CONSOLE_NOSIG);
       releases = !canon && (a1 & CONSOLE_RELEASES) != 0;
+      scancodes = !canon && (a1 & CONSOLE_SCANCODES) != 0;
       vmin = a2;
       vtime = a3;
       mode_owner = caller;

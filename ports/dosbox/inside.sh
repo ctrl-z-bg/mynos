@@ -169,6 +169,9 @@ if [ ! -f $db/Makefile ]; then
     { tail -30 /tmp/dosbox-configure.log; exit 1; }
   grep -e 'checking for SDL' -e 'dynamic' -e 'core' /tmp/dosbox-configure.log | tail -8
 fi
+# linked again every time: libSDL.a and libmynos may have changed, which its
+# make does not know
+rm -f $db/src/dosbox
 make -C $db -j"$(nproc)" >/tmp/dosbox-make.log 2>&1 ||
   { grep -B2 -A6 -e 'error' /tmp/dosbox-make.log | head -60; exit 1; }
 $STRIP -o $stage/dosbox.elf $db/src/dosbox

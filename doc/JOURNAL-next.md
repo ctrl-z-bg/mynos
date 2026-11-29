@@ -1456,3 +1456,29 @@ std::thread) runs too.
 
 **Lesson.** A big C++ program needed nothing new of the kernel: the
 work was SDL's drivers and a C++ compiler for musl.
+
+## 2026-11-29 — Keys as they are: scan codes to the windows that ask
+
+**Symptom.** A window of the graphical session got a key as the text it
+types (and its release): F1-F12, Alt and a key, Shift, Ctrl and Alt
+alone never arrived, since consoled sends no text for them. DOSBox, and
+any emulator, wants the keyboard as it is (mynos-qih6.6).
+
+**Fix.** Every keyboard of MyNOS (the PC's, virtio's, USB's through
+usbd) reaches consoled's `scancode()` as scan code set 1. There, with a
+new raw-mode bit, `CONSOLE_SCANCODES` (`mynos_consoleKeyScancodes`),
+each byte also goes into the input as `ESC [ > code k` (0x80 on a
+release, 0xE000 + the byte for the grey keys; not the keyboard's fake
+shifts), before what the key types. displayd asks for it, and passes it
+on as a new event, `scan` (display/1's 8), only to a window that asked
+with a new request, `raw_keys` (15): no program sees anything new
+unless it asks. `Display.raw_keys` and `Display.Scan` in OCaml; SDL's
+`mynos` driver asks, and makes its keysyms from the scan codes (a US
+keyboard's), the text events ignored then; with an older displayd it
+falls back to the text.
+
+**Checked.** `sdltest` gets F1, F10, Shift alone, Ctrl alone, Alt and
+X (with Alt's modifier), the keypad's 5, each pressed and released.
+
+**Lesson.** Add a new kind of event as something a client asks for: the
+programs built before it never see it.

@@ -26,6 +26,10 @@ type event =
   | Wheel of int             (** the wheel over the window: notches, positive down *)
   | Key_up of string         (** a key let go: the text of its [Key] *)
   | Resize of int * int      (** the size the user asked for: answer with {!resize} *)
+  | Scan of int
+      (** a key as it is, after {!raw_keys}: its scan code (set 1; 0x80 set
+          on its release; 0xE000 + the byte for the grey keys), Shift, Ctrl
+          and Alt alone too *)
 
 type _ request =
   | Info : (int * int) request
@@ -43,6 +47,7 @@ type _ request =
   | Resizable : int * int * int -> unit request
   | Start_at : int * int -> unit request
   | Sizes : (int * int) list request
+  | Raw_keys : int * bool -> unit request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -80,4 +85,9 @@ val set_resizable : window -> int -> int -> unit
 (** [set_resizable w min_w min_h]: the user may resize it (a grip at its
     bottom right corner, a double click on its title to maximize), not
     below this size; 0 0: not. *)
+val raw_keys : window -> bool -> unit
+(** [raw_keys w true]: {!Scan} events too, for every key pressed, repeated
+    and released (an emulator's keyboard); its {!Key} and {!Key_up} come as
+    before. *)
+
 val destroy : window -> unit

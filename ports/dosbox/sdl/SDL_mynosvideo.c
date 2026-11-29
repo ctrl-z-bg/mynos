@@ -2,9 +2,11 @@
  * SDL 1.2's video driver for MyNOS (ports/dosbox, doc/decisions/dosbox.md):
  * the screen is a window of displayd (display/1, services/display), its
  * pixels a shared message, 32 bits a pixel (0xAARRGGBB, as Gfx's): SDL
- * converts other depths (its shadow surface). Events: display/1's keys
- * (the text a key types, VT100 sequences, and their releases) turned into
- * SDL keysyms, pressed and released; the mouse; close; focus.
+ * converts other depths (its shadow surface). Events: the keys as they are
+ * (display/1's raw_keys: scan codes, set 1, every key pressed and released,
+ * Shift, Ctrl and Alt alone, F1-F12) turned into SDL keysyms; with a
+ * displayd without them, the keys' text (and their releases) as keysyms;
+ * the mouse; close; focus.
  *
  * MyNOS team, 2026. LGPL 2.1 or later, as SDL 1.2.
  */
@@ -36,6 +38,7 @@ struct SDL_PrivateVideoData {
 	void *pixels;
 	size_t size;                    /* of the mapping */
 	int buttons;                    /* the mouse's, as display/1 gives them */
+	int raw;                        /* scan events (raw_keys), not the keys' text */
 	char title[128];
 };
 
@@ -226,6 +229,76 @@ static void keys_text(const char *s, unsigned int n, int down)
 	}
 }
 
+/* ---- keys as they are: scan codes (set 1), on a US keyboard ---- */
+
+static const SDLKey scan_keys[0x59] = {
+	SDLK_UNKNOWN, SDLK_ESCAPE, SDLK_1, SDLK_2, SDLK_3, SDLK_4, SDLK_5, SDLK_6,
+	SDLK_7, SDLK_8, SDLK_9, SDLK_0, SDLK_MINUS, SDLK_EQUALS, SDLK_BACKSPACE, SDLK_TAB,
+	SDLK_q, SDLK_w, SDLK_e, SDLK_r, SDLK_t, SDLK_y, SDLK_u, SDLK_i,
+	SDLK_o, SDLK_p, SDLK_LEFTBRACKET, SDLK_RIGHTBRACKET, SDLK_RETURN, SDLK_LCTRL, SDLK_a, SDLK_s,
+	SDLK_d, SDLK_f, SDLK_g, SDLK_h, SDLK_j, SDLK_k, SDLK_l, SDLK_SEMICOLON,
+	SDLK_QUOTE, SDLK_BACKQUOTE, SDLK_LSHIFT, SDLK_BACKSLASH, SDLK_z, SDLK_x, SDLK_c, SDLK_v,
+	SDLK_b, SDLK_n, SDLK_m, SDLK_COMMA, SDLK_PERIOD, SDLK_SLASH, SDLK_RSHIFT, SDLK_KP_MULTIPLY,
+	SDLK_LALT, SDLK_SPACE, SDLK_CAPSLOCK, SDLK_F1, SDLK_F2, SDLK_F3, SDLK_F4, SDLK_F5,
+	SDLK_F6, SDLK_F7, SDLK_F8, SDLK_F9, SDLK_F10, SDLK_NUMLOCK, SDLK_SCROLLOCK, SDLK_KP7,
+	SDLK_KP8, SDLK_KP9, SDLK_KP_MINUS, SDLK_KP4, SDLK_KP5, SDLK_KP6, SDLK_KP_PLUS, SDLK_KP1,
+	SDLK_KP2, SDLK_KP3, SDLK_KP0, SDLK_KP_PERIOD, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_LESS, SDLK_F11,
+	SDLK_F12 };
+
+/* a grey key's (E0 before its byte) */
+static SDLKey scan_grey(int b)
+{
+	switch (b) {
+	case 0x1C: return SDLK_KP_ENTER;
+	case 0x1D: return SDLK_RCTRL;
+	case 0x35: return SDLK_KP_DIVIDE;
+	case 0x37: return SDLK_PRINT;
+	case 0x38: return SDLK_RALT;
+	case 0x47: return SDLK_HOME;
+	case 0x48: return SDLK_UP;
+	case 0x49: return SDLK_PAGEUP;
+	case 0x4B: return SDLK_LEFT;
+	case 0x4D: return SDLK_RIGHT;
+	case 0x4F: return SDLK_END;
+	case 0x50: return SDLK_DOWN;
+	case 0x51: return SDLK_PAGEDOWN;
+	case 0x52: return SDLK_INSERT;
+	case 0x53: return SDLK_DELETE;
+	case 0x5B: return SDLK_LSUPER;
+	case 0x5C: return SDLK_RSUPER;
+	case 0x5D: return SDLK_MENU;
+	}
+	return SDLK_UNKNOWN;
+}
+
+/* the character a key types on a US keyboard, Shift as SDL holds it now */
+static Uint16 scan_unicode(SDLKey k)
+{
+	static const char shifted[] = "!@#$%^&*()_+{}|:\"<>?~";
+	static const char base[] =    "1234567890-=[]\\;',./`";
+	int shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
+	const char *s;
+	if (k >= SDLK_a && k <= SDLK_z) return (Uint16)(shift ? k - 32 : k);
+	if (k == SDLK_SPACE || k == SDLK_RETURN || k == SDLK_TAB || k == SDLK_ESCAPE)
+		return (Uint16)(k == SDLK_RETURN ? '\r' : k);
+	if (k == SDLK_BACKSPACE) return 8;
+	if (k < 128 && k != 0 && (s = strchr(base, (int)k)) != NULL)
+		return (Uint16)(shift ? shifted[s - base] : k);
+	return 0;
+}
+
+static void scan_event(int code)
+{
+	SDL_keysym k;
+	int up = (code & 0x80) != 0, b = code & 0x7F;
+	SDL_memset(&k, 0, sizeof k);
+	k.sym = (code & 0xE000) ? scan_grey(b) : b < (int)(sizeof scan_keys / sizeof scan_keys[0]) ? scan_keys[b] : SDLK_UNKNOWN;
+	if (k.sym == SDLK_UNKNOWN) return;
+	k.scancode = (Uint8)b;
+	if (!up && SDL_TranslateUNICODE) k.unicode = scan_unicode(k.sym);
+	SDL_PrivateKeyboard(up ? SDL_RELEASED : SDL_PRESSED, &k);
+}
+
 /* ---- events ---- */
 
 static void mouse_event(_THIS, int x, int y, int b)
@@ -260,9 +333,12 @@ static void MYNOS_PumpEvents(_THIS)
 		case 0: case 6: {                       /* key, key_up */
 			unsigned int n;
 			const char *s = wire_get_string(&r, &n);
-			if (s) keys_text(s, n, kind == 0);
+			if (s && !this->hidden->raw) keys_text(s, n, kind == 0);
 			break;
 		}
+		case 8:                                 /* scan: a key as it is */
+			scan_event((int)wire_get_int(&r));
+			break;
 		case 1: {                               /* mouse */
 			int x = (int)wire_get_int(&r), y = (int)wire_get_int(&r);
 			mouse_event(this, x, y, (int)wire_get_int(&r));
@@ -354,6 +430,10 @@ static SDL_Surface *MYNOS_SetVideoMode(_THIS, SDL_Surface *current,
 		if (request(this, &w, NULL, 0, &r, &msg) < 0) { munmap(p, size); return NULL; }
 		this->hidden->window = (int)wire_get_int(&r);
 		mynos_freeMsg(&msg);
+		start(&w, 15);                          /* raw_keys: scan codes */
+		wire_put_int(&w, this->hidden->window);
+		wire_put_bool(&w, 1);
+		this->hidden->raw = simple(this, &w) == 0;
 		start(&w, 2);                           /* attach: the pixels */
 		wire_put_int(&w, this->hidden->window);
 	} else {

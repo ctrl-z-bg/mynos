@@ -2485,6 +2485,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   3.7 MB program, 48 MB of static data: 64-bit only (the i386's limit is
   4 MB). F-keys and lone modifiers do not reach it yet (mynos-qih6.6).
   AArch64 builds it too and runs it under QEMU (the interpreter core).
+- **2026-11-29** — Keys as they are for the windows that ask
+  (mynos-qih6.6): consoled reports scan codes in raw mode
+  (`CONSOLE_SCANCODES`), displayd passes them as display/1's `scan`
+  event to a window that asked with `raw_keys`; SDL's driver uses them:
+  F1-F12, Alt, Shift and Ctrl alone reach DOSBox.
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing

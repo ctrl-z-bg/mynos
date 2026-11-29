@@ -502,6 +502,7 @@ let run ?(title = "") ?(tick = 0.) ?resizable ?unsaved w h state frame =
           | win -> ui.window <- win; ui.g <- win.Display.pixels
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
+       | Display.Scan _ -> loop state             (* raw keys: not asked for *)
        | exception Ipc.Remote_error _ -> ()) in
   loop state
 

@@ -55,11 +55,10 @@ asks of its host is SDL.
 
 ## What it will not do at first
 
-- **Keys that send no text.** display/1 reports a key by the text it
-  types and its release: Shift, Ctrl and Alt alone, and keys with no
-  sequence, do not arrive; a game that is played holding Shift will not
-  see it. The fix is a raw key event in display/1 (a scan code, press and
-  release), for DOSBox and the emulators alike: a task of its own.
+- **Keys that send no text** (at first): display/1 reported a key by the
+  text it types and its release, so Shift, Ctrl and Alt alone, and keys
+  with no sequence, did not arrive. Fixed by step 6: a raw key event in
+  display/1, for DOSBox and the emulators alike.
 - **Full screen, OpenGL, overlays:** a window, software scaling.
 - **CD audio, joysticks, serial and IPX networking.**
 
@@ -81,8 +80,9 @@ drivers, DOSBox at its prompt with C: in `/disk/dos`, text and mode 13h,
 the PC speaker heard through soundd. AArch64 builds and runs the same
 under QEMU (the interpreter core); the Pi 400 is to be measured. The
 i386 is out: DOSBox's static data is 48 MB, a 32-bit program has 4 MB.
-Next: raw keys (step 6), without which F-keys, Alt and Shift alone do
-not reach DOS programs.
+Step 6, raw keys: display/1's `raw_keys` and `scan` (consoled's
+`CONSOLE_SCANCODES`), used by SDL's driver: F1-F12, Alt, Shift and Ctrl
+alone reach DOSBox.
 
 ## Licences
 
