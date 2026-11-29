@@ -1540,3 +1540,24 @@ engine's habit, on any system; MyNOS delivered every key.
 
 **Lesson.** Before blaming the new driver, read how the program takes
 its input: a slot of one is a design, not a bug.
+
+## 2026-11-29 — "Everything freezes" with ScummVM: the window, not MyNOS
+
+**Symptom.** The owner started `/disk/scummvm/scummvm` from try.sh and
+everything stood still, the clock in the bar too; DOSBox the same.
+
+**Diagnosis.** DOSBox's session found it (mynos-qih6.7): at the freeze
+the QEMU monitor answered, its screen dump showed the machine going on,
+the clock advancing, every processor idle; QEMU's main thread was at
+100%. Under QEMU 10.2's GTK window the Sound Blaster's DMA, while it
+runs, keeps the main loop busy and the window is not redrawn. Headless,
+or in SDL's window, the same sound costs a few per cent. Here, with
+ScummVM in GTK's window and `SOUND=pa`, it did not freeze for two
+minutes: how much the window suffers depends on the host.
+
+**Fix.** try.sh asks for `-display sdl` when there is sound
+(`DISPLAY_QEMU=gtk` to keep GTK's), as DOSBox's try.sh. The system's
+launchers: mynos-qih6.8.
+
+**Lesson.** A frozen picture is not a frozen machine: ask the monitor
+first (`info status`, a screen dump) before reading the guest's code.

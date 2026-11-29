@@ -2719,3 +2719,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   virt having no sound card. The Pi 400 remains (mynos-n34g.5).
   ScummVM's own keys checked: F5 (a game's panel), Ctrl-F5 (its global
   menu, back to the launcher) (mynos-n34g.6, waits for qih6.6's close).
+- **2026-11-29** — ScummVM's try.sh: QEMU's SDL window when there is
+  sound, as DOSBox's. The owner's "everything freezes" was QEMU's GTK
+  window no longer redrawn while the Sound Blaster plays; MyNOS ran on
+  (mynos-qih6.7). `DISPLAY_QEMU=gtk` to choose.

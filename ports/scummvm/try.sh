@@ -68,7 +68,16 @@ if [ -z "${SOUND+set}" ]; then
     fi
 fi
 export SOUND
+# The window: SDL's, with sound. Under QEMU's GTK window (10.2) the
+# Sound Blaster's DMA, while it runs, keeps QEMU's main thread at 100%
+# and the window is no longer redrawn: MyNOS seems frozen, its clock
+# still, though it runs on (mynos-qih6.7, found with DOSBox). soundd
+# pauses the card after 20 s of silence, but a game's music goes on.
+# DISPLAY_QEMU=gtk to choose.
+disp=${DISPLAY_QEMU-}
+if [ -z "$disp" ] && [ -n "$SOUND" ] &&
+   qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
 cd $tree
 ARCH=$arch KVM=${KVM-1} NET=1 DISK=$OLDPWD/$w/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
-    system/ramdisk.dsk
+    system/ramdisk.dsk ${disp:+-- -display $disp}
