@@ -964,7 +964,9 @@ let fetch_fonts () =
       ignore (Thread.create (fun () ->
           let r = Loader.load url in
           trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
-          Fonts.fetched url (if Loader.ok r then r.body else "")) ())) (Fonts.take_wanted ());
+          let t0 = now () in
+          Fonts.fetched url (if Loader.ok r then r.body else "");
+          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
   if Fonts.took_arrival () then incr fonts_gen
 
 let refresh l ~locked =

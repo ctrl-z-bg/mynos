@@ -345,7 +345,8 @@ let () =
           let f = if String.length h > 0 && h.[0] = '/' then Filename.concat root h else Filename.concat (Filename.dirname path) h in
           (try [ Style.parse_sheet ?media (read f) ] with Sys_error _ -> [])
         | Style.Linked_text _ -> []) (Style.sources doc) in
-    print_string (Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc))
+    print_string (Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc));
+    List.iter (fun u -> Printf.printf "web font wanted: %s\n" u) (Fonts.take_wanted ())
   | [ "--print"; name ] ->
     (match List.assoc_opt name Pages.pages with
      | Some html -> print_string (dump_of html)

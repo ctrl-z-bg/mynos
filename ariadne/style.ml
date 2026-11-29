@@ -1347,7 +1347,9 @@ let valid_decls (decls : decl list) = List.filter (fun (d : decl) -> Cssgrammar.
 (* an @font-face rule's descriptors: font-family, src (url() and
    format(); local() not), font-weight (one or a range), font-style *)
 and font_face ?base (decls : decl list) =
-  let get n = List.find_map (fun (d : decl) -> if d.name = n then Some d.value else None) decls in
+  (* a descriptor given twice: the last (the older src first, the newer
+     after it, as pages write for older browsers) *)
+  let get n = List.fold_left (fun acc (d : decl) -> if d.name = n then Some d.value else acc) None decls in
   let family = match get "font-family" with
     | Some v ->
       (match List.filter (fun c -> c <> Tok Whitespace) v with

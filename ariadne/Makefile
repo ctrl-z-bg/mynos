@@ -18,7 +18,7 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
 CORE = url.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
-	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo fonts.cmo forms.cmo cookies.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
+	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
 
 all: ariadne.byte
 
@@ -40,6 +40,10 @@ expected.ml: FORCE
 expected_layout.ml: FORCE
 	sh gen-strings.sh expected_layout $(EXPECTED_LAYOUT) > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+brotli_data.ml: FORCE
+	ocaml gen-brotli.ml ../third_party/brotli > $@.new
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+brotli.cmo: brotli_data.cmo
 encoding_data.ml: FORCE
 	ocaml gen-encodings.ml ../third_party/whatwg-encoding/encodings.json ../third_party/whatwg-encoding/indexes.json > $@.new
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
@@ -115,7 +119,7 @@ expected: tests/run_tests.byte
 
 clean:
 	rm -f *.cm[io] tests/*.cm[io] *.byte tests/*.byte *.new
-	rm -f pages.ml expected.ml expected_layout.ml entities_data.ml encoding_data.ml tests/json.ml tests/json.mli
+	rm -f brotli_data.ml pages.ml expected.ml expected_layout.ml entities_data.ml encoding_data.ml tests/json.ml tests/json.mli
 
 FORCE:
 .PHONY: all core test test-html5lib-verbose expected clean FORCE

@@ -241,7 +241,8 @@ let sfnt_of_woff d =
 
 (* a font file's face: TrueType, OpenType (glyf), WOFF *)
 let face_of_data data =
-  let data = if String.length data >= 4 && String.sub data 0 4 = "wOFF" then sfnt_of_woff data else data in
+  let data = if String.length data >= 4 && String.sub data 0 4 = "wOFF" then sfnt_of_woff data
+    else if String.length data >= 4 && String.sub data 0 4 = "wOF2" then Woff2.to_sfnt data else data in
   Ttf.load data
 
 let web : (string, Ttf.t option) Hashtbl.t = Hashtbl.create 16      (* by URL: None, it failed *)
@@ -286,11 +287,12 @@ let fetched url data =
 (* the source to use: the first of a format this reader knows *)
 let usable (url, format) =
   match format with
-  | Some ("truetype" | "opentype" | "woff" | "truetype-variations" | "opentype-variations") -> true
+  | Some ("truetype" | "opentype" | "woff" | "woff2" | "truetype-variations" | "opentype-variations"
+         | "woff-variations" | "woff2-variations") -> true
   | Some _ -> false
   | None ->
     let u = String.lowercase_ascii (List.hd (String.split_on_char '?' url)) in
-    not (Filename.check_suffix u ".woff2" || Filename.check_suffix u ".eot" || Filename.check_suffix u ".svg")
+    not (Filename.check_suffix u ".eot" || Filename.check_suffix u ".svg")
 
 (* CSS Fonts' font matching (§5.2), among a family's faces: the style, then
    the weight (a range holding it; else the nearest, the standard's way) *)

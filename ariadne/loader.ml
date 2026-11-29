@@ -274,7 +274,7 @@ let download_stream ~url ~forced ~(on_download : download -> unit) (cell : (down
     | exception Sys_error m -> end_download d ~error:m (); on_download d; None
   end else None
 
-let load ?post ?download ?(on_download = ignore) url =
+let load ?post ?download ?on_download url =
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
     let url, _ = Url.strip_fragment url in
@@ -311,14 +311,18 @@ let load ?post ?download ?(on_download = ignore) url =
       let keep_cookies (r : Http.response) =
         List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.headers in
       let cell = ref None in
-      let stream = download_stream ~url ~forced:download ~on_download cell in
+      (* downloads: a navigation's answer (on_download), or a download
+         attribute's; never a page's sheets, pictures, fonts *)
+      let stream = match on_download, download with
+        | None, None -> None
+        | _ -> Some (download_stream ~url ~forced:download ~on_download:(Option.value on_download ~default:ignore) cell) in
       let finish () = match !cell with
         | Some (d, oc) -> cell := None; close_out_noerr oc; Some d
         | None -> None in
       (match (match post with
            | Some (ctype, body) ->
-             Http.request ~meth:"POST" ~timeout:20000 ~max_body:page_limit ~stream ~headers:(("Content-Type", ctype) :: headers) ~body url
-           | None -> Http.request ~timeout:20000 ~max_body:page_limit ~stream ~headers url) with
+             Http.request ~meth:"POST" ~timeout:20000 ~max_body:page_limit ?stream ~headers:(("Content-Type", ctype) :: headers) ~body url
+           | None -> Http.request ~timeout:20000 ~max_body:page_limit ?stream ~headers url) with
        | r when (match finish () with
            | Some d ->
              end_download d ?error:(if r.Http.truncated then Some "the connection ended early" else None) ();
