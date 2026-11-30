@@ -103,7 +103,7 @@ let library machine features =
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm" ] in
-  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm" ] @ (if !target = "zx128" then ay else []))) files
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
@@ -280,9 +280,10 @@ and gen8 e =
     jf c f; gen8 a; jp_ "" d; label f; gen8 b; label d
   | Rand None -> use "rt_rand"; emit "call rt_rand"
   | Rand (Some { k = K n; _ }) when n > 0 && n land (n - 1) = 0 && n <= 256 ->
-    (* rand(2^k): (r * n) >> 8 is r >> (8 - k) *)
+    (* rand(2^k): the low k bits, as msxdsl's sys.rand (the same waits
+       and places from the same seed) *)
     use "rt_rand"; emit "call rt_rand";
-    if n = 256 then () else (let rec lg x = if x = 1 then 0 else 1 + lg (x / 2) in for _ = 1 to 8 - lg n do emit "srl a" done)
+    if n < 256 then emit "and %d" (n - 1)
   | Rand (Some n) ->
     use "rt_rand"; use "rt_mul8";
     gen8 n; emit "ld e,a"; emit "call rt_rand"; emit "call rt_mul8"; emit "ld a,h"
@@ -1136,7 +1137,7 @@ let build (g : game) =
           | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code p.pbank b; b in
         Buffer.add_string b text
       end) reachable;
-  let code_banks = banked_labels <> [] in
+  let code_banks = banked_labels <> [] || g.sbank > 0 in
   if code_banks && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
     fail "ula.shadow and ula.bank with code banks: both write port 0x7FFD (not yet together)";
   if code_banks then use "zt_bank_vars";
@@ -1164,7 +1165,7 @@ let build (g : game) =
          (* the sprites that did not change kept (not with a world or a
             scroller: they draw the screen with routines of their own) *)
          @ (if world || scroll then [] else [ "KEEP" ]))
-    else library (String.uppercase_ascii !target) [] in
+    else library (String.uppercase_ascii !target) (if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else []) in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1324,6 +1325,23 @@ let build (g : game) =
      to the home, goes through a trampoline in page 1 that maps the
      callee's bank (bank 1 for the home: it may sit in page 2) and maps
      the caller's back after *)
+  (* a scroller in bank N (LIBRARY L4): its map and flags (the world data,
+     extra_rom) and the runtime's routines that read them there, called
+     through trampolines as the banked procs; the interrupt's (zh_vblank,
+     zh_split) and the RAM labels stay in the home *)
+  let scroll_family r =
+    g.sbank > 0
+    && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_"; "zh_" ] || r = "zw_tiles" || r = "zw_rows")
+    && not (List.mem r [ "zh_vblank"; "zh_split" ]) && not (String.ends_with ~suffix:"_vars" r) in
+  let banked_labels =
+    if g.sbank = 0 then banked_labels
+    else begin
+      let b = match Hashtbl.find_opt bank_code g.sbank with
+        | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code g.sbank b; b in
+      List.iter (fun r -> if scroll_family r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank r.text) routines;
+      if g.extra_rom <> "" then Printf.bprintf b "; ---- the scroller's data\n%s" g.extra_rom;
+      banked_labels @ List.filter_map (fun r -> if scroll_family r.rname then Some (r.rname, g.sbank) else None) routines
+    end in
   let tramps = Hashtbl.create 16 in
   let rewrite own text =
     if not code_banks then text
@@ -1445,9 +1463,12 @@ let build (g : game) =
     end
   end;
   if not code_banks then print_tables ();
-  if g.extra_rom <> "" then pr "; ---- the world\n%s" g.extra_rom;
+  if g.extra_rom <> "" && g.sbank = 0 then pr "; ---- the world\n%s" g.extra_rom;
   pr "; ---- runtime\n";
-  List.iter (fun r -> if not (List.mem r.rname pinned) then pr ";@@ %s\n%s\n" r.rname r.text) routines;
+  (* the home's routines: their calls into a banked scroller's through
+     trampolines *)
+  List.iter (fun r -> if not (List.mem r.rname pinned) && not (scroll_family r.rname) then
+                pr ";@@ %s\n%s\n" r.rname (if g.sbank > 0 then rewrite 0 r.text else r.text)) routines;
   if List.exists (fun r -> r.rname = "zx_flip") routines then
     pr "zx_scr_tab:\n%s    dw 0\n" (String.concat "" (List.map (fun e -> "    dw " ^ e ^ "\n") (scr_table routines)));
   if init_bytes <> [] then begin
@@ -1467,7 +1488,9 @@ let build (g : game) =
     (* the 128K's code banks, each at 0xC000 *)
     List.iter (fun b ->
         pr "; ---- bank %d\n    org 0xC000\n%s" b (match List.assoc_opt b bank_texts with Some t -> t | None -> "");
-        pr "bank%d_end:\n    ASSERT bank%d_end <= 0x10000, \"bank %d is full\"\n    ds 0x10000 - $, 0\n" b b b)
+        (* IM2's table and jump (0xFDFD, 0xFE00) in every bank: an
+           interrupt while a bank is at 0xC000 finds them there too *)
+        pr "bank%d_end:\n    ASSERT bank%d_end <= 0xFDFD, \"bank %d is full\"\n    ds 0xFDFD - $, 0\n    jp rt_isr\n    ds 257, 0xFD\n    ds 0x10000 - $, 0\n" b b b)
       (List.sort Stdlib.compare (List.map fst bank_texts))
   end
   else

@@ -1,0 +1,39 @@
+# smooth.zt: Scroller smooth (LIBRARY L6, msxdsl's Tilemap.smooth_scroll
+# and its HScroller over it): the map's pairs of neighbouring tiles, each
+# pre-shifted by 2, 4 and 6 pixels (steps 4); a step moves the view 2
+# pixels (sub 0..3, then the next column), the table behind filled 3 rows
+# a frame. Over a map of 64 columns: 31 columns of 4 steps and the last
+# column's 3, then at_end; the wall at column 40 is at screen pixel 64.
+# frames: 1200
+# expect screen: SMOOTH
+# expect log: start left 0 sub 0 floor 1
+# expect log: end steps 127 left 31 sub 3 x 254
+# expect log: wall 1 0 1
+
+game "Smooth" for msx1, msx2
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "hscroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller smooth(cave, steps 4, top 1, frames 4)
+
+var steps: u16 = 0
+
+main:
+    screen tiles
+    text 0, 0, "SMOOTH"
+    view.start
+    log "start left {} sub {} floor {}", view.left, view.sub, view.flags_at(4, 8 + 22 * 8)
+    loop:
+        wait frame
+        if view.step(1) == 2:
+            steps += 1
+        if steps < 1000 and view.at_end():
+            log "end steps {} left {} sub {} x {}", steps, view.left, view.sub, view.world_x
+            # world_x 254: the wall's column 40 at screen pixel 320 - 254 = 66
+            log "wall {} {} {}", view.flags_at(66, 8 + 15 * 8), view.flags_at(60, 8 + 15 * 8), view.flags_at(73, 8 + 15 * 8)
+            steps = 1000

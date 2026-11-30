@@ -98,7 +98,24 @@ let () =
         end) input;
     List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
-    ignore (Msx.run_fast m);
+    (* HITS=FILE.sym:l1,l2,…: the frames where those labels run (two ROMs'
+       timings compared, a step at a time) *)
+    (match Sys.getenv_opt "HITS" with
+     | Some h when h <> "" ->
+       let f_sym, ls = match String.split_on_char ':' h with [ a; b ] -> a, String.split_on_char ',' b | _ -> failwith "HITS=FILE:labels" in
+       let syms = In_channel.with_open_bin f_sym In_channel.input_lines |> List.filter_map (fun l ->
+           try Scanf.sscanf l "%s@: EQU 0x%x" (fun n a -> if List.mem n ls then Some (a, n) else None) with _ -> None) in
+       ignore (Msx.run_checked m ~check:(fun pc ->
+           (match List.assoc_opt pc syms with
+            | Some n ->
+              Printf.printf "hit %d %s" f n;
+              (match Sys.getenv_opt "HITMEM" with
+               | Some r -> let a, b = Scanf.sscanf r "%x..%x" (fun a b -> a, b) in
+                 for k = a to b do Printf.printf " %02X" (Msx.peek m Emu_proto.Cpu k) done
+               | None -> ());
+              print_newline ()
+            | None -> ()); false))
+     | _ -> ignore (Msx.run_fast m));
     (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
     if Sys.getenv_opt "PSG" <> None then begin
       let r = Msx.psg_registers m in
@@ -106,6 +123,29 @@ let () =
         ((r.(1) land 15) lsl 8 lor r.(0)) ((r.(3) land 15) lsl 8 lor r.(2)) ((r.(5) land 15) lsl 8 lor r.(4))
         (r.(6) land 31) (r.(7) land 63) (r.(8) land 15) (r.(9) land 15) (r.(10) land 15)
     end;
+    (* SAT=a..b: the sprite attribute table's first entries (y, x, pattern)
+       after each frame of that range: two ROMs' positions compared *)
+    (match Sys.getenv_opt "SAT" with
+     | Some r when String.contains r '.' ->
+       let a, b = Scanf.sscanf r "%d..%d" (fun a b -> a, b) in
+       if f >= a && f <= b then begin
+         let at = Msx.peek m Emu_proto.Cpu 0xF928 lor (Msx.peek m Emu_proto.Cpu 0xF929 lsl 8) in
+         Printf.printf "sat %d:" f;
+         for k = 0 to 15 do
+           Printf.printf " %d,%d,%d" (Msx.peek m Emu_proto.Vram (at + 4 * k)) (Msx.peek m Emu_proto.Vram (at + 4 * k + 1))
+             (Msx.peek m Emu_proto.Vram (at + 4 * k + 2))
+         done;
+         print_newline ()
+       end
+     | _ -> ());
+    (* MEM=AAAA..BBBB (hex): those bytes of the CPU's memory after each frame *)
+    (match Sys.getenv_opt "MEM" with
+     | Some r when r <> "" ->
+       let a, b = Scanf.sscanf r "%x..%x" (fun a b -> a, b) in
+       Printf.printf "mem %d:" f;
+       for k = a to b do Printf.printf " %02X" (Msx.peek m Emu_proto.Cpu k) done;
+       print_newline ()
+     | _ -> ());
     Buffer.add_string dbg (Msx.debug_output m)
   done;
   (* PNG=file: the last frame's picture *)

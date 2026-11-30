@@ -1629,3 +1629,123 @@ their screen's address fixed at build time (the `;@scr` lines the SHADOW
 feature rewrites); drawing on either screen at run time means a variable
 base in every routine that touches the screen. Canvas on the ZX rests on
 it.
+
+## 2026-11-30 — Castle and msxdsl frame for frame (mynos-3rsx.20)
+
+**Symptom.** Under the escape scenario's keys msxdsl's Castle took one
+coin less at frame 699 and the two games parted: "the knight lands a
+pixel behind".
+
+**Diagnosis.** A per-frame trace of both ROMs (run_rom's new `SAT=a..b`,
+`HITS=sym:labels` with `HITMEM`, `MEM`) put the first difference much
+earlier, at the first room changes, and the landing was only where it
+showed. Seven causes, one under the other:
+
+1. The second room change missed a vblank: `zw_load` (704 cells in runs
+   of a count and a tile, ~67 T a run and 26 a cell, then 88 bytes of
+   taken bits at ~67 T each) brought the frame to ~54 kT against
+   msxdsl's ~49. Fix: the rooms are now fills (runs of 8 cells or more,
+   written eight at a time) and literals (copied by `ldir`), the taken
+   bits skip their zero bytes faster: 35 kT to 11-22.
+2. The actors a room change spawns moved a frame late: msxdsl's
+   `world.go_edge` runs inside `Hero.update`, before the other actors
+   update; Zeta stepped the world after all of them. Fix: the world's
+   hero part (edges, pickups, doors, hazards; `edges`) right after the
+   hero's behaviour, the rest (`late`: tile animation, the hud) after
+   the actors, as msxdsl's Play.update.
+3. The bats' waits: `rand(64)` took the high bits (`srl a` × 2),
+   msxdsl's `sys.rand(64)` the low ones (`and 63`). Fix: a power of two
+   takes the low bits, as msxdsl; the same seed gives the same waits.
+4. `Play.enter` took two frames more: `zw_forget` cleared 1056 bytes at
+   ~48 T each (now pushes, ~7), and `start` uploaded the world's tiles
+   again (45 kT) though the title had loaded them: a game that calls
+   `w.load_tiles` now keeps that job (msxdsl's world.enter does not
+   upload them).
+5. The spikes hid the knight a frame later: msxdsl checks them inside
+   Hero.update, before the draw. Fix: `w.hero_step`, the hero's part of
+   the step where the game puts it (castle.zt: after `move_()`); the
+   automatic one is then left out.
+6. The tile animation: a frame every `every + 1` calls, its counters
+   reset by `start`; msxdsl's every `every`, set once at boot, and
+   skipped while a room waits for its upload (`zw_busy`).
+7. The game script's own: the title's Intro keeps its x (msxdsl's one
+   Intro is never moved back), `inks()`'s wait before the thirds, the
+   spikes skipped in the frame `safe` runs out (`grace`). Also the
+   display goes off before the room is decoded, not after (no line of
+   the next frame shows half a room).
+
+**Result.** Over the escape route's 3000 frames the two ROMs' sprite
+tables are equal in every frame but the room changes' (msxdsl empties
+its table while the display is off), and the screens equal but in
+single transition frames (a flame's upload half-way through the raster,
+the room's upload spread differently).
+
+**Lesson.** "A pixel behind" was the last visible step of a chain that
+began at frame 472; comparing the first differing frame, not the
+reported one, found it. Behaviour order (who moves before whom, what the
+draw sees) is part of a port as much as arithmetic.
+
+## 2026-11-30 — The scrollers' rest: follow max, carried actors, checkpoints, axis x on the Spectrum, cells on the MSX2, smooth maps (mynos-3rsx.18)
+
+**Done.**
+- `follow A, margin (m0, m1), max n`: on the hardware scroller (a step
+  is a pixel) up to n steps a frame, each while A is out of the margins
+  (followmax.zt: a diver sinking 2 pixels a frame held at line 120 with
+  max 3; with max 1 it sinks past).
+- `actor A … scrolls with VIEW`: every live A moved with the scenery
+  after the view's step, by `auto` or by `follow` (carry.zt).
+- `checkpoints CP`: generated in Zeta by lib.ml as BitmapWorld's members
+  are (`__view_check`, `__view_reach`, `__view_restart`, ROM tables of
+  the rows and xs); the scroller's member names fall back to `__o_m`
+  when the object has one, and a member procedure without arguments may
+  be called without brackets (`view.restart`). The travel's direction is
+  the list's order. With `follow`, `reach` runs after its step with the
+  followed actor's feet (checkp.zt).
+- Axis x on the Spectrum: the ZX build loads hscroll.asm too (zx.asm,
+  last in the alphabetical order, replaces its VRAM routines): the same
+  state machine and frames, the view rebuilt from the map's columns into
+  zw_room at the swap and drawn by zw_rows, only the cells that changed.
+  hscroll.zt gives the same logs on msx1, msx2, zx48 and zx128.
+- Cells on the MSX2: screen 4's sprite tables sit at 0x1C00, the MSX1's
+  second name table; the second table goes to 0x3C00 instead, over the
+  sprite patterns past the first 128 of 8x8 (an error counts them when
+  the game uses more). `ZS_NT1` in the runtime.
+- `Scroller smooth` (L6), msxdsl's Tilemap.smooth_scroll and its
+  HScroller over it: the compiler makes the map's pairs of neighbours
+  (P), and for each step s the pattern 128 + s·P + p, a's pixels shifted
+  by s·8/steps then b's, two colours a row (a third an error naming the
+  pair); the flags of a pair those of its left tile. The runtime is
+  hscroll.asm under `;@if SMOOTH`: the fill adds tsub·P to each byte, the
+  step walks sub 0..steps−1 before the next column, ahead_x and world_x
+  carry the sub-step's pixels, the flag lookups add them to the pixel x.
+  smooth.zt: 127 steps of 2 pixels to the end of a 64-column map, the
+  view moving 2 pixels every 4 frames.
+
+**Not done.** `bank` (the map in a bank: the runtime's routines read it
+directly), the 128K's second screen for the view (the shadow screen is
+the world's machinery; see the STATUS line).
+
+## 2026-11-30 — A scroller in a bank; the 128K's banks lacked the IM2 table
+
+**Done.** `Scroller … bank N` on the MSX's MegaROM: the scroller's data
+(the map, the flags, the rows' addresses) and the runtime's routines
+that read them (zs_*, zsx_*, zh_*, zw_tiles, zw_rows; not zh_vblank and
+zh_split, which the interrupts run, nor the RAM labels) go to bank N's
+text; the generator adds their labels to the banked ones, so the home's
+calls (the procs' and now also the home routines') go through the
+trampolines, and the bank's calls to the home through bank 1's
+(hwbank.zt; checkp.zt's cells in bank 3 give the same logs).
+
+**Finding.** On the 128K the scroller in bank 3 reset the machine after
+its first frames. The 128K's interrupt is IM2 through a table at 0xFE00
+and a jump at 0xFDFD, both in the 16 KB at 0xC000 that a code bank
+replaces: an interrupt while a bank is in jumped through zeros to 0.
+banks.zt passed by luck (its banked procs are short). Fix: every bank of
+the 128K ends with the same jump and table (`bankN_end <= 0xFDFD`).
+The scroller's routines on the Spectrum stay unbanked all the same: they
+share the sprites' drawing (exx, af'), which the trampolines' `ex af,af'`
+would break; an error says so.
+
+**Lesson.** A bank switch replaces everything in its window, the
+interrupt's furniture included; a test that passes on short banked code
+says little about interrupts.

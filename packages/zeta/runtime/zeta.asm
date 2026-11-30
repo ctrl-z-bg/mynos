@@ -337,18 +337,50 @@ zw_load:
     ld h,(hl)
     ld l,a
     ld de,zw_room
-.run:                       ; the room in runs: a count, a tile; 0 ends
+.run:                       ; the room: fills (a count, a tile), literals (128 + a count, the cells); 0 ends
     ld a,(hl)
+    inc hl
     or a
     jr z,.end
+    jp m,.lit
+    cp 8
+    jr nc,.long
     ld b,a
-    inc hl
     ld a,(hl)
     inc hl
 .put:
     ld (de),a
     inc de
     djnz .put
+    jr .run
+.lit:
+    and 0x7F
+    ld c,a
+    ld b,0
+    ldir
+    jr .run
+.long:                      ; 8 cells or more: the rest, then eight at a time
+    ld c,a
+    and 7
+    ld b,a
+    ld a,(hl)
+    inc hl
+    jr z,.l8
+.lr:
+    ld (de),a
+    inc de
+    djnz .lr
+.l8:
+    srl c
+    srl c
+    srl c
+    ld b,c
+.oct:
+    REPT 8
+    ld (de),a
+    inc de
+    ENDR
+    djnz .oct
     jr .run
 .end:
     ld a,(zw_cur)
@@ -360,35 +392,40 @@ zw_load:
 .m: add hl,de
     djnz .m
 .at:
-    ld de,zw_room
-    ld c,ZW_TB
-.byte:
+    ld b,ZW_TB
+.byte:                      ; most bytes are 0: none taken in their 8 cells
     ld a,(hl)
     or a
     jr nz,.bits
-    ld a,e              ; none taken in these 8 cells
-    add a,8
-    ld e,a
-    jr nc,.next
-    inc d
-    jr .next
-.bits:
+.next:
+    inc hl
+    djnz .byte
+    ret
+.bits:                      ; the cells from zw_room + 8 * (ZW_TB - B)
+    push bc
+    push hl
+    ld c,a
+    ld a,ZW_TB
+    sub b
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zw_room
+    add hl,de
+    ld a,c
     ld b,8
 .bit:
     rrca
     jr nc,.no
-    push af
-    ld a,ZW_EMPTY
-    ld (de),a
-    pop af
+    ld (hl),ZW_EMPTY
 .no:
-    inc de
-    djnz .bit
-.next:
     inc hl
-    dec c
-    jr nz,.byte
-    ret
+    djnz .bit
+    pop hl
+    pop bc
+    jr .next
 
 ;@@ zw_show
 ;@deps rt_vdp_blank
@@ -458,16 +495,33 @@ zw_tiles:
     ret
 
 ;@@ zw_forget
+;@ram zw_fsp 2
 ; every pickup and door of every room back (level.start, a new game)
-zw_forget:
-    ld hl,zw_taken
-    ld bc,ZW_TAKEN
-.l: ld (hl),0
-    inc hl
-    dec bc
-    ld a,b
-    or c
-    jr nz,.l
+zw_forget:                  ; pushes of 0, from the end down (~7 T a byte)
+    di
+    ld (zw_fsp),sp
+    ld sp,zw_taken + ZW_TAKEN
+    ld hl,0
+    ld de,ZW_TAKEN / 16
+    ld a,d
+    or e
+    jr z,.rest
+.blk:
+    REPT 8
+    push hl
+    ENDR
+    dec de
+    ld a,d
+    or e
+    jr nz,.blk
+.rest:
+    ld b,(ZW_TAKEN & 15) / 2 + 1
+    jr .rt
+.r: push hl
+.rt:
+    djnz .r
+    ld sp,(zw_fsp)
+    ei
     ret
 
 ;@@ zw_anim
@@ -535,15 +589,17 @@ zt_ink:
 zs_vars:
 
 ;@@ zs_names
-; A = 0: the name table at 0x1800 shown, else the one at 0x1C00 (R#2,
-; its copy, NAMBAS)
+; A = 0: the name table at 0x1800 shown, else the one at ZS_NT1 (R#2,
+; its copy, NAMBAS): 0x1C00 on the MSX1, 0x3C00 on the MSX2 (screen 4's
+; sprite tables are at 0x1C00: the second table goes after the sprites'
+; first 128 patterns)
 zs_names:
     or a
     ld hl,0x1800
     ld b,6
     jr z,.set
-    ld hl,0x1C00
-    ld b,7
+    ld hl,ZS_NT1
+    ld b,ZS_NT1 >> 10
 .set:
     ld (NAMBAS),hl
     ld a,b
@@ -613,7 +669,7 @@ zs_copy_hud:
     or a
     ld de,0x1800
     jr z,.from
-    ld de,0x1C00
+    ld de,ZS_NT1
 .from:
     add hl,de
     push hl
@@ -715,7 +771,7 @@ zs_step:
     ld (zs_src),hl
     ld a,(zs_front)
     or a
-    ld hl,0x1C00 + ZS_ROW0 * 32
+    ld hl,ZS_NT1 + ZS_ROW0 * 32
     jr z,.dst
     ld hl,0x1800 + ZS_ROW0 * 32
 .dst:
@@ -839,7 +895,7 @@ zs_vaddr:
     or a
     ld bc,0x1800
     jr z,.base
-    ld bc,0x1C00
+    ld bc,ZS_NT1
 .base:
     add hl,bc
     ret
@@ -1188,3 +1244,11 @@ zs_auto_go:
 ;@ram rv_bank 1 1
 ; MegaROM code banks: the bank mapped in page 2 (1, the home's, at boot)
 zt_bank_vars:
+
+;@@ zw_busy
+;@deps zw_show
+; A = a room waiting for its upload (zw_pending): the tiles' animation
+; waits for it (msxdsl's world.animate: `if self.pending: return`)
+zw_busy:
+    ld a,(zw_pending)
+    ret

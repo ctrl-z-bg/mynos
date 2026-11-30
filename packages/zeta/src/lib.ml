@@ -904,6 +904,61 @@ let expand_actor ctx (dline : int) (a : actor) =
    direction table (atan2 of each cell's centre, 512/C by 384/C), the
    steps vx, vy per speed, A.dir(dx, dy) and A.toward(x, y, tx, ty); its
    members are the globals __A_member *)
+(* a vertical scroller's checkpoints (LIBRARY L4, D67): `checkpoints CP`,
+   CP a list (or a const's list) of (row, x) pairs of the map, ordered in
+   the travel's direction (rows shrinking: up the map; growing: down);
+   V.check the last one passed, V.reach(py) moves it on when screen line
+   py (the hero's feet) is at or beyond the next one's row, V.restart shows the view
+   around the current one (its row in the middle, within the map) and
+   puts its place on the screen in V.check_x, V.check_y *)
+let checkpoints_text decls line n opts =
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  if (match get "axis" with Some { e = Name "x"; _ } -> true | _ -> false) then
+    err line "checkpoints on axis x: not yet (the vertical scrollers have them)";
+  let cp = match get "checkpoints" with
+    | Some { e = Name c; _ } ->
+      (match List.find_map (fun d -> match d.d with
+           | Const (names, _, es) -> (match List.assoc_opt c (List.combine names es) with Some e -> Some e | None -> None)
+           | _ -> None) decls with
+       | Some e -> e | None -> err line "checkpoints %s: not a const list" c)
+    | Some e -> e
+    | None -> err line "checkpoints LIST" in
+  let pairs = match cp.e with
+    | List l -> List.map (fun p -> match p.e with
+        | List [ { e = Int r; _ }; { e = Int x; _ } ] -> r, x
+        | _ -> err line "checkpoints: (row, x) pairs of numbers") l
+    | _ -> err line "checkpoints: a list of (row, x) pairs" in
+  if pairs = [] then err line "checkpoints: at least one";
+  (* the travel's direction: rows going up the list (down the map) or down *)
+  let rs = List.map fst pairs in
+  let down = List.sort compare rs = rs && List.length rs > 1 in
+  if not down && List.sort (fun a b -> compare b a) rs <> rs then
+    err line "checkpoints: in the travel's order (the rows all growing, or all shrinking)";
+  let num k d = match get k with Some { e = Int v; _ } -> v | _ -> d in
+  let top = num "top" 1 and bottom = num "bottom" 0 in
+  let rows = num "rows" (24 - top - bottom) in
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  let p = "__" ^ n ^ "_" in
+  Printf.sprintf {|var %scheck: u8 = 0
+var %scheck_x: u8 = 0
+var %scheck_y: u8 = 0
+const %sCPROW: rom u16[] = [%s]
+const %sCPX: rom u8[] = [%s]
+proc %sreach(py: u8):
+    if %scheck + 1 < %d:
+        if u16(%s.top) + u16(py >> 3) %s %sCPROW[%scheck + 1] + %d: %scheck += 1
+proc %srestart():
+    let __r: u16 = %sCPROW[%scheck]
+    let __t: u16 = 0
+    if __r > %d: __t = __r - %d
+    if __t > u16(%s.LAST): __t = u16(%s.LAST)
+    %s.show(__t)
+    %scheck_x = %sCPX[%scheck]
+    %scheck_y = u8((__r - __t + %d) * 8)
+|} p p p p (ints (List.map fst pairs)) p (ints (List.map snd pairs))
+    p p (List.length pairs) n (if down then ">=" else "<=") p p top p
+    p p p (rows / 2) (rows / 2) n n n p p p p top
+
 (* BitmapWorld rooms (LIBRARY L2, MSX2 screen 5): msxdsl's
    BitmapWorld.from_rooms written in Zeta: rooms of 16 x ROWS cells of 16 x
    16 (an image sheet's cells, loaded by the game at its page), drawn with
@@ -1440,6 +1495,9 @@ let expand ?(target = "msx1") (decls : decl list) =
     end in
   let out = List.concat_map (fun d ->
       match d.d with
+      | Object (n, (("Scroller cells" | "Scroller hardware") as cls), m, opts) when List.mem_assoc "checkpoints" opts ->
+        { d with d = Object (n, cls, m, List.remove_assoc "checkpoints" opts) }
+        :: parse_text (checkpoints_text decls d.dline n opts)
       | Block (("rules" | "hud" | "arena" | "rate"), _, _) -> []
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)

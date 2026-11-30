@@ -1,0 +1,33 @@
+# followmax.zt: follow … max n on the MSX2's hardware scroller (LIBRARY
+# L4): a diver sinks 2 pixels a frame; the view follows it a pixel a step,
+# up to 3 steps a frame, so the diver stays at line 120 while the view
+# runs (with max 1 it would sink a pixel a frame past it).
+# frames: 400
+# expect log: following y 120 over 0
+
+game "FollowMax" for msx2
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map shaft = txt "follow_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+
+object view = Scroller hardware(shaft, rows 23, top 1, follow diver, margin (40, 120), max 3)
+
+actor Diver:
+    y: u8
+    update:
+        if y < 160: y += 2
+
+var t: u16 = 0
+var over: u8 = 0
+
+scene Play:
+    enter:
+        view.show(0)
+        spawn Diver(y = 60)
+    update:
+        t += 1
+        if t > 40 and t < 150 and diver.y > 120: over += 1
+        if t == 150: log "following y {} over {}", diver.y, over

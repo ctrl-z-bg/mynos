@@ -1,5 +1,6 @@
-# hscroll.zt: Scroller cells on axis x (LIBRARY L5, msxdsl's HScroller),
-# MSX1 (the MSX2 has its sprite tables where the second name table goes):
+# hscroll.zt: Scroller cells on axis x (LIBRARY L5, msxdsl's HScroller);
+# the MSX2 with its second name table at 0x3C00, the Spectrum redrawing
+# the view at each swap:
 # a map of 64 columns seen through 32, right a column each
 # time the name table behind is complete (3 rows a frame: 8 frames a
 # step); the HUD row on top copied across at each swap; the flags of the
@@ -11,7 +12,7 @@
 # expect log: end 0 steps 32 left 32 progress 32
 # expect log: wall 1 1 gem 130 span 1
 
-game "HScroll" for msx1
+game "HScroll" for msx1, msx2, zx48, zx128
 
 tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
 
