@@ -11,7 +11,7 @@ LICENSE=GPL-2.0-or-later
 LIBRARIES=threads
 SRC=ariadne
 # in the order its Makefile links them
-SOURCES='url.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
+SOURCES='url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
   tokenizer.ml dom.mli dom.ml nodes.ml xml.ml treebuilder.ml html.mli
   html.ml text.mli text.ml css.ml css_data.ml cssgrammar.ml selector.ml
   style.ml ttf.ml inflate.ml brotli_data.ml brotli.ml woff2.ml fonts.ml

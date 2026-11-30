@@ -36,6 +36,14 @@ let run () =
   check "an endless loop, stopped" ((not r.ok) && took < 8.);
   let r = Js.eval b "1 + 1" in
   check "and the context goes on" (r.ok && r.value = "2");
+  (* the stack: deep recursion as pages use it; an endless one a
+     RangeError, jsd still there *)
+  let r = Js.eval b "function deep(n) { return n === 0 ? 0 : 1 + deep(n - 1); } deep(9000)" in
+  check "a recursion 9000 deep (as browsers allow)" (r.ok && r.value = "9000");
+  let r = Js.eval b "function down() { return down() + 1; } try { down(); 'no' } catch (e) { e instanceof RangeError ? 'RangeError' : String(e) }" in
+  check "an endless recursion: a RangeError" (r.ok && r.value = "RangeError");
+  let r = Js.eval b "2 + 2" in
+  check "and the context goes on after it" (r.ok && r.value = "4");
   let r = Js.eval b {|const x = new Uint8Array(__random(32)), y = new Uint8Array(__random(32));
     x.length === 32 && x.some(v => v !== 0) && x.join() !== y.join()|} in
   check "random bytes, the kernel's" (r.ok && r.value = "true");

@@ -33,7 +33,12 @@
 #define PROTOCOL "js/1"
 #define MAXCTX 256   /* contexts, all pages' (a page of ad iframes passes 32) */
 #define MEMORY (512 * 1024 * 1024)      /* a page's heap, at most (an SPA's passes 64 MB in QuickJS) */
-#define STACK (256 * 1024)               /* JavaScript's recursion */
+/* JavaScript's recursion: the service runs on a stack of its own, BIG
+   (QuickJS's interpreter takes about 1 KB of C stack a call: browsers
+   allow some 10000 calls), JavaScript given all but a megabyte of it;
+   without it, on the process's 1 MB stack (USER_STACK_NPAGES), 768 KB */
+#define BIG (16 * 1024 * 1024)
+static size_t stack_limit = 768 * 1024;
 #define RUN_MS 5000                      /* a run's time, then an exception */
 #define CONSOLE_MAX (256 * 1024)         /* what console keeps of a run */
 
@@ -567,7 +572,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     c->rs = calloc(1, sizeof *c->rs);
     if (!c->rs) { JS_FreeRuntime(c->rt); return -1; }
     JS_SetMemoryLimit(c->rt, MEMORY);
-    JS_SetMaxStackSize(c->rt, STACK);
+    JS_SetMaxStackSize(c->rt, stack_limit);
     JS_SetInterruptHandler(c->rt, interrupt, c->rs);
     JS_SetHostPromiseRejectionTracker(c->rt, rejection, NULL);
     JS_SetModuleLoaderFunc(c->rt, module_normalize, module_load, NULL);
@@ -885,14 +890,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
 }
 
-int main(void)
+/* the service: each caller's message handled in turn */
+static void * serve(void * arg)
 {
-  int port = mynos_registryRegister(SERVICE);
-  if (port < 0) {
-    mynos_log("jsd: cannot register (%d)\n", port);
-    return 1;
-  }
-  mynos_log("jsd: QuickJS-ng %s, service %s\n", JS_GetVersion(), SERVICE);
+  int port = (int)(long)arg;
   for (;;) {
     mynos_msg_t * m;
     int caller;
@@ -904,5 +905,28 @@ int main(void)
     handle(ch, caller, m->start, m->size);
     mynos_freeMsg(&m);
   }
+  return NULL;
+}
+
+int main(void)
+{
+  int port = mynos_registryRegister(SERVICE);
+  char * big;
+  if (port < 0) {
+    mynos_log("jsd: cannot register (%d)\n", port);
+    return 1;
+  }
+  mynos_log("jsd: QuickJS-ng %s, service %s\n", JS_GetVersion(), SERVICE);
+  /* (the runtimes are made by the service's thread: QuickJS takes their
+     stack's top there) */
+  big = malloc(BIG);
+  if (big) {
+    stack_limit = BIG - 1024 * 1024;
+    if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
+      for (;;) mynos_sleep(60UL * 1000 * 1000);
+    stack_limit = 768 * 1024;
+    free(big);
+  }
+  serve((void *)(long)port);
   return 0;
 }
