@@ -831,6 +831,20 @@ let count_proc a =
     let p = new_helper name U8 [] [ j; n ] body in
     Hashtbl.replace count_procs a.an p; p
 
+(* A.count == 0 (or != 0, > 0): the first live slot ends the loop *)
+let any_proc a =
+  match Hashtbl.find_opt count_procs (a.an ^ "?") with
+  | Some p -> p
+  | None ->
+    let name = a.an ^ "__any" in
+    let j = fresh_sym name "j" U8 in
+    let live = mk (Cmp ("!=", mk (Ix (a.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
+    let body = [ SFor (j, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                       [ SIf (live, [ SReturn (Some (mk (K 1) Bool)) ], []) ]);
+                 SReturn (Some (mk (K 0) Bool)) ] in
+    let p = new_helper name Bool [] [ j ] body in
+    Hashtbl.replace count_procs (a.an ^ "?") p; p
+
 (* spawn A(f = v, …): a procedure per set of fields given (their values
    its parameters); the others take their constant defaults, or 0 *)
 let spawn_variants : (string, proc) Hashtbl.t = Hashtbl.create 8
@@ -1059,7 +1073,15 @@ and cmp sc (e : Syntax.expr) =
     let rec go left = function
       | [] -> []
       | (op, b) :: rest ->
-        let pair = compare_pair sc line op left b in
+        let pair = match op, left.e, b.e with
+          | ("==" | "!=" | ">"), Field ({ e = Name n; _ }, "count"), Int 0
+            when not (List.mem_assoc n sc.vars) && actor_named n <> None ->
+            (* A.count == 0: the first live slot ends the loop *)
+            let p = any_proc (Option.get (actor_named n)) in
+            if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+            let c = mk (Callp (p, [])) Bool in
+            if op = "==" then mk (Not c) Bool else c
+          | _ -> compare_pair sc line op left b in
         pair :: go b rest in
     let parts = go a chain in
     List.fold_left (fun acc p -> match acc with None -> Some p | Some x -> Some (mk (Log ("and", x, p)) Bool)) None parts

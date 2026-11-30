@@ -1416,3 +1416,26 @@ tests use 400).
 **Lesson.** When the design already exists, building it is mostly
 deciding the corner it left open (here: what `thaw` does to an `after`).
 And a test's frame budget on the MSX starts at power-on, not at `main`.
+
+## 2026-11-30 — Robotron's peak wave on the Spectrum 128K, measured
+
+**Context.** bd mynos-3rsx.12: round 2 had estimated wave 8 (14 grunts,
+3 hulks, 8 electrodes, 4 humans, enforcers and sparks) at ~185 kT a
+frame on the 128K against 141.8 kT for two frames, and left the choice
+(smaller pools, fewer redraws, or slowdown) until the sprite engine
+could be measured.
+
+**Measured** (run_zx with COSTS=1, a build that starts at wave 8's
+row; 120 frames of play): standing still, 52.3 kT a frame on average,
+1 frame in 120 using the whole frame; walking and shooting, 44.4 kT
+(the grunts die), about 1 in 25 full. The game runs at 50 Hz with an
+occasional late frame: no smaller pools. The KEEP feature (unchanged
+sprites neither erased nor redrawn) and the 50 Hz rescaling had already
+taken the estimate's margin away.
+
+**Found on the way.** `Grunt.count == 0` (the end of a wave) counted 14
+slots every frame, 640 T; a comparison of a pool's count with 0 now
+calls an `any` helper that stops at the first live slot (21 T).
+
+**Lesson.** Estimates made before an engine exists are for deciding
+what to build, not what to cut: measure before shrinking the game.
