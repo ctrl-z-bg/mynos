@@ -2742,6 +2742,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   share (mynos-n34g.2): build.sh builds it first, inside.sh links with
   build/sdl-ARCH/inst (and configures ScummVM again if it was on its own
   SDL). `check.sh` on both architectures: the same screens.
+- **2026-11-30** — ScummVM on the i386 (mynos-5wib): no 4 MB limit since
+  mynos-dbrv.2, so `ports/scummvm/build.sh i386` (11.4 MB, ports/sdl's
+  i386 SDL) and `check.sh i386` (512 MB, as DOSBox's): the games added,
+  the launcher, Lure, Beneath a Steel Sky, Queen, their sound recorded.
+  The 64-bit checks again on next's memory work (bss on first use, an
+  8 MB stack, cea33eb): the same screens.
 - **2026-11-29** — Studio's agent tried in MyNOS with a language model
   (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
   --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
@@ -3004,3 +3010,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the 30 MB asker finishing, sh alive). Suites: all passed on the three.
   A program's memory has no fixed ceilings now
   (doc/decisions/program-memory.md, mynos-dbrv, done).
+- **2026-11-30** — scummvm merged into next and main (748d86c: ScummVM on
+  the i386, ports/scummvm and its documents only; the system as
+  22a5820's, which passed the three suites).

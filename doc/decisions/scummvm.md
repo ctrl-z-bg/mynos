@@ -58,9 +58,11 @@ now that DOSBox brings a C++ toolchain and SDL to MyNOS?
    AdLib emulation. No FluidSynth, no MT-32 (ROMs that may not be given,
    and much processor), no FreeType or PNG at first: the built-in classic
    theme.
-5. **64 bits only.** x86-64 first, then AArch64: with no processor to
+5. **64 bits first.** x86-64 first, then AArch64: with no processor to
    emulate, the Pi 400 should run it (to be measured). On the i386 the
    program's 4 MB would hold ScummVM's common code and little else.
+   (2026-11-30: that limit is gone, mynos-dbrv.2, and ScummVM runs on
+   the i386 too, 11.4 MB, mynos-5wib.)
 6. **The keys:** display/1's raw keys (mynos-qih6.6, 2026-11-29) came
    before ScummVM ran: F5, Ctrl-F5 and the modifiers reach it through
    SDL's driver, ScummVM's defaults stand.
@@ -85,6 +87,7 @@ full screen.
 | 3 | A game through | BASS played, saved, loaded; music and speech (2026-11-29) |
 | 4 | AArch64 | the same in QEMU (2026-11-29); on the owner's Pi 400 (2026-11-29) |
 | 5 | The keys | ScummVM's defaults: F5, Ctrl-F5 (2026-11-29, on mynos-qih6.6's raw keys) |
+| 6 | i386 | the same as x86-64, on the 32-bit MyNOS without the 4 MB limit (2026-11-30) |
 
 ## State (2026-11-29)
 
