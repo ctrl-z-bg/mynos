@@ -1537,3 +1537,19 @@ scummvm's) now choose as run-demo.sh does, `QEMU_DISPLAY` included.
 believing it. A screendump that moves while the window doesn't is the
 window's problem, not the guest's. And search the journals for the
 symptom first: this one was a week old.
+
+## 2026-11-30 — consoled's description and Console.Protocol, apart
+
+**Symptom.** The suites on the dosbox branch, all three architectures:
+one check failed, `console-described` (lane f), everything else passed.
+
+**Cause.** The raw keys (mynos-qih6.6) gave consoled's `mode` request a
+new bit, 16, and its description in consoled.c said so; OCaml's
+`Console.Protocol`, which the check compares with what consoled
+describes, still had the old text.
+
+**Fix.** console.ml's `mode` text as consoled's. Lane f again on i386,
+x86_64 and aarch64: `console-described` ok.
+
+**Lesson.** A protocol described twice (C service, OCaml module) is
+changed twice; the suite's `*-described` checks are there to say so.
