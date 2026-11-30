@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-29
+Last updated: 2026-11-30
 
 ---
 
@@ -2473,6 +2473,23 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   520 MB/s, read 305 to 379, a file made 79 to 53 µs, a program started
   8.4 to 7.6 ms, bench system 684 to 768 (the same loaded host). The
   futex's thread switch stays slower on four processors (idle `hlt`).
+- **2026-11-29** — DOSBox on MyNOS begun (branch `dosbox`,
+  `doc/decisions/dosbox.md`, mynos-qih6): SDL 1.2.15 with MyNOS's video
+  (a displayd window), event and audio drivers (`ports/dosbox`) draws a
+  window and gets keys with their releases on x86-64; a musl C++
+  toolchain image (`tools/containers/dosbox`, musl-cross-make) for
+  DOSBox's C++.
+- **2026-11-29** — DOSBox 0.74-3 runs on MyNOS x86-64 (mynos-qih6,
+  `ports/dosbox`: `build.sh`, `try.sh`): its window, C: in `/disk/dos`,
+  DOS text, mode 13h graphics and the PC speaker through soundd. One
+  3.7 MB program, 48 MB of static data: 64-bit only (the i386's limit is
+  4 MB). F-keys and lone modifiers do not reach it yet (mynos-qih6.6).
+  AArch64 builds it too and runs it under QEMU (the interpreter core).
+- **2026-11-29** — Keys as they are for the windows that ask
+  (mynos-qih6.6): consoled reports scan codes in raw mode
+  (`CONSOLE_SCANCODES`), displayd passes them as display/1's `scan`
+  event to a window that asked with `raw_keys`; SDL's driver uses them:
+  F1-F12, Alt, Shift and Ctrl alone reach DOSBox.
 - **2026-11-28** — POSIX signals evaluated (mynos-uqn,
   `doc/decisions/signals.md`, proposed): asynchronous signals as
   messages to a signal thread of libmynos's, the kernel only routing
@@ -2814,3 +2831,25 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   run-tests.sh: all passed); published from it: msx 2.4, studio 1.6,
   zeta 0.3 (mynos-packages 461310e), only these three, their index
   entries replaced in place, as before.
+- **2026-11-29** — DOSBox: Arcade Volleyball runs (next's access merged
+  into dosbox: DOSBox's `cd` had refused every folder). Started with
+  sound under QEMU's GTK window, MyNOS seemed to stop: QEMU's GTK
+  display stops drawing while the SB16's DMA runs (its main loop at
+  100%; MyNOS runs on), and DOSBox's SDL never lets the card pause.
+  `ports/dosbox/try.sh` takes SDL's window with sound, as run-demo.sh
+  has since 2026-11-22 (mynos-qih6.7), keeps MyNOS's console in
+  vm/serial.log, QEMU's monitor on vm/mon, GDB=1 for QEMU under gdb.
+- **2026-11-29** — DOSBox and ScummVM run on the Pi 400 (the owner's
+  card, the dosbox branch's aarch64 system; mynos-qih6.5): Arcade
+  Volleyball in DOSBox, ScummVM's three freeware games.
+- **2026-11-30** — The raw keys (mynos-qih6.6) through the suites, all
+  three architectures (console-described had found Console.Protocol's
+  text behind consoled's: fixed). DOSBox's small things (mynos-qih6.9):
+  a file without a date (MyNOS has none) shows 01-01-1980, not 2098;
+  display/1's errors in full ("display: bad size", not "display: s":
+  SDL 1.2's SetError has no %.*s); no setpriority, Linux's 141, which
+  the kernel lacks.
+- **2026-11-30** — dosbox merged into next and main (mynos-qih6): SDL
+  1.2 with MyNOS's drivers and DOSBox 0.74-3 (ports/dosbox, built
+  apart in the mynos-dosbox container), display/1's raw keys, consoled's
+  scan codes.

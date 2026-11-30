@@ -1,0 +1,52 @@
+diff -ru a/SDL-1.2.15/src/audio/SDL_audio.c b/SDL-1.2.15/src/audio/SDL_audio.c
+--- a/src/audio/SDL_audio.c	2026-11-29 18:32:37.508017616 +0100
++++ b/src/audio/SDL_audio.c	2026-11-29 18:32:37.747389642 +0100
+@@ -95,6 +95,9 @@
+ #if SDL_AUDIO_DRIVER_DISK
+ 	&DISKAUD_bootstrap,
+ #endif
++#if SDL_AUDIO_DRIVER_MYNOS
++	&MYNOS_AUD_bootstrap,
++#endif
+ #if SDL_AUDIO_DRIVER_DUMMY
+ 	&DUMMYAUD_bootstrap,
+ #endif
+diff -ru a/SDL-1.2.15/src/audio/SDL_sysaudio.h b/SDL-1.2.15/src/audio/SDL_sysaudio.h
+--- a/src/audio/SDL_sysaudio.h	2026-11-29 18:32:37.508276087 +0100
++++ b/src/audio/SDL_sysaudio.h	2026-11-29 18:32:37.747321423 +0100
+@@ -161,6 +161,9 @@
+ #if SDL_AUDIO_DRIVER_DISK
+ extern AudioBootStrap DISKAUD_bootstrap;
+ #endif
++#if SDL_AUDIO_DRIVER_MYNOS
++extern AudioBootStrap MYNOS_AUD_bootstrap;
++#endif
+ #if SDL_AUDIO_DRIVER_DUMMY
+ extern AudioBootStrap DUMMYAUD_bootstrap;
+ #endif
+diff -ru a/SDL-1.2.15/src/video/SDL_sysvideo.h b/SDL-1.2.15/src/video/SDL_sysvideo.h
+--- a/src/video/SDL_sysvideo.h	2026-11-29 18:32:37.522790799 +0100
++++ b/src/video/SDL_sysvideo.h	2026-11-29 18:32:37.747003349 +0100
+@@ -410,6 +410,9 @@
+ #if SDL_VIDEO_DRIVER_CACA
+ extern VideoBootStrap CACA_bootstrap;
+ #endif
++#if SDL_VIDEO_DRIVER_MYNOS
++extern VideoBootStrap MYNOS_bootstrap;
++#endif
+ #if SDL_VIDEO_DRIVER_DUMMY
+ extern VideoBootStrap DUMMY_bootstrap;
+ #endif
+diff -ru a/SDL-1.2.15/src/video/SDL_video.c b/SDL-1.2.15/src/video/SDL_video.c
+--- a/src/video/SDL_video.c	2026-11-29 18:32:37.522818311 +0100
++++ b/src/video/SDL_video.c	2026-11-29 18:32:37.747224976 +0100
+@@ -126,6 +126,9 @@
+ #if SDL_VIDEO_DRIVER_CACA
+ 	&CACA_bootstrap,
+ #endif
++#if SDL_VIDEO_DRIVER_MYNOS
++	&MYNOS_bootstrap,
++#endif
+ #if SDL_VIDEO_DRIVER_DUMMY
+ 	&DUMMY_bootstrap,
+ #endif

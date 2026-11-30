@@ -1401,3 +1401,155 @@ futex's thread switch (an idle processor's `hlt`: idle polling, if ever).
 **Lesson.** A rendezvous wakes the other side and waits for it: every
 such call (a send, a connection, its answer) should say so to the
 scheduler, or four processors pass the work around by IPI.
+
+## 2026-11-29 — SDL 1.2 on MyNOS: a window and keys for DOSBox
+
+**What.** DOSBox (doc/decisions/dosbox.md, mynos-qih6) needs SDL 1.2.
+SDL 1.2.15 itself, given two MyNOS drivers (`ports/dosbox/sdl`): video,
+a window of displayd (display/1, pixels shared, 32 bits a pixel, as
+NetSurf's surface), and events; audio, a soundd stream. A test program
+(`sdltest`, built by `ports/dosbox/inside.sh`) opens a 320x200 window in
+8 bits: SDL's shadow surface converts the palette, the colours are right,
+the title too. Keys arrive as SDL keysyms with press and release: a
+letter, Shift and a letter, arrows, Ctrl-C, Page Down, Delete, Escape.
+
+**Found on the way.**
+- SDL's `config.sub` is 2012's and does not know `*-linux-musl`:
+  automake's replaces it.
+- GCC 14 makes errors of what 2012's C was allowed (incompatible pointer
+  types, an int as a pointer, implicit declarations): warnings again.
+- display/1's keys are their text: F1-F12, Shift, Ctrl and Alt alone,
+  and Alt and a key never arrive (consoled sends no sequence for them).
+  DOS programs want them: a raw key event in display/1 (mynos-qih6.6).
+- The C++ compiler for musl cannot be built inside an image's layer
+  here: GCC's build takes gigabytes, and `/home` had 4 GB. The image
+  (`tools/containers/dosbox`) builds musl-cross-make's toolchains with
+  their work in a volume of the host's `/tmp`.
+
+**Lesson.** Port the real library and give it MyNOS's drivers: SDL does
+the conversions, the shadow surface and the events' queue itself; what
+MyNOS has to say is a window, its pixels and its keys.
+
+## 2026-11-29 — DOSBox runs on MyNOS x86-64
+
+**What.** DOSBox 0.74-3, built by `ports/dosbox/build.sh` with
+musl-cross-make's g++ 14.2 (static libstdc++, libmynos at 0x40000000):
+one 3.7 MB program. In the graphical session, `/disk/dosbox/dosbox`
+opens its window (640x400), reads its configuration, mounts `/disk/dos`
+as C:, and runs DOS programs: a `.COM` that prints through int 21h, one
+that draws in mode 13h (320x200, 256 colours, through SDL's shadow
+surface and normal2x), one that plays 440 Hz on the PC speaker for a
+second: QEMU's Sound Blaster recorded it (through DOSBox's mixer, SDL,
+the `mynos` audio driver, soundd). A C++ test (iostream, an exception, a
+std::thread) runs too.
+
+**Found on the way.**
+- DOSBox's `SDL_Init` asks for the CD-ROM: SDL built without it fails
+  ("SDL not built with cdrom support"). SDL's dummy CD-ROM and joystick
+  drivers find no device and let it go on.
+- MyNOS's sh passes an empty `$1` as an argument (DOSBox mounted `""`),
+  and has no `if`: no launcher script. DOSBox reads
+  `$HOME/.dosbox/dosbox-0.74-3.conf` itself, and sh's HOME is `/disk`.
+- DOSBox's static data is 48 MB (its dynamic core's cache): far over the
+  i386's 4 MB for a program. It is for the 64-bit MyNOS (the owner's
+  call, 2026-11-29).
+
+**Lesson.** A big C++ program needed nothing new of the kernel: the
+work was SDL's drivers and a C++ compiler for musl.
+
+## 2026-11-29 — Keys as they are: scan codes to the windows that ask
+
+**Symptom.** A window of the graphical session got a key as the text it
+types (and its release): F1-F12, Alt and a key, Shift, Ctrl and Alt
+alone never arrived, since consoled sends no text for them. DOSBox, and
+any emulator, wants the keyboard as it is (mynos-qih6.6).
+
+**Fix.** Every keyboard of MyNOS (the PC's, virtio's, USB's through
+usbd) reaches consoled's `scancode()` as scan code set 1. There, with a
+new raw-mode bit, `CONSOLE_SCANCODES` (`mynos_consoleKeyScancodes`),
+each byte also goes into the input as `ESC [ > code k` (0x80 on a
+release, 0xE000 + the byte for the grey keys; not the keyboard's fake
+shifts), before what the key types. displayd asks for it, and passes it
+on as a new event, `scan` (display/1's 8), only to a window that asked
+with a new request, `raw_keys` (15): no program sees anything new
+unless it asks. `Display.raw_keys` and `Display.Scan` in OCaml; SDL's
+`mynos` driver asks, and makes its keysyms from the scan codes (a US
+keyboard's), the text events ignored then; with an older displayd it
+falls back to the text.
+
+**Checked.** `sdltest` gets F1, F10, Shift alone, Ctrl alone, Alt and
+X (with Alt's modifier), the keypad's 5, each pressed and released.
+
+**Lesson.** Add a new kind of event as something a client asks for: the
+programs built before it never see it.
+
+## 2026-11-29 — Arcade Volleyball: DOSBox's `cd` refused every folder
+
+**Symptom.** The owner's Arcade Volleyball (AV.BAT: `md AV`, `tunz
+av.zip AV\`, `cd AV`, `Av.exe`) went back to the prompt at once,
+"Thank you for playing". By hand: `md AV` made the folder, `dir` showed
+it, `cd AV` said "Unable to change to: AV.".
+
+**Diagnosis.** DOSBox's `localDrive::TestDir` takes a folder that
+`stat` calls a directory *and* that `access(F_OK)` finds. The dosbox
+branch's libmynos still had musl's access, the Linux call, which the
+kernel lacks: ENOSYS, so no folder was ever enterable, and the game was
+never unpacked where AV.BAT looks.
+
+**Fix.** next's libmynos (access on stat's modes, mynos-n34g.1, found
+for ScummVM) merged into dosbox. AV.BAT now unpacks, enters AV and the
+game's menu comes up.
+
+**Lesson.** The same gap showed up in two ports on the same day: a
+musl call the kernel lacks fails quietly as ENOSYS. Fixes found for
+one port belong on next at once, and the other ports' branches merge
+next often.
+
+## 2026-11-29 — "MyNOS freezes" with DOSBox's sound: QEMU's GTK window stops drawing
+
+**Symptom.** The owner's try.sh, with sound: DOSBox's window black, the
+Terminal stopped at its first lines, the clock still. Never headless,
+never with SOUND=, and the ScummVM session's GTK run did not freeze.
+
+**Diagnosis.** At the freeze, QEMU's monitor answered (`VM status:
+running`), its screendump showed DOSBox at its prompt and the clock
+going on, the four processors in HLT: MyNOS was fine. QEMU's main
+thread was at 80-100% of a host CPU, in its main loop (gdb: in
+`main_loop_wait`). The same measure, here, with the GTK window and
+SOUND=pa: the main thread at 100% from the moment the Sound Blaster
+starts until 20 s after the last sound, when soundd pauses the card
+(then 2%); headless with the same sound 1%; with `-display sdl` 2-7%
+while DOSBox plays all the time.
+
+**Cause.** QEMU 10.2's GTK display with the SB16's DMA running: the main
+loop spins and the GTK window is not redrawn (QEMU's own matter; the
+exact source not found, it has no symbols here). DOSBox's SDL plays
+continuously, its silence too, so soundd never pauses the card and the
+window never comes back.
+
+**Fix.** It was known: JOURNAL.md, 2026-11-22, "QEMU's GTK window froze
+with the sound card playing" (8584c6d), where run-demo.sh and
+run-mynos.sh took SDL's window with sound. The ports' try.sh call
+run-qemu.sh directly and missed it: `ports/dosbox/try.sh` (and
+scummvm's) now choose as run-demo.sh does, `QEMU_DISPLAY` included.
+
+**Lesson.** "The machine froze" under QEMU: ask the monitor before
+believing it. A screendump that moves while the window doesn't is the
+window's problem, not the guest's. And search the journals for the
+symptom first: this one was a week old.
+
+## 2026-11-30 — consoled's description and Console.Protocol, apart
+
+**Symptom.** The suites on the dosbox branch, all three architectures:
+one check failed, `console-described` (lane f), everything else passed.
+
+**Cause.** The raw keys (mynos-qih6.6) gave consoled's `mode` request a
+new bit, 16, and its description in consoled.c said so; OCaml's
+`Console.Protocol`, which the check compares with what consoled
+describes, still had the old text.
+
+**Fix.** console.ml's `mode` text as consoled's. Lane f again on i386,
+x86_64 and aarch64: `console-described` ok.
+
+**Lesson.** A protocol described twice (C service, OCaml module) is
+changed twice; the suite's `*-described` checks are there to say so.

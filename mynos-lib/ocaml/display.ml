@@ -10,6 +10,7 @@ type event =
   | Wheel of int
   | Key_up of string
   | Resize of int * int
+  | Scan of int
 
 type _ request =
   | Info : (int * int) request
@@ -27,6 +28,7 @@ type _ request =
   | Resizable : int * int * int -> unit request
   | Start_at : int * int -> unit request
   | Sizes : (int * int) list request
+  | Raw_keys : int * bool -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -50,7 +52,10 @@ let event_codec =
       case ~name:"wheel" 5 int (fun n -> Wheel n) (function Wheel n -> Some n | _ -> None);
       case ~name:"key_up" 6 string (fun s -> Key_up s) (function Key_up s -> Some s | _ -> None);
       case ~name:"resize" 7 size_codec (fun (w, h) -> Resize (w, h))
-        (function Resize (w, h) -> Some (w, h) | _ -> None) ])
+        (function Resize (w, h) -> Some (w, h) | _ -> None);
+      case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None) ])
+
+let raw_keys_args = Wire.(pair window_f (field "on" bool))
 
 module Protocol = struct
   let id = "display/1"
@@ -72,7 +77,8 @@ module Protocol = struct
          their releases (key_up: the same text), the \
          mouse in the window (buttons: 1 left, 2 right, 4 middle), close, focus, the \
          wheel over it (its notches, positive towards the user: down), resize (the size \
-         the user asked for: answer with resize); tick when none \
+         the user asked for: answer with resize), scan (a key's scan code, set 1: \
+         0x80 on its release, 0xE000 + the grey keys', after raw_keys); tick when none \
          came within timeout_ms (0: wait forever; negative: do not wait). Waits."
         event_args event_codec;
       request 5 "destroy" "Close a window." window_f Wire.unit;
@@ -98,7 +104,11 @@ module Protocol = struct
         Wire.(pair (field "width" int) (field "height" int)) Wire.unit;
       request ~safe:true 14 "sizes"
         "The usual screen sizes the video memory holds (start_at takes others too)."
-        Wire.unit Wire.(list (pair (field "width" int) (field "height" int))) ]
+        Wire.unit Wire.(list (pair (field "width" int) (field "height" int)));
+      request 15 "raw_keys"
+        "A window's keys as they are too: a scan event for every key pressed, repeated \
+         and released, Shift, Ctrl and Alt alone included (an emulator's keyboard)."
+        raw_keys_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -121,6 +131,7 @@ module Protocol = struct
     | Resizable (i, x, y) -> case 12; Wire.write w resizable_args (i, x, y)
     | Start_at (x, y) -> case 13; Wire.write w Wire.(pair (field "width" int) (field "height" int)) (x, y)
     | Sizes -> case 14
+    | Raw_keys (i, b) -> case 15; Wire.write w raw_keys_args (i, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -140,6 +151,7 @@ module Protocol = struct
     | 13 -> let x, y = Wire.read r Wire.(pair (field "width" int) (field "height" int)) in
       Request (Start_at (x, y))
     | 14 -> Request Sizes
+    | 15 -> let i, b = Wire.read r raw_keys_args in Request (Raw_keys (i, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -158,6 +170,7 @@ module Protocol = struct
     | Resizable _ -> Wire.unit
     | Start_at _ -> Wire.unit
     | Sizes -> Wire.(list (pair (field "width" int) (field "height" int)))
+    | Raw_keys _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -219,4 +232,5 @@ let resize win w h =
   { win with pixels }
 
 let set_resizable win w h = call win.display (Resizable (win.id, w, h))
+let raw_keys win on = call win.display (Raw_keys (win.id, on))
 let destroy win = try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()

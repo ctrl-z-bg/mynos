@@ -28,7 +28,8 @@ module Protocol = struct
       request 1 "mode"
         "The input mode: 1 line editing, 2 echo, 4 Ctrl-C is a key (not an \
          interrupt), 8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's \
-         own final); vmin and vtime as termios VMIN and VTIME (raw mode)."
+         own final), 16 scan codes too (raw mode: ESC [ > code k, set 1, 0xE000 + \
+         the grey keys'); vmin and vtime as termios VMIN and VTIME (raw mode)."
         mode_args Wire.unit;
       request 2 "keymap" "The keyboard layout: 0 us, 1 it (-1: unchanged); the one in use."
         Wire.(field "layout" int) Wire.int;

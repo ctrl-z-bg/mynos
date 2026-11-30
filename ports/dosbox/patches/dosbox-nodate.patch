@@ -1,0 +1,12 @@
+--- a/include/dos_inc.h	2026-11-29 23:29:54.287788232 +0100
++++ b/include/dos_inc.h	2026-11-29 23:29:54.363108982 +0100
+@@ -222,6 +222,9 @@
+ }
+ 
+ static INLINE Bit16u DOS_PackDate(Bit16u year,Bit16u mon,Bit16u day) {
++	/* MyNOS: files have no times (stat's are 0, 1970): DOS's first day,
++	   not 1970 wrapped round to 2098 */
++	if (year<1980) { year=1980; mon=1; day=1; }
+ 	return ((year-1980)&0x7f)<<9 | (mon&0x3f) << 5 | (day&0x1f);
+ }
+ 

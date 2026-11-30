@@ -138,6 +138,8 @@ int mynos_consoleModeSig(int canon, int echo, int isig, int vmin, int vtime);
 /* key releases in raw mode (1) or not (0), reported after the keys as
    CONSOLE_RELEASES says (mynos_console.h): displayd */
 int mynos_consoleKeyReleases(int on);
+/* the keys' scan codes too, in raw mode (CONSOLE_SCANCODES: ESC [ > code k) */
+int mynos_consoleKeyScancodes(int on);
 
 /* LOG */
 /* write a line (printf format) to the kernel log: the serial log port, not
