@@ -1,0 +1,11 @@
+DejaVu Sans 2.37 (https://dejavu-fonts.github.io/), DejaVuSans.ttf only,
+unchanged (as Debian's fonts-dejavu-core ships it). Its licence: LICENSE
+(Bitstream Vera's terms for the glyphs derived from Bitstream Vera, the
+DejaVu changes in the public domain; Arev's terms where they apply); its
+authors in AUTHORS.
+
+Ariadne's fallback face (ariadne/fonts.ml): a character the chosen font
+(Liberation, or a page's web font) has no glyph for is drawn with
+DejaVu Sans's, which covers far more of Unicode (symbols, arrows,
+dingbats, Greek, Cyrillic, Armenian, Georgian...). On MyNOS's RAM disk
+with the Liberation families (system/Makefile).

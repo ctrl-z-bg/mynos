@@ -29,7 +29,8 @@ let locked f = Mutex.protect lock f
 let dirs () =
   (match Sys.getenv_opt "ARIADNE_FONTS" with Some d -> [ d ] | None -> [])
   @ [ "/"; "../third_party/liberation-fonts"; "third_party/liberation-fonts";
-      "../../third_party/liberation-fonts" ]
+      "../../third_party/liberation-fonts"; "../third_party/dejavu-fonts"; "third_party/dejavu-fonts";
+      "../../third_party/dejavu-fonts" ]
 
 let file_name family bold italic =
   let fam = match family with Sans -> "Sans" | Serif -> "Serif" | Mono -> "Mono" in
@@ -130,22 +131,38 @@ let decode s f =
 
 (* ---- measuring ---- *)
 
-(* the pen's positions: each code point's glyph and x offset (float px) *)
+(* the fallback face: a character the font has no glyph for (a symbol, a
+   script Liberation lacks) drawn with DejaVu Sans's (third_party/dejavu-fonts) *)
+let fallback_face () = face "DejaVuSans.ttf"
+
+(* the pen's positions: each code point's glyph, its x offset (float px),
+   whether it is the fallback face's *)
 let glyph_run font s =
   match font.ttf with
   | None ->
     let out = ref [] and x = ref 0. in
-    decode s (fun _ _ cp -> out := (cp, !x) :: !out; x := !x +. 8.);
+    decode s (fun _ _ cp -> out := (cp, !x, false) :: !out; x := !x +. 8.);
     (List.rev !out, !x)
   | Some t ->
     let scale = float font.size /. float t.Ttf.upem in
     let out = ref [] and x = ref 0. and prev = ref (-1) in
     decode s (fun _ _ cp ->
         let g = Ttf.glyph_index t cp in
-        if !prev >= 0 then x := !x +. float (Ttf.kern t !prev g) *. scale;
-        out := (g, !x) :: !out;
-        x := !x +. float (Ttf.advance t g) *. scale;
-        prev := g);
+        let fb = if g = 0 && cp > 0x20 then
+            (match fallback_face () with
+             | Some f -> let g' = Ttf.glyph_index f cp in if g' <> 0 then Some (f, g') else None
+             | None -> None)
+          else None in
+        match fb with
+        | Some (f, g') ->
+          out := (g', !x, true) :: !out;
+          x := !x +. float (Ttf.advance f g') *. float font.size /. float f.Ttf.upem;
+          prev := -1
+        | None ->
+          if !prev >= 0 then x := !x +. float (Ttf.kern t !prev g) *. scale;
+          out := (g, !x, false) :: !out;
+          x := !x +. float (Ttf.advance t g) *. scale;
+          prev := g);
     (List.rev !out, !x)
 
 let widths : (string, int) Hashtbl.t = Hashtbl.create 4096
@@ -193,12 +210,13 @@ and glyphs_uncached font s =
   | None -> []
   | Some t ->
     let run, _ = glyph_run font s in
-    List.filter_map (fun (g, x) ->
-        let k = (font.key, g) in
+    List.filter_map (fun (g, x, fb) ->
+        let k = ((if fb then "fallback " ^ string_of_int font.size else font.key), g) in
         let b = match locked (fun () -> Hashtbl.find_opt masks k) with
           | Some b -> b
           | None ->
-            let b = Ttf.rasterize t g ~size:font.size in
+            let face = if fb then Option.value (fallback_face ()) ~default:t else t in
+            let b = Ttf.rasterize face g ~size:font.size in
             locked (fun () -> Hashtbl.replace masks k b);
             b in
         if b.Ttf.width = 0 then None
