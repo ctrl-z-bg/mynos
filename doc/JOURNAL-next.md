@@ -1852,3 +1852,50 @@ again on next's new kernel (cea33eb): unchanged.
 **Lesson.** A limit written into a decision ("64 bits only: the i386's
 4 MB") should say what it waits for: when the kernel's work removed it,
 the port was a three-line change.
+
+## 2026-11-30 — Native packages (mynos-6mlv)
+
+**Why.** DOSBox, ScummVM and the browsers' services are programs for one
+processor each, of megabytes; the packages' repository is git, whose
+history keeps every archive (doc/decisions/binary-packages.md).
+
+**Change.** index-2.json (format 2) beside index.json (left at format 1:
+MyNOS 1.0's pkg refuses another); native entries with an archive per
+processor, by URL (a GitHub release's asset), .tar.gz. Http follows
+redirects, credentials dropped across hosts. Gzip: a C inflater
+(puff.c's way) as a primitive behind its own module, so that packages
+linking mynos.cma still start on 1.0.1's runtime. pkg installs a native
+package where it is, its commands as `#!!PROGRAM ARGS` scripts (a new
+form of sh's: no script path passed), its configuration if absent, its
+services in /disk/pkg/services, which init starts at boot (start lines
+of /disk/pkg programs only). Tools: pkg-build-native.sh,
+pkg-publish.sh's release assets. DOSBox's and ScummVM's specs.
+
+**Found on the way.**
+- With `#!PROGRAM`, sh passes the script's path to the program (the
+  bytecode packages' commands tell themselves apart by it): DOSBox would
+  have taken /disk/bin/dosbox for a program to run. The test program
+  passed anyway (it ignored arguments): now it fails on any, and the
+  commands use `#!!`.
+- The x86-64 and AArch64 trees are filled from git's index
+  (build-x86_64.sh): a new file not yet added is missing there, and
+  their build fails while the i386's passes.
+- ScummVM's datadir is compiled in (/disk/scummvm/data, try.sh's);
+  rather than a copy of its data outside the package (stale after an
+  upgrade), its command passes `--extrapath=/disk/pkg/scummvm/data`.
+
+**Checked.** Lane g on the three processors: pkghello through two
+redirects, gzip, command, configuration, service; init at boot (i386, by
+hand), a driver line refused; DOSBox and ScummVM from their packages on
+x86-64 (Lure of the Temptress). pkg-publish.sh against a fake gh.
+
+- pkg-publish.sh's first version took the native packages from NATIVE
+  alone: publishing one new package would have dropped the others from
+  index-2.json (and their assets at the next publication). NATIVE's
+  packages now replace those of the same name, the others stay, and only
+  the archives the release lacks are uploaded (a fake gh keeping its
+  assets: one package added, one archive uploaded, nothing deleted;
+  published again, nothing at all).
+
+**Lesson.** A test program must refuse what it does not expect: one
+that ignored its arguments let the script-path bug through.

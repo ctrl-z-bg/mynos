@@ -3013,3 +3013,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — scummvm merged into next and main (748d86c: ScummVM on
   the i386, ports/scummvm and its documents only; the system as
   22a5820's, which passed the three suites).
+- **2026-11-30** — Native packages (doc/decisions/binary-packages.md,
+  mynos-6mlv): index-2.json beside index.json, archives per processor by
+  URL (GitHub release assets), .tar.gz; Http follows redirects; a C
+  inflater (module Gzip); pkg installs commands as `#!!` scripts (sh's
+  new form), configuration, services (init starts them at boot, never
+  as drivers); tools/pkg-build-native.sh, pkg-publish.sh's assets;
+  DOSBox and ScummVM packaged (their publication on the owner's go).
+  Lane g on the three processors installs a test package.
+- **2026-11-30** — The native packages published (the owner's go):
+  dosbox 0.74-3 and scummvm 2026.4.0 for i386, x86_64 and aarch64, the
+  assets of ctrl-z-bg/mynos-packages's release `native`, index-2.json
+  (packages 32a2114); the bytecode packages as they were (PKG_SRC: a
+  copy of the published ones). Suites before: all passed on the three
+  (i386 200, x86_64 200, aarch64 212).

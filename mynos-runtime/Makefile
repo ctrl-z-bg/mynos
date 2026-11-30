@@ -20,7 +20,7 @@ CC = $(MYNOS_CC)
 OCAML_RUNTIME_LIB ?= /opt/ocaml-runtime-musl
 CFLAGS = -Wall -O2 -I$(OCAML_RUNTIME_LIB) -I../mynos-lib/include
 
-STUBS = mynos_stubs.c gfx_stubs.c
+STUBS = mynos_stubs.c gfx_stubs.c gzip_stubs.c
 
 all: ocamlrun $(if $(MYNOS_OCAMLOPT),libmynosrt.a)
 
@@ -56,9 +56,9 @@ LIB_OBJ = $(UNIX_OBJ) $(THREADS_OBJ) $(STR_OBJ) $(NUM_OBJ)
 # the archive's tool: the target's (an AArch64 archive's index needs it)
 MYNOS_AR ?= $(if $(filter aarch64,$(MYNOS_ARCH)),aarch64-linux-gnu-ar,ar)
 
-libmynosrt.a: mynos_stubs.o gfx_stubs.o $(NUM_OBJ)
+libmynosrt.a: mynos_stubs.o gfx_stubs.o gzip_stubs.o $(NUM_OBJ)
 	rm -f $@
-	$(MYNOS_AR) rcs $@ mynos_stubs.o gfx_stubs.o $(NUM_OBJ)
+	$(MYNOS_AR) rcs $@ mynos_stubs.o gfx_stubs.o gzip_stubs.o $(NUM_OBJ)
 
 unix/%.o: $(OTHERLIBS)/unix/%.c
 	@mkdir -p unix
@@ -83,9 +83,9 @@ primitives prims.c: gen_prims.sh $(STUBS) $(OCAML_RUNTIME_LIB)/primitives $(NUM_
 prims.o: prims.c
 	$(CC) $(CFLAGS) -c prims.c
 
-ocamlrun: main.o mynos_stubs.o gfx_stubs.o prims.o $(LIB_OBJ) \
+ocamlrun: main.o mynos_stubs.o gfx_stubs.o gzip_stubs.o prims.o $(LIB_OBJ) \
           $(OCAML_RUNTIME_LIB)/libcamlrun.a ../mynos-lib/lib/libmynos.a
-	$(CC) -o $@ main.o mynos_stubs.o gfx_stubs.o prims.o $(LIB_OBJ) \
+	$(CC) -o $@ main.o mynos_stubs.o gfx_stubs.o gzip_stubs.o prims.o $(LIB_OBJ) \
 	  $(OCAML_RUNTIME_LIB)/libcamlrun.a -L../mynos-lib/lib -lmynos \
 	  -lm -lpthread $(MYNOS_LDFLAGS)
 

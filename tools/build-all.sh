@@ -36,6 +36,10 @@
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
 #   tests/stress/stress, ramdisk.dsk kernel stress test
+#   tests/pkgnative/pkghello         the native package of pkg's tests
+#                                    (tmp/packages: index-2.json, native/;
+#                                    its URL through two of net-peer.py's
+#                                    redirects, as GitHub's assets answer)
 #   tests/libs/ramdisk.dsk           Str, Num and the calls they need, on tmpfs
 #   tests/ramdisk/ramdisk.dsk        RAM disk image for memrofs
 #   fetch/fetch.byte                 HTTP and HTTPS from the command line
@@ -63,6 +67,7 @@ make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
 make -C tests/stress
+make -C tests/pkgnative
 make -C mynos-lib/ocaml
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)
@@ -121,4 +126,5 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package
 '

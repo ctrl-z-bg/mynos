@@ -1,6 +1,7 @@
 (* Pkgdb: what pkg (pkg.ml) and the Packages window (packages_window.ml)
    both read: where the packages live, the index, the installed ones
-   (mynos-vcd, doc/decisions/packages.md). *)
+   (mynos-vcd, doc/decisions/packages.md; native packages:
+   doc/decisions/binary-packages.md). *)
 
 let default_url = "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/"
 let root = "/disk/pkg"
@@ -31,13 +32,19 @@ type entry = {
   version : string;
   description : string;
   license : string;
-  archive : string;       (* its path, from the repository's root *)
+  archive : string;       (* its path, from the repository's root, or (a
+                             native package's) its URL *)
   size : int;
   hash : string;          (* BLAKE2b-256 of the archive, in hexadecimal *)
   mynos : string;         (* the MyNOS its bytecode was built on *)
   depends : string list;  (* the packages it needs, installed first *)
   programs : string list; (* its commands; none: a package of data *)
+  native : bool;          (* programs for this processor (ELF), not bytecode *)
+  compression : string;   (* "none", or "gzip": a .tar.gz *)
 }
+
+(* the processor this MyNOS runs on: "i386", "x86_64", "aarch64" *)
+let machine () = Machine.name ()
 
 (* an optional list of strings: [] when the field is not there *)
 let strings k v =
@@ -45,17 +52,39 @@ let strings k v =
   | Json.Null -> []
   | l -> Json.(to_list l |> List.map to_string_value)
 
+(* The index: format 1 (index.json, bytecode packages, which the pkgs of
+   MyNOS 1.0 read), or 2 (index-2.json: those, and native packages, with
+   an archive for each processor: {"url", "size", "blake2b-256",
+   "compression"}). A native package with no archive for this processor
+   is left out. *)
 let entries text =
   try
     let open Json in
     let v = of_string text in
-    if member "format" v |> to_int <> 1 then fail "index: a format this pkg does not know";
-    member "packages" v |> to_list |> List.map (fun p ->
+    let format = member "format" v |> to_int in
+    if format <> 1 && format <> 2 then fail "index: a format this pkg does not know";
+    member "packages" v |> to_list |> List.filter_map (fun p ->
         let s k = member k p |> to_string_value in
-        { name = s "name"; version = s "version"; description = s "description";
-          license = s "license"; archive = s "archive"; size = member "size" p |> to_int;
-          hash = s "blake2b-256"; mynos = s "mynos";
-          depends = strings "depends" p; programs = strings "programs" p })
+        let so k = match member k p with Null -> "" | x -> to_string_value x in
+        let base = { name = s "name"; version = s "version"; description = s "description";
+                     license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
+                     depends = strings "depends" p; programs = strings "programs" p;
+                     native = false; compression = "none" } in
+        match member "kind" p with
+        | String "native" when format = 2 ->
+          (match (match member "archives" p with
+               | Object _ as a -> member (machine ()) a | _ -> Null) with
+           | Object _ as a ->
+             let s k = member k a |> to_string_value in
+             Some { base with archive = s "url"; size = member "size" a |> to_int;
+                              hash = s "blake2b-256"; native = true;
+                              compression = (match member "compression" a with
+                                  | Null -> "none" | c -> to_string_value c) }
+           | _ -> None)
+        | Null | String "bytecode" ->
+          Some { base with archive = s "archive"; size = member "size" p |> to_int;
+                           hash = s "blake2b-256" }
+        | _ -> None)
   with Json.Error m -> fail "index: %s" m
 
 (* the installed version, and how it was installed *)
@@ -103,6 +132,17 @@ type manifest = {
   needs : string list;         (* "depends" *)
   run : string list;           (* the window to start, and its arguments *)
   doc : string option;         (* a file of the package: its documentation *)
+  native_kind : bool;          (* "kind": "native" *)
+  binaries : (string * string * string list) list;
+  (* a native package's commands: name, its program's path in the
+     package, the arguments it is given first (a script /disk/bin/NAME,
+     "#!!PROGRAM ARGS", runs it) *)
+  config : (string * string) list;
+  (* files of the package copied, if not there yet, to a place on /disk
+     where its programs look (a configuration): path in the package, place *)
+  services : string list;
+  (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
+     by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
 }
 
 (* "programs", or (the first packages) one "program" and its "sources" *)
@@ -123,13 +163,40 @@ let manifest_of text =
         | _ -> [])
     | String s -> [ s ]
     | l -> List.map to_string_value (to_list l) in
+  let pairs k a b = match member k v with
+    | Null -> []
+    | l -> List.map (fun x -> (member a x |> to_string_value, member b x |> to_string_value))
+             (to_list l) in
+  let native_kind = member "kind" v = String "native" in
   { description = (match member "description" v with Null -> "" | d -> to_string_value d);
-    progs = programs; commands = strings "commands" v; libraries = strings "libraries" v; needs = strings "depends" v; run;
-    doc = (match member "doc" v with Null -> None | d -> Some (to_string_value d)) }
+    progs = (if native_kind then [] else programs);
+    commands = (if native_kind then [] else strings "commands" v);
+    libraries = strings "libraries" v; needs = strings "depends" v; run;
+    doc = (match member "doc" v with Null -> None | d -> Some (to_string_value d));
+    native_kind;
+    binaries = (match member "binaries" v with
+        | Null -> []
+        | l -> List.map (fun b -> (member "command" b |> to_string_value,
+                                   member "file" b |> to_string_value,
+                                   strings "args" b)) (to_list l));
+    config = pairs "config" "file" "to"; services = strings "services" v }
 
+(* an installed package's manifest; a native one's "run" names a program
+   of the package: its path made absolute *)
 let manifest name =
-  try Some (manifest_of (read (Printf.sprintf "%s/%s/package.json" root name)))
+  try
+    let m = manifest_of (read (Printf.sprintf "%s/%s/package.json" root name)) in
+    if m.native_kind then
+      Some { m with run = (match m.run with
+          | p :: args when Filename.is_relative p ->
+            Filename.concat (Filename.concat root name) p :: args
+          | r -> r) }
+    else Some m
   with Sys_error _ | Json.Error _ -> None
+
+(* a program to start, as a package's "run" names it: in /disk/bin, or
+   (a native package's) its absolute path *)
+let program_path p = if Filename.is_relative p then Filename.concat bin p else p
 
 (* the installed packages that need [name] *)
 let needed_by name =
