@@ -2733,6 +2733,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — ScummVM's try.sh: a GAMEDIR with read-only folders
   (copied from a CD) left a work folder the next run could not remove;
   try.sh makes it writable before removing it and after the copy.
+- **2026-11-30** — ScummVM rebuilt on next with DOSBox merged (the SDL
+  driver's display errors in full, c783c0d), both architectures:
+  `check.sh x86_64` (the games added, the launcher, Lure, Beneath a Steel
+  Sky, Queen; their sound recorded) and `check.sh aarch64` give the same
+  screens as before. `ports/scummvm/build.sh` executable, as try.sh says.
 - **2026-11-29** — Studio's agent tried in MyNOS with a language model
   (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
   --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
