@@ -6200,6 +6200,436 @@ let source = {js|
       return e;
     },
   });
+  // ---- XPath 1.0 (the DOM Standard's XPathEvaluator, XPathExpression,
+  // XPathResult; document.evaluate): a lexer, a recursive-descent parser
+  // to a tree, an evaluator over the DOM (node-sets in document order);
+  // in an HTML document a name test matches HTML elements whatever its
+  // case (the HTML Standard's interactions with XPath) ----
+  const xpath = (() => {
+    const xerr = m => new g.DOMException("XPath: " + m, "SyntaxError");
+    // tokens: [kind, value]: num, str, name (QName or *, prefix:*), op, axis, nodetype, fn, var
+    function lex(src) {
+      const toks = []; let i = 0;
+      const nameStart = /[A-Za-z_À-￿]/, nameChar = /[A-Za-z0-9_.\-·À-￿]/;
+      const prevAllowsOperator = () => {
+        const t = toks[toks.length - 1];
+        return t && !(t[0] === "op" && !["]", ")"].includes(t[1])) && !(t[0] === "op" && t[1] === "@") && t[0] !== "axis";
+      };
+      while (i < src.length) {
+        const c = src[i];
+        if (" \t\n\r".includes(c)) { i++; continue; }
+        if (c === "\"" || c === "'") {
+          const j = src.indexOf(c, i + 1);
+          if (j < 0) throw xerr("an unterminated string");
+          toks.push(["str", src.slice(i + 1, j)]); i = j + 1; continue;
+        }
+        if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] || ""))) {
+          const m = /^[0-9]*(\.[0-9]*)?/.exec(src.slice(i)); toks.push(["num", parseFloat(m[0])]); i += m[0].length; continue;
+        }
+        const two = src.slice(i, i + 2);
+        if (["//", "::", "..", "!=", "<=", ">="].includes(two)) {
+          if (two === "::") throw xerr("'::' without an axis");
+          toks.push(["op", two]); i += 2; continue;
+        }
+        if ("()[]@,|+-=<>/.".includes(c)) { toks.push(["op", c]); i++; continue; }
+        if (c === "*") { toks.push(prevAllowsOperator() ? ["op", "*"] : ["name", "*"]); i++; continue; }
+        if (c === "$") {
+          const m = /^\$([A-Za-z_][\w.\-]*(?::[A-Za-z_][\w.\-]*)?)/.exec(src.slice(i));
+          if (!m) throw xerr("a bad variable"); toks.push(["var", m[1]]); i += m[0].length; continue;
+        }
+        if (nameStart.test(c)) {
+          let j = i + 1; while (j < src.length && nameChar.test(src[j])) j++;
+          let name = src.slice(i, j);
+          if (src[j] === ":" && src[j + 1] === "*") { name += ":*"; j += 2; }
+          else if (src[j] === ":" && src[j + 1] !== ":" && nameStart.test(src[j + 1] || "")) {
+            let k = j + 2; while (k < src.length && nameChar.test(src[k])) k++; name = src.slice(i, k); j = k;
+          }
+          // (an operator name where an operator may stand)
+          if (prevAllowsOperator() && ["and", "or", "mod", "div"].includes(name)) { toks.push(["op", name]); i = j; continue; }
+          let k = j; while (k < src.length && " \t\n\r".includes(src[k])) k++;
+          if (src.slice(k, k + 2) === "::") { toks.push(["axis", name]); i = k + 2; continue; }
+          if (src[k] === "(") {
+            toks.push([["node", "text", "comment", "processing-instruction"].includes(name) ? "nodetype" : "fn", name]);
+            i = j; continue;
+          }
+          toks.push(["name", name]); i = j; continue;
+        }
+        throw xerr("an unexpected '" + c + "'");
+      }
+      return toks;
+    }
+    const axes = ["ancestor", "ancestor-or-self", "attribute", "child", "descendant", "descendant-or-self", "following",
+                  "following-sibling", "namespace", "parent", "preceding", "preceding-sibling", "self"];
+    function parse(src) {
+      const t = lex(src); let p = 0;
+      const peek = (k, v) => t[p] && t[p][0] === k && (v === undefined || t[p][1] === v);
+      const take = (k, v) => { if (!peek(k, v)) throw xerr("expected " + (v || k) + (t[p] ? " at '" + t[p][1] + "'" : " at the end")); return t[p++][1]; };
+      const binary = (next, ops) => () => {
+        let e = next();
+        while (t[p] && t[p][0] === "op" && ops.includes(t[p][1])) { const op = t[p++][1]; e = { k: "bin", op, a: e, b: next() }; }
+        return e;
+      };
+      const unary = () => { if (peek("op", "-")) { p++; return { k: "neg", e: unary() }; } return union(); };
+      const mult = binary(unary, ["*", "div", "mod"]);
+      const add = binary(mult, ["+", "-"]);
+      const rel = binary(add, ["<", ">", "<=", ">="]);
+      const eq = binary(rel, ["=", "!="]);
+      const and = binary(eq, ["and"]);
+      const or = binary(and, ["or"]);
+      function union() {
+        let e = path();
+        while (peek("op", "|")) { p++; e = { k: "union", a: e, b: path() }; }
+        return e;
+      }
+      const predicates = () => { const ps = []; while (peek("op", "[")) { p++; ps.push(or()); take("op", "]"); } return ps; };
+      function primary() {
+        if (peek("var")) return { k: "var", name: t[p++][1] };
+        if (peek("op", "(")) { p++; const e = or(); take("op", ")"); return e; }
+        if (peek("str")) return { k: "lit", v: t[p++][1] };
+        if (peek("num")) return { k: "lit", v: t[p++][1] };
+        if (peek("fn")) {
+          const name = t[p++][1]; take("op", "("); const args = [];
+          if (!peek("op", ")")) { args.push(or()); while (peek("op", ",")) { p++; args.push(or()); } }
+          take("op", ")"); return { k: "fn", name, args };
+        }
+        return null;
+      }
+      function step() {
+        if (peek("op", ".")) { p++; return { axis: "self", test: { type: "node" }, preds: [] }; }
+        if (peek("op", "..")) { p++; return { axis: "parent", test: { type: "node" }, preds: [] }; }
+        let axis = "child";
+        if (peek("axis")) { axis = t[p++][1]; if (!axes.includes(axis)) throw xerr("no axis " + axis); }
+        else if (peek("op", "@")) { p++; axis = "attribute"; }
+        let test;
+        if (peek("nodetype")) {
+          const type = t[p++][1]; take("op", "(");
+          let target = null;
+          if (type === "processing-instruction" && peek("str")) target = t[p++][1];
+          take("op", ")"); test = { type, target };
+        } else if (peek("name")) test = { type: "name", name: t[p++][1] };
+        else throw xerr("a step without a node test");
+        return { axis, test, preds: predicates() };
+      }
+      const stepStarts = () => peek("op", ".") || peek("op", "..") || peek("axis") || peek("op", "@") || peek("nodetype") || peek("name");
+      const dslash = { axis: "descendant-or-self", test: { type: "node" }, preds: [] };
+      function relative(steps) {
+        steps.push(step());
+        while (peek("op", "/") || peek("op", "//")) { if (t[p++][1] === "//") steps.push(dslash); steps.push(step()); }
+        return steps;
+      }
+      function path() {
+        if (peek("op", "/")) {
+          p++; return { k: "path", abs: true, steps: stepStarts() ? relative([]) : [] };
+        }
+        if (peek("op", "//")) { p++; return { k: "path", abs: true, steps: relative([dslash]) }; }
+        const prim = primary();
+        if (prim) {
+          const preds = predicates();
+          let e = preds.length ? { k: "filter", e: prim, preds } : prim;
+          if (peek("op", "/") || peek("op", "//")) {
+            const steps = [];
+            if (t[p++][1] === "//") steps.push(dslash);
+            e = { k: "path", from: e, steps: relative(steps) };
+          }
+          return e;
+        }
+        return { k: "path", abs: false, steps: relative([]) };
+      }
+      const e = or();
+      if (p < t.length) throw xerr("unexpected '" + t[p][1] + "'");
+      return e;
+    }
+    // ---- evaluation ----
+    const ELEM = 1, ATTR = 2, TEXT = 3, CDATA = 4, PI = 7, COMMENT = 8, DOC = 9, FRAG = 11;
+    const rootOf = n => { if (n.nodeType === ATTR) n = n.ownerElement || n; while (n.parentNode) n = n.parentNode; return n; };
+    const kids = n => { const c = n.childNodes; const out = []; if (c) for (let i = 0; i < c.length; i++) out.push(c[i]); return out; };
+    const attrs = n => { const a = n.nodeType === ELEM ? n.attributes : null; const out = [];
+      if (a) for (let i = 0; i < a.length; i++) if (a[i].namespaceURI !== "http://www.w3.org/2000/xmlns/") out.push(a[i]); return out; };
+    function order(root) {
+      const idx = new Map(); let k = 0;
+      (function walk(n) { idx.set(n, k++); for (const a of attrs(n)) idx.set(a, k++); for (const c of kids(n)) walk(c); })(root);
+      return idx;
+    }
+    const sortNodes = (nodes, ctx) => {
+      if (nodes.length < 2) return nodes;
+      const idx = ctx.order || (ctx.order = order(ctx.root));
+      return [...new Set(nodes)].sort((a, b) => (idx.get(a) ?? 0) - (idx.get(b) ?? 0));
+    };
+    const textOf = n => {
+      switch (n.nodeType) {
+        case ELEM: case DOC: case FRAG: {
+          let s = ""; (function walk(x) { for (const c of kids(x)) { if (c.nodeType === TEXT || c.nodeType === CDATA) s += c.data; else if (c.nodeType === ELEM) walk(c); } })(n);
+          return s;
+        }
+        case ATTR: return n.value;
+        default: return n.data !== undefined ? n.data : "";
+      }
+    };
+    const toStr = v => typeof v === "string" ? v : typeof v === "boolean" ? String(v)
+      : typeof v === "number" ? (Number.isNaN(v) ? "NaN" : v === Infinity ? "Infinity" : v === -Infinity ? "-Infinity"
+         : Number.isInteger(v) ? String(v === 0 ? 0 : v) : String(v))
+      : v.length ? textOf(v[0]) : "";
+    const toNum = v => typeof v === "number" ? v : typeof v === "boolean" ? (v ? 1 : 0)
+      : (s => /^\s*-?(\d+(\.\d*)?|\.\d+)\s*$/.test(s) ? parseFloat(s) : NaN)(toStr(v));
+    const toBool = v => typeof v === "boolean" ? v : typeof v === "number" ? (v !== 0 && !Number.isNaN(v)) : typeof v === "string" ? v.length > 0 : v.length > 0;
+    function axis(n, a) {
+      switch (a) {
+        case "child": return n.nodeType === ATTR ? [] : kids(n);
+        case "attribute": return attrs(n);
+        case "self": return [n];
+        case "parent": return n.nodeType === ATTR ? (n.ownerElement ? [n.ownerElement] : []) : n.parentNode ? [n.parentNode] : [];
+        case "ancestor": case "ancestor-or-self": {
+          const out = a === "ancestor-or-self" ? [n] : [];
+          let x = n.nodeType === ATTR ? n.ownerElement : n.parentNode;
+          while (x) { out.push(x); x = x.parentNode; }
+          return out;
+        }
+        case "descendant": case "descendant-or-self": {
+          const out = a === "descendant-or-self" ? [n] : [];
+          if (n.nodeType !== ATTR) (function walk(x) { for (const c of kids(x)) { out.push(c); walk(c); } })(n);
+          return out;
+        }
+        case "following-sibling": case "preceding-sibling": {
+          if (n.nodeType === ATTR) return [];
+          const out = []; let x = a === "following-sibling" ? n.nextSibling : n.previousSibling;
+          while (x) { out.push(x); x = a === "following-sibling" ? x.nextSibling : x.previousSibling; }
+          return out;
+        }
+        case "following": {
+          const out = []; let x = n.nodeType === ATTR ? n.ownerElement : n;
+          if (n.nodeType === ATTR && x) { for (const c of kids(x)) { out.push(c); out.push(...axis(c, "descendant")); } }
+          while (x) { let s = x.nextSibling; while (s) { out.push(s, ...axis(s, "descendant")); s = s.nextSibling; } x = x.parentNode; }
+          return out;
+        }
+        case "preceding": {
+          const out = []; let x = n.nodeType === ATTR ? n.ownerElement : n;
+          const anc = new Set(axis(x, "ancestor"));
+          while (x) {
+            let s = x.previousSibling;
+            while (s) { out.push(...axis(s, "descendant").reverse(), s); s = s.previousSibling; }
+            x = x.parentNode; if (x && anc.has(x)) continue;
+          }
+          return out;
+        }
+        default: return [];
+      }
+    }
+    const reverseAxis = a => ["ancestor", "ancestor-or-self", "preceding", "preceding-sibling"].includes(a);
+    function testNode(n, test, a, ctx) {
+      switch (test.type) {
+        case "node": return true;
+        case "text": return n.nodeType === TEXT || n.nodeType === CDATA;
+        case "comment": return n.nodeType === COMMENT;
+        case "processing-instruction": return n.nodeType === PI && (test.target === null || n.nodeName === test.target);
+        case "name": {
+          const principal = a === "attribute" ? ATTR : ELEM;
+          if (n.nodeType !== principal) return false;
+          const name = test.name;
+          if (name === "*") return true;
+          const colon = name.indexOf(":");
+          if (colon >= 0) {
+            const prefix = name.slice(0, colon), local = name.slice(colon + 1);
+            const ns = ctx.resolve(prefix);
+            if (ns === null || ns === undefined) throw new g.DOMException("XPath: no namespace for the prefix " + prefix, "NamespaceError");
+            return n.namespaceURI === ns && (local === "*" || n.localName === local);
+          }
+          if (principal === ELEM && ctx.html && n.namespaceURI === "http://www.w3.org/1999/xhtml") return n.localName === name.toLowerCase();
+          if (principal === ATTR && ctx.html && n.ownerElement && n.ownerElement.namespaceURI === "http://www.w3.org/1999/xhtml")
+            return n.namespaceURI === null && n.localName === name.toLowerCase();
+          return n.namespaceURI === null && n.localName === name;
+        }
+      }
+      return false;
+    }
+    function applyPreds(nodes, preds, ctx, reverse) {
+      for (const pr of preds) {
+        const size = nodes.length;
+        nodes = nodes.filter((n, i) => {
+          const v = ev(pr, { ...ctx, node: n, pos: reverse ? size - i : i + 1, size });
+          return typeof v === "number" ? v === (reverse ? size - i : i + 1) : toBool(v);
+        });
+      }
+      return nodes;
+    }
+    function steps(start, ss, ctx) {
+      let nodes = start;
+      for (const st of ss) {
+        const out = [];
+        for (const n of nodes) {
+          let found = axis(n, st.axis).filter(x => testNode(x, st.test, st.axis, ctx));
+          // (a reverse axis: proximity order for its predicates)
+          if (st.preds.length) {
+            const rev = reverseAxis(st.axis);
+            const ordered = sortNodes(found, ctx);
+            found = applyPreds(rev ? ordered.slice().reverse() : ordered, st.preds, ctx, false);
+          }
+          out.push(...found);
+        }
+        nodes = sortNodes(out, ctx);
+      }
+      return nodes;
+    }
+    function compare(op, a, b) {
+      const cmp = (x, y) => {
+        switch (op) {
+          case "=": return typeof x === "boolean" || typeof y === "boolean" ? toBool(x) === toBool(y)
+            : typeof x === "number" || typeof y === "number" ? toNum(x) === toNum(y) : toStr(x) === toStr(y);
+          case "!=": return typeof x === "boolean" || typeof y === "boolean" ? toBool(x) !== toBool(y)
+            : typeof x === "number" || typeof y === "number" ? toNum(x) !== toNum(y) : toStr(x) !== toStr(y);
+          case "<": return toNum(x) < toNum(y); case ">": return toNum(x) > toNum(y);
+          case "<=": return toNum(x) <= toNum(y); case ">=": return toNum(x) >= toNum(y);
+        }
+      };
+      const isSet = v => Array.isArray(v);
+      if (isSet(a) && isSet(b)) return a.some(x => b.some(y => cmp(textOf(x), textOf(y))));
+      if (isSet(a)) return typeof b === "boolean" ? cmp(toBool(a), b) : a.some(x => cmp(typeof b === "number" ? toNum(textOf(x)) : textOf(x), b));
+      if (isSet(b)) return typeof a === "boolean" ? cmp(a, toBool(b)) : b.some(y => cmp(a, typeof a === "number" ? toNum(textOf(y)) : textOf(y)));
+      return cmp(a, b);
+    }
+    const fns = {
+      last: (c) => c.size, position: (c) => c.pos,
+      count: (c, s) => need(s).length,
+      id: (c, v) => {
+        const ids = (Array.isArray(v) ? v.map(textOf).join(" ") : toStr(v)).split(/\s+/).filter(Boolean);
+        const root = c.root; const out = [];
+        const byId = id => {
+          if (root.getElementById) return root.getElementById(id);
+          let found = null;
+          (function walk(x) { for (const k of kids(x)) { if (found) return; if (k.nodeType === ELEM && k.getAttribute("id") === id) { found = k; return; } walk(k); } })(root);
+          return found;
+        };
+        for (const id of ids) { const el = byId(id); if (el) out.push(el); }
+        return sortNodes(out, c);
+      },
+      "local-name": (c, s) => { const n = s === undefined ? c.node : need(s)[0]; return n && n.localName ? n.localName : n && n.nodeType === PI ? n.nodeName : ""; },
+      "namespace-uri": (c, s) => { const n = s === undefined ? c.node : need(s)[0]; return (n && n.namespaceURI) || ""; },
+      name: (c, s) => { const n = s === undefined ? c.node : need(s)[0];
+        return !n ? "" : n.nodeType === ELEM || n.nodeType === ATTR ? (n.prefix ? n.prefix + ":" + n.localName : n.localName) : n.nodeType === PI ? n.nodeName : ""; },
+      string: (c, v) => v === undefined ? textOf(c.node) : toStr(v),
+      concat: (c, ...a) => { if (a.length < 2) throw xerr("concat() needs two arguments"); return a.map(toStr).join(""); },
+      "starts-with": (c, a, b) => toStr(a).startsWith(toStr(b)),
+      contains: (c, a, b) => toStr(a).includes(toStr(b)),
+      "substring-before": (c, a, b) => { a = toStr(a); b = toStr(b); const i = a.indexOf(b); return i < 0 ? "" : a.slice(0, i); },
+      "substring-after": (c, a, b) => { a = toStr(a); b = toStr(b); const i = a.indexOf(b); return i < 0 ? "" : a.slice(i + b.length); },
+      substring: (c, s, start, len) => {
+        s = [...toStr(s)]; const st = Math.round(toNum(start));
+        const end = len === undefined ? Infinity : st + Math.round(toNum(len));
+        return s.filter((ch, i) => i + 1 >= st && i + 1 < end).join("");
+      },
+      "string-length": (c, s) => [...(s === undefined ? textOf(c.node) : toStr(s))].length,
+      // (XML's white space only: space, tab, CR, LF)
+      "normalize-space": (c, s) => (s === undefined ? textOf(c.node) : toStr(s)).replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, ""),
+      translate: (c, s, from, to) => { from = [...toStr(from)]; to = [...toStr(to)];
+        return [...toStr(s)].map(ch => { const i = from.indexOf(ch); return i < 0 ? ch : i < to.length ? to[i] : ""; }).join(""); },
+      boolean: (c, v) => toBool(v), not: (c, v) => !toBool(v), true: () => true, false: () => false,
+      lang: (c, l) => {
+        l = toStr(l).toLowerCase(); let n = c.node.nodeType === ATTR ? c.node.ownerElement : c.node;
+        // (xml:lang only: namespaced, or an HTML document's attribute of that name)
+        while (n && n.nodeType === ELEM) { const v = n.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang") ?? n.getAttribute("xml:lang");
+          if (v !== null) { const lv = v.toLowerCase(); return lv === l || lv.startsWith(l + "-"); } n = n.parentNode; }
+        return false;
+      },
+      number: (c, v) => v === undefined ? toNum(textOf(c.node)) : toNum(v),
+      sum: (c, s) => need(s).reduce((a, n) => a + toNum(textOf(n)), 0),
+      floor: (c, v) => Math.floor(toNum(v)), ceiling: (c, v) => Math.ceil(toNum(v)),
+      round: (c, v) => { v = toNum(v); return Number.isNaN(v) || !Number.isFinite(v) ? v : (v < 0 && v >= -0.5 ? -0 : Math.floor(v + 0.5)); }
+    };
+    function need(v) { if (!Array.isArray(v)) throw new TypeError("XPath: a node-set was expected"); return v; }
+    function ev(e, ctx) {
+      switch (e.k) {
+        case "lit": return e.v;
+        case "neg": return -toNum(ev(e.e, ctx));
+        case "var": throw xerr("no variables ($" + e.name + ")");
+        case "bin": {
+          if (e.op === "or") return toBool(ev(e.a, ctx)) || toBool(ev(e.b, ctx));
+          if (e.op === "and") return toBool(ev(e.a, ctx)) && toBool(ev(e.b, ctx));
+          const a = ev(e.a, ctx), b = ev(e.b, ctx);
+          switch (e.op) {
+            case "+": return toNum(a) + toNum(b); case "-": return toNum(a) - toNum(b);
+            case "*": return toNum(a) * toNum(b); case "div": return toNum(a) / toNum(b);
+            case "mod": return toNum(a) % toNum(b);
+            default: return compare(e.op, a, b);
+          }
+        }
+        case "union": return sortNodes([...need(ev(e.a, ctx)), ...need(ev(e.b, ctx))], ctx);
+        case "fn": {
+          const f = fns[e.name]; if (!f) throw xerr("no function " + e.name + "()");
+          return f(ctx, ...e.args.map(a => ev(a, ctx)));
+        }
+        case "filter": return applyPreds(need(ev(e.e, ctx)), e.preds, ctx, false);
+        case "path": {
+          const start = e.from ? need(ev(e.from, ctx)) : e.abs ? [ctx.root] : [ctx.node];
+          return steps(start, e.steps, ctx);
+        }
+      }
+    }
+    function evaluate(tree, node, resolver) {
+      if (!node || typeof node.nodeType !== "number") throw new TypeError("XPath: the context is not a node");
+      const root = rootOf(node);
+      const doc = node.nodeType === DOC ? node : node.ownerDocument;
+      const resolve = prefix => resolver === null || resolver === undefined ? null
+        : typeof resolver === "function" ? resolver(prefix)
+        : typeof resolver.lookupNamespaceURI === "function" ? resolver.lookupNamespaceURI(prefix) : null;
+      const ctx = { node, pos: 1, size: 1, root, resolve, html: !!doc && doc.contentType === "text/html", order: null };
+      return ev(tree, ctx);
+    }
+    return { parse, evaluate };
+  })();
+  const XRT = { ANY_TYPE: 0, NUMBER_TYPE: 1, STRING_TYPE: 2, BOOLEAN_TYPE: 3, UNORDERED_NODE_ITERATOR_TYPE: 4,
+                ORDERED_NODE_ITERATOR_TYPE: 5, UNORDERED_NODE_SNAPSHOT_TYPE: 6, ORDERED_NODE_SNAPSHOT_TYPE: 7,
+                ANY_UNORDERED_NODE_TYPE: 8, FIRST_ORDERED_NODE_TYPE: 9 };
+  class XPathResult {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get resultType() { return this.__type; }
+    get numberValue() { if (this.__type !== 1) throw new TypeError("XPathResult: not a number"); return this.__v; }
+    get stringValue() { if (this.__type !== 2) throw new TypeError("XPathResult: not a string"); return this.__v; }
+    get booleanValue() { if (this.__type !== 3) throw new TypeError("XPathResult: not a boolean"); return this.__v; }
+    get singleNodeValue() { if (this.__type !== 8 && this.__type !== 9) throw new TypeError("XPathResult: not a single node"); return this.__v[0] || null; }
+    get invalidIteratorState() { return (this.__type === 4 || this.__type === 5) && this.__version !== undefined && this.__version !== clock.n; }
+    get snapshotLength() { if (this.__type !== 6 && this.__type !== 7) throw new TypeError("XPathResult: not a snapshot"); return this.__v.length; }
+    iterateNext() {
+      if (this.__type !== 4 && this.__type !== 5) throw new TypeError("XPathResult: not an iterator");
+      if (this.__version !== clock.n) throw new g.DOMException("XPathResult: the document changed", "InvalidStateError");
+      return this.__v[this.__i++] || null;
+    }
+    snapshotItem(i) { if (this.__type !== 6 && this.__type !== 7) throw new TypeError("XPathResult: not a snapshot"); return this.__v[i] || null; }
+  }
+  for (const [k, v] of Object.entries(XRT)) {
+    Object.defineProperty(XPathResult, k, { value: v, enumerable: true });
+    Object.defineProperty(XPathResult.prototype, k, { value: v, enumerable: true });
+  }
+  const makeXPathResult = (value, type) => {
+    if (type === 0) type = typeof value === "number" ? 1 : typeof value === "string" ? 2 : typeof value === "boolean" ? 3 : 4;
+    const r = Object.create(XPathResult.prototype);
+    if (type >= 4 && !Array.isArray(value)) throw new TypeError("XPath: the result is not a node-set");
+    const v = type === 1 ? (Array.isArray(value) ? Number(value.length ? Number(value[0].textContent) : NaN) : Number(typeof value === "boolean" ? +value : value))
+      : type === 2 ? (Array.isArray(value) ? (value.length ? String(value[0].nodeType === 2 ? value[0].value : value[0].textContent) : "") : String(value))
+      : type === 3 ? (Array.isArray(value) ? value.length > 0 : !!value) : value;
+    Object.assign(r, { __type: type, __v: v, __i: 0, __version: type === 4 || type === 5 ? clock.n : undefined });
+    return r;
+  };
+  class XPathExpression {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    evaluate(contextNode, type = 0, result = null) {
+      return makeXPathResult(xpath.evaluate(this.__tree, contextNode, this.__resolver), Number(type) || 0);
+    }
+  }
+  const makeExpression = (expr, resolver) => {
+    const e = Object.create(XPathExpression.prototype);
+    e.__tree = xpath.parse(String(expr)); e.__resolver = resolver;
+    return e;
+  };
+  class XPathEvaluator {
+    createExpression(expr, resolver = null) { return makeExpression(expr, resolver); }
+    createNSResolver(node) { return node; }
+    evaluate(expr, contextNode, resolver = null, type = 0, result = null) {
+      return makeExpression(expr, resolver).evaluate(contextNode, type, result);
+    }
+  }
+  Object.assign(g, { XPathResult, XPathExpression, XPathEvaluator });
+  for (const k of ["createExpression", "createNSResolver", "evaluate"])
+    Object.defineProperty(Document.prototype, k, { configurable: true, enumerable: true, writable: true,
+      value: XPathEvaluator.prototype[k] });
   // the Standard's createEvent's table
   const eventInterfaces = {};
   for (const [k, n] of [["beforeunloadevent", "BeforeUnloadEvent"], ["compositionevent", "CompositionEvent"],
