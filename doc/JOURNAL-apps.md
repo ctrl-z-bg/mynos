@@ -1378,3 +1378,41 @@ times x 5/6, speeds x 6/5, accelerations x 36/25.
 small integer timings need a rate, not a rounding. And constants folded
 in the game's types surprise: put arithmetic on build constants in
 `const`.
+
+## 2026-11-30 — Scene timers: Robotron's waves without a clock by hand
+
+**Context.** bd mynos-3rsx.11: Robotron's grunts speed up every 150
+frames and enforcers arrive every 200, two at most at once. The game
+kept two counters, reset them in `setup_wave`, and stepped them from the
+scene's `update` while the arena was not frozen: twenty lines of
+bookkeeping. SPEC A8 had designed scene timers (`every N [while C]:`,
+`after N:`) but they were not built, nor was `Grunt.count`.
+
+**Design.**
+- A timer is a line of the scene, beside `enter:` and `update:`. Each
+  has a u16 counter that is one of the scene's variables, so `enter`
+  zeroes it for free. The timers run after the actors and the world's
+  step (the loop's step 7), in a `Scene_timers` procedure.
+- `freeze` stops them (the same test as the actors'); `thaw` restarts
+  the `every`s, as LIBRARY D72 says, but not the `after`s: an `after`
+  restarted by `thaw` would run twice.
+- `every N while C` counts only the frames with C true. For Robotron's
+  arrivals (`while enforcers_due > 0 and Enforcer.count < 2`) this means
+  a full period after an enforcer dies, where the code by hand let one
+  arrive at once: a small change in pace, kept because it is the
+  simpler rule to read.
+- A constant N is a vocabulary time, rescaled to 50 Hz like `life` and
+  `safe`: Robotron's constants lose their `* hz // 60`.
+- `Pool.count` is counted when read (a loop over the alive bytes, ~20 T
+  a slot), not kept by `spawn` and `kill` as the SPEC said: the pools
+  are small, and a kept count would have to follow every path that
+  frees a slot (kill, die, clear, bounds, life, go).
+
+**A false alarm.** The new test stopped logging after frame 32 on the
+MSX1 and not on the Spectrum. Nothing hung: a scenario's frames include
+C-BIOS's boot, and 200 frames were not enough on the MSX (the other
+tests use 400).
+
+**Lesson.** When the design already exists, building it is mostly
+deciding the corner it left open (here: what `thaw` does to an `after`).
+And a test's frame budget on the MSX starts at power-on, not at `main`.

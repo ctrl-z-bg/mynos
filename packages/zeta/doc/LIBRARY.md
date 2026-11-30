@@ -1308,6 +1308,10 @@ The demo ends at the first real key press, at the end of the stream or at
   on. `thaw` removes it; `go` always removes it. ~20 T per frame (s).
 - **Scene timers:** one u16 counter each, at step 6 before the scripts;
   stopped with `freeze`, at 0 at `enter` and `thaw` (D72). ~40 T (s).
+  **Built** (2026-11-30): after the actors and the world's step; `thaw`
+  restarts the `every`s, not the `after`s; a constant N rescaled like
+  the other times (L27). Robotron's grunt speed-ups and enforcer
+  arrivals are two `every` lines (bd mynos-3rsx.11).
 - **`banner`** (§A8): the text is written with the scene's font into the
   world's buffer and onto the screen (`World`), into the ring
   (`view.poke`) or with `text` on bitmaps; with `for N` a timer restores
@@ -1564,7 +1568,7 @@ adds to it, it says so here.
 
 | Part | Built | Notes |
 |---|---|---|
-| Scenes and screens (§A8, §C4, §L19) | `scene`, `screen [keep]`, `on fire:`, `after N:`, `blink … every N`, `run`, `go`, `new game`, `music S` / `music keep` | a scene's `var`s are its own and are set (to their value, or 0) each time it begins |
+| Scenes and screens (§A8, §C4, §L19) | `scene`, `screen [keep]`, `on fire:`, `after N:`, `blink … every N`, a scene's `every N [while C]:` and `after N:`, `Pool.count`, `Pool.MAX`, `run`, `go`, `new game`, `music S` / `music keep` | a scene's `var`s are its own and are set (to their value, or 0) each time it begins |
 | `World rooms` (§L1) | `rooms "f.txt"`, `rooms tiled "f.tmx"`; `top`; the hero; `start` (forget and enter), `step`, `animate`, `load_tiles`, `flags_at`, `tile_at`, `span_v`, `span_h`, `clear_column`, `entry_x/y`, `rx`, `ry`, `cur`, a flag's bit by name (`level.door`) | rooms are in runs in ROM (a count, a tile); a room change decodes in its frame and uploads with the display off at the next; `on room: STATEMENT` in the legend; a born actor with `home_x`/`home_y` gets its birthplace |
 | Tile actions (§L17) | `pickup …`, `key C, …`, `door opens with C …`, `exit if C: STATEMENT`, `hazard` | a game's own flags take bits 5..7 in order; the hero's `hazard:` method, if it has one, runs instead of `hurt` (Castle: spikes send it back to the room's entry) |
 | `platformer` (§L12) | speed, jump, cut, gravity, fall, climb, coyote; `anims`; `jump sound`, `hurt sound … safe N` | the building blocks are the methods `walk_(mx)`, `ladder_(my) -> bool`, `hop_() -> bool`, `move_()`, `pose_()` (state and frame), `look_()` (pose and draw), `at_ledge_()`; an `update:` of the actor uses them |

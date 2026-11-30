@@ -3027,3 +3027,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (packages 32a2114); the bytecode packages as they were (PKG_SRC: a
   copy of the published ones). Suites before: all passed on the three
   (i386 200, x86_64 200, aarch64 212).
+- **2026-11-30** — Zeta: scene timers (`every N [while C]:`, `after N:`,
+  stopped by `freeze`, `every`s restarted by `thaw`, constants rescaled
+  to 50 Hz) and `Pool.count` / `Pool.MAX`; Robotron's grunt speed-ups and
+  enforcer arrivals are two `every` lines (mynos-3rsx.11); tests/zeta:
+  95 ok.

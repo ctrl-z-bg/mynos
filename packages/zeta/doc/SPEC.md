@@ -322,8 +322,8 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   Hero(…)`, `kill`, `hero.alive`, `clear Hero`.
 - **Implicit fields** of every actor: `x`, `y` (`u8`, or declared
   `ufix`), `look` (`u8`, the frame to draw), `alive`.
-- **Of the pool:** `Grunt.count` (the live slots, kept by `spawn` and
-  `kill`) and `Grunt.MAX`.
+- **Of the pool:** `Grunt.count` (the live slots; v0.5: counted when
+  read, one loop over the pool, ~20 T a slot) and `Grunt.MAX`.
 - **In the methods** the fields are written without a prefix; `self` is
   the slot.
 - **`for g in Grunt`** gives a reference to a slot: `g.x`, `g.kill()`,
@@ -423,16 +423,21 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
   5. the live actors, in order of declaration (frozen: each one's `still`,
      the `effect`s and the actors without a sprite as usual);
   6. a world's step (pickups, hazards, room changes);
-  7. the scripts and the scene timers (*not built*).
+  7. the scene timers (v0.5); the scripts run in their actors' step 5.
 - **`freeze` / `thaw`.** After `freeze` the actors stay still and drawn,
   without collisions: from the same frame, since the scene's `update`
   runs before them (v0.4; v0.3 said the next frame). The `effect`s and
   the `update` go on. `thaw` sets them moving again; `go` thaws. `frozen`
   (to read it) is *not built*.
-- **Timers:** `every N [while C]: STMT` counts the frames in which C is
-  true and there is no `freeze`; at N it runs and starts again. `after N:
-  STMT` runs once, N frames after entering. The timers restart at every
-  `enter` and every `thaw`.
+- **Timers** (lines of the scene, beside `enter:` and `update:`):
+  `every N [while C]: STMT` counts the frames in which C is true and
+  there is no `freeze`; at N it runs and starts again. `after N: STMT`
+  runs once, when N frames without `freeze` have gone by since `enter`.
+  All restart at every `enter`; `thaw` restarts the `every`s (v0.5: not
+  the `after`s, which would run twice). A constant N is a time of the
+  vocabulary: rescaled to 50 Hz on the ZX (§C13), so it is written in
+  frames at 60 Hz, without `hz`. Robotron: `every ENFORCER_EVERY while
+  enforcers_due > 0 and Enforcer.count < 2: enforcer_arrives()`.
 - **`banner S [, E [digits n]] [at r | at (c, r)] [for N]`** writes in the
   playfield, in the scene's font (§B1), centred (§C4) at row r (default:
   halfway down the playfield); after N frames the cells under it go back

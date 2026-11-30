@@ -271,6 +271,8 @@ and scene = {
   smethods : proc list;                 (* enter:, update: *)
   shows : stmt list;                    (* a screen's statements, at its start *)
   handlers : (string * expr option * stmt list) list;   (* on fire / after N *)
+  timers : (string * expr * expr option * stmt list * int) list;
+      (* a scene's every N [while C]: / after N:, their line *)
 }
 and sprite_src = Art of string list | File of string * string   (* the kind (txt), the path *)
 and actor = {
@@ -913,7 +915,7 @@ let actor_body src (l : line) aname amax aopts =
    on fire: / after N: *)
 let scene_body src (l : line) scname screen_ keep sopts =
   skip_blank src;
-  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] in
+  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] and timers = ref [] in
   (match cur src with
    | Some l2 when l2.indent > l.indent ->
      let bi = l2.indent in
@@ -942,15 +944,23 @@ let scene_body src (l : line) scname screen_ keep sopts =
             let arg = if kind = "after" then Some (expr st) else (let k = name st in Some { e = Name k; at = m.no }) in
             finish st;
             handlers := (kind, arg, stmt_block src m.indent rest m.no) :: !handlers
+          | TName (("every" | "after") as kind) :: _ when not screen_ ->
+            src.i <- src.i + 1;
+            let h, rest = header src m toks in
+            let st = { toks = List.tl h; no = m.no } in
+            let n = expr st in
+            let c = if kind = "every" && is_name st "while" then (advance st; Some (expr st)) else None in
+            finish st;
+            timers := (kind, n, c, stmt_block src m.indent rest m.no, m.no) :: !timers
           | _ when screen_ -> shows := List.rev_append (stmt_line src) !shows
-          | _ -> err m.no "a scene holds var, enter: and update:");
+          | _ -> err m.no "a scene holds var, enter:, update:, every N: and after N:");
          go ()
        | Some m when m.indent > bi -> err m.no "this line is indented more than the scene's"
        | _ -> () in
      go ()
    | _ -> ());
   { scname; screen_; keep; sopts; svars = List.rev !vars; smethods = List.rev !methods;
-    shows = List.rev !shows; handlers = List.rev !handlers }
+    shows = List.rev !shows; handlers = List.rev !handlers; timers = List.rev !timers }
 
 let rec decl ?(at = 0) src =
   skip_blank src;
