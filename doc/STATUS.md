@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-29
+Last updated: 2026-11-30
 
 ---
 
@@ -2711,3 +2711,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-29** — DOSBox and ScummVM run on the Pi 400 (the owner's
   card, the dosbox branch's aarch64 system; mynos-qih6.5): Arcade
   Volleyball in DOSBox, ScummVM's three freeware games.
+- **2026-11-30** — The raw keys (mynos-qih6.6) through the suites, all
+  three architectures (console-described had found Console.Protocol's
+  text behind consoled's: fixed). DOSBox's small things (mynos-qih6.9):
+  a file without a date (MyNOS has none) shows 01-01-1980, not 2098;
+  display/1's errors in full ("display: bad size", not "display: s":
+  SDL 1.2's SetError has no %.*s); no setpriority, Linux's 141, which
+  the kernel lacks.
