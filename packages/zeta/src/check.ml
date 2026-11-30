@@ -1736,7 +1736,7 @@ and stmt sc (st : Syntax.stmt) : st list =
     [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
             [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]) ]
   | Cmd ("flush_sprites", [], []) -> uses_dl := true; [ SCmd FlushSprites ]
-  | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !afxs ->
+  | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !sfxs ->
     stmt sc { st with s = Cmd ("sound", [ { e = Name (b ^ "." ^ m); at } ], opts) }
   | Cmd ("sound", [ { e = Name n; _ } ], opts) when List.mem n !afxs ->
     (* an ayFX effect: on the quietest music channel unless channel c *)
@@ -2684,7 +2684,6 @@ let check (decls : Syntax.decl list) : game =
       | Sfx (n, opts) when List.mem_assoc "afb" opts ->
         (* an ayFX bank (msxdsl's Sfx.from_afb): each effect a table,
            n.name, played by the ayFX player *)
-        if is_zx48 () then err line "sfx %s = afb: the 48K has no AY (put it under when msx, zx128:)" n;
         let f = match List.assoc "afb" opts with Some { e = Str f; _ } -> f | _ -> assert false in
         let path = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
         let data = try In_channel.with_open_bin path In_channel.input_all
@@ -2703,8 +2702,15 @@ let check (decls : Syntax.decl list) : game =
               let full = n ^ "." ^ nm in
               let s = { sname = full; label = Printf.sprintf "t_%s_%s" n (String.map (fun c -> if c = ' ' || c = '-' then '_' else c) nm);
                         sty = Rom (U8, List.length bytes); owner = ""; init = None; rom = List.map (fun b -> VInt b) bytes } in
-              define full (GRom s) line;
-              sfxs := full :: !sfxs; afxs := full :: !afxs) names
+              (* the 48K has no AY: the effect's derived beep (SPEC §B3) *)
+              if is_zx48 () then begin
+                let b = Mml.beep_of_afx bytes in
+                define full (GRom { s with sty = Rom (U8, List.length b); rom = List.map (fun v -> VInt v) b }) line;
+                sfxs := full :: !sfxs; beeps := full :: !beeps
+              end else begin
+                define full (GRom s) line;
+                sfxs := full :: !sfxs; afxs := full :: !afxs
+              end) names
       | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
         (* the beeper: a beep, or a tone's derived beep on the 48K *)
         let opt k = List.assoc_opt k opts in

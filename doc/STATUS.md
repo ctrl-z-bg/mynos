@@ -2796,3 +2796,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (its zx128 scenarios' frames re-derived: 50 a second now). The tests of
   the words (vocab*.zt) say `rate native`; tests/zeta/games/rate.zt
   checks the rescaled values on msx1 and zx48.
+- **2026-11-30** — Zeta: Robotron on the ZX Spectrum 48K too
+  (robotron.zt for msx2, msx1, zx128, zx48): `music none on zx48`, and
+  an ayFX bank on the 48K gives each effect its derived beep (as a
+  `tone`'s); the code fits (28.5 KB, sprites in 4 positions). Its zx
+  scenarios now run on both Spectrums; assets.zt checks the beep plays.

@@ -639,7 +639,9 @@ sfx crash = beep noise frames 8 [ms 3]
   [names "a b …"]`, the effects as `B.name` (their names in the bank,
   or those given), `sound B.name [priority p] [channel c]` (without a
   channel, the quietest music channel) played by msxdsl's ayFX player,
-  on the MSX and the ZX 128K (the 48K: an error). The bytes are
+  on the MSX and the ZX 128K; on the 48K each effect is the beep
+  derived from it (2026-11-30: a frame with the tone on sounds its
+  period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `pt3`, `.afx` files.
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
