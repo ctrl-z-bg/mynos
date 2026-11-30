@@ -181,6 +181,63 @@ let sources () =
    let down = h ~dest:Request.Image ~referrer:"https://a.example/" "http://b.example/i.png" in
    check "request: https to http: no Referer, no Fetch Metadata"
      (get "Referer" down = None && get "Sec-Fetch-Dest" down = None && get "Accept-Language" down = Some "en"));
+  (* CSS Animations 3 (the clock set by hand) *)
+  (let html = {|<style>@keyframes slide { from { margin-left: 0px; opacity: 0 } to { margin-left: 100px; opacity: 1 } }
+     @keyframes col { to { color: blue } }
+     #a { animation: slide 2s linear } #c { color: red; animation: col 1s linear }
+     #d { animation: slide 1s linear 1s both } #e { animation: slide 1s linear infinite alternate }
+     #f { animation-name: slide; animation-duration: 1s; animation-timing-function: steps(4, end) }</style>
+     <div id=a></div><p id=c>x</p><div id=d></div><div id=e></div><div id=f></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let ml st id = match Style.get st (el id) with Some s -> (match s.Style.margin.(3) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let op st id = match Style.get st (el id) with Some s -> s.Style.own_opacity | None -> -1. in
+   let col st id = match Style.get st (el id) with Some s -> s.Style.color land 0xFFFFFF | None -> -1 in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   let s0 = at 1000. in
+   check "animation: at its start, the from keyframe" (near (ml s0 "a") 0. && near (op s0 "a") 0.);
+   check "animation: a delay with fill both: the from values before it" (near (ml s0 "d") 0.);
+   let s1 = at 1001. in
+   check "animation: half way (linear): 50px, opacity .5" (near (ml s1 "a") 50. && near (op s1 "a") 0.5);
+   check "animation: a colour half way, red to blue (premultiplied)"
+     (let s = at 1000.5 in col s "c" = 0x800080 || col s "c" = 0x7F007F);
+   check "animation: alternate: the second iteration backwards" (let s = at 1001.25 in near (ml s "e") 75.);
+   check "animation: steps(4, end)" (let s = at 1000.6 in near (ml s "f") 50.);
+   let s3 = at 1003. in
+   check "animation: ended, fill none: its own values again" (near (ml s3 "a") 0. && near (op s3 "a") 1.);
+   check "animation: ended, fill both: the to values kept" (near (ml s3 "d") 100.);
+   check "animation: the ease curve (0.5 -> 0.802)"
+     (match Style.timing_of [ Css.Tok (Css.Ident "ease") ] with Some f -> Float.abs (f 0.5 -. 0.8024) < 0.001 | None -> false);
+   let evs = List.map (fun (_, t, nm, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   check "animation: its events (start, iteration, end)"
+     (List.mem "animationstart slide" evs && List.mem "animationend slide" evs && List.mem "animationiteration slide" evs));
+  (* CSS Transitions 1 (the clock set by hand) *)
+  (let html = {|<style>#t { margin-left: 0px; transition: margin-left 1s linear }
+     #t.moved { margin-left: 100px; padding-left: 40px }</style><div id=t></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "t") doc) in
+   let len f st = match Style.get st el with Some s -> (match f s with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let ml = len (fun s -> s.Style.margin.(3)) and pl = len (fun s -> s.Style.padding.(3)) in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (Style.take_anim_events ());
+   let s0 = at 1000. in
+   check "transition: none at first" (near (ml s0) 0.);
+   Nodes.set_attribute el "class" "moved";
+   let s1 = at 1000. in
+   check "transition: a change starts it (its start: the old value)" (near (ml s1) 0.);
+   let s2 = at 1000.5 in
+   check "transition: half way (linear)" (near (ml s2) 50.);
+   check "transition: a property not listed changes at once" (near (pl s2) 40.);
+   let s3 = at 1001.2 in
+   check "transition: done, the new value" (near (ml s3) 100.);
+   check "transition: transitionend"
+     (List.exists (fun (_, t, p, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
   (* aspect-ratio (CSS Sizing 4) *)
   (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
    let has sub = let n = String.length d and m = String.length sub in

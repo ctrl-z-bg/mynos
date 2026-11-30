@@ -1107,6 +1107,17 @@ let source = {js|
   };
   // the parser's scripts, as Ariadne runs them: started, the current one
   // the parse ended (Ariadne): interactive, while defer scripts run
+  // a CSS animation's event on its element (CSS Animations 3), as the
+  // window's restyle met it
+  g.__animationEvent = function (h, type, name, elapsed) {
+    const el = one(D("node", h));
+    if (!el) return;
+    // (a transition's: a TransitionEvent, its propertyName the property)
+    if (type.startsWith("transition"))
+      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed }));
+    else
+      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed }));
+  };
   g.__parseEnded = function () {
     // (the parser changed the tree since its last script: the reads kept
     // and the window's names made again, observers told)

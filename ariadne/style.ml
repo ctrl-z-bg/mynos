@@ -146,6 +146,21 @@ type t = {
   mutable own_opacity : float;        (* its opacity property (not inherited), 0 to 1 *)
   mutable aspect : float;             (* aspect-ratio: width / height; 0: auto *)
   mutable aspect_auto : bool;         (* "auto <ratio>": a picture's own ratio first *)
+  (* CSS Animations: the animation-* lists, matched by index (animation-name's
+     length; the others repeated as needed) *)
+  mutable a_names : string list;      (* [] : none *)
+  mutable a_durs : float list;        (* seconds *)
+  mutable a_delays : float list;
+  mutable a_iters : float list;       (* infinity: infinite *)
+  mutable a_dirs : string list;       (* normal, reverse, alternate, alternate-reverse *)
+  mutable a_fills : string list;      (* none, forwards, backwards, both *)
+  mutable a_timings : cv list list;   (* each a timing function's value *)
+  mutable a_paused : bool list;
+  (* CSS Transitions: the transition-* lists, by transition-property's *)
+  mutable t_props : string list;      (* "all", or property names; [] none *)
+  mutable t_durs : float list;
+  mutable t_delays : float list;
+  mutable t_timings : cv list list;
   mutable opacity : float;            (* what it is painted with: its own times its ancestors' *)
   mutable content : cv list option;   (* a ::before's or ::after's content *)
   mutable caption_bottom : bool;      (* caption-side: bottom *)
@@ -171,6 +186,9 @@ let initial () = {
   grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
   justify_items = "normal"; justify_self = "auto";
   border_spacing = 0.; border_collapse = false; masked = false; transparent = false; own_opacity = 1.; opacity = 1.; aspect = 0.; aspect_auto = false;
+  a_names = []; a_durs = [ 0. ]; a_delays = [ 0. ]; a_iters = [ 1. ]; a_dirs = [ "normal" ]; a_fills = [ "none" ];
+  a_timings = [ [ Tok (Ident "ease") ] ]; a_paused = [ false ];
+  t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); shift = None;
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)) }
@@ -779,6 +797,147 @@ let layer_shorthand ctx (l : layer) v =
   layer_position ctx l position;
   if after <> [] then layer_size ctx l (parts after)
 
+(* ---- CSS Animations' values ---- *)
+
+(* a <time> in seconds (a unitless 0 is not one) *)
+let anim_time (v : cv list) = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Dimension (x, "s")) ] -> Some x
+  | [ Tok (Dimension (x, "ms")) ] -> Some (x /. 1000.)
+  | _ -> None
+
+let anim_iter (v : cv list) = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident k) ] when String.lowercase_ascii k = "infinite" -> Some infinity
+  | [ Tok (Number (n, _)) ] when n >= 0. -> Some n
+  | _ -> None
+
+let anim_kw kws (v : cv list) = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident k) ] when List.mem (String.lowercase_ascii k) kws -> Some (String.lowercase_ascii k)
+  | _ -> None
+
+(* a comma's list of one kind of value (None: one is not) *)
+let anim_list f (v : cv list) =
+  let parts = List.map (fun p -> f (List.filter (fun c -> c <> Tok Whitespace) p)) (split_commas v) in
+  if parts <> [] && List.for_all Option.is_some parts then Some (List.filter_map Fun.id parts) else None
+
+(* CSS Easing Functions 1: a cubic Bézier's y for an x (x1, x2 within 0
+   and 1), its t found by Newton's method, else by halving *)
+let cubic_bezier x1 y1 x2 y2 x =
+  let bez a b t = 3. *. a *. t *. (1. -. t) *. (1. -. t) +. 3. *. b *. t *. t *. (1. -. t) +. t *. t *. t in
+  let dbez a b t = 3. *. a *. (1. -. t) *. (1. -. t) +. 6. *. (b -. a) *. t *. (1. -. t) +. 3. *. (1. -. b) *. t *. t in
+  if x <= 0. then (if x1 > 0. then y1 /. x1 *. x else if y1 = 0. && x2 > 0. then y2 /. x2 *. x else 0.)
+  else if x >= 1. then
+    (if x2 < 1. then 1. +. (y2 -. 1.) /. (x2 -. 1.) *. (x -. 1.) else if y2 = 1. && x1 < 1. then 1. +. (y1 -. 1.) /. (x1 -. 1.) *. (x -. 1.) else 1.)
+  else begin
+    let t = ref x and found = ref false in
+    for _ = 1 to 8 do
+      if not !found then begin
+        let e = bez x1 x2 !t -. x in
+        if Float.abs e < 1e-7 then found := true
+        else let d = dbez x1 x2 !t in if Float.abs d < 1e-6 then () else t := !t -. e /. d
+      end
+    done;
+    if not !found || !t < 0. || !t > 1. then begin
+      let lo = ref 0. and hi = ref 1. in
+      t := x;
+      for _ = 1 to 40 do
+        let v = bez x1 x2 !t in
+        if v < x then lo := !t else hi := !t;
+        t := (!lo +. !hi) /. 2.
+      done
+    end;
+    bez y1 y2 !t
+  end
+
+(* the step function steps(n, position) *)
+let steps n pos x =
+  let n' = float n in
+  let step = Float.floor (x *. n') in
+  let step = if pos = "jump-start" || pos = "start" || pos = "jump-both" then step +. 1. else step in
+  let jumps = match pos with "jump-both" -> n' +. 1. | "jump-none" -> n' -. 1. | _ -> n' in
+  let step = if x >= 0. && step < 0. then 0. else step in
+  let step = if x <= 1. && step > jumps then jumps else step in
+  if jumps <= 0. then 0. else step /. jumps
+
+(* a timing function's value (CSS Easing Functions 1), as a function *)
+let timing_of (v : cv list) : (float -> float) option =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident k) ] ->
+    (match String.lowercase_ascii k with
+     | "linear" -> Some Fun.id
+     | "ease" -> Some (cubic_bezier 0.25 0.1 0.25 1.)
+     | "ease-in" -> Some (cubic_bezier 0.42 0. 1. 1.)
+     | "ease-out" -> Some (cubic_bezier 0. 0. 0.58 1.)
+     | "ease-in-out" -> Some (cubic_bezier 0.42 0. 0.58 1.)
+     | "step-start" -> Some (steps 1 "start")
+     | "step-end" -> Some (steps 1 "end")
+     | _ -> None)
+  | [ Func ("cubic-bezier", args) ] ->
+    (match List.map (List.filter (fun c -> c <> Tok Whitespace)) (split_commas args) with
+     | [ [ Tok (Number (x1, _)) ]; [ Tok (Number (y1, _)) ]; [ Tok (Number (x2, _)) ]; [ Tok (Number (y2, _)) ] ]
+       when x1 >= 0. && x1 <= 1. && x2 >= 0. && x2 <= 1. -> Some (cubic_bezier x1 y1 x2 y2)
+     | _ -> None)
+  | [ Func ("steps", args) ] ->
+    (match List.map (List.filter (fun c -> c <> Tok Whitespace)) (split_commas args) with
+     | [ [ Tok (Number (n, true)) ] ] when n >= 1. -> Some (steps (int_of_float n) "end")
+     | [ [ Tok (Number (n, true)) ]; [ Tok (Ident p) ] ] ->
+       let p = String.lowercase_ascii p in
+       if List.mem p [ "start"; "end"; "jump-start"; "jump-end"; "jump-both" ] && n >= 1.
+          || (p = "jump-none" && n >= 2.) then Some (steps (int_of_float n) p) else None
+     | _ -> None)
+  | _ -> None
+
+(* a colour's channels, its alpha 0 to 255 (0xAARRGGBB, an alpha byte of
+   0 an opaque colour's, 0 transparent) *)
+let rgba_of c =
+  let a = if c = 0 then 0 else (let a = c lsr 24 in if a = 0 then 255 else a) in
+  (float ((c lsr 16) land 255), float ((c lsr 8) land 255), float (c land 255), float a)
+
+let color_cv (r, g, b, a) =
+  let n x = Tok (Number (Float.round x, true)) in
+  if a >= 254.5 then Func ("rgb", [ n r; Tok Comma; n g; Tok Comma; n b ])
+  else Func ("rgba", [ n r; Tok Comma; n g; Tok Comma; n b; Tok Comma; Tok (Number (a /. 255., false)) ])
+
+(* two values of a property, [t] of the way from [a] to [b] (CSS Values
+   4's interpolation, token by token: numbers, lengths of one unit (a 0
+   any), percentages, colours, functions of one name; None: not
+   interpolable, a discrete step) *)
+let rec interpolate (a : cv list) (b : cv list) t : cv list option =
+  let lerp x y = x +. (y -. x) *. t in
+  let solid l = List.filter (fun c -> c <> Tok Whitespace) l in
+  let as_color l = match solid l with
+    | [ Tok (Hash _) ] | [ Func (("rgb" | "rgba" | "hsl" | "hsla"), _) ] | [ Tok (Ident _) ] -> color ~current:0 l
+    | _ -> None in
+  let mix ca cb =
+    let r1, g1, b1, a1 = rgba_of ca and r2, g2, b2, a2 = rgba_of cb in
+    (* (premultiplied by their alpha) *)
+    let a = lerp a1 a2 in
+    let ch x1 x2 = if a <= 0. then 0. else (lerp (x1 *. a1) (x2 *. a2)) /. a in
+    color_cv (ch r1 r2, ch g1 g2, ch b1 b2, a) in
+  match as_color a, as_color b with
+  | Some ca, Some cb -> Some [ mix ca cb ]
+  | _ ->
+    let sa = solid a and sb = solid b in
+    if List.length sa <> List.length sb then None
+    else
+      let one x y = match x, y with
+        | _ when x = y -> Some x
+        | Tok (Number (p, _)), Tok (Number (q, _)) -> Some (Tok (Number (lerp p q, false)))
+        | Tok (Dimension (p, u)), Tok (Dimension (q, u')) when u = u' -> Some (Tok (Dimension (lerp p q, u)))
+        | Tok (Number (0., _)), Tok (Dimension (q, u)) -> Some (Tok (Dimension (lerp 0. q, u)))
+        | Tok (Dimension (p, u)), Tok (Number (0., _)) -> Some (Tok (Dimension (lerp p 0., u)))
+        | Tok (Percentage p), Tok (Percentage q) -> Some (Tok (Percentage (lerp p q)))
+        | Func (f, xa), Func (g, ya) when f = g -> Option.map (fun r -> Func (f, r)) (interpolate xa ya t)
+        | _ -> (match as_color [ x ], as_color [ y ] with Some ca, Some cb -> Some (mix ca cb) | _ -> None) in
+      let rec go = function
+        | [], [] -> Some []
+        | x :: xs, y :: ys -> (match one x y with Some z -> Option.map (fun r -> z :: r) (go (xs, ys)) | None -> None)
+        | _ -> None in
+      (* (the result in [a]'s shape: its white space kept between tokens) *)
+      Option.map (fun r ->
+          let r = ref r in
+          List.map (fun c -> if c = Tok Whitespace then c else match !r with z :: rest -> r := rest; z | [] -> c) a)
+        (go (sa, sb))
+
 let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   let len f = match length ctx v with Some l -> f l | None -> () in
   match name with
@@ -1185,6 +1344,107 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | Some (Len (p, _)) :: _ -> s.border_spacing <- p | _ -> ())
   | "list-style" ->
     List.iter (fun i -> if not (List.mem i [ "inside"; "outside" ]) then s.list_style <- i) (idents v)
+  (* CSS Animations 3's properties (and their -webkit- names) *)
+  | "animation-name" | "-webkit-animation-name" ->
+    s.a_names <- List.filter_map (fun part -> match List.filter (fun c -> c <> Tok Whitespace) part with
+        | [ Tok (Ident n) ] when String.lowercase_ascii n = "none" -> Some ""
+        | [ Tok (Ident n) ] | [ Tok (String n) ] -> Some n
+        | _ -> None) (split_commas v);
+    if List.for_all (( = ) "") s.a_names then s.a_names <- []
+  | "animation-duration" | "-webkit-animation-duration" ->
+    Option.iter (fun l -> s.a_durs <- l) (anim_list anim_time v)
+  | "animation-delay" | "-webkit-animation-delay" ->
+    Option.iter (fun l -> s.a_delays <- l) (anim_list anim_time v)
+  | "animation-iteration-count" | "-webkit-animation-iteration-count" ->
+    Option.iter (fun l -> s.a_iters <- l) (anim_list anim_iter v)
+  | "animation-direction" | "-webkit-animation-direction" ->
+    Option.iter (fun l -> s.a_dirs <- l) (anim_list (anim_kw [ "normal"; "reverse"; "alternate"; "alternate-reverse" ]) v)
+  | "animation-fill-mode" | "-webkit-animation-fill-mode" ->
+    Option.iter (fun l -> s.a_fills <- l) (anim_list (anim_kw [ "none"; "forwards"; "backwards"; "both" ]) v)
+  | "animation-play-state" | "-webkit-animation-play-state" ->
+    Option.iter (fun l -> s.a_paused <- List.map (( = ) "paused") l) (anim_list (anim_kw [ "running"; "paused" ]) v)
+  | "animation-timing-function" | "-webkit-animation-timing-function" ->
+    Option.iter (fun l -> s.a_timings <- l) (anim_list (fun c -> if timing_of c <> None then Some c else None) v)
+  (* CSS Transitions 1's properties *)
+  | "transition-property" | "-webkit-transition-property" ->
+    (match List.map (fun p -> List.filter (fun c -> c <> Tok Whitespace) p) (split_commas v) with
+     | [ [ Tok (Ident k) ] ] when String.lowercase_ascii k = "none" -> s.t_props <- []
+     | parts ->
+       let names = List.filter_map (function [ Tok (Ident k) ] -> Some (String.lowercase_ascii k) | _ -> None) parts in
+       if List.length names = List.length parts then s.t_props <- names)
+  | "transition-duration" | "-webkit-transition-duration" ->
+    Option.iter (fun l -> s.t_durs <- l) (anim_list anim_time v)
+  | "transition-delay" | "-webkit-transition-delay" ->
+    Option.iter (fun l -> s.t_delays <- l) (anim_list anim_time v)
+  | "transition-timing-function" | "-webkit-transition-timing-function" ->
+    Option.iter (fun l -> s.t_timings <- l) (anim_list (fun c -> if timing_of c <> None then Some c else None) v)
+  | "transition" | "-webkit-transition" ->
+    (* each: a property (or all, none), a duration, a timing, a delay *)
+    let one toks =
+      let prop = ref None and dur = ref None and delay = ref None and timing = ref None and ok = ref true in
+      List.iter (fun c ->
+          match anim_time [ c ], c with
+          | Some t, _ when !dur = None -> dur := Some t
+          | Some t, _ when !delay = None -> delay := Some t
+          | None, _ when timing_of [ c ] <> None && !timing = None -> timing := Some [ c ]
+          | None, Tok (Ident k) when !prop = None -> prop := Some (String.lowercase_ascii k)
+          | _ -> ok := false) toks;
+      if !ok then Some (Option.value !prop ~default:"all", Option.value !dur ~default:0., Option.value !delay ~default:0.,
+                        Option.value !timing ~default:[ Tok (Ident "ease") ]) else None in
+    let all = List.map (fun p -> one (List.filter (fun c -> c <> Tok Whitespace) p)) (split_commas v) in
+    if all <> [] && List.for_all Option.is_some all then begin
+      let all = List.filter_map Fun.id all in
+      let props = List.map (fun (p, _, _, _) -> p) all in
+      s.t_props <- (if props = [ "none" ] then [] else props);
+      s.t_durs <- List.map (fun (_, d, _, _) -> d) all;
+      s.t_delays <- List.map (fun (_, _, d, _) -> d) all;
+      s.t_timings <- List.map (fun (_, _, _, t) -> t) all
+    end
+  | "animation" | "-webkit-animation" ->
+    (* the shorthand: each animation's parts in any order, its first time
+       the duration, its second the delay; what is left, the name *)
+    let parts = List.map (fun part -> List.filter (fun c -> c <> Tok Whitespace) part) (split_commas v) in
+    let one toks =
+      let dur = ref None and delay = ref None and iter = ref None and dir = ref None and fill = ref None
+      and timing = ref None and paused = ref None and name = ref None and ok = ref true in
+      List.iter (fun c ->
+          match anim_time [ c ], c with
+          | Some t, _ when !dur = None -> dur := Some t
+          | Some t, _ when !delay = None -> delay := Some t
+          | Some _, _ -> ok := false
+          | None, Tok (Ident k) ->
+            let k' = String.lowercase_ascii k in
+            if timing_of [ c ] <> None && !timing = None then timing := Some [ c ]
+            else if List.mem k' [ "normal"; "reverse"; "alternate"; "alternate-reverse" ] && !dir = None then dir := Some k'
+            else if List.mem k' [ "forwards"; "backwards"; "both" ] && !fill = None then fill := Some k'
+            else if List.mem k' [ "running"; "paused" ] && !paused = None then paused := Some (k' = "paused")
+            else if k' = "infinite" && !iter = None then iter := Some infinity
+            else if k' = "none" && !name = None then name := Some ""
+            else if !name = None then name := Some k
+            else if !fill = None && k' = "none" then fill := Some "none"
+            else ok := false
+          | None, Tok (String k) when !name = None -> name := Some k
+          | None, Tok (Number (n, _)) when !iter = None && n >= 0. -> iter := Some n
+          | None, Func ((("cubic-bezier" | "steps") as _f), _) when !timing = None -> timing := Some [ c ]
+          | _ -> ok := false) toks;
+      if not !ok then None
+      else Some (Option.value !name ~default:"", Option.value !dur ~default:0., Option.value !delay ~default:0.,
+                 Option.value !iter ~default:1., Option.value !dir ~default:"normal",
+                 Option.value !fill ~default:"none", Option.value !timing ~default:[ Tok (Ident "ease") ],
+                 Option.value !paused ~default:false) in
+    let all = List.map one parts in
+    if List.for_all Option.is_some all then begin
+      let all = List.filter_map Fun.id all in
+      s.a_names <- List.map (fun (n, _, _, _, _, _, _, _) -> n) all;
+      if List.for_all (( = ) "") s.a_names then s.a_names <- [];
+      s.a_durs <- List.map (fun (_, d, _, _, _, _, _, _) -> d) all;
+      s.a_delays <- List.map (fun (_, _, d, _, _, _, _, _) -> d) all;
+      s.a_iters <- List.map (fun (_, _, _, i, _, _, _, _) -> i) all;
+      s.a_dirs <- List.map (fun (_, _, _, _, d, _, _, _) -> d) all;
+      s.a_fills <- List.map (fun (_, _, _, _, _, f, _, _) -> f) all;
+      s.a_timings <- List.map (fun (_, _, _, _, _, _, t, _) -> t) all;
+      s.a_paused <- List.map (fun (_, _, _, _, _, _, _, p) -> p) all
+    end
   | _ -> ()
 
 and apply_pair s is_margin (a_side, b_side) a b =
@@ -1209,7 +1469,10 @@ let applied = [
   "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
   "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
-  "min-height"; "min-inline-size"; "min-width"; "opacity"; "aspect-ratio"; "order"; "overflow"; "overflow-x"; "overflow-y";
+  "min-height"; "min-inline-size"; "min-width"; "opacity"; "aspect-ratio";
+  "animation"; "animation-name"; "animation-duration"; "animation-delay"; "animation-iteration-count";
+  "animation-direction"; "animation-fill-mode"; "animation-play-state"; "animation-timing-function";
+  "transition"; "transition-property"; "transition-duration"; "transition-delay"; "transition-timing-function"; "order"; "overflow"; "overflow-x"; "overflow-y";
   "padding"; "padding-block"; "padding-block-end"; "padding-block-start"; "padding-bottom"; "padding-inline";
   "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content"; "place-self"; "justify-items"; "justify-self"; "grid"; "grid-template"; "grid-template-columns"; "grid-template-rows"; "grid-template-areas"; "grid-auto-flow"; "grid-auto-rows"; "grid-auto-columns"; "grid-area"; "grid-row"; "grid-column"; "grid-row-start"; "grid-row-end"; "grid-column-start"; "grid-column-end"; "grid-gap"; "grid-row-gap"; "grid-column-gap";
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
@@ -1354,7 +1617,12 @@ type rule = {
 type font_face = { ff_family : string; ff_src : (string * string option) list; ff_wmin : int; ff_wmax : int;
                    ff_italic : bool }
 
-type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list }
+(* an @keyframes rule: its keyframes, each its offsets (0 to 1) and its
+   declarations *)
+type keyframes = (float list * decl list) list
+
+type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
+               keyframes : (string * keyframes) list }
 
 let counter = ref 0
 
@@ -1433,7 +1701,7 @@ and font_face ?base (decls : decl list) =
   | _ -> None
 
 let flatten ~origin ?base ?(media = []) rules_in =
-  let out = ref [] and imports = ref [] and faces = ref [] in
+  let out = ref [] and imports = ref [] and faces = ref [] and keyframes = ref [] in
   let rec go media = function
     | [] -> ()
     | Css.Style { prelude; decls } :: rest ->
@@ -1458,6 +1726,27 @@ let flatten ~origin ?base ?(media = []) rules_in =
       go media rest
     | Css.At { name = ("layer" | "scope" | "document" | "-moz-document"); block = Some b; _ } :: rest ->
       go media (Css.block_rules b); go media rest
+    | Css.At { name = ("keyframes" | "-webkit-keyframes"); prelude; block = Some b } :: rest ->
+      (* (CSS Animations 3: its name an identifier or a string; a keyframe
+         selector from, to, or percentages, a comma's list; !important
+         declarations within one ignored) *)
+      let name = match List.filter (fun c -> c <> Tok Whitespace) prelude with
+        | [ Tok (Ident n) ] | [ Tok (String n) ] -> Some n | _ -> None in
+      Option.iter (fun name ->
+          let frames = List.filter_map (function
+              | Css.Style { prelude; decls } ->
+                let offs = List.filter_map (fun part ->
+                    match List.filter (fun c -> c <> Tok Whitespace) part with
+                    | [ Tok (Ident k) ] when String.lowercase_ascii k = "from" -> Some 0.
+                    | [ Tok (Ident k) ] when String.lowercase_ascii k = "to" -> Some 1.
+                    | [ Tok (Percentage p) ] when p >= 0. && p <= 100. -> Some (p /. 100.)
+                    | _ -> None) (split_commas prelude) in
+                let decls = List.filter (fun (d : decl) -> not d.important) decls in
+                let decls = match base with Some b -> resolve_urls b decls | None -> decls in
+                if offs = [] then None else Some (offs, decls)
+              | _ -> None) (Css.block_rules b) in
+          keyframes := (name, frames) :: !keyframes) name;
+      go media rest
     | Css.At { name = "font-face"; block = Some b; _ } :: rest ->
       Option.iter (fun f -> faces := f :: !faces) (font_face ?base (Css.declarations b));
       go media rest
@@ -1469,7 +1758,7 @@ let flatten ~origin ?base ?(media = []) rules_in =
       go media rest
     | _ :: rest -> go media rest in
   go media rules_in;
-  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces }
+  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
 
 let parse_sheet ?(origin = Author) ?base ?media text =
   let media = match media with
@@ -1765,6 +2054,36 @@ let indexes ~width ~height sheets =
 (* [prev]: the styles of the last cascade, with the same sheets and
    viewport, and the elements whose subtrees changed since (theirs computed
    again; the others' kept) *)
+(* ---- CSS Animations: the running ones ---- *)
+
+(* the time animations run by (seconds; the window sets the clock) *)
+let clock : (unit -> float) ref = ref (fun () -> 0.)
+let anim_lock = Mutex.create ()
+(* each element's animations: name, index, start time, paused at *)
+let anim_starts : (int, (string * int * float * float option) list) Hashtbl.t = Hashtbl.create 16
+(* each animation's last phase (-1 before, its iteration, max_int after) *)
+let anim_phases : (int * string * int, int) Hashtbl.t = Hashtbl.create 16
+(* the elements whose animations run now, by document: restyled each frame *)
+let animating : (int, (int, Dom.node) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+(* events to fire: the element, animationstart / iteration / end, the
+   animation's name, its elapsed time *)
+let anim_events : (Dom.node * string * string * float) Queue.t = Queue.create ()
+
+(* CSS Transitions: each element's cascaded values last seen (of the
+   properties it transitions), and its running transitions: property,
+   from, to, start, duration, timing *)
+let trans_seen : (int, (string * cv list) list) Hashtbl.t = Hashtbl.create 16
+let trans_running : (int, (string * cv list * cv list * float * float * (float -> float)) list) Hashtbl.t = Hashtbl.create 16
+
+let running_animations (doc : Dom.node) =
+  Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t -> Hashtbl.fold (fun _ n acc -> n :: acc) t []
+      | None -> [])
+
+let take_anim_events () =
+  Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
+
 let compute ?prev ~width ~height sheets (doc : Dom.node) =
   (let faces = List.concat_map (fun (s : sheet) -> s.faces) sheets in
    Mutex.protect faces_lock (fun () ->
@@ -1858,12 +2177,19 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let dirty_depth = ref 0 and marks = ref [] and kept_n = ref 0 and computed_n = ref 0 in
   let root_style = initial () in
   root_style.scope <- doc.id;
+  (* the sheets' @keyframes, by name (a later one wins) *)
+  let keyframes = Hashtbl.create 8 in
+  List.iter (fun (sh : sheet) -> List.iter (fun (n, k) -> Hashtbl.replace keyframes n k) sh.keyframes) sheets;
+  let running = Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t -> t
+      | None -> let t = Hashtbl.create 8 in Hashtbl.replace animating doc.id t; t) in
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   let stack = ref [ root_style ] in
   let filter : filter = Hashtbl.create 256 in
   (* a style from its parent's and the declarations that apply *)
-  let cascade ~is_root parent decls =
+  let rec cascade ?node ~is_root parent decls =
       let s = inherit_from parent in
       let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
                    parent_fs = parent.font_size } in
@@ -1930,9 +2256,184 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
             match keyword d.value with
             | Some k -> reset d k
             | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+      (* its animations' values, over its declarations (not !important ones) *)
+      (match node with
+       | Some n -> animate n s parent ctx decls; transition n s parent ctx decls
+       | None -> ());
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
-      s in
+      s
+  (* CSS Animations 3: an element's animations at the clock's time *)
+  and animate (n : Dom.node) s parent ctx decls =
+    if s.a_names = [] then
+      Mutex.protect anim_lock (fun () ->
+          if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
+          Hashtbl.remove running n.id)
+    else begin
+      let now = !clock () in
+      let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+      let prev = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[]) in
+      (* (a name kept at its index keeps its start; a paused one its time) *)
+      let starts = List.mapi (fun i name ->
+          let paused = nth s.a_paused i false in
+          match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
+          | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
+          | Some (_, _, start, None) when paused -> (name, i, start, Some now)
+          | Some (_, _, start, at) -> (name, i, start, at)
+          | None -> (name, i, now, if paused then Some now else None)) s.a_names in
+      Mutex.protect anim_lock (fun () -> Hashtbl.replace anim_starts n.id starts);
+      let any_running = ref false in
+      List.iter (fun (name, i, start, paused_at) ->
+          match Hashtbl.find_opt keyframes name with
+          | None -> ()
+          | Some frames ->
+            let dur = Float.max 0. (nth s.a_durs i 0.) and delay = nth s.a_delays i 0.
+            and iters = Float.max 0. (nth s.a_iters i 1.) and dir = nth s.a_dirs i "normal"
+            and fill = nth s.a_fills i "none"
+            and timing = Option.value (timing_of (nth s.a_timings i [ Tok (Ident "ease") ])) ~default:Fun.id in
+            let t_now = match paused_at with Some at -> at | None -> now in
+            let elapsed = t_now -. start -. delay in
+            let active = dur *. iters in
+            (* the phase, the iteration, the progress within it *)
+            let phase, idx, local =
+              if elapsed < 0. then (-1, 0., 0.)
+              else if iters = infinity && dur > 0. || elapsed < active then
+                let idx = Float.floor (elapsed /. dur) in (int_of_float idx, idx, (elapsed -. idx *. dur) /. dur)
+              else if iters = 0. then (max_int, 0., 0.)
+              else
+                let f = Float.rem iters 1. in
+                if f = 0. then (max_int, iters -. 1., 1.) else (max_int, Float.floor iters, f) in
+            let reverse = match dir with
+              | "reverse" -> true
+              | "alternate" -> Float.rem idx 2. = 1.
+              | "alternate-reverse" -> Float.rem idx 2. = 0.
+              | _ -> false in
+            let p = if reverse then 1. -. local else local in
+            (* its events: the phase it was in last *)
+            let key = (n.id, name, i) in
+            Mutex.protect anim_lock (fun () ->
+                let was = Option.value (Hashtbl.find_opt anim_phases key) ~default:(-1) in
+                if was <> phase then begin
+                  Hashtbl.replace anim_phases key phase;
+                  let ev typ t = Queue.push (n, typ, name, t) anim_events in
+                  if was = -1 && phase >= 0 then ev "animationstart" (Float.max 0. (-. delay));
+                  if phase >= 0 && phase <> max_int && was >= 0 && phase > was then
+                    ev "animationiteration" (float phase *. dur);
+                  if phase = max_int then ev "animationend" active
+                end);
+            let applies = match phase with
+              | -1 -> fill = "backwards" || fill = "both"
+              | x when x = max_int -> fill = "forwards" || fill = "both"
+              | _ -> any_running := true; true in
+            if applies then apply_frames n s parent ctx decls frames p timing) starts;
+      Mutex.protect anim_lock (fun () ->
+          if !any_running then Hashtbl.replace running n.id n else Hashtbl.remove running n.id)
+    end
+  (* CSS Transitions 1: a transitioned property whose cascaded value
+     changed since the last style starts a transition, from where it was
+     (a running one's current value) to the new value; running ones give
+     their value at the clock's time; transitionend queued when done *)
+  and transition (n : Dom.node) s parent ctx decls =
+    let now = !clock () in
+    let seen = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_seen n.id) ~default:[]) in
+    let running0 = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_running n.id) ~default:[]) in
+    let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+    let declared prop = List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls in
+    (* each transitioned property: its duration, delay, timing (the last
+       in transition-property naming it, all counting for any) *)
+    let spec_for prop =
+      let found = ref None in
+      List.iteri (fun i p -> if p = prop || p = "all" then found := Some i) s.t_props;
+      Option.bind !found (fun i ->
+          let dur = nth s.t_durs i 0. and delay = nth s.t_delays i 0. in
+          if dur +. Float.max 0. delay <= 0. then None
+          else Some (dur, delay, Option.value (timing_of (nth s.t_timings i [ Tok (Ident "ease") ])) ~default:Fun.id)) in
+    let anim_like p = String.length p > 9 && (String.sub p 0 9 = "animation" || String.sub p 0 10 = "transition") in
+    let props = List.sort_uniq compare
+        (List.filter_map (fun (d : decl) -> if anim_like d.name || String.length d.name > 2 && String.sub d.name 0 2 = "--" then None else Some d.name) decls
+         @ List.map fst seen) in
+    let value_at (_, from, to_, start, dur, timing) =
+      let p = if dur <= 0. then 1. else Float.max 0. (Float.min 1. ((now -. start) /. dur)) in
+      let e = timing p in
+      match interpolate from to_ e with Some v -> v | None -> if e < 0.5 then from else to_ in
+    let seen' = ref [] and running' = ref [] in
+    List.iter (fun prop ->
+        match spec_for prop, declared prop with
+        | None, v ->
+          (* (not transitioned: remembered only while it is) *)
+          ignore v
+        | Some (dur, delay, timing), Some v ->
+          seen' := (prop, v) :: !seen';
+          let current = List.find_opt (fun (p, _, _, _, _, _) -> p = prop) running0 in
+          (match List.assoc_opt prop seen with
+           | Some old when old <> v ->
+             (* a change: from where it shows now *)
+             let from = match current with Some r -> value_at r | None -> old in
+             running' := (prop, from, v, now +. delay, dur, timing) :: !running'
+           | _ -> Option.iter (fun r -> running' := r :: !running') current)
+        | Some _, None -> ()) props;
+    (* the running ones: their values now; those done, told *)
+    let still = List.filter (fun ((prop, _, to_, start, dur, _) as r) ->
+        if now >= start +. dur then begin
+          Mutex.protect anim_lock (fun () -> Queue.push (n, "transitionend", prop, dur) anim_events);
+          ignore to_; false
+        end else begin
+          (* (in its delay: the old value) *)
+          let v = if now < start then (let (_, f, _, _, _, _) = r in f) else value_at r in
+          let v = if has_var v then substitute s.custom 0 v else Some v in
+          Option.iter (fun v -> apply ctx s parent prop v) v;
+          true
+        end) !running' in
+    Mutex.protect anim_lock (fun () ->
+        if !seen' = [] then Hashtbl.remove trans_seen n.id else Hashtbl.replace trans_seen n.id !seen';
+        if still = [] then Hashtbl.remove trans_running n.id else Hashtbl.replace trans_running n.id still;
+        if still <> [] then Hashtbl.replace running n.id n
+        else if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id)
+  (* the keyframes' values at progress [p]: each property between the
+     keyframes around it (the element's own value where 0% or 100% has
+     none), eased by the earlier keyframe's timing function, else the
+     animation's *)
+  and apply_frames (_ : Dom.node) s parent ctx decls frames p timing =
+    let anim_prop name = String.length name > 9 && String.sub name 0 9 = "animation" in
+    let props = List.sort_uniq compare
+        (List.concat_map (fun (_, ds) -> List.filter_map (fun (d : decl) ->
+             if anim_prop d.name then None else Some d.name) ds) frames) in
+    List.iter (fun prop ->
+        (* (an !important declaration wins over animations) *)
+        if not (List.exists (fun (d : decl) -> d.name = prop && d.important) decls) then begin
+          let own = List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls in
+          let points = List.concat_map (fun (offs, ds) ->
+              match List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None ds with
+              | Some v ->
+                let tf = List.fold_left (fun acc (d : decl) ->
+                    if d.name = "animation-timing-function" then timing_of d.value else acc) None ds in
+                List.map (fun o -> (o, v, tf)) offs
+              | None -> []) frames in
+          let points = List.stable_sort (fun (a, _, _) (b, _, _) -> compare a b) points in
+          let points = match own with
+            | Some v ->
+              (if List.exists (fun (o, _, _) -> o = 0.) points then [] else [ (0., v, None) ]) @ points
+              @ (if List.exists (fun (o, _, _) -> o = 1.) points then [] else [ (1., v, None) ])
+            | None -> points in
+          let value = match points with
+            | [] -> None
+            | [ (_, v, _) ] -> Some v
+            | (o0, v0, _) :: _ when p <= o0 -> Some v0
+            | _ ->
+              let rec seg = function
+                | (oa, va, tfa) :: ((ob, vb, _) :: _ as rest) ->
+                  if p <= ob || rest = [] then
+                    let t = if ob = oa then 1. else (p -. oa) /. (ob -. oa) in
+                    let e = (match tfa with Some f -> f | None -> timing) t in
+                    Some (match interpolate va vb e with Some v -> v | None -> if e < 0.5 then va else vb)
+                  else seg rest
+                | [ (_, v, _) ] -> Some v
+                | [] -> None in
+              seg points in
+          Option.iter (fun v ->
+              let v = if has_var v then substitute s.custom 0 v else Some v in
+              Option.iter (fun v -> apply ctx s parent prop v) v) value
+        end) props in
   (* shadow trees (CSS Scoping): an element in one is matched against its
      tree's own sheets (its <style>s, and the browser's), not the document's *)
   let scoped = Nodes.any_shadow () in
@@ -2055,7 +2556,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       let parent = List.hd !stack in
       let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-      let s = cascade ~is_root parent decls in
+      let s = cascade ~node:n ~is_root parent decls in
       Hashtbl.replace table n.id s;
       (* its ::before and ::after *)
       if has_pseudo && s.display <> None_ then

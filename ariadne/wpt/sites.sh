@@ -7,7 +7,8 @@
 # Environment: ARIADNE_BYTE (another build's ariadne.byte), WAIT (s a page
 # is given: 55), EXPORTS (more variables for Ariadne: ARIADNE_LAYOUT_CHECK=1,
 # ARIADNE_DUMP=/disk/d.txt:40), KEEP_DISK (the disk kept: OUT/disk.img),
-# AFTER (drive.py's actions after each screenshot, and another one)
+# AFTER (drive.py's actions after each screenshot, and another one), COPY
+# ("LOCAL:NAME ...": files on the disk, file:///disk/NAME)
 set -e
 HERE=$(dirname "$(realpath "$0")")
 TREE=$(realpath "$HERE/../../build/x86_64/tree")
@@ -16,6 +17,8 @@ WAIT=${WAIT:-55}
 cp "$TREE/system/disk.img" "$OUT/disk.img"
 mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
 mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin/ariadne.byte
+# COPY: "LOCAL:NAME ..." files put on the disk (file:///disk/NAME)
+for c in ${COPY:-}; do mcopy -o -i "$OUT/disk.img" "${c%%:*}" "::/${c#*:}"; done
 trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit >/dev/null 2>&1 || true; [ -n "${KEEP_DISK:-}" ] || rm -f "$OUT/disk.img"' EXIT
 (cd "$TREE" && KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm") >/dev/null
 d() { python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "$@" >/dev/null; }

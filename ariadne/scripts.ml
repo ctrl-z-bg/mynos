@@ -443,7 +443,21 @@ let geometry_of s : Dom_api.geometry =
         else d
       | "position" -> position_name st.position
       | "visibility" -> if st.visible then "visible" else "hidden"
-      | "opacity" -> if st.transparent then "0" else "1"
+      | "opacity" -> if st.transparent && st.own_opacity <= 0.01 then "0" else Printf.sprintf "%g" st.own_opacity
+      (* CSS Animations 3, CSS Transitions 1: their lists as specified *)
+      | "animation-name" -> if st.a_names = [] then "none" else String.concat ", " st.a_names
+      | "animation-duration" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.a_durs)
+      | "animation-delay" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.a_delays)
+      | "animation-iteration-count" ->
+        String.concat ", " (List.map (fun i -> if i = infinity then "infinite" else Printf.sprintf "%g" i) st.a_iters)
+      | "animation-direction" -> String.concat ", " st.a_dirs
+      | "animation-fill-mode" -> String.concat ", " st.a_fills
+      | "animation-play-state" -> String.concat ", " (List.map (fun p -> if p then "paused" else "running") st.a_paused)
+      | "animation-timing-function" -> String.concat ", " (List.map Css.to_string st.a_timings)
+      | "transition-property" -> if st.t_props = [] then "none" else String.concat ", " st.t_props
+      | "transition-duration" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.t_durs)
+      | "transition-delay" -> String.concat ", " (List.map (Printf.sprintf "%gs") st.t_delays)
+      | "transition-timing-function" -> String.concat ", " (List.map Css.to_string st.t_timings)
       | "color" -> css_color (0xFF000000 lor st.color)
       | "background-color" -> css_color st.background
       | "font-size" -> px st.font_size
@@ -677,6 +691,13 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
   (* a handler may have set a timer *)
   refresh_pending s;
   allowed
+
+(* a CSS animation's event (CSS Animations 3: animationstart, iteration,
+   end) on its element *)
+let animation_event s (n : Dom.node) typ name elapsed =
+  let h = Dom_api.handle s.dom n in
+  ignore (eval s ~name:typ (Printf.sprintf "__animationEvent(%S, %S, %S, %g)" h typ name elapsed));
+  refresh_pending s
 
 (* the timers due within [ms] *)
 let tick s ms =

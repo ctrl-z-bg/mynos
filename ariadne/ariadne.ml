@@ -71,6 +71,8 @@ type loaded = {
   mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
+  anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
+  mutable anim_last : float;                      (* when they were last *)
   el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
   scrolled : (int, unit) Hashtbl.t;               (* ... changed since the last layout *)
   mutable scroll_gen : int;                       (* one more at each change of them *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
@@ -342,7 +344,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -454,6 +456,29 @@ let view_height l height =
    parts restyled, the rest kept), without a layout: what a script's
    offsetParent or getComputedStyle needs; what changed kept for the
    next layout *)
+(* CSS animations running on a page: their elements restyled (and the
+   page laid out again) some 20 times a second *)
+let anim_tick l ~top ~view_h =
+  match Style.running_animations l.doc with
+  | [] -> ()
+  | ns when now () -. l.anim_last >= 0.05 ->
+    l.anim_last <- now ();
+    (* (those within a screen of the view, as browsers do: the others when
+       it comes near; one not laid out yet, too) *)
+    let idx = match l.last with
+      | None -> None
+      | Some p ->
+        (match l.lazy_index with
+         | Some (q, idx) when q == p -> Some idx
+         | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
+    let shown (n : Dom.node) = match Option.bind idx (fun i -> Layout.element_box i n) with
+      | Some r -> r.ry + r.rh >= top - view_h && r.ry <= top + 2 * view_h
+      | None -> true in
+    let ns = List.filter shown ns in
+    List.iter (fun (n : Dom.node) -> Hashtbl.replace l.anim_dirt n.id n) ns;
+    if ns <> [] then (l.restyle <- true; l.laid <- None)
+  | _ -> ()
+
 let restyle_at l ~width ~height =
   view_height l height;
   let changed = ref None and unchanged = ref false in
@@ -467,6 +492,19 @@ let restyle_at l ~width ~height =
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
         let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
+        (* (the elements whose animations run: restyled, as the scripts'
+           changes are; a page without scripts, they alone) *)
+        let dirt =
+          if Hashtbl.length l.anim_dirt = 0 then dirt
+          else begin
+            let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.anim_dirt in
+            let d = match dirt with
+              | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
+              | None when l.session = None ->
+                let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
+              | None -> None in
+            Hashtbl.reset l.anim_dirt; d
+          end in
         (* (the scripts' changes, even when the styles were dropped for
            another reason, a sheet arrived) *)
         (* (the parser's insertions: the layout sees them, each node's
@@ -1216,6 +1254,8 @@ let attach l ~width ~height =
    | None -> ())
 
 let () = image_state_ref := image_state
+(* CSS animations run by the time of day *)
+let () = Style.clock := Unix.gettimeofday
 
 (* a scroll container's offsets set (a script's, the wheel's): clamped to
    its scrollable overflow as last laid out; a new layout then (true: they
@@ -1373,7 +1413,8 @@ let full_mask w h =
   match List.assoc_opt (w, h) !full_masks with
   | Some m -> m
   | None ->
-    let m = { Gfx.mask_width = w; mask_height = h; grey = String.make (w * h) '\255' } in
+    (* (all ink: Gfx's masks have 0 the ink, 255 the paper) *)
+    let m = { Gfx.mask_width = w; mask_height = h; grey = String.make (w * h) '\000' } in
     full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
     m
 
@@ -1736,6 +1777,7 @@ let window first =
       fetch_width := !page_width;
       fetch_height := box_h;
       fetch_fonts ();
+      anim_tick st.shown ~top:!offset ~view_h:box_h;
       refresh st.shown ~locked;
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
@@ -2299,6 +2341,10 @@ let window first =
        | Some s when locked ->
          s.Scripts.view <- (!page_width, box_h);
          Scripts.scrolled_to s (st.hscroll, !offset);
+         (* the CSS animations' events met by the restyles since *)
+         List.iter (fun ((n : Dom.node), typ, name, t) ->
+             let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+             if root n == st.shown.doc then Scripts.animation_event s n typ name t) (Style.take_anim_events ());
          (match s.want_scroll with
           | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
           | None -> ())
