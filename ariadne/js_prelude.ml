@@ -7227,7 +7227,16 @@ let source = {js|
   // properties win), refreshed when the tree changed: before the page's
   // scripts, timers, events
   const windowProps = Object.create(EventTarget.prototype);
-  Object.setPrototypeOf(g, windowProps);
+  // (WebIDL: the window's prototype Window.prototype, then the named
+  // properties' object, then EventTarget's; Window not constructible)
+  const Window = function Window() { throw new TypeError("Illegal constructor"); };
+  Window.prototype = Object.create(windowProps, {
+    constructor: { value: Window, writable: true, configurable: true },
+    [Symbol.toStringTag]: { value: "Window", configurable: true } });
+  Object.setPrototypeOf(Window, EventTarget);
+  Object.defineProperty(Window, "prototype", { writable: false, enumerable: false, configurable: false });
+  Object.setPrototypeOf(g, Window.prototype);
+  g.Window = Window;
   let namesAt = -1;
   const namedNow = new Set();
   g.__refreshNames = function () {

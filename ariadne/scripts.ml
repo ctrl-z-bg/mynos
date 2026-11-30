@@ -559,7 +559,9 @@ let eval s ~name code =
       (String.split_on_char '\n' r.Js.console);
     if not r.ok then begin
       Buffer.add_string s.out ("error: " ^ r.value ^ "\n");
-      s.log (Printf.sprintf "script %s: %s" name (List.hd (String.split_on_char '\n' r.value)))
+      (* (its message and its stack's first frames: where it failed) *)
+      s.log (Printf.sprintf "script %s: %s" name
+               (String.concat " | " (List.filteri (fun i l -> i < 4 && l <> "") (String.split_on_char '\n' r.value))))
     end;
     Some r
   | exception e -> s.log ("script " ^ name ^ ": " ^ Printexc.to_string e); None

@@ -44,6 +44,7 @@ type p = {
   mutable saved : int option list;
   mutable script_created : bool;           (* document.open's *)
   mutable aborted : bool;                  (* document.open aborted it (its scripts not run) *)
+  mutable scripting : bool;                (* the scripting flag: noscript raw text *)
 }
 
 (* ---- the stack of open elements ---- *)
@@ -726,6 +727,7 @@ and in_head p tok =
     ignore (insert_html p name attrs); pop p
   | Start_tag { name = "title"; attrs; _ } -> generic_text p "title" attrs Rcdata
   | Start_tag { name = ("noframes" | "style") as name; attrs; _ } -> generic_text p name attrs Rawtext
+  | Start_tag { name = "noscript"; attrs; _ } when p.scripting -> generic_text p "noscript" attrs Rawtext
   | Start_tag { name = "noscript"; attrs; _ } ->
     ignore (insert_html p "noscript" attrs); p.mode <- In_head_noscript
   | Start_tag { name = "script"; attrs; _ } -> generic_text p "script" attrs Script_data
@@ -1010,6 +1012,7 @@ and in_body p tok =
     p.frameset_ok <- false;
     generic_text p "iframe" attrs Rawtext
   | Start_tag { name = "noembed"; attrs; _ } -> generic_text p "noembed" attrs Rawtext
+  | Start_tag { name = "noscript"; attrs; _ } when p.scripting -> generic_text p "noscript" attrs Rawtext
   | Start_tag { name = "select"; attrs; _ } ->
     if in_select_fragment p then ()
     else if in_scope p [ "select" ] then pop_until p [ "select" ]
@@ -1347,7 +1350,7 @@ let make ?(doc = Dom.document ()) tok =
     counts = Hashtbl.create 64; fmt = Dynarray.create (); templates = []; head = None; form = None;
     frameset_ok = true; foster = false; pending = Buffer.create 64; context = None;
     skip_lf = false; stopped = false; shadow_roots = true; script_ended = None; nesting = 0;
-    pending_script = None; saved = []; script_created = false; aborted = false }
+    pending_script = None; saved = []; script_created = false; aborted = false; scripting = false }
 
 (* why a parse returned: a script's end tag (the script's turn), the input
    read so far used up (more may come), a budget of tokens spent, the end *)
@@ -1401,7 +1404,11 @@ let restore_insertion p =
 
 (* a document's parse, its scripts run by the caller as it goes (the
    window's document's) *)
-let start text = make (Tokenizer.create text)
+let start ?(scripting = false) text =
+  let p = make (Tokenizer.create text) in
+  p.scripting <- scripting;
+  if scripting then Dom.(Hashtbl.replace scripted p.doc.id ());
+  p
 
 (* the documents whose parser is active: document.write reaches it *)
 let active : (int, p) Hashtbl.t = Hashtbl.create 4
@@ -1415,16 +1422,18 @@ let script_created doc =
   p.script_created <- true;
   p
 
-let parse_document text =
+let parse_document ?(scripting = false) text =
   let p = make (Tokenizer.create text) in
+  p.scripting <- scripting;
   run p;
   p.doc
 
 (* the fragment parsing algorithm: [context] is the element whose content
    the text is (an element of its own, out of any tree) *)
-let parse_fragment ~context text =
+let parse_fragment ?(scripting = false) ~context text =
   let tok = Tokenizer.create text in
   let p = make tok in
+  p.scripting <- scripting;
   Dom.set_quirks p.doc Dom.No_quirks;
   p.context <- Some context;
   p.shadow_roots <- false;
@@ -1433,6 +1442,7 @@ let parse_fragment ~context text =
      (match name with
       | "title" | "textarea" -> Tokenizer.set_state tok Rcdata
       | "style" | "xmp" | "iframe" | "noembed" | "noframes" -> Tokenizer.set_state tok Rawtext
+      | "noscript" when scripting -> Tokenizer.set_state tok Rawtext
       | "script" -> Tokenizer.set_state tok Script_data
       | "plaintext" -> Tokenizer.set_state tok Plaintext
       | _ -> ())

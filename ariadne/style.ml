@@ -144,6 +144,8 @@ type t = {
   mutable mask : layer;               (* mask-image and the rest *)
   mutable transparent : bool;         (* opacity: 0 here or on an ancestor: nothing painted *)
   mutable own_opacity : float;        (* its opacity property (not inherited), 0 to 1 *)
+  mutable aspect : float;             (* aspect-ratio: width / height; 0: auto *)
+  mutable aspect_auto : bool;         (* "auto <ratio>": a picture's own ratio first *)
   mutable opacity : float;            (* what it is painted with: its own times its ancestors' *)
   mutable content : cv list option;   (* a ::before's or ::after's content *)
   mutable caption_bottom : bool;      (* caption-side: bottom *)
@@ -168,7 +170,7 @@ let initial () = {
   grid_columns = []; grid_rows = []; grid_areas = []; grid_row_start = []; grid_row_end = []; grid_col_start = []; grid_col_end = [];
   grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
   justify_items = "normal"; justify_self = "auto";
-  border_spacing = 0.; border_collapse = false; masked = false; transparent = false; own_opacity = 1.; opacity = 1.;
+  border_spacing = 0.; border_collapse = false; masked = false; transparent = false; own_opacity = 1.; opacity = 1.; aspect = 0.; aspect_auto = false;
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); shift = None;
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)) }
@@ -1121,6 +1123,22 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "grid-row-end" -> s.grid_row_end <- trim v
   | "content" -> s.content <- Some v
   | "caption-side" -> Option.iter (fun c -> s.caption_bottom <- c = "bottom") (ident v)
+  | "aspect-ratio" ->
+    (* (CSS Sizing 4: auto || <ratio>, a ratio a number or "a / b"; a
+       degenerate one (a zero) as auto) *)
+    let toks = List.filter (fun c -> c <> Tok Whitespace) v in
+    let auto_kw = List.mem (Tok (Ident "auto")) toks in
+    let rest = List.filter (fun c -> c <> Tok (Ident "auto")) toks in
+    let ratio = match rest with
+      | [ Tok (Number (a, _)) ] -> Some (a, 1.)
+      | [ Tok (Number (a, _)); Tok (Delim "/"); Tok (Number (b, _)) ] -> Some (a, b)
+      | [] -> None
+      | _ -> Some (-1., 1.) in
+    (match ratio with
+     | Some (a, b) when a > 0. && b > 0. -> s.aspect <- a /. b; s.aspect_auto <- auto_kw
+     | Some (a, _) when a < 0. -> ()   (* (invalid: ignored) *)
+     | Some _ -> s.aspect <- 0.; s.aspect_auto <- false
+     | None -> if auto_kw then (s.aspect <- 0.; s.aspect_auto <- false))
   | "opacity" ->
     (* (CSS Color 4: a number or a percentage, clamped to 0..1) *)
     let set a = s.own_opacity <- Float.min 1. (Float.max 0. a); if a <= 0.01 then s.transparent <- true in
@@ -1191,7 +1209,7 @@ let applied = [
   "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
   "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
-  "min-height"; "min-inline-size"; "min-width"; "opacity"; "order"; "overflow"; "overflow-x"; "overflow-y";
+  "min-height"; "min-inline-size"; "min-width"; "opacity"; "aspect-ratio"; "order"; "overflow"; "overflow-x"; "overflow-y";
   "padding"; "padding-block"; "padding-block-end"; "padding-block-start"; "padding-bottom"; "padding-inline";
   "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content"; "place-self"; "justify-items"; "justify-self"; "grid"; "grid-template"; "grid-template-columns"; "grid-template-rows"; "grid-template-areas"; "grid-auto-flow"; "grid-auto-rows"; "grid-auto-columns"; "grid-area"; "grid-row"; "grid-column"; "grid-row-start"; "grid-row-end"; "grid-column-start"; "grid-column-end"; "grid-gap"; "grid-row-gap"; "grid-column-gap";
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
@@ -1538,6 +1556,10 @@ let ua_sheet = lazy (parse_sheet ~origin:User_agent ua_text)
 
 (* quirks mode (no doctype, an old one): tables do not inherit these
    (the rendering section, 15.3.7) *)
+(* the HTML Standard's rendering (15.3.1), a document with scripting:
+   noscript not rendered *)
+let ua_scripting = lazy (parse_sheet ~origin:User_agent {|noscript { display: none !important }|})
+
 let ua_quirks = lazy (parse_sheet ~origin:User_agent {|
 table { font-weight: initial; font-style: initial; font-size: initial; line-height: initial;
         white-space: initial; text-align: initial }
@@ -1697,6 +1719,9 @@ let content_text (n : Dom.node) (v : cv list) =
    reads them: a style's scope is its document's) *)
 let faces_lock = Mutex.create ()
 let faces_by_scope : (int, font_face list) Hashtbl.t = Hashtbl.create 8
+(* one more each time a document's faces change (the fonts' choices
+   remembered until then) *)
+let faces_gen = ref 0
 let faces_of scope = Mutex.protect faces_lock (fun () -> Option.value (Hashtbl.find_opt faces_by_scope scope) ~default:[])
 
 (* the last cascade's: styles kept, styles computed (the trace's) *)
@@ -1743,9 +1768,12 @@ let indexes ~width ~height sheets =
 let compute ?prev ~width ~height sheets (doc : Dom.node) =
   (let faces = List.concat_map (fun (s : sheet) -> s.faces) sheets in
    Mutex.protect faces_lock (fun () ->
+       let before = Option.value (Hashtbl.find_opt faces_by_scope doc.id) ~default:[] in
+       if faces <> before then incr faces_gen;
        if faces = [] then Hashtbl.remove faces_by_scope doc.id else Hashtbl.replace faces_by_scope doc.id faces));
   let quirks = match doc.kind with Document { quirks = Dom.Quirks; _ } -> true | _ -> false in
-  let sheets = Lazy.force ua_sheet :: (if quirks then [ Lazy.force ua_quirks ] else []) @ sheets in
+  let sheets = Lazy.force ua_sheet :: (if quirks then [ Lazy.force ua_quirks ] else [])
+               @ (if Hashtbl.mem Dom.scripted doc.id then [ Lazy.force ua_scripting ] else []) @ sheets in
   let ix, pix, feats = indexes ~width ~height sheets in
   let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
                    || Hashtbl.length pix.by_tag > 0 in
@@ -1886,6 +1914,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "vertical-align" -> s.vertical_align <- src.vertical_align
         | "float" -> s.float_ <- src.float_
         | "opacity" -> s.own_opacity <- src.own_opacity
+        | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
         | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
           s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y
         | _ -> () in

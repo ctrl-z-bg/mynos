@@ -129,6 +129,7 @@ let insert_before parent child reference =
 let append parent child = insert_before parent child None
 
 let set_attrs n a = match n.kind with Element e -> e.attrs <- a; n.cls <- None | _ -> ()
+let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4
 let set_quirks n q = match n.kind with Document d -> d.quirks <- q | _ -> ()
 let content_type n = match n.kind with Document d -> d.ctype | _ -> ""
 (* an HTML document (not an XML one) *)

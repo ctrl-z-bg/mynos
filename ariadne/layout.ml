@@ -27,12 +27,36 @@
 
 open Style
 
+(* (ARIADNE_DEBUG) time spent in some of the layout's parts, told with a
+   slow layout's profile: calls, and inclusive CPU seconds *)
+let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
+(* (self time: the timed parts within a part not counted in it) *)
+let prof_inner = ref 0.
+let timed name f =
+  if not prof_on then f ()
+  else begin
+    let outer = !prof_inner in
+    prof_inner := 0.;
+    let t0 = Sys.time () in
+    let finish () =
+      let dt = Sys.time () -. t0 in
+      let self = dt -. !prof_inner in
+      prof_inner := outer +. dt;
+      match Hashtbl.find_opt prof_acc name with
+      | Some (c, t) -> incr c; t := !t +. self
+      | None -> Hashtbl.replace prof_acc name (ref 1, ref self) in
+    match f () with
+    | r -> finish (); r
+    | exception e -> finish (); raise e
+  end
+
 (* ---- text metrics: the fonts (M2) ---- *)
 
 module Metrics = struct
   (* the font a style's text is in *)
-  let font (st : Style.t) = Fonts.font_for st
-  let width st s = Fonts.width (font st) s
+  let font (st : Style.t) = timed "font_for" (fun () -> Fonts.font_for st)
+  let width st s = let f = font st in timed "width" (fun () -> Fonts.width f s)
   let line_height (st : Style.t) =
     max 1 (match st.line_height with
         | Lh_normal -> (font st).line
@@ -254,6 +278,8 @@ let translate o m dx dy =
   if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
     for i = m.mi to Dynarray.length o.items_ - 1 do
       Dynarray.set o.items_ i (match Dynarray.get o.items_ i with
+          (* (an empty fill, a slot's that nothing filled: left at 0,0) *)
+          | Fill f when f.w = 0 && f.h = 0 -> Fill f
           | Fill f -> Fill { f with x = f.x + dx; y = f.y + dy }
           | Text t -> Text { t with x = t.x + dx; y = t.y + dy }
           | Image i -> Image { i with x = i.x + dx; y = i.y + dy;
@@ -278,11 +304,13 @@ let translate o m dx dy =
       let l = Dynarray.get o.links_ i in
       Dynarray.set o.links_ i { l with lx = l.lx + dx; ly = l.ly + dy }
     done;
-    let added = List.length o.anchors_ - m.ma in
-    o.anchors_ <- List.mapi (fun i (id, y) -> if i < added then (id, y + dy) else (id, y)) o.anchors_;
-    let added = List.length o.scrollers_ - m.ms in
-    o.scrollers_ <- List.mapi (fun i (id, (sc : scroller)) ->
-        if i < added then (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy }) else (id, sc)) o.scrollers_
+    (* (the entries added since the mark: the list's first ones, the
+       rest kept as it is) *)
+    let rec map_first k f l = if k <= 0 then l else match l with x :: r -> f x :: map_first (k - 1) f r | [] -> [] in
+    if dy <> 0 then
+      o.anchors_ <- map_first (List.length o.anchors_ - m.ma) (fun (id, y) -> (id, y + dy)) o.anchors_;
+    o.scrollers_ <- map_first (List.length o.scrollers_ - m.ms)
+        (fun (id, (sc : scroller)) -> (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy })) o.scrollers_
   end
 
 (* ---- floats ---- *)
@@ -450,21 +478,59 @@ let srcset_candidates v =
   split ();
   List.rev !out
 
-(* the one for a screen of one pixel a CSS pixel, a page [vw] wide: the
-   density nearest above 1 (else the highest), or the narrowest width
-   from [vw] up (else the widest) *)
-let pick_candidate ~vw cands =
-  let xs = List.filter_map (function (u, `X x) -> Some (x, u) | _ -> None) cands
-  and ws = List.filter_map (function (u, `W w) -> Some (w, u) | _ -> None) cands in
-  let best l ~at_least =
-    (* (of candidates of one density, or width, the first: the Standard's
-       "remove the later duplicates") *)
-    let l = List.fold_left (fun acc (v, u) -> if List.mem_assoc v acc then acc else (v, u) :: acc) [] l |> List.rev in
-    let l = List.stable_sort (fun (a, _) (b, _) -> compare a b) l in
-    match List.find_opt (fun (v, _) -> v >= at_least) l with
-    | Some (_, u) -> Some u
-    | None -> (match List.rev l with (_, u) :: _ -> Some u | [] -> None) in
-  if ws <> [] then best ws ~at_least:(float vw) else best xs ~at_least:1.
+(* the HTML Standard's "parse a sizes attribute": the first size whose
+   media condition holds (or that has none), a length (not a percentage,
+   not negative); else 100vw. In CSS pixels *)
+let source_size ?auto ~vw ~vh v =
+  let ctx = { Style.vw = float vw; vh = float vh; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+  let parts = Style.split_commas (Css.parse_values v) in
+  let is_auto part = match List.filter (fun c -> c <> Css.Tok Css.Whitespace) part with
+    | [ Css.Tok (Css.Ident a) ] -> String.lowercase_ascii a = "auto" | _ -> false in
+  (* (auto first, for a lazy img: its own width) *)
+  match auto, parts with
+  | Some w, first :: _ when is_auto first -> Lazy.force w
+  | _ ->
+  let pick part =
+    match List.rev (List.filter (fun c -> c <> Css.Tok Css.Whitespace) part) with
+    | [] -> None
+    | last :: rcond ->
+      let cond = List.rev rcond in
+      let size = match last with
+        | Css.Tok (Css.Percentage _) -> None
+        | x -> (match Style.length ctx [ x ] with
+            | Some (Len (p, q)) when q = 0. && not (Float.sign_bit q) && p >= 0. -> Some p
+            | _ -> None) in
+      (match size with
+       | Some sz when cond = [] || Style.media_ok ~width:vw ~height:vh cond -> Some sz
+       | _ -> None) in
+  match List.find_map pick parts with
+  | Some sz -> sz
+  | None -> float vw
+
+(* a source set: its candidates (URL, density), widths made densities by
+   the source size; the img's src a 1x one when no candidate is 1x and
+   none has a width; of candidates of one density, the first (the
+   Standard's "remove the later duplicates") *)
+let source_set ?auto ~vw ~vh ?src ?sizes srcset =
+  let cands = srcset_candidates srcset in
+  let size = lazy (source_size ?auto ~vw ~vh (Option.value sizes ~default:"")) in
+  let set = List.map (fun (u, d) -> match d with
+      | `X x -> (u, x)
+      | `W w -> (u, w /. Lazy.force size)) cands in
+  let has_w = List.exists (function (_, `W _) -> true | _ -> false) cands in
+  let set = match src with
+    | Some s when s <> "" && not has_w && not (List.exists (fun (_, d) -> d = 1.) set) -> set @ [ (s, 1.) ]
+    | _ -> set in
+  List.fold_left (fun acc (u, d) -> if List.exists (fun (_, d') -> d' = d) acc then acc else (u, d) :: acc) [] set
+  |> List.rev
+
+(* the one for a screen of one pixel a CSS pixel: the density nearest
+   from 1 up (else the highest) *)
+let pick_candidate set =
+  let l = List.stable_sort (fun (_, a) (_, b) -> compare a b) set in
+  match List.find_opt (fun (_, d) -> d >= 1.) l with
+  | Some c -> Some c
+  | None -> (match List.rev l with c :: _ -> Some c | [] -> None)
 
 (* pictures imaged decodes (by their type): not AVIF, JPEG XL *)
 let decodable_type t =
@@ -473,23 +539,68 @@ let decodable_type t =
   | "image/webp" -> true
   | _ -> false
 
-(* an img's source: a <source> of its <picture> that imaged decodes (and
-   without a media query), else its src, else its srcset's best *)
-let img_source ?(vw = 1024) (n : Dom.node) =
-  let attr k = match Dom.attr n k with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
-  let from_srcset v = pick_candidate ~vw (srcset_candidates v) in
+(* an img's source and its density (the HTML Standard's "select an image
+   source", for a screen of one pixel a CSS pixel, a viewport [vw] x
+   [vh]): of its <picture>, the first <source> before it whose media
+   holds, of a type imaged decodes, with a srcset; else its own srcset
+   (with its src) or src *)
+let img_choice ?(vw = 1024) ?(vh = 768) ?width (n : Dom.node) =
+  let attr (x : Dom.node) k = match Dom.attr x k with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
+  (* sizes=auto (the img's own sizes, a <source>'s too): a loading=lazy
+     img's width ([width]: as laid out; else its width attribute, else
+     300) *)
+  let auto =
+    match Dom.attr n "loading" with
+    | Some l when String.lowercase_ascii (String.trim l) = "lazy" ->
+      Some (lazy (match width with
+          | Some f -> float (f ())
+          | None -> (match Option.bind (Dom.attr n "width") (fun v -> float_of_string_opt (String.trim v)) with
+              | Some w when w >= 0. -> w | _ -> 300.)))
+    | _ -> None in
+  let img_sizes = Dom.attr n "sizes" in
+  let sizes_of (x : Dom.node) =
+    (* (auto on the img stands for its sources' sizes too) *)
+    match auto, img_sizes with
+    | Some _, Some s when (match Style.split_commas (Css.parse_values s) with
+        | first :: _ -> (match List.filter (fun c -> c <> Css.Tok Css.Whitespace) first with
+            | [ Css.Tok (Css.Ident a) ] -> String.lowercase_ascii a = "auto" | _ -> false)
+        | [] -> false) -> Some s
+    | _ -> Dom.attr x "sizes" in
   let from_picture () =
     match n.parent with
     | Some p when Dom.is_html p "picture" ->
-      List.find_map (fun (c : Dom.node) ->
-          if Dom.is_html c "source" && Dom.attr c "media" = None
-             && decodable_type (Option.value (Dom.attr c "type") ~default:"") then
-            Option.bind (Dom.attr c "srcset") from_srcset
-          else None) (Dom.children p)
+      let rec go = function
+        | [] -> None
+        | (c : Dom.node) :: _ when c == n -> None
+        | (c : Dom.node) :: rest when Dom.is_html c "source" ->
+          let media_ok = match Dom.attr c "media" with
+            | None -> true
+            | Some m -> String.trim m = "" || Style.media_ok ~width:vw ~height:vh (Css.parse_values m) in
+          (match attr c "srcset" with
+           | Some ss when media_ok && decodable_type (Option.value (Dom.attr c "type") ~default:"") ->
+             (match pick_candidate (source_set ?auto ~vw ~vh ?sizes:(sizes_of c) ss) with
+              | Some c -> Some c
+              | None -> go rest)
+           | _ -> go rest)
+        | _ :: rest -> go rest in
+      go (Dom.children p)
     | _ -> None in
   match from_picture () with
-  | Some u -> Some u
-  | None -> (match attr "src" with Some u -> Some u | None -> Option.bind (attr "srcset") from_srcset)
+  | Some c -> Some c
+  | None ->
+    match attr n "srcset" with
+    | Some ss ->
+      (match pick_candidate (source_set ?auto ~vw ~vh ?src:(attr n "src") ?sizes:img_sizes ss) with
+       | Some c -> Some c
+       | None -> Option.map (fun u -> (u, 1.)) (attr n "src"))
+    | None -> Option.map (fun u -> (u, 1.)) (attr n "src")
+
+let img_source ?vw ?vh ?width n = Option.map fst (img_choice ?vw ?vh ?width n)
+
+(* a picture's own size, as the img shows it: its pixels over its density *)
+let density_corrected d (w, h) =
+  if d = 1. || d <= 0. || Float.is_nan d then (w, h)
+  else (int_of_float (float w /. d), int_of_float (float h /. d))
 
 (* a replaced or form element, as a box in the line *)
 let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
@@ -501,22 +612,31 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
   match Dom.name n with
   | "img" ->
     let alt = Option.value (a "alt") ~default:"" in
-    let src = img_source ~vw:o.vw n in
+    (* (sizes=auto: its width as CSS gives it, else its attribute's, else 300) *)
+    let css_width () = match st.width with
+      | Auto -> (match Option.bind (a "width") (fun v -> float_of_string_opt (String.trim v)) with
+          | Some w when w >= 0. -> int_of_float w
+          | _ -> 300)
+      | l -> px l ~of_:cw in
+    let choice = img_choice ~vw:o.vw ~vh:o.vh ~width:css_width n in
+    let src = Option.map fst choice and density = match choice with Some (_, d) -> d | None -> 1. in
     let num k = Option.bind (a k) (fun v -> float_of_string_opt (String.trim v)) in
     let sized = (match num "width", num "height" with Some w, Some h -> w > 0. && h > 0. | _ -> false)
                 || (not (is_auto st.width) && not (is_auto st.height)) in
     (* its own size, once fetched; noted when the layout depends on it *)
     let natural = match src with
       | Some u -> (match o.image u with
-          | Some _ as k -> k
+          | Some wh -> Some (density_corrected density wh)
           | None -> if not sized && not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_; None)
       | None -> None in
     (* the width and height attributes give the ratio (HTML's mapping to
        aspect-ratio), then the picture's own; one size given in CSS, the
        other follows *)
     let ratio = match num "width", num "height", natural with
+      | _ when st.aspect > 0. && not st.aspect_auto -> Some (1. /. st.aspect)
       | Some w, Some h, _ when w > 0. && h > 0. -> Some (h /. w)
       | _, _, Some (w, h) when w > 0 && h > 0 -> Some (float h /. float w)
+      | _ when st.aspect > 0. -> Some (1. /. st.aspect)
       | _ -> None in
     (* max-width: a length always; a percentage only once the container's
        width is known (not while measuring natural widths, at 0) *)
@@ -623,7 +743,8 @@ let replaced o (n : Dom.node) (st : Style.t) ~cw =
 (* the pieces of a container's content: its inline descendants flattened
    (a loop: Dom.walk), its block-level, floating and positioned ones as
    boxes to lay out *)
-let pieces o (container : Dom.node) ~cw ~depth =
+let rec pieces o container ~cw ~depth = timed "pieces" (fun () -> pieces_ o container ~cw ~depth)
+and pieces_ o (container : Dom.node) ~cw ~depth =
   let out = ref [] in
   let links = ref [] and bgs = ref [] and shifts = ref [ 0 ] in
   let add p = out := p :: !out in
@@ -810,6 +931,14 @@ let hframe (st : Style.t) ~cw ~margins =
   (if margins then px st.margin.(3) ~of_:cw + px st.margin.(1) ~of_:cw else 0)
   + int_of_float (border st 1 +. border st 3) + px st.padding.(1) ~of_:cw + px st.padding.(3) ~of_:cw
 
+(* aspect-ratio: an auto width's border box from a definite height *)
+let ratio_width (st : Style.t) ~cw =
+  match st.width, st.height with
+  | Auto, Len (hp, 0.) when st.aspect > 0. ->
+    if st.border_box then Some (int_of_float (hp *. st.aspect))
+    else Some (int_of_float (Float.max 0. hp *. st.aspect) + hframe st ~cw ~margins:false)
+  | _ -> None
+
 (* a border box's width within min-width and max-width (CSS 2.1 10.4; min
    wins) *)
 let clamp_width (st : Style.t) ~cw bw =
@@ -842,6 +971,35 @@ let on_check_fail : (string -> unit) ref = ref prerr_endline
 let take_stats () =
   let r = (!stats_real, !stats_dry, !stats_measures) in
   stats_real := 0; stats_dry := 0; stats_measures := 0; r
+
+(* (ARIADNE_DEBUG) a slow layout's elements: laid out how often (for
+   real and dry), and the time in their measurements (nested ones
+   counted in each) *)
+let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let prof_calls : (string, int ref) Hashtbl.t = Hashtbl.create 64
+let prof_time : (string, float ref) Hashtbl.t = Hashtbl.create 64
+let prof_key (n : Dom.node) =
+  let cls = match Dom.attr n "class" with
+    | Some c -> (match String.split_on_char ' ' (String.trim c) with c :: _ when c <> "" -> "." ^ c | _ -> "")
+    | None -> "" in
+  Dom.name n ^ cls
+let prof_count n =
+  let k = prof_key n in
+  match Hashtbl.find_opt prof_calls k with Some r -> incr r | None -> Hashtbl.replace prof_calls k (ref 1)
+let prof_add n dt =
+  let k = prof_key n in
+  match Hashtbl.find_opt prof_time k with Some r -> r := !r +. dt | None -> Hashtbl.replace prof_time k (ref dt)
+let take_profile () =
+  let top tbl get fmt =
+    Hashtbl.fold (fun k v acc -> (k, get v) :: acc) tbl []
+    |> List.sort (fun (_, a) (_, b) -> compare b a)
+    |> List.filteri (fun i _ -> i < 10)
+    |> List.map (fun (k, v) -> Printf.sprintf fmt k v) |> String.concat ", " in
+  let parts = Hashtbl.fold (fun k (c, t) acc -> Printf.sprintf "%s %d (%.0f ms)" k !c (!t *. 1000.) :: acc) prof_acc [] in
+  let r = Printf.sprintf "laid out most: %s; measuring: %s; parts: %s"
+      (top prof_calls (fun r -> float !r) "%s %.0f") (top prof_time (fun r -> !r *. 1000.) "%s %.0f ms")
+      (String.concat ", " parts) in
+  Hashtbl.reset prof_calls; Hashtbl.reset prof_time; Hashtbl.reset prof_acc; r
 
 (* a flex or grid item: an element, or a run of text *)
 type fitem = Item of Dom.node * Style.t | Txt of string * Style.t
@@ -985,14 +1143,17 @@ let rec measure_forced o (node : Dom.node) st ~bw =
   | None ->
     incr stats_measures;
     o.dry <- o.dry + 1;
+    let t0 = if profiling then Sys.time () else 0. in
     let r = block o ~force_w:bw ~bfc:{ floats = [] } node st ~x:0 ~y:0 ~cw:bw ~depth:0 in
+    if profiling then prof_add node (Sys.time () -. t0);
     o.dry <- o.dry - 1;
     let res = (r.w, r.h) in
     Hashtbl.replace o.measures (node.id, bw) res;
     res
 
 (* min-content and max-content widths of the border box *)
-and intrinsic o (n : Dom.node) (st : Style.t) =
+and intrinsic o n st = timed "intrinsic" (fun () -> intrinsic_ o n st)
+and intrinsic_ o (n : Dom.node) (st : Style.t) =
   match Hashtbl.find_opt o.intrinsics n.id with
   | Some r -> r
   | None ->
@@ -1066,9 +1227,10 @@ and resolve_atom o a ~cw =
   | Ibox { node; _ } ->
     let st = a.st in
     let ml = px st.margin.(3) ~of_:cw and mr = px st.margin.(1) ~of_:cw in
-    let bw = match st.width with
-      | Auto -> shrink_to_fit o node st ~avail:(max 0 (cw - ml - mr))
-      | l -> let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
+    let bw = match st.width, ratio_width st ~cw with
+      | Auto, Some w -> w
+      | Auto, None -> shrink_to_fit o node st ~avail:(max 0 (cw - ml - mr))
+      | l, _ -> let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
     let bw = clamp_width st ~cw bw in
     let _, bh = measure_forced o node st ~bw in
     { a with kind = Ibox { node; bw; bh; ml; mr } }
@@ -1085,7 +1247,8 @@ and register_abs ?pflex o (n : Dom.node) (st : Style.t) ~x ~y =
     | _, [] -> ()
   end
 
-and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
+and layout_abs o cb p ~depth = timed "abs" (fun () -> layout_abs_ o cb p ~depth)
+and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
   (* in a grid container: its grid area is its containing block *)
   let cbx, cby, cbw, cbh = match p.parea with
     | None -> (cbx, cby, cbw, cbh)
@@ -1099,6 +1262,7 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
   let mt = px st.margin.(0) ~of_:cbw in
   let bw = match st.width, ins 3, ins 1 with
     | Auto, Some l, Some r -> max 0 (cbw - l - r - ml - mr)
+    | Auto, _, _ when ratio_width st ~cw:cbw <> None -> Option.get (ratio_width st ~cw:cbw)
     | Auto, _, _ -> shrink_to_fit o p.pn st ~avail:(max 0 (cbw - ml - mr))
     | w, _, _ -> let v = px w ~of_:cbw in if st.border_box then v else v + hframe st ~cw:cbw ~margins:false in
   let bw = clamp_width st ~cw:cbw bw in
@@ -1162,7 +1326,9 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
    item (its marker counts its siblings). Each box laid out (or replayed)
    recorded, as it is at its end, before its ancestors move it, which a
    replay is subject to as well *)
-and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+and block o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth =
+  timed "block" (fun () -> block_ o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth)
+and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
   let own = establishes_bfc st in
   (* (not a replaced element: one box, nothing to gain, and its picture may
      change with nothing in its subtree) *)
@@ -1179,9 +1345,14 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
       | Some _ -> why_not.(3) <- why_not.(3) + 1; None
       | None -> why_not.(2) <- why_not.(2) + 1; None in
   let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ in
-  let record res =
+  let rec record res = timed "record" (fun () -> record_ res)
+  and record_ res =
     let slice d from = Array.init (Dynarray.length d - from) (fun i -> Dynarray.get d (from + i)) in
-    let fresh l n0 = List.filteri (fun i _ -> i < List.length l - n0) l in
+    (* (the entries added since: at the list's head; its length taken
+       once, the first ones copied, not the whole list walked for each) *)
+    let fresh l n0 =
+      let rec take k l = if k <= 0 then [] else match l with x :: r -> x :: take (k - 1) r | [] -> [] in
+      take (List.length l - n0) l in
     Hashtbl.replace o.recorded_ n.id
       { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_legacy = legacy;
         r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_links = slice o.links_ m.ml;
@@ -1214,6 +1385,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let op0 = o.op in
   o.op <- op_of st;
   (if o.dry > 0 then incr stats_dry else incr stats_real);
+  if profiling then prof_count n;
   (* a picture: a box of its size, drawn in its content box *)
   let repl = replaced o n st ~cw in
   let st = match repl with
@@ -1229,9 +1401,14 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     match force_w with
     | Some w -> (w, Option.value (m 3) ~default:0)
     | None ->
-      let given = match st.width with
-        | Auto -> None
-        | l -> Some (let v = px l ~of_:cw in if st.border_box then v else v + frame_w) in
+      let given = match st.width, st.height with
+        | Auto, Len (hp, 0.) when st.aspect > 0. && repl = None ->
+          (* (aspect-ratio: an auto width from a definite height, CSS
+             Sizing 4, the ratio of the box box-sizing names) *)
+          if st.border_box then Some (int_of_float (hp *. st.aspect))
+          else Some (int_of_float (Float.max 0. hp *. st.aspect) + frame_w)
+        | Auto, _ -> None
+        | l, _ -> Some (let v = px l ~of_:cw in if st.border_box then v else v + frame_w) in
       let clamp w =
         let w = match st.max_width with Auto -> w | l ->
           let v = px l ~of_:cw in min w (if st.border_box then v else v + frame_w) in
@@ -1297,6 +1474,14 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | None, Len (hp, 0.) ->
       let h = int_of_float hp in Some (if st.border_box then max 0 (h - b 0 - b 2 - p 0 - p 2) else h)
     | _ -> None in
+  (* aspect-ratio: an auto height from the width (its content may make a
+     box whose overflow is visible taller: its automatic minimum size) *)
+  let from_ratio = definite_h = None && st.aspect > 0. && repl = None in
+  let definite_h =
+    if from_ratio then
+      Some (if st.border_box then max 0 (int_of_float (float bw /. st.aspect) - b 0 - b 2 - p 0 - p 2)
+            else int_of_float (float content_w /. st.aspect))
+    else definite_h in
   (* overflow: hidden, auto, scroll: what is drawn outside the padding box
      is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
@@ -1337,7 +1522,10 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let natural_h = content_h in
   (* (back where the box's own content box is: drawn there) *)
   let cx = cx + sleft and cy = cy + stop in
-  let content_h = match definite_h with Some h -> h | None -> content_h in
+  let content_h = match definite_h with
+    | Some h when from_ratio && not st.overflow_clip -> max h content_h
+    | Some h -> h
+    | None -> content_h in
   let content_h = max content_h (match st.min_height with
       | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
   let content_h = match st.max_height, force_h with
@@ -1466,7 +1654,9 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
 (* a block container's content: blocks, floats, and the inline runs
    between them; its height, and the margins that collapsed out through
    its top and its bottom *)
-and flow o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom =
+and flow o ~bfc n st ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom =
+  timed "flow" (fun () -> flow_ o ~bfc n st ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom)
+and flow_ o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom =
   let ps = pieces o n ~cw ~depth in
   let cur_y = ref y in
   let prev_margin = ref 0 in
@@ -1529,9 +1719,10 @@ and place_one_float o ~bfc child cst ~x ~y ~cw ~depth =
   let ml = px cst.margin.(3) ~of_:cw and mr = px cst.margin.(1) ~of_:cw in
   let mt = px cst.margin.(0) ~of_:cw and mb = px cst.margin.(2) ~of_:cw in
   let to_border l = let v = px l ~of_:cw in if cst.border_box then v else v + hframe cst ~cw ~margins:false in
-  let bw = match cst.width with
-    | Auto -> shrink_to_fit o child cst ~avail:(max 0 (cw - ml - mr))
-    | l -> to_border l in
+  let bw = match cst.width, ratio_width cst ~cw with
+    | Auto, Some w -> w
+    | Auto, None -> shrink_to_fit o child cst ~avail:(max 0 (cw - ml - mr))
+    | l, _ -> to_border l in
   let bw = clamp_width cst ~cw bw in
   let _, bh = measure_forced o child cst ~bw in
   let ow = ml + bw + mr and oh = mt + bh + mb in
@@ -1757,7 +1948,8 @@ and item_height o it ~bw ~depth =
     o.dry <- o.dry - 1;
     y'
 
-and flex o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
+and flex o n st ~x ~y ~cw ~ch ~depth = timed "flex" (fun () -> flex_ o n st ~x ~y ~cw ~ch ~depth)
+and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
   (* CSS Flexible Box Layout's §9, the flex layout algorithm (its
      positioned children registered at the end, its size known) *)
   let items = flex_items o n in
@@ -2508,7 +2700,8 @@ and grid_intrinsic o (n : Dom.node) (st : Style.t) =
     int_of_float (Float.ceil (!s +. col_gap *. float (max 0 (!k - 1)))) in
   (total `Min, total `Max)
 
-and grid o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
+and grid o n st ~x ~y ~cw ~ch ~depth = timed "grid" (fun () -> grid_ o n st ~x ~y ~cw ~ch ~depth)
+and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
   let placed, ctracks, ccoll, rtracks, rcoll, col_gap, row_gap, abs_lines = grid_setup o n st ~cw:(Some cw) ~ch in
   let gnames = o.grid_names in     (* (the items' own grids set it again) *)
   let stretch_of v = v = "normal" || v = "stretch" in
@@ -2729,7 +2922,8 @@ and table_columns o (cells, _, ncols, _) ~avail =
   Array.iteri (fun i m -> if maxs.(i) < m then maxs.(i) <- m) mins;
   (mins, maxs)
 
-and table o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+and table o n st ~x ~y ~cw ~depth = timed "table" (fun () -> table_ o n st ~x ~y ~cw ~depth)
+and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
   let ((cells, row_nodes, ncols, captions) as t) = table_grid o n in
   let sp = table_spacing st in
   let cur_y = ref y in
@@ -2808,24 +3002,51 @@ type cache = {
   c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
   mutable c_boxes : (int, recorded) Hashtbl.t;         (* the last layout's boxes (incremental layout) *)
   mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
+  c_shapes : (int, int) Hashtbl.t;   (* each node's shape when laid out: its children's ids (an element), its length (a text) *)
+  mutable c_fonts : int;             (* the web fonts read then (Fonts.web_gen): one more, all laid out again *)
 }
 
+(* a node's shape: what changes when nodes are inserted in it or removed
+   from it, or text added to it, by whoever did (the parser's appends are
+   in no change list) *)
+let shape (n : Dom.node) =
+  match n.kind with
+  | Dom.Text { data } -> String.length data
+  | _ -> Hashtbl.hash (List.map (fun (k : Dom.node) -> k.id) (Nodes.flat_children n))
+
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
-                     c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None }
+                     c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
+                     c_shapes = Hashtbl.create 1024; c_fonts = -1 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
-  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
+(* (ARIADNE_DEBUG) why elements were dirty: a style unequal (by its
+   first unequal field's index), the scripts' change, a picture, a shadow
+   host's slotting *)
+let dirty_why : (string, int ref) Hashtbl.t = Hashtbl.create 16
+let dirty_note k = match Hashtbl.find_opt dirty_why k with Some r -> incr r | None -> Hashtbl.replace dirty_why k (ref 1)
+let take_dirty_why () =
+  let l = Hashtbl.fold (fun k r acc -> (k, !r) :: acc) dirty_why [] |> List.sort (fun (_, a) (_, b) -> compare b a) in
+  Hashtbl.reset dirty_why;
+  String.concat ", " (List.filteri (fun i _ -> i < 12) l |> List.map (fun (k, n) -> Printf.sprintf "%s %d" k n))
+let first_unequal_field (a : Style.t) (b : Style.t) =
+  let a = Obj.repr a and b = Obj.repr b in
+  let rec go i = if i >= Obj.size a then "?" else
+      if (try Obj.field a i = Obj.field b i with Invalid_argument _ -> false) then go (i + 1)
+      else "field " ^ string_of_int i in
+  go 0
+
 let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
   (* (its source as the layout picks it: a srcset's, a picture's, the src;
      each source looked at once, for all the imgs that show it) *)
   let looked = Hashtbl.create 64 in
   let pic_changed (n : Dom.node) =
-    Dom.is_html n "img" && (match img_source ~vw:width n with
+    Dom.is_html n "img" && (match img_source ~vw:width ~vh:height n with
         | Some src ->
           (match Hashtbl.find_opt looked src with
            | Some changed -> changed
@@ -2837,8 +3058,11 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
              Hashtbl.replace looked src changed;
              changed)
         | None -> false) in
+  let fonts = Fonts.locked (fun () -> !Fonts.web_gen) in
+  let fonts_same = c.c_fonts = fonts in
+  c.c_fonts <- fonts;
   match c.c_styles, changed with
-  | Some prev, Some changed when c.c_size = (width, height) ->
+  | Some prev, Some changed when c.c_size = (width, height) && fonts_same ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
        scripts did not change it, and its children are clean *)
@@ -2854,15 +3078,33 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
            document: never clean *)
         | Dom.Element _ when Dom.name n = "use" -> false
         | Dom.Element _ ->
-          (match Style.get prev n, Style.get styles n with
+          let same_style = match Style.get prev n, Style.get styles n with
            (* the same style, or an equal one (a cascade made anew, after a
               sheet a script added: most elements' values are the ones they
               were, and their measures stand) *)
-           | Some a, Some b -> a == b || (try a = b with Invalid_argument _ -> false)
+           | Some a, Some b ->
+             let eq = a == b || (try a = b with Invalid_argument _ -> false) in
+             if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
+             eq
            | None, None -> true
-           | _ -> false)
-          && not (Hashtbl.mem changed n.id) && not (pic_changed n)
-        | _ -> not (Hashtbl.mem changed n.id) in
+           | _ -> if prof_on then dirty_note "style gained or lost"; false in
+          let ch = Hashtbl.mem changed n.id in
+          if ch && prof_on then dirty_note "changed";
+          let sh = shape n in
+          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+          Hashtbl.replace c.c_shapes n.id sh;
+          if reshaped && not ch && prof_on then dirty_note "reshaped";
+          let ch = ch || reshaped in
+          let pic = same_style && not ch && pic_changed n in
+          if pic && prof_on then dirty_note "picture";
+          same_style && not ch && not pic
+        | _ ->
+          let sh = shape n in
+          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+          Hashtbl.replace c.c_shapes n.id sh;
+          not (Hashtbl.mem changed n.id) && not reshaped in
+      if force && prof_on then dirty_note "shadow";
+      if (not kids) && own && not force && prof_on then dirty_note "a child's";
       let ok = own && kids && not force in
       if not ok then Hashtbl.replace dirty n.id ();
       ok in
@@ -2872,7 +3114,11 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     c.c_dirty <- Some dirty
   | _ ->
     reset_cache c;
-    Dom.iter (fun n -> ignore (pic_changed n)) doc
+    let rec walk (n : Dom.node) =
+      ignore (pic_changed n);
+      Hashtbl.replace c.c_shapes n.id (shape n);
+      List.iter walk (Nodes.flat_children n) in
+    walk doc
 
 (* an item's opacity in the dump, if it has one *)
 let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
@@ -2966,7 +3212,11 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
      c.c_boxes <- o.recorded_;
      (* ARIADNE_LAYOUT_CHECK: the same page laid out whole, compared *)
      if checking && c.c_dirty <> None then begin
+       (* (the counts the incremental layout's, not the whole one's) *)
+       let saved = (Array.copy why_not, !stats_replayed, !stats_real, !stats_dry, !stats_measures) in
        let whole = layout ~image ~scroll_of ~width ~height styles doc in
+       let w, r, re, d, m = saved in
+       Array.blit w 0 why_not 0 4; stats_replayed := r; stats_real := re; stats_dry := d; stats_measures := m;
        let a = dump page and b = dump whole in
        if a <> b then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
      end
@@ -2976,12 +3226,16 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
 (* where two dumps first differ: the lines there *)
 and first_difference a b =
   let la = String.split_on_char '\n' a and lb = String.split_on_char '\n' b in
-  let rec go i = function
-    | x :: xs, y :: ys -> if x = y then go (i + 1) (xs, ys) else Printf.sprintf "line %d: %S (replayed) vs %S (whole)" i x y
-    | [], y :: _ -> Printf.sprintf "line %d: missing %S" i y
-    | x :: _, [] -> Printf.sprintf "line %d: extra %S" i x
-    | [], [] -> "no difference" in
-  go 1 (la, lb)
+  (* (the first three: the first is often the page's height) *)
+  let rec go i found acc = function
+    | _ when found = 3 -> acc
+    | x :: xs, y :: ys ->
+      if x = y then go (i + 1) found acc (xs, ys)
+      else go (i + 1) (found + 1) (Printf.sprintf "line %d: %S (replayed) vs %S (whole)" i x y :: acc) (xs, ys)
+    | [], y :: _ -> Printf.sprintf "line %d: missing %S" i y :: acc
+    | x :: _, [] -> Printf.sprintf "line %d: extra %S" i x :: acc
+    | [], [] -> acc in
+  match List.rev (go 1 0 [] (la, lb)) with [] -> "no difference" | l -> String.concat "; " l
 
 (* ---- the display list as text, for the tests ---- *)
 

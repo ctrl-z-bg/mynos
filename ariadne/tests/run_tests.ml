@@ -139,8 +139,53 @@ let sources () =
    check "opacity: a box and its text at half" (has "fill 0,0 800x20 #ff0000/80" && has "#000000/80 hi");
    check "opacity: nested, multiplied (a quarter)" (has "#0000ff/40");
    check "opacity: rgba()'s alpha kept for the painter" (has "#000000/0d"));
-  check "img: picture: a media query's source skipped, then src"
-    (src {|<picture><source srcset="w.png" media="(min-width: 800px)"><img src="z.png"></picture>|} = Some "z.png")
+  (* a cascade made anew gives equal styles (the layout keeps the boxes
+     whose style is equal: a script's added sheet must not make them all
+     new) *)
+  (let html = {|<style>:root{--c:#f00}body{font:16px/1.4 Georgia,serif}.f{display:flex;gap:4px;transform:translateX(2px)}
+     .g{display:grid;grid-template-columns:1fr 2fr;background:linear-gradient(red,blue)}
+     .p{color:var(--c);opacity:.5;aspect-ratio:2;box-shadow:0 0 2px #000;transition:all .2s}
+     @font-face{font-family:X;src:url(x.woff2) format("woff2")} .x{font-family:X,sans-serif}
+     a:hover{color:red} li::before{content:"*"}</style>
+     <div class=f><p class=p>a</p><span class=x>b</span></div><div class=g><ul><li>c</li></ul></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+       | _ -> []) (Style.sources doc) in
+   let a = Style.compute ~width:800 ~height:600 sheets doc and b = Style.compute ~width:800 ~height:600 sheets doc in
+   let bad = ref [] in
+   Dom.iter (fun n -> match Style.get a n, Style.get b n with
+       | Some x, Some y -> (match x = y with
+           | true -> ()
+           | false -> bad := Dom.name n :: !bad
+           | exception Invalid_argument m -> bad := (Dom.name n ^ " (" ^ m ^ ")") :: !bad)
+       | _ -> ()) doc;
+   if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
+   check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* aspect-ratio (CSS Sizing 4) *)
+  (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "aspect-ratio: a height from the width" (has "fill 0,0 320x180 #00ff00");
+   check "aspect-ratio: a width from the height (an inline-block)" (has "100x50 #0000ff");
+   check "aspect-ratio: content makes it taller" (not (has "100x100 #ff0000")));
+  check "img: picture: a source whose media fails skipped, then src"
+    (src {|<picture><source srcset="w.png" media="(max-width: 600px)"><img src="z.png"></picture>|} = Some "z.png");
+  check "img: picture: a source whose media holds"
+    (src {|<picture><source srcset="w.png" media="(min-width: 800px)"><img src="z.png"></picture>|} = Some "w.png");
+  (* the HTML Standard's source selection: sizes, src as 1x, densities *)
+  let choice h = Layout.img_choice ~vw:1000 ~vh:800 (first_img h) in
+  check "img: srcset's widths over sizes (300px): 400w"
+    (choice {|<img src="s.png" srcset="a.png 200w, b.png 400w, c.png 800w" sizes="300px">|} = Some ("b.png", 400. /. 300.));
+  check "img: sizes' first holding condition"
+    (choice {|<img srcset="a.png 200w, b.png 600w, c.png 1000w" sizes="(max-width: 500px) 100px, (min-width: 900px) 50vw, 10px">|}
+     = Some ("b.png", 600. /. 500.));
+  check "img: no sizes: 100vw"
+    (choice {|<img srcset="a.png 200w, b.png 1000w, c.png 2000w">|} = Some ("b.png", 1.));
+  check "img: src the 1x candidate, among densities"
+    (choice {|<img src="s.png" srcset="d.png 2x">|} = Some ("s.png", 1.));
+  check "img: a 2x only: its pixels halved"
+    (choice {|<img srcset="d.png 2x">|} = Some ("d.png", 2.) && Layout.density_corrected 2. (400, 300) = (200, 150))
 
 (* forms: the state, what controls show, a submission (M5) *)
 let forms () =

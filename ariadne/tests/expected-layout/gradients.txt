@@ -44,7 +44,7 @@ text 583,326 serif 16 #ffffff in
 text 599,326 serif 16 #ffffff from
 text 634,326 serif 16 #ffffff each
 text 116,344 serif 16 #ffffff side
-fill 0,21 0x0 #000000
+fill 0,0 0x0 #000000
 text 116,386 serif 16 #000000 Without
 text 172,386 serif 16 #000000 fill
 text 195,386 serif 16 #000000 and
@@ -67,7 +67,7 @@ text 265,420 serif 16 #000000 the
 text 289,420 serif 16 #000000 bottom,
 text 342,420 serif 16 #000000 #f7f7f7
 text 394,420 serif 16 #000000 above
-fill 0,21 0x0 #000000
+fill 0,0 0x0 #000000
 text 17,467 serif 16 #000000 A
 text 33,467 serif 16 #000000 border
 text 79,467 serif 16 #000000 painted

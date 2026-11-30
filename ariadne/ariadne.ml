@@ -299,7 +299,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
       (* an XML document: its tree (the HTML Standard's XML parser), from its text *)
       let raw = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type response.content_type) response.body) in
       (try Xml.parse ~ctype:ct raw with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
-    else (let p = Treebuilder.start text in parser := Some p; p.doc) in
+    else (let p = Treebuilder.start ~scripting:Scripts.enabled text in parser := Some p; p.doc) in
   let parser = !parser in
   let scanned_base, scanned = match parser with Some _ -> preload_scan text | None -> (None, []) in
   let t3 = now () in
@@ -463,10 +463,12 @@ let restyle_at l ~width ~height =
         if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
         let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
         let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
-        (* (the scripts' changes: all there is once the parser is done, even
-           when the styles were dropped for another reason, a sheet arrived) *)
+        (* (the scripts' changes, even when the styles were dropped for
+           another reason, a sheet arrived) *)
+        (* (the parser's insertions: the layout sees them, each node's
+           shape kept from the last) *)
         (match dirt with
-         | Some (roots, checks, changes) when l.restyle || l.scripts_done ->
+         | Some (roots, checks, changes) ->
            let c = Hashtbl.create 64 in
            List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
            Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
@@ -541,17 +543,25 @@ let rec layout_at l ~width ~height =
      | None -> ());
     Hashtbl.reset l.scrolled;
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
+    let cpu0 = Sys.time () in
     let p = Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc in
+    let cpu = Sys.time () -. cpu0 in
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed in
     Layout.stats_replayed := 0;
     if debug then begin
       let w = Layout.why_not in
-      trace "replay: %d not self-contained, %d changed, %d new, %d laid out otherwise" w.(0) w.(1) w.(2) w.(3);
+      trace "replay: %d not self-contained, %d changed, %d new, %d laid out otherwise; dirty: %s" w.(0) w.(1) w.(2) w.(3)
+        (Layout.take_dirty_why ());
       Array.fill w 0 4 0
     end;
     trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures, %d replayed; changed by: %s)" width
       ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas replayed (if debug then Dom_api.take_changes () else "");
+    if debug then begin
+      let prof = Layout.take_profile () in
+      if now () -. t1 > 1.0 then
+        trace "slow layout: %.0f ms, the process's CPU %.0f ms meanwhile; %s" ((now () -. t1) *. 1000.) (cpu *. 1000.) prof
+    end;
     l.laid <- Some (width, p);
     l.last <- Some p;
     l.relaid <- true;
@@ -667,13 +677,14 @@ let enqueue ?(first = false) job =
 
 (* the page's width, for the srcset candidate the layout will pick *)
 let fetch_width = ref 878
+and fetch_height = ref 600
 
 (* a page's pictures, fetched: those of its img elements, in order *)
 let fetch_pictures l =
   let n = ref 0 in
   Dom.walk ~leave:ignore l.doc ~enter:(fun node ->
       (if Dom.is_html node "img" && !n < max_pics then
-         match Layout.img_source ~vw:!fetch_width node with
+         match Layout.img_source ~vw:!fetch_width ~vh:!fetch_height node with
          | Some src ->
            let u = resolve_pic l src in
            let fresh = Mutex.protect pics_lock (fun () -> register l u) in
@@ -997,6 +1008,12 @@ let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
     | None, None -> Option.bind (Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "target" <> None) doc) (fun b -> Dom.attr b "target") in
   String.trim (Option.value t ~default:"")
 
+(* an element's width in the page's last layout (sizes=auto) *)
+let laid_width l (n : Dom.node) =
+  match l.lazy_index with
+  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box idx n)
+  | None -> None
+
 (* the HTML Standard's images: each img with a src (or srcset) fetches
    its picture whether it is drawn or not, in the document or not (one a
    script made: Dom_api's images_watched); once it is in, or failed, its
@@ -1051,7 +1068,7 @@ let images_tick l =
       let consider (node : Dom.node) =
         if Dom.is_html node "img" && not (Hashtbl.mem seen node.id) then begin
           Hashtbl.replace seen node.id ();
-          let url = match Layout.img_source ~vw:!fetch_width node with Some src -> resolve_pic l src | None -> "" in
+          let url = match Layout.img_source ~vw:!fetch_width ~vh:!fetch_height ?width:(laid_width l node) node with Some src -> resolve_pic l src | None -> "" in
           match Hashtbl.find_opt l.imgs node.id with
           | Some r when r.iurl = url -> ()
           | _ when Dom.attr node "src" = None && Dom.attr node "srcset" = None ->
@@ -1153,14 +1170,15 @@ let rec page_with l (d : Dom.node) =
 let image_state l (n : Dom.node) =
   let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
   let l = Option.value (page_with l (root n)) ~default:l in
-  match Layout.img_source ~vw:!fetch_width n with
+  match Layout.img_choice ~vw:!fetch_width ~vh:!fetch_height ?width:(laid_width l n) n with
   | None -> [ "1"; "0"; "0"; "" ]   (* no source: complete, broken *)
-  | Some src ->
+  | Some (src, density) ->
     let u = resolve_pic l src in
     (* a picture of no size of its own (an SVG without width, height):
-       the default object size, 300 x 150 *)
+       the default object size, 300 x 150; else its own, over the
+       candidate's density *)
     let sized (p : pic) =
-      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else (p.nw, p.nh) in
+      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else Layout.density_corrected density (p.nw, p.nh) in
       [ "1"; string_of_int w; string_of_int h; u ] in
     Mutex.protect pics_lock (fun () ->
         match Hashtbl.find_opt l.pics u with
@@ -1642,6 +1660,7 @@ let window first =
       let box_w = width - 8 in
       page_width := box_w - 14;
       fetch_width := !page_width;
+      fetch_height := box_h;
       fetch_fonts ();
       refresh st.shown ~locked;
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)

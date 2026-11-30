@@ -249,6 +249,7 @@ let web : (string, Ttf.t option) Hashtbl.t = Hashtbl.create 16      (* by URL: N
 let wanted : string Queue.t = Queue.create ()
 let asked : (string, unit) Hashtbl.t = Hashtbl.create 16
 let arrived = ref false
+let web_gen = ref 0   (* one more at each web font read *)
 
 (* fonts the user installed: /disk/fonts's TrueType and OpenType files,
    their families their names ("Ahem.ttf": Ahem) *)
@@ -289,7 +290,7 @@ let fetched url data =
   let f = match !web_face data with
     | Some f -> f
     | None -> try Some (face_of_data data) with _ -> None in
-  locked (fun () -> Hashtbl.replace web url f; arrived := true)
+  locked (fun () -> Hashtbl.replace web url f; arrived := true; incr web_gen)
 
 (* the source to use: the first of a format this reader knows *)
 let usable (url, format) =
@@ -343,7 +344,23 @@ let names_of css =
     locked (fun () -> Hashtbl.replace names_cache css l);
     l
 
+(* the choices made, by the style's font properties, until a document's
+   faces change or a web font arrives *)
+let chosen : (int * string * int * bool * int, font) Hashtbl.t = Hashtbl.create 64
+let chosen_gen = ref (-1, -1)
+
 let rec font_for (st : Style.t) =
+  let size = max 1 (int_of_float (Float.round st.font_size)) in
+  let k = (st.scope, st.font_family, st.font_weight, st.italic, size) in
+  let gen = (!Style.faces_gen, locked (fun () -> !web_gen)) in
+  match locked (fun () -> if !chosen_gen <> gen then (Hashtbl.reset chosen; chosen_gen := gen); Hashtbl.find_opt chosen k) with
+  | Some f -> f
+  | None ->
+    let f = font_for_uncached st in
+    locked (fun () -> if !chosen_gen = gen then Hashtbl.replace chosen k f);
+    f
+
+and font_for_uncached (st : Style.t) =
   let declared = Style.faces_of st.scope in
   if declared = [] && installed () = [] then
     get ~family:(family_of st.font_family) ~bold:(st.font_weight >= 600) ~italic:st.italic

@@ -114,6 +114,9 @@ val remove : node -> unit
 (** Out of its parent; its own children stay with it. *)
 
 val set_attrs : node -> attr list -> unit
+(* the documents parsed with scripting enabled (the HTML Standard's
+   scripting flag: their noscript elements raw text, not rendered) *)
+val scripted : (int, unit) Hashtbl.t
 val set_quirks : node -> quirks -> unit
 
 (** {1 Reading it} *)

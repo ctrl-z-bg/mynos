@@ -32,7 +32,7 @@
 #define SERVICE  "js"
 #define PROTOCOL "js/1"
 #define MAXCTX 256   /* contexts, all pages' (a page of ad iframes passes 32) */
-#define MEMORY (64 * 1024 * 1024)       /* a context's heap */
+#define MEMORY (512 * 1024 * 1024)      /* a page's heap, at most (an SPA's passes 64 MB in QuickJS) */
 #define STACK (256 * 1024)               /* JavaScript's recursion */
 #define RUN_MS 5000                      /* a run's time, then an exception */
 #define CONSOLE_MAX (256 * 1024)         /* what console keeps of a run */

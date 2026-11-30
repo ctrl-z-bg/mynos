@@ -2,8 +2,9 @@
    (third_party/html5lib-tests/tokenizer/*.test, JSON) and the tree
    construction tests (third_party/wpt-html-parsing/*.dat). On the host only
    (make -C ariadne test). Parse errors are not checked: the parser does not
-   report them. Tests that need scripting (#script-on) are skipped: Ariadne
-   parses with scripting off.
+   report them. Tests for scripting (#script-on) run with the parser's
+   scripting flag; those whose scripts must run (scripted_*.dat) are
+   skipped.
 
      html5lib [-v] [--fail-under PERCENT] DIR...
        -v              every failure, with what was expected and what came
@@ -94,8 +95,8 @@ let context_of s =
 let run_tree_test t =
   let got =
     match t.fragment with
-    | Some ctx -> serialize ~fragment:true (Html.parse_fragment ~context:(context_of ctx) t.data)
-    | None -> serialize (Html.parse t.data) in
+    | Some ctx -> serialize ~fragment:true (Html.parse_fragment ~scripting:(t.script = `On) ~context:(context_of ctx) t.data)
+    | None -> serialize (Html.parse ~scripting:(t.script = `On) t.data) in
   (got = t.document, got)
 
 (* ---- tokenizer tests (.test, JSON) ---- *)
@@ -212,7 +213,9 @@ let () =
             | _ -> ()
           end else if Filename.check_suffix f ".dat" then begin
             let tests = parse_dat (read_file path) in
-            let run = List.filter (fun t -> t.script <> `On) tests in
+            (* (the scripted_* tests run their scripts: not here) *)
+            let scripted = String.starts_with ~prefix:"scripted_" f in
+            let run = List.filter (fun t -> not (scripted && t.script = `On)) tests in
             skipped := !skipped + List.length tests - List.length run;
             let p = List.length (List.filter (fun t ->
                 match run_tree_test t with
@@ -230,5 +233,5 @@ let () =
             total := !total + List.length run; passed := !passed + p
           end) files) (List.rev !dirs);
   let pct = if !total = 0 then 100. else 100. *. float !passed /. float !total in
-  Printf.printf "html5lib: %d of %d tests pass (%.2f%%); %d skipped (scripting on)\n" !passed !total pct !skipped;
+  Printf.printf "html5lib: %d of %d tests pass (%.2f%%); %d skipped (their scripts run)\n" !passed !total pct !skipped;
   if pct < !fail_under then exit 1
