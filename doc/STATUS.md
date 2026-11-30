@@ -2993,3 +2993,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — zeta 0.4 (packages/zeta/spec): MSX2, Robotron on four
   machines, the vocabulary of pools, controls, records and CSV, ayFX
   and MML files, the 50 Hz rescaling, SPEC v0.4. To publish from main.
+- **2026-11-30** — retro merged into main (8efb1b9; build-all and
+  run-tests.sh: all passed, abi included, with next's kernel memory
+  changes); zeta 0.4 published from it (mynos-packages a1fcf0b), only
+  its index entry replaced.
