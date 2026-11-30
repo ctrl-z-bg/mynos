@@ -6,9 +6,10 @@
 # MyNOS's C programs.
 #
 # Usage: ports/dosbox/build.sh [ARCH]     (x86_64, the default; aarch64;
-#                                         not i386: its 4 MB are too few)
+#                                         i386: since 2026-11-30 a program
+#                                         is not held to 4 MB there)
 # Needs that architecture's MyNOS built first (tools/build-x86_64.sh,
-# tools/build-aarch64.sh: libmynos and its headers).
+# tools/build-aarch64.sh, tools/build-all.sh: libmynos and its headers).
 # The work is in build/dosbox-ARCH; the program in build/dosbox-ARCH/stage.
 # FRESH=1 starts again from the tarballs (SDL's too).
 set -eu
@@ -16,7 +17,8 @@ cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
 case $arch in
     x86_64|aarch64) tree=build/$arch/tree ;;
-    *) echo "build.sh: x86_64 or aarch64, not $arch (the i386's 4 MB are too few)" >&2; exit 2 ;;
+    i386) tree=. ;;
+    *) echo "build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "build.sh: no $tree/mynos-lib/lib/libmynos.a: build MyNOS for $arch first" >&2; exit 1; }

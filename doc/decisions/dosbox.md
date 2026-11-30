@@ -79,7 +79,10 @@ Steps 1 to 4 done on x86-64 (QEMU, KVM): the C++ toolchain, SDL's
 drivers, DOSBox at its prompt with C: in `/disk/dos`, text and mode 13h,
 the PC speaker heard through soundd. AArch64 builds and runs the same
 under QEMU (the interpreter core); the Pi 400 is to be measured. The
-i386 is out: DOSBox's static data is 48 MB, a 32-bit program has 4 MB.
+i386 was out: DOSBox's static data is 48 MB, a 32-bit program had 4 MB.
+Since 2026-11-30 it has no such limit (doc/decisions/program-memory.md):
+DOSBox builds for the i386 (i686, its dynamic x86 core) and runs there,
+Arcade Volleyball too (QEMU, 512 MB).
 Step 6, raw keys: display/1's `raw_keys` and `scan` (consoled's
 `CONSOLE_SCANCODES`), used by SDL's driver: F1-F12, Alt, Shift and Ctrl
 alone reach DOSBox.

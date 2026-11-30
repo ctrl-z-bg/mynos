@@ -1757,3 +1757,18 @@ passed on the three.
 
 **Not yet.** The bss is still allocated and zeroed at spawn: an 8.5 MB
 program takes 8.5 MB of RAM at once (step 3, mynos-dbrv.3).
+
+## 2026-11-30 — DOSBox on the 32-bit MyNOS
+
+**Why it could not.** A 32-bit program had 4 MB; DOSBox's image is
+52 MB (48 of them bss). With steps 1 and 2 of
+doc/decisions/program-memory.md it has none.
+
+**Change.** `ports/sdl` and `ports/dosbox` build for the i386 again
+(musl-cross-make's i686-linux-musl, the tree the repository's own);
+DOSBox's configure enables its dynamic x86 core there. `try.sh i386`
+gives the machine 512 MB.
+
+**Checked.** QEMU (KVM, 512 MB), headless: the DOS prompt, C:, `dir`,
+Arcade Volleyball's menu. The console shows "Linux syscall 383 not
+implemented": statx, which musl tries before stat; harmless.

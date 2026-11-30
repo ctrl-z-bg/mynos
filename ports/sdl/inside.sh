@@ -10,6 +10,7 @@ tree=/mynos/$2
 case $arch in
     x86_64)  t=x86_64-linux-musl ;;
     aarch64) t=aarch64-linux-musl ;;
+    i386)    t=i686-linux-musl ;;
 esac
 w=/mynos/build/sdl-$arch
 sdl=$w/SDL-1.2.15

@@ -7,8 +7,9 @@
 # a QEMU window. In MyNOS, start the graphical session (gui), open a
 # Terminal, and type:
 #   /disk/dosbox/dosbox          (or /disk/dosbox/dosbox GAME.EXE)
-# Usage: ports/dosbox/try.sh [ARCH]   (x86_64, the default); KVM=1 by
-# default; MEM in MB (1024); SOUND as run-demo.sh's.
+# Usage: ports/dosbox/try.sh [ARCH]   (x86_64, the default; aarch64;
+# i386); KVM=1 by default; MEM in MB (1024, the i386 512); SOUND as
+# run-demo.sh's.
 # GDB=1: QEMU under gdb, for a freeze (see below).
 set -eu
 cd "$(dirname "$0")/../.."
@@ -73,7 +74,8 @@ fi
 disp=${QEMU_DISPLAY-}
 if [ -z "$disp" ] && [ -n "$SOUND" ] &&
    qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
-ARCH=$arch KVM=${KVM-1} NET=1 DISK=$vm/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
+mem=1024; [ $arch = i386 ] && mem=512       # (the i386's: as tried)
+ARCH=$arch KVM=${KVM-1} NET=1 DISK=$vm/disk.img MEM=${MEM:-$mem} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
     system/ramdisk.dsk -- ${disp:+-display $disp} -serial null -serial "file:$vm/serial.log" \
     -monitor "unix:$vm/mon,server,nowait"

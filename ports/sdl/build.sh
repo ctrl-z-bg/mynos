@@ -7,21 +7,22 @@
 # mynos-dosbox container (musl's compilers) as a static library, linked
 # with libmynos by the programs that use it.
 #
-# Usage: ports/sdl/build.sh [ARCH]      (x86_64, the default; aarch64)
+# Usage: ports/sdl/build.sh [ARCH]      (x86_64, the default; aarch64;
+#                                       i386)
 # Needs that architecture's MyNOS built first (tools/build-x86_64.sh,
-# tools/build-aarch64.sh: libmynos and its headers). Makes
+# tools/build-aarch64.sh, tools/build-all.sh for the i386: libmynos and
+# its headers). Makes
 #   build/sdl-ARCH/inst: lib/libSDL.a, include/SDL, bin/sdl-config (a
 #     port's configure takes it: --with-sdl-prefix, SDL_CONFIG)
 #   build/sdl-ARCH/stage/sdltest: a window, its colours, its keys logged
 # Again only if the drivers changed; FRESH=1 starts from the tarball.
-# (No i386: the programs that use it, DOSBox and ScummVM, need more
-# than a 32-bit MyNOS program's 4 MB.)
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
 case $arch in
     x86_64|aarch64) tree=build/$arch/tree ;;
-    *) echo "ports/sdl/build.sh: x86_64 or aarch64, not $arch" >&2; exit 2 ;;
+    i386) tree=. ;;
+    *) echo "ports/sdl/build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "ports/sdl/build.sh: no $tree/mynos-lib/lib/libmynos.a: build MyNOS for $arch first" >&2; exit 1; }

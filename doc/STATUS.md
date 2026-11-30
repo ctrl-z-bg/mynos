@@ -2925,3 +2925,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the 64-bit kernels drop their 256 MB check; abi carries 8 MB of bss
   to prove it. Suites: all passed on the three. Still allocated at spawn
   (step 3, dbrv.3); the main thread's stack is 1 MB (dbrv.6).
+- **2026-11-30** — DOSBox runs on the 32-bit MyNOS (its 52 MB image, no
+  longer refused): `ports/sdl` and `ports/dosbox` build for the i386
+  again, its dynamic x86 core on; `ports/dosbox/try.sh i386`.
