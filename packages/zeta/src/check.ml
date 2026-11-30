@@ -797,10 +797,14 @@ let hit_proc a b =
     ignore lt; ignore add;
     let live = mk (Cmp ("!=", mk (Ix (b.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
     let live = if a.an = b.an then live &&& mk (Cmp ("!=", mk (V j) U8, mk (V self) U8)) Bool else live in
-    let body = [ start lx ax (pw - ox) px; start ly ay (ph - oy) py;
-                 SFor (j, mk (K 0) U8, mk (K b.amax) (if b.amax > 255 then U16 else U8), 1, false,
-                       [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]);
-                 SReturn (Some (mk (K (-1)) I8)) ] in
+    let body = [ start lx ax (pw - ox) px; start ly ay (ph - oy) py ]
+               @ (if b.amax = 1 && a.an <> b.an then
+                    (* a singleton: its one slot, without the loop *)
+                    [ SSet (j, mk (K 0) U8); SIf (live &&& overlap, [ SReturn (Some (mk (K 0) I8)) ], []) ]
+                  else
+                    [ SFor (j, mk (K 0) U8, mk (K b.amax) (if b.amax > 255 then U16 else U8), 1, false,
+                            [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]) ])
+               @ [ SReturn (Some (mk (K (-1)) I8)) ] in
     let p = new_helper name I8 [ self ] [ j; lx; ly ] body in
     a.ahits <- (b.an, p) :: a.ahits; p
 
@@ -2951,14 +2955,16 @@ let check (decls : Syntax.decl list) : game =
           zupdate.locals <- zupdate.locals @ [ i ];
           zupdate.calls <- up.pname :: zupdate.calls;
           let vi = mk (V i) U8 in
-          let call_up = match List.assoc_opt "still" a.amethods with
-            | Some still when !uses_freeze ->
-              zupdate.calls <- still.pname :: zupdate.calls;
-              [ SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool,
-                     [ SExpr (mk (Callp (still, [ vi ])) Void) ], [ SExpr (mk (Callp (up, [ vi ])) Void) ]) ]
-            | _ -> [ SExpr (mk (Callp (up, [ vi ])) Void) ] in
-          Some (SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-                      [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, call_up, []) ]))
+          (* each live slot's update; frozen, its still (the test once
+             a pool, not once a slot) *)
+          let over p = SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                             [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
+                                    [ SExpr (mk (Callp (p, [ vi ])) Void) ], []) ]) in
+          (match List.assoc_opt "still" a.amethods with
+           | Some still when !uses_freeze ->
+             zupdate.calls <- still.pname :: zupdate.calls;
+             Some (SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool, [ over still ], [ over up ]))
+           | _ -> Some (over up))
         | None -> None) (List.rev !actors) in
     (* a scene with a world steps it after the actors (room changes,
        pickups, hazards) *)

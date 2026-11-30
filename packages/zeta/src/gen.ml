@@ -276,6 +276,10 @@ and gen8 e =
     let f = fresh () and d = fresh () in
     jf c f; gen8 a; jp_ "" d; label f; gen8 b; label d
   | Rand None -> use "rt_rand"; emit "call rt_rand"
+  | Rand (Some { k = K n; _ }) when n > 0 && n land (n - 1) = 0 && n <= 256 ->
+    (* rand(2^k): (r * n) >> 8 is r >> (8 - k) *)
+    use "rt_rand"; emit "call rt_rand";
+    if n = 256 then () else (let rec lg x = if x = 1 then 0 else 1 + lg (x / 2) in for _ = 1 to 8 - lg n do emit "srl a" done)
   | Rand (Some n) ->
     use "rt_rand"; use "rt_mul8";
     gen8 n; emit "ld e,a"; emit "call rt_rand"; emit "call rt_mul8"; emit "ld a,h"
@@ -1103,7 +1107,10 @@ let build (g : game) =
   let shadow = !target = "zx128" && world && !shadow_ok in
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
-         @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else []))
+         @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
+         (* the sprites that did not change kept (not with a world or a
+            scroller: they draw the screen with routines of their own) *)
+         @ (if world || scroll then [] else [ "KEEP" ]))
     else library (String.uppercase_ascii !target) [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)

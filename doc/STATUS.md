@@ -2773,3 +2773,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   own, `# on: MACHINES` (run.sh and zt test). Fixed: `fill` on the
   Spectrum drew the bitmap but put the attribute and the map elsewhere,
   so a sprite passing over a filled area drew back what was there before.
+- **2026-11-30** — Zeta: a pool's `hurt [safe n] [blink b] [knock v for
+  n] [dying n] [sound S]` (LIBRARY L21), the anims' states `hurt` and
+  `dead`, `hit_x`/`hit_y` (the one that hits) set by `strikes` and
+  `harms`. tests/zeta/games/vocab3.zt (msx1, zx48): two hits that push
+  back, one in `safe` that does nothing, dying, die; the values computed
+  by hand.
+- **2026-11-30** — Zeta, speed: on the Spectrum (no world, no scroller)
+  a sprite whose entry did not change is not erased and drawn again
+  unless something was drawn under it; Robotron's actors declared the
+  long-lived first (their entries keep their index): its zx128 frame
+  of play 56 → 46 kT (34 with the grunts waiting), MSX2 40.6 → 39.4
+  kT. Also: a `hits` on a singleton without its loop, the scenes' loop
+  tests `freeze` once a pool, `rand(2^k)` a shift, a pool that nothing
+  hurts draws without the blink's test, an effect's frame without a
+  modulo unless it loops.

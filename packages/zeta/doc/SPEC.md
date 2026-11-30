@@ -583,6 +583,15 @@ sprites clash                                           # ZX: the sprite's colou
 | Colours | one per sprite; more colours with layers | one per line | from the cell's attribute (`sprites mono` or `clash`) |
 | Beyond the per-line limit | rotating multiplexer | same | — |
 
+**Built** (2026-11-30): on the Spectrum, without a world or a scroller,
+an entry of the display list that is the same as the frame before's at
+its index (y, x, pattern, colour) is neither erased nor drawn again,
+unless a cell under it was drawn again (another sprite's erase, a text,
+a tile, a fill, cls: a bit a group of 4 columns a row): the actors'
+order of declaration is the list's, so the long-lived and still ones
+first (Robotron: 56 → 46 kT a frame of play on the zx128, 34 while the
+grunts wait).
+
 **Built** (2026-11-30): on the Spectrum the sprites are pre-shifted in 8
 positions (384 bytes a frame), or in 4 when 8 do not fit in the memory:
 zt builds again and `--report` says so; an odd x is then drawn a pixel

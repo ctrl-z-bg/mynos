@@ -1327,3 +1327,26 @@ around the call instead.
 **Lesson.** On the Spectrum a cell has three copies (bitmap, attribute,
 map): a test of a drawing routine must read the one the others are
 rebuilt from, and a sprite passing over is a quick way to see it.
+
+## 2026-11-30 — The Spectrum's sprites: drawn again for nothing, and an order that defeats keeping them
+
+**Symptom.** Robotron on the zx128 spent 36 of its 56 kT a frame of play
+drawing, erasing and colouring sprites, though 14 grunts move once in
+24 frames and the arena freezes between waves.
+
+**Diagnosis.** The flush erased every rectangle of the frame before and
+drew every entry again. Keeping an entry that did not change (the same
+4 bytes at its index), unless a cell under it was drawn again, gave 33
+kT in a frozen intro but only 54 in play. The profile showed the grunts
+redrawn anyway: the display list follows the actors' declarations, and
+Robotron declared the shots and the effects before the robots, so each
+shot fired or gone moved every grunt's entry to another index.
+
+**Fix.** The flush keeps unchanged entries (zx.asm, `;@if KEEP`, not
+with a world or a scroller, whose screens are drawn by other routines);
+a glyph drawn, an erase, a cls mark their cells dirty. Robotron declares
+the hero and the robots first, the shots and the effects last, as
+msxdsl's `update_all` orders them: 46 kT in play.
+
+**Lesson.** A cache keyed by position in a list is only as good as the
+list's stability: put what changes often at its end.

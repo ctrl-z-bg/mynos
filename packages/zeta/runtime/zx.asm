@@ -84,10 +84,22 @@ rt_txt_putc:
 
 ;@@ zx_glyph
 ;@deps rt_txt_vars zx_draw
+;@if KEEP
+;@deps zs_touch
+;@endif
 ; A = a character (32-127: the ROM's font, in its third's text attribute;
 ; 128 up: a tile of the world's, in its own), HL = its cell's bitmap, DE =
 ; its attribute: the cell drawn, and remembered in zx_map, zx_amap
 zx_glyph:
+;@if KEEP
+    push af
+    push hl
+    push bc
+    call zs_touch
+    pop bc
+    pop hl
+    pop af
+;@endif
     ld c,a
 ;@if TILES
     cp 128
@@ -303,6 +315,9 @@ rt_txt_num:
 
 ;@@ rt_txt_clear
 ;@deps rt_txt_vars rt_txt_home
+;@if KEEP
+;@deps zs_dirtyv
+;@endif
 ; the screen cleared: the bitmap to 0, every attribute rv_attr (and so the
 ; maps: spaces in it); the cursor home
 rt_txt_clear:
@@ -327,6 +342,13 @@ rt_txt_clear:
     ld bc,767
     ld (hl),32
     ldir
+;@if KEEP
+    ld hl,zs_dirty
+    ld de,zs_dirty + 1
+    ld bc,23
+    ld (hl),0xFF
+    ldir
+;@endif
     jp rt_txt_home
 
 ;@@ rt_screen
@@ -597,6 +619,333 @@ rt_dl_swap:
     ld (rv_dl_end),a
     ret
 
+;@if KEEP
+;@@ rt_dl_mux
+;@deps rt_dl_vars zx_erase_rects zx_erase zx_spr zs_dirtyv zs_same zs_rect zs_mark zs_hit
+;@ram zs_nold 1
+;@ram zs_n 1
+;@ram zs_keep 32
+; the flush, keeping what did not change (SPEC §B2): an entry the same as
+; the frame before's at its index is neither erased nor drawn, unless a
+; cell under it was drawn again (an erase, a text, a tile: zs_dirty, a
+; bit a group of 4 columns a row); the others' old rectangles erased
+; (marking their cells), then the changed entries drawn, each one's
+; rectangle at its index (zs_rects + 4 i)
+rt_dl_mux:
+    ld a,(rv_dl_len)
+    rrca
+    rrca
+    and 63
+    ld (zs_n),a
+    ; zs_keep[i]: 1 when entry i is the same in both lists, once
+    ld hl,zs_keep
+    ld b,32
+    xor a
+.k0:ld (hl),a
+    inc hl
+    djnz .k0
+    ld a,(zs_n)
+    ld b,a
+    ld a,(zs_nold)
+    cp b
+    jr nc,.m
+    ld b,a
+.m: ld a,b
+    or a
+    jr z,.kd
+    ld hl,(rv_dl_base)
+    ld de,(rv_dl_front)
+    ld c,0
+.k: ld a,(de)
+    cp (hl)
+    jr nz,.n4
+    inc de
+    inc hl
+    ld a,(de)
+    cp (hl)
+    jr nz,.n3
+    inc de
+    inc hl
+    ld a,(de)
+    cp (hl)
+    jr nz,.n2
+    inc de
+    inc hl
+    ld a,(de)
+    cp (hl)
+    jr nz,.n1
+    inc de
+    inc hl
+    push hl
+    ld hl,zs_keep
+    ld a,l
+    add a,c
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld (hl),1
+    pop hl
+    jr .kx
+.n4:inc de
+    inc hl
+.n3:inc de
+    inc hl
+.n2:inc de
+    inc hl
+.n1:inc de
+    inc hl
+.kx:inc c
+    djnz .k
+.kd:
+    ld a,(zs_nold)
+    or a
+    jr z,.draw
+    ld b,a
+    ld c,0
+.e: push bc
+    ld a,c
+    call zs_same
+    jr z,.en
+    ld a,c
+    call zs_rect
+    inc hl
+    ld a,(hl)
+    dec hl
+    or a
+    jr z,.en
+    call zs_mark
+    ld a,(hl)
+    ld (ze_r),a
+    inc hl
+    add a,(hl)
+    dec a
+    ld (ze_r1),a
+    inc hl
+    ld a,(hl)
+    ld (ze_c),a
+    inc hl
+    ld a,(hl)
+    ld (ze_n),a
+    call zx_erase
+.en: pop bc
+    inc c
+    djnz .e
+.draw:
+    ld a,(zs_n)
+    or a
+    jr z,.done
+    ld b,a
+    ld c,0
+.d: push bc
+    ld a,c
+    call zs_same
+    jr nz,.re
+    ld a,c
+    call zs_rect
+    inc hl
+    ld a,(hl)
+    dec hl
+    or a
+    jr z,.dn
+    call zs_hit
+    jr z,.dn
+.re:
+    pop bc
+    push bc
+    ld a,c
+    call zs_rect
+    ld (zs_rp),hl
+    inc hl
+    ld (hl),0               ; empty until zx_spr records one
+    pop bc
+    push bc
+    ld a,c
+    add a,a
+    add a,a
+    ld l,a
+    ld h,0
+    ld de,(rv_dl_front)
+    add hl,de
+    ld a,(hl)
+    inc a                   ; y
+    inc hl
+    ld e,(hl)               ; x
+    inc hl
+    ld c,(hl)               ; pattern
+    inc hl
+    ld b,(hl)               ; colour
+    call zx_spr
+.dn: pop bc
+    inc c
+    djnz .d
+.done:
+    ld a,(zs_n)
+    ld (zs_nold),a
+    ld hl,zs_dirty          ; the dirty cells, for the next frame's
+    ld b,24
+    xor a
+.c: ld (hl),a
+    inc hl
+    djnz .c
+    ret
+
+;@@ zs_rect
+;@deps zx_erase_rects
+; A = an index: HL = its rectangle (zs_rects + 4 A); DE changed
+zs_rect:
+    add a,a
+    add a,a
+    ld l,a
+    ld h,0
+    ld de,zs_rects
+    add hl,de
+    ret
+
+;@@ zs_same
+;@deps rt_dl_vars
+; A = an index: Z when its entry is kept (zs_keep, rt_dl_mux's first
+; pass: the same 4 bytes in this list and the last); HL changed
+zs_same:
+    ld hl,zs_keep
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld a,(hl)
+    dec a
+    ret
+
+;@@ zs_maskof
+; HL -> a rectangle (row, rows, column, columns): A = its columns' groups
+; of 4 as bits; HL kept, BC DE changed
+zs_maskof:
+    inc hl
+    inc hl
+    ld a,(hl)
+    ld c,a
+    inc hl
+    add a,(hl)
+    dec a
+    dec hl
+    dec hl
+    dec hl
+    rrca
+    rrca
+    and 7
+    ld e,a
+    ld a,c
+    rrca
+    rrca
+    and 7
+    ld d,a
+    push hl
+    ld hl,zs_bits + 1
+    ld a,l
+    add a,e
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld b,(hl)
+    ld hl,zs_bits
+    ld a,l
+    add a,d
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld a,b
+    sub (hl)                ; (2 << last) - (1 << first)
+    pop hl
+    ret
+zs_bits:
+    db 1,2,4,8,16,32,64,128,0
+
+;@@ zs_mark
+;@deps zs_maskof zs_dirtyv
+; HL -> a rectangle: its rows' groups marked dirty; HL kept
+zs_mark:
+    push hl
+    call zs_maskof
+    ld c,a
+    ld a,(hl)
+    inc hl
+    ld b,(hl)
+    ld e,a
+    ld d,0
+    ld hl,zs_dirty
+    add hl,de
+.l: ld a,(hl)
+    or c
+    ld (hl),a
+    inc hl
+    djnz .l
+    pop hl
+    ret
+
+;@@ zs_hit
+;@deps zs_maskof zs_dirtyv
+; HL -> a rectangle: NZ when a cell of it is dirty; HL kept
+zs_hit:
+    push hl
+    call zs_maskof
+    ld c,a
+    ld a,(hl)
+    inc hl
+    ld b,(hl)
+    ld e,a
+    ld d,0
+    ld hl,zs_dirty
+    add hl,de
+.l: ld a,(hl)
+    and c
+    jr nz,.x
+    inc hl
+    djnz .l
+.x: pop hl
+    ret
+
+;@@ zs_dirtyv
+;@ram zs_dirty 24
+; a bit a group of 4 columns, a byte a row: cells drawn again this frame
+zs_dirtyv:
+
+;@@ zs_touch
+;@deps zs_dirtyv
+; DE = a cell's attribute's address: its row's group marked dirty; AF BC
+; HL changed
+zs_touch:
+    ld a,d
+    sub 0x58
+    add a,a
+    add a,a
+    add a,a
+    ld b,a
+    ld a,e
+    rlca
+    rlca
+    rlca
+    and 7
+    or b
+    ld c,a
+    ld b,0
+    ld hl,zs_dirty
+    add hl,bc
+    ld a,e
+    rrca
+    rrca
+    and 7
+    ld b,a
+    ld a,1
+    jr z,.s
+.l: add a,a
+    djnz .l
+.s: or (hl)
+    ld (hl),a
+    ret
+;@else
 ;@@ rt_dl_mux
 ;@deps rt_dl_vars zx_erase_rects zx_spr
 ; the flush: the cells the sprites covered the frame before drawn again
@@ -630,6 +979,8 @@ rt_dl_mux:
     inc hl
     djnz .dr
     ret
+
+;@endif
 
 ;@@ zx_erase_rects
 ;@deps zx_erase

@@ -1053,8 +1053,16 @@ first hit). The library's methods: `hurt` (hp − 1, at 0 `die`), `die`
 (score, then `die_quiet`), `die_quiet` (the effect at the actor's x, y,
 the sound, `kill`: LIBRARY's `die quiet`, the grunt on an electrode);
 an actor's own `hurt:`, `die:` or `proc die_quiet():` replaces the
-library's. Not built: `knock`, `dying`, `respawn`, `safe` and `blink`
-on pools, `stomps`, `deadly`, the `src` of a hit.
+library's. **Built** (2026-11-30) for a pool: `hurt [safe n] [blink b]
+[knock v for n] [dying n] [sound S]` (safe: by default 8 with `hp` > 1,
+0 otherwise; knock: vx or vy = ±v on the dominant axis away from the
+one that hit, for n frames instead of its moves; dying: n frames still
+and without collisions, then `die`), the anims' states `hurt` (while
+`safe`) and `dead` (while dying); `src` is the global `hit_x`, `hit_y`,
+which `strikes` and `harms` set before calling `hurt()`. `respawn`: a
+hero's only (the platformer's `entry`, the twinstick's `here`). Not
+built: `knock` and `dying` on the controllers, `respawn start |
+checkpoint`, `stomps`, `deadly`.
 
 ## L22. Effects, short lives, movements (§C7, §C8)
 

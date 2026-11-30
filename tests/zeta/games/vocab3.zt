@@ -1,0 +1,75 @@
+# vocab3.zt: a pool's hurt (LIBRARY L21): hp 3, hurt safe 10 knock 2 for
+# 4 dying 20, the anims of the states hurt and dead. Two hits push the
+# tank back (away from the bullet, on the dominant axis), a third bullet
+# during safe does nothing (and dies: strikes once), the last hit leaves
+# it dying 20 frames, still, then die: the score. The values computed by
+# hand, frame by frame (the scene's update before the actors').
+# frames: 400
+# expect log: knocked x 92 hp 2 look 1
+# expect log: safe over look 0
+# expect log: second x 84 hp 1 bullets 0
+# expect log: dying look 2 x 84
+# expect log: dead score 7 tanks 0
+
+game "Vocab3" for msx1, zx48
+
+sprite dot_s color white:
+    XXXX
+    XXXX
+    XXXX
+    XXXX
+
+arena (8, 16)..(248, 184)
+
+var score: u16 = 0
+
+actor Tank max 1 hitbox (0, 0, 4, 4) sprite dot_s:
+    x: u8
+    y: u8
+    anims stand 0, hurt 1, dead 2
+    hp 3
+    hurt safe 10 knock 2 for 4 dying 20
+    score 7
+
+actor Bullet max 2 hitbox (0, 0, 4, 4) sprite dot_s:
+    moves straight
+    bounds kill
+    strikes Tank once
+
+var t: u16 = 0
+
+proc tank_x() -> u8:
+    for k in Tank: return Tank[k].x
+    return 0
+
+proc tank_hp() -> u8:
+    for k in Tank: return Tank[k].hp
+    return 0
+
+proc tank_look() -> u8:
+    for k in Tank: return Tank[k].look
+    return 255
+
+proc count(n: u8) -> u8:
+    let c: u8 = 0
+    if n == 0:
+        for k in Tank: c += 1
+    else:
+        for b in Bullet: c += 1
+    return c
+
+scene Play:
+    enter:
+        spawn Tank(x = 100, y = 100)
+    update:
+        t += 1
+        if t == 5: spawn Bullet(x = 120, y = 100, vx = -2.0, vy = 0)
+        if t == 20: log "knocked x {} hp {} look {}", tank_x(), tank_hp(), tank_look()
+        if t == 30: log "safe over look {}", tank_look()
+        if t == 40:
+            spawn Bullet(x = 110, y = 100, vx = -2.0, vy = 0)
+            spawn Bullet(x = 118, y = 100, vx = -2.0, vy = 0)
+        if t == 60: log "second x {} hp {} bullets {}", tank_x(), tank_hp(), count(1)
+        if t == 70: spawn Bullet(x = 100, y = 100, vx = -2.0, vy = 0)
+        if t == 80: log "dying look {} x {}", tank_look(), tank_x()
+        if t == 100: log "dead score {} tanks {}", score, count(0)

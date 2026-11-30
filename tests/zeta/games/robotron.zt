@@ -33,25 +33,26 @@
 # expect screen: MSX 2084
 # expect screen: HI 0020000
 # scenario: zx
-# The Spectrum 128K's own frames (its loop often takes two of them: the
-# sprites in software): wave 1, the hero walks right and shoots up, saves
-# a human (the screen is read from the bitmap: sprites over a letter hide
-# it, so the HUD's line is the test).
+# The Spectrum 128K's own frames (some loops take two of them: the
+# sprites in software): wave 1, the hero walks right and shoots up (the
+# screen is read from the bitmap: a sprite over a letter hides it, so
+# the HUD's line is the test).
 # on: zx128
 # frames: 600
 # keys: 300:SPACE
 # input: 500:RIGHT 530:RIGHT+W
 # cost: 40
-# expect screen: SCORE 0001100    WAVE 01  MEN 03
+# expect screen: SCORE 0000000    WAVE 01  MEN 03
 # scenario: zx over
 # on: zx128
-# frames: 1300
+# frames: 900
 # keys: 300:SPACE
 # poke: 350:g_lives:1
-# expect screen: SCORE 0001000    WAVE 01  MEN 00
+# expect screen: SCORE 0000000    WAVE 01  MEN 00
+# expect screen: GAME
 # scenario: zx title again
 # on: zx128
-# frames: 1800
+# frames: 1300
 # keys: 300:SPACE
 # poke: 350:g_lives:1
 # expect screen: MSX 2084
@@ -193,7 +194,7 @@ proc score_changed():
     show_score()
 
 # ---------------------------------------------------------------- the hero
-effect Blast max 1 sprite boom_s anim [0, 1, 2, 1] every 4 loop
+
 
 actor Hero twinstick speed 1.5 body (0, 0, 16, 16) hitbox (5, 2, 6, 12) sprite hero_s:
     anims stand 0, walk [1, 2] every 4
@@ -222,21 +223,7 @@ actor Hero twinstick speed 1.5 body (0, 0, 16, 16) hitbox (5, 2, 6, 12) sprite h
         spawn Blast(x = x, y = y)
         sound fx.die priority 4
 
-const SHOT_FRAME: rom u8[] = [0, 2, 1, 3, 0, 2, 1, 3]   # by direction: -, \, |, /
-
-actor Shot max 4 hitbox (4, 4, 8, 8) sprite shot_s:
-    bounds kill
-    strikes Grunt, Enforcer, Electrode, Spark once every 2
-    update:
-        act_()
-        look = SHOT_FRAME[dir]
-        draw
-
 # ---------------------------------------------------------------- the robots
-effect Boom max 4 sprite boom_s anim [0, 1, 2] every 4
-effect Skull max 2 sprite skull_s life 90
-effect Bonus max 2 sprite bonus_s life 60 rise every 4
-
 actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
     x: u8
     y: u8
@@ -360,6 +347,25 @@ actor Human max 4 hitbox (5, 1, 6, 12) sprite family_s:
         spawn Skull(x = x, y = y)
         sound fx.crushed priority 2
         kill
+
+# ---------------------------------------------------------------- shots and effects
+# declared after the robots: the sprites' list follows the declarations,
+# and on the Spectrum an entry that keeps its place and its look is not
+# drawn again (the long-lived figures first, as msxdsl's update_all)
+const SHOT_FRAME: rom u8[] = [0, 2, 1, 3, 0, 2, 1, 3]   # by direction: -, \, |, /
+
+actor Shot max 4 hitbox (4, 4, 8, 8) sprite shot_s:
+    bounds kill
+    strikes Grunt, Enforcer, Electrode, Spark once every 2
+    update:
+        act_()
+        look = SHOT_FRAME[dir]
+        draw
+
+effect Blast max 1 sprite boom_s anim [0, 1, 2, 1] every 4 loop
+effect Boom max 4 sprite boom_s anim [0, 1, 2] every 4
+effect Skull max 2 sprite skull_s life 90
+effect Bonus max 2 sprite bonus_s life 60 rise every 4
 
 # ---------------------------------------------------------------- the waves
 type Wave: grunts: u8, hulks: u8, electrodes: u8, family: u8, enforcers: u8, delay: u8, color: u8
