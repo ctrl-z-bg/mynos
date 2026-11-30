@@ -469,6 +469,13 @@ int main(int argc, char ** argv) {
   abi_big[0] = 1; abi_big[sizeof abi_big - 1] = 2;
   check("an image of more than 4 MB (an 8 MB bss)",
         abi_big[0] == 1 && abi_big[sizeof abi_big - 1] == 2 && abi_big[4 << 20] == 0);
+  /* and its bss on first use (program-memory.md, step 3): two of its
+     2,048 pages touched, so the whole process is under 4 MB in memory */
+  {
+    unsigned int st[6];
+    check("the bss on first use: an 8 MB bss, under 4 MB in memory",
+          mynos_procstat(getpid(), st) == 0 && st[3] < 1024);
+  }
 
   /* the RAM disk is mapped only in who asks, a driver (memrofsd; abi is
      a boot module, which has the io privilege): its magic at the start;

@@ -1772,3 +1772,20 @@ gives the machine 512 MB.
 **Checked.** QEMU (KVM, 512 MB), headless: the DOS prompt, C:, `dir`,
 Arcade Volleyball's menu. The console shows "Linux syscall 383 not
 implemented": statx, which musl tries before stat; harmless.
+
+## 2026-11-30 — The bss on first use (mynos-dbrv.3)
+
+**Why.** With no ceiling on an image (dbrv.2), a program's bss was still
+allocated and zeroed at spawn: DOSBox took its 48 MB of bss at once,
+used or not.
+
+**Change.** On the three architectures the loader gives frames to the
+pages up to the segments' last file byte (copied in, the rest zero) and
+marks the pages after it `PF_LOGICAL_PRESENT`, as the stack's: a zeroed
+frame at the first touch. The i386 takes, for each 4 MB page table, only
+the prefix of pages with file bytes from the kernel's space; its
+free-frame check before a spawn counts those only.
+
+**Checked.** abi (8 MB of bss, two pages touched) asks for its own
+statistics (`mynos_procstat`): under 4 MB in memory (it was over 8).
+Suites: all passed on the three.

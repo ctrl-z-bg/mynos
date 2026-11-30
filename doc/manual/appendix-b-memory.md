@@ -81,10 +81,13 @@ kernel are supervisor pages (no `U` bit), so ring 3 cannot touch them.
 **The program** must be an ELF image whose loadable segments start at
 `0x40000000` (`USERMINPAGE`, page `0x40000`) and end below the stacks'
 page tables: `spawnProcess` refuses anything else before allocating a
-byte. It is built a page table at a time (4 MB): the table's pages taken
-in one piece of the kernel's space, the segments' file bytes copied in,
-the rest zero, all of it mapped user, present and writable, then the
-kernel's mappings dropped. Until 30 November 2026 the program had to fit
+byte. It is built a page table at a time (4 MB): the pages up to the
+file's last byte taken in one piece of the kernel's space, the
+segments' file bytes copied in, the rest of them zero, mapped user,
+present and writable, then the kernel's mappings dropped; the pages
+after the file's last byte (the bss) only marked `PF_LOGICAL_PRESENT`,
+as the stack's: a frame at their first touch. The 64-bit kernels do the
+same. Until 30 November 2026 the program had to fit
 one page table, 4 MB, and the RAM disk followed it at `0x40400000`
 (doc/decisions/program-memory.md, steps 1 and 2).
 

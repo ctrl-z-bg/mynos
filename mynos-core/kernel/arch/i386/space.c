@@ -189,7 +189,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   uint32_t * lastButOnePT;
   uint32_t * infoAndStacksPTs;
   uint32_t nInfoAndStacksPTs;
-  uint32_t nImagePTs, t;
+  uint32_t nImagePTs, t, fileEnd = 0, nFilePages;
   uint32_t * currPF;        /* current page frame */
   uint32_t * stackFrame; 
   uint32_t * pun;
@@ -286,14 +286,21 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   npages_for_process = ((lastaddr - baseaddr)>>12)+1;
   nImagePTs = (npages_for_process + PDPT_ENTRIES - 1) / PDPT_ENTRIES;
+  /* the pages up to the file's last byte get frames now; the ones after
+     (the bss) on first use (program-memory.md, step 3) */
+  for (i = 0; i < elf_ex.e_phnum; i++)
+    if (elf_phdata[i].p_type == PT_LOAD &&
+	elf_phdata[i].p_vaddr + elf_phdata[i].p_filesz > fileEnd)
+      fileEnd = elf_phdata[i].p_vaddr + elf_phdata[i].p_filesz;
+  nFilePages = fileEnd > baseaddr ? (fileEnd - baseaddr + PAGE_SIZE - 1) >> 12 : 0;
   /* out of memory: refused before anything is taken (this loader does not
      give back what it took when an allocation fails halfway). What it
-     takes: the image, its page tables, the page directory and its mirror,
+     takes: the image's file pages, its page tables, the page directory and its mirror,
      the stacks' tables, the stack's top, the kernel stack, the process
      information, and a margin for the kernel's own allocations
      (doc/decisions/program-memory.md, step 4) */
   if (__number_of_free_physical_pages <
-      npages_for_process + nImagePTs + nInfoAndStacksPTs + 2 + 1 +
+      nFilePages + nImagePTs + nInfoAndStacksPTs + 2 + 1 +
       KERNEL_STACK_NPAGES + PROCESS_INFO_NPAGES + 16)
     return(NULL);
   numProcesses++;
@@ -350,14 +357,20 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   for (t = 0; t < nImagePTs; t++) {
     uint32_t pde = _asm_last_kernel_page_dir_entry_used + 1 + t;
     uint32_t first = t * PDPT_ENTRIES, n = npages_for_process - first, k;
-    uint32_t chunkBase = baseaddr + first * PAGE_SIZE, chunkEnd;
-    uint32_t * pt, * pages;
+    uint32_t chunkBase = baseaddr + first * PAGE_SIZE, chunkEnd, real;
+    uint32_t * pt, * pages = NULL;
     if (n > PDPT_ENTRIES) n = PDPT_ENTRIES;
-    chunkEnd = chunkBase + n * PAGE_SIZE;
+    /* the table's pages with file bytes (a prefix): frames; the rest
+       on first use */
+    real = nFilePages > first ? nFilePages - first : 0;
+    if (real > n) real = n;
+    chunkEnd = chunkBase + real * PAGE_SIZE;
     if ((pt = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
-    if ((pages = (uint32_t*)__OS_askPages(n, 1, 0)) == NULL) return NULL;
     kbzero(pt, PAGE_SIZE);
-    kbzero(pages, n * PAGE_SIZE);
+    if (real) {
+      if ((pages = (uint32_t*)__OS_askPages(real, 1, 0)) == NULL) return NULL;
+      kbzero(pages, real * PAGE_SIZE);
+    }
     for (i = 0; i < elf_ex.e_phnum; i++) {
       Elf32_Phdr *phdr = &elf_phdata[i];
       uint32_t from, to, filesz;
@@ -365,16 +378,18 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       filesz = phdr->p_filesz < phdr->p_memsz ? phdr->p_filesz : phdr->p_memsz;
       from = phdr->p_vaddr > chunkBase ? phdr->p_vaddr : chunkBase;
       to = phdr->p_vaddr + filesz < chunkEnd ? phdr->p_vaddr + filesz : chunkEnd;
-      if (from < to)
+      if (from < to && pages)
 	kmemcpy((char *)pages + (from - chunkBase),
 		(char *)test_start + phdr->p_offset + (from - phdr->p_vaddr), to - from);
     }
-    for (k = 0; k < n; k++)
+    for (k = 0; k < real; k++)
       pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k)
 	| PF_USER | PF_PRESENT | PF_READWRITE;
+    for (; k < n; k++)
+      pt[k] = PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
     newPD[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_USER | PF_READWRITE | PF_PRESENT;
     lastPT[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_READWRITE | PF_PRESENT;
-    __OS_releasePages(pages, n, 0, 0);
+    if (real) __OS_releasePages(pages, real, 0, 0);
     __OS_releasePages(pt, 1, 0, 0);
   }
 

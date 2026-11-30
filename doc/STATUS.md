@@ -2928,3 +2928,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — DOSBox runs on the 32-bit MyNOS (its 52 MB image, no
   longer refused): `ports/sdl` and `ports/dosbox` build for the i386
   again, its dynamic x86 core on; `ports/dosbox/try.sh i386`.
+- **2026-11-30** — A program's bss on first use (mynos-dbrv.3): its pages
+  get frames when touched, as the stack's, on the three architectures;
+  DOSBox no longer takes its 48 MB at start. abi checks it (8 MB of bss,
+  under 4 MB in memory). Suites: all passed on the three.

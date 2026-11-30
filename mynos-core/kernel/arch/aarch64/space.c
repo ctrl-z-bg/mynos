@@ -194,7 +194,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 {
   Elf64_Ehdr eh;
   Elf64_Phdr ph[ELF_MAXSEG];
-  uint64_t base = 0, last = 0;
+  uint64_t base = 0, last = 0, fileEnd = 0;
   uint32_t initialStack, i;
   paddr_t top;
   vaddr_t va, ustackTop = USER_AREA_END, ustackBottom;
@@ -242,12 +242,25 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   __lmt_forceAllocation(&(desc->lmemmap), ustackBottom >> 12,
 			USERMAXPAGE - (ustackBottom >> 12) + 1);
 
-  /* the program: every page of its segments, the file's bytes copied */
+  /* the program: a frame for every page up to the file's last byte, the
+     file's bytes copied; the pages after it (the bss) on first use, as the
+     stack's (doc/decisions/program-memory.md, step 3) */
+  for (i = 0; i < eh.phnum; i++)
+    if (ph[i].type == PT_LOAD && ph[i].vaddr + ph[i].filesz > fileEnd)
+      fileEnd = ph[i].vaddr + ph[i].filesz;
   for (va = base & ~0xFFFUL; va < last; va += PAGE_SIZE) {
-    paddr_t f = new_frame();
-    pte_t * e = f ? arch_pte_make_in(top, va) : NULL;
-    if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
-    pte_set(e, f | PF_PRESENT | PF_READWRITE | PF_USER);
+    pte_t * e;
+    if (va >= fileEnd) {
+      if ((e = arch_pte_make_in(top, va)) == NULL) goto nomem;
+      pte_set(e, PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT);
+      continue;
+    }
+    {
+      paddr_t f = new_frame();
+      e = f ? arch_pte_make_in(top, va) : NULL;
+      if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
+      pte_set(e, f | PF_PRESENT | PF_READWRITE | PF_USER);
+    }
   }
   for (i = 0; i < eh.phnum; i++) {
     uint64_t off;
