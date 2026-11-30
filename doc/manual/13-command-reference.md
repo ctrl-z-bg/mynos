@@ -860,7 +860,9 @@ scripts `#!!PROGRAM ARGS` that run the program where it is, in
 `/disk/pkg/NAME`; its configuration files are copied where it looks
 (only if not there yet, and kept when it is removed); its services are
 started at once and by `init` at each boot (`/disk/pkg/services/NAME.rc`,
-appendix E). `optimize` does not apply to it.
+appendix E). `optimize` does not apply to it. A package may be native on
+some processors and bytecode on the others (the emulators, native on the
+Raspberry Pis): `pkg` takes the native one where there is one.
 `upgrade` reads the index and installs the newer versions (and a
 version built again, another archive); `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,

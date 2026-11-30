@@ -20,7 +20,10 @@
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
 # build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox); BINARIES, its commands,
 # COMMAND:PATH, or COMMAND:PATH:ARG,ARG... (a script /disk/bin/COMMAND
-# runs the package's PATH, those arguments first, then the command's); RUN,
+# runs the package's PATH, those arguments first, then the command's);
+# SCRIPT_COMMANDS, those of them whose program is given the script's path
+# too, before the command's arguments (#!: a program that tells its
+# commands apart by their names, as a bytecode package's); RUN,
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
 # where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
@@ -58,14 +61,16 @@ rm -f "$out"/native/*.tar.gz
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= DEPENDS= DOC= SOURCE=
+    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS=
     . "./$spec"
     if [ -z "$ARCHS" ]; then
-        first=${BINARIES%% *}; first=${first#*:}; first=${first%%:*}
+        set -- $BINARIES; first=${1:-}; first=${first#*:}; first=${first%%:*}
         for f in $FILES; do
             [ "${f#*:}" = "$first" ] && ARCHS=$(elf_arch "$(ARCH=x eval echo "${f%%:*}")")
         done
     fi
+    [ -n "$ARCHS" ] ||
+        { echo "pkg-build-native: $NAME: its processor unknown (ARCHS, or its first binary's ELF)" >&2; exit 1; }
     archives=
     for ARCH in $ARCHS; do
         d=$stage/$NAME-$ARCH
@@ -88,7 +93,9 @@ for spec in "$@"; do
             [ "$p" != "$rest" ] && a=$(echo "${rest#*:}" | tr , ' ')
             [ "$(elf_arch "$d/$p")" = "$ARCH" ] ||
                 { echo "pkg-build-native: $NAME: $p is not an ELF for $ARCH" >&2; exit 1; }
-            bins=${bins:+$bins, }"{\"command\": \"$(json "$c")\", \"file\": \"$(json "$p")\", \"args\": [$(jlist "$a")]}"
+            sc=false
+            case " $SCRIPT_COMMANDS " in *" $c "*) sc=true ;; esac
+            bins=${bins:+$bins, }"{\"command\": \"$(json "$c")\", \"file\": \"$(json "$p")\", \"args\": [$(jlist "$a")], \"script\": $sc}"
             commands="$commands $c"
         done
         conf=

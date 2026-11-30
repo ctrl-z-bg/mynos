@@ -3027,3 +3027,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (packages 32a2114); the bytecode packages as they were (PKG_SRC: a
   copy of the published ones). Suites before: all passed on the three
   (i386 200, x86_64 200, aarch64 212).
+- **2026-11-30** — A bytecode package's native build
+  (tools/pkg-build-ocaml-native.sh, dev-aarch64's cross ocamlopt): msx
+  and zxspectrum native for AArch64 (the Pis), the same version, taking
+  the bytecode's place there only (Pkgdb); commands told apart by their
+  script's name as `#!` scripts. Checked on AArch64 under QEMU; lanes g,
+  d, i on the three. Their publication: the packages' owners (retro).

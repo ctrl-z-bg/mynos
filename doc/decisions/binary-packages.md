@@ -91,6 +91,27 @@ stays in its history for ever.
   processors (lane g). It is never published: `pkg-publish.sh` takes the
   native packages from NATIVE only.
 
+## A bytecode package's native build (the emulators on the Pis)
+
+An OCaml package can have, besides its bytecode for every processor, a
+native build for some (MSX and ZX Spectrum for the Pis: what
+`pkg optimize` compiles on a Pi with the toolchain on its card, done once
+on the host, 2026-11-30):
+
+- `tools/pkg-build-ocaml-native.sh OUTDIR NAME...`, in the dev-aarch64
+  container (its cross ocamlopt, `tools/ocamlopt-mynos.sh`), takes the
+  package's archive in `tmp/packages`, compiles the sources it carries,
+  and makes a native package of the same name and version: the same
+  data, documentation and sources, `bin/PROGRAM` instead of the bytecode.
+  The program finds its files as before (beside it, else in
+  `/disk/pkg/NAME`).
+- On a processor that has it, the native entry takes the place of the
+  bytecode one of the same name (Pkgdb); the others keep the bytecode.
+- Commands that tell themselves apart by their script's name (`zx128`,
+  `msx2`) are `#!` scripts (`"script": true`, a spec's
+  `SCRIPT_COMMANDS`): the program gets the script's path as the
+  bytecode did, in the same place of its arguments.
+
 ## What it will not do
 
 - Signatures: none yet, as for the bytecode packages (HTTPS from GitHub,

@@ -307,7 +307,7 @@ let remove_programs m =
       let f = Filename.concat bin f in
       if Sys.file_exists f then remove_file f)
     (List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands
-     @ List.map (fun (c, _, _) -> c) m.binaries)
+     @ List.map (fun (c, _, _, _) -> c) m.binaries)
 
 (* {1 Native packages} *)
 
@@ -323,7 +323,7 @@ let inside name what p =
 (* its commands, configuration and services, once its files are in dir *)
 let install_native name dir m =
   if m.binaries <> [] then mkdir_p bin;
-  List.iter (fun (c, f, args) ->
+  List.iter (fun (c, f, args, script) ->
       if c = "" || Filename.basename c <> c then fail "%s: a bad command name" name;
       inside name "binaries" f;
       let path = Filename.concat dir f in
@@ -331,9 +331,11 @@ let install_native name dir m =
       if List.exists (fun a -> a = "" || String.contains a ' ' || String.contains a '\n') args then
         fail "%s: %s: an argument sh would split" name c;
       (* "#!!": sh runs the program with these arguments and the
-         command's, not the script's path *)
+         command's, not the script's path; "#!", with the script's path
+         too (a program that tells its commands apart by it) *)
       write (Filename.concat bin c)
-        (Printf.sprintf "#!!%s\n" (String.concat " " (path :: args)))) m.binaries;
+        (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
+           (String.concat " " (path :: args)))) m.binaries;
   (* a configuration: where its programs look, if not there yet (the
      user's own stays); only on /disk *)
   List.iter (fun (f, dest) ->
@@ -444,7 +446,7 @@ let rec install ~source ?(chain = []) name =
       | [], ps -> ": " ^ String.concat " " (List.map (fun p -> Filename.remove_extension p.file) ps)
       | cs, _ -> ": " ^ String.concat " " cs)
      ^ (match m.binaries with
-         | [] -> "" | bs -> ": " ^ String.concat " " (List.map (fun (c, _, _) -> c) bs)));
+         | [] -> "" | bs -> ": " ^ String.concat " " (List.map (fun (c, _, _, _) -> c) bs)));
   (* it was native: native again (else its bytecode, said) *)
   if was_native && m.progs <> [] then
     (try optimize name with Fail msg ->

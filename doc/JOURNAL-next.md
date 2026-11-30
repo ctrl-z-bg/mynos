@@ -1899,3 +1899,29 @@ x86-64 (Lure of the Temptress). pkg-publish.sh against a fake gh.
 
 **Lesson.** A test program must refuse what it does not expect: one
 that ignored its arguments let the script-path bug through.
+
+## 2026-11-30 — The emulators native on the Pis: a bytecode package's native build
+
+**Why.** The owner asked whether MSX and ZX Spectrum could be published
+native for AArch64 alone: what `pkg optimize` compiles on a Pi (with the
+35 MB toolchain on its card, and minutes), done once on the host.
+
+**Change.** `tools/pkg-build-ocaml-native.sh` (dev-aarch64's cross
+ocamlopt) turns a built bytecode package into a native one of the same
+name and version: its data, documentation and sources kept, its sources
+compiled. Pkgdb lets a native entry for this processor take the place of
+a bytecode one of the same name. Commands that tell themselves apart by
+their script's name are `#!` scripts again (`"script": true`): the
+program gets the path where the bytecode got it.
+
+**Found on the way.** pkg-build-native.sh took a spec's first command
+with `${BINARIES%% *}`: a generated spec whose BINARIES began with a
+space gave "", no processor was found from its ELF, and the package was
+skipped without a word. Now `set -- $BINARIES`, and an unknown processor
+is an error.
+
+**Checked.** AArch64 under QEMU, a repository of the bytecode packages
+and these two: index-2.json, 33 packages; `pkg info zxspectrum`: native
+code for aarch64; both installed native, `zx128` and `msx2` as `#!`
+scripts; the programs start and find their files. Lanes g, d and i on
+the three processors.

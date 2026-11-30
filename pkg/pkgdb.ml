@@ -56,7 +56,9 @@ let strings k v =
    MyNOS 1.0 read), or 2 (index-2.json: those, and native packages, with
    an archive for each processor: {"url", "size", "blake2b-256",
    "compression"}). A native package with no archive for this processor
-   is left out. *)
+   is left out; one with an archive here takes the place of a bytecode
+   package of the same name (an emulator compiled for the Raspberry Pis
+   only, its bytecode for the other processors). *)
 let entries text =
   try
     let open Json in
@@ -85,6 +87,9 @@ let entries text =
           Some { base with archive = s "archive"; size = member "size" p |> to_int;
                            hash = s "blake2b-256" }
         | _ -> None)
+    |> fun es ->
+    let natives = List.filter_map (fun e -> if e.native then Some e.name else None) es in
+    List.filter (fun e -> e.native || not (List.mem e.name natives)) es
   with Json.Error m -> fail "index: %s" m
 
 (* the installed version, and how it was installed *)
@@ -133,10 +138,12 @@ type manifest = {
   run : string list;           (* the window to start, and its arguments *)
   doc : string option;         (* a file of the package: its documentation *)
   native_kind : bool;          (* "kind": "native" *)
-  binaries : (string * string * string list) list;
+  binaries : (string * string * string list * bool) list;
   (* a native package's commands: name, its program's path in the
-     package, the arguments it is given first (a script /disk/bin/NAME,
-     "#!!PROGRAM ARGS", runs it) *)
+     package, the arguments it is given first, and whether it is given
+     the script's path too (a script /disk/bin/NAME runs it: "#!!PROGRAM
+     ARGS", or "#!PROGRAM ARGS" for a program that tells its commands
+     apart by their scripts' names, as zxspectrum and zx128) *)
   config : (string * string) list;
   (* files of the package copied, if not there yet, to a place on /disk
      where its programs look (a configuration): path in the package, place *)
@@ -178,7 +185,8 @@ let manifest_of text =
         | Null -> []
         | l -> List.map (fun b -> (member "command" b |> to_string_value,
                                    member "file" b |> to_string_value,
-                                   strings "args" b)) (to_list l));
+                                   strings "args" b,
+                                   member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v }
 
 (* an installed package's manifest; a native one's "run" names a program
