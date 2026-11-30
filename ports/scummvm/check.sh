@@ -7,18 +7,20 @@
 # (/disk/.cache/scummvm/logs) and scummvm.ini read back from the disk.
 # The screens go to build/scummvm-ARCH/shots (PNG), the sound to
 # build/scummvm-ARCH/shots/sound.wav.
-# Usage: ports/scummvm/check.sh [ARCH]   (x86_64, the default; aarch64:
+# Usage: ports/scummvm/check.sh [ARCH]   (x86_64, the default; i386, in
+# 512 MB; aarch64:
 # QEMU's virt, emulated, so every wait is SLOW times longer, 3 by
 # default, and no sound card)
 set -eu
 cd "$(dirname "$0")/../.."
 root=$(pwd)
 arch=${1:-x86_64}
-tree=build/$arch/tree
+case $arch in i386) tree=. ;; *) tree=build/$arch/tree ;; esac
 w=$root/build/scummvm-$arch/vm
 out=$root/build/scummvm-$arch/shots
 case $arch in aarch64) slow=${SLOW:-3} ;; *) slow=${SLOW:-1} ;; esac
 z() { sleep $(($1 * slow)); }
+mem=1024; [ $arch = i386 ] && mem=512       # (the i386's, as try.sh's)
 NOBOOT=1 SOUND= ports/scummvm/try.sh "$arch"
 rm -rf "$out"; mkdir -p "$out"
 qemu=
@@ -26,7 +28,7 @@ trap '[ -n "$qemu" ] && kill $qemu 2>/dev/null; true' EXIT
 
 cd $tree
 rm -f "$w/log" "$w/mon"
-ARCH=$arch KVM=${KVM-1} NET=1 DISK=$w/disk.img MEM=${MEM:-1024} SOUND="wav:$out/sound.wav" POINTER=mouse \
+ARCH=$arch KVM=${KVM-1} NET=1 DISK=$w/disk.img MEM=${MEM:-$mem} SOUND="wav:$out/sound.wav" POINTER=mouse \
 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" \

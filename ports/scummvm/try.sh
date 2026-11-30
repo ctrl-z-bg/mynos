@@ -13,8 +13,9 @@
 #   /disk/scummvm/scummvm                (the launcher)
 #   /disk/scummvm/scummvm -p /disk/games/lure lure    (a game at once)
 # Saved games and scummvm.ini go under $HOME, /disk.
-# Usage: ports/scummvm/try.sh [ARCH]   (x86_64, the default); KVM=1 by
-# default; MEM in MB (1024); SOUND as run-demo.sh's.
+# Usage: ports/scummvm/try.sh [ARCH]   (x86_64, the default; aarch64;
+# i386); KVM=1 by default; MEM in MB (1024, the i386 512); SOUND as
+# run-demo.sh's.
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -23,7 +24,8 @@ s=build/scummvm-$arch/stage
 [ -x $s/scummvm/scummvm ] || { echo "try.sh: build it first (ports/scummvm/build.sh $arch)" >&2; exit 1; }
 case $arch in
     x86_64|aarch64) tree=build/$arch/tree ;;
-    *) echo "try.sh: x86_64 or aarch64" >&2; exit 2 ;;
+    i386) tree=. ;;
+    *) echo "try.sh: x86_64, aarch64 or i386" >&2; exit 2 ;;
 esac
 # (a GAMEDIR copied from a CD keeps its read-only folders: writable
 # again, or rm cannot empty them, nor ScummVM save next to a game)
@@ -81,7 +83,9 @@ export SOUND
 disp=${QEMU_DISPLAY-}
 if [ -z "$disp" ] && [ -n "$SOUND" ] &&
    qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
+mem=1024; [ $arch = i386 ] && mem=512       # (the i386's, as DOSBox's)
+root=$(pwd)
 cd $tree
-ARCH=$arch KVM=${KVM-1} NET=1 DISK=$OLDPWD/$w/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
+ARCH=$arch KVM=${KVM-1} NET=1 DISK=$root/$w/disk.img MEM=${MEM:-$mem} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
     system/ramdisk.dsk ${disp:+-- -display $disp}

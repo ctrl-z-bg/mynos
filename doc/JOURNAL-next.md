@@ -1808,3 +1808,22 @@ kernels a child recursing without end dies of SIGSEGV (not on the i386:
 its suite machines have 32 MB). Suites: i386 and x86_64 all passed;
 aarch64 failed three virtio checks of lane c, which passed when the lane
 ran alone (an emulated machine's timing under three suites).
+
+## 2026-11-30 — ScummVM on the 32-bit MyNOS
+
+**What changed.** ScummVM was 64-bit only: an i386 program had 4 MB, image
+and bss together, and ScummVM's common code alone takes more. Next's
+memory work (mynos-dbrv) took that ceiling away (step 2) and gave the bss
+on first use (step 3) and an 8 MB stack (step 6). The port needed nothing
+but its architecture: i686's compiler in inside.sh, the sources' tree
+(`.`) for the i386 in build.sh, try.sh and check.sh, 512 MB as DOSBox's.
+
+**Checked.** `check.sh i386` gives the 64-bit screens: the three games
+added, the launcher, Lure through its intro, Beneath a Steel Sky's first
+room, Queen's title; the Sound Blaster's recording has their music.
+The program is 11.4 MB, static. On the same day the 64-bit checks ran
+again on next's new kernel (cea33eb): unchanged.
+
+**Lesson.** A limit written into a decision ("64 bits only: the i386's
+4 MB") should say what it waits for: when the kernel's work removed it,
+the port was a three-line change.
