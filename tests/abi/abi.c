@@ -446,6 +446,10 @@ static void thread_id_checks(void) {
   mynos_freeSem(tid_sem);
 }
 
+/* 8 MB of bss: abi's image is larger than the 4 MB a program had on the
+   i386 until 2026-11-30 (doc/decisions/program-memory.md, step 2) */
+static char abi_big[8 << 20];
+
 int main(int argc, char ** argv) {
   long r;
   int sem;
@@ -460,6 +464,29 @@ int main(int argc, char ** argv) {
   /* unknown Linux syscall: -ENOSYS, not a kernel panic */
   r = linux_syscall0(400);
   check("unknown Linux syscall gives -ENOSYS", r == -ENOSYS);
+
+  /* a program larger than 4 MB: its bss, zero, written at both ends */
+  abi_big[0] = 1; abi_big[sizeof abi_big - 1] = 2;
+  check("an image of more than 4 MB (an 8 MB bss)",
+        abi_big[0] == 1 && abi_big[sizeof abi_big - 1] == 2 && abi_big[4 << 20] == 0);
+  /* and its bss on first use (program-memory.md, step 3): two of its
+     2,048 pages touched, so the whole process is under 4 MB in memory */
+  {
+    unsigned int st[6];
+    check("the bss on first use: an 8 MB bss, under 4 MB in memory",
+          mynos_procstat(getpid(), st) == 0 && st[3] < 1024);
+  }
+
+  /* the RAM disk is mapped only in who asks, a driver (memrofsd; abi is
+     a boot module, which has the io privilege): its magic at the start;
+     asked again, the same mapping (doc/decisions/program-memory.md).
+     Early: abi fills its address space further down */
+  {
+    unsigned long len = 0;
+    char * rd = mynos_ramdisk(&len), * again = mynos_ramdisk(NULL);
+    check("the RAM disk, mapped on request: its magic, the same twice",
+          rd != NULL && len > 8 && memcmp(rd, ".RAMDISK", 8) == 0 && again == rd);
+  }
 
   {
     pthread_t t;
@@ -579,11 +606,6 @@ int main(int argc, char ** argv) {
     check("and the system goes on", getpid() > 0);
   }
 #endif
-
-  /* the RAM disk's pages (MYNOS_RAMDISK up, when there is one) are every
-     process's: munmap refuses them (mynos-q5b) */
-  check("munmap refuses the RAM disk",
-        munmap((void *)MYNOS_RAMDISK, 4096) == -1 && errno == EINVAL);
 
   /* the last page directory entry of the kernel's gigabyte (0x3FC00000)
      is empty: it used to point at physical page 0 with the user bit, and

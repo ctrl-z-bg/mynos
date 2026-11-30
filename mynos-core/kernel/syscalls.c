@@ -100,6 +100,30 @@ long _mynos_syscall_dmaArea(uint32_t what) {
   return a ? (long)a : MYNOS_ERR_FULL;
 }
 
+/* ramdisk (40): the RAM disk (the boot's ".RAMDISK" module: memrofs's
+   files), mapped read-only into the caller. what 0: its address (asked
+   again, the same mapping); 1: its length in bytes. Drivers only (the io
+   privilege: memrofsd); MYNOS_ERR_INVALID without one, MYNOS_ERR_FULL if
+   the caller has no room for it. No other process has it mapped
+   (doc/decisions/program-memory.md). */
+#ifdef RAMDISK
+extern uint32_t ramdisk_len, ramdisk_present;
+#endif
+long _mynos_syscall_ramdisk(uint32_t what) {
+  if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
+    return MYNOS_ERR_DENY;
+#ifdef RAMDISK
+  if (!ramdisk_present) return MYNOS_ERR_INVALID;
+  if (what == 1) return (long)ramdisk_len;
+  {
+    vaddr_t a = __OS_mapRamdisk();
+    return a ? (long)a : MYNOS_ERR_FULL;
+  }
+#else
+  return MYNOS_ERR_INVALID;
+#endif
+}
+
 /* dmaAlloc (39): npages (1 to 4096, 16 MB) of RAM, physically contiguous and
    zeroed, mapped into the caller, for a device that reads and writes
    memory by itself (virtio's queues and buffers): their address, and in

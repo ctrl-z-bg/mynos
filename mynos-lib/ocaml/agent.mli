@@ -40,12 +40,14 @@ val string_schema : (string * string) list -> string
 val create :
   ?profile:string -> ?services:string list -> ?max_turns:int -> ?trace_file:string ->
   ?yes_to_all:bool -> ?warn:(string -> unit) ->
-  ?system:string -> ?record:bool -> ?extra:extra list -> unit -> t
+  ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string -> unit -> t
 (** [services]: the typed services it may use (["net"]); [max_turns]: model
     calls per task (20); [trace_file]: [/tmp/agent.trc]. [system]: the
     model's instructions, in place of the agent's; [record]: each task
     under the event recorder (true); [extra]: tools of the program's (see
-    module {!Voice}). @raise Failure without the language model service. *)
+    module {!Voice}); [machine]: the processor, for its instructions
+    ({!Machine.name}; else only 32 or 64 bits). @raise Failure without the
+    language model service. *)
 
 val run : t -> emit:(event -> unit) -> confirm:(string -> answer) -> string -> int
 (** [run a ~emit ~confirm task]: carries the task out, in the conversation

@@ -99,10 +99,113 @@ long raspi_devices_call(void)
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
          (raspi_wifi_present ? 4 : 0);
 }
+/* ---- RAM: its regions (btq.13) ----
+   The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,
+   below the VideoCore's memory); a Pi 4's several, its first GB's below
+   the VideoCore's, then from 1 GB to the peripherals at 0xFC000000 (and
+   past 4 GB on a board of 8). The pages are counted up to the last
+   region's end, at most 6 GB (the page bitmap's room, global.h); the
+   holes are marked used at boot, and pages there are devices' (arch.h). */
+#define RASPI_RAM_MAX 8
+#define RAM_TOP_MAX 0x180000000UL           /* 6 GB: the bitmap's 200 KB */
+unsigned long raspi_ram_base[RASPI_RAM_MAX], raspi_ram_len[RASPI_RAM_MAX];
+int raspi_ram_n;
+static unsigned long ram_first_end;         /* the first region's end: the quick test */
+
+unsigned long raspi_ram_top(void)
+{
+  unsigned long top = 0;
+  int i;
+  for (i = 0; i < raspi_ram_n; i++) {
+    if (raspi_ram_base[i] >= RAM_TOP_MAX) { raspi_ram_len[i] = 0; continue; }
+    if (raspi_ram_base[i] + raspi_ram_len[i] > RAM_TOP_MAX)
+      raspi_ram_len[i] = RAM_TOP_MAX - raspi_ram_base[i];
+    if (raspi_ram_base[i] + raspi_ram_len[i] > top) top = raspi_ram_base[i] + raspi_ram_len[i];
+  }
+  ram_first_end = raspi_ram_base[0] == 0 ? raspi_ram_len[0] : 0;
+  return top;
+}
+
+int raspi_page_is_ram(unsigned int page)
+{
+  unsigned long a = (unsigned long)page << 12;
+  int i;
+  if (a < ram_first_end) return 1;
+  if (page >= __total_phy_pages) return 0;
+  for (i = 0; i < raspi_ram_n; i++)
+    if (a >= raspi_ram_base[i] && a < raspi_ram_base[i] + raspi_ram_len[i]) return 1;
+  return 0;
+}
+
+/* the holes: used for ever, not free (init_memory, before the page
+   manager: its counts follow the bitmap); and RAM's regions said */
+void raspi_reserve_holes(void)
+{
+  uint32_t page;
+  unsigned long ram = 0;
+  int i;
+  for (page = ram_first_end >> 12; page < __total_phy_pages; page++)
+    if (!raspi_page_is_ram(page) && !(__memory_bitmap[page / 8] & (1 << (page % 8)))) {
+      __memory_bitmap[page / 8] |= 1 << (page % 8);
+      __number_of_free_physical_pages--;
+    }
+  printk("RAM (MB):");
+  for (i = 0; i < raspi_ram_n; i++)
+    if (raspi_ram_len[i]) {
+      printk(i ? ", " : " ");
+      print_uint((uint32_t)(raspi_ram_base[i] >> 20));
+      printk("-");
+      print_uint((uint32_t)((raspi_ram_base[i] + raspi_ram_len[i]) >> 20));
+      ram += raspi_ram_len[i];
+    }
+  printk(", ");
+  print_uint((uint32_t)(ram >> 20));
+  printk(" MB in all\n");
+}
+
+/* The direct map (start.S: TTBR1) has RAM's first GB; the regions past
+   it are added here, before any of their pages is used: whole
+   gigabytes as blocks, the rest in 2 MB blocks of a level-2 table of
+   these (a region ends below the peripherals, at 0xFC000000: 2 MB
+   aligned). Their real addresses are their own: the kernel's image is
+   at its physical address on a Pi. */
+extern uint64_t pt_l1_dm[512];
+static uint64_t dm_l2[6][512] __attribute__((aligned(4096)));
+#define DM_BLOCK 0x701UL                    /* start.S's BLOCK_NORMAL */
+
+void raspi_map_ram(void)
+{
+  int i, used = 0;
+  (void)raspi_ram_top();                    /* (the regions trimmed) */
+  for (i = 0; i < raspi_ram_n; i++) {
+    unsigned long a = raspi_ram_base[i], end = a + raspi_ram_len[i];
+    if (a < 0x40000000UL) a = 0x40000000UL; /* the first GB: start.S's */
+    a &= ~0x1FFFFFUL;
+    while (a < end) {
+      unsigned long g = a >> 30;
+      if (!(a & 0x3FFFFFFFUL) && end - a >= 0x40000000UL && !pt_l1_dm[g]) {
+        pt_l1_dm[g] = a | DM_BLOCK;         /* a whole gigabyte */
+        a += 0x40000000UL;
+        continue;
+      }
+      if (!pt_l1_dm[g]) {
+        if (used == 6) break;
+        pt_l1_dm[g] = (unsigned long)dm_l2[used++] | 3;
+      }
+      if ((pt_l1_dm[g] & 3) == 3)           /* a table: this 2 MB */
+        ((uint64_t *)(pt_l1_dm[g] & 0xFFFFFFFFF000UL))[(a >> 21) & 511] = a | DM_BLOCK;
+      a += 0x200000UL;
+    }
+  }
+  __asm__ volatile ("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+}
+
 int raspi_device_ok(unsigned long p, unsigned long n)
 {
-  unsigned long end = p + (n << 12);
-  if (end < p || p < ((unsigned long)__total_phy_pages << 12)) return 0;
+  unsigned long end = p + (n << 12), q;
+  if (end < p) return 0;
+  for (q = p; q < end; q += 0x1000)         /* RAM is not a device's */
+    if (raspi_page_is_ram((uint32_t)(q >> 12))) return 0;
   /* a Pi 4's Ethernet, GENET, only if the device tree has it (QEMU's
      raspi4b has none: its driver finds out here) */
   if (p < 0xFD590000UL && end > 0xFD580000UL) return raspi_genet_present && end <= 0xFD590000UL;

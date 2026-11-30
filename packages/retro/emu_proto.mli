@@ -80,6 +80,22 @@ type _ request =
   | Save_state : string -> unit request
   | Load_state : string -> unit request
   | Reset : unit request
+  | Debug_text : string request
+      (** safe: what the program printed on the machine's debug port (an
+          MSX's debugdevice, ports 0x2E/0x2F) since the last request *)
+  | Cycles : int request
+      (** safe: the T-states run since the start *)
+  | Profile : int -> (int * int) list request
+      (** [n] frames as fast as it can (paused first, paused after;
+          breakpoints not looked at): each instruction's T-states summed by
+          its address, sorted; the time in halt at address -1 *)
+  | Queue_keys : string -> unit request
+      (** as [Keys], but answered at once and allowed when paused: the
+          next [Frames] play them, at a known frame (tests) *)
+  | Hold : string -> unit request
+      (** the keys held from now on, exactly ("RIGHT+SPACE"; "" none),
+          until the next [Hold]; allowed when paused: a recorded play
+          replayed frame by frame *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 module I : module type of Ipc.Make (Protocol)

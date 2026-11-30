@@ -1,0 +1,67 @@
+# scripts.zt: actor scripts (SPEC §A7, msxdsl's @script): wait, move to
+# (target once, speed, max), until, a for and a repeat across suspensions,
+# a let in the actor, restart from another actor, a script that ends; an
+# actor without update runs its scripts. The frames are msxdsl's
+# ScriptRunner's: the logs say when each step happened.
+# frames: 400
+# expect log: walk 10 at 31
+# expect log: walk 2 at 62
+# expect log: lap 0 at 62
+# expect log: lap 1 at 72
+# expect log: lap 2 at 82
+# expect log: rep at 94
+# expect log: rep at 96
+# expect log: rep at 98
+# expect log: until at 150
+# expect log: done 3
+# expect log: restarted at 200
+# expect log: walk 2 at 231
+# (wait 30 from frame 1 goes on at 31; move to: 32 steps of 0.25, the
+# first in the frame it starts; the restart at 200 takes effect at 201)
+
+game "Scripts" for msx1
+
+sprite dot color white:
+    XXXX
+    XXXX
+
+var t: u16 = 0
+var ends: u8 = 0
+
+actor Mover sprite dot:
+    x: ufix
+    y: ufix
+    script go:
+        wait 30
+        log "walk {} at {}", int(x), t
+        move to (2, 0) speed 0.25 max 40
+        log "walk {} at {}", int(x), t
+        for i in 0..3:
+            log "lap {} at {}", i, t
+            wait 10
+        let n: u8 = 3
+        repeat 3:
+            wait 2
+            log "rep at {}", t
+            n -= 1
+        until t == 150
+        log "until at {}", t
+        ends += 3 - n
+        log "done {}", ends
+
+actor Boss:
+    update:
+        if t == 200:
+            mover.restart go
+            log "restarted at {}", t
+
+main:
+    screen tiles
+    spawn Mover(x = 10)
+    spawn Boss()
+    loop:
+        wait frame
+        flush sprites
+        t += 1
+        update all Mover
+        update all Boss

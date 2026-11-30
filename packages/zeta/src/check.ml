@@ -1,0 +1,2932 @@
+(* The build-time evaluator and the type checker (doc/SPEC.md §A1-§A6):
+   the declarations evaluated (constants, tables), the procedures typed
+   into the IR that Gen turns into Z80. The types and their rules are
+   msxdsl's (SPEC v0.6 §2): literals take the type the context asks for,
+   arithmetic takes the left operand's type and wraps, comparisons use a
+   type that holds both sides. *)
+
+open Syntax
+
+let err = Syntax.err
+
+(* ---------------------------------------------------------------- build-time values *)
+
+type value =
+  | VInt of int
+  | VFloat of float
+  | VStr of string
+  | VBool of bool
+  | VList of value list
+
+let rec show_value = function
+  | VInt n -> string_of_int n | VFloat f -> string_of_float f | VStr s -> Printf.sprintf "%S" s
+  | VBool b -> string_of_bool b | VList l -> "[" ^ String.concat ", " (List.map show_value l) ^ "]"
+
+(* ---------------------------------------------------------------- types *)
+
+type ty =
+  | U8 | I8 | U16 | I16 | Bool | Fix | UFix | Str | Void
+  | Arr of ty * int                     (* in RAM *)
+  | Rom of ty * int                     (* a ROM table *)
+
+let rec show_ty = function
+  | U8 -> "u8" | I8 -> "i8" | U16 -> "u16" | I16 -> "i16" | Bool -> "bool" | Fix -> "fix"
+  | UFix -> "ufix" | Str -> "str" | Void -> "nothing"
+  | Arr (t, n) -> Printf.sprintf "%s[%d]" (show_ty t) n
+  | Rom (t, n) -> Printf.sprintf "rom %s[%d]" (show_ty t) n
+
+let size = function
+  | U8 | I8 | Bool -> 1 | U16 | I16 | Fix | UFix | Str -> 2 | Void -> 0
+  | Arr (t, n) | Rom (t, n) -> n * (match t with U8 | I8 | Bool -> 1 | _ -> 2)
+let elem_size t = match t with U8 | I8 | Bool -> 1 | _ -> 2
+let wide t = size t = 2
+let signed = function I8 | I16 | Fix -> true | _ -> false
+let is_fix = function Fix | UFix -> true | _ -> false
+let is_int = function U8 | I8 | U16 | I16 | Bool -> true | _ -> false
+let range = function
+  | U8 | Bool -> 0, 255 | I8 -> -128, 127 | U16 | Str -> 0, 65535 | I16 -> -32768, 32767
+  | Fix -> -32768, 32767 | UFix -> 0, 65535 | _ -> 0, 0
+
+(* ---------------------------------------------------------------- the IR *)
+
+type sym = {
+  sname : string;
+  label : string;                       (* its address's name in the assembly *)
+  sty : ty;
+  owner : string;                       (* "" a global; else the procedure's *)
+  mutable init : value option;          (* a global's first value *)
+  mutable rom : value list;             (* a ROM table's values *)
+}
+
+type ex = { k : kind; t : ty }
+and kind =
+  | K of int                            (* a constant: raw (fix scaled by 256) *)
+  | KStr of string                      (* a ROM string's label *)
+  | V of sym
+  | Ix of sym * ex                      (* an element of an array or a ROM table *)
+  | B of string * ex * ex               (* + - * / % & | ^ << >> in t *)
+  | U of string * ex                    (* "-" "~" *)
+  | Cmp of string * ex * ex             (* bool: the operands share a type *)
+  | Log of string * ex * ex             (* "and" "or" *)
+  | Not of ex
+  | Cast of ex                          (* to t, from e.t *)
+  | Callp of proc * ex list
+  | Ifx of ex * ex * ex
+  | Ticks                               (* the frames since the start *)
+  | Rt of string * (string * ex) list    (* a runtime routine, its inputs in registers: A or HL out *)
+  | Rand of ex option
+
+and st =
+  | SSet of sym * ex
+  | SSetIx of sym * ex * ex             (* array, index, value *)
+  | SIf of ex * st list * st list
+  | SWhile of ex * st list
+  | SLoop of st list
+  | SFor of sym * ex * ex * int * bool * st list    (* var, from, bound, step, inclusive, body *)
+  | SBreak
+  | SContinue
+  | SReturn of ex option
+  | SExpr of ex
+  | SAsm of (string * ex) list * string option * string * proc
+  | SCmd of cmd
+  | SResume of int                      (* a script's resume point k *)
+  | SDispatch of ex * int               (* a script's start: to resume point pc (1..n), 0 falls through *)
+
+and cmd =
+  | Screen of string                    (* "tiles" "text" *)
+  | Text of ex * ex * ex                (* x, y, a string *)
+  | Put of ex * ex * ex                 (* x, y, a tile (a character): the name table *)
+  | Number of ex * ex * ex * int        (* x, y, the value, digits (0: as many as needed) *)
+  | Border of ex
+  | Color of ex * ex * ex option        (* ink, paper, border *)
+  | Cls
+  | Logs of (string, ex) Either.t list  (* pieces: a ROM string's label, values *)
+  | WaitFrame
+  | Draw of ex * ex * ex * ex           (* x, y, pattern, colour: a display-list entry *)
+  | FlushSprites
+
+and proc = {
+  pname : string;
+  plabel : string;
+  mutable params : sym list;
+  mutable ret : ty;
+  mutable locals : sym list;
+  mutable body : st list;
+  inline : bool;
+  budget : int option;
+  decl : Syntax.proc option;            (* None: main and the handlers *)
+  pline : int;
+  mutable calls : string list;          (* the procedures it calls *)
+}
+
+type game = {
+  title : string;
+  targets : string list;
+  rom_size : int;                       (* 16 or 32 KB *)
+  globals : sym list;
+  tables : sym list;
+  strings : (string * string) list;     (* label, text *)
+  procs : proc list;                    (* main first, then the handlers *)
+  vblank : proc option;
+  uses_ticks : bool;
+  sprite_bytes : int list;              (* the sprites' patterns, loaded at screen *)
+  uses_input : bool;
+  controls : bool;                      (* a controls: block (Controls.table): our zt_input_poll *)
+  uses_dl : bool;                       (* the sprite display list *)
+  extra_rom : string;                   (* assembly of data: the world's *)
+  spr2 : int list list;                 (* the MSX2's sprite colour blocks *)
+  equates : (string * int) list;
+  clash : bool;                         (* sprites clash (ZX) *)
+}
+
+(* ---------------------------------------------------------------- the environment *)
+
+type gdef =
+  | GConst of Syntax.expr * value option ref * bool ref   (* the expression, its value, being evaluated *)
+  | GVar of sym
+  | GRom of sym
+  | GProc of proc
+  | GFn of Syntax.param list * Syntax.stmt list
+
+let globals : (string, gdef * int) Hashtbl.t = Hashtbl.create 64
+let strings : (string * string) list ref = ref []
+let uses_ticks = ref false
+
+let string_label s =
+  match List.find_opt (fun (_, t) -> t = s) !strings with
+  | Some (l, _) -> l
+  | None ->
+    let l = Printf.sprintf "str_%d" (List.length !strings) in
+    strings := (l, s) :: !strings; l
+
+(* ---------------------------------------------------------------- build-time evaluation *)
+
+exception Return_value of value
+
+let builtin_consts = [ "PI", VFloat (4.0 *. atan 1.0) ]
+
+let colours = [
+  "transparent", 0; "black", 1; "medium_green", 2; "light_green", 3; "dark_blue", 4;
+  "light_blue", 5; "dark_red", 6; "cyan", 7; "medium_red", 8; "light_red", 9;
+  "dark_yellow", 10; "light_yellow", 11; "dark_green", 12; "magenta", 13; "gray", 14; "white", 15;
+  "blue", 4; "red", 8; "green", 2; "yellow", 11; "grey", 14;
+]
+
+let num line = function
+  | VInt n -> float_of_int n | VFloat f -> f | VBool b -> if b then 1. else 0.
+  | v -> err line "%s is not a number" (show_value v)
+
+let int_of line = function
+  | VInt n -> n | VBool b -> if b then 1 else 0
+  | VFloat f -> err line "%g is not a whole number" f
+  | v -> err line "%s is not a whole number" (show_value v)
+
+let truth = function VBool b -> b | VInt n -> n <> 0 | VFloat f -> f <> 0. | VStr s -> s <> "" | VList l -> l <> []
+
+(* floor division and its remainder, as Python's *)
+let fdiv a b = let q = a / b in if (a mod b <> 0) && ((a < 0) <> (b < 0)) then q - 1 else q
+let fmod a b = a - b * fdiv a b
+
+let rec const_value name line =
+  match Hashtbl.find_opt globals name with
+  | Some (GConst (e, v, busy), _) ->
+    (match !v with
+     | Some x -> x
+     | None ->
+       if !busy then err line "%s is defined in terms of itself" name;
+       busy := true;
+       let x = eval [] e in
+       busy := false; v := Some x; x)
+  | _ ->
+    match List.assoc_opt name builtin_consts with
+    | Some v -> v
+    | None ->
+      match List.assoc_opt name colours with
+      | Some c -> VInt c
+      | None -> err line "%s is not a constant" name
+
+and eval (locals : (string * value ref) list) (e : Syntax.expr) : value =
+  let line = e.at in
+  let ev = eval locals in
+  match e.e with
+  | Int n -> VInt n
+  | Fix f -> VFloat f
+  | Str s -> VStr s
+  | Bool b -> VBool b
+  | Name n -> (match List.assoc_opt n locals with Some r -> !r | None -> const_value n line)
+  | List l -> VList (List.map ev l)
+  | Comp (body, v, it) ->
+    VList (List.map (fun x -> eval ((v, ref x) :: locals) body) (iterate locals it))
+  | Unop ("-", a) -> (match ev a with VInt n -> VInt (-n) | VFloat f -> VFloat (-. f) | v -> err line "- of %s" (show_value v))
+  | Unop ("~", a) -> VInt (lnot (int_of line (ev a)))
+  | Unop ("not", a) -> VBool (not (truth (ev a)))
+  | Unop (o, _) -> err line "%s is not an operator" o
+  | Binop ("and", a, b) -> if truth (ev a) then ev b else VBool false
+  | Binop ("or", a, b) -> let x = ev a in if truth x then x else ev b
+  | Binop (op, a, b) -> binop line op (ev a) (ev b)
+  | Compare (a, rest) ->
+    let rec go x = function
+      | [] -> VBool true
+      | (op, b) :: r ->
+        let y = ev b in
+        let c = match x, y with
+          | (VInt _ | VFloat _ | VBool _), (VInt _ | VFloat _ | VBool _) -> compare (num line x) (num line y)
+          | VStr p, VStr q -> compare p q
+          | _ -> err line "%s and %s cannot be compared" (show_value x) (show_value y) in
+        let ok = match op with
+          | "<" -> c < 0 | "<=" -> c <= 0 | ">" -> c > 0 | ">=" -> c >= 0 | "==" -> c = 0 | _ -> c <> 0 in
+        if ok then go y r else VBool false in
+    go (ev a) rest
+  | Cond (c, a, b) -> if truth (ev c) then ev a else ev b
+  | Index (a, i) ->
+    (match ev a, ev i with
+     | VList l, VInt k -> (match List.nth_opt l (if k < 0 then List.length l + k else k) with
+         | Some v -> v | None -> err line "index %d is out of the list's %d" k (List.length l))
+     | VStr s, VInt k -> if k >= 0 && k < String.length s then VInt (Char.code s.[k]) else err line "index %d out of the string" k
+     | _ -> err line "this cannot be indexed")
+  | Call ({ e = Name f; _ }, args) -> call locals line f (List.map (function Pos x -> ev x | Named (_, x) -> ev x) args)
+  | Range _ -> VList (iterate locals e)
+  | Field _ | Call _ | Spawn _ | Probe _ -> err line "this is not a value known at build time"
+  | Dict _ -> err line "a {…} belongs to a palette"
+
+and iterate locals e =
+  match e.e with
+  | Range (a, b, incl) ->
+    let a = int_of e.at (eval locals a) and b = int_of e.at (eval locals b) in
+    let b = if incl then b + 1 else b in
+    if b <= a then [] else List.init (b - a) (fun i -> VInt (a + i))
+  | _ ->
+    match eval locals e with
+    | VList l -> l
+    | VStr s -> List.init (String.length s) (fun i -> VInt (Char.code s.[i]))
+    | v -> err e.at "%s cannot be iterated" (show_value v)
+
+and binop line op x y =
+  match x, y with
+  | VInt a, VInt b ->
+    (match op with
+     | "+" -> VInt (a + b) | "-" -> VInt (a - b) | "*" -> VInt (a * b)
+     | "//" -> if b = 0 then err line "division by zero" else VInt (fdiv a b)
+     | "%" -> if b = 0 then err line "division by zero" else VInt (fmod a b)
+     | "/" -> VFloat (float_of_int a /. float_of_int b)
+     | "&" -> VInt (a land b) | "|" -> VInt (a lor b) | "^" -> VInt (a lxor b)
+     | "<<" -> VInt (a lsl b) | ">>" -> VInt (a asr b)
+     | _ -> err line "%s is not an operator" op)
+  | (VInt _ | VFloat _), (VInt _ | VFloat _) ->
+    let a = num line x and b = num line y in
+    (match op with
+     | "+" -> VFloat (a +. b) | "-" -> VFloat (a -. b) | "*" -> VFloat (a *. b)
+     | "/" -> VFloat (a /. b) | "//" -> VFloat (Float.of_int (int_of_float (floor (a /. b))))
+     | "%" -> VFloat (a -. b *. floor (a /. b))
+     | _ -> err line "%s does not apply to fractions" op)
+  | VStr a, VStr b when op = "+" -> VStr (a ^ b)
+  | VList a, VList b when op = "+" -> VList (a @ b)
+  | VList a, VInt n when op = "*" -> VList (List.concat (List.init (max 0 n) (fun _ -> a)))
+  | VStr a, VInt n when op = "*" -> VStr (String.concat "" (List.init (max 0 n) (fun _ -> a)))
+  | _ -> err line "%s %s %s: not at build time" (show_value x) op (show_value y)
+
+and call locals line f args =
+  let one () = match args with [ a ] -> a | _ -> err line "%s takes one value" f in
+  match f, args with
+  | "__flat", [ VList l ] ->
+    let rec flat v = match v with VList l -> List.concat_map flat l | x -> [ x ] in
+    VList (List.concat_map (fun x -> match x with VList _ -> flat x | x -> [ x ]) l)
+  | "len", [ VList l ] -> VInt (List.length l)
+  | "len", [ VStr s ] -> VInt (String.length s)
+  | "abs", [ VInt n ] -> VInt (abs n)
+  | "abs", [ VFloat x ] -> VFloat (Float.abs x)
+  | "min", (_ :: _ :: _ as l) -> List.fold_left (fun a b -> if num line b < num line a then b else a) (List.hd l) l
+  | "max", (_ :: _ :: _ as l) -> List.fold_left (fun a b -> if num line b > num line a then b else a) (List.hd l) l
+  | "sum", [ VList l ] -> List.fold_left (binop line "+") (VInt 0) l
+  | "round", [ x ] -> let f = num line x in VInt (int_of_float (if f >= 0. then floor (f +. 0.5) else ceil (f -. 0.5)))
+  | "floor", [ x ] -> VInt (int_of_float (floor (num line x)))
+  | "ceil", [ x ] -> VInt (int_of_float (ceil (num line x)))
+  | "sin", _ -> VFloat (sin (num line (one ())))
+  | "cos", _ -> VFloat (cos (num line (one ())))
+  | "sqrt", _ -> VFloat (sqrt (num line (one ())))
+  | "atan2", [ y; x ] -> VFloat (atan2 (num line y) (num line x))
+  | "int", [ x ] -> VInt (int_of_float (num line x))
+  | "float", [ x ] -> VFloat (num line x)
+  | _ ->
+    match Hashtbl.find_opt globals f with
+    | Some (GFn (ps, body), _) ->
+      if List.length ps <> List.length args then err line "%s takes %d values" f (List.length ps);
+      let env = List.map2 (fun (p : Syntax.param) v -> p.pname, ref v) ps args in
+      (try run_fn (env @ locals) body; err line "%s ends without return" f
+       with Return_value v -> v)
+    | _ -> err line "%s is not a function known at build time" f
+
+and run_fn env body =
+  let env = ref env in
+  let rec exec = function
+    | [] -> ()
+    | st :: rest ->
+      (match st.s with
+       | Local (v, _, e) -> env := (v, ref (eval !env e)) :: !env
+       | Assign ({ e = Name v; _ }, e) ->
+         let x = eval !env e in
+         (match List.assoc_opt v !env with Some r -> r := x | None -> env := (v, ref x) :: !env)
+       | Aug (op, { e = Name v; _ }, e) ->
+         (match List.assoc_opt v !env with
+          | Some r -> r := binop st.line op !r (eval !env e)
+          | None -> err st.line "%s has no value yet" v)
+       | If (arms, els) ->
+         let rec pick = function
+           | (c, b) :: r -> if truth (eval !env c) then exec b else pick r
+           | [] -> exec els in
+         pick arms
+       | While (c, b) -> while truth (eval !env c) do exec b done
+       | For (v, it, b) ->
+         List.iter (fun x -> env := (v, ref x) :: !env; exec b) (iterate !env it)
+       | Return (Some e) -> raise (Return_value (eval !env e))
+       | Return None -> raise (Return_value (VInt 0))
+       | Pass -> ()
+       | Expr e -> ignore (eval !env e)
+       | _ -> err st.line "this statement is not allowed in a build-time fn");
+      exec rest in
+  exec body
+
+(* ---------------------------------------------------------------- types from the syntax *)
+
+let rec ty_of line = function
+  | TyName "u8" -> U8 | TyName "i8" -> I8 | TyName "u16" -> U16 | TyName "i16" -> I16
+  | TyName "bool" -> Bool | TyName "fix" -> Fix | TyName "ufix" -> UFix | TyName "str" -> Str
+  | TyName n -> err line "%s is not a type" n
+  | TyArr (t, Some n) -> Arr (ty_of line t, n)
+  | TyArr (_, None) -> err line "a RAM array needs its length"
+  | TyRom (TyArr (t, n)) -> Rom (ty_of line t, Option.value n ~default:(-1))
+  | TyRom _ -> err line "rom T[] or rom T[N]"
+
+(* a build-time value as raw bits of type [t] *)
+let raw_of line t v =
+  let fits n = let lo, hi = range t in n >= lo && n <= hi in
+  match t, v with
+  | (Fix | UFix), (VInt _ | VFloat _) ->
+    let f = num line v in
+    let r = int_of_float (Float.round (f *. 256.)) in
+    if not (fits r) then err line "%g does not fit a %s" f (show_ty t);
+    r
+  | Bool, VBool b -> if b then 1 else 0
+  | (U8 | I8 | U16 | I16 | Bool), (VInt _ | VBool _) ->
+    let n = int_of line v in
+    if not (fits n) then err line "%d does not fit a %s (%d to %d)" n (show_ty t) (fst (range t)) (snd (range t));
+    n
+  | _, VFloat f -> err line "%g is a fraction: a %s cannot hold it" f (show_ty t)
+  | _ -> err line "%s is not a %s" (show_value v) (show_ty t)
+
+(* the type a literal takes with nothing to say *)
+let literal_ty line n =
+  if n >= 0 && n <= 255 then U8 else if n >= -128 && n < 0 then I8
+  else if n >= 0 && n <= 65535 then U16 else if n >= -32768 && n < 0 then I16
+  else err line "%d does not fit 16 bits" n
+
+(* ---------------------------------------------------------------- sprites and actors *)
+
+type sheet = { sheet_name : string; base : int; frames : int; colour : int;
+               mirrored : bool;                 (* frames more, mirrored: draw flip F *)
+               layers : int;                    (* planes a frame: sprites drawn one on another *)
+               colours : int list }             (* a plane's colour, frame by frame (png) *)
+
+let sheets : (string * sheet) list ref = ref []
+
+(* the MSX2's sprite colour blocks (msxdsl's _spr2_id): a plane's line
+   colours (| 0x40, CC: OR-mixed with the plane above) as an id: one colour
+   and no CC, the colour; else a 16-byte block of the game's (spr2_blocks),
+   id 16 up, the same block once *)
+let spr2_blocks : int list list ref = ref []
+let spr2_id line ~size ~cc lines =
+  let blk = List.map (fun v -> v lor (if cc then 0x40 else 0)) lines @ List.init (16 - size) (fun _ -> 0) in
+  match lines with
+  | c :: rest when not cc && List.for_all (( = ) c) rest -> c
+  | _ ->
+    match List.find_index (( = ) blk) !spr2_blocks with
+    | Some i -> 16 + i
+    | None ->
+      if List.length !spr2_blocks >= 112 then Syntax.err line "more than 112 sprite colour blocks (MSX2)";
+      spr2_blocks := !spr2_blocks @ [ blk ];
+      15 + List.length !spr2_blocks
+let sprite_bytes : int list ref = ref []
+let next_pattern = ref 0
+
+(* a picture's rows: frames side by side, separated by spaces; '.' and ' '
+   are transparent, anything else a pixel *)
+let art_frames line rows =
+  let rows = List.filter (fun r -> String.trim r <> "") rows in
+  let split r = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim r)) in
+  let groups = List.map split rows in
+  let n = List.fold_left (fun m g -> max m (List.length g)) 0 groups in
+  if n = 0 then err line "a sprite without a picture";
+  List.init n (fun f -> List.map (fun g -> match List.nth_opt g f with Some x -> x | None -> "") groups)
+
+(* a 16x16 frame's 32 bytes, in the TMS9918's quadrant order: top left,
+   bottom left, top right, bottom right *)
+let frame_bytes line size rows =
+  if List.length rows > size then err line "a frame is %d rows, a sprite %d" (List.length rows) size;
+  List.iter (fun r -> if String.length r > size then err line "a frame row is %d wide, a sprite %d" (String.length r) size) rows;
+  let px r c = match List.nth_opt rows r with
+    | Some row -> c < String.length row && row.[c] <> '.' && row.[c] <> ' '
+    | None -> false in
+  let byte r c0 = List.fold_left (fun acc k -> (acc lsl 1) lor (if px r (c0 + k) then 1 else 0)) 0 (List.init 8 Fun.id) in
+  if size = 8 then List.init 8 (fun r -> byte r 0)
+  else List.concat_map (fun (r0, c0) -> List.init 8 (fun r -> byte (r0 + r) c0)) [ (0, 0); (8, 0); (0, 8); (8, 8) ]
+
+type actor_info = {
+  an : string;
+  amax : int;
+  single : bool;
+  afields : (string * sym) list;        (* every field's array: x, y, look and the declared *)
+  alive : sym;
+  hitbox : int * int * int * int;
+  asprite : string option;
+  adefaults : (string * Syntax.expr option) list;
+  acenv : (string * value ref) list;    (* its constants *)
+  mutable amethods : (string * proc) list;
+  mutable ascripts : (string * (proc * sym)) list;   (* a script's state machine, its pc field *)
+  mutable aspawn : proc option;
+  mutable ahits : (string * proc) list;
+}
+
+let actors : (string * actor_info) list ref = ref []
+
+(* the scenes, in their order: their number is 1 + the index *)
+type scene_info = { sc_name : string; sc_index : int; sc_screen : bool; sc_decl : Syntax.scene;
+                    mutable sc_enter : proc option; mutable sc_update : proc option;
+                    sc_vars : (sym * Syntax.expr option) list }   (* its own variables: set as it begins *)
+let scenes : scene_info list ref = ref []
+let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; init = None; rom = [] }
+let zt_scene = hidden "zt_scene" U8
+let zt_next = hidden "zt_next" U8
+let zt_timer = hidden "zt_timer" U16
+let per_game : (sym * value option) list ref = ref []
+(* the songs and the effects (ROM tables) *)
+let songs : string list ref = ref []
+let sfxs : string list ref = ref []
+let beeps : string list ref = ref []     (* the sfxs on the beeper (ZX) *)
+let afxs : string list ref = ref []      (* the sfxs of an ayFX bank *)
+let helper_by_name : (string, proc) Hashtbl.t = Hashtbl.create 4
+let helpers : proc list ref = ref []
+let pools : (string, actor_info) Hashtbl.t = Hashtbl.create 16    (* a slot variable's label: its pool *)
+let uses_input = ref false
+let uses_dl = ref false
+
+(* the input (SPEC §B4, the default controls): the runtime's bytes *)
+let input_sym name = { sname = name; label = name; sty = U8; owner = ""; init = None; rom = [] }
+let in_sym base k = input_sym (if k = 0 then base else Printf.sprintf "%s+%d" base k)
+
+(* the records (SPEC §A3): their fields, in order *)
+let records : (string, (string * ty) list) Hashtbl.t = Hashtbl.create 4
+
+(* csv "f.csv" (SPEC §A4): the first line names the columns, # starts a
+   comment line; each row as the record's fields, in their order: whole
+   numbers, true/false, a colour by name, a fraction for fix *)
+let load_csv line f fields =
+  let path = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
+  let text = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> err line "%s: no such file" f in
+  let lines = List.filter (fun l -> let t = String.trim l in t <> "" && t.[0] <> '#')
+      (List.map (fun l -> if String.ends_with ~suffix:"\r" l then String.sub l 0 (String.length l - 1) else l)
+         (String.split_on_char '\n' text)) in
+  let cells l = List.map String.trim (String.split_on_char ',' l) in
+  match lines with
+  | [] -> err line "%s: no lines" f
+  | head :: rows ->
+    let cols = cells head in
+    List.iter (fun (fd, _) -> if not (List.mem fd cols) then err line "%s: no column %s" f fd) fields;
+    List.iter (fun c -> if not (List.mem_assoc c fields) then err line "%s: the column %s is not a field (%s)" f c
+                          (String.concat ", " (List.map fst fields))) cols;
+    List.mapi (fun i row ->
+        let vs = cells row in
+        if List.length vs <> List.length cols then err line "%s: row %d has %d cells, not %d" f (i + 1) (List.length vs) (List.length cols);
+        List.map (fun (fd, t) ->
+            let v = List.nth vs (Option.get (List.find_index (( = ) fd) cols)) in
+            match int_of_string_opt v, t with
+            | Some n, _ -> VInt n
+            | None, (Fix | UFix) when float_of_string_opt v <> None -> VFloat (float_of_string v)
+            | None, Bool when v = "true" || v = "false" -> VBool (v = "true")
+            | None, _ when List.mem_assoc v colours -> VInt (List.assoc v colours)
+            | None, _ -> err line "%s: row %d, %s: %s is not a value" f (i + 1) fd v) fields) rows
+
+(* ---------------------------------------------------------------- tiles and worlds *)
+
+(* the world's flags (msxdsl's values, LIBRARY §L0) *)
+let tile_flags = [ "solid", 1; "ladder", 2; "hazard", 4; "pickup", 8; "platform", 16 ]
+
+type tileset = {
+  ts_names : string list; ts_pat : int list; ts_col : int list;
+  ts_map : int list;                    (* each cell of the picture: its tile (dedupe), from 0 *)
+  ts_w : int; ts_h : int;               (* the picture's cells across and down *)
+  ts_base : int;                        (* the first tile's number (at N; 128 the first) *)
+}
+let tilesets : (string * tileset) list ref = ref []
+let tile_base = 128                     (* the font keeps 32..127 *)
+
+type action =
+  | APickup of Syntax.tok list                  (* its effects *)
+  | AKey of string * Syntax.tok list            (* the counter, the effects *)
+  | ADoor of string option * Syntax.tok list    (* opens with COUNTER, the effects *)
+  | AExit of Syntax.tok list * Syntax.tok list  (* if C, the statement *)
+
+type world_info = {
+  w_name : string;
+  w_cols : int;                         (* rooms across *)
+  w_rows : int;                         (* rooms down *)
+  w_h : int;                            (* a room's rows of tiles *)
+  w_top : int;                          (* the rows above it *)
+  w_tiles : tileset;
+  w_rooms : int array list;             (* each room's cells, tile numbers *)
+  w_flags : int array;
+  w_spawns : (int * (string * int * int * (string * int) list) list) list;   (* room: actor, x, y, fields *)
+  w_actions : (int * action * int) list;   (* tile, its action (LIBRARY §L17), the legend's line *)
+  w_gflags : (string * int) list;       (* every flag's bit: the library's, then the game's (32, 64, 128) *)
+  w_anims : (int * int list * int) list;   (* a tile, its frames (tile numbers), frames a step *)
+  w_onroom : (Syntax.tok list * int) option;   (* on room: a statement, after a room's spawns *)
+  w_empty : int;
+  w_hero : string option;               (* the actor '@' places: room changes follow it *)
+  w_room : sym; w_taken : sym; w_cur : sym; w_rx : sym; w_ry : sym;
+  w_scene : sym;                        (* the scene that started it: its update steps it *)
+  w_ex : sym; w_ey : sym;               (* where the hero entered the room (respawn entry) *)
+}
+let worlds : (string * world_info) list ref = ref []
+
+(* a scroller (LIBRARY L4, L5): Scroller cells over a map, 32 wide *)
+type scroller = {
+  s_name : string;
+  s_cells : int array;                  (* the map's rows, 32 tile numbers each *)
+  s_h : int;                            (* its rows *)
+  s_rows : int;                         (* the view's *)
+  s_top : int;                          (* the screen row of the view's first *)
+  s_chunk : int;                        (* bytes of the table behind filled a frame *)
+  s_tiles : tileset;
+  s_flags : int array;
+}
+let scrollers : scroller list ref = ref []
+let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
+
+(* the machine built (zt's --target): its game line must name it *)
+let build_target = ref "msx1"
+let buildable = [ "msx1"; "msx2"; "zx48"; "zx128" ]
+(* sprites clash or mono (the ZX's: SPEC §B2) *)
+let sprite_mode = ref "mono"
+let no_music = ref false               (* music none on this machine *)
+let is_zx48 () = !build_target = "zx48"
+let world_procs : (string, proc) Hashtbl.t = Hashtbl.create 8   (* "level.start" -> its procedure *)
+
+let read_rel line path =
+  let path = if Filename.is_relative path then Filename.concat (Filename.dirname !Syntax.file) path else path in
+  try In_channel.with_open_bin path In_channel.input_all with Sys_error m -> err line "%s" m
+
+(* tiles from text: 8 x 8 frames side by side; on a row two colours at most
+   (the TMS9918's: ink and paper), '.' the paper when it is there *)
+(* tiles from a PNG (msxdsl's Tiles.from_png): 8 x 8 cells row by row, two
+   colours a row of 8; bg C the background wherever a cell has it *)
+let load_tiles_png line path opts =
+  let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
+  List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at" ]) then err line "tiles = png … %s?" k) opts;
+  let bg = Option.map (int_of line) (opt "bg") and count = Option.map (int_of line) (opt "count") in
+  let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
+  let n, pat, col = try Pic.tiles ~name:path ?bg ?count im
+    with Pic.Error m -> err line "%s" m in
+  (* dedupe (msxdsl's): equal cells (pattern and colours) are one tile;
+     the map gives each cell's *)
+  let cells l = List.init n (fun k -> List.filteri (fun i _ -> i / 8 = k) l) in
+  let n, pat, col, map =
+    if List.mem_assoc "dedupe" opts then begin
+      let seen = Hashtbl.create 64 and tp = ref [] and tc = ref [] and m = ref [] and k = ref 0 in
+      List.iter2 (fun p c ->
+          match Hashtbl.find_opt seen (p, c) with
+          | Some i -> m := i :: !m
+          | None -> Hashtbl.add seen (p, c) !k; m := !k :: !m; incr k; tp := p :: !tp; tc := c :: !tc)
+        (cells pat) (cells col);
+      !k, List.concat (List.rev !tp), List.concat (List.rev !tc), List.rev !m
+    end else n, pat, col, List.init n Fun.id in
+  let names = match List.assoc_opt "names" opts with
+    | Some (Some { Syntax.e = Str s; _ }) -> List.filter (( <> ) "") (String.split_on_char ' ' s)
+    | Some _ -> err line "names \"a b c\""
+    | None -> List.init n (Printf.sprintf "t%d") in
+  if List.length names > n then err line "%d names for %d tiles" (List.length names) n;
+  let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
+  { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base }
+
+let load_tiles line kind path opts =
+  if kind = "png" then load_tiles_png line path opts else begin
+  if kind <> "txt" then err line "tiles = %s: txt or png" kind;
+  let rows = String.split_on_char '\n' (read_rel line path) in
+  let frames = art_frames line rows in
+  let names = match List.assoc_opt "names" opts with
+    | Some (Some { Syntax.e = Str n; _ }) -> List.filter (( <> ) "") (String.split_on_char ' ' n)
+    | Some _ -> err line "names \"a b c\""
+    | None -> List.mapi (fun i _ -> Printf.sprintf "t%d" i) frames in
+  if List.length names <> List.length frames then err line "%d names for %d tiles" (List.length names) (List.length frames);
+  let palette = match List.assoc_opt "palette" opts with
+    | Some (Some { Syntax.e = Dict kv; _ }) ->
+      List.map (fun (k, v) -> (match eval [] k with VInt c -> Char.chr c | _ -> err line "palette {'c': colour}"),
+                              int_of line (eval [] v)) kv
+    | Some _ -> err line "palette {'c': colour, …}"
+    | None -> [] in
+  let colour c = match List.assoc_opt c palette with
+    | Some v -> v | None -> if c = '.' then 1 else err line "the colour of '%c' is not in the palette" c in
+  let pat = ref [] and col = ref [] in
+  List.iter (fun rows ->
+      if List.length rows > 8 then err line "a tile is 8 x 8";
+      for r = 0 to 7 do
+        let row = match List.nth_opt rows r with Some x -> x | None -> "" in
+        let row = row ^ String.make (max 0 (8 - String.length row)) '.' in
+        let chars = List.sort_uniq compare (List.init 8 (fun i -> row.[i])) in
+        let ink, paper = match chars with
+          | [ c ] when c = '.' -> c, c
+          | [ c ] -> c, '.'
+          | [ a; b ] -> if a = '.' then b, a else if b = '.' then a, b else a, b
+          | _ -> err line "a tile row has %d colours: the TMS9918 has two a row of 8" (List.length chars) in
+        let bits = List.fold_left (fun acc i -> (acc lsl 1) lor (if row.[i] = ink && ink <> paper then 1 else 0)) 0 (List.init 8 Fun.id) in
+        pat := bits :: !pat;
+        col := ((colour ink lsl 4) lor colour paper) :: !col
+      done) frames;
+  let n = List.length frames in
+  { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
+    ts_base = tile_base }
+  end
+
+(* ---------------------------------------------------------------- typing procedures *)
+
+type scope = {
+  proc : proc;
+  mutable vars : (string * sym) list;
+  loop_depth : int;
+  actor : actor_info option;
+  cenv : (string * value ref) list;     (* the actor's constants *)
+}
+
+let mk k t = { k; t }
+
+let rec const_of line want v =
+  match v with
+  | VStr s -> mk (KStr (string_label s)) Str
+  | VFloat _ ->
+    let t = match want with Some UFix -> UFix | _ -> Fix in
+    mk (K (raw_of line t v)) t
+  | VInt _ | VBool _ ->
+    let t = match want, v with
+      | Some (U8 | I8 | U16 | I16 | Fix | UFix | Bool as t), _ -> t
+      | _, VBool _ -> Bool
+      | _, VInt n -> literal_ty line n
+      | _ -> U8 in
+    mk (K (raw_of line t v)) t
+  | VList _ -> err line "a list is a value of the build: give it a type (const T: rom u8[] = …)"
+
+(* the type both sides of a comparison fit *)
+let common line a b =
+  match a, b with
+  | x, y when x = y -> x
+  | (U8 | Bool), (U8 | Bool) -> U8
+  | (U8 | I8), (U8 | I8) -> I16
+  | (U8 | Bool | U16), (U8 | Bool | U16) -> U16
+  | (I8 | I16 | U8), (I8 | I16 | U8) -> I16
+  | Fix, UFix | UFix, Fix -> Fix
+  | _ -> err line "a %s and a %s cannot be compared: cast one side" (show_ty a) (show_ty b)
+
+let convert line t e =
+  if e.t = t then e
+  else match e.k with
+    | K n when not (is_fix t) && not (is_fix e.t) ->
+      let lo, hi = range t in
+      if n < lo || n > hi then err line "%d does not fit a %s" n (show_ty t);
+      mk (K n) t
+    | _ -> mk (Cast e) t
+
+let rec is_const_expr (e : Syntax.expr) (sc : scope) =
+  match e.e with
+  | Int _ | Fix _ | Str _ | Bool _ -> true
+  | Name n when List.mem_assoc n sc.cenv && not (List.mem_assoc n sc.vars) -> true
+  | Name n ->
+    not (List.mem_assoc n sc.vars)
+    && (match sc.actor with Some a -> not (List.mem_assoc n a.afields) | None -> true)
+    && (match Hashtbl.find_opt globals n with
+        | Some (GConst _, _) -> true
+        | None -> List.mem_assoc n builtin_consts || List.mem_assoc n colours
+        | _ -> false)
+  | Unop (_, a) -> is_const_expr a sc
+  | Binop (_, a, b) -> is_const_expr a sc && is_const_expr b sc
+  | Compare (a, l) -> is_const_expr a sc && List.for_all (fun (_, b) -> is_const_expr b sc) l
+  | Cond (c, a, b) -> is_const_expr c sc && is_const_expr a sc && is_const_expr b sc
+  | Call ({ e = Name f; _ }, args) ->
+    (match Hashtbl.find_opt globals f with
+     | Some (GFn _, _) -> true
+     | None -> List.mem f [ "round"; "floor"; "ceil"; "sin"; "cos"; "sqrt"; "atan2"; "len" ]
+               && List.for_all (function Pos a | Named (_, a) -> is_const_expr a sc) args
+     | _ -> false)
+    && List.for_all (function Pos a | Named (_, a) -> is_const_expr a sc) args
+  | _ -> false
+
+let elem_ty s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
+
+let self_ex sc line =
+  match sc.actor, List.assoc_opt "self" sc.vars with
+  | Some a, Some _ when a.single -> mk (K 0) U8      (* a singleton's slot: its fields at fixed addresses *)
+  | _, Some s -> mk (V s) U8
+  | _, None -> err line "self: only in an actor's method"
+
+let actor_named n = List.assoc_opt n !actors
+let singleton_named n =
+  List.find_map (fun (_, a) -> if a.single && String.uncapitalize_ascii a.an = n then Some a else None) !actors
+
+let lookup sc line n =
+  match List.assoc_opt n sc.vars with
+  | Some s -> `Sym s
+  | None ->
+    match (match sc.actor with Some a -> List.assoc_opt n a.afields | None -> None) with
+    | Some s -> `Field s
+    | None ->
+    match (match sc.actor with Some a -> List.assoc_opt n a.amethods | None -> None) with
+    | Some p -> `Method p
+    | None ->
+    match actor_named n with
+    | Some a -> `Actor a
+    | None ->
+    match Hashtbl.find_opt globals n with
+    | Some (GVar s, _) -> `Sym s
+    | Some (GRom s, _) -> `Rom s
+    | Some (GProc p, _) -> `Proc p
+    | Some (GConst _, _) -> `Const
+    | Some (GFn _, _) -> `Fn
+    | None ->
+      if n = "ticks" then `Ticks
+      else if List.mem_assoc n builtin_consts || List.mem_assoc n colours then `Const
+      else err line "%s is not defined" n
+
+let lookup_opt sc n = try Some (lookup sc 0 n) with Syntax.Error _ -> None
+
+let fresh_sym owner name t =
+  { sname = name; label = Printf.sprintf "l_%s_%s" owner name; sty = t; owner; init = None; rom = [] }
+
+(* the generated procedures (SPEC §A7): spawn A(...), hits B *)
+let new_helper name ret params locals body =
+  let p = { pname = name; plabel = "p_" ^ name; params; ret; locals; body; inline = false;
+            budget = None; decl = None; pline = 0; calls = [] } in
+  helpers := p :: !helpers; p
+
+(* a field as a pixel: a ufix's whole part, a u8 as it is *)
+let pixel s slot =
+  let v = mk (Ix (s, slot)) (elem_ty s) in
+  if is_fix v.t then mk (Cast v) U8 else if wide v.t then mk (Cast v) U8 else v
+
+let hit_proc a b =
+  match List.assoc_opt b.an a.ahits with
+  | Some p -> p
+  | None ->
+    let name = Printf.sprintf "%s__hit_%s" a.an b.an in
+    let self = { (fresh_sym name "self" U8) with label = Printf.sprintf "a_%s_self" name } in
+    let j = fresh_sym name "j" U8 in
+    let u16 e = mk (Cast e) U16 in
+    let add e n = mk (B ("+", e, mk (K n) U16)) U16 in
+    let lt x y = mk (Cmp ("<", x, y)) Bool in
+    let ( &&& ) x y = mk (Log ("and", x, y)) Bool in
+    let ox, oy, w, h = a.hitbox and px, py, pw, ph = b.hitbox in
+    let fx t = List.assoc "x" t.afields and fy t = List.assoc "y" t.afields in
+    (* the boxes overlap on x when ax0 < bx0 + pw and bx0 < ax0 + w: b's x
+       in [ax0 - pw + 1 - px, ax0 + w - 1 - px], w + pw - 1 values; the
+       start computed once (lx, ly, modulo 2^16), then one subtraction and
+       one unsigned comparison an axis and a slot *)
+    let lx = fresh_sym name "lx" U16 and ly = fresh_sym name "ly" U16 in
+    let start pos o po pd = SSet (pos, mk (B ("-", add (u16 (o)) 0, mk (K ((po + pd - 1) land 0xFFFF)) U16)) U16) in
+    let ax = pixel (fx a) (mk (V self) U8) and ay = pixel (fy a) (mk (V self) U8) in
+    let inside s0 v n = lt (mk (B ("-", u16 v, mk (V s0) U16)) U16) (mk (K n) U16) in
+    let overlap = inside lx (pixel (fx b) (mk (V j) U8)) (w + pw - 1) &&& inside ly (pixel (fy b) (mk (V j) U8)) (h + ph - 1) in
+    ignore lt; ignore add;
+    let live = mk (Cmp ("!=", mk (Ix (b.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
+    let live = if a.an = b.an then live &&& mk (Cmp ("!=", mk (V j) U8, mk (V self) U8)) Bool else live in
+    let body = [ start lx ax (pw - ox) px; start ly ay (ph - oy) py;
+                 SFor (j, mk (K 0) U8, mk (K b.amax) (if b.amax > 255 then U16 else U8), 1, false,
+                       [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]);
+                 SReturn (Some (mk (K (-1)) I8)) ] in
+    let p = new_helper name I8 [ self ] [ j; lx; ly ] body in
+    a.ahits <- (b.an, p) :: a.ahits; p
+
+(* spawn A(f = v, …): a procedure per set of fields given (their values
+   its parameters); the others take their constant defaults, or 0 *)
+let spawn_variants : (string, proc) Hashtbl.t = Hashtbl.create 8
+let spawn_proc a (given : string list) (consts : (string * ex) list) =
+  let key = a.an ^ "|" ^ String.concat "," given in
+  match Hashtbl.find_opt spawn_variants key with
+  | Some p -> p
+  | None ->
+    let n = Hashtbl.fold (fun k _ c -> if String.starts_with ~prefix:(a.an ^ "|") k then c + 1 else c) spawn_variants 0 in
+    let name = a.an ^ "__spawn" ^ (if n = 0 then "" else string_of_int n) in
+    let params = List.filter_map (fun (f, s) ->
+        if List.mem f given then Some { sname = f; label = Printf.sprintf "a_%s_%s" name f; sty = elem_ty s; owner = name; init = None; rom = [] }
+        else None) a.afields in
+    let i = fresh_sym name "i" U8 in
+    let vi = mk (V i) U8 in
+    let sets = List.map (fun (f, arr) ->
+        match List.find_opt (fun prm -> prm.sname = f) params with
+        | Some prm -> SSetIx (arr, vi, mk (V prm) prm.sty)
+        | None -> SSetIx (arr, vi, match List.assoc_opt f consts with Some c -> c | None -> mk (K 0) (elem_ty arr))) a.afields in
+    let body = [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                       [ SIf (mk (Cmp ("==", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
+                              (SSetIx (a.alive, vi, mk (K 1) U8) :: sets) @ [ SReturn (Some (mk (Cast vi) I8)) ], []) ]);
+                 SReturn (Some (mk (K (-1)) I8)) ] in
+    let p = new_helper name I8 params [ i ] body in
+    Hashtbl.replace spawn_variants key p; p
+
+let rec elab sc want (e : Syntax.expr) : ex =
+  let line = e.at in
+  if is_const_expr e sc then const_of line want (eval sc.cenv e)
+  else match e.e with
+    | Name n ->
+      (match lookup sc line n with
+       | `Sym s -> (match s.sty with Arr _ -> err line "%s is an array: index it" n | _ -> mk (V s) s.sty)
+       | `Rom _ -> err line "%s is a table: index it" n
+       | `Proc _ -> err line "%s is a procedure: call it" n
+       | `Ticks -> uses_ticks := true; mk Ticks U16
+       | `Const | `Fn -> const_of line want (eval sc.cenv e)
+       | `Field s -> mk (Ix (s, self_ex sc line)) (elem_ty s)
+       | `Actor _ -> err line "%s is an actor: use its fields (%s.x)" n n
+       | `Method _ -> err line "%s is a method: call it" n)
+    | Index ({ e = Field ({ e = Name o; at }, m); _ }, i)
+      when not (List.mem_assoc o sc.vars)
+           && (Hashtbl.mem globals (Printf.sprintf "__%s_%s" o m) || Hashtbl.mem globals (o ^ "." ^ m)) ->
+      (* an object's table (aim.vx[d]), a tile sheet's (T.map[i]) *)
+      let g = if Hashtbl.mem globals (o ^ "." ^ m) then o ^ "." ^ m else Printf.sprintf "__%s_%s" o m in
+      elab sc want { e with e = Index ({ Syntax.e = Name g; at }, i) }
+    | Index (a, i) ->
+      let s = match a.e with
+        | Name n -> (match lookup sc line n with `Sym s | `Rom s -> s | _ -> err line "%s cannot be indexed" n)
+        | _ -> err line "only a named array or table can be indexed" in
+      let t = match s.sty with Arr (t, _) | Rom (t, _) -> t | _ -> err line "%s is not an array" s.sname in
+      let idx = elab sc None i in
+      if not (is_int idx.t) then err line "an index is a whole number, not a %s" (show_ty idx.t);
+      mk (Ix (s, idx)) t
+    | Unop ("-", a) ->
+      let x = elab sc want a in
+      if x.t = Bool || x.t = Str then err line "- of a %s" (show_ty x.t);
+      mk (U ("-", x)) x.t
+    | Unop ("~", a) -> let x = elab sc want a in mk (U ("~", x)) x.t
+    | Unop ("not", a) -> mk (Not (cond sc a)) Bool
+    | Unop (o, _) -> err line "%s is not an operator" o
+    | Binop (("and" | "or") as op, a, b) -> mk (Log (op, cond sc a, cond sc b)) Bool
+    | Binop (op, a, b) -> arith sc want line op a b
+    | Compare _ -> cmp sc e
+    | Cond (c, a, b) ->
+      let c = cond sc c in
+      let x = elab sc want a in
+      let y = elab sc (Some x.t) b in
+      let t = if x.t = y.t then x.t else common line x.t y.t in
+      mk (Ifx (c, convert line t x, convert line t y)) t
+    | Call ({ e = Name f; _ }, args) ->
+      (match lookup_opt sc f with
+       | Some (`Method p) -> call_method sc line p (self_ex sc line) args
+       | _ -> call sc want line f args)
+    | Call ({ e = Field ({ e = Name w; _ }, m); _ }, args) when List.mem_assoc w !worlds && not (List.mem_assoc w sc.vars) ->
+      world_call sc line w m args
+    | Field ({ e = Name w; _ }, m) when List.mem_assoc w !worlds && not (List.mem_assoc w sc.vars) ->
+      world_call sc line w m []
+    | Field ({ e = Name t; _ }, m) when List.mem_assoc t !tilesets && not (List.mem_assoc t sc.vars) ->
+      (* a tile by its name: its number (the world's tiles from 128) *)
+      let ts = List.assoc t !tilesets in
+      (match List.find_index (( = ) m) ts.ts_names, m with
+       | Some i, _ -> mk (K (ts.ts_base + i)) U8
+       | None, "base" -> mk (K ts.ts_base) U16
+       | None, "count" -> mk (K (List.length ts.ts_pat / 8)) U16
+       | None, "width" -> mk (K ts.ts_w) U8
+       | None, "height" -> mk (K ts.ts_h) U8
+       | None, _ -> err line "%s has no tile %s (and base, count, width, height, map, load())" t m)
+    | Call ({ e = Field ({ e = Name v; _ }, m); _ }, args) when is_scroller v && not (List.mem_assoc v sc.vars) ->
+      scroller_call sc line v m args
+    | Field ({ e = Name v; _ }, m) when is_scroller v && not (List.mem_assoc v sc.vars) ->
+      scroller_call sc line v m []
+    | Call ({ e = Field ({ e = Name "vdp"; _ }, m); _ }, args) when not (List.mem_assoc "vdp" sc.vars) ->
+      vdp_call sc line m args
+    | Field ({ e = Name "vdp"; _ }, m) when not (List.mem_assoc "vdp" sc.vars) ->
+      vdp_call sc line m []
+    | Field ({ e = Index ({ e = Name w; at }, i); _ }, f)
+      when not (List.mem_assoc w sc.vars) && Hashtbl.mem globals (w ^ "." ^ f) ->
+      (* a field of a table of records: its own table *)
+      elab sc want { e with e = Index ({ Syntax.e = Name (w ^ "." ^ f); at }, i) }
+    | Call ({ e = Field ({ e = Name o; at }, m); _ }, args)
+      when not (List.mem_assoc o sc.vars) && Hashtbl.mem globals (Printf.sprintf "__%s_%s" o m) ->
+      (* an object's member (Aim's dir, toward): its global __o_m *)
+      elab sc want { e with e = Call ({ Syntax.e = Name (Printf.sprintf "__%s_%s" o m); at }, args) }
+    | Field ({ e = Name o; at }, m)
+      when not (List.mem_assoc o sc.vars) && Hashtbl.mem globals (Printf.sprintf "__%s_%s" o m) ->
+      elab sc want { e with e = Name (Printf.sprintf "__%s_%s" o m) }
+    | Field ({ e = Name "arena"; _ }, f) when not (List.mem_assoc "arena" sc.vars) && Hashtbl.mem globals ("__arena_" ^ f) ->
+      elab sc want { e with e = Name ("__arena_" ^ f) }
+    | Call ({ e = Field ({ e = Name "ula"; _ }, m); _ }, args) when not (List.mem_assoc "ula" sc.vars) ->
+      ula_call sc line m args
+    | Field ({ e = Name "ula"; _ }, m) when not (List.mem_assoc "ula" sc.vars) ->
+      ula_call sc line m []
+    | Call ({ e = Field (obj, m); _ }, args) ->
+      let a, slot = slot_of sc line obj in
+      if m = "kill" then err line "kill is a statement";
+      (match List.assoc_opt m a.amethods with
+       | Some p -> call_method sc line p slot args
+       | None -> err line "%s has no method %s" a.an m)
+    | Call _ -> err line "only a named procedure can be called"
+    | Field ({ e = Name s; _ }, ("x" | "y" as axis))
+      when not (List.mem_assoc s sc.vars) && (match Controls.find s with Some c -> c.stick | None -> false) ->
+      uses_input := true;
+      let c = Option.get (Controls.find s) in
+      (* +1 right/down, -1 left/up, 0 (left wins over right, up over down) *)
+      let bit b = mk (Cmp ("!=", mk (B ("&", mk (V (in_sym "zt_in_cur" c.byte)) U8, mk (K (b lsl c.bit)) U8)) U8, mk (K 0) U8)) Bool in
+      let neg, pos = if axis = "x" then 4, 8 else 1, 2 in
+      mk (Ifx (bit neg, mk (K (-1)) I8, mk (Ifx (bit pos, mk (K 1) I8, mk (K 0) I8)) I8)) I8
+    | Field (obj, f) ->
+      let a, slot = slot_of sc line obj in
+      (match List.assoc_opt f a.afields with
+       | Some s -> mk (Ix (s, slot)) (elem_ty s)
+       | None -> if f = "alive" then mk (Ix (a.alive, slot)) Bool else err line "%s has no field %s" a.an f)
+    | Spawn (n, args) ->
+      (match actor_named n with
+       | Some a -> spawn_call sc line a args
+       | None -> err line "%s is not an actor" n)
+    | Probe (("hits" | "hit") as p, n) ->
+      let a = match sc.actor with Some a -> a | None -> err line "%s: only in an actor's method" p in
+      let b = match actor_named n with Some b -> b | None -> err line "%s is not an actor" n in
+      let h = hit_proc a b in
+      if not (List.mem h.pname sc.proc.calls) then sc.proc.calls <- h.pname :: sc.proc.calls;
+      let c = mk (Callp (h, [ self_ex sc line ])) I8 in
+      if p = "hit" then c else mk (Cmp (">=", c, mk (K 0) I8)) Bool
+    | Probe (("held" | "pressed" | "released") as p, button) ->
+      uses_input := true;
+      let c = match Controls.find button with
+        | Some c when not c.stick -> c
+        | _ -> err line "%s: the buttons are %s" button
+                 (String.concat ", " (List.filter_map (fun (c : Controls.control) -> if c.stick then None else Some c.name) !Controls.table)) in
+      let bit = 1 lsl c.bit in
+      let cur = mk (V (in_sym "zt_in_cur" c.byte)) U8 and prev = mk (V (in_sym "zt_in_prev" c.byte)) U8 in
+      let v = match p with
+        | "held" -> cur
+        | "pressed" -> mk (B ("&", cur, mk (U ("~", prev)) U8)) U8
+        | _ -> mk (B ("&", prev, mk (U ("~", cur)) U8)) U8 in
+      mk (Cmp ("!=", mk (B ("&", v, mk (K bit) U8)) U8, mk (K 0) U8)) Bool
+    | Probe (p, _) -> err line "%s is not a probe" p
+    | List _ | Comp _ -> err line "a list is a build-time value: make it a const table"
+    | Range _ -> err line "a range belongs to a for"
+    | Dict _ -> err line "a {…} belongs to a palette"
+    | Int _ | Fix _ | Str _ | Bool _ -> assert false
+
+and cond sc e =
+  let x = elab sc (Some Bool) e in
+  match x.t with
+  | Bool -> x
+  | U8 | I8 | U16 | I16 -> mk (Cmp ("!=", x, mk (K 0) x.t)) Bool
+  | t -> err e.at "a %s is not a condition" (show_ty t)
+
+and cmp sc (e : Syntax.expr) =
+  let line = e.at in
+  match e.e with
+  | Compare (a, chain) ->
+    let rec go left = function
+      | [] -> []
+      | (op, b) :: rest ->
+        let pair = compare_pair sc line op left b in
+        pair :: go b rest in
+    let parts = go a chain in
+    List.fold_left (fun acc p -> match acc with None -> Some p | Some x -> Some (mk (Log ("and", x, p)) Bool)) None parts
+    |> Option.get
+  | _ -> assert false
+
+and compare_pair sc line op (a : Syntax.expr) (b : Syntax.expr) =
+  let ca = is_const_expr a sc and cb = is_const_expr b sc in
+  let x, y =
+    if ca && not cb then let y = elab sc None b in elab_lit sc y.t a, y
+    else if cb && not ca then let x = elab sc None a in x, elab_lit sc x.t b
+    else elab sc None a, elab sc None b in
+  (* x OP n with the constant n outside x's range: known at build time *)
+  let fold op n t =
+    let lo, hi = range t in
+    if n > hi then Some (match op with "<" | "<=" | "!=" -> true | _ -> false)
+    else if n < lo then Some (match op with ">" | ">=" | "!=" -> true | _ -> false)
+    else None in
+  let mirror = function "<" -> ">" | "<=" -> ">=" | ">" -> "<" | ">=" -> "<=" | o -> o in
+  let folded = match x.k, y.k with
+    | K _, K _ -> None
+    | _, K n when not (is_fix x.t) -> fold op n x.t
+    | K n, _ when not (is_fix y.t) -> fold (mirror op) n y.t
+    | _ -> None in
+  match folded with
+  | Some b -> mk (K (if b then 1 else 0)) Bool
+  | None ->
+    let t = common line x.t y.t in
+    mk (Cmp (op, convert line t x, convert line t y)) Bool
+
+(* a constant expression typed as [t] when it fits, else with its own type *)
+and elab_lit sc t (e : Syntax.expr) =
+  let v = eval sc.cenv e in
+  match v with
+  | VInt n when not (is_fix t) ->
+    let lo, hi = range t in
+    if n >= lo && n <= hi then mk (K n) t else mk (K n) (literal_ty e.at n)
+  | VInt _ | VFloat _ when is_fix t -> mk (K (raw_of e.at t v)) t
+  | _ -> const_of e.at (Some t) v
+
+and arith sc want line op a b =
+  let ca = is_const_expr a sc and cb = is_const_expr b sc in
+  let x, y =
+    if ca && not cb then
+      let y = elab sc want b in
+      (match want with Some w when is_fix w && not (is_fix y.t) -> elab sc want a, y
+                     | _ -> const_typed sc y.t a op, y)
+    else if cb && not ca then
+      let x = elab sc want a in x, const_typed sc x.t b op
+    else let x = elab sc want a in x, elab sc (Some x.t) b in
+  if x.t = Str || y.t = Str || (match x.t with Arr _ | Rom _ -> true | _ -> false) then err line "%s on a %s" op (show_ty x.t);
+  let x = if x.t = Bool then convert line U8 x else x in
+  let y = if y.t = Bool then convert line U8 y else y in
+  (* the result's type: the left operand's, widened to a 16-bit right one *)
+  let t =
+    match x.t, y.t with
+    | (Fix | UFix), _ -> x.t
+    | _, (Fix | UFix) -> if is_fix x.t then x.t else y.t
+    | l, r when size l = 1 && size r = 2 -> r
+    | l, _ -> l in
+  let shift = op = "<<" || op = ">>" in
+  let y =
+    if shift then convert line U8 y
+    else if is_fix t && not (is_fix y.t) && (op = "*" || op = "//") then convert line (if signed y.t then I16 else U16) y
+    else convert line t y in
+  let x = convert line t x in
+  if (op = "/") then err line "/ is division into a fraction, at build time only: use //";
+  mk (B (op, x, y)) t
+
+(* a constant operand next to a value of type [t]: a whole number in t
+   (or, beside a fix, scaled; a shift count stays a count) *)
+and const_typed sc t (e : Syntax.expr) op =
+  let v = eval sc.cenv e in
+  if op = "<<" || op = ">>" then mk (K (int_of e.at v)) U8
+  else if is_fix t && (op = "*" || op = "//") && (match v with VInt _ -> true | _ -> false) then
+    mk (K (int_of e.at v)) (if int_of e.at v < 0 then I16 else U16)
+  else
+    match v with
+    | VInt n when not (is_fix t) ->
+      let lo, hi = range t in
+      if n >= lo && n <= hi then mk (K n) t
+      else if size t = 1 && n >= -128 && n <= 255 then mk (K (n land 0xFF)) t   (* wraps: x + 255 = x - 1 *)
+      else err e.at "%d does not fit beside a %s" n (show_ty t)
+    | _ -> const_of e.at (Some t) v
+
+and call sc want line f args =
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s: no named arguments here (%s)" f n) in
+  match f with
+  | ("u8" | "i8" | "u16" | "i16" | "fix" | "ufix" | "int" | "bool") ->
+    (match pos args with
+     | [ a ] ->
+       let x = elab sc None a in
+       let t = match f with
+         | "int" -> (match x.t with Fix -> I8 | UFix -> U8 | t -> t)
+         | n -> ty_of line (TyName n) in
+       mk (Cast x) t
+     | _ -> err line "%s(x)" f)
+  | "rand" ->
+    (match pos args with
+     | [] -> mk (Rand None) U8
+     | [ n ] -> mk (Rand (Some (convert line U8 (elab sc (Some U8) n)))) U8
+     | _ -> err line "rand() or rand(n)")
+  | "seed" ->
+    (* seed(n): the random numbers' state (msxdsl's sys.seed); 0 is 1 *)
+    (match pos args with
+     | [ n ] -> mk (Rt ("zt_seed", [ "hl", convert line U16 (elab sc (Some U16) n) ])) Void
+     | _ -> err line "seed(n)")
+  | "abs" ->
+    (match pos args with
+     | [ a ] -> let x = elab sc want a in mk (Ifx (mk (Cmp ("<", x, mk (K 0) x.t)) Bool, mk (U ("-", x)) x.t, x)) x.t
+     | _ -> err line "abs(x)")
+  | ("min" | "max") ->
+    (match pos args with
+     | [ a; b ] ->
+       let x = elab sc want a in
+       let y = elab sc (Some x.t) b in
+       let t = common line x.t y.t in
+       let x = convert line t x and y = convert line t y in
+       mk (Ifx (mk (Cmp ((if f = "min" then "<" else ">"), x, y)) Bool, x, y)) t
+     | _ -> err line "%s(a, b)" f)
+  | "len" ->
+    (match pos args with
+     | [ { e = Name n; _ } ] ->
+       (match lookup sc line n with
+        | `Sym { sty = Arr (_, k); _ } | `Rom { sty = Rom (_, k); _ } -> const_of line want (VInt k)
+        | _ -> err line "len of an array or a table")
+     | _ -> err line "len(array)")
+  | _ ->
+    match lookup sc line f with
+    | `Proc p ->
+      let decl = match p.decl with Some d -> d | None -> err line "%s cannot be called" f in
+      let given = List.length args in
+      if given > List.length decl.params then err line "%s takes %d values" f (List.length decl.params);
+      let actual = List.mapi (fun i (ps : Syntax.param) ->
+          let s = List.nth p.params i in
+          let arg =
+            match List.find_map (function Named (n, a) when n = ps.pname -> Some a | _ -> None) args with
+            | Some a -> Some a
+            | None -> (match List.nth_opt args i with Some (Pos a) -> Some a | _ -> None) in
+          match arg, ps.pdefault with
+          | Some a, _ -> convert line s.sty (elab sc (Some s.sty) a)
+          | None, Some d -> convert line s.sty (elab sc (Some s.sty) d)
+          | None, None -> err line "%s needs %s" f ps.pname) decl.params in
+      if not (List.mem f sc.proc.calls) then sc.proc.calls <- f :: sc.proc.calls;
+      mk (Callp (p, actual)) p.ret
+    | _ -> err line "%s is not a procedure" f
+
+(* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
+and world_call sc line w m args =
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" w m n) args in
+  match m, pos with
+  | "load_tiles", [] -> mk (Rt ("zw_tiles", [])) Void
+  | ("entry_x" | "entry_y" | "rx" | "ry" | "cur"), [] ->
+    let wi = List.assoc w !worlds in
+    let s = match m with "entry_x" -> wi.w_ex | "entry_y" -> wi.w_ey | "rx" -> wi.w_rx | "cur" -> wi.w_cur | _ -> wi.w_ry in
+    mk (V s) U8
+  | ("animate" | "forget"), [] when m = "forget" ->
+    mk (Rt ("zw_forget", [])) Void
+  | "animate", [] ->
+    let p = Hashtbl.find world_procs (w ^ ".animate") in
+    if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+    mk (Callp (p, [])) Void
+  | "clear_column", [ x; f ] ->
+    let p = Hashtbl.find world_procs (w ^ ".clear_column") in
+    if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+    mk (Callp (p, [ u8 x; u8 f ])) Void
+  | f, [] when List.mem_assoc f (List.assoc w !worlds).w_gflags ->
+    mk (K (List.assoc f (List.assoc w !worlds).w_gflags)) U8
+  | "step", [] ->
+    let p = Hashtbl.find world_procs (w ^ ".step") in
+    if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+    mk (Callp (p, [])) Void
+  | "start", [] ->
+    let p = Hashtbl.find world_procs (w ^ ".start") in
+    if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+    mk (Callp (p, [])) Void
+  | "flags_at", [ x; y ] -> mk (Rt ("zw_flags_at", [ "a", u8 x; "l", u8 y ])) U8
+  | "tile_at", [ x; y ] -> mk (Rt ("zw_tile_at", [ "a", u8 x; "l", u8 y ])) U8
+  | "span_v", [ x; y0; y1 ] -> mk (Rt ("zw_span_v", [ "a", u8 x; "d", u8 y0; "e", u8 y1 ])) U8
+  | "span_h", [ x0; x1; y ] -> mk (Rt ("zw_span_h", [ "a", u8 y; "d", u8 x0; "e", u8 x1 ])) U8
+  | _ -> err line "%s.%s: a world has start, flags_at(x, y), tile_at(x, y), span_v(x, y0, y1), span_h(x0, x1, y)" w m
+
+(* a scroller's members (LIBRARY L4, L5): start, show(top), step(d),
+   tile_at(px, py), row_tile(x, y), flags_at, span_v, span_h, progress,
+   remaining, at_end, top, atop; ROWS, TOP, LAST *)
+and scroller_call sc line v m args =
+  let s = List.find (fun s -> s.s_name = v) !scrollers in
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" v m n) args in
+  let rt r a t = mk (Rt (r, a)) t in
+  match m, pos with
+  | "start", [] -> rt "zs_start" [] Void
+  | "show", [ t ] -> rt "zs_show" [ "hl", convert line U16 (elab sc (Some U16) t) ] Void
+  | "step", [ d ] -> rt "zs_step" [ "a", convert line I8 (elab sc (Some I8) d) ] U8
+  | "tile_at", [ x; y ] -> rt "zs_tile_at" [ "a", u8 x; "l", u8 y ] U8
+  | "row_tile", [ x; y ] -> rt "zs_row_tile" [ "d", u8 x; "e", u8 y ] U8
+  | "flags_at", [ x; y ] -> rt "zs_flags_at" [ "a", u8 x; "l", u8 y ] U8
+  | "span_v", [ x; y0; y1 ] -> rt "zs_span_v" [ "a", u8 x; "d", u8 y0; "e", u8 y1 ] U8
+  | "span_h", [ x0; x1; y ] -> rt "zs_span_h" [ "a", u8 y; "d", u8 x0; "e", u8 x1 ] U8
+  | "progress", [] -> rt "zs_progress" [] U16
+  | "remaining", [] -> rt "zs_remaining" [] U16
+  | "top", [] -> rt "zs_remaining" [] U16
+  | "atop", [] -> rt "zs_atop_get" [] U16
+  | "at_end", [] -> mk (Cmp ("!=", rt "zs_at_end" [] U8, mk (K 0) U8)) Bool
+  | "ROWS", [] -> mk (K s.s_rows) U8
+  | "TOP", [] -> mk (K s.s_top) U8
+  | "LAST", [] -> mk (K (s.s_h - s.s_rows)) U16
+  | _ -> err line "%s.%s: a Scroller cells has start, show(top), step(d), tile_at(px, py), row_tile(x, y), \
+                   flags_at(px, py), span_v(px, y0, y1), span_h(x0, x1, py), progress(), remaining(), at_end(), \
+                   top, atop, ROWS, TOP, LAST" v m
+
+(* the MSX's VDP (LIBRARY L24a): vdp.reg(n, v), vdp.write(a, v),
+   vdp.read(a), vdp.fill(a, v, n), vdp.copy(T, a [, n]), vdp.blit(T, a, w,
+   h), vdp.show(), vdp.hide(), vdp.palette_color(i, r, g, b) (MSX2); the
+   tables' addresses: NAMES, PATTERNS, COLORS, SPRITE_ATTRS,
+   SPRITE_PATTERNS *)
+and vdp_call sc line m args =
+  if String.starts_with ~prefix:"zx" !build_target then
+    err line "vdp.%s: the MSX's (this build is for %s): put it under when msx:" m !build_target;
+  let msx2 = !build_target = "msx2" in
+  let u8 e = convert line U8 (elab sc (Some U8) e) and u16 e = convert line U16 (elab sc (Some U16) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "vdp.%s: no named arguments (%s)" m n) args in
+  let rt r a t = mk (Rt (r, a)) t in
+  let table (e : Syntax.expr) = match e.e with
+    | Field ({ e = Name a; _ }, b) when Hashtbl.mem globals (a ^ "." ^ b) ->
+      (match Hashtbl.find globals (a ^ "." ^ b) with
+       | GRom s, _ -> s
+       | _ -> err line "vdp.%s: %s.%s is not a ROM table" m a b)
+    | Name n -> (match Hashtbl.find_opt globals n with
+        | Some (GRom s, _) -> s
+        | _ -> err line "vdp.%s: %s is not a ROM table (const %s: rom u8[] = …)" m n n)
+    | _ -> err line "vdp.%s: a ROM table's name" m in
+  let size (s : sym) = match s.sty with Rom (_, n) | Arr (_, n) -> n | _ -> 0 in
+  match m, pos with
+  | "NAMES", [] -> mk (K 0x1800) U16
+  | "PATTERNS", [] -> mk (K 0x0000) U16
+  | "COLORS", [] -> mk (K 0x2000) U16
+  | "SPRITE_ATTRS", [] -> mk (K (if msx2 then 0x1E00 else 0x1B00)) U16
+  | "SPRITE_PATTERNS", [] -> mk (K 0x3800) U16
+  | "reg", [ n; v ] -> rt "zt_vreg" [ "c", u8 n; "b", u8 v ] Void
+  | "write", [ a; v ] -> rt "zt_vpoke" [ "hl", u16 a; "e", u8 v ] Void
+  | "read", [ a ] -> rt "zt_vpeek" [ "hl", u16 a ] U8
+  | "fill", [ a; v; n ] -> rt "zt_vfill" [ "hl", u16 a; "e", u8 v; "bc", u16 n ] Void
+  | "copy", (t :: a :: rest) ->
+    let s = table t in
+    let n = match rest with [] -> mk (K (size s)) U16 | [ n ] -> u16 n | _ -> err line "vdp.copy(T, address [, bytes])" in
+    rt "zt_vcopy" [ "hl", mk (KStr s.label) U16; "de", u16 a; "bc", n ] Void
+  | "blit", [ t; a; w; h ] ->
+    let s = table t in
+    rt "zt_vblit" [ "hl", mk (KStr s.label) U16; "de", u16 a; "c", u8 w; "b", u8 h ] Void
+  | "show", [] -> rt "zt_vshow" [ "a", mk (K 1) U8 ] Void
+  | "hide", [] -> rt "zt_vshow" [ "a", mk (K 0) U8 ] Void
+  | "palette_color", [ i; r; g; b ] ->
+    if not msx2 then err line "vdp.palette_color: the MSX2's (this build is for %s)" !build_target;
+    let rb = mk (B ("|", mk (B ("<<", u8 r, mk (K 4) U8)) U8, u8 b)) U8 in
+    rt "zt_pal_color" [ "c", u8 i; "e", rb; "a", u8 g ] Void
+  | _ -> err line "vdp.%s: the vdp has reg(n, v), write(a, v), read(a), fill(a, v, n), copy(T, a [, n]), \
+                   blit(T, a, w, h), show(), hide(), palette_color(i, r, g, b), NAMES, PATTERNS, COLORS, \
+                   SPRITE_ATTRS, SPRITE_PATTERNS" m
+
+(* the Spectrum's hardware (LIBRARY L24c): ula.border(c), ula.attr(x, y,
+   a), ula.attr_at(x, y), ula.addr(x, py), ula.beep(hz, ms) (constants),
+   ula.keys(row), ula.kempston(), ula.SCREEN, ula.ATTRS *)
+and ula_call sc line m args =
+  if not (String.starts_with ~prefix:"zx" !build_target) then
+    err line "ula.%s: the ZX Spectrum's (this build is for %s): put it under when zx:" m !build_target;
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let pos = List.map (function Pos a -> a | Named (n, _) -> err line "ula.%s: no named arguments (%s)" m n) args in
+  let const e = match (elab sc None e).k with K n -> n | _ -> err line "ula.%s: a constant" m in
+  match m, pos with
+  | "SCREEN", [] -> mk (K 0x4000) U16
+  | "ATTRS", [] -> mk (K 0x5800) U16
+  | "border", [ c ] -> mk (Rt ("zx_ula_border", [ "a", u8 c ])) Void
+  | "attr", [ x; y; a ] -> mk (Rt ("zx_ula_attr", [ "d", u8 x; "e", u8 y; "a", u8 a ])) Void
+  | "attr_at", [ x; y ] -> mk (Rt ("zx_ula_attr_at", [ "d", u8 x; "e", u8 y ])) U8
+  | "addr", [ x; py ] -> mk (Rt ("zx_ula_addr", [ "a", u8 x; "e", u8 py ])) U16
+  | "keys", [ r ] -> mk (Rt ("zx_ula_keys", [ "a", u8 r ])) U8
+  | "kempston", [] -> mk (Rt ("zx_ula_kempston", [])) U8
+  | "beep", [ hz; ms ] ->
+    (* half periods, and each one's delay in 26 T iterations (less the
+       half period's own ~70 T), at the machine's clock *)
+    let hz = const hz and ms = const ms in
+    if hz < 20 || hz > 20000 then err line "ula.beep: %d Hz (20 to 20000)" hz;
+    let clock = if !build_target = "zx128" then 3546900 else 3500000 in
+    let halves = max 1 (2 * hz * ms / 1000) in
+    if halves > 65535 then err line "ula.beep: too long";
+    let delay = max 1 ((clock / (2 * hz) - 70) / 26) in
+    mk (Rt ("zx_ula_beep", [ "hl", mk (K halves) U16; "d", mk (K (delay lsr 8)) U8; "e", mk (K (delay land 255)) U8 ])) Void
+  | _ -> err line "ula.%s: the ula has border(c), attr(x, y, a), attr_at(x, y), addr(x, py), beep(hz, ms), keys(row), kempston(), SCREEN, ATTRS" m
+
+(* a slot of a pool: A[i], a loop's g, a singleton's name *)
+and slot_of sc line (obj : Syntax.expr) =
+  match obj.e with
+  | Index ({ e = Name n; _ }, i) ->
+    (match actor_named n with
+     | Some a -> a, convert line U8 (elab sc (Some U8) i)
+     | None -> err line "%s is not an actor" n)
+  | Name n ->
+    (match List.assoc_opt n sc.vars with
+     | Some s when Hashtbl.mem pools s.label -> Hashtbl.find pools s.label, mk (V s) U8
+     | Some _ -> err line "%s is not a slot of a pool (for g in Pool gives one)" n
+     | None ->
+       match singleton_named n with
+       | Some a -> a, mk (K 0) U8
+       | None -> err line "%s is not an actor's slot" n)
+  | _ -> err line "A[i].field, g.field or hero.field"
+
+and call_method sc line p slot args =
+  let decl = match p.decl with Some d -> d | None -> err line "%s cannot be called" p.pname in
+  let rest = List.tl p.params in
+  if List.length args > List.length decl.params then err line "%s takes %d values" p.pname (List.length decl.params);
+  let actual = List.mapi (fun i (ps : Syntax.param) ->
+      let s = List.nth rest i in
+      let arg = match List.find_map (function Named (n, a) when n = ps.pname -> Some a | _ -> None) args with
+        | Some a -> Some a
+        | None -> (match List.nth_opt args i with Some (Pos a) -> Some a | _ -> None) in
+      match arg, ps.pdefault with
+      | Some a, _ | None, Some a -> convert line s.sty (elab sc (Some s.sty) a)
+      | None, None -> err line "%s needs %s" p.pname ps.pname) decl.params in
+  if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+  mk (Callp (p, convert line U8 slot :: actual)) p.ret
+
+and spawn_call sc line a args =
+  List.iter (function
+      | Named (n, _) -> if not (List.mem_assoc n a.afields) then err line "%s has no field %s" a.an n
+      | Pos _ -> err line "spawn %s(field = value, …)" a.an) args;
+  (* the fields given, and those whose default is not a constant: the
+     parameters; the constant defaults: in the procedure *)
+  let value f = match List.find_map (function Named (n, x) when n = f -> Some x | _ -> None) args with
+    | Some x -> Some x
+    | None -> (match List.assoc_opt f a.adefaults with Some (Some d) -> Some d | _ -> None) in
+  let given, consts = List.fold_right (fun (f, arr) (g, c) ->
+      match value f with
+      | Some x when List.exists (function Named (n, _) -> n = f | _ -> false) args || not (is_const_expr x { sc with cenv = a.acenv }) -> f :: g, c
+      | Some x -> g, (f, convert line (elem_ty arr) (const_of line (Some (elem_ty arr)) (eval a.acenv x))) :: c
+      | None -> g, c) a.afields ([], []) in
+  let p = spawn_proc a given consts in
+  let actual = List.map (fun prm ->
+      let x = Option.get (value prm.sname) in
+      convert line prm.sty (elab sc (Some prm.sty) x)) p.params in
+  if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+  mk (Callp (p, actual)) I8
+
+(* ---- statements *)
+
+let new_local sc line name t =
+  if List.mem_assoc name sc.vars then err line "%s is already defined" name;
+  (match Hashtbl.find_opt globals name with
+   | Some (_, l) -> err line "%s is the name of a global (line %d): choose another" name l
+   | None -> ());
+  let s = { sname = name; label = Printf.sprintf "l_%s_%s" sc.proc.pname name; sty = t; owner = sc.proc.pname;
+            init = None; rom = [] } in
+  sc.vars <- (name, s) :: sc.vars;
+  sc.proc.locals <- sc.proc.locals @ [ s ];
+  s
+
+(* a scene's music (SPEC §A8, AMB §L19): music S plays S as the scene
+   begins, music keep lets the song go on, no music stops it *)
+let scene_music (sd : Syntax.scene) =
+  if !songs = [] then []
+  else match List.assoc_opt "music" sd.sopts with
+    | Some (Some { Syntax.e = Name "keep"; _ }) -> []
+    | Some (Some { Syntax.e = Name n; at }) ->
+      (match Hashtbl.find_opt globals n with
+       | Some (GRom s, _) when List.mem n !songs -> [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+       | _ -> err at "%s is not a song" n)
+    | Some _ -> err 0 "music SONG, or music keep"
+    | None -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
+
+(* the main loop of run (SPEC §A8): wait for the frame, the sprites, then
+   either the next scene's enter (in a frame of its own) or the scene's
+   update and every live actor's *)
+let run_loop sc line first =
+  let enter = Option.get (Hashtbl.find_opt helper_by_name "zt_enter")
+  and update = Option.get (Hashtbl.find_opt helper_by_name "zt_update") in
+  List.iter (fun p -> if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls) [ enter; update ];
+  ignore line;
+  let v s = mk (V s) s.sty in
+  [ SCmd (Screen "tiles");
+    SSet (zt_next, mk (K (first.sc_index + 1)) U8);
+    SLoop ([ SCmd WaitFrame ]
+           @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
+           @ (if !uses_dl then [ SCmd FlushSprites ] else [])
+           @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
+                    [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16);
+                      SExpr (mk (Callp (enter, [])) Void) ],
+                    [ SSet (zt_timer, mk (B ("+", v zt_timer, mk (K 1) U16)) U16);
+                      SExpr (mk (Callp (update, [])) Void) ]) ]) ]
+
+(* ---- scripts (SPEC §A7, msxdsl's @script): a state machine; its state
+   (pc: 0 the start, k a resume point, 255 done; the wait's counter; move
+   to's target; the lets and the loops across a suspension) in fields *)
+type sctx = { s_name : string; s_pc : sym; s_w : sym; mutable s_k : int }
+let cur_script : sctx option ref = ref None
+let script_bodies : (string * string, Syntax.stmt list) Hashtbl.t = Hashtbl.create 8
+let movers : (string, proc) Hashtbl.t = Hashtbl.create 8
+
+let rec suspends (l : Syntax.stmt list) =
+  List.exists (fun (st : Syntax.stmt) ->
+      match st.s with
+      | Cmd ("wait", [ { e = Name "frame"; _ } ], _) -> false
+      | Cmd ("wait", [ _ ], _) | NextFrame | Until _ | MoveTo _ -> true
+      | If (arms, els) -> List.exists (fun (_, b) -> suspends b) arms || suspends els
+      | While (_, b) | Loop b | Repeat (_, b) | For (_, _, b) -> suspends b
+      | _ -> false) l
+
+(* a suspension in the script being typed: its context, a new resume
+   point, self *)
+let script_point sc line =
+  match !cur_script with
+  | None -> err line "wait N, next frame, until and move to belong to a script"
+  | Some c ->
+    c.s_k <- c.s_k + 1;
+    if c.s_k > 254 then err line "a script has 254 suspensions at most";
+    let self = match List.assoc_opt "self" sc.vars with
+      | Some s -> mk (V s) U8 | None -> err line "a script runs in an actor" in
+    c, c.s_k, self
+
+(* the fields a script needs, and its body with the lets made assignments
+   and the loops that suspend made whiles over fields *)
+let script_fields (sname : string) line (body : Syntax.stmt list) =
+  let fields = ref [ "__" ^ sname ^ "_pc", Syntax.TyName "u8"; "__" ^ sname ^ "_w", Syntax.TyName "u8" ] in
+  let add n t = if not (List.mem_assoc n !fields) then fields := !fields @ [ n, t ] in
+  let mk s l = { Syntax.s; line = l } and e x l = { Syntax.e = x; at = l } in
+  let rec no_jump (b : Syntax.stmt list) =
+    List.iter (fun (st : Syntax.stmt) -> match st.s with
+        | Break | Continue -> err st.line "break or continue in a script's for or repeat that suspends: write a while"
+        | If (arms, els) -> List.iter (fun (_, b) -> no_jump b) arms; no_jump els
+        | _ -> ()) b in
+  let rec tr (b : Syntax.stmt list) =
+    List.concat_map (fun (st : Syntax.stmt) ->
+        let l = st.line in
+        match st.s with
+        | Local (n, Some t, x) -> add n t; [ mk (Assign (e (Name n) l, x)) l ]
+        | Local (n, None, _) -> err l "let %s: in a script a let lives in the actor: give its type (let %s: u8 = …)" n n
+        | MoveTo _ ->
+          add ("__" ^ sname ^ "_tx") (Syntax.TyName "__x"); add ("__" ^ sname ^ "_ty") (Syntax.TyName "__y");
+          add ("__" ^ sname ^ "_m") (Syntax.TyName "u8"); [ st ]
+        | For (v, { e = Range (a, z, incl); _ }, body) when suspends body ->
+          no_jump body;
+          let fin = "__" ^ v ^ "_end" in
+          add v (Syntax.TyName "u8"); add fin (Syntax.TyName "u8");
+          [ mk (Assign (e (Name v) l, a)) l; mk (Assign (e (Name fin) l, z)) l;
+            mk (While (e (Compare (e (Name v) l, [ (if incl then "<=" else "<"), e (Name fin) l ])) l,
+                       tr body @ [ mk (Aug ("+", e (Name v) l, e (Int 1) l)) l ])) l ]
+        | For (_, _, body) when suspends body -> err l "a script's for that suspends counts over a range (for i in a..b)"
+        | Repeat (n, body) when suspends body ->
+          no_jump body;
+          let c = Printf.sprintf "__rep%d" l in
+          add c (Syntax.TyName "u8");
+          [ mk (Assign (e (Name c) l, n)) l;
+            mk (While (e (Compare (e (Name c) l, [ "!=", e (Int 0) l ])) l,
+                       mk (Aug ("-", e (Name c) l, e (Int 1) l)) l :: tr body)) l ]
+        | If (arms, els) -> [ mk (If (List.map (fun (c, b) -> c, tr b) arms, tr els)) l ]
+        | While (c, b) -> [ mk (While (c, tr b)) l ]
+        | Loop b -> [ mk (Loop (tr b)) l ]
+        | For (v, it, b) -> [ mk (For (v, it, tr b)) l ]
+        | Repeat (n, b) -> [ mk (Repeat (n, tr b)) l ]
+        | _ -> [ st ]) b in
+  ignore line;
+  let body = tr body in
+  !fields, body
+
+let rec stmts sc (l : Syntax.stmt list) = List.concat_map (stmt sc) l
+
+and stmt sc (st : Syntax.stmt) : st list =
+  let line = st.line in
+  let block b = stmts { sc with loop_depth = sc.loop_depth } b in
+  match st.s with
+  | Pass -> []
+  | Break -> if sc.loop_depth = 0 then err line "break outside a loop"; [ SBreak ]
+  | Continue -> if sc.loop_depth = 0 then err line "continue outside a loop"; [ SContinue ]
+  | Return None when !cur_script <> None ->
+    let c = Option.get !cur_script in
+    [ SSetIx (c.s_pc, self_ex sc line, mk (K 255) U8); SReturn None ]
+  | Return None ->
+    if sc.proc.ret <> Void then err line "%s returns a %s" sc.proc.pname (show_ty sc.proc.ret);
+    [ SReturn None ]
+  | Cmd ("wait", [ e ], []) when !cur_script <> None && e.e <> Name "frame" ->
+    let c, k, self = script_point sc line in
+    let w = mk (Ix (c.s_w, self)) U8 in
+    [ SSetIx (c.s_w, self, convert line U8 (elab sc (Some U8) e)); SResume k;
+      SIf (mk (Cmp ("!=", w, mk (K 0) U8)) Bool,
+           [ SSetIx (c.s_w, self, mk (B ("-", w, mk (K 1) U8)) U8); SSetIx (c.s_pc, self, mk (K k) U8); SReturn None ], []) ]
+  | NextFrame ->
+    let c, k, self = script_point sc line in
+    [ SSetIx (c.s_pc, self, mk (K k) U8); SReturn None; SResume k ]
+  | Until cnd ->
+    let c, k, self = script_point sc line in
+    [ SResume k; SIf (mk (Not (cond sc cnd)) Bool, [ SSetIx (c.s_pc, self, mk (K k) U8); SReturn None ], []) ]
+  | MoveTo (x, y, opts) ->
+    (* the target once; a step a frame of at most speed on each axis; on
+       in the frame it is reached or after max(n, 1) steps (msxdsl's
+       MoveTo) *)
+    let c, k, self = script_point sc line in
+    let l = line in
+    let e d = { Syntax.e = d; at = l } and mks d = { Syntax.s = d; line = l } in
+    let f n = "__" ^ c.s_name ^ "_" ^ n in
+    let speed = match List.assoc_opt "speed" opts with Some (Some s) -> s | _ -> err line "move to (x, y) speed s [max n]" in
+    let mx = match List.assoc_opt "max" opts with Some (Some n) -> n | _ -> e (Int 255) in
+    List.iter (fun (o, _) -> if not (List.mem o [ "speed"; "max" ]) then err line "move to … %s?" o) opts;
+    let setup = [ mks (Assign (e (Name (f "tx")), x)); mks (Assign (e (Name (f "ty")), y));
+                  mks (Assign (e (Name (f "m")), e (Call (e (Name "max"), [ Pos mx; Pos (e (Int 1)) ])))) ] in
+    let axis v t =
+      let vv = e (Name v) and tt = e (Name t) in
+      mks (If ([ e (Compare (vv, [ "<", tt ])),
+                 [ mks (If ([ e (Compare (e (Binop ("-", tt, vv)), [ ">", speed ])), [ mks (Aug ("+", vv, speed)) ] ],
+                            [ mks (Assign (vv, tt)) ])) ];
+                 e (Compare (vv, [ ">", tt ])),
+                 [ mks (If ([ e (Compare (e (Binop ("-", vv, tt)), [ ">", speed ])), [ mks (Aug ("-", vv, speed)) ] ],
+                            [ mks (Assign (vv, tt)) ])) ] ], [])) in
+    let stepping = [ axis "x" (f "tx"); axis "y" (f "ty"); mks (Aug ("-", e (Name (f "m")), e (Int 1))) ] in
+    let arrived = e (Binop ("or", e (Binop ("and", e (Compare (e (Name "x"), [ "==", e (Name (f "tx")) ])),
+                                            e (Compare (e (Name "y"), [ "==", e (Name (f "ty")) ])))),
+                            e (Compare (e (Name (f "m")), [ "==", e (Int 0) ])))) in
+    (* the step: a method of the actor, one per speed, shared by the move
+       tos of the script that use it *)
+    let a = Option.get sc.actor in
+    let key = Printf.sprintf "%s|%s|%s" a.an c.s_name (try show_value (eval sc.cenv speed) with Syntax.Error _ -> string_of_int line) in
+    let stepper = match Hashtbl.find_opt movers key with
+      | Some p -> p
+      | None ->
+        let name = Printf.sprintf "%s__%s_move%d" a.an c.s_name (Hashtbl.length movers) in
+        let me = { sname = "self"; label = Printf.sprintf "a_%s_self" name; sty = U8; owner = name; init = None; rom = [] } in
+        let p = new_helper name Bool [ me ] [] [] in
+        let psc = { proc = p; vars = [ "self", me ]; loop_depth = 0; actor = sc.actor; cenv = sc.cenv } in
+        let saved = !cur_script in
+        cur_script := None;
+        p.body <- stmts psc stepping @ [ SReturn (Some (cond psc arrived)) ];
+        cur_script := saved;
+        Hashtbl.replace movers key p; p in
+    if not (List.mem stepper.pname sc.proc.calls) then sc.proc.calls <- stepper.pname :: sc.proc.calls;
+    stmts sc setup @ [ SResume k ]
+    @ [ SIf (mk (Not (mk (Callp (stepper, [ self ])) Bool)) Bool, [ SSetIx (c.s_pc, self, mk (K k) U8); SReturn None ], []) ]
+  | Step n ->
+    let a = match sc.actor with Some a -> a | None -> err line "step %s: in an actor's method" n in
+    (match List.assoc_opt n a.ascripts with
+     | Some (p, _) ->
+       if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+       [ SExpr (mk (Callp (p, [ self_ex sc line ])) Void) ]
+     | None -> err line "%s has no script %s" a.an n)
+  | Restart (obj, n) ->
+    let a, slot = match obj with
+      | None -> (match sc.actor with Some a -> a, self_ex sc line | None -> err line "restart %s: in an actor's method, or X[i].restart %s" n n)
+      | Some o -> slot_of sc line o in
+    (match List.assoc_opt n a.ascripts with
+     | Some (_, pc) -> [ SSetIx (pc, slot, mk (K 0) U8) ]
+     | None -> err line "%s has no script %s" a.an n)
+  | Return (Some e) ->
+    if sc.proc.ret = Void then err line "%s returns nothing" sc.proc.pname;
+    [ SReturn (Some (convert line sc.proc.ret (elab sc (Some sc.proc.ret) e))) ]
+  | Go n ->
+    (match List.find_opt (fun x -> x.sc_name = n) !scenes with
+     | Some x -> [ SSet (zt_next, mk (K (x.sc_index + 1)) U8) ]
+     | None -> err line "%s is not a scene" n)
+  | Run n ->
+    (match List.find_opt (fun x -> x.sc_name = n) !scenes with
+     | Some x -> run_loop sc line x
+     | None -> err line "%s is not a scene" n)
+  | NewGame ->
+    List.map (fun (s, v) -> SSet (s, match v with Some v -> const_of line (Some s.sty) v | None -> mk (K 0) s.sty)) !per_game
+  | Kill ->
+    let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
+    [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8);
+      SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
+  | Expr { e = Call ({ e = Field ({ e = Name t; at }, "load"); _ }, []); _ }
+    when List.mem_assoc t !tilesets && not (List.mem_assoc t sc.vars) ->
+    (* the tiles' patterns and colours into the three thirds (MSX) *)
+    if String.starts_with ~prefix:"zx" !build_target then err line "%s.load(): the MSX's, for now (a world loads its own)" t;
+    let ts = List.assoc t !tilesets in
+    let e x = { Syntax.e = x; at } in
+    List.concat_map (fun (tbl, area) ->
+        List.concat_map (fun k ->
+            [ SExpr (vdp_call sc line "copy"
+                       [ Pos (e (Field (e (Name t), tbl)));
+                         Pos (e (Binop ("+", e (Field (e (Name "vdp"), area)), e (Int (ts.ts_base * 8 + k * 0x800))))) ]) ])
+          [ 0; 1; 2 ]) [ "pat", "PATTERNS"; "col", "COLORS" ]
+  | Expr { e = Call ({ e = Field (obj, "kill"); _ }, []); _ } ->
+    let a, slot = slot_of sc line obj in
+    [ SSetIx (a.alive, slot, mk (K 0) U8) ]
+  | Expr e ->
+    (match e.e with
+     | Call _ | Spawn _ -> [ SExpr (elab sc None e) ]
+     | Field ({ e = Name w; _ }, _) when List.mem_assoc w !worlds || is_scroller w -> [ SExpr (elab sc None e) ]
+     | _ -> err line "this value is computed and dropped: assign it or call something")
+  | Local (n, t, e) ->
+    let t = Option.map (ty_of line) t in
+    let x = elab sc t e in
+    let t = match t with Some t -> t | None -> x.t in
+    let s = new_local sc line n t in
+    [ SSet (s, convert line t x) ]
+  | Assign ({ e = Name n; _ }, e)
+    when not (List.mem_assoc n sc.vars)
+      && (match sc.actor with Some a -> List.mem_assoc n a.afields | None -> false) ->
+    let a = Option.get sc.actor in
+    let arr = List.assoc n a.afields in
+    let t = elem_ty arr in
+    [ SSetIx (arr, self_ex sc line, convert line t (elab sc (Some t) e)) ]
+  | Assign ({ e = Field (obj, f); _ }, e) ->
+    let a, slot = slot_of sc line obj in
+    let arr = match List.assoc_opt f a.afields with Some s -> s | None -> err line "%s has no field %s" a.an f in
+    let t = elem_ty arr in
+    [ SSetIx (arr, slot, convert line t (elab sc (Some t) e)) ]
+  | Assign ({ e = Name n; _ }, e) ->
+    (match List.assoc_opt n sc.vars, Hashtbl.find_opt globals n with
+     | Some s, _ | None, Some (GVar s, _) ->
+       (match s.sty with Arr _ -> err line "%s is an array: assign its elements" n | _ -> ());
+       [ SSet (s, convert line s.sty (elab sc (Some s.sty) e)) ]
+     | None, Some (_, l) -> err line "%s (line %d) cannot be assigned" n l
+     | None, None ->
+       let x = elab sc None e in
+       let s = new_local sc line n x.t in
+       [ SSet (s, x) ])
+  | Assign ({ e = Index ({ e = Name n; _ }, i); _ }, e) ->
+    (match lookup sc line n with
+     | `Sym ({ sty = Arr (t, _); _ } as s) ->
+       let idx = elab sc None i in
+       [ SSetIx (s, idx, convert line t (elab sc (Some t) e)) ]
+     | `Rom _ -> err line "%s is in ROM: it cannot be written" n
+     | _ -> err line "%s is not an array" n)
+  | Assign _ -> err line "only a variable or an array's element can be assigned"
+  | Aug (op, target, e) ->
+    let value = { Syntax.e = Binop (op, target, e); at = line } in
+    stmt sc { st with s = Assign (target, value) }
+  | If (arms, els) ->
+    List.fold_right (fun (c, b) rest -> [ SIf (cond sc c, block b, rest) ]) arms (block els)
+  | While (c, b) -> [ SWhile (cond sc c, stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
+  | Loop b -> [ SLoop (stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
+  | Repeat (n, b) ->
+    let count = elab sc (Some U8) n in
+    let t = if wide count.t then U16 else U8 in
+    let k = Printf.sprintf "__rep%d" line in
+    let s = new_local sc line k t in
+    (match count.k with
+     | K c -> [ SFor (s, mk (K 0) t, mk (K c) (if c > 255 then U16 else t), 1, false,
+                      stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
+     | _ -> [ SFor (s, mk (K 0) t, convert line t count, 1, false, stmts { sc with loop_depth = sc.loop_depth + 1 } b) ])
+  | For (v, it, b) ->
+    let range_of (it : Syntax.expr) step =
+      match it.e with
+      | Range (a, z, incl) ->
+        let lo = elab sc None a and hi = elab sc None z in
+        let t = match lo.k, hi.k with
+          | K x, K y ->
+            let top = if incl then y else y - 1 in
+            if x >= 0 && top <= 255 && x <= 255 then U8
+            else if x >= -128 && top <= 127 then I8
+            else if x >= 0 then U16 else I16
+          | _ -> let t = if lo.t = hi.t then lo.t else common line lo.t hi.t in
+            if t = Bool then U8 else t in
+        let s = match List.assoc_opt v sc.vars with
+          | Some s -> s
+          | None -> new_local sc line v t in
+        let body = stmts { sc with loop_depth = sc.loop_depth + 1 } b in
+        (* a constant top past the type (0..256 in a u8) wraps to 0: the
+           loop ends when the counter comes back *)
+        let conv x = match x.k with K n -> mk (K n) s.sty | _ -> convert line s.sty x in
+        [ SFor (s, conv lo, (match hi.k with K n -> mk (K n) s.sty | _ -> convert line s.sty hi), step, incl, body) ]
+      | _ -> err line "for i in a..b (pools come with actors)" in
+    (match it.e with
+     | Name pool when actor_named pool <> None ->
+       let a = Option.get (actor_named pool) in
+       let g = new_local sc line v U8 in
+       Hashtbl.replace pools g.label a;
+       let body = stmts { sc with loop_depth = sc.loop_depth + 1 } b in
+       let live = mk (Cmp ("!=", mk (Ix (a.alive, mk (V g) U8)) U8, mk (K 0) U8)) Bool in
+       [ SFor (g, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false, [ SIf (live, body, []) ]) ]
+     | Call ({ e = Name "__step"; _ }, [ Pos r; Pos s ]) ->
+       let k = int_of line (eval [] s) in
+       if k = 0 then err line "a step of 0";
+       range_of r k
+     | _ -> range_of it 1)
+  | Asm (inputs, out, text) ->
+    let ins = List.map (fun (r, e) ->
+        let x = elab sc None e in
+        (match r with
+         | "a" -> if wide x.t then err line "asm(a = …): an 8-bit value"
+         | "hl" -> ()
+         | _ -> err line "asm inputs: a or hl");
+        (r, x)) inputs in
+    [ SAsm (ins, out, text, sc.proc) ]
+  | Cmd ("update_all", [ { e = Name n; _ } ], _) ->
+    let a = match actor_named n with Some a -> a | None -> err line "%s is not an actor" n in
+    let up = match List.assoc_opt "update" a.amethods with Some p -> p | None -> err line "%s has no update:" n in
+    let i = new_local sc line (Printf.sprintf "__ua%d" line) U8 in
+    if not (List.mem up.pname sc.proc.calls) then sc.proc.calls <- up.pname :: sc.proc.calls;
+    let vi = mk (V i) U8 in
+    [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+            [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]) ]
+  | Cmd ("flush_sprites", [], []) -> uses_dl := true; [ SCmd FlushSprites ]
+  | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !afxs ->
+    stmt sc { st with s = Cmd ("sound", [ { e = Name (b ^ "." ^ m); at } ], opts) }
+  | Cmd ("sound", [ { e = Name n; _ } ], opts) when List.mem n !afxs ->
+    (* an ayFX effect: on the quietest music channel unless channel c *)
+    let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not an sfx" n in
+    let prio = match List.assoc_opt "priority" opts with Some (Some e) -> convert line U8 (elab sc (Some U8) e) | _ -> mk (K 0) U8 in
+    let ch = match List.assoc_opt "channel" opts with
+      | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
+      | _ -> 0xFF in
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
+    [ SExpr (mk (Rt ("rt_afx_play", [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+  | Cmd ("sound", [ { e = Name n; _ } ], opts) ->
+    (* sound S [priority p] [channel c]: msxdsl's sfx.play, channel 2 *)
+    if not (List.mem n !sfxs) then err line "%s is not an sfx" n;
+    let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not an sfx" n in
+    let prio = match List.assoc_opt "priority" opts with Some (Some e) -> convert line U8 (elab sc (Some U8) e) | _ -> mk (K 0) U8 in
+    let ch = match List.assoc_opt "channel" opts with
+      | Some (Some e) -> let c = int_of line (eval sc.cenv e) in if c < 0 || c > 2 then err line "channel 0, 1 or 2"; c
+      | _ -> 2 in
+    List.iter (fun (k, _) -> if not (List.mem k [ "priority"; "channel" ]) then err line "sound … %s?" k) opts;
+    let play = if List.mem n !beeps then "rt_beep_play" else "rt_sfx_play" in
+    [ SExpr (mk (Rt (play, [ "hl", mk (KStr s.label) U16; "b", prio; "c", mk (K ch) U8 ])) Void) ]
+  | Cmd ("sound", _, _) -> err line "sound S [priority p]"
+  | Cmd ("fill", [ x; y; w; h; t ], []) ->
+    (* fill x, y, w, h, tile: rows of the name table *)
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let j = new_local sc line (Printf.sprintf "__fill%d" line) U8 in
+    let xx = u8 x and yy = u8 y and ww = u8 w and tt = u8 t in
+    let addr = mk (B ("+", mk (K 0x1800) U16,
+                      mk (B ("+", mk (B ("*", mk (Cast (mk (B ("+", yy, mk (V j) U8)) U8)) U16, mk (K 32) U16)) U16,
+                             mk (Cast xx) U16)) U16)) U16 in
+    [ SFor (j, mk (K 0) U8, u8 h, 1, false, [ SExpr (mk (Rt ("zt_fill", [ "hl", addr; "a", tt; "d", ww ])) Void) ]) ]
+  | Cmd ("fill", _, _) -> err line "fill x, y, w, h, tile"
+  | Cmd ("ink", [ fg ], opts) ->
+    (* ink FG on BG [third N]: the font's colours (characters 32 to 127),
+       in one third of screen 2 or in all three *)
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let bg = match List.assoc_opt "on" opts with Some (Some b) -> u8 b | _ -> err line "ink FG on BG [third N]" in
+    let colour = mk (B ("|", mk (B ("<<", u8 fg, mk (K 4) U8)) U8, bg)) U8 in
+    let at n = mk (K (0x2000 + 0x800 * n + 32 * 8)) U16 in
+    (match List.assoc_opt "third" opts with
+     | Some (Some n) ->
+       let n = int_of line (eval sc.cenv n) in
+       if n < 0 || n > 2 then err line "third 0, 1 or 2";
+       [ SExpr (mk (Rt ("zt_ink", [ "hl", at n; "a", colour ])) Void) ]
+     | _ -> List.init 3 (fun n -> SExpr (mk (Rt ("zt_ink", [ "hl", at n; "a", colour ])) Void)))
+  | Cmd ("music", _, _) when !no_music -> []
+  | Cmd ("music", [ { e = Name "stop"; _ } ], []) -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
+  | Cmd ("music", [ { e = Name n; _ } ], []) ->
+    if not (List.mem n !songs) then err line "%s is not a song" n;
+    let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
+    [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+  | Cmd ("music", _, _) -> err line "music SONG, or music stop"
+  | Cmd ("draw", sheet, opts) ->
+    let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
+    let name = match sheet, a.asprite with
+      | [ { e = Name n; _ } ], _ -> n
+      | [], Some n -> n
+      | [], None -> err line "draw: %s has no sprite (actor %s … sprite S)" a.an a.an
+      | _ -> err line "draw SHEET" in
+    let sh = match List.assoc_opt name !sheets with Some s -> s | None -> err line "%s is not a sprite" name in
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let frame = match List.assoc_opt "frame" opts with
+      | Some (Some f) -> Some (u8 f)
+      | _ -> if sh.frames > 1 then Some (mk (Ix (List.assoc "look" a.afields, self_ex sc line)) U8) else None in
+    (* the logical frame; flipped, the mirrored frames that follow them all *)
+    let shown = match List.assoc_opt "flip" opts with
+      | Some fl when sh.mirrored ->
+        (* draw flip: the actor's field flip; draw flip E *)
+        let fl = match fl with Some e -> e | None -> { Syntax.e = Name "flip"; at = line } in
+        let f = match frame with Some f -> f | None -> mk (K 0) U8 in
+        Some (mk (Ifx (cond sc fl, mk (B ("+", f, mk (K sh.frames) U8)) U8, f)) U8)
+      | Some _ when not sh.mirrored -> err line "draw … flip: %s is not mirror" name
+      | _ -> frame in
+    (* a sprite a layer: plane (shown * layers + k), its colour that of
+       the frame's plane (a table when the frames differ) *)
+    let plane f k =
+      if sh.layers = 1 then (match k with 0 -> f | _ -> assert false)
+      else mk (B ("+", mk (B ("*", f, mk (K sh.layers) U8)) U8, mk (K k) U8)) U8 in
+    let pattern k = match shown with
+      | None -> mk (K (sh.base + 4 * k)) U8
+      | Some f -> mk (B ("+", mk (B ("*", plane f k, mk (K 4) U8)) U8, mk (K sh.base) U8)) U8 in
+    let uniform = List.for_all (( = ) sh.colour) sh.colours in
+    let colour k = match List.assoc_opt "color" opts with
+      | Some (Some c) -> u8 c
+      | _ when uniform -> mk (K sh.colour) U8
+      | _ ->
+        let tname = "__" ^ name ^ "_cols" in
+        let t = match Hashtbl.find_opt globals tname with
+          | Some (GRom t, _) -> t
+          | _ ->
+            let t = { sname = tname; label = "t_" ^ tname; sty = Rom (U8, List.length sh.colours); owner = "";
+                      init = None; rom = List.map (fun c -> VInt c) sh.colours } in
+            Hashtbl.replace globals tname (GRom t, line); t in
+        let f = match frame with Some f -> f | None -> mk (K 0) U8 in
+        mk (Ix (t, plane f k)) U8 in
+    List.iter (fun (o, _) -> if not (List.mem o [ "frame"; "color"; "flip" ]) then err line "draw … %s: not yet" o) opts;
+    uses_dl := true;
+    let slot = self_ex sc line in
+    List.init sh.layers (fun k ->
+        SCmd (Draw (pixel (List.assoc "x" a.afields) slot, pixel (List.assoc "y" a.afields) slot, pattern k, colour k)))
+  | Cmd (c, args, opts) -> [ SCmd (command sc line c args opts) ]
+
+and command sc line c args opts =
+  let opt k = List.assoc_opt k opts in
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  match c, args with
+  | "screen", [ { e = Name ("tiles" | "text" as m); _ } ] -> Screen m
+  | "screen", _ -> err line "screen tiles or screen text"
+  | "text", [ { e = Name "center"; _ }; y; s ] ->
+    let v = eval sc.cenv s in
+    let n = match v with VStr t -> String.length t | _ -> err line "text center y, \"a constant string\"" in
+    command sc line "text" [ { e = Int ((32 - n) / 2); at = line }; y; s ] opts
+  | "text", [ x; y; s ] ->
+    let s = elab sc (Some Str) s in
+    if s.t <> Str then err line "text x, y, a string (not a %s)" (show_ty s.t);
+    Text (u8 x, u8 y, s)
+  | "text", _ -> err line "text x, y, \"…\""
+  | "number", [ x; y; v ] ->
+    let v = elab sc None v in
+    if not (is_int v.t) then err line "number x, y, a whole number (int(f) of a fix)";
+    let d = match opt "digits" with
+      | Some (Some e) -> let n = int_of line (eval [] e) in if n < 1 || n > 5 then err line "digits 1 to 5"; n
+      | _ -> 0 in
+    Number (u8 x, u8 y, v, d)
+  | "number", _ -> err line "number x, y, value [digits n]"
+  | "tile", [ x; y; t ] -> Put (u8 x, u8 y, u8 t)
+  | "tile", _ -> err line "tile x, y, t"
+  | "border", [ c ] -> Border (u8 c)
+  | "color", [ ink ] ->
+    let paper = match opt "on" with Some (Some p) -> u8 p | _ -> err line "color INK on PAPER [border C]" in
+    let b = match opt "border" with Some (Some b) -> Some (u8 b) | _ -> None in
+    Color (u8 ink, paper, b)
+  | "cls", [] -> Cls
+  | "wait", [ { e = Name "frame"; _ } ] -> WaitFrame
+  | "wait", _ -> err line "wait frame (wait N belongs to scripts)"
+  | "log", ({ e = Str fmt; _ } :: values) ->
+    (* split "a={} b={}" at the "{}" *)
+    let rec pieces s acc =
+      match String.index_opt s '{' with
+      | Some i when i + 1 < String.length s && s.[i + 1] = '}' ->
+        pieces (String.sub s (i + 2) (String.length s - i - 2)) (`Hole :: `Text (String.sub s 0 i) :: acc)
+      | _ -> List.rev (`Text s :: acc) in
+    let ps = pieces fmt [] in
+    let holes = List.length (List.filter (( = ) `Hole) ps) in
+    if holes <> List.length values then err line "log: %d {} and %d values" holes (List.length values);
+    let vals = ref (List.map (fun v ->
+        let x = elab sc None v in
+        if not (is_int x.t || is_fix x.t) then err line "log prints whole numbers (and a fix's raw 8.8)";
+        x) values) in
+    Logs (List.filter_map (function
+        | `Text "" -> None
+        | `Text s -> Some (Either.Left (string_label s))
+        | `Hole -> let v = List.hd !vals in vals := List.tl !vals; Some (Either.Right v)) ps)
+  | "log", _ -> err line "log \"text {}\", value"
+  | c, _ -> err line "%s: not this form (or not yet)" c
+
+(* ---------------------------------------------------------------- the game *)
+
+(* a legend's line after the tile: flags, then at most one action
+   (LIBRARY §L17); a flag the library does not know is the game's (the
+   bits 32, 64, 128 in order) *)
+let game_bit line gflags f =
+  match List.assoc_opt f !gflags with
+  | Some b -> b
+  | None ->
+    let used = List.length (List.filter (fun (_, b) -> b >= 32) !gflags) in
+    if used = 3 then err line "%s: the game has three flags of its own at most (bits 5..7)" f;
+    let b = 32 lsl used in gflags := !gflags @ [ f, b ]; b
+
+let tile_line line (flags : int array) gflags n toks =
+  let gbit = game_bit line gflags in
+  let set b = flags.(n) <- flags.(n) lor b in
+  let rec go = function
+    | [] -> None
+    | Syntax.TName "pickup" :: r -> set 8; Some (APickup r)
+    | Syntax.TName "key" :: Syntax.TName c :: r ->
+      set 8; set (gbit "key");
+      Some (AKey (c, match r with Syntax.TOp "," :: r -> r | r -> r))
+    | Syntax.TName "door" :: r ->
+      set 1; set (gbit "door");
+      let c, r = match r with
+        | Syntax.TName "opens" :: Syntax.TName "with" :: Syntax.TName c :: r -> Some c, r
+        | r -> None, r in
+      Some (ADoor (c, match r with Syntax.TOp "," :: r -> r | r -> r))
+    | Syntax.TName "exit" :: r ->
+      set (gbit "exit");
+      let rec split acc = function
+        | Syntax.TOp ":" :: s -> List.rev acc, s
+        | t :: s -> split (t :: acc) s
+        | [] -> err line "exit [if C]: STATEMENT" in
+      let c, st = split [] r in
+      let c = match c with Syntax.TName "if" :: c -> c | [] -> [] | _ -> err line "exit [if C]: STATEMENT" in
+      Some (AExit (c, st))
+    | Syntax.TName f :: r when List.mem_assoc f tile_flags -> set (List.assoc f tile_flags); go r
+    | Syntax.TName f :: r -> set (gbit f); go r
+    | t :: _ -> err line "%s: a flag, or pickup, key C, door, exit" (Syntax.show t) in
+  go toks
+
+(* the rooms: from text (rows of rooms side by side, a space between,
+   blank lines between rows of rooms, 32 columns a room), or from a Tiled
+   map (msxdsl's World.from_tmx: 32 x (24 - top) cells a room) *)
+let load_world line (w : Syntax.world) =
+  let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
+  let ts = match opt "tiles" with
+    | Some { Syntax.e = Name t; _ } -> (match List.assoc_opt t !tilesets with
+        | Some ts -> if ts.ts_base <> tile_base then err line "a world's tiles start at %d (%s is at %d)" tile_base t ts.ts_base; ts
+        | None -> err line "%s is not tiles" t)
+    | _ -> err line "world … tiles T" in
+  let top = match opt "top" with Some e -> int_of line (eval [] e) | None -> 0 in
+  List.iter (fun (k, _) -> if not (List.mem k [ "tiles"; "top" ]) then err line "world … %s: not yet" k) w.wopts;
+  let tile_no n = match List.find_index (( = ) n) ts.ts_names with
+    | Some i -> tile_base + i | None -> err line "%s is not a tile of the world's tiles" n in
+  let flags = Array.make 256 0 and gflags = ref tile_flags and actions = ref [] in
+  let rooms = ref [] and spawns = ref [] and hero = ref None and anims = ref [] in
+  let note_hero a l = match actor_named a with
+    | Some ai -> if ai.single && !hero = None then hero := Some a
+    | None -> err l "%s is not an actor" a in
+  let h, w_cols, w_rows, empty =
+    match w.wkind with
+    | "txt" ->
+      if List.exists (fun (n, _, _) -> n <> "on room") w.named then err line "a txt world's legend is by character ('c': …)";
+      let lines = String.split_on_char '\n' (read_rel line w.wfile) in
+      let blocks = List.fold_left (fun acc l ->
+          if String.trim l = "" then (match acc with [] :: _ -> acc | _ -> [] :: acc)
+          else match acc with b :: rest -> (l :: b) :: rest | [] -> [ [ l ] ]) [ [] ] lines
+                   |> List.filter (( <> ) []) |> List.rev_map List.rev in
+      let h = match blocks with b :: _ -> List.length b | [] -> err line "%s has no room" w.wfile in
+      if h + top > 24 then err line "%d rows of room and %d on top: more than 24" h top;
+      let grid = List.map (fun b ->
+          if List.length b <> h then err line "the rows of rooms have %d and %d lines" h (List.length b);
+          let cols = List.map (fun l -> List.filter (( <> ) "") (String.split_on_char ' ' l)) b in
+          let n = List.length (List.hd cols) in
+          List.init n (fun k -> List.map (fun r -> match List.nth_opt r k with
+              | Some s when String.length s = 32 -> s
+              | Some s -> err line "a room's line is %d characters, not 32" (String.length s)
+              | None -> err line "the rooms of a row have different widths") cols)) blocks in
+      let w_cols = List.length (List.hd grid) and w_rows = List.length grid in
+      let empty = if List.mem "empty" ts.ts_names then tile_no "empty" else tile_base in
+      let legend = List.map (fun (c, toks, l) ->
+          match toks with
+          | Syntax.TName "spawn" :: Syntax.TName a :: _ -> (Char.chr c, `Spawn a, l)
+          | Syntax.TName t :: rest ->
+            let n = tile_no t in
+            (match tile_line l flags gflags n rest with Some a -> actions := (n, a, l) :: !actions | None -> ());
+            (Char.chr c, `Tile n, l)
+          | _ -> err l "'c': a tile and its flags, or spawn Actor") w.legend in
+      List.iteri (fun ry row ->
+          List.iteri (fun rx room ->
+              let idx = ry * w_cols + rx in
+              let cells = Array.make (32 * h) empty in
+              let sp = ref [] in
+              List.iteri (fun r line_ ->
+                  String.iteri (fun c ch ->
+                      match List.find_opt (fun (k, _, _) -> k = ch) legend with
+                      | Some (_, `Tile n, _) -> cells.(r * 32 + c) <- n
+                      | Some (_, `Spawn a, l) -> note_hero a l; sp := (a, c * 8, (top + r) * 8, []) :: !sp
+                      | None -> err line "'%c' in room (%d, %d) is not in the legend" ch rx ry) line_) room;
+              rooms := cells :: !rooms;
+              spawns := (idx, List.rev !sp) :: !spawns) row) grid;
+      h, w_cols, w_rows, empty
+    | "tiled" ->
+      if w.legend <> [] then err line "a tiled world's legend is by tile name (NAME: …)";
+      let m = try Tiled.read ~read_file:(fun p -> read_rel line p) w.wfile with Tiled.Error e -> err line "%s" e in
+      let h = 24 - top in
+      if m.width mod 32 <> 0 || m.height mod h <> 0 then
+        err line "%s is %d x %d tiles, not a multiple of 32 x %d (rooms)" w.wfile m.width m.height h;
+      let w_cols = m.width / 32 and w_rows = m.height / h in
+      let ntiles = List.length ts.ts_names in
+      Array.iter (fun c -> if c >= ntiles then err line "%s: tile %d, the tiles have %d" w.wfile c ntiles) m.cells;
+      (* the tileset's bool properties: flags *)
+      List.iter (fun (id, ps) ->
+          if id < ntiles then
+            List.iter (fun f ->
+                flags.(tile_base + id) <- flags.(tile_base + id) lor game_bit line gflags f) ps) m.props;
+      (* the legend by name: more flags, the actions *)
+      List.iter (fun (n, toks, l) ->
+          if n <> "on room" then
+          let t = tile_no n in
+          match tile_line l flags gflags t toks with Some a -> actions := (t, a, l) :: !actions | None -> ()) w.named;
+      for ry = 0 to w_rows - 1 do
+        for rx = 0 to w_cols - 1 do
+          rooms := Array.init (32 * h) (fun i -> tile_base + m.cells.((ry * h + i / 32) * m.width + rx * 32 + i mod 32)) :: !rooms
+        done
+      done;
+      let by_room = Array.make (w_cols * w_rows) [] in
+      List.iter (fun (kind, x, y, ps) ->
+          let a = match List.find_opt (fun (n, _) -> String.lowercase_ascii n = String.lowercase_ascii kind) !actors with
+            | Some (n, _) -> n | None -> err line "%s: an object of type %s, and no actor %s" w.wfile kind kind in
+          note_hero a line;
+          let rx = x / 256 and ry = y / (h * 8) in
+          if rx < w_cols && ry < w_rows then
+            by_room.(ry * w_cols + rx) <- by_room.(ry * w_cols + rx) @ [ a, x mod 256, y mod (h * 8) + top * 8, ps ]) m.objects;
+      Array.iteri (fun i sp -> spawns := (i, sp) :: !spawns) by_room;
+      anims := List.map (fun (t, fr, every) -> tile_base + t, List.map (fun f -> tile_base + f) fr, every) m.anims;
+      h, w_cols, w_rows, tile_base
+    | k -> err line "world … = rooms %s: txt (the default) or tiled" k in
+  let wsym n t = { sname = n; label = n; sty = t; owner = ""; init = None; rom = [] } in
+  { w_name = w.wname; w_cols; w_rows; w_h = h; w_top = top; w_tiles = ts; w_rooms = List.rev !rooms;
+    w_flags = flags; w_spawns = List.sort compare !spawns |> List.map (fun (i, sp) -> i, sp);
+    w_actions = List.rev !actions; w_gflags = !gflags; w_anims = !anims; w_empty = empty; w_hero = !hero;
+    w_onroom = List.find_map (fun (n, t, l) -> if n = "on room" then Some (t, l) else None) w.named;
+    w_room = wsym "zw_room" (Arr (U8, 32 * h)); w_taken = wsym "zw_taken" (Arr (U8, w_cols * w_rows * 4 * h));
+    w_cur = wsym "zw_cur" U8; w_rx = wsym "zw_rx" U8; w_ry = wsym "zw_ry" U8; w_scene = wsym "zw_scene" U8;
+    w_ex = wsym "zw_entry_x" U8; w_ey = wsym "zw_entry_y" U8 }
+
+(* the world's data for the assembler *)
+(* the colours of the game as the Spectrum's: ink 0-7, 8 BRIGHT (zx.asm's
+   zx_coltab) *)
+let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
+
+(* the MSX's tiles (a pattern and two colours a row of 8) as the
+   Spectrum's (a pattern, one ink and one paper a cell): the paper the
+   cell's most frequent colour, the ink the other; a third colour in a
+   cell is an error (D13) *)
+let zx_tiles (ts : tileset) =
+  let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
+  let n = Array.length pat / 8 in
+  let pats = ref [] and attrs = ref [] in
+  for k = 0 to n - 1 do
+    let px r b = let p = pat.(k * 8 + r) and c = col.(k * 8 + r) in
+      if p land (0x80 lsr b) <> 0 then c lsr 4 else c land 15 in
+    let hist = Hashtbl.create 4 in
+    for r = 0 to 7 do for b = 0 to 7 do
+        let c = max 1 (px r b) in
+        Hashtbl.replace hist c (1 + try Hashtbl.find hist c with Not_found -> 0) done done;
+    let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) hist [] |> List.sort compare |> List.rev in
+    (match List.nth_opt ts.ts_names k, cs with
+     | name, (_ :: _ :: _ :: _) ->
+       err 0 "tile %s has %d colours: the Spectrum has an ink and a paper a cell"
+         (Option.value name ~default:(string_of_int k)) (List.length cs)
+     | _ -> ());
+    let paper = (match cs with (_, c) :: _ -> c | [] -> 1) in
+    (* one colour: the pattern empty, the ink white, the ink a sprite takes
+       there (sprites mono) *)
+    let ink = (match cs with [ _; (_, c) ] -> c | _ -> if paper = 15 then 1 else 15) in
+    for r = 0 to 7 do
+      let v = ref 0 in
+      for b = 0 to 7 do v := (!v lsl 1) lor (if max 1 (px r b) = ink && ink <> paper then 1 else 0) done;
+      pats := !v :: !pats
+    done;
+    let zi = zx_colour ink and zp = zx_colour paper in
+    let bright = if ink <> paper && ink > 1 then zi land 8 else zp land 8 in
+    attrs := ((if bright <> 0 then 0x40 else 0) lor ((zp land 7) lsl 3) lor (zi land 7)) :: !attrs
+  done;
+  List.rev !pats, List.rev !attrs
+
+let world_rom (w : world_info) =
+  let b = Buffer.create 8192 in
+  let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';
+                           Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
+  (* the flags on a page of their own: ld h,zw_flags >> 8 / ld l,tile *)
+  Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list w.w_flags);
+  if String.length !build_target >= 2 && String.sub !build_target 0 2 = "zx" then begin
+    (* the Spectrum: the patterns (zw_tiles puts them in the glyph
+       pages), an attribute a tile *)
+    let pats, attrs = zx_tiles w.w_tiles in
+    Buffer.add_string b "zw_tile_src:\n"; db pats;
+    Buffer.add_string b "zw_tile_attr:\n"; db attrs
+  end else begin
+    Buffer.add_string b "zw_tile_pat:\n"; db w.w_tiles.ts_pat;
+    Buffer.add_string b "zw_tile_col:\n"; db w.w_tiles.ts_col
+  end;
+  Buffer.add_string b "zw_rooms_addr:\n";
+  List.iteri (fun i _ -> Printf.bprintf b "    dw zw_room_%d\n" i) w.w_rooms;
+  (* each room's cells in runs: a count (1..255), its tile; 0 ends *)
+  let rle cells =
+    let out = ref [] and i = ref 0 and n = Array.length cells in
+    while !i < n do
+      let t = cells.(!i) and k = ref 1 in
+      while !i + !k < n && cells.(!i + !k) = t && !k < 255 do incr k done;
+      out := t :: !k :: !out; i := !i + !k
+    done;
+    List.rev (0 :: !out) in
+  List.iteri (fun i cells -> Printf.bprintf b "zw_room_%d:\n" i; db (rle cells)) w.w_rooms;
+  Buffer.contents b
+
+(* a map (map M = txt "f.txt" tiles T: legend): its rows of 32 tiles, by
+   the legend's characters; a tile's flags (D11: no actions, no spawns) *)
+let load_map line (w : Syntax.world) =
+  let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
+  let ts = match opt "tiles" with
+    | Some { Syntax.e = Name t; _ } -> (match List.assoc_opt t !tilesets with
+        | Some ts -> if ts.ts_base <> tile_base then err line "a map's tiles start at %d (%s is at %d)" tile_base t ts.ts_base; ts
+        | None -> err line "%s is not tiles" t)
+    | _ -> err line "map … tiles T" in
+  List.iter (fun (k, _) -> if k <> "tiles" then err line "map … %s: not yet" k) w.wopts;
+  if w.wkind <> "txt" then err line "map %s = txt \"FILE\" (%s: not yet)" w.wname w.wkind;
+  let tile_no n = match List.find_index (( = ) n) ts.ts_names with
+    | Some i -> tile_base + i | None -> err line "%s is not a tile of the map's tiles" n in
+  let flags = Array.make 256 0 and gflags = ref tile_flags in
+  let legend = List.map (fun (c, toks, l) ->
+      match toks with
+      | Syntax.TName t :: rest ->
+        let n = tile_no t in
+        (match tile_line l flags gflags n rest with
+         | Some _ -> err l "a map's tile has flags, not actions (pickup, key, door, exit)"
+         | None -> ());
+        (Char.chr c, n)
+      | _ -> err l "'c': a tile and its flags") w.legend in
+  let rows = String.split_on_char '\n' (read_rel line w.wfile)
+             |> List.map (fun l -> if String.length l > 0 && l.[String.length l - 1] = '\r' then String.sub l 0 (String.length l - 1) else l)
+             |> List.filter (fun l -> String.trim l <> "") in
+  if rows = [] then err line "%s has no rows" w.wfile;
+  let cells = Array.make (32 * List.length rows) tile_base in
+  List.iteri (fun r l ->
+      if String.length l <> 32 then err line "%s: row %d is %d characters, not 32" w.wfile (r + 1) (String.length l);
+      String.iteri (fun c ch -> match List.assoc_opt ch legend with
+          | Some n -> cells.(r * 32 + c) <- n
+          | None -> err line "%s: '%c' (row %d) is not in the legend" w.wfile ch (r + 1)) l) rows;
+  ts, cells, List.length rows, flags
+
+(* a scroller's data: the flags on a page (zw_flags, as a world's), the
+   tiles' patterns and colours (zw_tiles loads them), the map, the rows
+   outside the view (the HUD, copied at each swap) *)
+let scroller_rom (s : scroller) =
+  let b = Buffer.create 8192 in
+  let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';
+                           Buffer.add_string b (string_of_int v)) l; Buffer.add_char b '\n' in
+  Buffer.add_string b "    ds (256 - ($ & 255)) & 255\nzw_flags:\n"; db (Array.to_list s.s_flags);
+  if String.starts_with ~prefix:"zx" !build_target then begin
+    let pats, attrs = zx_tiles s.s_tiles in
+    Buffer.add_string b "zw_tile_src:\n"; db pats;
+    Buffer.add_string b "zw_tile_attr:\n"; db attrs
+  end else begin
+    Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
+    Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col
+  end;
+  Buffer.add_string b "zs_map:\n"; db (Array.to_list s.s_cells);
+  let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
+  Buffer.add_string b "zs_hudrows:\n"; db (if hud = [] then [ 0 ] else hud);
+  Buffer.contents b
+
+let scroller_equates (s : scroller) =
+  let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
+  [ "ZS_ROW0", s.s_top; "ZS_ROWS", s.s_rows; "ZS_VIEW", 32 * s.s_rows; "ZS_CHUNK", s.s_chunk;
+    "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud;
+    (* the Spectrum's redraw is the world's (zw_rows, zw_tiles) *)
+    "ZW_TOP8", 8 * s.s_top; "ZW_H8", 8 * s.s_rows; "ZW_SIZE", 32 * s.s_rows; "ZW_NT", List.length s.s_tiles.ts_names ]
+
+let new_proc name label decl line =
+  { pname = name; plabel = label; params = []; ret = Void; locals = []; body = []; inline = false;
+    budget = None; decl; pline = line; calls = [] }
+
+(* the world's procedures (LIBRARY §L1, §L17), in IR: show a room (its
+   cells, the pools emptied, the spawns of the map), start (forget, the
+   hero's room), take a cell (empty, remembered), clear a column of a
+   flag (doors), animate the tiles, and the step of a frame: the hero
+   across an edge to the next room, the action of the tile under its
+   centre (pickup, key, exit), a door it bumps, a hazard *)
+let world_bodies (w : world_info) =
+  let pr m = Hashtbl.find world_procs (w.w_name ^ "." ^ m) in
+  let show = pr "show" and start = pr "start" and step = pr "step" and take = pr "take"
+  and clear_col = pr "clear_column" and animate = pr "animate" in
+  let v s = mk (V s) s.sty and k n t = mk (K n) t in
+  let call p args = SExpr (mk (Callp (p, args)) p.ret) in
+  let rt name args = SExpr (mk (Rt (name, args)) Void) in
+  let calls (p : proc) l = List.iter (fun (q : proc) -> if not (List.mem q.pname p.calls) then p.calls <- q.pname :: p.calls) l in
+  let hero = Option.bind w.w_hero actor_named in
+  (* the library's hud (Lib): reset at the start, a step each frame *)
+  let gproc n = match Hashtbl.find_opt globals n with Some (GProc p, _) -> Some p | _ -> None in
+  let hud_reset = gproc "__hud_reset" and hud_step = gproc "__hud" in
+  let entry = match hero with
+    | Some h ->
+      let s0 = k 0 U8 in
+      let px f = let s = List.assoc f h.afields in let e = mk (Ix (s, s0)) (elem_ty s) in
+        if is_fix e.t || wide e.t then mk (Cast e) U8 else e in
+      [ SSet (w.w_ex, px "x"); SSet (w.w_ey, px "y") ]
+    | None -> [] in
+  (* take: the cell (row * 32 + column) empty, and remembered *)
+  let cell = List.hd take.params in
+  take.body <- [
+    SExpr (mk (Rt ("zw_set_cell", [ "hl", v cell; "a", k w.w_empty U8 ])) Void);
+    (let at = mk (B ("+", mk (B ("*", mk (Cast (v w.w_cur)) U16, k (4 * w.w_h) U16)) U16,
+                     mk (B (">>", v cell, k 3 U8)) U16)) U16 in
+     let bit = mk (B ("<<", k 1 U8, mk (Cast (mk (B ("&", v cell, k 7 U16)) U16)) U8)) U8 in
+     SSetIx (w.w_taken, at, mk (B ("|", mk (Ix (w.w_taken, at)) U8, bit)) U8)) ];
+  (* clear_column(px, flag): every cell of the column with the flag taken *)
+  let cpx = List.nth clear_col.params 0 and cflag = List.nth clear_col.params 1 in
+  let row = fresh_sym clear_col.pname "row" U8 in
+  clear_col.locals <- [ row ];
+  calls clear_col [ take ];
+  clear_col.body <- [
+    SFor (row, k 0 U8, k w.w_h U8, 1, false,
+          [ SIf (mk (Cmp ("!=", mk (B ("&", mk (Rt ("zw_flags_at", [ "a", v cpx; "l", mk (B ("+", mk (B ("*", v row, k 8 U8)) U8, k (w.w_top * 8) U8)) U8 ])) U8,
+                                         v cflag)) U8, k 0 U8)) Bool,
+                 [ call take [ mk (B ("+", mk (B ("*", mk (Cast (v row)) U16, k 32 U16)) U16,
+                                      mk (Cast (mk (B (">>", v cpx, k 3 U8)) U8)) U16)) U16 ] ], []) ]) ];
+  (* animate: each animated tile's next frame, every N frames *)
+  let anim_syms = List.mapi (fun i (t, fr, every) ->
+      let at = { sname = Printf.sprintf "zw_at%d" i; label = Printf.sprintf "zw_at%d" i; sty = U8; owner = ""; init = None; rom = [] }
+      and ai = { sname = Printf.sprintf "zw_ai%d" i; label = Printf.sprintf "zw_ai%d" i; sty = U8; owner = ""; init = None; rom = [] }
+      and tbl = { sname = Printf.sprintf "__zw_anim%d" i; label = Printf.sprintf "t___zw_anim%d" i; sty = Rom (U8, List.length fr);
+                  owner = ""; init = None; rom = List.map (fun f -> VInt (f - tile_base)) fr } in
+      Hashtbl.replace globals tbl.sname (GRom tbl, 0);
+      (t, fr, every, at, ai, tbl)) w.w_anims in
+  animate.body <- List.map (fun (t, fr, every, at, ai, tbl) ->
+      SIf (mk (Cmp ("==", v at, k 0 U8)) Bool,
+           [ SSet (at, k every U8);
+             SSet (ai, mk (B ("+", v ai, k 1 U8)) U8);
+             SIf (mk (Cmp (">=", v ai, k (List.length fr) U8)) Bool, [ SSet (ai, k 0 U8) ], []);
+             SExpr (mk (Rt ("zw_anim", [ "a", mk (Ix (tbl, v ai)) U8; "hl", k (t * 8) U16 ])) Void) ],
+           [ SSet (at, mk (B ("-", v at, k 1 U8)) U8) ])) anim_syms;
+  (* show *)
+  let sc = { proc = show; vars = List.map (fun s -> s.sname, s) show.params; loop_depth = 0; actor = None; cenv = [] } in
+  let idx = mk (B ("+", mk (B ("*", v w.w_ry, k w.w_cols U8)) U8, v w.w_rx)) U8 in
+  let clears = List.filter_map (fun (_, a) ->
+      if Some a.an = w.w_hero then None
+      else begin
+        let i = fresh_sym show.pname ("clr_" ^ a.an) U8 in
+        show.locals <- show.locals @ [ i ];
+        Some (SFor (i, k 0 U8, k a.amax (if a.amax > 255 then U16 else U8), 1, false,
+                    [ SSetIx (a.alive, mk (V i) U8, k 0 U8) ]))
+      end) !actors in
+  let cur = fresh_sym show.pname "room" U8 in
+  show.locals <- show.locals @ [ cur ];
+  let pop = List.filter_map (fun (r, sp) ->
+      if sp = [] then None
+      else
+        let spawns = List.map (fun (a, x, y, ps) ->
+            let ai = Option.get (actor_named a) in
+            let num n = { Syntax.e = Int n; at = 0 } in
+            List.iter (fun (f, _) -> if not (List.mem_assoc f ai.afields) then
+                          err 0 "%s: the map gives it %s, a field it does not have" a f) ps;
+            (* home_x, home_y: where it was born, as msxdsl's spawn_from_room *)
+            let home = List.filter_map (fun (f, n) -> if List.mem_assoc f ai.afields && not (List.mem_assoc f ps) then Some (Named (f, num n)) else None)
+                [ "home_x", x; "home_y", y ] in
+            let e = spawn_call sc 0 ai (Named ("x", num x) :: Named ("y", num y) :: home @ List.map (fun (f, n) -> Named (f, num n)) ps) in
+            let st = SExpr e in
+            if Some a = w.w_hero then SIf (mk (Cmp ("!=", v (List.hd show.params), k 0 U8)) Bool, [ st ], []) else st) sp in
+        Some (SIf (mk (Cmp ("==", v cur, k r U8)) Bool, spawns, []))) w.w_spawns in
+  let onroom = match w.w_onroom with
+    | Some (toks, l) -> stmts sc (Syntax.simple_stmt { Syntax.toks; no = l } !Syntax.src_ref 0)
+    | None -> [] in
+  show.body <- [ SSet (cur, idx); rt "zw_load" [ "a", v cur ]; rt "zw_show" [] ] @ clears @ pop @ onroom;
+  (* start: forget, the hero's room *)
+  let hr = match List.find_opt (fun (_, sp) -> List.exists (fun (a, _, _, _) -> Some a = w.w_hero) sp) w.w_spawns with
+    | Some (r, _) -> r | None -> 0 in
+  start.body <- [ rt "zw_forget" []; SSet (w.w_rx, k (hr mod w.w_cols) U8); SSet (w.w_ry, k (hr / w.w_cols) U8);
+                  rt "zw_tiles" []; call show [ k 1 U8 ] ]
+                @ (if !scenes = [] then [ rt "zw_present" [] ] else []) @ entry
+                @ (if !scenes <> [] then [ SSet (w.w_scene, v zt_scene) ] else [])
+                @ List.map (fun (_, _, every, at, ai, _) -> SIf (k 1 Bool, [ SSet (at, k every U8); SSet (ai, k 0 U8) ], [])) anim_syms
+                @ (match hud_reset with Some p -> [ call p [] ] | None -> []);
+  start.calls <- show.pname :: (match hud_reset with Some p -> [ p.pname ] | None -> []);
+  (* step *)
+  calls step [ show; animate ];
+  step.body <- (if anim_syms <> [] then [ call animate [] ] else []) @ (match hero with
+      | None -> []
+      | Some h ->
+        let s0 = k 0 U8 in
+        let field f = List.assoc_opt f h.afields in
+        let get f = match field f with Some s -> mk (Ix (s, s0)) (elem_ty s) | None -> k 0 U8 in
+        let px f = let e = get f in if is_fix e.t || wide e.t then mk (Cast e) U8 else e in
+        let set f e = match field f with Some s -> SSetIx (s, s0, convert 0 (elem_ty s) e) | None -> SIf (k 0 Bool, [], []) in
+        let bx, _, bw, bh = h.hitbox in
+        let x = fresh_sym step.pname "x" U8 and c = fresh_sym step.pname "c" U8 and t = fresh_sym step.pname "t" U8 in
+        step.locals <- [ x; c; t ];
+        let room dx dy place =
+          [ SSet (w.w_rx, mk (B ("+", v w.w_rx, k dx U8)) U8); SSet (w.w_ry, mk (B ("+", v w.w_ry, k dy U8)) U8);
+            call show [ k 0 U8 ]; place ]
+          @ (if !scenes = [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
+          @ entry @ [ SReturn None ] in
+        let pix e t = if is_fix t then mk (K (e * 256)) t else mk (K e) t in
+        let xt = match field "x" with Some s -> elem_ty s | None -> U8 in
+        let yt = match field "y" with Some s -> elem_ty s | None -> U8 in
+        let edges =
+          (match field "vx" with
+           | Some vxs ->
+             let vx = mk (Ix (vxs, s0)) (elem_ty vxs) in
+             [ SSet (x, px "x");
+               SIf (mk (Cmp (">", vx, k 0 vx.t)) Bool,
+                    [ SIf (mk (Cmp (">=", v x, k (256 - bw) U8)) Bool, room 1 0 (set "x" (pix 1 xt)), []) ],
+                    [ SIf (mk (Cmp ("<", vx, k 0 vx.t)) Bool,
+                           [ SIf (mk (Cmp (">=", v x, k 248 U8)) Bool, room 255 0 (set "x" (pix (255 - bw) xt)), []) ], []) ]) ]
+           | None -> [])
+          @ [ SSet (c, mk (B ("+", px "y", k (bh / 2) U8)) U8);
+              SIf (mk (Log ("or", mk (Cmp ("<", v c, k (w.w_top * 8 + 2) U8)) Bool, mk (Cmp (">=", v c, k 224 U8)) Bool)) Bool,
+                   room 0 255 (set "y" (pix (w.w_top * 8 + w.w_h * 8 - 1 - bh) yt)),
+                   [ SIf (mk (Cmp (">=", v c, k 192 U8)) Bool, room 0 1 (set "y" (pix (w.w_top * 8) yt)), []) ]) ] in
+        (* the tile under the centre *)
+        let cx = mk (B ("+", px "x", k (bx + bw / 2) U8)) U8 and cy = mk (B ("+", px "y", k (bh / 2) U8)) U8 in
+        let sc = { proc = step; vars = []; loop_depth = 0; actor = None; cenv = [] } in
+        let cellv = mk (B ("+", mk (B ("*", mk (Cast (mk (B (">>", mk (B ("-", cy, k (w.w_top * 8) U8)) U8, k 3 U8)) U8)) U16, k 32 U16)) U16,
+                           mk (Cast (mk (B (">>", cx, k 3 U8)) U8)) U16)) U16 in
+        let effects l fx =
+          (* score N, COUNTER + N, sound S [priority p], or a statement *)
+          let rec split acc cur = function
+            | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
+            | Syntax.TOp "," :: r -> split (List.rev cur :: acc) [] r
+            | t :: r -> split acc (t :: cur) r in
+          List.concat_map (fun toks ->
+              let st = { Syntax.toks; no = l } in
+              match toks with
+              | [] -> []
+              | Syntax.TName "sound" :: Syntax.TName s :: rest ->
+                let st = { Syntax.toks = rest; no = l } in
+                let opts = ref [] in
+                while not (Syntax.at_end st) do
+                  let w = Syntax.name st in let e = Syntax.expr st in opts := (w, Some e) :: !opts done;
+                stmt sc { Syntax.s = Cmd ("sound", [ { Syntax.e = Name s; at = l } ], List.rev !opts); line = l }
+              | Syntax.TName "score" :: _ ->
+                Syntax.advance st; let e = Syntax.expr st in
+                stmt sc { Syntax.s = Aug ("+", { Syntax.e = Name "score"; at = l }, e); line = l }
+              | Syntax.TName n :: Syntax.TOp ("+" | "-" as o) :: _ ->
+                Syntax.advance st; Syntax.advance st; let e = Syntax.expr st in
+                stmt sc { Syntax.s = Aug (o, { Syntax.e = Name n; at = l }, e); line = l }
+              | _ -> stmts sc (Syntax.simple_stmt st !Syntax.src_ref 0)) (split [] [] fx) in
+        let counter l c = { Syntax.e = Name c; at = l } in
+        calls step [ take; clear_col ];
+        let touch = List.filter_map (fun (tile, a, l) ->
+            let here b = Some (SIf (mk (Cmp ("==", v t, k tile U8)) Bool, b, [])) in
+            match a with
+            | APickup fx -> here (call take [ cellv ] :: effects l fx)
+            | AKey (cn, fx) ->
+              here (call take [ cellv ] :: stmt sc { Syntax.s = Aug ("+", counter l cn, { Syntax.e = Int 1; at = l }); line = l } @ effects l fx)
+            | AExit (cnd, st) ->
+              let body = effects l st in
+              here (if cnd = [] then body
+                    else let c = Syntax.expr { Syntax.toks = cnd; no = l } in [ SIf (cond sc c, body, []) ])
+            | ADoor _ -> None) w.w_actions in
+        (* a door bumped (§L17): the column of door tiles beyond the blocked side *)
+        let bumps = List.concat_map (fun (_, a, l) ->
+            match a, field "blocked_left", field "blocked_right" with
+            | ADoor (Some cn, fx), Some bl, Some br ->
+              let door = List.assoc "door" w.w_gflags in
+              let side b dx = SIf (mk (Cmp ("!=", mk (Ix (b, s0)) U8, k 0 U8)) Bool,
+                                   [ SSet (x, mk (B ("+", px "x", k dx U8)) U8);
+                                     SIf (mk (Log ("and", mk (Cmp ("!=", mk (B ("&", mk (Rt ("zw_flags_at", [ "a", v x; "l", cy ])) U8, k door U8)) U8, k 0 U8)) Bool,
+                                                   cond sc { Syntax.e = Compare (counter l cn, [ ">", { Syntax.e = Int 0; at = l } ]); at = l })) Bool,
+                                          [ call clear_col [ v x; k door U8 ] ]
+                                          @ stmt sc { Syntax.s = Aug ("-", counter l cn, { Syntax.e = Int 1; at = l }); line = l }
+                                          @ effects l fx, []) ], []) in
+              [ side br (bx + bw); side bl ((bx - 1) land 255) ]
+            | ADoor (Some _, _), _, _ -> err l "door opens with C: the hero (%s) has no blocked_left / blocked_right (a platformer has)" h.an
+            | _ -> []) w.w_actions in
+        let hazard =
+          (* the hero's hazard: if it has one, else its hurt (given the
+             tile's x, the origin of the hit, when it takes one), else kill *)
+          let hurt = match List.assoc_opt "hazard" h.amethods, List.assoc_opt "hurt" h.amethods with
+            | Some p, _ -> step.calls <- p.pname :: step.calls; [ SExpr (mk (Callp (p, [ s0 ])) Void) ]
+            | None, Some p ->
+              step.calls <- p.pname :: step.calls;
+              let args = match p.params with [ _ ] -> [ s0 ] | [ _; a ] -> [ s0; convert 0 a.sty cx ] | _ -> err 0 "%s's hurt takes one argument at most (where from)" h.an in
+              [ SExpr (mk (Callp (p, args)) Void) ]
+            | None, None -> [ SSetIx (h.alive, s0, k 0 U8) ] in
+          (* at the centre and at the feet *)
+          let feet = mk (B ("+", px "y", k (bh - 1) U8)) U8 in
+          let at y = mk (Rt ("zw_flags_at", [ "a", cx; "l", y ])) U8 in
+          [ SIf (mk (Cmp ("!=", mk (B ("&", mk (B ("|", at cy, at feet)) U8, k 4 U8)) U8, k 0 U8)) Bool, hurt, []) ] in
+        [ SIf (mk (Cmp ("!=", mk (Ix (h.alive, s0)) U8, k 0 U8)) Bool,
+               edges @ [ SSet (t, mk (Rt ("zw_tile_at", [ "a", cx; "l", cy ])) U8) ] @ touch @ bumps @ hazard, []) ])
+    @ (match hud_step with Some p -> step.calls <- p.pname :: step.calls; [ call p [] ] | None -> [])
+
+let check (decls : Syntax.decl list) : game =
+  Hashtbl.reset globals;
+  strings := [];
+  uses_ticks := false;
+  sheets := []; sprite_bytes := []; next_pattern := 0;
+  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; Controls.reset ();
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := []; afxs := [];
+  Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
+  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
+  tilesets := []; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
+  let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
+  let actor_decls = ref [] in
+  let title = ref "" and targets = ref [] and rom_size = ref 32 in
+  let mains = ref [] and handlers = ref [] in
+  let define name d line =
+    (match Hashtbl.find_opt globals name with
+     | Some (_, l) -> err line "%s is already defined (%s)" name (Syntax.where l)
+     | None -> ());
+    Hashtbl.replace globals name (d, line) in
+  (* the records (type R: f: T, …), before the names that use them *)
+  Hashtbl.reset records;
+  List.iter (fun (d : Syntax.decl) ->
+      match d.d with
+      | Block ("type", toks, _) ->
+        let st = { Syntax.toks; no = d.dline } in
+        let r = Syntax.name st in
+        Syntax.expect st ":";
+        let rec fields acc =
+          let f = Syntax.name st in
+          Syntax.expect st ":";
+          let t = ty_of d.dline (Syntax.ty st) in
+          (match t with U8 | I8 | U16 | I16 | Bool | Fix | UFix -> () | _ -> err d.dline "a record's field is a number or a bool");
+          if List.mem_assoc f acc then err d.dline "%s: a second field %s" r f;
+          let acc = (f, t) :: acc in
+          if Syntax.is_op st "," then (Syntax.advance st; fields acc) else (Syntax.finish st; List.rev acc) in
+        if Hashtbl.mem records r then err d.dline "a second type %s" r;
+        Hashtbl.replace records r (fields [])
+      | _ -> ()) decls;
+  (* first: every name, so that order does not matter *)
+  List.iter (fun (d : Syntax.decl) ->
+      let line = d.dline in
+      match d.d with
+      | Game (t, ts, opts) ->
+        if !title <> "" then err line "a second game line";
+        title := t; targets := ts;
+        List.iter (fun t -> if not (List.mem t [ "msx1"; "msx2"; "zx48"; "zx128" ]) then
+                      err line "%s: the machines are msx1, msx2, zx48, zx128" t) ts;
+        if not (List.mem !build_target ts) then
+          err line "the game is for %s, not %s" (String.concat ", " ts) !build_target;
+        if not (List.mem !build_target buildable) then
+          err line "%s is not built yet (%s are)" !build_target (String.concat ", " buildable);
+        List.iter (function
+            | "rom16", None -> rom_size := 16 | "rom32", None -> rom_size := 32
+            | o, _ -> err line "%s: not a game option (rom16, rom32)" o) opts
+      | Const (names, None, values) ->
+        List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
+      | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->
+        (* a table of records (SPEC §A3, §A4): a table per field, n.f *)
+        let fields = Hashtbl.find records r in
+        let rows = match v.e with
+          | Call ({ e = Name "csv"; _ }, [ Pos { e = Str f; _ } ]) -> load_csv line f fields
+          | _ -> (match eval [] v with
+              | VList l -> List.map (function
+                  | VList vs when List.length vs = List.length fields -> vs
+                  | x -> err line "a %s is (%s), not %s" r (String.concat ", " (List.map fst fields)) (show_value x)) l
+              | x -> err line "a table of %s is a list or csv \"f.csv\", not %s" r (show_value x)) in
+        (match len with Some k when k <> List.length rows -> err line "%s has %d rows, its type says %d" n (List.length rows) k | _ -> ());
+        List.iteri (fun i (f, ft) ->
+            let col = List.map (fun row -> List.nth row i) rows in
+            List.iter (fun x -> ignore (raw_of line ft x)) col;
+            let s = { sname = n ^ "." ^ f; label = Printf.sprintf "t_%s_%s" n f; sty = Rom (ft, List.length rows);
+                      owner = ""; init = None; rom = col } in
+            define (n ^ "." ^ f) (GRom s) line) fields;
+        define n (GConst (v, ref (Some (VList (List.map (fun r -> VList r) rows))), ref false)) line
+      | Block ("type", _, _) -> ()
+      | Const ([ n ], Some t, [ v ]) ->
+        (match ty_of line t with
+         | Rom (et, len) ->
+           let s = { sname = n; label = "t_" ^ n; sty = Rom (et, len); owner = ""; init = None; rom = [] } in
+           s.rom <- [ VList [] ];      (* filled below *)
+           define n (GRom s) line;
+           ignore v
+         | _ -> define n (GConst (v, ref None, ref false)) line)
+      | Const _ -> err line "a typed const is one name and one value"
+      | Var (n, t, _, _) ->
+        let t = ty_of line t in
+        define n (GVar { sname = n; label = "g_" ^ n; sty = t; owner = ""; init = None; rom = [] }) line
+      | Fn (n, ps, _, b) -> define n (GFn (ps, b)) line
+      | Proc p ->
+        let pr = new_proc p.name ("p_" ^ p.name) (Some p) line in
+        define p.name (GProc { pr with inline = p.inline; budget = p.budget }) line
+      | Sprite (n, opts, src) -> (try
+        if List.mem_assoc n !sheets then err line "a second sprite %s" n;
+        let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
+        let size = match opt "size" with Some v -> int_of line v | None -> 16 in
+        if size <> 16 then err line "sprites are 16 x 16 for now";
+        let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count" ]) then
+                      err line "sprite … %s: not yet" k) opts;
+        let mirrored = List.mem_assoc "mirror" opts in
+        let ints k = Option.map (int_of line) (opt k) in
+        (match src with
+         | File ("png", path) ->
+           let layers = Option.value (ints "layers") ~default:1 in
+           let im = Pic.read_png path (read_rel line path) in
+           let nf, planes, cols =
+             try
+               if !build_target = "msx2" && ints "color" = None then begin
+                 (* sprite mode 2: a colour a line, each plane's an id *)
+                 let nf, planes, lines = Pic.sprite_frames_lines ~name:path ~size ~layers ~mirror:mirrored
+                     ~width:(ints "width") ?count:(ints "count") im in
+                 nf, planes, List.mapi (fun i l -> spr2_id line ~size ~cc:(layers = 2 && i mod 2 = 1) l) lines
+               end else
+                 Pic.sprite_frames ~name:path ~size ~layers ~mirror:mirrored ~width:(ints "width") ?count:(ints "count") im
+             with Pic.Error m -> err line "%s" m in
+           let cols = match ints "color" with Some c -> List.map (fun _ -> c) cols | None -> cols in
+           let bytes = List.concat_map (Pic.sprite_bytes size) planes in
+           let base = !next_pattern in
+           next_pattern := base + 4 * List.length planes;
+           if !next_pattern > 256 then err line "the sprites need %d patterns, the MSX has 256" !next_pattern;
+           sprite_bytes := !sprite_bytes @ bytes;
+           sheets := (n, { sheet_name = n; base; frames = nf; colour = List.hd cols; mirrored; layers; colours = cols }) :: !sheets;
+           raise_notrace Exit
+         | _ -> ());
+        let rows = match src with
+          | Art rows -> rows
+          | File ("txt", path) ->
+            let path = if Filename.is_relative path then Filename.concat (Filename.dirname !Syntax.file) path else path in
+            (try String.split_on_char '\n' (In_channel.with_open_bin path In_channel.input_all)
+             with Sys_error m -> err line "%s" m)
+          | File (k, _) -> err line "sprite = %s: only txt for now" k in
+        let frames = art_frames line rows in
+        let all = if mirrored then
+            frames @ List.map (List.map (fun r ->
+                let r = r ^ String.make (max 0 (size - String.length r)) '.' in
+                String.init size (fun i -> r.[size - 1 - i]))) frames
+          else frames in
+        let bytes = List.concat_map (frame_bytes line size) all in
+        let base = !next_pattern in
+        next_pattern := base + 4 * List.length all;
+        if !next_pattern > 256 then err line "the sprites need %d patterns, the MSX has 256" !next_pattern;
+        sprite_bytes := !sprite_bytes @ bytes;
+        sheets := (n, { sheet_name = n; base; frames = List.length frames; colour; mirrored; layers = 1;
+                        colours = List.map (fun _ -> colour) frames }) :: !sheets
+        with Exit -> ())
+      | Actor a ->
+        if Hashtbl.mem globals a.aname || List.mem_assoc a.aname !actors then err line "%s is already defined" a.aname;
+        let max = match a.amax with Some m -> if m < 1 || m > 255 then err line "max 1 to 255" else m | None -> 1 in
+        let opt k = match List.assoc_opt k a.aopts with Some (Some e) -> Some e | _ -> None in
+        let hitbox = match opt "hitbox" with
+          | Some e -> (match eval [] e with
+              | VList [ a; b; c; d ] -> (int_of line a, int_of line b, int_of line c, int_of line d)
+              | _ -> err line "hitbox (x, y, w, h)")
+          | None -> (0, 0, 16, 16) in
+        let asprite = match opt "sprite" with Some { e = Name s; _ } -> Some s | Some _ -> err line "sprite NAME" | None -> None in
+        List.iter (fun (k, _) -> if not (List.mem k [ "hitbox"; "sprite" ]) then err line "actor … %s: not yet" k) a.aopts;
+        List.iter (fun (k, _, l) -> if k <> "fire" then err l "%s …: not yet" k else err l "fire …: not yet") a.alines;
+        (* the scripts: their fields, their bodies made ready; an actor
+           without update: runs them and draws *)
+        let scr = List.map (fun (n, body, l) -> let flds, b = script_fields n l body in n, flds, b, l) a.ascripts in
+        let a = if scr <> [] && not (List.exists (fun (m : Syntax.proc) -> m.name = "update") a.methods) then
+            { a with methods = a.methods @ [ { Syntax.name = "update"; params = []; ret = None; inline = false; budget = None;
+                                               body = List.map (fun (n, _, _, l) -> { Syntax.s = Step n; line = l }) scr
+                                                      @ (if List.mem_assoc "sprite" a.aopts
+                                                         then [ { Syntax.s = Cmd ("draw", [], []); line = line } ] else []) } ] }
+          else a in
+        let declared = List.map (fun (f, t, d) -> f, ty_of line t, d) a.fields in
+        let xy f = match List.find_opt (fun (n, _, _) -> n = f) declared with Some (_, t, _) -> t | None -> U8 in
+        let declared = declared @ List.concat_map (fun (_, flds, _, l) ->
+            List.filter_map (fun (f, t) ->
+                if List.exists (fun (n, _, _) -> n = f) declared then
+                  (if String.starts_with ~prefix:"__" f then None else err l "%s: the script's let is also a field of %s" f a.aname)
+                else Some (f, (match t with Syntax.TyName "__x" -> xy "x" | Syntax.TyName "__y" -> xy "y" | t -> ty_of l t), None)) flds) scr in
+        let fields =
+          (if List.exists (fun (f, _, _) -> f = "x") declared then [] else [ "x", U8, None ])
+          @ (if List.exists (fun (f, _, _) -> f = "y") declared then [] else [ "y", U8, None ])
+          @ (if List.exists (fun (f, _, _) -> f = "look") declared then [] else [ "look", U8, None ])
+          @ declared in
+        let arr f t = { sname = a.aname ^ "." ^ f; label = Printf.sprintf "f_%s_%s" a.aname f; sty = Arr (t, max);
+                        owner = ""; init = None; rom = [] } in
+        let info = { an = a.aname; amax = max; single = a.amax = None;
+                     afields = List.map (fun (f, t, _) -> f, arr f t) fields;
+                     alive = arr "alive" U8; hitbox; asprite;
+                     adefaults = List.map (fun (f, _, d) -> f, d) fields;
+                     acenv = List.map (fun (n, e) -> n, ref (eval [] e)) a.aconsts;
+                     amethods = []; aspawn = None; ahits = []; ascripts = [] } in
+        info.amethods <- List.map (fun (m : Syntax.proc) ->
+            let name = a.aname ^ "_" ^ m.name in
+            let pr = new_proc name ("p_" ^ name) (Some m) line in
+            let self = { sname = "self"; label = Printf.sprintf "a_%s_self" name; sty = U8; owner = name; init = None; rom = [] } in
+            pr.params <- self :: List.map (fun (ps : Syntax.param) ->
+                { sname = ps.pname; label = Printf.sprintf "a_%s_%s" name ps.pname; sty = ty_of line ps.pty;
+                  owner = name; init = None; rom = [] }) m.params;
+            pr.ret <- (match m.ret with Some t -> ty_of line t | None -> Void);
+            m.name, pr) a.methods;
+        info.ascripts <- List.map (fun (n, _, _, l) ->
+            let name = a.aname ^ "_script_" ^ n in
+            let pr = new_proc name ("p_" ^ name) None l in
+            pr.params <- [ { sname = "self"; label = Printf.sprintf "a_%s_self" name; sty = U8; owner = name; init = None; rom = [] } ];
+            pr.ret <- Void;
+            n, (pr, List.assoc ("__" ^ n ^ "_pc") info.afields)) scr;
+        List.iter (fun (n, _, b, _) -> Hashtbl.replace script_bodies (a.aname, n) b) scr;
+        actors := (a.aname, info) :: !actors;
+        actor_decls := (info, a) :: !actor_decls
+      | Scene sd ->
+        if List.exists (fun x -> x.sc_name = sd.scname) !scenes || Hashtbl.mem globals sd.scname then
+          err line "%s is already defined" sd.scname;
+        let vars = List.map (fun (n, t, init) ->
+            if Hashtbl.mem globals n then err line "%s: a global has that name" n;
+            { sname = n; label = Printf.sprintf "g_%s_%s" sd.scname n; sty = ty_of line t; owner = ""; init = None; rom = [] }, init)
+            sd.svars in
+        scenes := !scenes @ [ { sc_name = sd.scname; sc_index = List.length !scenes; sc_screen = sd.screen_;
+                                sc_decl = sd; sc_enter = None; sc_update = None; sc_vars = vars } ]
+      | Tiles (n, kind, path, opts) ->
+        if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
+        let ts = load_tiles line kind path opts in
+        let count = List.length ts.ts_pat / 8 in
+        (* at N, or after the tiles declared before (128 the first) *)
+        let base = match List.assoc_opt "at" opts with
+          | Some (Some e) -> int_of line (eval [] e)
+          | _ -> List.fold_left (fun m (_, t) -> max m (t.ts_base + List.length t.ts_pat / 8)) tile_base !tilesets in
+        if base < 0 || base + count > 256 then err line "tiles %s: %d tiles from %d pass 255" n count base;
+        let ts = { ts with ts_base = base } in
+        let rom nm l = define (n ^ "." ^ nm) (GRom { sname = n ^ "." ^ nm; label = Printf.sprintf "t_%s_%s" n nm;
+                                                     sty = Rom (U8, List.length l); owner = ""; init = None;
+                                                     rom = List.map (fun b -> VInt b) l }) line in
+        rom "pat" ts.ts_pat; rom "col" ts.ts_col; rom "map" (List.map (fun i -> base + i) ts.ts_map);
+        tilesets := (n, ts) :: !tilesets
+      | World w -> world_decls := (w, line) :: !world_decls
+      | Map w -> map_decls := (w, line) :: !map_decls
+      | Object (n, cls, m, opts) -> object_decls := (n, cls, m, opts, line) :: !object_decls
+      | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
+      | Block ("nomusic", _, _) -> no_music := true
+      | Block ("controls", [], lines) -> Controls.declare !build_target lines
+      | Block ("controls", _, _) -> err line "controls: takes nothing before its ':'"
+      | Block ("sprites", _, _) -> err line "sprites clash, or sprites mono"
+      | Block (k, _, _) -> err line "%s: the library did not read it" k
+      | When _ -> err line "when: the library did not read it"
+      | Use _ -> ()                               (* zt read its files *)
+      | Song _ when !no_music -> ()
+      | Song (n, _, _) when is_zx48 () -> err line "song %s: the 48K has no music (music none on zx48)" n
+      | Song (n, parts, opts) ->
+        let opt k = List.assoc_opt k opts in
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
+        let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
+        let channels, loop = match List.assoc_opt 'f' parts with
+          | Some f ->
+            let path = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
+            let text = try In_channel.with_open_bin path In_channel.input_all
+              with Sys_error _ -> err line "song %s: %s: no such file" n f in
+            let chans, hloop = try Mml.parse_file f text with Mml.Error m -> err line "%s" m in
+            chans, (if opt "once" <> None then false else Option.value hloop ~default:true)
+          | None ->
+            let ch c = match List.assoc_opt c parts with Some t -> t | None -> "" in
+            [ ch 'a'; ch 'b'; ch 'c' ], opt "once" = None in
+        let bytes, _ = try Mml.compile_song ~loop ?volume channels
+          with Mml.Error m -> err line "%s: %s" n m in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        songs := n :: !songs
+      | Sfx (n, opts) when List.mem_assoc "afb" opts ->
+        (* an ayFX bank (msxdsl's Sfx.from_afb): each effect a table,
+           n.name, played by the ayFX player *)
+        if is_zx48 () then err line "sfx %s = afb: the 48K has no AY (put it under when msx, zx128:)" n;
+        let f = match List.assoc "afb" opts with Some { e = Str f; _ } -> f | _ -> assert false in
+        let path = if Filename.is_relative f then Filename.concat (Filename.dirname !Syntax.file) f else f in
+        let data = try In_channel.with_open_bin path In_channel.input_all
+          with Sys_error _ -> err line "sfx %s: %s: no such file" n f in
+        let bank = try Mml.parse_afb data with Mml.Error m -> err line "%s: %s" f m in
+        let names = match List.assoc_opt "names" opts with
+          | Some (Some { e = Str s; _ }) ->
+            let l = List.filter (( <> ) "") (String.split_on_char ' ' s) in
+            if List.length l > List.length bank then err line "%s has %d effects, names gives %d" f (List.length bank) (List.length l);
+            List.mapi (fun i x -> Some x, snd (List.nth bank i)) l
+          | _ -> List.map (fun (nm, b) -> nm, b) bank in
+        List.iter (fun (nm, bytes) ->
+            match nm with
+            | None -> ()
+            | Some nm ->
+              let full = n ^ "." ^ nm in
+              let s = { sname = full; label = Printf.sprintf "t_%s_%s" n (String.map (fun c -> if c = ' ' || c = '-' then '_' else c) nm);
+                        sty = Rom (U8, List.length bytes); owner = ""; init = None; rom = List.map (fun b -> VInt b) bytes } in
+              define full (GRom s) line;
+              sfxs := full :: !sfxs; afxs := full :: !afxs) names
+      | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
+        (* the beeper: a beep, or a tone's derived beep on the 48K *)
+        let opt k = List.assoc_opt k opts in
+        let ints k = match opt k with
+          | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
+          | _ -> [] in
+        let one k d = match ints k with [ v ] -> v | _ -> d in
+        if not (String.starts_with ~prefix:"zx" !build_target) then err line "sfx %s = beep: the ZX Spectrum's beeper (put it under when zx48:)" n;
+        let bytes =
+          if List.mem_assoc "beep" opts then begin
+            List.iter (fun (k, _) -> if not (List.mem k [ "beep"; "hz"; "noise"; "frames"; "ms" ]) then
+                          err line "sfx … = beep … %s?" k) opts;
+            let noise = opt "noise" <> None in
+            let steps = if noise then List.init (one "frames" 8) (fun i -> Some (1500 + 300 * (i land 3)))
+              else List.map (fun h -> Some h) (ints "hz") in
+            Mml.beep ~noise ~ms:(one "ms" 3) steps
+          end else begin
+            List.iter (fun (k, _) ->
+                if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
+                if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+            Mml.beep_of_tone ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
+          end in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        sfxs := n :: !sfxs; beeps := n :: !beeps
+      | Sfx (n, opts) ->
+        let opt k = List.assoc_opt k opts in
+        List.iter (fun (k, _) ->
+            if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
+            if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+        let ints k = match opt k with
+          | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
+          | _ -> [] in
+        (* a tone's periods for this machine's AY (noise periods as they are) *)
+        let periods = if opt "noise" <> None then ints "period" else List.map Mml.rescale (ints "period") in
+        let bytes = try Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") periods
+          with Mml.Error m -> err line "%s: %s" n m in
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
+                  rom = List.map (fun b -> VInt b) bytes } in
+        define n (GRom s) line;
+        sfxs := n :: !sfxs
+      | Main _ -> mains := d :: !mains
+      | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
+    decls;
+  if !title = "" then err 1 "the game line is missing: game \"Name\" for msx1";
+  (match !mains with
+   | [] -> if not (List.exists (function { Syntax.d = Scene _; _ } -> true | _ -> false) decls) then err 1 "main: is missing (or a scene)"
+   | [ _ ] -> () | _ :: d :: _ -> err d.dline "a second main");
+  (* the tables' values, typed *)
+  List.iter (fun (d : Syntax.decl) ->
+      match d.d with
+      | Const ([ n ], Some _, [ v ]) ->
+        (match Hashtbl.find globals n with
+         | GRom s, _ ->
+           let et, len = match s.sty with Rom (t, l) -> t, l | _ -> assert false in
+           let items = match eval [] v with
+             | VList l -> l | VStr str -> List.init (String.length str) (fun i -> VInt (Char.code str.[i]))
+             | x -> err d.dline "a table's value is a list, not %s" (show_value x) in
+           if len >= 0 && List.length items <> len then err d.dline "%s has %d values, its type says %d" n (List.length items) len;
+           (* a table of strings: their labels (dw) *)
+           let items = if et = Str then List.map (function
+               | VStr t -> VStr (string_label t)
+               | x -> err d.dline "%s is not a string" (show_value x)) items
+             else (List.iter (fun x -> ignore (raw_of d.dline et x)) items; items) in
+           let s' = { s with sty = Rom (et, List.length items); rom = items } in
+           Hashtbl.replace globals n (GRom s', d.dline)
+         | _ -> ())
+      | Var (n, _, Some init, _) ->
+        (match Hashtbl.find globals n with
+         | GVar s, _ ->
+           let v = eval [] init in
+           (match s.sty, v with
+            | Arr (et, len), VList l ->
+              if List.length l <> len then err d.dline "%s has %d values for %d places" n (List.length l) len;
+              List.iter (fun x -> ignore (raw_of d.dline et x)) l
+            | Arr _, _ -> err d.dline "an array starts from a list"
+            | t, _ -> ignore (raw_of d.dline t v));
+           s.init <- Some v
+         | _ -> ())
+      | Var (n, _, None, _) -> ignore n
+      | _ -> ()) decls;
+  List.iter (fun (d : Syntax.decl) ->
+      match d.d with
+      | Var (n, _, init, Some "game") ->
+        (match Hashtbl.find globals n with
+         | GVar s, _ -> per_game := (s, Option.map (eval []) init) :: !per_game
+         | _ -> ())
+      | Var (_, _, _, Some p) -> err d.dline "per %s: per game only, for now" p
+      | _ -> ()) decls;
+  (* the worlds: their data, their procedures (bodies below) *)
+  List.iter (fun ((w : Syntax.world), line) ->
+      if !worlds <> [] then err line "one world a game, for now";
+      let wi = load_world line w in
+      worlds := (w.wname, wi) :: !worlds;
+      let mkp m = let p = new_proc (w.wname ^ "__" ^ m) ("p_" ^ w.wname ^ "__" ^ m) None line in
+        Hashtbl.replace world_procs (w.wname ^ "." ^ m) p; helpers := p :: !helpers; p in
+      ignore (mkp "start"); ignore (mkp "step"); ignore (mkp "animate");
+      let take = mkp "take" in
+      take.params <- [ { sname = "cell"; label = Printf.sprintf "a_%s__take_cell" w.wname; sty = U16; owner = take.pname; init = None; rom = [] } ];
+      let cc = mkp "clear_column" in
+      cc.params <- [ { sname = "px"; label = Printf.sprintf "a_%s__cc_px" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] };
+                     { sname = "flag"; label = Printf.sprintf "a_%s__cc_flag" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] } ];
+      let show = mkp "show" in
+      show.params <- [ { sname = "hero"; label = Printf.sprintf "a_%s__show_hero" w.wname; sty = U8; owner = show.pname;
+                         init = None; rom = [] } ]) (List.rev !world_decls);
+  (* the objects (SPEC B5): Scroller cells over a map (LIBRARY L5) *)
+  List.iter (fun (n, cls, m, opts, line) ->
+      if cls <> "Scroller cells" then err line "object %s = %s: not yet (Scroller cells is)" n cls;
+      if Hashtbl.mem globals n || List.mem_assoc n !worlds then err line "%s is already defined" n;
+      if !worlds <> [] then err line "a world and a scroller in one game: not yet";
+      if !scrollers <> [] then err line "one scroller a game, for now";
+      let mw, ml = match List.find_opt (fun ((w : Syntax.world), _) -> w.wname = m) !map_decls with
+        | Some x -> x | None -> err line "%s is not a map (map %s = txt \"FILE\" tiles T: …)" m m in
+      let ts, cells, h, flags = load_map ml mw in
+      let num k d = match List.assoc_opt k opts with
+        | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk" ]) then
+                    err line "Scroller cells … %s: not yet (rows, top, bottom, chunk are)" k) opts;
+      let top = num "top" 1 and bottom = num "bottom" 0 in
+      let rows = num "rows" (24 - top - bottom) in
+      if rows < 1 || top < 0 || top + rows > 24 then err line "%d rows from row %d: the screen has 24" rows top;
+      if h < rows then err line "the map has %d rows, the view %d" h rows;
+      (* screen 4's sprite colours and attributes are at 0x1C00-0x1E7F,
+         where the MSX1's second name table goes *)
+      if !build_target = "msx2" then err line "Scroller cells on the MSX2: not yet (screen 4's sprite tables are where its second name table goes)";
+      let chunk = num "chunk" 92 in
+      if chunk < 1 || chunk > 32 * rows then err line "chunk %d: 1 to %d" chunk (32 * rows);
+      scrollers := [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
+                       s_tiles = ts; s_flags = flags } ]) (List.rev !object_decls);
+  (* the procedures' signatures *)
+  Hashtbl.iter (fun _ (d, line) ->
+      match d with
+      | GProc p ->
+        let decl = Option.get p.decl in
+        p.params <- List.map (fun (ps : Syntax.param) ->
+            let t = ty_of line ps.pty in
+            (match t with Arr _ | Rom _ -> err line "%s: arrays are not passed (use a global)" ps.pname | _ -> ());
+            { sname = ps.pname; label = Printf.sprintf "a_%s_%s" p.pname ps.pname; sty = t; owner = p.pname;
+              init = None; rom = [] }) decl.params;
+        p.ret <- (match decl.ret with Some t -> ty_of line t | None -> Void)
+      | _ -> ()) globals;
+  (* the bodies *)
+  let typed = ref [] in
+  Hashtbl.iter (fun _ (d, _) ->
+      match d with
+      | GProc p ->
+        let decl = Option.get p.decl in
+        let sc = { proc = p; vars = List.map (fun s -> s.sname, s) p.params; loop_depth = 0; actor = None; cenv = [] } in
+        p.body <- stmts sc decl.body;
+        typed := p :: !typed
+      | _ -> ()) globals;
+  List.iter (fun ((info : actor_info), (a : Syntax.actor)) ->
+      List.iter2 (fun (m : Syntax.proc) (_, pr) ->
+          let sc = { proc = pr; vars = List.map (fun s -> s.sname, s) pr.params; loop_depth = 0;
+                     actor = Some info; cenv = info.acenv } in
+          pr.body <- stmts sc m.body;
+          typed := pr :: !typed) a.methods info.amethods;
+      (* the scripts' state machines *)
+      List.iter (fun (n, ((p : proc), pc)) ->
+          let self = List.hd p.params in
+          let sc = { proc = p; vars = [ "self", self ]; loop_depth = 0; actor = Some info; cenv = info.acenv } in
+          let ctx = { s_name = n; s_pc = pc; s_w = List.assoc ("__" ^ n ^ "_w") info.afields; s_k = 0 } in
+          cur_script := Some ctx;
+          let b = (try stmts sc (Hashtbl.find script_bodies (info.an, n)) with x -> cur_script := None; raise x) in
+          cur_script := None;
+          let sv = mk (V self) U8 in
+          let pcx = mk (Ix (pc, sv)) U8 in
+          p.body <- [ SIf (mk (Cmp ("==", pcx, mk (K 255) U8)) Bool, [ SReturn None ], []); SDispatch (pcx, ctx.s_k) ]
+                    @ b @ [ SSetIx (pc, sv, mk (K 255) U8) ];
+          typed := p :: !typed) info.ascripts) !actor_decls;
+  (* the scenes: their enter and update, the dispatchers run calls *)
+  if !scenes <> [] then begin
+    let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in
+    let zenter = mkp "zt_enter" and zupdate = mkp "zt_update" in
+    List.iter (fun x ->
+        let sd = x.sc_decl in
+        let sline = 0 in
+        let new_scene_proc suffix =
+          let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in p in
+        let scope p = { proc = p; vars = List.map (fun (s, _) -> s.sname, s) x.sc_vars; loop_depth = 0; actor = None; cenv = [] } in
+        (* the scene's variables, as it begins: their values, or 0 *)
+        let set_vars p = List.map (fun (s, init) ->
+            SSet (s, match init with Some e -> convert 0 s.sty (elab (scope p) (Some s.sty) e) | None -> mk (K 0) s.sty)) x.sc_vars in
+        if sd.screen_ then begin
+          let pe = new_scene_proc "enter" and pu = new_scene_proc "update" in
+          let se = scope pe and su = scope pu in
+          let ups = ref [] in
+          let shows = List.concat_map (fun (st : Syntax.stmt) ->
+              match st.s with
+              | Cmd ("blink", args, opts) ->
+                let n = match List.assoc_opt "every" opts with
+                  | Some (Some e) -> int_of st.line (eval [] e) | _ -> 30 in
+                let blank = match List.rev args with
+                  | s :: rest -> (match eval [] s with
+                      | VStr t -> List.rev ({ s with e = Str (String.make (String.length t) ' ') } :: rest)
+                      | _ -> err st.line "blink x, y, \"a constant string\"")
+                  | [] -> err st.line "blink x, y, \"text\"" in
+                let show = stmt se { st with s = Cmd ("text", args, []) } in
+                let hide = stmt su { st with s = Cmd ("text", blank, []) } in
+                let show_u = stmt su { st with s = Cmd ("text", args, []) } in
+                let phase = mk (B ("%", mk (V zt_timer) U16, mk (K (2 * n)) U16)) U16 in
+                ups := !ups @ [ SIf (mk (Cmp ("==", phase, mk (K 0) U16)) Bool, show_u,
+                                     [ SIf (mk (Cmp ("==", phase, mk (K n) U16)) Bool, hide, []) ]) ];
+                show
+              | _ -> stmt se st) sd.shows in
+          pe.body <- set_vars pe @ scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows;
+          let handlers = List.concat_map (fun (kind, arg, body) ->
+              let b = stmts su body in
+              match kind, arg with
+              | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
+              | "on", Some { e = Name k; at } ->
+                let probe = { Syntax.e = Probe ("pressed", k); at } in
+                [ SIf (elab su (Some Bool) probe, b, []) ]
+              | _ -> err 0 "on BUTTON: or after N:") sd.handlers in
+          pu.body <- !ups @ handlers;
+          x.sc_enter <- Some pe; x.sc_update <- Some pu;
+          typed := pe :: pu :: !typed
+        end else
+          List.iter (fun (m : Syntax.proc) ->
+              let pr = new_scene_proc m.name in
+              pr.body <- stmts (scope pr) m.body;
+              typed := pr :: !typed;
+              if m.name = "enter" then (pr.body <- set_vars pr @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
+              else if m.name = "update" then x.sc_update <- Some pr) sd.smethods;
+        if x.sc_enter = None && (!songs <> [] || x.sc_vars <> []) then begin
+          let pr = new_scene_proc "enter" in
+          pr.body <- set_vars pr @ scene_music sd;
+          typed := pr :: !typed;
+          x.sc_enter <- Some pr
+        end) !scenes;
+    let v s = mk (V s) s.sty in
+    let call p = SExpr (mk (Callp (p, [])) Void) in
+    let dispatch get =
+      List.fold_right (fun x rest ->
+          match get x with
+          | Some p -> [ SIf (mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool, [ call p ], rest) ]
+          | None -> rest) !scenes [] in
+    let calls_of get = List.filter_map (fun x -> Option.map (fun p -> p.pname) (get x)) !scenes in
+    (* go empties the pools (SPEC §A8) *)
+    let clears = List.map (fun (_, a) ->
+        let i = fresh_sym "zt_enter" ("clr_" ^ a.an) U8 in
+        zenter.locals <- zenter.locals @ [ i ];
+        SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+              [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])) !actors in
+    zenter.body <- clears @ dispatch (fun x -> x.sc_enter);
+    zenter.calls <- calls_of (fun x -> x.sc_enter);
+    let updates = List.filter_map (fun (_, a) ->
+        match List.assoc_opt "update" a.amethods with
+        | Some up ->
+          let i = fresh_sym "zt_update" ("upd_" ^ a.an) U8 in
+          zupdate.locals <- zupdate.locals @ [ i ];
+          zupdate.calls <- up.pname :: zupdate.calls;
+          let vi = mk (V i) U8 in
+          Some (SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                      [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
+                             [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]))
+        | None -> None) (List.rev !actors) in
+    (* a scene with a world steps it after the actors (room changes,
+       pickups, hazards) *)
+    let world_steps = List.map (fun (w, wi) ->
+        let st = Hashtbl.find world_procs (w ^ ".step") in
+        zupdate.calls <- st.pname :: zupdate.calls;
+        SIf (mk (Cmp ("==", v zt_scene, v wi.w_scene)) Bool, [ call st ], [])) !worlds in
+    zupdate.body <- dispatch (fun x -> x.sc_update) @ updates @ world_steps;
+    zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update);
+    helpers := zenter :: zupdate :: !helpers
+  end;
+  List.iter (fun (_, (wi : world_info)) -> world_bodies wi) !worlds;
+  let mains = if !mains = [] && !scenes <> [] then
+      [ { Syntax.d = Main [ { Syntax.s = Run (List.hd !scenes).sc_name; line = 0 } ]; dline = 0 } ]
+    else !mains in
+  let main = match mains with
+    | [ { d = Main b; dline } ] ->
+      let p = new_proc "main" "p_main" None dline in
+      let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
+      p.body <- stmts sc b; p
+    | _ -> assert false in
+  let vblank = match !handlers with
+    | [] -> None
+    | [ { d = On (_, _, b); dline } ] ->
+      let p = new_proc "vblank" "p_vblank" None dline in
+      let sc = { proc = p; vars = []; loop_depth = 0; actor = None; cenv = [] } in
+      p.body <- stmts sc b; Some p
+    | _ :: d :: _ -> err d.dline "a second on vblank"
+    | _ -> assert false in
+  (* the players in the frame interrupt, music first (msxdsl's hook) *)
+  let players = (if !songs <> [] then [ SExpr (mk (Rt ("rt_music_update", [])) Void) ] else [])
+                @ (if List.exists (fun n -> not (List.mem n !beeps) && not (List.mem n !afxs)) !sfxs then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else [])
+                @ (if !afxs <> [] then [ SExpr (mk (Rt ("rt_afx_update", [])) Void) ] else [])
+                @ (if !beeps <> [] then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
+  let vblank = match vblank, players with
+    | _, [] -> vblank
+    | Some p, _ -> p.body <- players @ p.body; Some p
+    | None, _ -> let p = new_proc "vblank" "p_vblank" None 0 in p.body <- players; Some p in
+  let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
+  let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
+  let globals_l = globals_l @ (if !scenes <> [] then [ zt_scene; zt_next; zt_timer ] else []) in
+  let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in
+  let globals_l = globals_l @ List.concat_map (fun (_, w) -> [ w.w_room; w.w_taken; w.w_cur; w.w_rx; w.w_ry; w.w_scene; w.w_ex; w.w_ey ]
+      @ List.concat (List.mapi (fun i _ ->
+          [ { sname = Printf.sprintf "zw_at%d" i; label = Printf.sprintf "zw_at%d" i; sty = U8; owner = ""; init = None; rom = [] };
+            { sname = Printf.sprintf "zw_ai%d" i; label = Printf.sprintf "zw_ai%d" i; sty = U8; owner = ""; init = None; rom = [] } ]) w.w_anims)) !worlds in
+  (* a scroller on the Spectrum: the view's buffer, which zw_rows draws *)
+  let globals_l = globals_l @ (if String.starts_with ~prefix:"zx" !build_target then
+                                 List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
+                                                      owner = ""; init = None; rom = [] }) !scrollers else []) in
+  let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
+  let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
+  { title = !title; targets = !targets; rom_size = !rom_size * 1024;
+    globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
+    procs = main :: (match vblank with Some v -> [ v ] | None -> [])
+            @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
+    vblank; uses_ticks = !uses_ticks || vblank <> None;
+    sprite_bytes = !sprite_bytes; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
+    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom !scrollers);
+    spr2 = !spr2_blocks;
+    equates = List.concat_map scroller_equates !scrollers @ List.concat_map (fun (_, w) ->
+        [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty;
+          "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;
+    clash = !sprite_mode = "clash" }

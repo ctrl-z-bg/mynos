@@ -1063,7 +1063,7 @@ block. Others: 0. A `MYNOS_ERR_*` on error.
 ## 24.22 driver(2)
 
 **NAME** — `mynos_driverRegister`, `mynos_enableIrq`,
-`mynos_disableIrq`, `mynos_mapPhysical`, `mynos_dmaArea`, `mynos_dmaAlloc`, `inportb`, `outportb`: device
+`mynos_disableIrq`, `mynos_mapPhysical`, `mynos_dmaArea`, `mynos_dmaAlloc`, `mynos_ramdisk`, `inportb`, `outportb`: device
 access, for processes with the `io` privilege.
 
 **SYNOPSIS**
@@ -1076,6 +1076,7 @@ int  mynos_disableIrq(unsigned short n);
 void * mynos_mapPhysical(unsigned long phys, int npages);
 void * mynos_dmaArea(unsigned long * phys);
 void * mynos_dmaAlloc(int npages, unsigned long * phys);
+void * mynos_ramdisk(unsigned long * len);
 unsigned char inportb(unsigned short port);
 void outportb(unsigned short port, unsigned char value);
 ```
@@ -1092,13 +1093,16 @@ kernel's DMA area (`MYNOS_DMA_AREA_SIZE`, 64 KB below 16 MB, for ISA
 DMA: appendix B) and puts its physical address in `*phys`. `dmaAlloc`
 gives `npages` (1 to 4096: 16 MB) pages of RAM in one physical piece, zeroed,
 for a PCI device, with their physical address in `*phys`; they are freed
-when the process ends. `inportb` and
+when the process ends. `ramdisk` maps the RAM disk (the boot's
+`.RAMDISK` module: the system's files) read-only into the caller and
+puts its length in `*len`; memrofs asks for it, no other process has it
+(appendix B.2, E.6). `inportb` and
 `outportb` are the `in` and `out` instructions.
 
 **RETURN VALUE** — `driverRegister`: a semaphore, or `DENY` (no
 privilege), `INVALID` (line 0, 2 or beyond 15), `BUSY` (another live
-driver's, on an ISA line). `mapPhysical`, `dmaAlloc`: an address, or
-`NULL`.
+driver's, on an ISA line). `mapPhysical`, `dmaAlloc`, `ramdisk`: an
+address, or `NULL`.
 
 **SEE ALSO** — sem(2); chapter 23; appendix A.7, B.9.
 

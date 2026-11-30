@@ -28,6 +28,7 @@
 #include "layout.h"
 #include "idt.h"
 #include "mem/dynalloc.h"
+#include "kstat.h"
 
 extern paddr_t kernel_pml4;
 extern void ipi_entry(void), lapic_timer_entry(void);
@@ -108,11 +109,19 @@ void kernel_enter(void)
 {
   struct cpu * c = arch_cpu();
   if (c->depth++ == 0) {
-    while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE))
-      while (big_lock) {
-        if (c->flush) flush_tlb(c);
-        __asm__ volatile ("pause");
-      }
+    struct kstat_cpu * k = &kstat.cpu[c->id];
+    k->lock_enter++;
+    if (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE)) {
+      uint64_t t0 = kstat_now();
+      k->lock_wait++;
+      do
+        while (big_lock) {
+          if (c->flush) flush_tlb(c);
+          __asm__ volatile ("pause");
+        }
+      while (__atomic_exchange_n(&big_lock, 1, __ATOMIC_ACQUIRE));
+      k->lock_cycles += kstat_now() - t0;
+    }
     if (c->flush) flush_tlb(c);
   }
 }
@@ -148,24 +157,30 @@ void smp_tlb_shootdown(unsigned long laddr)
 {
   struct cpu * me = arch_cpu();
   uint64_t cr3;
-  uint32_t i, asked = 0;
+  uint32_t i, asked = 0, kernel_half;
+  uint64_t t0;
   if (!lapic) return;
   __asm__ volatile ("movq %%cr3, %0" : "=r"(cr3));
+  /* the kernel's half (below the processes', and the direct map) is in
+     every address space */
+  kernel_half = laddr < USER_AREA_START || laddr >= USER_SPACE_TOP;
   for (i = 0; i < ncpus; i++) {
     struct cpu * c = &cpus[i];
     if (c == me) continue;
-    /* the kernel's half (below the processes', and the direct map) is in
-       every address space */
-    if (laddr < USER_AREA_START || laddr >= USER_SPACE_TOP ||
-        (c->thread && c->thread->cr3 == cr3)) {
+    if (kernel_half || (c->thread && c->thread->cr3 == cr3)) {
       c->flush = 1;
       asked |= 1 << i;
       lapic_ipi(c->apic_id, VEC_IPI);
+      kstat.cpu[me->id].ipi_tlb++;
     }
   }
+  if (!asked) return;
+  if (kernel_half) kstat.shoot_kernel++; else kstat.shoot_user++;
+  t0 = kstat_now();
   for (i = 0; i < ncpus; i++)
     if (asked & (1 << i))
       while (cpus[i].flush) __asm__ volatile ("pause");
+  kstat.shoot_cycles += kstat_now() - t0;
 }
 
 /* a thread became ready: one processor that idles, woken */
@@ -177,8 +192,17 @@ void arch_smp_kick(void)
   for (i = 0; i < ncpus; i++)
     if (&cpus[i] != me && cpus[i].thread == cpus[i].idle) {
       lapic_ipi(cpus[i].apic_id, VEC_IPI);
+      kstat.cpu[me->id].ipi_sent++;
       return;
     }
+}
+
+void arch_smp_kick_cpu(uint32_t i)
+{
+  if (i < ncpus && lapic) {
+    lapic_ipi(cpus[i].apic_id, VEC_IPI);
+    kstat.cpu[arch_cpu()->id].ipi_sent++;
+  }
 }
 
 /* a process ended: the processors running its threads leave them */
@@ -188,8 +212,10 @@ void arch_smp_kick_process(pid_t pid)
   uint32_t i;
   if (ncpus < 2 || !lapic) return;
   for (i = 0; i < ncpus; i++)
-    if (&cpus[i] != me && cpus[i].thread && cpus[i].thread->pid == pid)
+    if (&cpus[i] != me && cpus[i].thread && cpus[i].thread->pid == pid) {
       lapic_ipi(cpus[i].apic_id, VEC_IPI);
+      kstat.cpu[me->id].ipi_sent++;
+    }
 }
 
 /* the local APIC's counts in 10 ms (a time slice, as the PIT's
@@ -202,6 +228,7 @@ void smp_interrupt(uint64_t vector)
 {
   struct cpu * c = arch_cpu();
   lapic_eoi();
+  if (vector == VEC_IPI) kstat.cpu[c->id].ipi_recv++;
   if (vector == VEC_TIMER && processTable[c->process])
     processTable[c->process]->cpuTicks += 10;     /* PIT ticks: 1 ms */
   sched();

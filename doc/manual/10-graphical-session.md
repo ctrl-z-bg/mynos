@@ -55,6 +55,18 @@ the wheel over the loudspeaker changes it by 5. It is soundd's volume,
 for every program (`play`, a game); the bar follows a change made
 elsewhere within five seconds.
 
+**The network.** Left of the volume (or of the clock), an icon says
+whether MyNOS is on the Internet: light, it is; amber, there is a local
+network but the Internet does not answer; grey with a red cross, there
+is none (no network service, no address, no link, the Wi-Fi not
+connected). On a cable (or QEMU's card) it shows a small network; on a
+Raspberry Pi's Wi-Fi, four bars that follow the signal. A click opens a
+panel: the state in words, the card, the network (the Wi-Fi's name and
+its signal in dBm; QEMU's user network as such), the address, netmask,
+gateway, DNS server and MAC address. displayd asks netd (and wifid)
+every five seconds, and whether the Internet answers (a name resolved)
+every thirty, and at once when the panel opens.
+
 The pointer follows the mouse. In QEMU's window the mouse is not
 captured: it moves in and out of the window freely (QEMU's `vmmouse`).
 
@@ -354,6 +366,7 @@ installed, with buttons:
 | Install | downloads, checks and installs it (`pkg install NAME`) |
 | Upgrade | the same, when the index has a newer version |
 | Run | starts the installed program, in a window of its own (only for packages that open one) |
+| Optimize | compiles it to native code (`pkg optimize NAME`; where the disk has the compiler: a Raspberry Pi's card); then Bytecode goes back (`pkg optimize -u NAME`) |
 | Remove | uninstalls it (`pkg remove NAME`) |
 | Update index | reads the index again (`pkg update`) |
 
@@ -372,6 +385,10 @@ window, each with its description: a click starts it. Among the
 packages, `studio` is an IDE for OCaml inside MyNOS (MyNOS Studio: build
 and run, completion from the running services, an agent that edits
 through Studio's own protocol); its page is on the packages' repository.
+`bench` measures how fast this MyNOS is (the processor, system calls,
+IPC, threads, files, the network, the drawing) and gives a score, 1000
+being MyNOS under KVM on the PC it is developed on; `bench -t` does the
+same in a terminal, and the agent can run it (its tool `benchmark`).
 
 ## 10.15 Graphical programs outside the session
 

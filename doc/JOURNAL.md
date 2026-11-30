@@ -3747,3 +3747,160 @@ semaphore back to -1; the receiver tells from that who woke it.
 
 **Lesson.** A thread woken by two paths needs one of them to step back:
 the same as the futex's timed waiter (2026-11-16).
+
+## 2026-11-28 — Five bugs nettools found (127.0.0.1, a hidden line, a lost read, cat, OSC)
+
+nettools (ssh and sshd in MyNOS, on the retro line) met five things of
+the system's; each was worked around there and fixed here.
+
+**127.0.0.1 timed out** (mynos-4gy). A connection to the machine's own
+address worked, to 127.0.0.1 not. lwIP's loopback was on
+(`LWIP_NETIF_LOOPBACK`, packets to the card's own address queued back)
+but there was no loopback interface: `LWIP_HAVE_LOOPIF` creates it, and
+netd's loop emptied only the card's queue (`netif_poll(&netif)`); now
+`netif_poll_all()`.
+
+**A password showed** (mynos-tk0z). `console_mode ~canon:true
+~echo:false`, termios's ICANON without ECHO: consoled's line editor drew
+the line whatever echo said (only the raw mode checked it). The
+editor's drawing now goes through one function that does nothing
+without echo; such a line stays out of the history, and Up and Down do
+not recall lines into it. (The terminal window already did right.)
+
+**Keys lost after a program ended** (mynos-3j9). A program with a thread
+reading the console ends: the next two keys typed vanished. The issue
+guessed a reply to a dead channel; consoled's log said otherwise. Its
+main loop served one request at a time and waited for input inside a
+read: the program's own request that set the mode back, sent while its
+thread was reading, waited behind that read, so the program could not
+end until a key came — and that key went to its still living thread.
+Reads now wait in a queue served by a thread of their own, the main loop
+answering the other requests meanwhile; a read whose program has ended
+takes nothing (the input stays for the next one), and a reply that
+cannot be sent gives its bytes back. The terminal window kept a read's
+input even when its reply failed: now only when it is sent.
+
+**cat added a newline** (mynos-g60h). sh's `cat` without arguments read
+standard input line by line and put a newline after each: a last line
+without one, or binary data, got a byte more. It reads bytes now.
+
+**OSC sequences printed** (mynos-3i74). A modern shell's prompt (systemd
+257's OSC 3008 context marks, titles, the cwd, links) sends
+`ESC ] ... BEL` or `... ESC \`: the terminals knew ESC and CSI only and
+printed the rest. Both parsers (the screen's, kernel/video.c; the
+terminal window's, gui/terminal.ml) now skip control strings (OSC, and
+DCS, APC, PM, SOS the same way) up to BEL or ST, or CAN or SUB which
+cancel them.
+
+**Lesson.** A program that blocks on input inside a server's only loop
+makes every other request of its client wait: the fault nettools saw at
+the end of a program was the beginning of a wait. Logs before guesses.
+
+## 2026-11-28 — Packages that would not start on 1.0.1: a primitive in every program
+
+**Symptom.** The owner asked whether the v1.x branch (the 32-bit
+MyNOS of the book) copes with the packages now built from main. Checked
+rather than assumed: every package built from main since 2026-11-25
+names the C primitive `caml_mynos_machine` in its bytecode, which
+1.0.1's runtime lacks: `ocamlrun` refuses a program whose primitive it
+cannot find. Published and broken there: bench 1.1, manual 1.4, msx 2.2
+(the older ones, built before, are clean).
+
+**Cause.** `Mynos.machine` (84e1a4e, the processor's name for ask, the
+agent and the System window) was an `external` in `mynos.ml`. A
+module's externals are fields of its block: any program that links the
+module carries all of them, whether it calls them or not. Declaring it
+`external` in the `.mli` too changes nothing (tried, with a toy module).
+
+**Fix.** The primitive in a module of its own, `Machine` (`name`),
+linked only by the system's programs that use it (sh, the System
+window, the agent and its window); `Agent` takes the name as
+`?machine`, else says 32 or 64 bits (studio links Agent). And the
+guard: `tools/pkg-build.sh` links the packages against 1.0.1's
+primitive list (`tools/primitives-1.0.txt`) instead of the tree's, so a
+package that needs a newer primitive is not built. Rebuilt: 27 packages,
+none names it.
+
+**Lesson.** In bytecode, a library module's every external is a
+dependency of every program that links the module: a new primitive in a
+shared module is a new requirement for all of them, on every system they
+must run on.
+
+## 2026-11-28 — GNU ld out of descriptors, and its error lost with them
+
+**Symptom.** `pkg optimize camlboy` on the owner's Pi 400 (79 objects):
+"Error during linking (exit code 1)" from ocamlopt, and nothing from ld
+in the Packages window. Over ssh, ld's own line was there: "cannot find
+/disk/ocaml/c/crtn.o: No file descriptors available".
+
+**Cause.** GNU ld (BFD) keeps an eighth of the allowed descriptors open,
+from sysconf(_SC_OPEN_MAX), that is getrlimit(RLIMIT_NOFILE); MyNOS's
+kernel has no such call, musl's getrlimit got ENOSYS and the limit came
+out undefined, so ld kept every input open, past libmynos's 64. In the
+Packages window the error went too: a redirected stderr is a file opened
+at its first use, and there was no descriptor left to open it.
+
+**Fix.** libmynos answers getrlimit (RLIMIT_NOFILE: its own limit;
+others: none), its descriptors go from 64 to 256 (the sockets' move up
+to 276), and the last 3 are kept for the files standing for fds 0-2, so
+a program that used up the others can still write its error. camlboy
+then compiled native on the Pi (86 s). `tests/stdio` checks getrlimit and
+100 files open at once.
+
+**Lesson.** A call the system lacks is not "no limit": the program
+reads whatever comes back. And an error path needs its resources kept
+aside from the ones it reports running out of.
+
+
+---
+
+## 2026-11-29 — access(): ENOSYS, and every file unreadable
+
+**Symptom.** None seen yet: found while weighing ScummVM for MyNOS
+(mynos-n34g). ScummVM's POSIX file nodes answer isReadable and
+isWritable with access(path, R_OK) and access(path, W_OK), and refuse to
+open what is not readable; its launcher would have found no game.
+
+**Cause.** libmynos replaces the C library's file functions (open, stat,
+opendir, mkdir...) but not access, so musl's made the Linux call: the
+kernel has neither access (33 on the i386, 21 on x86-64) nor faccessat
+(48 on AArch64), and every access failed with ENOSYS.
+
+**Fix.** access in libmynos, on stat: MyNOS has no users and no
+permissions, so a file that exists can be read and run (there is no
+execute bit: spawn decides); it can be written unless its service is read
+only. stat already says which (the RAM disk's 0444 and 0555, the others'
+0644 and 0755): W_OK there fails with EROFS, as Linux on a read-only
+mount. `tests/stdio` checks a missing file, /tmp, /disk and the RAM
+disk.
+
+**Lesson.** The same as getrlimit's, the day before: a C program asks
+the system more than it uses, and the questions nobody answers come back
+as ENOSYS, which the program reads as a "no". Every call a port needs is
+worth a look down the list of what libmynos replaces.
+
+---
+
+## 2026-11-29 — mkdir /disk: EBUSY, and ScummVM's settings kept nowhere
+
+**Symptom.** ScummVM ran on MyNOS (mynos-n34g.3) but said "Default
+configuration file missing, creating a new one" at every start, and its
+`scummvm.ini` was nowhere on the disk.
+
+**Diagnosis.** It finds its folder with Posix::assureDirectoryExists,
+which makes `$HOME/.config/scummvm` one folder at a time: mkdir("/disk"),
+mkdir("/disk/.config"), ..., going on when a mkdir fails with EEXIST.
+The first one failed with EBUSY: libmynos sends a path to the service
+that holds it, and /disk is fatfs's root, which has no name to make, so
+libmynos answered EBUSY (and EROFS for anything on the RAM disk). ScummVM
+gave up and used `scummvm.ini` in the current directory, /, which is
+read only.
+
+**Fix.** mkdir asks stat first: what exists is EEXIST, before any other
+error, as Linux does (a mount point, or a name on a read-only
+filesystem, are EEXIST there too). `tests/stdio` checks /disk, /tmp and
+/, a file of the RAM disk, a new name on it (EROFS), a folder made on
+/disk twice.
+
+**Lesson.** The order of errors is part of the interface: "it exists"
+comes before "you may not". `mkdir -p` everywhere relies on it.

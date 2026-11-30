@@ -31,8 +31,9 @@
 
 /*
  * memrofs: read-only filesystem on the RAM disk that GRUB loads as a module
- * (".RAMDISK" image, see tool/createDisk.c). The kernel maps the image at
- * MYNOS_RAMDISK (mynos.h) in every process. Protocol: mynos-lib/include/mynos_fs.h.
+ * (".RAMDISK" image, see tool/createDisk.c), which the kernel maps here,
+ * read-only, when asked (mynos_ramdisk: a driver's call; no other process
+ * has it). Protocol: mynos-lib/include/mynos_fs.h.
  */
 
 char * MAGIC = ".RAMDISK";
@@ -289,7 +290,9 @@ static void self_test(void)
 int main() {
   int port;
 
-  ramdisk = MYNOS_RAMDISK;
+  /* the RAM disk, mapped here when asked (no other process has it) */
+  ramdisk = mynos_ramdisk(NULL);
+  if (ramdisk == NULL) { mynos_log("memrofs: no RAM disk\n"); exit(-1); }
   filesystem = (fileentry_t *)(ramdisk + strlen(MAGIC));
 
   port = mynos_registryRegister(MEMROFS_SERVICE);

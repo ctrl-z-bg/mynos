@@ -1,0 +1,28 @@
+# vdp.zt: the MSX's VDP from Zeta (LIBRARY L24a): a byte written into the
+# name table and read back, a ROM table copied and blitted there, a fill,
+# a register, the display hidden and shown again.
+# frames: 300
+# expect screen: VDP
+# expect screen: ABCD
+# expect screen: XYXY
+# expect screen: **********
+# expect log: read 65 names 6144
+
+game "Vdp" for msx1, msx2
+
+const WORD: rom u8[] = [65, 66, 67, 68]
+const BOX: rom u8[] = [88, 89, 88, 89, 88, 89, 88, 89]
+
+main:
+    screen tiles
+    text 10, 2, "VDP"
+    vdp.write(vdp.NAMES + 32 * 4 + 2, 65)
+    log "read {} names {}", vdp.read(vdp.NAMES + 32 * 4 + 2), vdp.NAMES
+    vdp.copy(WORD, vdp.NAMES + 32 * 6 + 2)
+    vdp.blit(BOX, vdp.NAMES + 32 * 8 + 2, 4, 2)
+    vdp.fill(vdp.NAMES + 32 * 12, 42, 10)
+    vdp.hide()
+    vdp.show()
+    vdp.reg(7, 0x14)
+    loop:
+        wait frame

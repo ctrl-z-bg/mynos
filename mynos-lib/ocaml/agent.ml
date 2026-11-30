@@ -341,10 +341,15 @@ let execute ~emit ~confirm ?package_tools ?extra service_tools name input =
 
 (* ---- the model's context ---- *)
 
-let system_prompt services =
+let system_prompt ?machine services =
+  (* the processor, if the program says (Machine.name: not linked here,
+     so that a package with Agent still starts on MyNOS 1.0.1) *)
+  let machine = match machine with
+    | Some m -> m
+    | None -> if Sys.word_size = 32 then "a 32-bit PC (i386)" else "a 64-bit machine" in
   String.concat "\n" [
     "You are an agent inside MyNOS, a small microkernel operating system \
-     written in C and OCaml, running on " ^ Mynos.machine () ^ ". You carry out the user's \
+     written in C and OCaml, running on " ^ machine ^ ". You carry out the user's \
      task with your tools, step by step: look before you change things, \
      check what your commands did. When the task is done (or cannot be \
      done), answer with a short final report and no tool call. Answer in \
@@ -410,7 +415,7 @@ type t = {
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
     ?(trace_file = "/tmp/agent.trc") ?(yes_to_all = false) ?(warn = prerr_endline)
-    ?system ?(record = true) ?(extra = []) () =
+    ?system ?(record = true) ?(extra = []) ?machine () =
   let llm = try Llm.connect () with Mynos.Error _ ->
     failwith "no language model service (llmd)" in
   let service_tools = List.concat_map (fun s ->
@@ -422,7 +427,7 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
   { llm; profile; services; service_tools; package_tools; extra; record;
     tools = List.map (fun t -> t.tool) extra @ own_tools @ List.map (fun t -> t.ptool) package_tools
             @ List.map (fun t -> t.Tools.tool) service_tools;
-    system = (match system with Some s -> s | None -> system_prompt services)
+    system = (match system with Some s -> s | None -> system_prompt ?machine services)
              ^ (if package_tools = [] then "" else
                   "\nThe installed packages add these tools: "
                   ^ String.concat ", " (List.map (fun t -> t.ptool.Llm.name) package_tools) ^ "."); max_turns; trace_file; yes_to_all;

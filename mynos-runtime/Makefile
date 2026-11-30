@@ -11,7 +11,7 @@
 # Outputs: ocamlrun, and primitives (the full primitive list, which ocamlc
 # needs with -use-prims to link programs that use Mynos). Where there is
 # a cross ocamlopt (MYNOS_OCAMLOPT, the dev-aarch64 container), also
-# libmynosrt.a: the Mynos and Gfx stubs for native programs, which link
+# libmynosrt.a: the Mynos, Gfx and Num stubs for native programs, which link
 # OCaml's own native runtime and unix, threads and str libraries
 # (tools/ocamlopt-mynos.sh; doc/decisions/ocaml-native.md).
 include ../mynos.mk
@@ -24,12 +24,6 @@ STUBS = mynos_stubs.c gfx_stubs.c
 
 all: ocamlrun $(if $(MYNOS_OCAMLOPT),libmynosrt.a)
 
-# the archive's tool: the target's (an AArch64 archive's index needs it)
-MYNOS_AR ?= $(if $(filter aarch64,$(MYNOS_ARCH)),aarch64-linux-gnu-ar,ar)
-
-libmynosrt.a: mynos_stubs.o gfx_stubs.o
-	rm -f $@
-	$(MYNOS_AR) rcs $@ mynos_stubs.o gfx_stubs.o
 
 # OCaml's unix and threads libraries (as otherlibs/unix/Makefile lists them)
 OTHERLIBS = $(OCAML_RUNTIME_LIB)/otherlibs
@@ -58,6 +52,13 @@ STR_OBJ = str/strstubs.o
 NUM_SRC = ../third_party/num/nat_stubs.c ../third_party/num/bng.c
 NUM_OBJ = num/nat_stubs.o num/bng.o
 LIB_OBJ = $(UNIX_OBJ) $(THREADS_OBJ) $(STR_OBJ) $(NUM_OBJ)
+
+# the archive's tool: the target's (an AArch64 archive's index needs it)
+MYNOS_AR ?= $(if $(filter aarch64,$(MYNOS_ARCH)),aarch64-linux-gnu-ar,ar)
+
+libmynosrt.a: mynos_stubs.o gfx_stubs.o $(NUM_OBJ)
+	rm -f $@
+	$(MYNOS_AR) rcs $@ mynos_stubs.o gfx_stubs.o $(NUM_OBJ)
 
 unix/%.o: $(OTHERLIBS)/unix/%.c
 	@mkdir -p unix

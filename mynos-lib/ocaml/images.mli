@@ -1,11 +1,11 @@
 (** Pictures, over typed IPC with the service [image] (imaged,
     services/image, in C with stb_image and NanoSVG): JPEG, PNG, GIF (the
     first frame), BMP and SVG decoded, at their own size or scaled. Protocol
-    ["image/1"]. The pixels come as {!Gfx.draw_image} draws them.
+    ["image/1"]. The pixels come as {!Picture.draw} draws them.
 
     {[
       let p = Images.decode (In_channel.with_open_bin "/disk/a.png" In_channel.input_all) in
-      Gfx.draw_image g 10 10 p.Images.image
+      Picture.draw g 10 10 p.Images.image
     ]} *)
 
 type _ request =

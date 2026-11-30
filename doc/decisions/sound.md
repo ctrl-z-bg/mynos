@@ -74,7 +74,37 @@ that the installed QEMU has (PipeWire, PulseAudio, ALSA, Core Audio), and
 run silent if none. On the web, the page wakes the browser's audio at the
 first click or key (browsers keep it suspended until then).
 
+### 6. A Raspberry Pi 4 or 400: HDMI (btq.12, 2026-11-28)
+
+The Pi 400 has no analogue output: its sound is HDMI's. `soundd` keeps
+its mixer and protocol, and on a Pi 4 sends the mix to the HDMI
+transmitter that the firmware has set up for the picture
+(`services/sound/hdmi.c`, written from the registers' descriptions in
+Linux's vc4 driver and Circle's HDMI sound device):
+
+- The MAI FIFO takes IEC 958 subframes (24-bit sample, channel status,
+  parity, a block's start); a DMA channel (7, a "lite" one the
+  firmware's device tree leaves to the ARM) fills it, paced by the MAI's
+  DREQ, from two buffers whose control blocks point at each other. No
+  interrupt: a thread looks every 10 ms which buffer the DMA plays and
+  fills the other (43.5 ms each, ten IEC 958 blocks).
+- 44100 Hz out (HDMI's sinks take 32, 44.1 or 48 kHz): the mixer stays
+  at 22050, each frame doubled with a midpoint before it.
+- The sink rebuilds the audio clock from the TMDS clock: N (6272) and
+  CTS = pixel clock × N / (128 × 44100). The firmware chose the mode and
+  does not say its pixel clock: it is the frame's size (the HDMI block's
+  timing registers) times its rate, measured with the HD block's frame
+  counter against the ARM's counter and rounded to a usual rate (60,
+  59.94...) when within 0.05 %.
+- Only with a screen: the firmware must have its EDID (QEMU's raspi4b
+  answers that tag without one, and an access to its HDMI's registers
+  never ends), and the HDMI must be in HDMI mode, not DVI (its packet
+  RAM on). Otherwise `soundd` says so and ends; elsewhere (not a Pi 4)
+  `mapPhysical` refuses the addresses and it tries its Sound Blaster.
+
 ## Not now
 
 The Game Boy's sound in camlboy (CAMLBOY does not emulate it); a shared
-buffer instead of copied samples; recording (the SB16 can).
+buffer instead of copied samples; recording (the SB16 can). A Pi 3's HDMI
+(other addresses, its clocks read from the PLL) and the Pi 4's analogue
+jack (PWM); 48 kHz.

@@ -12,7 +12,8 @@
 /*
  * soundd: the sound server (mynos-7jn), in C, a driver (the io
  * privilege: "driver soundd" in init.rc). It drives a Sound Blaster 16
- * at 0x220 (QEMU's -device sb16, v86's) and mixes what programs play.
+ * at 0x220 (QEMU's -device sb16, v86's), or on a Raspberry Pi 4 or 400
+ * the HDMI's sound (hdmi.c, btq.12), and mixes what programs play.
  *
  * The card reads its samples from the kernel's DMA area (mynos_dmaArea:
  * 64 KB of RAM below 16 MB, chosen at boot), by 16-bit auto-init DMA on
@@ -30,7 +31,13 @@
  * volume. A stream belongs to the process that opened it, and goes
  * when that process ends.
  *
- * Threads: requests (the main one), the card's interrupts; one lock.
+ * Over HDMI the mix is the same, at 22050 Hz (hdmi.c doubles it), in
+ * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
+ * a thread that looks every 10 ms which one it plays; after two silent
+ * buffers it stops refilling them (the DMA goes on, playing silence).
+ *
+ * Threads: requests (the main one), the card's interrupts (HDMI: the
+ * DMA's watcher); one lock.
  */
 
 #include <stdio.h>
@@ -39,6 +46,7 @@
 #include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
+#include "hdmi.h"
 
 #define SERVICE  "sound"
 #define PROTOCOL "sound/1"
@@ -141,6 +149,7 @@ static short * area;                 /* the DMA area, mapped */
 static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
 static unsigned long blocks = 0;
+static int hdmi;                     /* the output is HDMI's (hdmi.c) */
 
 static void send_reply(int ch, wire_writer * w)
 {
@@ -214,13 +223,12 @@ static void drop(struct stream * s)
   s->used = 0;
 }
 
-/* the next BLOCK bytes of the mix, into the half [h]; whether there was
-   anything to play */
-static int mix(int h)
+/* the next frames of the mix (stereo, 16-bit), into out; whether there
+   was anything to play */
+static int mix_into(short * out, int frames)
 {
-  short * out = area + h * (BLOCK / 2);
   int f, i, any = 0;
-  for (f = 0; f < FRAMES; f++) {
+  for (f = 0; f < frames; f++) {
     int l = 0, r = 0;
     for (i = 0; i < MAXSTREAM; i++) {
       struct stream * s = &streams[i];
@@ -260,11 +268,18 @@ static int mix(int h)
   return any;
 }
 
+/* the next BLOCK bytes of the mix, into the card's half [h] */
+static int mix(int h)
+{
+  return mix_into(area + h * (BLOCK / 2), FRAMES);
+}
+
 /* something to play: the card starts, or resumes */
 static void play(void)
 {
   if (playing) return;
   idle = 0;
+  if (hdmi) { playing = 1; return; }            /* its watcher mixes again */
   if (!started) {
     half = 0;
     mix(0);
@@ -309,6 +324,30 @@ static void * irq_thread(void * arg)
   return NULL;
 }
 
+/* HDMI: the buffer the DMA has just left, filled again (the DMA has
+   moved on when its current buffer changes) */
+static void * hdmi_thread(void * arg)
+{
+  static short pcm[HDMI_FRAMES * 2];
+  int cur = 0;
+  (void)arg;
+  for (;;) {
+    int h;
+    mynos_sleep(10000);
+    h = hdmi_current();
+    if (h < 0 || h == cur) continue;
+    pthread_mutex_lock(&lock);
+    if (playing) {
+      if (mix_into(pcm, HDMI_FRAMES)) idle = 0;
+      else if (++idle >= 2) playing = 0;        /* both buffers silent */
+      hdmi_put(cur, pcm);
+    }
+    pthread_mutex_unlock(&lock);
+    cur = h;
+  }
+  return NULL;
+}
+
 /* ---- requests ---- */
 
 static const wire_request_doc requests[] = {
@@ -330,8 +369,8 @@ static void describe(int ch)
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
-    "Sound (soundd, in C): streams of samples mixed and played by a Sound Blaster 16, "
-    "tones, the volume.",
+    "Sound (soundd, in C): streams of samples mixed and played by a Sound Blaster 16 "
+    "(or HDMI, on a Raspberry Pi 4), tones, the volume.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -458,7 +497,20 @@ int main(void)
 {
   int major, minor, sem, port;
   pthread_t t;
+  char what[160];
 
+  switch (hdmi_open(what, sizeof what)) {
+  case 1:
+    hdmi = 1;
+    pthread_create(&t, NULL, hdmi_thread, NULL);
+    goto serve;
+  case -1:
+    mynos_log("soundd: no screen on HDMI that takes sound: no sound\n");
+    return 0;
+  case -2:
+    mynos_log("soundd: no DMA memory for HDMI's sound: no sound\n");
+    return 0;
+  }
   if (dsp_reset() < 0) {
     mynos_log("soundd: no Sound Blaster at 0x220: no sound\n");
     return 0;
@@ -484,14 +536,15 @@ int main(void)
   mynos_enableIrq(SB_IRQ);
   dsp_write(0xD1);                                /* the speaker on */
   pthread_create(&t, NULL, irq_thread, (void *)(long)sem);
+  snprintf(what, sizeof what, "Sound Blaster 16 (DSP %d.%02d)", major, minor);
 
+serve:
   port = mynos_registryRegister(SERVICE);
   if (port < 0) {
     mynos_log("soundd: cannot register (%d)\n", port);
     return 1;
   }
-  mynos_log("soundd: Sound Blaster 16 (DSP %d.%02d), %d Hz stereo, service %s\n",
-            major, minor, RATE, SERVICE);
+  mynos_log("soundd: %s, %d Hz stereo, service %s\n", what, RATE, SERVICE);
 
   for (;;) {
     mynos_msg_t * m;

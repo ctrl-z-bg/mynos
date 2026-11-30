@@ -37,12 +37,13 @@ works because the first gigabyte is the same in every process.
   0xFFAF9000 ├─────────────────────────────────┤   page built, the rest on use
              │                                 │
              │ free: mmap, IPC messages,       │ the process's free list
-             │ other threads' kernel stacks    │ (lmemtrack)
+             │ other threads' kernel stacks    │ (lmemtrack); in memrofsd
+             │                                 │ alone, the RAM disk at
+             │                                 │ 0xB0000000 (up to 64 MB)
              │                                 │
              ├─────────────────────────────────┤
-             │ the RAM disk, read-only         │ up to 64 MB, page tables
-  0x40400000 ├─────────────────────────────────┤   shared by every process
-             │ the program (text, data, bss)   │ at most 4 MB
+             │ the program (text, data, bss)   │ as large as it is: a page
+             │                                 │   table for each 4 MB
   0x40000000 ╞═════════════════════════════════╡ ── user space above
              │ PDE 255: empty, never used      │
   0x3FC00000 ├─────────────────────────────────┤
@@ -58,10 +59,9 @@ works because the first gigabyte is the same in every process.
 ```
 
 **The 64-bit kernels** (x86-64, AArch64) keep the program at
-`0x40000000` but give it up to 256 MB, and map the RAM disk far above
-it, at `0x4000000000` (256 GB; `MYNOS_RAMDISK` in `mynos.h`): a native
-OCaml program carries its runtime, and the compiler itself, `ocamlopt`,
-is 11 MB. Their user space ends at 512 GB, the stack at its top.
+`0x40000000`, as large as it is below 256 GB (until 30 November 2026 at
+most 256 MB, a bare check), and map the RAM disk at `0x4000000000`
+(256 GB), in memrofsd alone. Their user space ends at 512 GB, the stack at its top.
 
 **The kernel's gigabyte.** Page directory entries 0–255 (`KLAST_PAGE_DIR_ENTRY_USED`
 is 255 in `start.asm`) are copied into every new page directory. At boot
@@ -79,25 +79,33 @@ in all of them, since they share the tables themselves. The pages of the
 kernel are supervisor pages (no `U` bit), so ring 3 cannot touch them.
 
 **The program** must be an ELF image whose loadable segments start at
-`0x40000000` (`USERMINPAGE`, page `0x40000`) and end within 4 MB of it:
-`spawnProcess` refuses anything else before allocating a byte. The
-segments are copied into fresh frames, the bss zeroed, and all of it
-mapped user, present and writable, under one page table.
+`0x40000000` (`USERMINPAGE`, page `0x40000`) and end below the stacks'
+page tables: `spawnProcess` refuses anything else before allocating a
+byte. It is built a page table at a time (4 MB): the pages up to the
+file's last byte taken in one piece of the kernel's space, the
+segments' file bytes copied in, the rest of them zero, mapped user,
+present and writable, then the kernel's mappings dropped; the pages
+after the file's last byte (the bss) only marked `PF_LOGICAL_PRESENT`,
+as the stack's: a frame at their first touch. The 64-bit kernels do the
+same. Until 30 November 2026 the program had to fit
+one page table, 4 MB, and the RAM disk followed it at `0x40400000`
+(doc/decisions/program-memory.md, steps 1 and 2).
 
 **The RAM disk** (the GRUB module that starts with `.RAMDISK`) is mapped
-read-only at `0x40400000` in every process, by page tables built once, by
-`buildRamdiskPTs` at the first spawn, and then pointed to by every new
-page directory: at most 16 of them (`RAMDISK_MAXPTS`), so 64 MB. Its range
-is also marked as taken in the process's free list; when it was not
-(JOURNAL, 2026-11-16), `mmap` handed out addresses that overlapped it,
-and OCaml 5 failed to reserve its minor heaps.
+read-only in memrofsd alone, the process that serves its files, when it
+asks (`mynos_ramdisk`, native call 40, drivers only): at `0xB0000000`, by
+page tables built once (`buildRamdiskPTs`), at most 16 of them
+(`RAMDISK_MAXPTS`), so 64 MB, its range marked as taken in memrofsd's
+free list (when it was not, JOURNAL 2026-11-16, `mmap` handed out
+addresses that overlapped it). Until 30 November 2026 it was mapped at
+`0x40400000` in every process, right after the program, which is why a
+program could not grow past 4 MB (doc/decisions/program-memory.md).
 
-> **THE MyNOS FACTOR — Every process can read the RAM disk.**
+> **THE MyNOS FACTOR — The RAM disk is mapped, never copied.**
 > The system's files (`init`, `init.rc`, the programs, the OCaml
-> interfaces) are in the address space of every process, at the same
-> address, at the cost of a few page directory entries. memrofs, the
-> process that serves them as files, reads them where they already are;
-> the kernel never copies them.
+> interfaces) stay where the boot loader put them. memrofs, the process
+> that serves them as files, has them in its address space and reads them
+> there; the kernel never copies them, and no other process maps them.
 
 **The top of the space** holds the user stack (its top page, built at
 spawn, holds `argc`, `argv`, `envp` and the auxiliary vector as Linux lays
@@ -237,10 +245,23 @@ interrupt gate) decides by the entry of the faulting address:
       ├─ fault at copy_user's instruction ─► the copy returns -1 (B.10)
       ├─ kernel, on a user address ───────► the process ends
       └─ kernel, on a kernel address ─────► kernel panic
-  no free physical page ──────────────────► kernel panic ("full memory!")
+  no free physical page, a user address ──► the process ends (SIGKILL,
+                                             "out of memory")
+  no free physical page, a kernel one ────► kernel panic ("full memory!")
   PF_LOGICAL_PRESENT ─────────────────────► allocate on use
   PF_COW ─────────────────────────────────► copy on write
 ```
+
+**Out of memory.** When no frame is left, the process whose page is
+missing ends, killed as by `kill -9`, and the system goes on; its frames
+come back when it is reaped. Until 30 November 2026 it was a kernel
+panic, and on the 64-bit kernels `spawn`, `fork` and the fault paths
+could hand out physical page 0 instead (doc/decisions/program-memory.md,
+step 4). The victim is whoever asks: a shell that faults at that moment
+ends too (init starts it again); choosing the largest process, as Linux
+does, is mynos-dbrv.5. `spawn` and `fork` fail (`MYNOS_ERR_INVALID`,
+`-ENOMEM`) and give back what they took; the i386's `spawn` checks the
+free frames before it takes any.
 
 **Allocation on use.** `mmap` and most of the user stack only mark their
 entries `PF_LOGICAL_PRESENT`. The first access takes a frame, maps it with

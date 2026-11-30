@@ -11,7 +11,8 @@
    echo, cat, ls, cp, mv, rm, mkdir, rmdir, touch, export, unset, env,
    which, source (.), free, clear, help, exit; ask REQUEST (a language
    model proposes a command, run once confirmed). Other commands are searched
-   in PATH (also as NAME.byte): bytecode runs on ocamlrun; a file whose
+   in PATH (also as NAME.opt, a program compiled native by pkg optimize,
+   then NAME.byte): bytecode runs on ocamlrun; a file whose
    first line is "#!PROGRAM ARGS" runs as PROGRAM ARGS FILE, its arguments
    after. "ocaml" is the OCaml toplevel.
 
@@ -297,10 +298,11 @@ let is_command f =
 (* the file of a command, or None *)
 let which name =
   let cands =
-    if String.contains name '/' then [ name; name ^ ".byte" ]
+    if String.contains name '/' then [ name; name ^ ".opt"; name ^ ".byte" ]
     else List.concat_map (fun d ->
         let d = if d = "/" then "" else d in
-        [ d ^ "/" ^ name; d ^ "/" ^ name ^ ".byte" ]) (path_dirs ()) in
+        [ d ^ "/" ^ name; d ^ "/" ^ name ^ ".opt"; d ^ "/" ^ name ^ ".byte" ])
+        (path_dirs ()) in
   List.find_opt (if String.contains name '/' then is_file else is_command) cands
 
 (* the shell's own redirections, given to its programs unless a command
@@ -387,23 +389,24 @@ let builtins = [ "cd"; "pwd"; "echo"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "free"; "ps"; "kill"; "clear"; "help"; "exit"; "true"; "false"; "ocaml";
                  "ifconfig"; "ping"; "host"; "ask"; "keymap"; "version"; "nproc" ]
 
-(* every command: built-ins, and the programs of PATH (NAME.byte as NAME,
-   and files without an extension) *)
+(* every command: built-ins, and the programs of PATH (NAME.byte and
+   NAME.opt as NAME, and files without an extension) *)
 let commands () =
   let progs = List.concat_map (fun d ->
       match Sys.readdir d with
       | names -> Array.to_list names |> List.filter_map (fun f ->
           if Filename.check_suffix f ".byte" then Some (Filename.chop_suffix f ".byte")
+          else if Filename.check_suffix f ".opt" then Some (Filename.chop_suffix f ".opt")
           else if not (String.contains f '.') && is_command (Filename.concat d f) then Some f
           else None)
       | exception Sys_error _ -> []) (path_dirs ()) in
   List.sort_uniq compare (builtins @ progs)
 
+(* standard input as it is, to its end: bytes, not lines (a last line
+   without its newline, binary data, stay so) *)
 let read_all_stdin () =
-  let b = Buffer.create 256 in
-  (try while true do Buffer.add_string b (input_line stdin); Buffer.add_char b '\n' done
-   with End_of_file -> ());
-  Buffer.contents b
+  set_binary_mode_in stdin true;
+  In_channel.input_all stdin
 
 let human n = if n < 10_000 then string_of_int n else Printf.sprintf "%dK" (n / 1024)
 
@@ -503,7 +506,7 @@ let ask_context () =
     | exception Sys_error _ -> "" in
   String.concat "\n" [
     "You are the assistant of the command shell (sh) of MyNOS, a small \
-     microkernel operating system written in C and OCaml, running on " ^ Mynos.machine () ^ ". \
+     microkernel operating system written in C and OCaml, running on " ^ Machine.name () ^ ". \
      The user writes a request in natural language; you answer by calling \
      propose_command with ONE command line for this shell that does it. The \
      user will see the command and run it only if they agree. Do not run \

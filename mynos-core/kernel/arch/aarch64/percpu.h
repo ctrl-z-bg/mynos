@@ -37,6 +37,8 @@ static inline void arch_boot_unlock(void) { kernel_exit(); }
 void arch_smp_kick(void);
 /* a process ended: the processors running its threads leave them */
 void arch_smp_kick_process(pid_t pid);
+/* processor i to schedule again (an IPI) */
+void arch_smp_kick_cpu(uint32_t i);
 /* this processor's thread is of a process ended meanwhile: it leaves it */
 void smp_leave_if_dead(void);
 

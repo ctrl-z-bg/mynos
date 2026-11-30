@@ -697,6 +697,17 @@ static void do_config(int ch) {
   send_reply(ch, &w);
 }
 
+/* interface (15): the card, its link (the top bar's network icon) */
+static void do_interface(int ch) {
+  static const char * names[] = { "ne2k", "virtio", "genet", "wifi" };
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_cstring(&w, names[card]);
+  wire_put_int(&w, netif_is_link_up(&netif) ? 1 : 0);
+  send_reply(ch, &w);
+}
+
 static void do_connect(int ch, const char * host, long long port) {
   ip_addr_t addr;
   struct sock * s;
@@ -1219,6 +1230,8 @@ static const wire_request_doc requests[] = {
     "data or a connection to take, 2 a send would not wait), or after "
     "timeout_ms (0: at once, negative: no limit): each one's flags, those "
     "and 4 the peer closed, 8 failed, 16 not a socket of ours." },
+  { 1, "interface", "U", "(card:S,link:I)",
+    "The card netd drives (ne2k, virtio, genet or wifi) and whether its link is up (1)." },
 };
 
 static void describe(int ch) {
@@ -1281,6 +1294,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 13: x = wire_get_int(&r); y = wire_get_int(&r); END();
     do_recv_from(ch, x, y); break;
   case 14: do_poll(ch, &r); break;
+  case 15: END(); do_interface(ch); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END
@@ -1447,7 +1461,7 @@ int main(void) {
     pthread_mutex_unlock(&lock);
 
     poll_card();
-    netif_poll(&netif);                   /* to our own address */
+    netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
     check_address();
     ping_timeouts();
@@ -1457,7 +1471,7 @@ int main(void) {
       struct request * next = r->next;
       handle(r->ch, r->caller, r->msg, r->len);
       poll_card();
-      netif_poll(&netif);
+      netif_poll_all();
       free(r->msg);
       free(r);
       r = next;

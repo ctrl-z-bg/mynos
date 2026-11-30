@@ -70,6 +70,9 @@ type _ request =
           negative: no limit): each socket's flags, its events that are
           ready and 4 the peer closed, 8 the connection failed, 16 not a
           socket of ours. *)
+  | Interface : (string * int) request
+      (** the card netd drives (["ne2k"], ["virtio"], ["genet"],
+          ["wifi"]) and whether its link is up (1) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

@@ -438,12 +438,13 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
 
 /* ---- windows, events ---- */
 
-enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE };
+enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN };
 
 struct event {
   int kind;
   char text[32];                       /* EV_KEY, EV_KEY_UP */
-  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size; x: EV_FOCUS's bool */
+  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size; x: EV_FOCUS's bool,
+                                          EV_SCAN's scan code */
 };
 
 struct window {
@@ -464,6 +465,7 @@ struct window {
   int resizable, min_w, min_h;         /* a grip, a double click on the title */
   int maximized, rx, ry, rw, rh;       /* maximized: where and how big it was */
   long title_click;                    /* the last click on its title (ms) */
+  int raw_keys;                        /* scan codes too (raw_keys: EV_SCAN) */
   int pointer;                         /* the pointer's shape over its content (pointer_shapes) */
 };
 
@@ -577,7 +579,31 @@ static const char * pointer_shapes[][18] = {
 #define VP_T1 (TOP + VP_H - 28)          /* to 0 at the bottom */
 static int volume_level = -1;            /* -1: no sound service */
 static int volume_open = 0, volume_drag = 0;
-#define TABS_END (volume_level >= 0 ? VOL_X - 8 : W - 8 * 8 - 24)
+/* the network (mynos-7l5y), left of the volume (or of the clock): an
+   icon that says whether MyNOS is on the Internet, on a local network
+   only, or on none; a click, a panel with the details. A thread of its
+   own asks netd and wifid every 5 s, and whether the Internet answers
+   (a name resolved) every 30 s: the bar never waits for the network */
+struct netinfo {
+  int service;                           /* netd answers */
+  char card[12];                         /* ne2k, virtio, genet, wifi */
+  int link;
+  char mac[20], addr[16], mask[16], gw[16], dns[48];
+  int wifi_up, rssi;                     /* rssi: dBm, 0 unknown */
+  char ssid[33];
+  int internet;                          /* 1 answers, 0 not, -1 not asked yet */
+};
+static struct netinfo net;               /* under lock */
+static int net_open = 0, net_refresh = 0;
+#define NET_W 28
+#define NET_X ((volume_level >= 0 ? VOL_X : W - 8 * 8 - 24) - NET_W)
+#define NP_W 312
+#define NP_H 220                         /* at most (8 rows): the area redrawn */
+#define NP_HEIGHT (72 + 18 * net_rows())  /* its own: net_rows() */
+#define NP_X (NET_X + NET_W - NP_W > 0 ? NET_X + NET_W - NP_W : 0)
+#define TABS_END (NET_X - 8)
+static void compose(int x0, int y0, int x1, int y1);
+#define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
 static int tabs(int * slots)
 {
   int n = 0, i, j;
@@ -599,6 +625,109 @@ static void tab_rect(int k, int n, int * x0, int * x1)
 }
 
 #define BAR_CHANGED() compose(0, 0, W, TOP)
+
+/* the network's state: 2 the Internet answers, 1 a local network only, 0
+   none (no netd, no address, the link or the Wi-Fi down) */
+static int net_state(void)
+{
+  if (!net.service || !net.addr[0] || !strcmp(net.addr, "0.0.0.0") || !net.link) return 0;
+  if (!strcmp(net.card, "wifi") && !net.wifi_up) return 0;
+  return net.internet == 1 ? 2 : 1;
+}
+
+/* Wi-Fi's bars, from the signal: 4 to 1 (unknown: 4) */
+static int net_bars(void)
+{
+  int r = net.rssi;
+  return !r || r >= -55 ? 4 : r >= -65 ? 3 : r >= -75 ? 2 : 1;
+}
+
+/* the icon: Wi-Fi's bars, or a cable's three nodes; light on the
+   Internet, amber on a local network only, grey with a cross on none */
+static void draw_net_icon(void)
+{
+  int st = net_state(), x = NET_X + 6, i;
+  unsigned int c = net_open ? 0xFFFFFF : st == 2 ? C_BAR_TEXT : st == 1 ? 0xE8B04A : 0x6A7580;
+  if (net_open) fill(NET_X, 3, NET_X + NET_W, TOP - 4, C_TITLE_ON);
+  if (!strcmp(net.card, "wifi")) {
+    int lit = st ? net_bars() : 0;
+    for (i = 0; i < 4; i++)
+      fill(x + 4 * i, 18 - 3 - 3 * i, x + 4 * i + 3, 18, i < lit ? c : 0x3A4550);
+  } else {
+    fill(x + 5, 5, x + 11, 10, c);               /* the network above */
+    fill(x + 7, 10, x + 9, 13, c);
+    fill(x, 13, x + 16, 14, c);
+    fill(x, 14, x + 2, 16, c);
+    fill(x + 14, 14, x + 16, 16, c);
+    fill(x - 2, 16, x + 4, 20, c);               /* two machines below */
+    fill(x + 12, 16, x + 18, 20, c);
+  }
+  if (!st)                                       /* none: a cross */
+    for (i = 0; i < 5; i++) {
+      fill(x + 12 + i, 3 + i, x + 13 + i, 4 + i, 0xE06C6C);
+      fill(x + 16 - i, 3 + i, x + 17 - i, 4 + i, 0xE06C6C);
+    }
+}
+
+/* the panel's rows of details: the card, the network (Wi-Fi's name and
+   signal; QEMU's user network), the addresses */
+static int net_qemu(void)
+{
+  return !strcmp(net.addr, "10.0.2.15") && !strcmp(net.gw, "10.0.2.2");
+}
+static int net_rows(void)
+{
+  if (!net.service) return 0;
+  return 6 + (!strcmp(net.card, "wifi") ? 2 : net_qemu() ? 1 : 0);
+}
+
+/* the panel under the icon: what there is to know */
+static void draw_net(void)
+{
+  int st = net_state(), y = TOP + 34, x = NP_X + 12, k = 0, wifi = !strcmp(net.card, "wifi");
+  int h = NP_HEIGHT;
+  char v[96];
+  const char * rows[8][2];
+  char card[64], sig[40];
+  fill(NP_X, TOP, NP_X + NP_W, TOP + h, C_MENU);
+  fill(NP_X, TOP + h, NP_X + NP_W, TOP + h + 1, C_BORDER);
+  text(x, TOP + 8, "Network", 12, C_MENU_TEXT, 1);
+  if (!net.service) snprintf(v, sizeof v, "Not connected: no network service");
+  else if (st == 2) snprintf(v, sizeof v, "On the Internet");
+  else if (st == 1) snprintf(v, sizeof v, net.internet < 0 ? "On a local network (the Internet: asking)"
+                                                         : "On a local network: no Internet");
+  else if (wifi && !net.wifi_up) snprintf(v, sizeof v, "Not connected to the Wi-Fi");
+  else if (!net.link) snprintf(v, sizeof v, "Not connected: no link (the cable?)");
+  else snprintf(v, sizeof v, "Not connected: no address (DHCP)");
+  fill(x, y - 2, x + 6, y + 12, st == 2 ? 0x3FA45A : st == 1 ? 0xE8B04A : 0xE06C6C);
+  text(x + 12, y - 2, v, (NP_W - 36) / 8, C_MENU_TEXT, 0);
+  y += 26;
+  if (net.service) {
+    snprintf(card, sizeof card, "%s",
+             !strcmp(net.card, "ne2k") ? "NE2000" : !strcmp(net.card, "virtio") ? "virtio-net" :
+             !strcmp(net.card, "genet") ? "Ethernet (GENET)" : wifi ? "Wi-Fi" :
+             net.card[0] ? net.card : "?");
+    rows[k][0] = "Card"; rows[k++][1] = card;
+    if (!wifi && net_qemu()) { rows[k][0] = "Network"; rows[k++][1] = "QEMU's user network"; }
+    if (wifi) {
+      rows[k][0] = "Network"; rows[k++][1] = net.ssid[0] ? net.ssid : "(none)";
+      if (net.rssi)
+        snprintf(sig, sizeof sig, "%d dBm, %s", net.rssi,
+                 net.rssi >= -60 ? "good" : net.rssi >= -70 ? "fair" : "weak");
+      else snprintf(sig, sizeof sig, "unknown");
+      rows[k][0] = "Signal"; rows[k++][1] = sig;
+    }
+    rows[k][0] = "Address"; rows[k++][1] = net.addr;
+    rows[k][0] = "Netmask"; rows[k++][1] = net.mask;
+    rows[k][0] = "Gateway"; rows[k++][1] = net.gw;
+    rows[k][0] = "DNS"; rows[k++][1] = net.dns;
+    rows[k][0] = "MAC"; rows[k++][1] = net.mac;
+  }
+  for (int i = 0; i < k; i++, y += 18) {
+    text(x, y, rows[i][0], 9, 0x6A7580, 0);
+    text(x + 80, y, rows[i][1], (NP_W - 104) / 8, C_MENU_TEXT, 0);
+  }
+}
 
 static void draw_desktop(void)
 {
@@ -663,6 +792,7 @@ static void draw_desktop(void)
     snprintf(v, sizeof v, "%d%%", volume_level);
     text(VOL_X + 26, 4, v, 4, c, 0);
   }
+  draw_net_icon();
 }
 
 /* the volume's panel, under the bar: a slider */
@@ -706,6 +836,106 @@ static int sound_volume(int level)
   }
   mynos_freeMsg(&msg);
   return res;
+}
+
+/* a request to a service, its reply within ms: 0 and *m (to free), or
+   -1 (no such service, no answer) */
+static int ask_service(const char * service, wire_writer * w, int ms, mynos_msg_t ** m)
+{
+  int port = mynos_registryLookUp((char *)service), ch;
+  if (port < 0 || w->error || (ch = mynos_connectToPort(port)) < 0) {
+    wire_writer_free(w);
+    return -1;
+  }
+  mynos_send(ch, w->buf, w->len, 0);
+  wire_writer_free(w);
+  if (mynos_recv(ch, m, 0, ms) < 0) { mynos_freeChannel(ch); return -1; }
+  mynos_freeChannel(ch);
+  return 0;
+}
+
+/* a request of [proto], case [kind], with a string argument or none: the
+   reply's reader on *r (0, the message to free in *m), or -1 (an error
+   reply too) */
+static int ask_case(const char * service, const char * proto, int kind, const char * arg,
+                    int ms, mynos_msg_t ** m, wire_reader * r)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, proto);
+  wire_put_int(&w, kind);
+  if (arg) wire_put_cstring(&w, arg);
+  if (ask_service(service, &w, ms, m) < 0) return -1;
+  wire_reader_init(r, (*m)->start, (*m)->size);
+  if (wire_get_int(r) != 0 || r->error) { mynos_freeMsg(m); return -1; }
+  return 0;
+}
+
+static void * net_thread(void * arg)
+{
+  long last_check = -100000;
+  (void)arg;
+  for (;;) {
+    struct netinfo n;
+    mynos_msg_t * m;
+    wire_reader r;
+    int i, refresh;
+    memset(&n, 0, sizeof n);
+    n.link = 1;
+    if (ask_case("net", "net/1", 0, NULL, 2000, &m, &r) == 0) {   /* config */
+      wire_get_cstring(&r, n.mac, sizeof n.mac);
+      wire_get_cstring(&r, n.addr, sizeof n.addr);
+      wire_get_cstring(&r, n.mask, sizeof n.mask);
+      wire_get_cstring(&r, n.gw, sizeof n.gw);
+      wire_get_cstring(&r, n.dns, sizeof n.dns);
+      n.service = !r.error;
+      mynos_freeMsg(&m);
+    }
+    if (n.service && ask_case("net", "net/1", 15, NULL, 2000, &m, &r) == 0) {   /* interface */
+      wire_get_cstring(&r, n.card, sizeof n.card);
+      n.link = (int)wire_get_int(&r);
+      if (r.error) { n.card[0] = 0; n.link = 1; }
+      mynos_freeMsg(&m);
+    }
+    if (n.service && !strcmp(n.card, "wifi")) {
+      if (ask_case("wifi", "wifi/1", 2, NULL, 2000, &m, &r) == 0) {   /* status */
+        n.wifi_up = (int)wire_get_int(&r);
+        wire_get_cstring(&r, n.ssid, sizeof n.ssid);
+        mynos_freeMsg(&m);
+      }
+      if (ask_case("wifi", "wifi/1", 4, NULL, 2000, &m, &r) == 0) {   /* signal */
+        n.rssi = (int)wire_get_int(&r);
+        if (r.error) n.rssi = 0;
+        mynos_freeMsg(&m);
+      }
+    }
+    pthread_mutex_lock(&lock);
+    n.internet = !strcmp(n.addr, net.addr) ? net.internet : -1;
+    refresh = net_refresh;
+    net_refresh = 0;
+    pthread_mutex_unlock(&lock);
+    /* the Internet: a name resolved (through the network's DNS), every
+       30 s, at once when the address changed or the panel opened */
+    if (n.service && n.addr[0] && strcmp(n.addr, "0.0.0.0") && n.link &&
+        (n.internet < 0 || refresh || now_ms() - last_check >= 30000)) {
+      last_check = now_ms();
+      n.internet = ask_case("net", "net/1", 2, "example.com", 8000, &m, &r) == 0;
+      if (n.internet) mynos_freeMsg(&m);
+    }
+    pthread_mutex_lock(&lock);
+    if (memcmp(&n, &net, sizeof n)) {
+      int bar = net_state() != 0;
+      net = n;
+      if (bar != (net_state() != 0)) BAR_CHANGED();
+      NET_CHANGED();
+    }
+    pthread_mutex_unlock(&lock);
+    for (i = 0; i < 50; i++) {                   /* 5 s, or a click on the icon */
+      mynos_sleep(100000);
+      if (net_refresh) break;
+    }
+  }
+  return NULL;
 }
 
 /* displayd's copy of a window's pixels (struct window's [copy]): the
@@ -846,6 +1076,7 @@ static void compose(int x0, int y0, int x1, int y1)
   if (resizing >= 0) draw_outline();
   if (menu_open) draw_menu();
   if (volume_open) draw_volume();
+  if (net_open) draw_net();
   draw_pointer();
   for (y = y0; y < y1; y++)
     memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
@@ -914,7 +1145,7 @@ static void reply_event(int ch, const struct event * e)
     wire_put_int(&w, e->x);
     wire_put_int(&w, e->y);
     break;
-  case EV_WHEEL: wire_put_int(&w, e->x); break;
+  case EV_WHEEL: case EV_SCAN: wire_put_int(&w, e->x); break;
   }
   send_reply(ch, &w);
 }
@@ -1185,6 +1416,21 @@ static void pointer_to(int x, int y, int buttons)
       compose(w->x - 1, w->y - TITLE - 1, w->x + (rs_w > w->w ? rs_w : w->w) + 5,
               w->y + (rs_h > w->h ? rs_h : w->h) + 5);
     }
+  }
+
+  /* the network's panel: a click on the icon opens it (and asks the
+     network again at once), a click elsewhere closes it */
+  if ((changed & 1) && (buttons & 1) && net_open) {
+    if (x >= NP_X && x < NP_X + NP_W && y >= TOP && y < TOP + NP_HEIGHT) return;
+    net_open = 0;
+    NET_CHANGED();
+    if (y < TOP && x >= NET_X && x < NET_X + NET_W) return;
+  } else if ((changed & 1) && (buttons & 1) && !menu_open && !volume_open &&
+             y < TOP && x >= NET_X && x < NET_X + NET_W) {
+    net_open = 1;
+    net_refresh = 1;
+    NET_CHANGED();
+    return;
   }
 
   /* the volume's panel: the slider follows the pointer while held */
@@ -1656,6 +1902,7 @@ static void * keys_thread(void * arg)
   t.c_cc[VTIME] = 1;                               /* 0.1 s: then look again */
   tcsetattr(0, TCSANOW, &t);
   mynos_consoleKeyReleases(1);
+  mynos_consoleKeyScancodes(1);      /* for the windows that ask (raw_keys) */
   for (;;) {
     /* a sequence a read ended in the middle of (a serial terminal's
        bytes come as they come), kept for the next: buf starts with it */
@@ -1689,6 +1936,18 @@ static void * keys_thread(void * arg)
       }
       if (focus < 0) break;
       memset(&e, 0, sizeof e);
+      /* a scan code (ESC [ > code k, CONSOLE_SCANCODES): to the focused
+         window if it asked for raw keys, else nothing */
+      if (len >= 5 && buf[i + 1] == '[' && buf[i + 2] == '>' && buf[i + len - 1] == 'k') {
+        int k;
+        for (k = i + 3; k < i + len - 1; k++) e.x = e.x * 10 + (buf[k] - '0');
+        if (win[focus].raw_keys) {
+          e.kind = EV_SCAN;
+          post(&win[focus], &e);
+        }
+        i += len;
+        continue;
+      }
       if (release_text(buf + i, len, e.text)) e.kind = EV_KEY_UP;
       else {
         e.kind = EV_KEY;
@@ -1699,6 +1958,7 @@ static void * keys_thread(void * arg)
     }
     pthread_mutex_unlock(&lock);
   }
+  mynos_consoleKeyScancodes(0);
   mynos_consoleKeyReleases(0);
   saved.c_lflag |= ICANON | ECHO;
   tcsetattr(0, TCSANOW, &saved);
@@ -1776,12 +2036,13 @@ static const wire_request_doc requests[] = {
     "A part of the window's pixels changed: it is shown again." },
   { 0, "next_event", "(window:I,timeout_ms:I)",
     "V(0:key=S,1:mouse=(x:I,y:I,buttons:I),2:close=U,3:tick=U,4:focus=B,5:wheel=I,"
-    "6:key_up=S,7:resize=(width:I,height:I))",
+    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I)",
     "The window's next event: keys (UTF-8, VT100 sequences for the others) and their "
     "releases (key_up: the same text), the "
     "mouse in the window (buttons: 1 left, 2 right, 4 middle), close, focus, the "
     "wheel over it (its notches, positive towards the user: down), resize (the size "
-    "the user asked for: answer with resize); tick when none "
+    "the user asked for: answer with resize), scan (a key's scan code, set 1: "
+    "0x80 on its release, 0xE000 + the grey keys', after raw_keys); tick when none "
     "came within timeout_ms (0: wait forever; negative: do not wait). Waits." },
   { 0, "destroy", "window:I", "U", "Close a window." },
   { 0, "set_title", "(window:I,title:S)", "U", "A window's title." },
@@ -1800,6 +2061,9 @@ static const wire_request_doc requests[] = {
     "multiple of 8, within the video memory)." },
   { 1, "sizes", "U", "L<(width:I,height:I)>",
     "The usual screen sizes the video memory holds (start_at takes others too)." },
+  { 0, "raw_keys", "(window:I,on:B)", "U",
+    "A window's keys as they are too: a scan event for every key pressed, repeated "
+    "and released, Shift, Ctrl and Alt alone included (an emulator's keyboard)." },
   { 0, "pointer", "(window:I,shape:I)", "U",
     "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam." },
 };
@@ -1989,6 +2253,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     send_reply(ch, &o);
     break;
   }
+  case 15: {                                       /* raw_keys */
+    int wid = wire_get_int(&r), on = wire_get_bool(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    w->raw_keys = on;
+    reply_unit(ch);
+    break;
+  }
   case 13: {                                       /* start_at */
     int ww = wire_get_int(&r), hh = wire_get_int(&r);
     const char * why;
@@ -2066,7 +2338,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     compose_window(w);
     break;
   }
-  case 15: {                                       /* pointer */
+  case 16: {                                       /* pointer */
     int wid = wire_get_int(&r), shape = wire_get_int(&r);
     END();
     if (!(w = owned(ch, wid, caller))) return;
@@ -2153,6 +2425,7 @@ int main(void)
   pthread_create(&t, NULL, pointer_service, NULL);   /* a USB mouse's (usbd) */
 
   pthread_create(&t, NULL, timer_thread, NULL);
+  pthread_create(&t, NULL, net_thread, NULL);       /* the network's icon */
 
   port = mynos_registryRegister(SERVICE);
   if (port < 0) {

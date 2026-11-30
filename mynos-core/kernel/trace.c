@@ -19,6 +19,7 @@
 #include "mem/mem.h"
 #include "mem/dynalloc.h"
 #include "mynos.h"
+#include "kstat.h"
 
 #define TRACE_EVENTS 8192
 
@@ -159,6 +160,21 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     if (copy_from_user(label, (void *)arg1, arg2)) return MYNOS_ERR_INVALID;
     trace_event(TRACE_MARK, processTable[currProcess]->pid, -1, -1, 0, 0, label, arg2);
     return 0;
+  }
+  case TRACE_COUNTERS: {
+    static struct kstat k;              /* (under the big lock) */
+    uint32_t n = arg2 < sizeof kstat ? arg2 : sizeof kstat;
+    kstat.size = sizeof kstat;
+    kstat.ncpus = ncpus;
+    kstat.cycles = kstat_now();
+    kstat.ticks = timerTicks;
+    kmemcpy(&k, &kstat, sizeof k);
+    /* the processors idling now: their idle time until now */
+    for (i = 0; i < ncpus && i < KSTAT_CPUS; i++)
+      if (cpus[i].thread == cpus[i].idle && k.cpu[i].idle_since)
+        k.cpu[i].idle_cycles += k.cycles - k.cpu[i].idle_since;
+    if (n && copy_to_user((void *)arg1, &k, n)) return MYNOS_ERR_INVALID;
+    return sizeof kstat;
   }
   case TRACE_FREE_BUFFER:
     if (someone_else_owns()) return MYNOS_ERR_DENY;

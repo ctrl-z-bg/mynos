@@ -1,0 +1,365 @@
+# castle.zt: Castle of Shadows (msxdsl's examples/games/castle/castle.py)
+# in Zeta: 4 x 3 rooms from a Tiled map, a two-colour knight with a sword,
+# bats and a ghost driven by scripts, skeletons that patrol their floor,
+# keys that open doors, four songs and eight effects. The art and the map
+# are msxdsl's, in castle/. Title, space, right held: the knight walks
+# into the gallery of coins; msxdsl's ROM of castle.py, given the same
+# keys, shows the same title (to the letter typed) and the same frame 900
+# but for the bats (their waits are random).
+# frames: 900
+# keys: 300:SPACE 320:RIGHT:190
+# expect screen: 0           SCORE 000030
+# expect screen: GALLERY OF COINS
+# expect sprites: 4
+# scenario: over
+# Right held on: the belfry's spikes and its bats take the three hearts,
+# GAME OVER over the room, then the title again (msxdsl's ROM: the same
+# screens at the same frames).
+# frames: 900
+# keys: 300:SPACE 320:RIGHT:2000
+# expect screen: BELFRY
+# expect screen: GAME OVER
+# scenario: title again
+# frames: 1250
+# keys: 300:SPACE 320:RIGHT:2000
+# expect screen: CASTLE OF SHADOWS
+# scenario: door
+# Two keys given at frame 400; right to the gallery's ladder, down it
+# into the great hall, left past a skeleton: the bump opens the door (a
+# key spent) and the knight is in the armory (msxdsl's ROM: the same).
+# 1160 frames, not 1150: there the MSX2 (its C-BIOS answers the ladder's
+# key a frame later) was taking the armory's second coin.
+# frames: 1160
+# keys: 300:SPACE 320:RIGHT:300 621:DOWN:250 790:LEFT:600
+# poke: 400:g_keys:2
+# expect screen: 1           SCORE 000050
+# expect screen: ARMORY
+# scenario: jumps
+# Keys held together (# input: as msx --record writes them): right held,
+# two jumps on the way; the same screen as msxdsl's ROM.
+# frames: 900
+# input: 300:SPACE 302: 320:RIGHT 400:RIGHT+SPACE 404:RIGHT 470:RIGHT+SPACE 474:RIGHT 510:
+# expect screen: 0           SCORE 000030
+# expect screen: GALLERY OF COINS
+# scenario: victory
+# The victory screen, the play sent there at frame 400 (the route through
+# the three doors is not in the test): the bonus of 500 a heart.
+# frames: 700
+# keys: 300:SPACE
+# poke: 400:g_zt_next:4
+# expect screen: VICTORY!
+# expect screen: YOU ESCAPED THE CASTLE
+# expect screen: SCORE 01500
+
+game "Castle of Shadows" for msx1, msx2
+
+# ---------------------------------------------------------------- art
+tiles castle_t = png "castle/tiles.png" bg black names "empty stone brick ladder ladtop platform spikes flame_a flame_b holder door_t door_b coin key exit window back chain heart bar0 bar1 bar2 flame1_a flame1_b flame2_a flame2_b flame3_a flame3_b cobweb banner skull crack"
+sprite hero_s = png "castle/hero.png" size 16 layers 2 mirror width 12
+sprite skel_s = png "castle/skeleton.png" size 16 mirror width 12
+sprite bat_s = png "castle/bat.png" size 16
+sprite ghost_s = png "castle/ghost.png" size 16 layers 2 mirror
+sprite sword_s = png "castle/sword.png" size 16 mirror
+sprite fx_s = png "castle/fx.png" size 16            # puff 0-3, bones 4-5
+
+# ---------------------------------------------------------------- sound
+song castle_m = mml a: "T112 V12 O4 L8 D4FAG4FE D4EFE4C#4 D4FA>D4C<A# A4G4F4E4 F4AGF4ED C#4EGF4E4 A4F4E4C#4 D2.R4" \
+    b: "V11 O2 L4 DADA AEAE DA<A#>F AEA<A> DAFA AEGE AEC#E DAD2" \
+    c: "V7 O4 L16 [DFAF]4 [C#EAE]4 [<A#>DFD]4 [C#EAE]4 [DFAF]4 [<G>DGD]4 [C#EAE]4 [DFAF]4"
+song title_m = mml a: "T90 V12 O4 L4 A2>C<B A2E2 F2ED E1 A2>CD E2.D8C8 <B2G#2 A1" \
+    b: "V10 O2 L2 A>E<A>E<F>C<E>E<A>E<A>E<E>E<A1" \
+    c: "V6 O3 L8 [A>CEC<]2 [A>CEC<]2 [FA>C<A]2 [EG#BG#]2 [A>CEC<]2 [A>CEC<]2 [EG#BG#]2 [A>CEC<]2"
+song victory_m = mml a: "T140 V13 O4 L8 CEG>C4<G>C4 E4DCD4E4 C2.R4" b: "V11 O2 L4 CGEG GDGD C2.R4" \
+    c: "V8 O3 L8 [CEGE]2 [<B>DGD]2 C2.R4" once
+song dirge_m = mml a: "T80 V12 O4 L4 AGFE D2C#2 D1" b: "V10 O2 L2 DA< A>A D1" once
+
+sfx jump_s = tone volume [12, 11, 10, 8, 6, 3] period [220, 190, 165, 145, 130, 120]
+sfx coin_s = tone volume [14, 14, 12, 10, 8, 4] period [60, 60, 45, 45, 45, 45]
+sfx key_s = tone volume [14, 14, 14, 14, 14, 14, 14, 14, 14, 10, 6, 3] period [90, 90, 90, 72, 72, 72, 60, 60, 60, 45, 45, 45]
+sfx door_s = tone volume [15, 14, 13, 12, 10, 8, 6, 4] period [25, 28, 31] noise
+sfx slash_s = tone volume [12, 10, 7, 4] period [4, 6, 8, 10] noise
+sfx hit_s = tone volume [14, 12, 9, 6, 3] period [150, 200, 250, 300, 350]
+sfx kill_s = tone volume [15, 14, 12, 10, 8, 6, 4, 2] period [10, 14, 18, 22, 26, 30, 31] noise
+sfx hurt_s = tone volume [15, 14, 13, 11, 9, 7, 5, 3] period [12, 20, 12, 20, 12, 20, 12, 20] noise
+
+# ---------------------------------------------------------------- rules, text
+rules:
+    score digits 6
+    lives 3 out Over
+    counter keys
+
+var ghost_down: bool = false per game
+const GHOST_HP = 8
+const WALK_F: rom u8[] = [1, 0, 2, 0]
+
+const NAMES: rom str[] = [" GATE HALL                ", " GALLERY OF COINS         ", " BELFRY                   ",
+    " TOWER TOP                ", " ARMORY                   ", " GREAT HALL               ", " CHAPEL                   ",
+    " LIBRARY                  ", " CRYPT                    ", " DUNGEON                  ", " HALL OF SHADOWS          ",
+    " THE LAST GATE            "]
+const STORY = ["CASTLE OF SHADOWS", "THE GHOST KING HAS SEALED", "THE GATE OF HIS CASTLE.",
+               "FIND THE THREE KEYS,", "OPEN THE DOORS AND", "ESCAPE BEFORE DAWN."]
+const STORY_Y: rom u8[] = [3, 9, 10, 12, 13, 14]
+const STORY_X: rom u8[] = [(32 - len(s)) // 2 for s in STORY]
+const STORY_AT: rom u8[] = [0, 17, 42, 65, 85, 103, 122]
+const STORY_TXT: rom u8[] = [c for s in STORY for c in s]
+
+# ---------------------------------------------------------------- the world
+world castle = rooms tiled "castle/castle.tmx" tiles castle_t top 2:
+    coin: pickup score 10, sound coin_s priority 1
+    key: key keys, sound key_s priority 3
+    door_t: door opens with keys sound door_s priority 3
+    exit: exit if keys > 0: go Victory
+    on room: room_entered()
+
+hud top:
+    lives at 1 icon castle_t.heart max 3
+    tile castle_t.key at 6; keys at 7 digits 1
+    score at 25
+
+# ---------------------------------------------------------------- the knight
+actor Hero platformer speed 1.5 jump -3.75 cut -1.5 hitbox (0, 0, 12, 16) sprite hero_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 3, climb [4, 7] every 8, hang 4
+    jump sound jump_s
+    knock: u8           # knock-back frames (no control)
+    atk: u8             # sword frames left
+
+    update:
+        if safe > 0: safe -= 1
+        if knock > 0:
+            knock -= 1
+            if x < 4 or x > 236: vx = 0         # knock-back never changes room
+        else:
+            walk_(move.x)
+        if ladder_(move.y if knock == 0 else 0): flip = false
+        if knock == 0:
+            hop_()
+            if pressed fire2 and atk == 0 and not on_ladder:
+                atk = 14
+                spawn Sword()
+                sound slash_s
+        if atk > 0: atk -= 1
+        move_()
+        pose_()
+        if knock > 0: look = 5
+        elif atk > 6: look = 6
+        if safe & 4 == 0: draw flip
+
+    proc hurt(from_x: u8):
+        if safe > 0: return
+        lives -= 1
+        sound hurt_s priority 4
+        if lives == 0: go Over
+        safe = 100
+        knock = 14
+        on_ladder = false
+        vy = -2.0
+        if from_x > int(x) + 6: vx = -1.25
+        else: vx = 1.25
+
+    hazard:                                     # spikes: back to where it came in
+        if safe > 0: return
+        hurt(int(x) + 6)
+        x = ufix(castle.entry_x)
+        y = ufix(castle.entry_y)
+        vx = 0
+        vy = 0
+        knock = 0
+
+actor Sword hitbox (0, 5, 16, 6) sprite sword_s:
+    x: ufix
+    y: ufix
+    update:
+        if hero.atk < 6: kill
+        if hero.flip: x = ufix(int(hero.x) - 15)
+        else: x = ufix(int(hero.x) + 11)
+        y = hero.y
+        let b = hit Bat
+        if b >= 0:
+            poof(Bat[b].x, Bat[b].y, 0)
+            Bat[b].kill()
+            score += 50
+        let s = hit Skeleton
+        if s >= 0 and Skeleton[s].stun == 0:
+            Skeleton[s].stun = 16
+            Skeleton[s].hp += 1
+            sound hit_s priority 1
+            if Skeleton[s].hp == 2:
+                poof(Skeleton[s].x, Skeleton[s].y, 1)
+                Skeleton[s].kill()
+                score += 100
+        if ghost.alive and ghost.stun == 0 and hits Ghost:
+            ghost.stun = 20
+            ghost.hp += 1
+            ghost.restart haunt                 # flee home, then haunt again
+            sound hit_s priority 1
+            if ghost.hp == GHOST_HP:
+                poof(ghost.x, ghost.y, 0)
+                ghost.kill()
+                ghost_down = true
+                score += 1000
+        draw flip hero.flip
+
+# ---------------------------------------------------------------- enemies
+actor Bat max 4 hitbox (2, 3, 12, 8) sprite bat_s anim [0, 1] every 8:
+    x: ufix
+    y: ufix
+    home_x: ufix
+    home_y: ufix
+    script swoop:
+        loop:
+            wait 40 + rand(64)
+            move to (hero.x, hero.y) speed 1.5 max 120
+            move to (home_x, home_y) speed 0.75 max 150
+    update:
+        step swoop
+        look_()
+        if hits Hero: hero.hurt(int(x) + 8)
+
+actor Skeleton max 3 body hitbox (0, 0, 12, 16) sprite skel_s:
+    anims stand [0, 1] every 10
+    hp: u8              # hits taken
+    stun: u8
+    update:
+        vx = 0
+        if stun > 0: stun -= 1
+        elif flip: vx = -0.5                    # flip: from the map
+        else: vx = 0.5
+        move_()
+        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip
+        pose_()
+        if stun & 2 == 0: draw flip
+        if hits Hero: hero.hurt(int(x) + 6)
+
+actor Ghost hitbox (2, 2, 12, 12) sprite ghost_s anim [0, 1] every 12:
+    x: ufix
+    y: ufix
+    home_x: ufix
+    home_y: ufix
+    hp: u8              # hits taken
+    stun: u8
+    script haunt:                               # restarted by every sword hit
+        move to (home_x, home_y) speed 1.5 max 90
+        wait 40
+        loop:
+            repeat 3:                           # drift after the knight, through the walls
+                move to (hero.x, hero.y) speed 0.5 max 40
+            wait 20
+            move to (hero.x, hero.y) speed 2.0 max 45           # lunge
+            move to (home_x, home_y) speed 1.0 max 90
+    update:
+        if stun > 0: stun -= 1
+        else: step haunt
+        pose_()
+        if stun & 2 == 0: draw flip hero.x < x
+        if hits Hero: hero.hurt(int(x) + 8)
+
+actor Puff max 3 sprite fx_s:
+    x: ufix
+    y: ufix
+    kind: u8            # 0 burst, 1 bones
+    t: u8
+    update:
+        t += 1
+        if t == 30: kill
+        if kind == 0: look = t // 5 % 4
+        else: look = 4 + t // 10 % 2
+        draw
+
+proc poof(px: ufix, py: ufix, k: u8):
+    spawn Puff(x = px, y = py, kind = k)
+    sound kill_s priority 2
+
+proc room_entered():
+    if ghost_down: ghost.kill()
+    text 0, 1, NAMES[castle.cur]
+
+proc ghost_bar():
+    # 8 hit points as 4 cells: empty, half, full
+    let v: u8 = GHOST_HP - ghost.hp
+    for k in 0..4:
+        if v <= k * 2: tile 26 + k, 1, castle_t.bar0
+        elif v >= k * 2 + 2: tile 26 + k, 1, castle_t.bar2
+        else: tile 26 + k, 1, castle_t.bar1
+
+# ---------------------------------------------------------------- scenes
+actor Intro sprite ghost_s:     # the title's ghost (typing the story), the ending's knight
+    x: ufix
+    y: ufix
+    knight: bool
+    script story:
+        for n in 0..6:
+            let i: u8 = STORY_AT[n]
+            while i < STORY_AT[n + 1]:
+                tile STORY_X[n] + i - STORY_AT[n], STORY_Y[n], STORY_TXT[i]
+                wait 3
+                i += 1
+            wait 25
+        loop:
+            text 10, 19, "PRESS SPACE"
+            wait 30
+            text 10, 19, "           "
+            wait 15
+    update:
+        x += 0.5
+        if knight:
+            look = WALK_F[ticks // 6 % 4]
+            draw hero_s
+        else:
+            step story
+            y = ufix(132 + (ticks >> 4 & 3))
+            look = ticks // 12 % 2
+            draw ghost_s flip true
+
+proc backdrop():
+    # brick bands and two torches
+    cls
+    fill 0, 0, 32, 1, castle_t.brick
+    fill 0, 22, 32, 2, castle_t.brick
+    for k in 0..2:
+        tile 2, 5 + k, castle_t.flame_a + k
+        tile 29, 5 + k, castle_t.flame_a + k
+    tile 2, 7, castle_t.holder
+    tile 29, 7, castle_t.holder
+    ink light_yellow on black third 0
+    ink white on black third 1
+    ink cyan on black third 2
+
+scene Title music title_m:
+    enter:
+        castle.load_tiles
+        backdrop()
+        spawn Intro(x = 0, y = 132)
+    update:
+        castle.animate
+        if pressed fire:
+            ink white on black third 0
+            fill 0, 0, 32, 2, 32
+            new game
+            go Play
+
+scene Play music castle_m:
+    enter:
+        castle.start
+        text 19, 0, "SCORE"
+    update:
+        if ghost.alive: ghost_bar()
+
+scene Over music dirge_m:
+    var over_t: u8
+    enter:
+        text 11, 12, "GAME OVER"
+        over_t = 0
+    update:
+        over_t += 1
+        if over_t == 240 or over_t > 60 and pressed fire: go Title
+
+scene Victory music victory_m:
+    enter:
+        score += u16(lives) * 500
+        backdrop()
+        text 12, 4, "VICTORY!"
+        text 5, 10, "YOU ESCAPED THE CASTLE"
+        text 10, 11, "OF SHADOWS."
+        text 10, 14, "SCORE"
+        number 16, 14, score digits 5
+        spawn Intro(x = 0, y = 160, knight = true)

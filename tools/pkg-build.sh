@@ -20,7 +20,10 @@
 # DEPENDS, the packages it needs; RUN,
 # the window the Packages window starts, and its arguments; DOC, its
 # documentation (a file, kept as README.md); EXTRA, other files (its
-# licence, data).
+# licence, data), each at the package's top, or where SOURCE:PATH says
+# (third_party/glazx/glazx48.tap:games/glazx.tap); PRIMITIVES=tree, a
+# package that needs this tree's runtime primitives (linked against them,
+# not 1.0.1's: it starts only on a MyNOS as new; Ariadne's).
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a
@@ -63,14 +66,19 @@ jlist() {
 entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
-    COMMANDS= DEPENDS= RUN= DOC=
+    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES=
     . "./$spec"
     d=$stage/$NAME
     rm -rf "$d"; mkdir -p "$d/src"
     # a source may be another package's (../view/png.ml): kept by its name
     for f in $SOURCES; do cp "$SRC/$f" "$d/src/"; done
     names_only=$(for f in $SOURCES; do basename "$f"; done | tr '\n' ' ')
-    for f in $EXTRA; do cp -r "$f" "$d/"; done
+    for f in $EXTRA; do
+        case $f in
+            *:*) mkdir -p "$d/$(dirname "${f#*:}")"; cp "${f%%:*}" "$d/${f#*:}" ;;
+            *) cp -r "$f" "$d/" ;;
+        esac
+    done
     # its documentation: in the archive, and beside the index (the
     # repository's page links it)
     if [ -n "$DOC" ]; then
@@ -98,12 +106,21 @@ for spec in packages/*/spec; do
             *) echo "pkg-build: $NAME: unknown library $l" >&2; exit 1 ;;
         esac
     done
-    # in src, as pkg compiles them: the package's modules come first
+    # in src, as pkg compiles them: the package's modules come first.
+    # Linked against MyNOS 1.0.1's primitives (tools/primitives-1.0.txt,
+    # its runtime's list, the same on v1.x), not this tree's: a bytecode
+    # file names every primitive of the modules it links, and the runtime
+    # refuses to start it without one, so a package built here must not
+    # need a primitive 1.0.1 lacks (2026-11-28: Mynos.machine's did, and
+    # bench 1.1, manual 1.4, msx 2.2 would not start there). ocamlc
+    # stops, naming it.
     pjson= names=
     for ps in $progs; do
         p=${ps%%:*} srcs=$(echo "${ps#*:}" | tr , ' ')
+        prims=$root/tools/primitives-1.0.txt
+        [ "$PRIMITIVES" = tree ] && prims=$root/mynos-runtime/primitives
         (cd "$d/src" &&
-         ocamlc -use-prims "$root/mynos-runtime/primitives" -I "$root/mynos-lib/ocaml" \
+         ocamlc -use-prims "$prims" -I "$root/mynos-lib/ocaml" \
              $incs -noautolink mynos.cma $cmas -o "../$p.byte" $srcs &&
          rm -f ./*.cm[io])
         pjson=${pjson:+$pjson,

@@ -1,0 +1,6 @@
+# shared.zt: a folder of shared code, which two.zt takes with use "../common"
+
+const BASE = 37
+
+proc twice(n: u8) -> u8:
+    return n * 2

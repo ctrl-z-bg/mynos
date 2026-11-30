@@ -1,0 +1,188 @@
+(* A ROM in packages/msx's emulator (C-BIOS, MSX1), headless: N frames,
+   then its screen's text and what it printed on the debugdevice.
+     run_rom.byte ROOT ROM FRAMES *)
+
+let read f = In_channel.with_open_bin f In_channel.input_all
+
+let () =
+  let root = Sys.argv.(1) and rom = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
+  let cb f = read (Filename.concat root ("third_party/cbios/" ^ f)) in
+  (* MODEL=msx2: an MSX2 (C-BIOS's, its SUB-ROM) *)
+  let msx2 = Sys.getenv_opt "MODEL" = Some "msx2" in
+  let machine two = if two then
+      Msx.create ~sub:(cb "cbios_sub.rom") ~bios:(cb "cbios_main_msx2.rom") ~logo:(cb "cbios_logo_msx2.rom") ()
+    else Msx.create ~bios:(cb "cbios_main_msx1.rom") ~logo:(cb "cbios_logo_msx1.rom") () in
+  let m = machine msx2 in
+  (* a scenario's frames are the MSX1's; the MSX2's C-BIOS takes longer
+     to start a cartridge, and its screen 4 longer to set up: on the MSX2
+     the events come later by the difference between the frames at which
+     the game counts its first (sys_frame, in its symbols: REF="ROM SYM",
+     the MSX1's image and symbols, and SYM, this one's), else at which its
+     INIT (the header's bytes 2-3) runs *)
+  let sym_of file name =
+    try In_channel.with_open_bin file In_channel.input_lines |> List.find_map (fun l ->
+        match String.index_opt l ':' with
+        | Some i when String.sub l 0 i = name ->
+          int_of_string_opt (List.nth (List.filter (( <> ) "") (String.split_on_char ' ' (String.sub l (i + 1) (String.length l - i - 1)))) 1)
+        | _ -> None)
+    with _ -> None in
+  let start two rom sym =
+    let m = machine two in
+    ignore (Msx.load m rom);
+    let r = read rom in
+    let init = Char.code r.[2] lor (Char.code r.[3] lsl 8) in
+    (* its INIT *)
+    let rec boot f = if f > 2000 then f else
+        match Msx.run_checked m ~check:(fun pc -> pc = init) with
+        | Msx.Breakpoint _ -> f
+        | _ -> boot (f + 1) in
+    let f0 = boot 0 in
+    match Option.bind sym (fun f -> sym_of f "sys_frame") with
+    | Some a ->
+      (* then the frame its counter, cleared by the game, reaches 1 *)
+      let is v = Msx.peek m Emu_proto.Cpu a = v && Msx.peek m Emu_proto.Cpu (a + 1) = 0 in
+      let rec until v f = if f > f0 + 2000 || is v then f else (ignore (Msx.run_fast m); until v (f + 1)) in
+      until 1 (until 0 f0)
+    | None -> f0 in
+  let offset =
+    if not msx2 then 0
+    else match Option.map (String.split_on_char ' ') (Sys.getenv_opt "REF") with
+      | Some [ r; s ] -> start true rom (Sys.getenv_opt "SYM") - start false r (Some s)
+      | _ -> start true rom None - start false rom None in
+  if Sys.getenv_opt "OFFSET" <> None then Printf.printf "offset %d\n" offset;
+  print_endline ("loaded: " ^ Msx.load m rom);
+  Msx.set_vram_check m true;
+  let dbg = Buffer.create 256 in
+  (* KEYS="250:SPACE 420:SPACE": keys pressed at those frames *)
+  let keys = match Sys.getenv_opt "KEYS" with
+    | Some k -> List.filter_map (fun w ->
+        match String.index_opt w ':' with
+        | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))
+        | None -> None) (String.split_on_char ' ' k)
+    | None -> [] in
+  (* POKES="400:g_zt_next:4 …" with SYM=GAME.sym: a byte written into the
+     memory at that frame (a test's shortcut to a state) *)
+  let syms = match Sys.getenv_opt "SYM" with
+    | Some f when f <> "" && Sys.file_exists f ->
+      In_channel.with_open_bin f In_channel.input_lines |> List.filter_map (fun l ->
+          match String.index_opt l ':' with
+          | Some i -> (try Some (String.sub l 0 i, int_of_string (String.trim (List.nth (String.split_on_char ' ' (String.trim (String.sub l (i + 1) (String.length l - i - 1)))) 1)))
+                       with _ -> None)
+          | None -> None)
+    | _ -> [] in
+  let pokes = match Sys.getenv_opt "POKES" with
+    | Some p -> List.filter_map (fun w ->
+        match String.split_on_char ':' w with
+        | [ f; a; v ] ->
+          let addr = match int_of_string_opt a with Some n -> n | None ->
+            (match List.assoc_opt a syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ a)) in
+          Some (int_of_string f, addr, int_of_string v)
+        | _ -> None) (String.split_on_char ' ' p)
+    | None -> [] in
+  (* INPUT="F:KEY+KEY F: …": the keys held from frame F on, exactly (a
+     recorded play: msx --record) *)
+  let input = match Sys.getenv_opt "INPUT" with
+    | Some k -> List.filter_map (fun w ->
+        match String.index_opt w ':' with
+        | Some i -> Some (int_of_string (String.sub w 0 i), String.sub w (i + 1) (String.length w - i - 1))
+        | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' k))
+    | None -> [] in
+  let held = ref [] in
+  for f = 1 to frames + offset do
+    List.iter (fun (at, k) ->
+        if at + offset = f then begin
+          let ks = if k = "" then [] else List.concat_map fst (Msx_keys.parse k) in
+          List.iter (fun x -> if not (List.mem x ks) then Msx.press m x false) !held;
+          List.iter (fun x -> Msx.press m x true) ks;
+          held := ks
+        end) input;
+    List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
+    List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
+    ignore (Msx.run_fast m);
+    (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
+    if Sys.getenv_opt "PSG" <> None then begin
+      let r = Msx.psg_registers m in
+      Printf.printf "psg %d: %03X %03X %03X n%02X m%02X v%X %X %X\n" f
+        ((r.(1) land 15) lsl 8 lor r.(0)) ((r.(3) land 15) lsl 8 lor r.(2)) ((r.(5) land 15) lsl 8 lor r.(4))
+        (r.(6) land 31) (r.(7) land 63) (r.(8) land 15) (r.(9) land 15) (r.(10) land 15)
+    end;
+    Buffer.add_string dbg (Msx.debug_output m)
+  done;
+  (* PNG=file: the last frame's picture *)
+  (match Sys.getenv_opt "PNG" with
+   | Some f when f <> "" ->
+     let px = Msx.screen m in
+     let width = if Array.length px = 576 * 228 then 576 else 288 in
+     Out_channel.with_open_bin f (fun oc ->
+         output_string oc (Png.to_string ~width ~height:(Array.length px / width) px))
+   | _ -> ());
+  (match Msx.screen_text m with
+   | s -> String.split_on_char '\n' s |> List.iter (fun l -> if String.trim l <> "" then print_endline ("screen: " ^ String.trim l))
+   | exception Failure _ ->
+     (* screen 2 with the font loaded: the name table's bytes are the
+        characters (the pattern of code c is the font's c) *)
+     for row = 0 to 23 do
+       let l = String.init 32 (fun col ->
+           let c = Msx.peek m Emu_proto.Vram (0x1800 + row * 32 + col) in
+           if c >= 32 && c < 127 then Char.chr c else ' ') in
+       if String.trim l <> "" then print_endline ("screen: " ^ String.trim l)
+     done);
+  (* with a 4th argument N: N more frames, each one's cost in T-states (the
+     frame's 59736 less those spent in halt: the game's work, the interrupt
+     included), as msxdsl's --profile counts it *)
+  if Array.length Sys.argv > 4 then begin
+    let n = int_of_string Sys.argv.(4) in
+    let z = Msx.z80 m in
+    (* PROF=FILE.sym: the T-states of each routine (the symbol at or below
+       the instruction's address, local labels left out), over the N frames *)
+    let prof = match Sys.getenv_opt "PROF" with
+      | Some f when f <> "" ->
+        let syms = In_channel.with_open_bin f In_channel.input_lines |> List.filter_map (fun l ->
+            match String.index_opt l ':' with
+            | Some i when not (String.contains (String.sub l 0 i) '.')
+                          && not (String.ends_with ~suffix:"_end" (String.sub l 0 i)) ->
+              (try Some (int_of_string (String.trim (List.nth (String.split_on_char ' ' (String.trim (String.sub l (i + 1) (String.length l - i - 1)))) 1)), String.sub l 0 i)
+               with _ -> None)
+            | _ -> None) in
+        let syms = Array.of_list (List.sort compare (List.filter (fun (a, _) -> a >= 0x4000 && a < 0xC000) syms)) in
+        Some (syms, Hashtbl.create 64)
+      | _ -> None in
+    let owner syms pc =
+      let lo = ref 0 and hi = ref (Array.length syms - 1) in
+      if !hi < !lo || pc < fst syms.(0) then "(below)" else begin
+        while !lo < !hi do let mid = (!lo + !hi + 1) / 2 in if fst syms.(mid) <= pc then lo := mid else hi := mid - 1 done;
+        snd syms.(!lo) end in
+    let costs = List.init n (fun _ ->
+        let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
+        ignore (Msx.run_checked m ~check:(fun pc ->
+            let c = Msx.cycles m in
+            if !halted then idle := !idle + (c - !last)
+            else (match prof with
+                | Some (syms, h) when !lpc >= 0 ->
+                  let o = if !lpc < 0x4000 then "(bios)" else owner syms !lpc in
+                  Hashtbl.replace h o ((try Hashtbl.find h o with Not_found -> 0) + (c - !last))
+                | _ -> ());
+            last := c; lpc := pc; halted := Z80.halted z; false));
+        59736 - !idle) in
+    let sorted = List.sort compare costs in
+    (* the mean: C-BIOS scans the keyboard in some frames' interrupts, a
+       step a median can land on *)
+    Printf.printf "cost: mean %d T, worst %d T, over %d frames\n" (List.fold_left ( + ) 0 costs / n) (List.nth sorted (n - 1)) n;
+    (match prof with
+     | Some (_, h) ->
+       Hashtbl.fold (fun k v acc -> (v, k) :: acc) h [] |> List.sort compare |> List.rev
+       |> List.iter (fun (v, k) -> Printf.printf "prof: %-24s %8d T a frame\n" k (v / n))
+     | None -> ());
+    if Sys.getenv_opt "COSTS" <> None then
+      Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
+  end;
+  (match Msx.vram_too_fast m with
+   | [] -> ()
+   | (pc, f) :: _ as l -> Printf.printf "vram too fast: %d accesses, the first at PC 0x%04X in frame %d\n" (List.length l) pc f);
+  (* the sprites shown: the SAT's entries (ATRBAS: screen 1 and 2 0x1B00,
+     screen 4 0x1E00) up to the terminator, y = 208 (sprite mode 2: 216) *)
+  let peek a = Msx.peek m Emu_proto.Cpu a in
+  let sat = peek 0xF928 lor (peek 0xF929 lsl 8) and stop = if peek 0xFCAF >= 4 then 216 else 208 in
+  let rec count i = if i >= 32 || Msx.peek m Emu_proto.Vram (sat + 4 * i) = stop then i else count (i + 1) in
+  Printf.printf "sprites: %d\n" (count 0);
+  String.split_on_char '\n' (Buffer.contents dbg) |> List.iter (fun l -> if l <> "" then print_endline ("log: " ^ l))

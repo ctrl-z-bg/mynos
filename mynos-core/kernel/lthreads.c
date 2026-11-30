@@ -28,6 +28,7 @@
 #include "gdt.h"
 #include "tss.h"
 #include "process.h"
+#include "kstat.h"
 #include "threads.h"
 #include "sched.h"
 #include "sem.h"
@@ -83,7 +84,7 @@ static int futexWake(int32_t * addr, int n) {
       /* a waiter whose timeout expired was woken by the timer already:
 	 waking it twice would leave its private semaphore at 1 */
       if (!waiters[i].timed || timerQueueExtractThread(t) != NULL) {
-	privV(t);
+	KSTAT_WAKE(KSTAT_FUTEX, privV(t));
 	if (!firstWoken) firstWoken = t;
       }
     }
@@ -164,10 +165,11 @@ static int32_t futex(int32_t * addr, int op, int32_t val, vaddr_t arg4,
     return futexWait(addr, val, ms);
   case FUTEX_WAKE:
   case FUTEX_WAKE_BITSET: {
-    /* the woken thread runs at once, before the waker, if no other
-       processor will (sched_handoff, mynos-c6a) */
+    /* the woken thread runs next, or at the next tick if its waker goes
+       on running, if no other processor takes it (sched_wake_soon:
+       mynos-c6a, mynos-ofy3) */
     int n = futexWake(addr, val);
-    if (firstWoken) sched_handoff(firstWoken);
+    if (firstWoken) sched_wake_soon(firstWoken);
     return n;
   }
   case FUTEX_CMP_REQUEUE:

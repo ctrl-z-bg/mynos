@@ -1,12 +1,22 @@
-(* A ZX Spectrum 48K (spectrum.mli). Memory: 64 KB, the ROM in the first
+(* A ZX Spectrum 48K or 128K (spectrum.mli). Memory: 64 KB, the ROM in the first
    16 (writes there ignored). Port 0xFE (any even port): the keyboard's
    half-rows and EAR in, the border, MIC and the beeper out. Port 0x1F: a
    Kempston joystick, none held. Others read 0xFF (the floating bus is
-   not followed: no game here needs it).
+   not followed: no game here needs it). Port 0x2F out: a debug port that
+   is not the Spectrum's, ASCII for the tests (Zeta's log, as the MSX's
+   openMSX debugdevice); a real machine ignores it.
 
    A frame: 69,888 T-states; /INT for its first 32: asked again after
    each instruction while it lasts and the CPU has not taken it (EI just
-   done). [ft]: the T-states into the frame. *)
+   done). [ft]: the T-states into the frame.
+
+   The 128K (a 32 KB ROM: its two): 70,908 T-states a frame, /INT 36;
+   eight banks of 16 KB, 5 at 0x4000, 2 at 0x8000, one at 0xC000 that port
+   0x7FFD chooses (bits 0-2; bit 3 the screen shown, bank 5 or 7; bit 4
+   the ROM; bit 5 locks it until a reset); its AY on 0xFFFD (select, read)
+   and 0xBFFD (write). The 64 KB the CPU sees stay one array, the bank at
+   0xC000 copied in and out at each change; a bank 2 or 5 paged at 0xC000
+   too is in two places, a write to either made to both ([alias]). *)
 
 let frame_t = 69888
 let int_len = 32
@@ -34,20 +44,68 @@ type t = {
   mutable tape : Tape.t option;
   mutable watch_hit : int;              (* an address a watchpoint saw, -1 none *)
   font : (string, string) Hashtbl.t;    (* the ROM's characters, as cells *)
+  dbg : Buffer.t;                       (* port 0x2F's text since debug_output *)
+  m128 : bool;
+  flen : int;                           (* T-states a frame *)
+  ilen : int;                           (* of /INT *)
+  roms : string array;                  (* a 128K's two *)
+  banks : Bytes.t array;                (* a 128K's eight; 2, 5 and the paged one are in mem *)
+  mutable port_7ffd : int;
+  mutable paged : int;                  (* the bank at 0xC000 *)
+  alias : int ref;                      (* 2 or 5 paged: its other place, 0x8000 or 0x4000; else 0 *)
+  ay : Ay8910.t;                        (* a 128K's sound (a 48K's: never written) *)
 }
 
 let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
 
 (* the bus: memory at once; the ports through the machine, which is made
    after it ([t_ref] set then) *)
-let make_bus t_ref mem =
+(* port 0x7FFD: the bank at 0xC000 (the one that was there copied back),
+   the screen, the ROM; locked once bit 5 is set *)
+let page t v =
+  if t.port_7ffd land 0x20 = 0 then begin
+    let bank = v land 7 in
+    if bank <> t.paged then begin
+      (match t.paged with
+       | 5 -> Bytes.blit t.mem 0xC000 t.mem 0x4000 16384
+       | 2 -> Bytes.blit t.mem 0xC000 t.mem 0x8000 16384
+       | p -> Bytes.blit t.mem 0xC000 t.banks.(p) 0 16384);
+      (match bank with
+       | 5 -> Bytes.blit t.mem 0x4000 t.mem 0xC000 16384
+       | 2 -> Bytes.blit t.mem 0x8000 t.mem 0xC000 16384
+       | b -> Bytes.blit t.banks.(b) 0 t.mem 0xC000 16384);
+      t.paged <- bank;
+      t.alias := (match bank with 5 -> 0x4000 | 2 -> 0x8000 | _ -> 0)
+    end;
+    if (v lxor t.port_7ffd) land 0x10 <> 0 then
+      Bytes.blit_string t.roms.((v lsr 4) land 1) 0 t.mem 0 16384;
+    t.port_7ffd <- v land 0x3F
+  end
+
+(* a bank's contents now, wherever it is *)
+let bank t b =
+  if b = 5 then Bytes.sub_string t.mem 0x4000 16384
+  else if b = 2 then Bytes.sub_string t.mem 0x8000 16384
+  else if b = t.paged then Bytes.sub_string t.mem 0xC000 16384
+  else Bytes.to_string t.banks.(b)
+
+let make_bus t_ref alias mem =
   let rd a = Char.code (Bytes.unsafe_get mem a) in
-  let wr a v = if a >= 0x4000 then Bytes.unsafe_set mem a (Char.unsafe_chr v) in
+  let wr a v =
+    if a >= 0x4000 then begin
+      let c = Char.unsafe_chr v in
+      Bytes.unsafe_set mem a c;
+      let al = !alias in
+      if al <> 0 then
+        if a >= 0xC000 then Bytes.unsafe_set mem (a - 0xC000 + al) c
+        else if a >= al && a < al + 0x4000 then Bytes.unsafe_set mem (a - al + 0xC000) c
+    end in
   let input port =
     match !t_ref with
     | None -> 0xFF
     | Some t ->
-    if port land 1 = 0 then
+    if t.m128 && port land 0xC003 = 0xC001 then Ay8910.read t.ay
+    else if port land 1 = 0 then
       (Keyboard.read t.kb (port lsr 8) land Keyboard.read t.kq (port lsr 8))
       lor 0xA0 lor (if t.ear_out <> 0 then 0x40 else 0)
     else if port land 0xFF = 0x1F then 0
@@ -60,7 +118,11 @@ let make_bus t_ref mem =
       Ula.set_border t.ula ~tstate:t.ft (v land 7);
       t.ear_out <- v land 0x10;
       Beeper.level t.beeper ~tstate:t.ft (v land 0x10 <> 0)
-    end in
+    end
+    else if port land 0xFF = 0x2F then Buffer.add_char t.dbg (Char.chr (v land 0xFF))
+    else if t.m128 && port land 0x8003 = 0x0001 then page t v
+    else if t.m128 && port land 0xC003 = 0xC001 then Ay8910.select t.ay v
+    else if t.m128 && port land 0xC003 = 0x8001 then Ay8910.write t.ay ~tstate:t.ft v in
   Z80.{ fetch = rd; read = rd; write = wr; input; output }
 
 (* the ROM's font (0x3D00: characters 32 to 127, 8 bytes each), as the
@@ -79,20 +141,33 @@ let font_of rom =
   h
 
 let create ~rom =
-  if String.length rom <> 16384 then invalid_arg "Spectrum: a 48K's ROM is 16 KB";
+  let m128 = String.length rom = 32768 in
+  if String.length rom <> 16384 && not m128 then invalid_arg "Spectrum: a 48K's ROM is 16 KB, a 128K's 32";
+  let roms = if m128 then [| String.sub rom 0 16384; String.sub rom 16384 16384 |] else [| rom |] in
   let mem = Bytes.make 0x10000 '\000' in
-  Bytes.blit_string rom 0 mem 0 16384;
+  Bytes.blit_string roms.(0) 0 mem 0 16384;
   let t_ref = ref None in
-  let direct = make_bus t_ref mem in
-  let t = { mem; z = Z80.create direct; direct; ula = Ula.create (); beeper = Beeper.create ();
+  let alias = ref 0 in
+  let direct = make_bus t_ref alias mem in
+  let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
             kb = Keyboard.create (); kq = Keyboard.create (); keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
-            tape = None; watch_hit = -1; font = font_of rom } in
+            tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
+            m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
+            banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
+            port_7ffd = 0; paged = 0; alias;
+            ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
   t
 
 let reset t =
   Bytes.fill t.mem 0x4000 0xC000 '\000';
+  if t.m128 then begin
+    Array.iter (fun b -> Bytes.fill b 0 16384 '\000') t.banks;
+    t.paged <- 0; t.port_7ffd <- 0; t.alias := 0;
+    Bytes.blit_string t.roms.(0) 0 t.mem 0 16384;
+    Ay8910.reset t.ay
+  end;
   Z80.reset t.z;
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
@@ -100,6 +175,8 @@ let reset t =
 
 let z80 t = t.z
 let frame t = t.frame
+let cycles t = t.frame * t.flen + t.ft
+let debug_output t = let s = Buffer.contents t.dbg in Buffer.clear t.dbg; s
 
 (* ---- keys: emu/1's, a group at a time, by frames ---- *)
 
@@ -134,36 +211,44 @@ let keys_frame t =
 
 (* the frame's end: its picture, the next frame begun *)
 let end_frame t =
-  t.ft <- t.ft - frame_t;
+  Ula.frame_done t.ula;
+  t.ft <- t.ft - t.flen;
   t.frame <- t.frame + 1;
   t.int_taken <- false;
   keys_frame t
 
-let render t = Ula.render t.ula t.mem ~flash:(t.frame land 16 <> 0)
+(* the screen shown: bank 5 (at 0x4000), or a 128K's bank 7 *)
+let shown t =
+  if t.m128 && t.port_7ffd land 8 <> 0 then
+    (if t.paged = 7 then t.mem, 0xC000 else t.banks.(7), 0)
+  else t.mem, 0x4000
 
-(* one instruction, and what comes with it: the interrupt while /INT
-   lasts, the tape's trap *)
+let render t =
+  let mem, base = shown t in
+  Ula.render ~base t.ula mem ~flash:(t.frame land 16 <> 0)
+
+(* one instruction, and what comes with it: the tape's trap; or the
+   interrupt taken while /INT lasts, alone: the handler's first
+   instruction is the next step, so that a breakpoint on 0x0038 sees it *)
 let one t =
   let z = t.z in
-  if not t.int_taken && t.ft < int_len then begin
-    let n = Z80.interrupt z 0xFF in
-    if n > 0 then begin t.int_taken <- true; t.ft <- t.ft + n end
-  end;
-  (match t.tape with
-   | Some tape when Z80.get z Z80.PC = 0x0556 ->
-     if Tape.trap tape z (fun a v -> if a >= 0x4000 then Bytes.unsafe_set t.mem a (Char.unsafe_chr v))
+  let n = if not t.int_taken && t.ft < t.ilen then Z80.interrupt z 0xFF else 0 in
+  if n > 0 then begin t.int_taken <- true; t.ft <- t.ft + n end
+  else (match t.tape with
+   | Some tape when Z80.get z Z80.PC = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) ->
+     if Tape.trap tape z t.direct.Z80.write
      then t.ft <- t.ft + 10
      else t.ft <- t.ft + Z80.step z
    | _ -> t.ft <- t.ft + Z80.step z)
 
 let run_fast t =
-  while t.ft < frame_t do one t done;
+  while t.ft < t.flen do one t done;
   end_frame t;
   Frame_done
 
 let run_checked t ~check =
   let rec go first =
-    if t.ft >= frame_t then begin end_frame t; Frame_done end
+    if t.ft >= t.flen then begin end_frame t; Frame_done end
     else
       let pc = Z80.get t.z Z80.PC in
       if not first && check pc then Breakpoint pc
@@ -178,7 +263,7 @@ let step t =
   t.watch_hit <- -1;
   one t;
   if t.watch_hit >= 0 then Watch (Z80.get t.z Z80.PC, t.watch_hit)
-  else if t.ft >= frame_t then begin end_frame t; Frame_done end
+  else if t.ft >= t.flen then begin end_frame t; Frame_done end
   else Frame_done
 
 let set_watch t w =
@@ -202,8 +287,8 @@ let peek t space a =
 let poke t space a v =
   let v = Char.unsafe_chr (v land 0xFF) in
   match space with
-  | Emu_proto.Cpu -> let a = a land 0xFFFF in if a >= 0x4000 then Bytes.set t.mem a v
-  | Emu_proto.Ram -> if a < 0 || a >= 0xC000 then failwith "ram: 0 to 0xBFFF" else Bytes.set t.mem (0x4000 + a) v
+  | Emu_proto.Cpu -> t.direct.Z80.write (a land 0xFFFF) (Char.code v)
+  | Emu_proto.Ram -> if a < 0 || a >= 0xC000 then failwith "ram: 0 to 0xBFFF" else t.direct.Z80.write (0x4000 + a) (Char.code v)
   | Emu_proto.Rom -> failwith "the rom is read only"
   | Emu_proto.Vram -> failwith "a Spectrum has no vram"
 
@@ -217,8 +302,9 @@ let screen_text t =
     for col = 0 to 31 do
       for k = 0 to 7 do
         let y = row * 8 + k in
-        let a = 0x4000 lor ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) in
-        Bytes.set cell k (Bytes.get t.mem (a + col))
+        let mem, base = shown t in
+        let a = base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) in
+        Bytes.set cell k (Bytes.get mem (a + col))
       done;
       Buffer.add_string b (try Hashtbl.find t.font (Bytes.to_string cell) with Not_found -> "?")
     done;
@@ -226,8 +312,25 @@ let screen_text t =
   done;
   Buffer.contents b
 
-let set_audio t on = Beeper.set_on t.beeper on
-let audio_samples t = Beeper.samples t.beeper ~frame_tstates:frame_t
+let set_audio t on = Beeper.set_on t.beeper on; if t.m128 then Ay8910.set_on t.ay on
+
+(* the beeper's sound, and a 128K's AY mixed in *)
+let audio_samples t =
+  let b = Beeper.samples t.beeper ~frame_tstates:t.flen in
+  if not t.m128 then b
+  else begin
+    let a = Ay8910.samples t.ay ~frame_tstates:t.flen in
+    let n = min (String.length a) (String.length b) / 2 in
+    if n = 0 then (if b = "" then a else b)
+    else begin
+      let out = Bytes.of_string b in
+      for k = 0 to n - 1 do
+        let v = Bytes.get_int16_le out (2 * k) + String.get_int16_le a (2 * k) in
+        Bytes.set_int16_le out (2 * k) (max (-32768) (min 32767 v))
+      done;
+      Bytes.unsafe_to_string out
+    end
+  end
 
 (* ---- files ---- *)
 
@@ -245,15 +348,36 @@ let load t file =
     Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; t.int_taken <- true;
     Printf.sprintf "snapshot %s (.sna)" (Filename.basename file)
   | ".z80" ->
-    let border = Snapshot.load_z80 data t.z t.mem in
-    Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; t.int_taken <- true;
-    Printf.sprintf "snapshot %s (.z80)" (Filename.basename file)
+    let im = Snapshot.read_z80 data t.z in
+    if im.m128 && not t.m128 then failwith "a 128K's snapshot: zx128 plays it";
+    if im.m128 then begin
+      (* its banks, then its paging (the bank at 0xC000 copied in) *)
+      t.port_7ffd <- 0; t.paged <- 0; t.alias := 0;
+      Bytes.blit_string t.roms.(0) 0 t.mem 0 16384;
+      List.iter (fun (b, d) ->
+          match b with
+          | 5 -> Bytes.blit_string d 0 t.mem 0x4000 16384
+          | 2 -> Bytes.blit_string d 0 t.mem 0x8000 16384
+          | 0 -> Bytes.blit_string d 0 t.mem 0xC000 16384
+          | b -> Bytes.blit_string d 0 t.banks.(b) 0 16384) im.banks;
+      page t im.port_7ffd;
+      (match im.ay with
+       | Some r -> Ay8910.set_registers t.ay (Array.sub r 0 16); Ay8910.select t.ay r.(16)
+       | None -> ())
+    end else begin
+      List.iter (fun (at, d) -> Bytes.blit_string d 0 t.mem at 16384) im.ram48;
+      (* a 48K's on a 128K: its ROM, the paging locked *)
+      if t.m128 then begin t.paged <- 0; t.port_7ffd <- 0; t.alias := 0; page t 0x30 end
+    end;
+    Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; t.int_taken <- true;
+    Printf.sprintf "snapshot %s (.z80%s)" (Filename.basename file) (if im.m128 then ", 128K" else "")
   | ".tap" ->
     let tape = Tape.of_string data in
     reset t;
     t.tape <- Some tape;
-    (* the ROM ready (its tests of memory, its message), then LOAD "" *)
-    queue_keys t (([], 110) :: Keyboard.parse "J SS+P SS+P ENTER");
+    (* the ROM ready (its tests of memory, its message), then LOAD ""; a
+       128K's menu: its first entry, the Tape Loader *)
+    queue_keys t (([], 110) :: Keyboard.parse (if t.m128 then "ENTER" else "J SS+P SS+P ENTER"));
     Printf.sprintf "tape %s, %d blocks" (Filename.basename file) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80 or .tap: " ^ e)
 
@@ -261,6 +385,9 @@ let save_state t file =
   let border = Ula.border t.ula in
   let data = match ext file with
     | ".sna" -> Snapshot.save_sna t.z t.mem ~border
+    | ".z80" when t.m128 ->
+      let r = Ay8910.registers t.ay in
+      Snapshot.save_z80_128 t.z (bank t) ~port_7ffd:t.port_7ffd ~ay:r ~ay_sel:0 ~border
     | ".z80" -> Snapshot.save_z80 t.z t.mem ~border
     | e -> failwith ("a state is a .z80 or .sna: " ^ e) in
   let oc = open_out_bin file in

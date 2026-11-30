@@ -2,9 +2,11 @@
 
 - **Issue:** mynos-0bj
 - **Date:** 2026-11-27
-- **Status:** proposed (2026-11-27: the ZX Spectrum 48K first, with
-  GLAZX; the emulators serve "emu/1"; Shift and Ctrl alone left for
-  later).
+- **Status:** accepted (2026-11-27). Done: the ZX Spectrum 48K
+  (`zxspectrum` 1.0, with GLAZX), camlboy on emu/1 (1.2), the manual's
+  chapter 25; section 11 has the results. Then (2026-11-27) Snake for
+  the Spectrum, the games moved into the emulators' packages, and the
+  MSX1 (`msx` 1.0, C-BIOS and Westen House; mynos-0bj.3).
 
 ## What it is for
 
@@ -100,7 +102,11 @@ T-states, the interrupt at the start, no memory contention (later, if a
 game needs it). `.tap` loaded through a trap on LD-BYTES (0x0556):
 instant. The game, a package of data as `tobutobugirl`: GLAZX (Eugeny
 Novikov, 2019, MIT), two players at one keyboard, which exercises keys
-held together.
+held together. (Changed afterwards, 2026-11-27: the test games come in
+the emulator's package, `games/`, named without a path, `zxspectrum
+glazx`; a user's own ROMs and tapes in `/disk/roms/<machine>/`, each
+README naming the proprietary ROMs a machine can use. The MSX comes
+with C-BIOS and one game.)
 
 Keys: Shift and a letter give CAPS SHIFT and the letter, Ctrl and a letter
 SYMBOL SHIFT and the letter. Shift or Ctrl alone do not reach a window
@@ -156,6 +162,16 @@ Requests that change things (confirmed first when the agent asks them):
   never be let go.
 - `poke`, `load` (tape, snapshot, cartridge), `save_state`, `load_state`
   (on the Spectrum the native `.z80` and `.sna`), `reset`.
+- Added for Zeta's tools (2026-11-30, bd mynos-3rsx.8; numbers 20 to 23,
+  after the others, so a client of before still talks to them):
+  `debug_text`, what the program printed on the machine's debug port
+  since the last call (an MSX's openMSX debugdevice, ports 0x2E/0x2F;
+  "" on the Spectrum); `cycles`, the T-states since the start;
+  `profile n`, n frames run with each instruction's T-states summed by
+  its address (the time in halt at -1), breakpoints not looked at;
+  `queue_keys`, as `keys` but answered at once and allowed when paused,
+  so that the next `frames` play them from a known frame (a test's
+  keys). camlboy answers them with an error, but `debug_text` ("").
 
 Breakpoints hit and media loaded are marked in the recording
 (`Tracer.mark`): the recordings window shows them on the timeline.
@@ -233,7 +249,12 @@ the price of the protocol:
 
 ### 9. Speed
 
-CAMLBOY, in bytecode: 360 frames a second on the host, 357 inside MyNOS
+Measured (`packages/zxspectrum/MYNOS.md`): the Spectrum makes about 300
+frames a second in bytecode on the host, about 330 in MyNOS under QEMU
+with KVM, 10 without it (a fifth of the 50 it needs, not the third
+expected); an idle service costs nothing measurable.
+
+Expected beforehand: CAMLBOY, in bytecode: 360 frames a second on the host, 357 inside MyNOS
 under QEMU with KVM, 18 without KVM; the Game Boy needs 60, at 4.19 MHz.
 The Spectrum's and the MSX's Z80 run at about 3.5 MHz, with simpler
 video: the same margin is expected, full speed under KVM, about a third
@@ -248,15 +269,110 @@ The emulators are packages: user space only, on `Ipc`, `Gui`, `Sound`,
 `Tracer` and threads, which `main` (version 1, the book's) and `next`
 (version 2) both have. Packages land on `main` and reach `next` when
 `main` is merged into it (as `sysmonitor` 1.1 and `utils` 1.2 did).
-So: a branch `retro` from `main`, merged into `main` when the Spectrum
-and its tests are done, then `main` into `next` as usual. On `next`
+The Spectrum went so: a branch `retro` from `main`, merged into `main`
+when it and its tests were done, then `main` into `next`. Since then
+(2026-11-27) the applications have a branch of their own, `apps` (its
+worktree `../mynos-apps`): the emulators' work is on `retro`, merged
+into `apps`; `apps` goes into `main`, and `main` into `next`, as
+someone decides. On `next`
 they must also build and run on x86-64 and AArch64 (section 2: masks,
 not overflow); without KVM, as on a Raspberry Pi, expect a third of the
 speed or less.
 
+### 11. Results (2026-11-27)
+
+- **The Z80** (`packages/retro/z80.ml`, about 900 lines): FUSE's 1356
+  tests, zexdoc and zexall (67 of 67 each, 24 minutes each in bytecode)
+  all passed; the one bug they found was a table entry (`overflow_sub`).
+  FUSE's Q (SCF and CCF's undocumented bits) and its handling of a
+  prefix that touches no index register are followed.
+- **The Spectrum**: GLAZX loads at once and plays at 50 frames a second
+  under KVM; the suite drives it through emu/1 (lane c): the ROM's
+  message read, PRINT 2+2 typed and its 4 read back, breakpoints,
+  watchpoints, waits, a state saved and loaded, on the i386, x86-64 and
+  AArch64.
+- **emu/1** served by camlboy too (1.2): what a Game Boy cannot give
+  answers an error; the suite drives it after the Spectrum.
+- **Changes to this decision while doing it**: `keys`'s frames are
+  written `:n` (a number after a group would have been a digit key);
+  Page Up and Page Down pause and sound the Spectrum (P and M are its
+  keys); the sound goes off below 45 frames a second, not 50; zexall
+  ran as bytecode (no native compiler in the containers).
+
+### 12. The MSX1 (2026-11-27)
+
+`packages/msx`: the TMS9918A (`vdp.ml`: four modes, sprites with their
+fifth-on-a-line and collision flags, the picture drawn whole at the
+frame's end), the cartridges (`cartridge.ml`: plain ROMs where their
+"AB" says, MegaROMs Konami, Konami SCC, ASCII8 and ASCII16, guessed from
+their code's `LD (nnnn),A`), the keyboard's matrix, the machine
+(`msx.ml`: slots 0 BIOS, 1 cartridge, 3 RAM, as C-BIOS's openMSX
+configuration; eight blocks of 8 KB the bus reads at once, worked out
+again when a slot or a bank changes). In `packages/retro`: the AY-3-8910
+(`ay8910.ml`, for the Spectrum 128K too) and `emu_frontend.ml`, the
+window, emu/1's service and the command line made generic, which `msx`
+uses, and `zxspectrum` too since 1.2 (it came from its main).
+
+C-BIOS 0.29a (BSD) is the BIOS; a real MSX1's, if the user has one, in
+`/disk/roms/msx/msx1.rom`. The game: Westen House (Apache 2.0, a 48 KB
+cartridge). Results: C-BIOS and the game run at once; about 210 frames
+a second under KVM, 600 in bytecode on the host without the picture, 7
+without KVM; emu/1's test in the suite (lane c) and `tests/msx/run.sh`
+on the host (the VDP's ports, the mappers on made-up MegaROMs, the PSG's
+pitch, C-BIOS's message, a state). Not done then: the SCC's sound (14),
+the cassette, disks.
+
+### 13. The MSX2 (2026-11-27)
+
+The same package (`msx` 2.0, command `msx2`), the same machine with a
+SUB-ROM given (mynos-ccb). Done in two steps:
+
+1. The VDP drawn a line at a time as the beam reaches it, for the MSX1
+   too (the same pictures, and now split screens): the machine calls
+   `Vdp.line` at each of the frame's 262 lines; the frame's interrupt
+   at the picture's end. Without a window the lines are not drawn (only
+   the sprites' status), the picture made when asked: a headless
+   emulator runs as fast as before. `Emu_frontend` got a horizontal
+   scale (1 for the MSX2's 512 columns) and `set_draw`.
+2. The V9938 in the same `vdp.ml` (a flag): 128 KB of VRAM, the
+   palette, registers 0-46 and status 0-9, the modes up to SCREEN 8 and
+   text of 80 columns, sprites of mode 2 (eight a line, a colour a line,
+   CC, IC, EC), 212 lines, register 23's scroll, register 19's line
+   interrupt; the command engine (`vdp_cmd.ml`), every command done at
+   once, HMMC, LMMC and LMCM a unit at a time with TR. The machine:
+   slot 3 expanded (0xFFFF), the SUB-ROM in 3-0, a memory mapper of 512
+   KB in 3-2 (ports 0xFC-0xFF), the RP5C01 clock (`rtc.ml`, ports
+   0xB4-0xB5), as openMSX's C-BIOS MSX2.
+
+C-BIOS 0.29a's MSX2 ROMs come with it; a real MSX2's main ROM and
+SUB-ROM, if the user has them, in `/disk/roms/msx/msx2.rom` and
+`msx2ext.rom`. The test game: the owner's Robotron (SCREEN 4, sprites
+of mode 2), compared with openMSX's pictures of the same frames on the
+host; not in the package yet (the owner decides). Results: C-BIOS's
+MSX2 and Robotron run; 164 frames a second under KVM (the MSX1 212);
+host tests of the palette, HMMV, LMMV, HMMC, the line interrupt, C-BIOS
+and Robotron. Not done: the commands' speed, interlace, register 18,
+the VRAM's interleaving in SCREEN 7 and 8, the MSX2+.
+
+### 14. The SCC (2026-11-28)
+
+`msx` 2.1 (mynos-0sc8): Konami's SCC, the sound chip of Konami SCC
+MegaROMs, whose banks were already emulated. `scc.ml`: five channels,
+each a waveform of 32 signed samples stepped every f + 1 clocks of the
+CPU's (channels 4 and 5 share one), a volume of 16 levels; its registers
+at 0x9800 while the bank at 0x8000 is 0x3F. As the PSG, a frame's writes
+kept with their T-states and the samples made at the frame's end, each a
+channel's exact mean over the sample's time; added to the PSG's. Reads
+there go through an image of the 8 KB block (the bank, then the SCC's 2
+KB), so the bus's reads stay a lookup. A state of version 2 keeps the
+SCC (version 1 is read too). Checked with openMSX: two made-up MegaROMs
+(the same square on the SCC, a tone on the PSG) recorded by openMSX give
+the pitch (f + 1: 1119 Hz for f = 99) and the loudness against the PSG
+(0.795 in RMS), which `tests/msx` checks. Not done: the SCC+ (SCC-I),
+the deformation register.
+
 ## Not now
 
-The 128K and the AY (with the MSX, which needs the AY); memory
-contention; Shift and Ctrl alone in windows; the MSX2 (its V9938 is
-another VDP); the C64 cycle by cycle, its 1541 drive emulated; a `type`
+The 128K (its AY is written, with the MSX); memory
+contention; Shift and Ctrl alone in windows; the C64 cycle by cycle, its 1541 drive emulated; a `type`
 of free text with BASIC's keywords; an assembler.

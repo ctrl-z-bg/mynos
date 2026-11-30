@@ -113,3 +113,8 @@ tests/emu/_*/
 
 # Python caches (ariadne/coverage)
 __pycache__/
+tests/emu/msx.byte
+tests/emu/emutest_msx.byte
+tests/msx/_*/
+tests/nettools/_*/
+tests/zeta/_*/

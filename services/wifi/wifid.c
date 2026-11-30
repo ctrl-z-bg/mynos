@@ -485,6 +485,7 @@ static int dcmd(unsigned int cmd, int set, const void * data, int len, void * re
 #define C_SET_SSID    26
 #define C_SET_WSEC    134
 #define C_SET_WPA_AUTH 165
+#define C_GET_RSSI    127
 #define C_GET_VAR     262
 #define C_SET_VAR     263
 #define C_SET_WSEC_PMK 268
@@ -826,8 +827,10 @@ static void join(const char * ssid, const char * pass)
    receive never holds a send up: "wifi" (0 our MAC address, 1 send an
    Ethernet frame, 2 the status: connected, the network's name) and
    "wifirx" (3 receive: the frames waiting, or those that come within
-   max_ms, each as a 16-bit length and its bytes). Only the main thread
-   touches the SDIO: frames go through two queues. */
+   max_ms, each as a 16-bit length and its bytes); "wifi"'s 4, the
+   signal (the access point's RSSI in dBm, 0 unknown: the top bar's
+   network icon, mynos-7l5y). Only the main thread touches the SDIO:
+   frames go through two queues, and it reads the RSSI every 10 s. */
 
 #define QLEN   64
 #define QFRAME 1600
@@ -836,6 +839,7 @@ static struct fq rxq, txq;
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rx_ready = PTHREAD_COND_INITIALIZER, work = PTHREAD_COND_INITIALIZER;
 static int rx_attached;                 /* netd asked: frames are kept */
+static int cur_rssi;                    /* dBm, 0 unknown (under qlock) */
 
 static int fq_put(struct fq * q, const unsigned char * d, int n)
 {
@@ -896,6 +900,13 @@ static void serve(wire_reader * r, wire_writer * w)
     wire_reply_ok(w);
     wire_put_int(w, link_up && keyed);
     wire_put_cstring(w, env_ssid);
+  } else if (k == 4) {
+    int v;
+    pthread_mutex_lock(&qlock);
+    v = cur_rssi;
+    pthread_mutex_unlock(&qlock);
+    wire_reply_ok(w);
+    wire_put_int(w, v);
   } else if (k == 3) {
     static unsigned char out[16384], f[QFRAME];
     struct timespec t;
@@ -957,8 +968,24 @@ static void service_loop(void)
   unsigned char dummy[4];
   struct timespec t;
   int n, st;
+  long last_rssi = 0;
+  int rssi_ok = 1;
   for (;;) {
     handle_frames(-1, dummy, 0, &st);
+    /* the signal, every 10 s while connected (WLC_GET_RSSI: a station's
+       is its access point's, the argument's address left empty); not
+       asked again if the firmware refuses it */
+    if (keyed && rssi_ok && secs() - last_rssi >= 10) {
+      unsigned char arg[12], out[4];
+      int v = 0;
+      last_rssi = secs();
+      memset(arg, 0, sizeof arg);
+      if (dcmd(C_GET_RSSI, 0, arg, sizeof arg, out, sizeof out) >= 4) v = (int)get32(out);
+      else rssi_ok = 0;
+      pthread_mutex_lock(&qlock);
+      cur_rssi = v < 0 && v > -120 ? v : 0;
+      pthread_mutex_unlock(&qlock);
+    }
     if (neapol) handle_eapol();
     for (;;) {
       pthread_mutex_lock(&qlock);

@@ -44,6 +44,16 @@
 #ifdef MYNOS_RASPI
 int raspi_device_ok(unsigned long p, unsigned long n);
 #define ARCH_DEVICE_PHYS_OK(P, N) raspi_device_ok((P), (N))
+/* a Pi's RAM is several regions (a Pi 4's past its first GB, btq.13):
+   a page in a hole between them (the VideoCore's memory, its
+   framebuffer) is a device's, never allocated nor freed (physicalmem.c);
+   the holes are marked at boot (mem.c); RAM for DMA comes from the first
+   GB, all that the Pi 4's legacy DMA and its PCIe's window reach */
+int raspi_page_is_ram(unsigned int page);
+void raspi_reserve_holes(void);
+#define ARCH_PAGE_IS_RAM(P) raspi_page_is_ram(P)
+#define ARCH_RESERVE_HOLES() raspi_reserve_holes()
+#define ARCH_DMA_LIMIT_PAGE 0x40000UL
 #else
 #define ARCH_DEVICE_PHYS_OK(P, N) \
   ((((P) >= 0x08000000UL && (P) + ((unsigned long)(N) << 12) <= 0x3F000000UL) || \

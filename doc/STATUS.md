@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-28
+Last updated: 2026-11-30
 
 ---
 
@@ -207,7 +207,8 @@ All services are linked statically against `libmynos` and placed at
   `play` (files, tones, volume). QEMU: `SOUND=BACKEND` (run-demo.sh and
   run-mynos.sh choose the host's), `SOUND=wav:FILE` for the tests; v86
   plays it in the browser. Tested in the seventh boot (the recording's
-  frequencies) and on v86 from Node.
+  frequencies) and on v86 from Node. On a Pi 4 or 400, HDMI's sound
+  (`services/sound/hdmi.c`, btq.12, 2026-11-28; decision's choice 6).
 - **Packages** (2026-11-20, `doc/decisions/packages.md`, mynos-vcd):
   `pkg` (`pkg/pkg.ml`, on the RAM disk) lists, installs, removes the
   packages of the repository ctrl-z-bg/mynos-packages (`index.json`,
@@ -230,7 +231,13 @@ All services are linked statically against `libmynos` and placed at
   `manual` (the manual's chapters, `man NAME`, a window to read them),
   `scheme` (OCS, R5RS, `third_party/ocs`), `camlboy` (CAMLBOY, a Game
   Boy emulator in OCaml, `third_party/camlboy`: 60 frames a second under
-  KVM) with `tobutobugirl`, `zork1`, `zork2`, `zork3` (Infocom's story
+  KVM; it comes with Tobu Tobu Girl), `zxspectrum` (MyNOS's ZX Spectrum
+  48K, with GLAZX and Snake), `msx` (MyNOS's MSX1 and MSX2, Konami's SCC, C-BIOS, with Westen
+  House), `bench` (how fast MyNOS is, a score; a tool for the agent),
+  `nettools` (`ssh`, `scp`, `sshd` with SFTP, `ssh-keygen` in OCaml, OpenSSH's peers:
+  curve25519, Ed25519, ChaCha20-Poly1305; `nc`, `dig`, `sntp`, `whois`,
+  `portscan`),
+  `zork1`, `zork2`, `zork3` (Infocom's story
   files, MIT since 2025, `third_party/zork`), `minotaur` (an original text adventure
   inside MyNOS). A package may give the agent
   a tool (`tool.json`: `wikipedia`, `calculate`) (mynos-vws).
@@ -2143,6 +2150,66 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `examples/25/hello_zx.ml`, built by `tools/build-examples.sh` and run
   in MyNOS), and appendix E.18. After the printed edition: the book is
   frozen.
+- **2026-11-27** — Snake for the ZX Spectrum 48K (David Crespo, 2020,
+  MIT), a game for one player (`third_party/zxsnake`): it loads at once
+  (its loader and code through the ROM's LD-BYTES).
+- **2026-11-27** — The games come with the emulators, not as packages
+  of their own: zxspectrum 1.1 brings GLAZX and Snake, camlboy 1.3 Tobu
+  Tobu Girl, in the package's `games/`, named without a path
+  (`zxspectrum snake`, `camlboy tobutobugirl`); the packages `glazx` and
+  `tobutobugirl` are gone from the repository. A user's own tapes,
+  cartridges and ROMs go in `/disk/roms/<machine>/` (`/disk/pkg/<name>`
+  is emptied by `pkg` at each update); each emulator's README says which
+  ROMs it can use. `tools/pkg-build.sh`'s EXTRA takes SOURCE:PATH;
+  sec_emu starts camlboy by its game's name.
+- **2026-11-27** — msx 1.0 (package, branch `retro`, mynos-0bj.3): an
+  MSX1, MyNOS's own emulator: the TMS9918A, the AY-3-8910
+  (`packages/retro/ay8910.ml`), slots, cartridges and MegaROMs (Konami,
+  Konami SCC, ASCII8, ASCII16), the keyboard; C-BIOS 0.29a (BSD) as its
+  BIOS, a real one from `/disk/roms/msx/msx1.rom`; Westen House (Apache
+  2.0) with it (`msx westen`). It serves emu/1 (`msx<pid>`) through
+  `packages/retro/emu_frontend.ml`, the window, service and command line
+  made generic. About 210 frames a second under KVM (60 needed), 7
+  without. Tests: `tests/msx/run.sh` (host), sec_emu (lane c,
+  `emutest_msx.byte`). An interrupt is now a step of its own, in the
+  Spectrum too: a breakpoint on 0x0038 was never hit.
+- **2026-11-27** — Published to mynos-packages (bd5ed56): msx 1.0,
+  zxspectrum 1.1, camlboy 1.3, built from `retro` (f4e19c5); `glazx` and
+  `tobutobugirl` out of the index (their archives kept one generation).
+  The repository's README lists `zxspectrum` and `msx` with their games.
+- **2026-11-27** — zxspectrum 1.2 on `Emu_frontend`, as msx
+  (`zxspectrum_main.ml` 419 lines to 107; a machine says whether its
+  reset keeps what was loaded); msx 1.1 and zxspectrum 1.2: a key tapped
+  between two frames is held for two, not lost. Both windows looked at
+  under QEMU (`tools/pkg-shots.sh`, a throwaway script): 60 and 50
+  frames a second, keys, the PSG's and the beeper's sound. Lane c green.
+  Published to mynos-packages (baa65b1), built from a05f58d.
+- **2026-11-27** — bench 1.0 (package, mynos-dbt): how fast this MyNOS
+  is. 27 measures in four groups: cpu (OCaml: integers, floats, the GC,
+  strings, sorting, memory, MD5), system (getpid, IPC round trips,
+  thread switch, a program started, files on /tmp and /disk), net (netd,
+  ping, TCP to ourselves; DNS and an HTTP fetch unscored), graphics (in
+  a window: fill, blit, lines, text, frames composed). Each in its unit
+  and as a score, 1000 = the mean of three runs under KVM on the
+  development PC; group scores and a total (cpu, system, net) by
+  geometric mean; runs kept in /disk/bench/history.json and compared.
+  A window in the session (pictures, `packages/bench/shots.sh`), `-t`
+  in the terminal, `--quick`; a tool for the agent (`benchmark`).
+  Under KVM: an IPC round trip 3.4 µs, a thread switch 1.1 µs, a
+  program started 5.6 ms. Found on the way: /disk writes at 0.63 MB/s
+  (mynos-ro7), an HTTP fetch from the host takes 1.5 s (mynos-yxl).
+- **2026-11-27** — msx 2.0 (mynos-ccb): an MSX2 beside the MSX1 (`msx2`,
+  `msx --msx2`). The VDP draws each line as the beam reaches it (split
+  screens; not drawn without a window), the MSX1 unchanged; the V9938
+  (128 KB, palette, SCREEN 4-8, 80 columns, sprites of mode 2, 212 lines,
+  scroll, line interrupt, the command engine done at once); slot 3
+  expanded, a 512 KB mapper, the RP5C01 clock; C-BIOS 0.29a's MSX2 ROMs
+  (third_party/cbios). Tested with the owner's Robotron against
+  openMSX's pictures: 164 frames a second under KVM. `Emu_frontend` got
+  a horizontal scale and `set_draw`. Robotron not in the package (the
+  owner's choice: no MSX2 game with it).
+- **2026-11-27** — Published to mynos-packages (8544170): msx 2.0 (`msx`
+  and `msx2` both commands) and bench 1.0, built from d57e6e4.
 - **2026-11-27** — USB 2 hubs in usbd (mynos-btq.8.5): on a Pi 4 and
   400 every USB 2 device, the 400's keyboard too, is behind the VL805's
   own hub. Route strings, ports powered and reset, the TT for a low- or
@@ -2225,6 +2292,33 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   now asks for the maximum at boot (`ARM clock: ... MHz`). The Wi-Fi's
   AP deauthenticates about 150 s after joining (reason 3); the firmware
   joins again in 3 s (btq.9.3).
+- **2026-11-28** — nettools 1.0 (package, mynos-4mf):
+  SSH 2 in OCaml, the cryptography too (SHA-2, ChaCha20, Poly1305,
+  X25519, Ed25519 on Num; vectors of OpenSSL's and the RFCs', on the
+  host and in MyNOS as `ssh-keygen --selftest`). `sshd`: a console/1
+  service per session for `sh`, logins from /disk/ssh/passwd (in clear,
+  for now) and authorized_keys; `ssh`: known_hosts, keys, the password,
+  a terminal in raw mode. OpenSSH 10.2 logs in to MyNOS's sshd
+  (tests/nettools/interop.sh on the host, and in QEMU through
+  `hostfwd_add`), and MyNOS's ssh logs in to OpenSSH's sshd (rekeys
+  every 16 KB included). Found, not touched (system): 127.0.0.1 unreachable
+  in netd (mynos-4gy), a console read of an ended process takes the
+  next keys (mynos-3j9), consoled shows a line typed with echo off
+  (mynos-tk0z), sh's `cat` adds a newline (mynos-g60h).
+- **2026-11-28** — nettools: `scp`, over SFTP (version 3, `sftp.ml`):
+  sshd serves the "sftp" subsystem from /disk (OpenSSH's scp and sftp
+  work into MyNOS), MyNOS's `scp` copies files and folders (`-r`) to and
+  from OpenSSH servers (tried against OpenSSH's sftp-server).
+- **2026-11-28** — Published to mynos-packages (cb6e79d): nettools 1.0,
+  built from f25beb3.
+- **2026-11-28** — msx 2.1 (mynos-0sc8): Konami's SCC,
+  the five waveform channels of Konami SCC MegaROMs, mixed with the PSG
+  as loud as openMSX makes it (its recordings of two test MegaROMs);
+  a state of version 2 keeps it.
+- **2026-11-28** — Published to mynos-packages (665da13): msx 2.1, built
+  from 72d6281. bench 1.1 (not published): compiled native (next's
+  `pkg optimize`, /disk/bin/bench.opt), it starts itself as itself, not
+  through ocamlrun.
 - **2026-11-28** — The Pi 400's clock measured (cycles against the
   timer, logged at boot): 1.8 GHz from the start, though the firmware
   says 600 MHz; the bench's twentieth of the PC is not the clock, nor
@@ -2251,3 +2345,590 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-28** — The MSX emulator compiled to native code inside MyNOS
   on the Pi 400 (26 files, 31.7 s): MSX1 and MSX2 at 60 frames a second
   (bytecode: under 10).
+- **2026-11-28** — Num native on AArch64: `nums.cmxa` and its stubs in
+  `libmynosrt.a` (for nettools' ssh, built native).
+- **2026-11-28** — `tools/build-toolchain-mynos.sh`: the native compiler
+  for use inside MyNOS (ocamlopt, GNU as and ld, the libraries) built
+  reproducibly into `/disk/ocaml` (`TOOLCHAIN=1 tools/make-sd-raspi.sh`);
+  `/disk/ocaml/bin/ocamlopt prog.ml -o prog` in MyNOS (btq.4.1).
+- **2026-11-28** — `pkg optimize NAME` (and the Packages window's
+  Optimize): an installed package compiled to native code on the machine,
+  from its sources, into `/disk/bin/PROG.opt`, which sh prefers; `-u`
+  back to the bytecode; upgrades compile it again. Graphics native too
+  (`graphics.cmxa`).
+- **2026-11-28** — Five system bugs nettools found, fixed: 127.0.0.1
+  reaches the machine's own servers (lwIP's loopback interface,
+  mynos-4gy); a line read without echo is edited unseen (mynos-tk0z);
+  consoled serves reads from a queue of their own, so a program reading
+  in a thread can still change the mode and end, and keys typed after it
+  are not lost (mynos-3j9); sh's `cat` passes standard input as bytes
+  (mynos-g60h); the terminals skip OSC and other control strings
+  (mynos-3i74).
+- **2026-11-28** — main (f779102, then 38c5f19 with next) merged into
+  retro; manual 1.4: the chapters as they are now (25, emulators as
+  services; E.18; 9.9, ssh, scp and sshd; next's ports and pkg optimize).
+- **2026-11-28** — Suites green on fa08944 (main = retro: i386 195,
+  x86_64 195, aarch64 207). Published to mynos-packages (340c161): bench
+  1.1 and manual 1.4, built from fa08944.
+- **2026-11-28** — Packages built from main start on 1.0.1 again:
+  `Mynos.machine` became module `Machine` (its primitive, new since
+  1.0.1, was in every program that linked Mynos: bench 1.1, manual 1.4,
+  msx 2.2 would not start there), and `tools/pkg-build.sh` links the
+  packages against 1.0.1's primitives (`tools/primitives-1.0.txt`).
+- **2026-11-28** — Sound on the Pi 4 and 400 over HDMI (btq.12): soundd's
+  mix, doubled to 44.1 kHz, fed to the HDMI's MAI FIFO by DMA from two
+  buffers; N/CTS from the pixel clock, measured (the frame's size times
+  its rate); only with a screen whose EDID the firmware has. Heard on
+  the owner's Pi 400 (JOURNAL-next).
+- **2026-11-28** — emu-msx in the suite (mynos-at59): 240 frames before
+  its checks instead of 600, and a wait of 300 s; 64 s in lane c, it
+  took 110 of 120 before.
+- **2026-11-28** — msx 2.2: the V9938's line interrupt flag (FH) only
+  while line interrupts are on, as openMSX: Space Manbow's playing field
+  was wrong tiles. Two system bugs the user found filed for the system
+  session: mynos-gtba (the Packages window's long descriptions),
+  mynos-ejb8 (pkg optimize of camlboy fails to link on aarch64).
+- **2026-11-28** — Published to mynos-packages (abf4aad): msx 2.2, built
+  from e967056.
+- **2026-11-28** — Branch `v1.x` (the owner's decision): the 32-bit
+  MyNOS of the book (`v1.0-book`) and its later fixes, from 209161f
+  (main's f779102 with the applications up to 09dbfdb); `main` is now the
+  latest MyNOS (the ports, SMP, the Pis). Fixes go `v1.x` → `main` →
+  `next`, never `main` into `v1.x`; the packages are built from `main`.
+- **2026-11-28** — The Packages window: a description longer than four
+  lines (msx 2.1's, six) pushes the Licence and Size rows down instead of
+  being drawn over them (mynos-gtba).
+- **2026-11-28** — Republished to mynos-packages (rebuilt from b4b2555,
+  linked against 1.0.1's primitives): bench 1.1, manual 1.4, msx 2.2;
+  their first builds needed caml_mynos_machine, which 1.0.1's runtime
+  lacks.
+- **2026-11-28** — libmynos: getrlimit (RLIMIT_NOFILE: its own limit),
+  256 descriptors instead of 64, the last 3 kept for redirected 0-2 (GNU
+  ld kept its inputs open and ran out, its error lost with them:
+  mynos-ejb8; camlboy then compiled native on the Pi 400).
+- **2026-11-28** — A Pi 4's or 400's RAM, all of it (btq.13): every
+  region of the device tree's memory node, the holes (the VideoCore's
+  memory, the peripherals) marked used and taken for devices', the
+  regions past the first GB in the direct map, DMA memory from the first
+  GB. QEMU's raspi4b gets `ram=1024+1024` (its device tree names 960 MB
+  of its 2 GB): 1984 MB, 1.5 GB held by four programs. On a Pi the
+  modules archive's command line now comes before the firmware's
+  bootargs (Linux's), and run-qemu.sh's `-c` reaches mkmodules.py:
+  `VERBOSE` works again on both.
+  `VERBOSE` works again on both. On the owner's Pi 400: 4032 MB
+  counted, 3.97 GB free (was about 800 MB); a program held 3000 MB
+  (free down to 870 MB) and read it back intact.
+- **2026-11-28** — Zeta (bd mynos-3rsx), a game language for the MSX1,
+  MSX2 and ZX Spectrum, the successor of msxdsl inside MyNOS: SPEC and
+  LIBRARY v0.3 in packages/zeta/doc (phase 0, checked by two rounds of
+  paper rewrites of msxdsl games); zasm, its Z80 assembler
+  (packages/zeta/asm, mynos-3rsx.2): msxdsl's 42 example programs
+  assemble byte for byte as with sjasmplus (tests/zeta).
+- **2026-11-28** — The top bar's network icon (mynos-7l5y): left of the
+  volume, light on the Internet, amber on a local network only, grey with
+  a cross on none; Wi-Fi's bars by its signal on a Pi; a click, a panel
+  (the state, the card, the network: the Wi-Fi's name and dBm or QEMU's
+  user network, the addresses, the MAC). displayd asks in a thread of
+  its own (netd and wifid every 5 s, a name resolved every 30 s). New:
+  net/1's `interface` (15: the card, its link), wifi/1's 4 (the RSSI).
+- **2026-11-29** — The network icon checked on the owner's Pi 400 over
+  Wi-Fi (mynos-7l5y): the bars, the panel's network name and signal.
+- **2026-11-29** — bench compared across the architectures (KVM; aarch64
+  emulated): i386 945, x86-64 853 (922 on one processor), virtio's disk
+  and network far ahead of the IDE disk's and the NE2000's (mynos-3j0m:
+  a DNS lookup of 1 s), four processors halving IPC's speed
+  (mynos-ccl7). The thread switch, 3.3 times 1.0.1's, fixed (mynos-ofy3):
+  a futex's woken thread runs next, or at the next 1 ms tick, instead of
+  at once (`sched_wake_soon`); 0.97 µs again, and OCaml domains faster
+  still (two on one processor: 2.02 s to 0.17).
+- **2026-11-29** — Four processors no longer halve IPC's speed
+  (mynos-ccl7): a send's woken receiver runs on the sender's processor
+  when it blocks for the answer, an idle one at the next tick otherwise.
+  x86-64, KVM: round trip 7.32 to 3.07 µs (3.02 on one processor), bench
+  system 623 to 808; `/tmp` and a program's start part of the way
+  (mynos-23lz).
+- **2026-11-29** — bench on the owner's Pi 400 (1.8 GHz, four
+  processors, Wi-Fi), 15742fe's kernel: 204 (cpu 148, system 251, net
+  227): OCaml's bytecode about 7 times slower than under KVM on the
+  reference PC, the system about 4; a system call 0.53 µs, an IPC round
+  trip 14.5 µs, a thread switch 5.8 µs (mynos-23lz), the SD card written
+  at 1.34 MB/s, read at 57; the gateway's ping over Wi-Fi 6.1 ms. Three
+  times the run of 2026-11-27, at 600 MHz then.
+- **2026-11-29** — The native compiler (`/disk/ocaml`: ocamlopt, as,
+  ld, about 35 MB) on every Raspberry Pi's card by default:
+  `tools/make-sd-raspi.sh` builds or updates it, `TOOLCHAIN=0` leaves it
+  out (`doc/decisions/ocaml-native.md`).
+- **2026-11-29** — Kernel counters for SMP (mynos-23lz, measured):
+  `kstat.h` counts the big lock's waits, IPIs, TLB shootdowns, thread
+  switches and migrations, and each wake-up by its path and where it
+  first ran; `mynos_trace(MYNOS_TRACE_COUNTERS)` reads them,
+  `tests/smp/kcount` around a command, `tests/smp/smpwork.byte` runs
+  bench's system measures alone. On four processors under KVM the time
+  goes to wake-ups on another processor (about 2 µs each, then the big
+  lock): every futex's, and half of `connectToPort`'s, which `/tmp` does
+  every 16 KB; TLB shootdowns are noise (doc/JOURNAL-next.md).
+- **2026-11-29** — A connection's wake-ups on the processor that waits
+  (mynos-23lz): `connectToPort` and `listenPort` wake as a send does
+  (`sync_wake`). x86-64, KVM, four processors: `/tmp` written 400 to
+  520 MB/s, read 305 to 379, a file made 79 to 53 µs, a program started
+  8.4 to 7.6 ms, bench system 684 to 768 (the same loaded host). The
+  futex's thread switch stays slower on four processors (idle `hlt`).
+- **2026-11-29** — DOSBox on MyNOS begun (branch `dosbox`,
+  `doc/decisions/dosbox.md`, mynos-qih6): SDL 1.2.15 with MyNOS's video
+  (a displayd window), event and audio drivers (`ports/dosbox`) draws a
+  window and gets keys with their releases on x86-64; a musl C++
+  toolchain image (`tools/containers/dosbox`, musl-cross-make) for
+  DOSBox's C++.
+- **2026-11-29** — DOSBox 0.74-3 runs on MyNOS x86-64 (mynos-qih6,
+  `ports/dosbox`: `build.sh`, `try.sh`): its window, C: in `/disk/dos`,
+  DOS text, mode 13h graphics and the PC speaker through soundd. One
+  3.7 MB program, 48 MB of static data: 64-bit only (the i386's limit is
+  4 MB). F-keys and lone modifiers do not reach it yet (mynos-qih6.6).
+  AArch64 builds it too and runs it under QEMU (the interpreter core).
+- **2026-11-29** — Keys as they are for the windows that ask
+  (mynos-qih6.6): consoled reports scan codes in raw mode
+  (`CONSOLE_SCANCODES`), displayd passes them as display/1's `scan`
+  event to a window that asked with `raw_keys`; SDL's driver uses them:
+  F1-F12, Alt, Shift and Ctrl alone reach DOSBox.
+- **2026-11-28** — POSIX signals evaluated (mynos-uqn,
+  `doc/decisions/signals.md`, proposed): asynchronous signals as
+  messages to a signal thread of libmynos's, the kernel only routing
+  kill to a process's signal port (phase 1: Ctrl-C as SIGINT, SIGTERM,
+  SIGALRM, SIGWINCH, SIGCHLD); synchronous ones (SIGSEGV for OCaml's
+  Stack_overflow) as Linux's frames from the kernel (phase 2). The owner
+  decides.
+- **2026-11-29** — Zeta's compiler, phase 2 (mynos-3rsx.3): zt
+  (packages/zeta/src) compiles MSX1 cartridges: Part A of the SPEC,
+  screen and text, sprites from ASCII art, actors and the default input;
+  tests/zeta/run.sh runs seven games in packages/msx (msxdsl's smoke
+  programs and two of its tutorial steps). msx gained openMSX's
+  debugdevice and a T-state counter (mynos-3rsx.8). The code is plain
+  (the 16 balls 1249 bytes, msxdsl's 695): mynos-3rsx.14.
+- **2026-11-29** — Zeta's code (mynos-3rsx.14): columns of fields,
+  registers for the slot and loop counters, in-place updates; the
+  README's balls 14.8 kT a frame against msxdsl's 13.7 (26.6 before),
+  measured in the same harness (tests/zeta: mean T-states a frame).
+- **2026-11-29** — The package zeta 0.1 (packages/zeta/spec, not
+  published): zt and zasm as commands, the runtime and the examples in
+  /disk/pkg/zeta. Tried in MyNOS (QEMU, KVM, a clean disk, the local
+  repository): pkg install zeta, then zt builds the examples; the
+  cartridges are byte for byte the host's.
+- **2026-11-29** — msx checks the VRAM's timing (mynos-3rsx.9,
+  Msx.set_vram_check): an access through port 0x98 in the active display
+  sooner than 29 T after the last (18 on the V9938), the MSX's M1 wait
+  states counted; tests/zeta fails a game that does it (vram_fast.zt does
+  it on purpose and is caught).
+- **2026-11-29** — Zeta, phase 3 (mynos-3rsx.4) begun: scenes and screens
+  (run, go, new game, on fire, after N, blink, keep), a world of rooms
+  from text (tiles with a palette, the legend's flags, pickups
+  remembered, hazards, the spawns of each room, the hero across the
+  edges). tests/zeta presses keys at given frames (`# keys:`) and saves
+  each game's last picture (_t/NAME.png).
+- **2026-11-29** — Zeta's library (packages/zeta/src/lib.ml): the
+  `platformer` controller, `moves wave … bounce walls`, `harms`, `anims`,
+  `rules` (score, lives … out, counter) and `hud`, written in Zeta and
+  spliced into the program before the check. The Rooms without its sound
+  (tests/zeta/games/rooms.zt) plays like msxdsl's ROM of rooms.py: the
+  same keys give the same room, lives and positions within a frame or two.
+  It costs 23.3 kT a frame against msxdsl's 18.4, with one frame over
+  budget at a room change: next.
+- **2026-11-29** — Zeta's world routines rewritten after a profile
+  (tests/zeta: PROF=GAME.sym, `zt build --sym`): span_v/h walk the room
+  buffer with the flags on a page of their own, a room change is decoded
+  in one frame and uploaded with the display off at the next (msxdsl's
+  two frames). The Rooms: 19.5 kT a frame (msxdsl 18.4), the worst frame
+  41.9 kT (msxdsl 37.1), no frame dropped.
+- **2026-11-29** — Zeta's sound (mynos-3rsx.4, P3.5): `song … = mml`
+  (msxdsl's mml.py ported to OCaml, packages/zeta/src/mml.ml, byte for byte
+  on 4000 random channels), `sfx … = tone`, `music` on scenes, `sound S
+  priority p` (statement, platformer jump and hurt, pickups), the players
+  in the frame interrupt; `when TARGET: … else: …` picks the declarations
+  of the machine built. tests/zeta/games/rooms.zt is now the round-2
+  program itself; its PSG, frame by frame (PSG=1), is msxdsl's ROM's. A
+  bug of msxdsl's music player (a stopped channel plays the BIOS ROM 256
+  ticks later) is fixed in Zeta's copy of the runtime.
+- **2026-11-29** — Zeta's scripts (P3.2): `script NAME:` in an actor with
+  `wait N`, `next frame`, `until C`, `move to (x, y) speed s [max n]`,
+  `step NAME`, `restart NAME`, `X[i].restart NAME`; compiled to a state
+  machine whose state lives in the slot's fields; an actor without
+  `update:` runs its scripts and draws. tests/zeta/games/scripts.zt
+  checks the frames against msxdsl's reference semantics.
+- **2026-11-29** — Zeta's assets (P3.6): `sprite … = png` (layers 2,
+  mirror width W) and `tiles … = png [bg C]`, byte for byte msxdsl's on
+  Castle's pictures; `world … = rooms tiled "f.tmx"` (msxdsl's
+  World.from_tmx: tile properties as flags, objects as spawns with their
+  fields, tile animations); legend actions `key C`, `door opens with C`,
+  `exit if C: …` (LIBRARY §L17); `level.start` forgets the rooms. The
+  platformer is now building blocks (`walk_`, `ladder_`, `hop_`, `move_`,
+  `pose_`, `look_`); `body` and `moves patrol` for actors without a
+  controller. tests/zeta/games/tiled.zt walks Castle's map.
+- **2026-11-29** — Castle of Shadows in Zeta (tests/zeta/games/castle.zt,
+  ~330 lines; ROM 31.7 of 32 KB): title, play, the knight, sword, bats
+  and ghost on scripts, skeletons, keys and doors, HUD, four songs, eight
+  effects. Given the same keys as msxdsl's ROM of castle.py: the same
+  title (to the letter typed) and the same frame 900 but for the bats
+  (random waits); 20.0 kT a frame against 18.0. Not yet played through
+  (game over, victory). Added for it: `on room:`, `fill`, `ink … third`,
+  a hero's `hazard:`, tables of strings, tile names as values, nested
+  comprehensions, spawn procedures per set of fields, one stepping
+  procedure per `move to` speed; "the ROM is full" names the largest
+  parts.
+- **2026-11-29** — Zeta: a scene's `var`s are its own (set as it
+  begins); tests/zeta runs several scenarios of one game (`# scenario:`)
+  and can poke the memory at a frame (`# poke: FRAME:SYMBOL:BYTE`).
+  Castle: game over checked against msxdsl's ROM (same screens, same
+  frames), the victory screen through a poke. A singleton's methods
+  address its fields directly (slot 0), and a method keeps self in C
+  across the runtime's calls (push/pop): Castle 19.6 kT a frame (was
+  20.6; msxdsl 18.0), ROM 30.4 KB.
+- **2026-11-29** — Zeta's rooms are kept in ROM as runs (mynos-3rsx.17):
+  Castle's ROM 30.4 → 25.0 KB, The Rooms' 13.4 → 9.6 KB. Castle's door
+  scenario (keys poked, the great hall's door opened into the armory)
+  gives msxdsl's ROM's screens at the same frames; the route to the exit
+  is mynos-3rsx.16.
+- **2026-11-29** — Zeta phase 3 closed (mynos-3rsx.4): the engine for
+  MSX1, The Rooms and Castle of Shadows running and matching msxdsl's
+  ROMs on the paths tested. Castle played to the exit: mynos-3rsx.16.
+- **2026-11-29** — Zeta phase 4 begun (mynos-3rsx.5): `zt run`, `zt
+  test` and `zt profile` in MyNOS, over emu/1, which gains `debug_text`,
+  `cycles`, `profile` and `queue_keys` (mynos-3rsx.8; msx 2.3,
+  zxspectrum 1.3, camlboy 1.4, zeta 0.2, which now depends on msx). Tried
+  in QEMU (KVM) with the packages built locally: `zt test castle.zt` runs
+  its five scenarios in a headless msx, all ok; `zt profile rooms.zt`
+  gives the host's figures (19.4 kT a frame); `zt run` loads into a
+  running msx (the window case not tried: no graphical session).
+  Remaining: Studio's support for .zt, recorded runs.
+- **2026-11-29** — Studio 1.5 knows Zeta's games (mynos-3rsx.5): `.zt`
+  coloured as Zeta, Build through `zt build` (errors marked on their
+  lines), Run through `zt run`. Built; not yet tried in Studio's window.
+- **2026-11-29** — Recorded runs (mynos-3rsx.5): `msx --record OUT`
+  writes the keys played in the window as `# frames:` and `# input:
+  FRAME:KEY+KEY` lines; emu/1's `hold` (request 24) and the host's
+  harness replay them exactly (keys held together, which the key queue
+  cannot express). castle.zt's "jumps" scenario: right held with two
+  jumps, the same screen as msxdsl's ROM. The window's recording not yet
+  tried in a graphical session.
+- **2026-11-29** — Zeta phase 6 begun (mynos-3rsx.7), Z1: `zt build
+  --target zx48` makes a .z80 snapshot (code from 0x8000, RAM from
+  0x5C00, IM2 through 0xFE00); runtime/zx.asm gives the MSX routines'
+  names on the Spectrum (text with the ROM's font, numbers, colours,
+  border, the debug port, the keys QAOP, 5-8, space, M). zxspectrum: a
+  debug port 0x2F for tests; the border of a frame no longer mixed with
+  other frames' when the picture is asked for seldom. tests/zeta runs the
+  games whose game line names zx48 on the Spectrum too (run_zx.ml):
+  hello and counter pass there.
+- **2026-11-29** — Zeta on zx48, Z2-Z4: tiles converted to the
+  Spectrum's cells (an ink and a paper a cell, a third colour an error),
+  worlds drawn in the bitmap, software sprites (pre-shifted, ORed,
+  erased by drawing their cells again from a map of codes and
+  attributes; `sprites clash` puts their ink in the cells), the beeper
+  (`sfx = beep …`, a tone's derived beep, a step a frame in the
+  interrupt), `music none on zx48`, `when zx:`. The Rooms builds for zx48
+  from the same source and, given the same keys, ends frame 900 where
+  the MSX's does. 48 kT a frame of the Spectrum's 69.9 (the sprites
+  ~26); a room change takes about three frames.
+- **2026-11-29** — zxspectrum: the 128K (`zx128`, service zx128<pid>;
+  mynos-3rsx.10): FUSE's two ROMs (Amstrad's permission, ROM-LICENSE),
+  eight banks paged through 0x7FFD and the second screen, the AY mixed
+  with the beeper, 70,908 T-states a frame, 128K `.z80` read and written,
+  tapes through the menu's Tape Loader. tests/z80/run.sh runs
+  tests/z80/m128.ml (menu, banks through a saved .z80, AY, GLAZX's tape
+  as on a 48K): all ok, on the host; not yet tried on MyNOS.
+- **2026-11-29** — Zeta on zx128 (mynos-3rsx.7): the MSX's song and
+  effect players on the 128K's AY (their port accesses turned into calls,
+  the tempo at 50 Hz, periods rescaled to its 1.7734 MHz clock), `beep`
+  effects on the beeper beside them (rt_beep_*), a 128K `.z80`
+  (`GAME-zx128.z80` beside a 48K's). The Rooms runs on msx1, zx48 and
+  zx128 from one source; on the 128K its song sounds (E4 330 Hz, C2 66 Hz
+  measured in run_zx's WAV), 47 kT a frame of 70.9. A song on zx48
+  without `music none on zx48` is now a build error.
+- **2026-11-29** — Zeta on the Spectrum, the room change (LIBRARY D12):
+  glyph pages (row k of every code on a page of its own, 0x7700) for the
+  cells drawn; zx48: the world's attributes black, the changed cells
+  drawn, the attributes back (~120 kT, two to three frames; no frame
+  shows a room half drawn); zx128: drawn on the hidden screen (bank 7
+  always at 0xC000, the routines' screen flipped by the marked
+  instructions), then shown at a frame's start (~150-265 kT, the old room
+  meanwhile). An ordinary frame of The Rooms: 48 → 42 kT (the erase
+  12.4 → 9.2).
+- **2026-11-29** — Zeta's software sprites on the Spectrum, bounded: each
+  frame's box of pixels and, per shift, the bytes it touches computed at
+  build time (spr_zx_box, spr_zx_desc); the drawing records its rectangle
+  of cells, the erase walks those. balls.zt (16 sprites) now runs on zx48
+  at 50 frames a second (64.6 kT of 69.9; it was ~132 kT, two frames);
+  The Rooms 42 → 31.5 kT a frame.
+- **2026-11-29** — zt run, test and profile drive the Spectrum too
+  (zxspectrum, zx128; `--target T`; test runs every machine of the game
+  line). Tried in MyNOS (KVM, local packages): `zt test rooms.zt` ok on
+  msx1, zx48 and zx128; `zt profile` gives the host's figures (Rooms
+  zx128 32.0 kT, balls zx48 64.7 kT); `zx128 --bench`: 364 frames a
+  second. The zeta package lacked runtime/zx.asm and zx.inc (its EXTRA
+  list): the Spectrum's builds in MyNOS used the MSX's routines; fixed.
+  mynos-3rsx.10 (the 128K) checked in MyNOS.
+- **2026-11-29** — Studio and Zeta's machines (mynos-3rsx.5): with a
+  `.zt` shown, the bar has the machine (`for zx48`: a click, the game
+  line's next), Build and Run use it (`zt build --target`, `zt run
+  --target`; the image named as zt names it), Test replaces Watch (`zt
+  test`, every machine). Other files: the bar as before. Studio's agent,
+  with a game shown, is pointed at the zeta package's new `doc/GUIDE.md`
+  (the language in a page: what is built, the machines, the scenarios),
+  then SPEC, LIBRARY and the examples; the zeta package has a tool for
+  any agent (`tool.json`: zt build, test or profile, one machine or all;
+  an empty `--target` is none). The JOURNAL's and this file's entries of
+  the day had been dated 2026-11-30: corrected.
+- **2026-11-29** — retro merged into main (66e338e; build-all and
+  run-tests.sh: all passed); published from it: msx 2.3, zxspectrum 1.3
+  (zx128), camlboy 1.4, studio 1.5, zeta 0.2 (its first publication). The
+  other packages keep their archives: a build of main gives them all new
+  hashes (the library, the build's stamp), and publishing those would
+  make every MyNOS download them again for nothing.
+- **2026-11-29** — libmynos: access (no permissions on MyNOS: what
+  exists can be read and run, written unless its service is read only,
+  EROFS on the RAM disk, as stat's modes say); musl's made a call the
+  kernel lacks, ENOSYS, and a program that asks before opening (ScummVM's
+  files, mynos-n34g) took every file for unreadable. mynos-n34g.1;
+  `tests/stdio` checks it.
+- **2026-11-29** — ScummVM weighed for MyNOS, at the owner's request
+  (doc/decisions/scummvm.md, proposed; epic mynos-n34g): ScummVM
+  2026.4.0 on DOSBox's musl g++ and SDL 1.2 (its `configure` still takes
+  1.2), the freeware games' engines and SCUMM, 64 bits only; it waits for
+  mynos-qih6.1 and qih6.2. Its first gap, access, is closed
+  (mynos-n34g.1). display/1 sends no F1-F12 and no modifiers alone: the
+  menus bound to other keys until raw keys (mynos-qih6.6).
+- **2026-11-29** — libmynos: mkdir of what exists is EEXIST, before
+  anything else, as on Linux (a service's root, /disk, gave EBUSY; a
+  file of the RAM disk, EROFS): ScummVM, making $HOME/.config/scummvm a
+  folder at a time, stopped at /disk and kept its settings nowhere
+  (mynos-n34g.3). `tests/stdio` checks it.
+- **2026-11-29** — ScummVM runs on MyNOS x86-64 (mynos-n34g.3, branch
+  scummvm, made from dosbox; doc/decisions/scummvm.md accepted):
+  `ports/scummvm` builds ScummVM 2026.4.0 (eight engines: SCUMM, Sky,
+  Queen, Lure, Drascula, Dreamweb, CGE, CGE2; zlib, Ogg Vorbis; 10.3 MB,
+  static) on the DOSBox port's SDL 1.2 and musl g++; `try.sh` gives it a
+  disk with three freeware games; `check.sh`, headless: the games added,
+  the launcher, Lure, Beneath a Steel Sky and Flight of the Amazon Queen
+  in their windows, with the mouse and their music; scummvm.ini and the
+  log kept on /disk.
+- **2026-11-29** — ScummVM: Beneath a Steel Sky saved and restored on
+  MyNOS (F5, its panel, a typed name; the save on /disk after the
+  machine is off), music and, in the CD version, speech (mynos-n34g.4).
+- **2026-11-29** — ScummVM on AArch64 (QEMU's virt): built by
+  `ports/scummvm/build.sh aarch64` (9.8 MB); `check.sh aarch64` (waits
+  three times longer, the relative pointer): the games added, the
+  launcher, Lure, Beneath a Steel Sky, Queen in their windows; muted,
+  virt having no sound card. The Pi 400 remains (mynos-n34g.5).
+  ScummVM's own keys checked: F5 (a game's panel), Ctrl-F5 (its global
+  menu, back to the launcher) (mynos-n34g.6, waits for qih6.6's close).
+- **2026-11-29** — ScummVM's try.sh: QEMU's SDL window when there is
+  sound, as DOSBox's. The owner's "everything freezes" was QEMU's GTK
+  window no longer redrawn while the Sound Blaster plays; MyNOS ran on
+  (mynos-qih6.7), as run-demo.sh already chooses since 2026-11-22.
+  `QEMU_DISPLAY=gtk` to choose.
+- **2026-11-29** — ScummVM on the owner's Pi 400: the AArch64 build,
+  with the three freeware games, on a card with the dosbox branch's
+  system (next and the raw keys); it works (mynos-n34g.5).
+- **2026-11-30** — ScummVM's keys done: display/1's raw keys closed
+  (mynos-qih6.6), so F5 and Ctrl-F5, checked on 2026-11-29, close
+  mynos-n34g.6.
+- **2026-11-30** — ScummVM's try.sh: a GAMEDIR with read-only folders
+  (copied from a CD) left a work folder the next run could not remove;
+  try.sh makes it writable before removing it and after the copy.
+- **2026-11-30** — ScummVM rebuilt on next with DOSBox merged (the SDL
+  driver's display errors in full, c783c0d), both architectures:
+  `check.sh x86_64` (the games added, the launcher, Lure, Beneath a Steel
+  Sky, Queen; their sound recorded) and `check.sh aarch64` give the same
+  screens as before. `ports/scummvm/build.sh` executable, as try.sh says.
+- **2026-11-30** — ScummVM on ports/sdl, the SDL 1.2.15 DOSBox and it
+  share (mynos-n34g.2): build.sh builds it first, inside.sh links with
+  build/sdl-ARCH/inst (and configures ScummVM again if it was on its own
+  SDL). `check.sh` on both architectures: the same screens.
+- **2026-11-29** — Studio's agent tried in MyNOS with a language model
+  (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
+  --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
+  emulators write their "no window" line to a file of their own, not
+  into its output. mynos-3rsx.5 (phase 4, the tools) closed.
+- **2026-11-29** — msx 2.4: the MSX's M1 wait state counted (a T-state
+  more for each opcode fetch, prefixes and an interrupt's acknowledge
+  too; mynos-3rsx.15): the machine runs at a real MSX's speed, frame
+  costs read as openMSX's (balls 16.3 → 18.5 kT, pool 16.9 → 19.3);
+  tests/msx and tests/zeta pass unchanged (the screens, the VRAM check).
+- **2026-11-29** — Zeta: a game of several files (SPEC A1): the game
+  line's file, the other `.zt` of its folder without a game line, `use
+  "DIR"`'s; names global, a name twice an error naming both places
+  (`p.zt:3: A is already defined (m.zt:2)`); errors in the right file (a
+  line's number carries its file). tests/zeta/games/two (three files,
+  msx1 and zx48); tests/zeta/run.sh also runs games/*/*.zt. Studio builds,
+  runs and tests a game from any of its files, an error opens its file.
+- **2026-11-29** — Zeta: `ula.*` on the Spectrum (LIBRARY L24c):
+  border, attr, attr_at, addr, beep, keys, kempston, SCREEN, ATTRS;
+  runtime routines in zx.asm; elsewhere an error. tests/zeta/games/ula.zt
+  (zx48, zx128). Not built: shadow, draw_to, bank (the compiler's own on
+  the 128K), cell; vdp, ay, bios.
+- **2026-11-29** — Zeta on zx128: a world game whose code passes 0xC000
+  (bank 7, the second screen, is there) is no longer an error: zt builds
+  it again without the second screen, its rooms change as on the 48K,
+  the code may go to 0xFDFD (`--report` says so).
+  tests/zeta/games/big128.zt: The Rooms with 12 KB of tables, code to
+  0xE96E, played.
+- **2026-11-29** — Zeta: Scroller cells, vertical, on the MSX1 (LIBRARY
+  L5): `map M = txt "f.txt" tiles T:` (a legend of tiles and flags),
+  `object view = Scroller cells(M, rows, top, bottom, chunk)`, its
+  members (start, show, step, tile_at, row_tile, flags_at, span_v,
+  span_h, progress, remaining, at_end, top, atop); msxdsl's Scroller in
+  zeta.asm (zs_*): two name tables, the one behind filled `chunk` bytes
+  a frame, NAMBAS following the one shown, the HUD rows copied at each
+  swap. tests/zeta/games/scroll.zt: 48 rows through 23, 25 steps, the
+  HUD kept, the flags; the VRAM check passes. Not yet: axis x, auto,
+  follow.
+- **2026-11-29** — Scroller cells on the Spectrum (zx48, zx128): the
+  steps count the MSX's bytes (the same frames everywhere); at the swap
+  the view goes into zw_room and the world's zw_rows redraws its changed
+  cells on the screen shown, attributes included (feature SCROLL); the
+  128K without its second screen for now. scroll.zt on msx1, zx48,
+  zx128: the same picture; zx48 15.1 kT a frame, the swap frame two.
+- **2026-11-29** — Zeta builds for the MSX2 (mynos-3rsx.6, first step):
+  `--target msx2`, screen 4 (screen 2 with sprite mode 2) through
+  msxdsl's MSX2 runtime (rt_screen, rt_dl_out2), one-colour sprites as
+  colour ids 0..15 (spr2_blocks empty); zt run/test drive `msx2`.
+  The Rooms on msx1, msx2, zx48 and zx128 from one source, the same
+  picture (mynos-3rsx.7's goal); balls on msx2 19.9 kT a frame.
+  tests/zeta: MODEL=msx2 (C-BIOS MSX2), the sprites counted at ATRBAS.
+  Not yet on msx2: Scroller cells (screen 4's sprite tables are where its
+  second name table goes), multi-colour sprites.
+- **2026-11-29** — Castle of Shadows on the MSX2 too: its six scenarios
+  pass (layers 2: two one-colour sprites, as on the MSX1). A scenario's
+  frames are the MSX1's: on the MSX2 (its C-BIOS starts a cartridge 81
+  frames later) tests/zeta's run_rom and zt test (zt_emu) shift them by
+  the difference between the frames at which each game counts its first
+  (sys_frame); zt test counts the sprites at ATRBAS (screen 4: 0x1E00,
+  terminator 216). The door scenario ends at 1160 frames, not 1150:
+  there the MSX2, a frame behind from the ladder's key on (most likely
+  its BIOS's keyboard scan; not verified), took the second coin a frame
+  later.
+  Tried in MyNOS (KVM, local packages, msx 2.4 and zeta 0.3): zt test
+  castle.zt (six scenarios on msx1 and msx2), rooms.zt (msx1, msx2, zx48,
+  zx128) and balls.zt (msx2): all ok.
+- **2026-11-29** — Zeta's sprites on the MSX2 in sprite mode 2 (a colour
+  a line, msxdsl's _spr2_lines and _spr2_id): a PNG sheet's planes by
+  each line's most frequent colour (`layers 2`: the line's other pixels
+  in the second plane, a CC sprite, OR-mixed); a plane's colour id is
+  its colour, or a 16-byte block of spr2_blocks (16 up, each once).
+  Castle on msx2: 3 blocks, its six scenarios pass.
+- **2026-11-29** — Zeta: `vdp.*` on the MSX (LIBRARY L24a): reg, write,
+  read, fill, copy, blit, show, hide, palette_color (MSX2), the tables'
+  addresses; msxdsl's routines wrapped in DI/EI. The generator passes a
+  runtime routine 16-bit inputs in DE and BC too. tests/zeta/games/vdp.zt
+  (msx1, msx2), pal2.zt (msx2: entry 4 red). Seen there, to check:
+  `color dark_blue on black` on the MSX2 gave a background of entry 4
+  and white text.
+- **2026-11-29** — Studio 1.6 tried in MyNOS with games/two (three
+  files): from parts.zt, Build for zx48 made two.z80, Test two ok; an
+  unsaved change saved before the build; its error in two.zt, not open,
+  opened it underlined. Found and fixed there: the machine was a tab's
+  (two.zt opened showing msx1), now the game's; the status line named
+  the file shown, now the game. The window's questions about a game's
+  file and machines are kept until a save or a build.
+- **2026-11-29** — Zeta: the `controls:` block (SPEC B4) on the MSX1,
+  MSX2 and ZX: `stick` and `button` lines from `cursors`, `joy N [a|b]`,
+  `keys "UDLR"`, `key K`, `on M`; each stick's `.x`, `.y`, each button's
+  `held`/`pressed`/`released`. The compiler writes the game's reading
+  routine (src/controls.ml); without the block nothing changes. The first
+  piece of Robotron's twin-stick controls (mynos-3rsx.6):
+  tests/zeta/games/controls.zt. tests/zeta/run.sh: `ONLY=NAME` runs one
+  game.
+- **2026-11-29** — Zeta: the `twinstick` controller (LIBRARY L15) with
+  `fire S every N dirs 8 [speed v] [from …] [sound S]`, `move stick`,
+  `aim stick`, `lock button` (Robotron's SPACE: it fires the way the
+  hero faces and keeps that way); `arena (x0, y0)..(x1, y1)` and
+  `arena.x0…`; `moves straight` and `bounds kill` for the shots. On all
+  machines, without a world: tests/zeta/games/twin.zt (msx1, msx2,
+  zx48; a frame with four shots 18.2 kT on the MSX1, 26.6 on the zx48),
+  now among the package's examples with controls.zt. Found while doing
+  it: the SPEC's 50 Hz rescaling (C13) is not built, though GUIDE.md
+  said so (corrected; mynos-85sq).
+- **2026-11-29** — Zeta: MSX Robotron (msxrobotron, written with msxdsl)
+  in Zeta, tests/zeta/games/robotron.zt for the MSX2 with its assets in
+  robotron/: title, waves, hero, grunts, hulks, enforcers and sparks,
+  electrodes, the family, game over. Its title and HUD match the
+  original ROM to the letter; with the same keys the hero walks and
+  shoots as there (the robots elsewhere: the seed is a frame). A frame
+  of wave 1 costs 45.9 kT mean, msxdsl's 32.9 (both under the 59.7 kT
+  frame). New in the compiler for it: `song = mml "f.mml"`, `sfx = afb`
+  (msxdsl's ayFX player, also on the zx128), records and `csv` tables,
+  tile sheets with `at`, `dedupe`, `T.map`, `T.load()`, `object =
+  Aim(…)`, `seed(n)`, `body (…)` with `hitbox (…)`; tests assets.zt,
+  tilesaim.zt, and the MML files and the .afb against msxdsl's bytes.
+  Two code generator bugs fixed (a loop counter kept in a register):
+  `fill` drew one row; a `for` up to a variable ran wrong.
+  The MSX2 now flushes the sprites without rotating them (msxdsl's
+  choice in sprite mode 2), and a `hits` test computes the box once
+  (one subtraction and comparison an axis a slot): Robotron's frame
+  45.9 → 40.9 kT (pool.zt 19.3 → 16.5). robotron.zt builds for the MSX1 too (one colour a
+  sprite, no glow: `when msx2:`).
+- **2026-11-29** — Zeta's package (examples robotron.zt, twin.zt,
+  controls.zt) tried in MyNOS (QEMU, x86-64): `zt test` of Robotron, six
+  scenarios ok on the msx2 and msx1; twin.zt and controls.zt ok on the
+  msx1, msx2 and zx48.
+- **2026-11-29** — retro merged into main (ee08324; build-all and
+  run-tests.sh: all passed); published from it: msx 2.4, studio 1.6,
+  zeta 0.3 (mynos-packages 461310e), only these three, their index
+  entries replaced in place, as before.
+- **2026-11-29** — DOSBox: Arcade Volleyball runs (next's access merged
+  into dosbox: DOSBox's `cd` had refused every folder). Started with
+  sound under QEMU's GTK window, MyNOS seemed to stop: QEMU's GTK
+  display stops drawing while the SB16's DMA runs (its main loop at
+  100%; MyNOS runs on), and DOSBox's SDL never lets the card pause.
+  `ports/dosbox/try.sh` takes SDL's window with sound, as run-demo.sh
+  has since 2026-11-22 (mynos-qih6.7), keeps MyNOS's console in
+  vm/serial.log, QEMU's monitor on vm/mon, GDB=1 for QEMU under gdb.
+- **2026-11-29** — DOSBox and ScummVM run on the Pi 400 (the owner's
+  card, the dosbox branch's aarch64 system; mynos-qih6.5): Arcade
+  Volleyball in DOSBox, ScummVM's three freeware games.
+- **2026-11-30** — The raw keys (mynos-qih6.6) through the suites, all
+  three architectures (console-described had found Console.Protocol's
+  text behind consoled's: fixed). DOSBox's small things (mynos-qih6.9):
+  a file without a date (MyNOS has none) shows 01-01-1980, not 2098;
+  display/1's errors in full ("display: bad size", not "display: s":
+  SDL 1.2's SetError has no %.*s); no setpriority, Linux's 141, which
+  the kernel lacks.
+- **2026-11-30** — dosbox merged into next and main (mynos-qih6): SDL
+  1.2 with MyNOS's drivers and DOSBox 0.74-3 (ports/dosbox, built
+  apart in the mynos-dosbox container), display/1's raw keys, consoled's
+  scan codes.
+- **2026-11-30** — `ports/sdl`: SDL 1.2.15 with MyNOS's drivers, one
+  build per architecture (build/sdl-ARCH/inst, sdltest) for every port
+  (mynos-n34g.2); DOSBox builds on it (x86-64 and AArch64 checked);
+  ScummVM to follow on its branch.
+- **2026-11-30** — scummvm merged into next and main (499fe63, a
+  fast-forward: ports/scummvm and its documents; the system as
+  7355068's, which passed the three suites). A program's memory without
+  fixed ceilings decided (doc/decisions/program-memory.md, mynos-dbrv):
+  the RAM disk mapped only in memrofsd, no 4 MB (i386) or 256 MB (64-bit)
+  limit on a program's image, its bss on first use, spawn failing
+  cleanly when memory runs out (64-bit spawn mapped page 0 then).
+- **2026-11-30** — The RAM disk is mapped in memrofsd alone, on the three
+  architectures (mynos-dbrv.1): a native call, `ramdisk` (40, drivers
+  only), `mynos_ramdisk` in libmynos in place of `MYNOS_RAMDISK`; the
+  i386's at 0xB0000000, the 64-bit kernels' at 256 GB. Suites: i386 all
+  passed; x86_64 and aarch64 failed only abi's new check, which was
+  wrong (abi has the io privilege), rewritten, lane a again ok on all
+  three. The manual's appendices A, B, E and driver(2) follow.
+- **2026-11-30** — Out of memory ends the process, not the system
+  (mynos-dbrv.4): a page fault with no free frame kills the faulting
+  process (SIGKILL) instead of a kernel panic; 64-bit spawn and fork give
+  back what they took and fail, where they would have mapped physical
+  page 0; the i386's spawn checks the free frames first. Checked by hand
+  on the three (a child eating memory, killed twice, sh answering); the
+  victim's choice is mynos-dbrv.5. Suites: all passed on the three.
+- **2026-11-30** — No ceiling on a program's image (mynos-dbrv.2): the
+  i386 builds it over as many page tables as it needs (it was one, 4 MB),
+  the 64-bit kernels drop their 256 MB check; abi carries 8 MB of bss
+  to prove it. Suites: all passed on the three. Still allocated at spawn
+  (step 3, dbrv.3); the main thread's stack is 1 MB (dbrv.6).
+- **2026-11-30** — DOSBox runs on the 32-bit MyNOS (its 52 MB image, no
+  longer refused): `ports/sdl` and `ports/dosbox` build for the i386
+  again, its dynamic x86 core on; `ports/dosbox/try.sh i386`.
+- **2026-11-30** — A program's bss on first use (mynos-dbrv.3): its pages
+  get frames when touched, as the stack's, on the three architectures;
+  DOSBox no longer takes its 48 MB at start. abi checks it (8 MB of bss,
+  under 4 MB in memory). Suites: all passed on the three.

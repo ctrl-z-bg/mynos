@@ -92,9 +92,11 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
    page): its address there; *phys, the frame */
 void * arch_cow_window(paddr_t * phys)
 {
+  uint32_t page = pmem_findAFreePhysicalPage();
+  if (page == 0) return NULL;             /* none free (page 0 is never) */
   __SET_PAGE_TABLE_ENTRY_AND_ALLOC(__COW_TABLE,
 				   __COW_ENTRY,
-				   (pmem_findAFreePhysicalPage() << 12),
+				   (page << 12),
 				   PF_READWRITE);
   INVALIDATE_THE_CACHE((void*)__COW_PAGE);
   *phys = LINEAR_TO_PHYSICAL_ADDRESS(__COW_PAGE);

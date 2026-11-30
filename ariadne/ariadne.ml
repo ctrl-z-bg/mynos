@@ -1889,8 +1889,8 @@ let window first =
                 (match clip with
                  | Some (x0, y0, x1, y1) ->
                    Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0)
-                     (fun () -> Gfx.draw_image ~opacity:op g (ox + x) yy img)
-                 | None -> Gfx.draw_image ~opacity:op g (ox + x) yy img)
+                     (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
+                 | None -> Picture.draw ~opacity:op g (ox + x) yy img)
               | None -> ())
           | Control { x; y; w; h; node; font; color; paint } ->
             let sx = ox + x and sy = oy + y in
@@ -1981,7 +1981,7 @@ let window first =
                         List.iter (fun (tx, ty, tw, th) ->
                             if oy + ty + th > vy0 && oy + ty < vy1 then
                               match pic_image l src tw th with
-                              | Some img -> Gfx.draw_image ~opacity:op ?tint g (ox + tx) (oy + ty) img
+                              | Some img -> Picture.draw ~opacity:op ?tint g (ox + tx) (oy + ty) img
                               | None -> ())
                           (Layout.tiles ~x ~y ~w ~h layer ~natural))
                 | None -> ())

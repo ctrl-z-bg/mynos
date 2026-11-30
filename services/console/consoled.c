@@ -26,7 +26,9 @@
  * that set it, and a read from another process ends it. With
  * CONSOLE_RELEASES (raw mode, displayd) a key's release follows it, as a
  * sequence of kitty's keyboard protocol: the graphical session's windows
- * know which keys are held.
+ * know which keys are held. With CONSOLE_SCANCODES every key's scan codes
+ * come too (ESC [ > code k), Shift, Ctrl and Alt alone included: the
+ * windows that want a keyboard as it is (DOSBox's, mynos-qih6.6).
  *
  * History: the last HIST_MAX lines typed are kept in memory; Up and Down
  * (or Ctrl-P and Ctrl-N) bring them back for editing, as in a Unix shell.
@@ -55,6 +57,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <mynos.h>
@@ -106,6 +109,7 @@ static int pending_len = 0;
 static int canon = 1, echo = 1, vmin = 1, vtime = 0, mode_owner = 0;
 static int isig = 1;          /* Ctrl-C ends the foreground program */
 static int releases = 0;      /* raw mode: key releases too (CONSOLE_RELEASES) */
+static int scancodes = 0;     /* raw mode: scan codes too (CONSOLE_SCANCODES) */
 static int foreground = 0;    /* the program a shell waits for (CONSOLE_FOREGROUND) */
 
 /* keys beyond ASCII (keymap_translate: scan code << 8) */
@@ -223,6 +227,13 @@ static void raw_write(const char * s, int n)
 #endif
 }
 
+/* the line editor's drawing: nothing when echo is off (a password typed
+   in line mode, termios's ICANON without ECHO, is edited unseen) */
+static void ed_write(const char * s, int n)
+{
+  if (echo) raw_write(s, n);
+}
+
 static void queue_input(const char * s, int n, int eof)
 {
   mynos_P(lock);
@@ -240,15 +251,15 @@ static void cursor_back(int n)
   static char back[LINE_MAX + 1];
   if (n <= 0) return;
   memset(back, '\b', n);
-  raw_write(back, n);
+  ed_write(back, n);
 }
 
 /* the line from the cursor on drawn again, with `blank` cells cleared
    after it (what a deletion left), and the cursor back in its place */
 static void redraw_tail(int blank)
 {
-  raw_write(line + cur, line_len - cur);
-  raw_write("  ", blank);
+  ed_write(line + cur, line_len - cur);
+  ed_write("  ", blank);
   cursor_back(cells(line + cur, line_len - cur) + blank);
 }
 
@@ -273,7 +284,7 @@ static void insert(const char * s, int n)
   memmove(line + cur + n, line + cur, line_len - cur);
   memcpy(line + cur, s, n);
   line_len += n;
-  raw_write(s, n);
+  ed_write(s, n);
   cur += n;
   if (cur < line_len) redraw_tail(0);
 }
@@ -294,17 +305,17 @@ static void show_line(const char * s, int n)
 {
   static char erase[3 * LINE_MAX];
   int i, shown = cells(line, line_len);
-  raw_write(line + cur, line_len - cur);      /* to the line's end first */
+  ed_write(line + cur, line_len - cur);      /* to the line's end first */
   for (i = 0; i < shown; i++) {
     erase[3 * i] = '\b';
     erase[3 * i + 1] = ' ';
     erase[3 * i + 2] = '\b';
   }
-  raw_write(erase, 3 * shown);
+  ed_write(erase, 3 * shown);
   memcpy(line, s, n);
   line_len = n;
   cur = n;
-  raw_write(line, line_len);
+  ed_write(line, line_len);
 }
 
 /* add a line to the ring (under hist_lock); 0 if it repeats the last */
@@ -606,32 +617,34 @@ static void key_typed(unsigned int c)
   }
   c &= ~(SHIFTED | CTRL_ALT);          /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
-    history_move(-1);
+    if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
-    history_move(+1);
+    if (echo) history_move(+1);
   } else if (c == KEY_LEFT) {         /* the cursor along the line */
-    if (cur > 0) { cur = char_before(cur); raw_write("\b", 1); }
+    if (cur > 0) { cur = char_before(cur); ed_write("\b", 1); }
   } else if (c == KEY_RIGHT) {
     int to = char_after(cur);
-    raw_write(line + cur, to - cur);
+    ed_write(line + cur, to - cur);
     cur = to;
   } else if (c == KEY_HOME || c == 0x01) {   /* Home, Ctrl-A */
     cursor_back(cells(line, cur));
     cur = 0;
   } else if (c == KEY_END || c == 0x05) {    /* End, Ctrl-E */
-    raw_write(line + cur, line_len - cur);
+    ed_write(line + cur, line_len - cur);
     cur = line_len;
   } else if (c == '\n' || c == '\r') {
-    raw_write("\n", 1);
-    history_add();
-    hist_pos = hist_count;
+    ed_write("\n", 1);
+    if (echo) {                        /* an unseen line stays out of the history */
+      history_add();
+      hist_pos = hist_count;
+    }
     line[line_len++] = '\n';
     queue_input(line, line_len, 0);
     line_len = cur = 0;
   } else if (c == 0x08) {              /* backspace: a whole character */
     if (cur > 0) {
       int from = char_before(cur);
-      raw_write("\b", 1);
+      ed_write("\b", 1);
       delete_range(from, cur);
     }
   } else if (c == KEY_DELETE) {        /* the character under the cursor */
@@ -694,6 +707,24 @@ static int child_of(int pid, int parent)
    release (keyboard thread only) */
 static unsigned int pressed[2][128];
 
+/* a key's scan code as it is (CONSOLE_SCANCODES): ESC [ > code k, code
+   0xE000 + byte for a grey key; without the C library (the keyboard
+   thread) */
+static void queue_scancode(unsigned int code)
+{
+  char s[16], digits[12];
+  int n = 0, d = 0;
+  s[n++] = '\033';
+  s[n++] = '[';
+  s[n++] = '>';
+  do { digits[d++] = '0' + code % 10; code /= 10; } while (code > 0);
+  while (d > 0) s[n++] = digits[--d];
+  s[n++] = 'k';
+  mynos_P(input_lock);
+  queue_input(s, n, 0);
+  mynos_V(input_lock);
+}
+
 /* one byte of scan code set 1, from the PC's keyboard or translated from
    a virtio keyboard's key codes (both threads, one at a time: kb_lock) */
 static int kb_lock;
@@ -706,6 +737,11 @@ static void scancode(unsigned int key)
     extended = 1;
     return;
   }
+  /* the key as it is, for those who asked (not the keyboard's "fake
+     shifts" around the grey keys) */
+  if (!canon && scancodes &&
+      !(extended && (key == 0x2A || key == 0xAA || key == 0x36 || key == 0xB6)))
+    queue_scancode((extended ? 0xE000 : 0) | key);
   if (extended && (key == 0x2A || key == 0xAA || key == 0x36 || key == 0xB6)) {
     /* the keyboard's "fake shifts" around the grey keys: not the user's */
   } else if (extended && (key == 0x38 || key == 0xB8))
@@ -985,6 +1021,11 @@ static int take_input(char * buf, int n, int timeout_ms)
   } else
     mynos_P(available);
   mynos_P(lock);
+  if (!reader_alive()) {               /* its reader has ended meanwhile: */
+    mynos_V(lock);                     /* the input stays for the next one */
+    mynos_V(available);
+    return -1;
+  }
   /* every piece of input V'd `available`, and a read takes them all at
      once: the V's of what an earlier read took wake us to an empty queue
      (a burst of bytes from the serial port, a paste). Not an end of file:
@@ -1009,6 +1050,65 @@ static int take_input(char * buf, int n, int timeout_ms)
   return got;
 }
 
+/* input a read took back at the queue's head: its reader ended before
+   the answer reached it */
+static void give_back(const char * buf, int n)
+{
+  if (n <= 0) return;
+  mynos_P(lock);
+  if (queue_len + n > QUEUE_MAX) n = QUEUE_MAX - queue_len;
+  memmove(queue + n, queue, queue_len);
+  memcpy(queue, buf, n);
+  queue_len += n;
+  mynos_V(lock);
+  mynos_V(available);
+}
+
+/* Reads wait in a queue, served one at a time by their own thread: the
+   main loop goes on answering the other requests meanwhile. (It used to
+   wait for the input itself: a program whose thread was reading could
+   not change the mode back, nor end, until a key came, and that key went
+   to it, lost to the shell.) A read whose program has ended gets
+   nothing: the input stays for the next one. */
+struct pending_read {
+  int channel, caller, len, timeout_ms;
+  struct pending_read * next;
+};
+static struct pending_read * reads_head, ** reads_tail = &reads_head;
+static int reads_lock;                 /* mutex for the queue of reads */
+static int reads_waiting;              /* V'd for each read queued */
+
+static void * reader_thread(void * arg)
+{
+  static char rbuf[QUEUE_MAX];
+  (void)arg;
+  while (1) {
+    struct pending_read * p;
+    wire_writer w;
+    int n;
+    mynos_P(reads_waiting);
+    mynos_P(reads_lock);
+    p = reads_head;
+    reads_head = p->next;
+    if (!reads_head) reads_tail = &reads_head;
+    mynos_V(reads_lock);
+    reader = p->caller;
+    n = take_input(rbuf, p->len, p->timeout_ms);
+    reader = 0;
+    if (n >= 0) {                      /* (else its reader has ended) */
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_string(&w, rbuf, n);
+      if (!w.error && mynos_send(p->channel, w.buf, w.len, 0) < 0)
+        give_back(rbuf, n);            /* its reader ended in between */
+      wire_writer_free(&w);
+    }
+    mynos_freeChannel(p->channel);
+    free(p);
+  }
+  return NULL;
+}
+
 /* console/1 (mynos_console.h): its description, as module Console says it */
 static const wire_request_doc requests[] = {
   { 0, "read", "max:I", "S",
@@ -1016,7 +1116,8 @@ static const wire_request_doc requests[] = {
     "end of the input (Ctrl-D, a hang-up) or when VTIME passes." },
   { 0, "mode", "(mode:I,vmin:I,vtime:I)", "U",
     "The input mode: 1 line editing, 2 echo, 4 Ctrl-C is a key (not an interrupt), "
-    "8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's own final); "
+    "8 key releases too (raw mode: ESC [ code ; 1:3 u, or the key's own final), "
+    "16 scan codes too (raw mode: ESC [ > code k, set 1, 0xE000 + the grey keys'); "
     "vmin and vtime as termios VMIN and VTIME (raw mode)." },
   { 0, "keymap", "layout:I", "I",
     "The keyboard layout: 0 us, 1 it (-1: unchanged); the one in use." },
@@ -1115,6 +1216,12 @@ int main()
   input_lock = mynos_initSem(1);
   available = mynos_initSem(0);
   kb_lock = mynos_initSem(1);
+  reads_lock = mynos_initSem(1);
+  reads_waiting = mynos_initSem(0);
+  {
+    pthread_t t;
+    pthread_create(&t, NULL, reader_thread, NULL);
+  }
 
   i8042_present = inportb(0x64) != 0xFF;
   if (i8042_present) {
@@ -1177,7 +1284,7 @@ int main()
     long long kind, a1 = 0, a2 = 0, a3 = 0;
     const char * data = NULL;
     unsigned int dlen = 0;
-    int caller, n;
+    int caller;
 
     if (channel < 0) continue;
     if (mynos_recv(channel, &msg, 0, 0) < 0) {
@@ -1210,23 +1317,32 @@ int main()
       if (!canon && caller != mode_owner) {
         canon = echo = 1;        /* its program is gone (or did not restore) */
         releases = 0;
+        scancodes = 0;
         vmin = 1;
         vtime = 0;
         isig = 1;
       }
       history_sync();            /* a program is about to read: a good time */
       keymap_sync();
-      reader = caller;
-      n = take_input(buf, len, (!canon && vmin == 0 && vtime > 0) ? vtime * 100 : 0);
-      reader = 0;
-      if (n < 0) {                     /* its reader has ended */
-        wire_writer_free(&w);
-        mynos_freeMsg(&msg);
-        mynos_freeChannel(channel);
-        continue;
+      {                          /* queued: the reader thread answers it */
+        struct pending_read * p = malloc(sizeof *p);
+        if (p) {
+          p->channel = channel;
+          p->caller = caller;
+          p->len = len;
+          p->timeout_ms = (!canon && vmin == 0 && vtime > 0) ? vtime * 100 : 0;
+          p->next = NULL;
+          mynos_P(reads_lock);
+          *reads_tail = p;
+          reads_tail = &p->next;
+          mynos_V(reads_lock);
+          mynos_V(reads_waiting);
+          wire_writer_free(&w);
+          mynos_freeMsg(&msg);
+          continue;
+        }
+        wire_reply_error(&w, "full: no memory for the read");
       }
-      wire_reply_ok(&w);
-      wire_put_string(&w, buf, n);
     } else if (kind == CONSOLE_KEYMAP) {
       if (a1 == CONSOLE_LAYOUT_US || a1 == CONSOLE_LAYOUT_IT) {
         layout = a1;
@@ -1254,6 +1370,7 @@ int main()
       echo = (a1 & CONSOLE_ECHO) != 0;
       isig = !(a1 & CONSOLE_NOSIG);
       releases = !canon && (a1 & CONSOLE_RELEASES) != 0;
+      scancodes = !canon && (a1 & CONSOLE_SCANCODES) != 0;
       vmin = a2;
       vtime = a3;
       mode_owner = caller;

@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <poll.h>
+#include <sys/resource.h>
 
 static int failures = 0;
 
@@ -64,6 +65,46 @@ int main(void)
   errno = 0;
   check("a missing file: NULL and ENOENT",
         fopen("/tmp/no-such-file", "r") == NULL && errno == ENOENT);
+  /* descriptors: getrlimit says how many (GNU ld keeps an eighth of
+     them open, mynos-ejb8), and more than the old 64 open at once */
+  {
+    struct rlimit rl;
+    int fds[100], n = 0, i;
+    check("getrlimit(RLIMIT_NOFILE): 253",
+          getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur == 253);
+    while (n < 100 && (fds[n] = open("/tmp/stdio.txt", O_RDONLY)) >= 0) n++;
+    check("100 files open at once", n == 100);
+    for (i = 0; i < n; i++) close(fds[i]);
+  }
+
+  /* access (no permissions on MyNOS): what exists can be read; what is
+     on a writable service, written; the RAM disk is read only */
+  errno = 0;
+  check("access: a missing file, ENOENT",
+        access("/tmp/no-such-file", F_OK) < 0 && errno == ENOENT);
+  check("access: a file of /tmp, read and written",
+        access("/tmp/stdio.txt", F_OK) == 0 && access("/tmp/stdio.txt", R_OK | W_OK) == 0);
+  check("access: /disk, a directory to write in",
+        access("/disk", R_OK | W_OK | X_OK) == 0);
+  errno = 0;
+  check("access: the RAM disk read, not written (EROFS)",
+        access("/init.rc", R_OK) == 0 && access("/init.rc", W_OK) < 0 && errno == EROFS);
+
+  /* mkdir: what exists is EEXIST (a service's root too); a new folder on
+     the RAM disk, EROFS; one on /disk, made (/tmp has no folders) */
+  errno = 0;
+  check("mkdir /disk, /tmp and /: EEXIST",
+        mkdir("/disk", 0755) < 0 && errno == EEXIST &&
+        mkdir("/tmp", 0755) < 0 && errno == EEXIST &&
+        mkdir("/", 0755) < 0 && errno == EEXIST);
+  errno = 0;
+  check("mkdir: a file of the RAM disk, EEXIST; a new name there, EROFS",
+        mkdir("/init.rc", 0755) < 0 && errno == EEXIST &&
+        mkdir("/no-such-dir", 0755) < 0 && errno == EROFS);
+  errno = 0;
+  check("mkdir: a folder made on /disk, then EEXIST",
+        mkdir("/disk/stdio-dir", 0755) == 0 &&
+        mkdir("/disk/stdio-dir", 0755) < 0 && errno == EEXIST && rmdir("/disk/stdio-dir") == 0);
 
   /* isatty follows the shell's redirections: 1 on the console, 0 in a
      file */

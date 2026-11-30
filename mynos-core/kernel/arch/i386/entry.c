@@ -88,6 +88,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_procstat\n"\
 	 "   cmpl $39, %eax\n"\
 	 "   je .mynos_dmaAlloc\n"\
+	 "   cmpl $40, %eax\n"\
+	 "   je .mynos_ramdisk\n"\
 	 "   cmpl $31, %eax\n"\
 	 "   je .mynos_log\n"\
 	 "   cmpl $100, %eax\n"\
@@ -234,6 +236,11 @@ __asm__ (".pushsection .text\n" \
 	 ".mynos_dmaArea:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_dmaArea\n"\
+	 "   popl  %ebx\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_ramdisk:\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_ramdisk\n"\
 	 "   popl  %ebx\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_processInfo:\n"\

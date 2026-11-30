@@ -1,0 +1,370 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * hdmi.c: soundd's output on a Raspberry Pi 4 or 400 (btq.12): the
+ * sound goes out over HDMI, which the firmware has set up for the
+ * picture. Written from the registers' descriptions in Linux's vc4
+ * driver (vc4_regs.h, vc4_hdmi_regs.h) and Circle's HDMI sound device.
+ *
+ * The HDMI transmitter takes its samples from a FIFO, the MAI ("HD"
+ * block, at 0xFEF20000), one 32-bit word per sample: an IEC 958
+ * subframe (the sample's 24 bits at 4-27, the channel status bit at 30,
+ * the parity at 31, a block's first frame marked in 0-3). A DMA channel
+ * (7, a "lite" one the firmware leaves to the ARM: its device tree's
+ * mask 0x7f5) fills the FIFO, paced by the MAI's DREQ (10, HDMI1's 17),
+ * from two buffers in turn: two control blocks that point at each
+ * other, so it never stops. soundd fills the buffer the DMA has just
+ * left: it watches which control block is current (CONBLK_AD), every 10
+ * ms; no interrupt.
+ *
+ * The sink is told: the sample rate (MAI_FMT), PCM, 2 channels (an
+ * audio infoframe in the packet RAM), and how to rebuild the audio
+ * clock from the TMDS clock (the "audio clock regeneration" packet: N
+ * and CTS, N/CTS = 128 fs / the pixel clock). The pixel clock is not
+ * known here (the firmware chose the mode): it is the frame's size (the
+ * HDMI block's timing registers) times its rate, measured with the HD
+ * block's frame counter and the ARM's counter, and rounded to a usual
+ * rate (60, 59.94...) when close. The MAI's own clock is 108 MHz
+ * divided to fs (MAI_SMP).
+ *
+ * The mixer's 22050 Hz becomes 44100 (HDMI's sinks need 32, 44.1 or 48
+ * kHz), each frame doubled with a midpoint before it.
+ *
+ * Only a Pi 4's (BCM2711): elsewhere mapPhysical refuses its addresses,
+ * and hdmi_open says 0 (soundd then tries its Sound Blaster). On a Pi 4
+ * only with a screen, whose EDID the firmware has read.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <mynos.h>
+#include "hdmi.h"
+
+#ifdef __aarch64__
+
+#define PERI_BUS   0x7E000000UL           /* the peripherals, as DMA sees them */
+#define HDMI_PHYS  0xFEF00000UL           /* HDMI0 at +0x700, HDMI1 at +0x5700 */
+#define HDMI_PAGES 7
+#define HD_PHYS    0xFEF20000UL
+#define DMA_PHYS   0xFE007000UL
+#define DMA_CHAN   7
+#define AUDIO_CLOCK 108000000UL           /* the MAI's ("audio", the DVP's) */
+#define OUT_RATE   44100
+#define OUT_N      6272                   /* HDMI's N for 44.1 kHz */
+
+/* the HDMI block's registers (from its base) */
+#define MAI_CHANNEL_MAP     0x09C
+#define MAI_CONFIG          0x0A0
+#define AUDIO_PACKET_CONFIG 0x0B8
+#define RAM_PACKET_CONFIG   0x0BC
+#define RAM_PACKET_STATUS   0x0C4
+#define CRP_CFG             0x0C8
+#define CTS_0               0x0CC
+#define CTS_1               0x0D0
+#define HORZA               0x0E4
+#define HORZB               0x0E8
+#define VERTA0              0x0EC
+#define VERTB0              0x0F0
+/* from the HDMI block: its PHY's power-down control, its packet RAM */
+#define PHY_OFF             0x800
+#define PHY_POWERDOWN       0x004
+#define PHY_RNG_PWRDN       (1u << 4)
+#define RAM_OFF             0x1400
+#define RAM_AUDIO           0x090         /* packet 4 (0x84, the audio infoframe), 0x24 each */
+#define PACKET_AUDIO        (1u << 4)
+#define RAM_PACKET_ENABLE   (1u << 16)    /* HDMI, not DVI: the sink takes packets */
+
+/* the HD block's, per HDMI (HDMI1's 0x20 further, its frame counter 4) */
+#define MAI_CTL     0x10
+#define MAI_THR     0x14
+#define MAI_FMT     0x18
+#define MAI_DATA    0x1C
+#define MAI_SMP     0x20
+#define FRAME_COUNT 0x60
+
+#define CTL_RESET   (1u << 0)
+#define CTL_ERRORF  (1u << 1)
+#define CTL_ERRORE  (1u << 2)
+#define CTL_ENABLE  (1u << 3)
+#define CTL_FLUSH   (1u << 9)
+#define CTL_WHOLSMP (1u << 12)
+#define CTL_CHALIGN (1u << 13)
+#define CTL_DLATE   (1u << 15)
+
+/* a DMA channel's registers; the controller's enable bits */
+#define DMA_CS      0x00
+#define DMA_CONBLK  0x04
+#define DMA_DEBUG   0x20
+#define DMA_ENABLE  0xFF0
+#define CS_ACTIVE   (1u << 0)
+#define CS_END      (1u << 1)
+#define CS_ERROR    (1u << 8)
+#define CS_WAIT_WR  (1u << 28)
+#define CS_RESET    (1u << 31)
+#define TI_WAIT_RESP (1u << 3)
+#define TI_DEST_DREQ (1u << 6)
+#define TI_SRC_INC   (1u << 8)
+#define TI_PERMAP(n) ((unsigned)(n) << 16)
+
+#define SUBFRAMES (HDMI_FRAMES * 2 * 2)   /* a buffer: 44.1 kHz frames, 2 channels */
+
+static volatile unsigned int * hdmi, * hd, * dma;
+static unsigned int hd_off, frame_off;    /* this HDMI's MAI registers, frame counter */
+struct cb { unsigned int ti, src, dst, len, stride, next, pad[2]; };
+static struct cb * cbs;                   /* two control blocks, then the buffers */
+static unsigned int * bufs[2];
+static unsigned int cb_bus[2];
+static unsigned int status_bit[192];      /* the channel status, a block's 192 frames */
+static int last_l, last_r;                /* the frame before a buffer's first */
+
+#define R(base, off) (*(volatile unsigned int *)((volatile char *)(base) + (off)))
+
+static void cache_clean(const void * p, unsigned long len)
+{
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + len;
+  for (; a < end; a += 64) __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+static unsigned long counter(void)
+{
+  unsigned long v;
+  __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(v));
+  return v;
+}
+
+static unsigned long counter_hz(void)
+{
+  unsigned long v;
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(v));
+  return v;
+}
+
+/* wait for the frame counter to move (at most 100 ms): the ARM's
+   counter then, or 0 */
+static unsigned long frame_edge(unsigned int * count)
+{
+  unsigned int c = R(hd, frame_off);
+  unsigned long t0 = counter(), hz = counter_hz(), t;
+  while ((t = counter()) - t0 < hz / 10)
+    if (R(hd, frame_off) != c) { *count = R(hd, frame_off); return t; }
+  return 0;
+}
+
+/* frames a second, in thousandths: measured over 1 s, rounded to a
+   usual rate within 0.05 %; 60000 if the counter does not move */
+static unsigned long frame_rate(void)
+{
+  static const unsigned long usual[] = { 23976, 24000, 25000, 29970, 30000, 50000,
+                                         59940, 60000, 75000, 100000, 119880, 120000 };
+  unsigned int c0, c1;
+  unsigned long t0, t1, r, i;
+  if (!(t0 = frame_edge(&c0))) return 60000;
+  mynos_sleep(1000000);
+  if (!(t1 = frame_edge(&c1)) || c1 == c0) return 60000;
+  r = (unsigned long)(c1 - c0) * counter_hz() * 1000 / (t1 - t0);
+  for (i = 0; i < sizeof usual / sizeof usual[0]; i++)
+    if (r * 2000 > usual[i] * 1999 && r * 2000 < usual[i] * 2001) return usual[i];
+  return r;
+}
+
+/* N/M closest to clock/rate, N to 24 bits, M to 256 */
+static unsigned int mai_smp(unsigned long clock, unsigned long rate)
+{
+  unsigned long m, best_m = 1, best_n = 0, best_err = ~0UL;
+  for (m = 1; m <= 256; m++) {
+    unsigned long n = (clock * m + rate / 2) / rate, err;
+    if (n == 0 || n > 0xFFFFFF) continue;
+    err = clock * m > n * rate ? clock * m - n * rate : n * rate - clock * m;
+    err = err * 256 / m;                       /* per M: comparable */
+    if (err < best_err) { best_err = err; best_n = n; best_m = m; }
+    if (err == 0) break;
+  }
+  return (unsigned int)(best_n << 8 | (best_m - 1));
+}
+
+static int wait_bit(unsigned int off, unsigned int bit, int set)
+{
+  int i;
+  for (i = 0; i < 100; i++) {
+    if (!(R(hdmi, off) & bit) == !set) return 0;
+    mynos_sleep(1000);
+  }
+  return -1;
+}
+
+/* the audio infoframe: PCM, 2 channels, the rest from the stream */
+static int audio_infoframe(void)
+{
+  unsigned char b[14] = { 0 };
+  volatile char * ram = (volatile char *)hdmi + RAM_OFF + RAM_AUDIO;
+  int i, sum = 0x84 + 0x01 + 10;
+  R(hdmi, RAM_PACKET_CONFIG) &= ~PACKET_AUDIO;
+  if (wait_bit(RAM_PACKET_STATUS, PACKET_AUDIO, 0) < 0) return -1;
+  b[1] = 1;                                    /* PB1: channels less one */
+  for (i = 1; i < 11; i++) sum += b[i];
+  b[0] = (unsigned char)(0x100 - (sum & 0xFF)); /* PB0: the checksum */
+  R(ram, 0) = 0x84 | 0x01 << 8 | 10 << 16;     /* type, version, length */
+  for (i = 0; i < 14; i += 7) {                /* 7 bytes in two words */
+    R(ram, 4 + i / 7 * 8) = b[i] | b[i + 1] << 8 | b[i + 2] << 16;
+    R(ram, 8 + i / 7 * 8) = b[i + 3] | b[i + 4] << 8 | b[i + 5] << 16 | (unsigned)b[i + 6] << 24;
+  }
+  for (i = 20; i < 36; i += 4) R(ram, i) = 0;
+  R(hdmi, RAM_PACKET_CONFIG) |= PACKET_AUDIO;
+  return wait_bit(RAM_PACKET_STATUS, PACKET_AUDIO, 1);
+}
+
+static unsigned int subframe(int sample, int frame)
+{
+  unsigned int v = (((unsigned int)sample << 8) & 0xFFFFFF) << 4;
+  if (status_bit[frame]) v |= 1u << 30;
+  if (__builtin_parity(v)) v |= 1u << 31;
+  if (frame == 0) v |= 0xF;                    /* the block's start (B) */
+  return v;
+}
+
+void hdmi_put(int h, const short * pcm)
+{
+  unsigned int * out = bufs[h];
+  int i, f = 0;
+  for (i = 0; i < HDMI_FRAMES; i++) {
+    int l = pcm[2 * i], r = pcm[2 * i + 1];
+    out[0] = subframe((last_l + l) / 2, f);
+    out[1] = subframe((last_r + r) / 2, f);
+    f = (f + 1) % 192;
+    out[2] = subframe(l, f);
+    out[3] = subframe(r, f);
+    f = (f + 1) % 192;
+    out += 4;
+    last_l = l;
+    last_r = r;
+  }
+  cache_clean(bufs[h], SUBFRAMES * 4);
+}
+
+int hdmi_current(void)
+{
+  unsigned int a = R(dma, DMA_CHAN * 0x100 + DMA_CONBLK);
+  return a == cb_bus[0] ? 0 : a == cb_bus[1] ? 1 : -1;
+}
+
+/* the firmware has the screen's EDID: a screen on HDMI. (QEMU's
+   raspi4b answers the tag, but not with an EDID; an access to its
+   HDMI's registers never ends) */
+static int screen_edid(void)
+{
+  unsigned int b[40];
+  memset(b, 0, sizeof b);
+  b[0] = sizeof b;
+  b[2] = 0x00030020;                           /* GET_EDID_BLOCK */
+  b[3] = 136;                                  /* block, status, 128 bytes */
+  b[4] = 4;
+  b[5] = 0;                                    /* block 0 */
+  b[39] = 0;                                   /* the end tag */
+  /* an EDID's header: 00 FF FF FF FF FF FF 00 */
+  return mynos_piFirmware(b, sizeof b) == 0 && (b[4] & 0x80000000u) && b[6] == 0 &&
+         b[7] == 0xFFFFFF00u && b[8] == 0x00FFFFFFu;
+}
+
+int hdmi_open(char * what, int len)
+{
+  static const unsigned char cs[5] = { 0x04, 0, 0, 0x00, 0x0B | 15 << 4 }; /* consumer, PCM,
+                       copying allowed; 44.1 kHz; 24-bit samples, originally 44.1 kHz */
+  unsigned long phys, pix, rate, htotal, vtotal, cts;
+  unsigned int a, b, va, vb, base = 0, dreq = 10;
+  volatile unsigned int * hdmis;
+  int i, n;
+
+  if (!(hdmis = mynos_mapPhysical(HDMI_PHYS, HDMI_PAGES))) return 0;
+  if (!(hd = mynos_mapPhysical(HD_PHYS, 1)) || !(dma = mynos_mapPhysical(DMA_PHYS, 1))) return 0;
+  if (!screen_edid()) return -1;
+  /* the HDMI the firmware drives as HDMI (not DVI): 0, else 1 */
+  for (n = 0; n < 2; n++) {
+    base = n ? 0x5700 : 0x700;
+    hdmi = (volatile unsigned int *)((volatile char *)hdmis + base);
+    if (R(hdmi, RAM_PACKET_CONFIG) & RAM_PACKET_ENABLE) break;
+  }
+  if (n == 2) return -1;
+  hd_off = n ? 0x20 : 0;
+  frame_off = n ? 0x64 : 0x60;
+  if (n) dreq = 17;
+
+  /* the pixel clock: the frame's size times its rate */
+  a = R(hdmi, HORZA); b = R(hdmi, HORZB); va = R(hdmi, VERTA0); vb = R(hdmi, VERTB0);
+  htotal = (a & 0x3FFF) + (a >> 16 & 0x1FFF) + (b & 0x7FF) + (b >> 16 & 0x7FF);
+  vtotal = (va & 0x1FFF) + (va >> 16 & 0x7F) + (va >> 24 & 0x1F) + (vb & 0x1FF);
+  if (htotal < 100 || vtotal < 100) return -1;
+  rate = frame_rate();
+  pix = htotal * vtotal * rate / 1000;
+  cts = pix * OUT_N / (128UL * OUT_RATE);
+
+  /* the buffers: two control blocks, then two buffers, in RAM the DMA
+     reaches through its uncached alias (below 1 GB, at 0xC0000000) */
+  cbs = mynos_dmaAlloc((2 * 32 + 2 * SUBFRAMES * 4 + 4095) / 4096, &phys);
+  if (!cbs || phys >= 0x3C000000UL) return -2;
+  bufs[0] = (unsigned int *)(cbs + 2);
+  bufs[1] = bufs[0] + SUBFRAMES;
+  for (i = 0; i < 192; i++) status_bit[i] = i < 40 && (cs[i / 8] >> (i % 8) & 1);
+  last_l = last_r = 0;
+  for (i = 0; i < 2; i++) {
+    cb_bus[i] = (unsigned int)((phys + i * 32) | 0xC0000000UL);
+    cbs[i].ti = TI_PERMAP(dreq) | TI_SRC_INC | TI_DEST_DREQ | TI_WAIT_RESP;
+    cbs[i].src = (unsigned int)((phys + 64 + (unsigned long)i * SUBFRAMES * 4) | 0xC0000000UL);
+    cbs[i].dst = (unsigned int)(PERI_BUS + (HD_PHYS & 0xFFFFFF) + hd_off + MAI_DATA);
+    cbs[i].len = SUBFRAMES * 4;
+    cbs[i].stride = 0;
+    cbs[i].pad[0] = cbs[i].pad[1] = 0;
+  }
+  cbs[0].next = cb_bus[1];
+  cbs[1].next = cb_bus[0];
+  { static const short silence[HDMI_FRAMES * 2]; hdmi_put(0, silence); hdmi_put(1, silence); }
+  cache_clean(cbs, 64);
+
+  /* the MAI: reset, 44.1 kHz PCM, 2 channels; the packets; the PHY's
+     audio part on */
+  R(hd, hd_off + MAI_CTL) = CTL_RESET | CTL_FLUSH | CTL_DLATE | CTL_ERRORE | CTL_ERRORF;
+  R(hd, hd_off + MAI_SMP) = mai_smp(AUDIO_CLOCK, OUT_RATE);
+  R(hd, hd_off + MAI_FMT) = 8 << 8 | 2 << 16;            /* 44.1 kHz (code 8), PCM */
+  R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
+  R(hdmi, MAI_CONFIG) = 1u << 27 | 1u << 26 | 0x3;       /* format, bit reversed; 2 channels */
+  R(hdmi, MAI_CHANNEL_MAP) = 0x10;                       /* channel 0 to 0, 1 to 1 */
+  R(hdmi, AUDIO_PACKET_CONFIG) = 1u << 29 | 1u << 24 | 0xF << 10 | 0x3;
+  R(hdmi, CRP_CFG) = 1u << 24 | OUT_N;                   /* external CTS, N */
+  R(hdmi, CTS_0) = (unsigned int)cts;
+  R(hdmi, CTS_1) = (unsigned int)cts;
+  if (audio_infoframe() < 0) mynos_log("soundd: HDMI's audio infoframe not taken\n");
+  R(hdmi, PHY_OFF + PHY_POWERDOWN) &= ~PHY_RNG_PWRDN;
+
+  /* the DMA channel: on, reset, started at the first control block */
+  R(dma, DMA_ENABLE) |= 1u << DMA_CHAN;
+  R(dma, DMA_CHAN * 0x100 + DMA_CS) = CS_RESET;
+  for (i = 0; i < 1000 && (R(dma, DMA_CHAN * 0x100 + DMA_CS) & CS_RESET); i++) ;
+  R(dma, DMA_CHAN * 0x100 + DMA_CS) = CS_END;
+  R(dma, DMA_CHAN * 0x100 + DMA_CONBLK) = cb_bus[0];
+  R(dma, DMA_CHAN * 0x100 + DMA_CS) = CS_WAIT_WR | 15u << 20 | 1u << 16 | CS_ACTIVE;
+  R(hd, hd_off + MAI_CTL) = 2 << 4 | CTL_WHOLSMP | CTL_CHALIGN | CTL_ENABLE;
+
+  mynos_sleep(100000);
+  a = R(dma, DMA_CHAN * 0x100 + DMA_CS);
+  snprintf(what, len, "HDMI%d, %lux%lu at %lu.%03lu Hz (pixel clock %lu Hz, N %d, CTS %lu)%s",
+           n, htotal, vtotal, rate / 1000, rate % 1000, pix, OUT_N, cts,
+           (a & CS_ERROR) ? ", DMA error" : !(a & CS_ACTIVE) ? ", DMA stopped" : "");
+  return 1;
+}
+
+#else
+
+void hdmi_put(int h, const short * pcm) { (void)h; (void)pcm; }
+int hdmi_current(void) { return -1; }
+int hdmi_open(char * what, int len) { (void)what; (void)len; return 0; }
+
+#endif

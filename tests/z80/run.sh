@@ -2,8 +2,9 @@
 # The Z80's tests (packages/retro/z80.ml), in the dev container, as
 # bytecode (no native compiler there): FUSE's tests (seconds), the
 # disassembler's, then zexdoc and zexall (about 25 minutes each, at the
-# same time). tests/z80/README.md says where they come from.
-#   tests/z80/run.sh          FUSE's and the disassembler's
+# same time); the Spectrum 128K (m128.ml, seconds). tests/z80/README.md
+# says where they come from.
+#   tests/z80/run.sh          FUSE's, the disassembler's, the 128K's
 #   tests/z80/run.sh zex      zexdoc and zexall too
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -19,6 +20,13 @@ ocamlc z80.mli z80.ml z80_disasm.mli z80_disasm.ml disasm.ml -o disasm.byte
 ocamlc -I +unix unix.cma z80.mli z80.ml cpm.ml -o cpm.byte
 ocamlrun fuse.byte ../tests.in ../tests.expected | tail -1
 ocamlrun disasm.byte | tail -1
+# the Spectrum 128K (Emu_proto: its type of space only)
+for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
+cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../m128.ml .
+echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
+ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
+  keyboard.mli keyboard.ml tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml m128.ml -o m128.byte
+ocamlrun m128.byte /mynos
 if [ "${1:-}" = zex ]; then
   ocamlrun cpm.byte ../zexdoc.com > zexdoc.out 2>&1 &
   ocamlrun cpm.byte ../zexall.com > zexall.out 2>&1

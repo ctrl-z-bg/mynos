@@ -257,10 +257,12 @@ The read-only file system of the RAM disk, at `/`
 Protocol **fs/1** (E.7). The RAM disk is a GRUB module made on the host
 by `services/fs/memrofs/tool/createDisk`: the magic `.RAMDISK`, a table
 of 1,000 entries (a name of up to 63 characters, the offset of the
-contents, the size), then the contents. The kernel maps it read-only
-into every process at `0x40400000` (on the 64-bit kernels at
-`0x4000000000`: `MYNOS_RAMDISK`, `mynos.h`), up to 64 MB (`RAMDISK_MAXPTS`,
-`kernel/process.c`), and memrofs reads the table and the files there.
+contents, the size), then the contents. memrofs asks the kernel for it
+at start (`mynos_ramdisk`, native call 40, drivers only), and the kernel
+maps it read-only into memrofs alone, at `0xB0000000` (on the 64-bit
+kernels at `0x4000000000`), up to 64 MB on the i386 (`RAMDISK_MAXPTS`,
+`arch/i386/space.c`); memrofs reads the table and the files there. No
+other process has it mapped (until November 2026 every process had).
 
 The namespace is flat: `list` works on the root only, and every request
 that would change something (`write`, `remove`, `mkdir`, `rmdir`,
@@ -434,8 +436,14 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
   keyboard, whose Linux key codes become the PC's scan codes, so that
   the same layouts and editing serve both (a machine without the PC's
   keyboard controller, QEMU's `virt`, has only this one); the main thread serves
-  requests, one at a time. The input threads are native threads, which
-  share their creator's TLS (A.4): they call no C library function.
+  requests, one at a time, but never waits for input: a `read` joins a
+  queue that a reader thread (a pthread) serves in order, so a program
+  reading in one thread can still change the mode, or end, from another.
+  A read whose program has ended takes nothing. The input threads are
+  native threads, which share their creator's TLS (A.4): they call no C
+  library function.
+- *Echo off in line mode* (termios's ICANON without ECHO, a password):
+  the line is edited unseen, and stays out of the history.
 - *Line editing in the service*: UTF-8, Left, Right, Home and End,
   Backspace and Delete, Ctrl-D for end of file, the last 64 lines
   recalled with Up and Down (kept in
@@ -454,7 +462,8 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
 `MYNOS_CONSOLE=term<pid>`; libmynos then sends that shell's reads, modes
 and output, and those of every program it starts, to the window. The
 output goes through a VT100 emulator onto a grid of 80 × 25 at first,
-the window's size after. Two domains:
+the window's size after (control strings, OSC's `ESC ] ... BEL` among
+them, are skipped, as on the screen). Two domains:
 one serves requests and never waits for input (a `read` with nothing to
 give is kept, with its channel, until a key comes: `decode` and `reply`
 of E.2), the other handles the display's events. `keymap` answers 0 and
@@ -500,6 +509,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 12 | `send_to` | `((socket:I,address:S),(port:I,data:S))` | `I`: its size | |
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
+| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -639,7 +649,11 @@ chip on SDIO (the Arasan SDHCI, GPIO 34-39): it powers it through the
 firmware, loads its firmware and NVRAM from `/disk/wifi` (put there by
 `tools/make-sd-raspi.sh`), starts it and logs its version and MAC
 address. Elsewhere, or when the device tree has no Wi-Fi, it ends at
-once.
+once. Its service `wifi` (protocol wifi/1, for netd): 0 its MAC address,
+1 a frame sent, 2 the status (connected, the network's name), 4 the
+signal (the access point's RSSI in dBm, read from the chip every 10 s;
+0 unknown: the top bar's network icon); `wifirx`: 3 the frames
+received.
 
 ## E.15 soundd: sound
 
@@ -653,6 +667,16 @@ put nothing and mapped for a driver by call 29 (appendices A and B).
 Two halves of 4 KB (46 ms) play in turn; at the card's interrupt for one,
 `soundd` fills it again with the mix of what programs play. The output is
 22050 Hz, 16-bit, stereo; after 20 s of silence the card pauses.
+
+On a **Raspberry Pi 4 or 400** the sound goes out over **HDMI**, to the
+screen's loudspeakers (`services/sound/hdmi.c`): the same mix, doubled to
+44100 Hz, IEC 958 subframes that a DMA channel feeds to the HDMI
+transmitter from two buffers of 43.5 ms; the screen is told the rate and
+how to rebuild the audio clock from the pixel clock, which `soundd`
+measures at boot (its line in the log gives the mode, the pixel clock, N
+and CTS). It needs a screen that takes sound, on HDMI 0 or 1: otherwise
+`soundd: no screen on HDMI that takes sound` (a screen the firmware
+drives as DVI: `hdmi_drive=2` in the card's `config.txt` forces HDMI).
 Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 
 | Case | Request | Arguments | Reply |
@@ -727,8 +751,8 @@ user.
 ## E.18 emu/1: the emulators
 
 **emu/1** (`packages/retro/emu_proto.mli`) is served by each emulator a
-package brings, under `<machine><pid>`: `zxspectrum` as `zx<pid>`,
-`camlboy` as `camlboy<pid>`. They are programs a user starts, not
+package brings, under `<machine><pid>`: `zxspectrum` as `zx<pid>` (`zx128`: `zx128<pid>`),
+`camlboy` as `camlboy<pid>`, `msx` as `msx<pid>` (`msx2`: `msx2<pid>`). They are programs a user starts, not
 services `init` keeps, and their names change with their pids:
 `Emu_proto.find "zx"` lists those running. Twenty requests: `info`,
 `regs`, `peek`, `disasm`, `screen_text`, `screenshot` (safe), `pause`,

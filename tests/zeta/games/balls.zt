@@ -1,0 +1,40 @@
+# balls.zt: the README's sixteen bouncing balls: an actor pool, spawn
+# until it is full, update all, the sprite display list.
+# frames: 400
+# cost: 60
+# expect sprites: 16
+# expect log: balls 16
+
+game "Balls" for msx1, msx2, zx48
+
+sprite ball color light_yellow:
+    .XXXX.
+    XXXXXX
+    XXXXXX
+    XXXXXX
+    XXXXXX
+    .XXXX.
+
+actor Ball max 16:
+    y: ufix
+    vy: fix
+
+    update:
+        vy += 0.125
+        y += vy
+        if y > 180: vy = -3.5
+        draw ball
+
+var count: u8 = 0
+
+main:
+    screen tiles
+    loop:
+        wait frame
+        flush sprites
+        spawn Ball(x = rand(), y = rand(128))
+        update all Ball
+        count = 0
+        for b in Ball:
+            count += 1
+        if ticks == 100: log "balls {}", count

@@ -75,6 +75,10 @@ extern byte_t * __memory_bitmap;
 extern uint32_t __memory_bitmap_size;
 extern uint32_t __number_of_free_physical_pages;
 extern uint32_t __total_phy_pages;
+/* a page of RAM (else a device's, beyond RAM or in a hole of it) */
+#ifndef ARCH_PAGE_IS_RAM
+#define ARCH_PAGE_IS_RAM(P) ((P) < __total_phy_pages)
+#endif
 
 /* to call in mynos_main() */
 void init_memory();
@@ -137,6 +141,9 @@ void __mem_allocateOnUse(vaddr_t addr);
 int __mem_userArea(const void * start, uint32_t size);
 /* end the current process for an invalid access at addr */
 void __mem_userSegfault(vaddr_t addr);
+/* no free frame for the current process's page at addr: it ends (SIGKILL,
+   as Linux's OOM killer), the system goes on; never returns */
+void __mem_outOfMemory(vaddr_t addr);
 /* pager.c: a user thread's fault on a page given to the external pager
    (entry: its page table entry); returns once the page is there */
 void __pager_fault(pte_t entry, vaddr_t addr, uint32_t errcode);

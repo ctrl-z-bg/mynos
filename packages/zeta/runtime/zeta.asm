@@ -1,0 +1,1068 @@
+; Zeta's own runtime routines (the rest is msxdsl's: README.md).
+
+;@@ zt_dbg_dec
+;@deps rt_utoa
+;@ram rv_numbuf 5
+; print HL (unsigned decimal) on the debugdevice, without a newline
+zt_dbg_dec:
+    call rt_utoa
+    ld a,0x63
+    out (DBG_MODE),a
+    ld hl,rv_numbuf
+    ld b,4
+.z: ld a,(hl)
+    cp '0'
+    jr nz,.p
+    inc hl
+    djnz .z
+.p: inc b
+.o: ld a,(hl)
+    out (DBG_DATA),a
+    inc hl
+    djnz .o
+    ret
+
+;@@ zt_dbg_sdec
+;@deps zt_dbg_dec
+; print HL (signed decimal) on the debugdevice, without a newline
+zt_dbg_sdec:
+    bit 7,h
+    jp z,zt_dbg_dec
+    ld a,0x63
+    out (DBG_MODE),a
+    ld a,'-'
+    out (DBG_DATA),a
+    xor a
+    sub l
+    ld l,a
+    sbc a,a
+    sub h
+    ld h,a
+    jp zt_dbg_dec
+
+;@@ zt_dbg_nl
+; a newline on the debugdevice
+zt_dbg_nl:
+    ld a,0x63
+    out (DBG_MODE),a
+    ld a,10
+    out (DBG_DATA),a
+    ret
+
+;@@ zt_fdiv8
+;@deps rt_sdiv8
+; A = A // E, H = A % E, signed, rounded down (SPEC §A3: as at build time):
+; rt_sdiv8's truncation, corrected when the remainder and E differ in sign
+zt_fdiv8:
+    push de
+    call rt_sdiv8
+    pop de
+    ld c,a
+    ld a,h
+    or a
+    jr z,.d
+    xor e
+    jp p,.d
+    dec c
+    ld a,h
+    add a,e
+    ld h,a
+.d: ld a,c
+    ret
+
+;@@ zt_fdiv16
+;@deps rt_sdiv16
+; HL = HL // DE, DE = HL % DE, signed, rounded down
+zt_fdiv16:
+    push de
+    call rt_sdiv16
+    pop bc
+    ld a,d
+    or e
+    ret z
+    ld a,d
+    xor b
+    ret p
+    dec hl
+    ex de,hl
+    add hl,bc
+    ex de,hl
+    ret
+
+;@@ zt_seed
+;@deps rt_rand
+; HL = the random numbers' new state (sys.seed): 0 would stay 0, it is 1
+zt_seed:
+    ld a,h
+    or l
+    jr nz,.s
+    inc l
+.s: ld (rv_seed),hl
+    ret
+
+;@@ zt_input_poll
+;@deps rt_joy
+;@ram zt_in_cur 1
+;@ram zt_in_prev 1
+; the default controls (SPEC §B4), read once a frame by wait frame: the
+; cursors and joystick 1 (UP 1, DOWN 2, LEFT 4, RIGHT 8), fire (space,
+; trigger A: 16), fire2 (trigger B: 32); the last frame's in zt_in_prev
+zt_input_poll:
+    ld a,(zt_in_cur)
+    ld (zt_in_prev),a
+    xor a
+    call rt_joy
+    ld (zt_in_cur),a
+    ret
+
+; ---- the world of rooms (SPEC §B5, LIBRARY §L1): the compiler gives
+; zw_room (the room's cells, RAM), zw_flags (a tile's flags, 256 bytes),
+; zw_rooms_addr (each room's cells in ROM), zw_taken (a bit per cell and
+; room: pickups taken), zw_cur, and the equates ZW_TOP8 (the first pixel
+; row), ZW_H8 (the room's height in pixels), ZW_SIZE (its cells), ZW_TB
+; (ZW_SIZE / 8), ZW_EMPTY (the empty tile)
+
+;@@ zw_flags_at
+; A = px, L = py: A = the flags of the tile under that pixel (0 outside the
+; room). zw_flags is page-aligned. Clobbers C, DE, HL.
+zw_flags_at:
+    ld c,a
+    ld a,l
+    sub ZW_TOP8
+    cp ZW_H8
+    jr nc,.zero
+    and 0xF8
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 31
+    or l
+    ld l,a
+    ld de,zw_room
+    add hl,de
+    ld l,(hl)
+    ld h,zw_flags >> 8
+    ld a,(hl)
+    ret
+.zero:
+    xor a
+    ret
+
+;@@ zw_tile_at
+; A = px, L = py: A = the tile under that pixel (0 outside), HL = its cell's
+; index in the room (row * 32 + column)
+zw_tile_at:
+    ld c,a
+    ld a,l
+    sub ZW_TOP8
+    cp ZW_H8
+    jr nc,.zero
+    and 0xF8
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 31
+    or l
+    ld l,a
+    push hl
+    ld de,zw_room
+    add hl,de
+    ld a,(hl)
+    pop hl
+    ret
+.zero:
+    xor a
+    ld h,a
+    ld l,a
+    ret
+
+;@@ zw_span_v
+; A = px, D = y0, E = y1: the OR of the flags down column px from row y0 to
+; row y1 (pixels, inclusive); y0 outside the room gives 0, y1 is clipped to
+; the room (msxdsl's World.span_v). Clobbers BC, DE, HL.
+zw_span_v:
+    ld c,a
+    ld a,d
+    sub ZW_TOP8
+    cp ZW_H8
+    jr nc,.zero
+    and 0xF8
+    ld d,a              ; the first row, x 8
+    ld a,e
+    sub ZW_TOP8
+    jr nc,.in
+    ld a,255            ; y1 above the room: wrapped, to the bottom
+.in:
+    cp ZW_H8
+    jr c,.ok
+    ld a,ZW_H8 - 1
+.ok:
+    and 0xF8
+    sub d
+    jr c,.zero
+    rrca
+    rrca
+    rrca
+    inc a
+    ld b,a              ; rows
+    ld l,d
+    ld h,0
+    add hl,hl
+    add hl,hl           ; row x 32
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 31
+    or l
+    ld l,a
+    ld de,zw_room
+    add hl,de
+    ex de,hl            ; DE = the cell
+    ld h,zw_flags >> 8
+    ld c,0
+.row:
+    ld a,(de)
+    ld l,a
+    ld a,c
+    or (hl)
+    ld c,a
+    ld a,e
+    add a,32
+    ld e,a
+    jr nc,.nc
+    inc d
+.nc:
+    djnz .row
+    ld a,c
+    ret
+.zero:
+    xor a
+    ret
+
+;@@ zw_span_h
+; A = py, D = x0, E = x1: the OR of the flags along row py from column x0
+; to column x1 (pixels, inclusive; x1 < x0: to the right edge); 0 outside
+; the room. Clobbers BC, DE, HL.
+zw_span_h:
+    sub ZW_TOP8
+    cp ZW_H8
+    jr nc,.zero
+    and 0xF8
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl           ; row x 32
+    ld a,d
+    rrca
+    rrca
+    rrca
+    and 31
+    ld c,a              ; the first column
+    or l
+    ld l,a
+    ld a,e
+    cp d
+    jr nc,.ok
+    ld a,255
+.ok:
+    rrca
+    rrca
+    rrca
+    and 31
+    sub c
+    inc a
+    ld b,a              ; columns
+    ld de,zw_room
+    add hl,de
+    ex de,hl
+    ld h,zw_flags >> 8
+    ld c,0
+.col:
+    ld a,(de)
+    ld l,a
+    ld a,c
+    or (hl)
+    ld c,a
+    inc de
+    djnz .col
+    ld a,c
+    ret
+.zero:
+    xor a
+    ret
+
+;@@ zw_set_cell
+;@deps rt_vram_wr
+; HL = a cell's index, A = the tile: the room's buffer and the screen
+zw_set_cell:
+    ld b,a
+    push hl
+    ld de,zw_room
+    add hl,de
+    ld (hl),b
+    pop hl
+    ld de,0x1800 + ZW_TOP8 * 4
+    add hl,de
+    di
+    call rt_vram_wr
+    ld a,b
+    out (VDP_DATA),a
+    ei
+    ret
+
+;@@ zw_load
+; A = the room's number: its cells from the ROM (in runs) into zw_room,
+; the pickups taken there back to the empty tile (a byte of zw_taken at a time: most
+; are 0)
+zw_load:
+    ld (zw_cur),a
+    ld l,a
+    ld h,0
+    add hl,hl
+    ld de,zw_rooms_addr
+    add hl,de
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
+    ld de,zw_room
+.run:                       ; the room in runs: a count, a tile; 0 ends
+    ld a,(hl)
+    or a
+    jr z,.end
+    ld b,a
+    inc hl
+    ld a,(hl)
+    inc hl
+.put:
+    ld (de),a
+    inc de
+    djnz .put
+    jr .run
+.end:
+    ld a,(zw_cur)
+    ld hl,zw_taken
+    ld de,ZW_TB
+    or a
+    jr z,.at
+    ld b,a
+.m: add hl,de
+    djnz .m
+.at:
+    ld de,zw_room
+    ld c,ZW_TB
+.byte:
+    ld a,(hl)
+    or a
+    jr nz,.bits
+    ld a,e              ; none taken in these 8 cells
+    add a,8
+    ld e,a
+    jr nc,.next
+    inc d
+    jr .next
+.bits:
+    ld b,8
+.bit:
+    rrca
+    jr nc,.no
+    push af
+    ld a,ZW_EMPTY
+    ld (de),a
+    pop af
+.no:
+    inc de
+    djnz .bit
+.next:
+    inc hl
+    dec c
+    jr nz,.byte
+    ret
+
+;@@ zw_show
+;@deps rt_vdp_blank
+;@ram zw_pending 1
+; a new room in the buffer: the display off now (no frame shows the old
+; room with the new actors), the upload at the next frame's start
+; (zw_present), msxdsl's room change in two frames
+zw_show:
+    ld a,1
+    ld (zw_pending),a
+    di
+    xor a
+    call rt_vdp_blank
+    ei
+    ret
+
+;@@ zw_present
+;@deps rt_vdp_blank rt_vram_wr zw_show
+; the pending room's buffer to the name table, under the top rows, with
+; the display off (otir's speed), then the display on
+zw_present:
+    ld a,(zw_pending)
+    or a
+    ret z
+    xor a
+    ld (zw_pending),a
+    di
+    ld hl,0x1800 + ZW_TOP8 * 4
+    call rt_vram_wr
+    ld hl,zw_room
+    ld c,VDP_DATA
+    ld a,ZW_SIZE >> 8
+    or a
+    jr z,.part
+.page:
+    ld b,0
+    otir
+    dec a
+    jr nz,.page
+.part:
+    ld b,ZW_SIZE & 255
+    inc b
+    dec b
+    jr z,.on
+    otir
+.on:
+    ld a,1
+    call rt_vdp_blank
+    ei
+    ret
+
+;@@ zw_tiles
+;@deps rt_vcopy3
+; the world's tiles (from pattern 128): their patterns and colours in the
+; three banks of screen 2
+zw_tiles:
+    ld hl,zw_tile_pat
+    ld de,128 * 8
+    ld bc,zw_tile_col - zw_tile_pat
+    di
+    call rt_vcopy3
+    ld hl,zw_tile_col
+    ld de,0x2000 + 128 * 8
+    ld bc,zw_tile_col - zw_tile_pat
+    call rt_vcopy3
+    ei
+    ret
+
+;@@ zw_forget
+; every pickup and door of every room back (level.start, a new game)
+zw_forget:
+    ld hl,zw_taken
+    ld bc,ZW_TAKEN
+.l: ld (hl),0
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jr nz,.l
+    ret
+
+;@@ zw_anim
+;@deps rt_vcopy3
+; A = a tile of the world's tiles (its number in the sheet), HL = the
+; animated tile's pattern address: that tile's 8 bytes there, in the three
+; banks of screen 2
+zw_anim:
+    ex de,hl
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld bc,zw_tile_pat
+    add hl,bc
+    ld bc,8
+    di
+    call rt_vcopy3
+    ei
+    ret
+
+;@@ zt_fill
+;@deps rt_vfill
+; HL = a VRAM address, A = the byte, D = how many (fill's rows)
+zt_fill:
+    ld e,a
+    ld c,d
+    ld b,0
+    di
+    call rt_vfill
+    ei
+    ret
+
+;@@ zt_ink
+;@deps rt_vfill
+; HL = a third's colours of the font (characters 32 to 127), A = ink << 4 | paper
+zt_ink:
+    ld e,a
+    ld bc,96 * 8
+    di
+    call rt_vfill
+    ei
+    ret
+
+; ---------------------------------------------------------------- Scroller cells
+; LIBRARY L5, vertical, msxdsl's Scroller: the map (zs_map, rows of 32
+; tile numbers) seen through a view of ZS_ROWS rows from screen row
+; ZS_ROW0, on two name tables (0x1800, 0x1C00): the one behind is filled
+; ZS_CHUNK bytes a frame, then shown, and NAMBAS follows it (the text and
+; the HUD); the rows outside the view (zs_hudrows) are copied across at
+; each swap. One scroller a game.
+
+;@@ zs_vars
+;@ram zs_top 2
+;@ram zs_atop 2
+;@ram zs_from 2
+;@ram zs_front 1
+;@ram zs_state 1
+;@ram zs_dir 1
+;@ram zs_done 2
+;@ram zs_src 2
+;@ram zs_dst 2
+;@ram zs_buf 32
+zs_vars:
+
+;@@ zs_names
+; A = 0: the name table at 0x1800 shown, else the one at 0x1C00 (R#2,
+; its copy, NAMBAS)
+zs_names:
+    or a
+    ld hl,0x1800
+    ld b,6
+    jr z,.set
+    ld hl,0x1C00
+    ld b,7
+.set:
+    ld (NAMBAS),hl
+    ld a,b
+    ld (RG0SAV + 2),a
+    di
+    out (VDP_CTRL),a
+    ld a,0x82
+    out (VDP_CTRL),a
+    ei
+    ret
+
+;@@ zs_show
+;@deps zs_vars zs_names rt_vcopy
+; HL = a row of the map: the view from it, in the first name table, shown
+zs_show:
+    ld (zs_top),hl
+    ld (zs_atop),hl
+    ld (zs_from),hl
+    xor a
+    ld (zs_front),a
+    ld (zs_state),a
+    push hl
+    call zs_names
+    pop hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zs_map
+    add hl,de
+    ld de,0x1800 + ZS_ROW0 * 32
+    ld bc,ZS_VIEW
+    di
+    call rt_vcopy
+    ei
+    ret
+
+;@@ zs_start
+;@deps zs_show zw_tiles
+; the tiles loaded, the view at the map's bottom (it scrolls up the map)
+zs_start:
+    call zw_tiles
+    ld hl,ZS_LAST
+    jp zs_show
+
+;@@ zs_copy_hud
+;@deps zs_vars rt_vcopy
+; the rows outside the view: from the table shown to the other one
+zs_copy_hud:
+    ld a,ZS_HUDN
+    or a
+    ret z
+    ld hl,zs_hudrows
+    ld b,ZS_HUDN
+.row:
+    push bc
+    push hl
+    ld l,(hl)
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,(zs_front)
+    or a
+    ld de,0x1800
+    jr z,.from
+    ld de,0x1C00
+.from:
+    add hl,de
+    push hl
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    and 0x3F
+    out (VDP_CTRL),a
+    ld hl,zs_buf
+    ld b,32
+.rd:
+    in a,(VDP_DATA)
+    ld (hl),a
+    inc hl
+    djnz .rd
+    pop hl
+    ld a,h
+    xor 0x04
+    ld d,a
+    ld e,l
+    ld hl,zs_buf
+    ld bc,32
+    call rt_vcopy
+    ei
+    pop hl
+    inc hl
+    pop bc
+    djnz .row
+    ret
+
+;@@ zs_step
+;@deps zs_vars zs_copy_hud zs_names rt_vcopy
+; A = the direction (-1 up the map, +1 down, 0 none), first thing in a
+; frame: A = 2 the view moved a row (the tables swapped), 1 the table
+; behind complete (what is fixed to the ground moves now), 0 otherwise
+zs_step:
+    ld c,a
+    ld b,0
+    ld a,(zs_state)
+    cp 2
+    jr nz,.moving
+    push bc
+    call zs_copy_hud
+    ld a,(zs_front)
+    xor 1
+    ld (zs_front),a
+    call zs_names
+    ld a,(zs_dir)
+    ld e,a
+    rla
+    sbc a,a
+    ld d,a
+    ld hl,(zs_top)
+    add hl,de
+    ld (zs_top),hl
+    xor a
+    ld (zs_state),a
+    pop bc
+    ld b,2
+.moving:
+    ld a,c
+    or a
+    jp z,.ret
+    bit 7,a
+    jr z,.down
+    ld hl,(zs_top)
+    ld a,h
+    or l
+    jp z,.stop
+    jr .go
+.down:
+    ld hl,(zs_top)
+    ld de,ZS_LAST
+    or a
+    sbc hl,de
+    jp nc,.stop
+.go:
+    ld a,(zs_state)
+    or a
+    jr z,.begin
+    ld a,(zs_dir)
+    cp c
+    jr z,.fill
+.begin:
+    ld a,c
+    ld (zs_dir),a
+    ld e,a
+    rla
+    sbc a,a
+    ld d,a
+    ld hl,(zs_top)
+    add hl,de
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld (zs_src),hl
+    ld a,(zs_front)
+    or a
+    ld hl,0x1C00 + ZS_ROW0 * 32
+    jr z,.dst
+    ld hl,0x1800 + ZS_ROW0 * 32
+.dst:
+    ld (zs_dst),hl
+    ld hl,0
+    ld (zs_done),hl
+    ld a,1
+    ld (zs_state),a
+.fill:
+    ld hl,ZS_VIEW
+    ld de,(zs_done)
+    or a
+    sbc hl,de
+    ld de,ZS_CHUNK
+    push hl
+    or a
+    sbc hl,de
+    pop hl
+    jr c,.n
+    ex de,hl
+.n:
+    push bc
+    ld b,h
+    ld c,l
+    push bc
+    ld hl,(zs_src)
+    ld de,zs_map
+    add hl,de
+    ld de,(zs_dst)
+    di
+    call rt_vcopy
+    ei
+    pop bc
+    ld hl,(zs_src)
+    add hl,bc
+    ld (zs_src),hl
+    ld hl,(zs_dst)
+    add hl,bc
+    ld (zs_dst),hl
+    ld hl,(zs_done)
+    add hl,bc
+    ld (zs_done),hl
+    pop bc
+    ld de,ZS_VIEW
+    or a
+    sbc hl,de
+    jp c,.ret
+    ld a,2
+    ld (zs_state),a
+    ld a,(zs_dir)
+    ld e,a
+    rla
+    sbc a,a
+    ld d,a
+    ld hl,(zs_top)
+    add hl,de
+    ld (zs_atop),hl
+    ld b,1
+    jr .ret
+.stop:
+    xor a
+    ld (zs_state),a
+.ret:
+    ld a,b
+    ret
+
+;@@ zs_at
+;@deps zs_vars
+; C = pixel x, L = pixel y, DE = the view's first map row: A = the tile
+; there (0 outside the view's rows)
+zs_at:
+    ld a,l
+    rrca
+    rrca
+    rrca
+    and 31
+    sub ZS_ROW0
+    jr c,.out
+    cp ZS_ROWS
+    jr nc,.out
+    ld l,a
+    ld h,0
+    add hl,de
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 31
+    ld e,a
+    ld d,0
+    add hl,de
+    ld de,zs_map
+    add hl,de
+    ld a,(hl)
+    ret
+.out:
+    xor a
+    ret
+
+;@@ zs_tile_at
+;@deps zs_at
+; A = pixel x, L = pixel y: A = the tile there in the view shown
+zs_tile_at:
+    ld c,a
+    ld de,(zs_top)
+    jp zs_at
+
+;@@ zs_flags_at
+;@deps zs_at
+; A = pixel x, L = pixel y: A = the flags of the tile there in the view
+; the next frame shows (atop)
+zs_flags_at:
+    ld c,a
+    ld de,(zs_atop)
+    call zs_at
+    ld l,a
+    ld h,zw_flags >> 8
+    ld a,(hl)
+    ret
+
+;@@ zs_row_tile
+;@deps zs_vars
+; D = column, E = screen row: A = the map's tile there, in the view shown
+zs_row_tile:
+    ld a,e
+    sub ZS_ROW0
+    ld l,a
+    ld h,0
+    ld bc,(zs_top)
+    add hl,bc
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld e,d
+    ld d,0
+    add hl,de
+    ld de,zs_map
+    add hl,de
+    ld a,(hl)
+    ret
+
+;@@ zs_span_v
+;@deps zs_flags_at
+; A = pixel x, D = y0, E = y1 (below y0: to the bottom): A = the flags
+; of the rows of tiles from y0 to y1, or-ed
+zs_span_v:
+    ld c,a
+    ld a,e
+    cp d
+    jr nc,.go
+    ld e,255
+.go:
+    ld b,0
+.l:
+    push bc
+    push de
+    ld a,c
+    ld l,d
+    call zs_flags_at
+    pop de
+    pop bc
+    or b
+    ld b,a
+    ld a,d
+    and 0xF8
+    add a,8
+    jr c,.done
+    ld d,a
+    ld a,e
+    cp d
+    jr nc,.l
+.done:
+    ld a,b
+    ret
+
+;@@ zs_span_h
+;@deps zs_flags_at
+; A = pixel y, D = x0, E = x1 (left of x0: to the right edge): A = the
+; flags of the columns of tiles from x0 to x1, or-ed
+zs_span_h:
+    ld c,a
+    ld a,e
+    cp d
+    ld a,e
+    jr nc,.x1
+    ld a,255
+.x1:
+    rrca
+    rrca
+    rrca
+    and 31
+    ld e,a
+    ld a,d
+    rrca
+    rrca
+    rrca
+    and 31
+    ld d,a
+    ld b,0
+.l:
+    push bc
+    push de
+    ld a,d
+    add a,a
+    add a,a
+    add a,a
+    ld l,c
+    call zs_flags_at
+    pop de
+    pop bc
+    or b
+    ld b,a
+    inc d
+    ld a,e
+    cp d
+    jr nc,.l
+    ld a,b
+    ret
+
+;@@ zs_progress
+;@deps zs_vars
+; HL = the rows the view has moved up the map since it was shown
+zs_progress:
+    ld hl,(zs_from)
+    ld de,(zs_top)
+    or a
+    sbc hl,de
+    ret
+
+;@@ zs_remaining
+;@deps zs_vars
+; HL = the map's rows above the view (its first row's number)
+zs_remaining:
+    ld hl,(zs_top)
+    ret
+
+;@@ zs_atop_get
+;@deps zs_vars
+; HL = the first map row of the view the next frame shows
+zs_atop_get:
+    ld hl,(zs_atop)
+    ret
+
+;@@ zs_at_end
+;@deps zs_vars
+; A = 1 if the view is at the map's top and no step is pending, else 0
+zs_at_end:
+    ld hl,(zs_top)
+    ld a,h
+    or l
+    ld a,0
+    ret nz
+    ld a,(zs_state)
+    or a
+    ld a,0
+    ret nz
+    inc a
+    ret
+
+; ---------------------------------------------------------------- vdp.*
+; LIBRARY L24a: the MSX's VDP from the game's code, msxdsl's routines with
+; the interrupts off around them (the BIOS's interrupt reads the status
+; through the same port latch)
+
+;@@ zt_vreg
+;@deps rt_wrvdp
+; C = a register, B = its value (and its BIOS copy)
+zt_vreg:
+    di
+    call rt_wrvdp
+    ei
+    ret
+
+;@@ zt_vpoke
+;@deps rt_vpoke
+; VRAM[HL] = E
+zt_vpoke:
+    di
+    call rt_vpoke
+    ei
+    ret
+
+;@@ zt_vpeek
+;@deps rt_vpeek
+; A = VRAM[HL]
+zt_vpeek:
+    di
+    call rt_vpeek
+    ei
+    ret
+
+;@@ zt_vfill
+;@deps rt_vfill
+; HL = a VRAM address, E = a value, BC = how many
+zt_vfill:
+    di
+    call rt_vfill
+    ei
+    ret
+
+;@@ zt_vcopy
+;@deps rt_vcopy
+; HL = a ROM table, DE = a VRAM address, BC = how many bytes
+zt_vcopy:
+    di
+    call rt_vcopy
+    ei
+    ret
+
+;@@ zt_vblit
+;@deps rt_vblit
+; HL = a ROM table (rows of C bytes), DE = a VRAM address in a name table
+; (rows of 32), C = width, B = height
+zt_vblit:
+    push hl
+    ld l,c
+    ld h,0
+    ld (rv_blit_ss),hl
+    ld hl,32
+    ld (rv_blit_ds),hl
+    pop hl
+    di
+    call rt_vblit
+    ei
+    ret
+
+;@@ zt_vshow
+;@deps rt_vdp_blank
+; A = 0: the display off, else on
+zt_vshow:
+    di
+    call rt_vdp_blank
+    ei
+    ret
+
+;@@ zt_pal_color
+;@deps rt_pal_color
+; C = a palette entry, E = R << 4 | B, A = G (MSX2)
+zt_pal_color:
+    di
+    call rt_pal_color
+    ei
+    ret

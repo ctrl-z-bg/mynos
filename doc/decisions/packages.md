@@ -99,3 +99,27 @@ versions and packages as archives, on GitHub.
 `windtree` (the agent's tree in the wind, the manual's example of 20.6,
 GPL; first called `tree`, renamed the same day: `tree` is Unix's
 command for directory trees).
+
+## Native code, on the machine (2026-11-28)
+
+The owner asked to "optimize" an installed package, without binaries in
+the packages for now: `pkg optimize NAME` compiles its programs from the
+sources every package already carries (`src/`, the order in
+package.json) with MyNOS's own native compiler, `/disk/ocaml/bin/ocamlopt`
+(on a Raspberry Pi's card by default since 2026-11-29, `TOOLCHAIN=0`
+leaves it out:
+doc/decisions/ocaml-native.md). Agreed with the applications' session:
+- **Names.** `/disk/bin/PROG.opt` beside `PROG.byte` (OCaml's
+  convention): `PROG` may be a command's script (msx's). sh looks for
+  `NAME`, `NAME.opt`, `NAME.byte`; the commands' scripts become
+  `#!/disk/bin/PROG.opt`. A program has the same arguments and directory
+  as its bytecode had (`argv` [PROG.opt; SCRIPT; args], `/disk/bin`).
+- **The format** does not change: the installed file gets a fourth line,
+  `native`, which an older pkg ignores. `-u` (`--undo`) goes back.
+- **Upgrades** compile a native package again; if that fails its
+  bytecode runs, and pkg says so.
+- **Libraries**: unix, threads, str, num and graphics, as `.cmxa`; Mynos
+  always. A program that starts itself again through ocamlrun (bench)
+  checks `Sys.backend_type`.
+- The Packages window: Optimize, or Bytecode to go back; Run starts the
+  `.opt` when there is one (`Gui.spawn` runs an ELF itself).

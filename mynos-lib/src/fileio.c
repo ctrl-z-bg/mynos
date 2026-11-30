@@ -35,6 +35,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/select.h>
+#include <sys/resource.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -54,7 +55,7 @@
 #include "fdhooks.h"
 
 #define FD_BASE 20
-#define FD_MAX  64
+#define FD_MAX  256                /* 3 of them kept for 0-2's redirections */
 
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
@@ -322,8 +323,9 @@ static void tio_init(void)
   tio.c_cc[VINTR] = 3;
 }
 
-/* key releases asked for (mynos_consoleKeyReleases): raw mode only */
-static int key_releases = 0;
+/* key releases asked for (mynos_consoleKeyReleases), scan codes
+   (mynos_consoleKeyScancodes): raw mode only */
+static int key_releases = 0, key_scancodes = 0;
 
 /* set the console's mode: line editing and echo, Ctrl-C an interrupt or a
    character, and for raw reads VMIN and VTIME; -1 without a console */
@@ -334,7 +336,8 @@ static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
   console_start(&w, CONSOLE_MODE);
   wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (echo ? CONSOLE_ECHO : 0)
                | (isig ? 0 : CONSOLE_NOSIG)
-               | (!canon && key_releases ? CONSOLE_RELEASES : 0));
+               | (!canon && key_releases ? CONSOLE_RELEASES : 0)
+               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0));
   wire_put_int(&w, vmin);
   wire_put_int(&w, vtime);
   if (console_simple(console_cache.port, &w) < 0) return -1;
@@ -367,6 +370,15 @@ int mynos_consoleKeyReleases(int on)
 {
   tio_init();
   key_releases = on != 0;
+  return console_mode((tio.c_lflag & ICANON) != 0, (tio.c_lflag & ECHO) != 0,
+                      (tio.c_lflag & ISIG) != 0, tio.c_cc[VMIN], tio.c_cc[VTIME]);
+}
+
+/* the keys' scan codes on or off, as the key releases (CONSOLE_SCANCODES) */
+int mynos_consoleKeyScancodes(int on)
+{
+  tio_init();
+  key_scancodes = on != 0;
   return console_mode((tio.c_lflag & ICANON) != 0, (tio.c_lflag & ECHO) != 0,
                       (tio.c_lflag & ISIG) != 0, tio.c_cc[VMIN], tio.c_cc[VTIME]);
 }
@@ -726,6 +738,20 @@ static int name_call(const char * path, int type)
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
 }
 
+/* getrlimit: the descriptors a program may open, as MyNOS has them here
+   (the kernel has no such call: musl's getrlimit got ENOSYS, and its
+   sysconf(_SC_OPEN_MAX) an undefined limit). GNU ld's BFD keeps an
+   eighth of them open and closes the rest; with no limit it kept all
+   its inputs open and ran out (camlboy's 79 objects, mynos-ejb8). The
+   other limits: none. */
+int getrlimit(int resource, struct rlimit * rl)
+{
+  if (!rl) { errno = EFAULT; return -1; }
+  rl->rlim_cur = rl->rlim_max =
+    resource == RLIMIT_NOFILE ? (rlim_t)(FD_MAX - 3) : RLIM_INFINITY;
+  return 0;
+}
+
 /* ---- redirections of fds 0-2 ----
    A shell redirects a program's standard input or output through its
    environment: MYNOS_STDIN=path, MYNOS_STDOUT=path (">>path" appends),
@@ -736,6 +762,10 @@ static int name_call(const char * path, int type)
 
 static int redirected[3] = { -1, -1, -1 };
 static int redir_ready = 0;
+/* opening them: open may take the last 3 slots, which nothing else gets,
+   so that a program that has used up its descriptors can still write
+   its error (GNU ld, which keeps its inputs open, mynos-ejb8) */
+static int redir_opening = 0;
 
 int open(const char * path, int flags, ...);
 
@@ -764,11 +794,13 @@ static void redir_init(void)
     if (!v || !v[0]) continue;
     append = v[0] == '>' && v[1] == '>';
     if (append) v += 2;
+    redir_opening = 1;
     if (i == 0)
       redirected[0] = open(v, O_RDONLY);
     else
       redirected[i] = open(v, O_WRONLY | O_CREAT |
 			   (append ? O_APPEND : O_TRUNC), 0644);
+    redir_opening = 0;
     if (i > 0 && redirected[i] >= 0 && !append) {
       char * a = malloc(strlen(v) + 3);
       if (a) {
@@ -946,7 +978,7 @@ int open(const char * path, int flags, ...)
   char name[FS_NAMEMAX];
   wire_writer w;
   long long fd;
-  int slot, mode = 0, s, f = 0;
+  int slot, mode = 0, s, f = 0, limit;
 
   if (flags & O_CREAT) {
     va_list ap;
@@ -977,9 +1009,10 @@ int open(const char * path, int flags, ...)
       return result(sys3(NR_open, (long)path, flags, 0));
     return -1;
   }
-  for (slot = 0; slot < FD_MAX && files[slot].used; slot++)
+  limit = redir_opening ? FD_MAX : FD_MAX - 3;
+  for (slot = 0; slot < limit && files[slot].used; slot++)
     ;
-  if (slot == FD_MAX) {
+  if (slot == limit) {
     fs_start(&w, FS_CLOSE);
     wire_put_int(&w, fd);
     fs_simple(s, &w, 0);
@@ -1279,9 +1312,17 @@ int rename(const char * from, const char * to)
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
 }
 
+/* mkdir: what exists already is EEXIST, before anything else, as on
+   Linux: a service's root (/disk, /tmp, /: their services would answer
+   EBUSY or EROFS) and what the RAM disk holds (EROFS). A program that
+   makes each folder of a path in turn, ignoring EEXIST (ScummVM's
+   $HOME/.config/scummvm), stopped at /disk. */
 int mkdir(const char * path, mode_t mode)
 {
+  struct stat st;
+
   (void)mode;
+  if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
   return name_call(path, FS_MKDIR);
 }
 
@@ -1388,6 +1429,23 @@ int stat(const char * path, struct stat * st)
 int lstat(const char * path, struct stat * st)
 {
   return stat(path, st);
+}
+
+/* access: MyNOS has no users and no permissions. A file can be read if it
+   exists, and run (spawn decides, there is no execute bit); it can be
+   written unless its service is read only, as stat's modes say (the RAM
+   disk's 0444 and 0555): EROFS, as Linux on a read-only mount. musl's
+   would make a call the kernel does not have (access, faccessat on
+   AArch64): ENOSYS, and programs that ask (ScummVM's files) take every
+   file for unreadable. */
+int access(const char * path, int mode)
+{
+  struct stat st;
+
+  if (mode & ~(R_OK | W_OK | X_OK)) { errno = EINVAL; return -1; }
+  if (stat(path, &st) < 0) return -1;
+  if ((mode & W_OK) && !(st.st_mode & S_IWUSR)) { errno = EROFS; return -1; }
+  return 0;
 }
 
 /* ---- directories ---- */

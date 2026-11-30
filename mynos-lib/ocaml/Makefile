@@ -96,6 +96,12 @@ gfx.cmi: gfx.mli
 gfx.cmo: gfx.ml gfx.cmi
 	$(OCAMLC) -c gfx.ml
 
+picture.cmi: picture.mli gfx.cmi
+	$(OCAMLC) -c picture.mli
+
+picture.cmo: picture.ml picture.cmi
+	$(OCAMLC) -c picture.ml
+
 display.cmi: display.mli gfx.cmi ipc.cmi
 	$(OCAMLC) -c display.mli
 
@@ -162,13 +168,19 @@ power.cmi: power.mli ipc.cmi
 power.cmo: power.ml power.cmi
 	$(OCAMLC) -c power.ml
 
+machine.cmi: machine.mli
+	$(OCAMLC) -c machine.mli
+
+machine.cmo: machine.ml machine.cmi
+	$(OCAMLC) -c machine.ml
+
 tracer.cmi: tracer.mli
 	$(OCAMLC) -c tracer.mli
 
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
+MODULES = mynos.cmo machine.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

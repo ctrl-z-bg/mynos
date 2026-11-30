@@ -75,9 +75,12 @@ extern void * ramdisk;
 extern uint32_t ramdisk_len;
 extern uint32_t ramdisk_present;
 
-/* The RAM disk is mapped read-only in every process, right after the
-   program (0x40400000 up, read by memrofs), by page tables built once and
-   shared: read-only pages are left alone by fork's copy-on-write. */
+/* The RAM disk, read-only, in memrofsd alone (its ramdisk call,
+   __OS_mapRamdisk; doc/decisions/program-memory.md), at 0xB0000000, by
+   page tables built once: read-only pages are left alone by fork's
+   copy-on-write, and the tables are never freed with a process
+   (isRamdiskPT). It was in every process, right after a 4 MB program. */
+#define RAMDISK_FIRST_PDE 704   /* 0xB0000000 */
 #define RAMDISK_MAXPTS 16   /* 64 MB */
 static uint32_t * ramdiskPTs[RAMDISK_MAXPTS];
 static uint32_t ramdiskPTframes[RAMDISK_MAXPTS];   /* physical page numbers */
@@ -186,7 +189,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   uint32_t * lastButOnePT;
   uint32_t * infoAndStacksPTs;
   uint32_t nInfoAndStacksPTs;
-  uint32_t * currPT;
+  uint32_t nImagePTs, t, fileEnd = 0, nFilePages;
   uint32_t * currPF;        /* current page frame */
   uint32_t * stackFrame; 
   uint32_t * pun;
@@ -197,7 +200,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   Elf32_Phdr elf_phdata[ELF_MAXSEG];
   Elf32_Ehdr elf_ex;
-  uint32_t entryaddr, curraddr, size;
+  uint32_t entryaddr, size;
   uint32_t baseaddr = 0, lastaddr = 0;
 
   /* new process linear addresses for info and stacks */
@@ -267,18 +270,39 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       if (phdr->p_type != PT_LOAD) continue; 
       if (phdr->p_offset > test_len ||
 	  phdr->p_filesz > test_len - phdr->p_offset ||
-	  phdr->p_vaddr < baseaddr || phdr->p_memsz > 0x400000)
+	  phdr->p_vaddr < baseaddr || phdr->p_vaddr > upperLimit ||
+	  phdr->p_memsz > upperLimit - phdr->p_vaddr)
 	return(NULL);
       if (baseaddr == 0) baseaddr=phdr->p_vaddr;
       lastaddr = phdr->p_vaddr+phdr->p_memsz;
   }
 
-  /* the program lives in one page table, right after the kernel space */
+  /* the program starts right after the kernel space and may take as many
+     page tables as it needs, below the stacks' (no 4 MB limit any more:
+     doc/decisions/program-memory.md, step 2) */
   if (baseaddr != (uint32_t)USERMINPAGE << 12 || lastaddr <= baseaddr ||
-      lastaddr - baseaddr > 0x400000)
+      lastaddr > (uint32_t)(LAST_PDPT_INDEX - nInfoAndStacksPTs) << 22)
     return(NULL);
 
   npages_for_process = ((lastaddr - baseaddr)>>12)+1;
+  nImagePTs = (npages_for_process + PDPT_ENTRIES - 1) / PDPT_ENTRIES;
+  /* the pages up to the file's last byte get frames now; the ones after
+     (the bss) on first use (program-memory.md, step 3) */
+  for (i = 0; i < elf_ex.e_phnum; i++)
+    if (elf_phdata[i].p_type == PT_LOAD &&
+	elf_phdata[i].p_vaddr + elf_phdata[i].p_filesz > fileEnd)
+      fileEnd = elf_phdata[i].p_vaddr + elf_phdata[i].p_filesz;
+  nFilePages = fileEnd > baseaddr ? (fileEnd - baseaddr + PAGE_SIZE - 1) >> 12 : 0;
+  /* out of memory: refused before anything is taken (this loader does not
+     give back what it took when an allocation fails halfway). What it
+     takes: the image's file pages, its page tables, the page directory and its mirror,
+     the stacks' tables, the stack's top, the kernel stack, the process
+     information, and a margin for the kernel's own allocations
+     (doc/decisions/program-memory.md, step 4) */
+  if (__number_of_free_physical_pages <
+      nFilePages + nImagePTs + nInfoAndStacksPTs + 2 + 1 +
+      KERNEL_STACK_NPAGES + PROCESS_INFO_NPAGES + 16)
+    return(NULL);
   numProcesses++;
   numThreads++;
 
@@ -326,45 +350,48 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   lastButOnePT = infoAndStacksPTs + (PAGE_SIZE / sizeof(uint32_t)) * (nInfoAndStacksPTs - 1);
 
-  if ((currPT = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
-  ALIAS(currPT, 1);
-  kbzero(currPT, PAGE_SIZE);
-  newPD[_asm_last_kernel_page_dir_entry_used + 1] = 
-    LINEAR_TO_PHYSICAL_ADDRESS(currPT) | PF_USER | PF_READWRITE | PF_PRESENT;
-
-  if ((currPF = (uint32_t*)__OS_askPages(npages_for_process, 1, 0)) == NULL) return NULL;
-  ALIAS(currPF, npages_for_process);
-
-  kbzero(currPF, npages_for_process * PAGE_SIZE);
-
-  /* From here instead ELF code is Grub "inspired" */
-  curraddr = (uint32_t) currPF;
-  baseaddr = 0;
-
-
-  for (i = 0; i < elf_ex.e_phnum; i++) {
+  /* the image: a page table for each 4 MB, from the first user entry;
+     each table's pages built in a piece of the kernel's space, the
+     segments' file bytes copied in, the rest zero, then the kernel's
+     mappings dropped: the frames are the process's alone */
+  for (t = 0; t < nImagePTs; t++) {
+    uint32_t pde = _asm_last_kernel_page_dir_entry_used + 1 + t;
+    uint32_t first = t * PDPT_ENTRIES, n = npages_for_process - first, k;
+    uint32_t chunkBase = baseaddr + first * PAGE_SIZE, chunkEnd, real;
+    uint32_t * pt, * pages = NULL;
+    if (n > PDPT_ENTRIES) n = PDPT_ENTRIES;
+    /* the table's pages with file bytes (a prefix): frames; the rest
+       on first use */
+    real = nFilePages > first ? nFilePages - first : 0;
+    if (real > n) real = n;
+    chunkEnd = chunkBase + real * PAGE_SIZE;
+    if ((pt = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
+    kbzero(pt, PAGE_SIZE);
+    if (real) {
+      if ((pages = (uint32_t*)__OS_askPages(real, 1, 0)) == NULL) return NULL;
+      kbzero(pages, real * PAGE_SIZE);
+    }
+    for (i = 0; i < elf_ex.e_phnum; i++) {
       Elf32_Phdr *phdr = &elf_phdata[i];
-      uint32_t memsz, filesz;
-
-      /* we consider only the segments to be loaded*/
-      if (phdr->p_type != PT_LOAD) continue; 
-      if (baseaddr == 0) baseaddr=phdr->p_vaddr;
-      memsz = phdr->p_memsz;
-      filesz = phdr->p_filesz;
-      curraddr = (uint32_t)currPF + ( phdr->p_vaddr - baseaddr );
-      if (filesz > memsz) filesz = memsz; /* It should not occur (I think) */
-      kmemcpy((void*)curraddr, (void*)((uint32_t)test_start + (uint32_t)(phdr->p_offset)), 
-	      filesz);
-      if (memsz > filesz) { /*We do not need that if we already zero'ed all the pages */
-	  kbzero((void *)(curraddr + filesz), memsz-filesz);
-      }
+      uint32_t from, to, filesz;
+      if (phdr->p_type != PT_LOAD) continue;
+      filesz = phdr->p_filesz < phdr->p_memsz ? phdr->p_filesz : phdr->p_memsz;
+      from = phdr->p_vaddr > chunkBase ? phdr->p_vaddr : chunkBase;
+      to = phdr->p_vaddr + filesz < chunkEnd ? phdr->p_vaddr + filesz : chunkEnd;
+      if (from < to && pages)
+	kmemcpy((char *)pages + (from - chunkBase),
+		(char *)test_start + phdr->p_offset + (from - phdr->p_vaddr), to - from);
+    }
+    for (k = 0; k < real; k++)
+      pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k)
+	| PF_USER | PF_PRESENT | PF_READWRITE;
+    for (; k < n; k++)
+      pt[k] = PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
+    newPD[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_USER | PF_READWRITE | PF_PRESENT;
+    lastPT[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_READWRITE | PF_PRESENT;
+    if (real) __OS_releasePages(pages, real, 0, 0);
+    __OS_releasePages(pt, 1, 0, 0);
   }
-  /* Here the segments are loaded, we have not symbol loading at the moment,
-     neither relocatable segments. */
-  
-  for (i = 0; i < npages_for_process; i++)
-  currPT[i] = LINEAR_TO_PHYSICAL_ADDRESS(currPF +(PDPT_ENTRIES*i)) 
-    | PF_USER | PF_PRESENT | PF_READWRITE;
 
   newPD[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(lastPT) | PF_READWRITE | PF_PRESENT;
   lastPT[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(lastPT) | PF_READWRITE | PF_PRESENT;
@@ -429,8 +456,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   for (i = 0; i <= _asm_last_kernel_page_dir_entry_used; i++)
     lastPT[i] = *((uint32_t*)__GET_PAGE_DIR_ENTRY(i));
 
-  lastPT[_asm_last_kernel_page_dir_entry_used + 1] = 
-    LINEAR_TO_PHYSICAL_ADDRESS(currPT) | PF_READWRITE | PF_PRESENT;
   
   /* map the page directory in the process linear space */
   lastButOnePT[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(newPD) | PF_READWRITE | PF_PRESENT;
@@ -481,22 +506,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* Private Semaphore initialized to 0, as soon as P is made it yields */
   desc->tss->privSem = __OS_sem_allocateSemaphore(0);
   desc->tss->semHeld = 0;
-
-#ifdef RAMDISK
-  if (ramdisk_present && (ramdiskNPTs || buildRamdiskPTs() == 0)) {
-    uint32_t first = _asm_last_kernel_page_dir_entry_used + 2;
-    /* record it in the linear space map, or mmap could hand out addresses
-       overlapping it */
-    __lmt_forceAllocation(&(desc->lmemmap), first * PDPT_ENTRIES,
-			  ramdiskNPTs * PDPT_ENTRIES);
-    for (i = 0; i < ramdiskNPTs; i++) {
-      newPD[first + i] = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i])
-	| PF_USER | PF_READWRITE | PF_PRESENT;
-      lastPT[first + i] = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i])
-	| PF_PRESENT;
-    }
-  }
-#endif
 
   desc->exitStatus = 0;
   desc->cpuTicks = 0;
@@ -570,6 +579,33 @@ uint32_t __OS_residentPages(process_descriptor_t * p) {
 /* whether [start, start + len) in the current process touches the RAM
    disk's page tables, shared by every process (munmap must leave them
    alone: mynos-q5b) */
+/* the RAM disk into the current process (above): its address, the same
+   if it is there; 0 if its page directory entries are taken */
+vaddr_t __OS_mapRamdisk(void) {
+#ifdef RAMDISK
+  uint32_t i, first = RAMDISK_FIRST_PDE;
+  if (!ramdisk_present || (!ramdiskNPTs && buildRamdiskPTs() != 0)) return 0;
+  if (__IS_PAGE_TABLE_PRESENT(first)) {
+    uint32_t pde = *(uint32_t *)__GET_PAGE_DIR_ENTRY(first);
+    return isRamdiskPT(pde >> 12) ? (vaddr_t)first << 22 : 0;
+  }
+  for (i = 0; i < ramdiskNPTs; i++)
+    if (__IS_PAGE_TABLE_PRESENT(first + i)) return 0;
+  /* in the linear space map, or mmap could hand out addresses in it */
+  __lmt_forceAllocation(&(processTable[currProcess]->lmemmap),
+			first * PDPT_ENTRIES, ramdiskNPTs * PDPT_ENTRIES);
+  for (i = 0; i < ramdiskNPTs; i++) {
+    uint32_t pt = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i]);
+    *(uint32_t *)__GET_PAGE_DIR_ENTRY(first + i) = pt | PF_USER | PF_READWRITE | PF_PRESENT;
+    *(uint32_t *)__GET_PAGE_TABLE_ENTRY(LAST_PDPT_INDEX, first + i) = pt | PF_PRESENT;
+  }
+  __asm__ volatile ("movl %%cr3, %%eax; movl %%eax, %%cr3" : : : "eax", "memory");
+  return (vaddr_t)first << 22;
+#else
+  return 0;
+#endif
+}
+
 int __OS_touchesRamdisk(vaddr_t start, uint32_t len) {
   uint32_t pd;
   if (len == 0) return 0;

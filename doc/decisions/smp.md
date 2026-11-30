@@ -153,5 +153,41 @@ and the computation of the first table unchanged (3.50 s for one
 domain, 7.01 for two). Not adopted: the time slice is every program's,
 the owner's decision (asked on 2026-11-25).
 
+2026-11-29 (mynos-ofy3): the handoff made a thread switch three times
+slower (bench's Mutex and Condition ping-pong: 3.33 µs against 1.0.1's
+1.01; the woken waiter finds the mutex still held and sleeps again). It
+is now deferred (`sched_wake_soon`): the woken thread runs next when its
+waker blocks, or at processor 0's next tick (1 ms) if the waker goes on
+running. `par.byte N 3000000 alloc` (1,000,000 for four), one
+processor, i386: 0.13, 2.02, 1.95 s with the immediate handoff, 0.09,
+0.17, 0.17 s deferred, and the thread switch 0.97 µs; more domains than
+processors no longer wait for the time slice. Four processors unchanged.
+
+2026-11-29 (mynos-ccl7): a message's receiver, woken by a send, runs on
+its sender's processor when the sender blocks (most often at once, for
+the answer), instead of on an idle processor woken by an IPI; on an idle
+one at the next tick if the sender goes on. x86-64, KVM, four
+processors: IPC round trip 7.32 to 3.07 µs (one processor: 3.02).
+Futexes keep the IPI: deferred, two OCaml domains on four processors
+took 0.12 s instead of 0.08.
+
+2026-11-29 (mynos-23lz, measured): the kernel's counters (`kstat.h`,
+`tests/smp/kcount`) say where four processors lose time on x86-64 under
+KVM. A thread woken on another processor waits about 2 µs to run (the
+IPI, `hlt`), then for the big lock its waker holds: every futex wake-up
+(thread switch 3.64 µs against 0.93), and half of `connectToPort`'s,
+which wakes the listening service with an IPI though the connector
+blocks at once: `/tmp` makes a connection every 16 KB and every file,
+hence its gap (2287 against 1737 µs a MB written). TLB shootdowns are
+noise (0.08 a MB; 12 at a program's start). Next, if wanted: the
+connection's wake-up as a send's (`sync_wake`), then idle polling
+before `hlt` (doc/JOURNAL-next.md).
+
+2026-11-29 (mynos-23lz): a connection's two wake-ups (`connectToPort`'s
+of the service, `listenPort`'s of the connector) are now a send's
+(`sync_wake`): four processors, KVM, `/tmp` written 400 to 520 MB/s, a
+file made 79 to 53 µs (one processor: 46), a program started 8.4 to 7.6
+ms. Left: the futex's thread switch, a wake-up on an idle processor.
+
 The suite (TCG, multi-threaded) takes the same 230 s at four processors:
 its time is set by fixed waits, not by the processor.

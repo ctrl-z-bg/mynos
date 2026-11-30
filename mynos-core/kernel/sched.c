@@ -26,12 +26,37 @@
 #include "sem.h"
 #include "softtaskswitch.h"
 #include "video.h"
+#include "kstat.h"
 
 static process_queue_t readyQueue;
 static process_queue_t timerQueue;
 
+/* the processors but this one: one idles */
+static int another_idles(void) {
+  uint32_t i;
+  for (i = 0; i < ncpus; i++)
+    if (&cpus[i] != arch_cpu() && cpus[i].thread == cpus[i].idle) return 1;
+  return 0;
+}
+
 void readyQueueInsert(tss_t * t) {
+  struct cpu * c = arch_cpu();
   pqInsert(&readyQueue, t);
+  kstat.wakes++;
+  t->ks_ready = kstat_now();
+  t->ks_waker = c->id;
+  t->ks_kind = kstat.cpu[c->id].kind;
+  /* a message to a receiver that waits, whose sender waits next for the
+     answer (sync_wake: a send's, ipc.c): it runs here when its sender
+     blocks, as on one processor, instead of on another processor that
+     idles and an IPI to wake it, at each message (an IPC round trip
+     twice as slow on four processors: mynos-ccl7). If the sender goes
+     on running, the next tick (1 ms) gives it to an idle processor */
+  if (c->sync_wake && ncpus > 1 && c->thread != c->idle && !c->wakee) {
+    c->wakee = t;
+    c->wakee_idle = 1;
+    return;
+  }
   arch_smp_kick();                /* a processor that idles: woken */
 }
 
@@ -56,23 +81,50 @@ uint32_t readyQueueNElem() {
   return pqNElem(&readyQueue);
 }
 
-/* a thread just woken (a futex's waiter) runs now, before the thread that
-   woke it, which stays ready: Linux's wake-up preemption, in short. A
-   waker that went on running kept the woken thread waiting until its
-   time slice ended (up to 10 ms): OCaml 5's domains, which wake each
-   other at every stop-the-world section and then spin waiting for the
-   one they woke, were 13 times slower on one processor (mynos-c6a).
-   Nothing to do if another processor idles: it takes the thread. */
-void sched_handoff(tss_t * t) {
-  tss_t * oldThread = currThread;
+/* the thread is in the ready queue (a comparison of pointers: a thread
+   that ended may have been freed) */
+static int in_ready_queue(tss_t * t) {
+  list_elem_t * e;
+  for (e = readyQueue.head; e; e = e->next)
+    if (e->elem == t) return 1;
+  return 0;
+}
+
+/* a thread just woken (a futex's waiter) runs soon: next, when its waker
+   blocks (sched() takes it first), or at the next tick (1 ms) if its
+   waker goes on running. Linux's wake-up preemption, in short, with
+   CFS's granularity: OCaml 5's domains wake each other at every
+   stop-the-world section and then spin waiting for the one they woke,
+   and a woken thread that waited for the time slice's end (10 ms) made
+   them 13 times slower on one processor (mynos-c6a). Run at once, before
+   its waker, it made every thread switch three (mynos-ofy3): a woken
+   waiter of a condition finds the mutex, and OCaml's runtime lock,
+   still held by its waker, and sleeps again. Nothing to do if another
+   processor idles: it takes the thread. */
+void sched_wake_soon(tss_t * t) {
+  if (another_idles() || t == currThread) return;
+  arch_cpu()->wakee = t;
+  arch_cpu()->wakee_idle = 0;
+}
+
+/* at processor 0's tick (1 ms): a wake-up left pending since the last
+   one runs now: a message's on a processor that idles, if one does (an
+   IPI); else on its own processor: 1 if this one's, which then
+   schedules; another's is asked of it (its own timer ticks every 10 ms
+   only) */
+int sched_tick_wakee(void) {
   uint32_t i;
-  for (i = 0; i < ncpus; i++)
-    if (&cpus[i] != arch_cpu() && cpus[i].thread == cpus[i].idle) return;
-  if (t == oldThread || t->queue != (void *)&readyQueue || running_elsewhere(t))
-    return;
-  currThread = t;
-  currProcess = PSLOT(t->pid);
-  switchTo(oldThread, t);
+  int mine = 0;
+  for (i = 0; i < ncpus; i++) {
+    struct cpu * c = &cpus[i];
+    if (!c->wakee) continue;
+    if (c->wakee_idle && another_idles()) {
+      c->wakee = NULL;
+      arch_smp_kick();
+    } else if (c == arch_cpu()) mine = 1;
+    else arch_smp_kick_cpu(i);
+  }
+  return mine;
 }
 
 #if 0
@@ -173,6 +225,37 @@ void sched1() {
 }
 #endif
 
+/* the counters of a thread switch on this processor (kstat.h): its idle
+   time, threads that changed processor, how long a woken one waited */
+static void count_switch(tss_t * old, tss_t * new) {
+  struct cpu * c = arch_cpu();
+  struct kstat_cpu * k = &kstat.cpu[c->id];
+  uint64_t now = kstat_now();
+  k->switches++;
+  if (old == c->idle && k->idle_since) k->idle_cycles += now - k->idle_since;
+  if (new == c->idle) {
+    k->to_idle++;
+    k->idle_since = now;
+    return;
+  }
+  if (new->ks_last_cpu && new->ks_last_cpu != c->id + 1) k->migrated++;
+  new->ks_last_cpu = c->id + 1;
+  if (new->ks_ready) {
+    uint32_t kind = new->ks_kind < KSTAT_KINDS ? new->ks_kind : KSTAT_OTHER;
+    if (new->ks_waker == c->id) {
+      kstat.wake_local++;
+      kstat.wake_local_cycles += now - new->ks_ready;
+      kstat.kind_local[kind]++;
+    } else {
+      kstat.wake_remote++;
+      kstat.wake_remote_cycles += now - new->ks_ready;
+      kstat.kind_remote[kind]++;
+      kstat.kind_remote_cycles[kind] += now - new->ks_ready;
+    }
+    new->ks_ready = 0;
+  }
+}
+
 void sched() {
   tss_t * oldThread = currThread;
   tss_t * awaken;
@@ -191,7 +274,14 @@ void sched() {
      robin waited up to a tick (doc/decisions/smp.md) */
   {
     uint32_t n = readyQueueNElem(), k;
-    tss_t * next = NULL;
+    tss_t * next = NULL, * w = arch_cpu()->wakee;
+    arch_cpu()->wakee = NULL;
+    /* the thread its thread woke first, if still ready and free
+       (sched_wake_soon) */
+    if (w && w != oldThread && in_ready_queue(w) && !running_elsewhere(w)) {
+      next = w, n = 0;
+      kstat.cpu[arch_cpu()->id].wakee++;
+    }
     for (k = 0; k < n; k++) {
       tss_t * t = readyQueueNext();
       if (t->pid == 0) continue;
@@ -204,7 +294,9 @@ void sched() {
   }
   currProcess = PSLOT(currThread->pid);
 
-  if (currThread != oldThread)
+  if (currThread != oldThread) {
+    count_switch(oldThread, currThread);
     switchTo(oldThread, currThread);
+  }
 }
 

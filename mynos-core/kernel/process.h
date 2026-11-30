@@ -120,6 +120,9 @@ struct cpu {
   uint32_t id;                    /* 0: the processor that booted */
   uint32_t apic_id;               /* its local APIC's */
   tss_t * idle;                   /* its idle thread */
+  tss_t * wakee;                  /* a thread its thread woke, to run next (sched.c) */
+  uint32_t wakee_idle;            /* wakee: an idle processor's at the next tick */
+  uint32_t sync_wake;             /* its thread wakes one it will wait for (sched.c) */
   uint32_t depth;                 /* x86-64: its ways into the kernel now (the big lock) */
   volatile uint32_t flush;        /* x86-64: its TLB to flush (another processor asks) */
 };
@@ -133,6 +136,10 @@ extern uint32_t ncpus;
 #define CURRPID (processTable[currProcess]->pid)
 
 int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
+/* the RAM disk mapped read-only into the current process (each arch's space.c;
+   only memrofsd asks: doc/decisions/program-memory.md): its address, the
+   same if it is there already; 0 if it does not fit */
+vaddr_t __OS_mapRamdisk(void);
 
 /* the process of a pid (alive, or ended and not collected yet), or NULL:
    no such pid, or its slot holds a later process */

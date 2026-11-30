@@ -65,6 +65,7 @@ void pit_handler() {
 
   /* a new round every SCHED_TICKS; in between, only to wake a thread
      whose sleep is over, or when the idle thread runs */
-  if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue())
+  if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue() ||
+      sched_tick_wakee())
     sched();
 }

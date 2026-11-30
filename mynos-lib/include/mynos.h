@@ -138,6 +138,8 @@ int mynos_consoleModeSig(int canon, int echo, int isig, int vmin, int vtime);
 /* key releases in raw mode (1) or not (0), reported after the keys as
    CONSOLE_RELEASES says (mynos_console.h): displayd */
 int mynos_consoleKeyReleases(int on);
+/* the keys' scan codes too, in raw mode (CONSOLE_SCANCODES: ESC [ > code k) */
+int mynos_consoleKeyScancodes(int on);
 
 /* LOG */
 /* write a line (printf format) to the kernel log: the serial log port, not
@@ -151,6 +153,8 @@ void mynos_log(const char * fmt, ...);
 #define MYNOS_TRACE_INFO  3   /* arg1: 9 words */
 #define MYNOS_TRACE_FREE  4
 #define MYNOS_TRACE_MARK  5   /* arg1: a label, arg2: its length */
+#define MYNOS_TRACE_COUNTERS 6 /* arg1: a buffer, arg2: its size -> the
+                              counters' size (the kernel's kstat.h) */
 #define MYNOS_TRACE_EVENT_SIZE 96
 
 /* the live processes (native 33): 32 bytes each, at most max: how many */
@@ -217,14 +221,11 @@ int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int w
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
 
-/* the RAM disk: read-only, mapped at this address in every process
-   (memrofs reads it there); after a 4 MB program on i386, far above the
-   program (up to 256 MB) on the 64-bit kernels */
-#if defined(__x86_64__) || defined(__aarch64__)
-#define MYNOS_RAMDISK ((char *)0x4000000000UL)
-#else
-#define MYNOS_RAMDISK ((char *)0x40400000)
-#endif
+/* the RAM disk (the boot's ".RAMDISK" module: memrofs's files), mapped
+   read-only here: its address, its length in *len; NULL without one, or
+   without the io privilege. memrofsd asks for it: no other process has
+   it mapped (doc/decisions/program-memory.md). */
+void * mynos_ramdisk(unsigned long * len);
 
 /* PROCESSES */
 /* start the ELF program in file path as a child process, with arguments

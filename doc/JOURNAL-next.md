@@ -1109,3 +1109,683 @@ goes to /tmp and is copied.
 number of requests, not the bytes: what a Unix program's stdio assumes
 about system calls (cheap, a page cache behind them) has to be given
 back in the library.
+
+## 2026-11-28 — The toolchain inside MyNOS, made reproducible: two configurations that did not take
+
+**Context.** `tools/build-toolchain-mynos.sh` now makes what was built by
+hand for the first trials: binutils with libmynos, an `ocamlopt` whose
+configuration names the card's paths (`/disk/ocaml/bin/as`, `ld` with
+the start files, the C libraries in `/disk/ocaml/c`), linked native for
+MyNOS, and the library laid out in `/disk/ocaml/lib`. Two things did not
+take at first.
+
+**The configuration edited, the compiler unchanged.** The new
+`ocamlopt` ran `aarch64-linux-gnu-as`. OCaml makes `utils/config_main.ml`
+by concatenating `config.generated.ml` (configure's values) and
+`config.common.ml` (the code, the standard library's lookup among it).
+The script edited `config_main.ml` itself after `config.generated.ml`:
+newer than its sources, it was not made again, and kept the old values.
+Now the two sources are edited and the generated files removed.
+
+**The library at "/".** Then `ocamlopt` looked for `stdlib.cmxa` in `/`:
+MyNOS's sh sets `OCAMLLIB=/` for every program, the bytecode library in
+the RAM disk that the system's `ocamlc` and toplevel use. The native
+compiler now reads `OCAMLLIB_NATIVE`, else `/disk/ocaml/lib`.
+
+**Result.** In MyNOS (QEMU virt), with nothing set: a hello world
+compiled and linked in 6.2 s, a program with unix, Mynos and Num in
+11.4 s, both run.
+
+**Lesson.** A build's generated files are part of what must be edited
+(or removed); and a variable a system sets for one program reaches all
+of them.
+
+## 2026-11-28 — pkg optimize: a package compiled to native code where it is installed
+
+**What.** The owner's request: an installed package "optimized" on the
+machine, no binaries in the packages. Every package already carries its
+sources (`src/`) and their order (package.json), and pkg could already
+compile them with the RAM disk's `ocamlc` (`install -s`); `pkg optimize`
+does the same with `/disk/ocaml/bin/ocamlopt`. Agreed with the
+applications' session (doc/decisions/packages.md): `PROG.opt` beside
+`PROG.byte`, sh's lookup `NAME`, `NAME.opt`, `NAME.byte`, the commands'
+scripts pointed at the `.opt`, upgrades compiled again.
+
+**A collision avoided.** The first idea, `/disk/bin/PROG`, would have
+overwritten a command's script of the same name (msx: program msx.byte,
+commands msx and msx2), and that script would have named itself.
+
+**Checked** under QEMU (AArch64, packages served from the host):
+zxspectrum (22 files, threads), utils (15 files, 13 commands: `head`
+through `#!/disk/bin/utils.opt`) and scheme (50 files, Num) compiled and
+run; zxspectrum's bench 469 frames a second without KVM; `-u` back to
+the bytecode. `Gui.spawn` now starts an ELF itself (the Packages
+window's Run).
+
+## 2026-11-28 — Sound over HDMI on the Pi 400: an access that never ends, and a clock nobody tells
+
+**What.** btq.12: the Pi 400 has no jack, its sound is HDMI's. soundd
+keeps its mixer and sends it, on a Pi 4, to the HDMI transmitter's MAI
+FIFO through a DMA channel (services/sound/hdmi.c, doc/decisions/sound.md
+choice 6). The owner heard it on the first card.
+
+**Symptom, under QEMU's raspi4b.** soundd started and said nothing, ever
+(before, it said "no Sound Blaster"). Logs at each step: it stopped at
+the first read of an HDMI register. QEMU's raspi4b has no HDMI, and that
+access never completes (as the PCIe bridge's, with nothing behind it:
+pcie4.c). The first guard, the firmware's EDID (GET_EDID_BLOCK), did not
+help: QEMU answers the tag, status 0. What it returns is not an EDID:
+the guard now also wants the header (00 FF FF FF FF FF FF 00).
+
+**The clock nobody tells.** The screen rebuilds the audio clock from the
+TMDS clock, given N and CTS = pixel clock × N / (128 fs). The firmware
+chose the mode and says nothing of the pixel clock (Circle uses the
+"pixel BVB" clock, which is not it; Linux knows its mode). It is
+measured: the frame's size from the HDMI block's timing registers, times
+the frame rate from the HD block's frame counter against the ARM's
+counter (CNTVCT: the system's clock has 1 ms, too coarse to tell 60 from
+59.94 Hz), rounded to a usual rate within 0.05 %.
+
+**Lesson.** On QEMU's Pi models, a guard on a device must not touch the
+device: what QEMU lacks can hang the access, and what it answers can be
+a placeholder (check the content, not only the status).
+
+## 2026-11-28 — The Pi 400's other 3 GB, and two command lines nobody read
+
+**What.** The owner asked why MyNOS used 1 GB of the Pi 400's 4 (btq.13).
+The kernel took the device tree's first memory region only, and capped
+RAM at 1 GB besides: a cap for QEMU's virt (its RAM's base in bit 30),
+applied to the Pi too. A Pi 4's RAM is several regions: the first GB's
+below the VideoCore's memory, then 1 GB to the peripherals at 0xFC000000.
+Now all are read; the page bitmap spans up to the last region's end
+(holes marked used, and a page there is a device's, so that a
+framebuffer mapped in one is never freed as RAM when its process ends);
+the regions past the first GB join the direct map (TTBR1: whole GBs as
+blocks, the rest in 2 MB blocks); DMA memory comes from the first GB
+only (the legacy DMA, HDMI's sound, and the PCIe's inbound window).
+
+**Testing it on QEMU.** raspi4b has 2 GB but its device tree names 960
+MB: a kernel option, `ram=1024+1024` (MB), adds the second GB, and
+run-qemu.sh passes it for raspi4b. It did not arrive, twice:
+
+- The kernel took its line from the device tree's bootargs when there
+  was one, and on a Pi there always is: the firmware's, for Linux
+  ("coherent_pool=1M 8250.nr_uarts=1 ..."). The archive's own line
+  (mkmodules.py -c) was never read on a Pi: make-sd-raspi.sh's VERBOSE
+  had no effect there either. On a Pi the archive's line now comes first.
+- run-qemu.sh builds the archive with IFS set to "," (for its list of
+  modules): `${VERBOSE:+-c verbose}` was then one word, "-c verbose",
+  which mkmodules.py took for its output file; the archive came out
+  empty. Now two words of their own.
+
+**Result.** raspi4b: "RAM (MB): 0-960, 1024-2048, 1984 MB in all"; four
+programs holding 400, 400, 400 and 300 MB at once (free memory from
+1.97 GB to 412 MB), no fault.
+
+**Lesson.** A limit written for one machine ("at most 1 GB", virt's)
+stays in the code the next machine runs. And an option that is never
+checked end to end may never have worked: the first try of a new one
+found an old one broken.
+
+
+## 2026-11-29 — A thread switch three times slower than 1.0.1's, and a wake-up deferred by one tick
+
+**Symptom.** bench 1.1 compared across the architectures (QEMU with KVM,
+the same `bench.byte`): "thread switch", an OCaml `Mutex` and
+`Condition` ping-pong between two threads, took 3.36 µs on the i386
+with one processor, against 1.01 µs on `v1.x`'s build on the same
+machine (score 331 against 1095); 3.3-3.8 µs on x86-64. Everything else
+in the system group matched `v1.x`'s (mynos-ofy3).
+
+**Diagnosis.** The same kernel with `sched_handoff` turned off: 0.95 µs.
+The handoff (mynos-c6a, 2026-11-25) runs the thread woken by
+`FUTEX_WAKE` at once, before its waker. In a ping-pong the waker wakes
+the waiter of a condition while it holds the mutex (and OCaml's runtime
+lock): the woken thread runs, finds both taken, sleeps again, and the
+waker runs on to release them, which wakes it again: three switches for
+one. Turned off, though, it lost what it was made for: one domain
+allocating (`par.byte 1 3000000 alloc`) took 1.02 s instead of 0.13 s.
+
+**Fix.** The wake-up is deferred, not immediate (`sched_wake_soon`): the
+processor notes the woken thread (`struct cpu`'s `wakee`). If the waker
+blocks, `sched()` picks that thread first (it was in the round robin's
+queue behind others before c6a). If the waker goes on running (OCaml's
+domain, spinning on the stop-the-world section it opened), processor 0's
+next tick (1 ms; the time slice is 10) schedules it, and asks another
+processor with a pending one through an IPI (their own timers tick every
+10 ms). Linux's wake-up preemption has the same granularity, about a
+millisecond. The pointer is checked against the ready queue by
+comparison only (a thread that ended may be freed).
+
+Measured under KVM, one processor (`par.byte`, seconds, then bench's
+thread switch):
+
+| | immediate (c6a) | none | deferred |
+|---|---:|---:|---:|
+| i386, 1 domain | 0.13 | 1.02 | 0.09 |
+| i386, 2 domains | 2.02 | 2.55 | 0.17 |
+| i386, 4 domains | 1.95 | 2.49 | 0.17 |
+| i386, thread switch | 3.33 µs | 0.97 µs | 0.97 µs |
+| x86-64, 1/2/4 domains | 0.13/2.03/1.97 | | 0.10/0.20/0.16 |
+| x86-64, thread switch | 3.35 µs | | 0.88 µs |
+
+More domains than processors gained the most: c6a's handoff picked only
+the first thread a `FUTEX_WAKE` woke, and the other domains waited for
+the time slice; now a wake-up left pending runs within a millisecond.
+With four processors x86-64 is unchanged (0.08/0.09/0.05 s against
+0.08/0.08/0.04; thread switch 3.5 µs, the woken thread going to an idle
+processor: mynos-ccl7).
+
+**Lesson.** A fix measured on the case that showed the problem needs one
+measure of its opposite: a wake-up that should preempt and one that
+should not look the same to a scheduler, and only a little time tells
+them apart.
+
+## 2026-11-29 — Four processors, half the IPC: a message's receiver sent to an idle processor
+
+**Symptom.** bench on x86-64 under KVM: an IPC round trip of 4 bytes took
+7.32 µs with four processors, 3.02 µs with one; 4 KB 15.3 against 7.95;
+`/tmp`, a program started, a file made: all slower with four (mynos-ccl7).
+
+**Cause.** A message to a receiver that waits makes it ready, and
+`readyQueueInsert` wakes an idle processor (an IPI) to run it. But the
+sender, in a round trip, waits for the answer at once: its own processor
+would have been free a microsecond later. Each message paid an IPI, an
+idle processor's way out of `hlt` (under KVM, a vCPU the host must wake)
+and the big lock passed between processors, twice per round trip.
+
+**Fix.** A send that wakes a waiting receiver says so (`sync_wake` in
+`struct cpu`, around its `V` in `ipc.c`): the receiver is noted as the
+processor's `wakee` (the futex's mechanism, mynos-ofy3) instead of an
+IPI. When the sender blocks, `sched()` runs the receiver on the same
+processor; if the sender goes on running, processor 0's next tick (1 ms)
+wakes an idle processor for it (`wakee_idle`). Interrupts' wake-ups
+(drivers) and futexes' still wake an idle processor at once.
+
+x86-64, KVM, four processors: IPC round trip 4 B 7.32 to 3.07 µs (one
+processor: 3.02), 4 KB 15.3 to 10.3; `/tmp` written 381 to 465 MB/s
+(one: 607), a file made 91 to 68 µs (45), a program started 8.4 to 7.3
+ms (6.8); bench's system score 623 to 808. OCaml domains unchanged
+(par.byte: 0.07/0.08/0.04 s).
+
+**What was tried and left.** The same deferral for futexes brought the
+thread switch from 3.45 to 0.91 µs, but two and four domains on four
+processors went from 0.08 and 0.04 s to 0.12: a futex's waker often goes
+on running (OCaml's stop-the-world leader spins), and a woken thread
+then waited for the tick instead of taking an idle processor. The rest
+of `/tmp`'s gap is elsewhere (mynos-23lz).
+
+**Lesson.** On several processors "a thread became ready, wake an idle
+processor" is right for parallel work and wrong for a conversation: the
+call that wakes knows which it is, the scheduler does not.
+
+## 2026-11-29 — Where four processors' time goes: counters in the kernel
+
+**Symptom.** After mynos-ccl7, x86-64 under KVM was still slower on four
+processors than on one for a futex's thread switch (3.45 µs against
+0.88), `/tmp` (465 against 607 MB/s written) and a file made and
+removed (68 against 45 µs) (mynos-23lz). The suspects were four: the
+IPIs to idle processors and their way out of `hlt`, the big lock passed
+between processors, TLB shootdowns of the kernel's half, and wake-ups by
+other paths than a send.
+
+**Measured, not guessed.** The kernel now counts (`kstat.h`, read whole
+with `mynos_trace(MYNOS_TRACE_COUNTERS)`): the big lock's waits and their
+cycles per processor, IPIs sent and received, shootdowns of either half
+and the wait for them, thread switches, switches to idle, threads that
+changed processor, and every wake-up: by which path (send, recv, futex,
+port, other), whether it first ran on the processor that woke it, and
+the time from ready to running. `tests/smp/kcount` prints them around a
+command; `tests/smp/smpwork.byte` runs bench's system measures one at a
+time, N times. Per operation, KVM, four processors against one:
+
+| | 4 / 1 | woken on another processor, and its wait | big lock waited | shootdowns |
+|---|---|---|---|---|
+| thread switch (futex) | 3.64 / 0.93 µs | 0.98 (futex), 1.9 µs each | 0.80 µs | 0 |
+| IPC round trip 4 B | 3.48 / 3.32 µs | 0.02 | 0.16 µs | 0 |
+| IPC round trip 4 KB | 10.2 / 9.4 µs | 0.01 | 0.39 µs | 0 |
+| `/tmp`, 1 MB written | 2287 / 1737 µs | 66 (port), 2.0 µs each | 258 µs | 0.08 |
+| `/tmp`, 1 MB read | 2970 / 2420 µs | 70 (port) | 235 µs | 0.08 |
+| a file made, removed | 75 / 46 µs | 4 (port) | 13.6 µs | 0 |
+| a program started | 25.0 / 24.7 ms | 86 (port), 1.8 (recv) | 1.8 ms | 12 of the kernel's half, 15 µs each |
+
+**Cause.** Two, and the TLB is not one of them (under one shootdown per
+10 MB of `/tmp`; a program's start has twelve, 0.8% of it):
+1. **A wake-up on another processor** costs about 2 µs from ready to
+   running (an IPI, a vCPU out of `hlt`), and the woken processor then
+   waits for the big lock that its waker still holds (most of the lock's
+   waits). A futex's waiter is always woken so (another processor
+   idles), and its waker blocks at once.
+2. **`/tmp`'s requests are connections**: each (16 KB of a file, or a
+   file made) connects to the service's port. `connectToPort` wakes the
+   listening service with an IPI to an idle processor, although the
+   connector blocks the next instant (`privP`), as a send's sender did
+   before mynos-ccl7: half the port's wake-ups go elsewhere, and with
+   them the service: 133 threads a MB change processor.
+
+**Fix.** None yet: this was the measurement (the owner's request). The
+candidates, in order: `connectToPort`'s wake-up as a send's
+(`sync_wake`: the connector always blocks), a few lines; then an idle
+processor that polls the ready queue a while before `hlt` (Linux's
+haltpoll), which a futex's waker would find without an IPI; the
+shootdowns can stay.
+
+**Lesson.** Counters first: of four plausible causes, the one that
+looked the most expensive (the kernel's shootdowns to every processor)
+is noise, and the biggest (`/tmp`'s connections) was not on the list.
+The counters stay in the kernel: two `rdtsc` a switch, bench unchanged
+within its noise on one processor.
+
+## 2026-11-29 — A connection's two wake-ups, on the processor that waits
+
+**Symptom.** The counters above: `/tmp`'s connections woke the listening
+service, then the connector, on another processor by an IPI, half the
+time each, though the side that wakes blocks the next instant.
+
+**Fix.** Both of `port.c`'s wake-ups as a send's (`sync_wake`, mynos-ccl7):
+`connectToPort`'s (the connector blocks in `privP` at once) and
+`listenPort`'s (its server most often waits next for the first message;
+if it goes on, the next tick gives the connector to an idle processor).
+With only the first, the remote wake-ups halved and the time did not
+move: the second one brought the pair back together.
+
+**Measured.** Wake-ups on another processor in `/tmp` from 66 a MB to
+0.3; IPIs from 134 a MB to 0.3; the big lock's waits from 258 to 60 µs a
+MB. bench, x86-64 under KVM, four processors, the two kernels in turns
+three times each on a loaded host (another session compiling): `/tmp`
+written 400 to 520 MB/s, read 305 to 379, a file made and removed 79 to
+53 µs (one processor: 46), a program started 8.4 to 7.6 ms, the system
+score 684 to 768; IPC and OCaml's domains unchanged. What stays is the
+futex's thread switch (an idle processor's `hlt`: idle polling, if ever).
+
+**Lesson.** A rendezvous wakes the other side and waits for it: every
+such call (a send, a connection, its answer) should say so to the
+scheduler, or four processors pass the work around by IPI.
+
+## 2026-11-29 — SDL 1.2 on MyNOS: a window and keys for DOSBox
+
+**What.** DOSBox (doc/decisions/dosbox.md, mynos-qih6) needs SDL 1.2.
+SDL 1.2.15 itself, given two MyNOS drivers (`ports/dosbox/sdl`): video,
+a window of displayd (display/1, pixels shared, 32 bits a pixel, as
+NetSurf's surface), and events; audio, a soundd stream. A test program
+(`sdltest`, built by `ports/dosbox/inside.sh`) opens a 320x200 window in
+8 bits: SDL's shadow surface converts the palette, the colours are right,
+the title too. Keys arrive as SDL keysyms with press and release: a
+letter, Shift and a letter, arrows, Ctrl-C, Page Down, Delete, Escape.
+
+**Found on the way.**
+- SDL's `config.sub` is 2012's and does not know `*-linux-musl`:
+  automake's replaces it.
+- GCC 14 makes errors of what 2012's C was allowed (incompatible pointer
+  types, an int as a pointer, implicit declarations): warnings again.
+- display/1's keys are their text: F1-F12, Shift, Ctrl and Alt alone,
+  and Alt and a key never arrive (consoled sends no sequence for them).
+  DOS programs want them: a raw key event in display/1 (mynos-qih6.6).
+- The C++ compiler for musl cannot be built inside an image's layer
+  here: GCC's build takes gigabytes, and `/home` had 4 GB. The image
+  (`tools/containers/dosbox`) builds musl-cross-make's toolchains with
+  their work in a volume of the host's `/tmp`.
+
+**Lesson.** Port the real library and give it MyNOS's drivers: SDL does
+the conversions, the shadow surface and the events' queue itself; what
+MyNOS has to say is a window, its pixels and its keys.
+
+## 2026-11-29 — DOSBox runs on MyNOS x86-64
+
+**What.** DOSBox 0.74-3, built by `ports/dosbox/build.sh` with
+musl-cross-make's g++ 14.2 (static libstdc++, libmynos at 0x40000000):
+one 3.7 MB program. In the graphical session, `/disk/dosbox/dosbox`
+opens its window (640x400), reads its configuration, mounts `/disk/dos`
+as C:, and runs DOS programs: a `.COM` that prints through int 21h, one
+that draws in mode 13h (320x200, 256 colours, through SDL's shadow
+surface and normal2x), one that plays 440 Hz on the PC speaker for a
+second: QEMU's Sound Blaster recorded it (through DOSBox's mixer, SDL,
+the `mynos` audio driver, soundd). A C++ test (iostream, an exception, a
+std::thread) runs too.
+
+**Found on the way.**
+- DOSBox's `SDL_Init` asks for the CD-ROM: SDL built without it fails
+  ("SDL not built with cdrom support"). SDL's dummy CD-ROM and joystick
+  drivers find no device and let it go on.
+- MyNOS's sh passes an empty `$1` as an argument (DOSBox mounted `""`),
+  and has no `if`: no launcher script. DOSBox reads
+  `$HOME/.dosbox/dosbox-0.74-3.conf` itself, and sh's HOME is `/disk`.
+- DOSBox's static data is 48 MB (its dynamic core's cache): far over the
+  i386's 4 MB for a program. It is for the 64-bit MyNOS (the owner's
+  call, 2026-11-29).
+
+**Lesson.** A big C++ program needed nothing new of the kernel: the
+work was SDL's drivers and a C++ compiler for musl.
+
+## 2026-11-29 — Keys as they are: scan codes to the windows that ask
+
+**Symptom.** A window of the graphical session got a key as the text it
+types (and its release): F1-F12, Alt and a key, Shift, Ctrl and Alt
+alone never arrived, since consoled sends no text for them. DOSBox, and
+any emulator, wants the keyboard as it is (mynos-qih6.6).
+
+**Fix.** Every keyboard of MyNOS (the PC's, virtio's, USB's through
+usbd) reaches consoled's `scancode()` as scan code set 1. There, with a
+new raw-mode bit, `CONSOLE_SCANCODES` (`mynos_consoleKeyScancodes`),
+each byte also goes into the input as `ESC [ > code k` (0x80 on a
+release, 0xE000 + the byte for the grey keys; not the keyboard's fake
+shifts), before what the key types. displayd asks for it, and passes it
+on as a new event, `scan` (display/1's 8), only to a window that asked
+with a new request, `raw_keys` (15): no program sees anything new
+unless it asks. `Display.raw_keys` and `Display.Scan` in OCaml; SDL's
+`mynos` driver asks, and makes its keysyms from the scan codes (a US
+keyboard's), the text events ignored then; with an older displayd it
+falls back to the text.
+
+**Checked.** `sdltest` gets F1, F10, Shift alone, Ctrl alone, Alt and
+X (with Alt's modifier), the keypad's 5, each pressed and released.
+
+**Lesson.** Add a new kind of event as something a client asks for: the
+programs built before it never see it.
+
+---
+
+## 2026-11-29 — ScummVM runs on MyNOS x86-64
+
+**What was done.** ScummVM 2026.4.0 (mynos-n34g, doc/decisions/scummvm.md)
+on the DOSBox port's pieces: the mynos-dosbox image's musl g++, SDL 1.2.15
+with MyNOS's drivers, taken by their path from ports/dosbox/sdl. ScummVM's
+own configure still takes SDL 1.2; with `--disable-all-engines` and eight
+engines, zlib and Ogg Vorbis built static beside it, it compiled and
+linked the first time: 10.3 MB, at 0x40000000 as every MyNOS program.
+
+**How it was checked.** `ports/scummvm/check.sh` boots MyNOS headless on
+try.sh's disk (three freeware games from ScummVM's site), opens terminal
+windows in the graphical session through the QEMU monitor, runs
+`scummvm --add`, the launcher, then each game; the focused window's close
+box is found on the screen dump by its colour, so the steps do not depend
+on where the windows cascade. The Sound Blaster is recorded: each game's
+music is there (RMS per five seconds).
+
+**What MyNOS lacked.** Two calls of libmynos, both found by ScummVM's
+POSIX file code and fixed on v1.x first (doc/JOURNAL.md): `access` made a
+Linux call the kernel lacks (ENOSYS: every file unreadable), and
+`mkdir("/disk")` gave EBUSY instead of EEXIST, so ScummVM could not make
+$HOME/.config/scummvm and kept its settings nowhere. The second one
+showed only as "Default configuration file missing" at every start: the
+program ran, its state was lost.
+
+**Lesson.** A port that runs is not a port that works: look at what it
+leaves on the disk after it quits.
+
+---
+
+## 2026-11-29 — ScummVM: a save, a restore, and a voice
+
+**What was checked.** Beneath a Steel Sky on the headless machine, one
+step at a time (a small driver of the QEMU monitor, a screen dump after
+each step): F5 opens the game's panel (the raw keys, mynos-qih6.6, made
+that possible the same afternoon), a game saved under a typed name,
+Foster walked off, the game restored with him back where he was. After
+the machine was off, `mdir` showed SKY-VM.001 and SKY-VM.SAV under
+`/disk/.local/share/scummvm/saves`.
+
+**Speech, without ears.** The CD version (bass-cd-1.2, 70 MB) was run
+twice on soundd's recording: music and effects at 0, speech at 255, then
+everything at 0. The first intro is loud (RMS 4300-8400 every five
+seconds), the second silent: what is heard is the voice. (soundd pauses
+in silence, so the recording is shorter than the session: its timeline
+is the card's, not the clock's.)
+
+**A false alarm.** The save's name, typed by tools/type-keys.py (50 ms a
+key), came out "MNSne" for "MyNOS one". At 300 ms a key it was whole. The
+panel's loop keeps a single key (`_keyPressed = event.kbd` in
+engines/sky/control.cpp): two keys in one pass, the first is lost. The
+engine's habit, on any system; MyNOS delivered every key.
+
+**Lesson.** Before blaming the new driver, read how the program takes
+its input: a slot of one is a design, not a bug.
+
+## 2026-11-29 — "Everything freezes" with ScummVM: the window, not MyNOS
+
+**Symptom.** The owner started `/disk/scummvm/scummvm` from try.sh and
+everything stood still, the clock in the bar too; DOSBox the same.
+
+**Diagnosis.** DOSBox's session found it (mynos-qih6.7): at the freeze
+the QEMU monitor answered, its screen dump showed the machine going on,
+the clock advancing, every processor idle; QEMU's main thread was at
+100%. Under QEMU 10.2's GTK window the Sound Blaster's DMA, while it
+runs, keeps the main loop busy and the window is not redrawn. Headless,
+or in SDL's window, the same sound costs a few per cent. Here, with
+ScummVM in GTK's window and `SOUND=pa`, it did not freeze for two
+minutes: how much the window suffers depends on the host.
+
+**Fix.** try.sh asks for `-display sdl` when there is sound
+(`QEMU_DISPLAY=gtk` to keep GTK's), as DOSBox's try.sh, and as
+run-demo.sh and run-mynos.sh have done since 2026-11-22 (8584c6d,
+JOURNAL.md: "QEMU's GTK window froze with the sound card playing"):
+the ports' try.sh call run-qemu.sh directly and missed it.
+
+**Lesson.** A frozen picture is not a frozen machine: ask the monitor
+first (`info status`, a screen dump) before reading the guest's code.
+And search the journal for the symptom: this one was already there.
+
+## 2026-11-30 — try.sh: a CD's read-only folders, and rm refused
+
+**Symptom.** `GAMEDIR=../TMP_scumm/MONKEY1/ ports/scummvm/try.sh` stopped
+at once: `rm -rf build/scummvm-x86_64/vm` "Permission denied" inside
+`games/shadow_of_the_comet/musee`, a game of the run before.
+
+**Cause.** That game's folder came from a CD, its folders dr-xr-xr-x;
+`cp -r` keeps the modes, and rm cannot empty a folder it cannot write.
+
+**Fix.** try.sh: `chmod -R u+w` on the work folder before removing it,
+and on the games after the copy (writable on the host, and so on /disk:
+a game's saves next to it). Found by the owner, diagnosed by the dosbox
+session.
+
+**Lesson.** What is copied from read-only media must be made writable at
+once, or the clean-up of the next run is the one that fails.
+
+## 2026-11-29 — Arcade Volleyball: DOSBox's `cd` refused every folder
+
+**Symptom.** The owner's Arcade Volleyball (AV.BAT: `md AV`, `tunz
+av.zip AV\`, `cd AV`, `Av.exe`) went back to the prompt at once,
+"Thank you for playing". By hand: `md AV` made the folder, `dir` showed
+it, `cd AV` said "Unable to change to: AV.".
+
+**Diagnosis.** DOSBox's `localDrive::TestDir` takes a folder that
+`stat` calls a directory *and* that `access(F_OK)` finds. The dosbox
+branch's libmynos still had musl's access, the Linux call, which the
+kernel lacks: ENOSYS, so no folder was ever enterable, and the game was
+never unpacked where AV.BAT looks.
+
+**Fix.** next's libmynos (access on stat's modes, mynos-n34g.1, found
+for ScummVM) merged into dosbox. AV.BAT now unpacks, enters AV and the
+game's menu comes up.
+
+**Lesson.** The same gap showed up in two ports on the same day: a
+musl call the kernel lacks fails quietly as ENOSYS. Fixes found for
+one port belong on next at once, and the other ports' branches merge
+next often.
+
+## 2026-11-29 — "MyNOS freezes" with DOSBox's sound: QEMU's GTK window stops drawing
+
+**Symptom.** The owner's try.sh, with sound: DOSBox's window black, the
+Terminal stopped at its first lines, the clock still. Never headless,
+never with SOUND=, and the ScummVM session's GTK run did not freeze.
+
+**Diagnosis.** At the freeze, QEMU's monitor answered (`VM status:
+running`), its screendump showed DOSBox at its prompt and the clock
+going on, the four processors in HLT: MyNOS was fine. QEMU's main
+thread was at 80-100% of a host CPU, in its main loop (gdb: in
+`main_loop_wait`). The same measure, here, with the GTK window and
+SOUND=pa: the main thread at 100% from the moment the Sound Blaster
+starts until 20 s after the last sound, when soundd pauses the card
+(then 2%); headless with the same sound 1%; with `-display sdl` 2-7%
+while DOSBox plays all the time.
+
+**Cause.** QEMU 10.2's GTK display with the SB16's DMA running: the main
+loop spins and the GTK window is not redrawn (QEMU's own matter; the
+exact source not found, it has no symbols here). DOSBox's SDL plays
+continuously, its silence too, so soundd never pauses the card and the
+window never comes back.
+
+**Fix.** It was known: JOURNAL.md, 2026-11-22, "QEMU's GTK window froze
+with the sound card playing" (8584c6d), where run-demo.sh and
+run-mynos.sh took SDL's window with sound. The ports' try.sh call
+run-qemu.sh directly and missed it: `ports/dosbox/try.sh` (and
+scummvm's) now choose as run-demo.sh does, `QEMU_DISPLAY` included.
+
+**Lesson.** "The machine froze" under QEMU: ask the monitor before
+believing it. A screendump that moves while the window doesn't is the
+window's problem, not the guest's. And search the journals for the
+symptom first: this one was a week old.
+
+## 2026-11-30 — consoled's description and Console.Protocol, apart
+
+**Symptom.** The suites on the dosbox branch, all three architectures:
+one check failed, `console-described` (lane f), everything else passed.
+
+**Cause.** The raw keys (mynos-qih6.6) gave consoled's `mode` request a
+new bit, 16, and its description in consoled.c said so; OCaml's
+`Console.Protocol`, which the check compares with what consoled
+describes, still had the old text.
+
+**Fix.** console.ml's `mode` text as consoled's. Lane f again on i386,
+x86_64 and aarch64: `console-described` ok.
+
+**Lesson.** A protocol described twice (C service, OCaml module) is
+changed twice; the suite's `*-described` checks are there to say so.
+
+## 2026-11-30 — ports/sdl: one SDL for the ports
+
+**Why.** SDL 1.2 with MyNOS's drivers was DOSBox's (`ports/dosbox/sdl`,
+its patch, its build in DOSBox's inside.sh), and ScummVM built it again
+from DOSBox's files with a copy of that build (mynos-n34g.2).
+
+**Change.** `ports/sdl`: the two drivers, the patch that makes SDL know
+them, `build.sh ARCH` (SDL's tarball in build/sdl-src, its hash fixed)
+and `inside.sh` (in the mynos-dosbox container) make
+`build/sdl-ARCH/inst` (libSDL.a, its headers, an sdl-config) and
+`build/sdl-ARCH/stage/sdltest`, again only when a driver changed (a
+second build: 2 s). `ports/dosbox/build.sh` calls it first and builds
+DOSBox on that `inst`; a DOSBox tree configured on its old, own SDL is
+configured again. No i386 in either: the 4 MB.
+
+**Checked.** x86-64 and AArch64 built; DOSBox under QEMU (x86-64): its
+prompt, C:, `dir`.
+
+**Lesson.** The second user of a library is the moment to give it a
+place of its own; the third would have copied the copy.
+
+## 2026-11-30 — The RAM disk in memrofsd alone (mynos-dbrv.1)
+
+**Why.** Since 2002 the kernel mapped the RAM disk read-only in every
+process: on the i386 right after the program, at 0x40400000, which is
+what held a program to 4 MB; memrofsd is the only reader
+(doc/decisions/program-memory.md).
+
+**Change.** A native call, `ramdisk` (40; drivers only): what 0 maps it
+into the caller and returns its address (the same mapping when asked
+again), what 1 its length. spawn maps it no more, on the three
+architectures; memrofsd asks for it at start (`mynos_ramdisk`, in place
+of `MYNOS_RAMDISK`). The i386 puts it at 0xB0000000 (its page tables
+built once, as before); the 64-bit kernels at 256 GB, as before, now in
+memrofsd's space only. The frames stay the module's: never counted,
+never freed (`isRamdiskFrame`, `isRamdiskPT`, unchanged).
+
+**A test that passed by accident.** abi's first version checked that a
+program cannot have the RAM disk. The 64-bit suites failed it: abi is a
+boot module, and boot modules have the io privilege, so the call gave
+it the RAM disk, rightly. The i386 passed it, wrongly: abi had just
+filled its 3 GB with 64 MB reservations, whose page tables stay after
+`munmap`, and 0xB0000000's directory entries were taken: the mapping
+failed. The check now asks for the RAM disk early, and wants its magic
+and the same address twice.
+
+**Lesson.** A check that passes on one architecture and fails on the
+others may be the wrong check on all of them: here i386's pass was the
+bug in the test.
+
+## 2026-11-30 — Out of memory: the process ends, not the system (mynos-dbrv.4)
+
+**Symptom.** None seen yet, read in the code before step 2 and 3 let
+programs ask for much more (doc/decisions/program-memory.md): a page
+fault with no free frame was `KPANIC("full memory!")`; and on the 64-bit
+kernels the frame allocators returned 0 when there was none
+(`pmem_findAFreePhysicalPage`'s "none") and nobody looked: spawn
+(`new_frame()`, `new_space()`, the tables of `arch_pte_make_in`), fork
+(`arch_space_fork`) and the fault paths (`arch_cow_window`) would have
+mapped physical page 0 into a process. createProcess's comment said
+that spawn "leaks the pages it took" when memory ran out halfway.
+
+**Fix.** A fault with no frame for a user address ends the faulting
+process (`__mem_outOfMemory`: SIGKILL, "out of memory"), the system goes
+on; `arch_cow_window` returns NULL when there is no frame, its callers
+end the process the same way. 64-bit spawn checks every allocation and,
+on failure, frees the space it built (`freeSpace`), its kernel pages and
+its linear map, and fails; `new_space` and `arch_pte_make_in` return 0
+and NULL. 64-bit fork stops, frees the child's tables and references
+(the parent's pages, left copy-on-write with one reference, become
+writable again at their next write), and returns -ENOMEM. The i386's
+spawn checks the free frames before it takes any (its loader, rewritten
+in step 2, cannot give back); its fork already failed cleanly.
+
+**Checked.** A one-off program (not in the suites: it would take the
+whole machine's memory under the other tests): a child touches 1 MB
+after 1 MB until it dies, twice, then `echo` in sh. x86-64 (256 MB) and
+AArch64 (192 MB): "process 23 killed: out of memory", the child killed
+by signal 9, twice at the same address (the first child's frames came
+back), sh answers. The i386 (64 MB): the same, and sh, which faulted
+at that moment, was killed too; init started it again.
+
+**Lesson.** Whoever asks for the last page is not always the one that
+took the others: Linux chooses the largest process; here that is
+mynos-dbrv.5.
+
+## 2026-11-30 — No ceiling on a program's image (mynos-dbrv.2)
+
+**Change.** The i386's loader built the image under one page table
+(4 MB), in one piece of the kernel's space as large as the program; it
+now builds it a page table at a time, as many as the image needs, from
+the first user entry up to the stacks' tables (each table's pages in a
+piece of at most 4 MB of the kernel's space, the segments' file bytes
+copied into that piece, the kernel's mappings dropped after). The
+64-bit kernels drop `PROGRAM_MAX` (256 MB, a bare check): an image ends
+below the RAM disk's place, 256 GB. A segment's size is checked against
+the space left after its address (no wrap-around).
+
+**Checked.** abi got 8 MB of bss (its image 8.5 MB, twice the i386's
+old limit) and a check that writes at both ends of it. Suites: all
+passed on the three.
+
+**Not yet.** The bss is still allocated and zeroed at spawn: an 8.5 MB
+program takes 8.5 MB of RAM at once (step 3, mynos-dbrv.3).
+
+## 2026-11-30 — DOSBox on the 32-bit MyNOS
+
+**Why it could not.** A 32-bit program had 4 MB; DOSBox's image is
+52 MB (48 of them bss). With steps 1 and 2 of
+doc/decisions/program-memory.md it has none.
+
+**Change.** `ports/sdl` and `ports/dosbox` build for the i386 again
+(musl-cross-make's i686-linux-musl, the tree the repository's own);
+DOSBox's configure enables its dynamic x86 core there. `try.sh i386`
+gives the machine 512 MB.
+
+**Checked.** QEMU (KVM, 512 MB), headless: the DOS prompt, C:, `dir`,
+Arcade Volleyball's menu. The console shows "Linux syscall 383 not
+implemented": statx, which musl tries before stat; harmless.
+
+## 2026-11-30 — The bss on first use (mynos-dbrv.3)
+
+**Why.** With no ceiling on an image (dbrv.2), a program's bss was still
+allocated and zeroed at spawn: DOSBox took its 48 MB of bss at once,
+used or not.
+
+**Change.** On the three architectures the loader gives frames to the
+pages up to the segments' last file byte (copied in, the rest zero) and
+marks the pages after it `PF_LOGICAL_PRESENT`, as the stack's: a zeroed
+frame at the first touch. The i386 takes, for each 4 MB page table, only
+the prefix of pages with file bytes from the kernel's space; its
+free-frame check before a spawn counts those only.
+
+**Checked.** abi (8 MB of bss, two pages touched) asks for its own
+statistics (`mynos_procstat`): under 4 MB in memory (it was over 8).
+Suites: all passed on the three.

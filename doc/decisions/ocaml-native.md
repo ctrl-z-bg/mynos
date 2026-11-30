@@ -198,3 +198,22 @@ the package's own list), with unix, threads and Mynos, compiled by
 in 31.7 s (the program linked in /tmp, copied to /disk in 1.7 s). The
 MSX1 (Westen House) and the MSX2 run at their 60 frames a second, where
 the package's bytecode ran under 10.
+
+**Num, native** (2026-11-28): `third_party/num` builds `nums.cmxa` where
+there is a cross ocamlopt, and its C stubs (`nat_stubs.c`, `bng.c`, the
+portable digits on arm64, as for ocamlrun) are in `libmynosrt.a`;
+`tools/ocamlopt-mynos.sh` finds both. 1000! and rationals checked in
+MyNOS on AArch64. (nettools, ssh over Num, can then be built native.)
+
+## On the card by default (2026-11-29)
+
+The owner: the native compiler goes on every Raspberry Pi's card.
+`tools/make-sd-raspi.sh` runs `tools/build-toolchain-mynos.sh` (seconds
+once built) and copies `/disk/ocaml`, about 35 MB, only the files that
+changed when it updates a card; `TOOLCHAIN=0` makes a card without it.
+`build-aarch64.sh` does not build it (QEMU's virt machine and the suites
+do not need it). The i386 cannot have it (OCaml 5 has no 32-bit native
+code); x86-64 could (amd64 is OCaml's own), left until a program needs
+it: under KVM bytecode is fast enough (cpu 967 in bench against the
+Pi's 148).
+

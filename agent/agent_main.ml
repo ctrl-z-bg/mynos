@@ -65,7 +65,7 @@ let () =
   let task = String.concat " " (args (List.tl (Array.to_list Sys.argv))) in
   if String.trim task = "" then usage ();
   match Agent.create ~profile:!profile ~services:!services ~max_turns:!max_turns
-          ~trace_file:!trace_file ~yes_to_all:!yes
+          ~trace_file:!trace_file ~yes_to_all:!yes ~machine:(Machine.name ())
           ~warn:(fun m -> prerr_endline ("agent: " ^ m)) () with
   | exception Failure m -> prerr_endline ("agent: " ^ m); exit 1
   | a ->

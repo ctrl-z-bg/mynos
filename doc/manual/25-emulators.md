@@ -1,8 +1,8 @@
 # 25. Emulators as services: emu/1
 
 MyNOS's emulators are not only windows. Each one registers a service of
-its own, `<machine><pid>` (`zx1234` for a ZX Spectrum, `camlboy1234` for
-a Game Boy), and answers the same typed protocol, emu/1
+its own, `<machine><pid>` (`zx1234` for a ZX Spectrum, `zx1281234` for a 128K, `camlboy1234` for
+a Game Boy, `msx1234` for an MSX, `msx21234` for an MSX2), and answers the same typed protocol, emu/1
 (`packages/retro/emu_proto.mli`): what the machine is, its registers and
 memory, its screen; pausing it, stepping it, running it for some frames,
 stopping it at a breakpoint; pressing its keys; loading a tape; saving
@@ -25,12 +25,19 @@ it without slowing down (25.6).
 ```
 zxspectrum [FILE]             a window; FILE a .tap, .sna or .z80
 zxspectrum --headless [FILE]  no window: the machine and its service
+zx128 [FILE]                  a Spectrum 128K (zx128 --headless, as zxspectrum)
 camlboy ROM.gb                a window
 camlboy --headless ROM.gb
+msx [CARTRIDGE]               a window; CARTRIDGE a .rom
+msx --headless [CARTRIDGE]
+msx2 [CARTRIDGE]              an MSX2 (msx2 --headless, as msx)
 ```
 
-(`pkg install zxspectrum`, `pkg install camlboy`; `glazx` and
-`tobutobugirl` bring one with a game.) The window's status line says
+(`pkg install zxspectrum`, `pkg install camlboy`, `pkg install msx`;
+each comes with games: `zxspectrum glazx`, `zxspectrum snake`, `camlboy
+tobutobugirl`, `msx westen`. Your own tapes and cartridges go in
+`/disk/roms/zx`, `/disk/roms/gb`, `/disk/roms/msx`: the
+packages' READMEs say which ROMs a machine can use.) The window's status line says
 the service's name. A program finds the emulators running with
 `Emu_proto.find`, which lists the registered names made of a prefix and
 digits only:
@@ -81,7 +88,10 @@ address a watchpoint saw touched; for `exec`, the PC).
 
 A machine without something answers an error that says so: a Game Boy
 has no text screen (`screen_text`: use `screenshot`), and camlboy has no
-disassembler, watchpoints or saved states yet. The error is the answer:
+disassembler, watchpoints or saved states yet; an MSX has characters on
+its screen only in the text modes (BASIC's SCREEN 0 and 1; the MSX2's
+80 columns too), and in Graphics II, where most games are, or the
+MSX2's bitmaps, `screen_text` says so. The error is the answer:
 a caller learns from it what to ask instead.
 
 ## 25.3 Keys
@@ -96,6 +106,9 @@ knows:
 ```
 Spectrum   A-Z 0-9 ENTER SPACE CS SS       (CS: CAPS SHIFT, SS: SYMBOL SHIFT)
 Game Boy   A B START SELECT UP DOWN LEFT RIGHT
+MSX        A-Z 0-9 ENTER SPACE SHIFT CTRL GRAPH CAPS CODE ESC TAB STOP BS
+           SELECT HOME INS DEL UP DOWN LEFT RIGHT F1-F5, and the
+           punctuation's keys (MINUS COMMA PERIOD SLASH...)
 ```
 
 A Spectrum's BASIC is typed as its keyboard has it: a command is one
@@ -236,3 +249,7 @@ recv, decode                             at the frame's end, or stopped:
   check at all; with them, the PC is looked at before each one, and the
   bus that checks watchpoints is put in only while there are some. An
   idle service costs nothing measurable (`packages/zxspectrum/MYNOS.md`).
+- **Written once.** All this, with the window, its sound and the
+  command line, is `Emu_frontend` (`packages/retro/emu_frontend.mli`):
+  a machine gives a frame, its picture, its keys and its memory;
+  `zxspectrum` and `msx` are each a machine and a page of glue.
