@@ -189,7 +189,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   uint32_t * lastButOnePT;
   uint32_t * infoAndStacksPTs;
   uint32_t nInfoAndStacksPTs;
-  uint32_t * currPT;
+  uint32_t nImagePTs, t;
   uint32_t * currPF;        /* current page frame */
   uint32_t * stackFrame; 
   uint32_t * pun;
@@ -200,7 +200,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   Elf32_Phdr elf_phdata[ELF_MAXSEG];
   Elf32_Ehdr elf_ex;
-  uint32_t entryaddr, curraddr, size;
+  uint32_t entryaddr, size;
   uint32_t baseaddr = 0, lastaddr = 0;
 
   /* new process linear addresses for info and stacks */
@@ -270,26 +270,30 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
       if (phdr->p_type != PT_LOAD) continue; 
       if (phdr->p_offset > test_len ||
 	  phdr->p_filesz > test_len - phdr->p_offset ||
-	  phdr->p_vaddr < baseaddr || phdr->p_memsz > 0x400000)
+	  phdr->p_vaddr < baseaddr || phdr->p_vaddr > upperLimit ||
+	  phdr->p_memsz > upperLimit - phdr->p_vaddr)
 	return(NULL);
       if (baseaddr == 0) baseaddr=phdr->p_vaddr;
       lastaddr = phdr->p_vaddr+phdr->p_memsz;
   }
 
-  /* the program lives in one page table, right after the kernel space */
+  /* the program starts right after the kernel space and may take as many
+     page tables as it needs, below the stacks' (no 4 MB limit any more:
+     doc/decisions/program-memory.md, step 2) */
   if (baseaddr != (uint32_t)USERMINPAGE << 12 || lastaddr <= baseaddr ||
-      lastaddr - baseaddr > 0x400000)
+      lastaddr > (uint32_t)(LAST_PDPT_INDEX - nInfoAndStacksPTs) << 22)
     return(NULL);
 
   npages_for_process = ((lastaddr - baseaddr)>>12)+1;
+  nImagePTs = (npages_for_process + PDPT_ENTRIES - 1) / PDPT_ENTRIES;
   /* out of memory: refused before anything is taken (this loader does not
      give back what it took when an allocation fails halfway). What it
-     takes: the image, its page table, the page directory and its mirror,
+     takes: the image, its page tables, the page directory and its mirror,
      the stacks' tables, the stack's top, the kernel stack, the process
      information, and a margin for the kernel's own allocations
      (doc/decisions/program-memory.md, step 4) */
   if (__number_of_free_physical_pages <
-      npages_for_process + nInfoAndStacksPTs + 3 + 1 +
+      npages_for_process + nImagePTs + nInfoAndStacksPTs + 2 + 1 +
       KERNEL_STACK_NPAGES + PROCESS_INFO_NPAGES + 16)
     return(NULL);
   numProcesses++;
@@ -339,45 +343,40 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   lastButOnePT = infoAndStacksPTs + (PAGE_SIZE / sizeof(uint32_t)) * (nInfoAndStacksPTs - 1);
 
-  if ((currPT = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
-  ALIAS(currPT, 1);
-  kbzero(currPT, PAGE_SIZE);
-  newPD[_asm_last_kernel_page_dir_entry_used + 1] = 
-    LINEAR_TO_PHYSICAL_ADDRESS(currPT) | PF_USER | PF_READWRITE | PF_PRESENT;
-
-  if ((currPF = (uint32_t*)__OS_askPages(npages_for_process, 1, 0)) == NULL) return NULL;
-  ALIAS(currPF, npages_for_process);
-
-  kbzero(currPF, npages_for_process * PAGE_SIZE);
-
-  /* From here instead ELF code is Grub "inspired" */
-  curraddr = (uint32_t) currPF;
-  baseaddr = 0;
-
-
-  for (i = 0; i < elf_ex.e_phnum; i++) {
+  /* the image: a page table for each 4 MB, from the first user entry;
+     each table's pages built in a piece of the kernel's space, the
+     segments' file bytes copied in, the rest zero, then the kernel's
+     mappings dropped: the frames are the process's alone */
+  for (t = 0; t < nImagePTs; t++) {
+    uint32_t pde = _asm_last_kernel_page_dir_entry_used + 1 + t;
+    uint32_t first = t * PDPT_ENTRIES, n = npages_for_process - first, k;
+    uint32_t chunkBase = baseaddr + first * PAGE_SIZE, chunkEnd;
+    uint32_t * pt, * pages;
+    if (n > PDPT_ENTRIES) n = PDPT_ENTRIES;
+    chunkEnd = chunkBase + n * PAGE_SIZE;
+    if ((pt = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
+    if ((pages = (uint32_t*)__OS_askPages(n, 1, 0)) == NULL) return NULL;
+    kbzero(pt, PAGE_SIZE);
+    kbzero(pages, n * PAGE_SIZE);
+    for (i = 0; i < elf_ex.e_phnum; i++) {
       Elf32_Phdr *phdr = &elf_phdata[i];
-      uint32_t memsz, filesz;
-
-      /* we consider only the segments to be loaded*/
-      if (phdr->p_type != PT_LOAD) continue; 
-      if (baseaddr == 0) baseaddr=phdr->p_vaddr;
-      memsz = phdr->p_memsz;
-      filesz = phdr->p_filesz;
-      curraddr = (uint32_t)currPF + ( phdr->p_vaddr - baseaddr );
-      if (filesz > memsz) filesz = memsz; /* It should not occur (I think) */
-      kmemcpy((void*)curraddr, (void*)((uint32_t)test_start + (uint32_t)(phdr->p_offset)), 
-	      filesz);
-      if (memsz > filesz) { /*We do not need that if we already zero'ed all the pages */
-	  kbzero((void *)(curraddr + filesz), memsz-filesz);
-      }
+      uint32_t from, to, filesz;
+      if (phdr->p_type != PT_LOAD) continue;
+      filesz = phdr->p_filesz < phdr->p_memsz ? phdr->p_filesz : phdr->p_memsz;
+      from = phdr->p_vaddr > chunkBase ? phdr->p_vaddr : chunkBase;
+      to = phdr->p_vaddr + filesz < chunkEnd ? phdr->p_vaddr + filesz : chunkEnd;
+      if (from < to)
+	kmemcpy((char *)pages + (from - chunkBase),
+		(char *)test_start + phdr->p_offset + (from - phdr->p_vaddr), to - from);
+    }
+    for (k = 0; k < n; k++)
+      pt[k] = LINEAR_TO_PHYSICAL_ADDRESS(pages + PDPT_ENTRIES * k)
+	| PF_USER | PF_PRESENT | PF_READWRITE;
+    newPD[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_USER | PF_READWRITE | PF_PRESENT;
+    lastPT[pde] = LINEAR_TO_PHYSICAL_ADDRESS(pt) | PF_READWRITE | PF_PRESENT;
+    __OS_releasePages(pages, n, 0, 0);
+    __OS_releasePages(pt, 1, 0, 0);
   }
-  /* Here the segments are loaded, we have not symbol loading at the moment,
-     neither relocatable segments. */
-  
-  for (i = 0; i < npages_for_process; i++)
-  currPT[i] = LINEAR_TO_PHYSICAL_ADDRESS(currPF +(PDPT_ENTRIES*i)) 
-    | PF_USER | PF_PRESENT | PF_READWRITE;
 
   newPD[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(lastPT) | PF_READWRITE | PF_PRESENT;
   lastPT[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(lastPT) | PF_READWRITE | PF_PRESENT;
@@ -442,8 +441,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   for (i = 0; i <= _asm_last_kernel_page_dir_entry_used; i++)
     lastPT[i] = *((uint32_t*)__GET_PAGE_DIR_ENTRY(i));
 
-  lastPT[_asm_last_kernel_page_dir_entry_used + 1] = 
-    LINEAR_TO_PHYSICAL_ADDRESS(currPT) | PF_READWRITE | PF_PRESENT;
   
   /* map the page directory in the process linear space */
   lastButOnePT[LAST_PDPT_INDEX] = LINEAR_TO_PHYSICAL_ADDRESS(newPD) | PF_READWRITE | PF_PRESENT;

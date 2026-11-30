@@ -41,8 +41,9 @@ works because the first gigabyte is the same in every process.
              │                                 │ alone, the RAM disk at
              │                                 │ 0xB0000000 (up to 64 MB)
              │                                 │
-  0x40400000 ├─────────────────────────────────┤
-             │ the program (text, data, bss)   │ at most 4 MB
+             ├─────────────────────────────────┤
+             │ the program (text, data, bss)   │ as large as it is: a page
+             │                                 │   table for each 4 MB
   0x40000000 ╞═════════════════════════════════╡ ── user space above
              │ PDE 255: empty, never used      │
   0x3FC00000 ├─────────────────────────────────┤
@@ -58,9 +59,9 @@ works because the first gigabyte is the same in every process.
 ```
 
 **The 64-bit kernels** (x86-64, AArch64) keep the program at
-`0x40000000` but give it up to 256 MB (a native OCaml program carries
-its runtime, and the compiler itself, `ocamlopt`, is 11 MB), and map the
-RAM disk far above it, at `0x4000000000` (256 GB), in memrofsd alone. Their user space ends at 512 GB, the stack at its top.
+`0x40000000`, as large as it is below 256 GB (until 30 November 2026 at
+most 256 MB, a bare check), and map the RAM disk at `0x4000000000`
+(256 GB), in memrofsd alone. Their user space ends at 512 GB, the stack at its top.
 
 **The kernel's gigabyte.** Page directory entries 0–255 (`KLAST_PAGE_DIR_ENTRY_USED`
 is 255 in `start.asm`) are copied into every new page directory. At boot
@@ -78,10 +79,14 @@ in all of them, since they share the tables themselves. The pages of the
 kernel are supervisor pages (no `U` bit), so ring 3 cannot touch them.
 
 **The program** must be an ELF image whose loadable segments start at
-`0x40000000` (`USERMINPAGE`, page `0x40000`) and end within 4 MB of it:
-`spawnProcess` refuses anything else before allocating a byte. The
-segments are copied into fresh frames, the bss zeroed, and all of it
-mapped user, present and writable, under one page table.
+`0x40000000` (`USERMINPAGE`, page `0x40000`) and end below the stacks'
+page tables: `spawnProcess` refuses anything else before allocating a
+byte. It is built a page table at a time (4 MB): the table's pages taken
+in one piece of the kernel's space, the segments' file bytes copied in,
+the rest zero, all of it mapped user, present and writable, then the
+kernel's mappings dropped. Until 30 November 2026 the program had to fit
+one page table, 4 MB, and the RAM disk followed it at `0x40400000`
+(doc/decisions/program-memory.md, steps 1 and 2).
 
 **The RAM disk** (the GRUB module that starts with `.RAMDISK`) is mapped
 read-only in memrofsd alone, the process that serves its files, when it

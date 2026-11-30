@@ -1738,3 +1738,22 @@ at that moment, was killed too; init started it again.
 **Lesson.** Whoever asks for the last page is not always the one that
 took the others: Linux chooses the largest process; here that is
 mynos-dbrv.5.
+
+## 2026-11-30 — No ceiling on a program's image (mynos-dbrv.2)
+
+**Change.** The i386's loader built the image under one page table
+(4 MB), in one piece of the kernel's space as large as the program; it
+now builds it a page table at a time, as many as the image needs, from
+the first user entry up to the stacks' tables (each table's pages in a
+piece of at most 4 MB of the kernel's space, the segments' file bytes
+copied into that piece, the kernel's mappings dropped after). The
+64-bit kernels drop `PROGRAM_MAX` (256 MB, a bare check): an image ends
+below the RAM disk's place, 256 GB. A segment's size is checked against
+the space left after its address (no wrap-around).
+
+**Checked.** abi got 8 MB of bss (its image 8.5 MB, twice the i386's
+old limit) and a check that writes at both ends of it. Suites: all
+passed on the three.
+
+**Not yet.** The bss is still allocated and zeroed at spawn: an 8.5 MB
+program takes 8.5 MB of RAM at once (step 3, mynos-dbrv.3).

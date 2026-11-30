@@ -446,6 +446,10 @@ static void thread_id_checks(void) {
   mynos_freeSem(tid_sem);
 }
 
+/* 8 MB of bss: abi's image is larger than the 4 MB a program had on the
+   i386 until 2026-11-30 (doc/decisions/program-memory.md, step 2) */
+static char abi_big[8 << 20];
+
 int main(int argc, char ** argv) {
   long r;
   int sem;
@@ -460,6 +464,11 @@ int main(int argc, char ** argv) {
   /* unknown Linux syscall: -ENOSYS, not a kernel panic */
   r = linux_syscall0(400);
   check("unknown Linux syscall gives -ENOSYS", r == -ENOSYS);
+
+  /* a program larger than 4 MB: its bss, zero, written at both ends */
+  abi_big[0] = 1; abi_big[sizeof abi_big - 1] = 2;
+  check("an image of more than 4 MB (an 8 MB bss)",
+        abi_big[0] == 1 && abi_big[sizeof abi_big - 1] == 2 && abi_big[4 << 20] == 0);
 
   /* the RAM disk is mapped only in who asks, a driver (memrofsd; abi is
      a boot module, which has the io privilege): its magic at the start;

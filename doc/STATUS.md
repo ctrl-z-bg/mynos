@@ -2920,3 +2920,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   page 0; the i386's spawn checks the free frames first. Checked by hand
   on the three (a child eating memory, killed twice, sh answering); the
   victim's choice is mynos-dbrv.5. Suites: all passed on the three.
+- **2026-11-30** — No ceiling on a program's image (mynos-dbrv.2): the
+  i386 builds it over as many page tables as it needs (it was one, 4 MB),
+  the 64-bit kernels drop their 256 MB check; abi carries 8 MB of bss
+  to prove it. Suites: all passed on the three. Still allocated at spawn
+  (step 3, dbrv.3); the main thread's stack is 1 MB (dbrv.6).

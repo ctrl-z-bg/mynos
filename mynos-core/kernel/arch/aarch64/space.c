@@ -55,12 +55,10 @@ extern uint32_t ramdisk_len;
 extern uint32_t ramdisk_present;
 #endif
 
-/* a program's image: at 1 GB, up to 256 MB (native OCaml programs carry
-   their runtime: the compiler, ocamlopt, is 11 MB); the RAM disk, in
-   memrofsd alone (mapped when it asks: __OS_mapRamdisk), far above, at
-   256 GB */
+/* a program's image: at 1 GB, as large as it is, below 256 GB (until
+   2026-11-30 at most 256 MB, a bare check); the RAM disk, in memrofsd
+   alone (mapped when it asks: __OS_mapRamdisk), at 256 GB */
 #define PROGRAM_BASE 0x40000000UL
-#define PROGRAM_MAX  0x10000000UL
 #define RAMDISK_BASE 0x4000000000UL
 
 static char * default_argv[] = { "mynos", NULL };
@@ -223,12 +221,15 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   for (i = 0; i < eh.phnum; i++) {
     if (ph[i].type != PT_LOAD) continue;
     if (ph[i].offset > len || ph[i].filesz > len - ph[i].offset ||
-	ph[i].filesz > ph[i].memsz || ph[i].vaddr < base)
+	ph[i].filesz > ph[i].memsz || ph[i].vaddr < base ||
+	ph[i].vaddr > RAMDISK_BASE || ph[i].memsz > RAMDISK_BASE - ph[i].vaddr)
       return NULL;
     if (base == 0) base = ph[i].vaddr;
     last = ph[i].vaddr + ph[i].memsz;
   }
-  if (base != PROGRAM_BASE || last <= base || last - base > PROGRAM_MAX) return NULL;
+  /* no ceiling but the address space's: below the RAM disk's place
+     (doc/decisions/program-memory.md, step 2) */
+  if (base != PROGRAM_BASE || last <= base || last > RAMDISK_BASE) return NULL;
 
   numProcesses++;
   numThreads++;
