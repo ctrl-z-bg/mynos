@@ -7684,7 +7684,10 @@ let source = {js|
   Object.defineProperty(Document.prototype, "timeline", { configurable: true, enumerable: true,
     get() { return this === g.document ? docTimeline : (this.__timeline || (this.__timeline = new DocumentTimeline())); } });
   const timelineTime = tl => tl ? tl.currentTime : null;
-  const timelineEpoch = tl => g.performance.timeOrigin + (tl && tl.__origin || 0);
+  // (the epoch's time of performance.now()'s zero: from Date.now(), which
+  // an older jsd's timeOrigin, a monotonic reading, is not)
+  const perfEpoch = Date.now() - g.performance.now();
+  const timelineEpoch = tl => perfEpoch + (tl && tl.__origin || 0);
   class KeyframeEffect {
     constructor(target, keyframes, options) {
       if (target instanceof KeyframeEffect) {
