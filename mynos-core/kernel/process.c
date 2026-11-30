@@ -255,6 +255,42 @@ int _mynos_syscall_kill(pid_t pid) {
   return 0;
 }
 
+/* out of memory (mem.c's page fault, from user mode, no free frame): the
+   process with the most pages in memory ends, as Linux's OOM killer
+   chooses; never init (pid 1) nor a driver (the io privilege: the
+   system's own). 1 if another process was killed (its frames come back
+   when it is reaped), 0 if the caller is the one to end
+   (doc/decisions/program-memory.md, mynos-dbrv.5) */
+extern uint32_t __OS_residentPages(process_descriptor_t * p);
+/* processes that ended and whose memory is still to be freed (reapZombies,
+   at the next switch): their frames are on their way back */
+int zombiesPending(void) {
+  return zombies != NULL;
+}
+
+int oomKillLargest(void) {
+  process_descriptor_t * self = processTable[currProcess], * victim = NULL;
+  uint32_t best = 0, i, n;
+  for (i = 1; i < numProcess; i++) {
+    process_descriptor_t * p = processTable[i];
+    if (p == NULL || !p->isAlive || p->tss == NULL || p->pid == 1 ||
+	(p->privileges & MYNOS_PRIV_IO))
+      continue;
+    n = __OS_residentPages(p);
+    if (n > best) { best = n; victim = p; }
+  }
+  if (victim == NULL || victim == self) return 0;
+  printk("process ");
+  print_int(victim->pid);
+  printk(" (");
+  printk(victim->name);
+  printk(") killed: out of memory, the largest (");
+  print_uint(best);
+  printk(" pages)\n");
+  endProcess(victim, SIGNAL_STATUS(SIGKILL), THREAD_SPACE(victim->tss));
+  return 1;
+}
+
 void freeProcessDescriptor(pid_t pid) {
   uint32_t slot = PSLOT(pid);
   if (slot == 0 || proc(pid) == NULL) return;

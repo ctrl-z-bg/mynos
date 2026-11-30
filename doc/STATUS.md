@@ -2997,3 +2997,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   run-tests.sh: all passed, abi included, with next's kernel memory
   changes); zeta 0.4 published from it (mynos-packages a1fcf0b), only
   its index entry replaced.
+- **2026-11-30** — Out of memory ends the largest process (mynos-dbrv.5):
+  a fault from user mode waits for ended processes' memory, then the
+  process with the most pages (not init, not a driver) ends and the
+  thread retries; checked by hand on the i386 (a 25 MB sleeper killed,
+  the 30 MB asker finishing, sh alive). Suites: all passed on the three.
+  A program's memory has no fixed ceilings now
+  (doc/decisions/program-memory.md, mynos-dbrv, done).

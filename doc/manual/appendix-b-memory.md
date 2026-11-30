@@ -246,8 +246,8 @@ interrupt gate) decides by the entry of the faulting address:
       ├─ fault at copy_user's instruction ─► the copy returns -1 (B.10)
       ├─ kernel, on a user address ───────► the process ends
       └─ kernel, on a kernel address ─────► kernel panic
-  no free physical page, a user address ──► the process ends (SIGKILL,
-                                             "out of memory")
+  no free physical page, a user address ──► the largest process ends
+                                             (SIGKILL, "out of memory")
   no free physical page, a kernel one ────► kernel panic ("full memory!")
   PF_LOGICAL_PRESENT ─────────────────────► allocate on use
   PF_COW ─────────────────────────────────► copy on write
@@ -258,9 +258,13 @@ missing ends, killed as by `kill -9`, and the system goes on; its frames
 come back when it is reaped. Until 30 November 2026 it was a kernel
 panic, and on the 64-bit kernels `spawn`, `fork` and the fault paths
 could hand out physical page 0 instead (doc/decisions/program-memory.md,
-step 4). The victim is whoever asks: a shell that faults at that moment
-ends too (init starts it again); choosing the largest process, as Linux
-does, is mynos-dbrv.5. `spawn` and `fork` fail (`MYNOS_ERR_INVALID`,
+step 4). A fault from user mode first waits for the memory of processes
+that ended and are not freed yet; then the process with the most pages
+in memory ends (`oomKillLargest`, `process.c`: never init, never a
+driver), as Linux's OOM killer chooses, and the faulting thread waits
+for its frames and tries again; only if it is the largest itself does
+it end. A fault from the kernel (a system call copying the caller's
+memory, perhaps holding a lock) ends the caller at once. `spawn` and `fork` fail (`MYNOS_ERR_INVALID`,
 `-ENOMEM`) and give back what they took; the i386's `spawn` checks the
 free frames before it takes any.
 

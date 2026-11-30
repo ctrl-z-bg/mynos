@@ -1808,3 +1808,28 @@ kernels a child recursing without end dies of SIGSEGV (not on the i386:
 its suite machines have 32 MB). Suites: i386 and x86_64 all passed;
 aarch64 failed three virtio checks of lane c, which passed when the lane
 ran alone (an emulated machine's timing under three suites).
+
+## 2026-11-30 — Out of memory: the largest process ends (mynos-dbrv.5)
+
+**Symptom.** After step 4, on the i386 with 64 MB, a child eating memory
+was killed, and so was sh, which happened to fault at that moment.
+
+**Change.** A page fault from user mode with no free frame: first, if
+processes have ended whose memory is not freed yet, the thread yields
+until it is (`zombiesPending`, `sched()`); then `oomKillLargest`
+(process.c) ends the process with the most pages in memory, never init
+nor a driver, and the thread yields until frames are back and retries
+the access; if the largest is itself, it ends. Faults from the kernel
+(copy_user in a system call, perhaps under a lock) do not yield: the
+caller ends, as in step 4.
+
+**The first version was wrong.** Without the wait for ended processes,
+a hog that died left its frames to the reaper, the next fault (sh's)
+found no frame, and sh, now the largest alive, killed itself.
+
+**Checked.** By hand on the i386 (128 MB, about 45 MB free): A takes
+25 MB and sleeps, B asks for 30: "process 23 (oom2) killed: out of
+memory, the largest (6424 pages)", B exits 0, sh answers. The single
+hog of step 4: only it ends, sh lives. httpd ended by itself (exit
+code 0) in one run while memory was at zero: an allocation of its
+failed, not a kill.
