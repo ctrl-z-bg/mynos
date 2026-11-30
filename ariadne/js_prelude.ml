@@ -7735,7 +7735,11 @@ let source = {js|
         return o;
       });
     }
-    setKeyframes(kf) { this.__frames = processKeyframes(kf); if (this.__target) animSync(this.__target); }
+    setKeyframes(kf) {
+      this.__frames = processKeyframes(kf);
+      Object.defineProperty(this, "__scriptFrames", { value: true, configurable: true });
+      if (this.__target) animSync(this.__target);
+    }
     getTiming() { return Object.assign({}, this.__timing); }
     getComputedTiming() {
       const a = this.__anim, t = this.__timing;
@@ -8131,6 +8135,147 @@ let source = {js|
       }
     } finally { frameHeld--; }
   }
+  // ---- CSS Animations 2, CSS Transitions 2: their Web Animations objects
+  // (CSSAnimation, CSSTransition), the cascade's animations as Ariadne
+  // keeps them; a script's play, pause, seek and cancel held there ----
+  const cssObjs = new Map();
+  const nowEpoch = () => perfEpoch + timelineNow();
+  function cssEntries(el) {
+    const r = D("cssAnims", el.__h), out = [];
+    for (let i = 0; i < r.length;) {
+      if (r[i] === "T") { out.push({ kind: "T", prop: r[i + 1], start: +r[i + 2], dur: +r[i + 3] }); i += 4; }
+      else {
+        const e = { kind: "A", name: r[i + 1], idx: +r[i + 2], start: +r[i + 3], paused: r[i + 4] === "" ? null : +r[i + 4],
+                    dur: +r[i + 5], delay: +r[i + 6], iters: r[i + 7] === "inf" ? Infinity : +r[i + 7], dir: r[i + 8],
+                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", frames: [] };
+        const nf = +r[i + 12];
+        i += 13;
+        for (let k = 0; k < nf; k++) {
+          const off = +r[i], nd = +r[i + 1], props = new Map();
+          let easing = "ease";
+          for (let j = 0; j < nd; j++) {
+            const p = r[i + 2 + 2 * j], v = r[i + 3 + 2 * j];
+            if (p === "animation-timing-function") { const ez = easingOf(v); if (ez) easing = ez.text; }
+            else if (!p.startsWith("animation")) props.set(p.startsWith("--") ? p : p === "float" ? "cssFloat" : p.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v);
+          }
+          e.frames.push({ offset: off, computed: off, easing, composite: "auto", props });
+          i += 2 + 2 * nd;
+        }
+        out.push(e);
+      }
+    }
+    return out;
+  }
+  let cssMaking = false;
+  class CSSAnimationBase extends Animation {
+    constructor() {
+      if (!cssMaking) throw new TypeError("Illegal constructor");
+      super(null, docTimeline);
+      const i = allAnimations.indexOf(this);
+      if (i >= 0) allAnimations.splice(i, 1);
+    }
+    __entry() {
+      const e = cssEntries(this.__el).find(x => this.__kind === "T" ? x.kind === "T" && x.prop === this.__prop
+                                                : x.kind === "A" && x.name === this.__name && x.idx === this.__idx);
+      return e && !e.cancelled ? e : null;
+    }
+    __timingOf(e) {
+      return e.kind === "T"
+        ? { delay: 0, endDelay: 0, fill: "backwards", iterationStart: 0, iterations: 1, duration: e.dur, direction: "normal", easing: "linear" }
+        : { delay: e.delay, endDelay: 0, fill: e.fill, iterationStart: 0, iterations: e.iters, duration: e.dur, direction: e.dir,
+            easing: (easingOf(e.timing) || easingOf("ease")).text };
+    }
+    get effect() {
+      const e = this.__entry();
+      if (!this.__fx) {
+        this.__fx = new KeyframeEffect(this.__el, null, {});
+        this.__fx.__anim = this;
+      }
+      if (e) { this.__fx.__timing = this.__timingOf(e); if (e.frames && !this.__fx.__scriptFrames) this.__fx.__frames = e.frames; }
+      return this.__fx;
+    }
+    set effect(v) {}
+    get startTime() { const e = this.__entry(); return !e || e.paused !== null ? null : e.start - perfEpoch; }
+    set startTime(v) {
+      const e = this.__entry();
+      if (!e || v === null) return;
+      D("cssAnimCtl", this.__el.__h, this.__name || "", String(this.__idx || 0), "seek", String(perfEpoch + +v));
+      if (e.paused !== null) D("cssAnimCtl", this.__el.__h, this.__name || "", String(this.__idx || 0), "play", "");
+    }
+    get currentTime() { const e = this.__entry(); return e ? (e.paused !== null ? e.paused : nowEpoch()) - e.start : null; }
+    set currentTime(v) {
+      if (v === null) throw new TypeError("currentTime: null");
+      const e = this.__entry();
+      if (!e) return;
+      if (this.__kind === "T") D("cssAnimCtl", this.__el.__h, this.__prop, "-1", "seek", String(nowEpoch() - +v));
+      else D("cssAnimCtl", this.__el.__h, this.__name, String(this.__idx), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - +v));
+    }
+    get playbackRate() { return 1; }
+    set playbackRate(v) {}
+    get pending() { return false; }
+    get playState() {
+      const e = this.__entry();
+      if (!e) return "idle";
+      if (e.paused !== null) return "paused";
+      const end = computedTiming(this.__timingOf(e), 0, 1).endTime;
+      return nowEpoch() - e.start >= end ? "finished" : "running";
+    }
+    play() { if (this.__kind === "A") D("cssAnimCtl", this.__el.__h, this.__name, String(this.__idx), "play", ""); }
+    pause() { if (this.__kind === "A") D("cssAnimCtl", this.__el.__h, this.__name, String(this.__idx), "pause", ""); }
+    cancel() {
+      if (this.__kind !== "A" || !this.__entry()) return;
+      D("cssAnimCtl", this.__el.__h, this.__name, String(this.__idx), "cancel", "");
+      const tt = timelineNow();
+      g.setTimeout(() => this.dispatchEvent(new AnimationPlaybackEvent("cancel", { currentTime: null, timelineTime: tt })), 0);
+    }
+    finish() {
+      const e = this.__entry();
+      if (!e || this.__kind !== "A") return;
+      const end = computedTiming(this.__timingOf(e), 0, 1).endTime;
+      if (end === Infinity) throw new g.DOMException("finish: no end to go to", "InvalidStateError");
+      D("cssAnimCtl", this.__el.__h, this.__name, String(this.__idx), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - end));
+    }
+    reverse() {}
+    updatePlaybackRate() {}
+  }
+  class CSSAnimation extends CSSAnimationBase { get animationName() { return this.__name; } }
+  class CSSTransition extends CSSAnimationBase { get transitionProperty() { return this.__prop; } }
+  g.CSSAnimation = CSSAnimation; g.CSSTransition = CSSTransition;
+  // an element's CSS transitions, then its CSS animations (their order in
+  // animation-name), as objects kept while they last
+  function cssAnimationsOf(el) {
+    const out = [];
+    for (const e of cssEntries(el)) {
+      if (e.kind === "A" && e.cancelled) continue;
+      const key = el.__h + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.idx);
+      let a = cssObjs.get(key);
+      if (!a) {
+        cssMaking = true;
+        try { a = e.kind === "T" ? new CSSTransition() : new CSSAnimation(); } finally { cssMaking = false; }
+        Object.defineProperties(a, { __el: { value: el }, __kind: { value: e.kind }, __name: { value: e.name },
+          __idx: { value: e.idx }, __prop: { value: e.prop }, __fx: { value: null, writable: true } });
+        if (cssObjs.size > 2000) cssObjs.clear();
+        cssObjs.set(key, a);
+      }
+      // (in effect: a finished one without a forwards fill is not)
+      const t = a.__timingOf(e), lt = (e.kind === "A" && e.paused !== null ? e.paused : nowEpoch()) - e.start;
+      const ct = computedTiming(t, lt, 1);
+      if (ct.progress === null && ct.phase === "after") continue;
+      out.push(a);
+    }
+    return out.sort((x, y) => (x.__kind === y.__kind ? 0 : x.__kind === "T" ? -1 : 1));
+  }
+  const allOf = (root, subtree) => {
+    // (the styles first: what a script changed starts its animations)
+    try { D("computed", root.__h, "animation-name"); } catch (e) {}
+    const els = subtree ? D("cssAnimated", root.__h).map(h => one(D("node", h))).filter(Boolean) : [root];
+    const out = [];
+    for (const el of els) out.push(...cssAnimationsOf(el));
+    return out.concat(animationsOf(root, subtree));
+  };
+  Element.prototype.getAnimations = function (options) { return allOf(this, !!(options && options.subtree)); };
+  Document.prototype.getAnimations = function () { return allOf(this, true).filter(a => (a.__el || a.__effect.__target).isConnected); };
+  if (g.ShadowRoot) g.ShadowRoot.prototype.getAnimations = function () { return allOf(this, true); };
   // ---- the DOM Standard's core (§4: nodes, documents, elements,
   // attributes), its algorithms Ariadne's (Nodes), these its interfaces ----
   const XML_NS = "http://www.w3.org/XML/1998/namespace", XMLNS_NS = "http://www.w3.org/2000/xmlns/";

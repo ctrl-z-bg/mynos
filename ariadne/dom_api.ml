@@ -744,6 +744,85 @@ let call_ t op (args : string list) : string list =
   | "canvasText", [ family; weight; italic; size; s; mask ] -> canvas_text t family weight italic size s mask
   (* Web Animations: an element's script animations, all of them, in
      their composite order (the prelude's encoding: animSet's) *)
+  (* a CSS animation's and transition's state, for their Web Animations
+     objects: "A", name, index, start, paused at ("": running; the epoch's
+     ms), duration, delay (ms), iterations, direction, fill, timing,
+     cancelled; "T", property, start (its delay's end), duration (ms) *)
+  | "cssAnims", [ n ] ->
+    let e = node t n in
+    let rec doc_of (x : Dom.node) = match x.kind, x.parent, x.host with
+      | Dom.Document _, _, _ -> x.id
+      | _, Some p, _ -> doc_of p
+      | _, None, Some h -> doc_of h
+      | _ -> x.id in
+    let doc_id = doc_of e in
+    let ms f = Printf.sprintf "%.3f" (f *. 1000.) in
+    Mutex.protect Style.anim_lock (fun () ->
+        let starts = Option.value (Hashtbl.find_opt Style.anim_starts e.id) ~default:[] in
+        let info = Option.value (Hashtbl.find_opt Style.anim_info e.id) ~default:[] in
+        let anims = List.concat_map (fun (name, i, start, paused) ->
+            match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+            | None -> []
+            | Some (_, _, dur, delay, iters, dir, fill, timing) ->
+              let cancelled = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with Some h -> h.h_cancelled | None -> false in
+              (* its keyframes: each offset, declarations' count, (property, value) pairs *)
+              let frames = match Hashtbl.find_opt Style.doc_keyframes doc_id with
+                | Some kt -> Option.value (Hashtbl.find_opt kt name) ~default:[]
+                | None -> [] in
+              let frames = List.concat_map (fun (offs, ds) -> List.map (fun o -> (o, ds)) offs) frames in
+              let frames = List.stable_sort (fun (a, _) (b, _) -> compare a b) frames in
+              [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
+                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (if cancelled then "1" else "0");
+                string_of_int (List.length frames) ]
+              @ List.concat_map (fun (o, (ds : Css.decl list)) ->
+                  Printf.sprintf "%g" o :: string_of_int (List.length ds)
+                  :: List.concat_map (fun (d : Css.decl) -> [ d.name; String.trim (Css.to_string d.value) ]) ds) frames)
+            starts in
+        let trans = List.concat_map (fun (prop, _, _, start, dur, _) -> [ "T"; prop; ms start; ms dur ])
+            (Option.value (Hashtbl.find_opt Style.trans_running e.id) ~default:[]) in
+        trans @ anims)
+  (* the elements of a subtree with CSS animations or transitions, in tree order *)
+  | "cssAnimated", [ n ] ->
+    let root = node t n in
+    let ids = Mutex.protect Style.anim_lock (fun () ->
+        let h = Hashtbl.create 8 in
+        Hashtbl.iter (fun id _ -> Hashtbl.replace h id ()) Style.anim_starts;
+        Hashtbl.iter (fun id _ -> Hashtbl.replace h id ()) Style.trans_running;
+        h) in
+    if Hashtbl.length ids = 0 then []
+    else begin
+      let out = ref [] in
+      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out) root;
+      List.rev !out
+    end
+  (* a script's hold on a CSS animation: pause, play, cancel, or a new
+     start ("seek", the epoch's ms; a paused one's paused time kept) *)
+  | "cssAnimCtl", [ n; name; i; what; arg ] ->
+    let e = node t n and i = int_of_string i in
+    Mutex.protect Style.anim_lock (fun () ->
+        let h = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with
+          | Some h -> h
+          | None when i < 0 -> { Style.h_paused = None; h_cancelled = false }
+          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (e.id, name, i) h; h in
+        (match what with
+         | "pause" -> h.h_paused <- Some true
+         | "play" -> h.h_paused <- Some false; h.h_cancelled <- false
+         | "cancel" -> h.h_cancelled <- true
+         | "seek" when i < 0 ->
+           (* (a transition's: its property for the name) *)
+           let st = float_of_string arg /. 1000. in
+           (match Hashtbl.find_opt Style.trans_running e.id with
+            | Some l -> Hashtbl.replace Style.trans_running e.id
+                          (List.map (fun ((p, f, tv, _, d, tf) as x) -> if p = name then (p, f, tv, st, d, tf) else x) l)
+            | None -> ())
+         | "seek" ->
+           let st = float_of_string arg /. 1000. in
+           (match Hashtbl.find_opt Style.anim_starts e.id with
+            | Some l -> Hashtbl.replace Style.anim_starts e.id
+                          (List.map (fun ((nm, j, _, p) as x) -> if nm = name && j = i then (nm, j, st, p) else x) l)
+            | None -> ())
+         | _ -> ()));
+    changed (); []
   | "animSet", n :: rest ->
     let e = node t n in
     let anims = script_anims_of rest in
@@ -1134,7 +1213,7 @@ let mark_dirt ?old t op args =
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
     (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
   (* a script's animations: its element's subtree, as its style attribute *)
-  | "animSet", _ ->
+  | ("animSet" | "cssAnimCtl"), _ ->
     (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
   (* an attribute: the cascade asks the rules what it changes *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: name :: _ when old <> None ->

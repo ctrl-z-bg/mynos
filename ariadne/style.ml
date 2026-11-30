@@ -2322,6 +2322,15 @@ type script_anim = {
   sa_start : float option; sa_rate : float; sa_hold : float option;
 }
 let script_anims : (int, script_anim list) Hashtbl.t = Hashtbl.create 8
+(* Web Animations on CSS animations (a CSSAnimation's play, pause, cancel):
+   by element, name, index; and each element's CSS animations' timing as
+   last cascaded (name, index, duration, delay, iterations, direction,
+   fill, timing function: seconds), for getAnimations *)
+type css_hold = { mutable h_paused : bool option; mutable h_cancelled : bool }
+let css_holds : (int * string * int, css_hold) Hashtbl.t = Hashtbl.create 8
+let anim_info : (int, (string * int * float * float * float * string * string * string) list) Hashtbl.t = Hashtbl.create 16
+(* each document's @keyframes as its last cascade had them (getKeyframes) *)
+let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
 let script_n = ref 0
 
 (* an animation's place in its effect (Web Animations 1, 4.8-4.11): its
@@ -2461,6 +2470,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   (* the sheets' @keyframes, by name (a later one wins) *)
   let keyframes = Hashtbl.create 8 in
   List.iter (fun (sh : sheet) -> List.iter (fun (n, k) -> Hashtbl.replace keyframes n k) sh.keyframes) sheets;
+  Mutex.protect anim_lock (fun () -> if Hashtbl.length keyframes > 0 || Hashtbl.mem doc_keyframes doc.id then Hashtbl.replace doc_keyframes doc.id keyframes);
   let running = Mutex.protect anim_lock (fun () ->
       match Hashtbl.find_opt animating doc.id with
       | Some t -> t
@@ -2551,6 +2561,8 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       if !anim_state_n > 0 then
         Mutex.protect anim_lock (fun () ->
             if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
+            Hashtbl.remove anim_info n.id;
+            if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
             Hashtbl.remove running n.id;
             anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
     end
@@ -2559,18 +2571,26 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
       let prev = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[]) in
       (* (a name kept at its index keeps its start; a paused one its time) *)
+      let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (n.id, name, i)) in
       let starts = List.mapi (fun i name ->
-          let paused = nth s.a_paused i false in
+          let paused = match hold i name with
+            | Some { h_paused = Some p; _ } -> p
+            | _ -> nth s.a_paused i false in
           match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
           | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
           | Some (_, _, start, None) when paused -> (name, i, start, Some now)
           | Some (_, _, start, at) -> (name, i, start, at)
           | None -> (name, i, now, if paused then Some now else None)) s.a_names in
-      Mutex.protect anim_lock (fun () -> Hashtbl.replace anim_starts n.id starts; incr anim_state_n);
+      Mutex.protect anim_lock (fun () ->
+          Hashtbl.replace anim_starts n.id starts; incr anim_state_n;
+          Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
+              (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
+               nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
       let any_running = ref false in
       List.iter (fun (name, i, start, paused_at) ->
           match Hashtbl.find_opt keyframes name with
           | None -> ()
+          | Some _ when (match hold i name with Some h -> h.h_cancelled | None -> false) -> ()
           | Some frames ->
             let dur = Float.max 0. (nth s.a_durs i 0.) and delay = nth s.a_delays i 0.
             and iters = Float.max 0. (nth s.a_iters i 1.) and dir = nth s.a_dirs i "normal"
