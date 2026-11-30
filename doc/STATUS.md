@@ -3032,3 +3032,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   to 50 Hz) and `Pool.count` / `Pool.MAX`; Robotron's grunt speed-ups and
   enforcer arrivals are two `every` lines (mynos-3rsx.11); tests/zeta:
   95 ok.
+- **2026-11-30** — msx 2.4, zxspectrum 1.3 and camlboy 1.4 published
+  native for aarch64 (tools/pkg-build-ocaml-native.sh from 308db5c, the
+  same sources as their bytecode; packages 90e76a5, assets of the
+  release `native`): checked under QEMU aarch64 with zeta's native too
+  (installed native, started, zt building hello and Robotron); zeta's
+  native waits for zeta 0.5 (the owner's choice). A new bytecode version
+  of these packages needs its native published again.
