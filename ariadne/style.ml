@@ -98,6 +98,7 @@ type t = {
   mutable visible : bool;
   mutable list_style : string;
   mutable custom : (string * cv list) list;
+  mutable extra : (string * cv list) list;   (* the properties not modelled here: their values (CSSOM's computed values) *)
   (* M5: floats, positioning, overflow *)
   mutable clear : string;
   mutable inset : length array;       (* top right bottom left; Auto when not given *)
@@ -211,11 +212,24 @@ let initial () = {
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); tfm = [];
   tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.)); radii = None;
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
-  border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)) }
+  border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)); extra = [] }
+
+(* each property's initial value and whether it inherits (webref's) *)
+let prop_info = lazy (
+  let t = Hashtbl.create 1024 in
+  (* (a shorthand's: none, "see individual properties") *)
+  List.iter (fun (n, _, init, inh, _) ->
+      let l = String.lowercase_ascii init in
+      let init = if String.starts_with ~prefix:"see " l || String.starts_with ~prefix:"not defined" l
+                    || String.starts_with ~prefix:"depends on" l then "" else init in
+      Hashtbl.replace t n (init, inh)) Css_data.properties;
+  t)
+let prop_inherited n = match Hashtbl.find_opt (Lazy.force prop_info) n with Some (_, i) -> i | None -> false
 
 (* a child's start: the inherited properties from its parent, the others initial *)
 let inherit_from p =
   let s = initial () in
+  if p.extra <> [] then s.extra <- List.filter (fun (n, _) -> prop_inherited n) p.extra;
   s.color <- p.color; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
@@ -1085,6 +1099,26 @@ let transform_origin ctx (v : cv list) =
 
 let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   let len f = match length ctx v with Some l -> f l | None -> () in
+  (* (a longhand's value kept as it is, for getComputedStyle: the
+     properties not modelled are answered from it) *)
+  (match Hashtbl.find_opt (Lazy.force prop_info) name with
+   | Some (init, inh) when init <> "" ->
+     (* (CSS-wide keywords resolved, a length in pixels: computed values) *)
+     (match List.filter (fun c -> c <> Tok Whitespace) v with
+      | [ Tok (Ident k) ] when (match String.lowercase_ascii k with "inherit" | "initial" | "unset" | "revert" | "revert-layer" -> true | _ -> false) ->
+        let k = String.lowercase_ascii k in
+        let from_parent = k = "inherit" || (k <> "initial" && inh) in
+        s.extra <- List.remove_assoc name s.extra;
+        (match from_parent, List.assoc_opt name parent.extra with
+         | true, Some pv -> s.extra <- (name, pv) :: s.extra
+         | _ -> ())
+      | [ Tok (Dimension (_, u)) ] as v1 when String.lowercase_ascii u <> "px" ->
+        let v = match length ctx v1 with
+          | Some (Len (px, pc)) when pc = 0. -> [ Tok (Dimension (px, "px")) ]
+          | _ -> v in
+        s.extra <- (name, v) :: List.remove_assoc name s.extra
+      | _ -> s.extra <- (name, v) :: List.remove_assoc name s.extra)
+   | _ -> ());
   match name with
   | "display" ->
     (* flow-root: a block with a formatting context of its own *)
@@ -1166,8 +1200,12 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "mask-size" | "-webkit-mask-size" -> layer_size ctx s.mask (parts (first_layer v))
   | "font-size" -> Option.iter (fun fs -> s.font_size <- fs) (font_size_of ctx v)
   | "font-weight" ->
+    (* (bolder, lighter: from the parent's, CSS Fonts 4's table) *)
+    let p = parent.font_weight in
     (match v with
      | [ Tok (Number (w, _)) ] -> s.font_weight <- int_of_float w
+     | _ when ident v = Some "bolder" -> s.font_weight <- (if p < 350 then 400 else if p < 550 then 700 else if p < 900 then 900 else p)
+     | _ when ident v = Some "lighter" -> s.font_weight <- (if p < 100 then p else if p < 550 then 100 else if p < 750 then 400 else 700)
      | _ -> Option.iter (fun w -> s.font_weight <- w) (Option.bind (ident v) weight_of))
   | "font-style" ->
     (match ident v with
@@ -2273,6 +2311,51 @@ let anim_state_n = ref 0
 let trans_seen : (int, (string * cv list) list) Hashtbl.t = Hashtbl.create 16
 let trans_running : (int, (string * cv list * cv list * float * float * (float -> float)) list) Hashtbl.t = Hashtbl.create 16
 
+(* Web Animations: the animations scripts made (element.animate, new
+   Animation), each element's in their composite order: keyframes (as
+   @keyframes', a keyframe's easing an animation-timing-function), the
+   timing (milliseconds), and the time each is at: a start (the epoch's
+   milliseconds) and a rate, or a time held (paused, finished, set) *)
+type script_anim = {
+  sa_frames : keyframes; sa_delay : float; sa_end_delay : float; sa_fill : string; sa_iter_start : float;
+  sa_iters : float; sa_dur : float; sa_dir : string; sa_easing : float -> float;
+  sa_start : float option; sa_rate : float; sa_hold : float option;
+}
+let script_anims : (int, script_anim list) Hashtbl.t = Hashtbl.create 8
+let script_n = ref 0
+
+(* an animation's place in its effect (Web Animations 1, 4.8-4.11): its
+   transformed progress at local time [t] (ms), None when not in effect;
+   and whether it is still before its end (time will change it) *)
+let effect_progress a t =
+  let ad = if a.sa_dur = 0. || a.sa_iters = 0. then 0. else a.sa_dur *. a.sa_iters in
+  let end_t = Float.max 0. (a.sa_delay +. ad +. a.sa_end_delay) in
+  let before_b = Float.max 0. (Float.min a.sa_delay end_t) and after_b = Float.max 0. (Float.min (a.sa_delay +. ad) end_t) in
+  let phase = if t < before_b || (a.sa_rate < 0. && t = before_b) then `Before
+    else if t > after_b || (a.sa_rate >= 0. && t = after_b) then `After else `Active in
+  let fills_b = a.sa_fill = "backwards" || a.sa_fill = "both" and fills_f = a.sa_fill = "forwards" || a.sa_fill = "both" in
+  let active = match phase with
+    | `Before -> if fills_b then Some (Float.max 0. (t -. a.sa_delay)) else None
+    | `Active -> Some (t -. a.sa_delay)
+    | `After -> if fills_f then Some (Float.max 0. (Float.min (t -. a.sa_delay) ad)) else None in
+  let live = phase <> `After in
+  match active with
+  | None -> (None, live)
+  | Some at ->
+    let overall = (if a.sa_dur = 0. then (if phase = `Before then 0. else a.sa_iters) else at /. a.sa_dur) +. a.sa_iter_start in
+    let simple = if Float.is_integer overall || overall = infinity then (if overall = infinity then Float.rem a.sa_iter_start 1. else 0.)
+      else Float.rem overall 1. in
+    let simple = if simple = 0. && phase <> `Before && at = ad && a.sa_iters <> 0. && overall <> 0. then 1. else simple in
+    let iter = if phase = `After && a.sa_iters = infinity then infinity
+      else if simple = 1. then Float.floor overall -. 1. else Float.floor overall in
+    let odd = iter <> infinity && Float.rem iter 2. = 1. in
+    let directed = match a.sa_dir with
+      | "reverse" -> 1. -. simple
+      | "alternate" -> if odd then 1. -. simple else simple
+      | "alternate-reverse" -> if odd then simple else 1. -. simple
+      | _ -> simple in
+    (Some (a.sa_easing directed), live)
+
 let running_animations (doc : Dom.node) =
   Mutex.protect anim_lock (fun () ->
       match Hashtbl.find_opt animating doc.id with
@@ -2457,7 +2540,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
             | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with
-       | Some n -> animate n s parent ctx decls; transition n s parent ctx decls
+       | Some n -> animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls
        | None -> ());
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
@@ -2531,6 +2614,30 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       Mutex.protect anim_lock (fun () ->
           if !any_running then Hashtbl.replace running n.id n else Hashtbl.remove running n.id)
     end
+  (* Web Animations: the scripts' animations, over CSS's (their composite
+     order), each at its time now; one whose time moves keeps its element
+     restyled each frame *)
+  and script_animate (n : Dom.node) s parent ctx decls =
+    if !script_n > 0 then
+      match Mutex.protect anim_lock (fun () -> Hashtbl.find_opt script_anims n.id) with
+      | None -> ()
+      | Some l ->
+        let now = !clock () *. 1000. in
+        let moving = ref false in
+        List.iter (fun a ->
+            let t = match a.sa_hold, a.sa_start with
+              | Some h, _ -> Some h
+              | None, Some st -> Some ((now -. st) *. a.sa_rate)
+              | None, None -> None in
+            match t with
+            | None -> ()
+            | Some t ->
+              let p, live = effect_progress a t in
+              if a.sa_hold = None && a.sa_rate <> 0. && live then moving := true;
+              Option.iter (fun p -> apply_frames n s parent ctx decls a.sa_frames p Fun.id) p) l;
+        Mutex.protect anim_lock (fun () ->
+            if !moving then Hashtbl.replace running n.id n
+            else if not (Hashtbl.mem anim_starts n.id) && not (Hashtbl.mem trans_running n.id) then Hashtbl.remove running n.id)
   (* CSS Transitions 1: a transitioned property whose cascaded value
      changed since the last style starts a transition, from where it was
      (a running one's current value) to the new value; running ones give

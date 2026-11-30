@@ -120,6 +120,37 @@ let fail fmt = Printf.ksprintf failwith fmt
 let canvas_lock = Mutex.create ()
 let canvas_gen = ref 0
 
+(* an element's script animations, as the prelude lists them: each its
+   delay, end delay, fill, iteration start, iterations, duration (ms),
+   direction, easing, start (the epoch's ms, or ""), rate, held time (ms,
+   or ""), its keyframes' count, then each keyframe's offset, easing,
+   declarations' count and (property, value) pairs *)
+let script_anims_of args =
+  let f s = match float_of_string_opt s with Some v -> v | None -> 0. in
+  let opt s = if s = "" then None else float_of_string_opt s in
+  let easing e = match Style.timing_of (Css.parse_values e) with Some fn -> fn | None -> Fun.id in
+  let rec frames k l acc = if k = 0 then (List.rev acc, l) else match l with
+      | off :: fe :: nd :: rest ->
+        let nd = int_of_string nd in
+        let rec pairs i l acc = if i = 0 then (List.rev acc, l) else match l with
+            | p :: v :: rest -> pairs (i - 1) rest ((p, v) :: acc) | _ -> (List.rev acc, []) in
+        let ps, rest = pairs nd rest [] in
+        let text = String.concat "; " (List.map (fun (p, v) -> p ^ ": " ^ v) ps) in
+        let decls = Style.valid_decls (Css.parse_declarations text) in
+        let decls = if fe = "" || fe = "linear" then decls
+          else decls @ [ { Css.name = "animation-timing-function"; value = Css.parse_values fe; important = false } ] in
+        frames (k - 1) rest (([ f off ], decls) :: acc)
+      | _ -> (List.rev acc, []) in
+  let rec go l acc = match l with
+    | delay :: end_delay :: fill :: iter_start :: iters :: dur :: dir :: ease :: start :: rate :: hold :: nf :: rest ->
+      let fr, rest = frames (int_of_string nf) rest [] in
+      let a = { Style.sa_frames = fr; sa_delay = f delay; sa_end_delay = f end_delay; sa_fill = fill;
+                sa_iter_start = f iter_start; sa_iters = f iters; sa_dur = f dur; sa_dir = dir; sa_easing = easing ease;
+                sa_start = opt start; sa_rate = f rate; sa_hold = opt hold } in
+      go rest (a :: acc)
+    | _ -> List.rev acc in
+  go args []
+
 (* bytes as a reply's text: each a code point 0-255 (the prelude's
    bytesOfWire) *)
 let wire_of_bytes s =
@@ -711,6 +742,15 @@ let call_ t op (args : string list) : string list =
      | Some v -> List.map string_of_int [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255; (v lsr 24) land 255 ]
      | None -> [])
   | "canvasText", [ family; weight; italic; size; s; mask ] -> canvas_text t family weight italic size s mask
+  (* Web Animations: an element's script animations, all of them, in
+     their composite order (the prelude's encoding: animSet's) *)
+  | "animSet", n :: rest ->
+    let e = node t n in
+    let anims = script_anims_of rest in
+    Mutex.protect Style.anim_lock (fun () ->
+        if anims = [] then Hashtbl.remove Style.script_anims e.id else Hashtbl.replace Style.script_anims e.id anims;
+        Style.script_n := Hashtbl.length Style.script_anims);
+    changed (); []
   (* a canvas's bitmap as its scripts drew it (RGBA, not premultiplied):
      the window draws it (none: 0 by 0) *)
   | "canvasPixels", [ n; w; h; data ] ->
@@ -1092,6 +1132,9 @@ let mark_dirt ?old t op args =
   (match op, args with
   (* the style attribute: its element's subtree (no selector reads it) *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
+    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+  (* a script's animations: its element's subtree, as its style attribute *)
+  | "animSet", _ ->
     (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
   (* an attribute: the cascade asks the rules what it changes *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: name :: _ when old <> None ->

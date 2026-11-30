@@ -63113,9 +63113,11 @@ int JS_AddPerformance(JSContext *ctx)
 
     JSValue performance = JS_NewObject(ctx);
     JS_SetPropertyFunctionList(ctx, performance, js_perf_proto_funcs, countof(js_perf_proto_funcs));
+    /* (MyNOS: HR-Time's timeOrigin is the Unix epoch's time of the time
+       origin, not the monotonic clock's reading; now() stays monotonic) */
     JS_DefinePropertyValueStr(ctx, performance, "timeOrigin",
-                           js_float64(ctx->time_origin),
-                           JS_PROP_ENUMERABLE);
+                           js_float64((double)js__gettimeofday_us() / 1000.0),
+                           JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
     JS_DefinePropertyValueStr(ctx, ctx->global_obj, "performance",
                            js_dup(performance),
                            JS_PROP_WRITABLE | JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);

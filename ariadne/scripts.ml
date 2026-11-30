@@ -524,7 +524,14 @@ let geometry_of s : Dom_api.geometry =
         (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
       | "max-width" | "max-height" ->
         (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
-      | _ -> "" in
+      (* the others: as cascaded (or animated), else the initial value *)
+      | p ->
+        (match List.assoc_opt p st.extra with
+         | Some v -> String.trim (Css.to_string v)
+         | None ->
+           match Hashtbl.find_opt (Lazy.force Style.prop_info) p with
+           | Some (init, _) when init <> "" -> init
+           | _ -> "") in
   let scroll_to x y = s.want_scroll <- Some (max 0 x, max 0 y) in
   (* the element at a point of the viewport: the layout's hit test *)
   let element_at x y =
