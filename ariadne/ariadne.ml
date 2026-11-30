@@ -174,7 +174,7 @@ let trace fmt = Printf.ksprintf (fun m ->
 (* the sheets' texts, by URL (a <link>'s CSSOM sheet is made from it) *)
 let css_texts : (string, string) Hashtbl.t = Hashtbl.create 32
 
-let fetch_css ?(get = fun u -> Loader.load u) url =
+let fetch_css ?(get = fun u -> Loader.load ~dest:Loader.Style u) url =
   match get url with
   | r when Loader.ok r ->
     let t = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body) in
@@ -278,12 +278,14 @@ let preload_scan text =
   go 200_000;
   (!base, List.rev !urls)
 
-let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_progress ()) ?on_download url =
+let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
     | Some body -> { Loader.url; status = "200 OK"; content_type = "text/html; charset=utf-8"; body }
-    | None -> Loader.counted progress (fun () -> Loader.load ?post ?on_download (Url.of_typed url)) in
+    | None ->
+      let dest = if framed = Some true then Loader.Iframe else Loader.Document in
+      Loader.counted progress (fun () -> Loader.load ?post ?on_download ~dest ?referrer ?user (Url.of_typed url)) in
   let t1 = now () in
   let text, _ = Loader.document response in
   let t2 = now () in
@@ -313,22 +315,24 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   (* fetched ahead, all at once (as browsers' preload scanners): the
      sheets, the scripts' srcs; each used in document order *)
   let ahead = Hashtbl.create 16 in
-  let start u = if not (Hashtbl.mem ahead u) then
-      Hashtbl.replace ahead u (Loader.ahead (Loader.counted_later progress (fun () -> Loader.load u))) in
+  (* (the page's subresources: their referrer the page) *)
+  let page_url = response.Loader.url in
+  let start ~dest u = if not (Hashtbl.mem ahead u) then
+      Hashtbl.replace ahead u (Loader.ahead (Loader.counted_later progress (fun () -> Loader.load ~dest ~referrer:page_url u))) in
   (match parser with
    | Some _ ->
      List.iter (function
-         | `Sheet h -> start (Url.resolve base h)
-         | `Script h -> if Scripts.enabled then start (Url.resolve base h)) scanned
+         | `Sheet h -> start ~dest:Loader.Style (Url.resolve base h)
+         | `Script h -> if Scripts.enabled then start ~dest:Loader.Script (Url.resolve base h)) scanned
    | None ->
-     List.iter (function Style.Linked (h, _) -> start (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
+     List.iter (function Style.Linked (h, _) -> start ~dest:Loader.Style (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
   let parser_sheets = Hashtbl.create 8 in
   (match parser with
    | Some _ -> List.iter (function `Sheet h -> Hashtbl.replace parser_sheets (Url.resolve base h) () | `Script _ -> ()) scanned
    | None -> ());
   let get u = match Hashtbl.find_opt ahead u with
     | Some a -> Hashtbl.remove ahead u; Loader.await a
-    | None -> Loader.counted progress (fun () -> Loader.load u) in
+    | None -> Loader.counted progress (fun () -> Loader.load ~dest:Loader.Style ~referrer:page_url u) in
   let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false } in
   (* the sheets: the document's so far (all of it, unless its parse waits
      for its scripts: then the head's, when it is shown) *)
@@ -635,7 +639,7 @@ let worker () =
        let p =
          try
            trace "fetch %s" url;
-           let r = Loader.load url in
+           let r = Loader.load ~dest:Loader.Image ~referrer:l.response.url url in
            trace "fetched %s: %s, %d bytes" url r.Loader.status (String.length r.body);
            if Loader.ok r then
              let nw, nh = Images.size ~images r.body in
@@ -870,10 +874,10 @@ let start_frame f =
         if not keep then c.closed <- true in
       let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
       let c = match src with
-        | Src u -> load ~framed:true ?parent ~early ~progress:f.fpage.progress u
+        | Src u -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
         | Srcdoc h -> load ~framed:true ?parent ~early ~html:h ~base_url:f.fbase "about:srcdoc"
         | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank"
-        | Post (u, body) -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~post:body u in
+        | Post (u, body) -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
@@ -1332,7 +1336,7 @@ let () =
 let fetch_fonts () =
   List.iter (fun url ->
       ignore (Thread.create (fun () ->
-          let r = Loader.load url in
+          let r = Loader.load ~dest:Loader.Font url in
           trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
           let t0 = now () in
           Fonts.fetched url (if Loader.ok r then r.body else "");
@@ -1411,7 +1415,7 @@ let window first =
   let st0 = new_tab () in
   st0.address <- first;
   let tabs = ref [ st0 ] and cur = ref st0 in
-  let start ?post ?(tab = !cur) url =
+  let start ?post ?referrer ?user ?(tab = !cur) url =
     let st = tab in
     incr loads;
     let n = !loads in
@@ -1426,7 +1430,7 @@ let window first =
            the width the window has now), before its scripts; an answer
            that is a download: saved, the page shown staying *)
         try
-          ignore (load ?post ~progress ~on_download url ~early:(fun l ->
+          ignore (load ?post ~progress ~on_download ?referrer ?user url ~early:(fun l ->
               ignore (layout_at l ~width ~height);
               Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))
         with Loader.Downloaded _ -> ()) ()) in
@@ -1442,13 +1446,15 @@ let window first =
         | None, _ ->
           (try ignore (Loader.load ~download:(if String.trim name = "" then None else Some name) url)
            with Loader.Downloaded _ -> ())) ()) in
-  let go ?post ?(tab = !cur) url =
+  (* [referrer]: the page it was asked from (a link, a form, a script);
+     [user]: the user's (an address typed, a click) *)
+  let go ?post ?referrer ?user ?(tab = !cur) url =
     let st = tab in
     st.back <- (st.shown.response.url, (if st == !cur then !offset else st.scroll)) :: st.back;
     st.forward <- [];
     st.arrival_scroll <- Some 0;
     st.focus <- None; st.popup <- None;
-    start ?post ~tab url in
+    start ?post ?referrer ?user ~tab url in
   (* a tab: opened (after the one shown, and shown), shown, closed (the
      last one closed: a fresh one) *)
   let show t = if t != !cur then (!cur.scroll <- !offset; cur := t; t.want_scroll <- Some t.scroll) in
@@ -1470,7 +1476,9 @@ let window first =
     let go_frame f =
       f.current <- (match nav with `Get u -> Src u | `Post (u, b) -> Post (u, b));
       start_frame f in
-    let go_tab () = match nav with `Get u -> go ~tab u | `Post (u, b) -> go ~tab ~post:b u in
+    let referrer = match frame with Some f -> f.fpage.response.url | None -> tab.shown.response.url in
+    let go_tab () = match nav with
+      | `Get u -> go ~referrer ~user:true ~tab u | `Post (u, b) -> go ~referrer ~user:true ~tab ~post:b u in
     let url = match nav with `Get u | `Post (u, _) -> u in
     match String.lowercase_ascii target with
     | "" | "_self" -> (match frame with Some f -> go_frame f | None -> go_tab ())
@@ -1662,7 +1670,7 @@ let window first =
       let enter = ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
       let gob = Gui.button ui (width - 58) (strip_h + 7) 52 "Go" in
       if (enter || gob) && String.trim st.address <> "" then begin
-        ui.Gui.field <- 0; go (Url.of_typed st.address)
+        ui.Gui.field <- 0; go ~user:true (Url.of_typed st.address)
       end;
       if back then (match st.back with
           | (u, off) :: rest ->
@@ -2211,8 +2219,9 @@ let window first =
               (match s.Scripts.dom.navigation with
                | Some (url, replace) ->
                  s.dom.navigation <- None;
-                 if replace then (t.arrival_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~tab:t url)
-                 else go ~tab:t url
+                 let referrer = t.shown.response.url in
+                 if replace then (t.arrival_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~referrer ~tab:t url)
+                 else go ~referrer ~tab:t url
                | None -> ());
               (* a script's focus(): the keys go to the text control it focused *)
               (match s.dom.focus_request with

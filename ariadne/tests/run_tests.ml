@@ -162,6 +162,25 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* a request's headers (the Fetch Standard, Referrer Policy, Fetch Metadata) *)
+  (let h ~dest ?referrer ?user u = Request.fetch_headers ~dest ?referrer ?user u in
+   let get k l = List.assoc_opt k l in
+   let nav = h ~dest:Request.Document ~user:true "https://www.example.org/a" in
+   check "request: a typed address: Sec-Fetch-Site none, -User, no Referer"
+     (get "Sec-Fetch-Site" nav = Some "none" && get "Sec-Fetch-User" nav = Some "?1" && get "Referer" nav = None
+      && get "Sec-Fetch-Mode" nav = Some "navigate" && get "Sec-Fetch-Dest" nav = Some "document");
+   let img = h ~dest:Request.Image ~referrer:"https://www.example.org/page?q=1#f" "https://www.example.org/i.png" in
+   check "request: a picture of the page's origin: the page's URL as Referer, same-origin"
+     (get "Referer" img = Some "https://www.example.org/page?q=1" && get "Sec-Fetch-Site" img = Some "same-origin"
+      && get "Sec-Fetch-Mode" img = Some "no-cors" && get "Accept" img = Some "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+   let cdn = h ~dest:Request.Style ~referrer:"https://www.example.org/page" "https://static.example.org/s.css" in
+   check "request: another origin of the site: the origin as Referer, same-site"
+     (get "Referer" cdn = Some "https://www.example.org/" && get "Sec-Fetch-Site" cdn = Some "same-site");
+   let uk = h ~dest:Request.Script ~referrer:"https://news.bbc.co.uk/" "https://static.co.uk/x.js" in
+   check "request: co.uk's sites apart: cross-site" (get "Sec-Fetch-Site" uk = Some "cross-site");
+   let down = h ~dest:Request.Image ~referrer:"https://a.example/" "http://b.example/i.png" in
+   check "request: https to http: no Referer, no Fetch Metadata"
+     (get "Referer" down = None && get "Sec-Fetch-Dest" down = None && get "Accept-Language" down = Some "en"));
   (* aspect-ratio (CSS Sizing 4) *)
   (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
    let has sub = let n = String.length d and m = String.length sub in

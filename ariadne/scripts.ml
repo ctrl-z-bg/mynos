@@ -91,15 +91,16 @@ type ahead = { pre : (string, Loader.answer Loader.ahead) Hashtbl.t; pre_lock : 
 let count ah f = match ah with Some { progress = Some p; _ } -> Loader.counted p f | _ -> f ()
 
 (* a script's src: a GET in the script's mode (any origin, with cookies) *)
-let script_request url = Loader.fetch ~credentials:true ~meth:"GET" ~headers:[] url
+let script_request ?referrer url =
+  Loader.fetch ~credentials:true ~dest:Loader.Script ?referrer ~mode:"no-cors" ~meth:"GET" ~headers:[] url
 
 let prefetch_for ah ~page url =
   let u = Url.resolve page url in
   Mutex.protect ah.pre_lock (fun () ->
       if not (Hashtbl.mem ah.pre u) then
         Hashtbl.replace ah.pre u (Loader.ahead (match ah.progress with
-            | Some p -> Loader.counted_later p (fun () -> script_request u)
-            | None -> fun () -> script_request u)))
+            | Some p -> Loader.counted_later p (fun () -> script_request ~referrer:page u)
+            | None -> fun () -> script_request ~referrer:page u)))
 
 let ready_for ah ~page url =
   let u = Url.resolve page url in
@@ -232,7 +233,12 @@ let rec fetch_for ?ah ~page ~log = function
       | None ->
         (* a body as text (UTF-8), or as bytes ("2": code points 0-255) *)
         let body = match has_body with "1" -> Some body | "2" -> Some (Dom_api.bytes_of body) | _ -> None in
-        count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~meth ~headers ?body url) in
+        (* (Fetch Metadata's mode and destination: a script's src, or the
+           page's fetch) *)
+        let dest = if mode = "script" then Loader.Script else Loader.Empty in
+        let fmode = match mode with "script" -> "no-cors" | m -> m in
+        count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~dest ~referrer:page ~mode:fmode
+                     ~meth ~headers ?body url) in
     log (Printf.sprintf "request %s %s: %d %s, %d bytes" meth url a.Loader.a_status a.a_reason (String.length a.a_body));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
     (* no-cors (a beacon): sent, its answer opaque: nothing to check *)

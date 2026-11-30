@@ -13,6 +13,11 @@ type response = {
    (the HTML Standard's); "Mozilla/5.0 (" first, as every browser's *)
 let user_agent = "Mozilla/5.0 (MyNOS) Ariadne/0.1"
 
+(* a request's headers, as the Fetch Standard sets them: Request's *)
+type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Empty
+let fetch_headers = Request.fetch_headers
+let origin_of = Request.origin_of
+
 let escape s =
   let b = Buffer.create (String.length s) in
   String.iter (function
@@ -334,7 +339,7 @@ let download_stream ~url ~forced ~(on_download : download -> unit) (cell : (down
     | exception Sys_error m -> end_download d ~error:m (); on_download d; None
   end else None
 
-let load ?post ?download ?on_download url =
+let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
   let asked = url and t0 = now () in
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
@@ -366,7 +371,8 @@ let load ?post ?download ?on_download url =
             { url; status = "a file"; content_type = ct; body }
           | exception Sys_error m -> html ~status:m url (message "Cannot open" m))
     | Some ("http" | "https") ->
-      let headers = [ "User-Agent", user_agent; "Accept", "text/html,text/plain;q=0.9,*/*;q=0.5"; accept_encoding ]
+      let headers = [ "User-Agent", user_agent ] @ fetch_headers ~dest ?referrer ?user url @ [ accept_encoding ]
+                    @ (match post, referrer with Some _, Some r -> [ "Origin", origin_of r ] | _ -> [])
                     @ (match cookie_header url with Some c -> [ "Cookie", c ] | None -> []) in
       (* the cookies an answer sets: kept, a redirect's too *)
       let keep_cookies (r : Http.response) =
@@ -462,12 +468,15 @@ type answer = {
 (* any method, headers and body; redirects followed (a 303, or a 301/302
    after POST: then GET); cookies sent and kept when [credentials]. data:,
    about: and file: URLs answer as load does *)
-let fetch ?(credentials = true) ~meth ~headers ?body url =
+let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ~meth ~headers ?body url =
   let asked = url and t0 = now () in
   let rec go meth body url redirects =
     match Url.scheme_of url with
     | Some ("http" | "https") ->
+      (* (the Fetch Standard's: those the page did not set) *)
+      let has k = List.exists (fun (k', _) -> String.lowercase_ascii k' = String.lowercase_ascii k) headers in
       let headers = headers @ [ "User-Agent", user_agent; accept_encoding ]
+                    @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?mode url)
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
       (match Http.request ~meth ~headers ?body ~timeout:20000 ~max_body:body_limit url with
        | r ->
