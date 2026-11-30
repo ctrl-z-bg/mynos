@@ -1,5 +1,12 @@
 # BROWSER-TODO
 
+> Since 2026-11-30 the open work is tracked in beads: the epic `mynos-3a9g`
+> ("Ariadne, MyNOS's web browser: what is left") and its children
+> (`bd show mynos-3a9g`, `bd ready --assignee Alessandro`). This file is the
+> history: what was done, and what was found along the way. Its unchecked
+> items below are either done since (not all were ticked) or carried over
+> into beads; new work goes to beads, not here.
+
 What is left to do for Ariadne (`ariadne`), the new browser, milestone by milestone. The plan,
 its choices and rules are in [`doc/decisions/browser.md`](doc/decisions/browser.md);
 this file only keeps track.
