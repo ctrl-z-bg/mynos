@@ -251,6 +251,26 @@ let sources () =
    let red = at "#ff0000" and green = at "#00ff00" and blue = at "#0000ff" and grey = at "#888888" in
    check "z-index: a higher z-index painted later (above)" (red > green && green >= 0);
    check "z-index: a negative one under the flow" (blue >= 0 && blue < grey));
+  (* CSS Transforms: translations moved; the rest one group, drawn
+     through its matrix (about the origin, the box's centre at first) *)
+  (let d = layout_of {|<style>body{margin:0} div{width:100px;height:40px}</style>
+     <div style="transform:translate(10px,5px);background:#ff0000"></div>
+     <div style="transform:rotate(90deg);background:#00ff00"></div>
+     <div style="transform:scale(2) translateX(5px);transform-origin:0 0;background:#0000ff"></div>
+     <div style="rotate:180deg;background:#888888"></div>
+     <div style="transform:rotate(bad);background:#123456"></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "transform: a translation moves the box" (has "fill 10,5 100x40 #ff0000");
+   check "transform: rotate(90deg) about the centre (a group)"
+     (has "group 0,40 100x40 matrix(6.12e-17,1,-1,6.12e-17,110,10)");
+   check "transform: scale then translate, origin 0 0" (has "group 0,80 100x40 matrix(2,0,0,2,10,-80)");
+   check "transform: the rotate property" (has "group 0,120 100x40 matrix(-1,1.22e-16,-1.22e-16,-1,100,280)");
+   check "transform: an invalid list ignored" (has "fill 0,160 100x40 #123456"));
+  (let ctx = { Style.vw = 800.; vh = 600.; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+   let tl s = Style.transform_list ctx (Css.parse_values s) in
+   check "transform: matrix3d's plane" (tl "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,0,1)" = Some [ Style.Tf_matrix (1., 0., 0., 1., 5., 6.) ]);
+   check "transform: an unknown function" (tl "spin(1deg)" = None));
   (* aspect-ratio (CSS Sizing 4) *)
   (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
    let has sub = let n = String.length d and m = String.length sub in

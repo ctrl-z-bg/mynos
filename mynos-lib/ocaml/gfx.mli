@@ -53,6 +53,10 @@ val with_clip : int -> int -> int -> int -> (unit -> 'a) -> 'a
 val clip : unit -> (int * int * int * int) option
 (** The clip in force: [(x, y, w, h)]. *)
 
+val without_clip : (unit -> 'a) -> 'a
+(** [without_clip f]: [f ()] with no clip in force (drawing on a surface of
+    one's own while a clip for another is set); the clips restored after. *)
+
 val get : t -> int -> int -> int
 (** The pixel's colour; -1 outside. *)
 

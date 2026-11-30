@@ -1930,9 +1930,13 @@ let window first =
       (* a page's items, its origin on the screen at (ox, oy), drawn where
          they are within the band vy0..vy1; an iframe's document drawn in
          its box (a page of its own: paint_frame) *)
-      let rec paint_items l (page : Layout.page) ~ox ~oy ~vy0 ~vy1 ~depth =
+      let rec paint_items ?target ?items l (page : Layout.page) ~ox ~oy ~vy0 ~vy1 ~depth =
+      (* (on another surface: a transformed group's, drawn first as laid out) *)
+      let g = Option.value target ~default:g in
       Array.iter (fun (it : Layout.item) ->
           match it with
+          | Group { m; items; gx; gy; gw; gh; clip } ->
+            paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth
           | Frame { x; y; w; h; node; clip } ->
             let clip = Option.map (fun (a, b, c, d) -> (ox + a, oy + b, ox + c, oy + d)) clip in
             paint_frame l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
@@ -2077,7 +2081,84 @@ let window first =
                               | None -> ())
                           (Layout.tiles ~x ~y ~w ~h layer ~natural))
                 | None -> ())
-             | _ -> ())) page.items
+             | _ -> ())) (Option.value items ~default:page.items)
+      (* a transformed element (CSS Transforms): its items drawn as laid
+         out on two surfaces of their own, over black and over white (what
+         the view needs of them: the destination's box taken back through
+         the transform), which give each pixel's colour and coverage; then
+         each pixel of the destination sampled back through the transform
+         (bilinear), blended over what is there *)
+      and paint_group l page ~dst m items ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth =
+        let sm = [| m.(0); m.(1); m.(2); m.(3); m.(4) +. float ox; m.(5) +. float oy |] in
+        match Layout.mat_invert sm with
+        | None -> ()
+        | Some inv ->
+          let bx, by, bw, bh = Layout.map_rect sm gx gy gw gh in
+          let x0 = ref (max bx 0) and y0 = ref (max by (max vy0 0))
+          and x1 = ref (min (bx + bw) dst.Gfx.width) and y1 = ref (min (by + bh) (min vy1 dst.Gfx.height)) in
+          let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
+          Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
+          Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
+          if !x1 > !x0 && !y1 > !y0 then begin
+            (* the source wanted, a pixel around it for the filter *)
+            let sx, sy, sw, sh = Layout.map_rect inv !x0 !y0 (!x1 - !x0) (!y1 - !y0) in
+            let sx0 = max gx (sx - 1) and sy0 = max gy (sy - 1)
+            and sx1 = min (gx + gw) (sx + sw + 1) and sy1 = min (gy + gh) (sy + sh + 1) in
+            let w = sx1 - sx0 and h = sy1 - sy0 in
+            if w > 0 && h > 0 && w * h <= 8_000_000 then begin
+              let black = Gfx.create w h and white = Gfx.create w h in
+              Gfx.without_clip (fun () ->
+                  Gfx.fill black 0 0 w h 0; Gfx.fill white 0 0 w h 0xFFFFFF;
+                  paint_items ~target:black ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1);
+                  paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+              let bp = black.Gfx.pixels and wp = white.Gfx.pixels and dp = dst.Gfx.pixels and dw = dst.Gfx.width in
+              let px a i = Int32.to_int (Bigarray.Array1.unsafe_get a i) land 0xFFFFFF in
+              (* (the surface's pixels: u, v from the destination's x, y) *)
+              let ua = inv.(0) and uc = inv.(2) and ue = inv.(4) -. float sx0 -. 0.5
+              and vb = inv.(1) and vd = inv.(3) and vf = inv.(5) -. float sy0 -. 0.5 in
+              (* sums over a pixel's four neighbours (weights of 65536 in
+                 all): black's r, g, b, white's r, g, b; outside the
+                 surface, nothing there (black over black, white over white) *)
+              let acc = Array.make 6 0 in
+              let add cx cy k =
+                if k > 0 then begin
+                  let b, wh = if cx >= 0 && cx < w && cy >= 0 && cy < h then
+                      let i = cy * w + cx in (px bp i, px wp i) else (0, 0xFFFFFF) in
+                  Array.unsafe_set acc 0 (Array.unsafe_get acc 0 + k * (b lsr 16));
+                  Array.unsafe_set acc 1 (Array.unsafe_get acc 1 + k * ((b lsr 8) land 255));
+                  Array.unsafe_set acc 2 (Array.unsafe_get acc 2 + k * (b land 255));
+                  Array.unsafe_set acc 3 (Array.unsafe_get acc 3 + k * (wh lsr 16));
+                  Array.unsafe_set acc 4 (Array.unsafe_get acc 4 + k * ((wh lsr 8) land 255));
+                  Array.unsafe_set acc 5 (Array.unsafe_get acc 5 + k * (wh land 255))
+                end in
+              for y = !y0 to !y1 - 1 do
+                let fy = float y +. 0.5 in
+                for x = !x0 to !x1 - 1 do
+                  let fx = float x +. 0.5 in
+                  let u = ua *. fx +. uc *. fy +. ue and v = vb *. fx +. vd *. fy +. vf in
+                  let iu = int_of_float (Float.floor u) and iv = int_of_float (Float.floor v) in
+                  if iu >= -1 && iu < w && iv >= -1 && iv < h then begin
+                    let wu = int_of_float ((u -. float iu) *. 256.) and wv = int_of_float ((v -. float iv) *. 256.) in
+                    Array.fill acc 0 6 0;
+                    add iu iv ((256 - wu) * (256 - wv)); add (iu + 1) iv (wu * (256 - wv));
+                    add iu (iv + 1) ((256 - wu) * wv); add (iu + 1) (iv + 1) (wu * wv);
+                    let br = acc.(0) lsr 16 and bg = acc.(1) lsr 16 and bb = acc.(2) lsr 16 in
+                    (* coverage: what white lets through less than black *)
+                    let a = 255 - ((acc.(3) lsr 16 - br) + (acc.(4) lsr 16 - bg) + (acc.(5) lsr 16 - bb)) / 3 in
+                    if a > 0 then begin
+                      let di = y * dw + x in
+                      let d = px dp di and na = 255 - min 255 a in
+                      (* (over black: the colour already times its coverage) *)
+                      let r = min 255 (br + (d lsr 16) * na / 255)
+                      and gg = min 255 (bg + ((d lsr 8) land 255) * na / 255)
+                      and b = min 255 (bb + (d land 255) * na / 255) in
+                      Bigarray.Array1.unsafe_set dp di (Int32.of_int ((r lsl 16) lor (gg lsl 8) lor b))
+                    end
+                  end
+                done
+              done
+            end
+          end
       and paint_frame l node ~sx ~sy ~w ~h ~clip ~vy0 ~vy1 ~depth =
         let x0, y0, x1, y1 = match clip with
           | Some (a, b, c, d) -> (max sx a, max sy b, min (sx + w) c, min (sy + h) d)

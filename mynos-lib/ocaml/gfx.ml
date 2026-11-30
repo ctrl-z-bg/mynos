@@ -43,6 +43,14 @@ let with_clip x y w h f =
 
 let clip () = match !(Domain.DLS.get clips_key) with [] -> None | c :: _ -> Some c
 
+(* f () with no clip in force (drawing on a surface of one's own, inside a
+   clip meant for another): the clips restored after *)
+let without_clip f =
+  let clips = Domain.DLS.get clips_key in
+  let saved = !clips in
+  clips := []; apply ();
+  Fun.protect ~finally:(fun () -> clips := saved; apply ()) f
+
 let create width height = { pixels = alloc width height; width; height }
 
 let char_w = 8

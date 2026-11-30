@@ -81,6 +81,13 @@ type item =
   | Frame of { x : int; y : int; w : int; h : int; node : Dom.node; clip : (int * int * int * int) option }
       (** an iframe's content box: the window draws the document it holds
           there (a page of its own) *)
+  | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
+               clip : (int * int * int * int) option }
+      (** a transformed element's items (CSS Transforms), in their painting
+          order, as laid out (within gx, gy, gw x gh), drawn through [m]
+          (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
+          page); [clip]: its ancestors' (x0, y0, x1, y1), after the
+          transform *)
       (** a gradient filling the box: the painter draws it in bands ({!bands}) *)
       (** a form control's box (its frame is Fills): the painter draws what
           it shows ({!Forms.shown}) unless [paint] is false (a button
@@ -219,7 +226,7 @@ let with_op o it =
     | Image i -> Image { i with op = i.op * o.op / 255 }
     | Bg b -> Bg { b with op = b.op * o.op / 255 }
     | Gradient g -> Gradient { g with op = g.op * o.op / 255 }
-    | Control _ | Frame _ -> it
+    | Control _ | Frame _ | Group _ -> it
 
 (* an item within the clip (overflow's): cut to it, or None outside *)
 let clipped o it =
@@ -252,7 +259,8 @@ let clipped o it =
            Some (Gradient { gr with clip = Some clip }) else None
        | Text t ->
          let w = Fonts.width t.font t.s in
-         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None)
+         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None
+       | Group _ -> Some it)
 
 let emit o it =
   let it = with_op o it in
@@ -295,7 +303,12 @@ let translate o m dx dy =
           | Frame f -> Frame { f with x = f.x + dx; y = f.y + dy;
                                       clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) f.clip }
           | Gradient gr -> Gradient { gr with x = gr.x + dx; y = gr.y + dy;
-                                              clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip })
+                                              clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip }
+          (* (moved in the page: after its transform) *)
+          | Group gr ->
+            let m = Array.copy gr.m in
+            m.(4) <- m.(4) +. float dx; m.(5) <- m.(5) +. float dy;
+            Group { gr with m; clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip })
     done;
     for i = m.mh to Dynarray.length o.hits_ - 1 do
       let h = Dynarray.get o.hits_ i in
@@ -316,6 +329,98 @@ let translate o m dx dy =
       o.anchors_ <- map_first (List.length o.anchors_ - m.ma) (fun (id, y) -> (id, y + dy)) o.anchors_;
     o.scrollers_ <- map_first (List.length o.scrollers_ - m.ms)
         (fun (id, (sc : scroller)) -> (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy })) o.scrollers_
+  end
+
+(* ---- transforms (CSS Transforms 1, 2D) ---- *)
+
+(* matrices as a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f *)
+let mat_mul m n =
+  [| m.(0) *. n.(0) +. m.(2) *. n.(1); m.(1) *. n.(0) +. m.(3) *. n.(1);
+     m.(0) *. n.(2) +. m.(2) *. n.(3); m.(1) *. n.(2) +. m.(3) *. n.(3);
+     m.(0) *. n.(4) +. m.(2) *. n.(5) +. m.(4); m.(1) *. n.(4) +. m.(3) *. n.(5) +. m.(5) |]
+let mat_translate x y = [| 1.; 0.; 0.; 1.; x; y |]
+let mat_apply m x y = (m.(0) *. x +. m.(2) *. y +. m.(4), m.(1) *. x +. m.(3) *. y +. m.(5))
+let mat_invert m =
+  let det = m.(0) *. m.(3) -. m.(1) *. m.(2) in
+  if Float.abs det < 1e-12 then None
+  else
+    let a = m.(3) /. det and b = -. m.(1) /. det and c = -. m.(2) /. det and d = m.(0) /. det in
+    Some [| a; b; c; d; -. (a *. m.(4) +. c *. m.(5)); -. (b *. m.(4) +. d *. m.(5)) |]
+
+(* an element's transform functions, in the order CSS Transforms 2 has
+   them: translate, rotate, scale, then transform's *)
+let transforms (st : Style.t) =
+  List.filter_map Fun.id [ st.tf_translate; st.tf_rotate; st.tf_scale ] @ st.tfm
+let only_translations st = List.for_all (function Style.Tf_translate _ -> true | _ -> false) (transforms st)
+
+(* the functions' matrix, for a box bw x bh (a translation's percentage:
+   of the box) *)
+let tf_matrix fs ~bw ~bh =
+  List.fold_left (fun acc f ->
+      mat_mul acc (match f with
+          | Style.Tf_translate (x, y) -> mat_translate (float (px x ~of_:bw)) (float (px y ~of_:bh))
+          | Tf_scale (x, y) -> [| x; 0.; 0.; y; 0.; 0. |]
+          | Tf_rotate r -> [| Float.cos r; Float.sin r; -. Float.sin r; Float.cos r; 0.; 0. |]
+          | Tf_skew (x, y) -> [| 1.; Float.tan y; Float.tan x; 1.; 0.; 0. |]
+          | Tf_matrix (a, b, c, d, e, f) -> [| a; b; c; d; e; f |]))
+    [| 1.; 0.; 0.; 1.; 0.; 0. |] fs
+
+(* a rectangle's corners through m: their bounding box *)
+let map_rect m x y w h =
+  let pts = [ mat_apply m (float x) (float y); mat_apply m (float (x + w)) (float y);
+              mat_apply m (float x) (float (y + h)); mat_apply m (float (x + w)) (float (y + h)) ] in
+  let xs = List.map fst pts and ys = List.map snd pts in
+  let fmin = List.fold_left Float.min Float.infinity and fmax = List.fold_left Float.max Float.neg_infinity in
+  let x0 = int_of_float (Float.floor (fmin xs)) and y0 = int_of_float (Float.floor (fmin ys)) in
+  (x0, y0, int_of_float (Float.ceil (fmax xs)) - x0, int_of_float (Float.ceil (fmax ys)) - y0)
+
+(* an item's box (x, y, w, h): a text's from its font; a group's after
+   its transform *)
+let item_box = function
+  | Fill { x; y; w; h; _ } | Image { x; y; w; h; _ } | Bg { x; y; w; h; _ } | Control { x; y; w; h; _ }
+  | Gradient { x; y; w; h; _ } | Frame { x; y; w; h; _ } -> (x, y, w, h)
+  | Text { x; y; s; font; _ } -> (x, y - font.ascent, Fonts.width font s, font.ascent + font.descent)
+  | Group { m; gx; gy; gw; gh; _ } -> map_rect m gx gy gw gh
+
+let rec zcompare a b = match a, b with
+  | [], [] -> 0
+  | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else zcompare xs []
+  | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else zcompare [] ys
+  | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else zcompare xs ys
+
+(* a transformed element: what it emitted since [m], one Group (its
+   items in their painting order); its boxes for the pointer, its links
+   and words, where the transform puts them (their bounding boxes) *)
+let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
+  let n = Dynarray.length o.items_ in
+  if o.dry = 0 && m.mi < n then begin
+    let mat = tf_matrix (transforms st) ~bw ~bh in
+    let ox = float (bx + px (fst st.torigin) ~of_:bw) and oy = float (by + px (snd st.torigin) ~of_:bh) in
+    let full = mat_mul (mat_mul (mat_translate ox oy) mat) (mat_translate (-. ox) (-. oy)) in
+    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
+    let items = Array.map snd subs in
+    let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
+        let x, y, w, h = item_box it in
+        if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
+        (max_int, max_int, min_int, min_int) items in
+    Dynarray.truncate o.items_ m.mi;
+    Dynarray.truncate o.zkeys_ m.mi;
+    if x1 > x0 && y1 > y0 then begin
+      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip });
+      Dynarray.add_last o.zkeys_ o.zkey
+    end;
+    let remap get set len from =
+      for i = from to len - 1 do set i (get i) done in
+    remap (fun i -> let h = Dynarray.get o.hits_ i in
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh })
+      (Dynarray.set o.hits_) (Dynarray.length o.hits_) m.mh;
+    remap (fun i -> let h = Dynarray.get o.frags_ i in
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh })
+      (Dynarray.set o.frags_) (Dynarray.length o.frags_) m.mf;
+    remap (fun i -> let l = Dynarray.get o.links_ i in
+            let lx, ly, lw, lh = map_rect full l.lx l.ly l.lw l.lh in { l with lx; ly; lw; lh })
+      (Dynarray.set o.links_) (Dynarray.length o.links_) m.ml
   end
 
 (* ---- floats ---- *)
@@ -1414,7 +1519,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let z0 = o.zkey in
   let positioned_box = st.position <> Static in
   let context = (positioned_box && st.z_index <> None) || st.position = Fixed || st.position = Sticky
-                || st.own_opacity < 1. in
+                || st.own_opacity < 1. || transforms st <> [] in
   let level = match st.z_index with
     | Some z when positioned_box -> Some (if z < 0 then (-1, z) else if z = 0 then (1, 0) else (2, z))
     | _ when positioned_box -> Some (1, 0)
@@ -1478,6 +1583,11 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let cx = bx + b 3 + p 3 and cy = y + b 0 + p 0 + valign in
   (match Dom.attr n "id" with Some id -> add_anchor o id y | None -> ());
   let start = mark o in
+  (* (a transformed element: laid out unclipped, its ancestors' clip
+     applied after its transform) *)
+  let transformed = o.dry = 0 && transforms st <> [] && not (only_translations st) in
+  let clip_out = o.clip in
+  if transformed then o.clip <- None;
   let hit_slot = Dynarray.length o.hits_ in
   if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n };
   (* the background first: its height is known after the content *)
@@ -1674,16 +1784,24 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   end;
   record_scroller ();
   (* relative positioning: moved, without moving anything else *)
-  if st.position = Relative then begin
-    let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:cw) in
-    let dx = match ins 3, ins 1 with Some l, _ -> l | None, Some r -> - r | _ -> 0 in
-    let dy = match ins 0, ins 2 with Some t, _ -> t | None, Some bo -> - bo | _ -> 0 in
+  let rdx, rdy =
+    if st.position = Relative then begin
+      let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:cw) in
+      let dx = match ins 3, ins 1 with Some l, _ -> l | None, Some r -> - r | _ -> 0 in
+      let dy = match ins 0, ins 2 with Some t, _ -> t | None, Some bo -> - bo | _ -> 0 in
+      translate o start dx dy; (dx, dy)
+    end else (0, 0) in
+  (* its transform: translations only: moved as drawn (a percentage: of
+     its own box); else its items one group, drawn through the transform *)
+  if transformed then begin
+    o.clip <- clip_out;
+    group o start st ~bx:(bx + rdx) ~by:(y + rdy) ~bw ~bh:h ~clip:clip_out
+  end else if transforms st <> [] then begin
+    let dx, dy = List.fold_left (fun (dx, dy) f -> match f with
+        | Style.Tf_translate (tx, ty) -> (dx + px tx ~of_:bw, dy + px ty ~of_:h)
+        | _ -> (dx, dy)) (0, 0) (transforms st) in
     translate o start dx dy
   end;
-  (* transform's translation: moved as drawn, a percentage of its own box *)
-  (match st.shift with
-   | Some (tx, ty) -> translate o start (px tx ~of_:bw) (px ty ~of_:h)
-   | None -> ());
   let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
   o.op <- op0;
   o.zkey <- z0;
@@ -3206,7 +3324,10 @@ let dump p =
           (match Dom.attr node "src" with Some u -> u | None -> if Dom.attr node "srcdoc" <> None then "srcdoc" else "about:blank")
       | Bg { x; y; w; h; layer; tint; op; _ } ->
         Printf.bprintf b "%s %d,%d %dx%d %s%s\n" (if tint = None then "bg" else "mask") x y w h
-          (Option.value layer.image ~default:"") (op_note op)) p.items;
+          (Option.value layer.image ~default:"") (op_note op)
+      | Group { m; items; gx; gy; gw; gh; _ } ->
+        Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items\n" gx gy gw gh
+          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items)) p.items;
   Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
@@ -3258,7 +3379,8 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   (* positioned boxes may reach below the flow *)
   let bottom = Dynarray.fold_left (fun m it -> match it with
       | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
-      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m) total o.items_ in
+      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m
+      | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)) total o.items_ in
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the
      flow's, (0, 0) *)

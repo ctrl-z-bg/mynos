@@ -23,6 +23,16 @@ type position = Static | Relative | Absolute | Fixed | Sticky
 type align = Left | Right | Center | Justify
 type white_space = Normal | Pre | Nowrap | Pre_wrap | Pre_line
 type transform = No_transform | Upper | Lower | Capitalize
+
+(* CSS Transforms' functions, in 2D (a 3D one: its plane's part, seen
+   without perspective); lengths resolved by layout (a percentage of the
+   box); angles in radians *)
+type tf =
+  | Tf_translate of length * length
+  | Tf_scale of float * float
+  | Tf_rotate of float
+  | Tf_skew of float * float
+  | Tf_matrix of float * float * float * float * float * float
 type line_height = Lh_normal | Lh_px of float | Lh_factor of float
 
 (* a picture painted in a box: background-image's, or mask-image's (its
@@ -132,7 +142,11 @@ type t = {
   mutable border_collapse : bool;
   mutable masked : bool;              (* a mask-image: the background is painted through it (mask) *)
   mutable bg : layer;                 (* background-image and the rest *)
-  mutable shift : (length * length) option;  (* transform's translations (a percentage: of the box) *)
+  mutable tfm : tf list;                     (* transform's functions *)
+  mutable tf_translate : tf option;          (* the translate, rotate and scale properties *)
+  mutable tf_rotate : tf option;
+  mutable tf_scale : tf option;
+  mutable torigin : length * length;         (* transform-origin (in the border box) *)
   mutable border_image : gradient option;    (* border-image's source, when a gradient *)
   mutable fill : paint;                      (* SVG: inherited, black at first *)
   mutable stroke : paint;                    (* SVG: inherited, none at first *)
@@ -190,7 +204,8 @@ let initial () = {
   z_index = None; a_names = []; a_durs = [ 0. ]; a_delays = [ 0. ]; a_iters = [ 1. ]; a_dirs = [ "normal" ]; a_fills = [ "none" ];
   a_timings = [ [ Tok (Ident "ease") ] ]; a_paused = [ false ];
   t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
-  content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); shift = None;
+  content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); tfm = [];
+  tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.));
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)) }
 
@@ -914,6 +929,24 @@ let rec interpolate (a : cv list) (b : cv list) t : cv list option =
     let a = lerp a1 a2 in
     let ch x1 x2 = if a <= 0. then 0. else (lerp (x1 *. a1) (x2 *. a2)) /. a in
     color_cv (ch r1 r2, ch g1 g2, ch b1 b2, a) in
+  (* (CSS Transforms: none against a list of functions: their identities) *)
+  let identity = function
+    | Func (f, args) ->
+      let f' = String.lowercase_ascii f in
+      let one_ = String.starts_with ~prefix:"scale" f' in
+      if f' = "matrix" then Func (f, [ Tok (Number (1., false)); Tok Comma; Tok (Number (0., false)); Tok Comma; Tok (Number (0., false));
+                                       Tok Comma; Tok (Number (1., false)); Tok Comma; Tok (Number (0., false)); Tok Comma; Tok (Number (0., false)) ])
+      else Func (f, List.map (function
+          | Tok (Number _ | Percentage _) when one_ -> Tok (Number (1., false))
+          | Tok (Number _) -> Tok (Number (0., false))
+          | Tok (Dimension (_, u)) -> Tok (Dimension (0., u))
+          | Tok (Percentage _) -> Tok (Percentage 0.)
+          | c -> c) args)
+    | c -> c in
+  let is_none l = match solid l with [ Tok (Ident i) ] -> String.lowercase_ascii i = "none" | _ -> false in
+  let funcs l = let l = solid l in l <> [] && List.for_all (function Func _ -> true | _ -> false) l in
+  let a = if is_none a && funcs b then List.map identity b else a
+  and b = if is_none b && funcs a then List.map identity a else b in
   match as_color a, as_color b with
   | Some ca, Some cb -> Some [ mix ca cb ]
   | _ ->
@@ -938,6 +971,110 @@ let rec interpolate (a : cv list) (b : cv list) t : cv list option =
           let r = ref r in
           List.map (fun c -> if c = Tok Whitespace then c else match !r with z :: rest -> r := rest; z | [] -> c) a)
         (go (sa, sb))
+
+(* a property's initial value (CSS), as declared, for an animation's
+   missing keyframe: the properties animations move most; None for the
+   others (their last keyframe holds) *)
+let initial_value = function
+  | "transform" | "-webkit-transform" | "translate" | "rotate" | "scale" | "filter" | "box-shadow" | "clip-path" ->
+    Some [ Tok (Ident "none") ]
+  | "opacity" | "fill-opacity" | "stroke-opacity" -> Some [ Tok (Number (1., false)) ]
+  | "background-color" -> Some [ Tok (Ident "transparent") ]
+  | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right"
+  | "padding-bottom" | "padding-left" | "stroke-dashoffset" | "letter-spacing" | "word-spacing" ->
+    Some [ Tok (Number (0., false)) ]
+  | _ -> None
+
+(* CSS Transforms' values: an angle (radians; a bare 0 too), a number (a
+   percentage: its hundredth) *)
+let tf_angle = function
+  | Tok (Dimension (a, u)) ->
+    (match String.lowercase_ascii u with
+     | "deg" -> Some (a *. Float.pi /. 180.) | "rad" -> Some a | "grad" -> Some (a *. Float.pi /. 200.)
+     | "turn" -> Some (a *. 2. *. Float.pi) | _ -> None)
+  | Tok (Number (0., _)) -> Some 0.
+  | _ -> None
+let tf_number = function
+  | Tok (Number (n, _)) -> Some n
+  | Tok (Percentage p) -> Some (p /. 100.)
+  | _ -> None
+
+(* transform's list: each function to its 2D form; None if one is invalid *)
+let transform_list ctx (v : cv list) =
+  let solid l = List.filter (fun c -> c <> Tok Whitespace) l in
+  let args a = List.map solid (split_commas a) in
+  let len a = length ctx a in
+  let one = function
+    | Func (f, a) ->
+      let a = args a in
+      let nums = List.map (function [ c ] -> tf_number c | _ -> None) a in
+      let angs = List.map (function [ c ] -> tf_angle c | _ -> None) a in
+      let all l = if List.for_all Option.is_some l then Some (List.map Option.get l) else None in
+      (match String.lowercase_ascii f, a with
+       | ("translate" | "translate3d"), x :: rest ->
+         (match len x, (match rest with y :: _ -> len y | [] -> Some (Len (0., 0.))) with
+          | Some x, Some y -> Some (Tf_translate (x, y)) | _ -> None)
+       | "translatex", [ x ] -> Option.map (fun x -> Tf_translate (x, Len (0., 0.))) (len x)
+       | "translatey", [ y ] -> Option.map (fun y -> Tf_translate (Len (0., 0.), y)) (len y)
+       | "translatez", [ _ ] -> Some (Tf_translate (Len (0., 0.), Len (0., 0.)))
+       | "scale", _ -> (match all nums with Some [ x ] -> Some (Tf_scale (x, x)) | Some [ x; y ] -> Some (Tf_scale (x, y)) | _ -> None)
+       | "scale3d", _ -> (match all nums with Some [ x; y; _ ] -> Some (Tf_scale (x, y)) | _ -> None)
+       | "scalex", _ -> (match all nums with Some [ x ] -> Some (Tf_scale (x, 1.)) | _ -> None)
+       | "scaley", _ -> (match all nums with Some [ y ] -> Some (Tf_scale (1., y)) | _ -> None)
+       | "scalez", _ -> (match all nums with Some [ _ ] -> Some (Tf_scale (1., 1.)) | _ -> None)
+       | ("rotate" | "rotatez"), _ -> (match all angs with Some [ r ] -> Some (Tf_rotate r) | _ -> None)
+       (* (about x or y: the plane's shadow, without perspective) *)
+       | "rotatex", _ -> (match all angs with Some [ r ] -> Some (Tf_scale (1., Float.cos r)) | _ -> None)
+       | "rotatey", _ -> (match all angs with Some [ r ] -> Some (Tf_scale (Float.cos r, 1.)) | _ -> None)
+       | "rotate3d", [ [ x ]; [ y ]; [ z ]; [ r ] ] ->
+         (match tf_number x, tf_number y, tf_number z, tf_angle r with
+          | Some 0., Some 0., Some z, Some r when z <> 0. -> Some (Tf_rotate (if z < 0. then -. r else r))
+          | Some x, Some 0., Some 0., Some r when x <> 0. -> Some (Tf_scale (1., Float.cos r))
+          | Some 0., Some y, Some 0., Some r when y <> 0. -> Some (Tf_scale (Float.cos r, 1.))
+          | Some _, Some _, Some _, Some _ -> Some (Tf_scale (1., 1.))
+          | _ -> None)
+       | "skew", _ -> (match all angs with Some [ x ] -> Some (Tf_skew (x, 0.)) | Some [ x; y ] -> Some (Tf_skew (x, y)) | _ -> None)
+       | "skewx", _ -> (match all angs with Some [ x ] -> Some (Tf_skew (x, 0.)) | _ -> None)
+       | "skewy", _ -> (match all angs with Some [ y ] -> Some (Tf_skew (0., y)) | _ -> None)
+       | "matrix", _ ->
+         (match all (List.map (function [ Tok (Number (n, _)) ] -> Some n | _ -> None) a) with
+          | Some [ a; b; c; d; e; f ] -> Some (Tf_matrix (a, b, c, d, e, f)) | _ -> None)
+       | "matrix3d", _ ->
+         (match all (List.map (function [ Tok (Number (n, _)) ] -> Some n | _ -> None) a) with
+          | Some [ a; b; _; _; c; d; _; _; _; _; _; _; e; f; _; _ ] -> Some (Tf_matrix (a, b, c, d, e, f))
+          | _ -> None)
+       | "perspective", [ _ ] -> Some (Tf_scale (1., 1.))
+       | _ -> None)
+    | _ -> None in
+  let fs = solid v in
+  if fs = [] then None
+  else
+    let l = List.map one fs in
+    if List.for_all Option.is_some l then Some (List.map Option.get l) else None
+
+(* transform-origin: x and y (keywords, lengths, percentages; a z ignored) *)
+let transform_origin ctx (v : cv list) =
+  let kw = function
+    | Tok (Ident i) -> (match String.lowercase_ascii i with
+        | "left" -> Some (`X, 0.) | "right" -> Some (`X, 100.) | "top" -> Some (`Y, 0.) | "bottom" -> Some (`Y, 100.)
+        | "center" -> Some (`C, 50.) | _ -> None)
+    | _ -> None in
+  let pct p = Len (0., p) in
+  match parts v with
+  | [] -> None
+  | [ [ c ] ] ->
+    (match kw c with
+     | Some (`Y, p) -> Some (pct 50., pct p)
+     | Some (_, p) -> Some (pct p, pct 50.)
+     | None -> Option.map (fun l -> (l, pct 50.)) (length ctx [ c ]))
+  | a :: b :: _ ->
+    let one p = match p with [ c ] -> (match kw c with Some (k, x) -> Some (k, pct x) | None -> Option.map (fun l -> (`L, l)) (length ctx p)) | _ -> None in
+    (match one a, one b with
+     | Some (ka, la), Some (kb, lb) ->
+       (* (a vertical keyword first, or a horizontal one second: swapped) *)
+       if ka = `Y || kb = `X then Some (lb, la) else Some (la, lb)
+     | _ -> None)
+  | _ -> None
 
 let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   let len f = match length ctx v with Some l -> f l | None -> () in
@@ -1312,31 +1449,45 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ Tok (Percentage a) ] -> set (a /. 100.)
      | _ -> ())
   | "transform" | "-webkit-transform" | "-ms-transform" ->
-    (* the translations, added up; the other functions (scale, rotate...)
-       are not drawn, nor do they move the box *)
-    if ident v = Some "none" then s.shift <- None
-    else begin
-      let zero = Len (0., 0.) in
-      let add (a, b) (c, d) = match a, c, b, d with
-        | Len (p, q), Len (p', q'), Len (r, t), Len (r', t') -> (Len (p +. p', q +. q'), Len (r +. r', t +. t'))
-        | _ -> (a, b) in
-      let len args = match length ctx args with Some (Len _ as l) -> l | _ -> zero in
-      let total = List.fold_left (fun acc c -> match c with
-          | Func (("translatex"), args) -> add acc (len args, zero)
-          | Func ("translatey", args) -> add acc (zero, len args)
-          | Func (("translate" | "translate3d"), args) ->
-            (match split_commas args with
-             | x :: y :: _ -> add acc (len x, len y)
-             | [ x ] -> add acc (len x, zero)
-             | [] -> acc)
-          | _ -> acc) (zero, zero) v in
-      s.shift <- (if total = (zero, zero) then None else Some total)
-    end
+    (* CSS Transforms: the functions, in order (an invalid one: the
+       declaration ignored) *)
+    if ident v = Some "none" then s.tfm <- []
+    else Option.iter (fun l -> s.tfm <- l) (transform_list ctx v)
+  | "transform-origin" | "-webkit-transform-origin" ->
+    Option.iter (fun o -> s.torigin <- o) (transform_origin ctx v)
   | "translate" ->
-    (match List.map (fun p -> Option.value (length ctx p) ~default:(Len (0., 0.))) (parts v) with
-     | [ x ] -> s.shift <- Some (x, Len (0., 0.))
-     | x :: y :: _ -> s.shift <- Some (x, y)
-     | [] -> ())
+    if ident v = Some "none" then s.tf_translate <- None
+    else (match List.map (fun p -> length ctx p) (parts v) with
+        | [ Some x ] -> s.tf_translate <- Some (Tf_translate (x, Len (0., 0.)))
+        | Some x :: Some y :: _ -> s.tf_translate <- Some (Tf_translate (x, y))
+        | _ -> ())
+  | "rotate" ->
+    (* an angle, about z; an axis (x, y, z, or a vector) and an angle *)
+    if ident v = Some "none" then s.tf_rotate <- None
+    else begin
+      let ps = parts v in
+      let ang = List.find_map (fun p -> match p with [ c ] -> tf_angle c | _ -> None) ps in
+      let axis = List.filter_map (fun p -> match p with [ Tok (Ident a) ] -> Some (String.lowercase_ascii a) | _ -> None) ps in
+      let nums = List.filter_map (fun p -> match p with [ Tok (Number (n, _)) ] -> Some n | _ -> None) ps in
+      match ang with
+      | Some a ->
+        s.tf_rotate <- Some (match axis, nums with
+            | [ "x" ], _ -> Tf_scale (1., Float.cos a)
+            | [ "y" ], _ -> Tf_scale (Float.cos a, 1.)
+            | [], [ x; y; z ] ->
+              if x = 0. && y = 0. then Tf_rotate (if z < 0. then -. a else a)
+              else if y = 0. && z = 0. then Tf_scale (1., Float.cos a)
+              else if x = 0. && z = 0. then Tf_scale (Float.cos a, 1.)
+              else Tf_scale (1., 1.)
+            | _ -> Tf_rotate a)
+      | None -> ()
+    end
+  | "scale" ->
+    if ident v = Some "none" then s.tf_scale <- None
+    else (match List.map (fun p -> match p with [ c ] -> tf_number c | _ -> None) (parts v) with
+        | [ Some x ] -> s.tf_scale <- Some (Tf_scale (x, x))
+        | Some x :: Some y :: _ -> s.tf_scale <- Some (Tf_scale (x, y))
+        | _ -> ())
   | "mask-image" | "-webkit-mask-image" ->
     s.masked <- ident v <> Some "none";
     layer_image s.mask v
@@ -1483,7 +1634,7 @@ let applied = [
   "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content"; "place-self"; "justify-items"; "justify-self"; "grid"; "grid-template"; "grid-template-columns"; "grid-template-rows"; "grid-template-areas"; "grid-auto-flow"; "grid-auto-rows"; "grid-auto-columns"; "grid-area"; "grid-row"; "grid-column"; "grid-row-start"; "grid-row-end"; "grid-column-start"; "grid-column-end"; "grid-gap"; "grid-row-gap"; "grid-column-gap";
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
-  "translate"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]
+  "translate"; "rotate"; "scale"; "transform-origin"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]
 let known = applied
 
 (* ---- media queries ---- *)
@@ -2427,7 +2578,12 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     List.iter (fun prop ->
         (* (an !important declaration wins over animations) *)
         if not (List.exists (fun (d : decl) -> d.name = prop && d.important) decls) then begin
-          let own = List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls in
+          (* (CSS Animations: a missing 0% or 100% keyframe is the
+             property's underlying value: the element's own declaration,
+             else its initial value, for the properties animated most) *)
+          let own = match List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls with
+            | Some v -> Some v
+            | None -> initial_value prop in
           let points = List.concat_map (fun (offs, ds) ->
               match List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None ds with
               | Some v ->
