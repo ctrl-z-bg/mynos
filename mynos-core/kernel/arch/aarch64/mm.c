@@ -31,19 +31,25 @@ pte_t arch_table_entry(paddr_t table)
 static paddr_t new_table(void)
 {
   paddr_t p = (paddr_t)pmem_findAFreePhysicalPage() << 12;
+  if (p == 0) return 0;                   /* none free (page 0 is never) */
   pmem_set(p >> 12);
   kbzero(PHYS_TO_VIRT(p), PAGE_SIZE);
   return p;
 }
 
-/* the entry of [va] in the space [top], the tables on the way made */
+/* the entry of [va] in the space [top], the tables on the way made;
+   NULL if a table could not be (no free frame) */
 pte_t * arch_pte_make_in(paddr_t top, vaddr_t va)
 {
   pte_t * t = PHYS_TO_VIRT(top & ~0xFFFUL);
   int shift;
   for (shift = 39; shift > 12; shift -= 9) {
     pte_t * e = &t[(va >> shift) & 511];
-    if (!(*e & PTE_VALID)) *e = arch_table_entry(new_table());
+    if (!(*e & PTE_VALID)) {
+      paddr_t n = new_table();
+      if (n == 0) return NULL;            /* out of memory */
+      *e = arch_table_entry(n);
+    }
     t = PHYS_TO_VIRT(PTE_FRAME(*e));
   }
   return &t[(va >> 12) & 511];
@@ -94,6 +100,7 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 void * arch_cow_window(paddr_t * phys)
 {
   *phys = (paddr_t)pmem_findAFreePhysicalPage() << 12;
+  if (*phys == 0) return NULL;            /* none free (page 0 is never) */
   pmem_set(*phys >> 12);
   return PHYS_TO_VIRT(*phys);
 }

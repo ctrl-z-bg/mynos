@@ -103,8 +103,9 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
     desc->bytecode = !kmemcmp((char *)base, "ocamlrun", 9);
   }
   if (spawnProcess(desc, elf, len, argv, envp) == NULL) {
-    /* a bad image fails before allocating; out of memory, after, and
-       leaks the pages it took (only an ended process's are freed) */
+    /* a bad image fails before allocating; out of memory, after: the
+       64-bit kernels give back what they took (program-memory.md, step
+       4), the i386 checks the free frames first */
     kfree(desc);
     return MYNOS_ERR_INVALID;
   }

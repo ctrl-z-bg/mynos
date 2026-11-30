@@ -282,6 +282,16 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     return(NULL);
 
   npages_for_process = ((lastaddr - baseaddr)>>12)+1;
+  /* out of memory: refused before anything is taken (this loader does not
+     give back what it took when an allocation fails halfway). What it
+     takes: the image, its page table, the page directory and its mirror,
+     the stacks' tables, the stack's top, the kernel stack, the process
+     information, and a margin for the kernel's own allocations
+     (doc/decisions/program-memory.md, step 4) */
+  if (__number_of_free_physical_pages <
+      npages_for_process + nInfoAndStacksPTs + 3 + 1 +
+      KERNEL_STACK_NPAGES + PROCESS_INFO_NPAGES + 16)
+    return(NULL);
   numProcesses++;
   numThreads++;
 

@@ -1702,3 +1702,39 @@ and the same address twice.
 **Lesson.** A check that passes on one architecture and fails on the
 others may be the wrong check on all of them: here i386's pass was the
 bug in the test.
+
+## 2026-11-30 — Out of memory: the process ends, not the system (mynos-dbrv.4)
+
+**Symptom.** None seen yet, read in the code before step 2 and 3 let
+programs ask for much more (doc/decisions/program-memory.md): a page
+fault with no free frame was `KPANIC("full memory!")`; and on the 64-bit
+kernels the frame allocators returned 0 when there was none
+(`pmem_findAFreePhysicalPage`'s "none") and nobody looked: spawn
+(`new_frame()`, `new_space()`, the tables of `arch_pte_make_in`), fork
+(`arch_space_fork`) and the fault paths (`arch_cow_window`) would have
+mapped physical page 0 into a process. createProcess's comment said
+that spawn "leaks the pages it took" when memory ran out halfway.
+
+**Fix.** A fault with no frame for a user address ends the faulting
+process (`__mem_outOfMemory`: SIGKILL, "out of memory"), the system goes
+on; `arch_cow_window` returns NULL when there is no frame, its callers
+end the process the same way. 64-bit spawn checks every allocation and,
+on failure, frees the space it built (`freeSpace`), its kernel pages and
+its linear map, and fails; `new_space` and `arch_pte_make_in` return 0
+and NULL. 64-bit fork stops, frees the child's tables and references
+(the parent's pages, left copy-on-write with one reference, become
+writable again at their next write), and returns -ENOMEM. The i386's
+spawn checks the free frames before it takes any (its loader, rewritten
+in step 2, cannot give back); its fork already failed cleanly.
+
+**Checked.** A one-off program (not in the suites: it would take the
+whole machine's memory under the other tests): a child touches 1 MB
+after 1 MB until it dies, twice, then `echo` in sh. x86-64 (256 MB) and
+AArch64 (192 MB): "process 23 killed: out of memory", the child killed
+by signal 9, twice at the same address (the first child's frames came
+back), sh answers. The i386 (64 MB): the same, and sh, which faulted
+at that moment, was killed too; init started it again.
+
+**Lesson.** Whoever asks for the last page is not always the one that
+took the others: Linux chooses the largest process; here that is
+mynos-dbrv.5.

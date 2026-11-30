@@ -2913,3 +2913,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   passed; x86_64 and aarch64 failed only abi's new check, which was
   wrong (abi has the io privilege), rewritten, lane a again ok on all
   three. The manual's appendices A, B, E and driver(2) follow.
+- **2026-11-30** — Out of memory ends the process, not the system
+  (mynos-dbrv.4): a page fault with no free frame kills the faulting
+  process (SIGKILL) instead of a kernel panic; 64-bit spawn and fork give
+  back what they took and fail, where they would have mapped physical
+  page 0; the i386's spawn checks the free frames first. Checked by hand
+  on the three (a child eating memory, killed twice, sh answering); the
+  victim's choice is mynos-dbrv.5. Suites: all passed on the three.

@@ -109,8 +109,14 @@ static int isRamdiskFrame(paddr_t f)
 static paddr_t new_space(void)
 {
   paddr_t top = new_frame(), pdpt = new_frame();
-  pte_t * t = PHYS_TO_VIRT(top), * k = PHYS_TO_VIRT(kernel_pml4);
+  pte_t * t, * k = PHYS_TO_VIRT(kernel_pml4);
   int i;
+  if (top == 0 || pdpt == 0) {            /* out of memory */
+    if (top) pmem_unset(top >> 12);
+    if (pdpt) pmem_unset(pdpt >> 12);
+    return 0;
+  }
+  t = PHYS_TO_VIRT(top);
   for (i = 256; i < 512; i++) t[i] = k[i];
   t[0] = pdpt | PF_PRESENT | PF_READWRITE | PF_USER;
   ((pte_t *)PHYS_TO_VIRT(pdpt))[0] = kernel_pd | PF_PRESENT | PF_READWRITE | PF_USER;
@@ -179,6 +185,9 @@ void arch_thread_frame(tss_t * t, uint64_t entry, uint64_t stack, uint64_t rax,
 
 /* ---- a process from an ELF64 image ---- */
 
+static void freeSpace(paddr_t top);
+static void unsetFrame(paddr_t f);
+
 process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 				    uint32_t * image, uint32_t len,
 				    char ** argv, char ** envp)
@@ -193,6 +202,9 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   void * kstack;
 
   desc->lmemmap = NULL;
+  desc->processData = NULL;
+  desc->ptsMirror = NULL;
+  desc->tss = NULL;
   listInit(desc->channelList);
   listInit(desc->portList);
 
@@ -219,6 +231,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   numProcesses++;
   numThreads++;
   top = new_space();
+  if (top == 0) goto nomem;
 
   /* the linear space map: the program, the RAM disk, the stack's top */
   ustackBottom = ustackTop - PAGE_SIZE * USER_STACK_NPAGES;
@@ -227,8 +240,12 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 			USERMAXPAGE - (ustackBottom >> 12) + 1);
 
   /* the program: every page of its segments, the file's bytes copied */
-  for (va = base & ~0xFFFUL; va < last; va += PAGE_SIZE)
-    *arch_pte_make_in(top, va) = new_frame() | PF_PRESENT | PF_READWRITE | PF_USER;
+  for (va = base & ~0xFFFUL; va < last; va += PAGE_SIZE) {
+    paddr_t f = new_frame();
+    pte_t * e = f ? arch_pte_make_in(top, va) : NULL;
+    if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
+    *e = f | PF_PRESENT | PF_READWRITE | PF_USER;
+  }
   for (i = 0; i < eh.phnum; i++) {
     uint64_t off;
     if (ph[i].type != PT_LOAD) continue;
@@ -244,11 +261,16 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   /* the user stack: allocated on use, but its top page, which holds the
      initial stack */
-  for (va = ustackBottom; va < ustackTop - PAGE_SIZE; va += PAGE_SIZE)
-    *arch_pte_make_in(top, va) = PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
+  for (va = ustackBottom; va < ustackTop - PAGE_SIZE; va += PAGE_SIZE) {
+    pte_t * e = arch_pte_make_in(top, va);
+    if (e == NULL) goto nomem;
+    *e = PF_USER | PF_READWRITE | PF_LOGICAL_PRESENT;
+  }
   {
     paddr_t f = new_frame();
-    *arch_pte_make_in(top, ustackTop - PAGE_SIZE) = f | PF_PRESENT | PF_READWRITE | PF_USER;
+    pte_t * e = f ? arch_pte_make_in(top, ustackTop - PAGE_SIZE) : NULL;
+    if (e == NULL) { if (f) unsetFrame(f); goto nomem; }
+    *e = f | PF_PRESENT | PF_READWRITE | PF_USER;
     struct auxinfo aux = { 0, eh.phnum, eh.entry };
     /* the headers in memory: inside the loaded segment that holds them */
     for (i = 0; i < eh.phnum; i++)
@@ -261,11 +283,14 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* the process information and the first thread's kernel stack: the
      kernel's gigabyte */
   desc->processData = __OS_askPages(PROCESS_INFO_NPAGES, 1, 0);
+  if (desc->processData == NULL) goto nomem;
   kbzero(desc->processData, PROCESS_INFO_NPAGES * PAGE_SIZE);
   kstack = __OS_askPages(KERNEL_STACK_NPAGES, 1, 0);
   desc->ptsMirror = kstack;
+  if (kstack == NULL) goto nomem;
 
   tss = desc->tss = kmalloc(sizeof(tss_t));
+  if (tss == NULL) goto nomem;
   kbzero(tss, sizeof(tss_t));
   tss->cr3 = top;
   tss->rsp0 = (vaddr_t)kstack + KERNEL_STACK_NPAGES * PAGE_SIZE;
@@ -287,6 +312,20 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
 
   readyQueueInsert(tss);
   return desc;
+
+ nomem:
+  /* out of memory (doc/decisions/program-memory.md, step 4): what was
+     built goes back, and spawn fails; never a mapping of page 0 */
+  if (top) freeSpace(top);
+  if (desc->ptsMirror) __OS_releasePages(desc->ptsMirror, KERNEL_STACK_NPAGES, 1, 0);
+  if (desc->processData) __OS_releasePages(desc->processData, PROCESS_INFO_NPAGES, 1, 0);
+  desc->ptsMirror = NULL;
+  desc->processData = NULL;
+  desc->tss = NULL;
+  __lmt_freeList(&(desc->lmemmap));
+  numProcesses--;
+  numThreads--;
+  return NULL;
 }
 
 /* ---- freeing ---- */
@@ -416,18 +455,22 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
 {
   paddr_t top = new_space();
   pte_t * src = PHYS_TO_VIRT(PTE_FRAME(((pte_t *)PHYS_TO_VIRT(arch_cr3()))[0]));
-  pte_t * dst = PHYS_TO_VIRT(PTE_FRAME(((pte_t *)PHYS_TO_VIRT(top))[0]));
-  int i, j, k;
+  pte_t * dst;
+  int i, j, k, nomem = 0;
+  if (top == 0) return -12;               /* -ENOMEM */
+  dst = PHYS_TO_VIRT(PTE_FRAME(((pte_t *)PHYS_TO_VIRT(top))[0]));
   for (i = 1; i < 512; i++) {
     pte_t * spd, * dpd;
     if (!(src[i] & PF_PRESENT)) continue;
-    dst[i] = new_frame() | PTE_FLAGS(src[i]);
+    if ((dst[i] = new_frame()) == 0) { nomem = 1; break; }
+    dst[i] |= PTE_FLAGS(src[i]);
     spd = PHYS_TO_VIRT(PTE_FRAME(src[i]));
     dpd = PHYS_TO_VIRT(PTE_FRAME(dst[i]));
     for (j = 0; j < 512; j++) {
       pte_t * spt, * dpt;
       if (!(spd[j] & PF_PRESENT)) continue;
-      dpd[j] = new_frame() | PTE_FLAGS(spd[j]);
+      if ((dpd[j] = new_frame()) == 0) { nomem = 1; break; }
+      dpd[j] |= PTE_FLAGS(spd[j]);
       spt = PHYS_TO_VIRT(PTE_FRAME(spd[j]));
       dpt = PHYS_TO_VIRT(PTE_FRAME(dpd[j]));
       for (k = 0; k < 512; k++) {
@@ -435,6 +478,7 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
 	if (!(e & PF_PRESENT)) { dpt[k] = e; continue; }
 	if (!(e & PF_USER)) {                 /* the kernel's: a copy */
 	  paddr_t f = new_frame();
+	  if (f == 0) { nomem = 1; break; }
 	  kmemcpy(PHYS_TO_VIRT(f), PHYS_TO_VIRT(PTE_FRAME(e)), PAGE_SIZE);
 	  dpt[k] = f | PTE_FLAGS(e);
 	  continue;
@@ -446,12 +490,21 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
 	dpt[k] = e;
 	if (!isRamdiskFrame(PTE_FRAME(e))) pmem_set(PTE_FRAME(e) >> 12);
       }
+      if (nomem) break;
     }
+    if (nomem) break;
   }
   /* the parent's entries changed: its TLB forgets them */
   __asm__ volatile ("movq %%cr3, %%rax; movq %%rax, %%cr3" : : : "rax", "memory");
   /* and so do the other processors running its threads (smp.c) */
   if (ncpus > 1) smp_tlb_shootdown(USER_AREA_START);
+  if (nomem) {
+    /* out of memory (program-memory.md, step 4): the child's tables and
+       its references go back; the parent's pages, now copy-on-write with
+       one reference, become writable again at their next write */
+    freeSpace(top);
+    return -12;                           /* -ENOMEM */
+  }
   *pd = top;
   *mirror = 0;
   return 0;

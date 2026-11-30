@@ -458,6 +458,7 @@ paddr_t __mem_copyPageToCOWSpace(vaddr_t addr) {
     paddr_t frame;
     /* a new frame, in the architecture's window */
     void * dest = arch_cow_window(&frame);
+    if (dest == NULL) __mem_outOfMemory(addr);
     kmemcpy(dest, (void *)(addr & ~(vaddr_t)(PAGE_SIZE - 1)), PAGE_SIZE);
     return frame;
 }
@@ -505,6 +506,7 @@ static void __allocateOnUse(pte_t * pte, vaddr_t addr) {
      processor may write into it at once, and a zeroing after would erase
      that (doc/decisions/smp.md) */
   fresh = arch_cow_window(&new_phy_page);
+  if (fresh == NULL) __mem_outOfMemory(addr);
   kbzero(fresh, PAGE_SIZE);
   pte_set(pte, new_phy_page | flags | PF_PRESENT);
   /* the entry was not present: no other processor holds it */
@@ -603,6 +605,16 @@ void __mem_userSegfault(vaddr_t addr) {
   }
   print_char('\n');
   killProcess(SIGNAL_STATUS(SIGSEGV));
+  sched();         /* switches to another process, never returns */
+}
+
+void __mem_outOfMemory(vaddr_t addr) {
+  printk("process ");
+  print_ulong(CURRPID);
+  printk(" killed: out of memory (a page at ");
+  print_ulong_hex(addr);
+  printk(")\n");
+  killProcess(SIGNAL_STATUS(SIGKILL));
   sched();         /* switches to another process, never returns */
 }
 
@@ -712,8 +724,12 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
     print_char('\n');
     KPANIC("page fault");
   }
-  if (__number_of_free_physical_pages == 0)
+  /* no frame left: the process whose page it is ends, not the system
+     (doc/decisions/program-memory.md, step 4) */
+  if (__number_of_free_physical_pages == 0) {
+    if (addr >= USER_AREA_START && addr < USER_AREA_END) __mem_outOfMemory(addr);
     KPANIC("full memory!");
+  }
 
   if ((*pte) & PF_LOGICAL_PRESENT) { /* ALLOCATE ON USE */
     __allocateOnUse(pte, addr);
