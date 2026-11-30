@@ -1107,7 +1107,15 @@ let source = {js|
   };
   // the parser's scripts, as Ariadne runs them: started, the current one
   // the parse ended (Ariadne): interactive, while defer scripts run
-  g.__parseEnded = function () { if (g.__readyState === "loading") g.__readyState = "interactive"; };
+  g.__parseEnded = function () {
+    // (the parser changed the tree since its last script: the reads kept
+    // and the window's names made again, observers told)
+    clock.n++;
+    if (mutationObservers.length) notifyObservers();
+    ceAfterMutation();
+    g.__refreshNames();
+    if (g.__readyState === "loading") g.__readyState = "interactive";
+  };
   g.__beginScript = function (h) {
     // the parser changed the tree meanwhile; then the microtask checkpoint
     // before a parser's script: observers told of its insertions
