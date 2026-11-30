@@ -1496,6 +1496,35 @@ zw_anim:
     jr nz,.s
     ret
 
+;@@ zt_tiles_load
+;@deps zx_glinit
+; T.load() on the Spectrum: HL = the patterns (8 bytes a tile), DE = the
+; attributes (a byte a tile), C = the first code, B = how many: into the
+; glyph pages and the attributes' page (as zw_tiles does a world's)
+zt_tiles_load:
+    push bc
+    push de
+    ld e,c
+.t: ld d,ZX_GL >> 8
+    push bc
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    pop bc
+    inc e
+    djnz .t
+    pop hl
+    pop bc
+    ld e,c
+    ld d,ZX_AT >> 8
+    ld c,b
+    ld b,0
+    ldir
+    ret
+
 ;@@ zt_fill
 ;@deps zx_cell zx_glyph
 ; HL = 0x1800 + row * 32 + column (the MSX's name table's address), A =
@@ -1512,17 +1541,15 @@ zt_fill:
     add hl,hl
     add hl,hl
     ld d,h
-.l: push bc
-    push de
-    call zx_cell
-    pop de
+.l: push de                 ; row, column
+    push bc
+    call zx_cell            ; HL its bitmap, DE its attribute: zx_glyph's
     pop bc
     push bc
-    push de
     ld a,c
     call zx_glyph
-    pop de
     pop bc
+    pop de
     inc e
     djnz .l
     ret

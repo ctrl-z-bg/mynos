@@ -1303,3 +1303,27 @@ needed choices the LIBRARY leaves open.
 
 **Lesson.** A vocabulary needs the escape hatch of its building blocks:
 a word that does all or nothing forces a game back to writing it all.
+
+## 2026-11-30 — The Spectrum's fill drew the cells but forgot them
+
+**Symptom.** Robotron on the zx128: the arena, cleared with `fill 1, 2,
+30, 21, 32`, showed the title's text again wherever a sprite had passed,
+and coloured squares where the logo had been.
+
+**Diagnosis.** A small game (text on every row, a fill, a sprite moving
+over it) did the same; reading the map in an `asm` block after the fill
+gave the old letters. The bitmap was right, the map and the attributes
+were not.
+
+**Cause.** zx.asm's `zt_fill` called `zx_cell` (HL: the cell's bitmap,
+DE: its attribute's address) and then popped DE back to the row and
+column before `zx_glyph`, which takes DE as the attribute's address: the
+attribute and the map's entry went to row * 256 + column, in the ROM.
+The sprites' erase draws the cells again from the map: the old ones.
+
+**Fix.** DE kept from `zx_cell` to `zx_glyph`; the row and column saved
+around the call instead.
+
+**Lesson.** On the Spectrum a cell has three copies (bitmap, attribute,
+map): a test of a drawing routine must read the one the others are
+rebuilt from, and a sprite passing over is a quick way to see it.

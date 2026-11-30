@@ -517,6 +517,7 @@ type tileset = {
   ts_map : int list;                    (* each cell of the picture: its tile (dedupe), from 0 *)
   ts_w : int; ts_h : int;               (* the picture's cells across and down *)
   ts_base : int;                        (* the first tile's number (at N; 128 the first) *)
+  ts_reduce : bool;                     (* reduce: two colours a cell on the Spectrum, the others as the ink *)
 }
 let tilesets : (string * tileset) list ref = ref []
 let tile_base = 128                     (* the font keeps 32..127 *)
@@ -582,7 +583,7 @@ let read_rel line path =
    colours a row of 8; bg C the background wherever a cell has it *)
 let load_tiles_png line path opts =
   let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
-  List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at" ]) then err line "tiles = png … %s?" k) opts;
+  List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at"; "reduce" ]) then err line "tiles = png … %s?" k) opts;
   let bg = Option.map (int_of line) (opt "bg") and count = Option.map (int_of line) (opt "count") in
   let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
   let n, pat, col = try Pic.tiles ~name:path ?bg ?count im
@@ -606,7 +607,8 @@ let load_tiles_png line path opts =
     | None -> List.init n (Printf.sprintf "t%d") in
   if List.length names > n then err line "%d names for %d tiles" (List.length names) n;
   let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
-  { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base }
+  { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base;
+    ts_reduce = List.mem_assoc "reduce" opts }
 
 let load_tiles line kind path opts =
   if kind = "png" then load_tiles_png line path opts else begin
@@ -644,7 +646,7 @@ let load_tiles line kind path opts =
       done) frames;
   let n = List.length frames in
   { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
-    ts_base = tile_base }
+    ts_base = tile_base; ts_reduce = List.mem_assoc "reduce" opts }
   end
 
 (* ---------------------------------------------------------------- typing procedures *)
@@ -827,6 +829,48 @@ let spawn_proc a (given : string list) (consts : (string * ex) list) =
                  SReturn (Some (mk (K (-1)) I8)) ] in
     let p = new_helper name I8 params [ i ] body in
     Hashtbl.replace spawn_variants key p; p
+
+(* the colours of the game as the Spectrum's: ink 0-7, 8 BRIGHT (zx.asm's
+   zx_coltab) *)
+let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
+
+(* the MSX's tiles (a pattern and two colours a row of 8) as the
+   Spectrum's (a pattern, one ink and one paper a cell): the paper the
+   cell's most frequent colour, the ink the other; a third colour in a
+   cell is an error (D13) *)
+let zx_tiles (ts : tileset) =
+  let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
+  let n = Array.length pat / 8 in
+  let pats = ref [] and attrs = ref [] in
+  for k = 0 to n - 1 do
+    let px r b = let p = pat.(k * 8 + r) and c = col.(k * 8 + r) in
+      if p land (0x80 lsr b) <> 0 then c lsr 4 else c land 15 in
+    let hist = Hashtbl.create 4 in
+    for r = 0 to 7 do for b = 0 to 7 do
+        let c = max 1 (px r b) in
+        Hashtbl.replace hist c (1 + try Hashtbl.find hist c with Not_found -> 0) done done;
+    let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) hist [] |> List.sort compare |> List.rev in
+    (match List.nth_opt ts.ts_names k, cs with
+     | _, (_ :: _ :: _ :: _) when ts.ts_reduce -> ()
+     | name, (_ :: _ :: _ :: _) ->
+       err 0 "tile %s has %d colours: the Spectrum has an ink and a paper a cell"
+         (Option.value name ~default:(string_of_int k)) (List.length cs)
+     | _ -> ());
+    let paper = (match cs with (_, c) :: _ -> c | [] -> 1) in
+    (* one colour: the pattern empty, the ink white, the ink a sprite takes
+       there (sprites mono) *)
+    let ink = (match cs with _ :: (_, c) :: _ -> c | _ -> if paper = 15 then 1 else 15) in
+    (* reduce: a third colour is drawn as the ink *)
+    for r = 0 to 7 do
+      let v = ref 0 in
+      for b = 0 to 7 do v := (!v lsl 1) lor (if max 1 (px r b) <> paper && ink <> paper then 1 else 0) done;
+      pats := !v :: !pats
+    done;
+    let zi = zx_colour ink and zp = zx_colour paper in
+    let bright = if ink <> paper && ink > 1 then zi land 8 else zp land 8 in
+    attrs := ((if bright <> 0 then 0x40 else 0) lor ((zp land 7) lsl 3) lor (zi land 7)) :: !attrs
+  done;
+  List.rev !pats, List.rev !attrs
 
 let rec elab sc want (e : Syntax.expr) : ex =
   let line = e.at in
@@ -1548,9 +1592,22 @@ and stmt sc (st : Syntax.stmt) : st list =
       SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
   | Expr { e = Call ({ e = Field ({ e = Name t; at }, "load"); _ }, []); _ }
     when List.mem_assoc t !tilesets && not (List.mem_assoc t sc.vars) ->
-    (* the tiles' patterns and colours into the three thirds (MSX) *)
-    if String.starts_with ~prefix:"zx" !build_target then err line "%s.load(): the MSX's, for now (a world loads its own)" t;
+    (* the tiles' patterns and colours into the three thirds (MSX); on the
+       Spectrum into the glyph pages and the attributes' page (zw_tiles's,
+       for a sheet that is not a world's): an ink and a paper a tile *)
     let ts = List.assoc t !tilesets in
+    if String.starts_with ~prefix:"zx" !build_target then begin
+      let pats, attrs = zx_tiles ts in
+      let rom nm l =
+        let n = t ^ "." ^ nm in
+        if not (Hashtbl.mem globals n) then
+          Hashtbl.replace globals n (GRom { sname = n; label = Printf.sprintf "t_%s_%s" t nm; sty = Rom (U8, List.length l);
+                                             owner = ""; init = None; rom = List.map (fun b -> VInt b) l }, line);
+        match Hashtbl.find globals n with GRom s, _ -> s | _ -> assert false in
+      let p = rom "zpat" pats and a = rom "zattr" attrs in
+      [ SExpr (mk (Rt ("zt_tiles_load", [ "hl", mk (KStr p.label) U16; "de", mk (KStr a.label) U16;
+                                          "c", mk (K ts.ts_base) U8; "b", mk (K (List.length attrs)) U8 ])) Void) ]
+    end else
     let e x = { Syntax.e = x; at } in
     List.concat_map (fun (tbl, area) ->
         List.concat_map (fun k ->
@@ -2035,46 +2092,6 @@ let load_world line (w : Syntax.world) =
     w_ex = wsym "zw_entry_x" U8; w_ey = wsym "zw_entry_y" U8 }
 
 (* the world's data for the assembler *)
-(* the colours of the game as the Spectrum's: ink 0-7, 8 BRIGHT (zx.asm's
-   zx_coltab) *)
-let zx_colour c = [| 0; 0; 4; 12; 1; 9; 2; 13; 10; 10; 6; 14; 4; 3; 7; 15 |].(c land 15)
-
-(* the MSX's tiles (a pattern and two colours a row of 8) as the
-   Spectrum's (a pattern, one ink and one paper a cell): the paper the
-   cell's most frequent colour, the ink the other; a third colour in a
-   cell is an error (D13) *)
-let zx_tiles (ts : tileset) =
-  let pat = Array.of_list ts.ts_pat and col = Array.of_list ts.ts_col in
-  let n = Array.length pat / 8 in
-  let pats = ref [] and attrs = ref [] in
-  for k = 0 to n - 1 do
-    let px r b = let p = pat.(k * 8 + r) and c = col.(k * 8 + r) in
-      if p land (0x80 lsr b) <> 0 then c lsr 4 else c land 15 in
-    let hist = Hashtbl.create 4 in
-    for r = 0 to 7 do for b = 0 to 7 do
-        let c = max 1 (px r b) in
-        Hashtbl.replace hist c (1 + try Hashtbl.find hist c with Not_found -> 0) done done;
-    let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) hist [] |> List.sort compare |> List.rev in
-    (match List.nth_opt ts.ts_names k, cs with
-     | name, (_ :: _ :: _ :: _) ->
-       err 0 "tile %s has %d colours: the Spectrum has an ink and a paper a cell"
-         (Option.value name ~default:(string_of_int k)) (List.length cs)
-     | _ -> ());
-    let paper = (match cs with (_, c) :: _ -> c | [] -> 1) in
-    (* one colour: the pattern empty, the ink white, the ink a sprite takes
-       there (sprites mono) *)
-    let ink = (match cs with [ _; (_, c) ] -> c | _ -> if paper = 15 then 1 else 15) in
-    for r = 0 to 7 do
-      let v = ref 0 in
-      for b = 0 to 7 do v := (!v lsl 1) lor (if max 1 (px r b) = ink && ink <> paper then 1 else 0) done;
-      pats := !v :: !pats
-    done;
-    let zi = zx_colour ink and zp = zx_colour paper in
-    let bright = if ink <> paper && ink > 1 then zi land 8 else zp land 8 in
-    attrs := ((if bright <> 0 then 0x40 else 0) lor ((zp land 7) lsl 3) lor (zi land 7)) :: !attrs
-  done;
-  List.rev !pats, List.rev !attrs
-
 let world_rom (w : world_info) =
   let b = Buffer.create 8192 in
   let db l = List.iteri (fun i v -> if i mod 16 = 0 then Buffer.add_string b (if i = 0 then "    db " else "\n    db ") else Buffer.add_char b ',';

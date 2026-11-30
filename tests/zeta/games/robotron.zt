@@ -4,12 +4,14 @@
 # eight directions, SPACE fires ahead and keeps the facing while held.
 # The art, the sounds, the music and the waves are msxrobotron's, in
 # robotron/. The MSX1 build has one colour a sprite and a border that
-# does not glow. Written with Zeta's vocabulary (LIBRARY L10-L23):
+# does not glow; the ZX Spectrum 128K's, sprites in software that colour
+# their cells (sprites clash). Written with Zeta's vocabulary (LIBRARY L10-L23):
 # twinstick, effect, moves chase and wander, bounds, strikes, harms,
 # score and die, fire at, place, freeze.
 # The title, SPACE: wave 1; right and up-fire from frame 500: the hero
 # walks and shoots an electrode, as msxrobotron's ROM does with the same
 # keys (50 points; the robots are elsewhere: the seed is the frame).
+# on: msx
 # frames: 545
 # keys: 400:SPACE
 # input: 500:RIGHT 530:RIGHT+W
@@ -18,18 +20,43 @@
 # scenario: over
 # One man left (a poke), the hero stands still: the grunts get him,
 # GAME OVER over the frozen arena, then the title again.
+# on: msx
 # frames: 900
 # keys: 400:SPACE
 # poke: 450:g_lives:1
 # expect screen: GAME OVER
 # scenario: title again
+# on: msx
 # frames: 1200
 # keys: 400:SPACE
 # poke: 450:g_lives:1
 # expect screen: MSX 2084
 # expect screen: HI 0020000
+# scenario: zx
+# The Spectrum 128K's own frames (its loop often takes two of them: the
+# sprites in software): wave 1, the hero walks right and shoots up, saves
+# a human (the screen is read from the bitmap: sprites over a letter hide
+# it, so the HUD's line is the test).
+# on: zx128
+# frames: 600
+# keys: 300:SPACE
+# input: 500:RIGHT 530:RIGHT+W
+# cost: 40
+# expect screen: SCORE 0001100    WAVE 01  MEN 03
+# scenario: zx over
+# on: zx128
+# frames: 1300
+# keys: 300:SPACE
+# poke: 350:g_lives:1
+# expect screen: SCORE 0001000    WAVE 01  MEN 00
+# scenario: zx title again
+# on: zx128
+# frames: 1800
+# keys: 300:SPACE
+# poke: 350:g_lives:1
+# expect screen: MSX 2084
 
-game "MSX Robotron" for msx2, msx1
+game "MSX Robotron" for msx2, msx1, zx128
 
 # ---------------------------------------------------------------- the assets
 sprite hero_s = png "robotron/sprites/hero.png" size 16          # 0 standing, 1-2 walking
@@ -45,7 +72,7 @@ sprite bonus_s = png "robotron/sprites/bonus.png" size 16        # 1000 .. 5000
 
 tiles border_t = png "robotron/tiles/border.png" bg black        # 8 cells: corners and sides
 tiles electrode_t = png "robotron/tiles/electrode.png" bg black  # 2 x 2 cells
-tiles logo_t = png "robotron/tiles/logo.png" bg black dedupe
+tiles logo_t = png "robotron/tiles/logo.png" bg black dedupe reduce
 
 sfx fx = afb "robotron/sfx.afb"
 song title_m = mml "robotron/music/title.mml"
@@ -53,7 +80,7 @@ song gameover_m = mml "robotron/music/gameover.mml"
 
 controls:
     stick move = cursors, joy 1
-    stick aim = keys "WSAD", joy 2
+    stick aim = keys "WSAD", joy 2 on msx
     button fire = key space, joy 1 a, joy 2 a
 
 # ---------------------------------------------------------------- the arena
@@ -107,12 +134,30 @@ else:
     proc glow_border():
         pass
 
-proc color_electrodes(c: u8):
-    # the electrode cells in colour c on black, in the three banks
-    let v: u8 = (c << 4) | 1
-    vdp.fill(vdp.COLORS + electrode_t.base * 8, v, 32)
-    vdp.fill(vdp.COLORS + 0x800 + electrode_t.base * 8, v, 32)
-    vdp.fill(vdp.COLORS + 0x1000 + electrode_t.base * 8, v, 32)
+when msx:
+    proc color_electrodes(c: u8):
+        # the electrode cells in colour c on black, in the three banks
+        let v: u8 = (c << 4) | 1
+        vdp.fill(vdp.COLORS + electrode_t.base * 8, v, 32)
+        vdp.fill(vdp.COLORS + 0x800 + electrode_t.base * 8, v, 32)
+        vdp.fill(vdp.COLORS + 0x1000 + electrode_t.base * 8, v, 32)
+    proc paint_electrode(cx: u8, cy: u8):
+        pass
+else:
+    # the Spectrum: the colour (as an attribute, ink on black) goes into
+    # the cells of each electrode drawn
+    const ZX_INK: rom u8[] = [0, 0, 4, 0x44, 1, 0x41, 2, 0x45, 0x42, 0x42, 6, 0x46, 4, 3, 7, 0x47]
+    var electrode_attr: u8 = 0x45
+    proc color_electrodes(c: u8):
+        electrode_attr = ZX_INK[c & 15]
+    proc paint_electrode(cx: u8, cy: u8):
+        ula.attr(cx, cy, electrode_attr)
+        ula.attr(cx + 1, cy, electrode_attr)
+        ula.attr(cx, cy + 1, electrode_attr)
+        ula.attr(cx + 1, cy + 1, electrode_attr)
+
+when zx:
+    sprites clash
 
 # ---------------------------------------------------------------- the HUD
 #   SCORE 0000000    WAVE 01    MEN 3
@@ -289,6 +334,7 @@ proc put_electrode(cx: u8, cy: u8, t: u8):
         tile cx + 1, cy, t + 1
         tile cx, cy + 1, t + 2
         tile cx + 1, cy + 1, t + 3
+        paint_electrode(cx, cy)
 
 actor Human max 4 hitbox (5, 1, 6, 12) sprite family_s:
     x: u8
@@ -412,7 +458,11 @@ scene Title music title_m:
         ink white on black
         fill 0, 0, 32, 1, 32
         draw_arena()
-        vdp.blit(logo_t.map, vdp.NAMES + 3 * 32 + (32 - logo_t.width) // 2, logo_t.width, logo_t.height)
+        # the logo: its cells, from its map
+        let lx: u8 = (32 - logo_t.width) // 2
+        for r in 0..logo_t.height:
+            for c in 0..logo_t.width:
+                tile lx + c, 3 + r, logo_t.map[r * logo_t.width + c]
         text 12, 8, "MSX 2084"
         text 4, 10, "SAVE THE LAST HUMAN FAMILY"
         text 3, 13, "MOVE   CURSORS / JOYSTICK 1"

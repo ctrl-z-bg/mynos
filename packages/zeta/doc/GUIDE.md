@@ -147,6 +147,7 @@ machine, so on the ZX a game runs at 5/6 of the MSX's pace.
 # expect screen: GAME OVER      text that must be on the screen at the end
 # expect log: score 420         a line `log "score {}", score` printed
 # scenario: second              another scenario starts here
+# on: zx128                     this scenario for those machines only (msx, zx: a family)
 ```
 
   Key names: the letters and digits, SPACE, ENTER, UP, DOWN, LEFT, RIGHT

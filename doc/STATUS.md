@@ -2763,3 +2763,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   by hand. robotron.zt rewritten with it: 513 lines instead of 746, the
   same scenarios, 40.6 kT a frame. tests/zeta/games/vocab.zt and
   vocab2.zt (msx1, zx48): each word's values as computed by hand.
+- **2026-11-30** — Zeta: Robotron on the ZX Spectrum 128K (robotron.zt
+  for msx2, msx1, zx128): `T.load()` on the Spectrum (the glyph pages,
+  `reduce` for the logo's three colours a cell), the sprites pre-shifted
+  in 4 positions when 8 do not fit (zt builds again, `--report` says
+  so), the electrodes coloured with `ula.attr`, the logo drawn with
+  `tile` on every machine. Its loop often takes two frames there (56 kT
+  mean, the sprites in software): its scenarios have frames of their
+  own, `# on: MACHINES` (run.sh and zt test). Fixed: `fill` on the
+  Spectrum drew the bitmap but put the attribute and the map elsewhere,
+  so a sprite passing over a filled area drew back what was there before.

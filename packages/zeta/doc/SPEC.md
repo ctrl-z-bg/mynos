@@ -535,7 +535,10 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
   (each cell's tile number: with `dedupe` equal cells are one tile, as
   msxdsl's `Tiles.from_png(dedupe=True)`), `vdp.blit(T.map, …)`, and the
   statement `T.load()`: the patterns and colours into the three thirds
-  (the MSX; on the ZX a world loads its own sheet, the others not yet).
+  on the MSX; on the Spectrum into the glyph pages and the attributes'
+  page (2026-11-30), an ink and a paper a cell, `reduce` keeping the two
+  most frequent colours of a cell and drawing the others as the ink (the
+  logo of robotron.zt).
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
@@ -579,6 +582,11 @@ sprites clash                                           # ZX: the sprite's colou
 | What they are | hardware, 4 per line | hardware, mode 2, 8 per line | software |
 | Colours | one per sprite; more colours with layers | one per line | from the cell's attribute (`sprites mono` or `clash`) |
 | Beyond the per-line limit | rotating multiplexer | same | — |
+
+**Built** (2026-11-30): on the Spectrum the sprites are pre-shifted in 8
+positions (384 bytes a frame), or in 4 when 8 do not fit in the memory:
+zt builds again and `--report` says so; an odd x is then drawn a pixel
+to the left (Robotron on the zx128: 30 frames, 11.5 KB in 8 positions).
 
 **Built** (2026-11-29): the MSX2 (sprite mode 2) flushes the display
 list in its order, without the rotation (msxdsl's scenes, `rt_dl_auto`):

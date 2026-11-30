@@ -30,6 +30,10 @@ let runtime_dir = ref ""
 (* the 128K's second screen for a world's room change: off when the code
    would pass 0xC000, where bank 7 is (zt builds again without it) *)
 let shadow_ok = ref true
+(* the Spectrum's sprites pre-shifted in 4 positions, not 8 (SPEC §B2):
+   an odd x is drawn at the even one before it; zt's choice when 8 do
+   not fit in the memory *)
+let half_shifts = ref false
 let shadow_full = "zx128: the code must end below 0xC000"
 
 (* the machine built: msx1, zx48, zx128 *)
@@ -1098,7 +1102,7 @@ let build (g : game) =
   let world = List.mem_assoc "ZW_TAKEN" g.equates and scroll = List.mem_assoc "ZS_ROWS" g.equates in
   let shadow = !target = "zx128" && world && !shadow_ok in
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if g.extra_rom <> "" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
+        ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else []))
     else library (String.uppercase_ascii !target) [] in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
@@ -1235,12 +1239,16 @@ let build (g : game) =
          right 0 to 7 pixels, 16 rows of 3 bytes each: 384 bytes a frame *)
       let b = Array.of_list g.sprite_bytes in
       pr "spr_zx:\n";
+      let shifts = if !half_shifts then [ 0; 2; 4; 6 ] else [ 0; 1; 2; 3; 4; 5; 6; 7 ] in
+      let per = List.length shifts * 48 in
+      (* shift sh's data: its own, or (4 positions) the even one's *)
+      let slot sh = if !half_shifts then sh / 2 else sh in
+      let data_sh sh = if !half_shifts then sh land 6 else sh in
       for f = 0 to Array.length b / 32 - 1 do
-        for sh = 0 to 7 do
+        List.iter (fun sh ->
           rows (List.concat (List.init 16 (fun r ->
               let v = ((b.(f * 32 + r) lsl 16) lor (b.(f * 32 + 16 + r) lsl 8)) lsr sh in
-              [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255 ])))
-        done
+              [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255 ])))) shifts
       done;
       (* each frame's box: its first row, rows - 1, first pixel column,
          width - 1 (an empty frame: 0, 255, 0, 0), so that the drawing, the
@@ -1267,11 +1275,12 @@ let build (g : game) =
         let m = List.fold_left (fun m r -> m lor row r) 0 used in
         let cols = List.filter (fun c -> m land (0x8000 lsr c) <> 0) (List.init 16 Fun.id) in
         for sh = 0 to 7 do
+          let ds = data_sh sh in
           match used, cols with
           | r0 :: _, p0 :: _ ->
             let p1 = List.fold_left max 0 cols in
-            let c0 = (p0 + sh) / 8 and c1 = (p1 + sh) / 8 in
-            pr "    dw spr_zx + %d\n    db %d,%d\n" (f * 384 + sh * 48 + r0 * 3 + c0) c0 (c1 - c0 + 1)
+            let c0 = (p0 + ds) / 8 and c1 = (p1 + ds) / 8 in
+            pr "    dw spr_zx + %d\n    db %d,%d\n" (f * per + slot ds * 48 + r0 * 3 + c0) c0 (c1 - c0 + 1)
           | _ -> pr "    dw spr_zx\n    db 0,1\n"
         done
       done
@@ -1361,7 +1370,9 @@ let build (g : game) =
     (Printf.bprintf report "%s (%s): code %d bytes from 0x8000 (to 0x%04X), RAM %d bytes from 0x5C00\n"
       g.title !target (romend - 0x8000) (if shadow then 0xC000 else 0xFDFD) (ram_end - 0x5C00);
      if !target = "zx128" && world && not shadow then
-       Printf.bprintf report "  the code passes 0xC000: the rooms change as on the 48K, without the second screen\n")
+       Printf.bprintf report "  the code passes 0xC000: the rooms change as on the 48K, without the second screen\n";
+     if !half_shifts then
+       Printf.bprintf report "  the sprites pre-shifted in 4 positions, not 8 (8 do not fit): an odd x drawn a pixel left\n")
   else
   Printf.bprintf report "%s: ROM %d of %d bytes, RAM %d bytes from 0x%04X\n"
     g.title (romend - 0x4000) g.rom_size (ram_end - 0xC000) 0xC000;
