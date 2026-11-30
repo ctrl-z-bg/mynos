@@ -228,6 +228,9 @@ let custom_input = ref false       (* a controls: block: zt_input_poll is the ga
 
 (* in the interrupt's world no di/ei is put around the VRAM *)
 let in_irq = ref false
+(* a line interrupt (Scroller hardware's split): wait frame waits for the
+   frame counter, not for any interrupt *)
+let line_wait = ref false
 let di () = if not !in_irq then emit "di"
 let ei () = if not !in_irq then emit "ei"
 
@@ -844,8 +847,11 @@ and command = function
   | Screen m ->
     use "rt_screen";
     (* the MSX2: screen 4, screen 2 with sprite mode 2 (SPEC B1) *)
+    (* the default colours (SPEC B1): white on black, a black border *)
+    emit "ld a,15"; emit "ld (FORCLR),a"; emit "ld a,1"; emit "ld (BAKCLR),a"; emit "ld (BDRCLR),a";
     emit "ld a,%d" (if m = "tiles" then (if !target = "msx2" then 4 else 2) else 1);
     emit "call rt_screen";
+    di (); emit "call CHGCLR"; ei ();
     if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ());
     if !has_sprites then begin
       (* 16 x 16 sprites, their patterns *)
@@ -907,15 +913,25 @@ and command = function
     use "zt_dbg_nl"; emit "call zt_dbg_nl"
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
+    if !line_wait then begin
+      (* a line interrupt wakes halt too: wait for the frame counter *)
+      let w = fresh () in
+      emit "ld a,(sys_frame)"; emit "ld b,a"; label w; emit "halt"; emit "ld a,(sys_frame)"; emit "cp b";
+      emit "jr z,%s" w
+    end else
     emit "halt";
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
     (* rotated (multiplexed) on the TMS9918; on the MSX2 in sprite mode 2
        in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
        line, and a rotation would rewrite the colour slots every frame *)
-    let flush = if !target = "msx2" then "rt_dl_auto" else "rt_dl_mux" in
+    let keep = if !target = "msx2" then 0 else !Check.keep_bytes in
+    let flush = if !target = "msx2" then "rt_dl_auto" else if keep > 0 then "rt_dl_rotk" else "rt_dl_mux" in
     use "rt_dl_swap"; use flush;
-    di (); emit "call rt_dl_swap"; emit "call %s" flush; ei ()
+    di (); emit "call rt_dl_swap";
+    (* draw … first: its entries at the SAT's head (msxdsl's keep=n) *)
+    if keep > 0 then emit "ld a,%d" keep;
+    emit "call %s" flush; ei ()
   | Draw (x, y, pat, col) ->
     (* an entry of the display list (msxdsl's): y - 1 (208, the list's end,
        becomes 209), x, pattern, colour; dropped when 32 are there *)
@@ -1087,9 +1103,11 @@ let build (g : game) =
   let columns_end = !next_page lsl 8 in
   (* the code *)
   Hashtbl.reset jumps; jcount := 0;
+  line_wait := g.line_irq <> None && not (zx ());
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   List.iter (fun (p : proc) -> proc_text ~irq:(Hashtbl.mem irq_world p.pname) p) reachable;
   let hook = g.uses_ticks || g.vblank <> None in
+  (match g.line_irq with Some (_, r) -> use r; use "rt_v9938_sync"; use "rt_v9938_vars" | None -> ());
   (* the controls of a controls: block: the routine that reads them *)
   if !custom_input then begin
     let text, joy = Controls.asm ~zx:(zx ()) in
@@ -1208,6 +1226,13 @@ let build (g : game) =
   if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
   if g.uses_dl then pr "    call rt_dl_reset\n";
   if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
+  (* the line interrupt (msxdsl's @proc(line=N), SPEC §8): on H.KEYI;
+     R#19 = N - 2 (FH rises a line after R#19, the BIOS and the hook take
+     ~1.4 lines: the routine starts early in line N), IE1 *)
+  (match g.line_irq with
+   | Some (l, _) when not (zx ()) ->
+     pr "    ld a,%d\n    ld (rv_line),a\n    ld a,0x10\n    ld (rv_ie1),a\n    ld a,0xC3\n    ld (H_KEYI),a\n    ld hl,rt_keyi\n    ld (H_KEYI+1),hl\n    call rt_v9938_sync\n" ((l - 2) land 0xFF)
+   | _ -> ());
   if hook && not (zx ()) then pr "    ld a,0xC3\n    ld (H_TIMI),a\n    ld hl,rt_isr\n    ld (H_TIMI+1),hl\n";
   pr "    ei\n    call p_main\nrt_exit:\n    halt\n    jr rt_exit\n\n";
   if zx () then begin
@@ -1222,6 +1247,12 @@ let build (g : game) =
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
     pr "    pop af\n    ret\n\n"
   end;
+  (match g.line_irq with
+   | Some (_, r) ->
+     (* S#1 read (it clears FH), R#15 back to 0 before the BIOS reads S#0;
+        the routine when FH was set *)
+     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n    jp %s\n\n" r
+   | None -> ());
   Buffer.add_string out code;
   pr "; ---- strings\n";
   List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;

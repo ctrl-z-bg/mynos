@@ -121,9 +121,13 @@ let () =
    | exception Failure _ ->
      (* screen 2 with the font loaded: the name table's bytes are the
         characters (the pattern of code c is the font's c) *)
+     (* the table shown: NAMBAS (0xF922), which a Scroller cells moves
+        between 0x1800 and 0x1C00 *)
+     let nb = Msx.peek m Emu_proto.Cpu 0xF922 lor (Msx.peek m Emu_proto.Cpu 0xF923 lsl 8) in
+     let base = if nb = 0x1C00 then 0x1C00 else 0x1800 in
      for row = 0 to 23 do
        let l = String.init 32 (fun col ->
-           let c = Msx.peek m Emu_proto.Vram (0x1800 + row * 32 + col) in
+           let c = Msx.peek m Emu_proto.Vram (base + row * 32 + col) in
            if c >= 32 && c < 127 then Char.chr c else ' ') in
        if String.trim l <> "" then print_endline ("screen: " ^ String.trim l)
      done);

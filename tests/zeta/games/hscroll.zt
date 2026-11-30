@@ -1,0 +1,40 @@
+# hscroll.zt: Scroller cells on axis x (LIBRARY L5, msxdsl's HScroller),
+# MSX1 (the MSX2 has its sprite tables where the second name table goes):
+# a map of 64 columns seen through 32, right a column each
+# time the name table behind is complete (3 rows a frame: 8 frames a
+# step); the HUD row on top copied across at each swap; the flags of the
+# view the next frame shows (a wall at column 40, rows 10..22, the floor
+# at row 22, a gem at column 50 of row 5).
+# frames: 900
+# expect screen: HSCROLL
+# expect log: start 32 left 0 floor 1 gem 0
+# expect log: end 0 steps 32 left 32 progress 32
+# expect log: wall 1 1 gem 130 span 1
+
+game "HScroll" for msx1
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "hscroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, axis x, top 1)
+
+var steps: u16 = 0
+
+main:
+    screen tiles
+    text 0, 0, "HSCROLL"
+    view.start
+    log "start {} left {} floor {} gem {}", view.remaining(), view.left, view.flags_at(4, 8 + 22 * 8), view.flags_at(31 * 8, 8 + 5 * 8)
+    loop:
+        wait frame
+        if view.step(1) == 2:
+            steps += 1
+        if steps < 1000 and view.at_end():
+            log "end {} steps {} left {} progress {}", view.remaining(), steps, view.left, view.progress()
+            # the wall now at screen column 8, the gem at 18
+            log "wall {} {} gem {} span {}", view.flags_at(8 * 8 + 3, 8 + 15 * 8), view.span_v(64, 8, 8 + 22 * 8), view.tile_at(18 * 8, 8 + 5 * 8), view.span_h(0, 255, 8 + 12 * 8)
+            steps = 1000

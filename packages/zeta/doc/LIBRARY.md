@@ -398,8 +398,22 @@ frames on every machine), and at the swap the view is redrawn on the
 screen shown, only its cells that changed (the world's zw_rows), the HUD
 untouched; that frame lasts two (tests/zeta/games/scroll.zt: 15.1 kT a
 frame on average, the swap over 70 kT; the MSX1 6.1 kT, at most 13.7).
-Not built yet: `axis x`, `auto`, `follow`, `checkpoints`, `poke`,
-`blit`, `bank`, `screen_y`, the 128K's second screen for the view.
+Built too (2026-11-30, Sky Raid): `map M = csv "f.csv" tiles T` (rows of
+32 tile numbers, the legend optional: `NAME: flags`), `map_at(c, row)`
+(the map's tile), and on the MSX `vaddr(c, y)`, `poke(c, y, t)`,
+`put(T, c, y, n [, from])` (n bytes of a ROM table) and `refresh(y, n)`
+in screen rows of the table shown (L7's API: one source for both
+scrollers), `front`, `state` and `filled` (the step's progress: Sky
+Raid's water ripples halfway through a fill, as msxdsl's). `axis x`
+(MSX1; msxdsl's HScroller without the smooth maps, runtime/hscroll.asm):
+the map as high as the view and 32 or more columns wide (`txt` or
+`csv`), `frames N` or `chunk` (whole rows a frame, 8 frames a step by
+default); `start`, `show(left)`, `step(dx)`, `left`, `world_x`, `shift`,
+`col_tile`, `tile_at`, `flags_at`, `span_v`, `span_h`, `progress()`,
+`remaining()`, `at_end()`, `WIDTH` (tests/zeta/games/hscroll.zt). Not
+built yet: `auto`, `follow`, `checkpoints`, `bank`, axis x on the
+Spectrum and the MSX2, the smooth maps (L6), the 128K's second screen
+for the view.
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 
@@ -421,6 +435,20 @@ error that counts them). 8.3 kT per frame with `frames 4` (m); `sub`
 left tile. On ZX it does not exist: the error proposes `Scroller cells`.
 
 ## L7. `Scroller hardware` (MSX2 only)
+
+**Built** (2026-11-30, Sky Raid's MSX2): msxdsl's HWScroller as the
+runtime's routines (runtime/hwscroll.asm), its timing constants as
+msxdsl measured them; `object view = Scroller hardware(M, rows R, top T,
+bottom B)` (`top + rows + bottom = 24`); `start`, `show(top)`, `hide`,
+`step(dy)`, `sub`, `top`, `remaining()`, `progress()`, `at_end()`,
+`tile_at`, `flags_at`, `map_at`, `vaddr(c, y)`, `poke(c, y, t)`, `put(T,
+c, y, n [, from])`, `text(c, y, s)` (into the ring, VRAM page 1),
+`refresh(y, n)`, `ROWS`, `TOP`, `LAST`. The frame interrupt's half
+(`vblank`) is called before the game's `on vblank`, the split is
+installed on H.KEYI at `SPLIT` (R#19 = SPLIT − 2), and `wait frame`
+waits for the frame counter (a line interrupt wakes `halt` too). Not
+built: `ring A`, `show_rows`, `screen_y`/`world_line`, `auto`, `follow`,
+`bank`.
 
 Vertical scrolling to the pixel with R#23 (screen 4), on a ring of 32
 rows of the map in a name table of its own (`ring`, VRAM page 1) and a
@@ -1559,6 +1587,21 @@ frame (≥ 1) and to 8.8; the `period`s of the waves become comparisons.
 With `tick every 2` the factors multiply. Code written by hand does not
 change: it uses `hz` (§A4). The `mml`s are compiled for the target's
 frequency.
+
+**A phase of its own on a machine** (bd mynos-3rsx.13). Some phases do
+not translate: LANDFALL's Caves is a shaft the camera follows at 4
+pixels a frame while the pilot falls, and `Scroller cells` on the
+Spectrum moves a row every 8 frames (L5, D62), about 1 pixel a frame. A
+`when zx:` around a few lines cannot make that up; the phase is written
+again for that machine, as a scene of its own under `when`: on the
+Spectrum a flip-screen shaft (a `World rooms` of rooms stacked one under
+the other, the room changing when the pilot leaves the bottom edge, L1),
+on the MSX the scroller. The rest of the game (the HUD, the rules, the
+other scenes, the actors) is shared; the `flow` names the scene, and the
+two versions keep its name. The cost of the decision is a second level
+design for that phase, made once: the map is the same shaft cut into
+rooms of 22 rows. Build both and test both: the scenarios of the phase
+carry `# on:` (Part D).
 
 # What the compiler does today (MSX1)
 

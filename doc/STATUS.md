@@ -3045,3 +3045,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (installed native, started, zt building hello and Robotron); zeta's
   native waits for zeta 0.5 (the owner's choice). A new bytecode version
   of these packages needs its native published again.
+- **2026-11-30** — Zeta: Sky Raid (msxdsl's MSX1 and MSX2 versions as one
+  source, tests/zeta/games/skyraid.zt) on the MSX1 (pixel-identical to
+  msxdsl's ROM) and the MSX2 (Scroller hardware: R#23, the ring, the
+  line interrupt's split, LIBRARY L7); csv maps, `draw … first`, the
+  scroller's poke/put/refresh, 16-bit widening of 8-bit operands, the
+  default black border (mynos-3rsx.6, .18).
+- **2026-11-30** — Zeta: Scroller cells on axis x (MSX1, msxdsl's
+  HScroller; tests/zeta/games/hscroll.zt); Scroller hardware's
+  `screen_y`/`world_line`; LIBRARY L27's note on a phase written again
+  for one machine (LANDFALL's Caves on the Spectrum, mynos-3rsx.13).

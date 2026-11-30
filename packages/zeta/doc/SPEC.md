@@ -237,9 +237,10 @@ fn bonus(k: int) -> int: return 100 * (k + 1)
 `bool`), `const W: rom R[] = csv "f.csv"` or `= [(1, 2), …]`: a table per
 field, read in the game as `W[i].f`; `len(W)` at build time. The CSV's
 columns are the fields, no more and no fewer, in any order; a cell is a
-whole number, a fraction (for `fix`), `true`/`false` or a colour's name.
-Not built: enums, `flags`, records in RAM, `csv` inside other build
-expressions.
+whole number, a fraction (for `fix`), `true`/`false` or a colour's name;
+v0.5: an empty cell is 0 and a constant's name, as written or in capitals
+(`weaver` for `WEAVER`), is its value (Sky Raid's waves.csv). Not built:
+enums, `flags`, records in RAM, `csv` inside other build expressions.
 - **Properties of assets and objects** are read at build time: the number
   of frames of a sprite, the names and numbers of the tiles, the spawn
   records of a world, the width, height and cells of a map (`level.w`,
@@ -292,7 +293,10 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
 - **A constant expression in code** (`100 * hz // 60` as an argument) is
   computed in the type its context wants, which wraps; a `const` is
   computed by the build with whole numbers: write such numbers as `const`
-  (v0.4).
+  (v0.4). v0.5: in a 16-bit context an 8-bit operand of `+ - * <<` is
+  widened first, so `vdp.PATTERNS + T.water * 8` (a tile number, u8, in
+  an address) does not wrap at 256: it did, and Sky Raid's water rippled
+  in the wrong place.
 
 ## A7. Actors
 
@@ -333,7 +337,9 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   written in the methods; from outside, `a hits b`.
 - **`draw [SHEET] [frame F] [flip] [color C] [at (dx, dy)] [first]`.**
   Without a sheet it uses the actor's `sprite`; `first` puts it at the
-  head of the list (the multiplexer does not make it flicker).
+  head of the list (the multiplexer does not make it flicker). v0.5:
+  `first` is for the first actor declared (its sprites lead the list:
+  msxdsl's `sprites.flush(multiplex=True, keep=n)`).
 - **The implicit drawing.** An actor draws itself at the end of step 5a
   (§A8), after its behaviour, with the `sprite`, the frame of the
   animation and the `draw [options]` line if it declares one (`draw frame

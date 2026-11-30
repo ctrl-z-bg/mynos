@@ -1130,7 +1130,11 @@ let rec decl ?(at = 0) src =
       if not (at_end st) then err no "%s after the object's )" (match peek st with Some t -> show t | None -> "");
       mk (Object (n, (if kind = "" then cls else cls ^ " " ^ kind), target, opts))
     | TName ("world" | "map" as kw) :: _ ->
-      let h, rest = header src l toks in
+      (* a csv map's legend (its tiles' flags) may be left out, and its ':' *)
+      let h, rest = match split_colon toks with
+        | Some (h, rest) -> h, rest
+        | None when kw = "map" -> toks, []
+        | None -> header src l toks in
       if rest <> [] then err no "a %s's legend goes on the lines below" kw;
       let st = { toks = List.tl h; no } in
       let n = name st in

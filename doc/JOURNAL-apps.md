@@ -1467,3 +1467,61 @@ the log, plays the same route to VICTORY on the MSX1 and the MSX2.
 **Lesson.** A deterministic game is a test oracle only as long as the
 two builds agree to the pixel; log the state, not the screen, to find
 where they part.
+
+## 2026-11-30 — Sky Raid in Zeta, MSX1 and MSX2 from one source
+
+**Context.** bd mynos-3rsx.6 asks for Sky Raid on the MSX2. msxdsl has
+two files (skyraid.py, 782 lines; skyraid_msx2.py, 804); the Zeta game
+is one file, the machine's differences in `when msx2:` blocks.
+
+**What the game needed** (built on the way): `map M = csv` and `tiles …
+names csv` (the art's own tables); CSV cells that name a constant
+(`weaver`) or are empty; `Pool.count`; the scroller's `map_at`,
+`vaddr`, `poke`, `put`, `refresh` (screen rows, on both scrollers),
+`state`/`filled`; `draw … first` (the ship out of the MSX1's
+multiplexer rotation: msxdsl's `rt_dl_rotk`, already in the runtime);
+`vdp.copy`'s source offset; and the MSX2's Scroller hardware: msxdsl's
+HWScroller written as runtime routines (hwscroll.asm), its split on a
+new H.KEYI hook.
+
+**Findings.**
+- A tile number times 8 in an address wrapped at 256 (`vdp.PATTERNS +
+  terrain.WATER0 * 8`, 135 × 8): the water rippled in the wrong place.
+  The arithmetic now widens an 8-bit operand in a 16-bit context, which
+  is what SPEC A6 meant by "the context's type".
+- The default colours: the SPEC says a black border, the build left
+  C-BIOS's blue; `screen` now sets white on black, black border.
+- The test reader looked at the name table at 0x1800 only; with two
+  tables it read the one behind half the time. It reads NAMBAS now.
+- With a line interrupt `halt` wakes twice a frame: the game ran two
+  frames in one and scrolled twice as fast. `wait frame` waits for the
+  frame counter when the split is installed (msxdsl does the same).
+- I rebuilt the test compiler while a suite was using it: that run's
+  results do not count (they were rerun).
+
+**Result.** On the MSX1 the Zeta ROM and msxdsl's show the same
+picture, pixel for pixel, at frames 520 to 1800 of a game (the river,
+the squads, the air base, the boss's fortress, GAME OVER) and in the
+attract mode's first run. On the MSX2 the same game but for one line of
+scroll. 615 lines of Zeta (with its scenarios) for 1586 of msxdsl's two files.
+
+**Lesson.** A port to the pixel is the strictest test a compiler gets:
+three of the four bugs above were invisible in every scenario that only
+read text.
+
+## 2026-11-30 — Scroller cells on axis x
+
+**Context.** bd mynos-3rsx.18: the horizontal Scroller cells was
+designed (LIBRARY L5) and not built. msxdsl's HScroller fills the table
+behind whole rows at a time (the rows are contiguous in VRAM, one address
+set-up a frame, the source jumping by the map's width).
+
+**Done.** runtime/hscroll.asm ports it (without the smooth maps), on the
+vertical scroller's variables, swap and HUD copy; maps of any width from
+32 up (`txt` and `csv`); a test that scrolls a 64-column map to its end
+and reads the flags of a wall and the tile of a gem from the view (right
+the first time, after two `jr` that the routine's length pushed out of
+range).
+
+**Not done.** The MSX2 (its sprite tables sit where the second name
+table goes, as for the vertical one), the Spectrum, the smooth maps.
