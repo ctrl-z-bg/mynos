@@ -1439,3 +1439,31 @@ calls an `any` helper that stops at the first live slot (21 T).
 
 **Lesson.** Estimates made before an engine exists are for deciding
 what to build, not what to cut: measure before shrinking the game.
+
+## 2026-11-30 — Castle of Shadows played to the exit
+
+**Context.** bd mynos-3rsx.16: castle.zt's scenarios walked, jumped,
+died and opened one door with keys poked; no test took the keys, crossed
+the spikes or reached the exit.
+
+**How the route was found.** A copy of castle.zt that logs, every 8
+frames, the room (`castle.cur`), the knight's position, the keys and the
+hearts; then the route built a room at a time, a jump at a time, from
+those logs (dbg frame + ~301 = the input's frame). The real ROM, without
+the log, plays the same route to VICTORY on the MSX1 and the MSX2.
+
+**Findings.**
+- A tap of SPACE is a cut jump (`cut -1.5`): 16 frames held reach a
+  platform three rows up, with 2 pixels to spare.
+- The tile actions read the tile under the centre: walking fast past a
+  key while falling misses it; the library's key needs a step back.
+- `hazard` respawns at the room's entry unless `safe`: a hit just before
+  the spikes (the dungeon's bat) carries the knight over them.
+- msxdsl's ROM, given the same input, matches up to frame 698; at 699
+  Zeta's knight, landed a pixel further on the belfry's platform, takes a
+  coin msxdsl's does not, and the games part (msxdsl's dies in the great
+  hall). Filed as a bug of its own.
+
+**Lesson.** A deterministic game is a test oracle only as long as the
+two builds agree to the pixel; log the state, not the screen, to find
+where they part.
