@@ -743,12 +743,13 @@ static int name_call(const char * path, int type)
    sysconf(_SC_OPEN_MAX) an undefined limit). GNU ld's BFD keeps an
    eighth of them open and closes the rest; with no limit it kept all
    its inputs open and ran out (camlboy's 79 objects, mynos-ejb8). The
-   other limits: none. */
+   main thread's stack: the kernel's 8 MB. The other limits: none. */
 int getrlimit(int resource, struct rlimit * rl)
 {
   if (!rl) { errno = EFAULT; return -1; }
   rl->rlim_cur = rl->rlim_max =
-    resource == RLIMIT_NOFILE ? (rlim_t)(FD_MAX - 3) : RLIM_INFINITY;
+    resource == RLIMIT_NOFILE ? (rlim_t)(FD_MAX - 3) :
+    resource == RLIMIT_STACK ? (rlim_t)MYNOS_STACK_BYTES : RLIM_INFINITY;
   return 0;
 }
 

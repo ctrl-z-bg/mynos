@@ -312,8 +312,10 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   // set the end of linear space as allocated: the stacks, the process
   // info and the page tables mapping (it reserved the right number of
   // pages, but at the very top, above where the stacks are)
-  __lmt_forceAllocation(&(desc->lmemmap), ustackBottomAddr >> 12,
-			USERMAXPAGE - (ustackBottomAddr >> 12) + 1);
+  /* (and a guard page below the stack: never mapped, never mmap's, so an
+     overflow faults instead of writing into a neighbour) */
+  __lmt_forceAllocation(&(desc->lmemmap), (ustackBottomAddr >> 12) - 1,
+			USERMAXPAGE - (ustackBottomAddr >> 12) + 2);
 
   if ((newPD = (uint32_t*)__OS_askPages(1, 1, 0)) == NULL) return NULL;
   ALIAS(newPD, 1);

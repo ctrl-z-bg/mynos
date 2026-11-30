@@ -2932,3 +2932,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   get frames when touched, as the stack's, on the three architectures;
   DOSBox no longer takes its 48 MB at start. abi checks it (8 MB of bss,
   under 4 MB in memory). Suites: all passed on the three.
+- **2026-11-30** — The main thread's stack is 8 MB (it was 1 MB), on first
+  use, with a guard page below it that mmap never hands out
+  (mynos-dbrv.6); getrlimit(RLIMIT_STACK) says so. Suites: all passed
+  (aarch64's virtio lane again alone, after a loaded run's timing).

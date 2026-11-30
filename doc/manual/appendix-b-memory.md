@@ -33,8 +33,9 @@ works because the first gigabyte is the same in every process.
   0xFFBFD000 │ process information             │ 2 pages     │ kernel
   0xFFBF9000 │ kernel stack of the 1st thread  │ 4 pages     ┘ only
              ├─────────────────────────────────┤
-             │ user stack                      │ 256 pages (1 MB): the top
-  0xFFAF9000 ├─────────────────────────────────┤   page built, the rest on use
+             │ user stack                      │ 2,048 pages (8 MB): the top
+  0xFF3F9000 ├─────────────────────────────────┤   page built, the rest on use;
+             │ a guard page, never mapped      │   below it a guard page
              │                                 │
              │ free: mmap, IPC messages,       │ the process's free list
              │ other threads' kernel stacks    │ (lmemtrack); in memrofsd
@@ -461,9 +462,9 @@ descriptor and the pid remain until the parent collects the status.
 | page size | 4 KB | `PAGE_SIZE`, `mem.h` |
 | kernel linear space | 1 GB, page directory entries 0–255 | `KLAST_PAGE_DIR_ENTRY_USED`, `start.asm` |
 | user space | `0x40000000`–`0xFFBF9000` | `USER_AREA_START`/`END`, `mem.h` |
-| program image | 4 MB, at `0x40000000` | `spawnProcess` |
-| RAM disk | 64 MB (16 page tables), at `0x40400000` | `RAMDISK_MAXPTS`, `process.c` |
-| user stack | 256 pages (1 MB) | `USER_STACK_NPAGES`, `global.h` |
+| program image | at `0x40000000`, as large as it is below the stacks (4 MB until 30 November 2026); its bss on first use | `spawnProcess` |
+| RAM disk | 64 MB (16 page tables), at `0xB0000000`, in memrofsd alone | `RAMDISK_MAXPTS`, `arch/i386/space.c` |
+| user stack | 2,048 pages (8 MB; 1 MB until 30 November 2026), a guard page below | `USER_STACK_NPAGES`, `global.h` |
 | kernel stack per thread | 4 pages | `KERNEL_STACK_NPAGES`, `global.h` |
 | kernel heap classes | 32 B – 2 KB (header included), pages above | `class_size`, `dynalloc.c` |
 | physical memory | the RAM in one piece above 1 MB that multiboot reports (`mem_upper`): with QEMU, up to 3583 MB | `start.asm`, `init_memory` |

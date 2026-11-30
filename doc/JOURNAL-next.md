@@ -1789,3 +1789,22 @@ free-frame check before a spawn counts those only.
 **Checked.** abi (8 MB of bss, two pages touched) asks for its own
 statistics (`mynos_procstat`): under 4 MB in memory (it was over 8).
 Suites: all passed on the three.
+
+## 2026-11-30 — The main thread's stack: 8 MB, a guard page (mynos-dbrv.6)
+
+**Why.** The owner asked whether a process's stack was held to 1 MB: it
+was, `USER_STACK_NPAGES` 256, on the three architectures. Past it the
+process died, or, if mmap's first fit had put a region right below it,
+wrote into that region unnoticed.
+
+**Change.** 2,048 pages, 8 MB, Linux's default, still on first use (it
+costs page tables, not frames); one more page below it reserved in the
+process's linear map and never mapped: mmap cannot hand it out, a stack
+past its end faults there (SIGSEGV). libmynos's getrlimit(RLIMIT_STACK)
+says 8 MB (`MYNOS_STACK_BYTES`; it said "unlimited").
+
+**Checked.** abi: a recursion 1.5 MB deep (it was fatal); on the 64-bit
+kernels a child recursing without end dies of SIGSEGV (not on the i386:
+its suite machines have 32 MB). Suites: i386 and x86_64 all passed;
+aarch64 failed three virtio checks of lane c, which passed when the lane
+ran alone (an emulated machine's timing under three suites).
