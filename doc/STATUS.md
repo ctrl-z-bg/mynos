@@ -2738,6 +2738,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `check.sh x86_64` (the games added, the launcher, Lure, Beneath a Steel
   Sky, Queen; their sound recorded) and `check.sh aarch64` give the same
   screens as before. `ports/scummvm/build.sh` executable, as try.sh says.
+- **2026-11-30** — ScummVM on ports/sdl, the SDL 1.2.15 DOSBox and it
+  share (mynos-n34g.2): build.sh builds it first, inside.sh links with
+  build/sdl-ARCH/inst (and configures ScummVM again if it was on its own
+  SDL). `check.sh` on both architectures: the same screens.
 - **2026-11-29** — Studio's agent tried in MyNOS with a language model
   (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
   --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless

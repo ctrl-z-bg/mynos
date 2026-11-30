@@ -1,8 +1,8 @@
 #!/bin/sh
-# ports/scummvm/build.sh's part in the mynos-dosbox container: SDL 1.2.15
-# (MyNOS's drivers, a static library, as ports/dosbox/inside.sh builds
-# it), zlib, libogg and libvorbis, then ScummVM, all with musl-cross-make's
-# compilers for ARCH, linked with libmynos.
+# ports/scummvm/build.sh's part in the mynos-dosbox container: zlib,
+# libogg and libvorbis, then ScummVM on ports/sdl's SDL 1.2.15 (MyNOS's
+# drivers, built first), all with musl-cross-make's compilers for ARCH,
+# linked with libmynos.
 # Usage: inside.sh ARCH TREE (TREE: where that architecture's MyNOS was
 # built, relative to /mynos)
 set -eu
@@ -13,8 +13,7 @@ case $arch in
     aarch64) t=aarch64-linux-musl ;;
 esac
 w=/mynos/build/scummvm-$arch
-sdl=$w/SDL-1.2.15
-inst=$w/sdl-inst
+inst=/mynos/build/sdl-$arch/inst          # ports/sdl's
 deps=$w/deps
 sv=$w/scummvm-2026.4.0
 stage=$w/stage
@@ -24,72 +23,8 @@ export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib STRIP=$t-strip
 ldflags="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none \
  -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek \
  -Wl,-u,__stdio_close"
-mynos_libs="-L$tree/mynos-lib/lib -lmynos"
-mynos_inc="-I$tree/mynos-lib/include"
 mkdir -p $stage $deps
 jobs=$(nproc)
-
-# ---- SDL: its configure for the C library's checks, its sources built here ----
-if [ ! -f $inst/lib/libSDL.a ] || [ -n "$(find $sdl/src -newer $inst/lib/libSDL.a -name '*.c' | head -1)" ]; then
-  if [ ! -f $sdl/include/SDL_config.h.mynos ]; then
-    # (SDL's config.sub is 2012's: it does not know musl; automake's does)
-    for f in config.sub config.guess; do
-        g=$(ls /usr/share/automake-*/$f 2>/dev/null | head -1)
-        [ -n "$g" ] && cp "$g" $sdl/build-scripts/$f
-    done
-    (cd $sdl && ./configure --host=$t --prefix=$inst --disable-shared --enable-static \
-       --disable-video-x11 --disable-video-dga --disable-video-fbcon --disable-video-directfb \
-       --disable-video-ps2gs --disable-video-ps3 --disable-video-svga --disable-video-vgl \
-       --disable-video-wscons --disable-video-aalib --disable-video-caca --disable-video-qtopia \
-       --disable-video-opengl --disable-input-events --disable-input-tslib --disable-ipod \
-       --enable-video-dummy --disable-oss --disable-alsa --disable-esd --disable-pulseaudio \
-       --disable-arts --disable-nas --disable-diskaudio --disable-mintaudio \
-       --enable-dummyaudio --disable-joystick --disable-cdrom --disable-loadso \
-       --enable-pthreads --disable-pth --disable-nasm --disable-altivec --disable-rpath \
-       --disable-esd-shared --disable-alsa-shared --disable-pulseaudio-shared \
-       >/tmp/sdl-configure.log 2>&1) || { tail -30 /tmp/sdl-configure.log; exit 1; }
-    cat >> $sdl/include/SDL_config.h <<'CFG'
-
-/* MyNOS (ports/dosbox, ports/scummvm): its drivers */
-#define SDL_VIDEO_DRIVER_MYNOS 1
-#define SDL_AUDIO_DRIVER_MYNOS 1
-/* no CD-ROM and no joystick, but their calls there: SDL's dummy
-   drivers, which find none */
-#undef SDL_CDROM_DISABLED
-#define SDL_CDROM_DUMMY 1
-#undef SDL_JOYSTICK_DISABLED
-#define SDL_JOYSTICK_DUMMY 1
-CFG
-    touch $sdl/include/SDL_config.h.mynos
-  fi
-  rm -rf $w/sdl-obj && mkdir -p $w/sdl-obj $inst/lib $inst/include/SDL $inst/bin
-  (cd $sdl && for f in src/*.c src/audio/*.c src/cdrom/*.c src/cpuinfo/*.c src/events/*.c \
-        src/file/*.c src/joystick/*.c src/stdlib/*.c src/thread/*.c src/timer/*.c src/video/*.c \
-        src/audio/mynos/*.c src/audio/dummy/*.c src/video/mynos/*.c src/video/dummy/*.c \
-        src/joystick/dummy/*.c src/cdrom/dummy/*.c src/loadso/dummy/*.c \
-        src/thread/pthread/*.c src/timer/unix/*.c; do
-     # (GCC 14 makes errors of what 2012's C was allowed: warnings again)
-     $CC -O2 -w -Wno-error=incompatible-pointer-types -Wno-error=int-conversion \
-         -Wno-error=implicit-function-declaration -D_GNU_SOURCE=1 -D_REENTRANT \
-         -Iinclude $mynos_inc -c "$f" \
-         -o $w/sdl-obj/$(echo "$f" | tr / _ | sed 's/\.c$/.o/') || exit 1
-   done)
-  rm -f $inst/lib/libSDL.a
-  $AR rcs $inst/lib/libSDL.a $w/sdl-obj/*.o
-  cp $sdl/include/*.h $inst/include/SDL/
-  cat > $inst/bin/sdl-config <<CFG
-#!/bin/sh
-# SDL 1.2.15 for MyNOS (ports/scummvm): static, with libmynos
-case "\$1" in
-  --version) echo 1.2.15 ;;
-  --prefix|--exec-prefix) echo $inst ;;
-  --cflags) echo "-I$inst/include/SDL -D_GNU_SOURCE=1 -D_REENTRANT" ;;
-  --libs|--static-libs) echo "-L$inst/lib -lSDL -lpthread $mynos_libs" ;;
-esac
-CFG
-  chmod +x $inst/bin/sdl-config
-  echo "inside.sh: libSDL.a, $(ls $w/sdl-obj | wc -l) objects"
-fi
 
 # ---- zlib, libogg, libvorbis: static, into deps ----
 if [ ! -f $deps/lib/libz.a ]; then
@@ -116,6 +51,9 @@ fi
 # Its data (the engines' files) is read from /disk/scummvm/data, which
 # try.sh fills; saved games and scummvm.ini go under $HOME (sh: /disk).
 engines=scumm,scumm_7_8,sky,queen,lure,drascula,dreamweb,cge,cge2
+# (configured on another SDL, the one this script built before ports/sdl:
+# again)
+[ -f $sv/config.mk ] && ! grep -q "$inst" $sv/config.mk && rm -f $sv/.mynos-configured
 if [ ! -f $sv/config.mk ] || [ ! -f $sv/.mynos-configured ]; then
   (cd $sv && LDFLAGS="$ldflags" CXXFLAGS="-O2" ./configure --host=$t --backend=sdl \
      --enable-static --with-sdl-prefix=$inst \

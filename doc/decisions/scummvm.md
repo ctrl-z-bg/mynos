@@ -38,8 +38,8 @@ now that DOSBox brings a C++ toolchain and SDL to MyNOS?
    backend keeps what it does (scaling, the cursor, the overlay, palettes,
    the keymapper); MyNOS gives SDL its drivers once, for DOSBox and
    ScummVM alike. The drivers and SDL's build move to a `ports/sdl` the
-   two share (agreed with the DOSBox work; proposed to the owner when
-   DOSBox runs). If ScummVM drops SDL 1.2 (its default is SDL2, 1.2 is
+   two share (agreed with the DOSBox work; done on 2026-11-30,
+   mynos-n34g.2). If ScummVM drops SDL 1.2 (its default is SDL2, 1.2 is
    kept for a few ports), the way on is an SDL2 driver of the same kind
    (a window's framebuffer); a MyNOS backend inside ScummVM would mean
    writing its graphics manager again.
@@ -80,7 +80,7 @@ full screen.
 | Step | What | Done when |
 |---|---|---|
 | 0 | `access` in libmynos | the stdio test's checks pass (2026-11-29) |
-| 1 | `ports/sdl`: SDL 1.2.15 and its MyNOS drivers shared with DOSBox | DOSBox and an SDL test program link with it |
+| 1 | `ports/sdl`: SDL 1.2.15 and its MyNOS drivers shared with DOSBox | DOSBox, sdltest and ScummVM link with it (2026-11-30) |
 | 2 | `ports/scummvm`: zlib, libvorbis, ScummVM built for x86-64 | the launcher in a window, a game added (2026-11-29) |
 | 3 | A game through | BASS played, saved, loaded; music and speech (2026-11-29) |
 | 4 | AArch64 | the same in QEMU (2026-11-29); on the owner's Pi 400 (2026-11-29) |
