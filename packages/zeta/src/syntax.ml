@@ -1250,6 +1250,7 @@ let rec decl ?(at = 0) src =
     | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
     | TName "arena" :: rest -> mk (Block ("arena", rest, []))
     | TName "type" :: rest -> mk (Block ("type", rest, []))
+    | TName "rate" :: rest -> mk (Block ("rate", rest, []))
     | TName "effect" :: rest -> mk (Block ("effect", rest, []))
     | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in

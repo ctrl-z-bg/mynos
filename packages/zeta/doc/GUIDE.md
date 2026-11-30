@@ -128,9 +128,11 @@ says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
 `when zx:` in a game also for the MSX; on the MSX, `vdp.write(a, v)`,
 `vdp.read(a)`, `vdp.fill`, `vdp.copy(T, a)`, `vdp.blit(T, a, w, h)`,
 `vdp.reg(n, v)`, `vdp.show()`, `vdp.hide()`, and on the MSX2
-`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). The SPEC's rescaling to
-50 Hz (C13) is not built: speeds and times are per frame on every
-machine, so on the ZX a game runs at 5/6 of the MSX's pace.
+`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). The vocabulary's numbers
+are per frame at 60 Hz: on the Spectrum zt rescales them (times x 5/6,
+speeds x 6/5; `rate native` to keep them as written, SPEC C13). Numbers
+in code written by hand are not: write them as `const T = 90 * hz //
+60` (`hz` is 60 or 50; as a `const`, computed with whole numbers).
 
 ## Build, test, look
 

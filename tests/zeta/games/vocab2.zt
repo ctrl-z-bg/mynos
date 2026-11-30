@@ -8,6 +8,7 @@
 # expect log: moved ok 1
 
 game "Vocab2" for msx1, zx48
+rate native                         # the words, not the rate: the same frames on the ZX
 
 sprite dot_s color white:
     XXXX

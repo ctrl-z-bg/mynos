@@ -2788,3 +2788,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests `freeze` once a pool, `rand(2^k)` a shift, a pool that nothing
   hurts draws without the blink's test, an effect's frame without a
   modulo unless it loops.
+- **2026-11-30** — Zeta: the 50 Hz rescaling (SPEC C13, LIBRARY D58;
+  mynos-85sq): on the Spectrum the vocabulary's times x 5/6, speeds x
+  6/5, gravity x 36/25, unless `rate native`; `hz` for hand-written code.
+  The Rooms on the zx48 and zx128 now plays at the MSX's pace (its
+  scenarios pass unchanged); Robotron's own numbers written with `hz`
+  (its zx128 scenarios' frames re-derived: 50 a second now). The tests of
+  the words (vocab*.zt) say `rate native`; tests/zeta/games/rate.zt
+  checks the rescaled values on msx1 and zx48.

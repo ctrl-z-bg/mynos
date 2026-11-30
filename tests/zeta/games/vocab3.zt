@@ -12,6 +12,7 @@
 # expect log: dead score 7 tanks 0
 
 game "Vocab3" for msx1, zx48
+rate native                         # the words, not the rate: the same frames on the ZX
 
 sprite dot_s color white:
     XXXX

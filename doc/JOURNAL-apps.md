@@ -1350,3 +1350,31 @@ msxdsl's `update_all` orders them: 46 kT in play.
 
 **Lesson.** A cache keyed by position in a list is only as good as the
 list's stability: put what changes often at its end.
+
+## 2026-11-30 — 50 Hz: what rescales, and a constant that wrapped
+
+**Context.** The owner asked for the SPEC's rescaling (C13): on the
+Spectrum the vocabulary's numbers, written per frame at 60 Hz, become
+times x 5/6, speeds x 6/5, accelerations x 36/25.
+
+**Findings.**
+- Rounding defeats small times: `moves wander … every 2` becomes 1.67,
+  rounded 2, and hulks and humans would still walk at 5/6 of the MSX's
+  pace. At 50 Hz the step comes from an accumulator (6 a frame, a step
+  at 10): 3 steps in 5 frames, the exact pace.
+- A wave's period of 64 becomes 53, not a power of 2: the bit test
+  becomes a counter an axis with comparisons, the same signs frame by
+  frame.
+- The jump keeps its height: speed x 6/5 and gravity x 36/25 give the
+  same v²/2g, in 5/6 of the frames. The Rooms's zx scenarios pass
+  unchanged.
+- Robotron's own timings, written as `start(DYING, 100 * hz // 60)`,
+  broke the game on the Spectrum: in code the expression is computed in
+  the type its context wants (u8), 100 * 50 wraps, the death lasted a
+  few frames. As `const T_DYING = 100 * hz // 60` the build computes it
+  with whole numbers.
+
+**Lesson.** A rescaling is only exact where the numbers are continuous;
+small integer timings need a rate, not a rounding. And constants folded
+in the game's types surprise: put arithmetic on build constants in
+`const`.

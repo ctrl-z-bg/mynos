@@ -33,16 +33,16 @@
 # expect screen: MSX 2084
 # expect screen: HI 0020000
 # scenario: zx
-# The Spectrum 128K's own frames (some loops take two of them: the
-# sprites in software): wave 1, the hero walks right and shoots up (the
-# screen is read from the bitmap: a sprite over a letter hides it, so
-# the HUD's line is the test).
+# The Spectrum 128K's own frames (50 a second: the vocabulary's numbers
+# rescaled, the game's own written with hz): wave 1, the hero walks right
+# and shoots up, saves a human (the screen is read from the bitmap: a
+# sprite over a letter hides it, so the HUD's line is the test).
 # on: zx128
 # frames: 600
 # keys: 300:SPACE
 # input: 500:RIGHT 530:RIGHT+W
 # cost: 40
-# expect screen: SCORE 0000000    WAVE 01  MEN 03
+# expect screen: SCORE 0001000    WAVE 01  MEN 03
 # scenario: zx over
 # on: zx128
 # frames: 900
@@ -52,7 +52,7 @@
 # expect screen: GAME
 # scenario: zx title again
 # on: zx128
-# frames: 1300
+# frames: 1100
 # keys: 300:SPACE
 # poke: 350:g_lives:1
 # expect screen: MSX 2084
@@ -109,6 +109,22 @@ var next_extra: u16 = 2500          # an extra man every 25,000 points
 const EXTRA_EVERY = 2500
 
 object aim = Aim(dirs 16, speeds [0.75, 1.75])
+# Frames at 60 Hz, as the original's numbers: hz (60 or 50) makes them the
+# machine's, at build time (the vocabulary's own are rescaled by zt)
+proc at_hz(n: u8) -> u8:
+    return u8(u16(n) * hz // 60)
+const T_INTRO = 90 * hz // 60
+const T_DYING = 100 * hz // 60
+const T_CLEARED = 60 * hz // 60
+const T_OVER = 240 * hz // 60
+const T_OVER_KEY = 180 * hz // 60
+const T_BLINK = 30 * hz // 60
+const T_STEER = 16 * hz // 60
+const T_STEER_RAND = 32 * hz // 60
+const T_RELOAD = 50 * hz // 60
+const T_RELOAD_RAND = 64 * hz // 60
+const T_FIRST_SHOT = 60 * hz // 60
+
 var grunt_delay: u8 = 24            # frames between two strides of a grunt
 var saved: u8 = 0                   # humans saved in this wave (the bonus grows)
 const BONUS_POINTS: rom u16[] = [100, 200, 300, 400, 500]
@@ -273,7 +289,7 @@ actor Enforcer max 2 hitbox (2, 1, 12, 11) sprite enforcer_s:
         timer -= 1
         if timer == 0:
             # head for a random point near the hero
-            timer = 16 + rand(32)
+            timer = T_STEER + rand(T_STEER_RAND)
             let tx: u8 = u8(hero.x) + rand(64) - 32
             let ty: u8 = u8(hero.y) + rand(64) - 32
             let d: u8 = aim.toward(u8(x), u8(y), tx, ty)
@@ -282,7 +298,7 @@ actor Enforcer max 2 hitbox (2, 1, 12, 11) sprite enforcer_s:
         act_()
         reload -= 1
         if reload == 0:
-            reload = 50 + rand(64)
+            reload = T_RELOAD + rand(T_RELOAD_RAND)
             fire Spark from (x, y) at Hero speed 1.75 dirs 16 sound fx.spark
         look = u8(ticks >> 3) & 1
         draw
@@ -372,8 +388,8 @@ type Wave: grunts: u8, hulks: u8, electrodes: u8, family: u8, enforcers: u8, del
 const waves: rom Wave[] = csv "robotron/waves.csv"
 const FASTEST = 4                   # grunts never wait less than this between strides
 const LAP_SPEEDUP = 4               # each lap of the table, grunts wait this much less
-const SPEEDUP_EVERY = 150           # frames between two grunt speed-ups in a wave
-const ENFORCER_EVERY = 200          # frames between two enforcer arrivals
+const SPEEDUP_EVERY = 150 * hz // 60       # frames between two grunt speed-ups in a wave
+const ENFORCER_EVERY = 200 * hz // 60      # frames between two enforcer arrivals
 
 var wave: u8 = 1                    # the wave number shown
 var wave_row: u8 = 0                # its line in the table
@@ -401,6 +417,7 @@ proc setup_wave():
     let slowest: u8 = waves[row].delay
     grunt_delay = FASTEST
     if slowest > lap * LAP_SPEEDUP + FASTEST: grunt_delay = slowest - lap * LAP_SPEEDUP
+    grunt_delay = at_hz(grunt_delay)
     saved = 0
     speedup_clock = 0
     arrival_clock = 0
@@ -435,7 +452,7 @@ proc run_wave():
     speedup_clock += 1
     if speedup_clock == SPEEDUP_EVERY:
         speedup_clock = 0
-        if grunt_delay > FASTEST: grunt_delay -= 1
+        if grunt_delay > at_hz(FASTEST): grunt_delay -= 1
     if enforcers_due > 0:
         arrival_clock += 1
         if arrival_clock >= ENFORCER_EVERY and count_enforcers() < 2:
@@ -446,7 +463,7 @@ proc run_wave():
             if c & 1 != 0: ex = LEFT
             let ey: u8 = BOTTOM
             if c & 2 != 0: ey = TOP
-            spawn Enforcer(x = ufix(ex), y = ufix(ey), timer = 1, reload = 60)
+            spawn Enforcer(x = ufix(ex), y = ufix(ey), timer = 1, reload = T_FIRST_SHOT)
 
 proc wave_cleared() -> bool:
     # every grunt and enforcer gone (hulks cannot be killed; humans may be left)
@@ -482,8 +499,8 @@ scene Title music title_m:
     update:
         glow_border()
         blink += 1
-        if blink == 30: text 9, 21, "PRESS SPACE"
-        elif blink == 60:
+        if blink == T_BLINK: text 9, 21, "PRESS SPACE"
+        elif blink == 2 * T_BLINK:
             text 9, 21, "           "
             blink = 0
         if pressed fire:
@@ -512,7 +529,7 @@ proc intro():
     text 12, 8, "WAVE "
     number 17, 8, wave digits 2
     sound fx.wave priority 3
-    start(INTRO, 90)
+    start(INTRO, T_INTRO)
 
 scene Play:
     enter:
@@ -532,14 +549,14 @@ scene Play:
         if score != shown: score_changed()
         if phase == PLAYING:
             run_wave()
-            if hero.dead: start(DYING, 100)
+            if hero.dead: start(DYING, T_DYING)
             elif wave_cleared():
                 clear Shot
-                start(CLEARED, 60)
+                start(CLEARED, T_CLEARED)
             return
         timer -= 1
         if phase == OVER:
-            if timer == 0 or timer < 180 and pressed fire: go Title
+            if timer == 0 or timer < T_OVER_KEY and pressed fire: go Title
             return
         if timer != 0: return
         if phase == INTRO:
@@ -566,4 +583,4 @@ proc game_over():
         text 9, 13, "NEW HIGH SCORE"
     music gameover_m
     phase = OVER
-    timer = 240
+    timer = T_OVER

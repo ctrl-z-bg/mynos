@@ -1078,6 +1078,20 @@ of the MSX; the two factors compose. MSXs at 50 Hz are not rescaled (as
 in msxdsl). `rate native` removes the rescaling; code written by hand
 uses `hz` (§A4) (D58).
 
+**Built** (2026-11-30): on the Spectrum, unless `rate native`, zt
+rescales the vocabulary's times (`every`, `life`, `safe`, `dying`, `for`,
+`turn every`, `coyote`, a wave's `period`, an effect's `every` and
+`life`, `fire … every`) by 5/6, its speeds (`speed`, `jump`, `cut`,
+`fall`, `climb`, `patrol`, a wave's `vx`/`vy`, `knock`, the shots', the
+`Aim`s') by 6/5, `gravity` by 36/25; a wave's period that is no longer a
+power of 2 counts with a comparison, `wander … every E` steps 3 times in
+5 frames for E = 2 (an accumulator). `chase … every NAME` (a variable)
+is not rescaled: the game writes it with `hz`. `hz` is 60 on the MSX,
+50 on the Spectrum. Not built: `tick every 2`, `rate` for an MSX at 50
+Hz. Note: `90 * hz // 60` inside code is computed in the type of its
+context (a u8 wraps): write such numbers as `const`, which the build
+computes with whole numbers (robotron.zt's `T_INTRO`).
+
 **Scroller cells on the ZX** moves the view by one row every 8 frames,
 about 1 px per frame (L5): a game that asks for more (`follow … max 4`)
 gets a warning from `--report`. LANDFALL Caves on the ZX is not a `when`

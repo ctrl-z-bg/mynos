@@ -187,6 +187,9 @@ let truth = function VBool b -> b | VInt n -> n <> 0 | VFloat f -> f <> 0. | VSt
 let fdiv a b = let q = a / b in if (a mod b <> 0) && ((a < 0) <> (b < 0)) then q - 1 else q
 let fmod a b = a - b * fdiv a b
 
+(* the machine built (zt's --target): its game line must name it *)
+let build_target = ref "msx1"
+
 let rec const_value name line =
   match Hashtbl.find_opt globals name with
   | Some (GConst (e, v, busy), _) ->
@@ -197,6 +200,9 @@ let rec const_value name line =
        busy := true;
        let x = eval [] e in
        busy := false; v := Some x; x)
+  | _ when name = "hz" ->
+    (* the frequency of the game's frames on this machine (SPEC §A4) *)
+    VInt (if String.starts_with ~prefix:"zx" !build_target then 50 else 60)
   | _ ->
     match List.assoc_opt name builtin_consts with
     | Some v -> v
@@ -564,8 +570,6 @@ type scroller = {
 let scrollers : scroller list ref = ref []
 let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
-(* the machine built (zt's --target): its game line must name it *)
-let build_target = ref "msx1"
 let buildable = [ "msx1"; "msx2"; "zx48"; "zx128" ]
 (* sprites clash or mono (the ZX's: SPEC §B2) *)
 let sprite_mode = ref "mono"
@@ -753,7 +757,7 @@ let lookup sc line n =
     | Some (GFn _, _) -> `Fn
     | None ->
       if n = "ticks" then `Ticks
-      else if List.mem_assoc n builtin_consts || List.mem_assoc n colours then `Const
+      else if List.mem_assoc n builtin_consts || List.mem_assoc n colours || n = "hz" then `Const
       else err line "%s is not defined" n
 
 let lookup_opt sc n = try Some (lookup sc 0 n) with Syntax.Error _ -> None

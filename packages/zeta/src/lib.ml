@@ -29,6 +29,20 @@ let num no (e : expr) = { e with e = (match e.e with Int _ | Fix _ | Unop ("-", 
 
 let fixe no (v : float) = { e = Fix v; at = no }
 
+(* 50 and 60 Hz (SPEC §C13, LIBRARY D58): the vocabulary's numbers are
+   per frame at 60 Hz; on the Spectrum (50 Hz), unless rate native, the
+   times x 5/6, the speeds x 6/5, the accelerations x 36/25, so that the
+   game runs at the MSX's pace *)
+let rate_scale = ref false
+let rt n = if !rate_scale && n > 0 then max 1 (int_of_float (Float.round (float_of_int n *. 5. /. 6.))) else n
+let rv f = if !rate_scale then f *. 1.2 else f
+let ra f = if !rate_scale then f *. 1.44 else f
+let rec num_f no (e : expr) = match e.e with
+  | Int n -> float_of_int n | Fix f -> f | Unop ("-", x) -> -. (num_f no x) | _ -> err no "a number"
+let is_pow2 n = n > 0 && n land (n - 1) = 0
+(* the wave's counters when its periods are not powers of 2 *)
+let wave_counters : string list ref = ref []
+
 (* a line's words, after its keyword: `jump sound S`, `moves wave vx -1.0
    period 64 …`: the options as name, value; flags without a value *)
 let words no flags toks =
@@ -211,12 +225,13 @@ let fire_clause (t, l) =
     let ws = words l [] rest in
     List.iter (fun (k, _) -> if not (List.mem k [ "every"; "dirs"; "speed"; "from"; "sound"; "priority" ]) then
                   err l "fire A every N [dirs 8] [speed v] [from (dx, dy)] [sound S]: not %s" k) ws;
-    let every = match opt_of ws "every" with Some e -> int_of l e | None -> err l "fire %s every N" shot in
+    let every = match opt_of ws "every" with Some e -> rt (int_of l e) | None -> err l "fire %s every N" shot in
     let dirs = match opt_of ws "dirs" with Some e -> int_of l e | None -> 8 in
     if dirs <> 8 then err l "fire … dirs %d: 8 only, for now" dirs;
     let speed = match opt_of ws "speed" with
       | Some { e = Fix f; _ } -> f | Some { e = Int n; _ } -> float_of_int n
       | Some _ -> err l "speed: a number" | None -> 4.0 in
+    let speed = rv speed in
     let fx, fy = match opt_of ws "from" with
       | Some e -> (match ints_of l e with [ x; y ] -> x, y | _ -> err l "from (dx, dy)")
       | None -> 0, 0 in
@@ -274,29 +289,40 @@ let expand_actor ctx (dline : int) (a : actor) =
     let declared n = List.exists (fun (f, _, _) -> f = n) a.fields in
     let has_method n = List.exists (fun (m : proc) -> m.name = n) a.methods in
     let wander = match moves with Some (_, TName "wander" :: _, _) -> true | _ -> false in
+    (* a wave whose periods, rescaled, are not powers of 2: its counters *)
+    let wave_np = match moves with
+      | Some (_, TName "wave" :: rest, l) ->
+        let ps = List.filter_map (function ("period", Some n) -> Some (rt (int_of l n)) | _ -> None) (words l [ "bounce"; "walls" ] rest) in
+        List.exists (fun n -> not (is_pow2 n)) ps
+      | _ -> false in
     let int_line k = match line k with
       | Some (_, t, l) -> (match t with [ TInt n ] -> Some n | _ -> err l "%s N" k) | None -> None in
-    let life_n = int_line "life" and hp_n = int_line "hp" in
+    let life_n = Option.map rt (int_line "life") and hp_n = int_line "hp" in
     (* a pool's hurt [safe n] [blink b] [knock v for n] [dying n] [sound S]
        (§L21): without a controller and without a world *)
     let pool = not platformer && not body && not twin && w = "" in
     let hw = match line "hurt" with Some (_, t, l) when pool -> words l [] t | _ -> [] in
     if pool then List.iter (fun (k, _) -> if not (List.mem k [ "safe"; "blink"; "knock"; "for"; "dying"; "sound"; "priority" ]) then
                                err dline "hurt [safe n] [blink b] [knock v for n] [dying n] [sound S]: not %s" k) hw;
-    let hint k = match opt_of hw k with Some e -> Some (int_of dline e) | None -> None in
+    (* the times among them rescaled (safe, for, dying), not blink *)
+    let hint k = match opt_of hw k with
+      | Some e -> Some (if List.mem k [ "safe"; "for"; "dying" ] then rt (int_of dline e) else int_of dline e) | None -> None in
     let knock = match opt_of hw "knock", hint "for" with
-      | Some v, Some n -> Some (int_of dline v, n) | None, None -> None | _ -> err dline "hurt … knock v for n" in
+      | Some v, Some n -> Some (int_of_float (Float.round (rv (num_f dline v))), n) | None, None -> None | _ -> err dline "hurt … knock v for n" in
     let dying_n = hint "dying" in
     (* without a world (and without a controller) the fields the
        vocabulary uses, not the platformer's body *)
     let base = if twin then twin_fields else if w = "" && not platformer && not body then nw_fields else body_fields in
     let fields = List.filter (fun (f, _) -> not (declared f))
         (base @ (if fired <> None || wander then [ "dir", "u8" ] else [])
+         @ (if wave_np then [ "mtx", "u8"; "mty", "u8" ] else [])
+         @ (if wander then [ "wt", "u8" ] else [])
          @ (match life_n with Some n -> [ "life_t", Printf.sprintf "u8 = %d" n ] | None -> [])
          @ (match hp_n with Some n -> [ "hp", Printf.sprintf "u8 = %d" n ] | None -> [])
          @ (if knock <> None then [ "knock_t", "u8" ] else [])
          @ (if dying_n <> None then [ "dying_t", "u8" ] else [])) in
     let p o d = match opt_of a.aopts o with Some e -> num dline e | None -> fixe dline d in
+    let pf o d = match opt_of a.aopts o with Some e -> num_f dline e | None -> d in
     let consts = ref [] in
     let const n e = consts := (n, e) :: !consts in
     let text = Buffer.create 4096 in
@@ -324,8 +350,8 @@ let expand_actor ctx (dline : int) (a : actor) =
           | Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
         List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry" ]) then
                       err dline "hurt … %s: not yet" k) hw;
-        let safe = match opt_of hw "safe", opt_of a.aopts "safe" with
-          | Some e, _ | None, Some e -> int_of dline e | None, None -> 90 in
+        let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
+          | Some e, _ | None, Some e -> int_of dline e | None, None -> 90) in
         pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
         (match ctx.lives with
          | Some (l, out) ->
@@ -382,7 +408,7 @@ let expand_actor ctx (dline : int) (a : actor) =
       List.iter (fun (k, _) -> if not (List.mem k [ "speed"; "every" ]) then err l "moves chase A speed s [every E]: not %s" k) ws;
       let sp = match opt_of ws "speed" with Some e -> e | None -> err l "moves chase A speed s" in
       let every = match opt_of ws "every" with
-        | Some e -> (match e.e with Name n -> n | Int n -> string_of_int n | _ -> err l "every: a number or a name") | None -> "1" in
+        | Some e -> (match e.e with Name n -> n | Int n -> string_of_int (rt n) | _ -> err l "every: a number or a name") | None -> "1" in
       let s = match sp.e with Int n -> string_of_int n | Fix f -> Printf.sprintf "%g" f | _ -> err l "speed: a number" in
       Printf.sprintf {|        if mt <= 1:
             mt = %s
@@ -416,12 +442,13 @@ let expand_actor ctx (dline : int) (a : actor) =
       List.iter (fun (k, _) -> if not (List.mem k [ "speed"; "every"; "dirs"; "turn"; "toward"; "odds" ]) then
                     err l "moves wander speed s [every E] [dirs 4 | 8] turn every a..b [toward A [odds n]]: not %s" k) ws;
       let spd = match opt_of ws "speed" with Some e -> int_of l e | None -> 1 in
-      let every = match opt_of ws "every" with Some e -> int_of l e | None -> 1 in
-      if every land (every - 1) <> 0 then err l "moves wander … every E: a power of 2";
+      let every0 = match opt_of ws "every" with Some e -> int_of l e | None -> 1 in
+      if every0 land (every0 - 1) <> 0 then err l "moves wander … every E: a power of 2";
+      let every = every0 in
       let dirs = match opt_of ws "dirs" with Some e -> int_of l e | None -> 8 in
       if dirs <> 4 && dirs <> 8 then err l "dirs 4 or 8";
       let a0, a1 = match opt_of ws "turn" with
-        | Some { e = Range (p, q, incl); _ } -> int_of l p, (int_of l q - if incl then 0 else 1)
+        | Some { e = Range (p, q, incl); _ } -> rt (int_of l p), rt (int_of l q - if incl then 0 else 1)
         | _ -> err l "turn every a..b" in
       let odds = match opt_of ws "odds" with Some e -> int_of l e | None -> 2 in
       let tbl = Printf.sprintf "__%s_wx" a.aname and tbly = Printf.sprintf "__%s_wy" a.aname in
@@ -452,18 +479,26 @@ let expand_actor ctx (dline : int) (a : actor) =
         | None -> Printf.sprintf "                dir = %s\n" random in
       let mv v t = if typ = "fix" then Printf.sprintf "            %s = ufix(fix(%s) + %s[dir])\n" v v t
         else Printf.sprintf "            %s += %s[dir]\n" v t in
-      Printf.sprintf "        if u8(ticks) & %d == %d:\n            if mt <= 1:\n                mt = %d + rand(%d)\n%s            else: mt -= 1\n%s%s"
-        (every - 1) (every - 1) a0 (a1 - a0 + 1) toward (mv "x" tbl) (mv "y" tbly) in
+      (* every E: the same frames for all (E a power of 2); rescaled to
+         another E, a counter of its own *)
+      let gate =
+        if not !rate_scale then Printf.sprintf "        if u8(ticks) & %d == %d:\n" (every - 1) (every - 1)
+        else
+          (* at 50 Hz a step every E * 5/6 frames: 6 added a frame, a step
+             when 5E is reached (every 2: 3 steps in 5 frames) *)
+          Printf.sprintf "        wt += 6\n        if wt >= %d:\n            wt -= %d\n" (5 * every) (5 * every) in
+      Printf.sprintf "%s            if mt <= 1:\n                mt = %d + rand(%d)\n%s            else: mt -= 1\n%s%s"
+        gate a0 (a1 - a0 + 1) toward (mv "x" tbl) (mv "y" tbly) in
     pr "%s" look;
     if platformer then begin
-      const "P_SPEED" (p "speed" 1.5);
-      let jump = p "jump" (-3.75) in
-      const "P_JUMP" jump;
-      const "P_CUT" (match opt_of a.aopts "cut" with Some e -> num dline e | None -> jump);
-      const "P_GRAVITY" (p "gravity" 0.25);
-      const "P_FALL" (p "fall" 4.0);
-      const "P_CLIMB" (p "climb" 1.0);
-      const "P_COYOTE" (match opt_of a.aopts "coyote" with Some e -> num dline e | None -> { e = Int 4; at = dline });
+      const "P_SPEED" (fixe dline (rv (pf "speed" 1.5)));
+      let jump = rv (pf "jump" (-3.75)) in
+      const "P_JUMP" (fixe dline jump);
+      const "P_CUT" (match opt_of a.aopts "cut" with Some e -> fixe dline (rv (num_f dline e)) | None -> fixe dline jump);
+      const "P_GRAVITY" (fixe dline (ra (pf "gravity" 0.25)));
+      const "P_FALL" (fixe dline (rv (pf "fall" 4.0)));
+      const "P_CLIMB" (fixe dline (rv (pf "climb" 1.0)));
+      const "P_COYOTE" { e = Int (rt (match opt_of a.aopts "coyote" with Some e -> int_of dline e | None -> 4)); at = dline };
       let bx, _, bw, _ = hb in
       let _, by, _, bh = hb in
       pr {|    proc climb_(my: i8):
@@ -520,7 +555,7 @@ let expand_actor ctx (dline : int) (a : actor) =
       (* twinstick (§L15): 8 directions at speed, clamped to the arena;
          the shots in the aim's direction, or the facing's while the lock
          is held (the facing then stays: it strafes) *)
-      const "P_SPEED" (p "speed" 1.5);
+      const "P_SPEED" (fixe dline (rv (pf "speed" 1.5)));
       let named k what default =
         match line k with
         | Some (_, [ TName w'; TName s ], _) when w' = what -> s
@@ -598,8 +633,8 @@ let expand_actor ctx (dline : int) (a : actor) =
          speeds' signs flip every P frames (P a power of 2: the bit P of a
          counter, msxdsl's t & 64); bounce walls flips the phase on x *)
       (* a body falls (gravity, fall); a moves wave flies *)
-      const "P_GRAVITY" (if body then p "gravity" 0.25 else fixe dline 0.0);
-      const "P_FALL" (p "fall" 4.0);
+      const "P_GRAVITY" (if body then fixe dline (ra (pf "gravity" 0.25)) else fixe dline 0.0);
+      const "P_FALL" (fixe dline (rv (pf "fall" 4.0)));
       let mv = match moves with
         | Some (_, t, l) ->
           (match t with
@@ -613,9 +648,11 @@ let expand_actor ctx (dline : int) (a : actor) =
                | [] -> List.rev acc in
              let ps = pairs [] ws in
              List.iter (fun (_, _, n) -> if n land (n - 1) <> 0 || n = 0 then err l "period: a power of 2") ps;
-             List.iteri (fun i (ax, amp, _) -> const (Printf.sprintf "P_V%s%d" ax i) (num l amp)) ps;
+             List.iteri (fun i (ax, amp, _) -> const (Printf.sprintf "P_V%s%d" ax i) (fixe l (rv (num_f l amp)))) ps;
+             let ps = List.map (fun (ax, amp, n) -> ax, amp, rt n) ps in
              let bounce = List.mem_assoc "bounce" ws in
              let px = List.find_map (fun (ax, _, n) -> if ax = "x" then Some n else None) ps in
+             if List.for_all (fun (_, _, n) -> is_pow2 n) ps then
              ("        mt += 1\n"
               ^ String.concat "" (List.mapi (fun i (ax, _, n) ->
                   Printf.sprintf "        if mt & %d != 0: v%s = -P_V%s%d\n        else: v%s = P_V%s%d\n" n ax ax i ax ax i) ps)
@@ -623,11 +660,23 @@ let expand_actor ctx (dline : int) (a : actor) =
               ^ (match bounce, px with
                   | true, Some n -> Printf.sprintf "        if blocked_left or blocked_right: mt = mt ^ %d\n" n
                   | _ -> ""))
+             else begin
+               (* a period that is not a power of 2 (rescaled to 50 Hz): a
+                  counter an axis, 1 .. 2p - 1 then 0: the bit's signs *)
+               wave_counters := List.map (fun (ax, _, _) -> "mt" ^ ax) ps;
+               String.concat "" (List.mapi (fun i (ax, _, n) ->
+                   Printf.sprintf "        mt%s += 1\n        if mt%s >= %d: mt%s = 0\n        if mt%s >= %d: v%s = -P_V%s%d\n        else: v%s = P_V%s%d\n"
+                     ax ax (2 * n) ax ax n ax ax i ax ax i) ps)
+               ^ "        move_()\n"
+               ^ (match bounce, px with
+                   | true, Some n -> Printf.sprintf "        if blocked_left or blocked_right:\n            if mtx >= %d: mtx -= %d\n            else: mtx += %d\n" n n n
+                   | _ -> "")
+             end
            | TName "patrol" :: rest ->
              (* moves patrol speed v: along its floor, turning at walls,
                 ledges and the screen's edge (flip says which way) *)
              let ws = words l [] rest in
-             const "P_PATROL" (match opt_of ws "speed" with Some e -> num l e | None -> fixe l 0.5);
+             const "P_PATROL" (fixe l (rv (match opt_of ws "speed" with Some e -> num_f l e | None -> 0.5)));
              "        if flip: vx = -P_PATROL\n        else: vx = P_PATROL\n        move_()\n"
              ^ "        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip\n"
            | TName "chase" :: TName target :: rest -> chase_text l target (words l [] rest)
@@ -714,7 +763,7 @@ let expand_actor ctx (dline : int) (a : actor) =
       if line "hp" <> None || line "score" <> None || line "die" <> None || (pool && line "hurt" <> None) then begin
         if not (has_method "hurt") then begin
           (* safe: 8 frames for an actor with hp > 1, 0 otherwise (§L21) *)
-          let safe = match hint "safe" with Some n -> n | None -> (match hp_n with Some n when n > 1 -> 8 | _ -> 0) in
+          let safe = match hint "safe" with Some n -> n | None -> (match hp_n with Some n when n > 1 -> rt 8 | _ -> 0) in
           pr "    hurt:\n";
           if safe > 0 || line "hurt" <> None then pr "        if safe > 0: return\n";
           if dying_n <> None then pr "        if dying_t > 0: return\n";
@@ -808,6 +857,7 @@ let aim_text line n opts =
   if not (List.mem cell [ 4; 8; 16; 32 ]) then err line "Aim: cell 4, 8, 16 or 32";
   if speeds = [] || List.length speeds * dirs > 256 then err line "Aim: 1 to 256 / dirs speeds";
   List.iter (fun v -> if not (v > 0. && v < 128.) then err line "Aim: a speed in 0 .. 128 pixels a frame") speeds;
+  let speeds = List.map rv speeds in
   let cols = 512 / cell and rows = 384 / cell in
   let pi = 4.0 *. atan 1.0 in
   (* Python's round (half to even) and %: as msxdsl computes them *)
@@ -863,14 +913,14 @@ let effect_text line toks =
   let mx = match opt_of ws "max" with Some e -> int_of line e | None -> 4 in
   let spr = match opt_of ws "sprite" with Some { e = Name sp; _ } -> sp | _ -> err line "effect %s … sprite S" n in
   let frames = match opt_of ws "anim" with Some e -> Some (ints_of line e) | None -> None in
-  let every = match opt_of ws "every" with Some e -> int_of line e | None -> 1 in
+  let every = match opt_of ws "every" with Some e -> rt (int_of line e) | None -> 1 in
   let b = Buffer.create 512 in
   let p fmt = Printf.bprintf b fmt in
   (match frames with
    | Some f -> p "const __%s_anim: rom u8[] = [%s]\n" n (String.concat ", " (List.map string_of_int f)) | None -> ());
   p "actor %s max %d sprite %s:\n    x: ufix\n    y: ufix\n    __t: u8\n    update:\n        __t += 1\n" n mx spr;
   (match frames, List.mem_assoc "loop" ws, opt_of ws "life" with
-   | _, _, Some l -> p "        if __t == %d: kill\n" (int_of line l)
+   | _, _, Some l -> p "        if __t == %d: kill\n" (rt (int_of line l))
    | Some f, true, None -> p "        if __t == %d: __t = 0\n" (List.length f * every)
    | Some f, false, None -> p "        if __t == %d: kill\n" (List.length f * every)
    | None, _, None -> err line "effect %s: anim [f, …] every n, or life n" n);
@@ -879,8 +929,8 @@ let effect_text line toks =
    | Some _ -> p "        look = __%s_anim[__t // %d]\n" n every
    | None -> ());
   (match opt_of ws "rise", opt_of ws "fall" with
-   | Some e, _ -> p "        if __t %% %d == 0: y = ufix(u8(y) - 1)\n" (int_of line e)
-   | _, Some e -> p "        if __t %% %d == 0: y = ufix(u8(y) + 1)\n" (int_of line e)
+   | Some e, _ -> p "        if __t %% %d == 0: y = ufix(u8(y) - 1)\n" (rt (int_of line e))
+   | _, Some e -> p "        if __t %% %d == 0: y = ufix(u8(y) + 1)\n" (rt (int_of line e))
    | None, None -> ());
   p "        draw\n";
   Buffer.contents b
@@ -957,6 +1007,14 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("music", _, _) -> err d.dline "music none on TARGET"
       | _ -> [ d ]) ds in
   let decls = flat decls in
+  (* rate 60 (the default) | rate native: the 50 Hz rescaling *)
+  let rate = List.filter_map (fun d -> match d.d with Block ("rate", t, _) -> Some (t, d.dline) | _ -> None) decls in
+  let native = match rate with
+    | [] -> false
+    | [ ([ TName "native" ], _) ] -> true
+    | [ ([ TInt 60 ], _) ] -> false
+    | (_, l) :: _ -> err l "rate 60 or rate native (one line)" in
+  rate_scale := String.starts_with ~prefix:"zx" target && not native;
   let world = List.find_map (fun d -> match d.d with World w -> Some w.wname | _ -> None) decls in
   let mirrored = List.filter_map (fun d -> match d.d with
       | Sprite (n, opts, _) when List.mem_assoc "mirror" opts -> Some n | _ -> None) decls in
@@ -1081,7 +1139,7 @@ let expand ?(target = "msx1") (decls : decl list) =
     end in
   let out = List.concat_map (fun d ->
       match d.d with
-      | Block (("rules" | "hud" | "arena"), _, _) -> []
+      | Block (("rules" | "hud" | "arena" | "rate"), _, _) -> []
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Block ("effect", t, _) -> parse_text (effect_text d.dline t)
       | Actor a ->
