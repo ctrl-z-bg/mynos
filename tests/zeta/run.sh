@@ -1,6 +1,6 @@
 #!/bin/sh
 # Zeta's tests on the host, in the dev container (bd mynos-3rsx):
-#   tests/zeta/run.sh [CORPUS]
+#   tests/zeta/run.sh [CORPUS]      (ONLY=NAME: of the games, games/NAME.zt only)
 # - games/*.zt: compiled by zt and run in packages/msx's emulator (C-BIOS):
 #   the lines "# expect screen: …" and "# expect log: …" must appear, and
 #   no VRAM access may come too fast (msx's check: 29 T on the TMS9918)
@@ -27,6 +27,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 corpus=${1:-}
 exec "$root/tools/in-container.sh" dev sh -euc '
+only="'"${ONLY:-}"'"
 cd tests/zeta
 rm -rf _t && mkdir _t
 cp ../../packages/zeta/asm/zasm.mli ../../packages/zeta/asm/zasm.ml ../../packages/zeta/asm/zasm_main.ml \
@@ -40,11 +41,15 @@ fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
 for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
 cp ../../../packages/zeta/runtime -r .
-ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
+ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
 # the MML compiler against msxdsl (tests/zeta/mml, made by its make.sh)
 ocamlc mml.ml ../mml/check.ml -o mml_check.byte
 if ocamlrun mml_check.byte ../mml/cases.txt | cmp -s - ../mml/cases.out; then echo "ok   mml ($(grep -vc "^#" ../mml/cases.txt) songs)"
 else echo "FAIL mml: not the bytes of msxdsl (tests/zeta/mml/cases.out)"; fail=1; fi
+if ocamlrun mml_check.byte --files ../games/*/music/*.mml | cmp -s - ../mml/files.out; then echo "ok   mml files ($(ls ../games/*/music/*.mml | wc -l) songs)"
+else echo "FAIL mml files: not the bytes of msxdsl (tests/zeta/mml/files.out)"; fail=1; fi
+if ocamlrun mml_check.byte --afb ../games/*/*.afb | cmp -s - ../mml/afb.out; then echo "ok   afb ($(wc -l <../mml/afb.out) effects)"
+else echo "FAIL afb: not the effects of msxdsl (tests/zeta/mml/afb.out)"; fail=1; fi
 for f in vdp_cmd vdp rtc scc cartridge msx_keys msx; do cp ../../../packages/msx/$f.mli ../../../packages/msx/$f.ml .; done
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../run_rom.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
@@ -55,17 +60,23 @@ for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxs
 cp ../run_zx.ml .
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
   tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
-for g in ../games/*.zt; do
+# a game in a folder of its own (games/two: several files) too; a file
+# without a game line is part of another game, not one
+for g in ../games/*.zt ../games/*/*.zt; do
+  grep -q "^game " "$g" || continue
   n=$(basename "$g" .zt)
+  [ -z "$only" ] || [ "$n" = "$only" ] || continue
   # each machine of its game line that zt builds: msx1 (a cartridge, run by
   # run_rom), zx48 and zx128 (a snapshot, run by run_zx: the same scenarios,
   # without the sprites: lines, which are about the MSX VDP)
-  for t in msx1 zx48 zx128; do
+  for t in msx1 msx2 zx48 zx128; do
   grep -q "^game .* for .*$t" "$g" || continue
   case $t in
-    msx1) img=$n.rom; run=run_rom.byte; sfx=; model= ;;
-    zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model= ;;
-    zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128 ;;
+    msx1) img=$n.rom; run=run_rom.byte; sfx=; model=; ref= ;;
+    msx2) img=${n}_msx2.rom; run=run_rom.byte; sfx=@$t; model=msx2; ref="$n.rom $n.sym"
+          [ -f "$n.rom" ] || ref= ;;
+    zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model=; ref= ;;
+    zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128; ref= ;;
   esac
   if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
     echo "FAIL games/$n$sfx: $(cat build.txt)"; fail=1; continue
@@ -84,7 +95,7 @@ for g in ../games/*.zt; do
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
     input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    MODEL="$model" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
+    MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then

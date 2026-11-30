@@ -1,0 +1,127 @@
+# big128.zt: The Rooms on the 128K with 12 KB more of ROM tables: its code
+# passes 0xC000, so the rooms change as on the 48K (no second screen).
+# frames: 900
+# keys: 250:SPACE 300:RIGHT:500
+# expect screen: 000000
+# expect log: pad 44
+
+game "Big" for zx128
+
+const PAD: rom u8[] = [i & 255 for i in 0..12000]
+
+# ---------------------------------------------------------------- art
+# GAP §B1, §B2: no text-art source exists (only `png`). Proposed: `txt "f.txt"`
+#   for `tiles` and `sprite`, the frames side by side separated by a column of
+#   spaces (the rule of `rooms "f.txt"`, §L1); a frame smaller than the cell is
+#   padded right and below with '.'; `palette {char: colour}` for tiles (two
+#   colours per 8x1 row on MSX, per cell on ZX: D13), `color C` for a one-colour
+#   sprite (`.` transparent).
+tiles rooms_t = txt "rooms_tiles.txt" names "empty brick ladder spikes coin platform heart" \
+    palette {'.': black, 'R': dark_red, 'Y': dark_yellow, 'G': gray, 'O': light_yellow, 'C': cyan, 'L': light_red}
+sprite hero_s = txt "rooms_hero.txt" size 16 mirror color light_green      # 5 frames
+sprite bat_s = txt "rooms_bat.txt" size 16 color magenta                   # 2 frames
+when zx: sprites clash          # ZX only: hero green, bats magenta, in the cells they cover
+
+# ---------------------------------------------------------------- sound
+# AMB §B3: does a song loop? msxdsl's `Song.from_mml` loops by default. Proposed:
+#   a song loops, `once` stops it at the end.
+song tune = mml a: "T150 O4 L8 [EGAG E4D4 CDEG A4G4]2 [AGEG A4>C4< GECD E2]2" \
+                b: "O2 L4 [C G C G F C F G]2 [F C G C F C G4G4]2"
+music none on zx48              # ZX 48K only: no AY, no song (§B3)
+# GAP §B3: an AY `sfx` on zx48 is "a short click" unless it has a `beep` variant,
+#   and there is no syntax for a variant: `when ... else` doubles every sfx.
+#   Proposed: the compiler derives the beep from `tone` (period -> Hz with the
+#   target's clock, one step per frame; `noise` -> beeper noise), so this block goes.
+# GAP §B3: `beep` has no noise; written here as `beep noise frames n`.
+# AMB §B3: is `beep [...] ms n` blocking for len * n ms? Six steps of 20 ms would
+#   stop the game for six frames. Proposed: one step per frame, `ms` the tone's
+#   length inside that frame (cost n * 3.5 kT), as written below.
+when zx48:
+    sfx jump_s = beep [559, 658, 746, 860, 932, 1017] ms 3       # = the AY periods below
+    sfx coin_s = beep [1864, 1864, 2486, 2486, 2486, 2486] ms 3
+    sfx hurt_s = beep noise frames 8 ms 3
+else:
+    sfx jump_s = tone volume [13, 12, 10, 8, 6, 3] period [200, 170, 150, 130, 120, 110]
+    sfx coin_s = tone volume [14, 14, 12, 10, 8, 4] period [60, 60, 45, 45, 45, 45]
+    # AMB §B3: with `noise`, is `period` the noise period (R6, 5 bits) as in msxdsl? Assumed.
+    # AMB §B3: on zx128 the AY clock is 1.7734 MHz, not 1.7898: raw periods sound
+    #   0.9% lower. Proposed: `period` is in MSX units and rescaled per target.
+    sfx hurt_s = tone volume [15, 14, 13, 11, 9, 7, 5, 3] period [12, 20, 12, 20, 12, 20, 12, 20] noise
+
+# ---------------------------------------------------------------- rules
+rules:
+    score digits 6
+    lives 3 out Over
+    counter coins
+
+# ---------------------------------------------------------------- the level
+# AMB §L1: `'@': spawn Hero` is "a slot born there at every entry into the room";
+#   for the hero that would teleport him to '@' when he walks back into room (0, 0).
+#   msxdsl places the hero only in `enter`. Proposed: the `hero`'s spawn is used
+#   only by `level.start` / `level.enter`, never by `go_edge`.
+world level = rooms "rooms_rooms.txt" tiles rooms_t top 1:
+    '.': empty
+    '#': brick solid
+    'H': ladder ladder
+    '^': spikes hazard
+    'o': coin pickup score 10, coins + 1, sound coin_s priority 1
+    '=': platform platform
+    'b': spawn Bat
+    '@': spawn Hero
+
+# ---------------------------------------------------------------- actors
+# `cut -4.0` = `jump`: no short hops (msxdsl `hop(j, JUMP, JUMP)`).
+# `hang 3`: still on a ladder msxdsl shows frame 3; without it `hang` would take
+#   the `climb` animation (its parent, §L11).
+# AMB §L11: the `hurt` state lasts "8 frames after a hit" even without `knock`;
+#   its parent `stand` shows frame 0 for 8 frames after a respawn, where msxdsl
+#   keeps the normal state (air, walk...). Proposed: `hurt` is a state only with
+#   `knock` or with an `anims hurt` entry. Also: `respawn entry` should say that it
+#   clears `on_ladder` (msxdsl `die`).
+actor Hero platformer speed 1.5 jump -4.0 cut -4.0 hitbox (0, 0, 12, 16) sprite hero_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 1, climb [3, 4] every 10, hang 3
+    jump sound jump_s
+    hurt sound hurt_s priority 2            # safe 90, blink 4, respawn entry: the hero's defaults
+
+# The bat: msxdsl's `t & 64`, `t & 16` square waves start negative (left, up), so
+#   the amplitudes are negative here; the SPEC's own example (`vx 1.0`) starts right.
+# AMB §L22: `anim [...] every n` on an actor header is defined only for `effect`.
+# AMB §L22, D42: `bounce walls` collides with `solid`; msxdsl's `Body.move` also
+#   lands on `platform` from above, and flips only the x phase when blocked
+#   (`t ^= 64`), never the y one. Proposed: `bounce walls` = the platformer's
+#   `move` (solid, platform when falling), phase jump on x; `bounce walls xy` for both.
+actor Bat max 3 sprite bat_s anim [0, 1] every 8 hitbox (0, 0, 16, 8):
+    moves wave vx -1.0 period 64 vy -0.5 period 16 bounce walls
+    harms Hero
+
+# ---------------------------------------------------------------- HUD
+# AMB §C3, §L18: in which scenes is the `hud` drawn? Proposed: in the scenes that
+#   use the world whose `top` rows it occupies (here Play), and in `keep` screens.
+# AMB §L18: the default `max` of `icon`; msxdsl's `Hud.lives` blanks up to 5.
+hud top:
+    score at 0
+    tile rooms_t.coin at 10; coins at 11 digits 3 zeros
+    lives at 26 icon rooms_t.heart max 5
+
+# ---------------------------------------------------------------- scenes
+# AMB §A8: with no `flow` and no `main`, the first scene declared is the first one run.
+# AMB §A8, §L19: does a scene without `music` stop the song (msxdsl: `music.stop()`
+#   in Title and Over)? Proposed: yes; `music keep` to let it play on.
+# AMB §L19: `text center` is "(32 - len) / 2", rounding not said; rooms.py's three
+#   lines are not all centred the same way (5, not 4, for the second): explicit x.
+# AMB §L19: default colours (rooms.py: white on black, black border).
+screen Title:
+    text 11, 8, "THE ROOMS"
+    text 5, 11, "COINS, LADDERS AND BATS"
+    text 10, 16, "PRESS SPACE"
+    on fire: log "pad {}", PAD[300]; new game; go Play
+
+scene Play music tune:
+    enter: level.start
+
+# GAP §C4, §L19: a `screen` starts clean; rooms.py's Over writes GAME OVER over the
+#   last room and its HUD (`world.leave` only removes the sprites). Proposed:
+#   `screen X keep`: no cls, the previous screen stays, sprites off.
+screen Over keep:
+    text 11, 12, "GAME OVER"
+    after 150: go Title

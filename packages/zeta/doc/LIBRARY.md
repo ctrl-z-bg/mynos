@@ -224,6 +224,12 @@ twice a normal frame: Castle does not drop frames (m).
 | Colours of a tile | two per row | two per row | two per cell, an ink and a paper; more colours are an error that names the tile (D13) |
 | RAM | buffer of 32·H bytes (736 with `top 1`) | same | same, plus a copy of the attributes to erase the sprites |
 
+On the 128K the room change uses the second screen (bank 7, kept at
+0xC000): the code must end below 0xC000. When it does not, the compiler
+builds again without it, and the rooms change as on the 48K (the world's
+attributes black while it is drawn); `--report` says so, and the code
+may go to 0xFDFD.
+
 ## L2. `BitmapWorld rooms` (MSX2 only)
 
 Rooms of 16×16 cells from an `image` sheet, drawn with HMMM, with palette
@@ -375,6 +381,25 @@ warns when `follow … max` or `auto` ask for more than the step.
 ~115 kT for 23 rows (s), a frame that lasts two; fewer `rows`, less cost
 (the "reduced window" of §B5). The sprites are drawn on the screen shown
 and erased by redrawing the cells from the map.
+
+**Built** (2026-11-29, MSX1, vertical): `map M = txt "f.txt" tiles T:`
+with a legend of tiles and flags (rows of 32 characters, as many as the
+map has), `object view = Scroller cells(M, rows R, top N, bottom N,
+chunk C)`; `view.start` (the tiles loaded, the view at the map's
+bottom), `view.show(row)`, `view.step(d)`, `tile_at(px, py)` (the view
+shown), `row_tile(x, y)`, `flags_at(px, py)`, `span_v`, `span_h` (the
+view of the next frame), `progress()`, `remaining()`, `at_end()`,
+`top`, `atop`, `ROWS`, `TOP`, `LAST`. The two name tables are 0x1800 and
+0x1C00; NAMBAS follows the one shown, so `text` and the HUD write
+there, and the rows outside the view are copied across at each swap.
+One scroller a game, and not with a world. On the Spectrum (zx48 and
+zx128 alike, one screen): the steps count the MSX's bytes (the same
+frames on every machine), and at the swap the view is redrawn on the
+screen shown, only its cells that changed (the world's zw_rows), the HUD
+untouched; that frame lasts two (tests/zeta/games/scroll.zt: 15.1 kT a
+frame on average, the swap over 70 kT; the MSX1 6.1 kT, at most 13.7).
+Not built yet: `axis x`, `auto`, `follow`, `checkpoints`, `poke`,
+`blit`, `bank`, `screen_y`, the 128K's second screen for the view.
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 
@@ -539,6 +564,11 @@ object aim = Aim(dirs 32, speeds [1.25, 1.75], cell 16)
 ---
 
 # Controllers (§C5)
+
+**Built** (2026-11-29): `object A = Aim(dirs N, speeds [v, …], cell C)`,
+msxdsl's tables (its rounding, checked against msxdsl's values in
+tests/zeta/games/tilesaim.zt), `A.toward(x, y, tx, ty)`, `A.dir(dx, dy)`,
+`A.vx[d + k * N]`, `A.vy[…]`, `A.N`. Not yet shared with `fire … at`.
 
 ## L11. The common part
 
@@ -727,6 +757,23 @@ Ixtal: the hero costs a median of 1.28 kT (m).
 The fields of `ship` plus `aim_dir` (0..D−1) and `locked`; states `walk`,
 `stand` with `facing` in 8 directions (`facing K`: frame + K·direction);
 ~1 kT plus the shots (s).
+
+**Built** (2026-11-29, all machines): `actor A twinstick speed v` with
+the lines `fire S every N [dirs 8] [speed v] [from (dx, dy)] [sound S
+[priority p]]` (speed 4 by default), `move stick S` (`move`), `aim stick
+S` (`aim` when `controls:` declares it), `lock button B` (`fire`),
+`bounds clamp` (the default: the arena's, or the screen's 0..256 by
+0..192). Fields: `x`, `y`, `dx`, `dy`, `reload`, `aim_dir` (0 right, 2
+down, 4 left, 6 up), `locked`, `facing` (the same directions, from the
+last move while the lock is not held; 0 at the spawn), `safe`; states
+`stand`, `walk` (not yet `facing K`). Building blocks for an `update:`:
+`control()`, `walk_(mx, my)`, `aim_() -> u8` (the direction to shoot,
+255 none), `shoot_(d)`, `look_()`. `hurt` as the platformer's, the actor
+staying where it is. A shot every N frames while the aim is off centre
+or the lock held, when the pool has a free slot. Diagonals are not
+slowed. tests/zeta/games/twin.zt: a whole frame with the hero moving
+and four shots, 18.2 kT mean on the MSX1, 16.3 on the MSX2, 26.6 on the
+zx48 (the sprites in software).
 
 ## L16. `racer`
 
@@ -1085,6 +1132,16 @@ per slot (a field, `grunt_delay`), where the table allows it.
 
 Cost: ~150 T (s).
 
+**Built** (2026-11-29): `arena (x0, y0)..(x1, y1)` at the game level
+only (not a scene's), whole numbers inside 0..256 by 0..192, with
+`arena.x0`, `arena.y0`, `arena.x1`, `arena.y1` (not `arena.center`);
+`bounds kill` on an actor without a controller (its `hitbox` against
+the arena, or the screen; a step past 0 or 255 wraps beyond the far
+side, so it dies there too), `bounds clamp` on a twinstick. Of the
+`moves`: `moves straight` (x += vx, y += vy, the spawn's values; no
+options yet), implied on an actor that a `fire … every` spawns and that
+has no `moves`.
+
 ### `scrolls with view [keep]`
 
 The actor has `wy: u16` (`wx` horizontally), its world row; `y`, the
@@ -1117,6 +1174,12 @@ single table). The actor fired takes `vx, vy: fix`, with `dirs D` also
 `dir: u8` (0..D−1, the frame of Robotron's shot) and, without `moves`,
 `moves straight` (D45). With a full pool the `fire` does nothing. The
 controllers' `fire … every N` clause is in §L11.
+
+**Built** (2026-11-29): the controllers' clause `fire A every N dirs 8`
+(§L11), on the `twinstick` only: the actor fired gets `vx`, `vy` (fix)
+and `dir` (u8) if it does not declare them; the speeds come from a table
+of 8 directions at v. Not built: the statement `fire A from … at B`,
+`dir S`, `dirs` other than 8, `Aim`.
 
 ### `emits`
 
@@ -1240,6 +1303,17 @@ alternative (§A10).
 | `vdp.cmd.busy() -> bool`, `vdp.cmd.wait()` | ~150 T; S#2 CE |
 | constants | `vdp.NAMES`, `NAMES2`, `PATTERNS`, `COLORS`, `SPRITE_ATTRS`, `SPRITE_PATTERNS` of the scene's screen |
 
+**Built** (2026-11-29): `vdp.reg(n, v)`, `vdp.write(a, v)`, `vdp.read(a)`,
+`vdp.fill(a, v, n)`, `vdp.copy(T, a [, n])` and `vdp.blit(T, a, w, h)`
+(T a ROM table: `const T: rom u8[] = […]`; blit into a name table, rows
+of 32), `vdp.show()`, `vdp.hide()` (for `vdp.display on | off`),
+`vdp.palette_color(i, r, g, b)` (MSX2), the constants `NAMES`,
+`PATTERNS`, `COLORS`, `SPRITE_ATTRS` (0x1E00 on the MSX2's screen 4),
+`SPRITE_PATTERNS`; msxdsl's routines, the interrupts off around them. On
+the Spectrum each is an error. Not built: `status`, `stream`, `names`,
+`border` and `color` (Zeta's `border`, `color` are), `scroll_y`,
+`line_irq`, the pages, `sprite_tables`, `hz`, `palette(P)`, `vdp.cmd.*`.
+
 ## L24b. `ay` (MSX, ZX 128K)
 
 | Operation | Effect |
@@ -1269,6 +1343,18 @@ On zx48 the error proposes `beep`. R14 and R15 on MSX belong to the input.
 | `ula.keys(row) -> u8` | a half-row of the keyboard (port 0xFE) |
 | `ula.kempston() -> u8` | port 0x1F |
 | constants, build functions | `ula.SCREEN` (0x4000), `ula.ATTRS` (0x5800); `attr(ink, paper [, bright] [, flash])` |
+
+**Built** (2026-11-29): `ula.border(c)` (0–7), `ula.attr(x, y, a)`,
+`ula.attr_at(x, y)`, `ula.addr(x, py)`, `ula.beep(hz, ms)` (both
+constants; the clock of the machine built), `ula.keys(row)` (the port's
+high byte: 0xFE … 0x7F), `ula.kempston()`, `ula.SCREEN`, `ula.ATTRS`. On
+another machine each is an error that says to put it under `when zx:`.
+Not built: `ula.cell` (`tile x, y, t` draws a glyph or a tile, then
+`ula.attr`), `ula.shadow`, `ula.draw_to` and `ula.bank` (on the 128K the
+compiler uses bank 7 and the second screen itself, for the room change:
+the game's code would fight it), and `attr(…)` (an attribute is `ink +
+8 * paper + 64 * bright + 128 * flash`). The other namespaces (`vdp`,
+`ay`, `bios`) are not built yet.
 
 ## L24d. `bios` (MSX)
 
@@ -1440,6 +1526,9 @@ adds to it, it says so here.
 | Art (§B1, §B2) | `tiles = txt` (a palette), `tiles = png [bg C]`, `sprite = txt / png` with `layers 2`, `mirror [width W]`, `count` | msxdsl's conversions, byte for byte |
 | Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
 | `when T: … else: …` | the declarations of the machine built (msx1) | |
+| `twinstick` (§L15), `arena`, `fire … every` | see their "Built" notes | Robotron's controls; `topdown`, `ship`, `racer` not yet |
+| Robotron (msxrobotron) | tests/zeta/games/robotron.zt, the whole game for the MSX2 | written by hand like the original, with `twinstick`, `controls:`, `Aim`, records from CSV, ayFX, MML files, tile sheets; its title and its HUD are the original's to the letter |
+| Controls (SPEC §B4) | `controls:` with `stick` and `button` lines: `cursors`, `joy N [a \| b]`, `keys "UDLR"`, `key K`, `on M` | the game's own reading routine (Controls.asm); without the block, the runtime's defaults |
 
 Not built yet: the other controllers, `fire … every`, combat words
 (`strikes`, `hp`, `knock`), `say`, switches, scrollers, MSX2 and ZX.

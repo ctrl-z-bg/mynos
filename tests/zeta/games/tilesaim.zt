@@ -1,0 +1,54 @@
+# tilesaim.zt: Robotron's tile sheets and its Aim (msxrobotron's assets):
+# three sheets numbered one after the other from 128, loaded without a
+# world (T.load()), the logo deduplicated (T.map, T.width, T.height) and
+# blitted; the border's bytes read back from the VRAM; Aim(dirs 16,
+# speeds [0.75, 1.75]) as msxdsl's (the values printed by msxdsl's own
+# Tiles.from_png and Aim for the same files and points).
+# frames: 300
+# expect screen: TILES
+# expect log: bases 128 136 140 logo 53 18 4
+# expect log: map 12038
+# expect log: vram 3360 13376 13376
+# expect log: aim 0 12 6 10
+# expect log: vx 69 66
+# expect log: fill 65 65 32 loop 3
+
+game "Tiles" for msx1, msx2
+
+tiles border_t = png "robotron/tiles/border.png" bg black
+tiles electrode_t = png "robotron/tiles/electrode.png" bg black
+tiles logo_t = png "robotron/tiles/logo.png" bg black dedupe
+
+object aim = Aim(dirs 16, speeds [0.75, 1.75])
+
+main:
+    screen tiles
+    text 13, 0, "TILES"
+    border_t.load()
+    electrode_t.load()
+    logo_t.load()
+    log "bases {} {} {} logo {} {} {}", border_t.base, electrode_t.base, logo_t.base, logo_t.count, logo_t.width, logo_t.height
+    let s: u16 = 0
+    for i in 0..72:
+        s += logo_t.map[i]
+    log "map {}", s
+    vdp.blit(logo_t.map, vdp.NAMES + 3 * 32 + 7, logo_t.width, logo_t.height)
+    let p: u16 = 0
+    let c: u16 = 0
+    let c3: u16 = 0
+    for i in 0..64:
+        p += vdp.read(vdp.PATTERNS + 128 * 8 + i)
+        c += vdp.read(vdp.COLORS + 128 * 8 + i)
+        c3 += vdp.read(vdp.COLORS + 0x1000 + 128 * 8 + i)
+    log "vram {} {} {}", p, c, c3
+    log "aim {} {} {} {}", aim.toward(100, 100, 200, 100), aim.toward(100, 100, 100, 20), aim.toward(100, 100, 30, 170), aim.toward(120, 92, 8, 16)
+    log "vx {} {}", int(aim.vx[1] * 100), int(aim.vx[19] * 100)
+    # every row of a fill; a loop up to a variable (a counter in a register)
+    fill 30, 20, 2, 3, 65
+    let n: u8 = 3
+    let k: u8 = 0
+    for i in 0..n:
+        k += 1
+    log "fill {} {} {} loop {}", vdp.read(vdp.NAMES + 20 * 32 + 31), vdp.read(vdp.NAMES + 22 * 32 + 30), vdp.read(vdp.NAMES + 23 * 32 + 30), k
+    loop:
+        wait frame

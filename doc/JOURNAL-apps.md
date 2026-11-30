@@ -1129,3 +1129,145 @@ right"), and a tool to check its work (`zt test`, every machine).
 **Lesson.** For a language whose design runs ahead of its compiler, the
 agent's documentation must say which part is real.
 
+## 2026-11-29 — The MSX's M1 wait state, and a sum evaluated backwards
+
+**Symptom.** The msx emulator ran ~10% faster than an MSX (mynos-3rsx.15):
+it added Z80.step's T-states only, while an MSX holds every M1 cycle (an
+opcode fetch, each prefix, an interrupt's acknowledge) for one more.
+The VRAM check (mynos-3rsx.9) already counted the M1s apart, for its
+own clock only.
+
+**Fix.** The bus's fetch counts every M1; an instruction's time is its
+T-states plus the fetches it made; an interrupt, one more. The VRAM
+check's clock is now the frame's own.
+
+**Second symptom.** The first version made every Zeta game fail the
+VRAM check at the BIOS (thousands of accesses "too fast"), as if the
+waits had vanished from both clocks.
+
+**Cause.** `Z80.step z + t.m1 - m`: OCaml evaluates the operands of an
+application from right to left, so `t.m1 - m` was read before the
+step ran, always 0; and the check's clock had lost its `+ t.m1`.
+
+**Fix.** The step in a `let` of its own, then the difference.
+
+**Lesson.** In OCaml, an expression with side effects on both sides of
+an operator has no order a reader can rely on: name the effect first.
+
+## 2026-11-29 — A game of several files, and lines that know their file
+
+**Decision.** SPEC A1 made the game a folder; but tests/zeta/games and
+the package's examples are folders of many games. The rule taken: a
+folder's `.zt` files without a game line belong to the game whose file
+has one; a file with its own game line is another game.
+
+**Decision.** Every expression, statement and declaration carries an
+int, its line, and the checker raises its errors from about sixty
+places with it. Rather than a file field everywhere, the k-th file
+parsed numbers its lines from k * 1,000,000: Syntax.err takes the file
+back from the number. The root is file 0, so a game of one file reads
+exactly as before.
+
+**Note.** The checker already collected every name before checking
+anything ("so that order does not matter"): a file using what a later
+one declares needed nothing more.
+
+**Lesson.** A scenario of 120 frames showed the C-BIOS's logo, not the
+game: the MSX's boot takes longer than that (more so with the M1 waits
+counted). A test of the screen needs the frames of the boot.
+
+## 2026-11-29 — The same keys on the MSX2: a later start, a later key
+
+**Symptom.** Castle built for the MSX2 passed five scenarios of six;
+"door" ended with a score of 40 for the MSX1's 50.
+
+**Diagnosis.** First, C-BIOS MSX2 starts a cartridge 81 frames after
+C-BIOS MSX1: keys at the MSX1's frames land elsewhere in the game. The
+test harness now shifts the MSX2's events by the difference between the
+frames at which each build counts its first (sys_frame, cleared by the
+game: before that it holds what the BIOS left, once 1, which first gave
+an offset of 0). Then the two runs, traced frame by frame (sys_frame and
+the hero's x), matched until the frame the knight goes down the ladder,
+the DOWN key held; from there the MSX2 was one frame behind. No frame
+over budget on either (27.6 kT at most around it). Most likely the
+MSX2's BIOS answers that key a frame later (not verified: its keyboard
+scan against the MSX1's).
+
+**Fix.** The door scenario ends at 1160 frames, where both show 50 (the
+second coin a few frames before, the next one after 1160).
+
+**Lesson.** A scenario whose expectation falls on the frame of an event
+tests the timing of the machine's input as much as the game: leave a
+margin of frames around it.
+
+
+## 2026-11-29 — A second stick on the Spectrum's joystick 2 is its cursors
+
+**Symptom.** controls.zt, with `stick move = cursors, joy 1` and `stick
+aim = keys "WSAD", joy 2`, logged `aim 0 1` on the zx48 when the test
+held RIGHT; the MSX1 and MSX2 logged only `move 1 0`.
+
+**Diagnosis.** On the Spectrum the test's RIGHT is the key 8 (the cursor
+keys are 5 6 7 8), and `joy 2` is the Sinclair joystick, read as the keys
+6 7 8 9 0, where 8 is down. The routine did what the declaration said.
+
+**Cause.** The two sources share keys on that machine only.
+
+**Fix.** None in the compiler: the game writes `joy 2 on msx`; the SPEC's
+"Built" note in B4 says so. A source shared by two buttons stays allowed
+(`key space` for both `fire` and a lock), so overlaps are not an error.
+
+**Lesson.** A source names hardware that differs by machine: test a
+`controls:` block on each machine, since one with no overlap on the MSX
+can have one on the ZX.
+
+## 2026-11-29 — The guide said the ZX's speeds were rescaled; nothing does it
+
+**Symptom.** Writing `twinstick`, I looked for how the platformer turns
+its speeds (written at 60 Hz) into the ZX's 50 Hz frames, as GUIDE.md
+says ("Time constants of the vocabulary are rescaled to 50 Hz … use
+`hz`").
+
+**Diagnosis.** Nothing in lib.ml, check.ml or gen.ml rescales a speed or
+a time, and there is no `hz` constant: The Rooms and Castle on the ZX
+run per frame, at 5/6 of the MSX's pace. The sentence came from SPEC C13
+and LIBRARY D58, which describe the design, not the compiler.
+
+**Cause.** The guide for the agent was written from the SPEC's text
+without checking each claim against the code.
+
+**Fix.** GUIDE.md now says the rescaling is not built; mynos-85sq holds
+the work (it changes the existing games on the ZX: the owner decides).
+
+**Lesson.** A guide that tells an agent what exists must be checked
+against the code, claim by claim: the SPEC is a design, and the
+"Built" notes are the list of what is real.
+
+## 2026-11-29 — A loop counter in a register, read from the RAM
+
+**Symptom.** Robotron's arena kept the title's text and its frame had no
+sides: `fill 1, 2, 30, 21, 32` and `fill 0, 2, 1, 21, …` drew their first
+row only. Then no electrode was placed: `for i in 0..waves[r].electrodes`
+never ran its body.
+
+**Diagnosis.** The generator keeps a `for`'s counter in B, E or D when the
+body never writes that register (`attempt` checks the body's lines).
+Two paths ignored it. `fill` computes each row's address as `y + j`, and
+`bin8`'s operand form `add a,(hl)` read `j` from its RAM cell, which the
+register loop never updates (it is stored after the loop): every row
+went to the first. The second: with an end that is not a constant, the
+test at the top evaluates the end with `ld b,a` as scratch, over the
+counter in B, then compares B with itself.
+
+**Cause.** The register allocation was checked against the body's code
+only, while the loop's own test and the operand shortcuts (`op (hl)`,
+`cp (hl)`) read the variable by its address.
+
+**Fix.** `bin8` and the comparison use the register when the variable is
+in one; a counter goes in a register only when the loop's end is a
+constant.
+
+**Lesson.** Castle's `fill 0, 22, 32, 2, brick` had the same missing row
+for weeks: its tests compare text lines, not that band. A test that
+draws must check every row it draws: tests/zeta/games/tilesaim.zt now
+reads back each row of a fill and counts a loop up to a variable.

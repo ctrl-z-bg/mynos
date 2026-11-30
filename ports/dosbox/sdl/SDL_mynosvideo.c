@@ -64,9 +64,15 @@ static int request(_THIS, wire_writer *w, void *pixels, size_t size,
 		wire_reader_init(r, (*msg)->start, (*msg)->size);
 		if (wire_get_int(r) == 0) ret = 0;
 		else {
+			/* (SDL 1.2's SDL_SetError knows %s, not %.*s: a copy) */
 			unsigned int n;
 			const char *e = wire_get_string(r, &n);
-			SDL_SetError("display: %.*s", (int)n, e ? e : "");
+			char text[128];
+			if (e == NULL) n = 0;
+			if (n >= sizeof text) n = sizeof text - 1;
+			SDL_memcpy(text, e ? e : "", n);
+			text[n] = '\0';
+			SDL_SetError("display: %s", text);
 			mynos_freeMsg(msg);
 		}
 	}

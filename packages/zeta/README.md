@@ -18,7 +18,7 @@ games about a third of the length (bd epic mynos-3rsx).
 | The engine, MSX1 | `src/lib.ml`, `src/mml.ml`, `src/pic.ml`, `src/tiled.ml` | scenes, worlds of rooms (text, Tiled), the platformer, scripts, rules, HUD, songs and effects, PNG (mynos-3rsx.4) |
 | The runtime | `runtime/` | msxdsl's (MIT, one fix listed there), and `zeta.asm` |
 | The ZX Spectrum | `runtime/zx.asm`, `src/gen.ml` | zx48 and zx128 snapshots: text, tiles, worlds, software sprites (`sprites clash`), the beeper; on the 128K the AY's music and effects (mynos-3rsx.7, in progress) |
-| MSX2 | | to come (mynos-3rsx.6) |
+| MSX2 | `runtime/msx2.asm` (msxdsl's), `src/gen.ml` | the MSX1's games in screen 4 with sprite mode 2 (The Rooms, balls); bitmaps, palettes, the VDP's commands to come (mynos-3rsx.6) |
 
 Two whole games are in the examples: The Rooms (`rooms.zt`, ~100 lines
 of code) and Castle of Shadows (`castle.zt`, ~330, its art and Tiled map
@@ -42,6 +42,10 @@ zt build /disk/pkg/zeta/examples/rooms.zt
 zxspectrum /disk/pkg/zeta/examples/rooms.z80
 zx128 /disk/pkg/zeta/examples/rooms-zx128.z80
 ```
+
+A game may be several files: the one with the `game` line, the other
+`.zt` files of its folder without one, and those of a folder that `use
+"../common"` names (SPEC A1).
 
 `zt test` runs a game's scenarios on each machine of its game line
 (`msx`, `zxspectrum`, `zx128` headless; `--target T` for one); `zt run`
@@ -104,7 +108,9 @@ a method's slot in C and a loop's counter in B, E or D when the code
 allows it (generated, checked, generated again without), a method's slot
 passed in A, fields changed in place, jumps made short. The README's
 sixteen balls, the same program in both, measured in the same harness:
-14.8 kT a frame (msxdsl 13.7), 886 bytes of ROM (msxdsl 695; Zeta's
+14.8 kT a frame (msxdsl 13.7; both without the MSX's M1 wait states,
+which the emulator counts since msx 2.4: Zeta's is 16.7 kT with them),
+886 bytes of ROM (msxdsl 695; Zeta's
 `screen tiles` loads the font, about 150 of them).
 
 ```

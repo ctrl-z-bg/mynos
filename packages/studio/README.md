@@ -48,7 +48,9 @@ runs the game for: a click goes to the next one its game line names
 its errors on their lines), **Run** builds it and plays it with `zt run`:
 that machine's emulator, if one is open, loads it, otherwise one opens.
 **Test** (in place of Watch) runs `zt test`: the game's scenarios on each
-of its machines, ok or FAIL, in Output.
+of its machines, ok or FAIL, in Output. A game of several files is built,
+run and tested from any of them (the folder's file with the game line);
+an error opens its file, underlined there.
 
 **Watch** runs it under the event recorder. When it ends (or Stop),
 **Watch** shows whom it talked to: its calls by service, how many and

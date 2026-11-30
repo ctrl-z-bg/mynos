@@ -1,11 +1,11 @@
 # balls.zt: the README's sixteen bouncing balls: an actor pool, spawn
 # until it is full, update all, the sprite display list.
-# frames: 260
+# frames: 400
 # cost: 60
 # expect sprites: 16
 # expect log: balls 16
 
-game "Balls" for msx1, zx48
+game "Balls" for msx1, msx2, zx48
 
 sprite ball color light_yellow:
     .XXXX.

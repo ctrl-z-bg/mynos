@@ -9,6 +9,7 @@
 #   /disk/dosbox/dosbox          (or /disk/dosbox/dosbox GAME.EXE)
 # Usage: ports/dosbox/try.sh [ARCH]   (x86_64, the default); KVM=1 by
 # default; MEM in MB (1024); SOUND as run-demo.sh's.
+# GDB=1: QEMU under gdb, for a freeze (see below).
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -45,6 +46,34 @@ if [ -z "${SOUND+set}" ]; then
 fi
 export SOUND
 cd $tree
-ARCH=$arch KVM=${KVM-1} NET=1 DISK=$OLDPWD/$w/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
+# MyNOS's console in vm/serial.log; QEMU's monitor on vm/mon (a frozen
+# machine can be asked where it is: socat - UNIX-CONNECT:vm/mon)
+vm=$OLDPWD/$w
+# GDB=1: QEMU under gdb (ptrace_scope 1 forbids attaching later); if the
+# machine freezes, `pkill -INT -f qemu-system` writes every QEMU thread's
+# stack to vm/qemu-bt.log
+if [ -n "${GDB:-}" ]; then
+    q=qemu-system-$arch; [ $arch = i386 ] && q=qemu-system-i386
+    mkdir -p $vm/bin
+    cat > $vm/bin/$q <<EOF
+#!/bin/sh
+exec gdb -q -batch -ex 'handle SIGUSR1 nostop noprint pass' -ex 'handle SIGUSR2 nostop noprint pass' \\
+  -ex 'handle SIGPIPE nostop noprint pass' -ex run -ex 'thread apply all bt 30' -ex kill \\
+  --args $(command -v $q) "\$@" > $vm/qemu-bt.log 2>&1
+EOF
+    chmod +x $vm/bin/$q
+    PATH=$vm/bin:$PATH
+fi
+# The window: SDL's, with sound. Under QEMU's GTK window (10.2) the
+# Sound Blaster's DMA, while it runs, keeps QEMU's main thread at 100%
+# and the window is no longer redrawn: MyNOS seems frozen, its clock
+# still (it runs: the monitor's screendump shows it). soundd pauses the
+# card after 20 s of silence, but DOSBox's SDL plays all the time, its
+# silence too (mynos-qih6.7). As run-demo.sh: QEMU_DISPLAY=gtk to choose.
+disp=${QEMU_DISPLAY-}
+if [ -z "$disp" ] && [ -n "$SOUND" ] &&
+   qemu-system-$arch -display help 2>/dev/null | grep -qx sdl; then disp=sdl; fi
+ARCH=$arch KVM=${KVM-1} NET=1 DISK=$vm/disk.img MEM=${MEM:-1024} tools/run-qemu.sh \
     "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
-    system/ramdisk.dsk
+    system/ramdisk.dsk -- ${disp:+-display $disp} -serial null -serial "file:$vm/serial.log" \
+    -monitor "unix:$vm/mon,server,nowait"

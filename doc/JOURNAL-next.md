@@ -1581,3 +1581,74 @@ session.
 
 **Lesson.** What is copied from read-only media must be made writable at
 once, or the clean-up of the next run is the one that fails.
+
+## 2026-11-29 — Arcade Volleyball: DOSBox's `cd` refused every folder
+
+**Symptom.** The owner's Arcade Volleyball (AV.BAT: `md AV`, `tunz
+av.zip AV\`, `cd AV`, `Av.exe`) went back to the prompt at once,
+"Thank you for playing". By hand: `md AV` made the folder, `dir` showed
+it, `cd AV` said "Unable to change to: AV.".
+
+**Diagnosis.** DOSBox's `localDrive::TestDir` takes a folder that
+`stat` calls a directory *and* that `access(F_OK)` finds. The dosbox
+branch's libmynos still had musl's access, the Linux call, which the
+kernel lacks: ENOSYS, so no folder was ever enterable, and the game was
+never unpacked where AV.BAT looks.
+
+**Fix.** next's libmynos (access on stat's modes, mynos-n34g.1, found
+for ScummVM) merged into dosbox. AV.BAT now unpacks, enters AV and the
+game's menu comes up.
+
+**Lesson.** The same gap showed up in two ports on the same day: a
+musl call the kernel lacks fails quietly as ENOSYS. Fixes found for
+one port belong on next at once, and the other ports' branches merge
+next often.
+
+## 2026-11-29 — "MyNOS freezes" with DOSBox's sound: QEMU's GTK window stops drawing
+
+**Symptom.** The owner's try.sh, with sound: DOSBox's window black, the
+Terminal stopped at its first lines, the clock still. Never headless,
+never with SOUND=, and the ScummVM session's GTK run did not freeze.
+
+**Diagnosis.** At the freeze, QEMU's monitor answered (`VM status:
+running`), its screendump showed DOSBox at its prompt and the clock
+going on, the four processors in HLT: MyNOS was fine. QEMU's main
+thread was at 80-100% of a host CPU, in its main loop (gdb: in
+`main_loop_wait`). The same measure, here, with the GTK window and
+SOUND=pa: the main thread at 100% from the moment the Sound Blaster
+starts until 20 s after the last sound, when soundd pauses the card
+(then 2%); headless with the same sound 1%; with `-display sdl` 2-7%
+while DOSBox plays all the time.
+
+**Cause.** QEMU 10.2's GTK display with the SB16's DMA running: the main
+loop spins and the GTK window is not redrawn (QEMU's own matter; the
+exact source not found, it has no symbols here). DOSBox's SDL plays
+continuously, its silence too, so soundd never pauses the card and the
+window never comes back.
+
+**Fix.** It was known: JOURNAL.md, 2026-11-22, "QEMU's GTK window froze
+with the sound card playing" (8584c6d), where run-demo.sh and
+run-mynos.sh took SDL's window with sound. The ports' try.sh call
+run-qemu.sh directly and missed it: `ports/dosbox/try.sh` (and
+scummvm's) now choose as run-demo.sh does, `QEMU_DISPLAY` included.
+
+**Lesson.** "The machine froze" under QEMU: ask the monitor before
+believing it. A screendump that moves while the window doesn't is the
+window's problem, not the guest's. And search the journals for the
+symptom first: this one was a week old.
+
+## 2026-11-30 — consoled's description and Console.Protocol, apart
+
+**Symptom.** The suites on the dosbox branch, all three architectures:
+one check failed, `console-described` (lane f), everything else passed.
+
+**Cause.** The raw keys (mynos-qih6.6) gave consoled's `mode` request a
+new bit, 16, and its description in consoled.c said so; OCaml's
+`Console.Protocol`, which the check compares with what consoled
+describes, still had the old text.
+
+**Fix.** console.ml's `mode` text as consoled's. Lane f again on i386,
+x86_64 and aarch64: `console-described` ok.
+
+**Lesson.** A protocol described twice (C service, OCaml module) is
+changed twice; the suite's `*-described` checks are there to say so.
