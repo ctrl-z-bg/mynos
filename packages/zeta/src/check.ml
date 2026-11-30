@@ -457,7 +457,10 @@ let actors : (string * actor_info) list ref = ref []
 (* the scenes, in their order: their number is 1 + the index *)
 type scene_info = { sc_name : string; sc_index : int; sc_screen : bool; sc_decl : Syntax.scene;
                     mutable sc_enter : proc option; mutable sc_update : proc option;
+                    mutable sc_timers : proc option;   (* every N: / after N:, after the actors *)
                     sc_vars : (sym * Syntax.expr option) list }   (* its own variables: set as it begins *)
+(* the counters of the scenes' every N: (thaw restarts them) *)
+let every_syms : sym list ref = ref []
 let scenes : scene_info list ref = ref []
 let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; init = None; rom = [] }
 let zt_scene = hidden "zt_scene" U8
@@ -812,6 +815,22 @@ let hit_proc a b =
     let p = new_helper name I8 [ self ] [ j; lx; ly ] body in
     a.ahits <- (b.an, p) :: a.ahits; p
 
+(* A.count: the live slots, counted when read (one loop over the pool) *)
+let count_procs : (string, proc) Hashtbl.t = Hashtbl.create 8
+let count_proc a =
+  match Hashtbl.find_opt count_procs a.an with
+  | Some p -> p
+  | None ->
+    let name = a.an ^ "__count" in
+    let j = fresh_sym name "j" U8 and n = fresh_sym name "n" U8 in
+    let live = mk (Cmp ("!=", mk (Ix (a.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
+    let body = [ SSet (n, mk (K 0) U8);
+                 SFor (j, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                       [ SIf (live, [ SSet (n, mk (B ("+", mk (V n) U8, mk (K 1) U8)) U8) ], []) ]);
+                 SReturn (Some (mk (V n) U8)) ] in
+    let p = new_helper name U8 [] [ j; n ] body in
+    Hashtbl.replace count_procs a.an p; p
+
 (* spawn A(f = v, …): a procedure per set of fields given (their values
    its parameters); the others take their constant defaults, or 0 *)
 let spawn_variants : (string, proc) Hashtbl.t = Hashtbl.create 8
@@ -982,6 +1001,15 @@ let rec elab sc want (e : Syntax.expr) : ex =
       let bit b = mk (Cmp ("!=", mk (B ("&", mk (V (in_sym "zt_in_cur" c.byte)) U8, mk (K (b lsl c.bit)) U8)) U8, mk (K 0) U8)) Bool in
       let neg, pos = if axis = "x" then 4, 8 else 1, 2 in
       mk (Ifx (bit neg, mk (K (-1)) I8, mk (Ifx (bit pos, mk (K 1) I8, mk (K 0) I8)) I8)) I8
+    | Field ({ e = Name n; _ }, ("count" | "MAX" as f))
+      when not (List.mem_assoc n sc.vars) && actor_named n <> None ->
+      let a = Option.get (actor_named n) in
+      if f = "MAX" then mk (K a.amax) (if a.amax > 255 then U16 else U8)
+      else begin
+        let p = count_proc a in
+        if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+        mk (Callp (p, [])) U8
+      end
     | Field (obj, f) ->
       let a, slot = slot_of sc line obj in
       (match List.assoc_opt f a.afields with
@@ -1894,6 +1922,7 @@ and stmt sc (st : Syntax.stmt) : st list =
        method only draw themselves (effects go on); thaw, or a go, ends it *)
     uses_freeze := true;
     [ SSet (zt_frozen, mk (K (if c = "freeze" then 1 else 0)) U8) ]
+    @ (if c = "thaw" then List.map (fun t -> SSet (t, mk (K 0) U16)) !every_syms else [])
   | Cmd (c, args, opts) -> [ SCmd (command sc line c args opts) ]
 
 and command sc line c args opts =
@@ -2415,7 +2444,7 @@ let check (decls : Syntax.decl list) : game =
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; Controls.reset (); uses_freeze := false;
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
-  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
+  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; Hashtbl.reset movers;
   tilesets := []; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
@@ -2631,8 +2660,15 @@ let check (decls : Syntax.decl list) : game =
             if Hashtbl.mem globals n then err line "%s: a global has that name" n;
             { sname = n; label = Printf.sprintf "g_%s_%s" sd.scname n; sty = ty_of line t; owner = ""; init = None; rom = [] }, init)
             sd.svars in
+        (* each timer's counter: a variable of the scene, at 0 as it begins *)
+        let counters = List.mapi (fun k (kind, _, _, _, _) ->
+            let s = { sname = Printf.sprintf "__timer%d" k; label = Printf.sprintf "g_%s___timer%d" sd.scname k;
+                      sty = U16; owner = ""; init = None; rom = [] } in
+            if kind = "every" then every_syms := s :: !every_syms;
+            s, None) sd.timers in
         scenes := !scenes @ [ { sc_name = sd.scname; sc_index = List.length !scenes; sc_screen = sd.screen_;
-                                sc_decl = sd; sc_enter = None; sc_update = None; sc_vars = vars } ]
+                                sc_decl = sd; sc_enter = None; sc_update = None; sc_timers = None;
+                                sc_vars = vars @ counters } ]
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         let ts = load_tiles line kind path opts in
@@ -2936,6 +2972,33 @@ let check (decls : Syntax.decl list) : game =
               typed := pr :: !typed;
               if m.name = "enter" then (pr.body <- set_vars pr @ scene_music sd @ pr.body; x.sc_enter <- Some pr)
               else if m.name = "update" then x.sc_update <- Some pr) sd.smethods;
+        (* the scene's timers (SPEC A8, LIBRARY D72): a u16 counter each,
+           stopped by freeze; every N [while C] counts the frames with C
+           true, at N runs and starts again; after N runs once. A constant
+           N is a vocabulary time: rescaled to 50 Hz (D58) *)
+        if sd.timers <> [] && not sd.screen_ then begin
+          let pr = new_scene_proc "timers" in
+          let sc = scope pr in
+          let v16 s = mk (V s) U16 in
+          let unfrozen = mk (Cmp ("==", mk (V zt_frozen) U8, mk (K 0) U8)) Bool in
+          let ( &&& ) a b = mk (Log ("and", a, b)) Bool in
+          pr.body <- List.concat (List.mapi (fun k (kind, n, c, body, line) ->
+              let t = List.assoc (Printf.sprintf "__timer%d" k) (List.map (fun (s, _) -> s.sname, s) x.sc_vars) in
+              let n = match (try Some (eval [] n) with Syntax.Error _ -> None) with
+                | Some (VInt i) -> mk (K (Lib.rt i)) U16
+                | _ -> convert line U16 (elab sc (Some U16) n) in
+              let b = stmts sc body in
+              let inc = SSet (t, mk (B ("+", v16 t, mk (K 1) U16)) U16) in
+              if kind = "every" then
+                let cond = match c with Some c -> unfrozen &&& elab sc (Some Bool) c | None -> unfrozen in
+                [ SIf (cond, [ inc; SIf (mk (Cmp (">=", v16 t, n)) Bool, SSet (t, mk (K 0) U16) :: b, []) ], []) ]
+              else
+                [ SIf (unfrozen &&& mk (Cmp ("<", v16 t, n)) Bool,
+                       [ inc; SIf (mk (Cmp ("==", v16 t, n)) Bool, b, []) ], []) ]) sd.timers);
+          typed := pr :: !typed;
+          uses_freeze := true;
+          x.sc_timers <- Some pr
+        end;
         if x.sc_enter = None && (!songs <> [] || x.sc_vars <> []) then begin
           let pr = new_scene_proc "enter" in
           pr.body <- set_vars pr @ scene_music sd;
@@ -2982,8 +3045,8 @@ let check (decls : Syntax.decl list) : game =
         let st = Hashtbl.find world_procs (w ^ ".step") in
         zupdate.calls <- st.pname :: zupdate.calls;
         SIf (mk (Cmp ("==", v zt_scene, v wi.w_scene)) Bool, [ call st ], [])) !worlds in
-    zupdate.body <- dispatch (fun x -> x.sc_update) @ updates @ world_steps;
-    zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update);
+    zupdate.body <- dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
+    zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update) @ calls_of (fun x -> x.sc_timers);
     helpers := zenter :: zupdate :: !helpers
   end;
   List.iter (fun (_, (wi : world_info)) -> world_bodies wi) !worlds;

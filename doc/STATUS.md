@@ -3033,3 +3033,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the bytecode's place there only (Pkgdb); commands told apart by their
   script's name as `#!` scripts. Checked on AArch64 under QEMU; lanes g,
   d, i on the three. Their publication: the packages' owners (retro).
+- **2026-11-30** — Zeta: scene timers (`every N [while C]:`, `after N:`,
+  stopped by `freeze`, `every`s restarted by `thaw`, constants rescaled
+  to 50 Hz) and `Pool.count` / `Pool.MAX`; Robotron's grunt speed-ups and
+  enforcer arrivals are two `every` lines (mynos-3rsx.11); tests/zeta:
+  95 ok.
+- **2026-11-30** — msx 2.4, zxspectrum 1.3 and camlboy 1.4 published
+  native for aarch64 (tools/pkg-build-ocaml-native.sh from 308db5c, the
+  same sources as their bytecode; packages 90e76a5, assets of the
+  release `native`): checked under QEMU aarch64 with zeta's native too
+  (installed native, started, zt building hello and Robotron); zeta's
+  native waits for zeta 0.5 (the owner's choice). A new bytecode version
+  of these packages needs its native published again.
