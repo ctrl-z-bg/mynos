@@ -84,7 +84,7 @@ full screen.
 | 2 | `ports/scummvm`: zlib, libvorbis, ScummVM built for x86-64 | the launcher in a window, a game added (2026-11-29) |
 | 3 | A game through | BASS played, saved, loaded; music and speech (2026-11-29) |
 | 4 | AArch64 | the same in QEMU (2026-11-29); on the owner's Pi 400 (2026-11-29) |
-| 5 | The keys | ScummVM's defaults, after mynos-qih6.6 |
+| 5 | The keys | ScummVM's defaults: F5, Ctrl-F5 (2026-11-29, on mynos-qih6.6's raw keys) |
 
 ## State (2026-11-29)
 

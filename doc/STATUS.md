@@ -2727,3 +2727,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-29** — ScummVM on the owner's Pi 400: the AArch64 build,
   with the three freeware games, on a card with the dosbox branch's
   system (next and the raw keys); it works (mynos-n34g.5).
+- **2026-11-30** — ScummVM's keys done: display/1's raw keys closed
+  (mynos-qih6.6), so F5 and Ctrl-F5, checked on 2026-11-29, close
+  mynos-n34g.6.
