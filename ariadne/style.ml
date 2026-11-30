@@ -2068,6 +2068,9 @@ let animating : (int, (int, Dom.node) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
 (* events to fire: the element, animationstart / iteration / end, the
    animation's name, its elapsed time *)
 let anim_events : (Dom.node * string * string * float) Queue.t = Queue.create ()
+(* how many elements have animation or transition state: none, the
+   cascade passes every element by without a lock *)
+let anim_state_n = ref 0
 
 (* CSS Transitions: each element's cascaded values last seen (of the
    properties it transitions), and its running transitions: property,
@@ -2265,10 +2268,13 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
   and animate (n : Dom.node) s parent ctx decls =
-    if s.a_names = [] then
-      Mutex.protect anim_lock (fun () ->
-          if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
-          Hashtbl.remove running n.id)
+    if s.a_names = [] then begin
+      if !anim_state_n > 0 then
+        Mutex.protect anim_lock (fun () ->
+            if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
+            Hashtbl.remove running n.id;
+            anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
+    end
     else begin
       let now = !clock () in
       let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
@@ -2281,7 +2287,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
           | Some (_, _, start, None) when paused -> (name, i, start, Some now)
           | Some (_, _, start, at) -> (name, i, start, at)
           | None -> (name, i, now, if paused then Some now else None)) s.a_names in
-      Mutex.protect anim_lock (fun () -> Hashtbl.replace anim_starts n.id starts);
+      Mutex.protect anim_lock (fun () -> Hashtbl.replace anim_starts n.id starts; incr anim_state_n);
       let any_running = ref false in
       List.iter (fun (name, i, start, paused_at) ->
           match Hashtbl.find_opt keyframes name with
@@ -2334,6 +2340,18 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      (a running one's current value) to the new value; running ones give
      their value at the clock's time; transitionend queued when done *)
   and transition (n : Dom.node) s parent ctx decls =
+    (* (no transition here, and no state anywhere: nothing to do) *)
+    let none = s.t_props = [] || (List.for_all (fun d -> d <= 0.) s.t_durs && List.for_all (fun d -> d <= 0.) s.t_delays) in
+    if not none then transition_ n s parent ctx decls
+    else if !anim_state_n > 0 then
+      (* (none now: what it had, dropped) *)
+      Mutex.protect anim_lock (fun () ->
+          if Hashtbl.mem trans_seen n.id || Hashtbl.mem trans_running n.id then begin
+            Hashtbl.remove trans_seen n.id; Hashtbl.remove trans_running n.id;
+            if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id;
+            anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running
+          end)
+  and transition_ (n : Dom.node) s parent ctx decls =
     let now = !clock () in
     let seen = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_seen n.id) ~default:[]) in
     let running0 = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_running n.id) ~default:[]) in
@@ -2387,6 +2405,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     Mutex.protect anim_lock (fun () ->
         if !seen' = [] then Hashtbl.remove trans_seen n.id else Hashtbl.replace trans_seen n.id !seen';
         if still = [] then Hashtbl.remove trans_running n.id else Hashtbl.replace trans_running n.id still;
+        anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running;
         if still <> [] then Hashtbl.replace running n.id n
         else if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id)
   (* the keyframes' values at progress [p]: each property between the
