@@ -1,0 +1,123 @@
+# vocab.zt: the vocabulary of the pools (LIBRARY L21, L22, L23), without a
+# world: effect (anim, life, rise), moves chase (every E, on step), moves
+# wander (every E, turn every, toward, bounds bounce sprite), moves
+# straight with bounds kill and life, strikes, hp, score, die effect,
+# freeze and thaw.
+# frames: 700
+# expect log: step 1 x 24
+# expect log: chaser hp 1
+# expect log: died score 10 puffs 1
+# expect log: frozen x 40
+# expect log: thawed x 56
+# expect log: mark y 93
+# expect log: marks 0
+# expect log: walker inside 1
+# expect log: bullet gone
+
+game "Vocab" for msx1, zx48
+
+sprite dot_s color white:
+    XXXX
+    XXXX
+    XXXX
+    XXXX
+
+arena (8, 16)..(248, 184)
+
+effect Puff max 2 sprite dot_s anim [0, 0, 0] every 4
+effect Mark max 1 sprite dot_s life 30 rise every 4
+
+var score: u16 = 0
+var steps: u8 = 0
+
+actor Hero sprite dot_s:
+    x: u8
+    y: u8
+    update:
+        draw
+
+actor Chaser max 2 hitbox (0, 0, 4, 4) sprite dot_s:
+    x: u8
+    y: u8
+    moves chase Hero speed 4 every 8
+    on step: steps += 1
+    hp 2
+    score 10
+    die effect Puff
+
+actor Walker max 1 sprite dot_s:
+    x: u8
+    y: u8
+    moves wander speed 1 every 2 dirs 4 turn every 10..20 toward Hero odds 2
+    bounds bounce sprite
+
+actor Bullet max 2 hitbox (0, 0, 4, 4) sprite dot_s:
+    moves straight
+    bounds kill
+    life 200
+    strikes Chaser once
+
+var t: u16 = 0
+var lo: u8 = 255
+var hi: u8 = 0
+var ok: u8 = 1
+
+scene Play:
+    enter:
+        spawn Hero(x = 200, y = 100)
+        spawn Chaser(x = 20, y = 100, mt = 1)
+        spawn Walker(x = 100, y = 50, mt = 1)
+        spawn Mark(x = 50, y = 100)
+    update:
+        t += 1
+        if t == 2: log "step {} x {}", steps, chaser_x()
+        if t == 40: spawn Bullet(x = 240, y = 100, vx = -3.0, vy = 0)
+        if t == 29: log "mark y {}", mark_y()
+        if t == 31: log "marks {}", count_marks()
+        for c in Chaser:
+            if Chaser[c].hp == 1 and t < 120:
+                log "chaser hp 1"
+                t = 120
+        if t == 121: spawn Bullet(x = 240, y = 100, vx = -3.0, vy = 0)
+        if t > 121 and t < 300 and count_chasers() == 0:
+            log "died score {} puffs {}", score, count_puffs()
+            spawn Chaser(x = 20, y = 100, mt = 1)
+            t = 300
+        if t == 340:
+            freeze
+        if t == 360: log "frozen x {}", chaser_x()
+        if t == 361: thaw
+        if t == 390: log "thawed x {}", chaser_x()
+        for w in Walker:
+            if Walker[w].x < 8 or Walker[w].x > 232 or Walker[w].y < 16 or Walker[w].y > 168: ok = 0
+        if t == 395:
+            log "walker inside {}", ok
+            if count_bullets() == 0: log "bullet gone"
+
+proc chaser_x() -> u8:
+    for c in Chaser: return Chaser[c].x
+    return 0
+
+proc mark_y() -> u8:
+    for m in Mark: return u8(Mark[m].y)
+    return 0
+
+proc count_chasers() -> u8:
+    let n: u8 = 0
+    for c in Chaser: n += 1
+    return n
+
+proc count_marks() -> u8:
+    let n: u8 = 0
+    for m in Mark: n += 1
+    return n
+
+proc count_puffs() -> u8:
+    let n: u8 = 0
+    for p in Puff: n += 1
+    return n
+
+proc count_bullets() -> u8:
+    let n: u8 = 0
+    for b in Bullet: n += 1
+    return n

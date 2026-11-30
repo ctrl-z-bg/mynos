@@ -1271,3 +1271,35 @@ constant.
 for weeks: its tests compare text lines, not that band. A test that
 draws must check every row it draws: tests/zeta/games/tilesaim.zt now
 reads back each row of a fill and counts a loop up to a variable.
+
+## 2026-11-30 — Robotron's enemies in words: what the LIBRARY did not say
+
+**Context.** Robotron in Zeta was written by hand like msxdsl's (746
+lines). Rewriting it with the vocabulary of LIBRARY L21-L23 (513 lines)
+needed choices the LIBRARY leaves open.
+
+**Findings and decisions.**
+- An update written by hand replaced the whole vocabulary (moves,
+  bounds, strikes): a hulk that needs its own frame (by position) and
+  its own reaction to a shot could not use `moves wander`. The library's
+  steps are now the method `act_()`, called by the default update and
+  by one written by hand.
+- `look_` without `anims` set the frame to 0 each frame (the `stand`
+  state's default): a grunt's `look ^= 1` at each stride was undone. A
+  pool without `anims` now keeps the frame the game sets.
+- msxdsl's hulks and humans move one pixel on odd frames only
+  (`sys.frame & 1`): `moves wander` has `every E` (ours, not in the
+  LIBRARY), and grunts step every `grunt_delay` frames, a variable:
+  `moves chase … every E` takes a name.
+- A grunt that walks into an electrode dies without points: `die` is
+  `score` then `die_quiet`, which an electrode redefines to erase its
+  tiles.
+- `place … away (x, y, r)` keeps a distance of r at least (the
+  LIBRARY's ≥); msxdsl's `pick_spot` wants more than SAFE: Robotron's
+  r is SAFE + 1 (41).
+- `freeze` stops the actors at once, not from the next frame as the
+  LIBRARY says: the scene's update, which freezes, runs before them in
+  the same frame.
+
+**Lesson.** A vocabulary needs the escape hatch of its building blocks:
+a word that does all or nothing forces a game back to writing it all.

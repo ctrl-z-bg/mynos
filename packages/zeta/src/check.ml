@@ -457,6 +457,8 @@ let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; in
 let zt_scene = hidden "zt_scene" U8
 let zt_next = hidden "zt_next" U8
 let zt_timer = hidden "zt_timer" U16
+let zt_frozen = hidden "zt_frozen" U8      (* freeze (LIBRARY L23): actors still *)
+let uses_freeze = ref false
 let per_game : (sym * value option) list ref = ref []
 (* the songs and the effects (ROM tables) *)
 let songs : string list ref = ref []
@@ -1363,7 +1365,7 @@ let run_loop sc line first =
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
            @ [ SIf (mk (Cmp ("!=", v zt_next, mk (K 0) U8)) Bool,
-                    [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16);
+                    [ SSet (zt_scene, v zt_next); SSet (zt_next, mk (K 0) U8); SSet (zt_timer, mk (K 0) U16); SSet (zt_frozen, mk (K 0) U8);
                       SExpr (mk (Callp (enter, [])) Void) ],
                     [ SSet (zt_timer, mk (B ("+", v zt_timer, mk (K 1) U16)) U16);
                       SExpr (mk (Callp (update, [])) Void) ]) ]) ]
@@ -1770,6 +1772,63 @@ and stmt sc (st : Syntax.stmt) : st list =
     let slot = self_ex sc line in
     List.init sh.layers (fun k ->
         SCmd (Draw (pixel (List.assoc "x" a.afields) slot, pixel (List.assoc "y" a.afields) slot, pattern k, colour k)))
+  | Cmd ("place", [ { e = Name an; _ }; n; region; away ], fields) ->
+    (* place A count n random in R [away (x, y, r)] [(f e, …)] (LIBRARY
+       L23): n spawns, each at a random place of R (the sprite's 16 x 16
+       inside), at a distance of r at least from (x, y) by the larger of
+       the differences, 8 attempts then the last; place each A: the live
+       ones moved *)
+    let a = match actor_named an with Some a -> a | None -> err line "place %s: not an actor" an in
+    let at = line in
+    let e x = { Syntax.e = x; at } and s x = { Syntax.s = x; line = at } in
+    let cint n = e (Int n) in
+    let x0, y0, x1, y1 = match region.e with
+      | Name "arena" ->
+        let g k d = match Hashtbl.find_opt globals ("__arena_" ^ k) with
+          | Some _ -> int_of line (const_value ("__arena_" ^ k) line) | None -> d in
+        g "x0" 0, g "y0" 0, g "x1" 256, g "y1" 192
+      | Range ({ e = List [ p; q ]; _ }, { e = List [ r; t ]; _ }, false) ->
+        let v x = int_of line (eval sc.cenv x) in v p, v q, v r, v t
+      | _ -> err line "place … random in arena, or in (x0, y0)..(x1, y1)" in
+    if x1 - 16 < x0 || y1 - 16 < y0 then err line "place: the region is smaller than 16 x 16";
+    let px = Printf.sprintf "__px%d" line and py = Printf.sprintf "__py%d" line in
+    let roll = [ s (Assign (e (Name px), e (Binop ("+", cint x0, e (Call (e (Name "rand"), [ Pos (cint (x1 - 16 - x0 + 1)) ]))))));
+                 s (Assign (e (Name py), e (Binop ("+", cint y0, e (Call (e (Name "rand"), [ Pos (cint (y1 - 16 - y0 + 1)) ])))))) ] in
+    let u16 x = e (Call (e (Name "u16"), [ Pos x ])) in
+    let search = match away.e with
+      | List [] -> roll
+      | List [ ax; ay; r ] ->
+        let far v c = e (Binop ("or", e (Compare (u16 (e (Name v)), [ ">=", e (Binop ("+", u16 c, r)) ])),
+                                 e (Compare (e (Binop ("+", u16 (e (Name v)), r)), [ "<=", u16 c ])))) in
+        [ s (Repeat (cint 8, roll @ [ s (If ([ e (Binop ("or", far px ax, far py ay)), [ s Break ] ], [])) ])) ]
+      | _ -> err line "place … away (x, y, r)" in
+    let locals = [ s (Local (px, Some (Syntax.TyName "u8"), cint 0)); s (Local (py, Some (Syntax.TyName "u8"), cint 0)) ] in
+    (match n.e with
+     | Name "each" ->
+       if fields <> [] then err line "place each A …: the fields are the actors' own";
+       let g = Printf.sprintf "__pe%d" line in
+       let set f v = s (Assign (e (Field (e (Name g), f)), e (Name v))) in
+       stmts sc (locals @ [ s (For (g, e (Name an), search @ [ set "x" px; set "y" py ])) ])
+     | _ ->
+       ignore a;
+       let i = Printf.sprintf "__pi%d" line in
+       let args = [ Syntax.Named ("x", e (Name px)); Named ("y", e (Name py)) ]
+                  @ List.map (function (f, Some v) -> Syntax.Named (f, v) | (f, None) -> err line "place … (%s value)" f) fields in
+       stmts sc (locals @ [ s (For (i, e (Range (cint 0, n, false)), search @ [ s (Expr (e (Spawn (an, args)))) ])) ]))
+  | Cmd ("place", _, _) -> err line "place A count n random in R [away (x, y, r)] [(field e, …)]"
+  | Cmd ("clear", pools, []) ->
+    List.concat_map (fun (p : Syntax.expr) -> match p.e with
+        | Name n ->
+          let a = match actor_named n with Some a -> a | None -> err line "clear %s: not an actor" n in
+          let i = new_local sc line (Printf.sprintf "__clr%d_%s" line n) U8 in
+          [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
+                  [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ]) ]
+        | _ -> err line "clear A, B") pools
+  | Cmd (("freeze" | "thaw") as c, [], []) ->
+    (* freeze (LIBRARY L23): from the next frame the actors with a still
+       method only draw themselves (effects go on); thaw, or a go, ends it *)
+    uses_freeze := true;
+    [ SSet (zt_frozen, mk (K (if c = "freeze" then 1 else 0)) U8) ]
   | Cmd (c, args, opts) -> [ SCmd (command sc line c args opts) ]
 
 and command sc line c args opts =
@@ -2328,7 +2387,7 @@ let check (decls : Syntax.decl list) : game =
   strings := [];
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0;
-  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; Controls.reset ();
+  actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; Controls.reset (); uses_freeze := false;
   scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset movers;
@@ -2343,6 +2402,18 @@ let check (decls : Syntax.decl list) : game =
      | Some (_, l) -> err line "%s is already defined (%s)" name (Syntax.where l)
      | None -> ());
     Hashtbl.replace globals name (d, line) in
+  (* freeze anywhere: the scenes' loop tests zt_frozen *)
+  let rec has_freeze (l : Syntax.stmt list) = List.exists (fun (st : Syntax.stmt) -> match st.s with
+      | Cmd ("freeze", _, _) -> true
+      | If (arms, els) -> List.exists (fun (_, b) -> has_freeze b) arms || has_freeze els
+      | While (_, b) | Loop b | Repeat (_, b) | For (_, _, b) -> has_freeze b
+      | _ -> false) l in
+  uses_freeze := List.exists (fun (d : Syntax.decl) -> match d.d with
+      | Proc p -> has_freeze p.body
+      | Main b -> has_freeze b
+      | Actor a -> List.exists (fun (m : Syntax.proc) -> has_freeze m.body) a.methods
+      | Scene sd -> List.exists (fun (m : Syntax.proc) -> has_freeze m.body) sd.smethods
+      | _ -> false) decls;
   (* the records (type R: f: T, …), before the names that use them *)
   Hashtbl.reset records;
   List.iter (fun (d : Syntax.decl) ->
@@ -2863,9 +2934,14 @@ let check (decls : Syntax.decl list) : game =
           zupdate.locals <- zupdate.locals @ [ i ];
           zupdate.calls <- up.pname :: zupdate.calls;
           let vi = mk (V i) U8 in
+          let call_up = match List.assoc_opt "still" a.amethods with
+            | Some still when !uses_freeze ->
+              zupdate.calls <- still.pname :: zupdate.calls;
+              [ SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool,
+                     [ SExpr (mk (Callp (still, [ vi ])) Void) ], [ SExpr (mk (Callp (up, [ vi ])) Void) ]) ]
+            | _ -> [ SExpr (mk (Callp (up, [ vi ])) Void) ] in
           Some (SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-                      [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool,
-                             [ SExpr (mk (Callp (up, [ vi ])) Void) ], []) ]))
+                      [ SIf (mk (Cmp ("!=", mk (Ix (a.alive, vi)) U8, mk (K 0) U8)) Bool, call_up, []) ]))
         | None -> None) (List.rev !actors) in
     (* a scene with a world steps it after the actors (room changes,
        pickups, hazards) *)
@@ -2906,7 +2982,7 @@ let check (decls : Syntax.decl list) : game =
     | None, _ -> let p = new_proc "vblank" "p_vblank" None 0 in p.body <- players; Some p in
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
   let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
-  let globals_l = globals_l @ (if !scenes <> [] then [ zt_scene; zt_next; zt_timer ] else []) in
+  let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in
   let globals_l = globals_l @ List.concat_map (fun (_, w) -> [ w.w_room; w.w_taken; w.w_cur; w.w_rx; w.w_ry; w.w_scene; w.w_ex; w.w_ey ]
       @ List.concat (List.mapi (fun i _ ->

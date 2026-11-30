@@ -1,0 +1,95 @@
+# vocab2.zt: fire A from (x, y) at B (LIBRARY L23), with a declared Aim
+# that holds its speed and with an Aim made for it; place A count n random
+# in the arena away from a point (with a field), and place each A.
+# frames: 500
+# expect log: rocks 6 inside 1 away 1 kind 3
+# expect log: spark vx 17 vy 0
+# expect log: bolt vx 0 vy -25
+# expect log: moved ok 1
+
+game "Vocab2" for msx1, zx48
+
+sprite dot_s color white:
+    XXXX
+    XXXX
+    XXXX
+    XXXX
+
+arena (8, 16)..(248, 184)
+object aim = Aim(dirs 16, speeds [0.75, 1.75])
+
+actor Hero sprite dot_s:
+    x: u8
+    y: u8
+    update:
+        draw
+
+actor Turret max 2 sprite dot_s:
+    x: ufix
+    y: ufix
+    kind: u8
+    update:
+        if u8(ticks) & 63 == 0:
+            if kind == 0: fire Spark from (x, y) at Hero speed 1.75 dirs 16
+            else: fire Bolt from (x, y) at Hero speed 2.5 dirs 8
+        draw
+
+actor Spark max 3 sprite dot_s:
+    moves straight
+    bounds kill
+
+actor Bolt max 3 sprite dot_s:
+    moves straight
+    bounds kill
+
+actor Rock max 10 sprite dot_s:
+    x: u8
+    y: u8
+    kind: u8
+
+var t: u16 = 0
+var seen: u8 = 0
+
+proc check_rocks() -> u8:
+    let n: u8 = 0
+    let inside: u8 = 1
+    let away: u8 = 1
+    let kind: u8 = 3
+    for r in Rock:
+        n += 1
+        if Rock[r].x < 8 or Rock[r].x > 232 or Rock[r].y < 16 or Rock[r].y > 168: inside = 0
+        let dx: u8 = 0
+        if Rock[r].x > 120: dx = Rock[r].x - 120
+        else: dx = 120 - Rock[r].x
+        let dy: u8 = 0
+        if Rock[r].y > 92: dy = Rock[r].y - 92
+        else: dy = 92 - Rock[r].y
+        if dx < 41 and dy < 41: away = 0
+        if Rock[r].kind != 3: kind = 0
+    log "rocks {} inside {} away {} kind {}", n, inside, away, kind
+    if n == 6: return inside & away
+    return 0
+
+scene Play:
+    enter:
+        spawn Hero(x = 200, y = 100)
+        spawn Turret(x = ufix(40), y = ufix(100))
+        spawn Turret(x = ufix(200), y = ufix(150), kind = 1)
+        place Rock count 6 random in arena away (120, 92, 41) (kind 3)
+    update:
+        t += 1
+        if t == 2: check_rocks()
+        for s in Spark:
+            if seen & 1 == 0:
+                seen |= 1
+                log "spark vx {} vy {}", int(Spark[s].vx * 10), int(Spark[s].vy * 10)
+        for b in Bolt:
+            if seen & 2 == 0:
+                seen |= 2
+                log "bolt vx {} vy {}", int(Bolt[b].vx * 10), int(Bolt[b].vy * 10)
+        if t == 100:
+            place each Rock random in arena away (120, 92, 41)
+            log "moved"
+        if t == 101:
+            let ok: u8 = check_rocks()
+            log "moved ok {}", ok

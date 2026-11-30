@@ -87,6 +87,15 @@ controls:
     button lock = key space, joy 1 a          # held lock, pressed lock
 ```
 
+- Pools of enemies without a world (LIBRARY L21-L23, "Built"): `effect
+  Boom sprite boom_s anim [0, 1, 2] every 4`, in an actor `moves chase
+  Hero speed 4 every 8`, `moves wander … turn every 30..93`, `bounds
+  bounce sprite`, `strikes Grunt once`, `harms Hero`, `hp 2`, `score
+  10`, `die effect Boom sound fx.explode`, `life 120`, `on step: …`;
+  statements `fire Spark from (x, y) at Hero speed 1.75 dirs 16`,
+  `place Grunt count n random in arena away (x, y, r) (mt 1)`, `clear A,
+  B`, `freeze`, `thaw`. An `update:` of your own calls `act_()`.
+  `robotron.zt` and `vocab.zt`, `vocab2.zt` use them.
 - Twin-stick shooters (LIBRARY L15, "Built"): `arena (8, 16)..(248, 184)`,
   `actor Hero twinstick speed 1.5 sprite hero_s:` with the line
   `fire Shot every 6 dirs 8 speed 4 from (6, 6)`, and

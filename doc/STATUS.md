@@ -2754,3 +2754,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   run-tests.sh: all passed); published from it: msx 2.4, studio 1.6,
   zeta 0.3 (mynos-packages 461310e), only these three, their index
   entries replaced in place, as before.
+- **2026-11-30** — Zeta: the vocabulary of the pools without a world
+  (LIBRARY L21-L23): `effect`, `moves chase` (with `every E`, `on
+  step`), `moves wander` (with `every E`, `turn every`, `toward`),
+  `bounds kill | clamp | bounce [sprite]`, `life`, `strikes`, `harms` on
+  pools, `hp`, `score`, `die` (and `die_quiet`), the statements `fire …
+  at`, `place`, `clear`, `freeze`/`thaw`; `act_()` for an update written
+  by hand. robotron.zt rewritten with it: 513 lines instead of 746, the
+  same scenarios, 40.6 kT a frame. tests/zeta/games/vocab.zt and
+  vocab2.zt (msx1, zx48): each word's values as computed by hand.

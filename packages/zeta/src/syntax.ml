@@ -512,7 +512,8 @@ let split_colon toks =
 
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
-let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music"; "ink" ]
+let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music"; "ink";
+                  "freeze"; "thaw" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
 
@@ -685,6 +686,53 @@ and simple_stmt st src _indent =
   | [ TName "new"; TName "game" ] -> mk NewGame
   | [ TName "next"; TName "frame" ] -> mk NextFrame
   | TName "until" :: rest -> let st = { toks = rest; no } in let c = expr st in finish st; mk (Until c)
+  | TName "fire" :: TName a :: TName "from" :: rest ->
+    (* fire A from (x, y) at B speed v [dirs D] [sound S [priority p]] *)
+    let st = { toks = rest; no } in
+    let from = expr st in
+    expect_name st "at";
+    let b = name st in
+    let rec opts acc =
+      match peek st with
+      | None -> List.rev acc
+      | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
+      | Some t -> err no "%s is not expected here" (show t) in
+    mk (Cmd ("fire", [ { e = Name a; at = no }; from; { e = Name b; at = no } ], opts []))
+  | TName "clear" :: (TName _ :: _ as rest) when List.exists (function TName n -> n <> "" && Char.uppercase_ascii n.[0] = n.[0] | _ -> false) [ List.hd rest ] ->
+    (* clear A, B: the pools emptied *)
+    let names = List.filter_map (function TName n -> Some { e = Name n; at = no } | TOp "," -> None | t -> err no "clear A, B: not %s" (show t)) rest in
+    mk (Cmd ("clear", names, []))
+  | TName "place" :: rest ->
+    (* place A count n random in R [away (x, y, r)] [(field e, …)], place
+       each A random in R … *)
+    let st = { toks = rest; no } in
+    let each = is_name st "each" in
+    if each then advance st;
+    let a = name st in
+    let n = if each then { e = Name "each"; at = no } else (expect_name st "count"; expr st) in
+    expect_name st "random";
+    expect_name st "in";
+    let region = range st in
+    (* away (x, y, r): read item by item (a tuple then "(" would be a call) *)
+    let away = if is_name st "away" then begin
+        advance st; expect st "(";
+        let x = expr st in expect st ","; let y = expr st in expect st ","; let r = expr st in expect st ")";
+        { e = List [ x; y; r ]; at = no }
+      end else { e = List []; at = no } in
+    let fields = if is_op st "(" then begin
+        advance st;
+        let rec go acc =
+          if is_op st ")" then (advance st; List.rev acc)
+          else begin
+            if acc <> [] then expect st ",";
+            let f = name st in
+            let e = expr st in
+            go ((f, Some e) :: acc)
+          end in
+        go []
+      end else [] in
+    finish st;
+    mk (Cmd ("place", [ { e = Name a; at = no }; n; region; away ], fields))
   | TName "move" :: TName "to" :: rest ->
     let st = { toks = rest; no } in
     let x, y = match (expr st).e with
@@ -787,7 +835,8 @@ let params st =
 let src_ref = ref { lines = [||]; i = 0 }
 
 (* the lines of an actor that the library reads (LIBRARY §L11, §L22) *)
-let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds" ]
+let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "fire"; "move"; "aim"; "lock"; "bounds";
+                     "hp"; "score"; "die"; "strikes"; "life"; "on" ]
 
 (* the actor's options that take no value *)
 let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick" ]
@@ -1201,6 +1250,7 @@ let rec decl ?(at = 0) src =
     | TName "sprites" :: rest -> mk (Block ("sprites", rest, []))
     | TName "arena" :: rest -> mk (Block ("arena", rest, []))
     | TName "type" :: rest -> mk (Block ("type", rest, []))
+    | TName "effect" :: rest -> mk (Block ("effect", rest, []))
     | TName (("rules" | "hud" | "controls") as k) :: _ ->
       let h, rest = header src l toks in
       if rest <> [] then err no "%s's lines go below it" k;
