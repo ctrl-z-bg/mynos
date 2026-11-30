@@ -3103,7 +3103,11 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
               sheet a script added: most elements' values are the ones they
               were, and their measures stand) *)
            | Some a, Some b ->
-             let eq = a == b || (try a = b with Invalid_argument _ -> false) in
+             (* (custom properties apart: the layout reads none, their
+                values are in the others, var() substituted; a variable a
+                script set on the root changes every element's) *)
+             let eq = a == b || (try a = b with Invalid_argument _ -> false)
+                      || (a.custom != b.custom && (try a = { b with custom = a.custom } with Invalid_argument _ -> false)) in
              if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
              eq
            | None, None -> true
