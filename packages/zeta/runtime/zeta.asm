@@ -820,6 +820,109 @@ zs_at:
     xor a
     ret
 
+;@@ zs_vaddr
+;@deps zs_vars
+; D = a column, E = a screen row: HL = its address in the name table shown
+zs_vaddr:
+    ld l,e
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,d
+    and 31
+    or l
+    ld l,a
+    ld a,(zs_front)
+    or a
+    ld bc,0x1800
+    jr z,.base
+    ld bc,0x1C00
+.base:
+    add hl,bc
+    ret
+
+;@@ zs_refresh
+;@deps zs_vaddr rt_vcopy
+; E = a screen row of the view, B = rows: rewritten from the map in the
+; name table shown (what text, poke and put wrote there goes)
+zs_refresh:
+    ld a,b
+    or a
+    ret z
+.row:
+    push bc
+    push de
+    ld d,0
+    call zs_vaddr
+    pop de
+    push de
+    push hl
+    ld a,e
+    sub ZS_ROW0
+    ld l,a
+    ld h,0
+    ld bc,(zs_top)
+    add hl,bc
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld bc,zs_map
+    add hl,bc
+    pop de
+    ld bc,32
+    di
+    call rt_vcopy
+    ei
+    pop de
+    inc e
+    pop bc
+    djnz .row
+    ret
+
+;@@ zs_map_at
+;@deps zs_vars
+; D = a column, HL = a row of the map: A = the map's tile there
+zs_map_at:
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,d
+    and 31
+    or l
+    ld l,a
+    ld bc,zs_map
+    add hl,bc
+    ld a,(hl)
+    ret
+
+;@@ zs_state_get
+;@deps zs_vars
+; A = the step's state: 0 still, 1 filling the table behind, 2 to swap
+zs_state_get:
+    ld a,(zs_state)
+    ret
+
+;@@ zs_done_get
+;@deps zs_vars
+; HL = the bytes of the table behind filled so far
+zs_done_get:
+    ld hl,(zs_done)
+    ret
+
+;@@ zs_front_get
+;@deps zs_vars
+; A = the name table shown: 0 the one at 0x1800, 1 the one at 0x1C00
+zs_front_get:
+    ld a,(zs_front)
+    ret
+
 ;@@ zs_tile_at
 ;@deps zs_at
 ; A = pixel x, L = pixel y: A = the tile there in the view shown
@@ -1066,3 +1169,22 @@ zt_pal_color:
     call rt_pal_color
     ei
     ret
+
+;@@ zs_auto_stop
+; view.stop: the scroller's auto paused (g_zs_auto_off, the compiler's)
+zs_auto_stop:
+    ld a,1
+    ld (g_zs_auto_off),a
+    ret
+
+;@@ zs_auto_go
+; view.go: the scroller's auto running again
+zs_auto_go:
+    xor a
+    ld (g_zs_auto_off),a
+    ret
+
+;@@ zt_bank_vars
+;@ram rv_bank 1 1
+; MegaROM code banks: the bank mapped in page 2 (1, the home's, at boot)
+zt_bank_vars:

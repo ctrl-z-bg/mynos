@@ -232,6 +232,23 @@ may go to 0xFDFD.
 
 ## L2. `BitmapWorld rooms` (MSX2 only)
 
+**Built** (2026-11-30, for Ruins of Ixtal), with another form than the
+one below: `object W = BitmapWorld(rooms "rooms.csv", cells IMG, flags
+"terrain.csv", palette P, top T, bottom B, page P0, fade N, spawns
+"spawns.csv", pools [A, B])`. Written in Zeta by the library
+(lib.ml, as `Aim`): the rooms (16 × ROWS cells, side by side in the CSV)
+in ROM, the room in RAM, `show_room(rx, ry)` (blocking: display off,
+both pages), `change_room(rx, ry)` and `room_step()` once a frame (fade
+out, the room drawn 12 cells a frame with the display off on both
+pages, fade in; `phase` LEAVING, DRAWING, ENTERING), `load_room`,
+`flags_at`, `tile_at` (255 outside), `span_v`, `span_h` (the topdown's),
+`set_tile_at` (both pages), `draw_cell`, `cur`, `rx`, `ry`, `loaded`,
+`front`, `back`, the cells by name (`W.chest`, from the CSV's `name`
+column), `W.hero_room`, `hero_x`, `hero_y` (the spawns' hero), and the
+spawns of the room into the pools at its loading. Not built: the legend's
+actions (pickups, exits), `on room`, `remember`, `cells_per_frame` at 50
+Hz, `double` off, `mode 8` (tests/zeta/games/bworld.zt).
+
 Rooms of 16×16 cells from an `image` sheet, drawn with HMMM, with palette
 fades.
 
@@ -398,8 +415,28 @@ frames on every machine), and at the swap the view is redrawn on the
 screen shown, only its cells that changed (the world's zw_rows), the HUD
 untouched; that frame lasts two (tests/zeta/games/scroll.zt: 15.1 kT a
 frame on average, the swap over 70 kT; the MSX1 6.1 kT, at most 13.7).
-Not built yet: `axis x`, `auto`, `follow`, `checkpoints`, `poke`,
-`blit`, `bank`, `screen_y`, the 128K's second screen for the view.
+Built too (2026-11-30, Sky Raid): `map M = csv "f.csv" tiles T` (rows of
+32 tile numbers, the legend optional: `NAME: flags`), `map_at(c, row)`
+(the map's tile), and on the MSX `vaddr(c, y)`, `poke(c, y, t)`,
+`put(T, c, y, n [, from])` (n bytes of a ROM table) and `refresh(y, n)`
+in screen rows of the table shown (L7's API: one source for both
+scrollers), `front`, `state` and `filled` (the step's progress: Sky
+Raid's water ripples halfway through a fill, as msxdsl's). `axis x`
+(MSX1; msxdsl's HScroller without the smooth maps, runtime/hscroll.asm):
+the map as high as the view and 32 or more columns wide (`txt` or
+`csv`), `frames N` or `chunk` (whole rows a frame, 8 frames a step by
+default); `start`, `show(left)`, `step(dx)`, `left`, `world_x`, `shift`,
+`col_tile`, `tile_at`, `flags_at`, `span_v`, `span_h`, `progress()`,
+`remaining()`, `at_end()`, `WIDTH` (tests/zeta/games/hscroll.zt). `auto
+d [every n]` (in a game with scenes: before the scene's update; `view.stop`,
+`view.go`, `view.moved` the step's result) and `follow A, margin (m0, m1)`
+(vertical: right after A's behaviour a step toward the margins, A moved
+by the view's real step: a row on the cells, a pixel on the hardware;
+tests/zeta/games/autoscroll.zt, follow.zt). Not built yet: `follow …
+max n`, the other actors converted (`scrolls with view`), `checkpoints`,
+`bank`, axis x on the
+Spectrum and the MSX2, the smooth maps (L6), the 128K's second screen
+for the view.
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 
@@ -421,6 +458,20 @@ error that counts them). 8.3 kT per frame with `frames 4` (m); `sub`
 left tile. On ZX it does not exist: the error proposes `Scroller cells`.
 
 ## L7. `Scroller hardware` (MSX2 only)
+
+**Built** (2026-11-30, Sky Raid's MSX2): msxdsl's HWScroller as the
+runtime's routines (runtime/hwscroll.asm), its timing constants as
+msxdsl measured them; `object view = Scroller hardware(M, rows R, top T,
+bottom B)` (`top + rows + bottom = 24`); `start`, `show(top)`, `hide`,
+`step(dy)`, `sub`, `top`, `remaining()`, `progress()`, `at_end()`,
+`tile_at`, `flags_at`, `map_at`, `vaddr(c, y)`, `poke(c, y, t)`, `put(T,
+c, y, n [, from])`, `text(c, y, s)` (into the ring, VRAM page 1),
+`refresh(y, n)`, `ROWS`, `TOP`, `LAST`. The frame interrupt's half
+(`vblank`) is called before the game's `on vblank`, the split is
+installed on H.KEYI at `SPLIT` (R#19 = SPLIT − 2), and `wait frame`
+waits for the frame counter (a line interrupt wakes `halt` too). Not
+built: `ring A`, `show_rows`, `screen_y`/`world_line`, `auto`, `follow`,
+`bank`.
 
 Vertical scrolling to the pixel with R#23 (screen 4), on a ring of 32
 rows of the map in a name table of its own (`ring`, VRAM page 1) and a
@@ -498,6 +549,20 @@ object road = Road(make_row, tiles road_t, length 4096)         # rows from a pr
 | Scrolling | two name tables, in rows of 8 px | R#23 to the pixel (L7) | in cells, shadow screen on the 128K (L5): at 3 px per frame the 8 px steps jerk |
 
 ## L9. `Canvas` (MSX2, ZX)
+
+**Built** (2026-11-30, MSX2): `object canvas = Canvas(page P, lines L)`
+(one a game, pages P and P + 1); `show()`, `flip()`, `present()` (the
+frame interrupt shows the posted page when no command runs, before the
+game's `on vblank`), `blit(IMG, i, x, y)`, `blit_t`, `fill(x, y, w, h,
+c)`, `clear(c)`, `restore(x, y, w, h, page)`, `copy_page(page)`, `front`,
+`back`, `posted`, `LINES`. Under it, built too: `screen bitmap16`
+(screen 5), `palette P = pal "f.pal"` and the statements `palette P`,
+`fade A, B, n` (blocking, a palette a frame), `image I = png "f.png" cells
+(w, h) count n palette P` (RLE lines in ROM; `I.load(page, y)`,
+`I.draw(i, x, y, page)`, `I.draw_t`, `W`, `H`, `LINES`, `count`, `cx[i]`,
+`cy[i]`), `vdp.cmd.fill/copy/copy_t/wait/busy`, `vdp.display_page(n)`,
+`vdp.palette_table(T, offset)` (tests/zeta/games/bitmap.zt, canvas.zt).
+Not built: `fade(F)`, soft sprites, the ZX.
 
 Drawing on pages. On MSX2 with the VDP's commands, on ZX with the CPU.
 
@@ -694,6 +759,15 @@ the scrollers the view of the next frame, with the probe points shifted by
 the phase (`phase_x`, `phase_y`). A box off the screen is not tested.
 
 ## L13. `topdown`
+
+**Built** (2026-11-30): `actor A topdown speed v [feet (x, y, w, h)]
+[blocking F]` on a `World` or a `BitmapWorld` (its `span_v`/`span_h`):
+`steer_(mx, my)`, `move_()` (x then y, each refused at the leading side
+of the feet box: one slides along the walls; a step past the screen's
+edge is let through, for the world's room change), `control()`,
+`facing` (down 0, up 1, right 2, left 3), `blocked`, the anims `stand` and
+`walk`. Not built: `dirs 4`, `probe`, `bounds`, `edges`, `exit margin`,
+the knock (tests/zeta/games/topdown.zt).
 
 ### Parameters
 
@@ -1404,12 +1478,16 @@ On zx48 the error proposes `beep`. R14 and R15 on MSX belong to the input.
 constants; the clock of the machine built), `ula.keys(row)` (the port's
 high byte: 0xFE … 0x7F), `ula.kempston()`, `ula.SCREEN`, `ula.ATTRS`. On
 another machine each is an error that says to put it under `when zx:`.
-Not built: `ula.cell` (`tile x, y, t` draws a glyph or a tile, then
-`ula.attr`), `ula.shadow`, `ula.draw_to` and `ula.bank` (on the 128K the
-compiler uses bank 7 and the second screen itself, for the room change:
-the game's code would fight it), and `attr(…)` (an attribute is `ink +
-8 * paper + 64 * bright + 128 * flash`). The other namespaces (`vdp`,
-`ay`, `bios`) are not built yet.
+`ula.cell(x, y, T, a [, from])` and the build function `attr(ink,
+paper [, bright [, flash]])` built too (2026-11-30), and on the 128K
+`ula.shadow(on|off)` and `ula.bank(n)` (in a game without a world or a
+scroller, which use bank 7 and the second screen themselves; with
+`ula.bank` the program must end under 0xC000; not with code banks, which
+write the same port; tests/zeta/games/ula128.zt). Not built:
+`ula.draw_to` (the runtime's drawing routines have their screen fixed at
+build time). `attr(…)` is `ink + 8 * paper + 64 *
+bright + 128 * flash`. Of the other namespaces `vdp` is built (L24a,
+and `vdp.cmd` for the bitmap screens, L9); `ay` and `bios` are not.
 
 ## L24d. `bios` (MSX)
 
@@ -1559,6 +1637,21 @@ frame (≥ 1) and to 8.8; the `period`s of the waves become comparisons.
 With `tick every 2` the factors multiply. Code written by hand does not
 change: it uses `hz` (§A4). The `mml`s are compiled for the target's
 frequency.
+
+**A phase of its own on a machine** (bd mynos-3rsx.13). Some phases do
+not translate: LANDFALL's Caves is a shaft the camera follows at 4
+pixels a frame while the pilot falls, and `Scroller cells` on the
+Spectrum moves a row every 8 frames (L5, D62), about 1 pixel a frame. A
+`when zx:` around a few lines cannot make that up; the phase is written
+again for that machine, as a scene of its own under `when`: on the
+Spectrum a flip-screen shaft (a `World rooms` of rooms stacked one under
+the other, the room changing when the pilot leaves the bottom edge, L1),
+on the MSX the scroller. The rest of the game (the HUD, the rules, the
+other scenes, the actors) is shared; the `flow` names the scene, and the
+two versions keep its name. The cost of the decision is a second level
+design for that phase, made once: the map is the same shaft cut into
+rooms of 22 rows. Build both and test both: the scenarios of the phase
+carry `# on:` (Part D).
 
 # What the compiler does today (MSX1)
 

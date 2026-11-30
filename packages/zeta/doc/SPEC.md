@@ -237,9 +237,13 @@ fn bonus(k: int) -> int: return 100 * (k + 1)
 `bool`), `const W: rom R[] = csv "f.csv"` or `= [(1, 2), …]`: a table per
 field, read in the game as `W[i].f`; `len(W)` at build time. The CSV's
 columns are the fields, no more and no fewer, in any order; a cell is a
-whole number, a fraction (for `fix`), `true`/`false` or a colour's name.
-Not built: enums, `flags`, records in RAM, `csv` inside other build
-expressions.
+whole number, a fraction (for `fix`), `true`/`false` or a colour's name;
+v0.5: an empty cell is 0 and a constant's name, as written or in capitals
+(`weaver` for `WEAVER`), is its value (Sky Raid's waves.csv). Not built:
+enums, `flags`, records in RAM, `csv` inside other build expressions.
+v0.5 build functions: `codes(s)` (a string's character codes, a list),
+`fade(A, B, n)` (n + 1 palettes from palette A to B, 32 bytes each, for
+`vdp.palette_table`), `attr(ink, paper [, bright [, flash]])` (ZX).
 - **Properties of assets and objects** are read at build time: the number
   of frames of a sprite, the names and numbers of the tiles, the spawn
   records of a world, the width, height and cells of a map (`level.w`,
@@ -292,7 +296,10 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
 - **A constant expression in code** (`100 * hz // 60` as an argument) is
   computed in the type its context wants, which wraps; a `const` is
   computed by the build with whole numbers: write such numbers as `const`
-  (v0.4).
+  (v0.4). v0.5: in a 16-bit context an 8-bit operand of `+ - * <<` is
+  widened first, so `vdp.PATTERNS + T.water * 8` (a tile number, u8, in
+  an address) does not wrap at 256: it did, and Sky Raid's water rippled
+  in the wrong place.
 
 ## A7. Actors
 
@@ -331,9 +338,14 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
 - **`kill`** frees the slot **and ends the method**.
 - **Collisions:** `hits X` (bool) and `hit X` (the slot, or −1) are
   written in the methods; from outside, `a hits b`.
+- **Sprites** (v0.5): `sprite S = png "f.png" … row r` (that row of the
+  sheet's frames only), `palette P` (MSX2: the colours of a game palette
+  instead of the TMS9918's).
 - **`draw [SHEET] [frame F] [flip] [color C] [at (dx, dy)] [first]`.**
   Without a sheet it uses the actor's `sprite`; `first` puts it at the
-  head of the list (the multiplexer does not make it flicker).
+  head of the list (the multiplexer does not make it flicker). v0.5:
+  `first` is for the first actor declared (its sprites lead the list:
+  msxdsl's `sprites.flush(multiplex=True, keep=n)`).
 - **The implicit drawing.** An actor draws itself at the end of step 5a
   (§A8), after its behaviour, with the `sprite`, the frame of the
   animation and the `draw [options]` line if it declares one (`draw frame
@@ -657,6 +669,11 @@ sfx crash = beep noise frames 8 [ms 3]
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
   `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+- **Built** (v0.5): `song S = pt3 "f.pt3" [once]` (written `song`, not
+  `music`): the module in ROM as it is, msxdsl's PT3 player in the frame
+  interrupt, the tone and volume tables of the module's version and table
+  (msxdsl's, ported); `music S` stops the MML player (or the PT3 one for
+  an MML song).
 - **A song repeats**; `once` stops it at the end.
 - **Built** (2026-11-29): `song S = mml "f.mml" [once] [volume n]`,
   msxdsl's `Song.from_file` (`A:`, `B:`, `C:` lines, `;` comments, the
@@ -813,6 +830,24 @@ The full signatures are in the annex.
 - **On the 128K** globals and stack are never in the bank window. The
   pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
   frame (`--report` says which).
+
+**Built** (v0.5, 2026-11-30): `game "…" for msx2 megarom N` (64, 128,
+256, 512 KB, ASCII16): the first 32 KB are the home (banks 0 and 1, at
+0x4000–0xBFFF, bank 1 mapped at boot), the banks from 2 on hold the image
+sheets' lines (the first bank with room each); `I.load` maps the bank in
+page 2 with the interrupts off, then bank 1 again (its routines in page
+1). `proc NAME(…) bank N` puts the procedure's code in bank N: a call
+across banks (from a bank to the home too: the home's second half is
+bank 1) goes through a trampoline in page 1 that maps the callee's bank
+and the caller's back (A kept through AF'); with code in banks the ROM's
+tables and strings go in page 1 (every bank reads them), the frame and
+line interrupts map bank 1 while they run, and a procedure the interrupt
+calls cannot be banked. On the 128K the same (v0.5): `proc … bank N`
+with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
+bank 0, the snapshot holding each bank; not with a world (it keeps bank
+7 there). Not built: `bank N` on actors and scenes, `bank auto`, the
+audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+is 128 KB at least to be recognised.)
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
 time. Each part has its own scenes; `load part NAME` loads it and enters

@@ -1,0 +1,34 @@
+# canvas.zt: a Canvas (LIBRARY L9, MSX2): pages 0 and 1, the back one
+# drawn (clear, a cell of an image, a fill), present() posts it and the
+# frame interrupt shows it when no command runs (front and back swapped);
+# flip() does the same at once.
+# frames: 400
+# expect log: before 0 1
+# expect log: presented 1 0 posted 0
+# expect log: flipped 0 1
+
+game "Canvas" for msx2
+
+palette pal = pal "ixtal/palette.pal"
+image terrain = png "ixtal/terrain.png" cells (16, 16) count 20 palette pal
+object canvas = Canvas(page 0)
+
+main:
+    screen bitmap16
+    palette pal
+    terrain.load(2, 0)
+    canvas.show()
+    log "before {} {}", canvas.front, canvas.back
+    canvas.clear(1)
+    canvas.blit(terrain, 3, 64, 64)
+    canvas.blit_t(terrain, 4, 96, 64)
+    canvas.fill(128, 64, 32, 16, 13)
+    canvas.present()
+    wait frame
+    wait frame
+    log "presented {} {} posted {}", canvas.front, canvas.back, canvas.posted
+    canvas.clear(2)
+    canvas.flip()
+    log "flipped {} {}", canvas.front, canvas.back
+    loop:
+        wait frame

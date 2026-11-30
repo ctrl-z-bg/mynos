@@ -2321,3 +2321,58 @@ zs_step:
     ld a,b
     ret
 
+
+;@@ zx_ula_cell
+;@deps zx_cell
+; ula.cell(x, y, T, a): HL = 8 pattern bytes, B = column, C = row, A =
+; the attribute: the cell's bitmap and attribute (~250 T)
+zx_ula_cell:
+    push af
+    push hl
+    ld d,c
+    ld e,b
+    call zx_cell
+    pop bc
+    push de
+    ex de,hl
+    ld h,b
+    ld l,c
+    ld b,8
+.l: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .l
+    pop hl
+    pop af
+    ld (hl),a
+    ret
+
+;@@ zx_ula_shadow
+;@ram rv_7ffd 1 0x10
+; ula.shadow on/off (128K): A = 8 shows the screen of bank 7, 0 that of
+; bank 5 (port 0x7FFD bit 3; the bank at 0xC000 and the ROM kept)
+zx_ula_shadow:
+    ld b,a
+    ld a,(rv_7ffd)
+    and 0xF7
+    or b
+    ld (rv_7ffd),a
+    ld bc,0x7FFD
+    out (c),a
+    ret
+
+;@@ zx_ula_bank
+;@deps zx_ula_shadow
+; ula.bank(A) (128K): bank A at 0xC000 (port 0x7FFD bits 0-2; the screen
+; shown and the ROM kept)
+zx_ula_bank:
+    and 7
+    ld b,a
+    ld a,(rv_7ffd)
+    and 0xF8
+    or b
+    ld (rv_7ffd),a
+    ld bc,0x7FFD
+    out (c),a
+    ret
