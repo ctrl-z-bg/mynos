@@ -2808,3 +2808,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on `hz` as `const`, the scenario lines and `# on:`); §H "v0.3 → v0.4"
   lists the changes and why, the acceptance games' sizes, what is not
   built.
+- **2026-11-30** — zeta 0.4 (packages/zeta/spec): MSX2, Robotron on four
+  machines, the vocabulary of pools, controls, records and CSV, ayFX
+  and MML files, the 50 Hz rescaling, SPEC v0.4. To publish from main.
