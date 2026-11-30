@@ -4,8 +4,10 @@ Zeta is a language for Z80 games: one source, built for the MSX1 and the
 ZX Spectrum 48K and 128K (MSX2 to come). This page is what to know before
 writing or changing a game; the rest is in this folder:
 
-- `SPEC.md`: the language as designed (v0.3). **Not all of it is built**:
-  Part A mostly is; of Parts B and C, what The Rooms and Castle use.
+- `SPEC.md`: the language (v0.4: the design, with **Built** notes on what
+  zt does today; §H's last table, what building it changed). **Not all
+  of it is built**: Part A mostly is; of Parts B and C, what The Rooms,
+  Castle and Robotron use.
 - `LIBRARY.md`: the objects, controllers and vocabulary. Its last section,
   "What the compiler does today", is the list of what is built.
 - `../examples/*.zt`: games that build and pass their tests. When the SPEC

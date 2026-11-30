@@ -2801,3 +2801,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an ayFX bank on the 48K gives each effect its derived beep (as a
   `tone`'s); the code fits (28.5 KB, sprites in 4 positions). Its zx
   scenarios now run on both Spectrums; assets.zt checks the beep plays.
+- **2026-11-30** — Zeta's SPEC is v0.4: the design after building it.
+  Where zt chose differently from v0.3 the text says what is built (the
+  scene loop's order, `freeze` at once, `still`/`act_`/`die_quiet`,
+  `hit_x`/`hit_y`, `wander … every`, `place … away (x, y, r)`, constants
+  on `hz` as `const`, the scenario lines and `# on:`); §H "v0.3 → v0.4"
+  lists the changes and why, the acceptance games' sizes, what is not
+  built.
