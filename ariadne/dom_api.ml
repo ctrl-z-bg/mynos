@@ -688,6 +688,9 @@ let call_ t op (args : string list) : string list =
     let n = node t n in
     let context = match where with "beforebegin" | "afterend" -> Option.value n.parent ~default:n | _ -> n in
     let frag = Html.parse_fragment ~context s in
+    (* (the nodes it brings: their subtrees styled, as an insertion's) *)
+    List.iter (fun (c : Dom.node) -> match c.kind with
+        | Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ()) (Dom.children frag);
     let put p c = ignore (Nodes.insert frag p c) in
     (match String.lowercase_ascii where with
      | "beforebegin" -> Option.iter (fun p -> put p (Some n)) n.parent
@@ -977,10 +980,26 @@ let recheck_children t (p : Dom.node) =
   | Dom.Document _ | Dom.Fragment -> ()
   | _ -> t.dirt_all <- true
 
+(* (ARIADNE_DEBUG) the operation that last made it all, for the trace *)
+let all_by = ref ""
+
 let mark_dirt ?old t op args =
   let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
   let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
-  match op, args with
+  (* a node in no document (connected to none): nothing rendered changed
+     (the DOM Standard's "connected"); an insertion may have taken a node
+     out of the document, though: those always count *)
+  let rec connected (n : Dom.node) = match n.kind, n.parent with
+    | Dom.Document _, _ -> true
+    | _, Some p -> connected p
+    | _, None -> (match n.host with Some h -> connected h | None -> false) in
+  let detached = match op, arg 0 with
+    | ("insert" | "replaceChild" | "replaceAll"), _ -> false
+    | _, Some n -> not (connected n)
+    | _, None -> false in
+  let was_all = t.dirt_all in
+  if not detached then begin
+  (match op, args with
   (* the style attribute: its element's subtree (no selector reads it) *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
     (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
@@ -1005,12 +1024,24 @@ let mark_dirt ?old t op args =
      | _ -> t.dirt_all <- true)
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
     (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
+  (* insertAdjacentHTML: its new nodes marked by the operation; the parent
+     they went in, and its children, rechecked *)
+  | "insertHtml", [ _; where; _ ] ->
+    (match arg 0 with
+     | Some n ->
+       (match String.lowercase_ascii where, n.parent with
+        | ("beforebegin" | "afterend"), Some p -> recheck_children t p
+        | ("beforebegin" | "afterend"), None -> ()
+        | _ -> recheck_children t n)
+     | None -> t.dirt_all <- true)
   (* a shadow root attached: the host's subtree again *)
   | "attachShadow", _ ->
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
-  | _ -> t.dirt_all <- true
+  | _ -> t.dirt_all <- true);
+  if t.dirt_all && not was_all then all_by := op
+  end
 
 (* the cascade's: the elements to restyle (None: all), now forgotten *)
 (* changes not yet taken (take_dirt): the tree is not as last restyled *)

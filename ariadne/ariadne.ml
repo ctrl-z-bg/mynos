@@ -486,7 +486,7 @@ let restyle_at l ~width ~height =
         if debug && prev = None && before <> None then
           trace "cascade: all of it (%s)" (String.concat ", " (List.filter_map (fun (c, w) -> if c then Some w else None)
             [ (match before with Some (w, _) -> w <> width | None -> true), "another width"; not same, "other sheets";
-              dirt = None, "a change of all"; not l.restyle, "not the scripts'" ]));
+              dirt = None, "a change of all (" ^ !Dom_api.all_by ^ ")"; not l.restyle, "not the scripts'" ]));
         if debug && prev <> None then trace "cascade: %d elements' subtrees" (match dirt with Some (r, _, _) -> Hashtbl.length r | None -> 0);
         l.restyle <- false;
         l.sheets <- sheets;
@@ -547,16 +547,16 @@ let rec layout_at l ~width ~height =
     let p = Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc in
     let cpu = Sys.time () -. cpu0 in
     let real, dry, meas = Layout.take_stats () in
-    let replayed = !Layout.stats_replayed in
-    Layout.stats_replayed := 0;
+    let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
+    Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;
     if debug then begin
       let w = Layout.why_not in
       trace "replay: %d not self-contained, %d changed, %d new, %d laid out otherwise; dirty: %s" w.(0) w.(1) w.(2) w.(3)
         (Layout.take_dirty_why ());
       Array.fill w 0 4 0
     end;
-    trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures, %d replayed; changed by: %s)" width
-      ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas replayed (if debug then Dom_api.take_changes () else "");
+    trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures, %d replayed, %d sizes kept; changed by: %s)" width
+      ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas replayed dry_replayed (if debug then Dom_api.take_changes () else "");
     if debug then begin
       let prof = Layout.take_profile () in
       if now () -. t1 > 1.0 then
@@ -1341,7 +1341,8 @@ let fetch_fonts () =
 
 let refresh l ~locked =
   if l.font_gen <> !fonts_gen then begin
-    l.font_gen <- !fonts_gen; l.laid <- None; Layout.reset_cache l.lcache;
+    (* (laid out again; the cache sees which elements' font changed) *)
+    l.font_gen <- !fonts_gen; l.laid <- None;
     Option.iter (fun s -> s.Scripts.laid <- None) l.session
   end;
   (match l.laid with
@@ -1534,8 +1535,41 @@ let window first =
        | Some (path, at) when t_frame >= at ->
          dump_at := None;
          (match !cur.shown.last with
-          | Some p -> (try Out_channel.with_open_bin path (fun oc -> output_string oc (Layout.dump p))
-                       with Sys_error m -> trace "dump: %s" m)
+          | Some p ->
+            (* and where the page's widths go past its own: the elements
+               wider than the page whose parent is not (what makes it
+               overflow), named, with their box *)
+            let idx = Layout.index p in
+            let name (n : Dom.node) =
+              let a k = match Dom.attr n k with Some v -> Printf.sprintf " %s=%S" k (if String.length v > 80 then String.sub v 0 80 else v) | None -> "" in
+              Dom.name n ^ a "id" ^ a "class" ^ a "width" ^ a "style" in
+            let l_styles = Option.map snd !cur.shown.styled in
+            let over = Buffer.create 256 in
+            let pw = !page_width in
+            let seen = ref 0 in
+            Dom.walk ~leave:ignore !cur.shown.doc ~enter:(fun n ->
+                (match Layout.element_box idx n with
+                 | Some _ when (incr seen; false) -> ()
+                 | Some r when r.rx + r.rw > pw + 1 ->
+                   let parent_over = match n.parent with
+                     | Some ({ kind = Dom.Element _; _ } as p) ->
+                       (match Layout.element_box idx p with Some pr -> pr.rx + pr.rw > pw + 1 | None -> false)
+                     | _ -> false in
+                   if not parent_over then begin
+                     let len (l : Style.length) = match l with
+                       | Style.Auto -> "auto" | Style.Len (p, 0.) -> Printf.sprintf "%gpx" p
+                       | Style.Len (p, q) -> Printf.sprintf "%gpx+%g%%" p q in
+                     let css = match Option.bind l_styles (fun st -> Style.get st n) with
+                       | Some st -> Printf.sprintf " (width %s, min %s, max %s, display %s)" (len st.width) (len st.min_width)
+                                      (len st.max_width) (Scripts.display_name st.display)
+                       | None -> "" in
+                     Printf.bprintf over "# wider than the page: %s at %d,%d %dx%d%s\n" (name n) r.rx r.ry r.rw r.rh css
+                   end
+                 | _ -> ());
+                true);
+            Printf.bprintf over "# page %d wide, %d elements with a box\n" pw !seen;
+            (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump p))
+             with Sys_error m -> trace "dump: %s" m)
           | None -> ())
        | _ -> ());
       let g = ui.Gui.g and width = Gui.width ui and height = Gui.height ui in

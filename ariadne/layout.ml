@@ -963,6 +963,7 @@ let stats_real = ref 0 and stats_dry = ref 0 and stats_measures = ref 0
    layout (ARIADNE_NO_REPLAY: never); ARIADNE_LAYOUT_CHECK: each layout
    made whole too and compared, a difference told by [on_check_fail] *)
 let stats_replayed = ref 0
+let stats_dry_replayed = ref 0   (* measurements' boxes given their last size *)
 (* (why not: not self-contained, its subtree changed, not laid out before, laid out otherwise) *)
 let why_not = Array.make 4 0
 let replaying = Sys.getenv_opt "ARIADNE_NO_REPLAY" = None
@@ -1344,6 +1345,21 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
                     && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
       | Some _ -> why_not.(3) <- why_not.(3) + 1; None
       | None -> why_not.(2) <- why_not.(2) + 1; None in
+  (* a measurement (dry): a clean box laid out last time with the same
+     constraints has the size it had (where it was does not matter; the
+     box was recorded only if nothing of it escaped) *)
+  let dry_hit =
+    if o.dry = 0 then None
+    else if not ((own || bfc.floats = []) && st.display <> List_item && st.display <> None_ && not (is_atomic n))
+    then None
+    else if not clean then None
+    else match Hashtbl.find_opt o.replay n.id with
+      | Some r when r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign
+                    && r.r_legacy = legacy && r.r_own = own -> Some r.r_result
+      | _ -> None in
+  match dry_hit with
+  | Some res -> incr stats_dry_replayed; res
+  | None ->
   let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ in
   let rec record res = timed "record" (fun () -> record_ res)
   and record_ res =
@@ -3003,7 +3019,7 @@ type cache = {
   mutable c_boxes : (int, recorded) Hashtbl.t;         (* the last layout's boxes (incremental layout) *)
   mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
   c_shapes : (int, int) Hashtbl.t;   (* each node's shape when laid out: its children's ids (an element), its length (a text) *)
-  mutable c_fonts : int;             (* the web fonts read then (Fonts.web_gen): one more, all laid out again *)
+  c_font_keys : (int, string) Hashtbl.t;   (* each element's font when laid out: a web font arrived, those whose font is another changed *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -3016,11 +3032,11 @@ let shape (n : Dom.node) =
 
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
-                     c_shapes = Hashtbl.create 1024; c_fonts = -1 }
+                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
-  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -3058,11 +3074,15 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
              Hashtbl.replace looked src changed;
              changed)
         | None -> false) in
-  let fonts = Fonts.locked (fun () -> !Fonts.web_gen) in
-  let fonts_same = c.c_fonts = fonts in
-  c.c_fonts <- fonts;
+  (* an element's font: a web font that arrived since changes it (its
+     text measured anew) *)
+  let refont (n : Dom.node) st =
+    let k = (Metrics.font st).Fonts.key in
+    let was = Hashtbl.find_opt c.c_font_keys n.id in
+    Hashtbl.replace c.c_font_keys n.id k;
+    was <> None && was <> Some k in
   match c.c_styles, changed with
-  | Some prev, Some changed when c.c_size = (width, height) && fonts_same ->
+  | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
        scripts did not change it, and its children are clean *)
@@ -3097,7 +3117,9 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
           let ch = ch || reshaped in
           let pic = same_style && not ch && pic_changed n in
           if pic && prof_on then dirty_note "picture";
-          same_style && not ch && not pic
+          let fnt = match Style.get styles n with Some st -> refont n st | None -> false in
+          if fnt && same_style && prof_on then dirty_note "font";
+          same_style && not ch && not pic && not fnt
         | _ ->
           let sh = shape n in
           let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
@@ -3113,9 +3135,12 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
     c.c_dirty <- Some dirty
   | _ ->
+    if prof_on then dirty_note (match c.c_styles, changed with
+        | None, _ -> "all: first layout" | _, None -> "all: no change list" | _ -> "all: another size");
     reset_cache c;
     let rec walk (n : Dom.node) =
       ignore (pic_changed n);
+      (match Style.get styles n with Some st -> ignore (refont n st) | None -> ());
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
     walk doc
@@ -3159,6 +3184,7 @@ let dump p =
   Buffer.contents b
 
 let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
   (* (ARIADNE_LAYOUT_CHECK: the pictures' sizes as this layout saw them,
      for the whole one it is compared with: one arriving between the two
      is no difference) *)
@@ -3218,7 +3244,8 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
        let w, r, re, d, m = saved in
        Array.blit w 0 why_not 0 4; stats_replayed := r; stats_real := re; stats_dry := d; stats_measures := m;
        let a = dump page and b = dump whole in
-       if a <> b then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
+       (* (a web font that arrived meanwhile: the two rightly differ) *)
+       if a <> b && Fonts.locked (fun () -> !Fonts.web_gen) = fonts0 then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
      end
    | None -> ());
   page
