@@ -31756,6 +31756,26 @@ JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels)
     return JS_DupAtom(ctx, b->filename);
 }
 
+/* MyNOS (jsd): the realm of the [n_js_levels]-th JavaScript function up
+   the stack (0: the innermost), native functions' frames skipped; NULL if
+   there is none. The HTML Standard's incumbent realm, near enough: the
+   realm of the script that called a method */
+JSContext *JS_GetCallerRealm(JSContext *ctx, int n_js_levels)
+{
+    JSStackFrame *sf;
+    JSObject *p;
+    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
+        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+            continue;
+        p = JS_VALUE_GET_OBJ(sf->cur_func);
+        if (!js_class_has_bytecode(p->class_id))
+            continue;
+        if (n_js_levels-- == 0)
+            return p->u.func.function_bytecode->realm;
+    }
+    return NULL;
+}
+
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m)
 {
     return JS_DupAtom(ctx, m->module_name);

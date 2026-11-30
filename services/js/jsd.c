@@ -448,6 +448,7 @@ static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, 
 
 static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
 static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
+static JSValue caller_ctx(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
 
 /* ---- module scripts (the HTML Standard's): a specifier resolved and a
    module fetched by the context's own JavaScript (Ariadne's prelude:
@@ -606,6 +607,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
     JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
     JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
+    JS_SetPropertyStr(c->cx, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
     JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
   }
   c->dom_port = -1;
@@ -642,6 +644,22 @@ static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValue
   for (i = 0; i < MAXCTX; i++)
     if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) return JS_GetGlobalObject(ctxs[i].cx);
   return JS_UNDEFINED;
+}
+
+/* __callerCtx(n): the number of the context whose script called, n
+   JavaScript functions up (0: the function calling __callerCtx; 1: its
+   caller): the HTML Standard's incumbent global, for postMessage's
+   source and origin; -1 if none */
+static JSValue caller_ctx(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  int n = 1;
+  JSContext * realm;
+  struct context * c;
+  (void)this;
+  if (argc >= 1 && JS_ToInt32(cx, &n, argv[0])) return JS_EXCEPTION;
+  realm = JS_GetCallerRealm(cx, n);
+  c = realm ? JS_GetContextOpaque(realm) : NULL;
+  return JS_NewInt32(cx, c ? c->id : -1);
 }
 
 /* __realm(): a new context in this one's runtime (a same-origin frame's

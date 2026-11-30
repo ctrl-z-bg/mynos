@@ -4649,6 +4649,8 @@ let source = {js|
       else if (v instanceof Set) { r = new Set(); seen.set(v, r); for (const x of v) r.add(clone(x)); return r; }
       else if (v instanceof Blob) { r = v.slice(0, v.size, v.type); }
       else if (v instanceof Error) { r = new (g[v.name] || Error)(v.message); }
+      // (ImageData is serializable: its pixels copied)
+      else if (g.ImageData && v instanceof g.ImageData) r = new g.ImageData(new Uint8ClampedArray(v.data), v.width, v.height);
       else if (v instanceof Node || v instanceof EventTarget) throw new g.DOMException("structuredClone: a platform object cannot be cloned", "DataCloneError");
       else {
         r = Array.isArray(v) ? [] : {};
@@ -5001,10 +5003,38 @@ let source = {js|
     g.Performance = Performance;
   }
 
-  // posted to this window itself: a message event, soon
-  g.postMessage = function (data, targetOrigin) {
-    const e = new MessageEvent("message", { data, origin: g.location.origin, source: g });
-    g.setTimeout(() => g.dispatchEvent(e), 0);
+  // the HTML Standard's window post message steps, for a window of this
+  // runtime (this one, or a same-origin frame's called from its parent):
+  // the target origin checked ("*", "/": the caller's, else a URL's
+  // origin; no match: dropped), the data cloned with its transfer, a
+  // message event queued whose source and origin are the caller's (the
+  // incumbent global: the realm of the calling script)
+  g.postMessage = function (data, targetOrigin, transfer) {
+    const opts = targetOrigin && typeof targetOrigin === "object" ? targetOrigin : null;
+    let target = opts ? opts.targetOrigin : targetOrigin;
+    transfer = opts ? opts.transfer : transfer;
+    target = target === undefined ? "/" : String(target);
+    let caller = g;
+    if (typeof g.__callerCtx === "function" && typeof g.__realmGlobal === "function") {
+      const id = g.__callerCtx(1);
+      if (id >= 0 && id !== g.__ctxId) caller = g.__realmGlobal(id) || g;
+    }
+    const callerOrigin = caller.location.origin;
+    if (target !== "*") {
+      let o = callerOrigin;
+      if (target !== "/") {
+        let u; try { u = new URL(target); } catch (e) { throw new g.DOMException("postMessage: a bad target origin " + target, "SyntaxError"); }
+        o = u.origin;
+      }
+      if (o !== g.location.origin) return;
+    }
+    const list = transfer === undefined || transfer === null ? [] : Array.from(transfer);
+    // (a port may be another realm's: told by its class's name)
+    const ports = list.filter(p => p && p.constructor && p.constructor.name === "MessagePort");
+    let copy;
+    try { copy = g.structuredClone(data); }
+    catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    g.setTimeout(() => g.dispatchEvent(new MessageEvent("message", { data: copy, origin: callerOrigin, source: caller, ports })), 0);
   };
   // a message from another frame: [source] "parent", "top", or
   // "frame:" + the iframe's handle here

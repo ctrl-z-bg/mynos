@@ -1332,6 +1332,8 @@ JS_EXTERN int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
 
 /* only exported for os.Worker() */
 JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
+/* MyNOS: the realm of the n-th JavaScript function up the stack (jsd) */
+JS_EXTERN JSContext *JS_GetCallerRealm(JSContext *ctx, int n_js_levels);
 /* don't call this recursively */
 JS_EXTERN JSValue JS_LoadModule(JSContext *ctx, const char *basename,
                                 const char *filename, JSValueConst attributes);
