@@ -1287,7 +1287,8 @@ let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
    document (not when drawn); a frame's page, once loaded, runs (its
    timers) and its iframe's load event fires in the parent's page; an
    iframe taken out, its page closed. The tree held *)
-let rec frames_tick l =
+let rec frames_tick ?top l =
+  let top = Option.value top ~default:l in
   let v = match l.session with Some s -> s.Scripts.dom.version | None -> 0 in
   if v <> l.frames_version || not l.frames_scanned then begin
     l.frames_version <- v; l.frames_scanned <- true;
@@ -1304,7 +1305,10 @@ let rec frames_tick l =
       match Mutex.protect frames_lock (fun () -> f.child) with
       | Some c ->
         if c.scripts_done && not c.attached then attach c ~width:(fun () -> f.fw) ~height:(fun () -> f.fh);
-        frames_tick c;
+        frames_tick ~top c;
+        (* (messages between the page and the frame: whether the frame is
+           drawn or not: display none, off the view, no size) *)
+        route_messages ~top l f.felement c;
         (* its window's load first, then its iframe's, in the parent's page *)
         if c.window_loaded && not c.load_sent then begin
           c.load_sent <- true;

@@ -230,14 +230,47 @@ class H(http.server.BaseHTTPRequestHandler):
                     else: extra.append((k.strip(), v.strip()))
         # .sub. files: the server's substitutions (one host, one port here)
         if ".sub." in os.path.basename(fs):
-            host = (self.headers.get("Host") or "localhost").split(":")[0]
-            t = data.decode("utf-8", "replace")
-            t = re.sub(r"\{\{host\}\}", host, t)
-            t = re.sub(r"\{\{domains\[[^\]]*\]\}\}", host, t)
-            t = re.sub(r"\{\{ports\[http\]\[\d\]\}\}", str(PORT), t)
-            t = re.sub(r"\{\{location\[host\]\}\}", host + ":" + str(PORT), t)
-            data = t.encode()
+            data = substitute(data, self.headers.get("Host") or "localhost", self.path)
         self.send(200, inject(data, ctype.lower()), ctype, extra)
+
+def substitute(data, host_header, req_path):
+    """wptserve's "sub" pipe, as far as one port and HTTP serve it: the
+    request's location, the test domains (www., www1., www2.,
+    xn--..., of web-platform.test and not-web-platform.test, which the
+    guest's hosts file names), the ports, the query's values, uuid()"""
+    import uuid as _uuid, urllib.parse as _up
+    hostname = host_header.split(":")[0]
+    base = "web-platform.test"
+    for b in ("not-web-platform.test", "web-platform.test"):
+        if hostname == b or hostname.endswith("." + b): base = b; break
+    alt = "not-web-platform.test"
+    subs = {"": "", "www": "www.", "www1": "www1.", "www2": "www2.", "天気の良い日": "xn--n8j6ds53lwwkrqhv28a.",
+            "élève": "xn--lve-6lad."}
+    path, _, query = req_path.partition("?")
+    q = _up.parse_qs(query, keep_blank_values=True)
+    loc = {"scheme": "http", "host": hostname + ":" + str(PORT), "hostname": hostname, "port": str(PORT),
+           "server": "http://" + hostname + ":" + str(PORT), "path": path, "query": ("?" + query) if query else "",
+           "pathname": path, "href": "http://" + hostname + ":" + str(PORT) + req_path}
+    def one(m):
+        e = m.group(1).strip()
+        if e == "host": return base
+        if e == "uuid()": return str(_uuid.uuid4())
+        mm = re.fullmatch(r"location\[(\w+)\]", e)
+        if mm: return loc.get(mm.group(1), "")
+        mm = re.fullmatch(r"domains\[([^\]]*)\]", e)
+        if mm and mm.group(1) in subs: return subs[mm.group(1)] + base
+        mm = re.fullmatch(r"hosts\[(alt)?\]\[([^\]]*)\]", e)
+        if mm and mm.group(2) in subs: return subs[mm.group(2)] + (alt if mm.group(1) else base)
+        mm = re.fullmatch(r"ports\[(http|https|ws|wss|h2)\]\[(\d+)\]", e)
+        if mm: return str(PORT)
+        mm = re.fullmatch(r"GET\[([^\]]*)\]", e)
+        if mm: return (q.get(mm.group(1)) or [""])[0]
+        mm = re.fullmatch(r"headers\[([^\]]*)\]", e)
+        if mm: return ""
+        return m.group(0)
+    t = data.decode("utf-8", "replace")
+    t = re.sub(r"\{\{([^{}]+)\}\}", one, t)
+    return t.encode()
 
 def start_wptserve():
     """WPT's server, from the checkout (None: not there)"""
