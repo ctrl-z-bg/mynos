@@ -1169,3 +1169,22 @@ zt_pal_color:
     call rt_pal_color
     ei
     ret
+
+;@@ zs_auto_stop
+; view.stop: the scroller's auto paused (g_zs_auto_off, the compiler's)
+zs_auto_stop:
+    ld a,1
+    ld (g_zs_auto_off),a
+    ret
+
+;@@ zs_auto_go
+; view.go: the scroller's auto running again
+zs_auto_go:
+    xor a
+    ld (g_zs_auto_off),a
+    ret
+
+;@@ zt_bank_vars
+;@ram rv_bank 1 1
+; MegaROM code banks: the bank mapped in page 2 (1, the home's, at boot)
+zt_bank_vars:

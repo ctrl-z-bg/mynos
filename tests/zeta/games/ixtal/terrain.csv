@@ -1,0 +1,22 @@
+# flags: 1 solid; 2 water; 4 door; 8 chest; 16 hazard; 32 altar
+cell,name,flags
+0,floor,0
+1,grass,0
+2,flowers,0
+3,wall,1
+4,tree,1
+5,pillar,1
+6,water,2
+7,bush,1
+8,bridge,0
+9,rubble,0
+10,spikes,16
+11,door,5
+12,chest,9
+13,chest_open,1
+14,altar,32
+15,dark,0
+16,floor_shadow,0
+17,grass_shadow,0
+18,water_edge,2
+19,wall_moss,1

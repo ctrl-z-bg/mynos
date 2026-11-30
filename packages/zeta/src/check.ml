@@ -114,6 +114,7 @@ and proc = {
   mutable body : st list;
   inline : bool;
   budget : int option;
+  mutable pbank : int;                  (* MegaROM: the bank of its code (0: the home) *)
   decl : Syntax.proc option;            (* None: main and the handlers *)
   pline : int;
   mutable calls : string list;          (* the procedures it calls *)
@@ -123,6 +124,8 @@ type game = {
   title : string;
   targets : string list;
   rom_size : int;                       (* 16 or 32 KB *)
+  megarom : int;                        (* an ASCII16 MegaROM's KB, or 0 *)
+  banked : (int * sym) list;            (* its banks' tables *)
   globals : sym list;
   tables : sym list;
   strings : (string * string) list;     (* label, text *)
@@ -191,6 +194,9 @@ let fmod a b = a - b * fdiv a b
 (* the machine built (zt's --target): its game line must name it *)
 let build_target = ref "msx1"
 
+(* the palettes, for fade() at build time (set once they exist, below) *)
+let pal_lookup : (string -> (int * int * int) array option) ref = ref (fun _ -> None)
+
 let rec const_value name line =
   match Hashtbl.find_opt globals name with
   | Some (GConst (e, v, busy), _) ->
@@ -251,6 +257,16 @@ and eval (locals : (string * value ref) list) (e : Syntax.expr) : value =
          | Some v -> v | None -> err line "index %d is out of the list's %d" k (List.length l))
      | VStr s, VInt k -> if k >= 0 && k < String.length s then VInt (Char.code s.[k]) else err line "index %d out of the string" k
      | _ -> err line "this cannot be indexed")
+  | Call ({ e = Name "fade"; _ }, [ Pos { e = Name a; _ }; Pos { e = Name b; _ }; Pos n ]) ->
+    (* fade(A, B, n): n + 1 palettes from A to B, 32 bytes each (SPEC B6) *)
+    let get p = match !pal_lookup p with Some x -> x | None -> err line "%s is not a palette" p in
+    let pa = get a and pb = get b and n = int_of line (ev n) in
+    if n < 1 || n > 254 then err line "fade(A, B, n): n 1 to 254";
+    let mix x y k = (x * (n - k) + y * k + n / 2) / n in
+    VList (List.concat (List.init (n + 1) (fun k ->
+        List.concat (List.init 16 (fun i ->
+            let (r, g, bb) = pa.(i) and (r', g', b') = pb.(i) in
+            [ VInt ((mix r r' k lsl 4) lor mix bb b' k); VInt (mix g g' k) ])))))
   | Call ({ e = Name f; _ }, args) -> call locals line f (List.map (function Pos x -> ev x | Named (_, x) -> ev x) args)
   | Range _ -> VList (iterate locals e)
   | Field _ | Call _ | Spawn _ | Probe _ -> err line "this is not a value known at build time"
@@ -312,6 +328,12 @@ and call locals line f args =
   | "cos", _ -> VFloat (cos (num line (one ())))
   | "sqrt", _ -> VFloat (sqrt (num line (one ())))
   | "atan2", [ y; x ] -> VFloat (atan2 (num line y) (num line x))
+  | "codes", [ VStr t ] -> VList (List.init (String.length t) (fun i -> VInt (Char.code t.[i])))
+  (* a Spectrum attribute: ink, paper [, bright [, flash]] (LIBRARY L24c) *)
+  | "attr", (ink :: paper :: rest) when List.length rest <= 2 ->
+    let n v = int_of line v land 1 in
+    let bright = match rest with b :: _ -> n b | [] -> 0 and flash = match rest with [ _; f ] -> n f | _ -> 0 in
+    VInt ((int_of line ink land 7) + 8 * (int_of line paper land 7) + 64 * bright + 128 * flash)
   | "int", [ x ] -> VInt (int_of_float (num line x))
   | "float", [ x ] -> VFloat (num line x)
   | _ ->
@@ -535,6 +557,57 @@ type tileset = {
   ts_reduce : bool;                     (* reduce: two colours a cell on the Spectrum, the others as the ink *)
 }
 let tilesets : (string * tileset) list ref = ref []
+
+(* MSX2 palettes (SPEC B6): 16 entries of R, G, B 0..7, and of 0..255 (the
+   file's, to match an image's pixels) *)
+let palettes : (string * ((int * int * int) array * int array)) list ref = ref []
+(* V9938 order: R << 4 | B, then G *)
+let pal_bytes (p : (int * int * int) array) =
+  List.concat_map (fun (r, g, b) -> [ (r lsl 4) lor b; g ]) (Array.to_list p)
+
+(* image sheets for the bitmap screens (SPEC B1, msxdsl's Images, screen
+   5): cells of w x h, left to right on 256-pixel lines, RLE line tokens in
+   ROM (rt_img_load's), loaded at (page, y) *)
+type image_info = { im_w : int; im_h : int; im_count : int; im_lines : int;
+                    im_page : sym; im_y : sym; mutable im_bank : int }
+(* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
+let megarom = ref 0
+let banked : (int * string) list ref = ref []         (* bank, a table's label *)
+let bank_fill : (int * int) list ref = ref []
+let images : (string * image_info) list ref = ref []
+let () = pal_lookup := (fun n -> Option.map fst (List.assoc_opt n !palettes))
+
+(* Canvas (LIBRARY L9, MSX2): one a game, its pages in RAM *)
+let canvas : (string * int) option ref = ref None    (* its name, its lines *)
+(* ula.bank: the home must stay under 0xC000 *)
+let ula_bank_used = ref false
+let zc_front = hidden "zc_front" U8
+let zc_back = hidden "zc_back" U8
+let zc_posted = hidden "zc_posted" U8
+
+(* a line of 128 bytes as rt_img_load's tokens: 0x00..0x7F n + 1 literal
+   bytes, 0x80..0xFF a run of (c - 0x80) + 2 *)
+let rle_line (l : int array) =
+  let out = ref [] and i = ref 0 and n = Array.length l in
+  let lit = ref [] in
+  let flush () =
+    if !lit <> [] then begin
+      let ls = List.rev !lit in
+      let rec chunks = function
+        | [] -> ()
+        | l -> let k = min 128 (List.length l) in
+          out := List.rev_append (List.filteri (fun j _ -> j < k) l) ((k - 1) :: !out);
+          chunks (List.filteri (fun j _ -> j >= k) l) in
+      chunks ls; lit := []
+    end in
+  while !i < n do
+    let v = l.(!i) and k = ref 1 in
+    while !i + !k < n && l.(!i + !k) = v && !k < 129 do incr k done;
+    if !k >= 2 then (flush (); out := v :: (0x80 + !k - 2) :: !out; i := !i + !k)
+    else (lit := v :: !lit; incr i)
+  done;
+  flush ();
+  List.rev !out
 let tile_base = 128                     (* the font keeps 32..127 *)
 
 type action =
@@ -579,7 +652,12 @@ type scroller = {
   s_x : bool;                           (* axis x: the map s_w columns wide, s_h = rows high *)
   s_w : int;
   s_rpf : int;                          (* axis x: rows filled a frame *)
+  s_auto : (int * int) option;          (* auto d every n: step(d) each n frames *)
+  s_follow : (string * int * int) option;   (* follow A margin (m0, m1) *)
 }
+let zs_auto_off = hidden "zs_auto_off" U8   (* view.stop: auto paused *)
+let zs_moved = hidden "zs_moved" U8         (* the last automatic step's result *)
+let zs_autot = hidden "zs_autot" U8
 let scrollers : scroller list ref = ref []
 let is_scroller n = List.exists (fun s -> s.s_name = n) !scrollers
 
@@ -748,7 +826,7 @@ let rec is_const_expr (e : Syntax.expr) (sc : scope) =
   | Call ({ e = Name f; _ }, args) ->
     (match Hashtbl.find_opt globals f with
      | Some (GFn _, _) -> true
-     | None -> List.mem f [ "round"; "floor"; "ceil"; "sin"; "cos"; "sqrt"; "atan2"; "len" ]
+     | None -> List.mem f [ "round"; "floor"; "ceil"; "sin"; "cos"; "sqrt"; "atan2"; "len"; "attr"; "codes" ]
                && List.for_all (function Pos a | Named (_, a) -> is_const_expr a sc) args
      | _ -> false)
     && List.for_all (function Pos a | Named (_, a) -> is_const_expr a sc) args
@@ -798,7 +876,7 @@ let fresh_sym owner name t =
 (* the generated procedures (SPEC §A7): spawn A(...), hits B *)
 let new_helper name ret params locals body =
   let p = { pname = name; plabel = "p_" ^ name; params; ret; locals; body; inline = false;
-            budget = None; decl = None; pline = 0; calls = [] } in
+            budget = None; decl = None; pline = 0; calls = []; pbank = 0 } in
   helpers := p :: !helpers; p
 
 (* a field as a pixel: a ufix's whole part, a u8 as it is *)
@@ -992,6 +1070,16 @@ let rec elab sc want (e : Syntax.expr) : ex =
       world_call sc line w m args
     | Field ({ e = Name w; _ }, m) when List.mem_assoc w !worlds && not (List.mem_assoc w sc.vars) ->
       world_call sc line w m []
+    | Field ({ e = Name c; _ }, ("front" | "back" | "posted" | "LINES" as m))
+      when (match !canvas with Some (n, _) -> n = c | None -> false) && not (List.mem_assoc c sc.vars) ->
+      (match m with
+       | "front" -> mk (V zc_front) U8 | "back" -> mk (V zc_back) U8 | "posted" -> mk (V zc_posted) U8
+       | _ -> mk (K (snd (Option.get !canvas))) U16)
+    | Call ({ e = Field ({ e = Name i; _ }, m); _ }, args) when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) ->
+      image_call sc line i m args
+    | Field ({ e = Name i; _ }, m) when List.mem_assoc i !images && not (List.mem_assoc i sc.vars)
+                                       && not (Hashtbl.mem globals (i ^ "." ^ m)) ->
+      image_call sc line i m []
     | Field ({ e = Name t; _ }, m) when List.mem_assoc t !tilesets && not (List.mem_assoc t sc.vars) ->
       (* a tile by its name: its number (the world's tiles from 128) *)
       let ts = List.assoc t !tilesets in
@@ -1006,6 +1094,9 @@ let rec elab sc want (e : Syntax.expr) : ex =
       scroller_call sc line v m args
     | Field ({ e = Name v; _ }, m) when is_scroller v && not (List.mem_assoc v sc.vars) ->
       scroller_call sc line v m []
+    | Call ({ e = Field ({ e = Field ({ e = Name "vdp"; _ }, "cmd"); _ }, "busy"); _ }, [])
+      when not (List.mem_assoc "vdp" sc.vars) ->
+      mk (Cmp ("!=", mk (Rt ("zt_vcmd_busy", [])) U8, mk (K 0) U8)) Bool
     | Call ({ e = Field ({ e = Name "vdp"; _ }, m); _ }, args) when not (List.mem_assoc "vdp" sc.vars) ->
       vdp_call sc line m args
     | Field ({ e = Name "vdp"; _ }, m) when not (List.mem_assoc "vdp" sc.vars) ->
@@ -1307,6 +1398,9 @@ and scroller_call sc line v m args =
   let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" v m n) args in
   let rt r a t = mk (Rt (r, a)) t in
   match m, pos with
+  | "stop", [] -> rt "zs_auto_stop" [] Void
+  | "go", [] -> rt "zs_auto_go" [] Void
+  | "moved", [] -> mk (V zs_moved) U8
   | m, _ when s.s_hw -> hw_call sc line s v m pos
   | m, _ when s.s_x -> hx_call sc line s v m pos
   | "start", [] -> rt "zs_start" [] Void
@@ -1479,6 +1573,14 @@ and vdp_call sc line m args =
     rt "zt_vblit" [ "hl", mk (KStr s.label) U16; "de", u16 a; "c", u8 w; "b", u8 h ] Void
   | "show", [] -> rt "zt_vshow" [ "a", mk (K 1) U8 ] Void
   | "hide", [] -> rt "zt_vshow" [ "a", mk (K 0) U8 ] Void
+  | "palette_table", [ t; off ] ->
+    (* a palette among a table's (32 bytes each, from the offset) *)
+    if not msx2 then err line "vdp.palette_table: the MSX2's (this build is for %s)" !build_target;
+    let s = table t in
+    rt "zt_palette" [ "hl", mk (B ("+", mk (KStr s.label) U16, u16 off)) U16 ] Void
+  | "display_page", [ n ] ->
+    if not msx2 then err line "vdp.display_page: the MSX2's (this build is for %s)" !build_target;
+    rt "zt_display_page" [ "a", u8 n ] Void
   | "palette_color", [ i; r; g; b ] ->
     if not msx2 then err line "vdp.palette_color: the MSX2's (this build is for %s)" !build_target;
     let rb = mk (B ("|", mk (B ("<<", u8 r, mk (K 4) U8)) U8, u8 b)) U8 in
@@ -1490,6 +1592,53 @@ and vdp_call sc line m args =
 (* the Spectrum's hardware (LIBRARY L24c): ula.border(c), ula.attr(x, y,
    a), ula.attr_at(x, y), ula.addr(x, py), ula.beep(hz, ms) (constants),
    ula.keys(row), ula.kempston(), ula.SCREEN, ula.ATTRS *)
+(* the V9938's command block (rv_vcmd, R#32..R#46) written by the code,
+   then issued (zt_vcmd32 / zt_vcmd36) *)
+and vcmd_block = { sname = "rv_vcmd"; label = "rv_vcmd"; sty = Arr (U8, 15); owner = ""; init = None; rom = [] }
+and vcmd_set off (v : ex) = SSetIx (vcmd_block, mk (K off) U8, v)
+and vcmd_word line off (v : ex) =
+  let v = convert line U16 v in
+  [ vcmd_set off (mk (Cast (mk (B ("&", v, mk (K 255) U16)) U16)) U8);
+    vcmd_set (off + 1) (mk (Cast (mk (B (">>", v, mk (K 8) U8)) U16)) U8) ]
+(* HMMM / LMMM: (sx, sy of page sp) to (dx, dy of page dp), w x h *)
+and vcmd_copy line ~sx ~sy ~sp ~dx ~dy ~dp ~w ~h op =
+  [ vcmd_set 0 sx; vcmd_set 1 (mk (K 0) U8); vcmd_set 2 sy; vcmd_set 3 sp;
+    vcmd_set 4 dx; vcmd_set 5 (mk (K 0) U8); vcmd_set 6 dy; vcmd_set 7 dp ]
+  @ vcmd_word line 8 w @ vcmd_word line 10 h
+  @ [ vcmd_set 13 (mk (K 0) U8); vcmd_set 14 (mk (K op) U8); SExpr (mk (Rt ("zt_vcmd32", [])) Void) ]
+
+and image_call sc line i m args =
+  let im = List.assoc i !images in
+  let pos = List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" i m n) args in
+  match m, pos with
+  | "W", [] -> mk (K im.im_w) U8
+  | "H", [] -> mk (K im.im_h) U8
+  | "LINES", [] -> mk (K im.im_lines) U16
+  | "count", [] -> mk (K im.im_count) U8
+  | "page", [] -> mk (V im.im_page) U8
+  | "y", [] -> mk (V im.im_y) U8
+  | ("load" | "draw" | "draw_t"), _ -> err line "%s.%s: a statement" i m
+  | _ -> err line "%s.%s: an image has load(page, y), draw(i, x, y, page), draw_t(i, x, y, page), W, H, LINES, count, page, y, cx[i], cy[i]" i m
+
+and image_stmt sc line i m args =
+  let im = List.assoc i !images in
+  let u8 e = convert line U8 (elab sc (Some U8) e) in
+  let tbl nm = match Hashtbl.find_opt globals (i ^ "." ^ nm) with Some (GRom s, _) -> s | _ -> assert false in
+  match m, args with
+  | "load", [ page; y ] ->
+    let p = u8 page and yy = u8 y in
+    [ SSet (im.im_page, p); SSet (im.im_y, yy);
+      SExpr (mk (Rt ((if im.im_bank > 0 then "zt_img_load_b" else "zt_img_load"),
+                     [ "b", mk (K (im.im_lines land 255)) U8; "hl", mk (KStr (tbl "data").label) U16;
+                                       "de", mk (B ("|", mk (B ("<<", mk (Cast (mk (V im.im_page) U8)) U16, mk (K 8) U8)) U16,
+                                                    mk (Cast (mk (V im.im_y) U8)) U16)) U16 ] @ (if im.im_bank > 0 then [ "a", mk (K im.im_bank) U8 ] else []))) Void) ]
+  | ("draw" | "draw_t"), [ k; x; y; page ] ->
+    let kk = u8 k in
+    let sx = mk (Ix (tbl "cx", kk)) U8 and sy = mk (B ("+", mk (Ix (tbl "cy", kk)) U8, mk (V im.im_y) U8)) U8 in
+    vcmd_copy line ~sx ~sy ~sp:(mk (V im.im_page) U8) ~dx:(u8 x) ~dy:(u8 y) ~dp:(u8 page)
+      ~w:(mk (K im.im_w) U16) ~h:(mk (K im.im_h) U16) (if m = "draw" then 0xD0 else 0x98)
+  | _ -> err line "%s.%s: load(page, y), draw(i, x, y, page), draw_t(i, x, y, page)" i m
+
 and ula_call sc line m args =
   if not (String.starts_with ~prefix:"zx" !build_target) then
     err line "ula.%s: the ZX Spectrum's (this build is for %s): put it under when zx:" m !build_target;
@@ -1505,6 +1654,24 @@ and ula_call sc line m args =
   | "addr", [ x; py ] -> mk (Rt ("zx_ula_addr", [ "a", u8 x; "e", u8 py ])) U16
   | "keys", [ r ] -> mk (Rt ("zx_ula_keys", [ "a", u8 r ])) U8
   | "kempston", [] -> mk (Rt ("zx_ula_kempston", [])) U8
+  | ("shadow" | "bank"), _ when !build_target <> "zx128" -> err line "ula.%s: the 128K's" m
+  | ("shadow" | "bank"), _ when !worlds <> [] || !scrollers <> [] ->
+    err line "ula.%s: a world or a scroller on the 128K uses bank 7 and the second screen itself" m
+  | "shadow", [ { e = Name ("on" | "off" as w); _ } ] ->
+    mk (Rt ("zx_ula_shadow", [ "a", mk (K (if w = "on" then 8 else 0)) U8 ])) Void
+  | "bank", [ n ] ->
+    (* bank n at 0xC000: what the game keeps there is its own (the home's
+       code must end under 0xC000: the assembler checks rom_end) *)
+    ula_bank_used := true;
+    mk (Rt ("zx_ula_bank", [ "a", u8 n ])) Void
+  | "cell", (x :: y :: t :: a :: from) ->
+    (* 8 bytes of a ROM table (from a byte offset) and an attribute *)
+    let tb = rom_table line t in
+    let src = match from with
+      | [] -> mk (KStr tb.label) U16
+      | [ f ] -> mk (B ("+", mk (KStr tb.label) U16, convert line U16 (elab sc (Some U16) f))) U16
+      | _ -> err line "ula.cell(x, y, T, a [, from])" in
+    mk (Rt ("zx_ula_cell", [ "hl", src; "b", u8 x; "c", u8 y; "a", u8 a ])) Void
   | "beep", [ hz; ms ] ->
     (* half periods, and each one's delay in 26 T iterations (less the
        half period's own ~70 T), at the machine's clock *)
@@ -1515,7 +1682,8 @@ and ula_call sc line m args =
     if halves > 65535 then err line "ula.beep: too long";
     let delay = max 1 ((clock / (2 * hz) - 70) / 26) in
     mk (Rt ("zx_ula_beep", [ "hl", mk (K halves) U16; "d", mk (K (delay lsr 8)) U8; "e", mk (K (delay land 255)) U8 ])) Void
-  | _ -> err line "ula.%s: the ula has border(c), attr(x, y, a), attr_at(x, y), addr(x, py), beep(hz, ms), keys(row), kempston(), SCREEN, ATTRS" m
+  | _ -> err line "ula.%s: the ula has border(c), attr(x, y, a), attr_at(x, y), addr(x, py), cell(x, y, T, a [, from]), \
+                   beep(hz, ms), keys(row), kempston(), SCREEN, ATTRS" m
 
 (* a slot of a pool: A[i], a loop's g, a singleton's name *)
 and slot_of sc line (obj : Syntax.expr) =
@@ -1577,11 +1745,35 @@ let new_local sc line name t =
   (match Hashtbl.find_opt globals name with
    | Some (_, l) -> err line "%s is the name of a global (line %d): choose another" name l
    | None -> ());
-  let s = { sname = name; label = Printf.sprintf "l_%s_%s" sc.proc.pname name; sty = t; owner = sc.proc.pname;
-            init = None; rom = [] } in
-  sc.vars <- (name, s) :: sc.vars;
-  sc.proc.locals <- sc.proc.locals @ [ s ];
-  s
+  (* a name a block before used (two loops' k): its variable again, of
+     the same type; another type, another label *)
+  let label = Printf.sprintf "l_%s_%s" sc.proc.pname name in
+  match List.find_opt (fun (l : sym) -> l.label = label) sc.proc.locals with
+  | Some old when old.sty = t -> sc.vars <- (name, old) :: sc.vars; old
+  | prev ->
+    let label = if prev = None then label else
+        let rec fresh k = let l = Printf.sprintf "%s_%d" label k in
+          if List.exists (fun (x : sym) -> x.label = l) sc.proc.locals then fresh (k + 1) else l in fresh 2 in
+    let s = { sname = name; label; sty = t; owner = sc.proc.pname; init = None; rom = [] } in
+    sc.vars <- (name, s) :: sc.vars;
+    sc.proc.locals <- sc.proc.locals @ [ s ];
+    s
+
+(* music S: an MML song (the other player stopped) or a PT3 module *)
+let pt3s : (string * (string * string * int)) list ref = ref []
+let mml_songs () = List.exists (fun n -> not (List.mem_assoc n !pt3s)) !songs
+let music_stop () =
+  (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
+  @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
+let music_play n (s : sym) =
+  match List.assoc_opt n !pt3s with
+  | Some (nt, vt, flags) ->
+    (if mml_songs () then [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ] else [])
+    @ [ SExpr (mk (Rt ("rt_pt3_play", [ "hl", mk (KStr s.label) U16; "de", mk (KStr nt) U16; "bc", mk (KStr vt) U16;
+                                         "a", mk (K flags) U8 ])) Void) ]
+  | None ->
+    (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_stop", [])) Void) ] else [])
+    @ [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
 
 (* a scene's music (SPEC §A8, AMB §L19): music S plays S as the scene
    begins, music keep lets the song go on, no music stops it *)
@@ -1591,22 +1783,25 @@ let scene_music (sd : Syntax.scene) =
     | Some (Some { Syntax.e = Name "keep"; _ }) -> []
     | Some (Some { Syntax.e = Name n; at }) ->
       (match Hashtbl.find_opt globals n with
-       | Some (GRom s, _) when List.mem n !songs -> [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+       | Some (GRom s, _) when List.mem n !songs -> music_play n s
        | _ -> err at "%s is not a song" n)
     | Some _ -> err 0 "music SONG, or music keep"
-    | None -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
+    | None -> music_stop ()
 
 (* the main loop of run (SPEC §A8): wait for the frame, the sprites, then
    either the next scene's enter (in a frame of its own) or the scene's
    update and every live actor's *)
+(* a screen chosen by the code before run (screen bitmap16): run keeps it *)
+let screen_set = ref false
+
 let run_loop sc line first =
   let enter = Option.get (Hashtbl.find_opt helper_by_name "zt_enter")
   and update = Option.get (Hashtbl.find_opt helper_by_name "zt_update") in
   List.iter (fun p -> if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls) [ enter; update ];
   ignore line;
   let v s = mk (V s) s.sty in
-  [ SCmd (Screen "tiles");
-    SSet (zt_next, mk (K (first.sc_index + 1)) U8);
+  (if !screen_set then [] else [ SCmd (Screen "tiles") ])
+  @ [ SSet (zt_next, mk (K (first.sc_index + 1)) U8);
     SLoop ([ SCmd WaitFrame ]
            @ (if !worlds <> [] then [ SExpr (mk (Rt ("zw_present", [])) Void) ] else [])
            @ (if !uses_dl then [ SCmd FlushSprites ] else [])
@@ -1792,6 +1987,56 @@ and stmt sc (st : Syntax.stmt) : st list =
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
     [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8);
       SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
+  | Expr { e = Call ({ e = Field ({ e = Name i; _ }, (("load" | "draw" | "draw_t") as m)); _ }, args); _ }
+    when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) ->
+    image_stmt sc line i m (List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" i m n) args)
+  | Expr { e = Call ({ e = Field ({ e = Name c; _ }, m); _ }, args); _ }
+    when (match !canvas with Some (n, _) -> n = c | None -> false) && not (List.mem_assoc c sc.vars) ->
+    let lines = snd (Option.get !canvas) in
+    let u8 e = convert line U8 (elab sc (Some U8) e) and u16 e = convert line U16 (elab sc (Some U16) e) in
+    let pos = List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" c m n) args in
+    let back = mk (V zc_back) U8 and k0 = mk (K 0) U8 in
+    let show = SExpr (mk (Rt ("zt_display_page", [ "a", mk (V zc_front) U8 ])) Void) in
+    (match m, pos with
+     | "show", [] -> [ SSet (zc_posted, k0); show ]
+     | "flip", [] ->
+       [ SSet (zc_posted, k0); SExpr (mk (Rt ("zt_vcmd_wait", [])) Void);
+         SSet (zc_posted, mk (V zc_front) U8); SSet (zc_front, back); SSet (zc_back, mk (V zc_posted) U8);
+         SSet (zc_posted, k0); show ]
+     | "present", [] -> [ SSet (zc_posted, mk (K 1) U8) ]
+     | ("blit" | "blit_t"), [ { e = Name i; _ }; k; x; y ] when List.mem_assoc i !images ->
+       image_stmt sc line i (if m = "blit" then "draw" else "draw_t") [ k; x; y; { Syntax.e = Field ({ Syntax.e = Name c; at = line }, "back"); at = line } ]
+     | "fill", [ x; y; w; h; col ] ->
+       stmt sc { Syntax.s = Expr { e = Call ({ e = Field ({ e = Field ({ e = Name "vdp"; at = line }, "cmd"); at = line }, "fill"); at = line },
+                                               List.map (fun a -> Syntax.Pos a) [ x; y; w; h; col; { e = Field ({ e = Name c; at = line }, "back"); at = line } ]); at = line }; line }
+     | "clear", [ col ] ->
+       stmt sc { Syntax.s = Expr { e = Call ({ e = Field ({ e = Field ({ e = Name "vdp"; at = line }, "cmd"); at = line }, "fill"); at = line },
+                                               List.map (fun a -> Syntax.Pos a) [ { e = Int 0; at = line }; { e = Int 0; at = line }; { e = Int 256; at = line };
+                                                                                   { e = Int lines; at = line }; col; { e = Field ({ e = Name c; at = line }, "back"); at = line } ]); at = line }; line }
+     | "restore", [ x; y; w; h; page ] ->
+       vcmd_copy line ~sx:(u8 x) ~sy:(u8 y) ~sp:(u8 page) ~dx:(u8 x) ~dy:(u8 y) ~dp:back ~w:(u16 w) ~h:(u16 h) 0xD0
+     | "copy_page", [ page ] ->
+       vcmd_copy line ~sx:k0 ~sy:k0 ~sp:(u8 page) ~dx:k0 ~dy:k0 ~dp:back ~w:(mk (K 256) U16) ~h:(mk (K lines) U16) 0xD0
+     | _ -> err line "%s.%s: a Canvas has show(), flip(), present(), blit(IMG, i, x, y), blit_t(…), fill(x, y, w, h, c), clear(c), \
+                      restore(x, y, w, h, page), copy_page(page), front, back, posted, LINES" c m)
+  | Expr { e = Call ({ e = Field ({ e = Field ({ e = Name "vdp"; _ }, "cmd"); _ }, m); _ }, args); _ }
+    when not (List.mem_assoc "vdp" sc.vars) ->
+    if !build_target <> "msx2" then err line "vdp.cmd.%s: the MSX2's (this build is for %s)" m !build_target;
+    let u8 e = convert line U8 (elab sc (Some U8) e) and u16 e = convert line U16 (elab sc (Some U16) e) in
+    let pos = List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "vdp.cmd.%s: no named arguments (%s)" m n) args in
+    (match m, pos with
+     | "fill", [ x; y; w; h; c; page ] ->
+       (* HMMV: a byte of two pixels of colour c (screen 5) *)
+       let c = u8 c in
+       let col = mk (B ("|", mk (B ("&", c, mk (K 15) U8)) U8, mk (B ("<<", mk (B ("&", c, mk (K 15) U8)) U8, mk (K 4) U8)) U8)) U8 in
+       [ vcmd_set 4 (u8 x); vcmd_set 5 (mk (K 0) U8); vcmd_set 6 (u8 y); vcmd_set 7 (u8 page) ]
+       @ vcmd_word line 8 (u16 w) @ vcmd_word line 10 (u16 h)
+       @ [ vcmd_set 12 col; vcmd_set 13 (mk (K 0) U8); vcmd_set 14 (mk (K 0xC0) U8); SExpr (mk (Rt ("zt_vcmd36", [])) Void) ]
+     | ("copy" | "copy_t"), [ sx; sy; dx; dy; w; h; sp; dp ] ->
+       vcmd_copy line ~sx:(u8 sx) ~sy:(u8 sy) ~sp:(u8 sp) ~dx:(u8 dx) ~dy:(u8 dy) ~dp:(u8 dp) ~w:(u16 w) ~h:(u16 h)
+         (if m = "copy" then 0xD0 else 0x98)
+     | "wait", [] -> [ SExpr (mk (Rt ("zt_vcmd_wait", [])) Void) ]
+     | _ -> err line "vdp.cmd.%s: fill(x, y, w, h, c, page), copy(sx, sy, dx, dy, w, h, src_page, dst_page), copy_t(…), wait(), busy()" m)
   | Expr { e = Call ({ e = Field ({ e = Name t; at }, "load"); _ }, []); _ }
     when List.mem_assoc t !tilesets && not (List.mem_assoc t sc.vars) ->
     (* the tiles' patterns and colours into the three thirds (MSX); on the
@@ -1838,6 +2083,13 @@ and stmt sc (st : Syntax.stmt) : st list =
     let arr = List.assoc n a.afields in
     let t = elem_ty arr in
     [ SSetIx (arr, self_ex sc line, convert line t (elab sc (Some t) e)) ]
+  (* an object's member (a BitmapWorld's, an Aim's): its global __o_m *)
+  | Assign ({ e = Field ({ e = Name o; at }, m); _ } as t, e)
+    when not (List.mem_assoc o sc.vars) && Hashtbl.mem globals (Printf.sprintf "__%s_%s" o m) ->
+    stmt sc { st with s = Assign ({ t with e = Name (Printf.sprintf "__%s_%s" o m) }, e); line = at }
+  | Assign ({ e = Index ({ e = Field ({ e = Name o; at }, m); _ } as f, i); _ } as t, e)
+    when not (List.mem_assoc o sc.vars) && Hashtbl.mem globals (Printf.sprintf "__%s_%s" o m) ->
+    stmt sc { st with s = Assign ({ t with e = Index ({ f with e = Name (Printf.sprintf "__%s_%s" o m) }, i) }, e); line = at }
   | Assign ({ e = Field (obj, f); _ }, e) ->
     let a, slot = slot_of sc line obj in
     let arr = match List.assoc_opt f a.afields with Some s -> s | None -> err line "%s has no field %s" a.an f in
@@ -1977,11 +2229,11 @@ and stmt sc (st : Syntax.stmt) : st list =
        [ SExpr (mk (Rt ("zt_ink", [ "hl", at n; "a", colour ])) Void) ]
      | _ -> List.init 3 (fun n -> SExpr (mk (Rt ("zt_ink", [ "hl", at n; "a", colour ])) Void)))
   | Cmd ("music", _, _) when !no_music -> []
-  | Cmd ("music", [ { e = Name "stop"; _ } ], []) -> [ SExpr (mk (Rt ("rt_music_stop", [])) Void) ]
+  | Cmd ("music", [ { e = Name "stop"; _ } ], []) -> music_stop ()
   | Cmd ("music", [ { e = Name n; _ } ], []) ->
     if not (List.mem n !songs) then err line "%s is not a song" n;
     let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
-    [ SExpr (mk (Rt ("rt_music_play", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+    music_play n s
   | Cmd ("music", _, _) -> err line "music SONG, or music stop"
   | Cmd ("draw", sheet, opts) ->
     let a = match sc.actor with Some a -> a | None -> err line "draw: in an actor's method (it draws the actor)" in
@@ -2091,6 +2343,27 @@ and stmt sc (st : Syntax.stmt) : st list =
           [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
                   [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ]) ]
         | _ -> err line "clear A, B") pools
+  | Cmd ("palette", [ { e = Name p; _ } ], []) ->
+    (* palette P (SPEC B6): its 16 entries now *)
+    if not (List.mem_assoc p !palettes) then err line "%s is not a palette" p;
+    [ SExpr (mk (Rt ("zt_palette", [ "hl", mk (KStr ("t_pal_" ^ p)) U16 ])) Void) ]
+  | Cmd ("fade", [ { e = Name a; _ }; { e = Name b; _ }; n ], []) ->
+    (* fade A, B, n (SPEC B6): n + 1 palettes from A to B, one a frame (the
+       game waits; the frame interrupt goes on: music) *)
+    let pa = match List.assoc_opt a !palettes with Some (p, _) -> p | None -> err line "%s is not a palette" a in
+    let pb = match List.assoc_opt b !palettes with Some (p, _) -> p | None -> err line "%s is not a palette" b in
+    let n = int_of line (eval sc.cenv n) in
+    if n < 1 || n > 254 then err line "fade A, B, n: n 1 to 254";
+    let mix x y k = (x * (n - k) + y * k + n / 2) / n in
+    let steps = List.concat (List.init (n + 1) (fun k ->
+        pal_bytes (Array.init 16 (fun i -> let (r, g, bb) = pa.(i) and (r', g', b') = pb.(i) in
+                                    mix r r' k, mix g g' k, mix bb b' k)))) in
+    let tname = Printf.sprintf "__fade_%s_%s_%d" a b n in
+    if not (Hashtbl.mem globals tname) then
+      Hashtbl.replace globals tname (GRom { sname = tname; label = "t_" ^ tname; sty = Rom (U8, List.length steps); owner = "";
+                                            init = None; rom = List.map (fun v -> VInt v) steps }, line);
+    uses_ticks := true;
+    [ SExpr (mk (Rt ("zt_fade", [ "hl", mk (KStr ("t_" ^ tname)) U16; "b", mk (K (n + 1)) U8 ])) Void) ]
   | Cmd (("freeze" | "thaw") as c, [], []) ->
     (* freeze (LIBRARY L23): from the next frame the actors with a still
        method only draw themselves (effects go on); thaw, or a go, ends it *)
@@ -2103,7 +2376,11 @@ and command sc line c args opts =
   let opt k = List.assoc_opt k opts in
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   match c, args with
-  | "screen", [ { e = Name ("tiles" | "text" as m); _ } ] -> Screen m
+  | "screen", [ { e = Name ("tiles" | "text" as m); _ } ] -> screen_set := true; Screen m
+  | "screen", [ { e = Name "bitmap16"; _ } ] ->
+    if !build_target <> "msx2" then err line "screen bitmap16: the MSX2's screen 5 (this build is for %s)" !build_target;
+    screen_set := true;
+    Screen "bitmap16"
   | "screen", _ -> err line "screen tiles or screen text"
   | "text", [ { e = Name "center"; _ }; y; s ] ->
     let v = eval sc.cenv s in
@@ -2473,7 +2750,7 @@ let hw_split (s : scroller) =
 
 let new_proc name label decl line =
   { pname = name; plabel = label; params = []; ret = Void; locals = []; body = []; inline = false;
-    budget = None; decl; pline = line; calls = [] }
+    budget = None; decl; pline = line; calls = []; pbank = 0 }
 
 (* the world's procedures (LIBRARY §L1, §L17), in IR: show a room (its
    cells, the pools emptied, the spawns of the map), start (forget, the
@@ -2691,14 +2968,15 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0;
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; Controls.reset (); uses_freeze := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; per_game := []; Hashtbl.reset helper_by_name; songs := []; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
+  tilesets := []; palettes := []; images := []; canvas := None; worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono";
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
+  megarom := 0; banked := []; bank_fill := []; screen_set := false; ula_bank_used := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -2751,7 +3029,14 @@ let check (decls : Syntax.decl list) : game =
           err line "%s is not built yet (%s are)" !build_target (String.concat ", " buildable);
         List.iter (function
             | "rom16", None -> rom_size := 16 | "rom32", None -> rom_size := 32
-            | o, _ -> err line "%s: not a game option (rom16, rom32)" o) opts
+            | "megarom", Some e ->
+              (* an ASCII16 MegaROM of N KB (SPEC §B9): 32 KB of home, the
+                 rest 16 KB banks for the large data (image sheets) *)
+              let n = int_of line (eval [] e) in
+              if not (List.mem n [ 64; 128; 256; 512 ]) then err line "megarom %d: 64, 128, 256 or 512 (KB)" n;
+              (* the MSX's: a ZX build of the same game ignores it *)
+              if not (String.starts_with ~prefix:"zx" !build_target) then megarom := n
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N)" o) opts
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->
@@ -2788,14 +3073,31 @@ let check (decls : Syntax.decl list) : game =
       | Fn (n, ps, _, b) -> define n (GFn (ps, b)) line
       | Proc p ->
         let pr = new_proc p.name ("p_" ^ p.name) (Some p) line in
-        define p.name (GProc { pr with inline = p.inline; budget = p.budget }) line
+        (match p.bank with
+         | Some b when !build_target = "zx128" ->
+           (* the 128K: banks 1, 3, 4, 6 and 7 at 0xC000 (5 and 2 are fixed, 0 the home's) *)
+           if not (List.mem b [ 1; 3; 4; 6; 7 ]) then err line "proc %s bank %d: the 128K's banks 1, 3, 4, 6, 7" p.name b
+         | Some b when String.starts_with ~prefix:"zx" !build_target -> err line "proc %s bank %d: the 48K has no banks" p.name b
+         | Some b when !megarom = 0 -> err line "proc %s bank %d: a MegaROM's (game … megarom N)" p.name b
+         | Some b when b < 2 || b >= !megarom / 16 -> err line "proc %s bank %d: banks 2 to %d" p.name b (!megarom / 16 - 1)
+         | _ -> ());
+        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = Option.value p.bank ~default:0 }) line
       | Sprite (n, opts, src) -> (try
         if List.mem_assoc n !sheets then err line "a second sprite %s" n;
+        (* palette P: the colours of an MSX2 palette (its 0..255 RGB) *)
+        let custom = match List.assoc_opt "palette" opts with
+          | Some (Some { Syntax.e = Name p; _ }) ->
+            (match List.assoc_opt p !palettes with
+             | Some (_, rgb) -> Some (Array.map (fun c -> (c lsr 16) land 255, (c lsr 8) land 255, c land 255) rgb)
+             | None -> err line "%s is not a palette" p)
+          | Some _ -> err line "sprite … palette P"
+          | None -> None in
+        let opts = List.remove_assoc "palette" opts in
         let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
         let size = match opt "size" with Some v -> int_of line v | None -> 16 in
         if size <> 16 then err line "sprites are 16 x 16 for now";
         let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
-        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row" ]) then
                       err line "sprite … %s: not yet" k) opts;
         let mirrored = List.mem_assoc "mirror" opts in
         let ints k = Option.map (int_of line) (opt k) in
@@ -2803,7 +3105,16 @@ let check (decls : Syntax.decl list) : game =
          | File ("png", path) ->
            let layers = Option.value (ints "layers") ~default:1 in
            let im = Pic.read_png path (read_rel line path) in
+           (* row r: the sheet's r-th row of frames only *)
+           let im = match ints "row" with
+             | Some r ->
+               if (r + 1) * size > im.h then err line "%s: no row %d of %d-pixel frames" path r size;
+               let sub a = Array.init (im.w * size) (fun i -> a.(r * size * im.w + i)) in
+               { im with h = size; rgb = sub im.rgb; alpha = sub im.alpha }
+             | None -> im in
+           Pic.custom := custom;
            let nf, planes, cols =
+             Fun.protect ~finally:(fun () -> Pic.custom := None) @@ fun () ->
              try
                if !build_target = "msx2" && ints "color" = None then begin
                  (* sprite mode 2: a colour a line, each plane's an id *)
@@ -2859,7 +3170,7 @@ let check (decls : Syntax.decl list) : game =
            without update: runs them and draws *)
         let scr = List.map (fun (n, body, l) -> let flds, b = script_fields n l body in n, flds, b, l) a.ascripts in
         let a = if scr <> [] && not (List.exists (fun (m : Syntax.proc) -> m.name = "update") a.methods) then
-            { a with methods = a.methods @ [ { Syntax.name = "update"; params = []; ret = None; inline = false; budget = None;
+            { a with methods = a.methods @ [ { Syntax.name = "update"; params = []; ret = None; inline = false; budget = None; bank = None;
                                                body = List.map (fun (n, _, _, l) -> { Syntax.s = Step n; line = l }) scr
                                                       @ (if List.mem_assoc "sprite" a.aopts
                                                          then [ { Syntax.s = Cmd ("draw", [], []); line = line } ] else []) } ] }
@@ -2918,6 +3229,82 @@ let check (decls : Syntax.decl list) : game =
         scenes := !scenes @ [ { sc_name = sd.scname; sc_index = List.length !scenes; sc_screen = sd.screen_;
                                 sc_decl = sd; sc_enter = None; sc_update = None; sc_timers = None;
                                 sc_vars = vars @ counters } ]
+      | Asset ("palette", n, kind, path, _) ->
+        if kind <> "pal" then err line "palette %s = pal \"FILE\" (a JASC .pal of 16 colours)" n;
+        let lines = String.split_on_char '\n' (read_rel line path) |> List.map String.trim |> List.filter (( <> ) "") in
+        let rgb = match lines with
+          | "JASC-PAL" :: _ :: _ :: rest ->
+            List.map (fun l -> match List.filter_map int_of_string_opt (String.split_on_char ' ' l) with
+                | [ r; g; b ] -> r, g, b | _ -> err line "%s: %s is not R G B" path l) rest
+          | _ -> err line "%s: not a JASC palette" path in
+        if List.length rgb < 16 then err line "%s: %d colours, not 16" path (List.length rgb);
+        let rgb = Array.of_list (List.filteri (fun i _ -> i < 16) rgb) in
+        let three v = (v * 7 + 127) / 255 in
+        let p3 = Array.map (fun (r, g, b) -> three r, three g, three b) rgb in
+        palettes := (n, (p3, Array.map (fun (r, g, b) -> (r lsl 16) lor (g lsl 8) lor b) rgb)) :: !palettes;
+        define n (GRom { sname = n; label = "t_pal_" ^ n; sty = Rom (U8, 32); owner = ""; init = None;
+                          rom = List.map (fun b -> VInt b) (pal_bytes p3) }) line
+      | Asset ("image", n, kind, path, opts) ->
+        if kind <> "png" then err line "image %s = png \"FILE\" cells (w, h) palette P" n;
+        if !build_target <> "msx2" then err line "image %s: the MSX2's bitmap screens (this build is for %s)" n !build_target;
+        let opt k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+        List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "palette"; "count" ]) then err line "image … %s?" k) opts;
+        let pal = match opt "palette" with
+          | Some { e = Name p; _ } -> (match List.assoc_opt p !palettes with Some (_, rgb) -> rgb | None -> err line "%s is not a palette" p)
+          | _ -> err line "image … palette P" in
+        let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
+        let cw, ch = match opt "cells" with
+          | Some e -> (match eval [] e with VList [ a; b ] -> int_of line a, int_of line b | _ -> err line "cells (w, h)")
+          | None -> im.w, im.h in
+        if cw < 2 || cw > 256 || cw mod 2 <> 0 || ch < 1 || ch > 256 then err line "image %s: cells of %d x %d (w even, 2..256)" n cw ch;
+        let nx = im.w / cw and ny = im.h / ch in
+        let count = match opt "count" with Some e -> int_of line (eval [] e) | None -> nx * ny in
+        if count < 1 || count > nx * ny then err line "image %s: %d cells (the picture has %d)" n count (nx * ny);
+        let per_row = 256 / cw in
+        let lines = ((count + per_row - 1) / per_row) * ch in
+        if lines > 256 then err line "image %s: %d lines, more than a page's 256" n lines;
+        (* a pixel's colour: transparent 0, else the palette's nearest *)
+        let colour i =
+          if im.alpha.(i) < 128 then 0
+          else
+            let c = im.rgb.(i) in
+            let r, g, b = (c lsr 16) land 255, (c lsr 8) land 255, c land 255 in
+            let best = ref 0 and bd = ref max_int in
+            Array.iteri (fun k pc ->
+                let dr = r - (pc lsr 16) land 255 and dg = g - (pc lsr 8) land 255 and db = b - pc land 255 in
+                let d = dr * dr + dg * dg + db * db in
+                if d < !bd then (bd := d; best := k)) pal;
+            !best in
+        let page = Array.make_matrix lines 256 0 in
+        let cx = ref [] and cy = ref [] in
+        for k = 0 to count - 1 do
+          let sx = (k mod nx) * cw and sy = (k / nx) * ch in
+          let dx = (k mod per_row) * cw and dy = (k / per_row) * ch in
+          cx := dx :: !cx; cy := dy :: !cy;
+          for y = 0 to ch - 1 do for x = 0 to cw - 1 do
+              page.(dy + y).(dx + x) <- colour ((sy + y) * im.w + sx + x)
+            done done
+        done;
+        let data = List.concat_map (fun row ->
+            rle_line (Array.init 128 (fun i -> (row.(2 * i) lsl 4) lor row.(2 * i + 1)))) (Array.to_list page) in
+        let rom nm l = define (n ^ "." ^ nm) (GRom { sname = n ^ "." ^ nm; label = Printf.sprintf "t_%s_%s" n nm;
+                                                     sty = Rom (U8, List.length l); owner = ""; init = None;
+                                                     rom = List.map (fun b -> VInt b) l }) line in
+        rom "data" data; rom "cx" (List.rev !cx); rom "cy" (List.rev !cy);
+        (* in a MegaROM a sheet's lines go to a bank (the first with room) *)
+        let bank = if !megarom = 0 then 0 else begin
+            let size = List.length data and nb = !megarom / 16 in
+            if size > 16384 then err line "image %s: %d bytes, more than a bank's 16 KB" n size;
+            let rec find b =
+              if b >= nb then err line "image %s: no bank with %d bytes free (megarom %d)" n size !megarom
+              else let used = try List.assoc b !bank_fill with Not_found -> 0 in
+                if used + size <= 16384 then (bank_fill := (b, used + size) :: List.remove_assoc b !bank_fill; b) else find (b + 1) in
+            let b = find 2 in
+            banked := (b, Printf.sprintf "t_%s_data" n) :: !banked; b
+          end in
+        images := (n, { im_w = cw; im_h = ch; im_count = count; im_lines = lines;
+                        im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = bank }) :: !images
+      | Asset (kw, _, _, _, _) -> err line "%s: not yet" kw
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
         let ts = load_tiles line kind path opts in
@@ -2935,6 +3322,17 @@ let check (decls : Syntax.decl list) : game =
         tilesets := (n, ts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
       | Map w -> map_decls := (w, line) :: !map_decls
+      | Object (n, "Canvas", _, opts) ->
+        (* Canvas(page P, lines L): pages P and P + 1, double-buffered *)
+        if !build_target <> "msx2" then err line "Canvas: the MSX2's bitmap pages (this build is for %s)" !build_target;
+        if !canvas <> None then err line "one Canvas a game";
+        let num k d = match List.assoc_opt k opts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
+        List.iter (fun (k, _) -> if not (List.mem k [ "page"; "lines" ]) then err line "Canvas(page P, lines 212|192): not %s" k) opts;
+        let p = num "page" 0 and lines = num "lines" 212 in
+        if p < 0 || p > 2 then err line "Canvas: page 0 to 2 (the back page is page + 1)";
+        if lines <> 212 && lines <> 192 then err line "Canvas: lines 212 or 192";
+        zc_front.init <- Some (VInt p); zc_back.init <- Some (VInt (p + 1)); zc_posted.init <- Some (VInt 0);
+        canvas := Some (n, lines)
       | Object (n, cls, m, opts) -> object_decls := (n, cls, m, opts, line) :: !object_decls
       | Block ("sprites", [ Syntax.TName ("clash" | "mono" as m) ], _) -> sprite_mode := m
       | Block ("nomusic", _, _) -> no_music := true
@@ -2946,6 +3344,27 @@ let check (decls : Syntax.decl list) : game =
       | Use _ -> ()                               (* zt read its files *)
       | Song _ when !no_music -> ()
       | Song (n, _, _) when is_zx48 () -> err line "song %s: the 48K has no music (music none on zx48)" n
+      | Song (n, [ ('p', f) ], opts) ->
+        (* a PT3 module, played from ROM as it is (msxdsl's Music.from_pt3):
+           its version (3.x, byte 13) and tone table (byte 99) choose the
+           tables the player takes *)
+        List.iter (fun (k, _) -> if k <> "once" then err line "song … pt3 … %s: not yet" k) opts;
+        let data = read_rel line f in
+        if String.length data < 100 || String.sub data 0 13 <> "ProTracker 3." then err line "%s: not a PT3 module" f;
+        let ver = match data.[13] with '0' .. '9' as c -> Char.code c - 48 | _ -> 6 in
+        let table = Char.code data.[99] land 3 in
+        let nt = Mml.pt3_note_table table ver and vt = Mml.pt3_volume_table ver in
+        let tbl name t bytes =
+          if not (Hashtbl.mem globals name) then
+            Hashtbl.replace globals name (GRom { sname = name; label = "t_" ^ name; sty = Rom (t, List.length bytes); owner = "";
+                                                 init = None; rom = List.map (fun b -> VInt b) bytes }, line) in
+        let ntn = Printf.sprintf "__pt3_nt%d_%d" table (if ver < 4 then 0 else 1) and vtn = Printf.sprintf "__pt3_vt%d" (if ver >= 5 then 1 else 0) in
+        tbl ntn U16 nt; tbl vtn U8 vt;
+        let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, String.length data); owner = ""; init = None;
+                  rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) } in
+        define n (GRom s) line;
+        songs := n :: !songs;
+        pt3s := (n, ("t_" ^ ntn, "t_" ^ vtn, ver lor (if List.mem_assoc "once" opts then 0 else 0x80))) :: !pt3s
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
@@ -3124,7 +3543,7 @@ let check (decls : Syntax.decl list) : game =
       if not axis_x && width <> 32 then err line "%s: a vertical scroller's map is 32 wide (%d)" m width;
       let num k d = match List.assoc_opt k opts with
         | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
-      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames" ])
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin" ])
                                   || (hw && (k = "chunk" || k = "frames")) || (not axis_x && k = "frames") then
                     err line "%s … %s: not yet (rows, top, bottom%s are)" cls k (if hw then "" else ", chunk, axis, frames")) opts;
       let top = num "top" 1 and bottom = num "bottom" 0 in
@@ -3147,7 +3566,26 @@ let check (decls : Syntax.decl list) : game =
         | _ -> (chunk + 31) / 32 in
       if axis_x && width * rows > 65535 then err line "axis x: the map is larger than 64 KB";
       scrollers := [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
-                       s_tiles = ts; s_flags = flags; s_hw = hw; s_x = axis_x; s_w = width; s_rpf = rpf } ]) (List.rev !object_decls);
+                       s_tiles = ts; s_flags = flags; s_hw = hw; s_x = axis_x; s_w = width; s_rpf = rpf;
+                       s_auto = (match List.assoc_opt "auto" opts with
+                           | Some (Some e) ->
+                             let d = int_of line (eval [] e) in
+                             if d < -8 || d > 8 then err line "auto %d: -8 to 8" d;
+                             Some (d, num "every" 1)
+                           | Some None -> err line "auto d [every n]"
+                           | None -> if List.mem_assoc "every" opts then err line "every n goes with auto d"; None);
+                       s_follow = (match List.assoc_opt "follow" opts with
+                           | Some (Some { Syntax.e = Name a; _ }) ->
+                             if axis_x then err line "follow on axis x: not yet";
+                             if List.mem_assoc "auto" opts then err line "auto or follow, not both";
+                             let m0, m1 = match List.assoc_opt "margin" opts with
+                               | Some (Some e) -> (match eval [] e with
+                                   | VList [ a; b ] -> int_of line a, int_of line b
+                                   | _ -> err line "margin (m0, m1)")
+                               | _ -> err line "follow A margin (m0, m1)" in
+                             Some (a, m0, m1)
+                           | Some _ -> err line "follow ACTOR margin (m0, m1)"
+                           | None -> None) } ]) (List.rev !object_decls);
   (* the procedures' signatures *)
   Hashtbl.iter (fun _ (d, line) ->
       match d with
@@ -3316,7 +3754,48 @@ let check (decls : Syntax.decl list) : game =
         let st = Hashtbl.find world_procs (w ^ ".step") in
         zupdate.calls <- st.pname :: zupdate.calls;
         SIf (mk (Cmp ("==", v zt_scene, v wi.w_scene)) Bool, [ call st ], [])) !worlds in
-    zupdate.body <- dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
+    (* a scroller's auto (step 4b: before the scene's update, the view's
+       step the first thing in the frame) and follow (right after the
+       followed actor's behaviour: the view keeps its y between the
+       margins, and moves it by the view's real step) (LIBRARY L4, D17) *)
+    let step_of s d = match s with
+      | s when s.s_hw -> mk (Rt ("zh_step", [ "a", mk (K d) I8 ])) U8
+      | s when s.s_x -> mk (Rt ("zsx_step", [ "a", mk (K d) I8 ])) U8
+      | _ -> mk (Rt ("zs_step", [ "a", mk (K d) I8 ])) U8 in
+    let k8 n = mk (K n) U8 in
+    let autos = List.concat_map (fun s -> match s.s_auto with
+        | None -> []
+        | Some (d, 1) ->
+          [ SIf (mk (Cmp ("==", v zs_auto_off, k8 0)) Bool, [ SSet (zs_moved, step_of s d) ], [ SSet (zs_moved, k8 0) ]) ]
+        | Some (d, n) ->
+          [ SIf (mk (Cmp ("==", v zs_auto_off, k8 0)) Bool,
+                 [ SSet (zs_autot, mk (B ("+", v zs_autot, k8 1)) U8);
+                   SIf (mk (Cmp (">=", v zs_autot, k8 n)) Bool,
+                        [ SSet (zs_autot, k8 0); SSet (zs_moved, step_of s d) ], [ SSet (zs_moved, k8 0) ]) ],
+                 [ SSet (zs_moved, k8 0) ]) ]) !scrollers in
+    let follows = List.filter_map (fun s -> match s.s_follow with
+        | None -> None
+        | Some (an, m0, m1) ->
+          let a = match actor_named an, actor_named (String.capitalize_ascii an) with
+            | Some a, _ | None, Some a -> a | None, None -> err 0 "follow %s: not an actor" an in
+          let an = a.an in
+          let ys = List.assoc "y" a.afields in
+          let slot = k8 0 in
+          let y = pixel ys slot in
+          let px = if s.s_hw then 1 else 8 in
+          let shift d = (* the view went up (d < 0): the actor down the screen *)
+            let c = const_of 0 (Some (elem_ty ys)) (VInt px) in
+            SSetIx (ys, slot, mk (B ((if d < 0 then "+" else "-"), mk (Ix (ys, slot)) (elem_ty ys), c)) (elem_ty ys)) in
+          let moved_ok = if s.s_hw then mk (Cmp ("!=", v zs_moved, k8 0)) Bool else mk (Cmp ("==", v zs_moved, k8 2)) Bool in
+          let go d = [ SSet (zs_moved, step_of s d); SIf (moved_ok, [ shift d ], []) ] in
+          let live = mk (Cmp ("!=", mk (Ix (a.alive, slot)) U8, k8 0)) Bool in
+          Some (an, [ SIf (mk (Log ("and", live, mk (Cmp ("<", y, k8 m0)) Bool)) Bool, go (-1),
+                           [ SIf (mk (Log ("and", live, mk (Cmp (">", y, k8 m1)) Bool)) Bool, go 1,
+                                  [ SSet (zs_moved, step_of s 0) ]) ]) ])) !scrollers in
+    let named_updates = List.map2 (fun (n, _) u -> n, u) (List.filter (fun (_, a) -> List.mem_assoc "update" a.amethods) (List.rev !actors)) updates in
+    let updates = List.concat_map (fun (n, u) -> u :: (match List.assoc_opt n follows with Some f -> f | None -> [])) named_updates in
+    List.iter (fun (n, _) -> if not (List.mem_assoc n named_updates) then err 0 "follow %s: it has no behaviour to follow" n) follows;
+    zupdate.body <- autos @ dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
     zupdate.calls <- zupdate.calls @ calls_of (fun x -> x.sc_update) @ calls_of (fun x -> x.sc_timers);
     helpers := zenter :: zupdate :: !helpers
   end;
@@ -3339,13 +3818,15 @@ let check (decls : Syntax.decl list) : game =
     | _ :: d :: _ -> err d.dline "a second on vblank"
     | _ -> assert false in
   (* the players in the frame interrupt, music first (msxdsl's hook) *)
-  let players = (if !songs <> [] then [ SExpr (mk (Rt ("rt_music_update", [])) Void) ] else [])
+  let players = (if mml_songs () then [ SExpr (mk (Rt ("rt_music_update", [])) Void) ] else [])
+                @ (if !pt3s <> [] then [ SExpr (mk (Rt ("rt_pt3_update", [])) Void) ] else [])
                 @ (if List.exists (fun n -> not (List.mem n !beeps) && not (List.mem n !afxs)) !sfxs then [ SExpr (mk (Rt ("rt_sfx_update", [])) Void) ] else [])
                 @ (if !afxs <> [] then [ SExpr (mk (Rt ("rt_afx_update", [])) Void) ] else [])
                 @ (if !beeps <> [] then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
   (* Scroller hardware: its frame-interrupt half first (the scroll the
      sprites take, the HUD table until the split) *)
   let players = (if List.exists (fun s -> s.s_hw) !scrollers then [ SExpr (mk (Rt ("zh_vblank", [])) Void) ] else [])
+                @ (if !canvas <> None then [ SExpr (mk (Rt ("zt_canvas_vblank", [])) Void) ] else [])
                 @ players in
   let vblank = match vblank, players with
     | _, [] -> vblank
@@ -3354,6 +3835,9 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = Hashtbl.fold (fun _ (d, _) acc -> match d with GVar s -> s :: acc | _ -> acc) globals [] in
   let globals_l = globals_l @ List.concat_map (fun (_, a) -> a.alive :: List.map snd a.afields) !actors in
   let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else []) in
+  let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot ] else []) in
+  let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
+  let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in
   let globals_l = globals_l @ List.concat_map (fun (_, w) -> [ w.w_room; w.w_taken; w.w_cur; w.w_rx; w.w_ry; w.w_scene; w.w_ex; w.w_ey ]
       @ List.concat (List.mapi (fun i _ ->
@@ -3364,8 +3848,10 @@ let check (decls : Syntax.decl list) : game =
                                  List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
                                                       owner = ""; init = None; rom = [] }) !scrollers else []) in
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
+  let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
+  let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
-  { title = !title; targets = !targets; rom_size = !rom_size * 1024;
+  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms;
     globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);

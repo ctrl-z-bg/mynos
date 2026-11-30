@@ -1,0 +1,715 @@
+# ixtal.zt: RUINS OF IXTAL (msxdsl's examples/games/ixtal/ixtal.py) in
+# Zeta: a top-down action adventure in MSX2 screen 5, a 128 KB MegaROM.
+# 4 x 3 flip-screen rooms of 16 x 12 cells drawn with VDP commands from an
+# image sheet (BitmapWorld), the hero a sprite-mode-2 figure of two
+# layers (topdown), slimes and archers driven by scripts, a 32 x 32
+# Guardian drawn in software (LMMM over a clean copy of its room in page
+# 3, double-buffered pages: Canvas), a HUD in the bitmap from an 8 x 8
+# font sheet, PT3 music and ayFX effects. Find the ruby and the sapphire
+# in the chests, take the emerald from the Guardian, open the sealed gate
+# and lay the three gems on the altar. The art, the rooms, the music and
+# the effects are msxdsl's, in ixtal/.
+# msxdsl's ROM shows the same title and the same courtyard, pixel for
+# pixel, at frames 500 and 700 of this scenario.
+# frames: 700
+# keys: 600:SPACE
+# expect log: title
+# expect log: room 4
+# scenario: walk
+# The hero walks up out of the courtyard into the crossroads.
+# frames: 1300
+# keys: 600:SPACE 800:UP:300
+# expect log: room 4
+# expect log: room 0
+
+game "Ruins of Ixtal" for msx2 megarom 128
+
+# ---------------------------------------------------------------- the assets (ixtal/)
+const TR = 0                        # palette.pal's 16 colours, in order
+const BLACK = 1
+const SHADOW = 2
+const STONE_D = 3
+const STONE = 4
+const STONE_L = 5
+const GREEN_D = 6
+const RED = 13
+palette pal = pal "ixtal/palette.pal"
+palette black = pal "ixtal/dark.pal"
+const FADE_IN: rom u8[] = fade(black, pal, 8)
+const FADE_OUT: rom u8[] = fade(pal, black, 8)
+
+image terrain = png "ixtal/terrain.png" cells (16, 16) count 20 palette pal
+image font = png "ixtal/font.png" cells (8, 8) count 51 palette pal
+image boss_i = png "ixtal/boss.png" cells (32, 32) palette pal
+image logo = png "ixtal/logo.png" palette pal
+const FONT_Y = 32                   # the four sheets one under the other in page 2
+const BOSS_Y = 48
+const LOGO_Y = 80
+
+object canvas = Canvas(page 0)
+object world = BitmapWorld(rooms "ixtal/rooms.csv", cells terrain, flags "ixtal/terrain.csv", palette pal, bottom 20, page 0, spawns "ixtal/spawns.csv", pools [Slime, Archer], canvas canvas)
+const SOLID = 1                     # terrain.csv's flags
+const WATER = 2
+const DOOR = 4
+const CHEST = 8
+const HAZARD = 16
+const ALTAR = 32
+
+# the font: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ !.-:,'()", then 6 icons
+fn glyph_of(c: int) -> int:
+    if c >= 48 and c <= 57: return c - 48
+    if c >= 65 and c <= 90: return c - 55
+    if c == 32: return 36
+    if c == 33: return 37
+    if c == 46: return 38
+    if c == 45: return 39
+    if c == 58: return 40
+    if c == 44: return 41
+    if c == 39: return 42
+    if c == 40: return 43
+    return 44
+const G_HEART = 45
+const G_NOHEART = 46
+const G_NOGEM = 47
+const G_GEM0 = 48
+fn msg(s: str) -> list:
+    return [glyph_of(c) for c in codes(s)] + [255]
+const MSG_TXT: rom u8[] = msg("SCORE") + msg("PRESS SPACE") + msg("FIND THE THREE GEMS OF IXTAL") + \
+    msg("(C) 2026 MSXDSL") + msg("GAME OVER") + msg("THE GEMS SHINE ON THE ALTAR.") + \
+    msg("IXTAL IS AT PEACE AGAIN.") + msg("THANK YOU FOR PLAYING")
+const MSG_AT: rom u8[] = [0, 6, 18, 47, 63, 73, 102, 127]
+const M_SCORE = 0
+const M_PRESS = 1
+const M_FIND = 2
+const M_COPY = 3
+const M_OVER = 4
+const M_WIN1 = 5
+const M_WIN2 = 6
+const M_THANKS = 7
+const POW10: rom u16[] = [10000, 1000, 100, 10, 1]
+
+sprite hero_v = png "ixtal/sprites/hero.png" size 16 row 0 layers 2 palette pal     # 0-1 down, 2-3 up, 4-5 attacks
+sprite hero_h = png "ixtal/sprites/hero.png" size 16 row 1 count 3 layers 2 mirror palette pal
+sprite sword_v = png "ixtal/sprites/sword.png" size 16 row 0 palette pal
+sprite sword_h = png "ixtal/sprites/sword.png" size 16 row 1 count 1 mirror palette pal
+sprite slime_s = png "ixtal/sprites/slime.png" size 16 palette pal
+sprite archer_s = png "ixtal/sprites/archer.png" size 16 palette pal
+sprite shot_s = png "ixtal/sprites/shots.png" size 16 palette pal
+sprite item_s = png "ixtal/sprites/items.png" size 16 palette pal
+sprite puff_s = png "ixtal/sprites/puff.png" size 16 palette pal
+
+song title_m = pt3 "ixtal/title.pt3"
+song play_m = pt3 "ixtal/play.pt3"
+song boss_m = pt3 "ixtal/boss.pt3"
+song victory_m = pt3 "ixtal/victory.pt3" once
+song over_m = pt3 "ixtal/gameover.pt3" once
+sfx fx = afb "ixtal/fx.afb"
+
+const DOWN = 0
+const UP = 1
+const RIGHT = 2
+const LEFT = 3
+const NONE = 4
+const KNOCK = 2.5
+const SLIME_V = 0.5
+const ARROW_V = 2.5
+const FIRE_V = 1.5
+const HUD_Y = 198
+const BAR_X = 80
+const FRONT_X: rom u8[] = [8, 8, 16, 255]       # a point just in front of a 16 x 16 walker
+const FRONT_Y: rom u8[] = [17, 4, 11, 11]
+const SWORD_X: rom u8[] = [0, 0, 13, 243]
+const SWORD_Y: rom u8[] = [13, 243, 0, 0]
+const CHEST_GEM: rom u8[] = [1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]   # ruby in (0,0), sapphire in (2,0)
+const BOSS_TX: rom u8[] = [40, 176, 112, 56, 168, 104, 32, 184]   # where the Guardian floats
+const BOSS_TY: rom u8[] = [32, 40, 72, 112, 104, 24, 72, 120]
+
+# ---------------------------------------------------------------- state
+var hearts: u8 = 3
+var gems: u8 = 0                    # bit k: gem k (ruby, sapphire, emerald)
+var score: u16 = 0
+var taken: u16 = 0                  # bit r: the chest of room r is open
+var boss_dead: bool = false
+var hud_dirty: u8 = 0               # 1 hearts, 2 gems, 4 score, 8 boss bar, 16 label
+var tr_edge: u8 = 4                 # the edge the hero left the last room by
+var leaving: bool = false           # fading out to the end screen
+var won: bool = false
+var boss_on: bool = false           # the boss fight: a page drawn and shown each frame
+var boss_clean: u8 = 0              # after its death: bit p, page p still shows it
+var boss_px: u8[2]
+var boss_py: u8[2]
+var fk: u8 = 0                      # the step of the fade playing
+
+# ---------------------------------------------------------------- the HUD: text in the bitmap
+proc glyph(g: u8, x: u8, y: u8):
+    # glyph g at (x, y) of both world pages (HMMM 8 x 8)
+    font.draw(g, x, y, 0)
+    font.draw(g, x, y, 1)
+
+proc say(m: u8, x: u8, y: u8):
+    # message m from (x, y); x = 255: centred
+    let i: u8 = MSG_AT[m]
+    if x == 255:
+        x = 128
+        while MSG_TXT[i] != 255:
+            i += 1
+            x -= 4
+        i = MSG_AT[m]
+    while MSG_TXT[i] != 255:
+        glyph(MSG_TXT[i], x, y)
+        i += 1
+        x += 8
+
+proc number(v: u16, x: u8, y: u8):
+    for k in 0..5:
+        let d: u8 = 0
+        while v >= POW10[k]:
+            v -= POW10[k]
+            d += 1
+        glyph(d, x + (k << 3), y)
+
+proc hud_update():
+    # at most one HUD item a frame
+    if hud_dirty & 16 != 0:
+        hud_dirty &= 0xEF
+        say(M_SCORE, 160, HUD_Y)
+    elif hud_dirty & 1 != 0:
+        hud_dirty &= 0xFE
+        for k in 0..3:
+            glyph(G_HEART if k < hearts else G_NOHEART, 8 + (k << 3), HUD_Y)
+    elif hud_dirty & 2 != 0:
+        hud_dirty &= 0xFD
+        for k in 0..3:
+            glyph(G_GEM0 + k if gems & (1 << k) != 0 else G_NOGEM, 40 + (k << 3), HUD_Y)
+    elif hud_dirty & 4 != 0:
+        hud_dirty &= 0xFB
+        number(score, 208, HUD_Y)
+    elif hud_dirty & 8 != 0:
+        hud_dirty &= 0xF7
+        let w: u8 = 0
+        if boss.alive: w = boss.hp << 3
+        for p in 0..2:
+            vdp.cmd.fill(BAR_X, HUD_Y + 1, 64, 6, SHADOW if w != 0 else BLACK, p)
+            if w != 0: vdp.cmd.fill(BAR_X, HUD_Y + 1, w, 6, RED, p)
+
+proc add_score(n: u16):
+    score += n
+    hud_dirty |= 4
+
+proc screen_page0():
+    # title and end screens: page 0 black and shown
+    vdp.display_page(0)
+    vdp.cmd.fill(0, 0, 256, 212, BLACK, 0)
+    vdp.cmd.wait()
+
+proc fade_step(out: bool) -> bool:
+    # one palette of the fade a frame (fk counts): false when it is over
+    if fk > 8: return false
+    if out: vdp.palette_table(FADE_OUT, u16(fk) * 32)
+    else: vdp.palette_table(FADE_IN, u16(fk) * 32)
+    fk += 1
+    return true
+
+# ---------------------------------------------------------------- walking on the map
+proc under(x: u8, y: u8, f: u8) -> bool:
+    # flag f under the centre or the feet of a 16 x 16 box at (x, y)
+    return (world.flags_at(x + 8, y + 8) | world.flags_at(x + 8, y + 13)) & f != 0
+
+# ---------------------------------------------------------------- the hero
+actor Hero topdown speed 1.25 blocking 3 hitbox (3, 4, 10, 11) sprite hero_v:
+    walk: u8
+    knock: u8           # knock-back frames
+    kx: fix
+    ky: fix
+    atk: u8             # sword frames left
+
+    update:
+        let mx: i8 = 0
+        let my: i8 = 0
+        if (world.phase == 0 or world.phase == world.ENTERING) and not leaving:
+            mx = move.x
+            my = move.y
+        if knock > 0:
+            knock -= 1
+            vx = kx
+            vy = ky
+        elif atk > 0:
+            atk -= 1
+            vx = 0
+            vy = 0
+        else:
+            steer_(mx, my)
+            if world.phase != world.LEAVING and (pressed fire or pressed fire2):
+                atk = 12
+                spawn Sword()
+                sound fx.slash priority 1
+        if vx != 0 or vy != 0:
+            walk += 1
+            move_()
+            if blocked != 0 and knock == 0: bump()
+            if world.phase == 0 and not leaving and knock == 0:
+                let e: u8 = NONE
+                if int(x) < 3: e = LEFT
+                elif int(x) > 237: e = RIGHT
+                elif int(y) < 3: e = UP
+                elif int(y) > 173: e = DOWN
+                if e != NONE: leave_room(e)
+        if safe > 0: safe -= 1
+        elif under(int(x), int(y), HAZARD):
+            hurt_by(int(x) + FRONT_X[facing], int(y) + FRONT_Y[facing])
+        if gems == 7 and world.phase == 0 and not leaving and under(int(x), int(y), ALTAR):
+            won = true
+            leaving = true
+            fk = 0
+        if safe & 4 == 0:
+            let f: u8 = (walk >> 3) & 1
+            if facing == DOWN: draw hero_v frame 4 if atk > 0 else f
+            elif facing == UP: draw hero_v frame 5 if atk > 0 else 2 + f
+            else: draw hero_h frame 2 if atk > 0 else f flip facing == LEFT
+
+    proc bump():
+        # walking into a wall: a chest in front opens, its gem rises
+        let px: u8 = int(x) + FRONT_X[facing]
+        let py: u8 = int(y) + FRONT_Y[facing]
+        if world.flags_at(px, py) & CHEST != 0:
+            world.set_tile_at(px, py, world.chest_open)
+            taken |= 1 << world.cur
+            spawn Item(x = ufix(px & 0xF0), y = ufix((py & 0xF0) - 8), kind = CHEST_GEM[world.cur])
+            sound fx.chest priority 3
+
+    proc hurt_by(sx: u8, sy: u8):
+        # hit by something centred at (sx, sy): a heart less, knocked away
+        if safe > 0 or world.phase == world.LEAVING or leaving: return
+        hearts -= 1
+        hud_dirty |= 1
+        sound fx.hurt priority 4
+        if hearts == 0:
+            won = false
+            leaving = true
+            fk = 0
+        safe = 90
+        knock = 10
+        atk = 0
+        if int(x) + 8 >= sx: kx = KNOCK
+        else: kx = -KNOCK
+        if int(y) + 8 >= sy: ky = KNOCK
+        else: ky = -KNOCK
+
+actor Sword hitbox (1, 1, 14, 14) sprite sword_v:
+    x: ufix
+    y: ufix
+    t: u8
+    update:
+        t += 1
+        if t > 10 or hero.knock > 0: kill
+        let d: u8 = hero.facing
+        x = ufix(u8(int(hero.x) + SWORD_X[d]))
+        y = ufix(u8(int(hero.y) + SWORD_Y[d]))
+        let s = hit Slime
+        if s >= 0:
+            poof(Slime[s].x, Slime[s].y)
+            if hearts < 3 and rand() < 80: spawn Item(x = Slime[s].x, y = Slime[s].y, kind = 0)
+            Slime[s].kill()
+            add_score(10)
+        let a = hit Archer
+        if a >= 0 and Archer[a].stun == 0:
+            Archer[a].stun = 20
+            Archer[a].hp -= 1
+            sound fx.hit priority 2
+            if Archer[a].hp == 0:
+                poof(Archer[a].x, Archer[a].y)
+                Archer[a].kill()
+                add_score(50)
+        if boss.alive and boss.stun == 0 and boss.die == 0 and hits Boss:
+            boss.stun = 30
+            boss.hp -= 1
+            hud_dirty |= 8
+            sound fx.bosshit priority 3
+            if boss.hp == 0:
+                boss.die = 64
+                add_score(1000)
+        if t < 9 and int(x) < 244 and int(y) < 184:
+            if d < RIGHT: draw sword_v frame d ^ 1
+            else: draw sword_h frame 0 flip d == LEFT
+
+# ---------------------------------------------------------------- enemies
+actor Slime max 4 topdown speed 0.5 blocking 3 hitbox (2, 6, 12, 8) sprite slime_s:
+    k: u8               # direction
+    mv: u8              # frames left to move
+    script wander:
+        wait rand(32)
+        loop:
+            k = rand() & 3
+            mv = 16 + rand(48)
+            until mv == 0
+            wait 16 + rand(48)
+    update:
+        if world.phase != world.LEAVING: step wander
+        if mv > 0:
+            mv -= 1
+            let v: fix = SLIME_V
+            if k & 1 != 0: v = -SLIME_V
+            if k >= RIGHT:
+                vx = v
+                vy = 0
+            else:
+                vx = 0
+                vy = v
+            move_()
+            if blocked != 0: mv = 0
+        draw frame (ticks >> 4) & 1 if mv > 0 else 0
+        if hits Hero: hero.hurt_by(int(x) + 8, int(y) + 10)
+
+actor Archer max 2 hitbox (3, 2, 10, 13) sprite archer_s:
+    x: ufix
+    y: ufix
+    hp: u8 = 2
+    stun: u8
+    aim: u8
+    script shoot:
+        wait 40 + rand(60)
+        loop:
+            aim = 1
+            wait 16
+            shoot_arrow(int(x), int(y))
+            aim = 0
+            wait 70 + rand(64)
+    update:
+        if stun > 0: stun -= 1
+        elif world.phase != world.LEAVING: step shoot
+        if stun & 2 == 0: draw frame aim
+        if hits Hero: hero.hurt_by(int(x) + 8, int(y) + 8)
+
+proc shoot_arrow(sx: u8, sy: u8):
+    # an arrow from (sx, sy) along the axis where the hero is farther
+    let dx: i16 = i16(int(hero.x)) - sx
+    let dy: i16 = i16(int(hero.y)) - sy
+    let ax: i16 = dx
+    if ax < 0: ax = -ax
+    let ay: i16 = dy
+    if ay < 0: ay = -ay
+    if ax > ay:
+        if dx > 0: spawn Shot(x = ufix(sx + 8), y = ufix(sy + 6), vx = ARROW_V, f = 2)
+        else: spawn Shot(x = ufix(sx - 8), y = ufix(sy + 6), vx = -ARROW_V, f = 3)
+    elif dy > 0: spawn Shot(x = ufix(sx), y = ufix(sy + 10), vy = ARROW_V, f = 1)
+    else: spawn Shot(x = ufix(sx), y = ufix(sy - 6), vy = -ARROW_V, f = 0)
+    sound fx.arrow
+
+actor Shot max 5 hitbox (4, 2, 8, 6) sprite shot_s:
+    # arrows (frames 0-3: up, down, right, left) and the Guardian's fire (4)
+    x: ufix
+    y: ufix
+    vx: fix
+    vy: fix
+    f: u8
+    update:
+        x += vx
+        y += vy
+        if int(x) > 236 or int(y) > 180 or int(x) < 4 or int(y) < 4 or world.flags_at(int(x) + 8, int(y) + 4) & SOLID != 0: kill
+        if f == 4: draw frame 4 + ((ticks >> 2) & 1)
+        else: draw frame f
+        if hits Hero:
+            hero.hurt_by(int(x) + 8, int(y) + 4)
+            kill
+
+actor Item max 2 hitbox (2, 2, 12, 12) sprite item_s:
+    # a heart (kind 0: touch it) or gem k (kind k: it rises and is yours)
+    x: ufix
+    y: ufix
+    kind: u8
+    t: u8
+    update:
+        t += 1
+        if kind > 0:
+            if t < 32: y -= 0.5
+            elif t == 48:
+                gems |= 1 << (kind - 1)
+                hud_dirty |= 2
+                add_score(500)
+                sound fx.gem priority 5
+                if gems == 7: open_gate()
+                kill
+        elif hits Hero:
+            if hearts < 3: hearts += 1
+            hud_dirty |= 1
+            add_score(5)
+            sound fx.heart priority 3
+            kill
+        elif t == 250: kill
+        if t < 190 or t & 4 != 0: draw frame kind
+
+actor Puff max 3 sprite puff_s:
+    x: ufix
+    y: ufix
+    t: u8
+    update:
+        t += 1
+        if t == 16: kill
+        draw frame t >> 3
+
+proc poof(px: ufix, py: ufix):
+    spawn Puff(x = px, y = py)
+    sound fx.kill priority 2
+
+proc door_cell() -> u8:
+    # the sealed gate's first cell in the room shown, or 255
+    for k in 0..world.SIZE:
+        if world.flags_at((k & 15) << 4, (k & 0xF0)) & DOOR != 0: return k
+    return 255
+
+proc open_gate():
+    let k: u8 = door_cell()
+    if k != 255:
+        world.set_tile_at(k << 4, k & 0xF0, world.floor)
+        world.set_tile_at((k << 4) + 16, k & 0xF0, world.floor)
+
+# ---------------------------------------------------------------- the Guardian (software sprite)
+actor Boss hitbox (4, 4, 24, 24):
+    x: ufix
+    y: ufix
+    tx: ufix
+    ty: ufix
+    hp: u8 = 8
+    stun: u8
+    die: u8
+    f: u8               # the frame drawn: 0/1 idle, 2 mouth open, 3 hit, 4..7 explosion
+    mouth: u8
+    script fight:
+        wait 50
+        loop:
+            repeat 3:
+                let r: u8 = rand() & 7
+                tx = ufix(BOSS_TX[r])
+                ty = ufix(BOSS_TY[r])
+                move to (tx, ty) speed 1.0 max 140
+                mouth = 1
+                repeat 3:
+                    boss_fire()
+                    wait 14
+                mouth = 0
+            tx = ufix(int(hero.x) - 8) if int(hero.x) > 24 else ufix(16)
+            ty = ufix(int(hero.y) - 8) if int(hero.y) > 24 else ufix(16)
+            wait 20
+            move to (tx, ty) speed 2.0 max 60
+            wait 30
+    update:
+        if die > 0:
+            die -= 1
+            f = 4 + ((63 - die) >> 4)
+            if die == 0:
+                spawn Item(x = x + 8, y = y + 8, kind = 3)
+                boss_dead = true
+                boss_clean = 3
+                hud_dirty |= 8
+                music play_m
+                kill
+            elif die & 15 == 0: sound fx.kill priority 2
+            return
+        if stun > 0:
+            stun -= 1
+            f = 3 if stun & 4 != 0 else 0
+            return
+        step fight
+        if int(x) < 16: x = 16
+        if int(x) > 208: x = 208
+        if int(y) < 16: y = 16
+        if int(y) > 144: y = 144
+        f = 2 if mouth != 0 else (ticks >> 4) & 1
+        if hits Hero: hero.hurt_by(int(x) + 16, int(y) + 16)
+
+actor Painter:
+    # last of the frame: the boss drawn and its page posted (after the
+    # HUD's commands and the actors)
+    update:
+        if boss_on: boss_end()
+
+proc boss_fire():
+    # a fireball from the mouth towards the hero (8 directions)
+    let sx: u8 = int(boss.x) + 8
+    let sy: u8 = int(boss.y) + 16
+    let dx: i16 = i16(int(hero.x)) - sx
+    let dy: i16 = i16(int(hero.y)) - sy
+    let ax: i16 = dx
+    if ax < 0: ax = -ax
+    let ay: i16 = dy
+    if ay < 0: ay = -ay
+    let vx: fix = 0
+    let vy: fix = 0
+    if ax * 2 > ay:
+        vx = FIRE_V if dx > 0 else -FIRE_V
+    if ay * 2 > ax:
+        vy = FIRE_V if dy > 0 else -FIRE_V
+    spawn Shot(x = ufix(sx), y = ufix(sy), vx = vx, vy = vy, f = 4)
+    sound fx.fire
+
+proc boss_begin():
+    # first thing in the frame: the clean floor (page 3) back where the boss
+    # was drawn on the back page
+    let p: u8 = canvas.back
+    canvas.restore(boss_px[p] & 0xFE, boss_py[p], 34, 32, 3)
+
+proc boss_end():
+    # the boss at its new place on the back page (LMMM), then the page posted
+    let p: u8 = canvas.back
+    if boss_clean != 0:
+        boss_clean &= 2 >> p
+        boss_on = boss_clean != 0
+        canvas.present()
+        return
+    boss_px[p] = int(boss.x)
+    boss_py[p] = int(boss.y)
+    canvas.blit_t(boss_i, boss.f, boss_px[p], boss_py[p])
+    canvas.present()
+
+# ---------------------------------------------------------------- room changes behind the palette
+proc leave_room(edge: u8):
+    tr_edge = edge
+    let rx: u8 = world.rx
+    let ry: u8 = world.ry
+    if edge == LEFT: rx -= 1
+    elif edge == RIGHT: rx += 1
+    elif edge == UP: ry -= 1
+    else: ry += 1
+    world.change_room(rx, ry)
+
+proc room_loaded():
+    # the palette black, the display off, the room in RAM: an opened chest,
+    # the gate open with the three gems, the Guardian back while it lives
+    boss_on = false
+    let r: u8 = world.cur
+    if taken & (1 << r) != 0:
+        for k in 0..world.SIZE:
+            if world.room[k] == world.chest: world.room[k] = world.chest_open
+    if gems == 7:
+        for k in 0..world.SIZE:
+            if world.room[k] == world.door: world.room[k] = world.floor
+    clear Shot, Item, Puff, Sword, Boss
+    if not boss_dead and r == world.boss_room:
+        spawn Boss(x = ufix(world.boss_x), y = ufix(world.boss_y))
+    hero.atk = 0
+    hero.knock = 0
+    if tr_edge == LEFT: hero.x = 236
+    elif tr_edge == RIGHT: hero.x = 4
+    elif tr_edge == UP: hero.y = 172
+    elif tr_edge == DOWN: hero.y = 4
+    world.pages = 3 if boss.alive else 2
+    hud_dirty |= 8
+    log "room {}", r
+
+proc room_drawn():
+    # the display back on (the fade-in starts): the boss fight
+    if boss.alive:
+        boss_on = true
+        boss_clean = 0
+        boss_px[0] = int(boss.x)
+        boss_px[1] = int(boss.x)
+        boss_py[0] = int(boss.y)
+        boss_py[1] = int(boss.y)
+        music boss_m
+
+# ---------------------------------------------------------------- scenes
+scene Title music title_m:
+    var out: bool
+    enter:
+        vdp.palette_table(FADE_IN, 0)
+        vdp.hide()
+        screen_page0()
+        logo.draw(0, 0, 20, 0)
+        for k in 0..6:                  # a stepped pyramid
+            vdp.cmd.fill(68 + k * 10, 150 - k * 10, 120 - k * 20, 10, STONE if k & 1 != 0 else STONE_D, 0)
+        vdp.cmd.fill(0, 160, 256, 2, GREEN_D, 0)
+        vdp.cmd.fill(122, 100, 12, 50, SHADOW, 0)
+        say(M_FIND, 255, 172)
+        say(M_PRESS, 255, 188)
+        say(M_COPY, 255, 202)
+        vdp.cmd.wait()
+        vdp.show()
+        fk = 0
+        log "title"
+    update:
+        if out:
+            if not fade_step(true): go Play
+            return
+        fade_step(false)
+        if pressed fire:
+            out = true
+            fk = 0
+            sound fx.start priority 6
+
+scene Play music play_m:
+    enter:
+        hearts = 3
+        gems = 0
+        score = 0
+        taken = 0
+        boss_dead = false
+        vdp.hide()
+        canvas.show()
+        for p in 0..2:                  # the HUD band of both pages
+            vdp.cmd.fill(0, 192, 256, 20, BLACK, p)
+            vdp.cmd.fill(0, 193, 256, 1, STONE_D, p)
+        hud_dirty = 31
+        clear Hero
+        spawn Hero(x = ufix(world.hero_x), y = ufix(world.hero_y))
+        spawn Painter()
+        tr_edge = NONE
+        world.change_room(world.hero_room % world.COLS, world.hero_room // world.COLS)
+        world.fi = 9                    # no fade out: the screen is black already
+    update:
+        if boss_on: boss_begin()
+        if leaving:
+            if not fade_step(true): go End
+            return
+        let ph: u8 = world.phase
+        world.room_step()
+        if world.loaded != 0:
+            room_loaded()
+            freeze
+            return
+        if ph == world.DRAWING:
+            if world.phase == world.ENTERING:
+                thaw
+                room_drawn()
+            return
+        hud_update()
+
+scene End:
+    # game over, or the victory (won)
+    var t: u8
+    enter:
+        boss_on = false
+        leaving = false
+        screen_page0()
+        if won:
+            add_score(u16(hearts) * 1000)
+            logo.draw(0, 0, 16, 0)
+            for k in 0..3: glyph(G_GEM0 + k, 116 + (k << 3), 92)
+            say(M_WIN1, 255, 110)
+            say(M_WIN2, 255, 124)
+            say(M_THANKS, 255, 180)
+            music victory_m
+        else:
+            say(M_OVER, 255, 90)
+            music over_m
+        say(M_SCORE, 88, 150)
+        number(score, 136, 150)
+        vdp.cmd.wait()
+        fk = 0
+    update:
+        if t == 255:
+            if not fade_step(true): go Title
+            return
+        if t < 254: t += 1
+        fade_step(false)
+        if t > 90 and pressed fire:
+            t = 255
+            fk = 0
+
+main:
+    screen bitmap16
+    vdp.palette_table(FADE_IN, 0)
+    terrain.load(2, 0)
+    font.load(2, FONT_Y)
+    boss_i.load(2, BOSS_Y)
+    logo.load(2, LOGO_Y)
+    run Title

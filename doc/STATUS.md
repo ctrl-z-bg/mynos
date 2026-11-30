@@ -3055,3 +3055,20 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   HScroller; tests/zeta/games/hscroll.zt); Scroller hardware's
   `screen_y`/`world_line`; LIBRARY L27's note on a phase written again
   for one machine (LANDFALL's Caves on the Spectrum, mynos-3rsx.13).
+- **2026-11-30** — Zeta on the MSX2's bitmaps: `screen bitmap16`,
+  palettes and fades, image sheets, `vdp.cmd`, Canvas, BitmapWorld rooms,
+  the topdown controller (for Ruins of Ixtal, mynos-3rsx.6); scrollers'
+  `auto` and `follow`; `ula.cell` and `attr()` (mynos-3rsx.19).
+- **2026-11-30** — Zeta: Ruins of Ixtal (msxdsl's MSX2 MegaROM game, in
+  tests/zeta/games/ixtal.zt) runs; its title and first room pixel-equal
+  to msxdsl's ROM. Built for it: PT3 songs, MegaROM data banks (ASCII16),
+  sprites with a game palette and a sheet's row, `fade()`/`codes()`,
+  assignments to an object's members; `run` keeps a screen chosen before
+  it. Sky Raid MSX2 and Ixtal both run: mynos-3rsx.6 done (LANDFALL, the
+  stretch, not attempted).
+- **2026-11-30** — Zeta: MegaROM code banks (`proc … bank N`: trampolines
+  in page 1, the tables in page 1, the interrupts with bank 1; banks.zt,
+  Ixtal unchanged with six procedures banked).
+- **2026-11-30** — Zeta on the 128K: code banks (`proc … bank N`,
+  trampolines on port 0x7FFD, the snapshot's pages), `ula.shadow`,
+  `ula.bank`; `ula.draw_to` and Canvas on the ZX left (mynos-3rsx.19).

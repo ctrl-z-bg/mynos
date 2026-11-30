@@ -1,0 +1,34 @@
+# bitmap.zt: the MSX2's screen 5 (SPEC B1, B6): a palette from a JASC
+# file, an image sheet of 16 x 16 cells (Ruins of Ixtal's terrain) loaded
+# in VRAM page 2 as RLE lines, its cells drawn on page 0 with HMMM and
+# LMMM (colour 0 transparent), a rectangle filled with HMMV, the page
+# shown; then a fade to black.
+# frames: 400
+# expect log: terrain 16 16 20 32 cells 16 0
+# expect log: drawn busy 0
+# expect log: faded
+
+game "Bitmap" for msx2
+
+palette pal = pal "ixtal/palette.pal"
+palette dark = pal "ixtal/dark.pal"
+image terrain = png "ixtal/terrain.png" cells (16, 16) count 20 palette pal
+
+main:
+    screen bitmap16
+    palette pal
+    terrain.load(2, 0)
+    log "terrain {} {} {} {} cells {} {}", terrain.W, terrain.H, terrain.count, terrain.LINES, terrain.cx[1], terrain.cy[1]
+    vdp.cmd.fill(0, 0, 256, 212, 1, 0)
+    for i in 0..16:
+        terrain.draw(i, i * 16, 32, 0)
+        terrain.draw_t(i + 4 if i < 16 else 0, i * 16, 64, 0)
+    vdp.cmd.fill(32, 120, 64, 32, 13, 0)
+    vdp.cmd.copy(0, 32, 0, 160, 128, 16, 0, 0)
+    vdp.cmd.wait()
+    vdp.display_page(0)
+    log "drawn busy {}", vdp.cmd.busy()
+    fade pal, dark, 8
+    log "faded"
+    loop:
+        wait frame

@@ -93,9 +93,14 @@ let palette = [| 0, 0, 0; 0, 0, 0; 33, 200, 66; 94, 220, 120; 84, 85, 237; 125, 
                  201, 91, 186; 204, 204, 204; 255, 255, 255 |]
 
 (* msxdsl's nearest_color: a weighted distance, never 0 (transparent) *)
+(* a game's palette (an MSX2 sprite's `palette P`): the colours to match
+   instead of the TMS9918's, entry 0 left out (transparent) *)
+let custom : (int * int * int) array option ref = ref None
+
 let nearest c =
   let r = c lsr 16 and g = (c lsr 8) land 255 and b = c land 255 in
   let best = ref max_int and bi = ref 1 in
+  let palette = match !custom with Some p -> p | None -> palette in
   Array.iteri (fun i (pr, pg, pb) ->
       if i > 0 then begin
         let d = 2 * (r - pr) * (r - pr) + 4 * (g - pg) * (g - pg) + 3 * (b - pb) * (b - pb) in

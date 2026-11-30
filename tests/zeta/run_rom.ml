@@ -118,9 +118,10 @@ let () =
    | _ -> ());
   (match Msx.screen_text m with
    | s -> String.split_on_char '\n' s |> List.iter (fun l -> if String.trim l <> "" then print_endline ("screen: " ^ String.trim l))
-   | exception Failure _ ->
+   | exception Failure _ when (let m = Msx.peek m Emu_proto.Cpu 0xFCAF in m = 2 || m = 4) ->
      (* screen 2 with the font loaded: the name table's bytes are the
-        characters (the pattern of code c is the font's c) *)
+        characters (the pattern of code c is the font's c); not in the
+        bitmap screens *)
      (* the table shown: NAMBAS (0xF922), which a Scroller cells moves
         between 0x1800 and 0x1C00 *)
      let nb = Msx.peek m Emu_proto.Cpu 0xF922 lor (Msx.peek m Emu_proto.Cpu 0xF923 lsl 8) in
@@ -130,7 +131,8 @@ let () =
            let c = Msx.peek m Emu_proto.Vram (base + row * 32 + col) in
            if c >= 32 && c < 127 then Char.chr c else ' ') in
        if String.trim l <> "" then print_endline ("screen: " ^ String.trim l)
-     done);
+     done
+   | exception Failure _ -> ());
   (* with a 4th argument N: N more frames, each one's cost in T-states (the
      frame's 59736 less those spent in halt: the game's work, the interrupt
      included), as msxdsl's --profile counts it *)
