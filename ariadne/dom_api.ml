@@ -36,6 +36,8 @@ type t = {
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
   mutable spawn : (unit -> unit) -> unit;              (* work in a thread of its own (Scripts'); here, at once *)
+  mutable gone : bool;                                 (* its page closed (left): a call waiting gives up *)
+  mutable sleep : float -> unit;                       (* a pause, for a call that waits (Scripts': Thread.delay) *)
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
@@ -78,7 +80,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -887,7 +889,17 @@ let call_ t op (args : string list) : string list =
   | "cssProperties", [] ->
     (* each property: its name, its CSSOM attributes' names (space-separated) *)
     List.concat_map (fun (n, _, _, _, names) -> [ n; String.concat " " names ]) Css_data.properties
-  | "fetch", args -> t.fetch args
+  (* a request waited for (a synchronous XMLHttpRequest, a module): in a
+     thread, waited for in slices; given up if the page is left meanwhile
+     (jsd waits with it: no page's scripts would run) *)
+  | "fetch", args ->
+    let cell = ref None in
+    t.spawn (fun () -> cell := Some (try Ok (t.fetch args) with e -> Error e));
+    let rec wait () = match !cell with
+      | Some (Ok r) -> r
+      | Some (Error e) -> raise e
+      | None -> if t.gone then failwith "no such page" else (t.sleep 0.02; wait ()) in
+    wait ()
   (* a request in a thread of its own (the page's scripts go on): its
      number; then its answer, once in ([] until then; "!" and the error) *)
   | "fetchStart", args ->

@@ -280,7 +280,7 @@ let preload_scan text =
   go 200_000;
   (!base, List.rev !urls)
 
-let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
+let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
@@ -390,6 +390,9 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
       around (fun () -> l.laid <- None; l.styled <- None; l.title <- title_of ())
     end in
   let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
+  (* [committed]: the navigation commits (its answer is a document, parsed
+     so far), before the page's scripts *)
+  Option.iter (fun f -> f ()) committed;
   let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
@@ -671,7 +674,7 @@ let worker () =
         if Queue.is_empty urgent then Queue.pop jobs else Queue.pop urgent) in
     (match job, Lazy.force images with
      | Fetch (l, url), Some images
-       when Mutex.protect pics_lock (fun () ->
+       when (not l.closed) && Mutex.protect pics_lock (fun () ->
            (* once: a picture on screen is asked for first, then met again in order *)
            if Hashtbl.mem l.started url then false else (Hashtbl.replace l.started url (); true)) ->
        let p =
@@ -888,6 +891,16 @@ let rec close_page l =
   let kids = Mutex.protect frames_lock (fun () ->
       Hashtbl.fold (fun _ f acc -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c :: acc) l.frames []) in
   List.iter (Option.iter close_page) kids
+
+(* a page's scripts stopped (it is being left), and its frames': its
+   document kept, drawn as it is *)
+let rec stop_scripts l =
+  (* (closed: its pictures not fetched any more either, as an unloaded
+     document's fetches end) *)
+  l.closed <- true;
+  Option.iter Scripts.close l.session;
+  let kids = Mutex.protect frames_lock (fun () -> Hashtbl.fold (fun _ f acc -> f.child :: acc) l.frames []) in
+  List.iter (Option.iter stop_scripts) kids
 
 (* what an iframe's attributes ask for: srcdoc first, then src *)
 let frame_source l (node : Dom.node) =
@@ -1533,7 +1546,17 @@ let window first =
            the width the window has now), before its scripts; an answer
            that is a download: saved, the page shown staying *)
         try
-          ignore (load ?post ~progress ~on_download ?referrer ?user url ~early:(fun l ->
+          ignore (load ?post ~progress ~on_download ?referrer ?user url
+                    ~committed:(fun () ->
+                        (* the navigation commits (the HTML Standard: the
+                           old document unloaded): the page it leaves runs
+                           no more scripts, its frames' neither (it stays
+                           shown until this one is) *)
+                        if (match st.loading with Some (_, m) -> m = n | None -> false) then begin
+                          trace "navigation to %s: the scripts of %s stopped" url st.shown.response.url;
+                          stop_scripts st.shown
+                        end)
+                    ~early:(fun l ->
               ignore (layout_at l ~width ~height);
               Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))
         with Loader.Downloaded _ -> ()) ()) in

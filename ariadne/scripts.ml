@@ -596,6 +596,8 @@ let near_error text =
   find 0
 
 let eval s ~name code =
+  (* (a closed session's context is gone: nothing runs) *)
+  if s.closed then None else begin
   if debugging && String.length code > 0 then Mutex.protect lock (fun () ->
       if Hashtbl.length sources > 300 then Hashtbl.reset sources;
       Hashtbl.replace sources name code);
@@ -637,6 +639,7 @@ let eval s ~name code =
     end;
     Some r
   | exception e -> s.log ("script " ^ name ^ ": " ^ Printexc.to_string e); None
+  end
 
 (* a JavaScript string literal (JSON's escapes; the code is UTF-8; U+2028
    and U+2029, line ends in older engines' strings, escaped) *)
@@ -859,8 +862,13 @@ let rec close s =
     (* its workers end with it *)
     Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
     Hashtbl.reset s.workers;
-    if s.cx.Js.id >= 0 then (try Js.destroy s.cx with _ -> ());
-    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid)
+    (* out of the tables first: a call of its running script fails at once
+       ("no such page": jsd then ends the run); its context destroyed in a
+       thread of its own (jsd serves one call at a time: it may be busy
+       with this very context's run, which the caller must not wait for) *)
+    s.dom.gone <- true;
+    Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
+    if s.cx.Js.id >= 0 then ignore (Thread.create (fun () -> try Js.destroy s.cx with _ -> ()) ())
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -903,7 +911,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
-  t.spawn <- (fun f -> ignore (Thread.create f ()));
+  t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -933,7 +941,7 @@ let rec spawn_worker owner url code =
         let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create (); progress = progress_of owner } in
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
-        t.spawn <- (fun f -> ignore (Thread.create f ()));
+        t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
@@ -1040,7 +1048,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
-      t.spawn <- (fun f -> ignore (Thread.create f ()));
+      t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;

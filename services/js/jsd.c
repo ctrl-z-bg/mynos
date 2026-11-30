@@ -410,6 +410,18 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   mynos_freeChannel(ch);
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   dom_calls++; dom_us += now_us() - u0;
+  /* the page is gone (Ariadne closed its session: a navigation unloaded
+     it): its run ends at once (the interrupt handler's deadline passed),
+     whatever the script catches */
+  {
+    wire_reader q;
+    wire_reader_init(&q, msg->start, msg->size);
+    if (wire_get_int(&q) != 0) {
+      unsigned int n;
+      const char * m = wire_get_string(&q, &n);
+      if (!q.error && n == 12 && memcmp(m, "no such page", 12) == 0 && c->rs->deadline > 0) c->rs->deadline = 1;
+    }
+  }
   if (read && !w.error) {
     /* (the request's bytes: its key; the reply kept if not an error) */
     wire_reader_init(&r, msg->start, msg->size);
