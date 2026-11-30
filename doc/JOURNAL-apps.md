@@ -1271,3 +1271,110 @@ constant.
 for weeks: its tests compare text lines, not that band. A test that
 draws must check every row it draws: tests/zeta/games/tilesaim.zt now
 reads back each row of a fill and counts a loop up to a variable.
+
+## 2026-11-30 — Robotron's enemies in words: what the LIBRARY did not say
+
+**Context.** Robotron in Zeta was written by hand like msxdsl's (746
+lines). Rewriting it with the vocabulary of LIBRARY L21-L23 (513 lines)
+needed choices the LIBRARY leaves open.
+
+**Findings and decisions.**
+- An update written by hand replaced the whole vocabulary (moves,
+  bounds, strikes): a hulk that needs its own frame (by position) and
+  its own reaction to a shot could not use `moves wander`. The library's
+  steps are now the method `act_()`, called by the default update and
+  by one written by hand.
+- `look_` without `anims` set the frame to 0 each frame (the `stand`
+  state's default): a grunt's `look ^= 1` at each stride was undone. A
+  pool without `anims` now keeps the frame the game sets.
+- msxdsl's hulks and humans move one pixel on odd frames only
+  (`sys.frame & 1`): `moves wander` has `every E` (ours, not in the
+  LIBRARY), and grunts step every `grunt_delay` frames, a variable:
+  `moves chase … every E` takes a name.
+- A grunt that walks into an electrode dies without points: `die` is
+  `score` then `die_quiet`, which an electrode redefines to erase its
+  tiles.
+- `place … away (x, y, r)` keeps a distance of r at least (the
+  LIBRARY's ≥); msxdsl's `pick_spot` wants more than SAFE: Robotron's
+  r is SAFE + 1 (41).
+- `freeze` stops the actors at once, not from the next frame as the
+  LIBRARY says: the scene's update, which freezes, runs before them in
+  the same frame.
+
+**Lesson.** A vocabulary needs the escape hatch of its building blocks:
+a word that does all or nothing forces a game back to writing it all.
+
+## 2026-11-30 — The Spectrum's fill drew the cells but forgot them
+
+**Symptom.** Robotron on the zx128: the arena, cleared with `fill 1, 2,
+30, 21, 32`, showed the title's text again wherever a sprite had passed,
+and coloured squares where the logo had been.
+
+**Diagnosis.** A small game (text on every row, a fill, a sprite moving
+over it) did the same; reading the map in an `asm` block after the fill
+gave the old letters. The bitmap was right, the map and the attributes
+were not.
+
+**Cause.** zx.asm's `zt_fill` called `zx_cell` (HL: the cell's bitmap,
+DE: its attribute's address) and then popped DE back to the row and
+column before `zx_glyph`, which takes DE as the attribute's address: the
+attribute and the map's entry went to row * 256 + column, in the ROM.
+The sprites' erase draws the cells again from the map: the old ones.
+
+**Fix.** DE kept from `zx_cell` to `zx_glyph`; the row and column saved
+around the call instead.
+
+**Lesson.** On the Spectrum a cell has three copies (bitmap, attribute,
+map): a test of a drawing routine must read the one the others are
+rebuilt from, and a sprite passing over is a quick way to see it.
+
+## 2026-11-30 — The Spectrum's sprites: drawn again for nothing, and an order that defeats keeping them
+
+**Symptom.** Robotron on the zx128 spent 36 of its 56 kT a frame of play
+drawing, erasing and colouring sprites, though 14 grunts move once in
+24 frames and the arena freezes between waves.
+
+**Diagnosis.** The flush erased every rectangle of the frame before and
+drew every entry again. Keeping an entry that did not change (the same
+4 bytes at its index), unless a cell under it was drawn again, gave 33
+kT in a frozen intro but only 54 in play. The profile showed the grunts
+redrawn anyway: the display list follows the actors' declarations, and
+Robotron declared the shots and the effects before the robots, so each
+shot fired or gone moved every grunt's entry to another index.
+
+**Fix.** The flush keeps unchanged entries (zx.asm, `;@if KEEP`, not
+with a world or a scroller, whose screens are drawn by other routines);
+a glyph drawn, an erase, a cls mark their cells dirty. Robotron declares
+the hero and the robots first, the shots and the effects last, as
+msxdsl's `update_all` orders them: 46 kT in play.
+
+**Lesson.** A cache keyed by position in a list is only as good as the
+list's stability: put what changes often at its end.
+
+## 2026-11-30 — 50 Hz: what rescales, and a constant that wrapped
+
+**Context.** The owner asked for the SPEC's rescaling (C13): on the
+Spectrum the vocabulary's numbers, written per frame at 60 Hz, become
+times x 5/6, speeds x 6/5, accelerations x 36/25.
+
+**Findings.**
+- Rounding defeats small times: `moves wander … every 2` becomes 1.67,
+  rounded 2, and hulks and humans would still walk at 5/6 of the MSX's
+  pace. At 50 Hz the step comes from an accumulator (6 a frame, a step
+  at 10): 3 steps in 5 frames, the exact pace.
+- A wave's period of 64 becomes 53, not a power of 2: the bit test
+  becomes a counter an axis with comparisons, the same signs frame by
+  frame.
+- The jump keeps its height: speed x 6/5 and gravity x 36/25 give the
+  same v²/2g, in 5/6 of the frames. The Rooms's zx scenarios pass
+  unchanged.
+- Robotron's own timings, written as `start(DYING, 100 * hz // 60)`,
+  broke the game on the Spectrum: in code the expression is computed in
+  the type its context wants (u8), 100 * 50 wraps, the death lasted a
+  few frames. As `const T_DYING = 100 * hz // 60` the build computes it
+  with whole numbers.
+
+**Lesson.** A rescaling is only exact where the numbers are continuous;
+small integer timings need a rate, not a rounding. And constants folded
+in the game's types surprise: put arithmetic on build constants in
+`const`.

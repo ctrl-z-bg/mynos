@@ -8,6 +8,8 @@
 #   "# keys: FRAME:KEY …" drive the run, and each "# scenario: NAME" line
 #   starts another run of the same ROM with its own frames, keys, expects;
 #   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut);
+#   "# on: MACHINES" keeps a scenario to those machines (msx, zx: all of
+#   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
 #   play recorded by msx --record);
 # - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
@@ -90,6 +92,13 @@ for g in ../games/*.zt ../games/*/*.zt; do
     if [ $k = 0 ]; then r=$n$sfx; else r="$n:$(sed -n "s/^# scenario: //p" hdr.txt)$sfx"; fi
     o=$(echo "$r" | tr ":@" "__")
     k=$((k + 1))
+    # "# on: MACHINES": the scenario only for those (msx, zx: both of each)
+    on=$(sed -n "s/^# on: //p" hdr.txt)
+    if [ -n "$on" ]; then
+      want=0
+      for w in $on; do case "$w" in "$t") want=1;; msx) case $t in msx*) want=1;; esac;; zx) case $t in zx*) want=1;; esac;; esac; done
+      [ $want = 1 ] || continue
+    fi
     frames=$(sed -n "s/^# frames: //p" hdr.txt); frames=${frames:-200}
     cost=$(sed -n "s/^# cost: //p" hdr.txt)
     keys=$(sed -n "s/^# keys: //p" hdr.txt)

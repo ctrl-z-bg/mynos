@@ -1,9 +1,13 @@
 # Zeta: a language for Z80 games (MSX1, MSX2, ZX Spectrum 48K/128K)
 
-*SPEC v0.3, phase 0 (2026-11-28). The name and the extension (`.zt`) are
+*SPEC v0.4 (2026-11-30): the design after building it. v0.3 (2026-11-28)
+was the design of phase 0, on paper; v0.4 keeps it and says, part by
+part, what zt builds today (the **Built** notes), and where building it
+chose differently the text now says what is built: §H, "v0.3 → v0.4",
+lists those changes and why. The name and the extension (`.zt`) are
 provisional. Keywords and code are in English. This file and its annex,
-`LIBRARY.md`, live in `packages/zeta/doc/`; the work is tracked by the bd
-epic mynos-3rsx. What v0.2 and v0.3 changed, and why, is at the end (§H).
+`LIBRARY.md`, live in `packages/zeta/doc/`; `GUIDE.md` is the short guide
+for an agent; the work is tracked by the bd epic mynos-3rsx.
 The validation material stays outside the repository, in the developer's
 `tmp/zeta/` area: v0.1 (`SPEC-v0.1.md`), the reports of the first paper
 round (`validation/`) and of the second (`round2/`), the list of changes
@@ -242,8 +246,9 @@ expressions.
   `level.h`, `level.cells`), the rows of a scroller (`view.HEIGHT`, in
   rows of the map) (§B).
 - **`hz`** is a build constant: the frequency of the game logic on the
-  target (60, 50, or less with `tick`, §C13), to scale the numbers of
-  code written by hand.
+  target (60 on the MSX, 50 on the Spectrum; less with `tick`, §C13,
+  *not built*), to scale the numbers of code written by hand: `const
+  T_DYING = 100 * hz // 60` (§A6 on why a `const`).
 - **The build** reads only the game's files. For large procedural
   generation an external program is used (OCaml or other) that writes
   PNG, CSV or PT3; the game loads them. It is deterministic: the same
@@ -281,8 +286,13 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   - `atomic:`, `bank t:`, `asm:`;
   - `wait frame`;
   - `if msx2:` and the other machine names are build constants (§A10).
-- **Game values:** `rand()` / `rand(n)`; `seed e`; `ticks` (`u16`, the
+- **Game values:** `rand()` / `rand(n)` (msxdsl's xorshift; `rand(n)` is
+  `rand() * n >> 8`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
   frames since start-up).
+- **A constant expression in code** (`100 * hz // 60` as an argument) is
+  computed in the type its context wants, which wraps; a `const` is
+  computed by the build with whole numbers: write such numbers as `const`
+  (v0.4).
 
 ## A7. Actors
 
@@ -335,7 +345,14 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   written by hand.
 - **`still while C`:** while C is true the actor has neither behaviour
   nor collisions, but it is drawn (a controller keeps only the state and
-  the animation). The scene's code can move it.
+  the animation). The scene's code can move it. *Not built.*
+- **The methods the vocabulary adds** (v0.4), which an actor's own
+  replace: `act_()` (the declared steps: life, moves, bounds, strikes,
+  harms; an `update:` written by hand calls it), `look_()` (the state's
+  frame, then the drawing), `still` (what a frozen actor does: by default
+  it draws its last pose), `hurt`, `die` (the score, then `die_quiet`),
+  `die_quiet` (the effect, the sound, `kill`); the controllers' building
+  blocks are in LIBRARY.
 - **`bank N`** on an actor puts its methods in that bank (§B9).
 
 ### Traits
@@ -397,18 +414,21 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
 - **`music M`** starts it (it repeats, §B3); **`music keep`** leaves the
   one that is playing; **without `music`** the scene stops it.
 - **`fade N [every k]`:** N steps, one every k frames (1).
-- **The loop of `run Scene`**, at every frame:
-  1. `wait frame`;
-  2. the input;
-  3. the sprite list;
-  4. the objects' work (world, HUD, palette);
-  5. the live actors (not during `freeze`, except the `effect`s);
-  6. the scripts and the scene timers;
-  7. the scene's `update`.
-- **`freeze` / `thaw` / `frozen`.** From the frame after `freeze` the
-  actors stay still and drawn, without collisions; the `effect`s, the
-  scene scripts and the `update` go on; the timers stop. `thaw` sets them
-  moving again, `frozen` tells.
+- **The loop of `run Scene`**, at every frame (v0.4: as built; v0.3 had
+  the scene's `update` last):
+  1. `wait frame`, which reads the input;
+  2. the sprite list drawn (the one built in the frame before);
+  3. a world's room change, if one is pending;
+  4. the scene's `update` (at the first frame, its `enter`);
+  5. the live actors, in order of declaration (frozen: each one's `still`,
+     the `effect`s and the actors without a sprite as usual);
+  6. a world's step (pickups, hazards, room changes);
+  7. the scripts and the scene timers (*not built*).
+- **`freeze` / `thaw`.** After `freeze` the actors stay still and drawn,
+  without collisions: from the same frame, since the scene's `update`
+  runs before them (v0.4; v0.3 said the next frame). The `effect`s and
+  the `update` go on. `thaw` sets them moving again; `go` thaws. `frozen`
+  (to read it) is *not built*.
 - **Timers:** `every N [while C]: STMT` counts the frames in which C is
   true and there is no `freeze`; at N it runs and starts again. `after N:
   STMT` runs once, N frames after entering. The timers restart at every
@@ -535,7 +555,10 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
   (each cell's tile number: with `dedupe` equal cells are one tile, as
   msxdsl's `Tiles.from_png(dedupe=True)`), `vdp.blit(T.map, …)`, and the
   statement `T.load()`: the patterns and colours into the three thirds
-  (the MSX; on the ZX a world loads its own sheet, the others not yet).
+  on the MSX; on the Spectrum into the glyph pages and the attributes'
+  page (2026-11-30), an ink and a paper a cell, `reduce` keeping the two
+  most frequent colours of a cell and drawing the others as the ink (the
+  logo of robotron.zt).
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
@@ -580,6 +603,20 @@ sprites clash                                           # ZX: the sprite's colou
 | Colours | one per sprite; more colours with layers | one per line | from the cell's attribute (`sprites mono` or `clash`) |
 | Beyond the per-line limit | rotating multiplexer | same | — |
 
+**Built** (2026-11-30): on the Spectrum, without a world or a scroller,
+an entry of the display list that is the same as the frame before's at
+its index (y, x, pattern, colour) is neither erased nor drawn again,
+unless a cell under it was drawn again (another sprite's erase, a text,
+a tile, a fill, cls: a bit a group of 4 columns a row): the actors'
+order of declaration is the list's, so the long-lived and still ones
+first (Robotron: 56 → 46 kT a frame of play on the zx128, 34 while the
+grunts wait).
+
+**Built** (2026-11-30): on the Spectrum the sprites are pre-shifted in 8
+positions (384 bytes a frame), or in 4 when 8 do not fit in the memory:
+zt builds again and `--report` says so; an odd x is then drawn a pixel
+to the left (Robotron on the zx128: 30 frames, 11.5 KB in 8 positions).
+
 **Built** (2026-11-29): the MSX2 (sprite mode 2) flushes the display
 list in its order, without the rotation (msxdsl's scenes, `rt_dl_auto`):
 with 8 sprites a line a rotation is rarely needed, and it rewrote the
@@ -622,7 +659,9 @@ sfx crash = beep noise frames 8 [ms 3]
   [names "a b …"]`, the effects as `B.name` (their names in the bank,
   or those given), `sound B.name [priority p] [channel c]` (without a
   channel, the quietest music channel) played by msxdsl's ayFX player,
-  on the MSX and the ZX 128K (the 48K: an error). The bytes are
+  on the MSX and the ZX 128K; on the 48K each effect is the beep
+  derived from it (2026-11-30: a frame with the tone on sounds its
+  period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `pt3`, `.afx` files.
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
@@ -919,10 +958,13 @@ actor Hero …:
 ```
 
 - **`hp`** gives the enemy its hit points. `hurt` takes them away; at zero
-  the actor dies. Dying, it gives `score` and leaves `effect`; **`die
-  quiet`** leaves the effect and the sound without points.
+  the actor dies. Dying, it gives `score` and leaves `effect`;
+  **`die_quiet()`** (v0.4: a method; v0.3's `die quiet`) leaves the
+  effect and the sound without points.
 - **`harms X`** and **`strikes X`** are the declared collisions; both pass
-  who hits: in `hurt:` there are `n` and `src` (`src.x`, `src.vx`…).
+  who hits. v0.4, as built: before calling `X.hurt()` they set the
+  globals `hit_x`, `hit_y` to the hitter's position, which `knock` uses;
+  `n` and `src` in `hurt:` are *not built*.
 - **`deadly`** marks an actor as deadly to the touch; it is used with
   `hits deadly` or with `harms`.
 - **`every n`** on a declared collision tests it for each slot one frame
@@ -935,7 +977,9 @@ actor Hero …:
   n`, or otherwise `safe` frames. The respawn clears it, together with
   the velocity and the ladder.
 - **`respawn entry|here|start|checkpoint`**, or a `respawn:` method, runs
-  at step 4a of the frame after the death, with the screen off.
+  at step 4a of the frame after the death, with the screen off. Built:
+  the hero's only, `entry` (the platformer: the room's entry) and `here`
+  (the twinstick: where it is), at once in `hurt`.
   `checkpoint` uses the scroller's `checkpoints`: the next one is passed
   when the hero is on the ground beyond its row, and play restarts with
   the view centred there; the first is the start. `safe` is re-armed at
@@ -959,8 +1003,8 @@ actor Electrode max 8 cells electrode_t                  # drawn with tiles, wit
 | `moves straight vx vy` | in a straight line |
 | `moves patrol speed s turn walls ledges` | back and forth, turns at walls and ledges |
 | `moves wave vx a period p vy b period q [bounce walls [xy]]` | square wave; the first half-wave has the sign written |
-| `moves chase hero speed s every E [phase E]` | chases the hero, in steps |
-| `moves wander speed s [dirs 4\|8] turn every a..b [toward A [odds n]]` | turns at random, sometimes towards A |
+| `moves chase Hero speed s every E` | chases the hero, in steps; E a number or a variable (a field), the spawn's `mt` its phase |
+| `moves wander speed s [every E] [dirs 4\|8] turn every a..b [toward A [odds n]]` | turns at random, sometimes towards A; `every E` (v0.4): a step every E frames |
 | `moves shuttle vx\|vy v for E` | back and forth, E frames each way |
 | `moves fall [gravity g] [max v]` | falls |
 | `moves path PATH speed s` | a declared path |
@@ -997,15 +1041,19 @@ waves WAVES on view rows [up|down]:         # while the view advances
     weaver -> spawn Enemy(kind WEAVER) every 16 count 4
     turret on tile pad -> spawn Turret
     boss -> go Boss
-place Grunt count w.grunts random in arena away (CENTER, 40)
-place each Grunt random in (16, 24)..(240, 176) away (CENTER, 40)   # repositions the live ones
+place Grunt count w.grunts random in arena away (CENTER_X, CENTER_Y, 41) (mt 1 + rand(32))
+place each Grunt random in (16, 24)..(240, 176) away (CENTER_X, CENTER_Y, 41)   # repositions the live ones
 spawns from level                            # the map's 'b's (World)
 ```
 
 - **Named arguments** without `=` everywhere: `spawn A(x, y, kind
   WEAVER)`.
 - **`place`** makes `count` actors appear, or with `each P` (or a slot)
-  moves the live ones; the rectangle is `arena` or a written one.
+  moves the live ones; the rectangle is `arena` or a written one, the
+  sprite's 16 × 16 inside it; `away (x, y, r)`: at a distance of r at
+  least, by the larger of the differences (8 attempts, then the last);
+  the fields in parentheses are evaluated for each spawn. `clear A, B`
+  empties pools.
 - **`'@': spawn Hero`** makes the hero appear only with `start` and
   `enter`, never at a change of room.
 
@@ -1061,6 +1109,20 @@ of the MSX; the two factors compose. MSXs at 50 Hz are not rescaled (as
 in msxdsl). `rate native` removes the rescaling; code written by hand
 uses `hz` (§A4) (D58).
 
+**Built** (2026-11-30): on the Spectrum, unless `rate native`, zt
+rescales the vocabulary's times (`every`, `life`, `safe`, `dying`, `for`,
+`turn every`, `coyote`, a wave's `period`, an effect's `every` and
+`life`, `fire … every`) by 5/6, its speeds (`speed`, `jump`, `cut`,
+`fall`, `climb`, `patrol`, a wave's `vx`/`vy`, `knock`, the shots', the
+`Aim`s') by 6/5, `gravity` by 36/25; a wave's period that is no longer a
+power of 2 counts with a comparison, `wander … every E` steps 3 times in
+5 frames for E = 2 (an accumulator). `chase … every NAME` (a variable)
+is not rescaled: the game writes it with `hz`. `hz` is 60 on the MSX,
+50 on the Spectrum. Not built: `tick every 2`, `rate` for an MSX at 50
+Hz. Note: `90 * hz // 60` inside code is computed in the type of its
+context (a u8 wraps): write such numbers as `const`, which the build
+computes with whole numbers (robotron.zt's `T_INTRO`).
+
 **Scroller cells on the ZX** moves the view by one row every 8 frames,
 about 1 px per frame (L5): a game that asks for more (`follow … max 4`)
 gets a warning from `--report`. LANDFALL Caves on the ZX is not a `when`
@@ -1070,18 +1132,34 @@ block, but another version of the phase (a shaft of rooms).
 
 # Part D — Tools
 
-As in v0.1 (§15):
-- `zt build`, `zt run`, `--report`, `--profile`, `zt test`, `zt assets`;
-- `zt run` uses MyNOS's emulators through emu/1.
+Built (v0.4): `zt build GAME.zt [--target T] [--report] [--asm] [--sym]`,
+`zt run`, `zt test`, `zt profile` (the T-states of a frame by routine);
+`run`, `test` and `profile` use MyNOS's emulators through emu/1, headless
+for `test` and `profile`. Not built: `zt assets`, `--debug`.
 
-**Testing a game:**
-- recorded games, with assertions on RAM, VRAM and the screen;
-- budgets per frame;
-- a log of the scene joins, written by `zt test` (not by the game).
+**Testing a game:** its first comment lines are scenarios, each run on
+every machine of the game line (or on those its `on` line names):
+
+```
+# frames: 900                     frames to run (default 200)
+# keys: 250:SPACE 300:RIGHT:500   typed at a frame (KEY:N held N frames)
+# input: 100:RIGHT+SPACE 160:     held from a frame on (empty: released)
+# poke: 120:g_lives:1             a byte into a symbol at a frame
+# expect screen: GAME OVER        text on the screen at the end (a line's start)
+# expect log: score 420           a line printed by `log`
+# cost: 60                        the last 60 frames' cost (tests/zeta)
+# scenario: second                another scenario starts here
+# on: zx                          this scenario on those machines only (msx, zx: a family)
+```
+
+On the Spectrum the screen's text is read from the bitmap: a sprite over
+a letter hides it. On the MSX2 the scenarios' frames are shifted by its
+later start (C-BIOS). Not built: assertions on RAM and VRAM, budgets per
+frame, the log of the scene joins.
 
 ---
 
-# Part E — Outside v0.3
+# Part E — Outside v0.4
 
 - MSX2+.
 - Screens 6 and 7.
@@ -1170,3 +1248,48 @@ the airlock).
    not yet seen (Castle or Ixtal).
 2. The open questions of `CHANGES-v0.3.md` (Robotron and Caves on the ZX,
    timed waves).
+
+## v0.3 → v0.4: building it
+
+Phases 1 to 5 (bd mynos-3rsx.1 – .6) built zt: the compiler (OCaml, in
+MyNOS's `zeta` package), the runtime (msxdsl's Z80 routines, and Zeta's
+own for the Spectrum), the tests (tests/zeta: more than 90 checks, the
+games' scenarios on four machines, the MML and ayFX bytes against
+msxdsl's, the assembler against sjasmplus). The acceptance games:
+
+| Game | Machines | msxdsl | Zeta | Notes |
+|---|---|---|---|---|
+| The Rooms | msx1, msx2, zx48, zx128 | 156 | 126 (with its scenarios and comments) | the same screens as msxdsl's ROM with the same keys |
+| Castle of Shadows | msx1, msx2 | 441 | 365 | idem |
+| MSX Robotron | msx2, msx1, zx128, zx48 | 937 (non-blank lines, five files) | 436 (606 written by hand like msxdsl's) | the title and the HUD to the letter; 40.9 kT a frame on the MSX2 (msxdsl 32.9) |
+
+**Where the text changes, and why** (each one met building a game):
+
+| Section | v0.4 | Why |
+|---|---|---|
+| §A8 the loop | the scene's `update` before the actors | it is what the scenes run; the `freeze` it writes applies at once |
+| §A8 `freeze` | at once; `still` methods; `go` thaws | Robotron's phases: the arena stops in the frame the hero dies |
+| §A6 constants in code | computed in the context's type; `const` for arithmetic on `hz` | `100 * hz // 60` wrapped in a u8 and broke Robotron on the ZX |
+| §A7 methods | `act_()`, `look_()`, `still`, `hurt`, `die`, `die_quiet` | an `update:` by hand must be able to keep the vocabulary's steps (the hulk's own frame) |
+| §C6 | `hit_x`, `hit_y` for the hitter; `die_quiet()` | the simplest `src` that `knock` needs |
+| §C8 | `wander … every E`; `chase … every NAME` | msxdsl's hulks step on odd frames; grunts at a variable pace |
+| §C10 | `place … away (x, y, r) (fields)`, `clear A, B` | Robotron's waves |
+| §C13 | the rescaling built; small times by an accumulator, not rounded | `every 2` × 5/6 rounds back to 2 |
+| §B1 | sheets' `at` and `T.base`, `T.load()` on every machine, `reduce` on the Spectrum | Robotron's three sheets without a world |
+| §B2 | the MSX2 without rotation; the Spectrum keeps unchanged sprites; 4 pre-shifts when 8 do not fit | the cost of a frame, the memory of the 48K |
+| §B3 | `.mml` files, ayFX banks, their derived beeps on the 48K | Robotron's assets |
+| §B4 | `controls:` built; undeclared defaults kept | Robotron's second stick |
+| Part D | the scenario lines, `# on:` | the Spectrum's frames are not the MSX's |
+
+The decisions taken while building are in `doc/JOURNAL-apps.md` (the
+entries of 2026-11-27 to 2026-11-30); the bugs found on the way (a loop
+counter in a register read from the RAM, the Spectrum's `fill`) are
+there too.
+
+**Not built** (the rest of the design stays as v0.3 wrote it): traits,
+enums and flags, MegaROM and banks, `part`s, the bitmap worlds and the
+MSX2 scrollers, `Road`, `Canvas`, palettes over time, `topdown`, `ship`,
+`racer`, the HUD without a world, `rules` extras (`extra life`, `best`),
+`flow`, `waves`, `demo`, `tick`, `say`, `banner`, switches; the LIBRARY's
+"Built" notes and its last table say exactly what is.
+
