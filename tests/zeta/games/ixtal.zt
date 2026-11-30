@@ -333,7 +333,7 @@ actor Sword hitbox (1, 1, 14, 14) sprite sword_v:
             else: draw sword_h frame 0 flip d == LEFT
 
 # ---------------------------------------------------------------- enemies
-actor Slime max 4 topdown speed 0.5 blocking 3 hitbox (2, 6, 12, 8) sprite slime_s:
+actor Slime max 4 topdown speed 0.5 blocking 3 hitbox (2, 6, 12, 8) sprite slime_s bank 3:
     k: u8               # direction
     mv: u8              # frames left to move
     script wander:
@@ -360,7 +360,7 @@ actor Slime max 4 topdown speed 0.5 blocking 3 hitbox (2, 6, 12, 8) sprite slime
         draw frame (ticks >> 4) & 1 if mv > 0 else 0
         if hits Hero: hero.hurt_by(int(x) + 8, int(y) + 10)
 
-actor Archer max 2 hitbox (3, 2, 10, 13) sprite archer_s:
+actor Archer max 2 hitbox (3, 2, 10, 13) sprite archer_s bank 3:
     x: ufix
     y: ufix
     hp: u8 = 2
@@ -464,7 +464,7 @@ proc open_gate():
         world.set_tile_at((k << 4) + 16, k & 0xF0, world.floor)
 
 # ---------------------------------------------------------------- the Guardian (software sprite)
-actor Boss hitbox (4, 4, 24, 24):
+actor Boss hitbox (4, 4, 24, 24) bank 4:
     x: ufix
     y: ufix
     tx: ufix
@@ -608,7 +608,7 @@ proc room_drawn():
         music boss_m
 
 # ---------------------------------------------------------------- scenes
-scene Title music title_m:
+scene Title music title_m bank 4:
     var out: bool
     enter:
         vdp.palette_table(FADE_IN, 0)
@@ -673,7 +673,7 @@ scene Play music play_m:
             return
         hud_update()
 
-scene End:
+scene End bank 4:
     # game over, or the victory (won)
     var t: u8
     enter:

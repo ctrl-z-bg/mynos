@@ -45,12 +45,14 @@
 # cost: 40
 # expect screen: SCORE 0001000    WAVE 01  MEN 03
 # scenario: zx over
+# The last man lost: MEN 00 (GAME OVER is written in the middle of the
+# frozen arena, where the grunts that caught him stand: on the bitmap
+# they hide its letters, so the HUD's line is the test).
 # on: zx
 # frames: 900
 # keys: 300:SPACE
 # poke: 350:g_lives:1
 # expect screen: SCORE 0000000    WAVE 01  MEN 00
-# expect screen: GAME
 # scenario: zx title again
 # on: zx
 # frames: 1100

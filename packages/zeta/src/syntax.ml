@@ -1081,6 +1081,11 @@ let rec decl ?(at = 0) src =
         | Some (TName w) when List.mem w actor_flags
                               && not (w = "body" && (match st.toks with _ :: TOp "(" :: _ -> true | _ -> false)) ->
           advance st; options amax ((w, None) :: acc)
+        | Some (TName "scrolls") ->
+          (* scrolls with VIEW: moved with the scenery when the view steps *)
+          advance st;
+          (match next st with TName "with" -> () | t -> err no "scrolls with VIEW, not %s" (show t));
+          let e = expr st in options amax (("scrolls", Some e) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options amax ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in

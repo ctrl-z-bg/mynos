@@ -2376,3 +2376,145 @@ zx_ula_bank:
     ld bc,0x7FFD
     out (c),a
     ret
+
+; ---- Scroller cells, axis x, on the Spectrum (LIBRARY L5): hscroll.asm's
+; state machine and frames (the MSX's rows a frame, counted), the view
+; drawn on the screen shown at the swap from the map's columns, only its
+; cells that changed (zw_rows), as the vertical scroller's zs_draw; the
+; rest of hscroll.asm (the tiles under, flags, spans, progress) as is
+
+;@@ zsx_draw
+;@deps zsx_vars zw_rows
+; HL = a map column: the view's 32 columns of each row into zw_room, drawn
+zsx_draw:
+    ld de,zs_map
+    add hl,de
+    ld de,zw_room
+    ld a,ZSX_ROWS
+.r: push hl
+    ld bc,32
+    ldir
+    pop hl
+    ld bc,ZSX_W
+    add hl,bc
+    dec a
+    jr nz,.r
+    jp zw_rows
+
+;@@ zsx_show
+;@deps zsx_vars zsx_aim zsx_draw
+; HL = a map column: the view from it, drawn
+zsx_show:
+    ld (zsx_left),hl
+    ld (zsx_start),hl
+    push hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld (zsx_world_x),hl
+    pop hl
+    push hl
+    call zsx_aim
+    xor a
+    ld (zsx_shift),a
+    ld (zs_state),a
+    pop hl
+    jp zsx_draw
+
+;@@ zsx_begin
+;@deps zsx_show zw_tiles
+; the tiles in the glyph pages, the view at the map's first column
+zsx_begin:
+    call zw_tiles
+    ld hl,0
+    jp zsx_show
+
+;@@ zsx_step
+;@deps zsx_vars zsx_aim zsx_draw
+; A = dx (+1 right in the map, -1 left, 0 holds), first thing in a frame:
+; A = 2 the view moved a column (redrawn now), 1 the step complete (the
+; MSX's table behind full: zsx_shift), 0 otherwise
+zsx_step:
+    ld c,a
+    xor a
+    ld (zsx_shift),a
+    ld b,0
+    ld a,(zs_state)
+    cp 2
+    jr nz,.moving
+    push bc
+    ld hl,(zsx_tleft)
+    ld (zsx_left),hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld (zsx_world_x),hl
+    xor a
+    ld (zs_state),a
+    ld hl,(zsx_tleft)
+    call zsx_draw
+    pop bc
+    ld b,2
+.moving:
+    ld a,c
+    or a
+    jr z,.ret
+    ld hl,(zsx_left)
+    jp p,.right
+    ld a,h
+    or l
+    jr z,.stop
+    jr .go
+.right:
+    ld de,ZSX_LAST
+    or a
+    sbc hl,de
+    jr nc,.stop
+.go:
+    ld a,(zs_state)
+    or a
+    jr z,.new
+    ld a,(zs_dir)
+    cp c
+    jr z,.fill
+.new:
+    ld a,c
+    ld (zs_dir),a
+    ld hl,(zsx_left)
+    inc hl
+    or a
+    jp p,.t
+    dec hl
+    dec hl
+.t:
+    ld (zsx_tleft),hl
+    xor a
+    ld (zs_done),a
+    inc a
+    ld (zs_state),a
+.fill:
+    ld a,(zs_done)
+    add a,ZSX_RPF
+    ld (zs_done),a
+    cp ZSX_ROWS
+    jr c,.ret
+    ld a,2
+    ld (zs_state),a
+    ld hl,(zsx_tleft)
+    call zsx_aim
+    ld a,c
+    or a
+    ld a,-8
+    jp p,.sh
+    ld a,8
+.sh:
+    ld (zsx_shift),a
+    ld b,1
+.ret:
+    ld a,b
+    ret
+.stop:
+    xor a
+    ld (zs_state),a
+    ld a,b
+    ret

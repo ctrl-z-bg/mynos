@@ -18,6 +18,9 @@
 ;@ram zsx_acol 2
 ;@ram zsx_tmax 1
 ;@ram zsx_shift 1
+;@ram zsx_sub 1
+;@ram zsx_tsub 1
+;@ram zsx_off 1
 ; left: the map column at screen column 0; world_x = left * 8; the view
 ; the next frame shows: acol (ahead_x = acol * 8), tmax (its columns
 ; inside the map); shift: the pixels the scenery moves at the next frame
@@ -40,6 +43,24 @@ zsx_fill:
     ld de,(zs_src)
     ld hl,zs_map
     add hl,de
+;@if SMOOTH
+    ld d,b                  ; a smooth map: each pair plus the shift's s * P
+    ld a,(zsx_off)
+    ld e,a
+    ld c,VDP_DATA
+.r: ld b,32
+.c: ld a,(hl)
+    add a,e
+    out (c),a
+    inc hl
+    djnz .c
+    push de
+    ld de,ZSX_SKIP
+    add hl,de
+    pop de
+    dec d
+    jp nz,.r
+;@else
     ld de,ZSX_SKIP
     ld a,b
     ld c,VDP_DATA
@@ -49,6 +70,7 @@ zsx_fill:
     add hl,de
     dec a
     jp nz,.r
+;@endif
     ei
     ret
 
@@ -76,12 +98,32 @@ zsx_aim:
     ld a,32
 .ok:
     ld (zsx_tmax),a
+;@if SMOOTH
+    push bc
+    ld a,(zsx_tsub)         ; the step's pixels within the column
+    ld e,a
+    ld d,0
+    ld hl,0
+    ld b,ZSX_PX
+.px: add hl,de
+    djnz .px
+    ld de,(zsx_ahead_x)
+    add hl,de
+    ld (zsx_ahead_x),hl
+    pop bc
+;@endif
     ret
 
 ;@@ zsx_show
 ;@deps zsx_vars zsx_fill zsx_aim zs_names
 ; HL = a map column: the view from it, in the first name table, shown
 zsx_show:
+;@if SMOOTH
+    xor a
+    ld (zsx_sub),a
+    ld (zsx_tsub),a
+    ld (zsx_off),a
+;@endif
     ld (zsx_left),hl
     ld (zsx_start),hl
     ld (zs_src),hl
@@ -135,6 +177,15 @@ zsx_step:
     add hl,hl
     add hl,hl
     add hl,hl
+;@if SMOOTH
+    ld a,(zsx_tsub)
+    ld (zsx_sub),a
+    ld e,a
+    ld d,0
+    ld b,ZSX_PX
+.wx: add hl,de
+    djnz .wx
+;@endif
     ld (zsx_world_x),hl
     xor a
     ld (zs_state),a
@@ -148,13 +199,28 @@ zsx_step:
     jp p,.right
     ld a,h
     or l
+;@if SMOOTH
+    jr nz,.go
+    ld a,(zsx_sub)          ; a smooth map: the first column's first step
+    or a
     jp z,.stop
     jr .go
+;@else
+    jp z,.stop
+    jr .go
+;@endif
 .right:
     ld de,ZSX_LAST
     or a
     sbc hl,de
+;@if SMOOTH
+    jr c,.go
+    ld a,(zsx_sub)          ; the last column's last step
+    cp ZSX_SMAX
+    jp z,.stop
+;@else
     jp nc,.stop
+;@endif
 .go:
     ld a,(zs_state)
     or a
@@ -166,17 +232,51 @@ zsx_step:
     ld a,c
     ld (zs_dir),a
     ld hl,(zsx_left)
+;@if SMOOTH
+    ; the next step: the sub-step on, a column on past the last (msxdsl)
+    or a
+    ld a,(zsx_sub)
+    jp m,.back
+    cp ZSX_SMAX
+    jr z,.ncol
+    inc a
+    jr .tsub
+.ncol:
+    inc hl
+    xor a
+    jr .tsub
+.back:
+    or a
+    jr nz,.bsub
+    dec hl
+    ld a,ZSX_SMAX + 1
+.bsub:
+    dec a
+.tsub:
+    ld (zsx_tsub),a
+    ld e,a                  ; the patterns' offset: tsub * P
+    xor a
+    inc e
+    jr .o1
+.o0:
+    add a,ZSX_P
+.o1:
+    dec e
+    jr nz,.o0
+    ld (zsx_off),a
+;@else
     inc hl
     or a
     jp p,.t
     dec hl
     dec hl
+;@endif
 .t:
     ld (zsx_tleft),hl
     ld (zs_src),hl
     ld a,(zs_front)
     or a
-    ld hl,0x1C00 + ZSX_OFS0
+    ld hl,ZS_NT1 + ZSX_OFS0
     jr z,.d
     ld hl,0x1800 + ZSX_OFS0
 .d:
@@ -231,9 +331,15 @@ zsx_step:
     call zsx_aim
     ld a,c
     or a
+;@if SMOOTH
+    ld a,-ZSX_PX
+    jp p,.sh
+    ld a,ZSX_PX
+;@else
     ld a,-8
     jp p,.sh
     ld a,8
+;@endif
 .sh:
     ld (zsx_shift),a
     ld b,1
@@ -307,9 +413,15 @@ zsx_tile_at:
 
 ;@@ zsx_flags_at
 ;@deps zsx_vars
+;@if SMOOTH
+;@deps zsx_phx
+;@endif
 ; A = pixel x, L = pixel y: A = the flags of the tile there in the view
 ; the next frame shows (0 outside the view's rows, ~230 T)
 zsx_flags_at:
+;@if SMOOTH
+    call zsx_phx
+;@endif
     ld e,a
     ld a,l
     sub ZSX_TOP8
@@ -352,10 +464,16 @@ zsx_flags_at:
 
 ;@@ zsx_span_v
 ;@deps zsx_vars
+;@if SMOOTH
+;@deps zsx_phx
+;@endif
 ; A = pixel x, D = y0, E = y1 (screen pixels, inclusive; y1 < y0: to the
 ; view's bottom): A = the OR of the flags of the tiles of that column,
 ; as zsx_flags_at
 zsx_span_v:
+;@if SMOOTH
+    call zsx_phx
+;@endif
     push af
     ld a,d
     sub ZSX_TOP8
@@ -435,9 +553,22 @@ zsx_span_v:
 
 ;@@ zsx_span_h
 ;@deps zsx_vars
+;@if SMOOTH
+;@deps zsx_phx
+;@endif
 ; D = x0, E = x1 (screen pixels, inclusive; x1 < x0: to the right edge),
 ; A = pixel y: A = the OR of the flags of the tiles of that row
 zsx_span_h:
+;@if SMOOTH
+    push af
+    ld a,d
+    call zsx_phx
+    ld d,a
+    ld a,e
+    call zsx_phx
+    ld e,a
+    pop af
+;@endif
     sub ZSX_TOP8
     cp ZSX_H8
     jr nc,.zero
@@ -563,5 +694,34 @@ zsx_at_end:
     sbc hl,de
     ld a,0
     ret c
+;@if SMOOTH
+    ld a,(zsx_sub)          ; and its last step
+    cp ZSX_SMAX
+    ld a,0
+    ret nz
+;@endif
     inc a
+    ret
+
+;@@ zsx_phx
+;@deps zsx_vars
+; a smooth map: A = a screen pixel x of the next frame's view, plus the
+; view's pixels within its first column (ahead_x & 7; at most 255)
+zsx_phx:
+    push bc
+    ld b,a
+    ld a,(zsx_ahead_x)
+    and 7
+    add a,b
+    jr nc,.ok
+    ld a,255
+.ok:
+    pop bc
+    ret
+
+;@@ zsx_sub_get
+;@deps zsx_vars
+; A = the view's step within its first column (0 .. steps - 1)
+zsx_sub_get:
+    ld a,(zsx_sub)
     ret

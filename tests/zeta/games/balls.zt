@@ -26,6 +26,7 @@ actor Ball max 16:
         draw ball
 
 var count: u8 = 0
+var told: u8 = 0
 
 main:
     screen tiles
@@ -37,4 +38,7 @@ main:
         count = 0
         for b in Ball:
             count += 1
-        if ticks == 100: log "balls {}", count
+        # ticks >= 100: a frame that lasts two (the 48K) skips a tick
+        if ticks >= 100 and told == 0:
+            told = 1
+            log "balls {}", count

@@ -432,11 +432,22 @@ d [every n]` (in a game with scenes: before the scene's update; `view.stop`,
 `view.go`, `view.moved` the step's result) and `follow A, margin (m0, m1)`
 (vertical: right after A's behaviour a step toward the margins, A moved
 by the view's real step: a row on the cells, a pixel on the hardware;
-tests/zeta/games/autoscroll.zt, follow.zt). Not built yet: `follow …
-max n`, the other actors converted (`scrolls with view`), `checkpoints`,
-`bank`, axis x on the
-Spectrum and the MSX2, the smooth maps (L6), the 128K's second screen
-for the view.
+tests/zeta/games/autoscroll.zt, follow.zt). Built too (2026-11-30):
+`follow … max n` (the hardware scroller: up to n pixel steps a frame;
+followmax.zt), `actor A … scrolls with VIEW` (every live A moved with the
+scenery after the view's step, by `auto` or `follow`; carry.zt),
+`checkpoints CP` on the vertical scrollers (CP a list, or a const's, of
+`(row, x)` in the travel's order; `view.check`, `view.reach(py)`, called
+after `follow`'s step with the followed actor's feet, `view.restart`,
+`view.check_x`, `view.check_y`; checkp.zt), axis x on the Spectrum
+(hscroll.asm's machine, the view redrawn from the map's columns at the
+swap as the vertical's) and the cells on the MSX2 (both axes: the second
+name table at 0x3C00, over the sprite patterns past the first 128 of
+8x8; hscroll.zt and scroll.zt run on msx2), `bank N` on the MSX's
+MegaROM (the map, the flags and the routines that read them in bank N,
+through trampolines; hwbank.zt), the smooth maps (L6). Not built yet:
+`bank auto`, `bank` on the Spectrum, the 128K's second screen for the
+view.
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 
@@ -456,6 +467,13 @@ The compiler generates the map's tile pairs (beyond 256 patterns: an
 error that counts them). 8.3 kT per frame with `frames 4` (m); `sub`
 (0..steps−1) is the phase; API of L5; the flags of a pair are those of the
 left tile. On ZX it does not exist: the error proposes `Scroller cells`.
+
+**Built** (2026-11-30, MSX1 and MSX2): `object V = Scroller smooth(MAP,
+steps N, top T, frames F)`, the members of axis x (L5) and `sub`,
+`STEPS`; the pairs from pattern 128 (more than 128 patterns: an error
+that counts them and names the steps that fit), msxdsl's colour rule for
+a pair's rows (a's background kept, a third colour an error);
+tests/zeta/games/smooth.zt.
 
 ## L7. `Scroller hardware` (MSX2 only)
 
@@ -1662,7 +1680,7 @@ adds to it, it says so here.
 | Part | Built | Notes |
 |---|---|---|
 | Scenes and screens (§A8, §C4, §L19) | `scene`, `screen [keep]`, `on fire:`, `after N:`, `blink … every N`, a scene's `every N [while C]:` and `after N:`, `Pool.count`, `Pool.MAX`, `run`, `go`, `new game`, `music S` / `music keep` | a scene's `var`s are its own and are set (to their value, or 0) each time it begins |
-| `World rooms` (§L1) | `rooms "f.txt"`, `rooms tiled "f.tmx"`; `top`; the hero; `start` (forget and enter), `step`, `animate`, `load_tiles`, `flags_at`, `tile_at`, `span_v`, `span_h`, `clear_column`, `entry_x/y`, `rx`, `ry`, `cur`, a flag's bit by name (`level.door`) | rooms are in runs in ROM (a count, a tile); a room change decodes in its frame and uploads with the display off at the next; `on room: STATEMENT` in the legend; a born actor with `home_x`/`home_y` gets its birthplace |
+| `World rooms` (§L1) | `rooms "f.txt"`, `rooms tiled "f.tmx"`; `top`; the hero; `start` (forget and enter; the tiles too unless the game loads them with `load_tiles`), `step`, `hero_step`, `animate`, `load_tiles`, `flags_at`, `tile_at`, `span_v`, `span_h`, `clear_column`, `entry_x/y`, `rx`, `ry`, `cur`, a flag's bit by name (`level.door`) | rooms are in ROM as fills (a count, a tile) and literals (128 + a count, the cells); a room change turns the display off, decodes in its frame and uploads at the next; the step's hero part (edges, pickups, doors, hazards) runs right after the hero's behaviour, or where the game calls `W.hero_step` (msxdsl's Hero.update: before its draw), the tile animation (skipped while a room waits for its upload) and the hud after the actors; `on room: STATEMENT` in the legend; a born actor with `home_x`/`home_y` gets its birthplace |
 | Tile actions (§L17) | `pickup …`, `key C, …`, `door opens with C …`, `exit if C: STATEMENT`, `hazard` | a game's own flags take bits 5..7 in order; the hero's `hazard:` method, if it has one, runs instead of `hurt` (Castle: spikes send it back to the room's entry) |
 | `platformer` (§L12) | speed, jump, cut, gravity, fall, climb, coyote; `anims`; `jump sound`, `hurt sound … safe N` | the building blocks are the methods `walk_(mx)`, `ladder_(my) -> bool`, `hop_() -> bool`, `move_()`, `pose_()` (state and frame), `look_()` (pose and draw), `at_ledge_()`; an `update:` of the actor uses them |
 | Movements (§L22) | `moves wave … bounce walls`, `moves patrol speed v`; `body` gives an actor without a controller the same physics | |

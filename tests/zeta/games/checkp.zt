@@ -1,0 +1,40 @@
+# checkp.zt: a scroller's checkpoints (LIBRARY L4, D67): a diver sinks
+# down a shaft the view follows; of the checkpoints at rows 10, 30 and 50
+# of the map its feet pass the first two by frame 300 (view.check 1, the
+# row 44 at its feet), and view.restart brings
+# the view back around the last one passed, its place on the screen in
+# view.check_x, view.check_y (the row in the middle of the view).
+# frames: 900
+# expect log: passed 1 top 29
+# expect log: restart 1 top 19 at 64 96
+
+game "Checkp" for msx1
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map shaft = txt "follow_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+
+const CP = [(10, 40), (30, 64), (50, 88)]
+
+object view = Scroller cells(shaft, rows 23, top 1, chunk 92, follow diver, margin (40, 120), checkpoints CP)
+
+actor Diver:
+    y: u8
+    update:
+        if y < 160: y += 1
+
+var t: u16 = 0
+
+scene Play:
+    enter:
+        view.show(0)
+        spawn Diver(y = 60)
+    update:
+        t += 1
+        if t == 300: log "passed {} top {}", view.check, view.top
+        if t == 301:
+            view.check = 1
+            view.restart
+            log "restart {} top {} at {} {}", view.check, view.top, view.check_x, view.check_y

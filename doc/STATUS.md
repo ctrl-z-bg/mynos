@@ -3072,3 +3072,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — Zeta on the 128K: code banks (`proc … bank N`,
   trampolines on port 0x7FFD, the snapshot's pages), `ula.shadow`,
   `ula.bank`; `ula.draw_to` and Canvas on the ZX left (mynos-3rsx.19).
+- **2026-11-30** — Zeta: Castle plays frame for frame as msxdsl's ROM
+  (the escape route redone: VICTORY on both), from seven causes (room
+  decode speed, the world's step after the hero, `rand(2^k)`'s low bits,
+  `Play.enter`'s cost, `w.hero_step`, the tiles' animation period, the
+  port's own; mynos-3rsx.20); `bank N` on actors and scenes; scrollers:
+  `follow … max`, `scrolls with VIEW`, `checkpoints`, axis x on the
+  Spectrum, cells on the MSX2, `Scroller smooth` (mynos-3rsx.18).

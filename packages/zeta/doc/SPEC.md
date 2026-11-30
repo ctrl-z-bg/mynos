@@ -291,7 +291,8 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   - `wait frame`;
   - `if msx2:` and the other machine names are build constants (§A10).
 - **Game values:** `rand()` / `rand(n)` (msxdsl's xorshift; `rand(n)` is
-  `rand() * n >> 8`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
+  `rand() & (n - 1)` for a power of two, `rand() * n >> 8` otherwise, as
+  msxdsl's `sys.rand(n)`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
   frames since start-up).
 - **A constant expression in code** (`100 * hz // 60` as an argument) is
   computed in the type its context wants, which wraps; a `const` is
@@ -842,11 +843,13 @@ bank 1) goes through a trampoline in page 1 that maps the callee's bank
 and the caller's back (A kept through AF'); with code in banks the ROM's
 tables and strings go in page 1 (every bank reads them), the frame and
 line interrupts map bank 1 while they run, and a procedure the interrupt
-calls cannot be banked. On the 128K the same (v0.5): `proc … bank N`
+calls cannot be banked. `actor A … bank N` puts the actor's methods and
+scripts there, `scene S … bank N` its enter, update and timers (Ixtal:
+the slimes, the archers, the Guardian, the title and the end in banks 3
+and 4). On the 128K the same (v0.5): `proc … bank N`
 with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
-7 there). Not built: `bank N` on actors and scenes, `bank auto`, the
-audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+7 there). Not built: `bank auto`, the audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
