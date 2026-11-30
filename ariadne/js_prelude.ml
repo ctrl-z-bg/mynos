@@ -2631,7 +2631,9 @@ let source = {js|
     Object.defineProperty(g, "location", { configurable: true, enumerable: true, get() { return loc; } });
     g.self = g;
     g.postMessage = function (data, transfer) { D("postMessage", "parent", envelope(data, transfer), "*"); };
-    g.close = function () { D("workerEnd", "self"); };
+    // (the HTML Standard: the closing flag set, the running script goes on
+    // to its end; Ariadne ends the worker after it)
+    g.close = function () { if (!g.__closing) { g.__closing = true; D("workerEnd", "self"); } };
     g.importScripts = function (...urls) {
       for (const x of urls) {
         const r = request("GET", new URL(String(x), u.href).href, null, null, "script");
@@ -5505,6 +5507,8 @@ let source = {js|
   class BroadcastChannel extends EventTarget {
     constructor(name) { super(); this.name = String(name); this.__closed = false; this.onmessage = null; this.onmessageerror = null; channels.add(this); }
     postMessage(data) {
+      // (a closing worker's channel is not eligible for messaging: dropped)
+      if (g.__closing) return;
       if (this.__closed) throw new g.DOMException("BroadcastChannel: closed", "InvalidStateError");
       const json = envelope(data, []);
       for (const c of channels) if (c !== this && c.name === this.name && !c.__closed)

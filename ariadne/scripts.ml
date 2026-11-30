@@ -940,7 +940,6 @@ let rec spawn_worker owner url code =
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
-        Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -950,6 +949,8 @@ let rec spawn_worker owner url code =
               ignore (eval w ~name:"url.js" Js_prelude.url_polyfill);
               ignore (eval w ~name:"prelude.js" Js_prelude.source);
               ignore (eval w ~name:"init" (Printf.sprintf "__initWorker(%s, %d)" (js_string url) sid));
+              (* (live, for BroadcastChannel and ports, once it has its prelude) *)
+              Mutex.protect lock (fun () -> Hashtbl.replace live sid w);
               (match eval w ~name:url code with
                | Some r when not r.ok ->
                  ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id)
@@ -963,12 +964,26 @@ let rec spawn_worker owner url code =
 
 (* terminate() (an id), or a worker's own close() ("self") *)
 and end_worker s id =
-  if id = "self" then (match s.owner with
-      | Some (o, i) -> Hashtbl.remove o.workers i; close s
-      | None -> ())
-  else match Hashtbl.find_opt s.workers id with
-    | Some w -> Hashtbl.remove s.workers id; Option.iter close w
+  if id = "self" then begin
+    (* the worker's own close(): asked by its running script, which goes
+       on to its end; the worker ends after it (the tree held: no script
+       of it runs then), its messages for its page delivered first *)
+    match s.owner with
+    | Some (o, i) ->
+      close_later s ~first:(fun () -> (try route s with _ -> ()); Hashtbl.remove o.workers i)
     | None -> ()
+  end
+  else match Hashtbl.find_opt s.workers id with
+    (* terminate(): the worker gets nothing more at once (out of its
+       owner's table), its context destroyed once the calling script is
+       done (jsd serves one script at a time: destroying it from inside a
+       call of the page's script would wait for that script) *)
+    | Some w -> Hashtbl.remove s.workers id; Option.iter (fun w -> close_later w ~first:ignore) w
+    | None -> ()
+
+(* a worker ended from inside a script's call: after it, the tree held *)
+and close_later w ~first =
+  ignore (Thread.create (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w))) ())
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
