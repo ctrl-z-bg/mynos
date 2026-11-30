@@ -6,7 +6,8 @@
 #   ariadne/wpt/sites.sh OUT URL...     (after tools/build-x86_64.sh)
 # Environment: ARIADNE_BYTE (another build's ariadne.byte), WAIT (s a page
 # is given: 55), EXPORTS (more variables for Ariadne: ARIADNE_LAYOUT_CHECK=1,
-# ARIADNE_DUMP=/disk/d.txt:40), KEEP_DISK (the disk kept: OUT/disk.img)
+# ARIADNE_DUMP=/disk/d.txt:40), KEEP_DISK (the disk kept: OUT/disk.img),
+# AFTER (drive.py's actions after each screenshot, and another one)
 set -e
 HERE=$(dirname "$(realpath "$0")")
 TREE=$(realpath "$HERE/../../build/x86_64/tree")
@@ -29,5 +30,8 @@ for u in "$@"; do
   fi
   sleep "$WAIT"
   d "shot:s$i"
+  # AFTER: drive.py's actions then (keys, clicks: "send:right send:right"),
+  # a second screenshot, s1b.png...
+  if [ -n "${AFTER:-}" ]; then d $AFTER sleep:3 "shot:s${i}b"; fi
   echo "$i $u"
 done

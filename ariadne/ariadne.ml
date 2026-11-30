@@ -797,6 +797,7 @@ type st = {
   mutable popup : (Dom.node * int * int * int * Fonts.font) option;
                                                      (* a select's options shown: x, y, w on the page *)
   mutable scroll : int;                              (* a tab not shown: where it was scrolled *)
+  mutable hscroll : int;                             (* the page scrolled sideways (wider than the view) *)
 }
 
 (* Chrome's accent for chosen check boxes and radio buttons *)
@@ -1383,6 +1384,30 @@ let full_mask w h =
    the window's thread, which the DOM service shares the runtime with,
    free for the scripts' calls) *)
 let page_painted : (Gfx.t * Obj.t list) option ref = ref None
+
+(* the page's width: its widest box's right edge (the last layout's,
+   remembered with it) *)
+let wide_of : (Layout.page * int) option ref = ref None
+let page_wide l =
+  match l.last with
+  | None -> 0
+  | Some p ->
+    (match !wide_of with
+     | Some (q, w) when q == p -> w
+     | _ ->
+       (* (CSS Overflow 3: the root's overflow, else body's if the root's
+          is visible, is the viewport's: hidden or clip sideways, no
+          sideways scroll) *)
+       let clipped = match l.styled, Nodes.document_element l.doc with
+         | Some (_, styles), Some root ->
+           let of_ (n : Dom.node) = Style.get styles n in
+           let viewport = match of_ root with
+             | Some st when st.Style.overflow_clip -> Some st
+             | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) of_ in
+           (match viewport with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false)
+         | _ -> false in
+       let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (h.hx + h.hw)) 0 p.Layout.hits in
+       wide_of := Some (p, w); w)
 let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
@@ -1409,7 +1434,7 @@ let window first =
   let page_width = ref (900 - 8 - 14) in
   let page_height = ref (640 - 28 - 44 - 24) in    (* the view's (vh), as last drawn *)
   let new_tab () = { shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
-                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0 } in
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0 } in
   (* the tabs, in their order; the one shown *)
   let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
   let st0 = new_tab () in
@@ -1596,7 +1621,7 @@ let window first =
             | Some t ->
               let asked = match t.loading with Some (u, _) -> u | None -> l.response.url in
               close_page t.shown;
-              t.shown <- l; t.loading <- None;
+              t.shown <- l; t.loading <- None; t.hscroll <- 0;
               fetch_pictures l;
               t.address <- l.response.url ^ (match snd (Url.strip_fragment asked) with
                   | Some f -> "#" ^ f | None -> "");
@@ -1699,6 +1724,13 @@ let window first =
       end;
       (* the page, laid out for the width it has *)
       let box_x = 4 and box_y = strip_h + 44 and box_h = height - strip_h - 44 - 24 in
+      (* the page wider than the view (a site's fixed desktop width): its
+         sideways scroll, kept within it; the page drawn from page_x *)
+      let page_w = page_wide st.shown in
+      let view_w = !page_width in
+      let max_h = max 0 (page_w - view_w) in
+      st.hscroll <- max 0 (min max_h st.hscroll);
+      let page_x = box_x - st.hscroll in
       let box_w = width - 8 in
       page_width := box_w - 14;
       fetch_width := !page_width;
@@ -1767,6 +1799,9 @@ let window first =
             | "\027[A" -> by (-48)
             | "\027[H" | "\027[1~" -> Gui.scroll_to ui 2 0
             | "\027[F" | "\027[4~" -> Gui.scroll_to_end ui 2
+            (* sideways: the arrows, a page wider than the view *)
+            | "\027[C" -> st.hscroll <- min max_h (st.hscroll + 48)
+            | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
             | _ -> ()) ui.Gui.keys;
       (* the frames drawn last frame: the one under the pointer (the
          innermost); the link there in its page *)
@@ -1792,7 +1827,7 @@ let window first =
       (if ui.Gui.wheel <> 0 then
          match st.shown.last with
          | Some lp ->
-           let px = ui.Gui.mx - box_x and py = ui.Gui.my - box_y + !offset in
+           let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y + !offset in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
                sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
@@ -2002,7 +2037,7 @@ let window first =
               let c = Mutex.protect frames_lock (fun () -> f.child) in
               Obj.repr (Option.map (fun c -> c.last) c) :: Obj.repr f.fscroll :: Obj.repr f.fw :: Obj.repr f.fh
               :: Obj.repr (match c with Some c -> version c | None -> -1) :: acc) l.frames [] in
-          let key = Obj.repr page :: Obj.repr top :: Obj.repr box_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
+          let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
@@ -2015,7 +2050,7 @@ let window first =
            | _ ->
              incr frames_painted;
              frames_drawn := [];
-             paint_items l page ~ox:box_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+             paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
              to_keep := Some key);
@@ -2025,7 +2060,7 @@ let window first =
              let opts = Forms.options sel in
              let rowh = font.line + 4 in
              let ow = List.fold_left (fun m o -> max m (Fonts.width font (Forms.option_label o) + 16)) pw opts in
-             let sx = box_x + px and sy = top + py in
+             let sx = page_x + px and sy = top + py in
              Gfx.fill g sx sy ow (rowh * List.length opts + 2) 0xFFFFFF;
              Gfx.rect g sx sy ow (rowh * List.length opts + 2) 0x767676;
              let chosen = Forms.selected sel in
@@ -2046,18 +2081,30 @@ let window first =
          Gfx.blit g box_x box_y buf 0 0 box_w box_h;
          page_painted := Some (buf, key)
        | None -> ());
+      (* the sideways bar, at the view's foot: dragged, the page follows *)
+      if max_h > 0 then begin
+        let bar_x = box_x + 1 and bar_y = box_y + box_h - 9 and bar_w = view_w and bar_h = 8 in
+        let thumb = max 24 (bar_w * view_w / max 1 page_w) in
+        let room = max 1 (bar_w - thumb) in
+        let px, py = ui.Gui.press in
+        if ui.Gui.buttons land 1 <> 0 && px >= bar_x && px < bar_x + bar_w && py >= bar_y && py < bar_y + bar_h then
+          st.hscroll <- max 0 (min max_h ((ui.Gui.mx - bar_x - thumb / 2) * max_h / room));
+        let tx = bar_x + (room * st.hscroll / max_h) in
+        Gfx.fill g bar_x bar_y bar_w bar_h 0xEDF1F4;
+        Gfx.fill g tx (bar_y + 2) thumb (bar_h - 4) 0xA9B4BE
+      end;
       (* a link under the pointer: shown below; a click follows it *)
       let link_at mx my =
         if my < box_y || my >= box_y + box_h then None
         else
-          let px = mx - box_x and py = my - !top_ref in
+          let px = mx - page_x and py = my - !top_ref in
           Array.fold_left (fun found (l : Layout.link) ->
               if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l.href else found)
             None page.links in
       let link_record_at mx my =
         if my < box_y || my >= box_y + box_h then None
         else
-          let px = mx - box_x and py = my - !top_ref in
+          let px = mx - page_x and py = my - !top_ref in
           Array.fold_left (fun found (l : Layout.link) ->
               if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l else found)
             None page.links in
@@ -2065,7 +2112,7 @@ let window first =
       let control_at mx my =
         if my < box_y || my >= box_y + box_h then None
         else
-          let px = mx - box_x and py = my - !top_ref in
+          let px = mx - page_x and py = my - !top_ref in
           Array.fold_left (fun found (it : Layout.item) ->
               match it with
               | Control { x; y; w; h; node; font; _ } when px >= x && px < x + w && py >= y && py < y + h ->
@@ -2078,7 +2125,7 @@ let window first =
           let opts = Forms.options sel in
           let rowh = font.line + 4 in
           let ow = List.fold_left (fun m o -> max m (Fonts.width font (Forms.option_label o) + 16)) pw opts in
-          let sx = box_x + px and sy = !top_ref + py + 1 in
+          let sx = page_x + px and sy = !top_ref + py + 1 in
           if mx >= sx && mx < sx + ow && my >= sy && my < sy + rowh * List.length opts then
             List.nth_opt opts ((my - sy) / rowh)
           else None
@@ -2127,7 +2174,7 @@ let window first =
       let page_clicked = ui.Gui.clicked && not frame_clicked in
       let click_target mx my =
         if my < box_y || my >= box_y + box_h then None
-        else Layout.element_at () page ~x:(mx - box_x) ~y:(my - !top_ref) in
+        else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
       let allowed =
         if page_clicked && locked && st.popup = None && st.shown.session <> None then
           let px, py = ui.Gui.press in
@@ -2152,7 +2199,7 @@ let window first =
               | Forms.Field _ | Forms.Area ->
                 (* the caret at the click, along the first line *)
                 let v = Forms.value node in
-                let target = px - (box_x + x + 4) in
+                let target = px - (page_x + x + 4) in
                 let rec find c = if c >= String.length v then c
                   else if Fonts.width font (shown_prefix node (next_char v c)) > target then c
                   else find (next_char v c) in
@@ -2251,7 +2298,7 @@ let window first =
       (match st.shown.session with
        | Some s when locked ->
          s.Scripts.view <- (!page_width, box_h);
-         Scripts.scrolled_to s (0, !offset);
+         Scripts.scrolled_to s (st.hscroll, !offset);
          (match s.want_scroll with
           | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
           | None -> ())
