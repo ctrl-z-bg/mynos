@@ -271,6 +271,24 @@ let sources () =
    let tl s = Style.transform_list ctx (Css.parse_values s) in
    check "transform: matrix3d's plane" (tl "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,0,1)" = Some [ Style.Tf_matrix (1., 0., 0., 1., 5., 6.) ]);
    check "transform: an unknown function" (tl "spin(1deg)" = None));
+  (* border-radius (CSS Backgrounds 3) *)
+  (let d = layout_of {|<style>body{margin:0} div{width:100px;height:40px}</style>
+     <div style="border-radius:10px;background:#ff0000"></div>
+     <div style="border-radius:50%;background:#00ff00"></div>
+     <div style="border-radius:10px 20px / 5px;background:#0000ff"></div>
+     <div style="border:2px solid #123456;border-radius:8px;box-sizing:border-box"></div>
+     <div style="border-top-left-radius:30px 10px;background:#888888"></div>
+     <div style="border-radius:200px;background:#abcdef"></div>
+     <div style="border-radius:6px;overflow:hidden;background:#111111"><p style="margin:0">x</p></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "border-radius: one value" (has "round 0,0 100x40 r(10,10,10,10,10,10,10,10) #ff0000");
+   check "border-radius: a percentage, of each side" (has "round 0,40 100x40 r(50,20,50,20,50,20,50,20) #00ff00");
+   check "border-radius: horizontal / vertical" (has "round 0,80 100x40 r(10,5,20,5,10,5,20,5) #0000ff");
+   check "border-radius: a border's ring and its hole" (has "hole 2,122 96x36");
+   check "border-radius: a longhand's two radii" (has "round 0,160 100x40 r(30,10,0,0,0,0,0,0) #888888");
+   check "border-radius: too large, scaled down" (has "round 0,200 100x40 r(20,20,20,20,20,20,20,20) #abcdef");
+   check "border-radius: overflow hidden: a rounded group" (has "round 0,240 100x40"));
   (* aspect-ratio (CSS Sizing 4) *)
   (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
    let has sub = let n = String.length d and m = String.length sub in

@@ -82,12 +82,23 @@ type item =
       (** an iframe's content box: the window draws the document it holds
           there (a page of its own) *)
   | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
-               clip : (int * int * int * int) option }
+               clip : (int * int * int * int) option; round : rrect option }
       (** a transformed element's items (CSS Transforms), in their painting
           order, as laid out (within gx, gy, gw x gh), drawn through [m]
           (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
           page); [clip]: its ancestors' (x0, y0, x1, y1), after the
-          transform *)
+          transform; [round]: a rounded box (border-radius) its items are
+          cut to, before the transform *)
+  | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : int;
+               sides : int array option; clip : (int * int * int * int) option }
+      (** a rounded box filled (border-radius: a background's colour), or
+          the ring between it and [hole] (a border); [r]: the corners'
+          radii, top left (x, y), top right, bottom right, bottom left;
+          [sides]: a ring's colours, top, right, bottom, left (-1: none),
+          instead of [color] *)
+
+(* a rounded rectangle: x, y, w, h and its radii (as Round's) *)
+and rrect = { rx : int; ry : int; rw : int; rh : int; rr : float array }
       (** a gradient filling the box: the painter draws it in bands ({!bands}) *)
       (** a form control's box (its frame is Fills): the painter draws what
           it shows ({!Forms.shown}) unless [paint] is false (a button
@@ -226,6 +237,7 @@ let with_op o it =
     | Image i -> Image { i with op = i.op * o.op / 255 }
     | Bg b -> Bg { b with op = b.op * o.op / 255 }
     | Gradient g -> Gradient { g with op = g.op * o.op / 255 }
+    | Round r -> Round { r with color = mul r.color; sides = Option.map (Array.map (fun c -> if c < 0 then c else mul c)) r.sides }
     | Control _ | Frame _ | Group _ -> it
 
 (* an item within the clip (overflow's): cut to it, or None outside *)
@@ -260,7 +272,13 @@ let clipped o it =
        | Text t ->
          let w = Fonts.width t.font t.s in
          if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None
-       | Group _ -> Some it)
+       | Group _ -> Some it
+       | Round r ->
+         if r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0 then
+           let clip = match r.clip with
+             | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
+             | None -> (x0, y0, x1, y1) in
+           Some (Round { r with clip = Some clip }) else None)
 
 let emit o it =
   let it = with_op o it in
@@ -305,6 +323,10 @@ let translate o m dx dy =
           | Gradient gr -> Gradient { gr with x = gr.x + dx; y = gr.y + dy;
                                               clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip }
           (* (moved in the page: after its transform) *)
+          | Round r ->
+            let mv (a, b, c, d) = (a + dx, b + dy, c + dx, d + dy) in
+            Round { r with x = r.x + dx; y = r.y + dy; clip = Option.map mv r.clip;
+                           hole = Option.map (fun h -> { h with rx = h.rx + dx; ry = h.ry + dy }) r.hole }
           | Group gr ->
             let m = Array.copy gr.m in
             m.(4) <- m.(4) +. float dx; m.(5) <- m.(5) +. float dy;
@@ -378,7 +400,7 @@ let map_rect m x y w h =
    its transform *)
 let item_box = function
   | Fill { x; y; w; h; _ } | Image { x; y; w; h; _ } | Bg { x; y; w; h; _ } | Control { x; y; w; h; _ }
-  | Gradient { x; y; w; h; _ } | Frame { x; y; w; h; _ } -> (x, y, w, h)
+  | Gradient { x; y; w; h; _ } | Frame { x; y; w; h; _ } | Round { x; y; w; h; _ } -> (x, y, w, h)
   | Text { x; y; s; font; _ } -> (x, y - font.ascent, Fonts.width font s, font.ascent + font.descent)
   | Group { m; gx; gy; gw; gh; _ } -> map_rect m gx gy gw gh
 
@@ -407,7 +429,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     Dynarray.truncate o.items_ m.mi;
     Dynarray.truncate o.zkeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
-      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip });
+      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None });
       Dynarray.add_last o.zkeys_ o.zkey
     end;
     let remap get set len from =
@@ -421,6 +443,84 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     remap (fun i -> let l = Dynarray.get o.links_ i in
             let lx, ly, lw, lh = map_rect full l.lx l.ly l.lw l.lh in { l with lx; ly; lw; lh })
       (Dynarray.set o.links_) (Dynarray.length o.links_) m.ml
+  end
+
+(* ---- border-radius (CSS Backgrounds 3) ---- *)
+
+(* a box's radii, resolved (a percentage: of its width, its height) and
+   scaled down together where adjacent ones would overlap; None: square *)
+let radii_of (st : Style.t) ~w ~h =
+  match st.radii with
+  | None -> None
+  | Some r when w <= 0 || h <= 0 -> ignore r; None
+  | Some r ->
+    let f l ~of_ = float (px l ~of_) in
+    let a = Array.make 8 0. in
+    Array.iteri (fun i (x, y) -> a.(2 * i) <- Float.max 0. (f x ~of_:w); a.(2 * i + 1) <- Float.max 0. (f y ~of_:h)) r;
+    (* (a corner with a zero radius either way is square) *)
+    for i = 0 to 3 do if a.(2 * i) = 0. || a.(2 * i + 1) = 0. then (a.(2 * i) <- 0.; a.(2 * i + 1) <- 0.) done;
+    let fw = float w and fh = float h in
+    let scale = List.fold_left Float.min 1.
+        [ (if a.(0) +. a.(2) > fw then fw /. (a.(0) +. a.(2)) else 1.);
+          (if a.(6) +. a.(4) > fw then fw /. (a.(6) +. a.(4)) else 1.);
+          (if a.(1) +. a.(7) > fh then fh /. (a.(1) +. a.(7)) else 1.);
+          (if a.(3) +. a.(5) > fh then fh /. (a.(3) +. a.(5)) else 1.) ] in
+    if scale < 1. then Array.iteri (fun i v -> a.(i) <- v *. scale) a;
+    if Array.for_all (fun v -> v = 0.) a then None else Some a
+
+(* the radii of the box inside, [t r b l] in from it: each less by those *)
+let inner_radii a ~t ~r ~b ~l =
+  let d = [| float l; float t; float r; float t; float r; float b; float l; float b |] in
+  let x = Array.mapi (fun i v -> Float.max 0. (v -. d.(i))) a in
+  for i = 0 to 3 do if x.(2 * i) = 0. || x.(2 * i + 1) = 0. then (x.(2 * i) <- 0.; x.(2 * i + 1) <- 0.) done;
+  x
+
+(* how much of the point (px, py) (a pixel's centre) a rounded box
+   covers, 0 to 1: square inside its corners; in a corner, by the
+   ellipse's signed distance (its edge smoothed over a pixel) *)
+let rr_cover rr px py =
+  let x0 = float rr.rx and y0 = float rr.ry in
+  let x1 = x0 +. float rr.rw and y1 = y0 +. float rr.rh in
+  if px < x0 || px > x1 || py < y0 || py > y1 then 0.
+  else
+    let a = rr.rr in
+    let corner cx cy ex ey =
+      let dx = px -. cx and dy = py -. cy in
+      let g = (dx *. dx) /. (ex *. ex) +. (dy *. dy) /. (ey *. ey) -. 1. in
+      let gx = dx /. (ex *. ex) and gy = dy /. (ey *. ey) in
+      let n = 2. *. Float.sqrt (gx *. gx +. gy *. gy) in
+      let d = if n > 0. then g /. n else -1. in
+      Float.min 1. (Float.max 0. (0.5 -. d)) in
+    if a.(0) > 0. && px < x0 +. a.(0) && py < y0 +. a.(1) then corner (x0 +. a.(0)) (y0 +. a.(1)) a.(0) a.(1)
+    else if a.(2) > 0. && px > x1 -. a.(2) && py < y0 +. a.(3) then corner (x1 -. a.(2)) (y0 +. a.(3)) a.(2) a.(3)
+    else if a.(4) > 0. && px > x1 -. a.(4) && py > y1 -. a.(5) then corner (x1 -. a.(4)) (y1 -. a.(5)) a.(4) a.(5)
+    else if a.(6) > 0. && px < x0 +. a.(6) && py > y1 -. a.(7) then corner (x0 +. a.(6)) (y1 -. a.(7)) a.(6) a.(7)
+    else 1.
+
+(* an item cut to a rounded box: a group of it, untransformed *)
+let rounded it rr =
+  let gx, gy, gw, gh = item_box it in
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr }
+
+(* what a box emitted since [m], cut to its rounded box (overflow) *)
+let round_group o m rr =
+  let n = Dynarray.length o.items_ in
+  if o.dry = 0 && m.mi < n then begin
+    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
+    let key = fst subs.(0) in
+    let items = Array.map snd subs in
+    let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
+        let x, y, w, h = item_box it in
+        if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
+        (max_int, max_int, min_int, min_int) items in
+    Dynarray.truncate o.items_ m.mi;
+    Dynarray.truncate o.zkeys_ m.mi;
+    if x1 > x0 && y1 > y0 then begin
+      Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
+                                          clip = None; round = Some rr });
+      Dynarray.add_last o.zkeys_ key
+    end
   end
 
 (* ---- floats ---- *)
@@ -1704,7 +1804,15 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   o.op <- op_of st;
   (match repl with
    | Some (_, _, Some src) when st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
-     emit o (Image { x = cx; y = cy; w = content_w; h = content_h; src; clip = None; op = 255 })
+     let before = Dynarray.length o.items_ in
+     emit o (Image { x = cx; y = cy; w = content_w; h = content_h; src; clip = None; op = 255 });
+     (* (rounded: the picture cut to its content box's curve) *)
+     (match radii_of st ~w:bw ~h with
+      | Some r when Dynarray.length o.items_ > before ->
+        let ir = inner_radii r ~t:(cy - y) ~r:(bx + bw - cx - content_w) ~b:(y + h - cy - content_h) ~l:(cx - bx) in
+        Dynarray.set o.items_ before
+          (rounded (Dynarray.get o.items_ before) { rx = cx; ry = cy; rw = content_w; rh = content_h; rr = ir })
+      | _ -> ())
    | Some _ when Dom.is_html n "iframe" && st.visible && content_w > 0 && content_h > 0 ->
      emit o (Frame { x = cx; y = cy; w = content_w; h = content_h; node = n; clip = None })
    | _ -> ());
@@ -1719,11 +1827,24 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   end;
   o.clip <- saved_clip;
   if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n };
-  if has_bg then set_slot o bg_slot (Fill { x = bx; y; w = bw; h; color = bg_color st.background });
+  (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
+  let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
+  let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
+  if has_bg then set_slot o bg_slot (match radii with
+      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
+      | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
+  (* (a background's picture or gradient: cut to the rounded box) *)
+  let round_slot i = match outer with
+    | Some rr when o.dry = 0 && i < Dynarray.length o.items_ ->
+      (match Dynarray.get o.items_ i with
+       | Fill { w = 0; h = 0; _ } -> ()
+       | it -> Dynarray.set o.items_ i (rounded it rr))
+    | _ -> () in
   (match st.bg.gradient with
    | Some g when has_grad ->
      set_slot o grad_slot
-       (Gradient { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); g; clip = o.clip; op = 255 })
+       (Gradient { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); g; clip = o.clip; op = 255 });
+     round_slot grad_slot
    | _ -> ());
   (match st.border_image with
    | Some g when has_band ->
@@ -1748,17 +1869,34 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      (* the padding box *)
      set_slot o pic_slot
        (Bg { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); layer; tint;
-             clip = o.clip; op = 255 })
+             clip = o.clip; op = 255 });
+     round_slot pic_slot
    | None -> ());
   (* a border-image draws the border instead *)
   if st.visible && not st.transparent && o.dry = 0 && st.border_image = None then begin
     (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
     let c i = if st.border_color.(i) < 0 then st.color else rgb st.border_color.(i) in
     let shown i = b i > 0 && (st.border_color.(i) < 0 || visible_color st.border_color.(i)) in
+    (* (rounded: a ring, each side its colour) *)
+    let ring = match radii with
+      | Some r when List.exists shown [ 0; 1; 2; 3 ] ->
+        let bt = if shown 0 then b 0 else 0 and br = if shown 1 then b 1 else 0
+        and bb = if shown 2 then b 2 else 0 and bl = if shown 3 then b 3 else 0 in
+        let hole = { rx = bx + bl; ry = y + bt; rw = max 0 (bw - bl - br); rh = max 0 (h - bt - bb);
+                     rr = inner_radii r ~t:bt ~r:br ~b:bb ~l:bl } in
+        let first = c (List.find shown [ 0; 1; 2; 3 ]) in
+        let sides = Array.init 4 (fun i -> if shown i then c i else -1) in
+        let one = Array.for_all (fun x -> x = -1 || x = first) sides in
+        emit o (Round { x = bx; y; w = bw; h; r; hole = Some hole; color = first;
+                        sides = (if one then None else Some sides); clip = None });
+        true
+      | _ -> false in
+    if not ring then begin
     if shown 0 then emit o (Fill { x = bx; y; w = bw; h = b 0; color = c 0 });
     if shown 2 then emit o (Fill { x = bx; y = y + h - b 2; w = bw; h = b 2; color = c 2 });
     if shown 3 then emit o (Fill { x = bx; y; w = b 3; h; color = c 3 });
     if shown 1 then emit o (Fill { x = bx + bw - b 1; y; w = b 1; h; color = c 1 })
+    end
   end;
   if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
     match list_marker n st with
@@ -1793,6 +1931,11 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     end else (0, 0) in
   (* its transform: translations only: moved as drawn (a percentage: of
      its own box); else its items one group, drawn through the transform *)
+  (* rounded and clipping its content (overflow): all of it cut to the
+     rounded box *)
+  (match outer with
+   | Some rr when st.overflow_clip -> round_group o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
+   | _ -> ());
   if transformed then begin
     o.clip <- clip_out;
     group o start st ~bx:(bx + rdx) ~by:(y + rdy) ~bw ~bh:h ~clip:clip_out
@@ -1957,7 +2100,13 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
               | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
               | None -> ());
              (match img with
-              | Some src when bw > 0 && bh > 0 -> emit o (Image { x = !cx; y = by; w = bw; h = bh; src; clip = None; op = 255 })
+              | Some src when bw > 0 && bh > 0 ->
+                let before = Dynarray.length o.items_ in
+                emit o (Image { x = !cx; y = by; w = bw; h = bh; src; clip = None; op = 255 });
+                (match radii_of st ~w:bw ~h:bh with
+                 | Some r when o.dry = 0 && Dynarray.length o.items_ > before ->
+                   Dynarray.set o.items_ before (rounded (Dynarray.get o.items_ before) { rx = !cx; ry = by; rw = bw; rh = bh; rr = r })
+                 | _ -> ())
               | _ -> ());
              (match nested with
               | Some (node, b) when bw > 2 * b && bh > 2 * b ->
@@ -3325,9 +3474,18 @@ let dump p =
       | Bg { x; y; w; h; layer; tint; op; _ } ->
         Printf.bprintf b "%s %d,%d %dx%d %s%s\n" (if tint = None then "bg" else "mask") x y w h
           (Option.value layer.image ~default:"") (op_note op)
-      | Group { m; items; gx; gy; gw; gh; _ } ->
-        Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items\n" gx gy gw gh
-          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items)) p.items;
+      | Group { m; items; gx; gy; gw; gh; round; _ } ->
+        Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items%s\n" gx gy gw gh
+          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items)
+          (match round with Some rr -> Printf.sprintf " round %d,%d %dx%d" rr.rx rr.ry rr.rw rr.rh | None -> "")
+      | Round { x; y; w; h; r; hole; color; sides; _ } ->
+        Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s\n" x y w h
+          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%g") r)))
+          (match hole with Some hh -> Printf.sprintf " hole %d,%d %dx%d" hh.rx hh.ry hh.rw hh.rh | None -> "")
+          (color land 0xFFFFFF)
+          (match sides with
+           | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if c < 0 then "-" else Printf.sprintf "#%06x" (c land 0xFFFFFF)) a))
+           | None -> "")) p.items;
   Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
@@ -3379,7 +3537,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   (* positioned boxes may reach below the flow *)
   let bottom = Dynarray.fold_left (fun m it -> match it with
       | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
-      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m
+      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ | Round _ -> m
       | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)) total o.items_ in
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the

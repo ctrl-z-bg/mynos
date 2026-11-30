@@ -147,6 +147,10 @@ type t = {
   mutable tf_rotate : tf option;
   mutable tf_scale : tf option;
   mutable torigin : length * length;         (* transform-origin (in the border box) *)
+  mutable radii : (length * length) array option;
+      (* border-radius: the corners' (horizontal, vertical) radii, top
+         left, top right, bottom right, bottom left; None: all square.
+         (Replaced whole, never changed in place: styles share it) *)
   mutable border_image : gradient option;    (* border-image's source, when a gradient *)
   mutable fill : paint;                      (* SVG: inherited, black at first *)
   mutable stroke : paint;                    (* SVG: inherited, none at first *)
@@ -205,7 +209,7 @@ let initial () = {
   a_timings = [ [ Tok (Ident "ease") ] ]; a_paused = [ false ];
   t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); tfm = [];
-  tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.));
+  tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.)); radii = None;
   fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
   border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)) }
 
@@ -972,6 +976,9 @@ let rec interpolate (a : cv list) (b : cv list) t : cv list option =
           List.map (fun c -> if c = Tok Whitespace then c else match !r with z :: rest -> r := rest; z | [] -> c) a)
         (go (sa, sb))
 
+(* a length that is nothing: 0, 0% *)
+let is_zero = function Len (a, b) -> a = 0. && b = 0. | _ -> false
+
 (* a property's initial value (CSS), as declared, for an animation's
    missing keyframe: the properties animations move most; None for the
    others (their last keyframe holds) *)
@@ -1453,6 +1460,36 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
        declaration ignored) *)
     if ident v = Some "none" then s.tfm <- []
     else Option.iter (fun l -> s.tfm <- l) (transform_list ctx v)
+  | "border-radius" | "-webkit-border-radius" | "-moz-border-radius" ->
+    (* CSS Backgrounds 3: one to four horizontal radii, then after a /
+       one to four vertical ones (else the same), as margin's four *)
+    let toks = List.filter (fun c -> c <> Tok Whitespace) v in
+    let rec cut acc = function
+      | Tok (Delim "/") :: r -> (List.rev acc, Some r)
+      | c :: r -> cut (c :: acc) r
+      | [] -> (List.rev acc, None) in
+    let hs, vs = cut [] toks in
+    let four l = match List.map (fun c -> length ctx [ c ]) l with
+      | [ Some a ] -> Some [| a; a; a; a |]
+      | [ Some a; Some b ] -> Some [| a; b; a; b |]
+      | [ Some a; Some b; Some c ] -> Some [| a; b; c; b |]
+      | [ Some a; Some b; Some c; Some d ] -> Some [| a; b; c; d |]
+      | _ -> None in
+    (match four hs, (match vs with Some vs -> four vs | None -> four hs) with
+     | Some h, Some vv ->
+       let r = Array.init 4 (fun i -> (h.(i), vv.(i))) in
+       s.radii <- (if Array.for_all (fun (a, b) -> is_zero a || is_zero b) r then None else Some r)
+     | _ -> ())
+  | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" ->
+    let i = match name with
+      | "border-top-left-radius" -> 0 | "border-top-right-radius" -> 1 | "border-bottom-right-radius" -> 2 | _ -> 3 in
+    (match List.map (fun c -> length ctx [ c ]) (List.filter (fun c -> c <> Tok Whitespace) v) with
+     | [ Some a ] | [ Some a; Some _ ] as l ->
+       let b = match l with [ _; Some b ] -> b | _ -> a in
+       let r = match s.radii with Some r -> Array.copy r | None -> Array.make 4 (Len (0., 0.), Len (0., 0.)) in
+       r.(i) <- (a, b);
+       s.radii <- (if Array.for_all (fun (a, b) -> is_zero a || is_zero b) r then None else Some r)
+     | _ -> ())
   | "transform-origin" | "-webkit-transform-origin" ->
     Option.iter (fun o -> s.torigin <- o) (transform_origin ctx v)
   | "translate" ->
@@ -1634,7 +1671,8 @@ let applied = [
   "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content"; "place-self"; "justify-items"; "justify-self"; "grid"; "grid-template"; "grid-template-columns"; "grid-template-rows"; "grid-template-areas"; "grid-auto-flow"; "grid-auto-rows"; "grid-auto-columns"; "grid-area"; "grid-row"; "grid-column"; "grid-row-start"; "grid-row-end"; "grid-column-start"; "grid-column-end"; "grid-gap"; "grid-row-gap"; "grid-column-gap";
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
-  "translate"; "rotate"; "scale"; "transform-origin"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]
+  "translate"; "rotate"; "scale"; "transform-origin"; "border-radius"; "border-top-left-radius";
+  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]
 let known = applied
 
 (* ---- media queries ---- *)

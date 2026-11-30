@@ -1935,8 +1935,11 @@ let window first =
       let g = Option.value target ~default:g in
       Array.iter (fun (it : Layout.item) ->
           match it with
-          | Group { m; items; gx; gy; gw; gh; clip } ->
-            paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth
+          | Group { m; items; gx; gy; gw; gh; clip; round } ->
+            paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth
+          | Round { x; y; w; h; r; hole; color; sides; clip } ->
+            incr drawn;
+            paint_round g ~ox ~oy ~vy0 ~vy1 { Layout.rx = x; ry = y; rw = w; rh = h; rr = r } hole color sides clip
           | Frame { x; y; w; h; node; clip } ->
             let clip = Option.map (fun (a, b, c, d) -> (ox + a, oy + b, ox + c, oy + d)) clip in
             paint_frame l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
@@ -1984,8 +1987,12 @@ let window first =
               | Some img ->
                 (match clip with
                  | Some (x0, y0, x1, y1) ->
-                   Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0)
-                     (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
+                   (* (within its own box: a clip open on a side is
+                      max_int wide, too wide to add to) *)
+                   let x0 = max x0 x and y0 = max y0 y and x1 = min x1 (x + w) and y1 = min y1 (y + h) in
+                   if x1 > x0 && y1 > y0 then
+                     Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0)
+                       (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
                  | None -> Picture.draw ~opacity:op g (ox + x) yy img)
               | None -> ())
           | Control { x; y; w; h; node; font; color; paint } ->
@@ -2088,7 +2095,7 @@ let window first =
          the transform), which give each pixel's colour and coverage; then
          each pixel of the destination sampled back through the transform
          (bilinear), blended over what is there *)
-      and paint_group l page ~dst m items ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth =
+      and paint_group l page ~dst m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth =
         let sm = [| m.(0); m.(1); m.(2); m.(3); m.(4) +. float ox; m.(5) +. float oy |] in
         match Layout.mat_invert sm with
         | None -> ()
@@ -2099,7 +2106,38 @@ let window first =
           let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
           Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
           Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
-          if !x1 > !x0 && !y1 > !y0 then begin
+          let x0 = !x0 and y0 = !y0 and x1 = !x1 and y1 = !y1 in
+          let resample = resample_group l page ~dst ~inv ~items ~gx ~gy ~gw ~gh ~round ~depth in
+          if x1 > x0 && y1 > y0 then begin
+            let whole = Float.is_integer m.(4) && Float.is_integer m.(5) && m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. in
+            match round with
+            | Some rr when whole ->
+              (* cut to a rounded box, untransformed: its inside drawn
+                 straight on the page, its corners' rectangles resampled *)
+              let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
+              let a = rr.Layout.rr and ci v = int_of_float (Float.ceil v) in
+              let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7)) in
+              let sx = rr.rx + tx and sy = rr.ry + ty in
+              let within (rx, ry, rw, rh) f =
+                let ax = max rx x0 and ay = max ry y0 and bx' = min (rx + rw) x1 and by' = min (ry + rh) y1 in
+                if bx' > ax && by' > ay then f ax ay bx' by' in
+              List.iter (fun rect -> within rect (fun ax ay bx' by' ->
+                  Gfx.with_clip ax ay (bx' - ax) (by' - ay) (fun () ->
+                      paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:ay ~vy1:by' ~depth:(depth + 1))))
+                [ (sx + ci a.(0), sy, rr.rw - ci a.(0) - ci a.(2), top);
+                  (sx, sy + top, rr.rw, rr.rh - top - bot);
+                  (sx + ci a.(6), sy + rr.rh - bot, rr.rw - ci a.(6) - ci a.(4), bot) ];
+              List.iter (fun rect -> within rect resample)
+                [ (sx, sy, ci a.(0), top); (sx + rr.rw - ci a.(2), sy, ci a.(2), top);
+                  (sx, sy + rr.rh - bot, ci a.(6), bot); (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot) ]
+            | _ -> resample x0 y0 x1 y1
+          end
+      (* a group's destination rectangle x0, y0 .. x1, y1 drawn: its
+         items on two surfaces of their own, then each pixel sampled back
+         through the transform; cut to its rounded box, if any *)
+      and resample_group l page ~dst ~inv ~items ~gx ~gy ~gw ~gh ~round ~depth x0 y0 x1 y1 =
+        let x0 = ref x0 and y0 = ref y0 and x1 = ref x1 and y1 = ref y1 in
+        begin
             (* the source wanted, a pixel around it for the filter *)
             let sx, sy, sw, sh = Layout.map_rect inv !x0 !y0 (!x1 - !x0) (!y1 - !y0) in
             let sx0 = max gx (sx - 1) and sy0 = max gy (sy - 1)
@@ -2145,6 +2183,11 @@ let window first =
                     let br = acc.(0) lsr 16 and bg = acc.(1) lsr 16 and bb = acc.(2) lsr 16 in
                     (* coverage: what white lets through less than black *)
                     let a = 255 - ((acc.(3) lsr 16 - br) + (acc.(4) lsr 16 - bg) + (acc.(5) lsr 16 - bb)) / 3 in
+                    (* (cut to the rounded box: its coverage there) *)
+                    let k = match round with
+                      | Some rr -> int_of_float (256. *. Layout.rr_cover rr (u +. float sx0 +. 0.5) (v +. float sy0 +. 0.5))
+                      | None -> 256 in
+                    let br = br * k lsr 8 and bg = bg * k lsr 8 and bb = bb * k lsr 8 and a = a * k lsr 8 in
                     if a > 0 then begin
                       let di = y * dw + x in
                       let d = px dp di and na = 255 - min 255 a in
@@ -2158,7 +2201,82 @@ let window first =
                 done
               done
             end
-          end
+        end
+      (* a rounded box (border-radius), filled or a ring: its straight
+         parts filled, its corners' rectangles pixel by pixel, by how much
+         of each the shape covers (the outer less the hole) *)
+      and paint_round g ~ox ~oy ~vy0 ~vy1 (rr : Layout.rrect) hole color sides clip =
+        (* a colour's alpha (0 in its top byte: opaque) and rgb; a side's *)
+        let alpha_of c = if c < 0 then 0 else let a = (c lsr 24) land 255 in if a = 0 then 255 else a in
+        let side i = match sides with Some a -> a.(i) | None -> color in
+        let x0 = ref (max (ox + rr.rx) 0) and y0 = ref (max (oy + rr.ry) (max vy0 0))
+        and x1 = ref (min (ox + rr.rx + rr.rw) g.Gfx.width) and y1 = ref (min (oy + rr.ry + rr.rh) (min vy1 g.Gfx.height)) in
+        let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
+        Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
+        Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
+        let x0 = !x0 and y0 = !y0 and x1 = !x1 and y1 = !y1 in
+        if x1 > x0 && y1 > y0 then begin
+          let fill ?(c = color) ax ay bx' by' =
+            let ax = max ax x0 and ay = max ay y0 and bx' = min bx' x1 and by' = min by' y1 in
+            let alpha = alpha_of c and rgb = c land 0xFFFFFF in
+            if bx' > ax && by' > ay && alpha > 0 then
+              if alpha >= 255 then Gfx.fill g ax ay (bx' - ax) (by' - ay) rgb
+              else Gfx.draw_mask ~opacity:alpha g ax ay (full_mask (bx' - ax) (by' - ay)) rgb in
+          let a = rr.rr and ci v = int_of_float (Float.ceil v) in
+          let sx = ox + rr.rx and sy = oy + rr.ry in
+          let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7)) in
+          (* the straight parts: three bands, less the hole's rectangle *)
+          let hole_s = Option.map (fun (h : Layout.rrect) -> (ox + h.rx, oy + h.ry, ox + h.rx + h.rw, oy + h.ry + h.rh)) hole in
+          let solid (ax, ay, bx', by') =
+            match hole_s with
+            | Some (hx0, hy0, hx1, hy1) when hx1 > hx0 && hy1 > hy0 ->
+              fill ~c:(side 0) ax ay bx' (min by' hy0);                          (* above it: the top *)
+              fill ~c:(side 2) ax (max ay hy1) bx' by';                          (* below: the bottom *)
+              fill ~c:(side 3) ax (max ay hy0) (min bx' hx0) (min by' hy1);      (* beside it *)
+              fill ~c:(side 1) (max ax hx1) (max ay hy0) bx' (min by' hy1)
+            | _ -> fill ax ay bx' by' in
+          solid (sx + ci a.(0), sy, sx + rr.rw - ci a.(2), sy + top);
+          solid (sx, sy + top, sx + rr.rw, sy + rr.rh - bot);
+          solid (sx + ci a.(6), sy + rr.rh - bot, sx + rr.rw - ci a.(4), sy + rr.rh);
+          (* the corners *)
+          let page_rr = { rr with rx = sx; ry = sy } in
+          let page_hole = Option.map (fun (h : Layout.rrect) -> { h with rx = ox + h.rx; ry = oy + h.ry }) hole in
+          let dp = g.Gfx.pixels and dw = g.Gfx.width in
+          (* a corner's pixel's side (a ring's): split on the line from
+             the outer corner to the hole's (the border widths') *)
+          let bt, br_, bb, bl = match page_hole with
+            | Some h -> (float (h.ry - sy), float (sx + rr.rw - h.rx - h.rw), float (sy + rr.rh - h.ry - h.rh), float (h.rx - sx))
+            | None -> (0., 0., 0., 0.) in
+          let side_at q fx fy =
+            let px = fx -. float sx and py = fy -. float sy in
+            let qx = float sx +. float rr.rw -. fx and qy = float sy +. float rr.rh -. fy in
+            match q with
+            | 0 -> if py *. bl < px *. bt then 0 else 3     (* top left: top or left *)
+            | 1 -> if py *. br_ < qx *. bt then 0 else 1    (* top right *)
+            | 2 -> if qy *. br_ < qx *. bb then 2 else 1    (* bottom right *)
+            | _ -> if qy *. bl < px *. bb then 2 else 3 in  (* bottom left *)
+          let corner (q, (cx, cy, cw, ch)) =
+            for y = max cy y0 to min (cy + ch) y1 - 1 do
+              for x = max cx x0 to min (cx + cw) x1 - 1 do
+                let fx = float x +. 0.5 and fy = float y +. 0.5 in
+                let c = Layout.rr_cover page_rr fx fy
+                        -. (match page_hole with Some h -> Layout.rr_cover h fx fy | None -> 0.) in
+                let col = if sides = None then color else side (side_at q fx fy) in
+                let alpha = alpha_of col and rgb = col land 0xFFFFFF in
+                let k = int_of_float (c *. float alpha) in
+                if k > 0 then begin
+                  let i = y * dw + x in
+                  let d = Int32.to_int (Bigarray.Array1.unsafe_get dp i) land 0xFFFFFF in
+                  let mix s d = (s * k + d * (255 - k)) / 255 in
+                  let r = mix (rgb lsr 16) (d lsr 16) and gg = mix ((rgb lsr 8) land 255) ((d lsr 8) land 255)
+                  and b = mix (rgb land 255) (d land 255) in
+                  Bigarray.Array1.unsafe_set dp i (Int32.of_int ((r lsl 16) lor (gg lsl 8) lor b))
+                end
+              done
+            done in
+          List.iter corner [ (0, (sx, sy, ci a.(0), top)); (1, (sx + rr.rw - ci a.(2), sy, ci a.(2), top));
+                             (3, (sx, sy + rr.rh - bot, ci a.(6), bot)); (2, (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot)) ]
+        end
       and paint_frame l node ~sx ~sy ~w ~h ~clip ~vy0 ~vy1 ~depth =
         let x0, y0, x1, y1 = match clip with
           | Some (a, b, c, d) -> (max sx a, max sy b, min (sx + w) c, min (sy + h) d)
