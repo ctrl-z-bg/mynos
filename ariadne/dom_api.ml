@@ -14,6 +14,7 @@ type geometry = {
          bottom, left); None: no box (display: none) *)
   viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
   page_height : unit -> int;                        (* the page's height (a layout) *)
+  scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
   offset_parent : Dom.node -> Dom.node option;
   computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
@@ -22,7 +23,7 @@ type geometry = {
 }
 
 let no_geometry = {
-  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); offset_parent = (fun _ -> None);
+  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); media = (fun _ -> false);
 }
@@ -41,7 +42,8 @@ type t = {
   mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
   mutable downloads_asked : (string * string * string option) list;   (* a script's hyperlink downloads: URL, name, a blob's bytes *)   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
   mutable changed : bool;                    (* the tree, an attribute or a text changed *)
-  mutable image_state : Dom.node -> string list;   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
+  mutable image_state : Dom.node -> string list;
+  mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
   images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
@@ -76,7 +78,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -903,6 +905,9 @@ let call_ t op (args : string list) : string list =
      | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
      | None -> [])
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
+  | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
+  | "setScroll", [ n; x; y ] ->
+    t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))

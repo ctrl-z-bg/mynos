@@ -80,7 +80,15 @@ type page = {
   frags : hit array;                 (* the inline boxes: words, pictures, inline-blocks, and their elements *)
   unsized : string list;             (* pictures whose size was asked for and not known *)
   grids : (int * (string * string)) list;   (* grid containers' tracks as getComputedStyle resolves them *)
+  scrollers : (int * scroller) list;  (* the scroll containers (overflow auto, scroll), by element *)
 }
+
+(* a scroll container (CSS Overflow 3): its element, its padding box (page
+   coordinates, as laid out, not scrolled), its scrollable overflow's
+   size (scrollWidth, scrollHeight), the axes it scrolls on, and the
+   offsets it was laid out at *)
+and scroller = { snode : Dom.node; spx : int; spy : int; spw : int; sph : int; sext_w : int; sext_h : int;
+                 sxs : bool; sys : bool; sleft : int; stop : int }
 
 (* a float's margin box, in page coordinates *)
 type flt = { left : bool; fx : int; fy : int; fw : int; fh : int }
@@ -117,6 +125,7 @@ type recorded = {
   r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
   r_items : item array; r_links : link array; r_hits : hit array; r_frags : hit array;
   r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
+  r_scrollers : (int * scroller) list;
   r_result : result;
 }
 
@@ -132,6 +141,8 @@ type out = {
   mutable dry : int;                                  (* > 0: measuring, nothing emitted *)
   mutable clip : (int * int * int * int) option;      (* x0, y0, x1, y1 *)
   mutable op : int;                                   (* the opacity what is emitted now is painted with, 0-255 *)
+  scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
+  mutable scrollers_ : (int * scroller) list;
   measures : (int * int, int * int) Hashtbl.t;         (* element, width -> border box w, h *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
   mutable abs : pending list ref list;                (* per containing block, innermost first *)
@@ -180,42 +191,51 @@ let with_op o it =
     | Bg b -> Bg { b with op = b.op * o.op / 255 }
     | Gradient g -> Gradient { g with op = g.op * o.op / 255 }
     | Control _ | Frame _ -> it
-let set_slot o i it = Dynarray.set o.items_ i (with_op o it)
 
-let emit o it =
-  let it = with_op o it in
-  if o.dry = 0 then
+(* an item within the clip (overflow's): cut to it, or None outside *)
+let clipped o it =
     match o.clip with
-    | None -> Dynarray.add_last o.items_ it
+    | None -> Some it
     | Some (x0, y0, x1, y1) ->
       (match it with
        | Fill f ->
          let x = max f.x x0 and y = max f.y y0 and x2 = min (f.x + f.w) x1 and y2 = min (f.y + f.h) y1 in
-         if x2 > x && y2 > y then Dynarray.add_last o.items_ (Fill { f with x; y; w = x2 - x; h = y2 - y })
+         if x2 > x && y2 > y then Some (Fill { f with x; y; w = x2 - x; h = y2 - y }) else None
        | Image i ->
          if i.x < x1 && i.x + i.w > x0 && i.y < y1 && i.y + i.h > y0 then
-           Dynarray.add_last o.items_ (Image { i with clip = Some (x0, y0, x1, y1) })
+           Some (Image { i with clip = Some (x0, y0, x1, y1) }) else None
        | Bg b ->
          if b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0 then
-           Dynarray.add_last o.items_ (Bg { b with clip = Some (x0, y0, x1, y1) })
+           Some (Bg { b with clip = Some (x0, y0, x1, y1) }) else None
        | Control c ->
-         if c.x < x1 && c.x + c.w > x0 && c.y < y1 && c.y + c.h > y0 then Dynarray.add_last o.items_ it
+         if c.x < x1 && c.x + c.w > x0 && c.y < y1 && c.y + c.h > y0 then Some it else None
        | Frame f ->
          if f.x < x1 && f.x + f.w > x0 && f.y < y1 && f.y + f.h > y0 then
            let clip = match f.clip with
              | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
              | None -> (x0, y0, x1, y1) in
-           Dynarray.add_last o.items_ (Frame { f with clip = Some clip })
+           Some (Frame { f with clip = Some clip }) else None
        | Gradient gr ->
          if gr.x < x1 && gr.x + gr.w > x0 && gr.y < y1 && gr.y + gr.h > y0 then
            let clip = match gr.clip with
              | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
              | None -> (x0, y0, x1, y1) in
-           Dynarray.add_last o.items_ (Gradient { gr with clip = Some clip })
+           Some (Gradient { gr with clip = Some clip }) else None
        | Text t ->
          let w = Fonts.width t.font t.s in
-         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then
-           Dynarray.add_last o.items_ it)
+         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None)
+
+let emit o it =
+  let it = with_op o it in
+  if o.dry = 0 then Option.iter (Dynarray.add_last o.items_) (clipped o it)
+
+(* (a slot kept for a box's background, set once its height is known: cut
+   by the clip as emitted items are) *)
+let set_slot o i it =
+  Dynarray.set o.items_ i (match clipped o (with_op o it) with
+      | Some it -> it
+      | None -> Fill { x = 0; y = 0; w = 0; h = 0; color = 0 })
+
 
 let add_link o l =
   if o.dry = 0 then
@@ -226,9 +246,9 @@ let add_link o l =
 let add_anchor o id y = if o.dry = 0 then o.anchors_ <- (id, y) :: o.anchors_
 
 (* what was emitted since a mark, moved by (dx, dy) *)
-type mark = { mi : int; ml : int; ma : int; mh : int; mf : int }
+type mark = { mi : int; ml : int; ma : int; mh : int; mf : int; ms : int }
 let mark o = { mi = Dynarray.length o.items_; ml = Dynarray.length o.links_; ma = List.length o.anchors_;
-               mh = Dynarray.length o.hits_; mf = Dynarray.length o.frags_ }
+               mh = Dynarray.length o.hits_; mf = Dynarray.length o.frags_; ms = List.length o.scrollers_ }
 
 let translate o m dx dy =
   if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
@@ -259,7 +279,10 @@ let translate o m dx dy =
       Dynarray.set o.links_ i { l with lx = l.lx + dx; ly = l.ly + dy }
     done;
     let added = List.length o.anchors_ - m.ma in
-    o.anchors_ <- List.mapi (fun i (id, y) -> if i < added then (id, y + dy) else (id, y)) o.anchors_
+    o.anchors_ <- List.mapi (fun i (id, y) -> if i < added then (id, y + dy) else (id, y)) o.anchors_;
+    let added = List.length o.scrollers_ - m.ms in
+    o.scrollers_ <- List.mapi (fun i (id, (sc : scroller)) ->
+        if i < added then (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy }) else (id, sc)) o.scrollers_
   end
 
 (* ---- floats ---- *)
@@ -787,6 +810,13 @@ let hframe (st : Style.t) ~cw ~margins =
   (if margins then px st.margin.(3) ~of_:cw + px st.margin.(1) ~of_:cw else 0)
   + int_of_float (border st 1 +. border st 3) + px st.padding.(1) ~of_:cw + px st.padding.(3) ~of_:cw
 
+(* a border box's width within min-width and max-width (CSS 2.1 10.4; min
+   wins) *)
+let clamp_width (st : Style.t) ~cw bw =
+  let to_border l = let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
+  let bw = match st.max_width with Auto -> bw | l -> min bw (to_border l) in
+  match st.min_width with Auto -> bw | l -> max bw (to_border l)
+
 
 
 let establishes_bfc (st : Style.t) =
@@ -1019,6 +1049,10 @@ and intrinsic o (n : Dom.node) (st : Style.t) =
     let r = match st.max_width with
       | Len (p, 0.) -> let m = int_of_float p + (if st.border_box then 0 else frame) in (min (fst r) m, min (snd r) m)
       | _ -> r in
+    (* (min-width a length: wins over max-width, CSS 2.1 10.4) *)
+    let r = match st.min_width with
+      | Len (p, 0.) when p > 0. -> let m = int_of_float p + (if st.border_box then 0 else frame) in (max (fst r) m, max (snd r) m)
+      | _ -> r in
     Hashtbl.replace o.intrinsics n.id r;
     r
 
@@ -1035,6 +1069,7 @@ and resolve_atom o a ~cw =
     let bw = match st.width with
       | Auto -> shrink_to_fit o node st ~avail:(max 0 (cw - ml - mr))
       | l -> let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
+    let bw = clamp_width st ~cw bw in
     let _, bh = measure_forced o node st ~bw in
     { a with kind = Ibox { node; bw; bh; ml; mr } }
   | _ -> a
@@ -1066,6 +1101,7 @@ and layout_abs o (cbx, cby, cbw, cbh) (p : pending) ~depth =
     | Auto, Some l, Some r -> max 0 (cbw - l - r - ml - mr)
     | Auto, _, _ -> shrink_to_fit o p.pn st ~avail:(max 0 (cbw - ml - mr))
     | w, _, _ -> let v = px w ~of_:cbw in if st.border_box then v else v + hframe st ~cw:cbw ~margins:false in
+  let bw = clamp_width st ~cw:cbw bw in
   let mb = px st.margin.(2) ~of_:cbw in
   (* the height (CSS Position §4): a length or a percentage of the
      containing block's, or stretched between top and bottom, or the
@@ -1150,7 +1186,8 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
       { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_legacy = legacy;
         r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
-        r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_result = res } in
+        r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
+        r_result = res } in
   match found with
   | Some r ->
     incr stats_replayed;
@@ -1161,6 +1198,7 @@ and block o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : St
     o.anchors_ <- r.r_anchors @ o.anchors_;
     o.unsized_ <- r.r_unsized @ o.unsized_;
     o.grids_ <- r.r_grids @ o.grids_;
+    o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     record r.r_result;
     r.r_result
@@ -1259,17 +1297,28 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | None, Len (hp, 0.) ->
       let h = int_of_float hp in Some (if st.border_box then max 0 (h - b 0 - b 2 - p 0 - p 2) else h)
     | _ -> None in
-  (* overflow: hidden: what is drawn outside the padding box is cut *)
+  (* overflow: hidden, auto, scroll: what is drawn outside the padding box
+     is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
+  let scroller = (st.scroll_x || st.scroll_y) && repl = None in
+  (* a scroll container's content: laid out moved by its offsets *)
+  let sleft, stop = if scroller then o.scroll_of n.id else (0, 0) in
+  let sleft = if st.scroll_x then sleft else 0 and stop = if st.scroll_y then stop else 0 in
   if st.overflow_clip && o.dry = 0 then begin
     let x0 = bx + b 3 and x1 = bx + bw - b 1 in
-    let y0, y1 = match definite_h with
-      | Some h -> (y + b 0, y + b 0 + p 0 + valign + h + p 2)
-      | None -> (min_int / 2, max_int / 2) in
+    let y0, y1 = match definite_h, st.max_height with
+      | Some h, _ -> (y + b 0, y + b 0 + p 0 + valign + h + p 2)
+      | None, Len (hp, 0.) ->
+        let mh = int_of_float hp - (if st.border_box then b 0 + b 2 + p 0 + p 2 else 0) in
+        (y + b 0, y + b 0 + p 0 + valign + max 0 mh + p 2)
+      | None, _ -> (min_int / 2, max_int / 2) in
     o.clip <- Some (match saved_clip with
         | Some (a, bb, c, d) -> (max a x0, max bb y0, min c x1, min d y1)
         | None -> (x0, y0, x1, y1))
   end;
+  let own_clip = o.clip in
+  let hits_before = Dynarray.length o.hits_ and frags_before = Dynarray.length o.frags_ in
+  let cx = cx - sleft and cy = cy - stop in
   let collapse_top = not own_bfc && b 0 = 0 && p 0 = 0 && valign = 0 && force_h = None in
   let collapse_bottom = not own_bfc && b 2 = 0 && p 2 = 0 && definite_h = None in
   let content_h, esc_top, esc_bottom =
@@ -1285,6 +1334,9 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     if own_bfc then List.fold_left (fun h f -> max h (f.fy + f.fh - cy)) content_h bfc'.floats
     else content_h in
   let vframe = b 0 + b 2 + p 0 + p 2 in
+  let natural_h = content_h in
+  (* (back where the box's own content box is: drawn there) *)
+  let cx = cx + sleft and cy = cy + stop in
   let content_h = match definite_h with Some h -> h | None -> content_h in
   let content_h = max content_h (match st.min_height with
       | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
@@ -1292,6 +1344,25 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))
     | _ -> content_h in
   let h = vframe + valign + content_h in
+  (* a scroll container: its padding box, its scrollable overflow (its
+     descendants' boxes, as they would be unscrolled, and its padding) *)
+  (* (recorded once its positioned descendants are laid out too: the
+     in-flow content's end with the padding, its descendants' border boxes
+     as they are; CSS Overflow 3's scrollable overflow) *)
+  let record_scroller () =
+    if scroller && o.dry = 0 then begin
+      let px0 = bx + b 3 and py0 = y + b 0 in
+      let pw = max 0 (bw - b 1 - b 3) and ph = max 0 (h - b 0 - b 2) in
+      let right = ref (p 3 + content_w + p 1) and bottom = ref (p 0 + natural_h + p 2) in
+      let see (hb : hit) =
+        right := max !right (hb.hx + hb.hw + sleft - px0);
+        bottom := max !bottom (hb.hy + hb.hh + stop - py0) in
+      for i = hits_before to Dynarray.length o.hits_ - 1 do see (Dynarray.get o.hits_ i) done;
+      for i = frags_before to Dynarray.length o.frags_ - 1 do see (Dynarray.get o.frags_ i) done;
+      o.scrollers_ <- (n.id, { snode = n; spx = px0; spy = py0; spw = pw; sph = ph; sext_w = max pw !right;
+                              sext_h = max ph !bottom; sxs = st.scroll_x; sys = st.scroll_y; sleft; stop })
+                      :: o.scrollers_
+    end in
   (* what follows is the box's own (its children's are emitted): its opacity *)
   o.op <- op_of st;
   (match repl with
@@ -1365,10 +1436,16 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | None -> ()
   end;
   (* the absolutely positioned descendants, now that this box's size is known *)
+  (* (in a scroll container that is their containing block: moved by its
+     offsets, cut by its padding box, as its content) *)
   if is_cb then begin
     let pend = match o.abs with l :: rest -> o.abs <- rest; List.rev !l | [] -> [] in
-    List.iter (layout_abs o (bx + b 3, y + b 0, bw - b 3 - b 1, h - b 0 - b 2) ~depth:(depth + 1)) pend
+    let c0 = o.clip in
+    if st.overflow_clip then o.clip <- own_clip;
+    List.iter (layout_abs o (bx + b 3 - sleft, y + b 0 - stop, bw - b 3 - b 1, h - b 0 - b 2) ~depth:(depth + 1)) pend;
+    o.clip <- c0
   end;
+  record_scroller ();
   (* relative positioning: moved, without moving anything else *)
   if st.position = Relative then begin
     let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:cw) in
@@ -1455,7 +1532,7 @@ and place_one_float o ~bfc child cst ~x ~y ~cw ~depth =
   let bw = match cst.width with
     | Auto -> shrink_to_fit o child cst ~avail:(max 0 (cw - ml - mr))
     | l -> to_border l in
-  let bw = match cst.max_width with Auto -> bw | l -> min bw (to_border l) in
+  let bw = clamp_width cst ~cw bw in
   let _, bh = measure_forced o child cst ~bw in
   let ow = ml + bw + mr and oh = mt + bh + mb in
   let y = if cst.clear <> "none" then clear_y bfc cst.clear y else y in
@@ -2835,7 +2912,7 @@ let dump p =
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
 
-let rec layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles : Style.styles) (doc : Dom.node) =
+let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
   (* (ARIADNE_LAYOUT_CHECK: the pictures' sizes as this layout saw them,
      for the whole one it is compared with: one arriving between the two
      is no difference) *)
@@ -2853,7 +2930,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles :
             anchors_ = []; styles;
             vw = width; vh = height; dry = 0; clip = None; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0);
-            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256) } in
+            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [] } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with
@@ -2883,13 +2960,13 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ~width ~height (styles :
       | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ -> m) total o.items_ in
   let page = { items = Dynarray.to_array o.items_; links = Dynarray.to_array o.links_; height = max total bottom; background; canvas;
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = Dynarray.to_array o.hits_;
-    frags = Dynarray.to_array o.frags_ } in
+    frags = Dynarray.to_array o.frags_; scrollers = o.scrollers_ } in
   (match cache with
    | Some c ->
      c.c_boxes <- o.recorded_;
      (* ARIADNE_LAYOUT_CHECK: the same page laid out whole, compared *)
      if checking && c.c_dirty <> None then begin
-       let whole = layout ~image ~width ~height styles doc in
+       let whole = layout ~image ~scroll_of ~width ~height styles doc in
        let a = dump page and b = dump whole in
        if a <> b then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
      end

@@ -93,6 +93,8 @@ type t = {
   mutable inset : length array;       (* top right bottom left; Auto when not given *)
   mutable overflow_clip : bool;       (* hidden or clip: the content is clipped *)
   mutable overflow_bfc : bool;        (* anything but visible: a new formatting context *)
+  mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
+  mutable scroll_y : bool;            (* ... down *)
   mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
   mutable vertical_align : string;
   (* flexbox *)
@@ -157,7 +159,7 @@ let initial () = {
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true;
   list_style = "disc"; custom = [];
-  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false;
+  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
   clipped = false; vertical_align = "baseline";
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
@@ -981,10 +983,19 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | Some ls when Array.for_all Option.is_some ls -> s.inset <- Array.map Option.get ls
      | _ -> ())
   | "overflow" | "overflow-x" | "overflow-y" ->
+    (* (CSS Overflow 3: hidden and clip clip; auto and scroll clip and
+       scroll, a scroll container; overflow's two values: x, then y) *)
     let ids = idents v in
-    let any k = List.exists (fun i -> List.mem i k) ids in
-    if any [ "hidden"; "clip" ] then (s.overflow_clip <- true; s.overflow_bfc <- true)
-    else if any [ "auto"; "scroll"; "overlay" ] then s.overflow_bfc <- true
+    let scrolls i = List.mem i [ "auto"; "scroll"; "overlay" ] and clips i = List.mem i [ "hidden"; "clip" ] in
+    let xv, yv = match name, ids with
+      | "overflow", [ a ] -> (Some a, Some a)
+      | "overflow", [ a; b ] -> (Some a, Some b)
+      | "overflow-x", [ a ] -> (Some a, None)
+      | "overflow-y", [ a ] -> (None, Some a)
+      | _ -> (None, None) in
+    Option.iter (fun a -> s.scroll_x <- scrolls a) xv;
+    Option.iter (fun a -> s.scroll_y <- scrolls a) yv;
+    if List.exists (fun i -> clips i || scrolls i) ids then (s.overflow_clip <- true; s.overflow_bfc <- true)
     else if ids = [ "visible" ] && name = "overflow" then (s.overflow_clip <- false; s.overflow_bfc <- false)
   | "clip" ->
     (match v with
@@ -1875,7 +1886,8 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "vertical-align" -> s.vertical_align <- src.vertical_align
         | "float" -> s.float_ <- src.float_
         | "opacity" -> s.own_opacity <- src.own_opacity
-        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc
+        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
+          s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y
         | _ -> () in
       List.iter (fun d ->
           if d.name = "font-size" || d.name = "font" then

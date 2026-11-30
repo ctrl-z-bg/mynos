@@ -341,6 +341,31 @@ let source = {js|
   const elementsOf = r => list(r, HTMLCollection);
   const liveList = (kind, f) => collection(kind, () => nodesOf(f()), true);
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
+  // a scroll container's offsets set (null: kept); its scroll event, in a
+  // task, if they changed (CSSOM View)
+  function elementScroll(el, left, top) {
+    const i = D("scrollInfo", el.__h);
+    if (!i.length) return;
+    const l0 = Number(i[0]), t0 = Number(i[1]);
+    const l = left === null || Number.isNaN(left) ? l0 : Math.round(left), t = top === null || Number.isNaN(top) ? t0 : Math.round(top);
+    D("setScroll", el.__h, String(l), String(t));
+    const j = D("scrollInfo", el.__h);
+    if (j.length && (Number(j[0]) !== l0 || Number(j[1]) !== t0))
+      g.setTimeout(() => el.dispatchEvent(new Event("scroll")), 0);
+  }
+  // the user scrolled one (Ariadne): its scroll event
+  g.__elementScrolled = function (h, type, name) { wrap(h, type, name).dispatchEvent(new Event("scroll")); };
+  // the offsets ([axis] 0: left, 1: top) of the scroll containers from an
+  // element's parent up to [upto] (the root's not counted)
+  function scrolledBetween(el, upto, axis) {
+    let sum = 0;
+    for (let a = el.parentElement; a && a !== g.document.body && a !== g.document.documentElement; a = a.parentElement) {
+      const i = D("scrollInfo", a.__h);
+      if (i.length) sum += Number(i[axis]);
+      if (a === upto) break;
+    }
+    return sum;
+  }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
   // the scroll and the window's size (no layout); the page's height only
   // when asked (it needs one)
@@ -1454,19 +1479,23 @@ let source = {js|
     get offsetHeight() { const b = boxOf(this); return b ? b[3] : 0; }
     // (CSSOM View: relative to the offsetParent's padding edge; to the
     // initial containing block's origin when it is null or the body)
+    // (as laid out, not as scrolled: the scroll containers' offsets from
+    // its parent up to its offsetParent added back)
     get offsetLeft() {
       const b = boxOf(this); if (!b) return 0;
       const p = this.offsetParent;
-      if (!p || p === g.document.body) return b[0];
+      const x = b[0] + scrolledBetween(this, p, 0);
+      if (!p || p === g.document.body) return x;
       const pb = boxOf(p);
-      return b[0] - (pb ? pb[0] + pb[7] : 0);
+      return x - (pb ? pb[0] + pb[7] : 0);
     }
     get offsetTop() {
       const b = boxOf(this); if (!b) return 0;
       const p = this.offsetParent;
-      if (!p || p === g.document.body) return b[1];
+      const y = b[1] + scrolledBetween(this, p, 1);
+      if (!p || p === g.document.body) return y;
       const pb = boxOf(p);
-      return b[1] - (pb ? pb[1] + pb[4] : 0);
+      return y - (pb ? pb[1] + pb[4] : 0);
     }
     get clientWidth() {
       if (this === g.document.documentElement) return view().w;
@@ -1479,11 +1508,32 @@ let source = {js|
     get clientTop() { const b = boxOf(this); return b ? b[4] : 0; }
     get clientLeft() { const b = boxOf(this); return b ? b[7] : 0; }
     // elements do not scroll in Ariadne: only the page
-    get scrollWidth() { return this === g.document.documentElement ? view().w : this.clientWidth; }
-    get scrollHeight() { return this === g.document.documentElement ? view().ph : this.clientHeight; }
-    get scrollTop() { return this === g.document.documentElement || this === g.document.body ? view().sy : 0; }
-    set scrollTop(v) { if (this === g.document.documentElement || this === g.document.body) g.scrollTo(0, v); }
-    get scrollLeft() { return 0; } set scrollLeft(v) {}
+    // a scroll container's (overflow auto, scroll: CSSOM View, Ariadne's
+    // offsets and scrollable overflow); the root's: the viewport's
+    get scrollWidth() {
+      if (this === g.document.documentElement) return view().w;
+      const i = D("scrollInfo", this.__h); return i.length ? Number(i[2]) : this.clientWidth;
+    }
+    get scrollHeight() {
+      if (this === g.document.documentElement) return view().ph;
+      const i = D("scrollInfo", this.__h); return i.length ? Number(i[3]) : this.clientHeight;
+    }
+    get scrollTop() {
+      if (this === g.document.documentElement || this === g.document.body) return view().sy;
+      const i = D("scrollInfo", this.__h); return i.length ? Number(i[1]) : 0;
+    }
+    set scrollTop(v) {
+      if (this === g.document.documentElement || this === g.document.body) { g.scrollTo(view().sx, v); return; }
+      elementScroll(this, null, +v);
+    }
+    get scrollLeft() {
+      if (this === g.document.documentElement || this === g.document.body) return view().sx;
+      const i = D("scrollInfo", this.__h); return i.length ? Number(i[0]) : 0;
+    }
+    set scrollLeft(v) {
+      if (this === g.document.documentElement || this === g.document.body) { g.scrollTo(v, view().sy); return; }
+      elementScroll(this, +v, null);
+    }
     // CSSOM View's scrollIntoView (the viewport): true or block "start", false
     // or "end", "center", "nearest" (only what it takes to show it)
     scrollIntoView(arg) {
@@ -5574,9 +5624,18 @@ let source = {js|
   });
   // Element's other members
   Object.assign(Element.prototype, {
-    scroll(x, y) { if (this === g.document.documentElement || this === g.document.body) g.scrollTo(x, y); },
+    // (x, y), or { left, top }: the viewport's for the root, else the element's
+    scroll(x, y) {
+      const o = x !== null && typeof x === "object" ? x : { left: x, top: y };
+      if (this === g.document.documentElement || this === g.document.body) { g.scrollTo(o); return; }
+      elementScroll(this, o.left === undefined ? null : +o.left, o.top === undefined ? null : +o.top);
+    },
     scrollTo(x, y) { this.scroll(x, y); },
-    scrollBy(x, y) { if (this === g.document.documentElement || this === g.document.body) g.scrollBy(x, y); },
+    scrollBy(x, y) {
+      const o = x !== null && typeof x === "object" ? x : { left: x, top: y };
+      if (this === g.document.documentElement || this === g.document.body) { g.scrollBy(o); return; }
+      elementScroll(this, this.scrollLeft + (+o.left || 0), this.scrollTop + (+o.top || 0));
+    },
     checkVisibility() { return !!boxOf(this) && g.getComputedStyle(this).visibility !== "hidden"; },
     webkitMatchesSelector(s) { return this.matches(s); },
     getAnimations() { return []; },
@@ -7291,7 +7350,8 @@ let source = {js|
   g.alert = m => console.log("alert: " + m);
   g.confirm = () => false; g.prompt = () => null;
   g.scrollTo = g.scroll = function (x, y) {
-    if (typeof x === "object" && x) { y = x.top; x = x.left; }
+    // (options: what is not given stays)
+    if (typeof x === "object" && x) { const v = view(); y = x.top === undefined ? v.sy : x.top; x = x.left === undefined ? v.sx : x.left; }
     D("scrollTo", String(Math.round(+x || 0)), String(Math.round(+y || 0)));
   };
   g.scrollBy = function (dx, dy) {

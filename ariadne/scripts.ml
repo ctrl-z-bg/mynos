@@ -364,6 +364,40 @@ let geometry_of s : Dom_api.geometry =
      the page's height, which needs one, apart (scrollHeight) *)
   let viewport () = let sx, sy = s.scroll and w, h = s.view in (sx, sy, w, h) in
   let page_height () = let page, _, _ = laid_out s in page.height in
+  (* a scroll container's; another block box's, its scrolling area (its
+     padding box with its descendants' boxes: CSSOM View's scrollWidth and
+     scrollHeight of a box that does not scroll), its offsets 0; [] for an
+     inline box or none *)
+  let scroll_info (n : Dom.node) =
+    let page, idx, styles = laid_out s in
+    match List.assoc_opt n.id page.Layout.scrollers with
+    | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
+    | None ->
+      match Hashtbl.find_opt idx.Layout.blocks n.id, Style.get styles n with
+      | Some r, Some st ->
+        let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+        let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
+        let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
+        let right = ref pw and bottom = ref ph in
+        let pad i = Layout.px st.padding.(i) ~of_:pw in
+        Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
+            if x != n then
+              (match Layout.element_box idx x with
+               | Some b ->
+                 right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
+                 (* (an in-flow child: the end padding after it, its
+                    negative margins counted, not its positive ones: those
+                    may collapse through) *)
+                 (match x.parent, Style.get styles x with
+                  | Some p, Some cs when p == n && (cs.position = Static || cs.position = Relative) ->
+                    let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
+                    right := max !right (b.rx + b.rw + m 1 + pad 1 - px0);
+                    bottom := max !bottom (b.ry + b.rh + m 2 + pad 2 - py0)
+                  | _ -> ())
+               | None -> ());
+            true);
+        [ 0; 0; !right; !bottom; pw; ph ]
+      | _ -> [] in
   let offset_parent (n : Dom.node) =
     let styles = styled_now s in
     match Style.get styles n with
@@ -412,7 +446,11 @@ let geometry_of s : Dom_api.geometry =
       | "font-family" -> st.font_family
       | "float" -> st.float_
       | "clear" -> st.clear
-      | "overflow" -> if st.overflow_clip then "hidden" else "visible"
+      | "overflow" | "overflow-x" | "overflow-y" ->
+        let one sc = if sc then "auto" else if st.overflow_clip then "hidden" else "visible" in
+        (match prop with
+         | "overflow-x" -> one st.scroll_x | "overflow-y" -> one st.scroll_y
+         | _ -> let x = one st.scroll_x and y = one st.scroll_y in if x = y then x else x ^ " " ^ y)
       | "box-sizing" -> if st.border_box then "border-box" else "content-box"
       | "width" | "height" ->
         (match box n with
@@ -475,7 +513,7 @@ let geometry_of s : Dom_api.geometry =
     Layout.element_at () page ~x:(x + sx) ~y:(y + sy) in
   (* a media query as the viewport is: the cascade's own test *)
   let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
-  { box; viewport; page_height; offset_parent; computed; scroll_to; element_at; media }
+  { box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; media }
 
 (* localStorage (the HTML Standard's): an origin's, every page of it sees
    it while Ariadne runs; keys in the order they were set *)
@@ -555,6 +593,12 @@ let refresh_pending s =
   | _ -> ()
 
 (* the page laid out anew: its intersection observers look again *)
+(* the user scrolled a scroll container: its scroll event *)
+let element_scrolled s (n : Dom.node) =
+  ignore (eval s ~name:"scroll" (Printf.sprintf "__elementScrolled(%S, %S, %S)" (Dom_api.handle s.dom n)
+                                   (Dom_api.type_tag n) (Dom_api.node_name n)));
+  refresh_pending s
+
 let relaid s =
   ignore (eval s ~name:"relaid" "__relaid()");
   refresh_pending s
@@ -847,6 +891,7 @@ and end_worker s id =
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
+    ?(scroll_of = fun _ -> (0, 0))
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
   let trace fmt = Printf.ksprintf log fmt in
@@ -890,7 +935,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
          window gives it its own when the page is shown *)
       let layout () =
         let styles = Style.compute ~width ~height (sheets ()) doc in
-        (Layout.layout ~width ~height styles doc, styles) in
+        (Layout.layout ~scroll_of ~width ~height styles doc, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in

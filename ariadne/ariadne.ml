@@ -70,7 +70,10 @@ type loaded = {
   lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
   mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
   mutable load_waits : string;
-  mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
+  mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
+  el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
+  scrolled : (int, unit) Hashtbl.t;               (* ... changed since the last layout *)
+  mutable scroll_gen : int;                       (* one more at each change of them *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
   links : (int, link_req) Hashtbl.t;              (* its sheet links', by element (the window's thread) *)
   mutable links_version : int;
   reported : (string, unit) Hashtbl.t;            (* resources its scripts have a timing entry of (css's) *)
@@ -236,6 +239,7 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 (* an img's state for the page's scripts (image_state, below) *)
 let image_state_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [ "1"; "0"; "0" ])
+let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 
 (* the preload scanner (as browsers' speculative parsers): a document's
@@ -334,7 +338,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -362,6 +366,9 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
   let on_session ss =
     l.js <- Some ss;
     ss.Scripts.dom.image_state <- image_state_ref.contents l;
+    ss.Scripts.dom.set_scroll <- set_scroll_ref.contents l;
+    (* (its own layout, while loading, made again when an element scrolled) *)
+    ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
     ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
     ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
     ss.Scripts.dom.sheet_text <- (fun n ->
@@ -376,7 +383,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?(progress = Loader.new_pr
       t_parsed := now ();
       around (fun () -> l.laid <- None; l.styled <- None; l.title <- title_of ())
     end in
-  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
+  let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
+  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -527,7 +535,13 @@ let rec layout_at l ~width ~height =
     (* the styles kept (pictures' sizes arrived, say): nothing the scripts
        changed (the cache looks at the pictures itself) *)
     if not !restyled && !changed = None then changed := Some (Hashtbl.create 1);
-    let p = Layout.layout ~cache:l.lcache ?changed:!changed ~image:(pic_size l) ~width ~height styles l.doc in
+    (* scroll containers scrolled: changed, for the kept measures and boxes *)
+    (match !changed with
+     | Some c -> Hashtbl.iter (fun id () -> Hashtbl.replace c id ()) l.scrolled
+     | None -> ());
+    Hashtbl.reset l.scrolled;
+    let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
+    let p = Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc in
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed in
     Layout.stats_replayed := 0;
@@ -1167,7 +1181,7 @@ let attach l ~width ~height =
          restyle_at l ~width:(width ()) ~height:(height ()));
      (* the pictures arrived since (fonts: refresh): a script's layout is
         made again with them (its window's waits up to a second) *)
-     s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized));
+     s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized) + 1_000_000 * l.scroll_gen);
      s.layout <- (fun () ->
          if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
          if Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized then l.laid <- None;
@@ -1179,6 +1193,31 @@ let attach l ~width ~height =
    | None -> ())
 
 let () = image_state_ref := image_state
+
+(* a scroll container's offsets set (a script's, the wheel's): clamped to
+   its scrollable overflow as last laid out; a new layout then (true: they
+   changed) *)
+let set_scroll l (n : Dom.node) x y =
+  (* (the window's last layout; while loading, the scripts' own) *)
+  let page = match l.last, l.js with
+    | Some p, _ -> Some p
+    | None, Some s -> (try let p, _, _ = Scripts.laid_out s in Some p with _ -> None)
+    | None, None -> None in
+  match Option.bind page (fun p -> List.assoc_opt n.Dom.id p.Layout.scrollers) with
+  | None -> false
+  | Some sc ->
+    let x = if sc.sxs then max 0 (min x (sc.sext_w - sc.spw)) else 0
+    and y = if sc.sys then max 0 (min y (sc.sext_h - sc.sph)) else 0 in
+    let was = Option.value (Hashtbl.find_opt l.el_scroll n.id) ~default:(0, 0) in
+    if (x, y) = was then false
+    else begin
+      Hashtbl.replace l.el_scroll n.id (x, y);
+      Hashtbl.replace l.scrolled n.id ();
+      l.scroll_gen <- l.scroll_gen + 1;
+      l.laid <- None;
+      true
+    end
+let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
 
 (* the HTML Standard's iframes: each connected one loads once it is in the
    document (not when drawn); a frame's page, once loaded, runs (its
@@ -1321,6 +1360,7 @@ let full_mask w h =
    the window's thread, which the DOM service shares the runtime with,
    free for the scripts' calls) *)
 let page_painted : (Gfx.t * Obj.t list) option ref = ref None
+let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
@@ -1686,6 +1726,24 @@ let window first =
            let target = max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48)) in
            if target <> f.fscroll then (f.fscroll <- target; ui.Gui.wheel <- 0)
          | _ -> ());
+      (* the wheel over a scroll container (overflow auto, scroll): the
+         innermost that can move that way scrolls; else the page (chained) *)
+      (if ui.Gui.wheel <> 0 then
+         match st.shown.last with
+         | Some lp ->
+           let px = ui.Gui.mx - box_x and py = ui.Gui.my - box_y + !offset in
+           let d = ui.Gui.wheel * 48 in
+           let under = List.filter (fun (_, (sc : Layout.scroller)) ->
+               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) lp.Layout.scrollers in
+           (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
+            | (_, sc) :: _ ->
+              if set_scroll st.shown sc.snode sc.sleft (sc.stop + d) then begin
+                ui.Gui.wheel <- 0;
+                Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
+              end
+            | [] -> ())
+         | None -> ());
       let top_ref = ref box_y in
       let t_paint = now () and drawn = ref 0 in
       (* a page's items, its origin on the screen at (ox, oy), drawn where
@@ -1873,6 +1931,7 @@ let window first =
                 | _ -> ())
            | None -> ())
         | _ -> () in
+      let to_keep = ref None in
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           offset := box_y - top;
@@ -1884,10 +1943,10 @@ let window first =
               :: Obj.repr (match c with Some c -> version c | None -> -1) :: acc) l.frames [] in
           let key = Obj.repr page :: Obj.repr top :: Obj.repr box_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
-                    :: Obj.repr (version l) :: frames in
+                    :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)
-          let keepable = st.focus = None && not (locked && Hashtbl.length l.frames > 0) in
+          let keepable = st.focus = None && st.popup = None && not (locked && Hashtbl.length l.frames > 0) && not no_paint_cache in
           (match !page_painted with
            | Some (buf, k) when keepable && same_key k key ->
              incr frames_kept;
@@ -1896,11 +1955,9 @@ let window first =
              incr frames_painted;
              frames_drawn := [];
              paint_items l page ~ox:box_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
-             let buf = match !page_painted with
-               | Some (b, _) when b.Gfx.width = box_w && b.Gfx.height = box_h -> b
-               | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
-             Gfx.blit g box_x box_y buf 0 0 box_w box_h;
-             page_painted := Some (buf, key));
+             (* kept once Gui.scroll has returned: its clip (the window's
+                coordinates) would cut the copy (the buffer's) *)
+             to_keep := Some key);
           (* a select's options, over the page *)
           (match st.popup with
            | Some (sel, px, py, pw, font) ->
@@ -1920,6 +1977,14 @@ let window first =
                opts
            | None -> ());
           page.height);
+      (match !to_keep with
+       | Some key ->
+         let buf = match !page_painted with
+           | Some (b, _) when b.Gfx.width = box_w && b.Gfx.height = box_h -> b
+           | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
+         Gfx.blit g box_x box_y buf 0 0 box_w box_h;
+         page_painted := Some (buf, key)
+       | None -> ());
       (* a link under the pointer: shown below; a click follows it *)
       let link_at mx my =
         if my < box_y || my >= box_y + box_h then None
