@@ -82,6 +82,13 @@ let source = {js|
       if (typeof c[name] !== "function")
         Object.defineProperty(c, name, { value: f, writable: true, enumerable: true, configurable: true });
     };
+    // an Error among error's and warn's arguments: its stack too, as
+    // browsers' consoles show it
+    const withStack = a => a.map(x => x instanceof Error && typeof x.stack === "string" ? String(x) + "\n" + x.stack : x);
+    try {
+      Object.defineProperty(c, "error", { value: (...a) => error.apply(c, withStack(a)), writable: true, enumerable: true, configurable: true });
+      Object.defineProperty(c, "warn", { value: (...a) => warn.apply(c, withStack(a)), writable: true, enumerable: true, configurable: true });
+    } catch (e) {}
     def("debug", (...a) => log.apply(c, a));
     def("info", (...a) => log.apply(c, a));
     def("dir", (x) => log.call(c, x));
@@ -874,7 +881,15 @@ let source = {js|
   const eventFamily = { UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent,
     HashChangeEvent, PopStateEvent, PageTransitionEvent, SubmitEvent, FormDataEvent, ProgressEvent, ErrorEvent, StorageEvent,
     ToggleEvent, MediaQueryListEvent, TransitionEvent, AnimationEvent, BeforeUnloadEvent, DragEvent, ClipboardEvent, CloseEvent };
-  class CustomEvent extends Event { constructor(type, init) { super(type, init); this.detail = init ? init.detail : null; } }
+  class CustomEvent extends Event {
+    constructor(type, init) { super(type, init); this.detail = init ? init.detail : null; }
+    // (the DOM Standard's legacy initializer: createEvent("CustomEvent")'s)
+    initCustomEvent(type, bubbles, cancelable, detail) {
+      if (this.__dispatching) return;
+      this.initEvent(type, bubbles, cancelable);
+      this.detail = detail === undefined ? null : detail;
+    }
+  }
   slotted(CustomEvent, ["detail"]);
   class MessageEvent extends Event {
     constructor(type, init) {
@@ -7410,9 +7425,13 @@ let source = {js|
     for (const n of namedNow) if (!names.has(n)) { delete windowProps[n]; namedNow.delete(n); }
     for (const n of names) {
       if (namedNow.has(n) || Object.prototype.hasOwnProperty.call(g, n) || n in EventTarget.prototype) continue;
+      // (WebIDL: a named property behaves as a writable data property: an
+      // assignment makes the window's own, which shadows it)
       Object.defineProperty(windowProps, n, { configurable: true, enumerable: false, get() {
         const r = nodesOf(D("namedGet", g.document.__h, n));
         return r.length === 0 ? undefined : r.length === 1 ? r[0] : collection(HTMLCollection, () => r, false);
+      }, set(v) {
+        Object.defineProperty(this === windowProps ? g : this, n, { value: v, writable: true, enumerable: true, configurable: true });
       } });
       namedNow.add(n);
     }

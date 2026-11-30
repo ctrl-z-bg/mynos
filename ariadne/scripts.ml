@@ -554,7 +554,51 @@ let storage_for origin args =
       | [ "keys" ] -> !order
       | _ -> failwith "storage: its arguments")
 
+(* (ARIADNE_DEBUG) the scripts' sources by name, for the code where an
+   error was: the first frame of a stack whose source is known, its line
+   and column, the text around it *)
+let debugging = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let sources : (string, string) Hashtbl.t = Hashtbl.create 64
+let near_error text =
+  (* each "URL:LINE:COL" in it: from a scheme (http, https) to the next
+     space or parenthesis, its last two colons the line and column *)
+  let n = String.length text in
+  let frame_at i =
+    let j = ref i in
+    while !j < n && text.[!j] <> ' ' && text.[!j] <> ')' && text.[!j] <> '\n' && text.[!j] <> '(' do incr j done;
+    let tok = String.sub text i (!j - i) in
+    match String.rindex_opt tok ':' with
+    | Some c2 when c2 > 0 ->
+      (match String.rindex_from_opt tok (c2 - 1) ':' with
+       | Some c1 ->
+         (match int_of_string_opt (String.sub tok (c1 + 1) (c2 - c1 - 1)),
+                int_of_string_opt (String.sub tok (c2 + 1) (String.length tok - c2 - 1)) with
+          | Some line, Some col -> Some (String.sub tok 0 c1, line, col, !j)
+          | _ -> None)
+       | None -> None)
+    | _ -> None in
+  let rec find i =
+    if i >= n - 4 then None
+    else if String.sub text i 4 = "http" then
+      match frame_at i with
+      | Some (url, line, col, next) ->
+        (match Mutex.protect lock (fun () -> Hashtbl.find_opt sources url) with
+         | Some code ->
+           (match List.nth_opt (String.split_on_char '\n' code) (line - 1) with
+            | Some l ->
+              let c = min (col - 1) (String.length l) in
+              let a = max 0 (c - 100) and b = min (String.length l) (c + 60) in
+              Some (Printf.sprintf "%s:%d:%d: ...%s<<HERE>>%s..." url line col (String.sub l a (c - a)) (String.sub l c (b - c)))
+            | None -> find next)
+         | None -> find next)
+      | None -> find (i + 1)
+    else find (i + 1) in
+  find 0
+
 let eval s ~name code =
+  if debugging && String.length code > 0 then Mutex.protect lock (fun () ->
+      if Hashtbl.length sources > 300 then Hashtbl.reset sources;
+      Hashtbl.replace sources name code);
   let t0 = Unix.gettimeofday () in
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
   match Js.eval ~name s.cx code with
@@ -577,6 +621,14 @@ let eval s ~name code =
         if i < 20 && l <> "" then
           s.log (Printf.sprintf "console (%s): %s" name (if String.length l > 1000 then String.sub l 0 1000 else l)))
       (String.split_on_char '\n' r.Js.console);
+    (* (an error's code, where its stack says it was) *)
+    if debugging then begin
+      let text = r.Js.console ^ (if r.ok then "" else "\n" ^ r.value) in
+      let contains sub = let m = String.length sub and n = String.length text in
+        let rec go i = i + m <= n && (String.sub text i m = sub || go (i + 1)) in go 0 in
+      if String.length text > 0 && (not r.ok || contains "rror") then
+        Option.iter (fun w -> s.log ("the code there: " ^ w)) (near_error text)
+    end;
     if not r.ok then begin
       Buffer.add_string s.out ("error: " ^ r.value ^ "\n");
       (* (its message and its stack's first frames: where it failed) *)
