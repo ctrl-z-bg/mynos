@@ -2853,3 +2853,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   1.2 with MyNOS's drivers and DOSBox 0.74-3 (ports/dosbox, built
   apart in the mynos-dosbox container), display/1's raw keys, consoled's
   scan codes.
+- **2026-11-30** — `ports/sdl`: SDL 1.2.15 with MyNOS's drivers, one
+  build per architecture (build/sdl-ARCH/inst, sdltest) for every port
+  (mynos-n34g.2); DOSBox builds on it (x86-64 and AArch64 checked);
+  ScummVM to follow on its branch.

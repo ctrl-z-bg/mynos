@@ -1553,3 +1553,24 @@ x86_64 and aarch64: `console-described` ok.
 
 **Lesson.** A protocol described twice (C service, OCaml module) is
 changed twice; the suite's `*-described` checks are there to say so.
+
+## 2026-11-30 — ports/sdl: one SDL for the ports
+
+**Why.** SDL 1.2 with MyNOS's drivers was DOSBox's (`ports/dosbox/sdl`,
+its patch, its build in DOSBox's inside.sh), and ScummVM built it again
+from DOSBox's files with a copy of that build (mynos-n34g.2).
+
+**Change.** `ports/sdl`: the two drivers, the patch that makes SDL know
+them, `build.sh ARCH` (SDL's tarball in build/sdl-src, its hash fixed)
+and `inside.sh` (in the mynos-dosbox container) make
+`build/sdl-ARCH/inst` (libSDL.a, its headers, an sdl-config) and
+`build/sdl-ARCH/stage/sdltest`, again only when a driver changed (a
+second build: 2 s). `ports/dosbox/build.sh` calls it first and builds
+DOSBox on that `inst`; a DOSBox tree configured on its old, own SDL is
+configured again. No i386 in either: the 4 MB.
+
+**Checked.** x86-64 and AArch64 built; DOSBox under QEMU (x86-64): its
+prompt, C:, `dir`.
+
+**Lesson.** The second user of a library is the moment to give it a
+place of its own; the third would have copied the copy.
