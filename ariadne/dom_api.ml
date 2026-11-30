@@ -45,6 +45,9 @@ type t = {
   mutable downloads_asked : (string * string * string option) list;   (* a script's hyperlink downloads: URL, name, a blob's bytes *)   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
   mutable changed : bool;                    (* the tree, an attribute or a text changed *)
   mutable image_state : Dom.node -> string list;
+  mutable image_pixels : Dom.node -> string list;
+  mutable decode_picture : string -> string list;      (* a picture's bytes decoded (createImageBitmap of a Blob): as image_pixels *)      (* an img's pixels for a canvas (the window's): width, height, RGBA bytes *)
+  canvases : (int, int * int * string * int) Hashtbl.t;   (* canvases' bitmaps as last drawn, by node id: width, height, BGRA, generation (canvas_lock) *)
   mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
   images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
@@ -80,7 +83,7 @@ type t = {
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -111,6 +114,55 @@ let node t s =
       | None -> failwith ("no node " ^ s)
 
 let fail fmt = Printf.ksprintf failwith fmt
+
+(* canvases' bitmaps (t.canvases), read by the window as it paints: one
+   lock for all, and one more generation at each bitmap drawn *)
+let canvas_lock = Mutex.create ()
+let canvas_gen = ref 0
+
+(* bytes as a reply's text: each a code point 0-255 (the prelude's
+   bytesOfWire) *)
+let wire_of_bytes s =
+  let b = Buffer.create (String.length s * 2) in
+  String.iter (fun c -> Encoding.add_utf8 b (Char.code c)) s;
+  Buffer.contents b
+
+(* a canvas's text (the HTML Standard's text preparation, its drawing):
+   the font its font attribute names, its run's advance, the font's
+   ascent and descent, and (with [mask]) the run's ink, as one mask: its
+   left and top from the start of the text on its baseline, its size,
+   its bytes (0: none, 255: full) *)
+let canvas_text t family weight italic size s mask =
+  let st = Style.initial () in
+  st.font_family <- family;
+  st.font_weight <- Option.value (int_of_string_opt weight) ~default:400;
+  st.italic <- italic = "1";
+  st.font_size <- Float.max 1. (Option.value (float_of_string_opt size) ~default:10.);
+  st.scope <- t.doc.Dom.id;
+  let f = Fonts.font_for st in
+  let _, w = Fonts.glyph_run f s in
+  let head = [ Printf.sprintf "%.3f" w; string_of_int f.size; string_of_int f.ascent; string_of_int f.descent ] in
+  if mask <> "1" then head
+  else
+    let gl = Fonts.glyphs f s in
+    match gl with
+    | [] -> head @ [ "0"; "0"; "0"; "0"; "" ]
+    | _ ->
+      let x0 = List.fold_left (fun a (x, _, _) -> min a x) max_int gl
+      and y0 = List.fold_left (fun a (_, y, _) -> min a y) max_int gl
+      and x1 = List.fold_left (fun a (x, _, (b : Ttf.bitmap)) -> max a (x + b.width)) min_int gl
+      and y1 = List.fold_left (fun a (_, y, (b : Ttf.bitmap)) -> max a (y + b.height)) min_int gl in
+      let mw = x1 - x0 and mh = y1 - y0 in
+      let ink = Bytes.make (mw * mh) '\000' in
+      List.iter (fun (x, y, (b : Ttf.bitmap)) ->
+          for j = 0 to b.height - 1 do
+            for i = 0 to b.width - 1 do
+              let v = 255 - Char.code b.grey.[j * b.width + i] in
+              let k = (y - y0 + j) * mw + (x - x0 + i) in
+              if v > Char.code (Bytes.get ink k) then Bytes.set ink k (Char.chr v)
+            done
+          done) gl;
+      head @ [ string_of_int x0; string_of_int y0; string_of_int mw; string_of_int mh; wire_of_bytes (Bytes.to_string ink) ]
 
 (* ---- serializing (innerHTML, outerHTML; the HTML Standard's 13.3) ---- *)
 
@@ -651,6 +703,32 @@ let call_ t op (args : string list) : string list =
     if (k = "src" || k = "srcset") && Dom.is_html e "img" then Hashtbl.replace t.images_watched e.id e;
     []
   | "imageState", [ n ] -> t.image_state (node t n)
+  | "imagePixels", [ n ] -> t.image_pixels (node t n)
+  | "decodePicture", [ data ] -> t.decode_picture (bytes_of data)
+  (* a CSS colour (a canvas's styles): red, green, blue, alpha (0-255) *)
+  | "cssColor", [ c ] ->
+    (match Style.color ~current:0 (Css.parse_values c) with
+     | Some v -> List.map string_of_int [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255; (v lsr 24) land 255 ]
+     | None -> [])
+  | "canvasText", [ family; weight; italic; size; s; mask ] -> canvas_text t family weight italic size s mask
+  (* a canvas's bitmap as its scripts drew it (RGBA, not premultiplied):
+     the window draws it (none: 0 by 0) *)
+  | "canvasPixels", [ n; w; h; data ] ->
+    let n = node t n and w = int_of_string w and h = int_of_string h in
+    let d = bytes_of data in
+    if w <= 0 || h <= 0 || String.length d <> w * h * 4 then
+      Mutex.protect canvas_lock (fun () -> Hashtbl.remove t.canvases n.id; incr canvas_gen)
+    else begin
+      let o = Bytes.create (w * h * 4) in
+      for i = 0 to w * h - 1 do
+        let k = 4 * i in
+        Bytes.unsafe_set o k d.[k + 2]; Bytes.unsafe_set o (k + 1) d.[k + 1];
+        Bytes.unsafe_set o (k + 2) d.[k]; Bytes.unsafe_set o (k + 3) d.[k + 3]
+      done;
+      Mutex.protect canvas_lock (fun () ->
+          incr canvas_gen; Hashtbl.replace t.canvases n.id (w, h, Bytes.unsafe_to_string o, !canvas_gen))
+    end;
+    []
   | "setAttrNS", [ n; ns; k; v ] -> Nodes.set_attribute_ns (node t n) (Some ns) k v; changed (); []
   | "removeAttr", [ n; k ] -> Nodes.remove_attribute (node t n) k; changed (); []
   | "removeAttrNS", [ n; ns; local ] -> Nodes.remove_attribute_ns (node t n) (Some ns) local; changed (); []

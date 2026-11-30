@@ -241,6 +241,8 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 (* an img's state for the page's scripts (image_state, below) *)
 let image_state_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [ "1"; "0"; "0" ])
+let image_pixels_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [])
+let decode_picture_ref : (string -> string list) ref = ref (fun _ -> [])
 let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 
@@ -372,6 +374,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let on_session ss =
     l.js <- Some ss;
     ss.Scripts.dom.image_state <- image_state_ref.contents l;
+    ss.Scripts.dom.image_pixels <- image_pixels_ref.contents l;
+    ss.Scripts.dom.decode_picture <- !decode_picture_ref;
     ss.Scripts.dom.set_scroll <- set_scroll_ref.contents l;
     (* (its own layout, while loading, made again when an element scrolled) *)
     ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
@@ -755,7 +759,41 @@ let pic_natural l src =
   r
 
 (* a picture's pixels at w x h: drawn now if there, asked for if not *)
+(* a canvas's bitmap (src "canvas:" and its node's id), as its scripts
+   last drew it, at the size it is shown (nearest pixels): kept, by node,
+   until it is drawn again *)
+let canvas_shown : (int, int * int * int * Gfx.image) Hashtbl.t = Hashtbl.create 4
+let canvas_image l id w h =
+  match l.js with
+  | None -> None
+  | Some s ->
+    match Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt s.Scripts.dom.canvases id) with
+    | None -> None
+    | Some (cw, ch, bgra, gen) ->
+      match Hashtbl.find_opt canvas_shown id with
+      | Some (g, sw, sh, img) when g = gen && sw = w && sh = h -> Some img
+      | _ ->
+        let img =
+          if cw = w && ch = h then { Gfx.image_width = w; image_height = h; bgra }
+          else begin
+            let o = Bytes.create (w * h * 4) in
+            for y = 0 to h - 1 do
+              let sy = min (ch - 1) (y * ch / h) in
+              for x = 0 to w - 1 do
+                let sx = min (cw - 1) (x * cw / w) in
+                Bytes.blit_string bgra (4 * (sy * cw + sx)) o (4 * (y * w + x)) 4
+              done
+            done;
+            { Gfx.image_width = w; image_height = h; bgra = Bytes.unsafe_to_string o }
+          end in
+        if Hashtbl.length canvas_shown > 64 then Hashtbl.reset canvas_shown;
+        Hashtbl.replace canvas_shown id (gen, w, h, img);
+        Some img
+
 let pic_image l src w h =
+  if String.starts_with ~prefix:"canvas:" src then
+    canvas_image l (int_of_string (String.sub src 7 (String.length src - 7))) w h
+  else
   let u = resolve_pic l src in
   let ask = ref None and first = ref false in
   let r = Mutex.protect pics_lock (fun () ->
@@ -1268,6 +1306,62 @@ let attach l ~width ~height =
    | None -> ())
 
 let () = image_state_ref := image_state
+
+(* an img's pixels for a canvas's drawImage (createPattern): at its own
+   size, from a picture decoded at that size or decoded now (a
+   connection to imaged of their own); width, height, RGBA bytes (as
+   Dom_api.wire_of_bytes); [] if not in (or too large: 16 M pixels) *)
+let canvas_images = lazy (try Some (Images.connect ()) with _ -> None)
+let canvas_images_lock = Mutex.create ()
+(* a picture's pixels for a script: width, height, RGBA (Dom_api.wire_of_bytes) *)
+let wire_pixels (i : Gfx.image) =
+  let w = i.image_width and h = i.image_height in
+  let b = Buffer.create (w * h * 6) in
+  let d = i.Gfx.bgra in
+  for k = 0 to w * h - 1 do
+    Encoding.add_utf8 b (Char.code d.[4 * k + 2]); Encoding.add_utf8 b (Char.code d.[4 * k + 1]);
+    Encoding.add_utf8 b (Char.code d.[4 * k]); Encoding.add_utf8 b (Char.code d.[4 * k + 3])
+  done;
+  [ string_of_int w; string_of_int h; Buffer.contents b ]
+(* a picture's bytes (a Blob's), decoded at its own size *)
+let decode_picture data =
+  Mutex.protect canvas_images_lock (fun () ->
+      match Lazy.force canvas_images with
+      | None -> []
+      | Some images ->
+        try
+          let w, h = Images.size ~images data in
+          if w <= 0 || h <= 0 || w * h > 16_000_000 then []
+          else wire_pixels (Images.decode ~images ~width:w ~height:h data).image
+        with _ -> [])
+let image_pixels l (n : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let l = Option.value (page_with l (root n)) ~default:l in
+  match Layout.img_choice ~vw:!fetch_width ~vh:!fetch_height ?width:(laid_width l n) n with
+  | None -> []
+  | Some (src, _) ->
+    let u = resolve_pic l src in
+    let p = Mutex.protect pics_lock (fun () ->
+        match Hashtbl.find_opt l.pics u with
+        | Some (Some p) -> Some p
+        | _ -> Hashtbl.find_opt cache u) in
+    match p with
+    | None -> []
+    | Some p ->
+      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else (p.nw, p.nh) in
+      if w <= 0 || h <= 0 || w * h > 16_000_000 then []
+      else
+        let img = match Mutex.protect pics_lock (fun () -> List.assoc_opt (w, h) p.scaled) with
+          | Some i -> Some i
+          | None ->
+            Mutex.protect canvas_images_lock (fun () ->
+                match Lazy.force canvas_images with
+                | Some images -> (try Some (Images.decode ~images ~width:w ~height:h p.data).image with _ -> None)
+                | None -> None) in
+        match img with
+        | None -> []
+        | Some i -> wire_pixels i
+let () = image_pixels_ref := image_pixels; decode_picture_ref := decode_picture
 (* CSS animations run by the time of day *)
 let () = Style.clock := Unix.gettimeofday
 
@@ -2355,6 +2449,7 @@ let window first =
           let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
                     :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
+                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.canvas_gen))
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)

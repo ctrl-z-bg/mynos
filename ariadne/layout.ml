@@ -905,10 +905,10 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     let w, h = if st.border_box then (w, h) else (w + 2 * b, h + 2 * b) in
     Some (Box { w; h; label = ""; frame = b > 0; img = None; ctl = None; nested = Some (n, b) })
   | "canvas" ->
-    (* its pixels are its scripts' (not drawn yet): transparent, as a
-       canvas nothing was drawn on *)
+    (* its pixels are its scripts' (their bitmap, by its node: the
+       window's); transparent until they draw *)
     let w, h = size 300 150 in
-    Some (Box { w; h; label = ""; frame = false; img = None; ctl = None; nested = None })
+    Some (Box { w; h; label = ""; frame = false; img = Some ("canvas:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
   | "video" | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
     Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
