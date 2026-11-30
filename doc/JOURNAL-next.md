@@ -1564,3 +1564,20 @@ the ports' try.sh call run-qemu.sh directly and missed it.
 **Lesson.** A frozen picture is not a frozen machine: ask the monitor
 first (`info status`, a screen dump) before reading the guest's code.
 And search the journal for the symptom: this one was already there.
+
+## 2026-11-30 — try.sh: a CD's read-only folders, and rm refused
+
+**Symptom.** `GAMEDIR=../TMP_scumm/MONKEY1/ ports/scummvm/try.sh` stopped
+at once: `rm -rf build/scummvm-x86_64/vm` "Permission denied" inside
+`games/shadow_of_the_comet/musee`, a game of the run before.
+
+**Cause.** That game's folder came from a CD, its folders dr-xr-xr-x;
+`cp -r` keeps the modes, and rm cannot empty a folder it cannot write.
+
+**Fix.** try.sh: `chmod -R u+w` on the work folder before removing it,
+and on the games after the copy (writable on the host, and so on /disk:
+a game's saves next to it). Found by the owner, diagnosed by the dosbox
+session.
+
+**Lesson.** What is copied from read-only media must be made writable at
+once, or the clean-up of the next run is the one that fails.

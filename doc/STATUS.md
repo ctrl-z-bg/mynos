@@ -2730,3 +2730,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-11-30** — ScummVM's keys done: display/1's raw keys closed
   (mynos-qih6.6), so F5 and Ctrl-F5, checked on 2026-11-29, close
   mynos-n34g.6.
+- **2026-11-30** — ScummVM's try.sh: a GAMEDIR with read-only folders
+  (copied from a CD) left a work folder the next run could not remove;
+  try.sh makes it writable before removing it and after the copy.

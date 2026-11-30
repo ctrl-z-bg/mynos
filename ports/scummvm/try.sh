@@ -25,9 +25,13 @@ case $arch in
     x86_64|aarch64) tree=build/$arch/tree ;;
     *) echo "try.sh: x86_64 or aarch64" >&2; exit 2 ;;
 esac
+# (a GAMEDIR copied from a CD keeps its read-only folders: writable
+# again, or rm cannot empty them, nor ScummVM save next to a game)
+[ -d $w ] && chmod -R u+w $w
 rm -rf $w; mkdir -p $w/games
 if [ -n "${GAMEDIR:-}" ]; then
     cp -r "$GAMEDIR"/. $w/games/
+    chmod -R u+w $w/games
 else
     g=build/scummvm-src/games
     mkdir -p $g
