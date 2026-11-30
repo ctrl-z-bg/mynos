@@ -37,11 +37,11 @@ works because the first gigabyte is the same in every process.
   0xFFAF9000 ├─────────────────────────────────┤   page built, the rest on use
              │                                 │
              │ free: mmap, IPC messages,       │ the process's free list
-             │ other threads' kernel stacks    │ (lmemtrack)
+             │ other threads' kernel stacks    │ (lmemtrack); in memrofsd
+             │                                 │ alone, the RAM disk at
+             │                                 │ 0xB0000000 (up to 64 MB)
              │                                 │
-             ├─────────────────────────────────┤
-             │ the RAM disk, read-only         │ up to 64 MB, page tables
-  0x40400000 ├─────────────────────────────────┤   shared by every process
+  0x40400000 ├─────────────────────────────────┤
              │ the program (text, data, bss)   │ at most 4 MB
   0x40000000 ╞═════════════════════════════════╡ ── user space above
              │ PDE 255: empty, never used      │
@@ -58,10 +58,9 @@ works because the first gigabyte is the same in every process.
 ```
 
 **The 64-bit kernels** (x86-64, AArch64) keep the program at
-`0x40000000` but give it up to 256 MB, and map the RAM disk far above
-it, at `0x4000000000` (256 GB; `MYNOS_RAMDISK` in `mynos.h`): a native
-OCaml program carries its runtime, and the compiler itself, `ocamlopt`,
-is 11 MB. Their user space ends at 512 GB, the stack at its top.
+`0x40000000` but give it up to 256 MB (a native OCaml program carries
+its runtime, and the compiler itself, `ocamlopt`, is 11 MB), and map the
+RAM disk far above it, at `0x4000000000` (256 GB), in memrofsd alone. Their user space ends at 512 GB, the stack at its top.
 
 **The kernel's gigabyte.** Page directory entries 0–255 (`KLAST_PAGE_DIR_ENTRY_USED`
 is 255 in `start.asm`) are copied into every new page directory. At boot
@@ -85,19 +84,20 @@ segments are copied into fresh frames, the bss zeroed, and all of it
 mapped user, present and writable, under one page table.
 
 **The RAM disk** (the GRUB module that starts with `.RAMDISK`) is mapped
-read-only at `0x40400000` in every process, by page tables built once, by
-`buildRamdiskPTs` at the first spawn, and then pointed to by every new
-page directory: at most 16 of them (`RAMDISK_MAXPTS`), so 64 MB. Its range
-is also marked as taken in the process's free list; when it was not
-(JOURNAL, 2026-11-16), `mmap` handed out addresses that overlapped it,
-and OCaml 5 failed to reserve its minor heaps.
+read-only in memrofsd alone, the process that serves its files, when it
+asks (`mynos_ramdisk`, native call 40, drivers only): at `0xB0000000`, by
+page tables built once (`buildRamdiskPTs`), at most 16 of them
+(`RAMDISK_MAXPTS`), so 64 MB, its range marked as taken in memrofsd's
+free list (when it was not, JOURNAL 2026-11-16, `mmap` handed out
+addresses that overlapped it). Until 30 November 2026 it was mapped at
+`0x40400000` in every process, right after the program, which is why a
+program could not grow past 4 MB (doc/decisions/program-memory.md).
 
-> **THE MyNOS FACTOR — Every process can read the RAM disk.**
+> **THE MyNOS FACTOR — The RAM disk is mapped, never copied.**
 > The system's files (`init`, `init.rc`, the programs, the OCaml
-> interfaces) are in the address space of every process, at the same
-> address, at the cost of a few page directory entries. memrofs, the
-> process that serves them as files, reads them where they already are;
-> the kernel never copies them.
+> interfaces) stay where the boot loader put them. memrofs, the process
+> that serves them as files, has them in its address space and reads them
+> there; the kernel never copies them, and no other process maps them.
 
 **The top of the space** holds the user stack (its top page, built at
 spawn, holds `argc`, `argv`, `envp` and the auxiliary vector as Linux lays

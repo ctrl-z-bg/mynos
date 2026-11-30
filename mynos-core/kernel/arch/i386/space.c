@@ -75,9 +75,12 @@ extern void * ramdisk;
 extern uint32_t ramdisk_len;
 extern uint32_t ramdisk_present;
 
-/* The RAM disk is mapped read-only in every process, right after the
-   program (0x40400000 up, read by memrofs), by page tables built once and
-   shared: read-only pages are left alone by fork's copy-on-write. */
+/* The RAM disk, read-only, in memrofsd alone (its ramdisk call,
+   __OS_mapRamdisk; doc/decisions/program-memory.md), at 0xB0000000, by
+   page tables built once: read-only pages are left alone by fork's
+   copy-on-write, and the tables are never freed with a process
+   (isRamdiskPT). It was in every process, right after a 4 MB program. */
+#define RAMDISK_FIRST_PDE 704   /* 0xB0000000 */
 #define RAMDISK_MAXPTS 16   /* 64 MB */
 static uint32_t * ramdiskPTs[RAMDISK_MAXPTS];
 static uint32_t ramdiskPTframes[RAMDISK_MAXPTS];   /* physical page numbers */
@@ -482,22 +485,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   desc->tss->privSem = __OS_sem_allocateSemaphore(0);
   desc->tss->semHeld = 0;
 
-#ifdef RAMDISK
-  if (ramdisk_present && (ramdiskNPTs || buildRamdiskPTs() == 0)) {
-    uint32_t first = _asm_last_kernel_page_dir_entry_used + 2;
-    /* record it in the linear space map, or mmap could hand out addresses
-       overlapping it */
-    __lmt_forceAllocation(&(desc->lmemmap), first * PDPT_ENTRIES,
-			  ramdiskNPTs * PDPT_ENTRIES);
-    for (i = 0; i < ramdiskNPTs; i++) {
-      newPD[first + i] = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i])
-	| PF_USER | PF_READWRITE | PF_PRESENT;
-      lastPT[first + i] = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i])
-	| PF_PRESENT;
-    }
-  }
-#endif
-
   desc->exitStatus = 0;
   desc->cpuTicks = 0;
   desc->faultsAlloc = desc->faultsCow = 0;
@@ -570,6 +557,33 @@ uint32_t __OS_residentPages(process_descriptor_t * p) {
 /* whether [start, start + len) in the current process touches the RAM
    disk's page tables, shared by every process (munmap must leave them
    alone: mynos-q5b) */
+/* the RAM disk into the current process (above): its address, the same
+   if it is there; 0 if its page directory entries are taken */
+vaddr_t __OS_mapRamdisk(void) {
+#ifdef RAMDISK
+  uint32_t i, first = RAMDISK_FIRST_PDE;
+  if (!ramdisk_present || (!ramdiskNPTs && buildRamdiskPTs() != 0)) return 0;
+  if (__IS_PAGE_TABLE_PRESENT(first)) {
+    uint32_t pde = *(uint32_t *)__GET_PAGE_DIR_ENTRY(first);
+    return isRamdiskPT(pde >> 12) ? (vaddr_t)first << 22 : 0;
+  }
+  for (i = 0; i < ramdiskNPTs; i++)
+    if (__IS_PAGE_TABLE_PRESENT(first + i)) return 0;
+  /* in the linear space map, or mmap could hand out addresses in it */
+  __lmt_forceAllocation(&(processTable[currProcess]->lmemmap),
+			first * PDPT_ENTRIES, ramdiskNPTs * PDPT_ENTRIES);
+  for (i = 0; i < ramdiskNPTs; i++) {
+    uint32_t pt = LINEAR_TO_PHYSICAL_ADDRESS(ramdiskPTs[i]);
+    *(uint32_t *)__GET_PAGE_DIR_ENTRY(first + i) = pt | PF_USER | PF_READWRITE | PF_PRESENT;
+    *(uint32_t *)__GET_PAGE_TABLE_ENTRY(LAST_PDPT_INDEX, first + i) = pt | PF_PRESENT;
+  }
+  __asm__ volatile ("movl %%cr3, %%eax; movl %%eax, %%cr3" : : : "eax", "memory");
+  return (vaddr_t)first << 22;
+#else
+  return 0;
+#endif
+}
+
 int __OS_touchesRamdisk(vaddr_t start, uint32_t len) {
   uint32_t pd;
   if (len == 0) return 0;

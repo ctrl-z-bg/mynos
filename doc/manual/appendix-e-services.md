@@ -257,10 +257,12 @@ The read-only file system of the RAM disk, at `/`
 Protocol **fs/1** (E.7). The RAM disk is a GRUB module made on the host
 by `services/fs/memrofs/tool/createDisk`: the magic `.RAMDISK`, a table
 of 1,000 entries (a name of up to 63 characters, the offset of the
-contents, the size), then the contents. The kernel maps it read-only
-into every process at `0x40400000` (on the 64-bit kernels at
-`0x4000000000`: `MYNOS_RAMDISK`, `mynos.h`), up to 64 MB (`RAMDISK_MAXPTS`,
-`kernel/process.c`), and memrofs reads the table and the files there.
+contents, the size), then the contents. memrofs asks the kernel for it
+at start (`mynos_ramdisk`, native call 40, drivers only), and the kernel
+maps it read-only into memrofs alone, at `0xB0000000` (on the 64-bit
+kernels at `0x4000000000`), up to 64 MB on the i386 (`RAMDISK_MAXPTS`,
+`arch/i386/space.c`); memrofs reads the table and the files there. No
+other process has it mapped (until November 2026 every process had).
 
 The namespace is flat: `list` works on the root only, and every request
 that would change something (`write`, `remove`, `mkdir`, `rmdir`,

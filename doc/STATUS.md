@@ -2906,3 +2906,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the RAM disk mapped only in memrofsd, no 4 MB (i386) or 256 MB (64-bit)
   limit on a program's image, its bss on first use, spawn failing
   cleanly when memory runs out (64-bit spawn mapped page 0 then).
+- **2026-11-30** — The RAM disk is mapped in memrofsd alone, on the three
+  architectures (mynos-dbrv.1): a native call, `ramdisk` (40, drivers
+  only), `mynos_ramdisk` in libmynos in place of `MYNOS_RAMDISK`; the
+  i386's at 0xB0000000, the 64-bit kernels' at 256 GB. Suites: i386 all
+  passed; x86_64 and aarch64 failed only abi's new check, which was
+  wrong (abi has the io privilege), rewritten, lane a again ok on all
+  three. The manual's appendices A, B, E and driver(2) follow.

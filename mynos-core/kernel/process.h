@@ -136,6 +136,10 @@ extern uint32_t ncpus;
 #define CURRPID (processTable[currProcess]->pid)
 
 int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
+/* the RAM disk mapped read-only into the current process (each arch's space.c;
+   only memrofsd asks: doc/decisions/program-memory.md): its address, the
+   same if it is there already; 0 if it does not fit */
+vaddr_t __OS_mapRamdisk(void);
 
 /* the process of a pid (alive, or ended and not collected yet), or NULL:
    no such pid, or its slot holds a later process */

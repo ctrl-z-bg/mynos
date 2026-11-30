@@ -56,9 +56,9 @@ extern uint32_t ramdisk_present;
 #endif
 
 /* a program's image: at 1 GB, up to 256 MB (native OCaml programs carry
-   their runtime: the compiler, ocamlopt, is 11 MB); the RAM disk, every
-   process's, far above, at 256 GB (MYNOS_RAMDISK in mynos.h; i386's is
-   right after a 4 MB program) */
+   their runtime: the compiler, ocamlopt, is 11 MB); the RAM disk, in
+   memrofsd alone (mapped when it asks: __OS_mapRamdisk), far above, at
+   256 GB */
 #define PROGRAM_BASE 0x40000000UL
 #define PROGRAM_MAX  0x10000000UL
 #define RAMDISK_BASE 0x4000000000UL
@@ -244,17 +244,6 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
     }
   }
 
-#ifdef RAMDISK
-  /* the RAM disk, read-only, its frames the module's */
-  if (ramdisk_present) {
-    uint32_t npages = (ramdisk_len + PAGE_SIZE - 1) / PAGE_SIZE;
-    __lmt_forceAllocation(&(desc->lmemmap), RAMDISK_BASE >> 12, npages);
-    for (i = 0; i < npages; i++)
-      pte_set(arch_pte_make_in(top, RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE),
-	      ((paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE) | PF_PRESENT | PF_USER | PF_SHARED);
-  }
-#endif
-
   /* the user stack: allocated on use, but its top page, which holds the
      initial stack */
   for (va = ustackBottom; va < ustackTop - PAGE_SIZE; va += PAGE_SIZE)
@@ -377,6 +366,33 @@ uint32_t __OS_residentPages(process_descriptor_t * p)
     }
   }
   return n;
+}
+
+/* the RAM disk, read-only, into the current process (memrofsd's ramdisk
+   call), at RAMDISK_BASE: its frames stay the module's (isRamdiskFrame:
+   never counted, never freed). Asked again: the same address. */
+vaddr_t __OS_mapRamdisk(void)
+{
+#ifdef RAMDISK
+  process_descriptor_t * desc = processTable[currProcess];
+  paddr_t top = arch_cr3();
+  uint32_t npages, i;
+  pte_t * first;
+  if (!ramdisk_present) return 0;
+  first = arch_pte_in(top, RAMDISK_BASE);
+  if (first && (*first & PF_PRESENT) && isRamdiskFrame(PTE_FRAME(*first)))
+    return RAMDISK_BASE;
+  npages = (ramdisk_len + PAGE_SIZE - 1) / PAGE_SIZE;
+  __lmt_forceAllocation(&(desc->lmemmap), RAMDISK_BASE >> 12, npages);
+  for (i = 0; i < npages; i++) {
+    vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
+    paddr_t f = (paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE;
+      pte_set(arch_pte_make_in(top, va), f | PF_PRESENT | PF_USER | PF_SHARED);
+  }
+  return RAMDISK_BASE;
+#else
+  return 0;
+#endif
 }
 
 /* munmap must leave the RAM disk alone */

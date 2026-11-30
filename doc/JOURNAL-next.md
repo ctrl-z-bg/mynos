@@ -1673,3 +1673,32 @@ prompt, C:, `dir`.
 
 **Lesson.** The second user of a library is the moment to give it a
 place of its own; the third would have copied the copy.
+
+## 2026-11-30 — The RAM disk in memrofsd alone (mynos-dbrv.1)
+
+**Why.** Since 2002 the kernel mapped the RAM disk read-only in every
+process: on the i386 right after the program, at 0x40400000, which is
+what held a program to 4 MB; memrofsd is the only reader
+(doc/decisions/program-memory.md).
+
+**Change.** A native call, `ramdisk` (40; drivers only): what 0 maps it
+into the caller and returns its address (the same mapping when asked
+again), what 1 its length. spawn maps it no more, on the three
+architectures; memrofsd asks for it at start (`mynos_ramdisk`, in place
+of `MYNOS_RAMDISK`). The i386 puts it at 0xB0000000 (its page tables
+built once, as before); the 64-bit kernels at 256 GB, as before, now in
+memrofsd's space only. The frames stay the module's: never counted,
+never freed (`isRamdiskFrame`, `isRamdiskPT`, unchanged).
+
+**A test that passed by accident.** abi's first version checked that a
+program cannot have the RAM disk. The 64-bit suites failed it: abi is a
+boot module, and boot modules have the io privilege, so the call gave
+it the RAM disk, rightly. The i386 passed it, wrongly: abi had just
+filled its 3 GB with 64 MB reservations, whose page tables stay after
+`munmap`, and 0xB0000000's directory entries were taken: the mapping
+failed. The check now asks for the RAM disk early, and wants its magic
+and the same address twice.
+
+**Lesson.** A check that passes on one architecture and fails on the
+others may be the wrong check on all of them: here i386's pass was the
+bug in the test.

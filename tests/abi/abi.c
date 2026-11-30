@@ -461,6 +461,17 @@ int main(int argc, char ** argv) {
   r = linux_syscall0(400);
   check("unknown Linux syscall gives -ENOSYS", r == -ENOSYS);
 
+  /* the RAM disk is mapped only in who asks, a driver (memrofsd; abi is
+     a boot module, which has the io privilege): its magic at the start;
+     asked again, the same mapping (doc/decisions/program-memory.md).
+     Early: abi fills its address space further down */
+  {
+    unsigned long len = 0;
+    char * rd = mynos_ramdisk(&len), * again = mynos_ramdisk(NULL);
+    check("the RAM disk, mapped on request: its magic, the same twice",
+          rd != NULL && len > 8 && memcmp(rd, ".RAMDISK", 8) == 0 && again == rd);
+  }
+
   {
     pthread_t t;
     void * nonzero = (void *)-1;
@@ -579,11 +590,6 @@ int main(int argc, char ** argv) {
     check("and the system goes on", getpid() > 0);
   }
 #endif
-
-  /* the RAM disk's pages (MYNOS_RAMDISK up, when there is one) are every
-     process's: munmap refuses them (mynos-q5b) */
-  check("munmap refuses the RAM disk",
-        munmap((void *)MYNOS_RAMDISK, 4096) == -1 && errno == EINVAL);
 
   /* the last page directory entry of the kernel's gigabyte (0x3FC00000)
      is empty: it used to point at physical page 0 with the user bit, and

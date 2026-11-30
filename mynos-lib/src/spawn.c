@@ -63,6 +63,17 @@ void * mynos_dmaArea(unsigned long * phys) {
   return (void *)r;
 }
 
+/* ramdisk (40): mynos.h */
+void * mynos_ramdisk(unsigned long * len) {
+  long n = __mynos_syscall(40, 1, 0, 0, 0, 0);
+  unsigned long r;
+  if (n < 0 && n > -4096) return NULL;
+  r = (unsigned long)__mynos_syscall(40, 0, 0, 0, 0, 0);
+  if (r >= (unsigned long)-4096) return NULL;
+  if (len) *len = (unsigned long)n;
+  return (void *)r;
+}
+
 /* dmaAlloc (39): npages of RAM in one physical piece, mapped here, its
    physical address in *phys; NULL if there is none (or without the io
    privilege). Freed when the process ends. */
