@@ -2899,3 +2899,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   build per architecture (build/sdl-ARCH/inst, sdltest) for every port
   (mynos-n34g.2); DOSBox builds on it (x86-64 and AArch64 checked);
   ScummVM to follow on its branch.
+- **2026-11-30** — scummvm merged into next and main (499fe63, a
+  fast-forward: ports/scummvm and its documents; the system as
+  7355068's, which passed the three suites). A program's memory without
+  fixed ceilings decided (doc/decisions/program-memory.md, mynos-dbrv):
+  the RAM disk mapped only in memrofsd, no 4 MB (i386) or 256 MB (64-bit)
+  limit on a program's image, its bss on first use, spawn failing
+  cleanly when memory runs out (64-bit spawn mapped page 0 then).
