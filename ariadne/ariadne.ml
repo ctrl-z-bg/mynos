@@ -836,6 +836,7 @@ type st = {
                                                      (* a select's options shown: x, y, w on the page *)
   mutable scroll : int;                              (* a tab not shown: where it was scrolled *)
   mutable hscroll : int;                             (* the page scrolled sideways (wider than the view) *)
+  mutable sel : ((int * int) * (int * int)) option;  (* text selected: from, to (page coordinates, as dragged) *)
 }
 
 (* Chrome's accent for chosen check boxes and radio buttons *)
@@ -1426,6 +1427,38 @@ let full_mask w h =
    free for the scripts' calls) *)
 let page_painted : (Gfx.t * Obj.t list) option ref = ref None
 
+(* text selected on the page shown: from and to in reading order (page
+   coordinates), what painting and copying read; a word is in it if it is
+   on a line between them, on the first line from the first point on, on
+   the last up to the second *)
+let selection : ((int * int) * (int * int)) option ref = ref None
+let in_selection ((ax, ay), (bx, by)) ~x ~w ~top ~bot =
+  let on y = y >= top && y < bot in
+  if on ay && on by then x + w > ax && x < bx
+  else if on ay then x + w > ax
+  else if on by then x < bx
+  else top >= ay && bot <= by
+let ordered (a, b) =
+  let (ax, ay), (bx, by) = a, b in
+  if ay < by || (ay = by && ax <= bx) then (a, b) else (b, a)
+(* the words selected, as text: by line (their baselines), a space between
+   words, a line break between lines *)
+let selected_text (page : Layout.page) sel =
+  let words = Array.fold_left (fun acc it -> match it with
+      | Layout.Text { x; y; s; font; _ } ->
+        let w = Fonts.width font s in
+        if in_selection sel ~x ~w ~top:(y - font.Fonts.ascent) ~bot:(y + font.Fonts.descent) then (y, x, s) :: acc else acc
+      | _ -> acc) [] page.Layout.items in
+  let words = List.sort compare words in
+  let b = Buffer.create 256 in
+  ignore (List.fold_left (fun last (y, _, s) ->
+      (match last with
+       | Some ly when abs (y - ly) <= 3 -> Buffer.add_char b ' '
+       | Some _ -> Buffer.add_char b '\n'
+       | None -> ());
+      Buffer.add_string b s; Some y) None words);
+  Buffer.contents b
+
 (* the page's width: its widest box's right edge (the last layout's,
    remembered with it) *)
 let wide_of : (Layout.page * int) option ref = ref None
@@ -1475,7 +1508,7 @@ let window first =
   let page_width = ref (900 - 8 - 14) in
   let page_height = ref (640 - 28 - 44 - 24) in    (* the view's (vh), as last drawn *)
   let new_tab () = { shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
-                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0 } in
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None } in
   (* the tabs, in their order; the one shown *)
   let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
   let st0 = new_tab () in
@@ -1662,7 +1695,7 @@ let window first =
             | Some t ->
               let asked = match t.loading with Some (u, _) -> u | None -> l.response.url in
               close_page t.shown;
-              t.shown <- l; t.loading <- None; t.hscroll <- 0;
+              t.shown <- l; t.loading <- None; t.hscroll <- 0; t.sel <- None;
               fetch_pictures l;
               t.address <- l.response.url ^ (match snd (Url.strip_fragment asked) with
                   | Some f -> "#" ^ f | None -> "");
@@ -1841,6 +1874,12 @@ let window first =
             | "\027[A" -> by (-48)
             | "\027[H" | "\027[1~" -> Gui.scroll_to ui 2 0
             | "\027[F" | "\027[4~" -> Gui.scroll_to_end ui 2
+            (* Ctrl-A: all the page's text selected *)
+            | "\001" -> st.sel <- Some ((0, 0), (max_int / 2, page.height + 1))
+            (* Ctrl-C: the selected text, to the clipboard *)
+            | "\003" -> (match st.sel with
+                | Some sel -> (let t = selected_text page (ordered sel) in if t <> "" then Clipboard.set t)
+                | None -> ())
             (* sideways: the arrows, a page wider than the view *)
             | "\027[C" -> st.hscroll <- min max_h (st.hscroll + 48)
             | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
@@ -1912,6 +1951,13 @@ let window first =
             let yy = oy + y in
             if yy + font.descent > vy0 && yy - font.ascent < vy1 then begin
               incr drawn;
+              (* (selected: on a highlight) *)
+              (match !selection with
+               | Some sel when depth = 0 ->
+                 let w = Fonts.width font s in
+                 if in_selection sel ~x ~w ~top:(y - font.ascent) ~bot:(y + font.descent) then
+                   Gfx.fill g (ox + x) (yy - font.ascent) (w + Fonts.width font " ") (font.ascent + font.descent) 0xB3D7FF
+               | _ -> ());
               (* (a translucent one's alpha in its top byte: opacity) *)
               let a = (color lsr 24) land 255 and color = color land 0xFFFFFF in
               let opacity = if a = 0 then 255 else a in
@@ -2070,6 +2116,7 @@ let window first =
            | None -> ())
         | _ -> () in
       let to_keep = ref None in
+      selection := Option.map ordered st.sel;
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           offset := box_y - top;
@@ -2080,6 +2127,7 @@ let window first =
               Obj.repr (Option.map (fun c -> c.last) c) :: Obj.repr f.fscroll :: Obj.repr f.fw :: Obj.repr f.fh
               :: Obj.repr (match c with Some c -> version c | None -> -1) :: acc) l.frames [] in
           let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
+                    :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
@@ -2213,7 +2261,16 @@ let window first =
                | _ -> navigate_to ~frame:f target (`Get url))
             | _ -> ())
          | None -> ());
-      let page_clicked = ui.Gui.clicked && not frame_clicked in
+      (* selecting text: a drag on the page from where it was pressed (more
+         than 4 px: not a click); a click elsewhere drops the selection *)
+      let px0, py0 = ui.Gui.press in
+      let in_page x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
+      let dragged = abs (ui.Gui.mx - px0) + abs (ui.Gui.my - py0) > 4 in
+      if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None
+         && control_at px0 py0 = None then
+        st.sel <- Some ((px0 - page_x, py0 - !top_ref), (ui.Gui.mx - page_x, ui.Gui.my - !top_ref));
+      if ui.Gui.clicked && not dragged && in_page px0 py0 then st.sel <- None;
+      let page_clicked = ui.Gui.clicked && not frame_clicked && not (dragged && st.sel <> None) in
       let click_target mx my =
         if my < box_y || my >= box_y + box_h then None
         else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
