@@ -148,6 +148,7 @@ type t = {
   mutable aspect_auto : bool;         (* "auto <ratio>": a picture's own ratio first *)
   (* CSS Animations: the animation-* lists, matched by index (animation-name's
      length; the others repeated as needed) *)
+  mutable z_index : int option;       (* z-index: None for auto *)
   mutable a_names : string list;      (* [] : none *)
   mutable a_durs : float list;        (* seconds *)
   mutable a_delays : float list;
@@ -186,7 +187,7 @@ let initial () = {
   grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
   justify_items = "normal"; justify_self = "auto";
   border_spacing = 0.; border_collapse = false; masked = false; transparent = false; own_opacity = 1.; opacity = 1.; aspect = 0.; aspect_auto = false;
-  a_names = []; a_durs = [ 0. ]; a_delays = [ 0. ]; a_iters = [ 1. ]; a_dirs = [ "normal" ]; a_fills = [ "none" ];
+  z_index = None; a_names = []; a_durs = [ 0. ]; a_delays = [ 0. ]; a_iters = [ 1. ]; a_dirs = [ "normal" ]; a_fills = [ "none" ];
   a_timings = [ [ Tok (Ident "ease") ] ]; a_paused = [ false ];
   t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
   content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); shift = None;
@@ -1282,6 +1283,11 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "grid-row-end" -> s.grid_row_end <- trim v
   | "content" -> s.content <- Some v
   | "caption-side" -> Option.iter (fun c -> s.caption_bottom <- c = "bottom") (ident v)
+  | "z-index" ->
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Ident k) ] when String.lowercase_ascii k = "auto" -> s.z_index <- None
+     | [ Tok (Number (z, true)) ] -> s.z_index <- Some (int_of_float z)
+     | _ -> ())
   | "aspect-ratio" ->
     (* (CSS Sizing 4: auto || <ratio>, a ratio a number or "a / b"; a
        degenerate one (a zero) as auto) *)
@@ -1469,7 +1475,7 @@ let applied = [
   "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
   "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
-  "min-height"; "min-inline-size"; "min-width"; "opacity"; "aspect-ratio";
+  "min-height"; "min-inline-size"; "min-width"; "opacity"; "aspect-ratio"; "z-index";
   "animation"; "animation-name"; "animation-duration"; "animation-delay"; "animation-iteration-count";
   "animation-direction"; "animation-fill-mode"; "animation-play-state"; "animation-timing-function";
   "transition"; "transition-property"; "transition-duration"; "transition-delay"; "transition-timing-function"; "order"; "overflow"; "overflow-x"; "overflow-y";
@@ -2244,6 +2250,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "float" -> s.float_ <- src.float_
         | "opacity" -> s.own_opacity <- src.own_opacity
         | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
+        | "z-index" -> s.z_index <- src.z_index
         | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
           s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y
         | _ -> () in

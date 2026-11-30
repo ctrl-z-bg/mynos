@@ -21,12 +21,6 @@ text 162,240 serif 16 #000000 span
 text 195,240 serif 16 #000000 in
 text 211,240 serif 16 #000000 a
 text 222,240 serif 16 #000000 line.
-text 56,282 serif 16 #000000 a
-text 67,282 serif 16 #000000 child
-text 103,282 serif 16 #000000 of
-text 120,282 serif 16 #000000 a
-text 131,282 serif 16 #000000 positioned
-text 202,282 serif 16 #000000 div
 text 8,323 mono 16 #000000 (not run)
 text 8,358 serif 16 #000000 the
 text 32,358 serif 16 #000000 box
@@ -39,4 +33,10 @@ text 97,392 serif 16 #000000 0
 fill 8,2395 784x50 #2ec27e
 text 8,2410 serif 16 #000000 far
 text 30,2410 serif 16 #000000 below
+text 56,282 serif 16 #000000 a
+text 67,282 serif 16 #000000 child
+text 103,282 serif 16 #000000 of
+text 120,282 serif 16 #000000 a
+text 131,282 serif 16 #000000 positioned
+text 202,282 serif 16 #000000 div
 height 2453

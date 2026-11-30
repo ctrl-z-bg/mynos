@@ -238,6 +238,19 @@ let sources () =
    check "transition: done, the new value" (near (ml s3) 100.);
    check "transition: transitionend"
      (List.exists (fun (_, t, p, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+  (* z-index (CSS 2.1 Appendix E): the painting order *)
+  (let d = layout_of {|<style>body{margin:0} div{width:50px;height:50px}</style>
+     <div style="position:absolute;z-index:2;background:#ff0000"></div>
+     <div style="position:absolute;z-index:1;background:#00ff00"></div>
+     <div style="position:relative;z-index:-1;background:#0000ff"></div>
+     <div style="background:#888888"></div>|} in
+   let lines = String.split_on_char '\n' d in
+   let at c = let rec go i = function [] -> -1 | l :: r -> if String.length l > 0 &&
+       (let m = String.length c in let n = String.length l in
+        let rec has j = j + m <= n && (String.sub l j m = c || has (j + 1)) in has 0) then i else go (i + 1) r in go 0 lines in
+   let red = at "#ff0000" and green = at "#00ff00" and blue = at "#0000ff" and grey = at "#888888" in
+   check "z-index: a higher z-index painted later (above)" (red > green && green >= 0);
+   check "z-index: a negative one under the flow" (blue >= 0 && blue < grey));
   (* aspect-ratio (CSS Sizing 4) *)
   (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
    let has sub = let n = String.length d and m = String.length sub in

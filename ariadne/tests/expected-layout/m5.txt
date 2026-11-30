@@ -41,9 +41,6 @@ text 142,169 serif 16 #000000 column
 fill 0,176 800x18 #dddddd
 text 0,191 serif 16 #000000 Footer
 text 46,191 serif 16 #000000 across
-fill 0,194 800x40 #ffffdd
-text 0,209 serif 16 #000000 Relative
-text 750,219 serif 16 #000000 Abs
 text 0,249 serif 16 #000000 Clipped
 text 55,249 serif 16 #000000 after
 text 0,290 serif 16 #000000 Inline
@@ -61,4 +58,7 @@ fill 0,309 75x1 #808080
 fill 0,356 75x1 #808080
 fill 0,309 1x48 #808080
 fill 74,309 1x48 #808080
+fill 0,194 800x40 #ffffdd
+text 0,209 serif 16 #000000 Relative
+text 750,219 serif 16 #000000 Abs
 height 357
