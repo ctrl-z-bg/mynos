@@ -1,0 +1,29 @@
+; LANDFALL, phase 2 (Caves): the song. A minor, 84 a minute, 16 bars of 4/4
+; (45.7 s), loops. Slow, cold and echoing: a sparse lead on A, a bass of
+; open fifths on B, and on C the lead again an eighth note later and
+; quieter, the cave's echo (channel C is the least important: the sound
+; effects borrow it).
+;   bars  1-4   Am Am F  E      the theme
+;   bars  5-8   Am Dm E  E      its answer
+;   bars  9-12  F  G  Em Am     the high part
+;   bars 13-16  Dm F  E  E      down again, the turn back to the top
+; Every part is 16 bars long (equal loop lengths), one bar a group below.
+loop: yes
+
+A: T84 V12 O4 L4
+A: A2 E A         >C2.< B        A2 F A           G#1
+A: A2 >E C<       D2. F          E2 B G#          E1
+A: F2 A >C<       B2. G          E2 G B           A1
+A: D2 F A         >C2< A F       E2 G# B          E1
+
+B: V10 O2 L2
+B: A >E<  A >E<   F >C<  E B
+B: A >E<  D A     E B    E B
+B: F >C<  G >D<   E B    A >E<
+B: D A    F >C<   E B    E B
+
+C: V8 O4 L4 R8
+C: A2 E A         >C2.< B        A2 F A           G#1
+C: A2 >E C<       D2. F          E2 B G#          E1
+C: F2 A >C<       B2. G          E2 G B           A1
+C: D2 F A         >C2< A F       E2 G# B          E2.&E8

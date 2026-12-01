@@ -1796,3 +1796,75 @@ copied a row at a time with the rows: 26.5 kT on average, the swap at
 most 65.7 kT. Higher on average than one screen (13.5 kT) because the
 hidden screen is two rows behind, but no frame lasts two and nothing is
 drawn under the beam.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 1: the title and the ending
+
+**Done.** The owner's LANDFALL (msxdsl, four genres on an MSX2 MegaROM)
+is being ported phase by phase (tests/zeta/games/landfall.zt). Phase 1,
+its title and ending, needed screen 8 in Zeta: `screen bitmap256`, mode
+8 images (GRB332 as msxdsl's grb332, a 256-byte line as two of the RLE
+runs the screen 5 loader reads, loads split at 254 of them), and
+`vdp.print` over the runtime's multi-mode text (rt_tb_*, the TBX variant
+msxdsl's runtime already had). BitmapHud's numbers are written in the
+game as two procs (five digits and a fixed 0, blank cells), which is all
+the title and the ending use of it.
+
+**Measured.** Both screens are the same as msxdsl's ROM pixel for pixel,
+the blink of PUSH SPACE included, measured from each scene's enter. The
+title shows 2 frames earlier than msxdsl's from the boot: msxdsl's main
+starts a frame after its boot and its first enter takes one more (the
+boot's work, not the drawing). The first try showed the picture while it
+loaded: msxdsl draws every enter with the display off (common.begin,
+scenes.show); the port does the same with vdp.hide / vdp.show.
+
+**Size.** title.py and ending.py: 154 lines of code (docstrings and
+comments left out); the Zeta of both scenes, the game's shared state
+and the strip: 100.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 2: Caves
+
+**Done.** caves.py in Zeta (tests/zeta/games/landfall/caves.zt): the
+platformer down the shaft on the hardware scroller, the jetpack, the
+lifts, the crawlers, the moths' script, the drippers, the checkpoints,
+the card, the airlock and its door, the fades in the frame interrupt.
+LANDFALL's own recorded run (tests/runs/caves_full.txt, 213 segments)
+replayed on both ROMs from their first Caves.update, the frame counter
+aligned: the screens are msxdsl's pixel for pixel to the airlock's fade,
+and the run ends with the same 5300 points.
+
+**The library it needed** (each with a test or the run as its check):
+fixed sprites (`actor … slot N`, `sprites.hide`, the shadow SAT flushed
+in the interrupt; a killed actor's sprites hidden, as msxdsl's kill);
+sprite groups (`group G`, `sprites.load(G)`); mode 2 sheets with shared
+colours (`shared`: a line's colours over all the frames, the planes
+split by them); tiles with a palette and their flags from a CSV, at any
+base; `screen tiles nofont`; the hardware scroller's `show_rows`,
+`span_v`, `span_h`, `world_y`, `top`; `world W` on an actor (the object
+its body reads) and a body box without the flag; a scene's `vblank:`
+(it was parsed and dropped); M as fire2 on the MSX keyboard.
+
+**Findings, in the order the comparison found them.**
+- The pilot drawn twice a frame: the platformer controller adds an
+  `update:` running its own control and draw when the actor has none;
+  Caves calls its actors' methods in caves.py's order, so each has an
+  empty `update:`.
+- 8x8 sprites: the screen set 16x16 only when the game had patterns
+  outside the groups.
+- The pilot landed 3 pixels high when the view stood between two tiles:
+  the body's move snapped to the screen's 8-pixel grid; msxdsl's
+  Body.move with a vertical scroller (SCROLL_Y) snaps to the tiles'
+  edges, 8k - phase (world_y & 7). Zeta's move_ does the same now for a
+  hardware scroller.
+- The blaster never fired: Zeta's default fire2 on the MSX was trigger B
+  only; rt_joy now reads M too (SPEC: "fire2 (M and B)").
+- A bolt killed nothing: `kill` in Zeta returns from the method, msxdsl's
+  self.kill() goes on; the port does the rest first.
+- Generator: an 8-bit operation whose second operand was the pool's
+  `self` read it from memory, where the method keeps it in C
+  (`4 + self` in the fixed sprites' slot): bin8 uses C now.
+
+**Not equal yet.** Caves' enter lasts 19 frames, msxdsl's 15 (the
+VRAM fills of the mode change and the uploads); the comparisons run from
+each scene's start.
+
+**Size.** caves.py: 755 lines of code (no comments, docstrings or blank lines); caves.zt: 624. The port follows caves.py method by method; the library pieces above are where Zeta saves, the per-method code is about as long.

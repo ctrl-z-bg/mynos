@@ -223,6 +223,7 @@ let rec light e =
 
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
+let global_sprites = ref false
 let has_input = ref false
 let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
 
@@ -419,6 +420,7 @@ and bin8 op t a b =
     match b.k with
     | K n -> gen8 a; emit "%s %d" name (n land 0xFF)
     | V s when List.mem_assoc s.label !in_reg -> gen8 a; emit "%s %s" name (List.assoc s.label !in_reg)
+    | V s when !self_in_c = Some s.label -> gen8 a; emit "%s c" name   (* the self parameter kept in C *)
     | V s -> gen8 a; emit "ld hl,%s" s.label; emit "%s (hl)" name
     | _ -> both (); emit "%s b" name in
   match op with
@@ -856,7 +858,23 @@ and command = function
       di ();
       emit "ld a,2"; emit "call rt_sprites_size";
       emit "ld a,1"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
-      emit "ld hl,spr_patterns"; emit "ld de,0x3800"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy";
+      if !global_sprites then (emit "ld hl,spr_patterns"; emit "ld de,0x3800"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy");
+      emit "ld a,(RG14SA)"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
+      ei ()
+    end
+  | Screen "bitmap256" ->
+    (* screen 8 (MSX2): 212 lines of 256 bytes, two 64 KB pages, the sprite
+       tables at 0xF000 / 0xFA00 of page 0 (R#14 = 3 around the patterns'
+       copy); the colours 0 around CHGMOD (rt_screen, SC78) *)
+    use "rt_screen"; use "rt_screen78";
+    emit "xor a"; emit "ld (FORCLR),a"; emit "ld (BAKCLR),a"; emit "ld (BDRCLR),a";
+    emit "ld a,8"; emit "call rt_screen"; di (); emit "call rt_screen78"; ei ();
+    if !has_sprites then begin
+      use "rt_sprites_size"; use "rt_vcopy";
+      di ();
+      emit "ld a,2"; emit "call rt_sprites_size";
+      emit "ld a,3"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
+      if !global_sprites then (emit "ld hl,spr_patterns"; emit "ld de,0x3000"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy");
       emit "ld a,(RG14SA)"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
       ei ()
     end
@@ -865,7 +883,7 @@ and command = function
     (* the MSX2: screen 4, screen 2 with sprite mode 2 (SPEC B1) *)
     (* the default colours (SPEC B1): white on black, a black border *)
     emit "ld a,15"; emit "ld (FORCLR),a"; emit "ld a,1"; emit "ld (BAKCLR),a"; emit "ld (BDRCLR),a";
-    emit "ld a,%d" (if m = "tiles" then (if !target = "msx2" then 4 else 2) else 1);
+    emit "ld a,%d" (if m = "tiles" || m = "tiles_nofont" then (if !target = "msx2" then 4 else 2) else 1);
     emit "call rt_screen";
     di (); emit "call CHGCLR"; ei ();
     if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ());
@@ -874,7 +892,7 @@ and command = function
       use "rt_sprites_size"; use "rt_vcopy";
       di ();
       emit "ld a,2"; emit "call rt_sprites_size";
-      emit "ld hl,spr_patterns"; emit "ld de,(PATBAS)"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy";
+      if !global_sprites then (emit "ld hl,spr_patterns"; emit "ld de,(PATBAS)"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy");
       ei ()
     end
   | Text (x, y, s) ->
@@ -948,6 +966,30 @@ and command = function
     (* draw … first: its entries at the SAT's head (msxdsl's keep=n) *)
     if keep > 0 then emit "ld a,%d" keep;
     emit "call %s" flush; ei ()
+  | DrawFixed (base, idx, x, y, pat, col) ->
+    (* a fixed sprite (msxdsl's _msx_rt.sat): its shadow SAT entry n: y - 1
+       (208, the list's end, becomes 209), x, pattern, colour; then marked
+       written (MSX2: rv_sdirty, after the stores) *)
+    use "rt_sprites_flush";
+    let ok = fresh () in
+    gen8 col; emit "push af";
+    gen8 pat; emit "push af";
+    gen8 x; emit "push af";
+    gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
+    (match idx with
+     | Some i -> gen8 i; if base > 0 then emit "add a,%d" base
+     | None -> emit "ld a,%d" base);
+    emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de";
+    emit "pop af"; emit "ld (hl),a"; emit "inc hl";
+    emit "pop af"; emit "ld (hl),a"; emit "inc hl";
+    emit "pop af"; emit "ld (hl),a"; emit "inc hl";
+    emit "pop af"; emit "ld (hl),a";
+    if !target = "msx2" then (use "rt_spr2_vars"; emit "ld (rv_sdirty),sp")
+  | SatHide n ->
+    use "rt_sprites_flush";
+    gen8 n; emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de";
+    emit "ld (hl),SPR_HIDE";
+    if !target = "msx2" then (use "rt_spr2_vars"; emit "ld (rv_sdirty),sp")
   | Draw (x, y, pat, col) ->
     (* an entry of the display list (msxdsl's): y - 1 (208, the list's end,
        becomes 209), x, pattern, colour; dropped when 32 are there *)
@@ -1064,7 +1106,9 @@ let string_db s =
 
 let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
-  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
+  (* sprites: the size set by screen; the global patterns copied there,
+     a group's by sprites.load *)
+  has_sprites := g.sprite_bytes <> [] || g.sprite_groups <> []; global_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
     let seen = Hashtbl.create 32 in
@@ -1171,7 +1215,12 @@ let build (g : game) =
          (* the sprites that did not change kept (not with a world or a
             scroller: they draw the screen with routines of their own) *)
          @ (if world || scroll then [] else [ "KEEP" ]))
-    else library (String.uppercase_ascii !target) (if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else []) in
+    else library (String.uppercase_ascii !target)
+        ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
+         (* screen 8: its sprite tables and mode changes (SC78), the
+            multi-mode text (SC678); text on a bitmap page (TBX) *)
+         @ (if g.sc8 then [ "SC78"; "SC678" ] else [])
+         @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])) in
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1249,6 +1298,12 @@ let build (g : game) =
   Buffer.add_string out (read (Filename.concat (find_runtime ()) (if zx () then "zx.inc" else "bios.inc")));
   pr "\n";
   Buffer.add_buffer out equs;
+  (* the fixed sprites (msxdsl's): the hidden y, the highest slot shown + 1,
+     the flush's loop that ends at a y of 208 *)
+  if g.fixed_top > 0 then begin
+    pr "SPR_HIDE equ 213\n";
+    if !target = "msx2" then pr "SPR_TOP equ %d\nSPR_FLUSH_LOOP equ rt_sprites_flush2.l\n" g.fixed_top
+  end;
   let ram0 = ram_page lsl 8 in
   if zx () then begin
     (* a snapshot's code from 0x8000; IM2 through a table at 0xFE00 (257
@@ -1273,6 +1328,8 @@ let build (g : game) =
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
+  (* the fixed sprites' shadow SAT (after the zeros): every one hidden *)
+  if g.fixed_top > 0 then pr "    ld hl,rv_sat\n    ld b,32\n    ld de,4\n.zsat:\n    ld (hl),SPR_HIDE\n    add hl,de\n    djnz .zsat\n";
   if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
   if g.uses_dl then pr "    call rt_dl_reset\n";
   if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
@@ -1412,6 +1469,16 @@ let build (g : game) =
     pr "spr2_blocks:\n";
     List.iter (fun b -> pr "    db %s\n" (String.concat "," (List.map string_of_int b))) g.spr2
   end;
+  (* sprite groups: each its own patterns, loaded by sprites.load(G) *)
+  List.iter (fun (gname, bytes) ->
+      pr "spr_group_%s:\n" gname;
+      let rec rows = function
+        | [] -> ()
+        | l -> let row = List.filteri (fun i _ -> i < 16) l in
+          pr "    db %s\n" (String.concat "," (List.map string_of_int row));
+          rows (List.filteri (fun i _ -> i >= 16) l) in
+      rows bytes;
+      pr "spr_group_%s_end:\n" gname) g.sprite_groups;
   if g.sprite_bytes <> [] then begin
     pr "; ---- the sprites' patterns\nspr_patterns:\n";
     let rec rows = function

@@ -1,0 +1,698 @@
+# caves.zt: LANDFALL's phase 2, Caves (caves.py): the platformer down the
+# shaft in screen 4 on the vertical hardware scroller (R#23), the HUD row
+# held by the line interrupt. The pilot walks, climbs, hops and burns its
+# jetpack, rides the lifts and fires its blaster; crawlers walk their
+# ledges, moths flutter and swoop (a script), drippers drop acid; the
+# checkpoints, the key card, the airlock and its door, the fades in the
+# frame interrupt. The derived tables (the checkpoints', the door's place)
+# are written from spawns.csv and level.csv, as caves.py computes them.
+
+palette caves_p = pal "caves/caves.pal"
+palette black_p = pal "black.pal"
+const FADE_IN: rom u8[] = fade(black_p, caves_p, 8)       # msxdsl's fade_to: from the 2nd
+const FADE_OUT: rom u8[] = fade(caves_p, black_p, 8)
+tiles cave_t = png "caves/tiles.png" palette caves_p names csv "caves/tiles.csv" flags csv "caves/tiles.csv" count 197 at 0
+map level = csv "caves/level.csv" tiles cave_t
+object view = Scroller hardware(level, rows 23, top 1, show_rows 13, bank 5)
+
+sprite pilot_s = png "caves/sprites/pilot.png" size 16 layers 2 mirror palette caves_p shared group caves
+sprite bolt_s = png "caves/sprites/shot.png" size 16 palette caves_p shared group caves
+sprite crawler_s = png "caves/sprites/crawler.png" size 16 palette caves_p shared group caves
+sprite moth_s = png "caves/sprites/moth.png" size 16 palette caves_p shared group caves
+sprite drop_s = png "caves/sprites/drop.png" size 16 palette caves_p shared group caves
+sprite slab_s = png "caves/sprites/lift.png" size 16 palette caves_p shared group caves
+sprite card_s = png "caves/sprites/card.png" size 16 palette caves_p shared group caves
+sprite blast_s = png "caves/sprites/boom.png" size 16 palette caves_p shared group caves
+
+song caves_m = mml "music/caves.mml"
+sfx fx = afb "landfall.afb"
+
+const F_STAND = 0
+const F_WALK = 1
+const F_HOP = 3
+const F_JET = 4
+const F_CLIMB = 5
+const F_HURT = 7
+
+# what spawns.csv lists (kind by name)
+const CRAWLER = 0
+const MOTH = 1
+const DRIPPER = 2
+const LIFT = 3
+const CARD = 4
+const CHECK = 5
+type Spawn: row: u8, kind: u8, x: u8, p: u8
+const SPAWNS: rom Spawn[] = csv "caves/spawns.csv"
+const N_SPAWNS = len(SPAWNS)
+type DoorTile: step: u8, row: u8, col: u8, tile: u8
+const DOOR: rom DoorTile[] = csv "caves/door.csv"
+
+# from spawns.csv and level.csv (caves.py's _checks, _tops, divmod(index))
+const LAST_TOP = 217
+const N_CHECKS = 5
+const CHECK_ROW: rom u8[] = [13, 45, 115, 174, 225]
+const CHECK_TOP: rom u8[] = [0, 34, 104, 163, 214]
+const CHECK_X: rom u8[] = [18, 18, 18, 34, 186]
+const CHECK_Y: rom u8[] = [104, 88, 88, 88, 88]
+const CHECK_SP: rom u8[] = [0, 1, 12, 20, 30]
+const CARD_SP = 25
+const DOOR_ROW = 232
+const DOOR_COL = 14
+const DOOR_STEPS = 4
+
+# the HUD glyphs
+const G_SPACE = 156
+const G_0 = 157
+const G_A = 167
+const G_LIFE = 193
+const G_CARD = 194
+const G_FUEL = 195
+const G_NOFUEL = 196
+
+# rules
+const WALK = 1.25
+const FUEL = 90
+const JET = 0.3125
+const JET_CAP = -0.75
+const CAM_HIGH = 64
+const CAM_LOW = 128
+const CAM_MAX = 4
+const BOLT_T = 32
+const POINTS_CRAWLER = 20
+const POINTS_MOTH = 30
+const POINTS_CARD = 100
+const POINTS_AIRLOCK = 250
+const MOTH_HP = 2
+const LIFT_V = 0.5
+const DIE_T = 60
+const MSG_T = 120
+const DOOR_T = 16
+const FADE_INTO = 1
+const FADE_AWAY = 2
+const PX0 = 8
+
+const MOTH_PX: rom i8[] = [round(12 * sin(k * 3.141592653589793 / 32)) for k in 0..64]
+const MOTH_PY: rom i8[] = [round(6 * sin(k * 3.141592653589793 / 16)) for k in 0..64]
+const FUEL_SEGS: rom u8[] = [(f * 8 + FUEL - 1) // FUEL for f in 0..91]
+const COL_SCORE = 3
+const COL_LIVES = 10
+const COL_FUEL = 21
+const COL_CARD = 30
+# SC 000000 LLLLL FUEL ######## C: "SC" at 0, "FUEL" at 16
+const HUD_ROW: rom u8[] = [G_A + 18, G_A + 2] + [G_SPACE] * 14 + [G_A + 5, G_A + 20, G_A + 4, G_A + 11] + [G_SPACE] * 12
+const MSG_N = 11
+const MSG_COL = 11
+const CM_CARD = 0
+const CM_OVER = 1
+# CARD NEEDED, then " GAME OVER "
+const MSG: rom u8[] = [G_A + 2, G_A + 0, G_A + 17, G_A + 3, G_SPACE, G_A + 13, G_A + 4, G_A + 4, G_A + 3, G_A + 4, G_A + 3, G_SPACE, G_A + 6, G_A + 0, G_A + 12, G_A + 4, G_SPACE, G_A + 14, G_A + 21, G_A + 4, G_A + 17, G_SPACE]
+
+const A_NONE = 0
+const A_OPEN = 1
+const A_WALK = 2
+const A_FADE = 3
+
+var fading: u8 = 0
+var fade_k: u8 = 0
+var cam_dy: u8 = 0
+var fuel: u8 = FUEL
+var spi: u8 = 0
+var check_i: u8 = 0
+var card_taken: bool = false
+var airlock: u8 = 0
+var air_t: u8 = 0
+var restart_due: bool = false
+var over_t: u8 = 0
+var hud_msg_t: u8 = 0
+var hud_sh: u8[32]
+var hud_score: u16 = 0
+var hud_lives: u8 = 0
+var hud_fuel: u8 = 0
+
+# ---------------------------------------------------------------- the actors
+# fixed sprites (caves.py's sprite_base): the pilot 0-1, slabs 2-7, blasts
+# 14-15, crawlers 16-19, the bolt 20, moths 21-23, the card 24, drops 25-27
+actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 body (0, 0, 12, 16) hitbox (1, 2, 10, 14) world view sprite pilot_s slot 0 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    ride: u8                        # the slab it stands on + 1, 0: none
+    jet: bool
+    shield: u8
+    dying: u8
+    anim: u8
+
+    proc hurt():                    # its hits are pilot_hit()'s (not the library's)
+        pass
+
+    proc step():
+        if ride > 0: y = ufix(fix(y) + Slab[ride - 1].dy)
+        walk_(move.x)
+        ladder_(move.y)
+        hop_()
+        if on_ground or on_ladder:
+            fuel = FUEL
+            jet = false
+        elif held fire and fuel > 0 and (jet or vy >= 0):
+            if not jet: sound fx.jet
+            jet = true
+            fuel -= 1
+            vy -= JET
+            if vy < JET_CAP: vy = JET_CAP
+        else:
+            jet = false
+        move_()
+        if y < ufix(PX0) or y > ufix(240):
+            y = ufix(PX0)
+            vy = 0
+        ride = 0
+        if vy >= 0 and not on_ground and Slab.count > 0:
+            let b: u8 = int(y) + 16
+            for s in Slab:
+                if int(x) + 11 >= s.x and int(x) <= s.x + 15 and b >= s.y and b <= s.y + 6:
+                    y = ufix(s.y - 16)
+                    vy = 0
+                    on_ground = true
+                    ride = s + 1
+        if view.flags_at(int(x) + 6, int(y) + 12) & 4 != 0: pilot_hit()
+        if pressed fire2 and not bolt.alive and not on_ladder: fire()
+        if shield > 0: shield -= 1
+
+    proc show():
+        let f: u8 = F_STAND
+        if dying > 0: f = F_HURT
+        elif on_ladder: f = F_CLIMB + ((int(y) >> 3) & 1)
+        elif not on_ground:
+            if jet: f = F_JET
+            else: f = F_HOP
+        elif vx != 0:
+            anim += 1
+            f = F_WALK + ((anim >> 3) & 1)
+        if (shield | dying) & 4 != 0:
+            sprites.hide(0)
+            sprites.hide(1)
+            return
+        draw pilot_s frame f ox 254 flip flip
+
+proc fire():
+    let x: u8 = int(pilot.x)
+    if pilot.flip: spawn Bolt(x = x - 14, wy = view.world_line(int(pilot.y)) + 1, dx = -3, t = BOLT_T, y = view.OFF)
+    else: spawn Bolt(x = x + 10, wy = view.world_line(int(pilot.y)) + 1, dx = 3, t = BOLT_T, y = view.OFF)
+    sound fx.blast priority 1
+
+proc pilot_hit():
+    if pilot.shield > 0 or pilot.dying > 0 or airlock > 0 or not pilot.alive: return
+    pilot.dying = 1
+    pilot.jet = false
+    sound fx.die priority 4
+
+actor Slab max 6 hitbox (0, 0, 16, 8) slot 2 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    y: u8
+    wy: u16
+    off: ufix
+    dy: fix
+    t: u8
+    n: u8
+    shown: bool
+
+    proc tick():
+        t += 1
+        if t == n:
+            t = 0
+            dy = -dy
+        off = ufix(fix(off) + dy)
+        y = view.screen_y(wy + u16(int(off)))
+
+    proc show():
+        let yy: u8 = y - cam_dy
+        if (y >= 192 and y < 249) or (yy >= 192 and yy < 249):
+            y = view.OFF
+            if shown:
+                shown = false
+                sprites.hide(2 + self)
+            return
+        y = yy
+        shown = true
+        draw slab_s
+
+actor Crawler max 4 body (0, 0, 16, 16) hitbox (2, 6, 12, 10) world view sprite crawler_s slot 16 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    wy: u16
+
+    proc tick():
+        let yy: u8 = view.screen_y(wy)
+        if yy == view.GONE:
+            kill
+            return
+        if yy >= 192 and yy < 249:
+            y = ufix(view.OFF)
+            sprites.hide(16 + self)
+            return
+        y = ufix(yy)
+        let ahead: u8 = int(x) - 1
+        if vx > 0: ahead = int(x) + 16
+        if at_ledge_() or view.flags_at(ahead, yy + 8) & 1 != 0: vx = -vx
+        else: x = ufix(fix(x) + vx)
+        if hits Pilot: pilot_hit()
+        draw crawler_s frame (u8(ticks) >> 3) & 1
+
+actor Moth max 3 hitbox (2, 1, 12, 9) slot 21 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    y: u8
+    hx: u8
+    hy: u16
+    ox: i8
+    oy: i8
+    k: u8
+    p: u8
+    t: u8
+    d: i8
+    hp: u8
+    flash: u8
+
+    script fly:
+        k = p >> 2
+        loop:
+            t = 0
+            while t < 128:
+                k = (k + 1) & 63
+                ox = MOTH_PX[k]
+                oy = MOTH_PY[k]
+                t += 1
+                wait 1
+            if pilot.alive and pilot.dying == 0 and y < 192 and int(pilot.y) > y + 16 and u8(int(pilot.x) + 46 - x) < 96:
+                d = -1
+                if int(pilot.x) > x: d = 1
+                t = 0
+                while t < 48:
+                    oy += 1
+                    if t & 1 != 0: ox += d
+                    t += 1
+                    wait 1
+                while t > 0:
+                    oy -= 1
+                    if t & 1 != 0: ox -= d
+                    t -= 1
+                    wait 1
+
+    proc tick():
+        step fly
+        let yy: u8 = view.screen_y(hy + u16(oy))
+        if yy >= 192 and yy < 249:
+            if yy == view.GONE:
+                kill
+                return
+            y = view.OFF
+            sprites.hide(21 + self)
+            return
+        y = yy
+        x = hx + u8(ox)
+        if hits Pilot: pilot_hit()
+        if flash > 0:
+            flash -= 1
+            draw moth_s frame 0
+            return
+        draw moth_s frame (u8(ticks) >> 2) & 1
+
+actor Dripper max 3 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    wy: u16
+    p: u8
+    t: u8
+
+    proc tick():
+        let yy: u8 = view.screen_y(wy)
+        if yy == view.GONE:
+            kill
+            return
+        if (yy >= 192 and yy < 249) or (u8(ticks) & 7) != 0: return
+        t -= 1
+        if t == 0:
+            t = p
+            spawn Drop(x = x, wy = wy, y = view.OFF)
+
+actor Drop max 3 hitbox (6, 2, 4, 5) slot 25 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    y: u8
+    wy: u16
+    fall: ufix
+    vy: fix
+    splash: u8
+
+    proc tick():
+        if splash > 0:
+            splash += 1
+            if splash == 13:
+                kill
+                return
+        else:
+            if vy < 3.0: vy += 0.125
+            fall = ufix(fix(fall) + vy)
+        let yy: u8 = view.screen_y(wy + u16(int(fall)))
+        if yy >= 192 and yy < 249:
+            kill
+            return
+        y = yy
+        if splash > 0:
+            draw drop_s frame 1 + (splash >> 3)
+            return
+        if view.flags_at(x + 7, yy + 7) & (1 | 16 | 4) != 0:
+            splash = 1
+            fall = ufix(u8(((wy + u16(int(fall)) + 7) & 0xFFF8) - 16 - wy))
+            sound fx.splash
+            return
+        if hits Pilot:
+            pilot_hit()
+            kill
+            return
+        draw drop_s frame 0
+
+actor Card hitbox (3, 0, 10, 12) slot 24 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    y: u8
+    wy: u16
+
+    proc tick():
+        let yy: u8 = view.screen_y(wy)
+        if yy >= 192 and yy < 249:
+            y = view.OFF
+            sprites.hide(24)
+            return
+        y = yy
+        if pilot.dying == 0 and hits Pilot:
+            card_taken = true
+            hud_put(COL_CARD, G_CARD)
+            add_score(POINTS_CARD)
+            sound fx.pickup priority 3
+            kill
+        draw card_s frame (u8(ticks) >> 4) & 1
+
+actor Bolt hitbox (2, 5, 12, 5) slot 20 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    y: u8
+    wy: u16
+    dx: i8
+    t: u8
+
+    proc tick():
+        t -= 1
+        x += u8(dx)
+        let yy: u8 = view.screen_y(wy)
+        if t == 0 or yy >= 192 or view.flags_at(x + 8, yy + 7) & 1 != 0:
+            kill
+            return
+        y = yy
+        let e = -1
+        if Crawler.count > 0: e = hit Crawler
+        if e >= 0:                  # (kill ends the method: the rest first)
+            blast_at(int(Crawler[e].x), Crawler[e].wy)
+            Crawler[e].kill()
+            add_score(POINTS_CRAWLER)
+            kill
+        e = -1
+        if Moth.count > 0: e = hit Moth
+        if e >= 0:
+            Moth[e].hp -= 1
+            if Moth[e].hp == 0:
+                blast_at(Moth[e].x, view.world_line(Moth[e].y))
+                Moth[e].kill()
+                add_score(POINTS_MOTH)
+            else:
+                Moth[e].flash = 6
+                sound fx.hit priority 1
+            kill
+        draw bolt_s
+
+actor Blast max 2 slot 14 bank 6:
+    update:                         # the scene calls its methods, in caves.py's order
+        pass
+    x: u8
+    y: u8
+    wy: u16
+    t: u8
+
+    proc tick():
+        t += 1
+        let yy: u8 = view.screen_y(wy)
+        if t == 16 or (yy >= 192 and yy < 249):
+            kill
+            return
+        y = yy
+        draw blast_s frame t >> 2
+
+proc blast_at(x: u8, wy: u16):
+    spawn Blast(x = x, wy = wy, y = view.OFF)
+    sound fx.boom priority 2
+
+proc caves_clear():
+    Pilot[0].kill()
+    for s in Slab: Slab[s].kill()
+    for c in Crawler: Crawler[c].kill()
+    for m in Moth: Moth[m].kill()
+    for d in Dripper: Dripper[d].kill()
+    for q in Drop: Drop[q].kill()
+    Card[0].kill()
+    Bolt[0].kill()
+    for b in Blast: Blast[b].kill()
+
+# ---------------------------------------------------------------- the HUD row
+proc hud_put(x: u8, t: u8):
+    if hud_sh[x] != t:
+        hud_sh[x] = t
+        tile x, 0, t
+
+proc hud_draw():
+    for k in 0..32: hud_put(k, HUD_ROW[k])
+    if card_taken: hud_put(COL_CARD, G_CARD)
+    else: hud_put(COL_CARD, G_SPACE)
+    hud_score = score + 1
+    hud_lives = 255
+    hud_fuel = 255
+
+proc hud_step():
+    if hud_msg_t > 0:
+        hud_msg_t -= 1
+        if hud_msg_t == 0: hud_draw()
+        return
+    if hud_score != score:
+        hud_score = score
+        let v: u16 = score
+        for k in 0..5:
+            let d: u8 = G_0
+            while v >= P10[k]:
+                v -= P10[k]
+                d += 1
+            hud_put(COL_SCORE + k, d)
+        hud_put(COL_SCORE + 5, G_0)
+    if hud_lives != lives:
+        hud_lives = lives
+        for k in 0..5:
+            if k + 1 < lives: hud_put(COL_LIVES + k, G_LIFE)
+            else: hud_put(COL_LIVES + k, G_SPACE)
+    let segs: u8 = FUEL_SEGS[fuel]
+    if hud_fuel != segs:
+        hud_fuel = segs
+        for k in 0..8:
+            if k < segs: hud_put(COL_FUEL + k, G_FUEL)
+            else: hud_put(COL_FUEL + k, G_NOFUEL)
+
+proc hud_msg():
+    for k in 0..MSG_N: hud_put(MSG_COL + k, MSG[CM_CARD * MSG_N + k])
+    hud_msg_t = MSG_T
+
+proc add_score(n: u8):
+    score += n
+    if score >= next_extra:
+        next_extra += EXTRA
+        if lives < MAX_LIVES: lives += 1
+        sound fx.power priority 3
+
+proc ring_text(m: u8, row: u8):
+    for k in 0..MSG_N: view.poke(MSG_COL + k, row, MSG[m * MSG_N + k])
+
+# ---------------------------------------------------------------- the camera and the spawns
+proc camera():
+    cam_dy = 0
+    let yy: u8 = int(pilot.y)
+    let d: i8 = 0
+    if yy > CAM_LOW:
+        if yy < CAM_LOW + CAM_MAX: d = i8(yy - CAM_LOW)
+        else: d = CAM_MAX
+    elif yy < CAM_HIGH:
+        if yy > CAM_HIGH - CAM_MAX: d = -i8(CAM_HIGH - yy)
+        else: d = -CAM_MAX
+    else:
+        return
+    let old: u8 = u8(view.world_y)
+    if view.step(d) != 0:
+        cam_dy = u8(view.world_y) - old
+        pilot.y = ufix(fix(pilot.y) - fix(cam_dy))
+
+proc spawn_due():
+    while spi < N_SPAWNS and u16(SPAWNS[spi].row) <= view.top + 23:
+        spawn_rec(spi)
+        spi += 1
+
+proc spawn_rec(i: u8):
+    let k: u8 = SPAWNS[i].kind
+    let x: u8 = SPAWNS[i].x
+    let p: u8 = SPAWNS[i].p
+    let wy: u16 = u16(SPAWNS[i].row) * 8 - 8
+    if k == CRAWLER:
+        if p > 0: spawn Crawler(x = ufix(x), wy = wy, y = ufix(view.OFF), vx = 0.5)
+        else: spawn Crawler(x = ufix(x), wy = wy, y = ufix(view.OFF), vx = -0.5)
+    elif k == MOTH: spawn Moth(hx = x, x = x, hy = wy, p = p, hp = MOTH_HP, y = view.OFF)
+    elif k == DRIPPER: spawn Dripper(x = x - 4, wy = wy + 6, p = p, t = p)
+    elif k == LIFT:
+        spawn Slab(x = x, wy = wy + 8, dy = LIFT_V, n = p << 4, y = view.OFF)
+        spawn Slab(x = x + 16, wy = wy + 8, dy = LIFT_V, n = p << 4, y = view.OFF)
+    elif k == CARD and not card_taken: spawn Card(x = x, wy = wy, y = view.OFF)
+
+proc restart():
+    restart_due = false
+    vdp.hide()
+    view.show(CHECK_TOP[check_i])
+    spi = CHECK_SP[check_i]
+    wait frame
+    vdp.show()
+    if spi > CARD_SP: spawn_rec(CARD_SP)
+    spawn_due()
+
+proc progress():
+    if pilot.dying > 0:
+        pilot.dying += 1
+        if pilot.dying == DIE_T:
+            lives -= 1
+            if lives == 0: game_over()
+            else:
+                caves_clear()
+                spawn Pilot(x = ufix(CHECK_X[check_i]), y = ufix(CHECK_Y[check_i]), ride = 0, shield = SHIELD)
+                fuel = FUEL
+                pilot.show()
+                restart_due = true
+        return
+    if not pilot.on_ground: return
+    let feet: u16 = view.world_y + u16(int(pilot.y))
+    if check_i < N_CHECKS - 1 and feet >= u16(CHECK_ROW[check_i + 1]) * 8: check_i += 1
+    if airlock == A_NONE and feet >> 3 == DOOR_ROW + 3 and pilot.x < ufix((DOOR_COL + 4) * 8 + 2):
+        if card_taken:
+            airlock = A_OPEN
+            air_t = 0
+            sound fx.door priority 4
+        elif hud_msg_t == 0:
+            hud_msg()
+
+proc airlock_step():
+    air_t += 1
+    if airlock == A_OPEN:
+        if air_t % DOOR_T == 0:
+            door_step(air_t // DOOR_T)
+            if air_t == DOOR_T * DOOR_STEPS:
+                airlock = A_WALK
+                air_t = 0
+    elif airlock == A_WALK:
+        pilot.vx = -WALK
+        pilot.flip = true
+        pilot.x = ufix(fix(pilot.x) - 0.75)
+        pilot.on_ground = true
+        if air_t == 40:
+            airlock = A_FADE
+            Pilot[0].kill()
+            music stop
+            add_score(POINTS_AIRLOCK)
+            fade_k = 0
+            fading = FADE_AWAY
+    elif fading == 0:
+        phase_done = 2
+        if score > hiscore: hiscore = score
+        vdp.hide()
+        go Ending                       # Base, when it is ported
+
+proc door_step(k: u8):
+    let row: u8 = DOOR_ROW - u8(view.top) + 1
+    for r in 0..4:
+        for c in 0..4:
+            view.poke(DOOR_COL + c, row + r, DOOR[(k << 4) + (r << 2) + c].tile)
+
+proc game_over():
+    Pilot[0].kill()
+    music stop
+    if score > hiscore: hiscore = score
+    ring_text(CM_OVER, 12)
+    over_t = OVER_T
+
+# ---------------------------------------------------------------- the scene
+scene Caves:
+    enter:
+        vdp.hide()
+        screen tiles nofont
+        palette black_p
+        vdp.reg(7, 0)
+        vdp.copy(cave_t.pat, vdp.PATTERNS)  # one pattern bank (the scroller shows one)
+        vdp.copy(cave_t.col, vdp.COLORS)
+        vdp.fill(vdp.NAMES + 32, 0, 23 * 32)
+        for k in 0..32: hud_sh[k] = 255
+        sprites.load(caves)
+        check_i = 0
+        card_taken = false
+        airlock = A_NONE
+        hud_msg_t = 0
+        over_t = 0
+        hud_draw()
+        hud_step()
+        restart_due = false
+        view.show(CHECK_TOP[0], 0)
+        spi = CHECK_SP[0]
+        spawn Pilot(x = ufix(CHECK_X[0]), y = ufix(CHECK_Y[0]), ride = 0, shield = 0)
+        fuel = FUEL
+        spawn_due()
+        vdp.show()
+        log "caves {}", lives
+        music caves_m
+        fade_k = 0
+        fading = FADE_INTO
+    update:
+        if restart_due: restart()
+        for s in Slab: Slab[s].tick()
+        if airlock > 0: airlock_step()
+        elif pilot.dying == 0 and pilot.alive: pilot.step()
+        camera()
+        hud_step()
+        if pilot.alive: pilot.show()
+        for sl in Slab: Slab[sl].show()
+        for q in Drop: Drop[q].tick()
+        for d in Dripper: Dripper[d].tick()
+        for b in Blast: Blast[b].tick()
+        for c in Crawler: Crawler[c].tick()
+        for m in Moth: Moth[m].tick()
+        if bolt.alive: bolt.tick()
+        if card.alive: card.tick()
+        spawn_due()
+        if airlock == A_NONE and pilot.alive: progress()
+        if over_t > 0:
+            over_t -= 1
+            if over_t == 0:
+                vdp.hide()
+                go Title
+    vblank:
+        # msxdsl's palette.step: a palette a call, False (nothing written)
+        # the call after the last
+        if fading > 0 and (u8(ticks) & 1) != 0:
+            if fade_k == 8: fading = 0
+            else:
+                if fading == FADE_INTO: vdp.palette_table(FADE_IN, 32 + 32 * u16(fade_k))
+                else: vdp.palette_table(FADE_OUT, 32 + 32 * u16(fade_k))
+                fade_k += 1

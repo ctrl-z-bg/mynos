@@ -1167,3 +1167,53 @@ zt_img_load_b:
     ei
     ret
 ;@endif
+
+;@@ zt_line_irq
+;@deps rt_wrvdp
+;@if MSX2
+; vdp.line_irq(on/off): A = 0x10 or 0: IE1 (R#0 bit 4)
+zt_line_irq:
+    ld b,a
+    ld a,(RG0SAV)
+    and 0xEF
+    or b
+    ld b,a
+    ld c,0
+    jp rt_wrvdp
+;@endif
+
+;@@ zt_spr_load
+;@deps rt_vcopy
+;@if MSX2
+;@deps rt_spr2_vars
+;@endif
+; sprites.load(G): HL = a group's patterns, BC = their bytes, from pattern
+; 0 of the sprite pattern table (PATBAS; in screens 5..8 its 16 KB page,
+; rv_spr_hi, in R#14 around the copy)
+zt_spr_load:
+    di
+;@if MSX2
+    ld a,(SCRMOD)
+    cp 5
+    jr c,.lo
+    ld a,(rv_spr_hi)
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ld de,(PATBAS)
+    ld a,d
+    and 0x3F
+    ld d,a
+    call rt_vcopy
+    ld a,(RG14SA)
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ei
+    ret
+.lo:
+;@endif
+    ld de,(PATBAS)
+    call rt_vcopy
+    ei
+    ret

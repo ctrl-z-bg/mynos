@@ -290,6 +290,24 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   - `atomic:`, `bank t:`, `asm:`;
   - `wait frame`;
   - `if msx2:` and the other machine names are build constants (§A10).
+- **Fixed sprites (v0.5):** `actor A … slot N` (msxdsl's `sprite_base`):
+  layer k of A's slot i is hardware sprite N + k · max + i; `draw` writes
+  its shadow SAT entry (y − 1, 208 written 209), the frame interrupt
+  flushes the shadow after the game's `on vblank` (msxdsl's on_vblank:
+  scenes.vblank, then sprites.flush; on the MSX2 only the slots up to the
+  highest a draw writes, SPR_TOP); `sprites.hide(n)` (its y 213,
+  SPR_HIDE); `draw … ox d, oy d` offsets the place; `kill` and
+  `A[i].kill()` hide the slot's layers (msxdsl's kill). A game's sprites
+  are all fixed or all in the display list.
+- **Screen 8 (v0.5):** `screen bitmap256` (MSX2: 212 lines of a byte a
+  pixel, GRB332, two 64 KB pages; the runtime's SC78/SC678 variants);
+  `image I = png "f.png" mode 8 [opaque] [cells (w, h)]` (each pixel the
+  nearest GRB332 byte as msxdsl's `grb332`, black 1 unless `opaque`; the
+  lines in RLE, a line two runs of 128 bytes, loaded in chunks); the
+  `vdp.cmd` copies take pixels as in screen 5. `vdp.print(x, y, "TEXT",
+  ink [, page])`: the BIOS font's glyphs at a pixel of a bitmap page, their
+  foreground only (msxdsl's text.color(ink, None) and text.at_px; TBX);
+  `vdp.line_irq(on|off)`.
 - **Game values:** `rand()` / `rand(n)` (msxdsl's xorshift; `rand(n)` is
   `rand() & (n - 1)` for a power of two, `rand() * n >> 8` otherwise, as
   msxdsl's `sys.rand(n)`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
@@ -523,6 +541,7 @@ As in v0.1 (§12): `asm:` and `asm(a = e) out a:`; `{name}`, `{&name}`,
 | Form | MSX1 | MSX2 | ZX |
 |---|---|---|---|
 | `screen tiles` | screen 2 | screen 4 | bitmap + attributes, in 8×8 cells |
+| `screen tiles nofont` (v0.5) | the same, without the BIOS font in the patterns | same | as `screen tiles` |
 | `screen text` | screen 0/1 | same | bitmap, the ROM's font |
 | `screen bitmap16`, `screen bitmap256` | — | screen 5, screen 8 | — |
 | `tile x, y, t`, `tile_at(x, y)` | | | |

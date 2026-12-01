@@ -132,7 +132,11 @@ let look_text ?(pools = false) actor anims ~choose ~draw =
    y against the leading row (solid; platform when falling onto it from
    above); the row under the feet is tested at rest (on_ground); on a
    ladder the box is the 8 centre columns. msxdsl's Body.move. *)
-let move_text w (bx, by, bw, bh) =
+let move_text ?(scroll_y = false) w (bx, by, bw, bh) =
+  (* a vertical hardware scroller: its tiles' edges on the screen are at
+     8k - phase (phase = world_y & 7, its sub), msxdsl's Body.move with
+     SCROLL_Y *)
+  let edge e = if scroll_y then Printf.sprintf "u8(((%s + %s.sub) & 0xF8) - %s.sub)" e w w else Printf.sprintf "(%s & 0xF8)" e in
   Printf.sprintf {|    proc move_():
         if not on_ladder:
             vy += P_GRAVITY
@@ -171,22 +175,22 @@ let move_text w (bx, by, bw, bh) =
                 let f: u8 = %s.span_h(left, right, px)
                 let land: u8 = f & 1
                 if f & 16 != 0 and not on_ladder:
-                    if int(y) + %d <= (px & 0xF8): land = 1
+                    if int(y) + %d <= %s: land = 1
                 if land != 0:
-                    ny = ufix((px & 0xF8) - %d)
+                    ny = ufix(%s - %d)
                     vy = 0
                     on_ground = true
         else:
             px = int(ny) + %d
             if ny < y:
                 if %s.span_h(left, right, px) & 1 != 0:
-                    ny = ufix((px & 0xF8) + %d)
+                    ny = ufix(%s + %d)
                     vy = 0
         y = ny
 |}
     by (bx + bw - 1) w (bh - 1) (bx + bw) bx w (bh - 1) (8 - bx)
     bx (bw - 1) (bx + (bw - 8) / 2)
-    (by + bh) w (by + bh) (by + bh) by w (8 - by)
+    (by + bh) w (by + bh) (edge "px") (edge "px") (by + bh) by w (edge "px") (8 - by)
 
 (* an actor without a world and without a controller: what the moves, the
    bounds, the anims and the blink use *)
@@ -208,6 +212,7 @@ type ctx = {
   arena : int * int * int * int;               (* arena (x0, y0)..(x1, y1), or the screen *)
   fired : (string * int) list;                 (* the actors a fire … every spawns, its dirs *)
   sticks : string list;                        (* the sticks of the controls *)
+  vscroll : string list;                       (* the vertical hardware scrollers: their tiles off the screen's grid *)
 }
 
 (* twinstick (§L15): the fields *)
@@ -247,9 +252,12 @@ let fire_clause (t, l) =
 let expand_actor ctx (dline : int) (a : actor) =
   let flags = List.filter_map (fun (k, v) -> if v = None then Some k else None) a.aopts in
   let platformer = List.mem "platformer" flags in
-  let body = List.mem "body" flags in
   let twin = List.mem "twinstick" flags in
   let topdown = List.mem "topdown" flags in
+  (* body: the flag, or the box body (x, y, w, h) of an actor without a
+     controller (msxdsl's Body with its own w, h and another hitbox) *)
+  let body = List.mem "body" flags
+             || (List.mem_assoc "body" a.aopts && not platformer && not topdown && not twin) in
   let line k = List.find_opt (fun (k', _, _) -> k' = k) a.alines in
   let moves = line "moves" in
   let harms = List.filter_map (fun (k, t, l) -> if k = "harms" then Some (t, l) else None) a.alines in
@@ -266,9 +274,13 @@ let expand_actor ctx (dline : int) (a : actor) =
   if not platformer && not topdown && not body && not twin && fired = None && bounds_l = None && moves = None && anims_l = None
      && header_anim = None && harms = [] && not combat then (a, [])
   else begin
-    let w = match ctx.world with
-      | Some w -> w
-      | None ->
+    (* world W: the object its body reads (a world, a BitmapWorld, a
+       scroller: span_v, span_h, flags_at); else the game's world *)
+    let w = match opt_of a.aopts "world", ctx.world with
+      | Some { e = Name w; _ }, _ -> w
+      | Some _, _ -> err dline "%s … world W: an object's name" a.aname
+      | None, Some w -> w
+      | None, None ->
         if platformer || body || topdown then err dline "%s: its controller needs a world" a.aname;
         (match moves with
          | Some (_, TName ("wave" | "patrol") :: _, l) -> err l "moves wave, moves patrol: on a world"
@@ -329,7 +341,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     let pr fmt = Printf.bprintf text fmt in
     pr "actor __lib:\n";
     List.iter (fun (f, t) -> pr "    %s: %s\n" f t) fields;
-    if w <> "" && not twin && not topdown then pr "%s" (move_text w hb);
+    if w <> "" && not twin && not topdown then pr "%s" (move_text ~scroll_y:(List.mem w ctx.vscroll) w hb);
     (* `jump sound S [priority p]`, `hurt sound S …`: the sound statement *)
     let sound_of k indent =
       match List.find_opt (fun (k', _, _) -> k' = k) a.alines with
@@ -1420,7 +1432,9 @@ let expand ?(target = "msx1") (decls : decl list) =
   let sticks = "move" :: List.concat_map (fun d -> match d.d with
       | Block ("controls", _, lines) -> List.filter_map (function (TName "stick" :: TName n :: _, _) -> Some n | _ -> None) lines
       | _ -> []) decls in
-  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks } in
+  let vscroll = List.filter_map (fun d -> match d.d with
+      | Object (n, "Scroller hardware", _, _) -> Some n | _ -> None) decls in
+  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; vscroll } in
   (* hit_x, hit_y: where the one that hits is, for hurt's knock (§L21's src) *)
   let hit_vars = if List.exists (fun d -> match d.d with
       | Actor a -> List.exists (fun (k, _, _) -> k = "strikes" || k = "harms") a.alines | _ -> false) decls

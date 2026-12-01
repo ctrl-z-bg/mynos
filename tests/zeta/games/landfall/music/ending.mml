@@ -1,0 +1,24 @@
+; LANDFALL, the ending: the rescue. C major, 72 a minute, 12 bars of 4/4
+; (40 s), loops. Calm: the theme's first notes now in major on the lead
+; (A, quarter and half notes), slow roots and fifths on the bass (B), the
+; chord broken in eighth notes on C, quiet (the sound effects borrow C).
+;   bars  1-4   C  Am F  G       the theme in major
+;   bars  5-8   C  Em F  G       its answer
+;   bars  9-12  Am F  G  C       home
+; Every part is 12 bars long (equal loop lengths), one bar a group below.
+loop: yes
+
+A: T72 V11 O4 L4
+A: C. D8 E G       A2. G          F. E8 D C        D2. R
+A: E. F8 G >C<     B2. G          A. G8 F A        G2. R
+A: >C.< B8 A E     F. G8 A >C<    B2 >D2<          >C1<
+
+B: V10 O2 L2
+B: C >G<   A >E<   F >C<   G >D<
+B: C >G<   E B     F >C<   G >D<
+B: A >E<   F >C<   G >D<   C >G<
+
+C: V7 O3 L8
+C: [CEG>C<]2 [A>CEA<]2 [FA>CF<]2 [GB>DG<]2
+C: [CEG>C<]2 [EGB>E<]2 [FA>CF<]2 [GB>DG<]2
+C: [A>CEA<]2 [FA>CF<]2 [GB>DG<]2 [CEG>C<]2

@@ -22,8 +22,9 @@ rt_rand:
 
 ;@@ rt_joy
 ;@deps rt_joy_port
-; A = port (0 = keyboard cursors+space merged with joystick 1, 1/2 = joystick)
-; returns A = UP 1, DOWN 2, LEFT 4, RIGHT 8, A 16, B 32 (active high)
+; A = port (0 = keyboard cursors, space and M merged with joystick 1, 1/2 =
+; joystick); returns A = UP 1, DOWN 2, LEFT 4, RIGHT 8, A 16, B 32 (active
+; high)
 rt_joy:
     or a
     jr z,.kb
@@ -55,6 +56,18 @@ rt_joy:
     jr nc,.n
     inc h
 .n: ld a,(hl)
+    or c
+    ld c,a
+    in a,(PPI_ROW)          ; M (row 4, bit 2) -> B button (bit 5), msxdsl's joy(0)
+    and 0xF0
+    or 4
+    out (PPI_ROW),a
+    in a,(PPI_KBD)
+    cpl
+    and 0x04
+    rlca
+    rlca
+    rlca
     or c
     ld c,a
     xor a

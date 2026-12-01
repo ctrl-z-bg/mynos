@@ -479,16 +479,17 @@ zw_present:
 
 ;@@ zw_tiles
 ;@deps rt_vcopy3
-; the world's tiles (from pattern 128): their patterns and colours in the
+; the world's tiles (from pattern ZW_TBASE, 128 but a map's sheet at N):
+; their patterns and colours in the
 ; three banks of screen 2
 zw_tiles:
     ld hl,zw_tile_pat
-    ld de,128 * 8
+    ld de,ZW_TBASE * 8
     ld bc,zw_tile_col - zw_tile_pat
     di
     call rt_vcopy3
     ld hl,zw_tile_col
-    ld de,0x2000 + 128 * 8
+    ld de,0x2000 + ZW_TBASE * 8
     ld bc,zw_tile_col - zw_tile_pat
     call rt_vcopy3
     ei
