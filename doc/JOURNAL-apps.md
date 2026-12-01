@@ -2217,3 +2217,30 @@ BASIC). `basic --boot on`: MyNOS straight to Ready. (mynos-pa14.6).
   basic's is `/disk/bin/basic.byte`: `--boot on` copies it to
   `/disk/pkg/basic/boot.byte`, and that copy, when it starts, runs the
   installed one and waits for it, so an upgrade is never left behind.
+
+## 2026-12-01 — MyNOS BASIC, phase 3: the model, the network, the services
+
+**Done.** What the decision's phase 3 names, on MyNOS's own pieces:
+`Llm` (llmd) for `ASK$`, `LISTING`, `EXPLAIN`; `Http` for `HTTP$` and
+`LOAD "http://"`; `Ipc.describe` and `Tools` for `SERVICES`,
+`DESCRIBE`, `CALL` (from a description alone, JSON both ways); `Tracer`
+for `TRACE`. `TRY … CATCH` and `NULL` as the owner chose.
+
+**Choices worth remembering.**
+- `TRY` needs no stack: its body is a range of instructions, known when
+  compiling. An error at an instruction goes to the innermost range
+  around it; if none, to one around a `GOSUB` still waiting (whose
+  return address is in the frame), the waiting `GOSUB`s dropped; else
+  up, to the caller's frame, where the call's instruction is the place.
+  A `GOTO` out of a `TRY` leaves it with nothing to undo, as `FOR`.
+- The interpreter knows nothing of MyNOS: the host gives `ask`, `http`,
+  `call`, `confirm`, `trace`. The tests give a fake model ("echo: "),
+  a fake server for `.test` and, inside MyNOS, the real services; the
+  same Markdown examples run in both places.
+- The window waits in a thread for the model or the network, and goes
+  on drawing, with the waiting sign turning in the cursor's cell; Esc
+  leaves the thread to end by itself, its answer dropped.
+- The run's record (each `ASK$` and `HTTP$`, keyed by its question)
+  gives `REPLAY` the same answers, in order, offline.
+- `TRY`, `CATCH`, `DATA`... are keywords: a manual's example had a
+  `SUB TRY` and a variable `data`, and the tests said so.

@@ -47,15 +47,25 @@ let console_host () =
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");
     timer = Mynos.uptime;
+    ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
+    request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
+    (* no one to ask: what --allow named, nothing else *)
+    confirm = (fun _ -> 'N');
+    services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
   }
+  |> Mynos_services.host_fields
 
 let console r =
   Repl.set_host r (console_host ());
   r.Repl.dir <- Sys.getcwd ()
 
+(* --allow HOST,SERVICE/REQUEST,...: what basic -e and -p may reach *)
+let granted = ref []
+
 let run_line line =
   let r = Repl.create (console_host ()) in
   console r;
+  r.Repl.m.Interp.granted <- !granted;
   r.Repl.mode <- Repl.Batch;
   let ok =
     try
@@ -73,6 +83,7 @@ let run_line line =
 let run_file file =
   let r = Repl.create (console_host ()) in
   console r;
+  r.Repl.m.Interp.granted <- !granted;
   match Repl.read_file file with
   | exception Sys_error e -> Printf.eprintf "basic: %s\n" e; exit 2
   | lines ->
@@ -131,7 +142,12 @@ let window ?(full = false) file =
     point = Window.point w;
     inkey = (fun () -> Window.inkey w);
     timer = Mynos.uptime;
-  } in
+    ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
+    request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
+    confirm = Window.confirm w;
+    services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+  } |> Mynos_services.host_fields
+         ~aw:{ Mynos_services.await = (fun ~what ~timeout f -> Window.await w ~what ~timeout f) } in
   Repl.set_host r host;
   r.Repl.read <- (fun () -> Window.read_line w ~input:false);
   r.Repl.cls <- (fun () -> Screen.clear s);
@@ -197,11 +213,15 @@ let usage () =
   exit 2
 
 let () =
-  match List.tl (Array.to_list Sys.argv) with
+  let rec strip = function
+    | "--allow" :: what :: rest -> granted := String.split_on_char ',' what @ !granted; strip rest
+    | a :: rest -> a :: strip rest
+    | [] -> [] in
+  match strip (List.tl (Array.to_list Sys.argv)) with
   | [] -> window None
   | [ "-e"; line ] -> run_line line
   | [ "-p"; file ] -> run_file file
-  | "--test" :: files -> exit (Doctest.run files)
+  | "--test" :: files -> exit (Doctest.run ~system:Mynos_services.doctest_system files)
   | [ "--full" ] -> window ~full:true None
   | [ "--full"; file ] -> window ~full:true (Some file)
   | [ "--boot"; "on" ] -> boot_switch true

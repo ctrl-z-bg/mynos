@@ -1,4 +1,4 @@
-# 12. Functions
+# 13. Functions
 
 In alphabetical order. `x` is a number, `a$` a text, `l` a list, `d` a
 dictionary. Where the answer is a number, it is exact unless the
@@ -9,16 +9,21 @@ function says it is approximate (`~`).
 | `ABS(x)` | `x` without its sign |
 | `APPROX(x)` | `x` as an approximate number |
 | `ASC(a$)` | the code (Unicode) of the first character of `a$` |
+| `ASK$(q$ [, seconds])` | the language model's answer to `q$` (60 seconds at most) |
 | `ATN(x)` | the arc tangent, in radians (~) |
 | `BITAND(a, b)`, `BITOR(a, b)`, `BITXOR(a, b)` | the bits of two whole numbers, not below 0, combined |
+| `CALL(s$, r$ [, args])` | the answer of a request of a MyNOS service, as a value |
 | `CHR$(n)` | the character of the code `n` |
 | `CLOSE(a, b, t)` | `TRUE` if `a` and `b` differ by at most `t` |
 | `COS(x)` | the cosine, `x` in radians (~) |
+| `ERL` | the line of the error `CATCH` caught (0: none) |
+| `ERR$` | the message of the error `CATCH` caught (`""`: none) |
 | `EXACT(x)` | the fraction an approximate number is |
 | `EXP(x)` | e to the `x` (~) |
 | `FIX(x)` | `x` without its decimals |
 | `FRAC$(x)` | `x` written as a fraction: `10/3` |
 | `HAS(d, k$)` | `TRUE` if the dictionary has the key |
+| `HTTP$(url$ [, body$ [, headers]])` | a page's text (GET; POST with a body); not 2xx: an error |
 | `INKEY$` | the key typed since it was last asked, or `""` |
 | `INSTR(a$, w$ [, start])` | where `w$` is in `a$` (from 1), or 0 |
 | `INT(x)` | the whole number at or below `x` |

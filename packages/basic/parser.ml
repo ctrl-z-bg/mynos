@@ -16,17 +16,21 @@ let builtins = [
   "LEN"; "MID$"; "LEFT$"; "RIGHT$"; "INSTR"; "UPPER$"; "LOWER$"; "STR$"; "VAL"; "FRAC$";
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
   "POINT"; "INKEY$"; "TIMER";
+  "ASK$"; "HTTP$"; "CALL"; "ERR$"; "ERL";
 ]
-let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER" ]
+let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL" ]
 
 let is_builtin s = List.mem s builtins
 
 (* only at Ready. *)
-let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM" ]
+let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM";
+                       "REPLAY"; "LISTING"; "EXPLAIN" ]
 
 (* the machine's statements: their arguments, expressions between commas *)
 let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";
-                 "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT" ]
+                 "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT";
+                 (* the interpreter's own *)
+                 "RAISE"; "LIMIT"; "CALL"; "SERVICES"; "DESCRIBE" ]
 
 let lower = String.lowercase_ascii
 
@@ -170,6 +174,11 @@ and primary st =
   | Some (Lexer.Text s) -> advance st; Lit (Value.Str s)
   | Some (Lexer.Keyword "TRUE") -> advance st; Lit (Value.Bool true)
   | Some (Lexer.Keyword "FALSE") -> advance st; Lit (Value.Bool false)
+  | Some (Lexer.Keyword "NULL") -> advance st; Lit Value.Null
+  | Some (Lexer.Keyword "CALL") ->
+    advance st;
+    expect_sym st "(";
+    Builtin ("CALL", args st)
   | Some (Lexer.Sym "(") ->
     advance st;
     let e = expr st in
@@ -341,12 +350,21 @@ and keyword_statement st k =
   | "ELSEIF" -> let c = expr st in expect_kw st "THEN"; Elseif c
   | "ELSE" -> Else
   | "ENDIF" -> End_if
+  | "TRY" -> Try
+  | "CATCH" -> Catch
+  | "TRACE" ->
+    if accept_kw st "ON" then Command ("TRACE", [ Lit (Value.Bool true) ])
+    else (match peek st with
+        | Some (Lexer.Name n) when String.uppercase_ascii n = "OFF" ->
+          advance st; Command ("TRACE", [ Lit (Value.Bool false) ])
+        | _ -> error "Syntax error: TRACE ON or TRACE OFF")
   | "END" ->
     (match peek st with
      | Some (Lexer.Keyword "IF") -> advance st; End_if
      | Some (Lexer.Keyword "SUB") -> advance st; End_sub
      | Some (Lexer.Keyword "FUNCTION") -> advance st; End_function
      | Some (Lexer.Keyword "WHILE") -> advance st; End_while
+     | Some (Lexer.Keyword "TRY") -> advance st; End_try
      | _ -> End)
   | "WEND" -> End_while
   | "FOR" ->

@@ -65,11 +65,11 @@ even with the same names.
 
 ```basic
 x = 1
-SUB TRY
+SUB CHANGE_X
   x = 99
   PRINT "inside: "; x
 END SUB
-TRY
+CHANGE_X
 PRINT "outside: "; x
 ```
 ```output

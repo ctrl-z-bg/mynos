@@ -1588,6 +1588,9 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install basic\n'
     waitfor "pkg: basic 1.0 installed" 90
     shcmd "basic -e 'PRINT 2^100 / 3'; basic --test /disk/pkg/basic/tests /disk/pkg/basic/manual" 240
+    # its phase 3 for real: the model (llmd, on the fake provider), the
+    # network (this lane's files server) only where --allow lets it
+    shcmd "basic -e 'PRINT ASK\$(\"from basic\")'; basic -e 'PRINT \"fetched \"; LEN(HTTP\$(\"http://10.0.2.2:$files_port/index.json\")) > 100' --allow 10.0.2.2; basic -e 'PRINT HTTP\$(\"http://10.0.2.2:$files_port/index.json\")'" 60
     shcmd "echo '#!/sh.byte' > /disk/bin/hi; echo 'echo script-\$1' >> /disk/bin/hi; hi ran" 15
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
@@ -1884,6 +1887,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
     expect "422550200076076467165567735125.3333333333…"   # basic -e
+    expect "echo: from basic"                          # ASK$, through llmd
+    expect "fetched TRUE"                              # HTTP$, --allow
+    expect "Not allowed: 10.0.2.2"                     # HTTP$, not allowed
     expect "basic examples: "                          # basic --test...
     reject "FAIL doc/decisions/basic.md"               # ...each example
     reject "FAIL /disk/pkg/basic/tests"

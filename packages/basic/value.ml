@@ -20,6 +20,7 @@ type t =
   | Bool of bool
   | List of vlist
   | Dict of vdict
+  | Null                                    (* JSON's null, a service's value left out *)
   | Unset                                   (* a variable never assigned *)
 
 and vlist = { mutable items : t array; mutable len : int; mutable shared : bool }
@@ -118,7 +119,19 @@ let copy_dict d =
   { keys = Array.sub d.keys 0 d.dlen; vals = Array.map share (Array.sub d.vals 0 d.dlen);
     dlen = d.dlen; index = Hashtbl.copy d.index; dshared = false }
 
+(* what a structure or a text may hold (doc/decisions/basic.md, "Limits") *)
+let max_elements = 1_000_000
+let max_text = 16_000_000
+
+let too_large () = errorf "Too large (%d elements)" max_elements
+
+let check_text s =
+  if String.length s > max_text && Utf8.length s > max_text then
+    errorf "Too large (%d characters)" max_text;
+  s
+
 let list_append l v =
+  if l.len >= max_elements then too_large ();
   if l.len = Array.length l.items then begin
     let a = Array.make (max 8 (2 * l.len)) Unset in
     Array.blit l.items 0 a 0 l.len;
@@ -140,6 +153,7 @@ let dict_set d k v =
   match dict_find d k with
   | Some i -> d.vals.(i) <- v
   | None ->
+    if d.dlen >= max_elements then too_large ();
     if d.dlen = Array.length d.keys then begin
       let n = max 8 (2 * d.dlen) in
       let ks = Array.make n "" and vs = Array.make n Unset in
@@ -180,6 +194,7 @@ let rec repr v =
   | Dict d ->
     let kv = List.init d.dlen (fun i -> quote d.keys.(i) ^ ": " ^ repr d.vals.(i)) in
     "{" ^ String.concat ", " kv ^ "}"
+  | Null -> "NULL"
   | Unset -> "?"
 
 (* as PRINT writes it: a text as it is *)
@@ -187,12 +202,14 @@ let to_print = function Str s -> s | v -> repr v
 
 let type_name = function
   | Num _ -> "a number" | Str _ -> "a text" | Bool _ -> "TRUE or FALSE"
-  | List _ -> "a list" | Dict _ -> "a dictionary" | Unset -> "nothing"
+  | List _ -> "a list" | Dict _ -> "a dictionary" | Null -> "NULL" | Unset -> "nothing"
 
 (* {1 Comparing} *)
 
 let rec equal a b =
   match a, b with
+  | Null, Null -> true
+  | Null, _ | _, Null -> false
   | Num x, Num y -> Number.equal x y
   | Str x, Str y -> x = y
   | Bool x, Bool y -> x = y
@@ -249,7 +266,7 @@ let rec to_json v =
   | List l -> "[" ^ String.concat "," (List.map to_json (Array.to_list (list_items l))) ^ "]"
   | Dict d ->
     "{" ^ String.concat "," (List.init d.dlen (fun i -> json_string d.keys.(i) ^ ":" ^ to_json d.vals.(i))) ^ "}"
-  | Unset -> "null"
+  | Null | Unset -> "null"
 
 let of_json s =
   let n = String.length s in
@@ -329,7 +346,7 @@ let of_json s =
     | '"' -> Str (str ())
     | 't' -> word "true" (Bool true)
     | 'f' -> word "false" (Bool false)
-    | 'n' -> ignore (word "null" ()); error "JSON null is not a value of BASIC"
+    | 'n' -> word "null" Null
     | '-' | '0' .. '9' ->
       let st = !i in
       incr i;

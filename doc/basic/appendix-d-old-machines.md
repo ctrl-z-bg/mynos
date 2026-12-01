@@ -20,10 +20,11 @@ and most of what you remember works. What does not, and why:
 | a quote cannot be in a text | written twice: `""` | |
 
 What is new: lists and dictionaries (and JSON), `SUB` and `FUNCTION`
-with variables of their own, `WHILE` and block `IF`, labels, `EDIT` for
-programs without numbers, `FOR EACH`, `CLOSE`, exact `TIMER`. What
-phase 3 will bring: the language models (`ASK$`), the network
-(`HTTP$`), MyNOS's services (`CALL`), and the recorder (`TRACE ON`).
+with variables of their own, `WHILE` and block `IF`, `TRY … CATCH`,
+labels, `EDIT` for programs without numbers, `FOR EACH`, `CLOSE`, exact
+`TIMER`; and what no home computer had around it: a language model
+(`ASK$`, `LISTING`, `EXPLAIN`), the network (`HTTP$`), the system's
+services (`CALL`), and a recorder of everything (`TRACE`).
 
 ```basic
 PRINT 0.1 + 0.2 = 0.3; " "; 1 / 3 * 3 = 1

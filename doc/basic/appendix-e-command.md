@@ -33,6 +33,9 @@ the shell does not run it: type `basic --full`.
 
 `basic -e` and `basic -p` need no graphical session: they write on the
 Terminal (or wherever their output goes), and read `INPUT` from it.
+Nobody is there to answer the questions of permission: `--allow
+example.test,clipboard/set` names the hosts and the service requests
+they may reach (`--allow '*'`: all), and the others are refused.
 `CLS`, `COLOR`, `BORDER`, `LOCATE`, `BEEP`, `SOUND` and `PLAY` do
 nothing there; the drawing statements are an error (`PSET needs the
 window`). The exit status is 1 when the line or the program stops on

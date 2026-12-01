@@ -124,6 +124,62 @@ let poll w =
   if !esc then stop_sound w;
   !esc
 
+(* {1 Waiting: ASK$, HTTP$, CALL}
+
+   The call runs in a thread; meanwhile the window goes on (drawn, the
+   music playing), the waiting sign turns where the cursor is, and Esc
+   is heard. Past the timeout, or at Esc, the call is left to end by
+   itself: its answer is dropped. *)
+
+let await w ~what ~timeout f =
+  let result = ref None and lock = Mutex.create () in
+  ignore (Thread.create (fun () ->
+      let r = try Ok (f ()) with e -> Error e in
+      Mutex.protect lock (fun () -> result := Some r)) ());
+  let s = w.screen in
+  let cx = min s.Screen.cx (Screen.cols - 1) and cy = s.Screen.cy in
+  let under = Screen.char_at s cx cy in
+  let restore () = Screen.draw_cell s cx cy under s.Screen.fg s.Screen.bg in
+  let signs = [| 0x25D0; 0x25D3; 0x25D1; 0x25D2 |] in
+  let start = Mynos.uptime () in
+  let rec wait () =
+    match Mutex.protect lock (fun () -> !result) with
+    | Some r -> restore (); render w; (match r with Ok v -> v | Error e -> raise e)
+    | None ->
+      let now = Mynos.uptime () in
+      if now -. start > timeout then begin
+        restore ();
+        raise (Value.Error (Printf.sprintf "No answer from %s (%g s)" what timeout))
+      end;
+      if poll w then (restore (); raise Interp.Interrupted);
+      Screen.draw_cell s cx cy signs.(int_of_float (now /. 0.15) mod 4) s.Screen.fg s.Screen.bg;
+      render w;
+      Thread.delay 0.05;
+      wait () in
+  wait ()
+
+(* a question answered by a key: Y, N or A (Esc stops the program) *)
+let confirm w question =
+  let s = w.screen in
+  Screen.print s question;
+  w.cursor_on <- true;
+  render w;
+  Queue.clear w.keys;
+  let rec key () =
+    match Display.next_event ~timeout:0.1 w.win with
+    | Display.Key "\027" -> w.cursor_on <- false; Screen.print s "\n"; raise Interp.Interrupted
+    | Display.Key k when String.length k = 1 && String.contains "yYnNaA" k.[0] ->
+      let c = Char.uppercase_ascii k.[0] in
+      w.cursor_on <- false;
+      Screen.print s (String.make 1 c ^ "\n");
+      render w;
+      c
+    | Display.Close -> raise Closed
+    | Display.Resize (nw, nh) -> resize w nw nh; key ()
+    | _ -> render w; key ()
+    | exception (Ipc.Remote_error _ | Mynos.Error _) -> raise Closed in
+  key ()
+
 (* {1 The screen editor} *)
 
 let s_of w = w.screen
