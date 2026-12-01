@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 
 ---
 
@@ -3084,3 +3084,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   vertical scroller's next view drawn on the second screen (no frame
   lasting two at the swap); mynos-3rsx.18 and .19 done but `bank auto`
   and a scroller's bank on the Spectrum.
+- **2026-12-01** — LANDFALL in Zeta, phase 1 (tests/zeta/games/landfall.zt):
+  the title and the ending, pixel for pixel msxdsl's ROM; Zeta gains
+  screen 8 (`screen bitmap256`, mode 8 images, `vdp.print`).
+- **2026-12-01** — LANDFALL in Zeta, phase 2 (tests/zeta/games/landfall/):
+  Caves, the platformer on the hardware scroller; LANDFALL's recorded run
+  replayed on both ROMs is msxdsl's pixel for pixel to the airlock, 5300
+  points both. New in Zeta: fixed sprites (`slot N`), sprite groups,
+  shared-colour mode 2 sheets, tile flags from CSV, `screen tiles nofont`,
+  a scene's `vblank:`, M as fire2. The enter lasts 19 frames (msxdsl 15).
+  Base, Run and Descent follow (the title goes to Caves, Caves to the
+  ending meanwhile).

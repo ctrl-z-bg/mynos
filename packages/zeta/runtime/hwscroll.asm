@@ -82,9 +82,17 @@ zh_put_row:
 
 ;@@ zh_show
 ;@deps zh_vars zh_put_row rt_wrvdp
-; HL = the map row at the view's top: the ring filled around it (~35 kT:
-; in an enter, the display off), one pattern bank, the scroll active
+;@ram zh_shn 1
+;@ram zh_shc 1
+; HL = the map row at the view's top, A = rows a frame (0: all in one
+; call): the ring filled around it (~35 kT: in an enter, the display
+; off), a frame's wait after every A rows (msxdsl's show_rows, a restart
+; in a few dark frames instead of an overrun), one pattern bank, the
+; scroll active
 zh_show:
+    ld (zh_shn),a
+    xor a
+    ld (zh_shc),a
     ld (zh_top),hl
     push hl
     add hl,hl
@@ -121,6 +129,19 @@ zh_show:
     push de
     ex de,hl
     call zh_put_row
+    ld a,(zh_shn)           ; every zh_shn rows a frame's wait
+    or a
+    jr z,.nw
+    ld hl,zh_shc
+    inc (hl)
+    cp (hl)
+    jr nz,.nw
+    ld (hl),0
+    ld a,(sys_frame)
+.w: ld hl,sys_frame
+    cp (hl)
+    jr z,.w
+.nw:
     pop de
     pop hl
     inc de
@@ -151,6 +172,7 @@ zh_show:
 zh_start:
     call zw_tiles
     ld hl,ZH_HEIGHT - ZH_ROWS
+    xor a                   ; all at once
     jp zh_show
 
 ;@@ zh_hide
@@ -777,4 +799,85 @@ zh_world_line:
     ld de,ZH_PX0
     or a
     sbc hl,de
+    ret
+
+;@@ zh_span_v
+;@deps zh_flags_at
+;@ram zh_spor 1
+; A = pixel x, D = y0, E = y1 (screen pixels, inclusive): A = the OR of the
+; flags of the tiles of that column from y0's to y1's, as zh_flags_at (a
+; tile every 8 lines from y0, then y1's: every row between is met)
+zh_span_v:
+    ld b,a
+    xor a
+    ld (zh_spor),a
+.l: push bc
+    push de
+    ld a,b
+    ld l,d
+    call zh_flags_at
+    ld hl,zh_spor
+    or (hl)
+    ld (hl),a
+    pop de
+    pop bc
+    ld a,d
+    add a,8
+    jr c,.last
+    ld d,a
+    cp e
+    jr c,.l
+.last:
+    ld a,b
+    ld l,e
+    call zh_flags_at
+    ld hl,zh_spor
+    or (hl)
+    ret
+
+;@@ zh_span_h
+;@deps zh_flags_at
+;@ram zh_spor 1
+; D = x0, E = x1 (screen pixels, inclusive), A = pixel y: A = the OR of the
+; flags of the tiles of that row from x0's to x1's
+zh_span_h:
+    ld b,a
+    xor a
+    ld (zh_spor),a
+.l: push bc
+    push de
+    ld a,d
+    ld l,b
+    call zh_flags_at
+    ld hl,zh_spor
+    or (hl)
+    ld (hl),a
+    pop de
+    pop bc
+    ld a,d
+    add a,8
+    jr c,.last
+    ld d,a
+    cp e
+    jr c,.l
+.last:
+    ld a,e
+    ld l,b
+    call zh_flags_at
+    ld hl,zh_spor
+    or (hl)
+    ret
+
+;@@ zh_world_y_get
+;@deps zh_vars
+; HL = the view's first line in the map (world_y)
+zh_world_y_get:
+    ld hl,(zh_world_y)
+    ret
+
+;@@ zh_top_get
+;@deps zh_vars
+; HL = the map row at the view's top
+zh_top_get:
+    ld hl,(zh_top)
     ret
