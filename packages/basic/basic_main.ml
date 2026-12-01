@@ -37,8 +37,9 @@ let console_host () =
     input = (fun () -> flush stdout; match In_channel.input_line stdin with Some l -> column := 0; Some l | None -> None);
     poll = (fun () -> false);
     on_break = (fun _ -> ());
-    command = (fun k _ -> match k with
-        | "CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY" -> ()
+    command = (fun k args -> match k, args with
+        | "WAIT", [ Value.Num n ] -> Mynos.sleep (max 0. (Number.to_float n))
+        | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY"), _ -> ()
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");

@@ -1144,13 +1144,15 @@ version.
 
 ## The manual
 
-At the end (mynos-pa14.5, the owner's request of 2026-12-01), MyNOS
-BASIC gets a complete manual, as the home computers' BASIC manuals
-were: a tutorial, from the first `PRINT` to programs with graphics,
-sound, the model and the network; a reference of every command,
-statement and function (its syntax, meaning, examples and errors); and
-appendices (the error messages, the characters of the font, the
-palette). Its examples are tests too, as in this document.
+The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
+the home computers' BASIC manuals were. It is `doc/basic` (in the
+package, `/disk/pkg/basic/manual`): a tutorial, from the first `PRINT`
+to a small game; a reference of every statement, command and function
+(its form, meaning, examples and errors); appendices (the error
+messages, the keys and the characters, the palette, the differences
+from the old machines, the command). Its examples are tests too, as in
+this document, and lane g runs them in MyNOS. Phase 3 adds its
+chapters when its statements work.
 
 ## Not now
 

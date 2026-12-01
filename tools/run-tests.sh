@@ -1582,7 +1582,7 @@ s7_packages() {
     # examples of its decision and of tests/basic run as tests in MyNOS
     tools/type-keys.py "$mon7" 'pkg install basic\n'
     waitfor "pkg: basic 1.0 installed" 90
-    shcmd "basic -e 'PRINT 2^100 / 3'; basic --test /disk/pkg/basic/tests/basic.md /disk/pkg/basic/tests/language.md" 180
+    shcmd "basic -e 'PRINT 2^100 / 3'; basic --test /disk/pkg/basic/tests /disk/pkg/basic/manual" 240
     shcmd "echo '#!/sh.byte' > /disk/bin/hi; echo 'echo script-\$1' >> /disk/bin/hi; hi ran" 15
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
@@ -1882,6 +1882,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "basic examples: "                          # basic --test...
     reject "FAIL doc/decisions/basic.md"               # ...each example
     reject "FAIL /disk/pkg/basic/tests"
+    reject "FAIL /disk/pkg/basic/manual"
     expect ", 0 failed, "
     expect "script-ran"                               # #!/sh.byte
     expect "Passed: 406, Failed: 0"                   # zmachine, Czech

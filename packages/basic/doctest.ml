@@ -99,6 +99,7 @@ let run_example ~session (program : string list) (expected : event list) =
         | Type w -> Buffer.add_string consumed (w ^ "\n")
         | _ -> ())
     | [] -> () in
+  let clock = ref 1000. in
   let host = {
     Interp.print;
     column = (fun () -> !column);
@@ -112,10 +113,14 @@ let run_example ~session (program : string list) (expected : event list) =
         | Some Esc when ready_for_event () -> take_event (); true
         | _ -> false);
     on_break = (fun _ -> ());
-    command = (fun _ _ -> ());
+    (* WAIT moves a clock of the test's own, which TIMER reads *)
+    command = (fun k args ->
+        match k, args with
+        | "WAIT", [ Value.Num n ] -> clock := !clock +. Number.to_float n
+        | _ -> ());
     point = (fun _ _ -> 0);
     inkey = (fun () -> "");
-    timer = Sys.time;
+    timer = (fun () -> !clock);
   } in
   let r = Repl.create host in
   Repl.set_host r host;
@@ -135,7 +140,13 @@ let run_example ~session (program : string list) (expected : event list) =
 
 (* {1 Markdown} *)
 
-type example = { at : int; session : bool; program : string list; output : string list }
+type example = {
+  at : int;
+  session : bool;
+  program : string list;
+  output : string list;
+  compile_only : bool;                  (* a program without output: it must be BASIC *)
+}
 
 let examples file =
   let ic = open_in_bin file in
@@ -157,12 +168,15 @@ let examples file =
       let prog, after = block !i in
       if after < n && String.trim a.(after) = "```output" then begin
         let output, after2 = block after in
-        out := { at = !i + 1; session = false; program = prog; output } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output; compile_only = false } :: !out;
         i := after2
-      end else i := after
+      end else begin
+        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true } :: !out;
+        i := after
+      end
     end else if l = "```session" then begin
       let s, after = block !i in
-      out := { at = !i + 1; session = true; program = []; output = s } :: !out;
+      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false } :: !out;
       i := after
     end else incr i
   done;
@@ -174,12 +188,30 @@ let later e =
       List.exists (fun w -> try ignore (Str_find.find l w); true with Not_found -> false)
         [ "ASK$"; "HTTP$"; "LISTING"; "EXPLAIN"; "SERVICES"; "DESCRIBE" ]) (e.program @ e.output)
 
-let run files =
+let quiet_host = {
+  Interp.print = ignore; column = (fun () -> 0); input = (fun () -> None); poll = (fun () -> false);
+  on_break = ignore; command = (fun _ _ -> ()); point = (fun _ _ -> -1); inkey = (fun () -> "");
+  timer = (fun () -> 0.);
+}
+
+let run args =
+  (* a directory: its .md files, in order *)
+  let files = List.concat_map (fun a ->
+      if Sys.file_exists a && Sys.is_directory a then
+        List.map (Filename.concat a)
+          (List.sort compare (List.filter (fun f -> Filename.check_suffix f ".md") (Array.to_list (Sys.readdir a))))
+      else [ a ]) args in
   let failed = ref 0 and passed = ref 0 and skipped = ref 0 in
   List.iter (fun file ->
       List.iter (fun e ->
           if later e then incr skipped
-          else begin
+          else if e.compile_only then begin
+            match Interp.compile (Interp.create quiet_host) e.program with
+            | _ -> incr passed
+            | exception Interp.Compile_error (m, loc) ->
+              incr failed;
+              Printf.printf "FAIL %s:%d: %s\n" file e.at (Interp.error_text m loc)
+          end else begin
             let events = List.concat_map (events_of_line ~session:e.session) e.output in
             match run_example ~session:e.session e.program events with
             | true, _, _, [] -> incr passed

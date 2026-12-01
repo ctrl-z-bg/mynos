@@ -2136,3 +2136,23 @@ it.
 
 **Lesson.** A window that draws slowly loses keys, it does not only
 show them late: draw what changed, and empty the queue before drawing.
+
+## 2026-12-01 — MyNOS BASIC: the manual, whose examples are tests
+
+**Done.** `doc/basic` (mynos-pa14.5): ten chapters of tutorial (from
+the first `PRINT` to a game, Catch), the reference (statements and
+commands, functions, operators), appendices (errors, keys and
+characters, the palette, the old machines, the command). 81 examples
+run as tests; the drawings and the music, which print nothing, are
+compiled, so that a manual's program is always BASIC.
+
+**Choices worth remembering.**
+- The tests' machine has a clock of its own, which `WAIT` moves and
+  `TIMER` reads: an example about time is exact and instant.
+- `basic -e` and `-p` now really wait in `WAIT` (`Mynos.sleep`).
+- Music in the examples is in the public domain (Frère Jacques,
+  Beethoven's Ode to Joy).
+
+**Lesson.** A manual whose examples run cannot drift from the machine:
+when a statement changes, the chapter that shows it fails in the
+suite, not in a reader's hands.

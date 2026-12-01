@@ -3187,3 +3187,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `main`; the full i386 suite passed on it. Left: the Pi 400's measure
   (mynos-pa14.2.5); next, the full-screen start (mynos-pa14.6) and the
   manual (mynos-pa14.5).
+- 2026-12-01: MyNOS BASIC merged into `main` (032c6bc, a fast-forward;
+  suites passed on i386, x86_64, AArch64). Its manual (mynos-pa14.5,
+  `doc/basic`): a tutorial in ten chapters, the reference of statements,
+  functions and operators, five appendices; in the package as
+  `/disk/pkg/basic/manual`. Its examples are tests (81), run by
+  `tests/basic/host.sh` and by lane g (`basic --test` takes
+  directories); an example without output must at least compile.

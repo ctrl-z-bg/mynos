@@ -1,0 +1,50 @@
+# Appendix A. Error messages
+
+An error stops the program and is written in orange, with where it
+happened: `in 30` for a line with a number, `at line 3` for one
+without (its place in the text, as `EDIT` counts), nothing for a line
+typed at `Ready.`. The program's variables stay, to be looked at.
+
+| Message | What happened |
+|---|---|
+| `A block cannot begin or end in a one-line IF` | a `FOR`, `WHILE` or `IF … THEN` block opened (or closed) in the statements of a one-line `IF` |
+| `Bad music: … at n` | `PLAY`'s music has a mistake at its n-th character |
+| `Break` | Esc, or `STOP`: not an error, but said the same way; `CONT` goes on |
+| `Can't continue` | `CONT` after an end, an error, or a change to the program |
+| `Cannot assign to NAME` | `NAME` is a procedure |
+| `Division by zero` | `/`, `\` or `MOD` by 0 |
+| `END IF without IF`, `NEXT without FOR`, `END WHILE without WHILE` | a block closed that was not open |
+| `FOR without NEXT`, `WHILE without END WHILE`, `IF without END IF` | a block still open at the end |
+| `GOSUB too deep (1000)` | 1000 `GOSUB`s waiting for their `RETURN` |
+| `GOTO into a FOR block` (`WHILE`, `IF`) | a jump into the middle of a block, from outside it |
+| `GOTO into a SUB`, `GOTO out of a SUB` (`FUNCTION`) | a jump across a procedure's edge |
+| `Index 5 out of 1 to 3` | an element that is not there |
+| `Index 1.5 is not an integer` | a position that is not a whole number |
+| `JSON null is not a value of BASIC` | `JSON` met a `null` |
+| `NAME ended without RETURN` | a `FUNCTION` reached its end, or `EXIT FUNCTION`, without a value |
+| `NAME takes 2 arguments` | a procedure called with another number of values |
+| `No file /disk/basic/x.bas` | `LOAD` or `RUN "x"` found nothing |
+| `No key "x"` | a dictionary without that key |
+| `No line 100`, `No label again` | a jump to a line that is not there |
+| `No SUB name`, `No FUNCTION name` | a call to a procedure that is not there |
+| `Not a number: "x"` | `VAL` or `READ` of a text that is not a number |
+| `Not JSON at character n` | `JSON` of a text that is not JSON |
+| `Number too large (use APPROX)` | an exact number past 10 000 digits |
+| `Out of DATA` | `READ` after the last `DATA` |
+| `Out of domain in SQR` (and others) | a value the function does not accept: `SQR(-1)`, `LOG(0)`, `COLOR 16` |
+| `Overflow`, `Overflow in EXP` | an approximate number past what a double holds |
+| `RETURN without GOSUB` | `RETURN` with no `GOSUB` waiting |
+| `RETURN with a value outside a FUNCTION` | |
+| `Syntax error: …` | a line that is not BASIC; the rest says what was expected |
+| `Text without its closing quote` | a quote opened and not closed |
+| `Too deep (10000 calls)` | procedures calling each other 10 000 deep |
+| `Two lines 10`, `Two labels again`, `Two procedures called X` | the same name twice |
+| `Type mismatch` | a value of the wrong kind: text where a number goes, text into a name without `$`, a list as a condition |
+| `x has no value` | a variable read before it was given one |
+
+```basic
+PRINT "five" * 2
+```
+```output
+Type mismatch at line 1
+```

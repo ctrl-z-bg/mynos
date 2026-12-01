@@ -42,9 +42,10 @@ PRINT SQR(2)                 ~1.4142135623731
 d = {"title": "Elite", "year": 1984} : PRINT d.title
 ```
 
-The language, with its examples (which are its tests), is in
-`doc/decisions/basic.md` of MyNOS's sources, a copy in
-`/disk/pkg/basic/tests/basic.md`. The palette and the font are the text
+The manual, a tutorial and a reference in the manner of the home
+computers' (its examples are tests), is in `/disk/pkg/basic/manual`,
+`doc/basic` in MyNOS's sources; why the language is as it is, in
+`doc/decisions/basic.md` (a copy in `/disk/pkg/basic/tests/basic.md`). The palette and the font are the text
 files `palette.txt` and `font.txt` beside the program: change them, and
 the machine changes at its next start.
 

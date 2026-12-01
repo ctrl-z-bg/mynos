@@ -1,0 +1,77 @@
+# 10. Keys, time and a game
+
+## Reading a key without waiting
+
+`INPUT` waits for a whole line. A game needs to know which key is
+pressed, now, and go on if none is: `INKEY$` gives the key typed since
+it was last asked, or `""`.
+
+```basic
+PRINT "Press keys; Q to stop"
+k$ = ""
+WHILE k$ <> "q" AND k$ <> "Q"
+  k$ = INKEY$
+  IF k$ <> "" THEN PRINT ASC(k$);
+END WHILE
+```
+
+The arrows come as the MSX gave them: `CHR$(28)` right, `CHR$(29)` left,
+`CHR$(30)` up, `CHR$(31)` down; Enter is `CHR$(13)`, Backspace
+`CHR$(8)`. Esc is not a key for `INKEY$`: it stops the program.
+
+## Time
+
+`TIMER` is the number of seconds since MyNOS started, exact to the
+thousandth; the difference of two tells how long something took.
+`WAIT s` waits `s` seconds (Esc still stops it).
+
+```basic
+t = TIMER
+WAIT 0.25
+PRINT TIMER - t >= 0.25
+```
+```output
+TRUE
+```
+
+## A game: Catch
+
+A ball falls; move the bat with the arrows and catch it. Ten balls, and
+the score at the end. It is written without line numbers: type `EDIT`,
+copy it in, and press F5.
+
+```basic
+' Catch: a ball falls, the bat catches it
+CLS
+BORDER 2
+score = 0
+bat = 128
+FOR ball = 1 TO 10
+  x = 16 + RND(224)
+  FOR y = 0 TO 180 STEP 4
+    ' the keys pressed since the last step
+    k$ = INKEY$
+    WHILE k$ <> ""
+      IF k$ = CHR$(29) AND bat > 16 THEN bat = bat - 12
+      IF k$ = CHR$(28) AND bat < 240 THEN bat = bat + 12
+      k$ = INKEY$
+    END WHILE
+    CIRCLE x, y, 3, 6
+    RECT bat - 16, 184, bat + 16, 188, 1, TRUE
+    WAIT 0.03
+    CIRCLE x, y, 3, 13
+    RECT bat - 16, 184, bat + 16, 188, 13, TRUE
+  NEXT
+  IF ABS(x - bat) <= 18 THEN
+    score = score + 1
+    SOUND 880, 80
+  ELSE
+    SOUND 110, 200
+  END IF
+NEXT
+LOCATE 1, 1
+PRINT "Caught "; score; " of 10"
+```
+
+Ways to make it yours: a faster ball each time (`STEP 4 + ball`), a
+smaller bat, a sound that changes with the score, a `PLAY` at the end.
