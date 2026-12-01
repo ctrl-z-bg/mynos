@@ -1574,6 +1574,9 @@ let offset = ref 0          (* how far the page is scrolled, as last drawn *)
 let last_buttons = ref 0 and last_pointer = ref (-1, -1) and pointer_inside = ref false
 let press_prevented = ref false
 let held_click : ((int * int) * (int * int) * int) option ref = ref None
+(* the scripts the keys go to: those of the page or frame pressed last (an
+   editor in a frame: CryptPad's pad, two frames deep) *)
+let key_session : Scripts.session option ref = ref None
 let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * int | `Up of int * int * int * int * int ] list ref = ref []
 
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
@@ -2100,6 +2103,13 @@ let window first =
           held_keys := []; held_released := [];
           let keys = match st.shown.session with
             | Some s ->
+              (* (to the frame pressed last, if it is still there) *)
+              let rec holds l ks = (match l.session with Some x -> x == ks | None -> false)
+                  || Hashtbl.fold (fun _ f acc -> acc || match Mutex.protect frames_lock (fun () -> f.child) with
+                      | Some c -> holds c ks | None -> false) l.frames false in
+              let s = match !key_session with
+                | Some ks when not ks.Scripts.closed && ks != s && holds st.shown ks -> ks
+                | _ -> s in
               let kept = List.filter (fun k -> not (Scripts.key s ~kind:"down" k ~repeat:false)) keys in
               List.iter (fun k -> ignore (Scripts.key s ~kind:"up" k ~repeat:false)) released;
               kept
@@ -2223,6 +2233,7 @@ let window first =
                       | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
                                   ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
                       | None -> "nothing");
+                  key_session := Some rs;
                   let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
                   (* (the focus moves at the press, as its default action) *)
                   if button = 0 then (press_prevented := p; if not p then Scripts.focus_to rs t)

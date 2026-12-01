@@ -8324,7 +8324,9 @@ let source = {js|
     dir: { configurable: true, get() { const e = this.documentElement; return e ? e.dir : ""; }, set(v) { const e = this.documentElement; if (e) e.dir = v; } },
     scrollingElement: { configurable: true, get() { return this.documentElement; } },
     fonts: { configurable: true, get() { return fonts; } },
-    designMode: { configurable: true, get() { return "off"; }, set(v) {} },
+    // (designMode on: the whole document an editing host, its body's)
+    designMode: { configurable: true, get() { return this.__designMode || "off"; },
+      set(v) { const m = String(v).toLowerCase(); if (m === "on" || m === "off") this.__designMode = m; } },
     embeds: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     plugins: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     anchors: { configurable: true, get() { return this.__anchors || (this.__anchors = liveList(HTMLCollection, () => D("queryAll", this.__h, "a[name]"))); } },
@@ -11769,6 +11771,160 @@ let source = {js|
     }
     return ok;
   };
+  // ---- editing (the HTML Standard's contenteditable and designMode,
+  // Input Events 2): the user's keys in an editing host, after a keydown
+  // nobody canceled: beforeinput (cancelable), the edit at the selection,
+  // input. Text, Backspace, Delete, Enter (a paragraph split). A press in
+  // a host puts the caret at the end of the block pressed (not yet where
+  // it was pressed) ----
+  const editableValue = el => {
+    const ce = el.getAttribute("contenteditable");
+    if (ce === null) return null;
+    const v = ce.toLowerCase();
+    return v === "" || v === "true" || v === "plaintext-only" ? true : v === "false" ? false : null;
+  };
+  // the editing host of a node: its outermost editable ancestor
+  function editingHost(n) {
+    let host = null;
+    for (let x = n && n.nodeType === 1 ? n : n && n.parentNode; x && x.nodeType === 1; x = x.parentNode) {
+      const v = editableValue(x);
+      if (v === true) host = x;
+      else if (v === false) break;
+    }
+    if (host) return host;
+    const d = n && (n.nodeType === 9 ? n : n.ownerDocument);
+    if (d && d.__designMode === "on" && d.body && (n === d || d.body.contains(n) || n === d.documentElement)) return d.body;
+    return null;
+  }
+  Object.defineProperty(HTMLElement.prototype, "isContentEditable", { configurable: true, enumerable: true,
+    get() { return !!editingHost(this); } });
+  Object.defineProperty(HTMLElement.prototype, "contentEditable", { configurable: true, enumerable: true,
+    get() { const v = this.getAttribute("contenteditable"); if (v === null) return "inherit";
+      const l = v.toLowerCase(); return l === "" || l === "true" ? "true" : l === "false" ? "false" : l === "plaintext-only" ? "plaintext-only" : "inherit"; },
+    set(v) { const l = String(v).toLowerCase();
+      if (l === "inherit") this.removeAttribute("contenteditable");
+      else if (["true", "false", "plaintext-only"].includes(l)) this.setAttribute("contenteditable", l);
+      else throw new g.DOMException("contentEditable: " + v, "SyntaxError"); } });
+  const blockNames = new Set(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "td", "th", "dd", "dt"]);
+  const lastText = n => { for (let c = n.lastChild; c; c = c.previousSibling) { if (c.nodeType === 3) return c; if (c.nodeType === 1) { const t = lastText(c); if (t) return t; } } return null; };
+  const textsIn = n => { const out = []; const w = x => { for (let c = x.firstChild; c; c = c.nextSibling) { if (c.nodeType === 3) out.push(c); else if (c.nodeType === 1) w(c); } }; w(n); return out; };
+  // the caret at the end of an element's content (its last text, or in it)
+  function caretAtEnd(sel, el) {
+    const t = lastText(el);
+    if (t) sel.collapse(t, t.length);
+    else {
+      // (an empty paragraph, a <br> its only child: in it, before the <br>)
+      let b = el;
+      while (b.lastElementChild && blockNames.has(b.lastElementChild.localName)) b = b.lastElementChild;
+      sel.collapse(b, 0);
+    }
+  }
+  // the selection's range inside the host (else the caret at its end)
+  function editRange(host) {
+    const sel = g.getSelection();
+    if (!sel.rangeCount || !host.contains(sel.getRangeAt(0).startContainer)) caretAtEnd(sel, host);
+    return sel.getRangeAt(0);
+  }
+  const fireInput = (host, type, inputType, data, cancelable) =>
+    host.dispatchEvent(new InputEvent(type, { bubbles: true, cancelable, composed: true, inputType, data }));
+  function insertText(host, text) {
+    const sel = g.getSelection(), r = editRange(host);
+    if (!r.collapsed) r.deleteContents();
+    let c = r.startContainer, o = r.startOffset;
+    if (c.nodeType === 3) { c.insertData(o, text); sel.collapse(c, o + text.length); return; }
+    // (in an element: beside a text there, else a new text; a lone <br>,
+    // an empty line's placeholder, gone)
+    if (c.childNodes.length === 1 && c.firstChild.nodeType === 1 && c.firstChild.localName === "br") { c.removeChild(c.firstChild); o = 0; }
+    const before = c.childNodes[o - 1];
+    if (before && before.nodeType === 3) { const at = before.length; before.insertData(at, text); sel.collapse(before, at + text.length); return; }
+    const t = (c.ownerDocument || g.document).createTextNode(text);
+    c.insertBefore(t, c.childNodes[o] || null);
+    sel.collapse(t, text.length);
+  }
+  function deleteChar(host, backward) {
+    const sel = g.getSelection(), r = editRange(host);
+    if (!r.collapsed) { r.deleteContents(); sel.collapse(r.startContainer, r.startOffset); return; }
+    let c = r.startContainer, o = r.startOffset;
+    if (c.nodeType !== 3) {
+      // (between nodes: the text before, or after)
+      const texts = textsIn(host);
+      const kid = c.childNodes[backward ? o - 1 : o];
+      const t = kid ? (kid.nodeType === 3 ? kid : backward ? lastText(kid) : textsIn(kid)[0]) : null;
+      if (!t) return;
+      c = t; o = backward ? t.length : 0;
+      if (!texts.includes(t)) return;
+    }
+    const texts = textsIn(host), i = texts.indexOf(c);
+    if (backward) {
+      if (o === 0) { const p = texts[i - 1]; if (!p || !p.length) return; c = p; o = p.length; }
+      const s = c.data, n = o >= 2 && /[\uDC00-\uDFFF]/.test(s[o - 1]) && /[\uD800-\uDBFF]/.test(s[o - 2]) ? 2 : 1;
+      c.deleteData(o - n, n); sel.collapse(c, o - n);
+    } else {
+      if (o >= c.length) { const nx = texts[i + 1]; if (!nx || !nx.length) return; c = nx; o = 0; }
+      const s = c.data, n = /[\uD800-\uDBFF]/.test(s[o]) && /[\uDC00-\uDFFF]/.test(s[o + 1] || "") ? 2 : 1;
+      c.deleteData(o, n); sel.collapse(c, o);
+    }
+  }
+  function insertParagraph(host) {
+    const sel = g.getSelection(), r = editRange(host);
+    if (!r.collapsed) r.deleteContents();
+    let c = r.startContainer, o = r.startOffset;
+    const doc = c.ownerDocument || g.document;
+    // the block the caret is in (within the host)
+    let block = c.nodeType === 1 ? c : c.parentNode;
+    while (block && block !== host && !blockNames.has(block.localName)) block = block.parentNode;
+    if (!block || block === host) {
+      // (no block: a line break)
+      const br = doc.createElement("br");
+      if (c.nodeType === 3) { const after = c.splitText(o); after.parentNode.insertBefore(br, after); sel.collapse(after, 0); }
+      else { c.insertBefore(br, c.childNodes[o] || null); sel.collapse(c, o + 1); }
+      return;
+    }
+    // the block split at the caret: what follows it into a new one after
+    const tail = doc.createRange();
+    tail.setStart(c, o); tail.setEnd(block, block.childNodes.length);
+    const moved = tail.extractContents();
+    const nb = block.cloneNode(false);
+    nb.appendChild(moved);
+    block.parentNode.insertBefore(nb, block.nextSibling);
+    // (empty texts the split left gone; an empty block its <br>, the
+    // placeholder a line needs, which typing there replaces)
+    for (const b of [block, nb]) for (const t of textsIn(b)) if (!t.length) t.parentNode.removeChild(t);
+    for (const b of [block, nb]) if (!b.textContent && !b.querySelector("br,img")) b.appendChild(doc.createElement("br"));
+    const first = textsIn(nb)[0];
+    if (first) sel.collapse(first, 0); else sel.collapse(nb, 0);
+  }
+  // the default action of a key in an editing host (keydown not canceled)
+  g.__editKey = function (target, key, mods) {
+    const host = editingHost(target);
+    if (!host || mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
+    let inputType, data = null;
+    if (key === "Backspace") inputType = "deleteContentBackward";
+    else if (key === "Delete") inputType = "deleteContentForward";
+    else if (key === "Enter") inputType = mods.includes("s") ? "insertLineBreak" : "insertParagraph";
+    else if ([...key].length === 1) { inputType = "insertText"; data = key; }
+    else return false;
+    if (!fireInput(host, "beforeinput", inputType, data, true)) return true;
+    if (inputType === "insertText") insertText(host, data);
+    else if (inputType === "deleteContentBackward") deleteChar(host, true);
+    else if (inputType === "deleteContentForward") deleteChar(host, false);
+    else if (inputType === "insertParagraph" && editableValue(host) !== null && (host.getAttribute("contenteditable") || "").toLowerCase() === "plaintext-only") insertText(host, "\n");
+    else if (inputType === "insertParagraph") insertParagraph(host);
+    else insertParagraph(host);
+    fireInput(host, "input", inputType, data, false);
+    g.setTimeout(() => (host.ownerDocument || g.document).dispatchEvent(new Event("selectionchange")), 0);
+    return true;
+  };
+  // a press in an editing host: the caret there (the end of the block
+  // pressed), and the selection's change
+  g.__editPress = function (target) {
+    const host = target && editingHost(target);
+    if (!host) return;
+    let b = target.nodeType === 1 ? target : target.parentNode;
+    while (b && b !== host && !blockNames.has(b.localName)) b = b.parentNode;
+    caretAtEnd(g.getSelection(), b || host);
+    g.setTimeout(() => (host.ownerDocument || g.document).dispatchEvent(new Event("selectionchange")), 0);
+  };
   // ---- the user's pointer and keys as the page's events (UI Events,
   // Pointer Events 3): what Ariadne's window saw in a frame; each returns
   // "1" when the page prevented its default action ----
@@ -11809,6 +11965,7 @@ let source = {js|
     const hit = h ? wrap(h, type, name) : null;
     // (a press: open auto popovers it is not inside close, the light dismiss)
     if (kind === "down" && g.__popoverLightDismiss) g.__popoverLightDismiss(hit);
+
     const m = String(mods || "");
     const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
                    movementX: kind === "move" ? x - pointer.lastX : 0, movementY: kind === "move" ? y - pointer.lastY : 0,
@@ -11830,6 +11987,8 @@ let source = {js|
     if (kind === "down") pointer.suppressMouse = prevented;
     if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
     if (kind === "down" && button === 2) prevented = !userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 })) || prevented;
+    // (a press in an editing host, not canceled: its caret, the default action)
+    if (kind === "down" && button === 0 && hit && !prevented && g.__editPress) g.__editPress(hit);
     if (kind === "up" && buttons === 0) {
       pointer.suppressMouse = false;
       if (pointer.capture) {
@@ -11888,6 +12047,8 @@ let source = {js|
       const cc = key === "Enter" ? 13 : key.codePointAt(0);
       ok = userDispatch(target, new KeyboardEvent("keypress", { ...init, keyCode: cc, charCode: cc, which: cc }));
     }
+    // (in an editing host: the edit, its events; the window types nothing)
+    if (ok && g.__editKey(target, key, m)) return "1";
     return ok ? "0" : "1";
   };
   // resources in (or not): their elements' load or error events (trusted,
