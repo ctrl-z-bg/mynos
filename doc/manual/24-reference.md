@@ -819,6 +819,13 @@ type _ request =
   | Resizable : int * int * int -> unit request
   | Start_at : int * int -> unit request
   | Sizes : (int * int) list request
+  | Raw_keys : int * bool -> unit request
+  | Screen_open : bool -> int request
+  | Changes : int * int -> changes request
+  | Frame : int * int * int * int * int -> string request
+  | Inject_keys : int * string -> unit request
+  | Inject_pointer : int * int * int * int * int -> unit request
+  | Screen_close : int -> unit request
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 type t
 val connect : unit -> t
@@ -833,6 +840,15 @@ val move : window -> int -> int -> unit
 val resize : window -> int -> int -> window
 val set_resizable : window -> int -> int -> unit
 val destroy : window -> unit
+type changes = { active : bool; width : int; height : int;
+                 rects : (int * int * int * int) list }
+type viewer
+val screen_open : ?display:t -> ?input:bool -> unit -> viewer
+val changes : ?timeout:float -> viewer -> changes
+val frame : viewer -> int -> int -> int -> int -> string
+val inject_keys : viewer -> string -> unit
+val inject_pointer : ?wheel:int -> viewer -> int -> int -> int -> unit
+val screen_close : viewer -> unit
 ```
 
 **DESCRIPTION** — `window ~title w h` makes a window of that content
@@ -843,6 +859,12 @@ forever); `poll` does not wait. `Key` is UTF-8 or a VT100 sequence; `Mouse` is i
 coordinates, `buttons` 1 left, 2 right, 4 middle; `Wheel` is in notches,
 positive downwards. `Start`, `Start_at`, `Sizes`, `Stop` and
 `Wait_session` drive the graphical session (the `gui` command).
+`screen_open` makes a viewer of the whole screen (`screenshot`, a VNC
+server): `changes` waits for what changed (the first time, all of it),
+`frame v x y w h` gives those pixels (32-bit, 0xRRGGBB, little-endian);
+with `~input:true`, `inject_keys` and `inject_pointer` type and point as
+the keyboard and the mouse do. The top bar says SHARED, or REMOTE, while
+a viewer is open.
 
 **EXCEPTIONS** — `window`: `Ipc.Remote_error` outside the graphical
 session (`no graphical session: start it with gui`); `Mynos.Error`

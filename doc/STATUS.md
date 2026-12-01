@@ -3111,3 +3111,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-01** — Published to mynos-packages (dd0dd36): nettools 1.1,
   built from 79288e3 (only its entry changed). The sockets' missing half
   close, which sshd's forwarding meets, is a bead now (mynos-3fk9).
+- **2026-12-01** — Viewers of the screen (mynos-c9g3.2): display/1's
+  `screen_open`, `changes`, `frame`, `inject_keys`, `inject_pointer`,
+  `screen_close` (displayd, Display); the top bar says SHARED or REMOTE
+  while one is open; `screenshot [-d S] [FILE]` writes the screen as a
+  PNG. tests/viewer in lane c, passed on i386, x86-64 and AArch64
+  (lane d's timed clicks failed with three suites at once, passed alone).
+  Next: vncd (mynos-c9g3.3).

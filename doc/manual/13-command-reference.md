@@ -998,6 +998,31 @@ removed with `rmdir`. Nothing can be removed from `/`.
 
 ---
 
+### SCREENSHOT
+
+**Purpose** Saves the graphical session's screen as a PNG.
+
+**Syntax** `screenshot [-d SECONDS] [FILE]`
+
+**Type** Program (`/screenshot.byte`).
+
+**Description** Reads the screen as the display composed it (a viewer of
+display/1, appendix E.14) and writes it to `FILE` (`/tmp/screen.png`),
+after `-d` seconds if given: 8-bit RGB, not compressed (2.3 MB at
+1024x768). While it reads, the top bar says SHARED. Outside the
+graphical session it says so and ends with status 1.
+
+**Example**
+
+```
+mynos:/$ screenshot -d 5 /disk/desk.png &
+mynos:/$ gui
+```
+
+**See also** GUI; chapter 10.
+
+---
+
 ### SERVICES
 
 **Purpose** The service explorer.

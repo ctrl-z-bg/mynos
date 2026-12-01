@@ -67,6 +67,11 @@ gateway, DNS server and MAC address. displayd asks netd (and wifid)
 every five seconds, and whether the Internet answers (a name resolved)
 every thirty, and at once when the panel opens.
 
+**Someone reading the screen.** While a program reads the screen as a
+viewer (`screenshot`, a VNC server), the top bar shows SHARED, left of
+the network; REMOTE, in red, when that program may also type and move
+the pointer. It goes when the program ends.
+
 The pointer follows the mouse. In QEMU's window the mouse is not
 captured: it moves in and out of the window freely (QEMU's `vmmouse`).
 

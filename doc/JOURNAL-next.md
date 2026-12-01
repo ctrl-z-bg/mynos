@@ -1925,3 +1925,37 @@ and these two: index-2.json, 33 packages; `pkg info zxspectrum`: native
 code for aarch64; both installed native, `zx128` and `msx2` as `#!`
 scripts; the programs start and find their files. Lanes g, d and i on
 the three processors.
+
+## 2026-12-01 — Viewers of the screen in displayd, and screenshot (mynos-c9g3.2)
+
+**What.** display/1 has viewers (cases 16-21): a program reads the
+screen as composed (`changes` waits for the rectangles composed again,
+`frame` copies a rectangle) and, with input, types and points as the
+keyboard and the mouse do (`inject_keys` in the console's raw format,
+`inject_pointer`). The top bar says SHARED, or REMOTE, while one is
+open. `screenshot` (on the RAM disk) is the first viewer; vncd, the
+display over the network (mynos-c9g3), the next. tests/viewer checks it
+from inside, in lane c; it passed on the three processors.
+
+**Choices.** `changes` keeps its channel as `next_event` does, so a
+viewer waiting blocks nobody. Damage is merged when rectangles touch,
+16 at most per viewer, then the whole screen. Keys go through the same
+function as the keyboard's (the keys thread's handling of one key, now
+`deliver_key`): releases and scan codes reach games and emulators.
+
+**Found.**
+- `gui check` compares displayd's description with display.ml's shape
+  by shape: an OCaml request of five ints is nested pairs and triples,
+  and the C notation must say the same nesting (the bytes on the wire
+  are the same either way).
+- `screenshot` linked unix.cma without `-noautolink`: MyNOS's ocamlrun
+  cannot load dllunix ("dynamic loading not supported"); it needed only
+  a sleep, `Mynos.sleep`.
+- A PNG's CRC and Adler are 32 bits: Int32, as an int is 31 bits on the
+  i386 (as packages/retro/png.ml).
+- The three suites at once failed the graphical session's timed clicks
+  on i386 and aarch64 (another boot's ghost in the System window, Files'
+  copy, the image viewer's Back): lane d alone passed on both.
+
+**Lesson.** A protocol described in two languages is checked by
+comparing the descriptions; it caught the nesting at once.

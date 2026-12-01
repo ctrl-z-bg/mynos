@@ -31,6 +31,14 @@ type event =
           on its release; 0xE000 + the byte for the grey keys), Shift, Ctrl
           and Alt alone too *)
 
+(** What the screen changed, for a viewer ({!changes}). *)
+type changes = {
+  active : bool;              (** the graphical session is on *)
+  width : int;
+  height : int;               (** the screen's size (0 without a session) *)
+  rects : (int * int * int * int) list;   (** x, y, width, height *)
+}
+
 type _ request =
   | Info : (int * int) request
   | Create : string * int * int -> int request
@@ -48,6 +56,12 @@ type _ request =
   | Start_at : int * int -> unit request
   | Sizes : (int * int) list request
   | Raw_keys : int * bool -> unit request
+  | Screen_open : bool -> int request
+  | Changes : int * int -> changes request
+  | Frame : int * int * int * int * int -> string request
+  | Inject_keys : int * string -> unit request
+  | Inject_pointer : int * int * int * int * int -> unit request
+  | Screen_close : int -> unit request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -91,3 +105,36 @@ val raw_keys : window -> bool -> unit
     before. *)
 
 val destroy : window -> unit
+
+(** {1 The screen as composed: viewers}
+
+    A program may read the whole screen, as the display composed it (a
+    screenshot, the display over the network: vncd), and, if it opened
+    its viewer with [~input:true], type keys and move the pointer as the
+    keyboard and the mouse do. While a viewer is open the top bar says
+    SHARED (REMOTE with input). *)
+
+type viewer
+
+val screen_open : ?display:t -> ?input:bool -> unit -> viewer
+
+val changes : ?timeout:float -> viewer -> changes
+(** What changed since the last call: the first is the whole screen.
+    Waits up to [timeout] seconds (0.: forever, the default; negative:
+    not at all), then an empty list. *)
+
+val frame : viewer -> int -> int -> int -> int -> string
+(** [frame v x y w h]: the pixels of that rectangle, w x h 32-bit
+    little-endian pixels (0xRRGGBB), row after row. *)
+
+val inject_keys : viewer -> string -> unit
+(** Keys for the focused window, as the console gives them in raw mode:
+    UTF-8, VT100 sequences, releases ([ESC [ code ; 1:3 u]...), scan codes
+    ([ESC [ > code k]). *)
+
+val inject_pointer : ?wheel:int -> viewer -> int -> int -> int -> unit
+(** [inject_pointer v x y buttons]: the pointer there (screen
+    coordinates), these buttons held (1 left, 2 right, 4 middle); [wheel]:
+    its notches, positive up. *)
+
+val screen_close : viewer -> unit

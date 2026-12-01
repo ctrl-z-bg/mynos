@@ -37,6 +37,7 @@ make -C httpd clean
 make -C trace clean
 make -C fetch clean
 make -C log clean
+make -C screenshot clean
 make -C services/llm clean
 make -C llm clean
 make -C agent clean

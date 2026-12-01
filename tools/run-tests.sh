@@ -1051,6 +1051,38 @@ PY
 fi
 }
 
+sec_viewer() {
+# display/1's viewers (mynos-c9g3.2), a boot of its own (lane c):
+# tests/viewer opens the session and a window, reads the screen as vncd
+# does (changes, frame), injects keys and the pointer, runs screenshot;
+# its lines go to the log ("viewer: done 0 failed")
+if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/logv"
+    vdisk=tests/fat/run-viewer.img
+    cp tests/fat/fat16.img "$vdisk"
+    tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/viewer.byte"
+    DISK=$vdisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
+           -monitor "unix:$tmp/mon-v2,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-v2" '/disk/viewer.byte\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! grep -aq 'viewer: done' "$tmp/logv"; do
+        sleep 1; i=$((i + 1))
+    done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null || true
+    wait $qemu || true
+    grep -a 'viewer: ' "$tmp/logv" >> "$part"
+    rm -f "$vdisk"
+fi
+}
+
 sec_gui2() {
 # the graphical session's second part, a boot of its own (lane i): OCaml's
 # Graphics, key releases, a resizable window, the Packages window, Text,
@@ -1617,7 +1649,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_stress; timed sec_spawn; timed sec_console ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu; timed sec_viewer ;;
             d) timed sec_gui ;;
             i) timed sec_gui2 ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -1938,6 +1970,7 @@ PY
         echo "FAIL  gui: a session, windows of programs, a click, back to text"; fail=1
     fi
     expect "gui: displayd describes display/1 as display.ml does"
+    expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
     expect "graphics: all checks passed"
     expect "typed-in-text"                             # Text saved a file
     expect "hello.byte"                                # Studio built and ran hello.ml

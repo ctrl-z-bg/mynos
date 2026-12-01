@@ -12,6 +12,13 @@ type event =
   | Resize of int * int
   | Scan of int
 
+type changes = {
+  active : bool;
+  width : int;
+  height : int;
+  rects : (int * int * int * int) list;
+}
+
 type _ request =
   | Info : (int * int) request
   | Create : string * int * int -> int request
@@ -29,6 +36,12 @@ type _ request =
   | Start_at : int * int -> unit request
   | Sizes : (int * int) list request
   | Raw_keys : int * bool -> unit request
+  | Screen_open : bool -> int request
+  | Changes : int * int -> changes request
+  | Frame : int * int * int * int * int -> string request
+  | Inject_keys : int * string -> unit request
+  | Inject_pointer : int * int * int * int * int -> unit request
+  | Screen_close : int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -56,6 +69,20 @@ let event_codec =
       case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None) ])
 
 let raw_keys_args = Wire.(pair window_f (field "on" bool))
+let viewer_f = Wire.(field "viewer" int)
+let rect_codec = Wire.(pair (pair (field "x" int) (field "y" int)) size_codec)
+let changes_codec =
+  Wire.(conv (fun c -> ((c.active, c.width, c.height), List.map (fun (x, y, w, h) -> ((x, y), (w, h))) c.rects))
+          (fun ((active, width, height), rs) ->
+             { active; width; height; rects = List.map (fun ((x, y), (w, h)) -> (x, y, w, h)) rs })
+          (pair (triple (field "active" bool) (field "width" int) (field "height" int))
+             (field "rects" (list rect_codec))))
+let changes_args = Wire.(pair viewer_f (field "timeout_ms" int))
+let frame_args = Wire.(pair viewer_f rect_codec)
+let inject_keys_args = Wire.(pair viewer_f (field "keys" string))
+let inject_pointer_args =
+  Wire.(pair (triple viewer_f (field "x" int) (field "y" int))
+          (pair (field "buttons" int) (field "wheel" int)))
 
 module Protocol = struct
   let id = "display/1"
@@ -108,7 +135,31 @@ module Protocol = struct
       request 15 "raw_keys"
         "A window's keys as they are too: a scan event for every key pressed, repeated \
          and released, Shift, Ctrl and Alt alone included (an emulator's keyboard)."
-        raw_keys_args Wire.unit ]
+        raw_keys_args Wire.unit;
+      request 16 "screen_open"
+        "A viewer of the screen as composed (a screenshot, vncd): its number. With input, \
+         it may also type keys and move the pointer. While one is open the top bar says \
+         SHARED (REMOTE with input). Its first changes is the whole screen."
+        (Wire.field "input" Wire.bool) Wire.int;
+      request 17 "changes"
+        "What the screen changed since the viewer's last changes: the session (active), the \
+         screen's size, the rectangles composed again (none within timeout_ms; 0: wait \
+         forever; negative: do not wait). Waits."
+        changes_args changes_codec;
+      request 18 "frame"
+        "The pixels of a rectangle of the screen, as composed: width x height 32-bit \
+         little-endian pixels, 0xRRGGBB, row after row."
+        frame_args Wire.string;
+      request 19 "inject_keys"
+        "Keys for the focused window, as the console gives them in raw mode: UTF-8, VT100 \
+         sequences, releases (ESC [ n ; 1:3 u...), scan codes (ESC [ > code k). A viewer \
+         opened with input only."
+        inject_keys_args Wire.unit;
+      request 20 "inject_pointer"
+        "The pointer at x, y on the screen, its buttons (1 left, 2 right, 4 middle), the \
+         wheel's notches (positive: up). A viewer opened with input only."
+        inject_pointer_args Wire.unit;
+      request 21 "screen_close" "Close a viewer." viewer_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -132,6 +183,12 @@ module Protocol = struct
     | Start_at (x, y) -> case 13; Wire.write w Wire.(pair (field "width" int) (field "height" int)) (x, y)
     | Sizes -> case 14
     | Raw_keys (i, b) -> case 15; Wire.write w raw_keys_args (i, b)
+    | Screen_open b -> case 16; Wire.write w Wire.bool b
+    | Changes (v, t) -> case 17; Wire.write w changes_args (v, t)
+    | Frame (v, x, y, fw, fh) -> case 18; Wire.write w frame_args (v, ((x, y), (fw, fh)))
+    | Inject_keys (v, k) -> case 19; Wire.write w inject_keys_args (v, k)
+    | Inject_pointer (v, x, y, b, z) -> case 20; Wire.write w inject_pointer_args ((v, x, y), (b, z))
+    | Screen_close v -> case 21; Wire.write w viewer_f v
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -152,6 +209,13 @@ module Protocol = struct
       Request (Start_at (x, y))
     | 14 -> Request Sizes
     | 15 -> let i, b = Wire.read r raw_keys_args in Request (Raw_keys (i, b))
+    | 16 -> Request (Screen_open (Wire.read r Wire.bool))
+    | 17 -> let v, t = Wire.read r changes_args in Request (Changes (v, t))
+    | 18 -> let v, ((x, y), (fw, fh)) = Wire.read r frame_args in Request (Frame (v, x, y, fw, fh))
+    | 19 -> let v, k = Wire.read r inject_keys_args in Request (Inject_keys (v, k))
+    | 20 -> let (v, x, y), (b, z) = Wire.read r inject_pointer_args in
+      Request (Inject_pointer (v, x, y, b, z))
+    | 21 -> Request (Screen_close (Wire.read r viewer_f))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -171,6 +235,12 @@ module Protocol = struct
     | Start_at _ -> Wire.unit
     | Sizes -> Wire.(list (pair (field "width" int) (field "height" int)))
     | Raw_keys _ -> Wire.unit
+    | Screen_open _ -> Wire.int
+    | Changes _ -> changes_codec
+    | Frame _ -> Wire.string
+    | Inject_keys _ -> Wire.unit
+    | Inject_pointer _ -> Wire.unit
+    | Screen_close _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -234,3 +304,19 @@ let resize win w h =
 let set_resizable win w h = call win.display (Resizable (win.id, w, h))
 let raw_keys win on = call win.display (Raw_keys (win.id, on))
 let destroy win = try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()
+
+(* the screen as composed, read (and driven) by a program: vncd, a
+   screenshot *)
+type viewer = { vdisplay : t; vid : int }
+
+let screen_open ?display ?(input = false) () =
+  let d = match display with Some d -> d | None -> connect () in
+  { vdisplay = d; vid = call d (Screen_open input) }
+
+let changes ?(timeout = 0.) v =
+  call v.vdisplay (Changes (v.vid, if timeout < 0. then -1 else int_of_float (timeout *. 1000.)))
+
+let frame v x y w h = call v.vdisplay (Frame (v.vid, x, y, w, h))
+let inject_keys v k = call v.vdisplay (Inject_keys (v.vid, k))
+let inject_pointer ?(wheel = 0) v x y buttons = call v.vdisplay (Inject_pointer (v.vid, x, y, buttons, wheel))
+let screen_close v = try call v.vdisplay (Screen_close v.vid) with Ipc.Remote_error _ -> ()
