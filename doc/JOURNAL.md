@@ -3951,12 +3951,19 @@ took every key, typed blind into a hidden shell.
 **Cause.** The first try (a screenshot after the boot) typed nothing, so
 it could not see it.
 
-**Fix.** sh, the first of a boot (/tmp/.autostarted), runs the line in
-`/disk/autostart` as if typed: in the boot's first 30 s, while
-console/1's `ready` says no key waits, it looks for the file every
-0.2 s. `basic --boot on` writes `basic --full` there. In the
+**Fix.** sh, the first of a boot (init's child, started in the boot's
+first minute), runs the line in `/disk/autostart` as if typed: for
+30 s from its first prompt, while console/1's `ready` says no key
+waits, it looks for the file every 0.2 s. `basic --boot on` writes `basic --full` there. In the
 foreground, BASIC has the keys; the prompt is never delayed, even
 without a disk.
 
+The first fix marked the first sh with a file, /tmp/.autostarted: the
+suites failed on the three processors, Files showing /tmp with one
+more name, and the test's clicks on the next ones. The first sh is
+told by its parent and the uptime instead, with no file.
+
 **Lesson.** A program's start is tried with its input, not only its
-picture: a screen that looks right says nothing about the keys.
+picture: a screen that looks right says nothing about the keys. And a
+marker a user can see is a change the user sees: the suites' fixed
+clicks noticed it first.

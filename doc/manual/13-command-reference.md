@@ -71,9 +71,11 @@ console back.
 
 **At boot.** The first shell of a boot, at the text console, runs the
 line in `/disk/autostart`, if there is one, as if it were typed: it
-looks for it in the boot's first 30 seconds, while no key has been
-pressed (the disk comes some seconds after the shell). `basic --boot
-on` writes `basic --full` there; delete the file to start as usual.
+looks for it for 30 seconds from its first prompt, while no key has
+been pressed (the disk comes some seconds after the shell). `basic
+--boot on` writes `basic --full` there; delete the file to start as
+usual. It runs with the shell's powers: whoever can write on `/disk`
+(sftp, sshd) can make a command start at the next boot.
 
 ## 13.3 The commands
 
