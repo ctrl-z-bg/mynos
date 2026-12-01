@@ -306,6 +306,47 @@ let query ?(first = false) root sels =
       end);
   List.rev !out
 
+(* ARIADNE_DEBUG: a query slower than 2 ms told ([slow_query_log]): its
+   selector, its root and where that root's tree hangs, the nodes under
+   it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
+let debug_queries = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let slow_query_log : (string -> unit) ref = ref prerr_endline
+let describe_root (n : Dom.node) =
+  let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
+  let where = match (top n).kind with
+    | Document _ -> "in a document"
+    | Fragment when Nodes.is_shadow_root (top n) -> "in a shadow tree"
+    | Fragment -> "in a fragment (a template's contents, or not inserted)"
+    | _ -> "not in a document" in
+  Printf.sprintf "%s %s" (Nodes.node_name n) where
+(* [parse ()] the selectors, [run sels] the walk: each timed apart, with
+   the collector's work meanwhile (a slow query: its own work, the
+   collector's, or other threads' turns?) *)
+let timed_query clock op (root : Dom.node) sel parse run =
+  if not debug_queries then run (parse ())
+  else begin
+    let g0 = Gc.quick_stat () in
+    let t0 = clock () in
+    let sels = parse () in
+    let t1 = clock () in
+    let r = run sels in
+    let t2 = clock () in
+    let g1 = Gc.quick_stat () in
+    let ms = (t2 -. t0) *. 1000. in
+    if ms > 2. then begin
+      let k = ref 0 in
+      Dom.walk root ~leave:ignore ~enter:(fun _ -> incr k; true);
+      !slow_query_log (Printf.sprintf
+                         "slow %s %S: %.1f ms (parse %.1f, walk %.1f); root %s; %d nodes under it, %d matched; \
+                          gc: %d minor, %d major collections, %.0f kwords allocated, heap %d kwords"
+                         op sel ms ((t1 -. t0) *. 1000.) ((t2 -. t1) *. 1000.) (describe_root root) (!k - 1)
+                         (List.length r) (g1.minor_collections - g0.minor_collections)
+                         (g1.major_collections - g0.major_collections)
+                         ((g1.minor_words -. g0.minor_words) /. 1000.) (g1.heap_words / 1000))
+    end;
+    r
+  end
+
 let is_element (n : Dom.node) = match n.kind with Element _ -> true | _ -> false
 
 let node_type = Nodes.node_type
@@ -706,8 +747,12 @@ let call_ t op (args : string list) : string list =
   | "replaceChild", [ p; nw; old ] ->
     let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
   | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
-  | "query", [ root; sel ] -> many (query ~first:true (node t root) (selectors sel))
-  | "queryAll", [ root; sel ] -> many (query (node t root) (selectors sel))
+  | "query", [ root; sel ] ->
+    let r = node t root in
+    many (timed_query t.clock "query" r sel (fun () -> selectors sel) (fun l -> query ~first:true r l))
+  | "queryAll", [ root; sel ] ->
+    let r = node t root in
+    many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
   | "byTag", [ root; tag ] ->
     let tag = String.lowercase_ascii tag in
     many (query (node t root) (selectors (if tag = "*" then "*" else tag)))
