@@ -4,7 +4,8 @@
 - **Date:** 2026-12-01
 - **Status:** accepted by the owner (2026-12-01), with its five open
   points decided as proposed (the end of this document). Next: the
-  machine, mynos-pa14.2. The choices the owner took on 2026-12-01 (the "Decided"
+  machine, mynos-pa14.2; its look (palette, font, first screen) chosen
+  by the owner the same day, "The look" below. The choices the owner took on 2026-12-01 (the "Decided"
   section of the Claude Docs document "Un home computer del 2026 in
   MyNOS: quale strada", copied in `tmp/mynos-basic.md` of the main
   checkout) are taken as given; this document fixes what they leave
@@ -1038,6 +1039,48 @@ Not all fixed here, only listed so that the parts above fit:
 Operators, from the tightest: `^` (from the right, and tighter than a
 minus before it: `-3^2` is -9, as in `calc`); a minus; `*`, `/`, `\`,
 `MOD`; `+`, `-`; the comparisons; `NOT`; `AND`; `OR`.
+
+## The look (the owner's choice, 2026-12-01)
+
+Chosen by the owner on a page of three palettes, the screens drawn
+with each and a first font
+(https://claude.ai/artifact/SYAbGPyD9fQ7KDBcbunNe4):
+
+- **The palette:** "Balanced" (spaced hues, slightly muted, greys drawn
+  towards blue), in `packages/basic/palette.txt`: sixteen lines of
+  number, `#rrggbb` and name, then the colours at power on.
+- **At power on:** white text (1) on night blue (13), the border night
+  blue too (13), so the border is there but does not show until
+  `BORDER` changes it; errors in orange (5), their own colour, not the
+  text's.
+- **The font:** thin strokes of one pixel (nearer the MSX than the
+  C64), letters in 5×7 with a row below for descenders, the zero
+  slashed; `packages/basic/font.txt`, draft 2, 109 characters (ASCII,
+  `à`, `…`, the blocks, the four quarters of the waiting sign). The
+  rest of the characters MyNOS writes come with phase 2.
+- **The cursor:** a full block, blinking. While `ASK$` waits, the
+  waiting sign turns in its place.
+- **The first screen**, then nothing else before `Ready.`:
+
+```
+MyNOS BASIC 1.0
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   (the sixteen colours, two cells each)
+
+512 MB free, numbers exact
+Model: ready   Network: up
+
+Ready.
+█
+```
+
+  The memory is the memory free at that moment; model and network say
+  what MyNOS has. Their words when one is missing are fixed with phase
+  3 (mynos-pa14.3).
+
+None of this is written into the code: the BASIC reads the palette and
+the font from their files when it starts, so that the owner can change
+a colour, a character or the colours at power on by editing a text
+file, and a new `SCREEN` can bring its own.
 
 ## The manual
 

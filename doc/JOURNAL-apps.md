@@ -1904,3 +1904,37 @@ with examples that are tests (a `basic` block and its `output`).
 **Lesson.** An example that is also a test must be cheap to run; a
 small change of formula turned an example of minutes into one of a
 millisecond.
+
+## 2026-12-01 — MyNOS BASIC: the look, chosen on a page
+
+**Done.** The palette, the colours at power on, the font, the cursor
+and the first screen, chosen by the owner on a page that drew six
+screens (power on, `LIST` and `RUN`, numbers and errors, `ASK$`
+waiting, `EDIT`, graphics) with three palettes and a first font, live
+as each choice changed. Written into `packages/basic/palette.txt` and
+`packages/basic/font.txt` (draft 2), and "The look" in
+`doc/decisions/basic.md`.
+
+**Symptom.** The owner said "I chose everything on the page", and
+nothing had reached this session.
+
+**Cause.** The page kept the choices in the browser's own storage:
+right for remembering them between visits, invisible to anyone else.
+Four of the six points to choose (zero, errors, cursor, first screen)
+had no control at all, only a description.
+
+**Fix.** A control for each point, and a button that writes the whole
+choice where the session can read it. The choices already made in the
+browser stayed, because the page kept its address.
+
+**Choices worth remembering.**
+- The border has the background's colour: it is there, and `BORDER`
+  shows it, but the first screen is one field of night blue.
+- The font is drawn as text (a code point, then 8 rows of `#` and `.`),
+  so a character is changed with an editor and a diff shows it.
+- Errors in their own colour (orange), unlike the machines of then:
+  the colour tells an error from a program's output.
+
+**Lesson.** A page that asks for a decision must hand it over: the
+choice is finished when the one who builds can read it, not when it is
+clicked.

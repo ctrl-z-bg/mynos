@@ -3106,3 +3106,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   manual in the style of the period's (tutorial and reference) at the
   end: mynos-pa14.5. Next: the machine, mynos-pa14.2. Work on the
   branch `basic` (worktree `mynos-worktrees/basic`).
+- 2026-12-01: MyNOS BASIC's look, chosen by the owner
+  (`doc/decisions/basic.md`, "The look"): the palette "Balanced" in
+  `packages/basic/palette.txt`, white on night blue with a night-blue
+  border and errors in orange; the 8×8 font, draft 2, thin with a
+  slashed zero, in `packages/basic/font.txt` (109 characters); a
+  blinking block cursor; the first screen. Both files are read when
+  the BASIC starts, never compiled in. No code yet: mynos-pa14.2.
