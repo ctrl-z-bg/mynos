@@ -22,7 +22,7 @@ let keywords = [
   "GLOBAL"; "DIM"; "APPEND"; "REMOVE"; "DATA"; "READ"; "RESTORE"; "STOP"; "REM"; "DIGITS";
   "RANDOMIZE";
   (* the machine *)
-  "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "CLS";
+  "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM"; "CLS";
   "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE"; "PAINT"; "SOUND";
   "PLAY"; "BEEP"; "WAIT";
 ]

@@ -1133,6 +1133,14 @@ version.
 - **Files:** `SAVE`, `LOAD`, `DIR` and `RUN "name"` work in
   `/disk/basic` (made at the first start), `.bas` added when the name
   has no extension; a path from `/` is taken as it is.
+- **The whole screen** (mynos-pa14.6): `basic --full` gives the
+  machine the whole screen, through a request added to displayd,
+  `fullscreen` (display/1, case 23: no desktop, top bar or frame; keys
+  and mouse to the window); it starts the graphical session if it is
+  not on and ends it at `SYSTEM`, which leaves BASIC. `basic --boot on`
+  makes it MyNOS's start: not another `init.rc` (that is the RAM disk's,
+  the same for everyone), but a service of the package, which init
+  starts after its own; `--boot off` removes it.
 - **The command:** `basic -p FILE.bas` runs a program on standard
   output, as `basic -e` runs a line; `basic --test FILE.md` runs the
   examples of a Markdown file as tests (the suite uses it in MyNOS).

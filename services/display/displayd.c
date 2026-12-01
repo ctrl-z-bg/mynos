@@ -470,6 +470,7 @@ struct window {
   long deadline;                       /* its timeout, in ms (0: none) */
   int resizable, min_w, min_h;         /* a grip, a double click on the title */
   int maximized, rx, ry, rw, rh;       /* maximized: where and how big it was */
+  int fx, fy, fw, fh;                  /* before fullscreen: where and how big it was */
   long title_click;                    /* the last click on its title (ms) */
   int raw_keys;                        /* scan codes too (raw_keys: EV_SCAN) */
 };
@@ -493,6 +494,9 @@ static int resizing = -1, rs_w, rs_h, rs_dx, rs_dy;
 #define GRIP 12
 static int menu_open = 0;
 static int waiters[16], nwaiters = 0;  /* wait_session's channels */
+/* a window that has the whole screen (fullscreen): no desktop, no top
+   bar, no frame, no pointer; it gets the keys and the mouse. -1: none */
+static int fullscreen = -1;
 
 static long now_ms(void)
 {
@@ -1057,6 +1061,28 @@ static void compose(int x0, int y0, int x1, int y1)
   if (y1 > H) y1 = H;
   if (x0 >= x1 || y0 >= y1) return;
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
+  if (fullscreen >= 0 && win[fullscreen].used) {
+    struct window * w = &win[fullscreen];
+    unsigned int * src = w->copy ? w->copy : w->pix;
+    /* its pixels where it has them (it may still be smaller than the
+       screen, before it answers the resize), black elsewhere */
+    for (y = y0; y < y1; y++) {
+      int x = x0;
+      if (src && y < w->h && x0 < w->w) {
+        int xe = x1 < w->w ? x1 : w->w;
+        memcpy(back + y * W + x0, src + y * w->w + x0, (xe - x0) * 4);
+        x = xe;
+      }
+      for (; x < x1; x++) back[y * W + x] = 0;
+    }
+    /* the top bar is gone, its warning is not: the screen read, or
+       driven, from elsewhere shows over the window's top right corner */
+    if (viewers_open()) {
+      int v = viewers_open();
+      fill(W - 76, 3, W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
+      text(W - 70, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+    }
+  } else {
   draw_desktop();
   for (i = 0; i < norder; i++) {
     struct window * w = &win[order[i]];
@@ -1067,6 +1093,7 @@ static void compose(int x0, int y0, int x1, int y1)
   if (volume_open) draw_volume();
   if (net_open) draw_net();
   draw_pointer();
+  }
   for (y = y0; y < y1; y++)
     memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
   if (vgpu) vgpu_flush(x0, y0, x1, y1);
@@ -1384,6 +1411,10 @@ static void remove_window(int slot)
   if (dragging == slot) dragging = -1;
   if (closing == slot) closing = -1;
   if (resizing == slot) resizing = -1;
+  if (fullscreen == slot) {            /* the desktop again, all of it */
+    fullscreen = -1;
+    compose(0, 0, W, H);
+  }
   compose(w->x - 1, w->y - TITLE - 1, w->x + w->w + 5, w->y + w->h + 5);
   BAR_CHANGED();
 }
@@ -1464,6 +1495,7 @@ static void end_session(void)
   int i;
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
+  fullscreen = -1;
   active = 0;
   viewers_all();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
@@ -1531,6 +1563,16 @@ static void pointer_to(int x, int y, int buttons)
   if (y > H - 1) y = H - 1;
   px = x; py = y; pbuttons = buttons;
   if (!active) return;
+  if (fullscreen >= 0 && win[fullscreen].used) {   /* all to that window */
+    struct event e;
+    memset(&e, 0, sizeof e);
+    e.kind = EV_MOUSE;
+    e.x = x; e.y = y;
+    e.buttons = buttons;
+    post(&win[fullscreen], &e);
+    (void)ox; (void)oy; (void)changed; (void)slot;
+    return;
+  }
 
   if (dragging >= 0 && (buttons & 1)) {           /* moving a window */
     struct window * w = &win[dragging];
@@ -2222,6 +2264,10 @@ static const wire_request_doc requests[] = {
     "The viewer draws the pointer itself (a VNC client's cursor): its frames from now on "
     "show what the pointer covers instead. The pointer's shape: rows of X (black), . "
     "(white), space (transparent); its hot spot is the top left corner." },
+  { 0, "fullscreen", "(window:I,on:B)", "U",
+    "A window has the whole screen (on), or its place back: no desktop, no top bar, no "
+    "frame; the keys and the mouse go to it. It gets a resize event to the screen's "
+    "size (or its old one), to answer with resize. One window at a time." },
 };
 
 static void describe(int ch)
@@ -2329,7 +2375,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->shown = 1;
     BAR_CHANGED();
     reply_unit(ch);
-    set_focus(w - win);
+    /* a window on the whole screen keeps the keys: a new one, behind
+       it, would take them unseen */
+    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
     compose_window(w);
     break;
   }
@@ -2437,10 +2485,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 11: {                                       /* resize */
     mynos_msg_t * m = NULL;
     int wid = wire_get_int(&r), ww = wire_get_int(&r), hh = wire_get_int(&r);
-    int ox, oy, ow, oh;
+    int ox, oy, ow, oh, full;
     END();
     if (!(w = owned(ch, wid, caller))) return;
-    if (ww < 16 || hh < 16 || ww > W - 2 || hh > H - TOP - TITLE - 2) {
+    full = fullscreen >= 0 && w == &win[fullscreen];
+    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
       reply_error(ch, "bad size"); return;
     }
     /* the pixels of the new size: the next message, shared */
@@ -2460,10 +2509,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->w = ww; w->h = hh;
     take_copy(w);
     /* on the screen whole: moved up and left if it grew past its edge */
-    if (w->x + ww > W - 1) w->x = W - 1 - ww;
-    if (w->y + hh > H - 1) w->y = H - 1 - hh;
-    if (w->x < 1) w->x = 1;
-    if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    if (full) { w->x = 0; w->y = 0; }
+    else {
+      if (w->x + ww > W - 1) w->x = W - 1 - ww;
+      if (w->y + hh > H - 1) w->y = H - 1 - hh;
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
     reply_unit(ch);
     compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
     compose_window(w);
@@ -2528,7 +2580,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (!rect) { wire_writer_free(&o); reply_error(ch, "displayd: out of memory"); return; }
       for (row = 0; row < fh; row++)
         memcpy(rect + row * fw, back + (y + row) * W + x, (size_t)fw * 4);
-      if (v->own_pointer) {            /* what the pointer covers, instead of it */
+      /* what the pointer covers, instead of it (not drawn while a
+         window has the whole screen: nothing to take away) */
+      if (v->own_pointer && !(fullscreen >= 0 && win[fullscreen].used)) {
         int pr, pc;
         for (pr = 0; pr < PH; pr++)
           for (pc = 0; pc < PW; pc++) {
@@ -2597,6 +2651,28 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, PH);
     for (k = 0; k < PH; k++) wire_put_cstring(&o, pointer_shape[k]);
     send_reply(ch, &o);
+    break;
+  }
+  case 23: {                                       /* fullscreen */
+    int wid = wire_get_int(&r), on = wire_get_bool(&r), slot;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    slot = (int)(w - win);
+    if (on && fullscreen != slot) {
+      if (fullscreen >= 0) { reply_error(ch, "another window has the whole screen"); return; }
+      w->fx = w->x; w->fy = w->y; w->fw = w->w; w->fh = w->h;
+      fullscreen = slot;
+      w->x = 0; w->y = 0;
+      set_focus(slot);
+      menu_open = volume_open = net_open = 0;
+      post_resize(w, W, H);
+    } else if (!on && fullscreen == slot) {
+      fullscreen = -1;
+      w->x = w->fx; w->y = w->fy;
+      post_resize(w, w->fw, w->fh);
+    }
+    reply_unit(ch);
+    compose(0, 0, W, H);
     break;
   }
   case 10: {                                       /* move */

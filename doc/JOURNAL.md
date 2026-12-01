@@ -3904,3 +3904,31 @@ filesystem, are EEXIST there too). `tests/stdio` checks /disk, /tmp and
 
 **Lesson.** The order of errors is part of the interface: "it exists"
 comes before "you may not". `mkdir -p` everywhere relies on it.
+
+---
+
+## 2026-12-01 — displayd: a window on the whole screen (fullscreen)
+
+**Done.** display/1's request 23, `fullscreen (window:I,on:B)`, for
+MyNOS BASIC's full-screen start (mynos-pa14.6): while a window has the
+whole screen, `compose` draws only its pixels (black where it has none
+yet), every pointer event goes to it, `resize` accepts the screen's size
+for it and keeps it at 0, 0; a resize event tells the program the size
+to take, and another gives its old place back.
+
+**Found in review (next), before the first try.**
+- vncd's viewers that draw the pointer themselves (`own_pointer`) get,
+  in `frame`, the pixels the pointer covers put back: with no pointer
+  drawn, they were stale, and a pointer's shape of wrong pixels would
+  have shown over the window. `frame` leaves them while a window has
+  the whole screen.
+- The top bar's SHARED/REMOTE goes with the top bar: someone could
+  watch or drive the screen unseen. The warning is drawn over the
+  window's top right corner instead.
+- A window attached meanwhile took the focus, and the keys would have
+  gone to it, hidden behind. The whole-screen window keeps the focus.
+- The old place and size are kept in fields of their own, not in the
+  maximize's, which a maximized window would have lost.
+
+**Lesson.** Hiding the desktop hides what it says: every warning it
+shows must have another place to show, or it is not a warning.

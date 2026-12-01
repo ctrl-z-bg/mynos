@@ -3,7 +3,8 @@
    as a viewer does (vncd, screenshot): the first changes is the whole
    screen, frame has the window's pixels, a damage comes back as a
    rectangle, the top bar says REMOTE; keys and the pointer injected reach
-   the window; a viewer without input may not inject. Then screenshot
+   the window; on the whole screen (fullscreen), no top bar but REMOTE
+   still, the clicks to the window; a viewer without input may not inject. Then screenshot
    (from the RAM disk) writes /disk/shot.png, and the session ends. Each
    check is a line "viewer: ok ..." or "viewer: FAIL ..." in the kernel's
    log, then "viewer: done N failed". *)
@@ -72,6 +73,31 @@ let () =
   Display.inject_pointer v (!rx + 100) (!ry + 50) 0;
   check "inject_pointer: a click in the window"
     (event_until win (function Display.Mouse { buttons = 1; _ } -> true | _ -> false) <> None);
+  (* the whole screen (fullscreen, mynos-pa14.6): a resize to the
+     screen's size, the window's pixels up to the top (no top bar), the
+     REMOTE warning still there in the top right corner, the pointer's
+     clicks to the window; then its place back *)
+  Display.fullscreen win true;
+  check "fullscreen: a resize to the screen's size"
+    (event_until win (function Display.Resize (rw, rh) -> rw = w && rh = h | _ -> false) <> None);
+  let full = Display.resize win w h in
+  Gfx.fill full.Display.pixels 0 0 w h 0x0000FF;
+  Display.damage full;
+  ignore (Display.changes ~timeout:1. v);
+  let row = Display.frame v 0 30 w 1 in
+  check "fullscreen: the window's pixels where the top bar was" (count row w 1 0x0000FF = w);
+  let corner = Display.frame v (w - 80) 0 80 24 in
+  check "fullscreen: REMOTE still shows" (count corner 80 24 0xB0452E > 100);
+  Display.inject_pointer v 5 5 1;
+  Display.inject_pointer v 5 5 0;
+  check "fullscreen: a click to the window, at its own coordinates"
+    (event_until full (function Display.Mouse { x = 5; y = 5; buttons = 1 } -> true | _ -> false) <> None);
+  Display.fullscreen full false;
+  check "fullscreen off: a resize back"
+    (event_until full (function Display.Resize (200, 100) -> true | _ -> false) <> None);
+  let win = Display.resize full 200 100 in
+  Gfx.fill win.Display.pixels 0 0 200 100 0xFF0000;
+  Display.damage win;
   let ro = Display.screen_open ~display:d () in
   check "a viewer without input may not inject"
     (match Display.inject_keys ro "x" with

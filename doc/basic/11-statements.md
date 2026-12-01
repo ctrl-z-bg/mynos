@@ -293,6 +293,11 @@ screen cleared. `RUN "name"` loads it first.
 `STOP` — stops the program as Esc does: `Break in 30`, and `CONT` goes
 on.
 
+### SYSTEM — Ready.
+
+`SYSTEM` — leaves MyNOS BASIC: the window closes; on the whole screen
+(`basic --full`), the graphical session ends too, if BASIC started it.
+
 ### SUB … END SUB
 
 `SUB NAME[(p, …)]` … `END SUB` — a procedure, called as a statement:

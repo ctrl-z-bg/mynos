@@ -43,6 +43,7 @@ type _ request =
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
+  | Fullscreen : int * bool -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -70,6 +71,7 @@ let event_codec =
       case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None) ])
 
 let raw_keys_args = Wire.(pair window_f (field "on" bool))
+let fullscreen_args = Wire.(pair window_f (field "on" bool))
 let viewer_f = Wire.(field "viewer" int)
 let rect_codec = Wire.(pair (pair (field "x" int) (field "y" int)) size_codec)
 let changes_codec =
@@ -165,7 +167,12 @@ module Protocol = struct
         "The viewer draws the pointer itself (a VNC client's cursor): its frames from now on \
          show what the pointer covers instead. The pointer's shape: rows of X (black), . \
          (white), space (transparent); its hot spot is the top left corner."
-        viewer_f Wire.(pair size_codec (field "rows" (list string))) ]
+        viewer_f Wire.(pair size_codec (field "rows" (list string)));
+      request 23 "fullscreen"
+        "A window has the whole screen (on), or its place back: no desktop, no top bar, no \
+         frame; the keys and the mouse go to it. It gets a resize event to the screen's \
+         size (or its old one), to answer with resize. One window at a time."
+        fullscreen_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -196,6 +203,7 @@ module Protocol = struct
     | Inject_pointer (v, x, y, b, z) -> case 20; Wire.write w inject_pointer_args ((v, x, y), (b, z))
     | Screen_close v -> case 21; Wire.write w viewer_f v
     | Own_pointer v -> case 22; Wire.write w viewer_f v
+    | Fullscreen (i, b) -> case 23; Wire.write w fullscreen_args (i, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -224,6 +232,7 @@ module Protocol = struct
       Request (Inject_pointer (v, x, y, b, z))
     | 21 -> Request (Screen_close (Wire.read r viewer_f))
     | 22 -> Request (Own_pointer (Wire.read r viewer_f))
+    | 23 -> let i, b = Wire.read r fullscreen_args in Request (Fullscreen (i, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -250,6 +259,7 @@ module Protocol = struct
     | Inject_pointer _ -> Wire.unit
     | Screen_close _ -> Wire.unit
     | Own_pointer _ -> Wire.(pair size_codec (field "rows" (list string)))
+    | Fullscreen _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -312,6 +322,7 @@ let resize win w h =
 
 let set_resizable win w h = call win.display (Resizable (win.id, w, h))
 let raw_keys win on = call win.display (Raw_keys (win.id, on))
+let fullscreen win on = call win.display (Fullscreen (win.id, on))
 let destroy win = try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()
 
 (* the screen as composed, read (and driven) by a program: vncd, a

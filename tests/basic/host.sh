@@ -35,6 +35,11 @@ ocamlc -g -o ../screen-test screen.cmo screen_test.ml
 # the window's modules, type-checked against MyNOS's library when it is
 # there (tmp/basic-host/mynos-lib: its .cmi, copied from a built tree)
 if [ -d "$out/mynos-lib" ]; then
+    # this tree's interfaces over the copied ones (Display may be newer)
+    (cd "$root/mynos-lib/ocaml" &&
+     for m in $(ocamldep -sort *.mli); do
+         ocamlc -c -I "$out/mynos-lib" -I +unix -I +threads -o "$out/mynos-lib/${m%.mli}.cmi" "$m" 2>/dev/null || true
+     done)
     ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods sound_play.ml window.ml basic_main.ml
 fi
 cd "$root"

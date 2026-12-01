@@ -152,5 +152,14 @@ answer.
 
 ## Leaving
 
-Close the window with its close box. What is in the machine is lost
-when you close it, unless you saved it (chapter 2).
+Close the window with its close box, or type `SYSTEM`. What is in the
+machine is lost when you leave it, unless you saved it (chapter 2).
+
+## The whole screen
+
+`basic --full` gives the machine the whole screen: no desktop, no
+window around it, the picture as large as the screen allows, the border
+all around. It starts the graphical session if it is not on, and ends it
+again at `SYSTEM`. `basic --boot on` makes MyNOS start that way every
+time, straight to `Ready.`, as a home computer did; `basic --boot off`
+goes back to MyNOS's own start (appendix E).

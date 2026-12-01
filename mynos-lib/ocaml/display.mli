@@ -63,6 +63,7 @@ type _ request =
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
+  | Fullscreen : int * bool -> unit request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -104,6 +105,13 @@ val raw_keys : window -> bool -> unit
 (** [raw_keys w true]: {!Scan} events too, for every key pressed, repeated
     and released (an emulator's keyboard); its {!Key} and {!Key_up} come as
     before. *)
+
+val fullscreen : window -> bool -> unit
+(** [fullscreen w true]: the window has the whole screen, without the
+    desktop, the top bar or its frame; keys and mouse go to it. A
+    [Resize] event follows, to the screen's size: answer it with
+    {!resize}. [fullscreen w false] gives it its place and size back.
+    One window at a time ([Ipc.Remote_error] for a second). *)
 
 val destroy : window -> unit
 

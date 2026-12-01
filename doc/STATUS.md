@@ -3199,3 +3199,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `/disk/pkg/basic/manual`. Its examples are tests (81), run by
   `tests/basic/host.sh` and by lane g (`basic --test` takes
   directories); an example without output must at least compile.
+- 2026-12-01: a window on the whole screen (mynos-pa14.6): display/1's
+  request 23, `fullscreen` (`Display.fullscreen`): no desktop, top bar
+  or frame, keys and mouse to the window, SHARED/REMOTE still shown in
+  the top right corner; tests/viewer checks it (lane c). MyNOS BASIC
+  uses it: `basic --full` (the session started if it is not, ended at
+  `SYSTEM`), `basic --boot on` (a service of the package: MyNOS starts
+  straight to Ready.). Tried in QEMU (i386): full screen, SYSTEM back to
+  the text console, a boot straight to BASIC.

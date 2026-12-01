@@ -544,16 +544,36 @@ let inkey w =
 
 (* {1 The window} *)
 
-let open_window ~title font palette =
+(* [full]: the whole screen (the full-screen start, basic --full): the
+   graphical session started if it is not, the window given the whole
+   screen; [started] says whether this program started the session, to
+   end it when it ends *)
+let started = ref false
+
+let open_window ?(full = false) ~title font palette =
   let scale = 2 in
+  let make () = Display.window ~title (full_w * scale) (full_h * scale) in
   let win =
-    try Display.window ~title (full_w * scale) (full_h * scale) with
+    try
+      if not full then make ()
+      else
+        match make () with
+        | w -> w
+        | exception Ipc.Remote_error _ ->
+          (* no session yet: this program starts it *)
+          let d = Display.connect () in
+          Display.call d Display.Start;
+          started := true;
+          make ()
+    with
     | Ipc.Remote_error (_, m) | Failure m ->
       Printf.eprintf "basic: %s.\nMyNOS BASIC opens a window: start the graphical session (gui), \
                       then run it from a Terminal window, or with &. basic -e runs a line here.\n%!" m;
       exit 2
     | Mynos.Error _ -> prerr_endline "basic: no display service (displayd)"; exit 2 in
   (try Display.set_resizable win full_w full_h with Ipc.Remote_error _ | Mynos.Error _ -> ());
+  (* the whole screen: a resize event follows, answered as the user's *)
+  if full then (try Display.fullscreen win true with Ipc.Remote_error _ | Mynos.Error _ -> ());
   let screen = Screen.create font palette in
   let w = { win; screen; canvas = Gfx.create 1 1; scale = 0; ox = 0; oy = 0; keys = Queue.create ();
             last_render = 0.; cursor_on = false; full = true; sound = Sound_play.create () } in
@@ -562,4 +582,6 @@ let open_window ~title font palette =
 
 let close w =
   stop_sound w;
-  try Display.destroy w.win with Ipc.Remote_error _ | Mynos.Error _ -> ()
+  (try Display.destroy w.win with Ipc.Remote_error _ | Mynos.Error _ -> ());
+  if !started then
+    (try Display.call w.win.Display.display Display.Stop with Ipc.Remote_error _ | Mynos.Error _ -> ())

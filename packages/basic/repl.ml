@@ -230,6 +230,7 @@ let command r (s : string) =
       | "DIR" -> dir r; `Done
       | "RENUM" -> renum r rest; `Done
       | "EDIT" -> r.edit r; `Done
+      | "SYSTEM" -> raise Quit
       | _ ->
         ensure_compiled r;
         let running = r.running in

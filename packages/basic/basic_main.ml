@@ -5,6 +5,9 @@
      basic -e 'LINE'       a line run here, on standard output
      basic -p FILE.bas     a program run here, on standard output
      basic --test FILE.md  the examples of a Markdown file run as tests
+     basic --full [FILE]   the machine on the whole screen (the graphical
+                           session started if it is not); SYSTEM ends it
+     basic --boot on|off   the full-screen start at every boot, or not
 
    The palette and the font are read from palette.txt and font.txt when
    it starts: in $BASIC_DIR, or beside the program (/disk/pkg/basic). *)
@@ -112,10 +115,10 @@ let boot (w : Window.t) =
                     (if network_up () then "up" else "down"));
   Screen.print s "\nReady.\n"
 
-let window file =
+let window ?(full = false) file =
   let font = Screen.parse_font (data_file "font.txt") in
   let palette = Screen.parse_palette (data_file "palette.txt") in
-  let w = Window.open_window ~title:"MyNOS BASIC" font palette in
+  let w = Window.open_window ~full ~title:"MyNOS BASIC" font palette in
   let s = w.Window.screen in
   let r = Repl.create (console_host ()) in
   let host = {
@@ -155,8 +158,50 @@ let window file =
   Window.close w;
   exit 0
 
+(* {1 The full-screen start, at boot}
+
+   A package's service must be a program in /disk/pkg (init refuses the
+   others), and basic's is /disk/bin/basic.byte: basic --boot on copies
+   it to /disk/pkg/basic/boot.byte and writes the service's line. At
+   boot that copy starts the installed program, /disk/bin/basic.byte,
+   so that an upgrade is never left behind. *)
+
+let boot_rc = "/disk/pkg/services/basic.rc"
+let boot_prog = "/disk/pkg/basic/boot.byte"
+let installed = "/disk/bin/basic.byte"
+
+let boot_switch on =
+  (try
+     if on then begin
+       let me = if Sys.file_exists installed then installed else Sys.argv.(0) in
+       let bytes = In_channel.with_open_bin me In_channel.input_all in
+       Out_channel.with_open_bin boot_prog (fun oc -> output_string oc bytes);
+       (try Sys.mkdir "/disk/pkg/services" 0o755 with Sys_error _ -> ());
+       Out_channel.with_open_bin boot_rc (fun oc ->
+           output_string oc "# MyNOS BASIC on the whole screen at boot (basic --boot off: no more)
+";
+           Printf.fprintf oc "start %s --full
+" boot_prog);
+       print_endline "basic: on the whole screen at every boot; basic --boot off undoes it"
+     end else begin
+       (try Sys.remove boot_rc with Sys_error _ -> ());
+       (try Sys.remove boot_prog with Sys_error _ -> ());
+       print_endline "basic: no more at boot"
+     end
+   with Sys_error e -> Printf.eprintf "basic: %s\n" e; exit 1);
+  exit 0
+
+(* started from the boot copy: the installed program, if it is there *)
+let from_boot_copy args =
+  if Sys.argv.(0) = boot_prog && Sys.file_exists installed then begin
+    match Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: installed :: args)) with
+    | pid -> (match Mynos.wait pid with Mynos.Exited n -> exit n | _ -> exit 1)
+    | exception Mynos.Error _ -> ()
+  end
+
 let usage () =
-  prerr_endline "usage: basic [FILE.bas] | basic -e LINE | basic -p FILE.bas | basic --test FILE.md...";
+  prerr_endline "usage: basic [FILE.bas] | basic -e LINE | basic -p FILE.bas | basic --test FILE.md... \
+                 | basic --full [FILE.bas] | basic --boot on|off";
   exit 2
 
 let () =
@@ -165,6 +210,10 @@ let () =
   | [ "-e"; line ] -> run_line line
   | [ "-p"; file ] -> run_file file
   | "--test" :: files -> exit (Doctest.run files)
+  | [ "--full" ] -> from_boot_copy [ "--full" ]; window ~full:true None
+  | [ "--full"; file ] -> from_boot_copy [ "--full"; file ]; window ~full:true (Some file)
+  | [ "--boot"; "on" ] -> boot_switch true
+  | [ "--boot"; "off" ] -> boot_switch false
   | [ "-h" ] | [ "--help" ] -> usage ()
   | [ file ] when String.length file > 0 && file.[0] <> '-' -> window (Some file)
   | _ -> usage ()

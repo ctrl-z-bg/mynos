@@ -2156,3 +2156,18 @@ compiled, so that a manual's program is always BASIC.
 **Lesson.** A manual whose examples run cannot drift from the machine:
 when a statement changes, the chapter that shows it fails in the
 suite, not in a reader's hands.
+
+## 2026-12-01 — MyNOS BASIC on the whole screen, and at boot
+
+**Done.** `basic --full`: displayd's `fullscreen`, the session started
+when it is not (and ended at `SYSTEM`, a new command that leaves
+BASIC). `basic --boot on`: MyNOS straight to Ready. (mynos-pa14.6).
+
+**Choices worth remembering.**
+- Not another `init.rc`, which is the RAM disk's and the same for
+  everyone: a service of the package, `/disk/pkg/services/basic.rc`,
+  which init starts after its own, and `--boot off` removes.
+- init starts only programs in `/disk/pkg` for a package (its rule), and
+  basic's is `/disk/bin/basic.byte`: `--boot on` copies it to
+  `/disk/pkg/basic/boot.byte`, and that copy, when it starts, runs the
+  installed one and waits for it, so an upgrade is never left behind.

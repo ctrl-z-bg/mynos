@@ -827,6 +827,7 @@ type _ request =
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
+  | Fullscreen : int * bool -> unit request
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 type t
 val connect : unit -> t
@@ -840,6 +841,7 @@ val set_title : window -> string -> unit
 val move : window -> int -> int -> unit
 val resize : window -> int -> int -> window
 val set_resizable : window -> int -> int -> unit
+val fullscreen : window -> bool -> unit
 val destroy : window -> unit
 type changes = { active : bool; width : int; height : int;
                  rects : (int * int * int * int) list }
@@ -859,7 +861,11 @@ size and shares its pixels with `displayd`; draw in `pixels`, then
 waits for the window's next event, `Tick` after `timeout` seconds (0:
 forever); `poll` does not wait. `Key` is UTF-8 or a VT100 sequence; `Mouse` is in window
 coordinates, `buttons` 1 left, 2 right, 4 middle; `Wheel` is in notches,
-positive downwards. `Start`, `Start_at`, `Sizes`, `Stop` and
+positive downwards. `fullscreen w true` gives the window the whole
+screen, without the desktop, the top bar or its frame, the keys and the
+mouse to it, and a `Resize` to the screen's size follows (MyNOS BASIC's
+full-screen start); `false` gives its place back; one window at a time.
+`Start`, `Start_at`, `Sizes`, `Stop` and
 `Wait_session` drive the graphical session (the `gui` command).
 `screen_open` makes a viewer of the whole screen (`screenshot`, a VNC
 server): `changes` waits for what changed (the first time, all of it),
