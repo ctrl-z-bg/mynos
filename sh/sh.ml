@@ -679,6 +679,18 @@ let rec builtin name args c out =
          Printf.fprintf out "%5d %5d %3d %-3s %-15s %s\n" p.Mynos.p_pid p.parent p.threads
            (if p.p_io then "io" else "") p.name (String.concat " " (List.sort compare own)))
        (Mynos.processes ())
+   | "ps", [ "-t"; pid ] ->
+     (* a process's threads: the processor time each used, the name each
+        gave itself (mynos-85zk.5) *)
+     (match int_of_string_opt pid with
+      | None -> error "ps -t: %s: not a pid" pid; ok := 1
+      | Some n ->
+        match Thread_info.of_process n with
+        | ts ->
+          Printf.fprintf out "%10s %10s  %s\n" "tid" "cpu ms" "name";
+          List.iter (fun t ->
+              Printf.fprintf out "%10d %10d  %s\n" t.Thread_info.tid t.cpu_ms t.name) ts
+        | exception Mynos.Error _ -> error "ps -t: %d: no such process" n; ok := 1)
    | "ps", [ "-f" ] ->
      (* the page faults the kernel resolved for each process, and in all *)
      Printf.fprintf out "%5s %-15s %9s %9s\n" "pid" "name" "alloc" "cow";

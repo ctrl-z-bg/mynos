@@ -57,6 +57,11 @@ typedef struct {
      processor; the processor that ran it last (+ 1; 0: none yet) */
   uint64_t ks_ready;
   uint32_t ks_waker, ks_last_cpu, ks_kind;
+  /* its processor time: the timer ticks that found it running, counted
+     where its process's are (cpuTicks); and the name it gave itself
+     (native call 42), "" if none (mynos-85zk.5) */
+  uint32_t cpuTicks;
+  char name[16];
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

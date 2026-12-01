@@ -20,7 +20,13 @@ QEMU monitor takes them.
 1. **A VNC server**, vncd: any client, the screen as displayd composes it.
    Chosen first.
 2. **A viewer in the browser**, served by httpd (WebSocket, or noVNC in
-   front of vncd): nothing to install. After 1 (mynos-c9g3.4).
+   front of vncd): nothing to install. After 1 (mynos-c9g3.4). Built
+   (2026-12-01): `/screen`, a page of our own (an RFB client of about 250
+   lines, one file on the RAM disk, which has no folders for noVNC's
+   modules), over `/screen/ws`, a WebSocket httpd joins to vncd (SHA-1
+   and base64 for the handshake, in OCaml, Int32 for the i386). Allowed
+   as httpd's writes (QEMU's host, `httpd -w`) and to 127.0.0.1 (an
+   `ssh -L` to httpd); Host and Origin must name the server.
 3. **Remote windows**, display/1 over the network (X11's way): a program
    opens a window on another MyNOS. Later (mynos-c9g3.5).
 

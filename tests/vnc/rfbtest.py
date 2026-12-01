@@ -8,12 +8,18 @@ and released for tests/keys' window (its lines in the kernel's log,
 LOG), and a pixel in a 16-bit format. Prints "rfbtest: ok ..." /
 "rfbtest: FAIL ..." lines and "rfbtest: done N failed".
 
-  tests/vnc/rfbtest.py PORT LOG [SLOW]
+  tests/vnc/rfbtest.py PORT LOG [SLOW] [ws]
+
+With ws, PORT is httpd's, and the RFB goes through its WebSocket
+(/screen/ws, mynos-c9g3.4), as the browser's page does: the handshake's
+Sec-WebSocket-Accept checked, then the first checks only (the screen,
+the cursor, REMOTE).
 """
-import socket, struct, sys, time
+import base64, hashlib, os, socket, struct, sys, time
 
 port, logf = int(sys.argv[1]), sys.argv[2]
 slow = int(sys.argv[3]) if len(sys.argv) > 3 else 1      # waits multiplied (aarch64: 2)
+via_ws = len(sys.argv) > 4 and sys.argv[4] == "ws"
 fails = 0
 
 def log_has(text, secs):
@@ -31,7 +37,60 @@ def check(name, ok):
     if not ok:
         fails += 1
 
-s = socket.create_connection(("127.0.0.1", port), timeout=30)
+class WS:
+    """a WebSocket client's side, as a socket: binary frames, masked"""
+    def __init__(self, raw):
+        self.raw, self.buf = raw, b""
+    def settimeout(self, t):
+        self.raw.settimeout(t)
+    def _exact(self, n):
+        b = b""
+        while len(b) < n:
+            c = self.raw.recv(n - len(b))
+            if not c:
+                return None
+            b += c
+        return b
+    def recv(self, n):
+        while not self.buf:
+            h = self._exact(2)
+            if h is None:
+                return b""
+            ln = h[1] & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._exact(8))[0]
+            data = self._exact(ln) if ln else b""
+            if h[0] & 0x0F == 8:
+                return b""
+            if h[0] & 0x0F in (0, 2):
+                self.buf += data
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+    def sendall(self, data):
+        mask = os.urandom(4)
+        n = len(data)
+        hd = bytes([0x82]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n))
+        self.raw.sendall(hd + mask + bytes(b ^ mask[i & 3] for i, b in enumerate(data)))
+    def close(self):
+        self.raw.close()
+
+raw = socket.create_connection(("127.0.0.1", port), timeout=30)
+if via_ws:
+    key = base64.b64encode(os.urandom(16)).decode()
+    raw.sendall(("GET /screen/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                 "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n"
+                 "Origin: http://127.0.0.1\r\n\r\n" % key).encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        head += raw.recv(1)
+    want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+    check("WebSocket: 101, its Sec-WebSocket-Accept (httpd's SHA-1)",
+          head.startswith(b"HTTP/1.1 101") and b"Sec-WebSocket-Accept: " + want in head)
+    s = WS(raw)
+else:
+    s = raw
 
 def need(n):
     b = b""
@@ -106,6 +165,11 @@ check("a full update: the whole screen", r is not None and any(x[2] == w and x[3
 check("the welcome window, in front", screen_until(lambda: px(300, 86) == 0x2D6CA2, 15 * slow))
 check("the top bar says REMOTE",
       sum(1 for x in range(0, w) for y in (8, 12) if px(x, y) == 0xB0452E) > 20)
+if via_ws:
+    check("the cursor: the pointer's shape, 12x18", screen_until(lambda: (12, 18) in cursor, 5 * slow))
+    s.close()
+    print("rfbtest: done %d failed" % fails, flush=True)
+    sys.exit(1 if fails else 0)
 
 def pointer(x, y, mask):
     s.sendall(struct.pack(">BBHH", 5, mask, x, y))

@@ -3187,6 +3187,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `main`; the full i386 suite passed on it. Left: the Pi 400's measure
   (mynos-pa14.2.5); next, the full-screen start (mynos-pa14.6) and the
   manual (mynos-pa14.5).
+- **2026-12-01** — The screen in a browser (mynos-c9g3.4): httpd's
+  `/screen`, a page with an RFB client of its own over a WebSocket
+  (`/screen/ws`) that httpd joins to vncd; for QEMU's host, `httpd -w`,
+  and 127.0.0.1 (ssh -L). Checked by rfbtest's ws mode (lane c) and in
+  headless Chrome. vncd: a new client takes the place of the one before.
 - 2026-12-01: MyNOS BASIC merged into `main` (032c6bc, a fast-forward;
   suites passed on i386, x86_64, AArch64). Its manual (mynos-pa14.5,
   `doc/basic`): a tutorial in ten chapters, the reference of statements,

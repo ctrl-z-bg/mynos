@@ -227,6 +227,37 @@ int _mynos_syscall_procstat(int32_t pid, vaddr_t buf) {
   return 0;
 }
 
+/* a process's threads (native 41): their ids, their processor time (the
+   timer's ticks that found them running, in ms) and their names */
+int _mynos_syscall_threads(int32_t pid, vaddr_t buf, uint32_t max) {
+  process_descriptor_t * p = pid >= 0 ? processTable[PSLOT(pid)] : NULL;
+  tss_t * t;
+  uint32_t n = 0;
+  if (p == NULL || !p->isAlive || p->pid != (pid_t)pid) return MYNOS_ERR_INVALID;
+  for (t = p->tss; t && n < max; t = t->next) {
+    uint32_t e[THREAD_ENTRY / 4];
+    e[0] = (uint32_t)t->tid;
+    e[1] = t->cpuTicks * ONE_TICK_TIME;   /* (ms; no 64-bit division on the i386) */
+    kmemcpy(&e[2], t->name, 16);
+    if (copy_to_user((char *)buf + n * THREAD_ENTRY, e, THREAD_ENTRY))
+      return MYNOS_ERR_INVALID;
+    n++;
+  }
+  return n;
+}
+
+/* the caller's thread names itself (native 42): what threads, ps and a
+   program's own measurements show (Linux's PR_SET_NAME, its 15 bytes) */
+int _mynos_syscall_threadName(vaddr_t name, uint32_t len) {
+  char b[16];
+  kbzero(b, sizeof b);
+  if (len > 15) len = 15;
+  if (len && copy_from_user(b, (const void *)name, len)) return MYNOS_ERR_INVALID;
+  b[len] = 0;
+  kmemcpy(currThread->name, b, 16);
+  return 0;
+}
+
 int _mynos_syscall_processes(vaddr_t buf, uint32_t max) {
   uint32_t i, n = 0;
   for (i = 0; i < numProcess && n < max; i++) {

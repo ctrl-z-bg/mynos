@@ -275,6 +275,10 @@ card). Whatever its
 directory, `httpd` serves neither hidden files nor `.env` files, which
 hold configuration and keys: they are not sent, nor listed.
 
+`/screen` is not a file: it is the graphical session's screen, in a page
+whose client reaches `vncd` through a WebSocket of `httpd`'s (chapter
+10.16), for whoever may write here, and for MyNOS itself.
+
 > **THE MyNOS FACTOR — The network is a program you can watch.**
 > In MyNOS the TCP/IP stack and the card's driver are one ordinary
 > process, `netd`. Type `trace ping 10.0.2.2 1` and the recording shows
