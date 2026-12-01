@@ -1,0 +1,43 @@
+#!/bin/sh
+# MyNOS BASIC on the host (Linux, in the dev container): the interpreter
+# built as bytecode with Num's C stubs linked in (ocamlc -custom), and
+# the examples of doc/decisions/basic.md run as tests. Fast, without
+# MyNOS: the suite's lane runs the same tests inside MyNOS.
+#
+# Usage: tools/in-container.sh dev tests/basic/host.sh [FILE.md...]
+set -eu
+cd "$(dirname "$0")/../.."
+root=$(pwd)
+out=$root/tmp/basic-host
+mkdir -p "$out/num"
+# Num, once
+if [ ! -f "$out/num/nums.cma" ]; then
+    cp third_party/num/*.ml third_party/num/*.mli third_party/num/*.c third_party/num/*.h "$out/num/"
+    (cd "$out/num" &&
+     for m in int_misc nat big_int arith_flags ratio num arith_status; do
+         ocamlc -w -a -c $m.mli $m.ml
+     done &&
+     ocamlc -a -o nums.cma int_misc.cmo nat.cmo big_int.cmo arith_flags.cmo ratio.cmo num.cmo arith_status.cmo &&
+     gcc -O2 -c -I "$(ocamlc -where)" nat_stubs.c bng.c)
+fi
+# the interpreter's modules, as the package compiles them (spec)
+. packages/basic/spec
+# all but the window's (they need MyNOS: checked apart, below)
+window_only='sound_play.ml window.ml basic_main.ml'
+mods=
+for f in $SOURCES; do case " $window_only " in *" $f "*) ;; *) mods="$mods $f" ;; esac; done
+rm -rf "$out/src"; mkdir -p "$out/src"
+for f in $SOURCES; do cp "packages/basic/$f" "$out/src/"; done
+cp tests/basic/host_main.ml tests/basic/screen_test.ml "$out/src/"
+cd "$out/src"
+ocamlc -g -custom -I ../num -o ../basic-test nums.cma ../num/nat_stubs.o ../num/bng.o $mods host_main.ml
+ocamlc -g -o ../screen-test screen.cmo screen_test.ml
+# the window's modules, type-checked against MyNOS's library when it is
+# there (tmp/basic-host/mynos-lib: its .cmi, copied from a built tree)
+if [ -d "$out/mynos-lib" ]; then
+    ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods sound_play.ml window.ml basic_main.ml
+fi
+cd "$root"
+"$out/screen-test"
+[ $# -eq 0 ] && set -- doc/decisions/basic.md tests/basic/language.md
+exec "$out/basic-test" "$@"

@@ -3139,6 +3139,54 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the pointer (RFB's Cursor; display/1's `own_pointer`). Measured: QEMU's
   NE2000 about 0.75 MB/s, virtio 40 times that; sshd's cipher in
   bytecode about 1 MB/s.
+- **2026-12-01** — MyNOS BASIC (mynos-pa14), phase 1: the language's
+  meaning proposed in `doc/decisions/basic.md`, with 50-odd examples that
+  are to become its tests (exact numbers and how they are printed,
+  `APPROX`/`CLOSE`, comparisons, indices from one, lists and
+  dictionaries as values, variables local to procedures with `GLOBAL`,
+  jumps checked before `RUN`, Esc, how `ASK$` waits). Accepted by the
+  owner the same day, its five open points as proposed (`basic`,
+  coordinates from 0, values, `$` only text, 10 decimals cut). A
+  manual in the style of the period's (tutorial and reference) at the
+  end: mynos-pa14.5. Next: the machine, mynos-pa14.2. Work on the
+  branch `basic` (worktree `mynos-worktrees/basic`).
+- 2026-12-01: MyNOS BASIC's look, chosen by the owner
+  (`doc/decisions/basic.md`, "The look"): the palette "Balanced" in
+  `packages/basic/palette.txt`, white on night blue with a night-blue
+  border and errors in orange; the 8×8 font, draft 2, thin with a
+  slashed zero, in `packages/basic/font.txt` (109 characters); a
+  blinking block cursor; the first screen. Both files are read when
+  the BASIC starts, never compiled in. No code yet: mynos-pa14.2.
+- 2026-12-01: MyNOS BASIC's interpreter (mynos-pa14.2.1, branch
+  `basic`): `packages/basic` (exact numbers behind `Number`, values
+  with lists and dictionaries copied on change, the parser, a compiler
+  that checks every jump before `RUN`, Ready. with RUN, CONT, LIST,
+  RENUM, SAVE, LOAD). `tests/basic/host.sh` builds it on the host (dev
+  container) and runs the examples of `doc/decisions/basic.md` and
+  `tests/basic/language.md`: 68 pass, the 2 of `ASK$` wait for phase 3.
+  No window yet (mynos-pa14.2.2).
+- 2026-12-01: MyNOS BASIC in a window (mynos-pa14.2.2, mynos-pa14.2.3,
+  branch `basic`): `screen.ml` (256×192, text drawn into the pixels,
+  logical lines), `window.ml` (the scale and the border, the C64's
+  screen editor, EDIT for the whole page, CLS LOCATE COLOR BORDER PSET
+  PRESET LINE RECT CIRCLE PAINT POINT INKEY$ WAIT), `sound_play.ml`
+  (PLAY's MML, SOUND, BEEP in the background, a thread on soundd),
+  `basic_main.ml` (`basic`, `basic FILE`, `-e`, `-p`, `--test`). Tried in
+  QEMU (i386): the first screen, a program typed and run, graphics,
+  errors in orange, Esc. Lane g runs `basic --test` on the examples
+  inside MyNOS: 68 pass. The machine's choices are in
+  `doc/decisions/basic.md`, "The machine", to be confirmed by the owner.
+- 2026-12-01: MyNOS BASIC measured on i386 in QEMU
+  (`tests/basic/measure.bas`): at the quota of 10 000 digits the
+  longest operations take 55 ms emulated, 12 ms with KVM, within Esc's
+  tenth of a second; the Pi 400 is still to be measured. EDIT no longer
+  loses keys typed fast; F5 runs from it. `TIMER` added.
+- 2026-12-01: MyNOS BASIC, phase 2 done (mynos-pa14.2): the owner
+  confirmed the machine's choices ("The machine" in
+  `doc/decisions/basic.md`) and gave the go-ahead to merge `basic` into
+  `main`; the full i386 suite passed on it. Left: the Pi 400's measure
+  (mynos-pa14.2.5); next, the full-screen start (mynos-pa14.6) and the
+  manual (mynos-pa14.5).
 - **2026-12-01** — The screen in a browser (mynos-c9g3.4): httpd's
   `/screen`, a page with an RFB client of its own over a WebSocket
   (`/screen/ws`) that httpd joins to vncd; for QEMU's host, `httpd -w`,

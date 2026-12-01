@@ -1985,3 +1985,154 @@ second CC-mixed).
 
 **Size.** run.py: 651 lines of code; run.zt: 557, and 62 of the tables'
 generator (run.py computes them in its own module).
+
+---
+
+## 2026-12-01 — MyNOS BASIC, phase 1: the meaning before the code
+
+**Done.** `doc/decisions/basic.md` (mynos-pa14.1): what the owner's
+choices of the day (strada 1: a BASIC only for MyNOS) leave open, fixed
+with examples that are tests (a `basic` block and its `output`).
+
+**Choices worth remembering.**
+- An exact fraction is printed with its first 10 decimals cut, not
+  rounded, and `…`: what is shown is the beginning of the true
+  expansion. `~` marks the approximate numbers only. So `10 / 3` shows
+  `3.3333333333…` and `SQR(2)` `~1.4142135623731`, and neither lies.
+- An approximate number is compared by the fraction it really is:
+  `APPROX(0.5) = 0.5` is true, `APPROX(0.1) = 0.1` false. `=` has no
+  tolerance, `CLOSE` has one.
+- The quota on digits (10 000 for numerator and denominator) is what
+  makes Esc work inside arithmetic: one Num operation cannot be
+  interrupted, so each must be short.
+- The first example of a growing fraction was `x = x / 3 + 1 / 7`: its
+  denominator gains half a digit a step, so the quota comes after 21 000
+  steps, each with a gcd of thousands of digits: minutes, not a test.
+  `x = x * x + 1 / 3` doubles the digits a step and stops at the 15th.
+- A label is `name:` at the start of a line, and `TICK : TICK` (two
+  calls of a SUB) reads the same: a label cannot have a SUB's name.
+- Lists and dictionaries are values (copied on assignment and into
+  procedures), so no two names see one list, and SPAWN can later pass
+  them as messages.
+- Jumps have constant targets, so `RUN` checks them all before the first
+  statement: a GOTO into a block or out of a procedure stops the program
+  before it prints anything.
+
+**Lesson.** An example that is also a test must be cheap to run; a
+small change of formula turned an example of minutes into one of a
+millisecond.
+
+## 2026-12-01 — MyNOS BASIC: the look, chosen on a page
+
+**Done.** The palette, the colours at power on, the font, the cursor
+and the first screen, chosen by the owner on a page that drew six
+screens (power on, `LIST` and `RUN`, numbers and errors, `ASK$`
+waiting, `EDIT`, graphics) with three palettes and a first font, live
+as each choice changed. Written into `packages/basic/palette.txt` and
+`packages/basic/font.txt` (draft 2), and "The look" in
+`doc/decisions/basic.md`.
+
+**Symptom.** The owner said "I chose everything on the page", and
+nothing had reached this session.
+
+**Cause.** The page kept the choices in the browser's own storage:
+right for remembering them between visits, invisible to anyone else.
+Four of the six points to choose (zero, errors, cursor, first screen)
+had no control at all, only a description.
+
+**Fix.** A control for each point, and a button that writes the whole
+choice where the session can read it. The choices already made in the
+browser stayed, because the page kept its address.
+
+**Choices worth remembering.**
+- The border has the background's colour: it is there, and `BORDER`
+  shows it, but the first screen is one field of night blue.
+- The font is drawn as text (a code point, then 8 rows of `#` and `.`),
+  so a character is changed with an editor and a diff shows it.
+- Errors in their own colour (orange), unlike the machines of then:
+  the colour tells an error from a program's output.
+
+**Lesson.** A page that asks for a decision must hand it over: the
+choice is finished when the one who builds can read it, not when it is
+clicked.
+
+## 2026-12-01 — MyNOS BASIC: the interpreter, tested on the host
+
+**Done.** `packages/basic`: `number.ml` (Num behind one module, the
+quota on digits, the printing with `…` and `~`), `value.ml` (texts,
+lists, dictionaries, exact JSON), `lexer.ml`, `parser.ml`, `interp.ml`
+(each unit compiled to instructions, the blocks made jumps),
+`repl.ml` (Ready.). `tests/basic/host.sh` builds it with `ocamlc
+-custom` and Num's C stubs in the dev container, and runs the
+Markdown examples as tests in a second.
+
+**Choices worth remembering.**
+- A FOR keeps its limit and step in the frame, under the loop's
+  number, not on a stack: a GOTO out of a loop leaves nothing to undo,
+  as the decision asks.
+- A Break waits inside the program: the host's `on_break` runs a
+  nested Ready.; CONT returns from it, and the program goes on where it
+  was, even deep in procedures. RUN there raises, and unwinds the
+  stopped program.
+- Lists and dictionaries are copied on change without reference
+  counts: one stored in a second place is marked shared, and the first
+  place that changes it takes its own copy.
+
+**Symptom.** Every IF and every FOR ran as if their jumps were missing,
+or the compiler died with Not_found.
+
+**Cause.** The jumps found later were kept in a `Hashtbl` keyed by
+(unit, position), the unit a record with a mutable counter: its hash
+changed as instructions were added, and the entries were never found
+again.
+
+**Fix.** A table per unit, keyed by the position alone.
+
+**Lesson.** A `Hashtbl` key is hashed by its contents: never a record
+that still changes.
+
+## 2026-12-01 — MyNOS BASIC: the window, tried in QEMU
+
+**Done.** The screen, the window, the screen editor, EDIT, graphics
+and sound (mynos-pa14.2.2, .3). `basic --test` runs the Markdown
+examples inside MyNOS, and lane g of the suite does it: the 68 pass
+there as on the host. A try in QEMU (a script of mine, not the suite)
+typed a program at Ready., ran it, drew a circle and painted it, and
+stopped a loop with Esc: the screens were as the look's page drew them.
+
+**Choices worth remembering.**
+- Text is drawn into the pixels (the Spectrum's way), and each cell
+  keeps its character too: the editor reads the characters, the
+  window draws the pixels, and only the cells that changed, a fill per
+  run of one colour (bytecode is slow over pixels).
+- The interpreter never waits for the window: it calls the host's
+  `poll` every thousand instructions, which reads the events, draws
+  what changed (at most 25 times a second) and says whether Esc came.
+- The window's modules need MyNOS's library: `tests/basic/host.sh`
+  type-checks them against its `.cmi`, copied from a built tree into
+  `tmp/basic-host/mynos-lib`, before MyNOS is built.
+
+**Lesson.** The doc's examples run unchanged in both places (the host,
+MyNOS): writing the tests as the manual's examples made the second
+place free.
+
+## 2026-12-01 — MyNOS BASIC: EDIT lost the keys typed fast
+
+**Symptom.** In EDIT, a program typed quickly (QEMU's sendkey) came out
+scrambled: letters of later lines inside the first one, others missing.
+
+**Diagnosis.** A log of the events EDIT received: three for each key
+(the key, its scan code, its release), and many keys never came.
+
+**Cause.** EDIT drew the whole page again at every event (768 cells, in
+bytecode) and asked for the scan codes (raw keys, for F5): the window's
+queue of events filled up while it drew, and displayd dropped them.
+
+**Fix.** Only the cells whose character changed are drawn; after one
+event, all those waiting are taken before the page is drawn again; the
+scan codes stay on (F5 only comes as one), now that the drawing is
+quick. Typed at the same speed, the program came out whole, and F5 ran
+it.
+
+**Lesson.** A window that draws slowly loses keys, it does not only
+show them late: draw what changed, and empty the queue before drawing.

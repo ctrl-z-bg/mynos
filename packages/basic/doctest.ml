@@ -1,0 +1,195 @@
+(* The examples of a Markdown file run as tests (doc/decisions/basic.md,
+   "How the examples are tests"): a ```basic block and the ```output
+   block after it, a ```session block. ⟨Esc⟩ presses Esc once what comes
+   before it has been written; ⟨type Ada⟩ types Ada and Enter.
+
+   basic --test FILE.md... (and tests/basic/host.sh on the host): the
+   exit status is 1 if one fails. *)
+
+type event =
+  | Expect of string                    (* written by the machine *)
+  | Command of string                   (* typed at Ready.: "> " in a session *)
+  | Esc
+  | Type of string                      (* typed for an INPUT *)
+
+module Str_find = struct
+  let find s w =
+    let n = String.length s and m = String.length w in
+    let rec go i = if i + m > n then raise Not_found else if String.sub s i m = w then i else go (i + 1) in
+    go 0
+end
+
+(* "Name? ⟨type Ada⟩" -> Expect "Name? ", Type "Ada" *)
+let events_of_line ~session line =
+  if session && String.length line >= 2 && String.sub line 0 2 = "> " then
+    [ Command (String.sub line 2 (String.length line - 2)) ]
+  else begin
+    let esc = "⟨Esc⟩" and ty = "⟨type " and close = "⟩" in
+    let find s w = try Some (Str_find.find s w) with Not_found -> None in
+    let cut s i = String.sub s i (String.length s - i) in
+    let rec go s acc text_before =
+      match find s esc, find s ty with
+      | Some i, None ->
+        let acc = if i > 0 then Expect (String.sub s 0 i) :: acc else acc in
+        go (cut s (i + String.length esc)) (Esc :: acc) (text_before || i > 0)
+      | Some i, Some j when i < j ->
+        let acc = if i > 0 then Expect (String.sub s 0 i) :: acc else acc in
+        go (cut s (i + String.length esc)) (Esc :: acc) (text_before || i > 0)
+      | _, Some j ->
+        let acc = if j > 0 then Expect (String.sub s 0 j) :: acc else acc in
+        let rest = cut s (j + String.length ty) in
+        let k = Str_find.find rest close in
+        go (cut rest (k + String.length close)) (Type (String.sub rest 0 k) :: acc) false
+      | None, None ->
+        (match acc with
+         | Type _ :: _ when s = "" -> List.rev acc
+         | Esc :: _ when s = "" -> List.rev (if text_before then Expect "\n" :: acc else acc)
+         | _ -> List.rev (Expect (s ^ "\n") :: acc)) in
+    go line [] false
+  end
+
+(* the transcript the events expect *)
+let transcript events =
+  String.concat "" (List.map (function
+      | Expect s -> s
+      | Command c -> "> " ^ c ^ "\n"
+      | Esc -> ""
+      | Type w -> w ^ "\n") events)
+
+let rstrip s =
+  let n = ref (String.length s) in
+  while !n > 0 && (s.[!n - 1] = ' ' || s.[!n - 1] = '\n') do decr n done;
+  String.sub s 0 !n
+
+let lines_of s = List.map (fun l -> let n = ref (String.length l) in
+                            while !n > 0 && l.[!n - 1] = ' ' do decr n done; String.sub l 0 !n)
+    (String.split_on_char '\n' (rstrip s))
+
+(* {1 Running one example} *)
+
+let run_example ~session (program : string list) (expected : event list) =
+  let out = Buffer.create 256 in
+  let column = ref 0 in
+  let pending = ref expected in
+  let consumed = Buffer.create 256 in      (* the transcript of the events passed *)
+  let rec skip_expects () =
+    match !pending with
+    | Expect s :: rest -> Buffer.add_string consumed s; pending := rest; skip_expects ()
+    | _ -> () in
+  let print s =
+    Buffer.add_string out s;
+    String.iter (fun c -> if c = '\n' then column := 0 else if Char.code c land 0xC0 <> 0x80 then incr column) s in
+  let ready_for_event () =
+    (* the machine has written what comes before the next event *)
+    let before = Buffer.length consumed + (let rec go acc = function
+        | Expect s :: rest -> go (acc + String.length s) rest
+        | _ -> acc in go 0 !pending) in
+    Buffer.length out >= before in
+  let next_event () =
+    let rec go = function
+      | Expect _ :: rest -> go rest
+      | e :: _ -> Some e
+      | [] -> None in
+    go !pending in
+  let take_event () =
+    skip_expects ();
+    match !pending with
+    | e :: rest -> pending := rest; (match e with
+        | Command c -> Buffer.add_string consumed ("> " ^ c ^ "\n")
+        | Type w -> Buffer.add_string consumed (w ^ "\n")
+        | _ -> ())
+    | [] -> () in
+  let host = {
+    Interp.print;
+    column = (fun () -> !column);
+    input = (fun () ->
+        match next_event () with
+        | Some (Type w) -> take_event (); print (w ^ "\n"); Some w
+        | Some Esc -> take_event (); None
+        | _ -> None);
+    poll = (fun () ->
+        match next_event () with
+        | Some Esc when ready_for_event () -> take_event (); true
+        | _ -> false);
+    on_break = (fun _ -> ());
+    command = (fun _ _ -> ());
+    point = (fun _ _ -> 0);
+    inkey = (fun () -> "");
+    timer = Sys.time;
+  } in
+  let r = Repl.create host in
+  Repl.set_host r host;
+  r.Repl.dir <- Filename.get_temp_dir_name ();
+  if session then begin
+    r.Repl.read <- (fun () ->
+        match next_event () with
+        | Some (Command c) -> take_event (); print ("> " ^ c ^ "\n"); Some c
+        | Some Esc -> take_event (); None
+        | _ -> None);
+    Repl.main r
+  end else
+    ignore (Repl.batch r program);
+  let got = lines_of (Buffer.contents out) and want = lines_of (transcript expected) in
+  (got = want, Buffer.contents out, transcript expected,
+   List.filter (function Expect _ -> false | _ -> true) !pending)
+
+(* {1 Markdown} *)
+
+type example = { at : int; session : bool; program : string list; output : string list }
+
+let examples file =
+  let ic = open_in_bin file in
+  let lines = ref [] in
+  (try while true do lines := input_line ic :: !lines done with End_of_file -> ());
+  close_in ic;
+  let a = Array.of_list (List.rev !lines) in
+  let n = Array.length a in
+  let block i =
+    (* the lines of the block whose fence is at i, and the line after it *)
+    let j = ref (i + 1) in
+    while !j < n && String.trim a.(!j) <> "```" do incr j done;
+    (Array.to_list (Array.sub a (i + 1) (!j - i - 1)), !j + 1) in
+  let out = ref [] in
+  let i = ref 0 in
+  while !i < n do
+    let l = String.trim a.(!i) in
+    if l = "```basic" then begin
+      let prog, after = block !i in
+      if after < n && String.trim a.(after) = "```output" then begin
+        let output, after2 = block after in
+        out := { at = !i + 1; session = false; program = prog; output } :: !out;
+        i := after2
+      end else i := after
+    end else if l = "```session" then begin
+      let s, after = block !i in
+      out := { at = !i + 1; session = true; program = []; output = s } :: !out;
+      i := after
+    end else incr i
+  done;
+  List.rev !out
+
+(* phase 3's: they need the model or the network *)
+let later e =
+  List.exists (fun l ->
+      List.exists (fun w -> try ignore (Str_find.find l w); true with Not_found -> false)
+        [ "ASK$"; "HTTP$"; "LISTING"; "EXPLAIN"; "SERVICES"; "DESCRIBE" ]) (e.program @ e.output)
+
+let run files =
+  let failed = ref 0 and passed = ref 0 and skipped = ref 0 in
+  List.iter (fun file ->
+      List.iter (fun e ->
+          if later e then incr skipped
+          else begin
+            let events = List.concat_map (events_of_line ~session:e.session) e.output in
+            match run_example ~session:e.session e.program events with
+            | true, _, _, [] -> incr passed
+            | ok, got, want, _ ->
+              incr failed;
+              Printf.printf "FAIL %s:%d%s\n--- expected\n%s--- got\n%s---\n" file e.at
+                (if ok then " (events not used)" else "") want got
+            | exception ex ->
+              incr failed;
+              Printf.printf "FAIL %s:%d: %s\n" file e.at (Printexc.to_string ex)
+          end) (examples file)) files;
+  Printf.printf "basic examples: %d passed, %d failed, %d for later\n%!" !passed !failed !skipped;
+  if !failed > 0 then 1 else 0
