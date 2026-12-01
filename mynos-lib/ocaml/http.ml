@@ -369,11 +369,6 @@ let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?
     | `Open -> run (fresh ()) ~reused:false in
   go ()
 
-(* {1 Redirects} *)
-
-(* the URL a Location names, from the one that answered: absolute,
-   scheme-relative (//host/path), from the host's root (/path), or
-   relative to the answering path's directory *)
 let resolve url location =
   let l = String.trim location in
   let has p = String.length l >= String.length p
@@ -398,6 +393,9 @@ let credential (k, _) =
 
 let host_of url = let _, h, p, _ = parse_url url in (lower h, p)
 
+(* redirects (301, 302, 303, 307, 308) followed, at most [redirects] (0:
+   the redirect is the answer; a browser follows them itself, by the
+   Fetch Standard's steps: Ariadne) *)
 let request ?net ?meth ?(headers = []) ?body ?timeout ?max_body ?stream ?(redirects = 5) url =
   let rec go url meth headers body left =
     let r = request_once ?net ?meth ?body ~headers ?timeout ?max_body ?stream url in

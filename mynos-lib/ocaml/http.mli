@@ -18,15 +18,14 @@
     closed is replaced, the request sent again on a new one. [Connection: close] in [headers]
     asks for one connection for the request. The body of the answer is
     decoded from chunked transfer, not decompressed (the request asks for
-    none). Redirects (301, 302, 303, 307, 308) are followed, at
-    most [redirects] of them (5 by default; 0: the redirect itself is the
-    answer, as a browser that follows them itself asks): 303, and 301 or
-    302 after a POST, become a GET without a body, 307 and 308 repeat the
-    request; [Authorization], [Proxy-Authorization], [Cookie] and
-    [x-api-key] are not sent to another host than the one they were given
-    for (GitHub's release assets, for instance, answer from another
-    host). [max_body] and [stream] apply to each answer, a redirect's
-    too. *)
+    none). Redirects (301, 302, 303, 307, 308) are followed, at most
+    [redirects] of them (5 by default; 0: the redirect itself is the
+    answer, as a browser wants, following them by the Fetch Standard's
+    steps): 303, and 301 or 302 after a POST, become a GET without a body,
+    307 and 308 repeat the request; [Authorization], [Proxy-Authorization],
+    [Cookie] and [x-api-key] are not sent to another host than the one they
+    were given for (GitHub's release assets, for instance, answer from
+    another host). *)
 
 type response = {
   status : int;                         (** 200, 404... *)
@@ -43,8 +42,7 @@ exception Error of string
 val request :
   ?net:Net.t -> ?meth:string -> ?headers:(string * string) list ->
   ?body:string -> ?timeout:int -> ?max_body:int ->
-  ?stream:(int -> (string * string) list -> (string -> unit) option) ->
-  ?redirects:int -> string -> response
+  ?stream:(int -> (string * string) list -> (string -> unit) option) -> ?redirects:int -> string -> response
 (** [request url]: [meth] is ["GET"] by default, or ["POST"] with a
     [body]. [timeout] (ms, default 30000) bounds each wait for the server;
     the connection, with its TLS handshake, waits at most 20 s (netd).

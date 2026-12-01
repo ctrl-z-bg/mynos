@@ -29,6 +29,7 @@
 #include <mynos_wire.h>
 #include "../../third_party/quickjs-ng/quickjs.h"
 #include "webcrypto.h"
+#include "jscache.h"
 
 #define SERVICE  "js"
 #define PROTOCOL "js/1"
@@ -617,6 +618,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
   JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
+  JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
   JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
     memcpy(c->dom, dom, dom_len);
@@ -847,7 +849,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     long long run0 = now_us();
     dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
     dcache_clear(c->rs);
-    v = JS_Eval(c->cx, src, clen, nlen ? fname : "<eval>", JS_EVAL_TYPE_GLOBAL);
+    /* (a big script's bytecode from the cache, or kept there) */
+    v = jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
     /* then the jobs it queued: promises' callbacks, async functions (their
        exceptions go to the console) */
     {

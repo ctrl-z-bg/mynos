@@ -936,7 +936,9 @@ let source = {js|
       const before = g.__currentScript;
       g.__currentScript = s;
       g.__refreshNames();
-      try { (0, realEval)(code); }
+      // (run as a script, the HTML Standard's classic script: its global
+      // declarations the realm's; its bytecode from jsd's cache when met before)
+      try { if (typeof __evalScript === "function") __evalScript(code, src || (g.location ? g.location.href : "inline")); else (0, realEval)(code); }
       catch (e) { console.error("script " + (src || "inline") + ": " + String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       g.__currentScript = before;
     }
