@@ -1868,3 +1868,39 @@ VRAM fills of the mode change and the uploads); the comparisons run from
 each scene's start.
 
 **Size.** caves.py: 755 lines of code (no comments, docstrings or blank lines); caves.zt: 624. The port follows caves.py method by method; the library pieces above are where Zeta saves, the per-method code is about as long.
+
+---
+
+## 2026-12-01 — MyNOS BASIC, phase 1: the meaning before the code
+
+**Done.** `doc/decisions/basic.md` (mynos-pa14.1): what the owner's
+choices of the day (strada 1: a BASIC only for MyNOS) leave open, fixed
+with examples that are tests (a `basic` block and its `output`).
+
+**Choices worth remembering.**
+- An exact fraction is printed with its first 10 decimals cut, not
+  rounded, and `…`: what is shown is the beginning of the true
+  expansion. `~` marks the approximate numbers only. So `10 / 3` shows
+  `3.3333333333…` and `SQR(2)` `~1.4142135623731`, and neither lies.
+- An approximate number is compared by the fraction it really is:
+  `APPROX(0.5) = 0.5` is true, `APPROX(0.1) = 0.1` false. `=` has no
+  tolerance, `CLOSE` has one.
+- The quota on digits (10 000 for numerator and denominator) is what
+  makes Esc work inside arithmetic: one Num operation cannot be
+  interrupted, so each must be short.
+- The first example of a growing fraction was `x = x / 3 + 1 / 7`: its
+  denominator gains half a digit a step, so the quota comes after 21 000
+  steps, each with a gcd of thousands of digits: minutes, not a test.
+  `x = x * x + 1 / 3` doubles the digits a step and stops at the 15th.
+- A label is `name:` at the start of a line, and `TICK : TICK` (two
+  calls of a SUB) reads the same: a label cannot have a SUB's name.
+- Lists and dictionaries are values (copied on assignment and into
+  procedures), so no two names see one list, and SPAWN can later pass
+  them as messages.
+- Jumps have constant targets, so `RUN` checks them all before the first
+  statement: a GOTO into a block or out of a procedure stops the program
+  before it prints anything.
+
+**Lesson.** An example that is also a test must be cheap to run; a
+small change of formula turned an example of minutes into one of a
+millisecond.

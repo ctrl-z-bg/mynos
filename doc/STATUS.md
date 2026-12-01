@@ -3095,3 +3095,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a scene's `vblank:`, M as fire2. The enter lasts 19 frames (msxdsl 15).
   Base, Run and Descent follow (the title goes to Caves, Caves to the
   ending meanwhile).
+- **2026-12-01** — MyNOS BASIC (mynos-pa14), phase 1: the language's
+  meaning proposed in `doc/decisions/basic.md`, with 50-odd examples that
+  are to become its tests (exact numbers and how they are printed,
+  `APPROX`/`CLOSE`, comparisons, indices from one, lists and
+  dictionaries as values, variables local to procedures with `GLOBAL`,
+  jumps checked before `RUN`, Esc, how `ASK$` waits). Waiting for the
+  owner's approval; no code yet. Work on the branch `basic`
+  (worktree `mynos-worktrees/basic`).
