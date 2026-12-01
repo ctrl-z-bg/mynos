@@ -548,7 +548,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
 | — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
-| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
+| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close (mynos-3fk9); no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
@@ -3108,3 +3108,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the display over the network, mynos-c9g3). Tested with OpenSSH on the
   host (tests/nettools/interop.sh) and in MyNOS (QEMU, i386: `ssh -W`
   and `ssh -L` to its httpd).
+- **2026-12-01** — Published to mynos-packages (dd0dd36): nettools 1.1,
+  built from 79288e3 (only its entry changed). The sockets' missing half
+  close, which sshd's forwarding meets, is a bead now (mynos-3fk9).
