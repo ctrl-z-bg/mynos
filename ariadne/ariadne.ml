@@ -1897,7 +1897,16 @@ let window first =
               let a k = match Dom.attr n k with
                 | Some v -> Printf.sprintf " %s=%S" k (if String.length v > 60 then String.sub v 0 60 else v) | None -> "" in
               Dom.name n ^ a "id" ^ a "class" ^ a "hidden" ^ a "style" in
-            let rec outline root depth0 =
+            (* (frames: their pages, by iframe, at any depth: outlined under
+               their iframe, with their own styles and boxes, which are the
+               frame's own coordinates) *)
+            let frame_pages = Hashtbl.create 8 in
+            let rec gather (pg : loaded) =
+              Hashtbl.iter (fun id f -> match Mutex.protect frames_lock (fun () -> f.child) with
+                  | Some c -> Hashtbl.replace frame_pages id c; gather c
+                  | None -> ()) pg.frames in
+            gather !cur.shown;
+            let rec outline ?(idx = idx) ?(l_styles = l_styles) root depth0 =
               let depth = ref depth0 in
               Dom.walk root
                 ~leave:(fun _ -> decr depth)
@@ -1912,6 +1921,8 @@ let window first =
                           (match st.position with Style.Absolute -> " absolute" | Style.Fixed -> " fixed" | Style.Relative -> " relative"
                                                 | Style.Sticky -> " sticky" | Style.Static -> "")
                           ^ (if st.clipped then " clipped" else "") ^ (if st.opacity < 1. then Printf.sprintf " opacity %g" st.opacity else "")
+                          ^ (if st.overflow_clip || st.scroll_x || st.scroll_y then
+                               Printf.sprintf " overflow%s%s" (if st.scroll_x then " scroll-x" else "") (if st.scroll_y then " scroll-y" else (if st.overflow_clip then " clip" else "")) else "")
                         | None -> "" in
                       let box = match Layout.element_box idx n with
                         | Some r -> Printf.sprintf "%d,%d %dx%d" r.rx r.ry r.rw r.rh | None -> "no box" in
@@ -1919,7 +1930,14 @@ let window first =
                       (match n.shadow with
                        | Some r when disp <> "none" ->
                          Printf.bprintf tree "%s#shadow-root\n" (String.make (2 * !depth) ' ');
-                         outline r (!depth + 1)
+                         outline ~idx ~l_styles r (!depth + 1)
+                       | _ -> ());
+                      (match Hashtbl.find_opt frame_pages n.Dom.id with
+                       | Some c when disp <> "none" ->
+                         Printf.bprintf tree "%s#frame %s\n" (String.make (2 * !depth) ' ') c.response.url;
+                         (match c.last with
+                          | Some cp -> outline ~idx:(Layout.index cp) ~l_styles:(Option.map snd c.styled) c.doc (!depth + 1)
+                          | None -> Printf.bprintf tree "%s(not laid out)\n" (String.make (2 * (!depth + 1)) ' '))
                        | _ -> ());
                       disp <> "none"
                     | Dom.Element _ -> false
