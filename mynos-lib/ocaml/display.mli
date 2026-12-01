@@ -65,6 +65,9 @@ type _ request =
   | Own_pointer : int -> ((int * int) * string list) request
   | Fullscreen : int * bool -> unit request
   | Pointer : int * int -> unit request   (** [(window, shape)]: 0 arrow, 1 hand, 2 text *)
+  | Remote_calls : bool -> unit request
+      (** this machine's services called from another (ipcd): IPC in the
+          top bar while on and the caller runs *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

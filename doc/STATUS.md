@@ -3270,3 +3270,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the top bar says `IPC` when this machine's services are called from
   elsewhere; `ipcd` started by hand for now; rules beyond `safe` (fs/1's
   `open` for reading) built into the bridge. Phase 1 (mynos-3vfk.2) next.
+- **2026-12-01** — Typed IPC between machines, phase 1 (mynos-3vfk.2):
+  `ipcd` and `ipc` in the package nettools (1.2, not published). A
+  machine exports chosen services (`/disk/ipc/exports`, full or
+  read-only: the requests marked safe, fs/1's open for reading); another
+  imports them as proxy names (`pi400/fatfs`) and its programs call them
+  unchanged, over one SSH connection per machine (a channel forwarded by
+  sshd to the other's ipcd, which takes links from 127.0.0.1 only). The
+  registry's names: 63 bytes (were 20). display/1's `remote_calls` (case
+  25): IPC in the top bar while another machine calls. Checked by lane
+  b's `sec_ipc` (`tests/ipc`: a machine importing its own fatfs through
+  its sshd) and by hand with two QEMU, one of them stopped. Manual 9.10,
+  10.2; `doc/decisions/remote-ipc.md`, "Phase 1, as built". Next: 1b,
+  finding machines by broadcast (mynos-3vfk.5).

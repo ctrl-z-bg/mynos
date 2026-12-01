@@ -633,7 +633,19 @@ static int net_open = 0, net_refresh = 0;
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
 #define REM_X (NET_X - REM_W)
-#define TABS_END (REM_X - 8)
+/* the processes that say this machine's services are being called from
+   another machine (ipcd: doc/decisions/remote-ipc.md): IPC in the bar */
+#define MAXIPC 4
+static int ipc_pids[MAXIPC];
+static int ipc_shown(void)
+{
+  int k;
+  for (k = 0; k < MAXIPC; k++) if (ipc_pids[k] > 0) return 1;
+  return 0;
+}
+#define IPC_W (ipc_shown() ? 40 : 0)       /* IPC, left of SHARED / REMOTE */
+#define IPC_X (REM_X - IPC_W)
+#define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
@@ -830,6 +842,10 @@ static void draw_desktop(void)
     int v = viewers_open();
     fill(REM_X + 2, 3, REM_X + REM_W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
     text(REM_X + 8, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+  }
+  if (ipc_shown()) {                   /* services called from another machine */
+    fill(IPC_X + 2, 3, IPC_X + IPC_W - 4, TOP - 4, 0x2F7F4F);
+    text(IPC_X + 8, 4, "IPC", 3, 0xFFFFFF, 1);
   }
 }
 
@@ -1128,6 +1144,11 @@ static void compose(int x0, int y0, int x1, int y1)
       int v = viewers_open();
       fill(W - 76, 3, W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
       text(W - 70, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+    }
+    if (ipc_shown()) {
+      int right = viewers_open() ? W - 78 : W - 4;
+      fill(right - 36, 3, right, TOP - 4, 0x2F7F4F);
+      text(right - 30, 4, "IPC", 3, 0xFFFFFF, 1);
     }
   } else {
   draw_desktop();
@@ -2241,6 +2262,12 @@ static void * timer_thread(void * arg)
 	info = mynos_processInfo(views[i].owner);
 	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) viewer_close(&views[i]);
       }
+      for (i = 0; i < MAXIPC; i++) {              /* an ipcd that ended: no IPC */
+	int info;
+	if (ipc_pids[i] <= 0) continue;
+	info = mynos_processInfo(ipc_pids[i]);
+	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) { ipc_pids[i] = 0; compose(0, 0, W, H); }
+      }
       compose(W - 8 * 8 - 12, 0, W, TOP);          /* the clock */
       /* the volume, every five seconds: soundd may have come, gone, or
          been changed by another program */
@@ -2337,6 +2364,9 @@ static const wire_request_doc requests[] = {
     "size (or its old one), to answer with resize. One window at a time." },
   { 0, "pointer", "(window:I,shape:I)", "U",
     "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam." },
+  { 0, "remote_calls", "on:B", "U",
+    "This machine's services are being called from another machine (on), or no longer: "
+    "the top bar says IPC while it is on and the caller (ipcd) runs." },
 };
 
 static void describe(int ch)
@@ -2743,6 +2773,21 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       w->x = w->fx; w->y = w->fy;
       post_resize(w, w->fw, w->fh);
     }
+    reply_unit(ch);
+    compose(0, 0, W, H);
+    break;
+  }
+  case 25: {                                       /* remote_calls */
+    int on = wire_get_bool(&r), k, had = -1, free_k = -1;
+    END();
+    for (k = 0; k < MAXIPC; k++) {
+      if (ipc_pids[k] == caller) had = k;
+      else if (ipc_pids[k] <= 0 && free_k < 0) free_k = k;
+    }
+    if (on && had < 0) {
+      if (free_k < 0) { reply_error(ch, "too many callers"); return; }
+      ipc_pids[free_k] = caller;
+    } else if (!on && had >= 0) ipc_pids[had] = 0;
     reply_unit(ch);
     compose(0, 0, W, H);
     break;

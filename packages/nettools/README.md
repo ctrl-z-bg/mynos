@@ -14,6 +14,8 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `sntp [SERVER]` | an NTP server's time, and how far off MyNOS's clock is |
 | `whois NAME` | who holds a domain (IANA, then the registry it names) |
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
+| `ipcd [-p PORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH |
+| `ipc peers\|exports\|imports`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines, what is exported, what another machine exports, proxy names |
 
 The agent gets the tool `dns_lookup` (dig).
 
@@ -141,6 +143,34 @@ scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
 
 A remote path is from the user's home folder unless it starts with `/`.
 SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
+
+## Services of another MyNOS: ipcd
+
+Every MyNOS service speaks a typed protocol; `ipcd` carries its messages
+to another MyNOS, so that `pi400/fatfs`, here, is the Pi 400's files
+(doc/decisions/remote-ipc.md in MyNOS's sources; the manual's 9.10).
+
+On the machine that offers: `/disk/ipc/exports`, one service a line,
+`full` or `read-only` (only the requests that change nothing, and fs/1's
+open for reading); `sshd &` and `ipcd &`. Nothing else is reachable.
+
+On the machine that uses: `/disk/ipc/peers`, lines `NAME ADDRESS
+[SSHPORT [USER]]`; a key (`ssh-keygen`; its public line in the other's
+`authorized_keys`); one `ssh` to the other, to remember its key. Then
+`ipcd &`, `ipc list NAME`, `ipc import NAME fatfs`: the name
+`NAME/fatfs` is now in this machine's registry, and a program connecting
+to it is served by the other's fatfs. `/disk/ipc/imports` (lines
+`MACHINE SERVICE`) imports at ipcd's start.
+
+How: the importing ipcd logs in to the other's sshd (with
+`/disk/ssh/id_ed25519`, the other's key checked in
+`/disk/ssh/known_hosts`) and opens a forwarded channel (ssh -L's) to
+the other's ipcd, on 127.0.0.1:7419, which takes links from 127.0.0.1
+only. One connection per machine carries numbered channels: open, a
+message, close, refused. Calls are at most once: if the connection
+drops, a waiting caller gets an error naming the machine, and the
+request is not sent again. A window's pixels (shared memory) do not
+cross yet. While another machine calls, the top bar says IPC.
 
 ## Speed
 

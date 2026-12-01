@@ -225,12 +225,14 @@ CAMLprim value caml_mynos_registry_list(value unit)
 {
   CAMLparam1(unit);
   CAMLlocal2(r, t);
-  mynos_reg_entry_t es[128];
+  /* 128 entries of 72 bytes: not on a thread's stack */
+  mynos_reg_entry_t * es = malloc(128 * sizeof *es);
   int n, i;
+  if (es == NULL) caml_raise_out_of_memory();
   caml_enter_blocking_section();
   n = mynos_registryList(es, 128);
   caml_leave_blocking_section();
-  if (n < 0) mynos_error("registry_list", n);
+  if (n < 0) { free(es); mynos_error("registry_list", n); }
   r = caml_alloc(n, 0);
   for (i = 0; i < n; i++) {
     es[i].name[sizeof es[i].name - 1] = 0;
@@ -240,6 +242,7 @@ CAMLprim value caml_mynos_registry_list(value unit)
     Store_field(t, 2, Val_int(es[i].owner));
     Store_field(r, i, t);
   }
+  free(es);
   CAMLreturn(r);
 }
 

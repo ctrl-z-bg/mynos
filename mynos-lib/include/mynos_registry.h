@@ -32,11 +32,13 @@
 #define REGISTRY_LOOKUP   1   /* (name:S) -> I: the port of a name            */
 #define REGISTRY_LIST     2   /* U -> L<(name:S,port:I,owner:I)>: every name  */
 
-#define MAXNAMELEN 20
+/* 63 since 2026-12-01 (20 until then): "classroom-pi-12/fatfs", the
+   proxy names of remote IPC (doc/decisions/remote-ipc.md) */
+#define MAXNAMELEN 63
 
 /* a name of the registry: its port and the process that registered it */
 typedef struct {
-  char name[24];
+  char name[MAXNAMELEN + 1];
   int port;
   int owner;
 } mynos_reg_entry_t;

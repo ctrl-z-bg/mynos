@@ -45,6 +45,7 @@ type _ request =
   | Own_pointer : int -> ((int * int) * string list) request
   | Fullscreen : int * bool -> unit request
   | Pointer : int * int -> unit request
+  | Remote_calls : bool -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -177,7 +178,11 @@ module Protocol = struct
       request 24 "pointer"
         "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a \
          text I-beam."
-        Wire.(pair (field "window" int) (field "shape" int)) Wire.unit ]
+        Wire.(pair (field "window" int) (field "shape" int)) Wire.unit;
+      request 25 "remote_calls"
+        "This machine's services are being called from another machine (on), or no longer: \
+         the top bar says IPC while it is on and the caller (ipcd) runs."
+        Wire.(field "on" bool) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -210,6 +215,7 @@ module Protocol = struct
     | Own_pointer v -> case 22; Wire.write w viewer_f v
     | Fullscreen (i, b) -> case 23; Wire.write w fullscreen_args (i, b)
     | Pointer (wid, k) -> case 24; Wire.write w Wire.(pair (field "window" int) (field "shape" int)) (wid, k)
+    | Remote_calls b -> case 25; Wire.write w Wire.(field "on" bool) b
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -240,6 +246,7 @@ module Protocol = struct
     | 22 -> Request (Own_pointer (Wire.read r viewer_f))
     | 23 -> let i, b = Wire.read r fullscreen_args in Request (Fullscreen (i, b))
     | 24 -> let w, k = Wire.read r Wire.(pair (field "window" int) (field "shape" int)) in Request (Pointer (w, k))
+    | 25 -> Request (Remote_calls (Wire.read r Wire.(field "on" bool)))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -268,6 +275,7 @@ module Protocol = struct
     | Own_pointer _ -> Wire.(pair size_codec (field "rows" (list string)))
     | Fullscreen _ -> Wire.unit
     | Pointer _ -> Wire.unit
+    | Remote_calls _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

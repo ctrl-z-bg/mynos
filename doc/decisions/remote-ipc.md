@@ -102,9 +102,16 @@ machine:
 The bridges need an encrypted, authenticated connection. It is a separate
 choice, so that it can change without the rest:
 
-1. **SSH, first.** A subsystem of nettools' sshd, `mynos-ipc` (as `sftp`
-   is): the login and the cipher are SSH's (Ed25519 keys, ChaCha20-
-   Poly1305), the client side is nettools' ssh. Measured on 2026-12-01:
+1. **SSH, first.** The importing `ipcd` logs in to the other machine's
+   sshd and opens a forwarded channel (ssh -L's direct-tcpip) to the
+   other's `ipcd`, which listens on TCP 7419 and takes links from
+   127.0.0.1 only: the login and the cipher are SSH's (Ed25519 keys,
+   ChaCha20-Poly1305). Phase 1 chose this over a subsystem of sshd
+   (`mynos-ipc`, as `sftp` is), first proposed: sshd did not change (its
+   forwarding to this machine is allowed without `-F`), and `ipcd` always
+   speaks its frames over a TCP stream, as it will over WireGuard. So
+   `ipcd` is part of the package nettools, which has SSH's client.
+   Measured on 2026-12-01:
    sshd ciphers at about 1 MB/s in bytecode, ten times that native on
    AArch64: enough for calls, not for moving large files (scp is there
    for those).
@@ -145,9 +152,11 @@ them are **trusted** is decided by their keys, never by the broadcast.
    group ignore it, and nobody without the secret joins. A classroom does
    not see the next one's machines.
 
-`/disk/ipc/peers` holds lines `NAME KEY [ADDRESS [PORT]]`: an address
-written by hand reaches a machine the broadcast does not (another network,
-QEMU's user network); the key is checked as `known_hosts` does.
+`/disk/ipc/peers` holds lines `NAME ADDRESS [SSHPORT [USER]]` in phase
+1, the key being in SSH's `known_hosts`; phase 1b makes them `NAME KEY
+[ADDRESS [PORT]]`: an address written by hand reaches a machine the
+broadcast does not (another network, QEMU's user network); the key is
+checked as `known_hosts` does.
 
 The registry's names are 20 characters at most (`MAXNAMELEN`):
 `mynoshelper/display` fits, `classroom-pi-12/fatfs` does not. Phase 1
@@ -201,3 +210,37 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
 4. **Rules beyond `safe` are built into the bridge**, for the protocols
    that need them (fs/1 first: `open` with the read flag only);
    `/disk/ipc/exports` says only `full` or `read-only`, for now.
+
+## Phase 1, as built (2026-12-01, mynos-3vfk.2)
+
+- `ipcd` and `ipc` in the package nettools (1.2): `packages/nettools/ipcd.ml`,
+  `ipc_main.ml`; `Ssh_client.open_forward`, the client side of a
+  forwarded channel. The registry's names: 63 bytes.
+- Files: `/disk/ipc/exports` (`SERVICE full|read-only`), `/disk/ipc/peers`
+  (`NAME ADDRESS [SSHPORT [USER]]`: phase 1b adds the key), and
+  `/disk/ipc/imports` (`MACHINE SERVICE`, imported at the start). The
+  login: `/disk/ssh/id_ed25519`; the other's key must already be in
+  `/disk/ssh/known_hosts` (ipcd asks nobody: an `ssh` once does it).
+- The frames: a length, a kind (hello, open, message, close, refused,
+  list, listed), a channel, the payload. The importing side opens a
+  channel at a program's first message, one per program's channel; the
+  exporting side checks each request (read-only, display/1's attach and
+  resize) and connects to the service at the first one that passes.
+  Each channel has a thread on each side that waits on it, so calls that
+  wait (`next_event`, `Recv`) do not hold the others back, and nothing
+  assumes a reply follows each message.
+- The top bar's IPC: display/1's `remote_calls` (case 25); ipcd says on
+  while another machine has a channel open here or called in the last
+  5 s, and again every 10 s (a session started later); displayd forgets
+  an ipcd that ended.
+- Tests: `tools/run-tests.sh`'s lane b, `sec_ipc`: one MyNOS importing
+  its own fatfs and tmpfs as `self/...` through its sshd (the keys made
+  in MyNOS as the manual's 9.10 says: ssh-keygen, authorized_keys, one
+  ssh answered yes); `tests/ipc/ipctest.ml` describes, lists,
+  reads (12 bytes, then 100 000 in pieces), is refused an open for
+  writing and a remove (`read_only`) and a service not exported
+  (`not_found`). By hand, two QEMU (B reaching A through the host's
+  forwarding): the same checks, `ipc list a`, and A stopped: B's next
+  call fails with `a: ...` (`ipctest.byte a down`). Not tested yet: a
+  call that waits (display/1's `next_event`) across the bridge, and llmd
+  exported.

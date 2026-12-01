@@ -2074,3 +2074,37 @@ virtual time does not wait for a WebSocket) showed the session.
   socket already sends to and receives from the broadcast address.
 - **Lesson.** Discovery and trust are two separate steps; mixing them is
   where such protocols go wrong.
+
+## 2026-12-01 — Remote IPC, phase 1: a bridge that needs no new SSH server code (mynos-3vfk.2)
+
+- **Plan.** The decision proposed a subsystem of sshd, `mynos-ipc`, as
+  sftp is. Reading nettools showed two things: sshd already forwards
+  channels to this machine's own ports without `-F` (direct-tcpip,
+  written for vncd), and nettools' ssh client opened session channels
+  only.
+- **Choice.** `ipcd` listens on TCP 7419 and takes connections from
+  127.0.0.1 only; the importing `ipcd` logs in to the other's sshd and
+  opens a forwarded channel to that port (`Ssh_client.open_forward`, 10
+  lines over a shared `open_channel`). sshd did not change, and ipcd
+  always speaks its frames over a byte stream, as it will over WireGuard.
+  The price: ipcd lives in nettools, the package with SSH's client.
+- **The bridge.** Frames: length, kind, channel, payload. One thread per
+  forwarded channel on each side waits on it, so a call that waits holds
+  no other back, and nothing assumes one reply per message (display/1's
+  attach sends two). Read-only is checked on the exporting side, from
+  the service's own description: `safe` requests pass, describe passes,
+  and fs/1's `open` with flags 0, the one rule `safe` cannot express.
+- **Found while testing.** The first version connected to the exported
+  service at the channel's open; a channel whose only request was then
+  refused made fatfs print `fs/1: recv: broken` (a client that connected
+  and left without a word). The service is now connected at the first
+  request that passes.
+- **The registry.** Names were 20 bytes since 2002 (`MAXNAMELEN`);
+  `classroom-pi-12/fatfs` needs more: 63. The list's entry (`name[24]`)
+  grew with it, so the runtime's stub keeps its 128 entries off the
+  thread's stack (9 KB).
+- **Tested.** One machine importing itself through its own sshd (lane b,
+  32 s), and two QEMU by hand, one reaching the other through the host,
+  then the other stopped: the waiting program's error names the machine.
+- **Lesson.** Reuse the piece that is already proven (the forwarding,
+  tested against OpenSSH) before writing a new protocol inside SSH.

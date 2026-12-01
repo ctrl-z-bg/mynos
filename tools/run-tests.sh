@@ -6,7 +6,7 @@
 # The boots run in nine lanes at once (about 5 minutes in all):
 #   a  the first boots: bytecode, effects, the ATA disk, FAT, domains
 #   b  the library, files, the kernel stress test, spawning, the console,
-#      Ariadne's core
+#      Ariadne's core, typed IPC between machines (nettools' ipcd)
 #   c  without COM2, and restarting again and again
 #   d  the graphical session: its windows, the recorder, Files, the Tour
 #   e  the network, then the whole system driven by the keyboard, in four
@@ -1096,6 +1096,82 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
 fi
 }
 
+sec_ipc() {
+# typed IPC between machines (mynos-3vfk.2), a boot of its own (lane b):
+# the package nettools' sshd and ipcd; the keys made in MyNOS as the
+# manual's 9.10 says (ssh-keygen, its line in authorized_keys, one ssh to
+# trust the host's key); the machine imports its own fatfs (exported
+# read-only) and tmpfs (not exported) as self/fatfs and self/tmpfs,
+# through SSH (a channel forwarded to ipcd), and tests/ipc checks them
+# from inside ("ipctest: done 0 failed"). Two
+# machines, and one of them stopping, were tried by hand
+# (doc/decisions/remote-ipc.md, Tests).
+nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
+if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
+       && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/logipc"
+    w=tests/fat/run-ipc
+    idisk=$w.img
+    rm -rf "$w"; mkdir -p "$w/ipc" "$w/pkg"
+    tar -xf "$nt" -C "$w/pkg" ./nettools.byte
+    printf 'fatfs read-only\n' > "$w/ipc/exports"
+    printf 'self 127.0.0.1\n' > "$w/ipc/peers"
+    printf 'hello, ipc!\n' > "$w/ipc/hello.txt"
+    python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
+        "$w/ipc/big.bin"
+    cp tests/fat/fat16.img "$idisk"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/ipc && mcopy -i $idisk $w/ipc/* ::/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/ipctest.byte"
+    NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc" \
+           -monitor "unix:$tmp/mon-ipc,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq 'mynos:/' "$tmp/logipc" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ssh-keygen\n'; sleep $((4 * slow))
+    tools/type-keys.py "$tmp/mon-ipc" 'cp /disk/ssh/id_ed25519.pub /disk/ssh/authorized_keys\n'
+    sleep 1
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte sshd &\n'; sleep $((4 * slow))
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ssh 127.0.0.1 echo logged-in\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! grep -aq 'Trust it' "$tmp/logipc"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" 'yes\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'logged-in'; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipcd &\n'; sleep $((3 * slow))
+    # (ipcd may not be ready yet on a loaded machine: ipc says so, and
+    # is asked again)
+    n=0
+    while [ $n -lt 4 ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
+        tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipc import self fatfs tmpfs\n'
+        i=0
+        while [ $i -lt $((15 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
+            sleep 1; i=$((i + 1))
+        done
+        n=$((n + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/ipctest.byte self\n'
+    i=0
+    while [ $i -lt $((120 * slow)) ] && ! grep -aq 'ipctest: done' "$tmp/logipc"; do
+        sleep 1; i=$((i + 1))
+    done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
+    wait $qemu || true
+    tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
+    # (when it did not finish: the console's last lines, to see why)
+    grep -aq 'ipctest: done' "$tmp/logipc" ||
+        tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
+    rm -rf "$w" "$idisk"
+fi
+}
+
 sec_vnc() {
 # vncd (mynos-c9g3.3), a boot of its own (lane c): the graphical session,
 # vncd -a 10.0.2.2 (QEMU's host, through a forwarding), and
@@ -1734,7 +1810,7 @@ for lane in ${LANES:-$lanes_all}; do
         : > "$part"
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
-            b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console ;;
+            b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
             d) timed sec_gui ;;
             i) timed sec_gui2 ;;
@@ -2097,6 +2173,7 @@ PY
     fi
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
+    expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"
