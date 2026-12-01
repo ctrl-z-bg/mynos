@@ -1913,3 +1913,31 @@ scene's `vblank:` kept in the home; POKES=symbol+N in the runner.
   the sparks at once): openMSX's input timing; not chased.
 
 **Size.** base.py: 709 lines of code; base.zt: 638.
+## 2026-12-01 — sshd forwards local ports (nettools 1.1, mynos-c9g3.1)
+
+**What.** `sshd` accepts OpenSSH's `direct-tcpip` channels (`ssh -L`,
+`ssh -W`): the backend opens the TCP connection (netd in MyNOS, Unix
+sockets in the host's test) and the channel carries its bytes both ways,
+within the windows as a session does. To MyNOS itself only by default
+(127.0.0.1, localhost); `sshd -F` anywhere. For the display over the
+network (mynos-c9g3): a VNC server on MyNOS reached through SSH.
+
+**Two choices.**
+- The connection is made by a thread of its own: the connection's reader
+  must stay free to read the window's adjusts, and a connect may wait.
+- A forwarded channel must be confirmed before its first byte goes to
+  the client. The channel is created with no window (`C.create`), its
+  pump may start at once and waits in `send_data`; `set_peer`, after
+  the confirmation, gives it the window.
+
+**Found.** OpenSSH's `ssh -W` says "stdio forwarding failed" for a
+refused channel at `LogLevel=ERROR`, not the reason the server gave:
+the test reads the refusal in the server's log. MyNOS's sockets have no
+half close, so the client's EOF does not reach the forwarded server
+(the host's test shuts the write side; MyNOS's sshd leaves it open).
+
+**Tests.** tests/nettools/interop.sh, OpenSSH against the server on the
+host: `ssh -W` to an echo server (a word, 1 MB both ways), `ssh -L`, a
+refused destination. In MyNOS (QEMU, i386, a clean disk): OpenSSH's
+`ssh -W 127.0.0.1:80` and `ssh -L` reached MyNOS's httpd (200, the
+listing), a destination elsewhere refused. On the Pi: not yet.

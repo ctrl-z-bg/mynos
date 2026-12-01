@@ -400,6 +400,13 @@ alice@10.0.2.2's password:
 mynos:/$ scp -r /disk/web alice@10.0.2.2:backup/
 ```
 
+**Reaching MyNOS's servers through SSH.** `sshd` forwards ports: from
+your computer, `ssh -p 2222 -L 8000:127.0.0.1:80 alice@127.0.0.1` makes
+your port 8000 reach MyNOS's web server through the SSH connection,
+encrypted; `ssh -W 127.0.0.1:80 ...` does the same over its standard
+input and output. The forwarding goes to MyNOS itself only; `sshd -F`
+lets it go anywhere MyNOS reaches.
+
 **The small tools.**
 
 | Command | |

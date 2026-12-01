@@ -3102,3 +3102,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   msxdsl fades, `fade_out`/`fade_in`, `cells_per_frame`, `pages` 3,
   `bank N`; `const … bank N`; topdown's bounds; `clear` hides fixed
   sprites; empty `update:`s not called; image loads from banked code fixed.
+- **2026-12-01** — nettools 1.1 (not published): `sshd` forwards local
+  ports, OpenSSH's `ssh -L` and `ssh -W` (direct-tcpip), to MyNOS itself
+  by default, anywhere with `sshd -F` (mynos-c9g3.1, the first step of
+  the display over the network, mynos-c9g3). Tested with OpenSSH on the
+  host (tests/nettools/interop.sh) and in MyNOS (QEMU, i386: `ssh -W`
+  and `ssh -L` to its httpd).

@@ -60,5 +60,42 @@ if command -v script >/dev/null; then
     case $out in *"pty "*"XY"*bye*) check "OpenSSH, shell with a terminal" ok ok ;;
                  *) check "OpenSSH, shell with a terminal" "$out" "pty ...XY...bye" ;; esac
 fi
+# local port forwarding (direct-tcpip): an echo server on the host, reached
+# through the SSH server with ssh -W (stdin and stdout) and ssh -L (a port)
+EPORT=$((PORT + 1)); LPORT=$((PORT + 2))
+python3 -c '
+import socket, sys, threading
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(4)
+def echo(c):
+    while True:
+        b = c.recv(65536)
+        if not b: break
+        c.sendall(b)
+    c.close()
+while True:
+    c, _ = s.accept(); threading.Thread(target=echo, args=(c,), daemon=True).start()
+' "$EPORT" &
+echo_srv=$!
+trap 'kill $srv $echo_srv 2>/dev/null || true' EXIT
+sleep 0.5
+out=$(printf 'hello' | ssh $o -i "$d/_k/id" -o BatchMode=yes -W 127.0.0.1:$EPORT test@127.0.0.1 2>&1) || true
+check "OpenSSH ssh -W, to an echo server" "$out" "hello"
+out=$(head -c 1000000 /dev/urandom | tee "$d/_k/fw.bin" |
+      ssh $o -i "$d/_k/id" -o BatchMode=yes -W localhost:$EPORT test@127.0.0.1 2>/dev/null | md5sum | cut -c1-32)
+check "OpenSSH ssh -W, 1 MB both ways" "$out" "$(md5sum < "$d/_k/fw.bin" | cut -c1-32)"
+out=$(printf 'x' | ssh $o -i "$d/_k/id" -o BatchMode=yes -W 10.9.9.9:80 test@127.0.0.1 2>&1) && rc=0 || rc=$?
+refused=$(command grep -c 'forwarding to 10.9.9.9:80 refused' "$d/_k/server.log") || true
+check "forwarding elsewhere refused" "$rc:$refused" "255:1"
+ssh $o -i "$d/_k/id" -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L $LPORT:127.0.0.1:$EPORT test@127.0.0.1 &
+fwd=$!
+trap 'kill $srv $echo_srv $fwd 2>/dev/null || true' EXIT
+sleep 1
+out=$(python3 -c '
+import socket, sys
+c = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+c.sendall(b"through -L"); print(c.recv(100).decode())' "$LPORT" 2>&1) || true
+check "OpenSSH ssh -L, to an echo server" "$out" "through -L"
+kill $fwd 2>/dev/null || true
 echo "--- server"; cat "$d/_k/server.log"
 [ $fails = 0 ]
