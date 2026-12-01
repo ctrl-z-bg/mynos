@@ -683,6 +683,14 @@ let refresh_pending s =
   | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
   | _ -> ()
 
+(* the window's call into a session done: it, and the sessions sharing its
+   runtime (a page and its same-origin frames' realms), look at their
+   timers again: a handler run for a frame may have set its page's (the
+   page's function, the page's setTimeout: a consent dialog's, hiding
+   itself 50 ms after its form's submit). Set below, with [live] *)
+let refresh_group_ref : (session -> unit) ref = ref refresh_pending
+let refresh_group s = !refresh_group_ref s
+
 (* the page laid out anew: its intersection observers look again *)
 (* the user scrolled a scroll container: its scroll event *)
 let element_scrolled s (n : Dom.node) =
@@ -724,17 +732,17 @@ let window_load s =
 let focus_to s (n : Dom.node option) =
   let h = match n with Some n -> Dom_api.handle s.dom n | None -> "" in
   ignore (eval s ~name:"focus" (Printf.sprintf "__focusTo(%S)" h));
-  refresh_pending s
+  refresh_group s
 
 (* the user's submission (a submit button's activation, Enter in a field):
    the prelude's submission algorithm *)
 let submit_form s (submitter : Dom.node) =
   ignore (eval s ~name:"submit" (Printf.sprintf "__submitFrom(%S)" (Dom_api.handle s.dom submitter)));
-  refresh_pending s
+  refresh_group s
 
 let implicit_submit s (field : Dom.node) =
   ignore (eval s ~name:"submit" (Printf.sprintf "__implicitSubmit(%S)" (Dom_api.handle s.dom field)));
-  refresh_pending s
+  refresh_group s
 
 (* elements whose resources are in, or failed (imgs' pictures, links'
    sheets): their load or error events, in one call *)
@@ -758,7 +766,7 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
     | Some r when r.ok -> r.value <> "false"
     | _ -> true in
   (* a handler may have set a timer *)
-  refresh_pending s;
+  refresh_group s;
   allowed
 
 (* the user's pointer, wheel and keys as the page's events (the prelude's
@@ -766,8 +774,11 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
    action. A press and a key are user activation (the HTML Standard's
    activation-triggering input events) *)
 let input_eval s name js =
-  let prevented = match eval s ~name js with Some r when r.ok -> r.value = "1" | _ -> false in
-  refresh_pending s;
+  let prevented = match eval s ~name js with
+    | Some r when r.ok -> r.value = "1"
+    | Some r -> s.log (Printf.sprintf "%s: %s" name (List.hd (String.split_on_char '\n' r.value))); false
+    | None -> s.log (name ^ ": no answer"); false in
+  refresh_group s;
   prevented
 
 let target_args s (n : Dom.node option) = match n with
@@ -873,6 +884,15 @@ let tick s ms =
 (* the sessions alive, by id (BroadcastChannel's messages go to every other
    of the same origin) *)
 let live : (int, session) Hashtbl.t = Hashtbl.create 8
+let () = refresh_group_ref := (fun s ->
+    refresh_pending s;
+    (* (its runtime's first context: up the realms' makers) *)
+    let all = Mutex.protect lock (fun () -> Hashtbl.fold (fun _ x acc -> x :: acc) live []) in
+    let by_cx id = List.find_opt (fun x -> x.cx.Js.id = id) all in
+    let rec root x n = if x.realm_of < 0 || n > 16 then x.cx.Js.id
+      else match by_cx x.realm_of with Some p -> root p (n + 1) | None -> x.realm_of in
+    let r = root s 0 in
+    List.iter (fun x -> if x != s && not x.closed && root x 0 = r then refresh_pending x) all)
 
 (* MessagePorts that crossed contexts, by global id: their context now *)
 let ports : (string, session) Hashtbl.t = Hashtbl.create 16

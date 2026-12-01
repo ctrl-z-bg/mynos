@@ -89,8 +89,15 @@ let source = {js|
     if (changes && slotCheck) slotCheck();
     return r;
   };
-  const objects = new Map();
+  // (one object a node, for all the realms of a runtime: a same-origin
+  // frame's realm is given its maker's map before its prelude runs; a node
+  // made by the page and moved into the frame, its listeners and its
+  // onsubmit with it, is the same object to both: the HTML Standard's
+  // similar-origin window agent, as browsers have it)
   const g = globalThis;
+  // (another realm's Map: not an instance of this realm's)
+  const objects = Object.prototype.toString.call(g.__sharedObjects) === "[object Map]" ? g.__sharedObjects : new Map();
+  Object.defineProperty(g, "__sharedObjects", { value: objects, configurable: true, writable: true, enumerable: false });
   // the Console Standard's namespace (jsd's console has log, warn, error):
   // the rest, written through those (pages bind them: console.assert.bind)
   (function () {
@@ -4860,6 +4867,7 @@ let source = {js|
       // fresh iframe's initial about:blank)
       const made = ([sid, url, w, h]) => {
         const cw = g.__realm();
+        Object.defineProperty(cw, "__sharedObjects", { value: objects, configurable: true, writable: true, enumerable: false });
         for (const src of prelude()) cw.eval(src);
         cw.__init(url, +w, +h, +sid, true, g.__ctxId, this.__h);
         D("frameRealmCx", sid, String(cw.__ctxId));

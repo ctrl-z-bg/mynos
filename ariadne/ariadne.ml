@@ -1540,6 +1540,7 @@ let offset = ref 0          (* how far the page is scrolled, as last drawn *)
    were prevented (then no focus change, no text selection) *)
 let last_buttons = ref 0 and last_pointer = ref (-1, -1) and pointer_inside = ref false
 let press_prevented = ref false
+let held_click : ((int * int) * (int * int) * int) option ref = ref None
 let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * int | `Up of int * int * int * int * int ] list ref = ref []
 
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
@@ -2149,8 +2150,21 @@ let window first =
        last_buttons := b);
       (match (if locked && st.popup = None then st.shown.session else None) with
        | Some s ->
-         let inside x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 && frame_at x y = None in
+         let in_box x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
+         let inside x y = in_box x y && frame_at x y = None in
          let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y + !offset) else None in
+         (* where a point's events go: the page's scripts, or a frame's
+            (its page's element there, its viewport's coordinates: a
+            consent dialog in an iframe listens for mousedown, w3schools') *)
+         let route x y =
+           if inside x y then Some (s, target x y, x - box_x, y - box_y)
+           else if not (in_box x y) then None
+           else match frame_at x y with
+             | Some (_, _, _, _, f, c, cp, cox, coy) ->
+               (match c.session with
+                | Some fs -> Some (fs, Layout.element_at () cp ~x:(x - cox) ~y:(y - coy), x - cox, y - coy - f.fscroll)
+                | None -> None)
+             | None -> None in
          let q = !input_queue in
          input_queue := [];
          (* (moves in a row with the same buttons: the last) *)
@@ -2161,23 +2175,32 @@ let window first =
          List.iter (function
              | `Move (x, y, bs) ->
                let ins = inside x y in
-               if ins || !pointer_inside then
-                 ignore (Scripts.pointer s ~kind:"move" (target x y) ~x:(x - box_x) ~y:(y - box_y) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
+               (match route x y with
+                | Some (rs, t, cx, cy) ->
+                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                | None -> ());
+               (* (out of the page now: its last move there, at no element) *)
+               if !pointer_inside && not ins then
+                 ignore (Scripts.pointer s ~kind:"move" None ~x:(x - box_x) ~y:(y - box_y) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
                pointer_inside := ins
              | `Down (x, y, button, bs, detail) ->
-               if inside x y then begin
-                 let t = target x y in
-                 if debug then trace "press at %d,%d: %s" (x - box_x) (y - box_y) (match t with
-                     | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
-                                 ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
-                     | None -> "nothing");
-                 let p = Scripts.pointer s ~kind:"down" t ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"" in
-                 (* (the focus moves at the press, as its default action) *)
-                 if button = 0 then (press_prevented := p; if not p then Scripts.focus_to s t)
-               end else if button = 0 then press_prevented := false
+               (match route x y with
+                | Some (rs, t, cx, cy) ->
+                  if debug then trace "press at %d,%d%s: %s" cx cy (if rs == s then "" else " (a frame)") (match t with
+                      | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
+                                  ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
+                      | None -> "nothing");
+                  let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
+                  (* (the focus moves at the press, as its default action) *)
+                  if button = 0 then (press_prevented := p; if not p then Scripts.focus_to rs t)
+                | None -> if button = 0 then press_prevented := false)
              | `Up (x, y, button, bs, detail) ->
-               if inside x y || !pointer_inside then
-                 ignore (Scripts.pointer s ~kind:"up" (target x y) ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:""))
+               (match route x y with
+                | Some (rs, t, cx, cy) ->
+                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"")
+                | None ->
+                  if !pointer_inside then
+                    ignore (Scripts.pointer s ~kind:"up" None ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"")))
            (coalesce q);
          let mx = ui.Gui.mx and my = ui.Gui.my in
          if ui.Gui.wheel <> 0 && inside mx my then
@@ -2740,6 +2763,21 @@ let window first =
       (* a click: an event for the scripts at what is under it (the
          innermost element with a box there: Layout.element_at); its
          default action unless they prevent it *)
+      (* a click while the scripts have the tree: kept, and made in the
+         frame that has it (its press, its release, its count), after the
+         pointer's queued events; none lost (w3schools' consent dialog,
+         whose page and frame keep their scripts busy, lost most) *)
+      let replayed = ref None in
+      if ui.Gui.clicked && not locked && st.popup = None then begin
+        held_click := Some (ui.Gui.press, (ui.Gui.mx, ui.Gui.my), ui.Gui.clicks);
+        ui.Gui.clicked <- false
+      end else if locked && not ui.Gui.clicked then
+        (match !held_click with
+         | Some (p, (rx, ry), n) ->
+           held_click := None;
+           replayed := Some (ui.Gui.press, ui.Gui.mx, ui.Gui.my, ui.Gui.clicks);
+           ui.Gui.clicked <- true; ui.Gui.press <- p; ui.Gui.mx <- rx; ui.Gui.my <- ry; ui.Gui.clicks <- n
+         | None -> ());
       (* a click in a frame: its scripts' event, its link (the frame goes
          there; the window, for _top, _parent, _blank) *)
       let frame_clicked =
@@ -2752,9 +2790,24 @@ let window first =
            let x = px - cox and y = py - coy in
            let allowed = match c.session with
              | Some s -> (match Layout.element_at () cp ~x ~y with
-                 | Some n -> Scripts.event ~at:(x, y - f.fscroll) s n "click"
-                 | None -> true)
-             | None -> true in
+                 | Some n ->
+                   let ok = Scripts.event ~at:(x, y - f.fscroll) s n "click" in
+                   if debug then trace "click in a frame at %d,%d: %s%s" x y (Dom.name n)
+                       (match Dom.attr n "class" with Some c -> "." ^ c | None -> "");
+                   (* its default action: a submit button's activation (the
+                      HTML Standard's), its form submitted by the frame's
+                      scripts (the submit event first: a consent dialog's
+                      Decline and Accept, w3schools') *)
+                   (if ok then
+                      let rec button (n : Dom.node) = match Forms.kind n with
+                        | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
+                        | _ -> (match n.parent with Some p -> button p | None -> None) in
+                      match button n with
+                      | Some b when Forms.form_of b <> None -> Scripts.submit_form s b
+                      | _ -> ());
+                   ok
+                 | None -> if debug then trace "click in a frame at %d,%d: nothing" x y; true)
+             | None -> if debug then trace "click in a frame: no scripts"; true in
            (match link_in cp x y, link_in cp (ui.Gui.mx - cox) (ui.Gui.my - coy) with
             | Some k, Some k2 when allowed && k.href = k2.href ->
               let url = Url.resolve c.base k.href in
@@ -2858,6 +2911,10 @@ let window first =
               | Some ("mailto" | "javascript" | "tel") -> ()
               | _ -> navigate_to named (`Get target))
          | _ -> ());
+      (* (the pointer where it is now, after a replayed click) *)
+      (match !replayed with
+       | Some (p, x, y, n) -> ui.Gui.press <- p; ui.Gui.mx <- x; ui.Gui.my <- y; ui.Gui.clicks <- n
+       | None -> ());
       let t_painted = now () in
       (* the scripts: the viewport as it is now (their observers, scroll
          events), and a scroll they asked for *)
