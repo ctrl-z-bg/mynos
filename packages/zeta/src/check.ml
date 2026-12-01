@@ -406,6 +406,11 @@ and call locals line f args =
     let n v = int_of line v land 1 in
     let bright = match rest with b :: _ -> n b | [] -> 0 and flash = match rest with [ _; f ] -> n f | _ -> 0 in
     VInt ((int_of line ink land 7) + 8 * (int_of line paper land 7) + 64 * bright + 128 * flash)
+  (* a screen 8 colour byte (GRB332, msxdsl's GRB): green, red 0..7, blue 0..3 *)
+  | "grb", [ g; r; b ] ->
+    let g = int_of line g and r = int_of line r and b = int_of line b in
+    if g < 0 || g > 7 || r < 0 || r > 7 || b < 0 || b > 3 then err line "grb(g, r, b): g and r 0..7, b 0..3";
+    VInt ((g lsl 5) lor (r lsl 2) lor b)
   | "int", [ x ] -> VInt (int_of_float (num line x))
   | "float", [ x ] -> VFloat (num line x)
   | _ ->
@@ -661,7 +666,7 @@ let auto_assign : (string, int) Hashtbl.t option ref = ref None   (* a group's k
 let auto_groups : (string * int) list ref = ref []            (* the measuring build: a thing's key, its bank *)
 (* the measuring build, Gen's: a proc's bank, its name, the banks of the
    const tables it names, the banks of the procs it calls, the interrupt's *)
-let auto_refs : (int * string * int list * int list * bool) list ref = ref []
+let auto_refs : (int * string * int list * (int * string) list * bool) list ref = ref []
 (* the measuring build's banks with an alignment (a scroller's data on a
    256-byte boundary): their padding changes with what goes before it *)
 let auto_aligned : int list ref = ref []
@@ -3516,14 +3521,14 @@ let auto_pack (symbols : (string * int) list) =
   let fixed_by tb = List.sort_uniq compare (List.filter_map (fun (pb, _, tables, _, _) ->
       if not (virt pb) && pb > 0 && List.mem tb tables then Some pb else None) !auto_refs) in
   let home_t = home_t @ List.filter (fun v -> List.length (fixed_by v) > 1) (List.map snd !auto_groups) in
-  List.iter (fun (pb, _, tables, calls, irq) ->
+  List.iter (fun (pb, name_, tables, calls, irq) ->
       if virt pb && irq then pins := (pb, 0) :: !pins;
       List.iter (fun tb ->
           if List.mem tb home_t then pins := (tb, 0) :: !pins
           else if virt pb && virt tb then union pb tb
           else if virt pb then pins := (pb, tb) :: !pins
           else if virt tb then pins := (tb, pb) :: !pins) tables;
-      List.iter (fun cb -> if cb <> pb then edges := (pb, cb) :: !edges) calls) !auto_refs;
+      List.iter (fun (cb, cl) -> if cb <> pb then edges := (pb, cb, name_, cl) :: !edges) calls) !auto_refs;
   let vbanks = List.map snd !auto_groups in
   let gpin = Hashtbl.create 16 in
   List.iter (fun (v, b) ->
@@ -3546,11 +3551,21 @@ let auto_pack (symbols : (string * int) list) =
     end;
     List.iter (fun v -> Hashtbl.replace tbl (Hashtbl.find key_of v) b) (members g) in
   List.iter (fun g -> match Hashtbl.find_opt gpin g with Some b -> place g b | None -> ()) groups;
+  (* a call from the code of every frame (what the updates reach) weighs
+     16 times one from an enter: a trampoline there costs each frame *)
+  let succ = Hashtbl.create 64 in
+  List.iter (fun (_, l, _, calls, _) -> Hashtbl.replace succ l (List.map snd calls)) !auto_refs;
+  let hot = Hashtbl.create 64 in
+  let rec reach l = if not (Hashtbl.mem hot l) then begin
+      Hashtbl.replace hot l ();
+      List.iter reach (try Hashtbl.find succ l with Not_found -> []) end in
+  List.iter (fun (_, l, _, _, _) -> if String.ends_with ~suffix:"_update" l then reach l) !auto_refs;
+  let ew from = if Hashtbl.mem hot from then 16 else 1 in
   let bank_now v = if virt v then (match Hashtbl.find_opt tbl (Hashtbl.find key_of v) with Some b -> Some b | None -> None) else Some v in
-  let weight g b = List.fold_left (fun w (x, y) ->
+  let weight g b = List.fold_left (fun w (x, y, from, _) ->
       let other = if find x = g && (not (virt y) || find y <> g) then Some y
         else if find y = g && (not (virt x) || find x <> g) then Some x else None in
-      match other with Some o when bank_now o = Some b -> w + 1 | _ -> w) 0 !edges in
+      match other with Some o when bank_now o = Some b -> w + ew from | _ -> w) 0 !edges in
   let free_groups = List.filter (fun g -> not (Hashtbl.mem gpin g)) groups
                     |> List.map (fun g -> g, size g)
                     |> List.stable_sort (fun (a, x) (b, y) -> if x <> y then compare y x else compare a b) in
@@ -3570,8 +3585,10 @@ let auto_pack (symbols : (string * int) list) =
     else if v >= 2 && v < nb then Some (n_g + v) else None in
   let nn = n_g + nb in
   let w = Array.make_matrix nn nn 0 in
-  List.iter (fun (x, y) -> match node_of x, node_of y with
-      | Some a, Some b when a <> b -> w.(a).(b) <- w.(a).(b) + 1; w.(b).(a) <- w.(b).(a) + 1
+  List.iter (fun (x, y, from, _) ->
+      let k = ew from in
+      match node_of x, node_of y with
+      | Some a, Some b when a <> b -> w.(a).(b) <- w.(a).(b) + k; w.(b).(a) <- w.(b).(a) + k
       | _ -> ()) !edges;
   let csize = Array.init nn (fun k -> if k < n_g then snd (List.nth free_groups k) else let b = k - n_g in if b >= 2 then 0x4000 - free.(b) else 0x4000) in
   let alive = Array.init nn (fun k -> k < n_g || k - n_g >= 2) in

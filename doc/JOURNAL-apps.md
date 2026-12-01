@@ -2299,3 +2299,35 @@ MyNOS alone (mynos-3rsx.24, .25, .26):
 **Lesson.** The compiler's own output is the best source for a
 property of the program (who reads what, how big it is). Measure with
 a real build, then decide.
+
+## 2026-12-01 — Zeta: LANDFALL all bank auto, and the hud library (BitmapHud, HudLayer)
+
+**Done.** Every `bank N` of LANDFALL's procs, actors, scenes and tables
+is now `bank auto` (the objects and tiles keep theirs: mynos-3rsx.27).
+Descent's and Run's HUDs, written by hand as procs, are now library
+objects, msxdsl's two classes with their methods (LIBRARY L18,
+mynos-3rsx.23): `object hud = BitmapHud(…)` and `HudLayer(…)`. Their
+options may name the program's constants (an option is written back as
+Zeta text into the code generated); a paper of a colour a line becomes
+its runs at build time, in a generated `fn`. `grb(g, r, b)` added to the
+build functions.
+
+**Symptom.** With bank auto, Descent's recorded run left msxdsl's at
+frame 6430: the score 200 points behind, then a different game.
+
+**Diagnosis.** A lag frame. The placement weighed every call site the
+same, so Descent's update, which calls each actor's tick every frame,
+ended in another bank than the actors: a trampoline per call per frame.
+Bisecting the recorded run found the frame; the cross-bank calls of the
+two layouts, side by side, found the cause.
+
+**Fix.** A call from the code that a scene's or an actor's update
+reaches (run every frame) weighs 16 times one from an enter. The
+placement now keeps Descent's frame together: 80 trampolines (79 by
+hand), and all five phases are again msxdsl's to the pixel on the
+recorded runs (the one-frame difference at 6430 is in the hand layout
+too: a digit caught while its copy is in flight).
+
+**Lesson.** Size is not the only cost of a placement: what runs every
+frame must not cross banks. A recorded run compared frame by frame
+finds a lag frame that the scenarios' logs do not.

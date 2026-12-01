@@ -889,10 +889,13 @@ The full signatures are in the annex.
   interrupt calls stays in the home, a scroller's row proc goes in the
   scroller's bank, code that reads a table of bank N goes in bank N; the
   rest joined by its calls (the two that call each other most, while
-  they fit a bank, a bank with fixed code taking what calls into it) and
+  they fit a bank, a bank with fixed code taking what calls into it; a
+  call from the code the updates reach, run every frame, weighs 16) and
   each block put where the room is most. A bank with a 256-byte
   alignment (a scroller's data) keeps 255 bytes spare. `ZETA_AUTO=1`
-  prints the placement. Not yet: the 128K, objects and `tiles`.
+  prints the placement. LANDFALL is all `bank auto` but for its objects
+  and tiles (80 trampolines, 79 by hand). Not yet: the 128K, objects and
+  `tiles` (mynos-3rsx.27).
 - **A table of bank N read from elsewhere** is an error (built
   2026-12-01): `P (f.zt:12) reads the table T of bank 4 from bank 6`.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;

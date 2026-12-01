@@ -3257,3 +3257,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   jumps are short. Zeta suite: 139 ok. LANDFALL keeps its banks by hand
   until bank auto passes its recorded runs; the limits (128K, objects,
   tiles, the audio bank) are mynos-3rsx.27.
+- **2026-12-01** — Zeta: LANDFALL all `bank auto` (but its objects and
+  tiles), msxdsl's screens to the pixel on every phase's recorded run;
+  calls from the code of every frame weigh more in the placement (80
+  trampolines, 79 by hand). The hud library (mynos-3rsx.23): `BitmapHud`
+  and `HudLayer` objects, msxdsl's classes, used by Descent and Run in
+  place of their hand-written HUDs. Zeta suite: 139 ok.

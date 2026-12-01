@@ -1195,7 +1195,7 @@ let build (g : game) =
             let j = ref !i in
             while !j < n && is_id text.[!j] do incr j done;
             let w = String.sub text !i (!j - !i) in
-            if measuring then (match Hashtbl.find_opt proc_banks w with Some b -> called := b :: !called | None -> ());
+            if measuring then (match Hashtbl.find_opt proc_banks w with Some b -> called := (b, w) :: !called | None -> ());
             (match List.assoc_opt w const_tables with
              | Some tb when measuring -> if not (List.mem tb !named) then named := tb :: !named
              | Some tb when tb <> p.pbank ->
@@ -1209,7 +1209,7 @@ let build (g : game) =
         done
       end;
       if measuring then begin
-        Check.auto_refs := (p.pbank, p.pname, !named, !called, irq) :: !Check.auto_refs
+        Check.auto_refs := (p.pbank, p.plabel, !named, !called, irq) :: !Check.auto_refs
       end;
       if p.pbank > 0 then begin
         let text = Buffer.sub buf before (Buffer.length buf - before) in

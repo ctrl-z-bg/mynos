@@ -3,8 +3,8 @@
 # cells, R#23 one pixel a frame) over a 24-line HUD strip shown by the
 # line interrupt; the enemies' scripted waves, aimed bullets, the twin
 # shot, the Warden at the gate (a 32 x 32 figure of two layers), the
-# canyon, the curtains, then Caves. The HUD is msxdsl's BitmapHud written
-# here as procs; the derived tables are computed below, as descent.py does.
+# canyon, the curtains, then Caves. The HUD is a BitmapHud (LIBRARY L18);
+# the derived tables are computed below, as descent.py does.
 
 image terrain = png "descent/tiles.png" mode 8 opaque cells (16, 16) count 178
 image d_digits = png "descent/digits.png" mode 8 opaque cells (8, 8)
@@ -15,9 +15,9 @@ const GLYPHS_Y = 192                # the HUD's digit cells: page 0, under the t
 # descent.py's tables: the spinner's loop (the velocity turns once round in
 # 64 frames, 1.75 px a frame), the Warden's sway (40 px either side, once in
 # 128 frames), the waves by map row, downwards (sort="-row")
-const LOOP_DX: rom fix[] = [1.75 * cos(PI / 2 - k * PI / 32) for k in 0..64] bank 10
-const LOOP_DY: rom fix[] = [1.75 * sin(PI / 2 - k * PI / 32) for k in 0..64] bank 10
-const SWAY: rom i8[] = [round(40 * sin(k * 2 * PI / 128)) for k in 0..128] bank 10
+const LOOP_DX: rom fix[] = [1.75 * cos(PI / 2 - k * PI / 32) for k in 0..64] bank auto
+const LOOP_DY: rom fix[] = [1.75 * sin(PI / 2 - k * PI / 32) for k in 0..64] bank auto
+const SWAY: rom i8[] = [round(40 * sin(k * 2 * PI / 128)) for k in 0..128] bank auto
 fn wave_kind(k: str) -> int:
     if k == "skimmer": return 0
     if k == "spinner": return 1
@@ -27,12 +27,12 @@ fn wave_kind(k: str) -> int:
     error("descent/waves.csv: " + k)
 const WAVES = sorted(csv "descent/waves.csv", "row", true)
 const N_WAVES = len(WAVES)
-const WV_ROW: rom u16[] = [w.row for w in WAVES] bank 10
-const WV_KIND: rom u8[] = [wave_kind(w.kind) for w in WAVES] bank 10
-const WV_X: rom u8[] = [w.x for w in WAVES] bank 10
-const WV_COUNT: rom u8[] = [w.count for w in WAVES] bank 10
-const WV_GAP: rom u8[] = [w.gap for w in WAVES] bank 10
-const WV_P: rom u8[] = [w.p for w in WAVES] bank 10
+const WV_ROW: rom u16[] = [w.row for w in WAVES] bank auto
+const WV_KIND: rom u8[] = [wave_kind(w.kind) for w in WAVES] bank auto
+const WV_X: rom u8[] = [w.x for w in WAVES] bank auto
+const WV_COUNT: rom u8[] = [w.count for w in WAVES] bank auto
+const WV_GAP: rom u8[] = [w.gap for w in WAVES] bank auto
+const WV_P: rom u8[] = [w.p for w in WAVES] bank auto
 
 const SKIMMER = 0
 const SPINNER = 1
@@ -56,34 +56,20 @@ song descent_m = mml "music/descent.mml"
 song descent_boss_m = mml "music/descent_boss.mml"
 object aim = Aim(dirs 32, speeds [1.25], cell 16, bank 10)
 
-# the HUD strip (msxdsl's BitmapHud: page 0 lines 212..235, shown under the view)
+# the HUD strip (msxdsl's BitmapHud: page 0 lines 212..235, shown under the view):
+# the shade as paper (one fill a run of equal lines), transparent labels; 8 x 8
+# digit cells copied when they change, one a frame; the scores count tens
+# (their last cell a fixed 0), the energy bar 3 px a point
 const VIEW_H = 188
 const HUD_Y = 212
 const ICON = 10
 const D_BLANK = 11
 const BOSS_HP = 64
-const HUD_PAPER: rom u8[] = [0x57, 0x0E, 0x0A, 0x09, 0x05, 0x01] bank 10      # the shade's runs
-const HUD_PY: rom u8[] = [212, 213, 216, 220, 224, 229] bank 10
-const HUD_PN: rom u8[] = [1, 3, 4, 4, 5, 7] bank 10
-const F_HI = 0                      # the fields: HI cells 0..5, LIVES 6..10, SCORE 11..16
-const F_LIVES = 1
-const F_SCORE = 2
-const ND = 17
-const FIRST: rom u8[] = [0, 6, 11] bank 10
-const LAST: rom u8[] = [5, 10, 16] bank 10
-const CX: rom u8[] = [106, 114, 122, 130, 138, 146, 192, 200, 208, 216, 224, 22, 30, 38, 46, 54, 62] bank 10
-const HUD_CY = 218
-const BAR_X = 32
-const BAR_Y = 230
-const BAR_W = 192
-const BAR_H = 3
-const BAR_FULL = 0x3C               # GRB(1, 7, 0)
-const BAR_EMPTY = 0x09              # GRB(0, 2, 1)
-const POW10D: rom u16[] = [10000, 1000, 100, 10, 1] bank 10
+object hud = BitmapHud(page 0, y HUD_Y, lines 24, dy HUD_DY, mode 8, digits d_digits, digits_y GLYPHS_Y, ink HUD_INK, paper [grb(2, 5, 3)] + [grb(0, 3, 2)] * 3 + [grb(0, 2, 2)] * 4 + [grb(0, 2, 1)] * 4 + [grb(0, 1, 1)] * 5 + [grb(0, 0, 1)] * 7, labels [[4, "SC"], [88, "HI"]], numbers [HI(106, 6), LIVES(192, 5), SCORE(22, 6)], bars [ENERGY(32, 18, BOSS_HP * 3, 3, grb(1, 7, 0), grb(0, 2, 1))], max_cells_per_frame 1, bank auto)
 
 # motion and rules
-const POINTS: rom u8[] = [10, 15, 50, 20, 30] bank 10
-const HP: rom u8[] = [1, 2, 12, 4, 5] bank 10
+const POINTS: rom u8[] = [10, 15, 50, 20, 30] bank auto
+const HP: rom u8[] = [1, 2, 12, 4, 5] bank auto
 const SHIP_X = 120
 const SHIP_Y = 160
 const RESPAWN = 90
@@ -102,10 +88,10 @@ const E_CURTAINS = 3
 # the messages typed into the scrolled page (READY, WARNING!, GAME OVER)
 fn dcodes(s: str) -> list:
     return codes(s)
-const MSG_TXT: rom u8[] = dcodes("READY") + dcodes("WARNING!") + dcodes("GAME OVER") bank 10
-const MSG_AT: rom u8[] = [0, 5, 13] bank 10
-const MSG_LEN: rom u8[] = [5, 8, 9] bank 10
-const MSG_X: rom u8[] = [108, 96, 92] bank 10
+const MSG_TXT: rom u8[] = dcodes("READY") + dcodes("WARNING!") + dcodes("GAME OVER") bank auto
+const MSG_AT: rom u8[] = [0, 5, 13] bank auto
+const MSG_LEN: rom u8[] = [5, 8, 9] bank auto
+const MSG_X: rom u8[] = [108, 96, 92] bank auto
 const M_D_READY = 0
 const M_WARNING = 1
 const M_D_OVER = 2
@@ -134,23 +120,12 @@ var end_t: u8 = 0
 var msg: u8 = 0
 var msg_i: u8 = 0
 var msg_mode: u8 = 0
-# the HUD (BitmapHud's fields)
-var h_want: u8[17]
-var h_shown: u8[17]
-var h_pos: u8 = 17
-var h_hi: u8 = 0
-var h_buf: u8[5]
-var h_nok: u8[3]
-var h_nval: u16[3]
-var h_bshown: u8 = 255
-var h_bval: u8 = 0
-var h_bmax: u8 = 0
 
 # ---------------------------------------------------------------- the actors
 # fixed sprites: the ship 0-1, bullets 2-7, planes 8-13 (the Warden 8-15
 # while they are gone), the ground 16-20, shots 21-24, explosions 25-28,
 # the capsule 29
-actor Player hitbox (5, 5, 6, 6) sprite ship_s slot 0 bank 10:
+actor Player hitbox (5, 5, 6, 6) sprite ship_s slot 0 bank auto:
     update:                         # the scene calls its methods, in descent.py's order
         pass
     x: ufix
@@ -201,7 +176,7 @@ actor Player hitbox (5, 5, 6, 6) sprite ship_s slot 0 bank 10:
             if py >= 200 and py < 232: kill
         draw ship_s frame 1
 
-actor Bullet max 6 hitbox (5, 5, 6, 6) slot 2 bank 10:
+actor Bullet max 6 hitbox (5, 5, 6, 6) slot 2 bank auto:
     update:
         pass
     x: ufix
@@ -218,13 +193,13 @@ actor Bullet max 6 hitbox (5, 5, 6, 6) slot 2 bank 10:
             kill
         draw bullet_s frame (u8(ticks) >> 2) & 1
 
-proc fire_at(x: u8, y: u8) bank 10:
+proc fire_at(x: u8, y: u8) bank auto:
     # an aimed bullet from (x, y) at the ship
     if y >= VIEW_H - 16 or not player.alive or ending > 0: return
     let d: u8 = aim.toward(x, y, int(player.x), int(player.y))
     spawn Bullet(x = ufix(x), y = ufix(y), dx = aim.vx[d], dy = aim.vy[d])
 
-actor Shot max 4 hitbox (6, 0, 4, 10) slot 21 bank 10:
+actor Shot max 4 hitbox (6, 0, 4, 10) slot 21 bank auto:
     update:
         pass
     x: u8
@@ -257,7 +232,7 @@ actor Shot max 4 hitbox (6, 0, 4, 10) slot 21 bank 10:
             hit_warden()
             kill
 
-actor Air max 6 hitbox (2, 2, 12, 12) slot 8 bank 10:
+actor Air max 6 hitbox (2, 2, 12, 12) slot 8 bank auto:
     update:
         pass
     x: ufix
@@ -333,7 +308,7 @@ actor Air max 6 hitbox (2, 2, 12, 12) slot 8 bank 10:
         elif kind == SPINNER: draw spinner_s frame (u8(ticks) >> 2) & 3
         else: draw carrier_s frame (u8(ticks) >> 3) & 1
 
-actor Ground max 5 hitbox (2, 2, 12, 12) slot 16 bank 10:
+actor Ground max 5 hitbox (2, 2, 12, 12) slot 16 bank auto:
     update:
         pass
     x: ufix
@@ -367,7 +342,7 @@ actor Ground max 5 hitbox (2, 2, 12, 12) slot 16 bank 10:
                 fire_at(px, py)
         draw crawler_s frame (t >> 3) & 1
 
-actor Boom max 4 slot 25 bank 10:
+actor Boom max 4 slot 25 bank auto:
     update:
         pass
     x: u8
@@ -380,7 +355,7 @@ actor Boom max 4 slot 25 bank 10:
         if t == 16 or (y >= VIEW_H and y < 224): kill
         draw boom_s frame t >> 2
 
-actor Capsule max 1 hitbox (1, 1, 14, 14) slot 29 bank 10:
+actor Capsule max 1 hitbox (1, 1, 14, 14) slot 29 bank auto:
     update:
         pass
     x: u8
@@ -398,7 +373,7 @@ actor Capsule max 1 hitbox (1, 1, 14, 14) slot 29 bank 10:
             twin = true
             kill
 
-actor Warden hitbox (2, 4, 28, 20) sprite warden_s slot 8 bank 10:
+actor Warden hitbox (2, 4, 28, 20) sprite warden_s slot 8 bank auto:
     update:
         pass
     x: ufix
@@ -434,156 +409,10 @@ actor Warden hitbox (2, 4, 28, 20) sprite warden_s slot 8 bank 10:
     proc hits_ship() -> bool:
         return hits Player
 
-# ---------------------------------------------------------------- the HUD (msxdsl's BitmapHud)
-proc hud_draw() bank 10:
-    # the shade (a fill a run of equal lines), the labels, every cell queued
-    for i in 0..6: vdp.cmd.fill(0, HUD_PY[i], 256, HUD_PN[i], HUD_PAPER[i], 0)
-    vdp.cmd.wait()
-    vdp.print(4, HUD_CY, "SC", HUD_INK, 0)
-    vdp.print(88, HUD_CY, "HI", HUD_INK, 0)
-    for k in 0..ND: h_shown[k] = 255
-    h_pos = 0
-    h_hi = ND - 1
-    h_bshown = 255
-
-proc hud_cells(cap: u8) bank 10:
-    # at most cap cells whose want is not what they show (HMMM from the sheet)
-    let k: u8 = h_pos
-    if k >= ND: return
-    let e: u8 = h_hi
-    let n: u8 = 0
-    while k <= e:
-        let c: u8 = h_want[k]
-        if h_shown[k] != c:
-            if n == cap:
-                h_pos = k
-                return
-            h_shown[k] = c
-            vdp.cmd.copy(c * 8, GLYPHS_Y, CX[k], HUD_CY, 8, 8, 0, 0)
-            n += 1
-        k += 1
-    h_pos = ND
-    h_hi = 0
-
-proc hud_num(field: u8, value: u16, zeros: u8) bank 10:
-    # value in decimal into the field's cells (its last 5 digits), then
-    # zeros fixed 0s (a score kept in tens)
-    if h_nok[field] != 0 and h_nval[field] == value: return
-    h_nok[field] = 1
-    h_nval[field] = value
-    let f: u8 = FIRST[field]
-    let k: u8 = LAST[field]
-    let v: u16 = value
-    for i in 0..5:
-        let d: u8 = 0
-        while v >= POW10D[i]:
-            v -= POW10D[i]
-            d += 1
-        h_buf[i] = d
-    let c: u8 = k
-    let z: u8 = zeros
-    let left: u8 = 5
-    loop:
-        if z > 0:
-            h_want[c] = 0
-            z -= 1
-        elif left > 0:
-            left -= 1
-            h_want[c] = h_buf[left]
-        else: h_want[c] = 0
-        if c == f: break
-        c -= 1
-    if f < h_pos: h_pos = f
-    if k > h_hi: h_hi = k
-
-proc hud_add(field: u8, points: u8, place: u8) bank 10:
-    # points added at decimal place `place` of the field's digits, carrying
-    # to the left; past the first digit the field all nines
-    h_nok[field] = 0
-    let f: u8 = FIRST[field]
-    let k: u8 = LAST[field]
-    if place > k - f: return
-    k -= place
-    let c: u8 = points
-    let hh: u8 = 0
-    while c >= 100:
-        c -= 100
-        hh += 1
-    let t: u8 = 0
-    while c >= 10:
-        c -= 10
-        t += 1
-    loop:
-        let v: u8 = h_want[k] + c
-        c = t
-        t = hh
-        hh = 0
-        if v >= 10:
-            v -= 10
-            c += 1
-        h_want[k] = v
-        if c == 0 and t == 0: break
-        if k == f:
-            k = LAST[field]
-            loop:
-                h_want[k] = 9
-                if k == f: break
-                k -= 1
-            break
-        k -= 1
-    if f < h_pos: h_pos = f
-    k = LAST[field]
-    if k > h_hi: h_hi = k
-
-proc hud_icons(field: u8, n: u8, icon: u8, blank: u8) bank 10:
-    h_nok[field] = 0
-    let k: u8 = FIRST[field]
-    if k < h_pos: h_pos = k
-    let e: u8 = LAST[field]
-    if e > h_hi: h_hi = e
-    let i: u8 = 0
-    loop:
-        if i < n: h_want[k] = icon
-        else: h_want[k] = blank
-        if k == e: break
-        k += 1
-        i += 1
-
-proc hud_bar(value: u8, mx: u8) bank 10:
-    # the bar value / mx full: only the part that changed filled, now
-    if h_bshown != 255 and h_bval == value and h_bmax == mx: return
-    h_bval = value
-    h_bmax = mx
-    let px: u8 = BAR_W
-    if value < mx: px = u8((u16(BAR_W) * u16(value)) // u16(mx))
-    let s: u8 = h_bshown
-    if px == s: return
-    h_bshown = px
-    if s == 255:
-        vdp.cmd.fill(BAR_X, BAR_Y, BAR_W, BAR_H, BAR_EMPTY, 0)
-        s = 0
-    let c: u8 = BAR_FULL
-    let a: u8 = s
-    let n: u8 = px - s
-    if px < s:
-        c = BAR_EMPTY
-        a = px
-        n = s - px
-    if n > 0: vdp.cmd.fill(BAR_X + a, BAR_Y, n, BAR_H, c, 0)
-
-proc hud_bar_hide() bank 10:
-    # the paper over the bar (its lines' runs); the next bar() draws it whole
-    h_bshown = 255
-    for i in 0..6:
-        let a: u8 = HUD_PY[i]
-        let b: u8 = a + HUD_PN[i]
-        if a < BAR_Y: a = BAR_Y
-        if b > BAR_Y + BAR_H: b = BAR_Y + BAR_H
-        if a < b: vdp.cmd.fill(BAR_X, a, BAR_W, b - a, HUD_PAPER[i], 0)
-
-proc add_score(n: u8) bank 10:
+# ---------------------------------------------------------------- the score, the lives
+proc add_score(n: u8) bank auto:
     score += n
-    hud_add(F_SCORE, n, 1)
+    hud.add(hud.SCORE, n, 1)
     if score >= next_extra:
         next_extra += EXTRA
         if lives < MAX_LIVES:
@@ -591,20 +420,20 @@ proc add_score(n: u8) bank 10:
             show_lives()
         sound fx.power priority 3
 
-proc show_lives() bank 10:
-    if lives > 0: hud_icons(F_LIVES, lives - 1, ICON, D_BLANK)
-    else: hud_icons(F_LIVES, 0, ICON, D_BLANK)
+proc show_lives() bank auto:
+    if lives > 0: hud.icons(hud.LIVES, lives - 1, ICON, D_BLANK)
+    else: hud.icons(hud.LIVES, 0, ICON, D_BLANK)
 
-proc say(s: u8) bank 10:
+proc say(s: u8) bank auto:
     msg = s
     msg_i = 0
     msg_mode = 1
 
-proc unsay() bank 10:
+proc unsay() bank auto:
     msg_i = MSG_X[msg] & 0xF0
     msg_mode = 2
 
-proc msg_step() bank 10:
+proc msg_step() bank auto:
     # one glyph typed, or one cell column erased
     if msg_mode == 1:
         if msg_i == MSG_LEN[msg]:
@@ -618,7 +447,7 @@ proc msg_step() bank 10:
         if msg_i >= MSG_X[msg] + (MSG_LEN[msg] << 3): msg_mode = 0
 
 # ---------------------------------------------------------------- the scroll and the waves
-proc scroll_step() bank 10:
+proc scroll_step() bank auto:
     # one pixel up the map: the gate stops it for the boss, row 0 is the canyon
     if not scrolling: return
     if world.world_y == GATE_Y and boss == B_NONE:
@@ -634,7 +463,7 @@ proc scroll_step() bank 10:
         if Boom[b].ground != 0: Boom[b].y += 1
     if u8(world.world_y) & 15 == 0: spawn_row((world.world_y >> 4) - 1)
 
-proc spawn_row(r: u16) bank 10:
+proc spawn_row(r: u16) bank auto:
     while wave_i < N_WAVES and WV_ROW[wave_i] == r:
         let k: u8 = WV_KIND[wave_i]
         if k == TOWER or k == CRAWLER:
@@ -648,7 +477,7 @@ proc spawn_row(r: u16) bank 10:
             sq_t = 1
         wave_i += 1
 
-proc squad_step() bank 10:
+proc squad_step() bank auto:
     if sq_n == 0: return
     sq_t -= 1
     if sq_t != 0: return
@@ -664,7 +493,7 @@ proc squad_step() bank 10:
         else: sq_x -= 24
 
 # ---------------------------------------------------------------- the boss
-proc boss_start() bank 10:
+proc boss_start() bank auto:
     clear Air
     sq_n = 0
     boss = B_WARNING
@@ -673,18 +502,18 @@ proc boss_start() bank 10:
     music descent_boss_m
     sound fx.warn priority 4
 
-proc boss_update() bank 10:
+proc boss_update() bank auto:
     if boss == B_WARNING:
         boss_t -= 1
         if boss_t == 0:
             unsay()
             spawn Warden(x = ufix(112), y = ufix(224), hp = BOSS_HP)
-            hud_bar(BOSS_HP, BOSS_HP)
+            hud.bar(hud.ENERGY, BOSS_HP, BOSS_HP)
             boss = B_FIGHT
         return
     if boss == B_FIGHT:
         warden.tick()
-        hud_bar(warden.hp, BOSS_HP)
+        hud.bar(hud.ENERGY, warden.hp, BOSS_HP)
         return
     if boss == B_DYING:
         boss_t -= 1
@@ -694,25 +523,25 @@ proc boss_update() bank 10:
         if boss_t == 40: Warden[0].kill()
         if boss_t == 0:
             boss = B_BEATEN
-            hud_bar_hide()
+            hud.bar_hide(hud.ENERGY)
             scrolling = true
             music descent_m
 
 # ---------------------------------------------------------------- collisions
-proc kill_air(e: u8) bank 10:
+proc kill_air(e: u8) bank auto:
     add_score(POINTS[Air[e].kind])
     spawn Boom(x = int(Air[e].x), y = int(Air[e].y))
     sound fx.boom priority 2
     if Air[e].drop != 0 and Capsule.count == 0: spawn Capsule(x = int(Air[e].x), y = Air[e].y)
     Air[e].kill()
 
-proc kill_ground(e: u8) bank 10:
+proc kill_ground(e: u8) bank auto:
     add_score(POINTS[Ground[e].kind])
     spawn Boom(x = int(Ground[e].x), y = int(Ground[e].y), ground = 1)
     sound fx.boom priority 2
     Ground[e].kill()
 
-proc hit_warden() bank 10:
+proc hit_warden() bank auto:
     warden.hp -= 1
     warden.flash = 2
     sound fx.hit priority 1
@@ -721,9 +550,9 @@ proc hit_warden() bank 10:
         add_score(250)
         boss = B_DYING
         boss_t = 96
-        hud_bar(0, BOSS_HP)
+        hud.bar(hud.ENERGY, 0, BOSS_HP)
 
-proc collide() bank 10:
+proc collide() bank auto:
     for s in Shot: Shot[s].collide()
     for c in Capsule: Capsule[c].touch()
     if boss == B_FIGHT and player.shield == 0 and player.alive and warden.hits_ship(): player_hit = true
@@ -731,7 +560,7 @@ proc collide() bank 10:
         player_hit = false
         if player.alive and player.shield == 0: lose_life()
 
-proc lose_life() bank 10:
+proc lose_life() bank auto:
     spawn Boom(x = int(player.x), y = int(player.y))
     sound fx.die priority 4
     Player[0].kill()
@@ -741,7 +570,7 @@ proc lose_life() bank 10:
     respawn = RESPAWN
     show_lives()
 
-proc ship_step() bank 10:
+proc ship_step() bank auto:
     if player.alive: player.step()
     elif respawn > 0:
         respawn -= 1
@@ -751,18 +580,18 @@ proc ship_step() bank 10:
                 return
             spawn Player(x = ufix(SHIP_X), y = ufix(SHIP_Y + 4), shield = SHIELD)
 
-proc game_over() bank 10:
+proc game_over() bank auto:
     scrolling = false
     clear Bullet
     say(M_D_OVER)
     music stop
     if score > hiscore:
         hiscore = score
-        hud_num(F_HI, hiscore, 1)
+        hud.num(hud.HI, hiscore, 1)
     over_t = OVER_T
 
 # ---------------------------------------------------------------- the canyon
-proc canyon_start() bank 10:
+proc canyon_start() bank auto:
     phase_done = 1
     clear Air, Bullet, Ground
     sq_n = 0
@@ -773,7 +602,7 @@ proc canyon_start() bank 10:
     ending = E_CENTRE
     end_t = 0
 
-proc canyon_step() bank 10:
+proc canyon_step() bank auto:
     # CENTRE ~1 s, CLIMB until the ship is gone, CURTAINS: a column of 8 px
     # from each side a frame, then the display off and Caves
     end_t += 1
@@ -796,7 +625,7 @@ proc canyon_step() bank 10:
         go Caves
 
 # ---------------------------------------------------------------- the scene
-scene Descent bank 10:
+scene Descent bank auto:
     enter:
         vdp.hide()
         screen bitmap256
@@ -817,11 +646,11 @@ scene Descent bank 10:
         scrolling = false
         respawn = 0
         over_t = 0
-        hud_draw()
-        hud_num(F_SCORE, 0, 0)
-        hud_num(F_HI, hiscore, 1)
+        hud.draw()
+        hud.num(hud.SCORE, 0)
+        hud.num(hud.HI, hiscore, 1)
         show_lives()
-        hud_cells(255)
+        hud.flush()
         world.scroll_to(world.LASTPX)
         say(M_D_READY)
         vdp.cmd.wait()
@@ -851,7 +680,7 @@ scene Descent bank 10:
         if ending > 0: canyon_step()
         else: collide()
         squad_step()
-        hud_cells(1)
+        hud.update()
         if over_t > 0:
             over_t -= 1
             if over_t == 0:
