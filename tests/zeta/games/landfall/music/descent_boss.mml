@@ -1,0 +1,18 @@
+; LANDFALL, phase 1 (Descent): the boss loop, at the gate. A minor turning
+; to B flat and back over a sixteenth-note bass, 172 a minute, 8 bars
+; (11 s), loops. Tense: stabs on the lead, a fast octave tremolo on C
+; (the least important part: the sound effects borrow channel C).
+;   bars 1-8   Am Am Bb Bb Am Am G#dim E
+loop: yes
+
+A: T172 V12 O5 L8
+A: E R E F E4 R4      E R E F G4 F4
+A: F R F G F4 R4      F R F G A#4 A4
+A: >C< R B >C< A4 R4  >C< R B >C D4 E4<
+A: B R B >C< B4 G#4   E F E D# E2
+
+B: V13 O2 L16
+B: [AA>A<A]8 [A#A#>A#<A#]8 [AA>A<A]8 [G#G#>G#<G#]4 [EE>E<E]4
+
+C: V7 O5 L16
+C: [E>E<]16 [F>F<]16 [E>E<]16 [D>D<]8 [E>E<]8

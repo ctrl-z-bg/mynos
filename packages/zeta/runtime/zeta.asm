@@ -100,18 +100,30 @@ zt_seed:
 .s: ld (rv_seed),hl
     ret
 
-;@@ zt_input_poll
+;@@ zt_input_latch
 ;@deps rt_joy
+;@ram zt_in_latch 1
+; the frame interrupt, first thing: the controls read at a fixed time after
+; VBLANK (msxdsl's rt_input_latch), so a key pressed at a frame reaches the
+; same update however long the interrupt's work
+zt_input_latch:
+    xor a
+    call rt_joy
+    ld (zt_in_latch),a
+    ret
+
+;@@ zt_input_poll
+;@deps zt_input_latch
 ;@ram zt_in_cur 1
 ;@ram zt_in_prev 1
-; the default controls (SPEC §B4), read once a frame by wait frame: the
-; cursors and joystick 1 (UP 1, DOWN 2, LEFT 4, RIGHT 8), fire (space,
-; trigger A: 16), fire2 (trigger B: 32); the last frame's in zt_in_prev
+; the default controls (SPEC §B4), taken once a frame by wait frame from
+; the frame interrupt's read: the cursors and joystick 1 (UP 1, DOWN 2,
+; LEFT 4, RIGHT 8), fire (space, trigger A: 16), fire2 (trigger B: 32);
+; the last frame's in zt_in_prev
 zt_input_poll:
     ld a,(zt_in_cur)
     ld (zt_in_prev),a
-    xor a
-    call rt_joy
+    ld a,(zt_in_latch)
     ld (zt_in_cur),a
     ret
 
@@ -1171,6 +1183,31 @@ zt_vpoke:
 zt_vpeek:
     di
     call rt_vpeek
+    ei
+    ret
+
+;@@ zt_hmmv_col
+; vdp.cmd.fill's colour: A = c -> the HMMV byte for the screen (8: c; else
+; two pixels of c, screens 5 and 7)
+zt_hmmv_col:
+    ld b,a
+    ld a,(SCRMOD)
+    cp 8
+    ld a,b
+    ret z
+    and 15
+    ld b,a
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    or b
+    ret
+
+;@@ zt_ei
+; the interrupts back on (after the bitmap text's glyphs, which leave them
+; off: msxdsl's callers wrap them in DI / EI)
+zt_ei:
     ei
     ret
 

@@ -1250,6 +1250,186 @@ proc @change_room(rx: u8, ry: u8):
         else l)
     |> String.concat "\n"
 
+(* BitmapWorld scroll (LIBRARY L3, the MSX2): msxdsl's BitmapWorld(rows,
+   cells, scroll="y", bottom=n) written in Zeta: map rows of 16 cells
+   (row 0 the top, the end of a vertical shooter) in a ring of 16 rows in
+   the scrolled page, R#23 = world_y & 255, nothing ever copied; step(dy)
+   draws one cell of the row ahead (one HMMM); a HUD strip under the view
+   shown by the line interrupt (runtime/bwscroll.asm, its constants the
+   __ZBW_ ones, given to the assembler by the compiler).
+   object W = BitmapWorld scroll(map "f.csv", cells IMG, flags "t.csv",
+                                 page 1, bottom 24, hud_y 212, hud_page 0,
+                                 lines 212, bank B) *)
+let bitmap_scroll_text line n opts =
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  List.iter (fun (k, _) -> if not (List.mem k [ "map"; "cells"; "flags"; "page"; "bottom"; "hud_y"; "hud_page"; "lines"; "bank" ]) then
+                err line "BitmapWorld scroll(%s …): not yet" k) opts;
+  let str k = match get k with Some { e = Str s; _ } -> Some s | Some _ -> err line "BitmapWorld scroll(%s \"FILE\")" k | None -> None in
+  let num k d = match get k with Some e -> int_of line e | None -> d in
+  let rows = match str "map" with Some f -> f | None -> err line "BitmapWorld scroll(map \"f.csv\")" in
+  let img = match get "cells" with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld scroll(cells IMG)" in
+  let page = num "page" 1 and bottom = num "bottom" 0 and hud_y = num "hud_y" 212 and hud_page = num "hud_page" 0 in
+  let lines = num "lines" 212 and bank = num "bank" 0 in
+  if bottom = 0 then err line "BitmapWorld scroll: a strip under the view (bottom n) for now";
+  if bottom mod 8 <> 0 || bottom < 8 || bottom > 40 then err line "BitmapWorld scroll: bottom %d: 8..40, a multiple of 8" bottom;
+  let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
+                                                                                 | None -> err line "%s: %s is not a cell" rows v) r)
+      (csv_rows line rows) in
+  if List.exists (fun r -> List.length r <> 16) grid then err line "%s: rows of 16 cells" rows;
+  let height = List.length grid in
+  let data = List.concat grid in
+  let flags, names = match str "flags" with
+    | Some f ->
+      (match csv_rows line f with
+       | head :: rs ->
+         let ci k = match List.find_index (( = ) k) head with Some i -> i | None -> err line "%s: no column %s" f k in
+         let c = ci "cell" and fl = ci "flags" in
+         let nmi = List.find_index (( = ) "name") head in
+         let fs = List.map (fun r -> int_of_string (List.nth r c), int_of_string (List.nth r fl)) rs in
+         Array.to_list (Array.init 256 (fun k -> match List.assoc_opt k fs with Some v -> v | None -> 0)),
+         (match nmi with
+          | Some i -> List.filter_map (fun r -> let nm = List.nth r i in
+                                        if String.for_all (fun ch -> ch = '_' || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) nm
+                                        then Some (nm, int_of_string (List.nth r c)) else None) rs
+          | None -> [])
+       | [] -> err line "%s: no lines" f)
+    | None -> List.init 256 (fun _ -> 0), [] in
+  let view = lines - bottom in
+  let q = view and early = 5 in
+  let xb = q - 2 in
+  let eb = xb - early in
+  (* msxdsl's _pad(68): a djnz loop, nops, or 0s *)
+  let pad n =
+    let best = ref None in
+    (try
+       for b = 1 to 39 do
+         let r = n - 14 * b - 3 in
+         if r < 0 then raise Exit;
+         for k8 = 0 to 4 do
+           if r - 8 * k8 >= 0 && (r - 8 * k8) mod 5 = 0 then begin
+             best := Some (b, (r - 8 * k8) / 5, k8);
+             if (r - 8 * k8) / 5 <= 2 then raise Exit
+           end
+         done
+       done
+     with Exit -> ());
+    match !best with Some x -> x | None -> err line "split padding" in
+  let dbb, db5, db8 = pad 68 in
+  let b = Buffer.create 32768 in
+  let pr fmt = Printf.bprintf b fmt in
+  let p = "__" ^ n ^ "_" in
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  let bk = if bank > 0 then Printf.sprintf " bank %d" bank else "" in
+  pr "const %smap: rom u8[] = [%s]%s\n" p (ints data) bk;
+  pr "const %sflg: rom u8[] = [%s]%s\n" p (ints flags) bk;
+  List.iter (fun (nm, c) -> pr "const %s%s = %d\n" p nm c) names;
+  pr "const %sHEIGHT = %d\nconst %sMAPSIZE = %d\nconst %sVIEW = %d\nconst %sLASTPX = %d\nconst %sPAGE = %d\n"
+    p height p (16 * height) p view p (max 0 (16 * height - view)) p page;
+  (* the runtime's constants (bwscroll.asm) *)
+  List.iter (fun (k, v) -> pr "const __ZBW_%s = %d\n" k v)
+    [ "EB", eb; "XB", xb; "R2V", (page lsl 5) lor 0x1F; "R2H", (hud_page lsl 5) lor 0x1F;
+      "HUDV", (hud_y - q) land 255; "NPOLL", 4; "DBB", dbb; "DB5", db5; "DB8", db8; "SPLIT", eb + 2 ];
+  pr "var %sworld_y: u16 = 0\nvar %sring: u8[256]\n" p p;
+  let replace pat by t =
+    let bf = Buffer.create (String.length t) and k = String.length pat and i = ref 0 in
+    while !i < String.length t do
+      if !i + k <= String.length t && String.sub t !i k = pat then (Buffer.add_string bf by; i := !i + k)
+      else (Buffer.add_char bf t.[!i]; incr i)
+    done;
+    Buffer.contents bf in
+  let t = {|proc @draw_cell(t: u8, x: u8, y: u8)$BK:
+    $IMG.draw(t, x, y, @PAGE)
+proc @set_vs(v: u8)$BK:
+    asm:
+        ld a,{v}
+        ld (zbw_vs),a
+proc @put_row(r: u16)$BK:
+    let o: u8 = (u8(r) & 15) * 16
+    let m: u16 = r * 16
+    let y: u8 = u8(r) * 16
+    let x: u8 = 0
+    for c in 0..16:
+        let t: u8 = @map[m + c]
+        @ring[o + c] = t
+        @draw_cell(t, x, y)
+        x += 16
+proc @scroll_to(y: u16)$BK:
+    # map pixel row y at the top: the rows on screen, the one above and the
+    # cells of the row below that step(1) would have drawn; R#23, the page
+    @world_y = y
+    let first: u16 = y >> 4
+    if first > 0: first -= 1
+    let last: u16 = (y >> 4) + 14
+    if last >= @HEIGHT: last = @HEIGHT - 1
+    let r: u16 = first
+    while r <= last:
+        @put_row(r)
+        r += 1
+    r = (y >> 4) + 15
+    if r < @HEIGHT:
+        let o: u8 = (u8(r) & 15) * 16
+        let m: u16 = r * 16
+        let ry: u8 = u8(r) * 16
+        let c: u8 = 0
+        while c < (u8(y) & 15):
+            let t: u8 = @map[m + c]
+            @ring[o + c] = t
+            @draw_cell(t, c << 4, ry)
+            c += 1
+    vdp.display_page(@PAGE)
+    let v: u8 = u8(y)
+    vdp.reg(23, v)
+    asm:
+        ld a,{v}
+        ld (zbw_vs),a
+        ld (rv_vscroll),a
+        ld a,1
+        ld (zbw_active),a
+proc @step(dy: i8) -> u8$BK:
+    # one pixel along the map (-1 towards row 0): one cell of the row ahead
+    let q: u16 = @world_y
+    if dy < 0:
+        if q == 0: return 0
+        q -= 1
+        @world_y = q
+        @set_vs(u8(q))
+        if q < 16: return 1
+        q -= 16
+    else:
+        if q >= @LASTPX: return 0
+        @world_y = q + 1
+        @set_vs(u8(q) + 1)
+        q += 240
+        if q >= @MAPSIZE: return 1
+    let t: u8 = @map[q]
+    let k: u8 = u8(q)
+    @ring[k] = t
+    @draw_cell(t, k << 4, k & 0xF0)
+    return 1
+proc @flags_at(px: u8, py: u8) -> u8$BK:
+    return @flg[@ring[((u8(@world_y) + py) & 0xF0) + (px >> 4)]]
+proc @tile_at(px: u8, py: u8) -> u8$BK:
+    return @ring[((u8(@world_y) + py) & 0xF0) + (px >> 4)]
+proc @vram_y(py: u8) -> u8$BK:
+    return u8(@world_y) + py
+proc @refresh(px: u8, py: u8, w: u8, h: u8)$BK:
+    # the cells under the screen rectangle drawn again
+    let y: u8 = (u8(@world_y) + py) & 0xF0
+    let rows: u8 = (((u8(@world_y) + py) & 15) + h + 15) >> 4
+    let cols: u8 = ((px & 15) + w + 15) >> 4
+    while rows > 0:
+        let x: u8 = px & 0xF0
+        let k: u8 = cols
+        while k > 0:
+            @draw_cell(@ring[y + (x >> 4)], x, y)
+            x += 16
+            k -= 1
+        y += 16
+        rows -= 1
+|} in
+  pr "%s" (replace "$BK" bk (replace "$IMG" img (replace "@" p t)));
+  Buffer.contents b
+
 let aim_text line n opts =
   let get k = List.assoc_opt k opts in
   List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell"; "bank" ]) then err line "Aim(dirs N, speeds [v, …], cell C, bank B): not %s" k) opts;
@@ -1425,7 +1605,7 @@ let expand ?(target = "msx1") (decls : decl list) =
     | (_, l) :: _ -> err l "rate 60 or rate native (one line)" in
   rate_scale := String.starts_with ~prefix:"zx" target && not native;
   let world = List.find_map (fun d -> match d.d with
-      | World w -> Some w.wname | Object (n, "BitmapWorld", _, _) -> Some n | _ -> None) decls in
+      | World w -> Some w.wname | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
   let pal_files = List.filter_map (fun d -> match d.d with
       | Asset ("palette", n, "pal", f, _) -> Some (n, f) | _ -> None) decls in
   let mirrored = List.filter_map (fun d -> match d.d with
@@ -1559,6 +1739,7 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block (("rules" | "hud" | "arena" | "rate"), _, _) -> []
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
+      | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)
       | Block ("effect", t, _) -> parse_text (effect_text d.dline t)
       | Actor a ->
         let a = fire_rewrite aims newaims a in

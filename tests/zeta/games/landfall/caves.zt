@@ -11,7 +11,7 @@ palette caves_p = pal "caves/caves.pal"
 palette black_p = pal "black.pal"
 const FADE_IN: rom u8[] = fade(black_p, caves_p, 8)       # msxdsl's fade_to: from the 2nd
 const FADE_OUT: rom u8[] = fade(caves_p, black_p, 8)
-tiles cave_t = png "caves/tiles.png" palette caves_p names csv "caves/tiles.csv" flags csv "caves/tiles.csv" count 197 at 0
+tiles cave_t = png "caves/tiles.png" palette caves_p names csv "caves/tiles.csv" flags csv "caves/tiles.csv" count 197 at 0 bank 12                # (the scroller keeps its own copy: view.tiles())
 map level = csv "caves/level.csv" tiles cave_t
 object view = Scroller hardware(level, rows 23, top 1, show_rows 13, bank 5)
 
@@ -641,8 +641,7 @@ scene Caves bank 6:
         screen tiles nofont
         palette black_p
         vdp.reg(7, 0)
-        vdp.copy(cave_t.pat, vdp.PATTERNS)  # one pattern bank (the scroller shows one)
-        vdp.copy(cave_t.col, vdp.COLORS)
+        view.tiles()                    # one pattern bank (the scroller shows one)
         vdp.fill(vdp.NAMES + 32, 0, 23 * 32)
         for k in 0..32: hud_sh[k] = 255
         sprites.load(caves)
