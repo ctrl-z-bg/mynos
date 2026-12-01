@@ -342,6 +342,7 @@ type session = {
   mutable styles : (unit -> Style.styles) option;        (* ... its styles alone (no layout): the window's *)
   mutable fresh : unit -> int;     (* what else a layout depends on, as a count (pictures in, fonts): the window's *)
   mutable laid_fresh : int;        (* ... when [laid] was made *)
+  mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
@@ -362,23 +363,25 @@ let dom_lock = Mutex.create ()
 
 (* ---- what scripts learn of the layout ---- *)
 
+(* (the tree changes by scripts, and by a parser: a script's read while its
+   page loads, of what was parsed since its last, is of a new layout) *)
 let laid_out s =
-  let fresh = s.fresh () in
+  let fresh = s.fresh () and ins = Atomic.get Treebuilder.document_insertions in
   match s.laid with
-  | Some (v, page, idx, styles) when v = s.dom.version && s.laid_fresh = fresh -> (page, idx, styles)
+  | Some (v, page, idx, styles) when v = s.dom.version && s.laid_fresh = fresh && s.laid_ins = ins -> (page, idx, styles)
   | _ ->
     (* (laid out again: the tree changed, or a picture's size, a font arrived) *)
     let page, styles = s.layout () in
     let idx = Layout.index page in
     s.laid <- Some (s.dom.version, page, idx, styles);
-    s.laid_fresh <- fresh;
+    s.laid_fresh <- fresh; s.laid_ins <- ins;
     (page, idx, styles)
 
 (* the styles as the tree is now, without a layout if the window can give
    them (a script's style reads among its writes: no layout each time) *)
 let styled_now s =
   match s.laid, s.styles with
-  | Some (v, _, _, styles), _ when v = s.dom.version -> styles
+  | Some (v, _, _, styles), _ when v = s.dom.version && s.laid_ins = Atomic.get Treebuilder.document_insertions -> styles
   | _, Some f -> f ()
   | _, None -> let _, _, styles = laid_out s in styles
 
@@ -530,6 +533,60 @@ let geometry_of s : Dom_api.geometry =
         (match find st.padding (String.sub p 8 (String.length p - 8)) with Some l -> len l ~of_:w_ | None -> "")
       | p when String.length p > 7 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
         (match find st.border_width (String.sub p 7 (String.length p - 13)) with Some f -> px f | None -> "")
+      (* CSSOM's resolved value of the inset properties: a positioned box's
+         used value (CSS Positioned Layout 3: a percentage of its containing
+         block's width, left and right, or height, top and bottom; a
+         relatively positioned box's auto, its opposite negated, both auto
+         0); a static box's, its computed value *)
+      | "top" | "right" | "bottom" | "left" ->
+        let i = match prop with "top" -> 0 | "right" -> 1 | "bottom" -> 2 | _ -> 3 in
+        let vertical = i mod 2 = 0 in
+        (* the containing block's size: a relatively positioned box's, its
+           parent's content box; an absolutely positioned one's, its nearest
+           positioned ancestor's padding box, else (and a fixed one's) the
+           viewport *)
+        let cb = lazy (
+          let _, _, styles = laid_out s in
+          let inner ~content p = match box p, Style.get styles p with
+            | Some r, Some pst ->
+              let bw k = int_of_float (Style.border pst k) and pad k = Layout.px pst.Style.padding.(k) ~of_:r.rw in
+              let w = r.rw - bw 1 - bw 3 - (if content then pad 1 + pad 3 else 0)
+              and h = r.rh - bw 0 - bw 2 - (if content then pad 0 + pad 2 else 0) in
+              Some (max 0 w, max 0 h)
+            | _ -> None in
+          let view = s.view in
+          let sz = match st.position with
+            | Style.Fixed -> Some view
+            | Style.Absolute ->
+              let rec up (x : Dom.node) = match Nodes.parent_element x with
+                | None -> Some view
+                | Some p -> (match Style.get styles p with
+                    | Some pst when pst.Style.position <> Style.Static -> inner ~content:false p
+                    | _ -> up p) in
+              up n
+            | _ -> Option.bind (Nodes.parent_element n) (inner ~content:true) in
+          let w, h = Option.value sz ~default:view in
+          if vertical then h else w) in
+        let used k = match st.inset.(k) with
+          | Style.Auto -> None
+          | Style.Len (p, 0.) -> Some p
+          | Style.Len (p, q) -> Some (p +. q *. float (Lazy.force cb) /. 100.) in
+        (* (a layout only for a percentage: a length is its own used value) *)
+        (match st.position with
+         | Style.Static -> (match st.inset.(i) with
+             | Style.Auto -> "auto"
+             | Style.Len (p, 0.) -> px p
+             | Style.Len (0., q) -> Printf.sprintf "%g%%" q
+             | Style.Len (p, q) -> Printf.sprintf "calc(%g%% + %gpx)" q p)
+         | _ when st.display = Style.None_ ->
+           (match st.inset.(i) with Style.Auto -> "auto" | Style.Len (p, 0.) -> px p | Style.Len (p, q) -> Printf.sprintf "calc(%g%% + %gpx)" q p)
+         | Style.Relative ->
+           (match used i, used ((i + 2) mod 4) with
+            | Some v, _ -> px v
+            | None, Some o -> px (-. o)
+            | None, None -> "0px")
+         (* (sticky, absolute, fixed: auto stays auto) *)
+         | _ -> (match used i with Some v -> px v | None -> "auto"))
       | "z-index" -> "auto"
       (* flexbox's (CSS Flexible Box Layout, Box Alignment): as specified *)
       | "flex-direction" -> st.flex_direction
@@ -1073,7 +1130,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
@@ -1115,7 +1172,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -1275,7 +1332,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
-                fresh = (fun () -> 0); laid_fresh = 0 } in
+                fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
       self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;

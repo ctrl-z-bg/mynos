@@ -111,7 +111,12 @@ type link = { lx : int; ly : int; lw : int; lh : int; href : string; anode : Dom
 (* an element's box: what is under the pointer (a script's click target) *)
 type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
              hpe : bool;                 (* found by hit testing (pointer-events not none, visible) *)
-             hz : (int * int) list }     (* its place in the painting order (the items' zkey) *)
+             hz : (int * int) list;      (* its place in the painting order (the items' zkey) *)
+             hclip : (int * int * int * int) option }
+             (* the overflow clip it is cut by (x0, y0, x1, y1), as its
+                items are: hit testing misses it outside (CSS Overflow 3:
+                clipped content is not hit); its scrollable overflow,
+                the whole box *)
 
 type page = {
   items : item array;
@@ -231,6 +236,21 @@ let resolve_heights o (st : Style.t) =
     { st with height = r st.height; min_height = r st.min_height; max_height = r st.max_height }
 let zero_margins = [| Len (0., 0.); Len (0., 0.); Len (0., 0.); Len (0., 0.) |]
 
+(* relative positioning's offsets (CSS Positioned Layout 3, the inset
+   properties): left and right, percentages of the containing block's
+   width; top and bottom, of its height (o.cbh: the containing block's,
+   while its content is laid out), auto when that is not definite; left
+   wins over right, top over bottom (overconstrained, left to right) *)
+let rel_offsets o (st : Style.t) ~cw =
+  let ins i ~of_ = match st.inset.(i), of_ with
+    | Auto, _ -> None
+    | Len (_, q), None when q <> 0. || Float.sign_bit q -> None
+    | l, Some c -> Some (px l ~of_:c)
+    | l, None -> Some (px l ~of_:0) in
+  let dx = match ins 3 ~of_:(Some cw), ins 1 ~of_:(Some cw) with Some l, _ -> l | None, Some r -> - r | _ -> 0 in
+  let dy = match ins 0 ~of_:o.cbh, ins 2 ~of_:o.cbh with Some t, _ -> t | None, Some bo -> - bo | _ -> 0 in
+  (dx, dy)
+
 let max_depth = 150
 
 (* CSS Color's opacity, as an item's: a Fill's or a Text's colour carries
@@ -321,6 +341,8 @@ let mark o = { mi = Dynarray.length o.items_; ml = Dynarray.length o.links_; ma 
                mh = Dynarray.length o.hits_; mf = Dynarray.length o.frags_; ms = List.length o.scrollers_ }
 
 let translate o m dx dy =
+  (* (a hit's clip moved with it, as an item's is) *)
+  let move_clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
   if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
     for i = m.mi to Dynarray.length o.items_ - 1 do
       Dynarray.set o.items_ i (match Dynarray.get o.items_ i with
@@ -349,11 +371,11 @@ let translate o m dx dy =
     done;
     for i = m.mh to Dynarray.length o.hits_ - 1 do
       let h = Dynarray.get o.hits_ i in
-      Dynarray.set o.hits_ i { h with hx = h.hx + dx; hy = h.hy + dy }
+      Dynarray.set o.hits_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip }
     done;
     for i = m.mf to Dynarray.length o.frags_ - 1 do
       let h = Dynarray.get o.frags_ i in
-      Dynarray.set o.frags_ i { h with hx = h.hx + dx; hy = h.hy + dy }
+      Dynarray.set o.frags_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip }
     done;
     for i = m.ml to Dynarray.length o.links_ - 1 do
       let l = Dynarray.get o.links_ i in
@@ -449,11 +471,13 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     end;
     let remap get set len from =
       for i = from to len - 1 do set i (get i) done in
+    let map_clip = Option.map (fun (a, b, c, d) ->
+        let x, y, w, h = map_rect full a b (c - a) (d - b) in (x, y, x + w, y + h)) in
     remap (fun i -> let h = Dynarray.get o.hits_ i in
-            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh })
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip })
       (Dynarray.set o.hits_) (Dynarray.length o.hits_) m.mh;
     remap (fun i -> let h = Dynarray.get o.frags_ i in
-            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh })
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip })
       (Dynarray.set o.frags_) (Dynarray.length o.frags_) m.mf;
     remap (fun i -> let l = Dynarray.get o.links_ i in
             let lx, ly, lw, lh = map_rect full l.lx l.ly l.lw l.lh in { l with lx; ly; lw; lh })
@@ -890,7 +914,10 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
          | _ -> 0 in
        let w = clamp_w w0 in
        Some (box w (int_of_float (Float.round (float w *. r))))
-     | _ -> let w, h = size 0 (Metrics.line_height st) in
+     (* (no ratio: an img representing nothing (empty alt, no picture
+        size) has a natural size of zero, as an empty inline (the HTML
+        Standard's rendering, images); one with alt text, a line's) *)
+     | _ -> let w, h = size 0 (if a "alt" = Some "" && natural = None then 0 else Metrics.line_height st) in
        Some (box (clamp_w w) h))
   | "input" | "button" | "select" | "textarea" ->
     (* a form control: its box, the painter shows its state (Forms.shown) *)
@@ -1742,7 +1769,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let clip_out = o.clip in
   if transformed then o.clip <- None;
   let hit_slot = Dynarray.length o.hits_ in
-  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey };
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; hclip = None };
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
@@ -1886,7 +1913,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
                         paint = not button })
   end;
   o.clip <- saved_clip;
-  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey };
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; hclip = o.clip };
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
@@ -1984,9 +2011,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* relative positioning: moved, without moving anything else *)
   let rdx, rdy =
     if st.position = Relative then begin
-      let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:cw) in
-      let dx = match ins 3, ins 1 with Some l, _ -> l | None, Some r -> - r | _ -> 0 in
-      let dy = match ins 0, ins 2 with Some t, _ -> t | None, Some bo -> - bo | _ -> 0 in
+      let dx, dy = rel_offsets o st ~cw in
       translate o start dx dy; (dx, dy)
     end else (0, 0) in
   (* its transform: translations only: moved as drawn (a percentage: of
@@ -2145,13 +2170,18 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         let st = a.st in
         let f = a.font in
         let ty = baseline + a.dy in
+        (* a replaced box relatively positioned: moved, the line as it was
+           (its containing block: this block container; o.cbh, its height) *)
+        let rdx, rdy = match a.kind with
+          | Box _ when st.position = Relative -> rel_offsets o st ~cw:w
+          | _ -> (0, 0) in
         (* its box, for scripts and clicks: the font's height, or the box's *)
         (match a.owner with
          | Some owner when o.dry = 0 && aw > 0 ->
            let fy, fh = match a.kind with
-             | Box { h = bh; _ } -> (max line_y (baseline - box_above a), bh)
+             | Box { h = bh; _ } -> (max line_y (baseline - box_above a) + rdy, bh)
              | _ -> (ty - f.ascent, f.ascent + f.descent) in
-           Dynarray.add_last o.frags_ { hx = !cx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey }
+           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; hclip = o.clip }
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
@@ -2160,7 +2190,8 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
            | Box { w = bw; h = bh; label; frame; img; ctl; nested } ->
-             let by = max line_y (baseline - box_above a) in
+             let cx = ref (!cx + rdx) in
+             let by = max line_y (baseline - box_above a) + rdy in
              (match ctl with
               | Some _ when visible_color st.background && bw > 2 && bh > 2 && Forms.kind (Option.get ctl) <> Forms.Radio ->
                 emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
@@ -3843,7 +3874,8 @@ let element_box idx (n : Dom.node) =
 let element_at _idx page ~x ~y =
   (* (pointer-events: none, visibility: hidden: not found; the boxes
      under them are) *)
-  let inside h = h.hpe && x >= h.hx && x < h.hx + h.hw && y >= h.hy && y < h.hy + h.hh in
+  let inside h = h.hpe && x >= h.hx && x < h.hx + h.hw && y >= h.hy && y < h.hy + h.hh
+                 && (match h.hclip with Some (x0, y0, x1, y1) -> x >= x0 && x < x1 && y >= y0 && y < y1 | None -> true) in
   (* the one painted last there (CSS 2.1 Appendix E: by stacking level,
      then in tree order): a later one at the same level over an earlier *)
   let top a = Array.fold_left (fun best h ->
