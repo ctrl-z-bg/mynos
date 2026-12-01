@@ -33,9 +33,12 @@ libmbedcrypto.a: $(MBEDTLS_OBJ)
 webcrypto.o: webcrypto.c webcrypto.h mbedtls_jsd.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I$(QJS) $(MBEDTLS_CFLAGS) -c webcrypto.c -o $@
 
-jsd: jsd.c webcrypto.o $(QJS_OBJ) libmbedcrypto.a ../../mynos-lib/lib/libmynos.a
+jscache.o: jscache.c jscache.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I$(QJS) -c jscache.c -o $@
+
+jsd: jsd.c webcrypto.o jscache.o $(QJS_OBJ) libmbedcrypto.a ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -I$(QJS) -c jsd.c -o jsd.o
-	$(CC) jsd.o webcrypto.o $(QJS_OBJ) libmbedcrypto.a -o $@ -lm $(LDFLAGS)
+	$(CC) jsd.o webcrypto.o jscache.o $(QJS_OBJ) libmbedcrypto.a -o $@ -lm $(LDFLAGS)
 
 clean:
 	rm -rf *.o *.a mbedtls jsd
