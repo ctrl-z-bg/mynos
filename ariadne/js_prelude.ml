@@ -11118,7 +11118,10 @@ let source = {js|
   // the focus update steps: from the old focused element to the new one (or none)
   function focusUpdate(doc, el) {
     const old = doc.__focused && doc.__focused.isConnected ? doc.__focused : null;
-    if (old === el) return;
+    // (already its document's focused element: no events, but the window
+    // told, the system's focus moving to this document: a framed editor
+    // focusing its body again, CKEditor's after a toolbar button)
+    if (old === el) { if (el) try { D("setFocus", doc.__h, el.__h); } catch (e) {} return; }
     doc.__focused = el;
     D("setFocus", doc.__h, el ? el.__h : "");
     if (old) { fireFocus(old, "blur", el, false); fireFocus(old, "focusout", el, true); }
@@ -11280,7 +11283,16 @@ let source = {js|
   if (g.name === undefined) g.name = "";
   Object.assign(g, { screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0, status: "", originAgentCluster: false });
   if (!("frameElement" in g)) g.frameElement = null;
-  Object.assign(g, { stop() {}, focus() {}, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
+  // window.focus() (the HTML Standard's): its document focused, its focused
+  // element again (else its body, the viewport's stand-in), which tells the
+  // window its keys go here (a framed editor's focus(): CKEditor's)
+  g.focus = function () {
+    const d = g.document;
+    if (!d || !d.__h) return;
+    const el = d.__focused && d.__focused.isConnected ? d.__focused : d.body;
+    if (el) try { D("setFocus", d.__h, el.__h); } catch (e) {}
+  };
+  Object.assign(g, { stop() {}, blur() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
                      print() {}, captureEvents() {}, releaseEvents() {} });
 
   class ResizeObserver { constructor() {} observe() {} unobserve() {} disconnect() {} }
