@@ -162,4 +162,5 @@ window around it, the picture as large as the screen allows, the border
 all around. It starts the graphical session if it is not on, and ends it
 again at `SYSTEM`. `basic --boot on` makes MyNOS start that way every
 time, straight to `Ready.`, as a home computer did; `basic --boot off`
-goes back to MyNOS's own start (appendix E).
+goes back to MyNOS's own start (appendix E). On the whole screen the
+first screen says so too: `SYSTEM returns to MyNOS's shell`.

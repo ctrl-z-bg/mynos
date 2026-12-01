@@ -1083,8 +1083,10 @@ Ready.
 ```
 
   The memory is the memory free at that moment; model and network say
-  what MyNOS has. Their words when one is missing are fixed with phase
-  3 (mynos-pa14.3).
+  what MyNOS has (`none` and `down` when they are missing). On the
+  whole screen (`basic --full`), where there is no close box, a line
+  more before `Ready.` (the owner's, 2026-12-01): `SYSTEM returns to
+  MyNOS's shell`.
 
 None of this is written into the code: the BASIC reads the palette and
 the font from their files when it starts, so that the owner can change

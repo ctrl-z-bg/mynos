@@ -494,6 +494,20 @@ static int resizing = -1, rs_w, rs_h, rs_dx, rs_dy;
 #define GRIP 12
 static int menu_open = 0;
 static int waiters[16], nwaiters = 0;  /* wait_session's channels */
+/* the session's end is told (stop's and wait_session's replies) only
+   once the keys' thread has given the console back: told before, the
+   shell resumed its prompt, set its raw mode, and the thread's last
+   mode changes (each sends the whole mode) put line mode back over it:
+   Tab and the arrows were letters (found with MyNOS BASIC's SYSTEM) */
+static int ended[17], nended = 0;      /* channels to answer then */
+static int keys_running = 0;           /* the keys' thread has the console */
+
+static void reply_unit(int ch);
+static void tell_ended(int ch)
+{
+  if (keys_running && nended < 17) ended[nended++] = ch;
+  else reply_unit(ch);
+}
 /* a window that has the whole screen (fullscreen): no desktop, no top
    bar, no frame, no pointer; it gets the keys and the mouse. -1: none */
 static int fullscreen = -1;
@@ -1487,6 +1501,7 @@ static void start_session(int w, int h)
   menu_open = 0;
   compose(0, 0, W, H);
   viewers_all();
+  keys_running = 1;
   pthread_create(&t, NULL, keys_thread, NULL);
 }
 
@@ -1499,7 +1514,7 @@ static void end_session(void)
   active = 0;
   viewers_all();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
-  for (i = 0; i < nwaiters; i++) reply_unit(waiters[i]);
+  for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
 
@@ -2129,6 +2144,15 @@ static void * keys_thread(void * arg)
   mynos_consoleKeyReleases(0);
   saved.c_lflag |= ICANON | ECHO;
   tcsetattr(0, TCSANOW, &saved);
+  /* the console given back: now the session's end may be told */
+  pthread_mutex_lock(&lock);
+  keys_running = 0;
+  {
+    int i;
+    for (i = 0; i < nended; i++) reply_unit(ended[i]);
+    nended = 0;
+  }
+  pthread_mutex_unlock(&lock);
   return NULL;
 }
 
@@ -2478,10 +2502,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 8:                                          /* wait_session */
     END();
-    if (!active || nwaiters == 16) { reply_unit(ch); break; }
+    if (!active || nwaiters == 16) { tell_ended(ch); break; }
     waiters[nwaiters++] = ch;
     break;
-  case 9: END(); reply_unit(ch); end_session(); break;     /* stop */
+  case 9: END(); end_session(); tell_ended(ch); break;      /* stop */
   case 11: {                                       /* resize */
     mynos_msg_t * m = NULL;
     int wid = wire_get_int(&r), ww = wire_get_int(&r), hh = wire_get_int(&r);

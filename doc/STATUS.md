@@ -3238,3 +3238,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   manual chapter 11; tried in QEMU (ASK$ on the fake provider, HTTP$
   with its question, TRACE, CALL, TRY on a 404); lane g runs ASK$ and
   HTTP$ for real.
+- 2026-12-01: displayd tells the session's end (stop, wait_session) only
+  once its keys' thread has given the console back: told before, sh's
+  prompt was put back in line mode and Tab did nothing (found by the
+  owner after `basic --full` and `SYSTEM`; reproduced five times in five
+  in QEMU, then completed five in five with the fix). MyNOS BASIC's
+  first screen on the whole screen says `SYSTEM returns to MyNOS's
+  shell` (the owner's).

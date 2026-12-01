@@ -106,7 +106,9 @@ let network_up () =
        c.Net.address <> "" && c.Net.address <> "0.0.0.0"
      with _ -> false)
 
-let boot (w : Window.t) =
+(* the first screen; on the whole screen, a line more: there is no
+   close box, and SYSTEM is the way back (the owner's, 2026-12-01) *)
+let boot ?(full = false) (w : Window.t) =
   let s = w.Window.screen in
   Screen.clear s;
   Screen.print s "\nMyNOS BASIC ";
@@ -124,6 +126,7 @@ let boot (w : Window.t) =
   Screen.print s (Printf.sprintf "Model: %s   Network: %s\n"
                     (if Sys.file_exists "/disk/llm.env" then "ready" else "none")
                     (if network_up () then "up" else "down"));
+  if full then Screen.print s "SYSTEM returns to MyNOS's shell\n";
   Screen.print s "\nReady.\n"
 
 let window ?(full = false) file =
@@ -156,7 +159,7 @@ let window ?(full = false) file =
       s.Screen.fg <- (if on then s.Screen.palette.Screen.errors else s.Screen.palette.Screen.text));
   (try Sys.mkdir "/disk/basic" 0o755 with _ -> ());
   r.Repl.dir <- (if Sys.file_exists "/disk/basic" then "/disk/basic" else "/disk");
-  boot w;
+  boot ~full w;
   (match file with
    | Some f ->
      (try
