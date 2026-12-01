@@ -3079,3 +3079,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   port's own; mynos-3rsx.20); `bank N` on actors and scenes; scrollers:
   `follow … max`, `scrolls with VIEW`, `checkpoints`, axis x on the
   Spectrum, cells on the MSX2, `Scroller smooth` (mynos-3rsx.18).
+- **2026-12-01** — Zeta on the 128K: `ula.draw_to`, the Canvas on the
+  Spectrum (pages 5 and 7, images as bitmap, mask and attributes), the
+  vertical scroller's next view drawn on the second screen (no frame
+  lasting two at the swap); mynos-3rsx.18 and .19 done but `bank auto`
+  and a scroller's bank on the Spectrum.

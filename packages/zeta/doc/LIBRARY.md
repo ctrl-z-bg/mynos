@@ -446,8 +446,15 @@ name table at 0x3C00, over the sprite patterns past the first 128 of
 8x8; hscroll.zt and scroll.zt run on msx2), `bank N` on the MSX's
 MegaROM (the map, the flags and the routines that read them in bank N,
 through trampolines; hwbank.zt), the smooth maps (L6). Not built yet:
-`bank auto`, `bank` on the Spectrum, the 128K's second screen for the
-view.
+`bank auto`, `bank` on the Spectrum. The 128K's second screen for the
+vertical view (2026-12-01): bank 7 at 0xC000 (the program under 0xC000,
+else one screen as before), the next view drawn on the hidden screen a
+few rows each frame of the step (its cells compared with that screen's
+own map), at the swap the rest, the sprites off, the rows outside the
+view copied across, the maps moved over and the screen shown at the next
+interrupt: tests/zeta/games/scroll.zt 26.5 kT a frame on average, the
+swap's at most 65.7 kT, inside the 128K's 69.9 (one screen: 13.5 kT, the
+swap's frame lasting two). Axis x keeps one screen.
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 
@@ -580,7 +587,18 @@ c)`, `clear(c)`, `restore(x, y, w, h, page)`, `copy_page(page)`, `front`,
 `I.draw(i, x, y, page)`, `I.draw_t`, `W`, `H`, `LINES`, `count`, `cx[i]`,
 `cy[i]`), `vdp.cmd.fill/copy/copy_t/wait/busy`, `vdp.display_page(n)`,
 `vdp.palette_table(T, offset)` (tests/zeta/games/bitmap.zt, canvas.zt).
-Not built: `fade(F)`, soft sprites, the ZX.
+Built too (2026-12-01), the Spectrum: `object canvas = Canvas(pages 2)`
+on the 128K (pages 5 and 7, bank 7 kept at 0xC000) or `pages 1` (screen
+5, the 48K's); `image I = png "f.png" cells (w, h)` (w a multiple of 8:
+each cell its bitmap, its mask, its attributes, an ink and a paper an
+8x8 block); `blit` (the attributes too), `blit_t` (through the mask,
+the attributes kept), `fill(x, y, w, h, c)` and `clear(c)` (Spectrum
+colours 0..15, the pixels off, ink and paper c), `restore(x, y, w, h,
+page)`, `copy_page(page)` (pages 5 and 7), `show`, `flip`, `present`
+(the frame interrupt swaps the pages and shows the front one), `front`,
+`back`, `posted`; x and widths in whole character columns
+(tests/zeta/games/zxcanvas.zt). Not built: `fade(F)`, soft sprites,
+`clean` (a copy in a RAM bank).
 
 Drawing on pages. On MSX2 with the VDP's commands, on ZX with the CPU.
 
@@ -1501,9 +1519,13 @@ paper [, bright [, flash]])` built too (2026-11-30), and on the 128K
 `ula.shadow(on|off)` and `ula.bank(n)` (in a game without a world or a
 scroller, which use bank 7 and the second screen themselves; with
 `ula.bank` the program must end under 0xC000; not with code banks, which
-write the same port; tests/zeta/games/ula128.zt). Not built:
-`ula.draw_to` (the runtime's drawing routines have their screen fixed at
-build time). `attr(…)` is `ink + 8 * paper + 64 *
+write the same port; tests/zeta/games/ula128.zt), and `ula.draw_to 5|7`
+(2026-12-01): bank 7 kept at 0xC000 from the boot (the program under
+0xC000; not with code banks, `ula.bank`, a world or a scroller), the
+runtime's drawing routines moved to the screen chosen by zx_flip (their
+instructions marked `;@scr`, the code being in RAM); text, tiles, cls
+and the sprites follow it. The tile map that erases the sprites is one
+for both screens (tests/zeta/games/drawto.zt). `attr(…)` is `ink + 8 * paper + 64 *
 bright + 128 * flash`. Of the other namespaces `vdp` is built (L24a,
 and `vdp.cmd` for the bitmap screens, L9); `ay` and `bios` are not.
 

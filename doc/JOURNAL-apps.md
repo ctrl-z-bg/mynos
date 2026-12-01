@@ -1749,3 +1749,50 @@ would break; an error says so.
 **Lesson.** A bank switch replaces everything in its window, the
 interrupt's furniture included; a test that passes on short banked code
 says little about interrupts.
+
+## 2026-12-01 — ula.draw_to and the Canvas on the Spectrum (mynos-3rsx.19)
+
+**Done.** The ZX runtime already had a screen chosen at run time: its
+code is in RAM, every instruction that names the screen is marked
+`;@scr` and zx_flip flips bit 7 of their bytes (0x40/0xC0), which the
+128K worlds use for their second screen. `ula.draw_to(5|7)` is that
+flip (when the target changes) with bank 7 kept at 0xC000 from the boot
+(the program under 0xC000; IM2's table then sits in bank 7). The Canvas
+on the Spectrum is new code that reads the back page from g_zc_back
+(zc_blit, zc_fill, zc_copy, zc_show, the interrupt's zt_canvas_vblank),
+over images converted to bitmap, mask and attributes per cell.
+
+**Finding.** A sprite drawn after `ula.draw_to(7)` and `ula.shadow(on)`
+never showed, and wrote into the program: port 0x7FFD's copy
+(rv_7ffd) started at 0x10 (bank 0 at 0xC000), so `ula.shadow(on)` wrote
+0x18 and unmapped bank 7. The boot meant to set it to 0x17 but asked
+`used`, which does not yet hold the routines' dependencies when the boot
+is printed. Fix: the copy's first value is 0x17 when bank 7 is kept,
+set where the runtime's RAM is laid out (the routines known there).
+
+**Lesson.** A copy of a write-only port must start as the boot leaves
+the port; and what the generator knows depends on where in it one asks.
+
+## 2026-12-01 — The 128K's vertical scroller on its second screen (mynos-3rsx.18)
+
+**Done.** On the 128K the vertical scroller drew each new view on the
+screen shown at the swap: ~110 kT, a frame that lasted two. Now (feature
+SCROLL2, bank 7 kept at 0xC000 when the program fits under it) the next
+view goes onto the hidden screen ZS2_K rows a frame while the step fills,
+its cells compared with what that screen shows (zx_hm5/zx_hm7, the
+world's history maps); zx_map and zx_amap keep describing the screen
+shown, so the sprites' erase stays right. At the swap: the last rows,
+the sprites erased, the HUD's rows copied across (lines and
+attributes), the hidden map into zx_map, the attributes' map copied from
+the hidden screen's own attributes, zx_flip, and the port written by the
+next frame's interrupt (zs2_vblank), not mid-frame.
+
+**Measured** (scroll.zt, 128K): first try 37 kT a frame on average and
+the swap 70.9 kT, over the frame: the swap rebuilt the attributes' map
+cell by cell and the next step's start copied two views. Then: row
+bases computed once a row, the attributes' map taken from the screen
+(ldi), the view read from the map in place, the shown map's history
+copied a row at a time with the rows: 26.5 kT on average, the swap at
+most 65.7 kT. Higher on average than one screen (13.5 kT) because the
+hidden screen is two rows behind, but no frame lasts two and nothing is
+drawn under the beam.

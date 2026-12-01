@@ -15,6 +15,11 @@
 ;@if SHADOW
 ;@ram zx_hm5 768
 ;@ram zx_hm7 768
+;@else
+;@if SCROLL2
+;@ram zx_hm5 768
+;@ram zx_hm7 768
+;@endif
 ;@endif
 ; the cursor (column, row); the attribute text is written in, a third of
 ; the screen each (white on black: 7; ink … third N sets one, color all
@@ -2220,6 +2225,9 @@ zs_draw:
 
 ;@@ zs_show
 ;@deps zs_draw
+;@if SCROLL2
+;@deps zs2_sync
+;@endif
 ; HL = a row of the map: the view from it, drawn
 zs_show:
     ld (zs_top),hl
@@ -2227,7 +2235,12 @@ zs_show:
     ld (zs_from),hl
     xor a
     ld (zs_state),a
+;@if SCROLL2
+    call zs_draw
+    jp zs2_sync
+;@else
     jp zs_draw
+;@endif
 
 ;@@ zs_start
 ;@deps zs_show zw_tiles
@@ -2239,6 +2252,9 @@ zs_start:
 
 ;@@ zs_step
 ;@deps zs_vars zs_draw
+;@if SCROLL2
+;@deps zs2_begin zs2_rows zs2_swap
+;@endif
 ; A = the direction (-1 up the map, +1 down, 0 none): A = 2 the view
 ; moved a row (redrawn now), 1 the step complete (the MSX's table behind
 ; full), 0 otherwise
@@ -2259,7 +2275,11 @@ zs_step:
     ld (zs_top),hl
     xor a
     ld (zs_state),a
+;@if SCROLL2
+    call zs2_swap
+;@else
     call zs_draw
+;@endif
     pop bc
     ld b,2
 .moving:
@@ -2293,7 +2313,18 @@ zs_step:
     ld (zs_done),hl
     ld a,1
     ld (zs_state),a
+;@if SCROLL2
+    push bc
+    call zs2_begin
+    pop bc
+;@endif
 .fill:
+;@if SCROLL2
+    push bc
+    ld a,ZS2_K
+    call zs2_rows
+    pop bc
+;@endif
     ld hl,(zs_done)
     ld de,ZS_CHUNK
     add hl,de
@@ -2348,8 +2379,13 @@ zx_ula_cell:
     ld (hl),a
     ret
 
-;@@ zx_ula_shadow
+;@@ zx_7ffd_vars
 ;@ram rv_7ffd 1 0x10
+; the 128K's last write to port 0x7FFD (it cannot be read back)
+zx_7ffd_vars:
+
+;@@ zx_ula_shadow
+;@deps zx_7ffd_vars
 ; ula.shadow on/off (128K): A = 8 shows the screen of bank 7, 0 that of
 ; bank 5 (port 0x7FFD bit 3; the bank at 0xC000 and the ROM kept)
 zx_ula_shadow:
@@ -2517,4 +2553,801 @@ zsx_step:
     xor a
     ld (zs_state),a
     ld a,b
+    ret
+
+; ---- the 128K's two screens from Zeta (LIBRARY L24c, L9): bank 7 kept at
+; 0xC000 from the boot (the program under 0xC000), its screen at 0xC000
+; and bank 5's at 0x4000 both writable
+
+;@@ zx_ula_draw_to
+;@deps zx_flip
+;@ram rv_drawto 1 5
+; ula.draw_to(A = 5 or 7): the screen the runtime's routines draw on
+; (text, tiles, sprites): their marked instructions moved to it (zx_flip)
+zx_ula_draw_to:
+    ld hl,rv_drawto
+    cp (hl)
+    ret z
+    ld (hl),a
+    jp zx_flip
+
+;@@ zc_vars
+;@ram zc_src 2
+;@ram zc_msk 2
+;@ram zc_x 1
+;@ram zc_y 1
+;@ram zc_w 1
+;@ram zc_h 1
+;@ram zc_t 1
+;@ram zc_row 1
+;@ram zc_c 1
+; Canvas on the Spectrum (LIBRARY L9, D20): pages 5 (0x4000) and 7
+; (0xC000); g_zc_front the page shown, g_zc_back the one drawn on
+zc_vars:
+
+;@@ zc_base
+;@deps zc_vars
+; A = the high byte of a page's screen: B = the page (7: 0xC0, else 0x40)
+zc_base:
+    ld a,b
+    cp 7
+    ld a,0x40
+    ret nz
+    ld a,0xC0
+    ret
+
+;@@ zc_addr
+;@deps zc_base
+; D = a character column, E = a pixel line, B = the page: HL = the byte
+zc_addr:
+    call zc_base
+    ld h,a
+    ld a,e
+    and 0xC0
+    rrca
+    rrca
+    rrca
+    or h
+    ld h,a
+    ld a,e
+    and 7
+    or h
+    ld h,a
+    ld a,e
+    and 0x38
+    rlca
+    rlca
+    or d
+    ld l,a
+    ret
+
+;@@ zc_aaddr
+;@deps zc_base
+; D = a character column, E = a character row, B = the page: HL = its
+; attribute
+zc_aaddr:
+    call zc_base
+    or 0x18
+    ld h,a
+    ld a,e
+    rrca
+    rrca
+    rrca
+    and 3
+    add a,h
+    ld h,a
+    ld a,e
+    and 7
+    rrca
+    rrca
+    rrca
+    or d
+    ld l,a
+    ret
+
+;@@ zc_blit
+;@deps zc_vars zc_addr zc_aaddr
+; a cell of an image onto the back page: zc_src its bytes (zc_h rows of
+; zc_w bytes, then its mask's, then its attributes' rows), zc_x its
+; character column, zc_y its first line; zc_t 0: opaque, the attributes
+; too; 1: through the mask (the background where the image is
+; transparent), the attributes kept. The lines past 191 left out.
+; In: HL = the cell, D = the column, E = the line, B = w, C = h, A = t
+zc_blit:
+    ld (zc_src),hl
+    ld (zc_t),a
+    ld a,d
+    ld (zc_x),a
+    ld a,e
+    ld (zc_y),a
+    ld a,b
+    ld (zc_w),a
+    ld a,c
+    ld (zc_h),a
+    ld hl,(zc_src)
+    ld a,(zc_h)
+    ld b,a
+    ld a,(zc_w)
+    ld e,a
+    ld d,0
+    push hl
+.mw:
+    add hl,de
+    djnz .mw
+    ld (zc_msk),hl
+    pop hl
+    ld a,(zc_y)
+    ld (zc_row),a
+    ld a,(zc_h)
+    ld c,a
+.row:
+    ld a,(zc_row)
+    cp 192
+    jr nc,.rows_done
+    push bc
+    push hl
+    ld e,a
+    ld a,(zc_x)
+    ld d,a
+    ld a,(g_zc_back)
+    ld b,a
+    call zc_addr
+    ex de,hl
+    pop hl
+    ld a,(zc_w)
+    ld b,a
+    ld a,(zc_t)
+    or a
+    jr nz,.masked
+.op:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc e
+    djnz .op
+    jr .next
+.masked:
+    ld ix,(zc_msk)
+.mk:
+    ld a,(de)
+    and (ix+0)
+    or (hl)
+    ld (de),a
+    inc hl
+    inc ix
+    inc e
+    djnz .mk
+    ld (zc_msk),ix
+.next:
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    pop bc
+    dec c
+    jr nz,.row
+.rows_done:
+    ld a,(zc_t)
+    or a
+    ret nz
+    ; the attributes: after the mask
+    ld hl,(zc_src)
+    ld a,(zc_h)
+    add a,a
+    ld b,a
+    ld a,(zc_w)
+    ld e,a
+    ld d,0
+.aw:
+    add hl,de
+    djnz .aw
+    ld a,(zc_h)
+    add a,7
+    rrca
+    rrca
+    rrca
+    and 31
+    ld c,a
+    ld a,(zc_y)
+    rrca
+    rrca
+    rrca
+    and 31
+    ld (zc_row),a
+.arow:
+    ld a,(zc_row)
+    cp 24
+    ret nc
+    push bc
+    push hl
+    ld e,a
+    ld a,(zc_x)
+    ld d,a
+    ld a,(g_zc_back)
+    ld b,a
+    call zc_aaddr
+    ex de,hl
+    pop hl
+    ld a,(zc_w)
+    ld c,a
+    ld b,0
+    ldir
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    pop bc
+    dec c
+    jr nz,.arow
+    ret
+
+;@@ zc_fill
+;@deps zc_vars zc_addr zc_aaddr
+; a rectangle of the back page in a colour: zc_x, zc_w in character
+; columns, zc_y, zc_h in lines, zc_c the colour (0..7, 8..15 bright): its
+; pixels off, the attributes of its cells paper and ink the colour.
+; In: D = the column, E = the line, B = w, C = h, A = the colour
+zc_fill:
+    ld (zc_c),a
+    ld a,d
+    ld (zc_x),a
+    ld a,e
+    ld (zc_y),a
+    ld a,b
+    ld (zc_w),a
+    ld a,c
+    ld (zc_h),a
+    ld a,(zc_y)
+    ld (zc_row),a
+    ld a,(zc_h)
+    ld c,a
+.row:
+    ld a,(zc_row)
+    cp 192
+    jr nc,.attrs
+    ld e,a
+    ld a,(zc_x)
+    ld d,a
+    ld a,(g_zc_back)
+    ld b,a
+    call zc_addr
+    ld a,(zc_w)
+    ld b,a
+.px:
+    ld (hl),0
+    inc l
+    djnz .px
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    dec c
+    jr nz,.row
+.attrs:
+    ld a,(zc_c)
+    ld b,a
+    and 7
+    ld c,a
+    rlca
+    rlca
+    rlca
+    or c
+    bit 3,b
+    jr z,.nb
+    or 0x40
+.nb:
+    ld (zc_t),a             ; the attribute
+    ld a,(zc_y)
+    rrca
+    rrca
+    rrca
+    and 31
+    ld (zc_row),a
+    ld a,(zc_y)
+    ld c,a
+    ld a,(zc_h)
+    add a,c
+    dec a
+    rrca
+    rrca
+    rrca
+    and 31
+    ld c,a
+    ld a,(zc_row)
+    neg
+    add a,c
+    inc a
+    ld c,a                  ; the character rows touched
+.arow:
+    ld a,(zc_row)
+    cp 24
+    ret nc
+    ld e,a
+    ld a,(zc_x)
+    ld d,a
+    ld a,(g_zc_back)
+    ld b,a
+    call zc_aaddr
+    ld a,(zc_w)
+    ld b,a
+    ld a,(zc_t)
+.ac:
+    ld (hl),a
+    inc l
+    djnz .ac
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    dec c
+    jr nz,.arow
+    ret
+
+;@@ zc_copy
+;@deps zc_vars zc_addr zc_aaddr
+; a rectangle from page zc_t to the back page, the same place: zc_x, zc_w
+; in character columns, zc_y, zc_h in lines; the attributes of the
+; character rows it touches too (restore, copy_page).
+; In: D = the column, E = the line, B = w, C = h, A = the page from
+zc_copy:
+    ld (zc_t),a
+    ld a,d
+    ld (zc_x),a
+    ld a,e
+    ld (zc_y),a
+    ld a,b
+    ld (zc_w),a
+    ld a,c
+    ld (zc_h),a
+    ld a,(zc_y)
+    ld (zc_row),a
+    ld a,(zc_h)
+    ld c,a
+.row:
+    ld a,(zc_row)
+    cp 192
+    jr nc,.attrs
+    push bc
+    ld e,a
+    ld a,(zc_x)
+    ld d,a
+    ld a,(g_zc_back)
+    ld b,a
+    push de
+    call zc_addr
+    pop de
+    push hl
+    ld a,(zc_t)
+    ld b,a
+    call zc_addr
+    pop de
+    ld a,(zc_w)
+    ld c,a
+    ld b,0
+    ldir
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    pop bc
+    dec c
+    jr nz,.row
+.attrs:
+    ld a,(zc_y)
+    rrca
+    rrca
+    rrca
+    and 31
+    ld (zc_row),a
+    ld a,(zc_y)
+    ld c,a
+    ld a,(zc_h)
+    add a,c
+    dec a
+    rrca
+    rrca
+    rrca
+    and 31
+    ld c,a
+    ld a,(zc_row)
+    neg
+    add a,c
+    inc a
+    ld c,a
+.arow:
+    ld a,(zc_row)
+    cp 24
+    ret nc
+    push bc
+    ld e,a
+    ld a,(zc_x)
+    ld d,a
+    ld a,(g_zc_back)
+    ld b,a
+    push de
+    call zc_aaddr
+    pop de
+    push hl
+    ld a,(zc_t)
+    ld b,a
+    call zc_aaddr
+    pop de
+    ld a,(zc_w)
+    ld c,a
+    ld b,0
+    ldir
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    pop bc
+    dec c
+    jr nz,.arow
+    ret
+
+;@@ zc_show
+;@deps zc_vars
+;@if ZX128
+;@deps zx_7ffd_vars
+;@endif
+; the front page shown (128K: port 0x7FFD's bit 3, bank 7 kept at 0xC000)
+zc_show:
+;@if ZX128
+    ld a,(g_zc_front)
+    cp 7
+    ld a,0x17
+    jr nz,.s
+    ld a,0x1F
+.s:
+    ld (rv_7ffd),a
+    ld bc,0x7FFD
+    out (c),a
+;@endif
+    ret
+
+;@@ zt_canvas_vblank
+;@deps zc_show
+; Canvas, the frame interrupt's half: a page posted by present() swapped
+; with the front one and shown
+zt_canvas_vblank:
+    ld a,(g_zc_posted)
+    or a
+    ret z
+    xor a
+    ld (g_zc_posted),a
+    ld a,(g_zc_back)
+    ld b,a
+    ld a,(g_zc_front)
+    ld (g_zc_back),a
+    ld a,b
+    ld (g_zc_front),a
+    jp zc_show
+
+; ---- the 128K's second screen for a vertical scroller (LIBRARY L5, D62):
+; the next view drawn on the hidden screen ZS2_K rows a frame while the
+; step fills (its cells compared with what that screen shows, zx_hm5 or
+; zx_hm7), then at the swap the rest, the shown screen's sprites erased,
+; the rows outside the view copied across, the maps moved over (zx_map
+; and zx_amap: the screen shown), the routines moved to it (zx_flip) and
+; the screen shown at the next frame's interrupt (zs2_vblank)
+
+;@@ zs2_vars
+;@deps zs_vars zx_flip zc_vars
+;@ram zs2_row 1
+;@ram zs2_post 1
+;@ram zs2_bm 2
+;@ram zs2_at 2
+;@ram zs2_src 2
+zs2_vars:
+
+;@@ zs2_hid
+;@deps zs2_vars
+; B = the hidden page (5 or 7), HL = its map (zx_hm5, zx_hm7)
+zs2_hid:
+    ld a,(rv_shadow)
+    or a
+    ld b,7
+    ld hl,zx_hm7
+    ret z
+    ld b,5
+    ld hl,zx_hm5
+    ret
+
+;@@ zs2_pages
+;@deps zs2_vars
+; B = the shown page, C = the hidden one
+zs2_pages:
+    ld a,(rv_shadow)
+    or a
+    ld bc,0x0507
+    ret z
+    ld bc,0x0705
+    ret
+
+;@@ zs2_sync
+;@deps zs2_hid
+; after a view drawn on the shown screen: its map is zx_map, the hidden
+; screen's unknown (0: every cell drawn again)
+zs2_sync:
+    call zs2_hid
+    push hl
+    ld a,(rv_shadow)
+    or a
+    ld de,zx_hm5
+    jr z,.s
+    ld de,zx_hm7
+.s: ld hl,zx_map
+    ld bc,768
+    ldir
+    pop hl
+    ld d,h
+    ld e,l
+    inc de
+    ld (hl),0
+    ld bc,767
+    ldir
+    xor a
+    ld (zs2_row),a
+    ld (zs2_post),a
+    ret
+
+;@@ zs2_begin
+;@deps zs2_vars
+; a step begun: the view one row on (zs_dir), from the map, none drawn yet
+zs2_begin:
+    ld a,(zs_dir)
+    ld e,a
+    rla
+    sbc a,a
+    ld d,a
+    ld hl,(zs_top)
+    add hl,de
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zs_map
+    add hl,de
+    ld (zs2_src),hl         ; the next view's first row in the map
+    xor a
+    ld (zs2_row),a
+    ret
+
+;@@ zs2_rows
+;@deps zs2_hid zc_addr zc_aaddr
+; A = rows: the next ones of the next view drawn on the hidden screen,
+; the cells its map says differ; each row's of zx_map (the shown screen)
+; into the shown screen's history, for its next turn hidden
+zs2_rows:
+    ld c,a
+.row:
+    ld a,(zs2_row)
+    cp ZS_ROWS
+    ret nc
+    push bc
+    ld l,a                  ; the view's row in the map
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    push hl
+    ld de,(zs2_src)
+    add hl,de
+    ex (sp),hl              ; the row * 32 kept: zx_map's row to the history
+    ld de,zx_map + ZS_ROW0 * 32
+    add hl,de
+    ld a,(rv_shadow)
+    or a
+    ld de,zx_hm5 - zx_map
+    jr z,.hs
+    ld de,zx_hm7 - zx_map
+.hs:
+    ex de,hl
+    add hl,de
+    ex de,hl                ; DE = the shown screen's history row
+    REPT 32
+    ldi
+    ENDR
+    pop de                  ; DE = the tiles
+    call zs2_hid            ; B = the hidden page, HL = its map
+    ld a,(zs2_row)
+    add a,ZS_ROW0
+    ld (zc_y),a             ; the character row
+    push bc
+    ld c,a
+    ld b,0
+    ex de,hl                ; HL = the tiles, DE = the map
+    push hl
+    ld l,c
+    ld h,b
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,de
+    ex de,hl                ; DE = the map's row
+    pop hl                  ; HL = the tiles
+    pop bc                  ; B = the hidden page
+    push hl
+    push de
+    ld d,0                  ; the row's first attribute and first line
+    ld a,(zc_y)
+    ld e,a
+    push de
+    call zc_aaddr
+    ld (zs2_at),hl
+    pop de
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    ld e,a
+    call zc_addr
+    ld (zs2_bm),hl
+    pop de
+    pop hl
+    xor a
+    ld (zc_x),a
+.cell:
+    ld a,(de)
+    cp (hl)
+    jr z,.same
+    ld a,(hl)
+    ld (de),a               ; the hidden screen's map
+    push hl
+    push de
+    ld c,a                  ; the tile
+    ld hl,(zs2_at)
+    ld a,(zc_x)
+    or l
+    ld l,a
+    ld b,ZX_AT >> 8
+    ld a,(bc)
+    ld (hl),a               ; its attribute
+    ld hl,(zs2_bm)
+    ld a,(zc_x)
+    or l
+    ld l,a
+    ld e,c
+    ld d,ZX_GL >> 8
+    REPT 7
+    ld a,(de)
+    ld (hl),a
+    inc d
+    inc h
+    ENDR
+    ld a,(de)
+    ld (hl),a
+    pop de
+    pop hl
+.same:
+    inc hl
+    inc de
+    ld a,(zc_x)
+    inc a
+    ld (zc_x),a
+    cp 32
+    jr nz,.cell
+    ld a,(zs2_row)
+    inc a
+    ld (zs2_row),a
+    pop bc
+    dec c
+    jp nz,.row
+    ret
+
+;@@ zs2_swap
+;@deps zs2_rows zs2_pages zs2_copy zx_unsprite zx_flip zc_addr zc_aaddr
+; the step's end: the view's last rows, the sprites off the shown screen,
+; the rows outside the view copied from it, the maps over, the routines
+; to the other screen, shown at the next interrupt
+zs2_swap:
+    ld a,ZS_ROWS
+    call zs2_rows
+    call zx_unsprite
+    IF ZS_HUDN
+    ld hl,zs_hudrows        ; the HUD's rows: shown -> hidden, lines and attributes
+    ld b,ZS_HUDN
+.hud:
+    push bc
+    ld a,(hl)
+    inc hl
+    push hl
+    ld (zc_y),a
+    add a,a
+    add a,a
+    add a,a
+    ld (zc_row),a
+    ld c,8
+.ln:
+    push bc
+    call zs2_pages
+    ld a,(zc_row)
+    ld e,a
+    ld d,0
+    push bc
+    call zc_addr
+    pop bc
+    push hl
+    ld b,c
+    call zc_addr
+    ex de,hl
+    pop hl
+    ld bc,32
+    ldir
+    ld a,(zc_row)
+    inc a
+    ld (zc_row),a
+    pop bc
+    dec c
+    jr nz,.ln
+    call zs2_pages
+    ld a,(zc_y)
+    ld e,a
+    ld d,0
+    push bc
+    call zc_aaddr
+    pop bc
+    push hl
+    ld b,c
+    call zc_aaddr
+    ex de,hl
+    pop hl
+    ld bc,32
+    ldir
+    pop hl
+    pop bc
+    djnz .hud
+    ENDIF
+    ld a,(rv_shadow)        ; the hidden screen's map into zx_map (the
+    or a                    ; shown one's went to its history at the step's begin)
+    ld hl,zx_hm7 + ZS_ROW0 * 32
+    ld b,7
+    jr z,.m
+    ld hl,zx_hm5 + ZS_ROW0 * 32
+    ld b,5
+.m: push bc
+    ld de,zx_map + ZS_ROW0 * 32
+    call zs2_copy
+    pop bc                  ; the attributes' map: the hidden screen's own
+    ld d,0
+    ld e,ZS_ROW0
+    call zc_aaddr
+    ld de,zx_amap + ZS_ROW0 * 32
+    call zs2_copy
+    call zx_flip            ; the routines on the other screen
+    ld a,(rv_shadow)
+    xor 8
+    ld (rv_shadow),a
+    ld a,1
+    ld (zs2_post),a
+    ret
+
+;@@ zs2_copy
+; ZS_ROWS rows of 32 bytes from HL to DE (ldi: 16 T a byte)
+zs2_copy:
+    ld a,ZS_ROWS
+.r:
+    REPT 32
+    ldi
+    ENDR
+    dec a
+    jp nz,.r
+    ret
+
+;@@ zs2_vblank
+;@if SCROLL2
+;@deps zs2_vars
+;@endif
+; the frame interrupt's half: the screen a swap made the shown one
+zs2_vblank:
+;@if SCROLL2
+    ld a,(zs2_post)
+    or a
+    ret z
+    xor a
+    ld (zs2_post),a
+    ld a,(rv_shadow)
+    or 0x17
+    ld bc,0x7FFD
+    out (c),a
+;@endif
     ret

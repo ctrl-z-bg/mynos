@@ -126,6 +126,7 @@ type game = {
   rom_size : int;                       (* 16 or 32 KB *)
   megarom : int;                        (* an ASCII16 MegaROM's KB, or 0 *)
   sbank : int;                          (* the scroller's bank (its map, flags, routines), or 0 *)
+  bank7 : bool;                         (* the 128K: bank 7 kept at 0xC000 (ula.draw_to, Canvas pages 2) *)
   banked : (int * sym) list;            (* its banks' tables *)
   globals : sym list;
   tables : sym list;
@@ -582,6 +583,11 @@ let () = pal_lookup := (fun n -> Option.map fst (List.assoc_opt n !palettes))
 let canvas : (string * int) option ref = ref None    (* its name, its lines *)
 (* ula.bank: the home must stay under 0xC000 *)
 let ula_bank_used = ref false
+(* the 128K's two screens from the game (ula.draw_to, a Canvas of 2
+   pages): bank 7 at 0xC000 from the boot *)
+let bank7 = ref false
+(* a Canvas on the Spectrum: its pages (1: screen 5 only, 2: 5 and 7) *)
+let zx_canvas_pages = ref 0
 let zc_front = hidden "zc_front" U8
 let zc_back = hidden "zc_back" U8
 let zc_posted = hidden "zc_posted" U8
@@ -1679,9 +1685,17 @@ and ula_call sc line m args =
   | "addr", [ x; py ] -> mk (Rt ("zx_ula_addr", [ "a", u8 x; "e", u8 py ])) U16
   | "keys", [ r ] -> mk (Rt ("zx_ula_keys", [ "a", u8 r ])) U8
   | "kempston", [] -> mk (Rt ("zx_ula_kempston", [])) U8
-  | ("shadow" | "bank"), _ when !build_target <> "zx128" -> err line "ula.%s: the 128K's" m
-  | ("shadow" | "bank"), _ when !worlds <> [] || !scrollers <> [] ->
+  | ("shadow" | "bank" | "draw_to"), _ when !build_target <> "zx128" -> err line "ula.%s: the 128K's" m
+  | ("shadow" | "bank" | "draw_to"), _ when !worlds <> [] || !scrollers <> [] ->
     err line "ula.%s: a world or a scroller on the 128K uses bank 7 and the second screen itself" m
+  | "draw_to", [ n ] ->
+    (* the runtime's drawing routines moved to screen 5 or 7 (zx_flip);
+       bank 7 kept at 0xC000 for it *)
+    if !build_target <> "zx128" then err line "ula.draw_to: the 128K's";
+    let v = const n in
+    if v <> 5 && v <> 7 then err line "ula.draw_to 5 or 7 (the screens of banks 5 and 7)";
+    bank7 := true;
+    mk (Rt ("zx_ula_draw_to", [ "a", mk (K v) U8 ])) Void
   | "shadow", [ { e = Name ("on" | "off" as w); _ } ] ->
     mk (Rt ("zx_ula_shadow", [ "a", mk (K (if w = "on" then 8 else 0)) U8 ])) Void
   | "bank", [ n ] ->
@@ -2012,9 +2026,49 @@ and stmt sc (st : Syntax.stmt) : st list =
     let a = match sc.actor with Some a -> a | None -> err line "kill: only in an actor's method" in
     [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8);
       SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
+  | Expr { e = Call ({ e = Field ({ e = Name i; _ }, (("load" | "draw" | "draw_t") as m)); _ }, _); _ }
+    when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) && String.starts_with ~prefix:"zx" !build_target ->
+    err line "%s.%s: the MSX2's VRAM pages; on the Spectrum a Canvas's blit(%s, i, x, y)" i m i
   | Expr { e = Call ({ e = Field ({ e = Name i; _ }, (("load" | "draw" | "draw_t") as m)); _ }, args); _ }
     when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) ->
     image_stmt sc line i m (List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" i m n) args)
+  | Expr { e = Call ({ e = Field ({ e = Name c; _ }, m); _ }, args); _ }
+    when (match !canvas with Some (n, _) -> n = c | None -> false) && not (List.mem_assoc c sc.vars)
+         && String.starts_with ~prefix:"zx" !build_target ->
+    (* the Spectrum's Canvas (D20): the CPU draws on the back page *)
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let pos = List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" c m n) args in
+    let k n = mk (K n) U8 in
+    let col x = mk (B (">>", u8 x, k 3)) U8 in
+    let u16 e = convert line U16 (elab sc (Some U16) e) in
+    let cols x w = (* the character columns from x's to the one of x + w - 1 (w up to 256) *)
+      mk (Cast (mk (B ("-", mk (B (">>", mk (B ("+", mk (B ("+", u16 x, u16 w)) U16, mk (K 7) U16)) U16, mk (K 3) U8)) U16,
+                       mk (B (">>", u16 x, mk (K 3) U8)) U16)) U16)) U8 in
+    let two = !zx_canvas_pages = 2 in
+    let show = SExpr (mk (Rt ("zc_show", [])) Void) in
+    (match m, pos with
+     | "show", [] -> [ SSet (zc_posted, k 0); show ]
+     | "flip", [] when two ->
+       [ SSet (zc_posted, mk (V zc_front) U8); SSet (zc_front, mk (V zc_back) U8); SSet (zc_back, mk (V zc_posted) U8);
+         SSet (zc_posted, k 0); show ]
+     | ("flip" | "present"), [] when not two -> []
+     | "present", [] -> [ SSet (zc_posted, k 1) ]
+     | ("blit" | "blit_t"), [ { e = Name i; _ }; kk; x; y ] when List.mem_assoc i !images ->
+       let im = List.assoc i !images in
+       let tbl nm = match Hashtbl.find_opt globals (i ^ "." ^ nm) with Some (GRom s, _) -> s | _ -> assert false in
+       let src = mk (B ("+", mk (KStr (tbl "data").label) U16, mk (Ix (tbl "cells", u8 kk)) U16)) U16 in
+       [ SExpr (mk (Rt ("zc_blit", [ "hl", src; "d", col x; "e", u8 y; "b", k (im.im_w / 8); "c", k im.im_h;
+                                     "a", k (if m = "blit" then 0 else 1) ])) Void) ]
+     | "fill", [ x; y; w; h; cc ] ->
+       [ SExpr (mk (Rt ("zc_fill", [ "d", col x; "e", u8 y; "b", cols x w; "c", u8 h; "a", u8 cc ])) Void) ]
+     | "clear", [ cc ] ->
+       [ SExpr (mk (Rt ("zc_fill", [ "d", k 0; "e", k 0; "b", k 32; "c", k 192; "a", u8 cc ])) Void) ]
+     | "restore", [ x; y; w; h; page ] ->
+       [ SExpr (mk (Rt ("zc_copy", [ "d", col x; "e", u8 y; "b", cols x w; "c", u8 h; "a", u8 page ])) Void) ]
+     | "copy_page", [ page ] ->
+       [ SExpr (mk (Rt ("zc_copy", [ "d", k 0; "e", k 0; "b", k 32; "c", k 192; "a", u8 page ])) Void) ]
+     | _ -> err line "%s.%s: a Canvas has show(), flip(), present(), blit(IMG, i, x, y), blit_t(…), fill(x, y, w, h, c), clear(c), \
+                      restore(x, y, w, h, page), copy_page(page), front, back, posted, LINES (the Spectrum: pages 5 and 7, colours 0..15)" c m)
   | Expr { e = Call ({ e = Field ({ e = Name c; _ }, m); _ }, args); _ }
     when (match !canvas with Some (n, _) -> n = c | None -> false) && not (List.mem_assoc c sc.vars) ->
     let lines = snd (Option.get !canvas) in
@@ -2798,7 +2852,10 @@ let rec scroller_equates (s : scroller) =
     "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud;
     (* the Spectrum's redraw is the world's (zw_rows, zw_tiles) *)
     "ZW_TOP8", 8 * s.s_top; "ZW_H8", 8 * s.s_rows; "ZW_SIZE", 32 * s.s_rows; "ZW_NT", List.length s.s_tiles.ts_names;
-    "ZS_NT1", (if !build_target = "msx2" then 0x3C00 else 0x1C00) ]
+    "ZS_NT1", (if !build_target = "msx2" then 0x3C00 else 0x1C00);
+    (* the 128K's second screen: the rows drawn on the hidden screen each
+       frame of a step (the frames: the MSX's chunks) *)
+    "ZS2_K", (let frames = (32 * s.s_rows + s.s_chunk - 1) / s.s_chunk in (s.s_rows + frames - 1) / frames) ]
   @ (if s.s_hw then hw_equates s else [])
   @ (if s.s_x then [ "ZSX_W", s.s_w; "ZSX_SKIP", s.s_w - 32; "ZSX_LAST", s.s_w - 32; "ZSX_RPF", s.s_rpf;
                      "ZSX_ROWS", s.s_rows; "ZSX_OFS0", 32 * s.s_top; "ZSX_W1", s.s_w - 1; "ZSX_TOP8", 8 * s.s_top;
@@ -3097,7 +3154,7 @@ let check (decls : Syntax.decl list) : game =
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; banked := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false;
+  megarom := 0; banked := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -3364,6 +3421,65 @@ let check (decls : Syntax.decl list) : game =
         palettes := (n, (p3, Array.map (fun (r, g, b) -> (r lsl 16) lor (g lsl 8) lor b) rgb)) :: !palettes;
         define n (GRom { sname = n; label = "t_pal_" ^ n; sty = Rom (U8, 32); owner = ""; init = None;
                           rom = List.map (fun b -> VInt b) (pal_bytes p3) }) line
+      | Asset ("image", n, kind, path, opts) when String.starts_with ~prefix:"zx" !build_target ->
+        (* the Spectrum (LIBRARY L9, D20): each cell as its bitmap (rows of
+           w / 8 bytes), its mask (1: transparent, the background kept by
+           blit_t) and its attributes (a cell of 8x8 an ink, its commonest
+           colour, and a paper, the next or black; a third colour drawn as
+           the ink), for a Canvas's blit and blit_t *)
+        if kind <> "png" then err line "image %s = png \"FILE\" cells (w, h)" n;
+        let opt k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+        List.iter (fun (k, _) -> if not (List.mem k [ "cells"; "palette"; "count" ]) then err line "image … %s?" k) opts;
+        let im = try Pic.read_png path (read_rel line path) with Pic.Error m -> err line "%s" m in
+        let cw, ch = match opt "cells" with
+          | Some e -> (match eval [] e with VList [ a; b ] -> int_of line a, int_of line b | _ -> err line "cells (w, h)")
+          | None -> im.w, im.h in
+        if cw < 8 || cw > 256 || cw mod 8 <> 0 || ch < 1 || ch > 192 then
+          err line "image %s: cells of %d x %d (on the Spectrum w a multiple of 8, h 1..192)" n cw ch;
+        let nx = im.w / cw and ny = im.h / ch in
+        let count = match opt "count" with Some e -> int_of line (eval [] e) | None -> nx * ny in
+        if count < 1 || count > nx * ny then err line "image %s: %d cells (the picture has %d)" n count (nx * ny);
+        let colour x y = let i = y * im.w + x in if im.alpha.(i) < 128 then 0 else Pic.nearest im.rgb.(i) in
+        let wb = cw / 8 and hb = (ch + 7) / 8 in
+        let data = ref [] and offs = ref [] and size = ref 0 in
+        for k = 0 to count - 1 do
+          let sx = (k mod nx) * cw and sy = (k / nx) * ch in
+          (* each 8x8 block's ink and paper *)
+          let ink_paper = Array.init hb (fun by -> Array.init wb (fun bx ->
+              let hist = Hashtbl.create 4 in
+              for y = by * 8 to min ch (by * 8 + 8) - 1 do
+                for x = bx * 8 to bx * 8 + 7 do
+                  let c = colour (sx + x) (sy + y) in
+                  if c <> 0 then Hashtbl.replace hist c (1 + try Hashtbl.find hist c with Not_found -> 0)
+                done done;
+              let cs = Hashtbl.fold (fun c k acc -> (k, c) :: acc) hist [] |> List.sort compare |> List.rev in
+              (match cs with (_, i) :: (_, p) :: _ -> i, p | [ (_, i) ] -> i, (if i = 1 then 15 else 1) | [] -> 15, 1))) in
+          let bits = ref [] and mask = ref [] in
+          for y = 0 to ch - 1 do
+            for bx = 0 to wb - 1 do
+              let _, paper = ink_paper.(y / 8).(bx) in
+              let b = ref 0 and m = ref 0 in
+              for x = 0 to 7 do
+                let c = colour (sx + bx * 8 + x) (sy + y) in
+                b := (!b lsl 1) lor (if c <> 0 && c <> paper then 1 else 0);
+                m := (!m lsl 1) lor (if c = 0 then 1 else 0)
+              done;
+              bits := !b :: !bits; mask := !m :: !mask
+            done
+          done;
+          let attrs = List.concat_map (fun row -> Array.to_list (Array.map (fun (ink, paper) ->
+              let zi = zx_colour ink and zp = zx_colour paper in
+              let bright = if ink > 1 then zi land 8 else zp land 8 in
+              (if bright <> 0 then 0x40 else 0) lor ((zp land 7) lsl 3) lor (zi land 7)) row)) (Array.to_list ink_paper) in
+          let cell = List.rev !bits @ List.rev !mask @ attrs in
+          offs := !size :: !offs; size := !size + List.length cell; data := List.rev_append cell !data
+        done;
+        let rom nm ty l = define (n ^ "." ^ nm) (GRom { sname = n ^ "." ^ nm; label = Printf.sprintf "t_%s_%s" n nm;
+                                                        sty = Rom (ty, List.length l); owner = ""; init = None;
+                                                        rom = List.map (fun b -> VInt b) l }) line in
+        rom "data" U8 (List.rev !data); rom "cells" U16 (List.rev !offs);
+        images := (n, { im_w = cw; im_h = ch; im_count = count; im_lines = ch;
+                        im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = 0 }) :: !images
       | Asset ("image", n, kind, path, opts) ->
         if kind <> "png" then err line "image %s = png \"FILE\" cells (w, h) palette P" n;
         if !build_target <> "msx2" then err line "image %s: the MSX2's bitmap screens (this build is for %s)" n !build_target;
@@ -3442,6 +3558,20 @@ let check (decls : Syntax.decl list) : game =
         tilesets := (n, ts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
       | Map w -> map_decls := (w, line) :: !map_decls
+      | Object (n, "Canvas", _, opts) when String.starts_with ~prefix:"zx" !build_target ->
+        (* the Spectrum (D20): pages 5 and 7 (the 128K, double-buffered: bank 7
+           kept at 0xC000), or 5 alone (pages 1, the 48K's) *)
+        if !canvas <> None then err line "one Canvas a game";
+        List.iter (fun (k, _) -> if k <> "pages" then err line "Canvas(pages 1|2) on the Spectrum: not %s" k) opts;
+        let pages = match List.assoc_opt "pages" opts with
+          | Some (Some e) -> int_of line (eval [] e) | _ -> if !build_target = "zx128" then 2 else 1 in
+        if pages <> 1 && pages <> 2 then err line "Canvas: pages 1 or 2";
+        if pages = 2 && !build_target <> "zx128" then err line "Canvas(pages 2): the 128K's (screens 5 and 7)";
+        if !worlds <> [] || !scrollers <> [] then err line "Canvas on the Spectrum with a world or a scroller: not yet";
+        if pages = 2 then bank7 := true;
+        zx_canvas_pages := pages;
+        zc_front.init <- Some (VInt 5); zc_back.init <- Some (VInt (if pages = 2 then 7 else 5)); zc_posted.init <- Some (VInt 0);
+        canvas := Some (n, 192)
       | Object (n, "Canvas", _, opts) ->
         (* Canvas(page P, lines L): pages P and P + 1, double-buffered *)
         if !build_target <> "msx2" then err line "Canvas: the MSX2's bitmap pages (this build is for %s)" !build_target;
@@ -3986,6 +4116,8 @@ let check (decls : Syntax.decl list) : game =
     helpers := zenter :: zupdate :: !helpers
   end;
   List.iter (fun (_, (wi : world_info)) -> world_bodies wi) !worlds;
+  if !bank7 && !ula_bank_used then
+    err 0 "ula.bank with ula.draw_to or a Canvas of 2 pages: they keep bank 7 at 0xC000";
   (* Scroller cells on the MSX2: the second name table at 0x3C00, over the
      sprite patterns past the first 128 (8x8; screen 4's sprite tables
      are at 0x1C00, the MSX1's second table) *)
@@ -4017,7 +4149,11 @@ let check (decls : Syntax.decl list) : game =
   (* Scroller hardware: its frame-interrupt half first (the scroll the
      sprites take, the HUD table until the split) *)
   let players = (if List.exists (fun s -> s.s_hw) !scrollers then [ SExpr (mk (Rt ("zh_vblank", [])) Void) ] else [])
-                @ (if !canvas <> None then [ SExpr (mk (Rt ("zt_canvas_vblank", [])) Void) ] else [])
+                (* the 128K's vertical scroller: the screen its swap made the shown one *)
+                @ (if !build_target = "zx128" && List.exists (fun s -> not s.s_x) !scrollers
+                   then [ SExpr (mk (Rt ("zs2_vblank", [])) Void) ] else [])
+                @ (if !canvas <> None && not (String.starts_with ~prefix:"zx" !build_target && !zx_canvas_pages <> 2)
+                   then [ SExpr (mk (Rt ("zt_canvas_vblank", [])) Void) ] else [])
                 @ players in
   let vblank = match vblank, players with
     | _, [] -> vblank
@@ -4045,6 +4181,7 @@ let check (decls : Syntax.decl list) : game =
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
   { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms;
     sbank = (match !scrollers with s :: _ -> s.s_bank | [] -> 0);
+    bank7 = !bank7;
     globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);

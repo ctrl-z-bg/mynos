@@ -1158,10 +1158,16 @@ let build (g : game) =
      its view on the screen shown, without the second screen *)
   let world = List.mem_assoc "ZW_TAKEN" g.equates and scroll = List.mem_assoc "ZS_ROWS" g.equates in
   let shadow = !target = "zx128" && world && !shadow_ok in
+  (* the 128K's vertical scroller: its next view on the hidden screen
+     (bank 7 at 0xC000, the program under it; else one screen) *)
+  let scroll2 = !target = "zx128" && scroll && not (List.mem_assoc "ZSX_W" g.equates) && !shadow_ok in
+  let scroll2 = scroll2 && not code_banks in
+  if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
+         @ (if scroll2 then [ "SCROLL2" ] else [])
          (* the sprites that did not change kept (not with a world or a
             scroller: they draw the screen with routines of their own) *)
          @ (if world || scroll then [] else [ "KEEP" ]))
@@ -1187,7 +1193,10 @@ let build (g : game) =
       if not (Hashtbl.mem rt_ram n) then begin
         Hashtbl.add rt_ram n ();
         match init with
-        | Some v -> add_init n sz (List.init sz (fun i -> (v lsr (8 * i)) land 0xFF))
+        | Some v ->
+          (* port 0x7FFD's copy: bank 7 at 0xC000 when the boot put it there *)
+          let v = if n = "rv_7ffd" && g.bank7 then 0x17 else v in
+          add_init n sz (List.init sz (fun i -> (v lsr (8 * i)) land 0xFF))
         | None -> add_zero n sz
       end) r.ram) routines;
   let equs = Buffer.create 1024 in
@@ -1246,7 +1255,10 @@ let build (g : game) =
        bytes 0xFD) to a jump at 0xFDFD: the ROM's IM1 handler would write
        its system variables, where the RAM is *)
     pr "\n    org 0x8000\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
-    if shadow then pr "    ld a,0x17\n    ld bc,0x7FFD\n    out (c),a\n";
+    (* bank 7 at 0xC000 from the boot: a world's second screen, or the
+       game's own (ula.draw_to, a Canvas of 2 pages); IM2's table below
+       goes there *)
+    if shadow || scroll2 || g.bank7 then pr "    ld a,0x17\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    ld hl,0xFE00\n    ld de,0xFE01\n    ld bc,256\n    ld (hl),0xFD\n    ldir\n";
     pr "    ld a,0xC3\n    ld (0xFDFD),a\n    ld hl,rt_isr\n    ld (0xFDFE),hl\n    ld a,0xFE\n    ld i,a\n    im 2\n"
   end else
@@ -1480,7 +1492,8 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
+  if shadow || scroll2 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
+  else if g.bank7 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"the program must end under 0xC000 (bank 7, the second screen, is there)\"\n"
   else if zx () then begin
     if !Check.ula_bank_used then
       pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"ula.bank: the program must end under 0xC000 (the bank window)\"\n"
