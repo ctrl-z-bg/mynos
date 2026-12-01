@@ -3181,3 +3181,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   longest operations take 55 ms emulated, 12 ms with KVM, within Esc's
   tenth of a second; the Pi 400 is still to be measured. EDIT no longer
   loses keys typed fast; F5 runs from it. `TIMER` added.
+- 2026-12-01: MyNOS BASIC, phase 2 done (mynos-pa14.2): the owner
+  confirmed the machine's choices ("The machine" in
+  `doc/decisions/basic.md`) and gave the go-ahead to merge `basic` into
+  `main`; the full i386 suite passed on it. Left: the Pi 400's measure
+  (mynos-pa14.2.5); next, the full-screen start (mynos-pa14.6) and the
+  manual (mynos-pa14.5).

@@ -4,8 +4,9 @@
 - **Date:** 2026-12-01
 - **Status:** accepted by the owner (2026-12-01), with its five open
   points decided as proposed (the end of this document). Next: the
-  machine, mynos-pa14.2; its look (palette, font, first screen) chosen
-  by the owner the same day, "The look" below. The choices the owner took on 2026-12-01 (the "Decided"
+  machine, mynos-pa14.2, done and its choices ("The machine") confirmed
+  by the owner the same day; its look (palette, font, first screen) chosen
+  by the owner too, "The look" below. The choices the owner took on 2026-12-01 (the "Decided"
   section of the Claude Docs document "Un home computer del 2026 in
   MyNOS: quale strada", copied in `tmp/mynos-basic.md` of the main
   checkout) are taken as given; this document fixes what they leave
@@ -1087,11 +1088,12 @@ the font from their files when it starts, so that the owner can change
 a colour, a character or the colours at power on by editing a text
 file, and a new `SCREEN` can bring its own.
 
-## The machine (phase 2, proposed: to be confirmed by the owner)
+## The machine (phase 2, confirmed by the owner, 2026-12-01)
 
 What phase 2 had to choose and the semantics above did not fix. Taken
-from the MSX where it had an answer, kept small; each point can change
-before the first public version.
+from the MSX where it had an answer, kept small; confirmed by the owner
+as written here, each point can still change before the first public
+version.
 
 - **The screen:** text and graphics are one picture, as on the
   Spectrum: `PRINT` draws its characters into the 256×192 pixels, and a
