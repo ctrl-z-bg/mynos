@@ -250,6 +250,22 @@ let image_pixels_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ ->
 let decode_picture_ref : (string -> string list) ref = ref (fun _ -> [])
 let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
 let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+(* a page's session given the window's answers (its pictures' state, its
+   scrolls, its frames' realms and windows, its sheets' texts): a loaded
+   page's (load's on_session), and a frame realm's made at a script's ask
+   (whose own iframes, CKEditor's editing frame, need them too) *)
+let hook_session l (ss : Scripts.session) =
+  ss.Scripts.dom.image_state <- image_state_ref.contents l;
+  ss.Scripts.dom.image_pixels <- image_pixels_ref.contents l;
+  ss.Scripts.dom.decode_picture <- !decode_picture_ref;
+  ss.Scripts.dom.set_scroll <- set_scroll_ref.contents l;
+  ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
+  ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
+  ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
+  ss.Scripts.dom.sheet_text <- (fun n ->
+      match Dom.attr n "href" with
+      | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
+      | None -> None)
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -380,18 +396,9 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   (* its frames' about:blank realms, from its first script on *)
   let on_session ss =
     l.js <- Some ss;
-    ss.Scripts.dom.image_state <- image_state_ref.contents l;
-    ss.Scripts.dom.image_pixels <- image_pixels_ref.contents l;
-    ss.Scripts.dom.decode_picture <- !decode_picture_ref;
-    ss.Scripts.dom.set_scroll <- set_scroll_ref.contents l;
-    (* (its own layout, while loading, made again when an element scrolled) *)
-    ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
-    ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
-    ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
-    ss.Scripts.dom.sheet_text <- (fun n ->
-        match Dom.attr n "href" with
-        | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
-        | None -> None) in
+    (* (fresh: its own layout, while loading, made again when an element
+       scrolled) *)
+    hook_session l ss in
   (* the parse, once the page is shown: laid out again as it grows (at
      most every half second) *)
   let t_parsed = ref 0. in
@@ -1033,7 +1040,23 @@ let route_messages ~top l (node : Dom.node) c =
    into it (contentWindow), its realm in the parent's runtime, so the two
    share their objects as same-origin frames do. The realm's session, URL
    and size for the script; nothing for another frame *)
+(* the page whose document holds a node: [l]'s, or a frame's of it, at any
+   depth (an iframe a page's script put in its same-origin frame's
+   document: CKEditor's editing frame in CryptPad's sandbox) *)
+let rec owner_page l (d : Dom.node) =
+  if l.doc == d then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> owner_page c d)) l.frames None
+let page_of_node l (n : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  Option.value (owner_page l (root n)) ~default:l
+
 let realm_frame l (ps : Scripts.session) (node : Dom.node) =
+  let l0 = l in
+  let l = page_of_node l node in
+  if debug then trace "frameRealm: iframe %d, in %s (asked by %s), source %s" node.Dom.id l.response.url l0.response.url
+      (match frame_source l node with Blank -> "blank" | Srcdoc _ -> "srcdoc" | Src u -> u | _ -> "other");
   match frame_source l node with
   | Blank ->
     let f = match Hashtbl.find_opt l.frames node.Dom.id with
@@ -1047,6 +1070,7 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
     let c = load ~framed:true ~html:"" ~base_url:l.base "about:blank" in
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
     c.session <- Some s; c.js <- Some s;
+    hook_session c s;
     Mutex.protect frames_lock (fun () -> f.child <- Some c);
     f.started <- false;
     [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
@@ -1058,6 +1082,8 @@ let () = realm_frame_ref := realm_frame
    if a realm of the parent's runtime (a same-origin page's); else nothing
    (the script then has a proxy, which carries postMessage) *)
 let frame_window l (ps : Scripts.session) (node : Dom.node) =
+  let l = page_of_node l node in
+  if debug then trace "frameWindow: iframe %d, in %s, known %b" node.Dom.id l.response.url (Hashtbl.mem l.frames node.Dom.id);
   match Hashtbl.find_opt l.frames node.Dom.id with
   | None -> []
   | Some f ->
@@ -1069,6 +1095,7 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
          parent's runtime (the parent's script runs the prelude in it) *)
       let s = Scripts.realm_session ~parent:ps ~url:c.response.url ~width:f.fw ~height:f.fh c.doc in
       c.session <- Some s; c.js <- Some s;
+      hook_session c s;
       [ "new"; string_of_int s.Scripts.sid; c.response.url; string_of_int f.fw; string_of_int f.fh ]
     | _ -> []
 
