@@ -3118,3 +3118,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   PNG. tests/viewer in lane c, passed on i386, x86-64 and AArch64
   (lane d's timed clicks failed with three suites at once, passed alone).
   Next: vncd (mynos-c9g3.3).
+- **2026-12-01** — vncd (mynos-c9g3.3): the graphical session's screen
+  over VNC (RFB 3.8) for this machine's clients, so from elsewhere
+  through `ssh -L` (nettools 1.1's sshd); raw pixels in the client's
+  format, keys as the keyboard types them (scan codes included), the
+  pointer and the wheel; one client at a time, REMOTE in the top bar.
+  tests/vnc/rfbtest.py in lane c, passed on i386, x86-64, AArch64
+  (doc/decisions/remote-display.md, manual 10.16). Not yet: compression,
+  VNC's password, the browser (mynos-c9g3.4).

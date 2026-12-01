@@ -51,8 +51,10 @@ let () =
   check "changes: the damage comes back"
     (List.exists (fun (x, y, rw, rh) -> rw >= 20 && rh >= 20 && rw * rh < w * h / 4
                                         && x >= 0 && y >= 0) c2.rects);
+  (* (the clock in the top bar is drawn again every second: that may come) *)
   let c3 = Display.changes ~timeout:0.3 v in
-  check "changes: nothing more, in time" (c3.rects = []);
+  check "changes: nothing more, in time (but the top bar's clock)"
+    (List.for_all (fun (_, y, _, rh) -> y + rh <= 24) c3.rects);
   Display.inject_keys v "a";
   check "inject_keys: a key"
     (event_until win (function Display.Key "a" -> true | _ -> false) <> None);

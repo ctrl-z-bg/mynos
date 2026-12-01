@@ -1272,6 +1272,28 @@ MyNOS 2026.11-71dc1d2
 
 ---
 
+### VNCD
+
+**Purpose** The graphical session's screen over VNC, for a client on
+another computer.
+
+**Syntax** `vncd [-p PORT] [-a ADDRESS] [-v]`
+
+**Type** Program (`/vncd.byte`).
+
+**Description** Serves RFB 3.8 on `PORT` (5900) to connections from
+MyNOS itself (`127.0.0.1`): from another computer, through `ssh -L
+5900:127.0.0.1:5900` (chapter 10.16). The client sees the screen as
+composed (it waits for the session if none runs) and types and points as
+MyNOS's keyboard and mouse do; the top bar says REMOTE meanwhile. `-a`
+admits `ADDRESS` too, with no password: QEMU's host, `10.0.2.2`, through
+a forwarding of QEMU's. `-v` prints more. One client at a time; pixels
+raw, in the client's format (true colour).
+
+**See also** SCREENSHOT, GUI; chapter 10.16; appendix E.14.
+
+---
+
 ### WELCOME
 
 **Purpose** The welcome window.

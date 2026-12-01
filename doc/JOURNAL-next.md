@@ -1959,3 +1959,29 @@ function as the keyboard's (the keys thread's handling of one key, now
 
 **Lesson.** A protocol described in two languages is checked by
 comparing the descriptions; it caught the nesting at once.
+
+## 2026-12-01 — vncd: the screen over VNC, through SSH (mynos-c9g3.3)
+
+**What.** `vncd` (on the RAM disk) serves RFB 3.8 to connections from
+127.0.0.1: another machine comes through `ssh -L 5900:127.0.0.1:5900`
+and nettools 1.1's sshd (doc/decisions/remote-display.md). The screen
+from display/1's viewers, raw pixels in the client's format, updates of
+what changed; the client's keysyms typed as consoled's raw mode types a
+key (scan code, text, release), its pointer and wheel as the mouse's.
+`-a 10.0.2.2` admits QEMU's host, for tests/vnc/rfbtest.py (an RFB client
+of Python's standard library, lane c): passed on the three processors;
+through `ssh -L`, by hand, the same, a direct connection refused.
+
+**Found.**
+- An int is 31 bits on the i386: a keysym's test `k land 0xFF000000`
+  did not compile (`k lsr 24 = 1` does), and a 32-bit pixel of a shifted
+  format is computed in Int32.
+- tests/viewer's "nothing changed within 0.3 s" failed once on x86-64:
+  the top bar's clock is composed again every second. The check now
+  allows the top bar.
+- The graphical session's timed check "another boot's service, a ghost"
+  (the System window) failed again on i386 with three suites at once,
+  and passed again alone.
+
+**Lesson.** A test that says "nothing happens" must know what in the
+system happens by itself: a clock ticks.

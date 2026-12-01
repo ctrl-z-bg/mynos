@@ -421,7 +421,40 @@ with `&` from `sh`.
 > drawing itself is visible: the Recordings window, with "GUI: shown",
 > lists every frame a window sends.
 
-## 10.16 Step 5: leaving the session
+## 10.16 The screen from another computer — `vncd`
+
+`vncd` shows the session's screen to a VNC client on another computer
+(TigerVNC's `vncviewer`, Remmina, noVNC, a phone's VNC app), and takes
+its keyboard and mouse. It accepts connections from MyNOS itself only:
+from elsewhere you reach it through SSH (chapter 9.9), which gives the
+login and the encryption.
+
+**Step 1.** In MyNOS, start `sshd` (package nettools) and `vncd`, then
+the session:
+
+```
+mynos:/$ sshd &
+mynos:/$ vncd &
+vncd: listening on port 5900, for this machine only (ssh -L 5900:127.0.0.1:5900)
+mynos:/$ gui
+```
+
+**Step 2.** On the other computer, forward a port to it through SSH, and
+point the VNC client there:
+
+```
+$ ssh -L 5900:127.0.0.1:5900 alice@MYNOS
+$ vncviewer 127.0.0.1
+```
+
+(In QEMU, MYNOS is `-p 2222 127.0.0.1` after the forwarding of 9.9.)
+While a client is connected, the top bar says REMOTE. One client at a
+time; the pixels go uncompressed, which a local network carries well.
+VNC's own password is not used (SSH's login stands for it), so a client
+that insists on one (macOS's Screen Sharing) does not connect yet.
+`screenshot` (chapter 13) saves the screen as a picture instead.
+
+## 10.17 Step 5: leaving the session
 
 - **Exit**, in the MyNOS menu, closes every window and returns to the
   text console, as it was when you typed `gui`. `gui` then prints `gui:

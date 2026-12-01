@@ -47,6 +47,7 @@
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: WAV files, tones (soundd)
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
+#   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -115,6 +116,7 @@ make -C fetch
 make -C log
 make -C play
 make -C screenshot
+make -C vncd
 make -C services/llm
 make -C llm
 make -C agent
