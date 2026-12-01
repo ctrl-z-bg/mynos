@@ -2060,6 +2060,7 @@ input, button, select, textarea { font: 13.3333px sans-serif; color: fieldtext; 
 input, select, textarea { background-color: field }
 textarea { font-family: monospace }
 button, input[type=submit i], input[type=reset i], input[type=button i], select { background-color: buttonface }
+button { border: 2px outset buttonborder; padding: 1px 6px; text-align: center; color: buttontext }
 input[disabled], button[disabled], select[disabled], textarea[disabled] { color: graytext }
 caption { text-align: center }
 a:link, a:visited { color: linktext; text-decoration: underline }

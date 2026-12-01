@@ -9718,6 +9718,7 @@ let source = {js|
   // [CEReactions] operation running (ceScope), its elements' reactions
   // invoked as it ends; else the backup element queue, in a microtask)
   const ceQueues = [], ceBackup = [];
+  const ceIn = new WeakSet();      // custom elements last told they are connected
   let ceBackupQueued = false;
   const ceQueueOf = el => {
     if (!Object.prototype.hasOwnProperty.call(el, "__ceRQ")) Object.defineProperty(el, "__ceRQ", { value: [], writable: true, configurable: true });
@@ -9761,7 +9762,7 @@ let source = {js|
     if (el.__ceState === "custom" || el.__ceState === "failed" || el.__ceState === "precustomized") return;
     el.__ceDef = def; el.__ceState = "failed";
     for (const a of el.__attrs()) enqueueReaction(el, "attributeChangedCallback", [a.localName, null, a.value, a.namespaceURI]);
-    if (el.isConnected) enqueueReaction(el, "connectedCallback", []);
+    if (el.isConnected) { ceIn.add(el); enqueueReaction(el, "connectedCallback", []); }
     def.stack.push(el);
     let ok = true;
     try {
@@ -9800,10 +9801,16 @@ let source = {js|
         if (n.nodeType === 1 && (n.__ceState !== undefined || definitions.has(n.localName) || n.__is)) f(n);
         if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAll", n.__h, sel))) f(e);
       };
+      // (the records in order, each element told of each change of its
+      // connectedness once: a node put in a subtree that is put in the
+      // document after is in both records; a node moved, removed then
+      // inserted)
       ceScope(() => { for (const rec of recs) {
-        for (const n of rec.removedNodes) if (!n.isConnected) each(n, e => { if (e.__ceState === "custom") enqueueReaction(e, "disconnectedCallback", []); });
+        for (const n of rec.removedNodes) each(n, e => {
+          if (e.__ceState === "custom" && ceIn.has(e)) { ceIn.delete(e); enqueueReaction(e, "disconnectedCallback", []); }
+        });
         for (const n of rec.addedNodes) if (n.isConnected) each(n, e => {
-          if (e.__ceState === "custom") enqueueReaction(e, "connectedCallback", []);
+          if (e.__ceState === "custom") { if (!ceIn.has(e)) { ceIn.add(e); enqueueReaction(e, "connectedCallback", []); } }
           else tryUpgrade(e);
         });
       } });

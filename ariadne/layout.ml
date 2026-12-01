@@ -1002,6 +1002,13 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            else if st.float_ <> "none" then (add (P_float (n, st)); false)
            else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None }); false)
            else if block_level st.display && depth < max_depth then (add (P_block (n, st)); false)
+           (* a button: its content laid out as any (an inline-block's;
+              HTML's rendering), not a control's label *)
+           else if Dom.is_html n "button" && inline_box st.display && depth < max_depth then begin
+             add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n });
+             false
+           end
            else if is_atomic n then begin
              (match atomic o n st ~cw with
               | Some kind -> add (P_atom { kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
@@ -1363,9 +1370,11 @@ let grid_line (v : Css.cv list) =
 
 (* ---- the layout itself ---- *)
 
-(* a box's border-box size, laid out dry [bw] wide (forced) *)
-let rec measure_forced o (node : Dom.node) st ~bw =
-  let mkey = (node.id, bw, Option.value o.cbh ~default:(-1)) in
+(* a box's border-box size, laid out dry [bw] wide (forced); [natural]:
+   its content's, its own heights not applied (kept apart) *)
+let rec measure_forced ?(natural = false) o (node : Dom.node) (st : Style.t) ~bw =
+  let st = if natural then { st with height = Auto; min_height = Auto; max_height = Auto } else st in
+  let mkey = (node.id, (if natural then - bw - 1 else bw), Option.value o.cbh ~default:(-1)) in
   match Hashtbl.find_opt o.measures mkey with
   | Some r -> r
   | None ->
@@ -2081,11 +2090,23 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
        container's own *)
     let parts (f : Fonts.font) lh = let half = (lh - f.ascent - f.descent) / 2 in (f.ascent + half, lh - f.ascent - half) in
     let sa, sb = parts (Metrics.font container) strut in
+    (* a button with text: its content centred in it, its baseline its
+       first line's (HTML's rendering: the anonymous button content box);
+       another inline-block: its bottom on the baseline *)
+    let button_valign at = match at.kind with
+      | Ibox { node; bw; bh; _ } when Dom.is_html node "button" && Dom.text_content node |> String.exists (fun c -> not (is_ws c)) ->
+        let _, hn = measure_forced ~natural:true o node at.st ~bw in
+        let v = max 0 ((bh - hn) / 2) in
+        Some (v, int_of_float (border at.st 0) + px at.st.padding.(0) ~of_:w + v + fst (parts at.font (Metrics.line_height at.st)))
+      | _ -> None in
     let above, below = List.fold_left (fun (a, b) at ->
         match at.kind with
         | Word _ | Space -> let x, y = parts at.font (Metrics.line_height at.st) in (max a x, max b y)
         | Box { h; _ } -> let up = box_above at in (max a up, max b (h - up))
-        | Ibox { bh; _ } -> (max a bh, b)
+        | Ibox { bh; _ } ->
+          (match button_valign at with
+           | Some (_, up) when at.st.vertical_align = "baseline" -> (max a up, max b (bh - up))
+           | _ -> (max a bh, b))
         | _ -> (a, b)) (sa, sb) line in
     let lh = above + below in
     let shift = match container.text_align with
@@ -2154,13 +2175,20 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                               color = 0x50585F; font = f })
              end
            | Ibox { node; bw; bh; ml; _ } ->
-             let by = match st.vertical_align with
-               | "middle" -> baseline - f.ascent / 3 - bh / 2
-               | "top" | "text-top" -> line_y
+             let bv = button_valign a in
+             let by = match st.vertical_align, bv with
+               | "middle", _ -> baseline - f.ascent / 3 - bh / 2
+               | ("top" | "text-top"), _ -> line_y
+               | "baseline", Some (_, up) -> baseline - up
                | _ -> baseline - bh in
              let by = max line_y (min by (line_y + lh - bh)) in
-             ignore (block o ~force_w:bw ~bfc:{ floats = [] } node { st with margin = zero_margins }
-                       ~x:(!cx + ml) ~y:by ~cw:bw ~depth:(depth + 1))
+             (match bv with
+              | Some (v, _) when v > 0 ->
+                ignore (block o ~force_w:bw ~force_h:bh ~valign:v ~bfc:{ floats = [] } node { st with margin = zero_margins }
+                          ~x:(!cx + ml) ~y:by ~cw:bw ~depth:(depth + 1))
+              | _ ->
+                ignore (block o ~force_w:bw ~bfc:{ floats = [] } node { st with margin = zero_margins }
+                          ~x:(!cx + ml) ~y:by ~cw:bw ~depth:(depth + 1)))
            | Abs node -> register_abs o node st ~x:!cx ~y:line_y
            | Float _ | Space | Break -> ());
           (match a.kind with
@@ -2273,9 +2301,9 @@ and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
   | Txt (data, tst) ->
     ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
 
-and item_height o it ~bw ~depth =
+and item_height ?natural o it ~bw ~depth =
   match it with
-  | Item (c, cst) -> snd (measure_forced o c { cst with margin = zero_margins } ~bw)
+  | Item (c, cst) -> snd (measure_forced ?natural o c { cst with margin = zero_margins } ~bw)
   | Txt (data, tst) ->
     o.dry <- o.dry + 1;
     let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
@@ -2342,11 +2370,8 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
        width (a column); and its min-content *)
     (* (a column's: its content's height, not its own height's: CSS
        Flexbox 4.5's content size suggestion, the content-based base) *)
-    let content_only = match it with
-      | Item (c, s) -> Item (c, { s with height = Auto; min_height = Auto; max_height = Auto })
-      | t -> t in
     let content = lazy (
-      if column then fl (item_height o content_only ~bw:(int_of_float (Float.round cross_w)) ~depth)
+      if column then fl (item_height ~natural:true o it ~bw:(int_of_float (Float.round cross_w)) ~depth)
       else let _, mx = item_intrinsic o it in fl (mx - (if is_item then margins_w s else 0))) in
     let content_min = lazy (
       if column then Lazy.force content
