@@ -3263,3 +3263,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   trampolines, 79 by hand). The hud library (mynos-3rsx.23): `BitmapHud`
   and `HudLayer` objects, msxdsl's classes, used by Descent and Run in
   place of their hand-written HUDs. Zeta suite: 139 ok.
+- **2026-12-01** — Boot to Shell (tests/zeta/games/mynos, mynos-3rsx.28):
+  a platform game about MyNOS in Zeta, one source for MSX1, MSX2, ZX 48K
+  and 128K, written to learn Zeta from (a file a topic, every construct
+  commented, a README). Fixed on the way: a screen's `enter:` was
+  ignored. Five forms LIBRARY documents and zt refuses: mynos-3rsx.29.

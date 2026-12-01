@@ -4624,7 +4624,9 @@ let check (decls : Syntax.decl list) : game =
                                      [ SIf (mk (Cmp ("==", phase, mk (K n) U16)) Bool, hide, []) ]) ];
                 show
               | _ -> stmt se st) sd.shows in
-          pe.body <- set_vars pe @ scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows;
+          (* enter: after the lines drawn (LIBRARY L19) *)
+          let enter = List.concat_map (fun (m : Syntax.proc) -> if m.name = "enter" then stmts se m.body else []) sd.smethods in
+          pe.body <- set_vars pe @ scene_music sd @ (if sd.keep then [] else [ SCmd Cls ]) @ shows @ enter;
           let handlers = List.concat_map (fun (kind, arg, body) ->
               let b = stmts su body in
               match kind, arg with
