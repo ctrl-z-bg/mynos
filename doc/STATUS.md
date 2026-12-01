@@ -3139,3 +3139,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the pointer (RFB's Cursor; display/1's `own_pointer`). Measured: QEMU's
   NE2000 about 0.75 MB/s, virtio 40 times that; sshd's cipher in
   bytecode about 1 MB/s.
+- **2026-12-01** — The screen in a browser (mynos-c9g3.4): httpd's
+  `/screen`, a page with an RFB client of its own over a WebSocket
+  (`/screen/ws`) that httpd joins to vncd; for QEMU's host, `httpd -w`,
+  and 127.0.0.1 (ssh -L). Checked by rfbtest's ws mode (lane c) and in
+  headless Chrome. vncd: a new client takes the place of the one before.

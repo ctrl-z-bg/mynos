@@ -1338,6 +1338,6 @@ hand:
 | `ata`, `consoled`, `displayd`, `netd`, `soundd` | drivers, started by `init` with the `io` privilege; started from `sh` they have none: `ata` says so and stops, the others are ended at their first access to the hardware (status 139) |
 | `pagerd` | the external pager, a driver too (B.14) |
 | `fatfs`, `tmpfs`, `clipboard`, `llmd` | services, started by `init` and restarted by it (chapter 11, 11.7) |
-| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7) |
+| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7); `/screen` shows the graphical session's screen in a browser, through `vncd` (chapter 10.16) |
 | `ocamlrun` | the OCaml runtime, which `sh` uses to run every `.byte` program |
 | `primitives`, `runtime-launch-info` | data files for `ocamlc`, not programs: `sh` does not offer them as commands |

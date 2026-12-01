@@ -2035,3 +2035,26 @@ against 0.4. Its cipher was the cost; a Pi runs the native package.
 
 **Lesson.** A protocol's end is part of the protocol: without half close
 a relay must decide what an EOF means.
+
+## 2026-12-01 — The screen in a browser: httpd's /screen (mynos-c9g3.4)
+
+**What.** `http://MYNOS/screen` is a page whose RFB client (JavaScript,
+about 250 lines, httpd/screen.html on the RAM disk) talks over a
+WebSocket, `/screen/ws`, which httpd joins to vncd: the handshake (SHA-1
+and base64 in OCaml, Int32 for the i386), the browser's frames unmasked
+to vncd, vncd's bytes framed back, on a domain each way. Raw pixels,
+the cursor drawn by the browser, a new size; keys as keysyms (a release
+sends what its press sent, by the key's code), the pointer scaled to the
+canvas, the wheel. Allowed as httpd's writes (QEMU's host, `httpd -w`)
+and to 127.0.0.1 (`ssh -L` to httpd); Host and Origin must name the
+server.
+
+**Choices.** Our own client, not noVNC: memrofs, the RAM disk, is one
+flat folder, and noVNC is modules in folders; raw, Cursor and
+DesktopSize are all vncd sends.
+
+**Checked.** tests/vnc/rfbtest.py's `ws` mode (the handshake's accept
+compared with Python's SHA-1, then the screen, the cursor, REMOTE) in
+lane c before the direct run; by hand, the page in headless Chrome
+(driven by its DevTools protocol: a screenshot after a real wait, as its
+virtual time does not wait for a WebSocket) showed the session.
