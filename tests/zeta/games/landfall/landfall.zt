@@ -1,15 +1,76 @@
 # landfall.zt: LANDFALL (msxdsl's four-genre MSX2 MegaROM game, the
-# owner's ~/projects/vibe/msx/landfall) in Zeta. Phase 1: the title and the
-# ending (title.py, ending.py, common.py), phase 2, Caves (caves.zt;
-# the caves scenario replays LANDFALL's recorded run), phase 3, Base
-# (base.zt) and phase 4, Run (run.zt, run_tables.zt):
-# screen 8 pictures in RLE in the
-# MegaROM's banks, the scores on Descent's HUD strip in its digit cells
-# (BitmapHud, written here as procs), PUSH SPACE blinking from two copies
-# kept in page 1, the BIOS font's glyphs drawn over the pictures. Until
-# Descent is ported SPACE on the title starts Caves.
+# owner's ~/projects/vibe/msx/landfall) in Zeta, the whole game: the title
+# and the ending here (title.py, ending.py, common.py: screen 8 pictures in
+# RLE in the MegaROM's banks, the scores on Descent's HUD strip in its
+# digit cells, PUSH SPACE blinking from two copies kept in page 1, the
+# BIOS font's glyphs drawn over the pictures); Descent, the vertical
+# shooter in screen 8 (descent.zt); Caves, the platformer on a hardware
+# scroller (caves.zt); Base, the top-down adventure in screen 5 (base.zt);
+# Run, the road race on a second hardware scroller (run.zt). The derived
+# tables are descent_tables.zt and run_tables.zt (their generators in
+# descent/ and run/). The scenarios replay LANDFALL's recorded runs; the
+# debug phase select (start_phase) starts a phase from the title.
 # frames: 400
 # expect log: title 1000
+# scenario: descent
+# Descent from the title, driven by LANDFALL's whole-game run's Descent
+# keys (tests/runs/game_full.txt, from Descent's first update), the frame
+# counter set as msxdsl's: msxdsl's screens, frame for frame, to GAME OVER
+# with the same 490 (the run held the lives at 3 with pokes; without them
+# both ROMs lose the game on the way)
+# frames: 9300
+# poke: 360:sys_frame:201
+# input: 300:SPACE 302: 434:SPACE 522:LEFT+SPACE 720:RIGHT+SPACE
+# input: 944:LEFT+SPACE 1084:RIGHT+SPACE 1336:LEFT+SPACE 1532:RIGHT+SPACE
+# input: 1678:LEFT+SPACE 1851:RIGHT+SPACE 2012:LEFT+SPACE 2240:RIGHT+SPACE
+# input: 2493:LEFT+SPACE 2689:RIGHT+SPACE 2919:LEFT+SPACE 3078:RIGHT+SPACE
+# input: 3274:LEFT+SPACE 3410:RIGHT+SPACE 3598:LEFT+SPACE 3835:RIGHT+SPACE
+# input: 4039:LEFT+SPACE 4218:RIGHT+SPACE 4450:LEFT+SPACE 4623:RIGHT+SPACE
+# input: 4774:LEFT+SPACE 4942:RIGHT+SPACE 5188:LEFT+SPACE 5353:RIGHT+SPACE
+# input: 5519:LEFT+SPACE 5652:RIGHT+SPACE 5786:LEFT+SPACE 5972:RIGHT+SPACE
+# input: 6160:LEFT+SPACE 6335:RIGHT+SPACE 6510:LEFT+SPACE 6717:RIGHT+SPACE
+# input: 6930:LEFT+SPACE 7113:RIGHT+SPACE 7298:LEFT+SPACE 7477:RIGHT+SPACE
+# input: 7660:LEFT+SPACE 7891:RIGHT+SPACE 8100:LEFT+SPACE 8238:RIGHT+SPACE
+# input: 8270:LEFT+SPACE 8440:RIGHT+SPACE 8512:LEFT+SPACE 8528:RIGHT+SPACE
+# input: 8560:LEFT+SPACE 8592:RIGHT+SPACE 8624:LEFT+SPACE 8656:RIGHT+SPACE
+# input: 8688:LEFT+SPACE 8720:RIGHT+SPACE 8752:LEFT+SPACE 8784:RIGHT+SPACE
+# input: 8816:LEFT+SPACE 8848:RIGHT+SPACE 8880:LEFT+SPACE 8912:RIGHT+SPACE
+# input: 8944:LEFT+SPACE 8976:RIGHT+SPACE 9008:LEFT+SPACE 9040:RIGHT+SPACE
+# input: 9072:LEFT+SPACE 9104:RIGHT+SPACE 9136:LEFT+SPACE 9168:RIGHT+SPACE
+# input: 9200:LEFT+SPACE 9232:RIGHT+SPACE 9264:LEFT+SPACE 9296:RIGHT+SPACE
+# input: 9328:LEFT+SPACE 9360:RIGHT+SPACE 9392:LEFT+SPACE 9424:RIGHT+SPACE
+# input: 9456:LEFT+SPACE 9488:RIGHT+SPACE 9520:LEFT+SPACE 9552:RIGHT+SPACE
+# input: 9584:LEFT+SPACE 9616:RIGHT+SPACE 9648:LEFT+SPACE 9680:RIGHT+SPACE
+# input: 9712:LEFT+SPACE 9744:RIGHT+SPACE 9776:LEFT+SPACE 9808:RIGHT+SPACE
+# input: 9840:LEFT+SPACE 9872:RIGHT+SPACE 9904:LEFT+SPACE 9936:RIGHT+SPACE
+# input: 9968:LEFT+SPACE 10000:RIGHT+SPACE 10032:LEFT+SPACE
+# input: 10064:RIGHT+SPACE 10096:LEFT+SPACE 10128:RIGHT+SPACE
+# input: 10160:LEFT+SPACE 10192:RIGHT+SPACE 10224:LEFT+SPACE
+# input: 10256:RIGHT+SPACE 10288:LEFT+SPACE 10320:RIGHT+SPACE
+# input: 10352:LEFT+SPACE 10384:RIGHT+SPACE 10416:LEFT+SPACE
+# input: 10448:RIGHT+SPACE 10480:LEFT+SPACE 10512:RIGHT+SPACE
+# input: 10544:LEFT+SPACE 10576:RIGHT+SPACE 10608:LEFT+SPACE
+# input: 10640:RIGHT+SPACE 10672:LEFT+SPACE 10704:RIGHT+SPACE
+# input: 10736:LEFT+SPACE 10768:RIGHT+SPACE 10800:LEFT+SPACE
+# input: 10832:RIGHT+SPACE 10864:LEFT+SPACE 10896:RIGHT+SPACE
+# input: 10928:LEFT+SPACE 10960:RIGHT+SPACE 10992:LEFT+SPACE
+# input: 11024:RIGHT+SPACE 11056:LEFT+SPACE 11088:RIGHT+SPACE
+# input: 11120:LEFT+SPACE 11152:RIGHT+SPACE 11184:LEFT+SPACE
+# input: 11216:RIGHT+SPACE 11248:LEFT+SPACE 11280:RIGHT+SPACE
+# input: 11312:LEFT+SPACE 11344:RIGHT+SPACE 11376:LEFT+SPACE
+# input: 11408:RIGHT+SPACE 11440:LEFT+SPACE 11472:RIGHT+SPACE
+# input: 11504:LEFT+SPACE 11536:RIGHT+SPACE 11568:LEFT+SPACE
+# input: 11600:RIGHT+SPACE 11632:LEFT+SPACE 11664:RIGHT+SPACE
+# input: 11696:LEFT+SPACE 11728:RIGHT+SPACE 11760:LEFT+SPACE
+# input: 11792:RIGHT+SPACE 11824:LEFT+SPACE 11856:RIGHT+SPACE
+# input: 11888:LEFT+SPACE 11920:RIGHT+SPACE 11952:LEFT+SPACE
+# input: 11984:RIGHT+SPACE 12016:LEFT+SPACE 12048:RIGHT+SPACE
+# input: 12080:LEFT+SPACE 12112:RIGHT+SPACE 12144:LEFT+SPACE
+# input: 12176:RIGHT+SPACE 12208:LEFT+SPACE 12240:RIGHT+SPACE
+# input: 12272:LEFT+SPACE 12304:RIGHT+SPACE 12336:LEFT+SPACE
+# input: 12368:RIGHT+SPACE 12400:LEFT+SPACE 12432:
+# expect log: descent 1000
+# expect log: over 490
 # scenario: caves
 # LANDFALL's recorded run down the shaft (tests/runs/caves_full.txt, 12
 # frames a line, from Caves' first update), to the airlock and the ending
@@ -27,6 +88,7 @@
 # input: 2309:RIGHT+SPACE 2345:RIGHT 2357:RIGHT+SPACE 2393:RIGHT 2441:LEFT
 # input: 2537:LEFT+DOWN 2549:DOWN 2573:RIGHT 2609:RIGHT+M 2621:RIGHT
 # input: 2669:LEFT 2729:RIGHT 2741:LEFT 2753: 2825:LEFT 2837:RIGHT 2957:
+# poke: 290:g_start_phase:2
 # expect log: caves 3
 # expect log: base 530 4
 # scenario: base
@@ -54,25 +116,25 @@
 # to GAME OVER with the same 110 (in packages/msx's emulator neither ROM
 # reaches the beacon with it)
 # frames: 3500
-# poke: 290:g_start_phase:4 330:sys_frame:175
-# input: 300:SPACE 302: 407:UP 695:UP+LEFT 707:UP 1187:UP+RIGHT 1199:UP
-# input: 1463:UP+LEFT 1475:UP 1511:UP+RIGHT 1523:UP 1607:UP+RIGHT 1619:UP
-# input: 1775:UP+RIGHT 1787:UP 1943:UP+LEFT 1967:UP 2087:UP+LEFT 2099:UP
-# input: 2147:UP+RIGHT 2159:UP 2183:UP+LEFT 2195:UP 2243:UP+LEFT 2255:UP
-# input: 2291:UP+LEFT 2315:UP 2327:UP+RIGHT 2351:UP 2387:UP+RIGHT 2411:UP
-# input: 2423:UP+LEFT 2435:UP 2615:UP+LEFT 2627:UP 2651:UP+RIGHT 2675:UP
-# input: 2747:UP+LEFT 2759:UP 2855:UP+RIGHT 2867:UP 2903:UP+LEFT 2915:UP
-# input: 3167:UP+RIGHT 3191:UP 3263:UP+LEFT 3275:UP 3599:UP+LEFT 3611:UP
-# input: 3695:UP+RIGHT 3707:UP 3731:UP+RIGHT 3743:UP 3935:UP+LEFT 3947:UP
-# input: 4031:UP+LEFT 4055:UP+RIGHT 4067:UP 4115:UP+RIGHT 4127:UP
-# input: 4259:UP+LEFT 4271:UP 4295:UP+LEFT 4307:UP 4559:UP+RIGHT 4571:UP
-# input: 4595:UP+LEFT 4607:UP 4619:UP+RIGHT 4631:UP 4679:UP+RIGHT 4703:UP
-# input: 4715:UP+RIGHT 4727:UP 4847:UP+LEFT 4883:UP 5063:UP+RIGHT 5087:UP
-# input: 5339:UP+LEFT 5351:UP 5531:UP+RIGHT 5543:UP 5699:UP+LEFT 5711:UP
-# input: 5771:UP+LEFT 5783:UP 5807:UP+LEFT 5819:UP 5831:UP+LEFT 5843:UP
-# input: 5855:UP+RIGHT 5867:UP 5915:UP+RIGHT 5927:UP 5987:UP+LEFT 5999:UP
-# input: 6035:UP+RIGHT 6059:UP 6095:UP+RIGHT 6107:UP 6167:UP+LEFT 6191:UP
-# input: 6335:
+# poke: 290:g_start_phase:4 330:sys_frame:174
+# input: 300:SPACE 302: 408:UP 696:UP+LEFT 708:UP 1188:UP+RIGHT 1200:UP
+# input: 1464:UP+LEFT 1476:UP 1512:UP+RIGHT 1524:UP 1608:UP+RIGHT 1620:UP
+# input: 1776:UP+RIGHT 1788:UP 1944:UP+LEFT 1968:UP 2088:UP+LEFT 2100:UP
+# input: 2148:UP+RIGHT 2160:UP 2184:UP+LEFT 2196:UP 2244:UP+LEFT 2256:UP
+# input: 2292:UP+LEFT 2316:UP 2328:UP+RIGHT 2352:UP 2388:UP+RIGHT 2412:UP
+# input: 2424:UP+LEFT 2436:UP 2616:UP+LEFT 2628:UP 2652:UP+RIGHT 2676:UP
+# input: 2748:UP+LEFT 2760:UP 2856:UP+RIGHT 2868:UP 2904:UP+LEFT 2916:UP
+# input: 3168:UP+RIGHT 3192:UP 3264:UP+LEFT 3276:UP 3600:UP+LEFT 3612:UP
+# input: 3696:UP+RIGHT 3708:UP 3732:UP+RIGHT 3744:UP 3936:UP+LEFT 3948:UP
+# input: 4032:UP+LEFT 4056:UP+RIGHT 4068:UP 4116:UP+RIGHT 4128:UP
+# input: 4260:UP+LEFT 4272:UP 4296:UP+LEFT 4308:UP 4560:UP+RIGHT 4572:UP
+# input: 4596:UP+LEFT 4608:UP 4620:UP+RIGHT 4632:UP 4680:UP+RIGHT 4704:UP
+# input: 4716:UP+RIGHT 4728:UP 4848:UP+LEFT 4884:UP 5064:UP+RIGHT 5088:UP
+# input: 5340:UP+LEFT 5352:UP 5532:UP+RIGHT 5544:UP 5700:UP+LEFT 5712:UP
+# input: 5772:UP+LEFT 5784:UP 5808:UP+LEFT 5820:UP 5832:UP+LEFT 5844:UP
+# input: 5856:UP+RIGHT 5868:UP 5916:UP+RIGHT 5928:UP 5988:UP+LEFT 6000:UP
+# input: 6036:UP+RIGHT 6060:UP 6096:UP+RIGHT 6108:UP 6168:UP+LEFT 6192:UP
+# input: 6336:
 # expect log: run 0 3
 # expect log: over 110
 
@@ -159,9 +221,10 @@ proc new_game():
     lives = 3
     phase_done = 0
     next_extra = EXTRA
-    if start_phase == 3: go Base
+    if start_phase == 2: go Caves
+    elif start_phase == 3: go Base
     elif start_phase == 4: go Run
-    else: go Caves                  # Descent, when it is ported
+    else: go Descent
 
 # ---------------------------------------------------------------- the scenes
 scene Title music title_m:

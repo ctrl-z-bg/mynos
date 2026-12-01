@@ -1182,6 +1182,21 @@ zt_line_irq:
     jp rt_wrvdp
 ;@endif
 
+;@@ zt_spr_load_b
+;@deps zt_spr_load
+; sprites.load(G) from a MegaROM bank: A = the bank (page 2), HL, BC as
+; zt_spr_load; the caller's bank back (rv_bank). The compiler puts it, the
+; loader and rt_vcopy in page 1.
+zt_spr_load_b:
+    di
+    ld (0x77FF),a
+    call zt_spr_load
+    di
+    ld a,(rv_bank)
+    ld (0x77FF),a
+    ei
+    ret
+
 ;@@ zt_spr_load
 ;@deps rt_vcopy
 ;@if MSX2

@@ -290,6 +290,12 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   - `atomic:`, `bank t:`, `asm:`;
   - `wait frame`;
   - `if msx2:` and the other machine names are build constants (§A10).
+- **Figures (v0.5):** `sprite S = png "f.png" size 16 figure (32, 32) …`
+  (msxdsl's figure=): frames of 32 x 32, each cut into its 16 x 16
+  quarters (their shared colours a quarter's over the frames); a single
+  actor with `slot N` draws quarter q of layer k on sprite N + q + k · Q.
+  `palette sprite8`: screen 8's 16 fixed sprite colours (msxdsl's
+  SPRITE8).
 - **Fixed sprites (v0.5):** `actor A … slot N` (msxdsl's `sprite_base`):
   layer k of A's slot i is hardware sprite N + k · max + i; `draw` writes
   its shadow SAT entry (y − 1, 208 written 209), the frame interrupt
@@ -305,7 +311,8 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   `image I = png "f.png" mode 8 [opaque] [cells (w, h)]` (each pixel the
   nearest GRB332 byte as msxdsl's `grb332`, black 1 unless `opaque`; the
   lines in RLE, a line two runs of 128 bytes, loaded in chunks); the
-  `vdp.cmd` copies take pixels as in screen 5. `vdp.print(x, y, "TEXT",
+  `vdp.cmd` copies take pixels as in screen 5. `vdp.putc(x, y, c, ink, paper, page)` (one opaque glyph, the
+  character c a value), `vdp.print(x, y, "TEXT",
   ink [, page])`: the BIOS font's glyphs at a pixel of a bitmap page, their
   foreground only (msxdsl's text.color(ink, None) and text.at_px; TBX);
   `vdp.line_irq(on|off)`.
@@ -450,7 +457,9 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
 - **`fade N [every k]`:** N steps, one every k frames (1).
 - **The loop of `run Scene`**, at every frame (v0.4: as built; v0.3 had
   the scene's `update` last):
-  1. `wait frame`, which reads the input;
+  1. `wait frame`, which takes the input (on the MSX read first thing in
+     the frame interrupt, msxdsl's rt_input_latch: a key reaches the same
+     update however long the interrupt's work);
   2. the sprite list drawn (the one built in the frame before);
   3. a world's room change, if one is pending;
   4. the scene's `update` (at the first frame, its `enter`);
@@ -845,6 +854,11 @@ The full signatures are in the annex.
 - **`bank N` at the start of a file** puts in that bank everything the
   file contains: actors, scenes, procedures, tables. The interrupt parts
   (`vblank`, `line`, `on vblank`) stay out of it, and are in bank 0.
+- **An image over 16 KB** (its RLE lines) is split into parts of whole
+  lines, a bank each; `I.load` loads each part from its bank. The images
+  and the sprite groups go to banks the program does not name; a sprite
+  group's patterns are loaded from their bank by a loader in page 1.
+- **An actor's generated procedures** (spawn, hits) are in its bank.
 - **`bank N` at the end of a declaration** (`proc`, `actor`, `scene`,
   `const`, an asset) applies to that one only and wins over the file's.
   Built (v0.5): on a `proc`, an `actor`, a `scene` (its `vblank:` stays

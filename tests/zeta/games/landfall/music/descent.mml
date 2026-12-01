@@ -1,0 +1,27 @@
+; LANDFALL, phase 1 (Descent): the song. A minor, 150 a minute, 24 bars
+; (38 s), loops. Cold and driving: an eighth-note bass that jumps the
+; octave, a lead over it, a sixteenth-note arpeggio on channel C (the
+; least important part: the sound effects borrow channel C).
+;   bars  1-8   Am Am F  G  Am Am Dm E    the theme
+;   bars  9-16  F  G  Em Am F  G  E  E    the answer
+;   bars 17-24  Dm Am Dm Am F  C  E  E    the high part, back to the theme
+; Every part is 24 bars long (equal loop lengths), one bar a group below.
+loop: yes
+
+A: T150 V12 O4 L8
+A: A4.B >C4E4<   >D C< B4 A2       A4.G F4 A4       G2 B4 >D4<
+A: >E4.D C4 E4<  >A2 R4 G#4<       >F4 E4 D4 F4<    >E2< G#4 B4
+A: >C4.D C4< A4  B4 >D4< G4 B4     B4.>C< B4 G4     A2. R4
+A: >C4.D E4 F4<  >G4.F E4 D4<      >E1<             G#4 B4 >E4 G#4<
+A: >D2 F2<       >E2. C4<          >D4 F4 A4 F4<    >E2< A2
+A: >C2 F4 A4<    >G2 E4 C4<        B2 >E2<          >G#2< B2
+
+B: V12 O2 L8
+B: [AA>A<A]4 [FF>F<F]2 [GG>G<G]2 [AA>A<A]4 [DD>D<D]2 [EE>E<E]2
+B: [FF>F<F]2 [GG>G<G]2 [EE>E<E]2 [AA>A<A]2 [FF>F<F]2 [GG>G<G]2 [EE>E<E]4
+B: [DD>D<D]2 [AA>A<A]2 [DD>D<D]2 [AA>A<A]2 [FF>F<F]2 >[CC>C<C]2< [EE>E<E]4
+
+C: V7 O4 L16
+C: [A>CEA<]4 [A>CEA<]4 [FA>CF<]4 [GB>DG<]4 [A>CEA<]4 [A>CEA<]4 [DFA>D<]4 [EG#B>E<]4
+C: [FA>CF<]4 [GB>DG<]4 [EGB>E<]4 [A>CEA<]4 [FA>CF<]4 [GB>DG<]4 [EG#B>E<]4 [EG#B>E<]4
+C: [DFA>D<]4 [A>CEA<]4 [DFA>D<]4 [A>CEA<]4 [FA>CF<]4 [CEG>C<]4 [EG#B>E<]4 [EG#B>E<]4
