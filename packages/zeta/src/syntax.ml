@@ -9,6 +9,9 @@
 
 exception Error of string * int * string     (* file, line, message *)
 
+(* const … bank N: the tables in MegaROM banks (name -> bank, line) *)
+let const_banks : (string, int * int) Hashtbl.t = Hashtbl.create 8
+
 let file = ref ""
 
 (* A game of several files (SPEC A1): a line's number carries its file,
@@ -245,6 +248,8 @@ and ddesc =
   | Actor of actor
   | Scene of scene
   | Tiles of string * string * string * (string * expr option) list   (* name, kind (txt), file, options *)
+  | Asset of string * string * string * string * (string * expr option) list
+      (* image I = png "f" cells (w, h) palette P; palette P = pal "f.pal": keyword, name, kind, file, options *)
   | World of world
   | Block of string * tok list * (tok list * int) list   (* rules:, hud top: — the library reads them *)
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
@@ -271,6 +276,8 @@ and scene = {
   smethods : proc list;                 (* enter:, update: *)
   shows : stmt list;                    (* a screen's statements, at its start *)
   handlers : (string * expr option * stmt list) list;   (* on fire / after N *)
+  timers : (string * expr * expr option * stmt list * int) list;
+      (* a scene's every N [while C]: / after N:, their line *)
 }
 and sprite_src = Art of string list | File of string * string   (* the kind (txt), the path *)
 and actor = {
@@ -289,6 +296,7 @@ and proc = {
   ret : ty option;
   inline : bool;
   budget : int option;
+  bank : int option;                    (* proc … bank N: its code in MegaROM bank N *)
   body : stmt list;
 }
 
@@ -513,7 +521,7 @@ let split_colon toks =
 (* the commands, statements that start with a word and take
    comma-separated values and "word value" options *)
 let commands = [ "screen"; "text"; "number"; "border"; "color"; "cls"; "log"; "wait"; "tile"; "fill"; "draw"; "blink"; "sound"; "music"; "ink";
-                  "freeze"; "thaw" ]
+                  "freeze"; "thaw"; "palette"; "fade" ]
 (* options that take no value *)
 let flag_options = [ "zeros"; "center" ]
 
@@ -873,7 +881,7 @@ let actor_body src (l : line) aname amax aopts =
          let st = { toks; no = m.no } in
          let method_ name params ret rest =
            let body = stmt_block src m.indent rest m.no in
-           methods := { name; params; ret; inline = false; budget = None; body } :: !methods in
+           methods := { name; params; ret; inline = false; budget = None; bank = None; body } :: !methods in
          (match toks with
           | TName "const" :: _ ->
             advance st;
@@ -913,7 +921,7 @@ let actor_body src (l : line) aname amax aopts =
    on fire: / after N: *)
 let scene_body src (l : line) scname screen_ keep sopts =
   skip_blank src;
-  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] in
+  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] and timers = ref [] in
   (match cur src with
    | Some l2 when l2.indent > l.indent ->
      let bi = l2.indent in
@@ -933,7 +941,7 @@ let scene_body src (l : line) scname screen_ keep sopts =
           | TName (("enter" | "update" | "vblank") as n) :: TOp ":" :: rest when not screen_ || n = "enter" ->
             src.i <- src.i + 1;
             let body = stmt_block src m.indent rest m.no in
-            methods := { name = n; params = []; ret = None; inline = false; budget = None; body } :: !methods
+            methods := { name = n; params = []; ret = None; inline = false; budget = None; bank = None; body } :: !methods
           | TName "on" :: _ | TName "after" :: _ when screen_ ->
             src.i <- src.i + 1;
             let h, rest = header src m toks in
@@ -942,15 +950,23 @@ let scene_body src (l : line) scname screen_ keep sopts =
             let arg = if kind = "after" then Some (expr st) else (let k = name st in Some { e = Name k; at = m.no }) in
             finish st;
             handlers := (kind, arg, stmt_block src m.indent rest m.no) :: !handlers
+          | TName (("every" | "after") as kind) :: _ when not screen_ ->
+            src.i <- src.i + 1;
+            let h, rest = header src m toks in
+            let st = { toks = List.tl h; no = m.no } in
+            let n = expr st in
+            let c = if kind = "every" && is_name st "while" then (advance st; Some (expr st)) else None in
+            finish st;
+            timers := (kind, n, c, stmt_block src m.indent rest m.no, m.no) :: !timers
           | _ when screen_ -> shows := List.rev_append (stmt_line src) !shows
-          | _ -> err m.no "a scene holds var, enter: and update:");
+          | _ -> err m.no "a scene holds var, enter:, update:, every N: and after N:");
          go ()
        | Some m when m.indent > bi -> err m.no "this line is indented more than the scene's"
        | _ -> () in
      go ()
    | _ -> ());
   { scname; screen_; keep; sopts; svars = List.rev !vars; smethods = List.rev !methods;
-    shows = List.rev !shows; handlers = List.rev !handlers }
+    shows = List.rev !shows; handlers = List.rev !handlers; timers = List.rev !timers }
 
 let rec decl ?(at = 0) src =
   skip_blank src;
@@ -998,6 +1014,14 @@ let rec decl ?(at = 0) src =
         let e = expr st in
         if is_op st "," then (advance st; values (e :: acc)) else List.rev (e :: acc) in
       let vs = values [] in
+      (* const T: rom … = … bank N: the table in MegaROM bank N (read by
+         the procs of that bank) *)
+      if is_name st "bank" then begin
+        advance st;
+        match next st, ns with
+        | TInt v, [ n ] -> Hashtbl.replace const_banks n (v, no)
+        | t, _ -> err no "const NAME: rom … = … bank N, not %s" (show t)
+      end;
       finish st;
       if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
       mk (Const (ns, t, vs))
@@ -1028,8 +1052,9 @@ let rec decl ?(at = 0) src =
       let ps = params st in
       let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
       let budget = if is_name st "budget" then (advance st; match next st with TInt v -> Some v | t -> err no "budget N, not %s" (show t)) else None in
+      let bank = if is_name st "bank" then (advance st; match next st with TInt v -> Some v | t -> err no "bank N, not %s" (show t)) else None in
       finish st;
-      mk (Proc { name = n; params = ps; ret; inline; budget; body = b })
+      mk (Proc { name = n; params = ps; ret; inline; budget; bank; body = b })
     | TName "sprite" :: _ ->
       advance st;
       let n = name st in
@@ -1044,7 +1069,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let opts = options [] in
@@ -1067,6 +1092,11 @@ let rec decl ?(at = 0) src =
         | Some (TName w) when List.mem w actor_flags
                               && not (w = "body" && (match st.toks with _ :: TOp "(" :: _ -> true | _ -> false)) ->
           advance st; options amax ((w, None) :: acc)
+        | Some (TName "scrolls") ->
+          (* scrolls with VIEW: moved with the scenery when the view steps *)
+          advance st;
+          (match next st with TName "with" -> () | t -> err no "scrolls with VIEW, not %s" (show t));
+          let e = expr st in options amax (("scrolls", Some e) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options amax ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let amax, aopts = options None [] in
@@ -1084,6 +1114,19 @@ let rec decl ?(at = 0) src =
         | Some t -> err no "%s is not expected here" (show t) in
       let keep, sopts = options false [] in
       mk (Scene (scene_body src l n (kind = "screen") keep sopts))
+    | TName (("image" | "palette") as kw) :: TName _ :: TOp "=" :: _ ->
+      advance st;
+      let n = name st in
+      expect st "=";
+      let kind = name st in
+      let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
+      let rec options acc =
+        match peek st with
+        | None -> List.rev acc
+        | Some (TName ("opaque" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
+        | Some t -> err no "%s is not expected here" (show t) in
+      mk (Asset (kw, n, kind, path, options []))
     | TName "tiles" :: _ ->
       advance st;
       let n = name st in
@@ -1120,7 +1163,11 @@ let rec decl ?(at = 0) src =
       if not (at_end st) then err no "%s after the object's )" (match peek st with Some t -> show t | None -> "");
       mk (Object (n, (if kind = "" then cls else cls ^ " " ^ kind), target, opts))
     | TName ("world" | "map" as kw) :: _ ->
-      let h, rest = header src l toks in
+      (* a csv map's legend (its tiles' flags) may be left out, and its ':' *)
+      let h, rest = match split_colon toks with
+        | Some (h, rest) -> h, rest
+        | None when kw = "map" -> toks, []
+        | None -> header src l toks in
       if rest <> [] then err no "a %s's legend goes on the lines below" kw;
       let st = { toks = List.tl h; no } in
       let n = name st in
@@ -1160,6 +1207,10 @@ let rec decl ?(at = 0) src =
        | _ -> if kind = "txt" then err no "a %s needs its legend" kw);
       let w = { wname = n; wfile = path; wkind = kind; wopts; legend = List.rev !legend; named = List.rev !named } in
       mk (if kw = "map" then Map w else World w)
+    | TName "song" :: TName n :: TOp "=" :: TName "pt3" :: TStr f :: rest ->
+      (* song NAME = pt3 "f.pt3" [once]: a Vortex Tracker II module *)
+      let opts = List.map (function TName w -> w, None | t -> err no "%s is not expected here" (show t)) rest in
+      mk (Song (n, [ ('p', f) ], opts))
     | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
       (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
       let st = { toks = rest; no } in

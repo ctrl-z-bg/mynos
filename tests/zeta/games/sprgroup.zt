@@ -1,0 +1,44 @@
+# sprgroup.zt: a sprite group (msxdsl's group=, sprites.load_group) under
+# fixed sprites (msxdsl's sprite_base): actor … slot N writes
+# its sprites into the shadow SAT at N + layer * max + its slot, the frame
+# interrupt flushes it; sprites.hide(n) hides one (the ship, not drawn
+# again)
+# frames: 300
+# expect log: shown 3
+
+game "SprGroup" for msx1, msx2
+
+sprite ball color light_yellow group play:
+    .XXXX.
+    XXXXXX
+    XXXXXX
+    .XXXX.
+
+actor Ship slot 0 sprite ball:
+    gone: u8
+    update:
+        if gone == 0: draw
+
+actor Rock max 3 slot 4 sprite ball:
+    update:
+        x += 1
+        draw
+
+var t: u8 = 0
+
+main:
+    screen tiles
+    sprites.load(play)
+    spawn Ship(x = 40, y = 40)
+    spawn Rock(x = 10, y = 80)
+    spawn Rock(x = 60, y = 100)
+    spawn Rock(x = 110, y = 120)
+    loop:
+        wait frame
+        update all Ship
+        update all Rock
+        t += 1
+        if t == 50:
+            ship.gone = 1
+            sprites.hide(0)
+        if t == 60: log "shown {}", 3

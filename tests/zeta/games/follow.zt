@@ -1,0 +1,38 @@
+# follow.zt: a scroller that follows an actor (LIBRARY L4, D17): a diver
+# sinks a pixel a frame down a shaft of 60 rows; below line 120 of the
+# screen the view steps down the map, and at each swap (a row) the diver
+# moves up 8 pixels with the scenery, so it stays between 120 and 128 while
+# the view runs, and sinks to the bottom once the view is at the map's end.
+# frames: 900
+# expect log: top 0 y 60
+# expect log: following top 17 low 1
+# expect log: end top 37 y 160
+
+game "Follow" for msx1
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map shaft = txt "follow_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+
+object view = Scroller cells(shaft, rows 23, top 1, chunk 92, follow diver, margin (40, 120))
+
+actor Diver:
+    y: u8
+    update:
+        if y < 160: y += 1
+
+var t: u16 = 0
+var low: u8 = 1
+
+scene Play:
+    enter:
+        view.show(0)
+        spawn Diver(y = 60)
+        log "top {} y {}", view.top, diver.y
+    update:
+        t += 1
+        if t > 61 and t < 200 and (diver.y < 120 or diver.y > 128): low = 0
+        if t == 200: log "following top {} low {}", view.top, low
+        if t == 700: log "end top {} y {}", view.top, diver.y

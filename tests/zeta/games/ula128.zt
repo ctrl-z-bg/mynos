@@ -1,0 +1,45 @@
+# ula128.zt: the 128K's paging from Zeta (LIBRARY L24c): ula.bank(n) maps
+# a RAM bank at 0xC000 (a byte written in bank 1, another in bank 3, each
+# read back when its bank is in again), ula.shadow(on/off) shows the
+# screen of bank 7 or bank 5 (the program ends under 0xC000).
+# frames: 200
+# expect log: bank1 17 bank3 51
+# expect log: shadow done
+
+game "Ula128" for zx128
+
+var a: u8 = 0
+var b: u8 = 0
+
+proc poke_c000(v: u8):
+    asm:
+        ld a,({&a})
+        ld (0xC000),a
+    pass
+
+proc peek_c000() -> u8:
+    asm:
+        ld a,(0xC000)
+        ld ({&b}),a
+    return b
+
+main:
+    screen tiles
+    ula.bank(1)
+    a = 17
+    poke_c000(a)
+    ula.bank(3)
+    a = 51
+    poke_c000(a)
+    ula.bank(1)
+    let x: u8 = peek_c000()
+    ula.bank(3)
+    let y: u8 = peek_c000()
+    ula.bank(0)
+    log "bank1 {} bank3 {}", x, y
+    ula.shadow(on)
+    wait frame
+    ula.shadow(off)
+    log "shadow done"
+    loop:
+        wait frame

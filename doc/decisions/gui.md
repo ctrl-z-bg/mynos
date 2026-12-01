@@ -361,6 +361,34 @@ a *mask*: black is ink of a chosen colour, white is left as it was
 (`Gfx.load_mask`, `Gfx.draw_mask` with an opacity; displayd blends the
 large one into its gradient). One drawing serves on light and dark.
 
+## Viewers: the screen read and driven by a program (2026-12-01)
+
+For the display over the network (mynos-c9g3: a VNC server, `vncd`),
+and screenshots on a real machine (QEMU's monitor takes them, a Pi has
+none), display/1 has viewers (mynos-c9g3.2):
+
+- `screen_open input` makes one. `changes` waits, as `next_event` does
+  (its channel kept, the timer for its timeout), for the rectangles
+  `compose` drew again since the viewer's last call, merged when they
+  touch, sixteen at most (then the whole screen); its first answer is
+  the whole screen, and so is the one after the session starts or ends.
+  `frame` copies a rectangle of the composed picture (`back`), the
+  pointer in it.
+- With `input`, `inject_keys` takes keys as consoled gives them in raw
+  mode, so a remote keyboard is the same as the real one (releases and
+  scan codes included: games and emulators get theirs); the keys
+  thread's handling of one key is a function both use. `inject_pointer`
+  places the pointer (absolute) as the mice do.
+- Anyone may open a viewer (vncd has no privilege): the top bar says so,
+  SHARED, or REMOTE in red with input, while one is open. Four at most,
+  each its opener's; the timer closes those of programs that ended.
+- `own_pointer` (2026-12-01): the viewer draws the pointer itself (a VNC
+  client's cursor); displayd keeps what the pointer covers as it draws
+  it, and that viewer's frames show it in the pointer's place.
+- `screenshot` (`screenshot/`, on the RAM disk) is the first viewer: a
+  PNG, not compressed, its CRC and Adler in Int32 (an int is 31 bits on
+  the i386). `tests/viewer` checks all of it from inside (lane c).
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

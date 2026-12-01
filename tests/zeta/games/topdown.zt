@@ -1,0 +1,53 @@
+# topdown.zt: the topdown controller (LIBRARY L13): 8 directions at speed
+# 1, the feet box (2, 6, 12, 10) against the solid cells, x then y (a
+# wall stops the step on its axis and the other goes on: sliding), a
+# pickup at the feet's centre, across the room's open edge into the next.
+# The hero (16 x 16) starts at (32, 112) in room 0; a wall at column 16,
+# rows 5..15; the right edge open at rows 10..11.
+# frames: 600
+# keys: 300:RIGHT:200
+# expect log: start 32 112
+# expect log: wall x 114 blocked 1 facing 2
+
+game "TopDown" for msx1
+
+tiles wt = txt "world_tiles.txt" names "empty brick blank coin spikes" \
+    palette {'.': black, 'R': dark_red, 'O': light_yellow, 'G': gray}
+
+var coins: u8 = 0
+
+world level = rooms "topdown_rooms.txt" tiles wt top 2:
+    '.': empty
+    '#': brick solid
+    'o': coin pickup coins + 1
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+    XXXXXXXXXXXXXXXX
+
+actor Hero topdown speed 1 sprite dot:
+    walk: u8
+
+scene Play world level:
+    var t: u16
+    enter:
+        level.start
+    update:
+        t += 1
+        if t == 1: log "start {} {}", int(hero.x), int(hero.y)
+        if t == 330: log "wall x {} blocked {} facing {}", int(hero.x), hero.blocked, hero.facing

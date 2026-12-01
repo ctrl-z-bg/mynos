@@ -1,0 +1,37 @@
+# zxcanvas.zt: a Canvas on the Spectrum 128K (LIBRARY L9, D20): pages 5
+# and 7 (bank 7 kept at 0xC000), the CPU drawing on the back one: clear,
+# fill, an opaque blit (its attributes too), a blit_t through its mask
+# (the ball over the block: the block's pixels kept where the ball is
+# transparent), present (the frame interrupt swaps the pages); then
+# copy_page and restore. And ula.draw_to: text written on screen 7.
+# frames: 200
+# expect log: front 7 back 5 posted 0
+# expect log: copied
+# expect screen: SEVEN
+
+game "ZxCanvas" for zx128
+
+image sheet = png "zxcanvas/sheet.png" cells (16, 16)
+
+object canvas = Canvas(pages 2)
+
+var t: u8 = 0
+
+main:
+    canvas.clear(1)
+    canvas.fill(0, 0, 256, 8, 2)
+    canvas.blit(sheet, 1, 64, 40)
+    canvas.blit_t(sheet, 0, 64, 40)
+    canvas.blit(sheet, 0, 120, 44)
+    canvas.present()
+    wait frame
+    wait frame
+    log "front {} back {} posted {}", canvas.front, canvas.back, canvas.posted
+    canvas.copy_page(7)
+    canvas.restore(64, 40, 16, 16, 7)
+    log "copied"
+    ula.draw_to(7)
+    text 4, 20, "SEVEN"
+    ula.draw_to(5)
+    loop:
+        wait frame

@@ -1,0 +1,32 @@
+; LANDFALL, phase 4 (Run): the song. E minor, 160 a minute, 28 bars of 4/4
+; (42.0 s), loops. Driving: an eighth-note bass that jumps the octave, the
+; chord's notes a beat each on C (the least important part: the sound
+; effects borrow channel C), and a lead racing the night, up an octave in
+; the third part.
+;   bars  1-8   Em Em C  D  Em Em C  D     the theme
+;   bars  9-16  Am Am Em Em C  D  Em B     the answer
+;   bars 17-24  Em D  C  B  Em D  C  B     the high part, flat out
+;   bars 25-28  C  D  B  B                 the turn back to the top
+; Every part is 28 bars long (equal loop lengths), one bar a group below.
+loop: yes
+
+A: T160 V12 O4 L8
+A: E4 G A B4 A G       F#4 E D E2          E4 G A >C4< B A      B4 A F# D2
+A: E4 G A B4 >D E<     >F#4 E D< B2        >C4 D E< B4 A G      F#4 A >D< F#2
+A: A4 >C E< A4 G A     B4 >C< B A2         G4 B >E< D4 B G      E2. R4
+A: >E4 D C< B4 A G     A4 B >C D2<         >E4 D< B G4 E D      D#4 F# A B2
+A: >E4. E D E G E<     >F#4. D< A >D F# A< >G4. E C E G E<      >F#2 D#2<
+A: >E4. E D E G B<     >A4. F# D F# A F#<  >G4 E C< B4 >C D<    B2 >D#2<
+A: >C4< B >C D4 E D<   A2 F#4 D4           D#4 F# B >D#4 F# A<  B2 R2
+
+B: V11 O2 L8
+B: [EE>E<E]4  [CC>C<C]2  [DD>D<D]2  [EE>E<E]4  [CC>C<C]2  [DD>D<D]2
+B: <[AA>A<A]4> [EE>E<E]4 [CC>C<C]2  [DD>D<D]2  [EE>E<E]2  <[BB>B<B]2>
+B: [[EE>E<E]2 [DD>D<D]2 [CC>C<C]2 <[BB>B<B]2>]2
+B: [CC>C<C]2  [DD>D<D]2  <[BB>B<B]4>
+
+C: V7 O4 L4
+C: [EGB>E< EGB>E< CEG>C< DF#A>D<]2
+C: A>CEA< A>CEA< EGB>E< EGB>E< CEG>C< DF#A>D< EGB>E< <B>D#F#B
+C: [EGB>E< DF#A>D< CEG>C< <B>D#F#B]2
+C: CEG>C< DF#A>D< <B>D#F#B <B>D#F#B

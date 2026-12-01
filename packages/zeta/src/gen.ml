@@ -103,7 +103,7 @@ let library machine features =
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm" ] in
-  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm" ] @ (if !target = "zx128" then ay else []))) files
+  let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
@@ -223,11 +223,15 @@ let rec light e =
 
 (* what the game has: sprites to load at screen, input to read at wait frame *)
 let has_sprites = ref false
+let global_sprites = ref false
 let has_input = ref false
 let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
 
 (* in the interrupt's world no di/ei is put around the VRAM *)
 let in_irq = ref false
+(* a line interrupt (Scroller hardware's split): wait frame waits for the
+   frame counter, not for any interrupt *)
+let line_wait = ref false
 let di () = if not !in_irq then emit "di"
 let ei () = if not !in_irq then emit "ei"
 
@@ -277,9 +281,10 @@ and gen8 e =
     jf c f; gen8 a; jp_ "" d; label f; gen8 b; label d
   | Rand None -> use "rt_rand"; emit "call rt_rand"
   | Rand (Some { k = K n; _ }) when n > 0 && n land (n - 1) = 0 && n <= 256 ->
-    (* rand(2^k): (r * n) >> 8 is r >> (8 - k) *)
+    (* rand(2^k): the low k bits, as msxdsl's sys.rand (the same waits
+       and places from the same seed) *)
     use "rt_rand"; emit "call rt_rand";
-    if n = 256 then () else (let rec lg x = if x = 1 then 0 else 1 + lg (x / 2) in for _ = 1 to 8 - lg n do emit "srl a" done)
+    if n < 256 then emit "and %d" (n - 1)
   | Rand (Some n) ->
     use "rt_rand"; use "rt_mul8";
     gen8 n; emit "ld e,a"; emit "call rt_rand"; emit "call rt_mul8"; emit "ld a,h"
@@ -415,6 +420,7 @@ and bin8 op t a b =
     match b.k with
     | K n -> gen8 a; emit "%s %d" name (n land 0xFF)
     | V s when List.mem_assoc s.label !in_reg -> gen8 a; emit "%s %s" name (List.assoc s.label !in_reg)
+    | V s when !self_in_c = Some s.label -> gen8 a; emit "%s c" name   (* the self parameter kept in C *)
     | V s -> gen8 a; emit "ld hl,%s" s.label; emit "%s (hl)" name
     | _ -> both (); emit "%s b" name in
   match op with
@@ -841,18 +847,52 @@ and command = function
   | Screen _ when zx () ->
     (* the sprites are drawn in software from spr_patterns: nothing to load *)
     use "rt_screen"; di (); emit "call rt_screen"; ei ()
+  | Screen "bitmap16" ->
+    (* screen 5 (MSX2): 212 lines, the sprite tables at 0x7600 / 0x7800
+       (R#14 = 1 around the patterns' copy) *)
+    use "rt_screen"; use "rt_screen5";
+    emit "ld a,15"; emit "ld (FORCLR),a"; emit "ld a,1"; emit "ld (BAKCLR),a"; emit "ld (BDRCLR),a";
+    emit "ld a,5"; emit "call rt_screen"; di (); emit "call rt_screen5"; ei ();
+    if !has_sprites then begin
+      use "rt_sprites_size"; use "rt_vcopy";
+      di ();
+      emit "ld a,2"; emit "call rt_sprites_size";
+      emit "ld a,1"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
+      if !global_sprites then (emit "ld hl,spr_patterns"; emit "ld de,0x3800"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy");
+      emit "ld a,(RG14SA)"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
+      ei ()
+    end
+  | Screen "bitmap256" ->
+    (* screen 8 (MSX2): 212 lines of 256 bytes, two 64 KB pages, the sprite
+       tables at 0xF000 / 0xFA00 of page 0 (R#14 = 3 around the patterns'
+       copy); the colours 0 around CHGMOD (rt_screen, SC78) *)
+    use "rt_screen"; use "rt_screen78";
+    emit "xor a"; emit "ld (FORCLR),a"; emit "ld (BAKCLR),a"; emit "ld (BDRCLR),a";
+    emit "ld a,8"; emit "call rt_screen"; di (); emit "call rt_screen78"; ei ();
+    if !has_sprites then begin
+      use "rt_sprites_size"; use "rt_vcopy";
+      di ();
+      emit "ld a,2"; emit "call rt_sprites_size";
+      emit "ld a,3"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
+      if !global_sprites then (emit "ld hl,spr_patterns"; emit "ld de,0x3000"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy");
+      emit "ld a,(RG14SA)"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
+      ei ()
+    end
   | Screen m ->
     use "rt_screen";
     (* the MSX2: screen 4, screen 2 with sprite mode 2 (SPEC B1) *)
-    emit "ld a,%d" (if m = "tiles" then (if !target = "msx2" then 4 else 2) else 1);
+    (* the default colours (SPEC B1): white on black, a black border *)
+    emit "ld a,15"; emit "ld (FORCLR),a"; emit "ld a,1"; emit "ld (BAKCLR),a"; emit "ld (BDRCLR),a";
+    emit "ld a,%d" (if m = "tiles" || m = "tiles_nofont" then (if !target = "msx2" then 4 else 2) else 1);
     emit "call rt_screen";
+    di (); emit "call CHGCLR"; ei ();
     if m = "tiles" then (use "rt_load_font"; di (); emit "call rt_load_font"; ei ());
     if !has_sprites then begin
       (* 16 x 16 sprites, their patterns *)
       use "rt_sprites_size"; use "rt_vcopy";
       di ();
       emit "ld a,2"; emit "call rt_sprites_size";
-      emit "ld hl,spr_patterns"; emit "ld de,(PATBAS)"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy";
+      if !global_sprites then (emit "ld hl,spr_patterns"; emit "ld de,(PATBAS)"; emit "ld bc,spr_patterns_end-spr_patterns"; emit "call rt_vcopy");
       ei ()
     end
   | Text (x, y, s) ->
@@ -907,15 +947,49 @@ and command = function
     use "zt_dbg_nl"; emit "call zt_dbg_nl"
   | WaitFrame ->
     if !in_irq then fail "wait frame in the interrupt";
+    if !line_wait then begin
+      (* a line interrupt wakes halt too: wait for the frame counter *)
+      let w = fresh () in
+      emit "ld a,(sys_frame)"; emit "ld b,a"; label w; emit "halt"; emit "ld a,(sys_frame)"; emit "cp b";
+      emit "jr z,%s" w
+    end else
     emit "halt";
     if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
   | FlushSprites ->
     (* rotated (multiplexed) on the TMS9918; on the MSX2 in sprite mode 2
        in the list's order, as msxdsl's scenes do (rt_dl_auto): 8 sprites a
        line, and a rotation would rewrite the colour slots every frame *)
-    let flush = if !target = "msx2" then "rt_dl_auto" else "rt_dl_mux" in
+    let keep = if !target = "msx2" then 0 else !Check.keep_bytes in
+    let flush = if !target = "msx2" then "rt_dl_auto" else if keep > 0 then "rt_dl_rotk" else "rt_dl_mux" in
     use "rt_dl_swap"; use flush;
-    di (); emit "call rt_dl_swap"; emit "call %s" flush; ei ()
+    di (); emit "call rt_dl_swap";
+    (* draw … first: its entries at the SAT's head (msxdsl's keep=n) *)
+    if keep > 0 then emit "ld a,%d" keep;
+    emit "call %s" flush; ei ()
+  | DrawFixed (base, idx, x, y, pat, col) ->
+    (* a fixed sprite (msxdsl's _msx_rt.sat): its shadow SAT entry n: y - 1
+       (208, the list's end, becomes 209), x, pattern, colour; then marked
+       written (MSX2: rv_sdirty, after the stores) *)
+    use "rt_sprites_flush";
+    let ok = fresh () in
+    gen8 col; emit "push af";
+    gen8 pat; emit "push af";
+    gen8 x; emit "push af";
+    gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
+    (match idx with
+     | Some i -> gen8 i; if base > 0 then emit "add a,%d" base
+     | None -> emit "ld a,%d" base);
+    emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de";
+    emit "pop af"; emit "ld (hl),a"; emit "inc hl";
+    emit "pop af"; emit "ld (hl),a"; emit "inc hl";
+    emit "pop af"; emit "ld (hl),a"; emit "inc hl";
+    emit "pop af"; emit "ld (hl),a";
+    if !target = "msx2" then (use "rt_spr2_vars"; emit "ld (rv_sdirty),sp")
+  | SatHide n ->
+    use "rt_sprites_flush";
+    gen8 n; emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de";
+    emit "ld (hl),SPR_HIDE";
+    if !target = "msx2" then (use "rt_spr2_vars"; emit "ld (rv_sdirty),sp")
   | Draw (x, y, pat, col) ->
     (* an entry of the display list (msxdsl's): y - 1 (208, the list's end,
        becomes 209), x, pattern, colour; dropped when 32 are there *)
@@ -946,7 +1020,8 @@ and command = function
 (* ---------------------------------------------------------------- the program *)
 
 type output = { rom : string; asm : string; symbols : (string * int) list; report : string;
-                origin : int }     (* where rom's first byte goes: 0x4000 (MSX), 0x8000 (ZX) *)
+                origin : int;      (* where rom's first byte goes: 0x4000 (MSX), 0x8000 (ZX) *)
+                zx_banks : (int * string) list }   (* the 128K: its banks' 16 KB at 0xC000 *)
 
 (* an instruction that writes C (a call may) *)
 (* what writes C (self kept there): writes_reg's rule, and an asm block *)
@@ -1031,7 +1106,9 @@ let string_db s =
 
 let build (g : game) =
   Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
-  has_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
+  (* sprites: the size set by screen; the global patterns copied there,
+     a group's by sprites.load *)
+  has_sprites := g.sprite_bytes <> [] || g.sprite_groups <> []; global_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
   let reachable =
     let seen = Hashtbl.create 32 in
@@ -1087,9 +1164,29 @@ let build (g : game) =
   let columns_end = !next_page lsl 8 in
   (* the code *)
   Hashtbl.reset jumps; jcount := 0;
+  line_wait := g.line_irq <> None && not (zx ());
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
-  List.iter (fun (p : proc) -> proc_text ~irq:(Hashtbl.mem irq_world p.pname) p) reachable;
+  (* MegaROM code banks: a proc's text cut out to its bank's buffer *)
+  let bank_code : (int, Buffer.t) Hashtbl.t = Hashtbl.create 4 in
+  let banked_labels = List.filter_map (fun (p : proc) -> if p.pbank > 0 then Some (p.plabel, p.pbank) else None) reachable in
+  List.iter (fun (p : proc) ->
+      let irq = Hashtbl.mem irq_world p.pname in
+      if irq && p.pbank > 0 then fail "%s is in bank %d but the interrupt calls it: the interrupt's code stays in the home" p.pname p.pbank;
+      let before = Buffer.length buf in
+      proc_text ~irq p;
+      if p.pbank > 0 then begin
+        let text = Buffer.sub buf before (Buffer.length buf - before) in
+        Buffer.truncate buf before;
+        let b = match Hashtbl.find_opt bank_code p.pbank with
+          | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code p.pbank b; b in
+        Buffer.add_string b text
+      end) reachable;
+  let code_banks = banked_labels <> [] || g.sbank > 0 || g.sbank_b > 0 in
+  if code_banks && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
+    fail "ula.shadow and ula.bank with code banks: both write port 0x7FFD (not yet together)";
+  if code_banks then use "zt_bank_vars";
   let hook = g.uses_ticks || g.vblank <> None in
+  (match g.line_irq with Some (_, r) -> use r; use "rt_v9938_sync"; use "rt_v9938_vars" | None -> ());
   (* the controls of a controls: block: the routine that reads them *)
   if !custom_input then begin
     let text, joy = Controls.asm ~zx:(zx ()) in
@@ -1105,13 +1202,42 @@ let build (g : game) =
      its view on the screen shown, without the second screen *)
   let world = List.mem_assoc "ZW_TAKEN" g.equates and scroll = List.mem_assoc "ZS_ROWS" g.equates in
   let shadow = !target = "zx128" && world && !shadow_ok in
+  (* the 128K's vertical scroller: its next view on the hidden screen
+     (bank 7 at 0xC000, the program under it; else one screen) *)
+  let scroll2 = !target = "zx128" && scroll && not (List.mem_assoc "ZSX_W" g.equates) && !shadow_ok in
+  let scroll2 = scroll2 && not code_banks in
+  if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
+  if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
         ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
+         @ (if scroll2 then [ "SCROLL2" ] else [])
          (* the sprites that did not change kept (not with a world or a
             scroller: they draw the screen with routines of their own) *)
          @ (if world || scroll then [] else [ "KEEP" ]))
-    else library (String.uppercase_ascii !target) [] in
+    else library (String.uppercase_ascii !target)
+        ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
+         (* screen 8: its sprite tables and mode changes (SC78), the
+            multi-mode text (SC678); text on a bitmap page (TBX) *)
+         @ (if g.sc8 then [ "SC78"; "SC678" ] else [])
+         (* a road: the hardware scroller's rows made by a proc, a RAM ring *)
+         @ (if List.mem ("ZH_ROAD", 1) g.equates || List.mem ("ZHB_ROAD", 1) g.equates then [ "ROAD" ] else [])
+         @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])) in
+  (* a second Scroller hardware: a renamed copy of the scroller's routines
+     (zh_ names become zhb_), and the line interrupt trying both splits *)
+  if g.scroll_b then begin
+    let own n = String.starts_with ~prefix:"zh_" n in
+    Hashtbl.iter (fun n r -> if own n then
+                     Hashtbl.replace lib (Check.rename_b n)
+                       { rname = Check.rename_b r.rname; text = Check.rename_b r.text;
+                         deps = List.map Check.rename_b r.deps;
+                         ram = List.map (fun (a, b, c) -> Check.rename_b a, b, c) r.ram;
+                         provides = List.map Check.rename_b r.provides })
+      (Hashtbl.copy lib);
+    Hashtbl.replace lib "zt_split2"
+      { rname = "zt_split2"; text = "zt_split2:\n    call zh_split\n    jp zhb_split\n";
+        deps = [ "zh_split"; "zhb_split" ]; ram = []; provides = [] }
+  end;
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1133,7 +1259,10 @@ let build (g : game) =
       if not (Hashtbl.mem rt_ram n) then begin
         Hashtbl.add rt_ram n ();
         match init with
-        | Some v -> add_init n sz (List.init sz (fun i -> (v lsr (8 * i)) land 0xFF))
+        | Some v ->
+          (* port 0x7FFD's copy: bank 7 at 0xC000 when the boot put it there *)
+          let v = if n = "rv_7ffd" && g.bank7 then 0x17 else v in
+          add_init n sz (List.init sz (fun i -> (v lsr (8 * i)) land 0xFF))
         | None -> add_zero n sz
       end) r.ram) routines;
   let equs = Buffer.create 1024 in
@@ -1186,51 +1315,204 @@ let build (g : game) =
   Buffer.add_string out (read (Filename.concat (find_runtime ()) (if zx () then "zx.inc" else "bios.inc")));
   pr "\n";
   Buffer.add_buffer out equs;
+  (* the fixed sprites (msxdsl's): the hidden y, the highest slot shown + 1,
+     the flush's loop that ends at a y of 208 *)
+  if g.fixed_top > 0 then begin
+    pr "SPR_HIDE equ 213\n";
+    if !target = "msx2" then pr "SPR_TOP equ %d\nSPR_FLUSH_LOOP equ rt_sprites_flush2.l\n" g.fixed_top
+  end;
   let ram0 = ram_page lsl 8 in
   if zx () then begin
     (* a snapshot's code from 0x8000; IM2 through a table at 0xFE00 (257
        bytes 0xFD) to a jump at 0xFDFD: the ROM's IM1 handler would write
        its system variables, where the RAM is *)
     pr "\n    org 0x8000\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
-    if shadow then pr "    ld a,0x17\n    ld bc,0x7FFD\n    out (c),a\n";
+    (* bank 7 at 0xC000 from the boot: a world's second screen, or the
+       game's own (ula.draw_to, a Canvas of 2 pages); IM2's table below
+       goes there *)
+    if shadow || scroll2 || g.bank7 then pr "    ld a,0x17\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    ld hl,0xFE00\n    ld de,0xFE01\n    ld bc,256\n    ld (hl),0xFD\n    ldir\n";
     pr "    ld a,0xC3\n    ld (0xFDFD),a\n    ld hl,rt_isr\n    ld (0xFDFE),hl\n    ld a,0xFE\n    ld i,a\n    im 2\n"
   end else
   pr "\n    org 0x4000\nrom_header:\n    db \"AB\"\n    dw rt_boot\n    dw 0,0,0\n    ds 6,0\nrt_boot:\n    di\n    ld sp,0x%04X\n" stack;
   if g.rom_size > 0x4000 && not (zx ()) then
     pr "    ; page 2 (0x8000-0xBFFF) from the cartridge's slot\n    call RSLREG\n    rrca\n    rrca\n    and 3\n    ld c,a\n    ld b,0\n    ld hl,EXPTBL\n    add hl,bc\n    ld a,(hl)\n    and 0x80\n    or c\n    ld c,a\n    inc hl\n    inc hl\n    inc hl\n    inc hl\n    ld a,(hl)\n    and 0x0C\n    or c\n    ld h,0x80\n    call ENASLT\n    di\n";
+  (* an ASCII16 MegaROM: bank 1 in page 2 (the home's second half) *)
+  if g.megarom > 0 then pr "    ld a,1\n    ld (0x77FF),a\n";
   if columns_end > ram0 then
     pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" ram0 (ram0 + 1) (columns_end - ram0 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
+  (* the fixed sprites' shadow SAT (after the zeros): every one hidden *)
+  if g.fixed_top > 0 then pr "    ld hl,rv_sat\n    ld b,32\n    ld de,4\n.zsat:\n    ld (hl),SPR_HIDE\n    add hl,de\n    djnz .zsat\n";
   if Hashtbl.mem rt_ram "rv_txtpos" && not (zx ()) then pr "    ld hl,(NAMBAS)\n    ld (rv_txtpos),hl\n";
   if g.uses_dl then pr "    call rt_dl_reset\n";
   if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
+  (* the line interrupt (msxdsl's @proc(line=N), SPEC §8): on H.KEYI;
+     R#19 = N - 2 (FH rises a line after R#19, the BIOS and the hook take
+     ~1.4 lines: the routine starts early in line N), IE1 *)
+  (match g.line_irq with
+   | Some (l, _) when not (zx ()) ->
+     pr "    ld a,%d\n    ld (rv_line),a\n    ld a,0x10\n    ld (rv_ie1),a\n    ld a,0xC3\n    ld (H_KEYI),a\n    ld hl,rt_keyi\n    ld (H_KEYI+1),hl\n    call rt_v9938_sync\n" ((l - 2) land 0xFF)
+   | _ -> ());
   if hook && not (zx ()) then pr "    ld a,0xC3\n    ld (H_TIMI),a\n    ld hl,rt_isr\n    ld (H_TIMI+1),hl\n";
   pr "    ei\n    call p_main\nrt_exit:\n    halt\n    jr rt_exit\n\n";
   if zx () then begin
     (* the frame interrupt: every register kept (ours, not the ROM's) *)
     pr "; the frame interrupt (IM2): the frame counter, the handler\nrt_isr:\n    push af\n    push bc\n    push de\n    push hl\n    push ix\n    push iy\n    ex af,af'\n    push af\n    exx\n    push bc\n    push de\n    push hl\n";
     if hook then pr "    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
+    (* code banks: the home's bank 0 at 0xC000 while the handler runs *)
+    if code_banks then pr "    ld a,(rv_bank)\n    push af\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
+    if code_banks then pr "    pop af\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    pop hl\n    pop de\n    pop bc\n    exx\n    pop af\n    ex af,af'\n    pop iy\n    pop ix\n    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n\n"
   end else
   if hook then begin
     pr "; the frame interrupt (H.TIMI): the frame counter, the handler\nrt_isr:\n    push af\n    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
+    (* code banks: the home's bank 1 in page 2 while the handler runs *)
+    if code_banks then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (0x77FF),a\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
+    if code_banks then pr "    pop af\n    ld (0x77FF),a\n";
     pr "    pop af\n    ret\n\n"
   end;
+  (match g.line_irq with
+   | Some (_, r) ->
+     (* S#1 read (it clears FH), R#15 back to 0 before the BIOS reads S#0;
+        the routine when FH was set *)
+     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (0x77FF),a\n    call %s\n    pop af\n    ld (0x77FF),a\n    ret\n\n" r else Printf.sprintf "    jp %s\n\n" r)
+   | None -> ());
+  (* a MegaROM: the routines that map a bank in page 2 (and what they
+     call while it is in) stay in page 1, before the code *)
+  let print_tables () =
+    pr "; ---- tables\n";
+    List.iter (fun s ->
+        match s.sty with
+        | Rom (Str, _) ->
+          pr "%s:\n" s.label;
+          List.iter (function Check.VStr l -> pr "    dw %s\n" l | _ -> ()) s.rom
+        | Rom (et, _) ->
+          pr "%s:\n" s.label;
+          let vals = List.map (Check.raw_of 0 et) s.rom in
+          let rec rows = function
+            | [] -> ()
+            | l ->
+              let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+              if elem_size et = 1 then pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row))
+              else pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row));
+              rows rest in
+          rows vals
+        | _ -> ()) g.tables;
+  in
+  let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ] else [] in
+  List.iter (fun r -> if List.mem r.rname pinned then pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
+  (* code banks: a call (or jp) to a proc of another bank, or from a bank
+     to the home, goes through a trampoline in page 1 that maps the
+     callee's bank (bank 1 for the home: it may sit in page 2) and maps
+     the caller's back after *)
+  (* a scroller in bank N (LIBRARY L4): its map and flags (the world data,
+     extra_rom) and the runtime's routines that read them there, called
+     through trampolines as the banked procs; the interrupt's (zh_vblank,
+     zh_split) and the RAM labels stay in the home *)
+  let scroll_family r =
+    g.sbank > 0
+    && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_"; "zh_" ] || r = "zw_tiles" || r = "zw_rows")
+    && not (List.mem r [ "zh_vblank"; "zh_split"; "zh_off" ]) && not (String.ends_with ~suffix:"_vars" r) in
+  let scroll_family_b r =
+    g.sbank_b > 0 && String.starts_with ~prefix:"zhb_" r
+    && not (List.mem r [ "zhb_vblank"; "zhb_split"; "zhb_off" ]) && not (String.ends_with ~suffix:"_vars" r) in
+  let banked_labels =
+    if g.sbank = 0 then banked_labels
+    else begin
+      let b = match Hashtbl.find_opt bank_code g.sbank with
+        | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code g.sbank b; b in
+      List.iter (fun r -> if scroll_family r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank r.text) routines;
+      if g.extra_rom <> "" then Printf.bprintf b "; ---- the scroller's data\n%s" g.extra_rom;
+      banked_labels @ List.filter_map (fun r -> if scroll_family r.rname then Some (r.rname, g.sbank) else None) routines
+    end in
+  let banked_labels =
+    if g.sbank_b = 0 then banked_labels
+    else begin
+      let b = match Hashtbl.find_opt bank_code g.sbank_b with
+        | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code g.sbank_b b; b in
+      List.iter (fun r -> if scroll_family_b r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank_b r.text) routines;
+      if g.extra_rom_b <> "" then Printf.bprintf b "; ---- the second scroller's data\n%s" g.extra_rom_b;
+      banked_labels @ List.filter_map (fun r -> if scroll_family_b r.rname then Some (r.rname, g.sbank_b) else None) routines
+    end in
+  (* a road's row proc, called by its scroller's put_row through an alias
+     (zh_rowproc equ p_…): in the scroller's bank, a direct call *)
+  let banked_labels = banked_labels
+                      @ (if g.sbank > 0 then [ "zh_rowproc", g.sbank ] else [])
+                      @ (if g.sbank_b > 0 then [ "zhb_rowproc", g.sbank_b ] else []) in
+  let tramps = Hashtbl.create 16 in
+  let rewrite own text =
+    if not code_banks then text
+    else
+      String.split_on_char '\n' text |> List.map (fun line ->
+          let t = String.trim line in
+          let op, rest = match String.index_opt t ' ' with
+            | Some i -> String.sub t 0 i, String.trim (String.sub t (i + 1) (String.length t - i - 1))
+            | None -> t, "" in
+          if op <> "call" && op <> "jp" then line
+          else begin
+            let rest, comment = match String.index_opt rest ';' with
+              | Some i -> String.trim (String.sub rest 0 i), " " ^ String.sub rest i (String.length rest - i)
+              | None -> rest, "" in
+            let cc, target = match String.index_opt rest ',' with
+              | Some i -> String.sub rest 0 (i + 1), String.sub rest (i + 1) (String.length rest - i - 1)
+              | None -> "", rest in
+            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' then line
+            else begin
+              let tb = match List.assoc_opt target banked_labels with Some b -> b | None -> 0 in
+              let home = if zx () then 0 else 1 in
+              let via = if own = 0 then (if tb > 0 then Some tb else None)
+                else if tb = own then None
+                else Some (if tb > 0 then tb else home) in
+              match via with
+              | None -> line
+              | Some b ->
+                let tr = Printf.sprintf "tr_%d_%s" b target in
+                Hashtbl.replace tramps tr (b, target);
+                Printf.sprintf "    %s %s%s%s" op cc tr comment
+            end
+          end) |> String.concat "\n" in
+  let code = rewrite 0 code in
+  let bank_texts = Hashtbl.fold (fun b buf acc -> (b, rewrite b (Buffer.contents buf)) :: acc) bank_code [] in
+  if code_banks then begin
+    (* the trampolines; the ROM's tables and strings in page 1, seen
+       from every bank *)
+    let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
+      else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
+    Hashtbl.iter (fun tr (b, target) ->
+        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr b map target map) tramps;
+    pr "; ---- strings (page 1)\npage1_data:\n";
+    List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
+    print_tables ();
+    if zx () then pr "page1_data_end:\n    ASSERT page1_data_end <= 0xC000, \"the tables do not fit under 0xC000 (the banked code reads them there)\"\n"
+    else pr "page1_data_end:\n    ASSERT page1_data_end <= 0x8000, \"the tables do not fit in page 1 (the banked code reads them there)\"\n"
+  end;
   Buffer.add_string out code;
-  pr "; ---- strings\n";
-  List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
+  if not code_banks then begin
+    pr "; ---- strings\n";
+    List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings
+  end;
   (* the MSX2's sprite mode 2: the sheets' colour blocks (a colour id of
      16 up); Zeta's sprites have one colour (ids 0..15): none yet *)
   if !target = "msx2" then begin
     pr "spr2_blocks:\n";
     List.iter (fun b -> pr "    db %s\n" (String.concat "," (List.map string_of_int b))) g.spr2
   end;
+  (* sprite groups: each its own patterns, loaded by sprites.load(G) *)
+  List.iter (fun (gname, bytes) ->
+      pr "spr_group_%s:\n" gname;
+      let rec rows = function
+        | [] -> ()
+        | l -> let row = List.filteri (fun i _ -> i < 16) l in
+          pr "    db %s\n" (String.concat "," (List.map string_of_int row));
+          rows (List.filteri (fun i _ -> i >= 16) l) in
+      rows bytes;
+      pr "spr_group_%s_end:\n" gname) g.sprite_groups;
   if g.sprite_bytes <> [] then begin
     pr "; ---- the sprites' patterns\nspr_patterns:\n";
     let rec rows = function
@@ -1293,27 +1575,14 @@ let build (g : game) =
       done
     end
   end;
-  pr "; ---- tables\n";
-  List.iter (fun s ->
-      match s.sty with
-      | Rom (Str, _) ->
-        pr "%s:\n" s.label;
-        List.iter (function Check.VStr l -> pr "    dw %s\n" l | _ -> ()) s.rom
-      | Rom (et, _) ->
-        pr "%s:\n" s.label;
-        let vals = List.map (Check.raw_of 0 et) s.rom in
-        let rec rows = function
-          | [] -> ()
-          | l ->
-            let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
-            if elem_size et = 1 then pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row))
-            else pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row));
-            rows rest in
-        rows vals
-      | _ -> ()) g.tables;
-  if g.extra_rom <> "" then pr "; ---- the world\n%s" g.extra_rom;
+  if not code_banks then print_tables ();
+  if g.extra_rom <> "" && g.sbank = 0 then pr "; ---- the world\n%s" g.extra_rom;
+  if g.extra_rom_b <> "" && g.sbank_b = 0 then pr "; ---- the second scroller\n%s" g.extra_rom_b;
   pr "; ---- runtime\n";
-  List.iter (fun r -> pr ";@@ %s\n%s\n" r.rname r.text) routines;
+  (* the home's routines: their calls into a banked scroller's through
+     trampolines *)
+  List.iter (fun r -> if not (List.mem r.rname pinned) && not (scroll_family r.rname) && not (scroll_family_b r.rname) then
+                pr ";@@ %s\n%s\n" r.rname (if g.sbank > 0 || g.sbank_b > 0 then rewrite 0 r.text else r.text)) routines;
   if List.exists (fun r -> r.rname = "zx_flip") routines then
     pr "zx_scr_tab:\n%s    dw 0\n" (String.concat "" (List.map (fun e -> "    dw " ^ e ^ "\n") (scr_table routines)));
   if init_bytes <> [] then begin
@@ -1325,10 +1594,44 @@ let build (g : game) =
         rows (List.filteri (fun i _ -> i >= 16) l) in
     rows init_bytes
   end;
-  if shadow then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
-  else if zx () then pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n"
+  if shadow || scroll2 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"%s (bank 7, the second screen, is there)\"\n" shadow_full
+  else if g.bank7 then pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"the program must end under 0xC000 (bank 7, the second screen, is there)\"\n"
+  else if zx () then begin
+    if !Check.ula_bank_used then
+      pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"ula.bank: the program must end under 0xC000 (the bank window)\"\n"
+    else pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n";
+    (* the 128K's code banks, each at 0xC000 *)
+    List.iter (fun b ->
+        pr "; ---- bank %d\n    org 0xC000\n%s" b (match List.assoc_opt b bank_texts with Some t -> t | None -> "");
+        (* IM2's table and jump (0xFDFD, 0xFE00) in every bank: an
+           interrupt while a bank is at 0xC000 finds them there too *)
+        pr "bank%d_end:\n    ASSERT bank%d_end <= 0xFDFD, \"bank %d is full\"\n    ds 0xFDFD - $, 0\n    jp rt_isr\n    ds 257, 0xFD\n    ds 0x10000 - $, 0\n" b b b)
+      (List.sort Stdlib.compare (List.map fst bank_texts))
+  end
   else
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
+  (* a MegaROM's banks 2..: 16 KB each at 0x8000, their tables *)
+  if g.megarom > 0 && not (zx ()) then
+    for b = 2 to g.megarom / 16 - 1 do
+      pr "; ---- bank %d\n    org 0x8000\n" b;
+      (match List.assoc_opt b bank_texts with Some t -> pr "%s" t | None -> ());
+      List.iter (fun (b', (s : Check.sym)) ->
+          if b' = b then begin
+            pr "%s:\n" s.label;
+            let vals = match s.sty with Rom (et, _) -> List.map (Check.raw_of 0 et) s.rom | _ -> [] in
+            let rec rows = function
+              | [] -> ()
+              | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                (* (an element of 2 bytes: dw, as page 1's tables) *)
+                (match s.sty with
+                 | Rom (et, _) when elem_size et = 2 ->
+                   pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                 | _ -> pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row)));
+                rows rest in
+            rows vals
+          end) g.banked;
+      pr "bank%d_end:\n    ASSERT bank%d_end <= 0xC000, \"bank %d is full\"\n    ds 0xC000 - $, 0xFF\n" b b b
+    done;
   let template = Buffer.contents out in
   let assemble asm =
     try Zasm.assemble ~file:"zeta" asm
@@ -1351,6 +1654,31 @@ let build (g : game) =
           fail "the ROM is full: %d bytes over %d KB; the largest parts: %s" over (g.rom_size / 1024)
             (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
         | exception Zasm.Error _ -> fail "the ROM is full"
+      end else if String.starts_with ~prefix:"the tables do not fit" m
+                  || (let k = "the tables do not fit" in
+                      let n = String.length k and lm = String.length m in
+                      let rec at i = i + n <= lm && (String.sub m i n = k || at (i + 1)) in at 0) then begin
+        (* the tables over page 1: by how much, the largest ones *)
+        let free = String.concat "\n" (List.filter (fun l ->
+            let t = String.trim l in
+            not (String.starts_with ~prefix:"ASSERT page1_data_end" t || String.starts_with ~prefix:"ASSERT rom_end" t
+                 || (String.starts_with ~prefix:"ASSERT bank" t) || String.starts_with ~prefix:"ds 0x" t)) lines) in
+        match Zasm.assemble ~file:"zeta" free with
+        | o ->
+          let a0 = try List.assoc "page1_data" o.Zasm.symbols with Not_found -> 0 in
+          let a1 = try List.assoc "page1_data_end" o.Zasm.symbols with Not_found -> 0 in
+          let syms = List.filter (fun (n, a) -> a >= a0 && a <= a1 && not (String.contains n '.')) o.Zasm.symbols
+                     |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
+          let rec sizes = function
+            | (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest
+            | _ -> [] in
+          let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 8) in
+          fail "the tables do not fit in page 1: %d bytes over; the largest: %s (a world's or an object's bank N moves its tables)"
+            (a1 - (if zx () then 0xC000 else 0x8000))
+            (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
+        | exception Zasm.Error (_, l2, m2) ->
+          fail "the tables do not fit in page 1 (and then line %d: %s: %s)" l2
+            (match List.nth_opt (String.split_on_char '\n' free) (l2 - 1) with Some l -> String.trim l | None -> "?") m2
       end else
       fail "the assembly fails at its line %d (%s): %s" line
         (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
@@ -1389,4 +1717,12 @@ let build (g : game) =
         (if Hashtbl.mem irq_world p.pname then "  (interrupt)" else "")) reachable;
   Printf.bprintf report "  runtime: %s\n" (String.concat " " (List.map (fun r -> r.rname) routines));
   let report = Buffer.contents report in
-  { rom = o.Zasm.bytes; asm; symbols = o.Zasm.symbols; report; origin = (if zx () then 0x8000 else 0x4000) }
+  (* the 128K's code banks follow the image: each 16 KB, cut out *)
+  let rom, zx_banks =
+    if zx () && code_banks then begin
+      let main = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - 0x8000 in
+      let bs = List.sort Stdlib.compare (Hashtbl.fold (fun b _ acc -> b :: acc) bank_code []) in
+      String.sub o.Zasm.bytes 0 main,
+      List.mapi (fun i b -> b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
+    end else o.Zasm.bytes, [] in
+  { rom; asm; symbols = o.Zasm.symbols; report; origin = (if zx () then 0x8000 else 0x4000); zx_banks }

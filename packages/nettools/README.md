@@ -7,7 +7,7 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 |---|---|
 | `ssh [-p PORT] [-l USER] [-i KEY] [-t\|-T] [USER@]HOST [COMMAND...]` | logs in to an SSH server: a shell, or a command |
 | `scp [-P PORT] [-i KEY] [-r] SOURCE... TARGET` | copies files to or from another machine (one side `[USER@]HOST:PATH`) |
-| `sshd [-p PORT] [-v]` | the SSH server: others log in to MyNOS, and copy files with scp or sftp |
+| `sshd [-p PORT] [-F] [-v]` | the SSH server: others log in to MyNOS, and copy files with scp or sftp |
 | `ssh-keygen [-f FILE] [-C COMMENT]` | a new Ed25519 key (`-y`: its public line, `-l`: its fingerprint) |
 | `nc HOST PORT`, `nc -l PORT` | a TCP connection, typed into and printed |
 | `dig NAME [TYPE] [@SERVER]` | a DNS question: A, AAAA, MX, TXT, NS, CNAME, SOA, PTR, ANY |
@@ -64,6 +64,24 @@ console of its own, as a terminal window does. With a terminal (what
 `ssh` asks for when given no command), the line is edited as in the
 window, and Ctrl-C ends the program `sh` waits for. You get two minutes
 to log in, and six tries.
+
+### Forwarding a port through SSH
+
+`sshd` forwards local ports, OpenSSH's `ssh -L` and `ssh -W`: a server
+of MyNOS's that listens on its own address (a VNC server, `httpd`) is
+reached from the other machine through the SSH connection, encrypted.
+From the other machine:
+
+```
+ssh -L 8080:127.0.0.1:80 alice@MYNOS      then http://127.0.0.1:8080
+ssh -W 127.0.0.1:80 alice@MYNOS           stdin and stdout to MyNOS's port 80
+```
+
+The forwarding goes to MyNOS itself only (`127.0.0.1`, `localhost`);
+`sshd -F` lets it go anywhere MyNOS reaches. MyNOS's sockets have no
+half close: when the other side ends its input (`ssh -W` at the end of a
+file), the connection stays open until one of the two closes it. The
+other direction (`ssh -R`) is not there yet.
 
 ### From the host, with QEMU
 

@@ -1,0 +1,740 @@
+# base.zt: LANDFALL's phase 3, Base (base.py): the top-down adventure in
+# screen 5 on the model of Ruins of Ixtal. Nine flip-screen rooms of the
+# alien base (a BitmapWorld of 3 x 3 rooms of 16 x 12 cells) over a
+# 20-line HUD strip drawn in the bitmap from a font sheet on both world
+# pages. The pilot walks (topdown) and fires its blaster; sentries patrol
+# (a script) and fire along a row or a column, turrets fire aimed zaps;
+# the switches open the doors, the terminal types its two lines over the
+# strip. In the hangar the world is double-buffered (the Canvas's flips in
+# the frame interrupt) and the rover, a 32 x 24 software sprite restored
+# from the clean copy of the hangar in page 3, drives out through the
+# gate. The derived tables (OPENED, GATE_X, SWITCH_CELL) are written from
+# cells.csv and rooms.csv, as base.py computes them.
+
+palette base_p = pal "base/base.pal"
+const B_FADE_IN: rom u8[] = fade(black_p, base_p, 8)      # msxdsl's fade_to: from the 2nd
+const B_FADE_OUT: rom u8[] = fade(base_p, black_p, 8)
+
+image cells_i = png "base/cells.png" cells (16, 16) count 45 palette base_p
+image font_i = png "base/font.png" cells (8, 8) count 47 palette base_p
+image rover_i = png "base/rover.png" cells (32, 24) palette base_p      # parked 0-1, driving 2-3
+const FONT_Y = 48                   # the three sheets one under the other in page 2
+const ROVER_Y = 64
+
+object canvas = Canvas(page 0)
+object station = BitmapWorld(rooms "base/rooms.csv", cells cells_i, flags "base/cells.csv", palette base_p, bottom 20, page 0, cells_per_frame (10, 10), fade_out B_FADE_OUT, fade_in B_FADE_IN, spawns "base/spawns.csv", pools [Sentry, Turret], canvas canvas, bank 7)
+const C_SOLID = 1                     # cells.csv's flags
+const C_HAZARD = 2
+const C_DOOR = 4
+const C_SWITCH = 8
+const C_TERMINAL = 16
+const C_GATE = 32
+
+# the font: a space, the digits, the capitals, .:,'-! and four icons
+fn fglyph(c: int) -> int:
+    if c >= 48 and c <= 57: return c - 47
+    if c >= 65 and c <= 90: return c - 54
+    if c == 46: return 37
+    if c == 58: return 38
+    if c == 44: return 39
+    if c == 39: return 40
+    if c == 45: return 41
+    if c == 33: return 42
+    return 0
+fn glyphs(s: str) -> list:
+    return [fglyph(c) for c in codes(s)]
+fn centre(s: str) -> list:
+    # Python's str.center(32): the odd space on the right
+    return [0] * ((32 - len(codes(s))) // 2) + glyphs(s) + [0] * (32 - len(codes(s)) - (32 - len(codes(s))) // 2)
+const F_SPACE = 0
+const F_ZERO = 1
+const F_LIFE = 43
+const F_LAMP_ON = 44
+const F_CHIP = 45
+const F_LAMP_OFF = 46
+
+sprite walker_v = png "base/sprites/pilot.png" size 16 row 0 count 4 layers 2 palette base_p shared group base     # down 1-2, up 1-2
+sprite walker_h = png "base/sprites/pilot.png" size 16 row 1 count 2 layers 2 mirror palette base_p shared group base
+sprite beam_s = png "base/sprites/bolt.png" size 16 palette base_p shared group base
+sprite sentry_s = png "base/sprites/sentry.png" size 16 palette base_p shared group base
+sprite turret_s = png "base/sprites/turret.png" size 16 palette base_p shared group base
+sprite zap_s = png "base/sprites/zap.png" size 16 palette base_p shared group base
+sprite item_s = png "base/sprites/items.png" size 16 palette base_p shared group base
+sprite burst_s = png "base/sprites/boom.png" size 16 palette base_p shared group base
+const K_CHIP = 0
+const K_LIFE = 1
+
+song base_m = mml "music/base.mml"
+object aim = Aim(dirs 32, speeds [1.25], cell 16, bank 7)    # Descent's aimed bullets
+
+# the rooms (room r = ry * 3 + rx)
+const AIRLOCK_HALL = 7
+const GENERATOR = 8
+const CONTROL_ROOM = 0
+const HANGAR = 2
+const OPENED: rom u8[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 41, 42, 42, 43, 43, 36, 37, 44, 44, 44, 41, 42, 43, 44]
+const SWITCH_ON = 41
+const GATE_OPEN = 44
+const SWITCH_ROOM: rom u8[] = [GENERATOR, CONTROL_ROOM]
+const SWITCH_CELL: rom u8[] = [11, 6]
+type DoorCell: switch: u8, room: u8, col: u8, row: u8
+const DOORS: rom DoorCell[] = csv "base/doors.csv"
+const N_DOORS = len(DOORS)
+const GATE_X: rom u8[] = [96, 112, 128, 144]
+const N_GATE = 4
+
+# the HUD strip: a rule on line 192, the paper, a row of items at
+# B_STRIP_Y; the terminal's lines and GAME OVER typed over it on two rows
+const STRIP_TOP = 192
+const B_STRIP_Y = 198
+const TYPE_Y = 196
+const RULE = 4
+const PAPER = 15
+const SCORE_X = 32
+const LIVES_X = 96
+const LAMPS_X = 168
+const LABEL_G: rom u8[] = glyphs("SC") + glyphs("BASE")
+const LABEL_X: rom u8[] = [8, 16, 216, 224, 232, 240]
+const N_LABELS = 6
+const HUD_LABELS = 1
+const HUD_SCORE = 2
+const HUD_LIVES = 4
+const HUD_LAMPS = 8
+const HUD_ALL = 15
+const POW10: rom u16[] = [10000, 1000, 100, 10, 1]
+# 64 glyphs a message (two rows of 32): the terminal's lines, blank rows,
+# GAME OVER
+const STRIP: rom u8[] = centre("LOG: THE BUILDERS FLED THE NIGHT") + centre("ROVER FUELLED. BEACON LIES EAST.") + \
+    centre("") + centre("") + centre("GAME OVER") + centre("") bank 7
+const TERM_AT = 0
+const BLANK_AT = 64
+const OVER_AT = 128
+const S_HUD = 0
+const S_TERM = 1
+const S_ERASE = 2
+const S_OVER = 3
+const TYPE_N = 4                    # glyphs typed a frame
+const TERM_T = 360
+
+# rules
+const DOWN = 0
+const UP = 1
+const RIGHT = 2
+const LEFT = 3
+const NO_EDGE = 255
+const KNOCK = 2.5
+const KNOCK_T = 10
+const BEAM_T = 43
+const SENTRY_V = 0.75
+const SENTRY_HP = 2
+const TURRET_HP = 3
+const ZAP_V = 2.0
+const SENTRY_COOL = 90
+const TURRET_T = 90
+const CHARGE_T = 20
+const POINTS_SENTRY = 10
+const POINTS_TURRET = 20
+const POINTS_SWITCH = 10
+const POINTS_TERMINAL = 50
+const POINTS_CHIP = 25
+const POINTS_ROVER = 100
+const FRONT_X: rom u8[] = [8, 8, 16, 255]
+const FRONT_Y: rom u8[] = [17, 4, 11, 11]
+const BEAM_OX: rom i8[] = [0, 0, 10, -10]
+const BEAM_OY: rom i8[] = [8, -8, 2, 2]
+const BEAM_DX: rom i8[] = [0, 0, 3, -3]
+const BEAM_DY: rom i8[] = [3, -3, 0, 0]
+const H_OFF = 0
+const H_PARKED = 1
+const H_ENGINE = 2
+const H_GATE = 3
+const H_DRIVE = 4
+const ENGINE_T = 64
+const FADE_Y = 16
+
+# ---------------------------------------------------------------- the RAM
+var switches: u8 = 0
+var term_read: bool = false
+var chip_taken: bool = false
+var life_taken: bool = false
+var edge: u8 = NO_EDGE
+var hud_dirty: u8 = 0
+var strip: u8 = S_HUD
+var strip_i: u8 = 0
+var strip_end: u8 = 0
+var strip_t: u16 = 0
+var b_over_t: u8 = 0
+var entering: bool = false
+var hangar: u8 = H_OFF
+var hg_t: u8 = 0
+var rv_y: u8 = 0
+var pal_k: u8 = 0                   # palette.step(fade_out): the palettes written
+# the rover (msxdsl's SoftSprites, one sprite, double-buffered)
+var sw_x: u8 = 0
+var sw_y: u8 = 255
+var sw_f: u8 = 0
+var sw_ox: u8[2]
+var sw_oy: u8[2]
+
+# ---------------------------------------------------------------- the actors
+# fixed sprites (base.py's sprite_base): the pilot 0-1, zaps 2-7, sentries
+# 16-18, turrets 19-20, items 21-22, the bolt 23, bursts 25-27
+actor Walker topdown speed 1.25 blocking 1 hitbox (3, 4, 10, 11) world station sprite walker_v slot 0 bank 7:
+    update:                         # the scene calls its methods, in base.py's order
+        pass
+    anim: u8
+    knock: u8
+    kx: fix
+    ky: fix
+
+    proc exit_edge() -> u8:
+        # msxdsl's TopDown.exit_edge: the edge it is crossing (2 px)
+        if vx < 0 and int(x) < 2: return LEFT
+        if vx > 0 and int(x) > 238: return RIGHT
+        if vy < 0 and int(y) < 2: return UP
+        if vy > 0 and int(y) > 174: return DOWN
+        return NO_EDGE
+
+    proc step():
+        let mx: i8 = 0
+        let my: i8 = 0
+        if station.phase == 0 or station.phase == station.ENTERING:
+            mx = move.x
+            my = move.y
+        if knock > 0:
+            knock -= 1
+            vx = kx
+            vy = ky
+        else:
+            steer_(mx, my)
+        if vx != 0 or vy != 0:
+            anim += 1
+            move_()
+            if blocked != 0 and knock == 0: bump()
+            if station.phase == 0 and knock == 0:
+                let e: u8 = exit_edge()
+                if e != NO_EDGE:
+                    leave_room(e)
+                    return
+        if safe > 0: safe -= 1
+        else:
+            let fx: u8 = int(x) + 8
+            let fy: u8 = int(y) + 12
+            if station.flags_at(fx, fy) & C_HAZARD != 0: walker_hurt((fx & 0xF0) + 8, (fy & 0xF0) + 8)
+        if strip == S_HUD and not beam.alive and (pressed fire or pressed fire2):
+            let f: u8 = facing
+            spawn Beam(x = int(x) + u8(BEAM_OX[f]), y = int(y) + u8(BEAM_OY[f]), d = f, t = BEAM_T)
+            sound fx.blast priority 1
+
+    proc show():
+        if safe & 4 != 0:
+            sprites.hide(0)
+            sprites.hide(1)
+            return
+        let f: u8 = (anim >> 3) & 1
+        if facing == DOWN: draw walker_v frame f
+        elif facing == UP: draw walker_v frame 2 + f
+        else: draw walker_h frame f flip facing == LEFT
+
+proc walker_hurt(sx: u8, sy: u8) bank 7:
+    # a life less, knocked away from (sx, sy), 2 s of blinking; not while
+    # it blinks, nor while the room fades out
+    if walker.safe > 0 or not walker.alive or station.phase == station.LEAVING: return
+    lives -= 1
+    hud_dirty |= HUD_LIVES
+    sound fx.die priority 4
+    if lives == 0:
+        b_game_over()
+        return
+    walker.safe = SHIELD
+    walker.knock = KNOCK_T
+    if int(walker.x) + 8 >= sx: walker.kx = KNOCK
+    else: walker.kx = -KNOCK
+    if int(walker.y) + 8 >= sy: walker.ky = KNOCK
+    else: walker.ky = -KNOCK
+
+proc bump() bank 7:
+    # walking into a cell uses it: the switch turns on, the terminal speaks
+    let px: u8 = int(walker.x) + FRONT_X[walker.facing]
+    let py: u8 = int(walker.y) + FRONT_Y[walker.facing]
+    let f: u8 = station.flags_at(px, py)
+    if f & C_SWITCH != 0:
+        let s: u8 = 1
+        if station.cur == SWITCH_ROOM[0]: s = 0
+        if switches & (1 << s) == 0: throw_switch(s, px, py)
+    elif f & C_TERMINAL != 0 and strip == S_HUD:
+        strip_type(S_TERM, TERM_AT)
+        strip_t = TERM_T
+        sound fx.terminal priority 3
+        if not term_read:
+            term_read = true
+            b_add_score(POINTS_TERMINAL)
+
+proc throw_switch(s: u8, px: u8, py: u8) bank 7:
+    # switch s on, remembered; its door's cells in this room open now, the
+    # others when their room loads
+    switches |= 1 << s
+    station.set_tile_at(px, py, SWITCH_ON)
+    for k in 0..N_DOORS:
+        if DOORS[k].switch == s and DOORS[k].room == station.cur:
+            let x: u8 = DOORS[k].col << 4
+            let y: u8 = DOORS[k].row << 4
+            station.set_tile_at(x, y, OPENED[station.tile_at(x, y)])
+    hud_dirty |= HUD_LAMPS
+    b_add_score(POINTS_SWITCH)
+    sound fx.switch priority 3
+
+actor Beam hitbox (4, 4, 8, 8) slot 23 bank 7:
+    update:
+        pass
+    x: u8
+    y: u8
+    d: u8
+    t: u8
+
+    proc tick():
+        t -= 1
+        x += u8(BEAM_DX[d])
+        y += u8(BEAM_DY[d])
+        if t == 0 or x > 244 or y > 182 or station.flags_at(x + 8, y + 8) & C_SOLID != 0:
+            kill
+        let e = -1
+        if Sentry.count > 0: e = hit Sentry
+        if e >= 0:
+            Sentry[e].hp -= 1
+            if Sentry[e].hp == 0:
+                burst_at(int(Sentry[e].x), int(Sentry[e].y))
+                Sentry[e].kill()
+                b_add_score(POINTS_SENTRY)
+            else:
+                sound fx.hit priority 1
+            kill
+        e = -1
+        if Turret.count > 0: e = hit Turret
+        if e >= 0:
+            Turret[e].hp -= 1
+            if Turret[e].hp == 0:
+                burst_at(int(Turret[e].x), int(Turret[e].y))
+                Turret[e].kill()
+                b_add_score(POINTS_TURRET)
+            else:
+                sound fx.hit priority 1
+            kill
+        if d < RIGHT: draw beam_s frame 0
+        else: draw beam_s frame 1
+
+actor Sentry max 3 topdown speed 0.75 blocking 1 hitbox (3, 2, 10, 12) world station sprite sentry_s slot 16 bank 7:
+    update:
+        pass
+    k: u8
+    mv: u8
+    cool: u8
+    aiming: bool
+    hp: u8 = SENTRY_HP
+
+    script patrol:
+        k = rand() & 3
+        wait rand(32)
+        loop:
+            mv = 32 + rand(64)
+            until mv == 0
+            if aiming:
+                wait 12
+                sentry_fire(int(x), int(y))
+                aiming = false
+                cool = SENTRY_COOL
+                wait 24
+            else:
+                k ^= 2 + (rand() & 1)
+                wait 8
+
+    proc tick():
+        step patrol
+        if cool > 0: cool -= 1
+        let px: u8 = int(x)
+        let py: u8 = int(y)
+        if mv > 0:
+            mv -= 1
+            let v: fix = SENTRY_V
+            if k & 1 != 0: v = -SENTRY_V
+            if k >= RIGHT:
+                vx = v
+                vy = 0
+            else:
+                vx = 0
+                vy = v
+            move_()
+            if blocked != 0: mv = 0
+            elif cool == 0 and in_line(px, py):
+                mv = 0
+                aiming = true
+        if hits Walker: walker_hurt(px + 8, py + 8)
+        if mv > 0: draw sentry_s frame (u8(ticks) >> 3) & 1
+        else: draw sentry_s frame 0
+
+proc in_line(x: u8, y: u8) -> bool bank 7:
+    # the pilot (alive, not blinking) within 6 px of (x, y) on one axis
+    if not walker.alive or walker.safe > 0: return false
+    return u8(int(walker.x) - x + 6) < 12 or u8(int(walker.y) - y + 6) < 12
+
+proc sentry_fire(x: u8, y: u8) bank 7:
+    # a zap from (x, y) along the axis on which the pilot is farther
+    if not walker.alive: return
+    let dx: i16 = i16(int(walker.x)) - i16(x)
+    let dy: i16 = i16(int(walker.y)) - i16(y)
+    let ax: i16 = dx
+    if ax < 0: ax = -ax
+    let ay: i16 = dy
+    if ay < 0: ay = -ay
+    if ax > ay:
+        if dx > 0: spawn Zap(x = ufix(x), y = ufix(y), dx = ZAP_V, dy = 0)
+        else: spawn Zap(x = ufix(x), y = ufix(y), dx = -ZAP_V, dy = 0)
+    else:
+        if dy > 0: spawn Zap(x = ufix(x), y = ufix(y), dx = 0, dy = ZAP_V)
+        else: spawn Zap(x = ufix(x), y = ufix(y), dx = 0, dy = -ZAP_V)
+    sound fx.zap
+
+actor Turret max 2 hitbox (3, 3, 10, 12) slot 19 bank 7:
+    update:
+        pass
+    x: ufix
+    y: ufix
+    t: u8
+    hp: u8 = TURRET_HP
+
+    proc tick():
+        t -= 1
+        let px: u8 = int(x)
+        let py: u8 = int(y)
+        if t == 0:
+            t = TURRET_T + rand(64)
+            if walker.alive and walker.safe == 0:
+                let d: u8 = aim.toward(px, py, int(walker.x), int(walker.y))
+                spawn Zap(x = x, y = y, dx = aim.vx[d], dy = aim.vy[d])
+                sound fx.zap
+        if hits Walker: walker_hurt(px + 8, py + 8)
+        if t < CHARGE_T: draw turret_s frame 1
+        else: draw turret_s frame 0
+
+actor Zap max 6 hitbox (5, 5, 6, 6) slot 2 bank 7:
+    update:
+        pass
+    x: ufix
+    y: ufix
+    dx: fix
+    dy: fix
+
+    proc tick():
+        x = ufix(fix(x) + dx)
+        y = ufix(fix(y) + dy)
+        let px: u8 = int(x)
+        let py: u8 = int(y)
+        if px > 244 or py > 182 or station.flags_at(px + 8, py + 8) & C_SOLID != 0:
+            kill
+        if hits Walker:
+            walker_hurt(px + 8, py + 8)
+            kill
+        draw zap_s frame (u8(ticks) >> 2) & 1
+
+actor Item max 2 hitbox (3, 2, 10, 12) slot 21 bank 7:
+    update:
+        pass
+    x: u8
+    y: u8
+    kind: u8
+
+    proc tick():
+        if walker.alive and hits Walker:
+            if kind == K_CHIP:
+                chip_taken = true
+                b_add_score(POINTS_CHIP)
+                sound fx.pickup priority 3
+            else:
+                life_taken = true
+                if lives < MAX_LIVES: lives += 1
+                hud_dirty |= HUD_LIVES
+                sound fx.power priority 3
+            kill
+        draw item_s frame kind
+
+actor Burst max 3 slot 25 bank 7:
+    update:
+        pass
+    x: u8
+    y: u8
+    t: u8
+
+    proc tick():
+        t += 1
+        if t == 16: kill
+        draw burst_s frame t >> 2
+
+proc burst_at(x: u8, y: u8) bank 7:
+    spawn Burst(x = x, y = y)
+    sound fx.boom priority 2
+
+# ---------------------------------------------------------------- the HUD strip
+proc glyph(g: u8, x: u8, y: u8) bank 7:
+    # glyph g at (x, y) of both world pages (two HMMM 8 x 8)
+    font_i.draw(g, x, y, 0)
+    font_i.draw(g, x, y, 1)
+
+proc strip_items() bank 7:
+    # at most one item of the strip a frame: the labels, the score (five
+    # digits and a fixed 0), the spare lives as icons, the two lamps
+    if hud_dirty & HUD_LABELS != 0:
+        hud_dirty ^= HUD_LABELS
+        for k in 0..N_LABELS: glyph(LABEL_G[k], LABEL_X[k], B_STRIP_Y)
+    elif hud_dirty & HUD_SCORE != 0:
+        hud_dirty ^= HUD_SCORE
+        let v: u16 = score
+        for k in 0..5:
+            let d: u8 = F_ZERO
+            while v >= POW10[k]:
+                v -= POW10[k]
+                d += 1
+            glyph(d, SCORE_X + (k << 3), B_STRIP_Y)
+        glyph(F_ZERO, SCORE_X + 40, B_STRIP_Y)
+    elif hud_dirty & HUD_LIVES != 0:
+        hud_dirty ^= HUD_LIVES
+        for k in 0..5:
+            if k + 1 < lives: glyph(F_LIFE, LIVES_X + (k << 3), B_STRIP_Y)
+            else: glyph(F_SPACE, LIVES_X + (k << 3), B_STRIP_Y)
+    elif hud_dirty & HUD_LAMPS != 0:
+        hud_dirty ^= HUD_LAMPS
+        if switches & 1 != 0: glyph(F_LAMP_ON, LAMPS_X, B_STRIP_Y)
+        else: glyph(F_LAMP_OFF, LAMPS_X, B_STRIP_Y)
+        if switches & 2 != 0: glyph(F_LAMP_ON, LAMPS_X + 16, B_STRIP_Y)
+        else: glyph(F_LAMP_OFF, LAMPS_X + 16, B_STRIP_Y)
+
+proc strip_type(s: u8, at: u8) bank 7:
+    strip = s
+    strip_i = at
+    strip_end = at + 64
+
+proc strip_step() bank 7:
+    # the HUD's next changed item; or a message typed TYPE_N glyphs a
+    # frame, the terminal's lines held 6 s or until fire, then rubbed out
+    if strip == S_HUD:
+        strip_items()
+        return
+    if strip_i != strip_end:
+        for k in 0..TYPE_N:
+            let c: u8 = strip_i & 63
+            glyph(STRIP[strip_i], (c & 31) << 3, TYPE_Y + ((c >> 5) << 3))
+            strip_i += 1
+        return
+    if strip == S_TERM:
+        strip_t -= 1
+        if strip_t == 0 or pressed fire or pressed fire2: strip_type(S_ERASE, BLANK_AT)
+    elif strip == S_ERASE:
+        strip = S_HUD
+        hud_dirty = HUD_ALL
+
+proc strip_draw() bank 7:
+    # the whole strip on both pages, now (the display is off)
+    for p in 0..2:
+        vdp.cmd.fill(0, STRIP_TOP, 256, 20, PAPER, p)
+        vdp.cmd.fill(0, STRIP_TOP, 256, 1, RULE, p)
+    strip = S_HUD
+    hud_dirty = HUD_ALL
+    while hud_dirty != 0: strip_items()
+
+proc b_add_score(n: u8) bank 7:
+    score += n
+    hud_dirty |= HUD_SCORE
+    if score >= next_extra:
+        next_extra += EXTRA
+        if lives < MAX_LIVES:
+            lives += 1
+            hud_dirty |= HUD_LIVES
+        sound fx.power priority 3
+
+proc b_game_over() bank 7:
+    Walker[0].kill()
+    music stop
+    if score > hiscore: hiscore = score
+    strip_type(S_OVER, OVER_AT)
+    b_over_t = OVER_T
+
+# ---------------------------------------------------------------- the rooms
+proc leave_room(e: u8) bank 7:
+    edge = e
+    hangar = H_OFF
+    let rx: u8 = station.rx
+    let ry: u8 = station.ry
+    if e == LEFT: rx -= 1
+    elif e == RIGHT: rx += 1
+    elif e == UP: ry -= 1
+    else: ry += 1
+    station.change_room(rx, ry)
+
+proc room_loaded() bank 7:
+    # the room in RAM, the display off: the opened doors and a lit switch
+    # patched in; the shots gone; the chip and the life back unless taken;
+    # the pilot at the edge it came in by; three pages in the hangar
+    let r: u8 = station.cur
+    for k in 0..N_DOORS:
+        if DOORS[k].room == r and switches & (1 << DOORS[k].switch) != 0:
+            let c: u8 = (DOORS[k].row << 4) | DOORS[k].col
+            station.room[c] = OPENED[station.room[c]]
+    for s in 0..2:
+        if SWITCH_ROOM[s] == r and switches & (1 << s) != 0: station.room[SWITCH_CELL[s]] = SWITCH_ON
+    clear Zap
+    Beam[0].kill()
+    clear Burst, Item
+    if r == station.chip_room and not chip_taken: spawn Item(x = station.chip_x, y = station.chip_y, kind = K_CHIP)
+    if r == station.life_room and not life_taken: spawn Item(x = station.life_x, y = station.life_y, kind = K_LIFE)
+    for t in Turret: Turret[t].t = 40 + rand(64)
+    walker.knock = 0
+    if edge == LEFT: walker.x = ufix(236)
+    elif edge == RIGHT: walker.x = ufix(4)
+    elif edge == UP: walker.y = ufix(172)
+    elif edge == DOWN: walker.y = ufix(4)
+    station.pages = 1
+    if r == HANGAR:
+        station.pages = 3
+        rover_reset()
+
+proc room_drawn() bank 7:
+    # the display back on (the fade-in starts); in the hangar the rover
+    # parked, the flips from now on
+    if entering: entering = false
+    if station.cur == HANGAR:
+        hangar = H_PARKED
+        hg_t = 0
+        rv_y = station.rover_y
+
+# ---------------------------------------------------------------- the rover (soft sprite)
+proc rover_move(f: u8, x: u8, y: u8) bank 7:
+    sw_x = x & 0xFE
+    sw_y = y
+    sw_f = f
+
+proc rover_reset() bank 7:
+    sw_y = 255
+    sw_oy[0] = 255
+    sw_oy[1] = 255
+
+proc rover_flush() bank 7:
+    # the old place restored from the clean page (HMMM), then the rover
+    # drawn (LMMM TIMP), on the back page
+    let b: u8 = 0
+    if canvas.back != 0: b = 1
+    if sw_oy[b] != 255: vdp.cmd.copy(sw_ox[b], sw_oy[b], sw_ox[b], sw_oy[b], 32, 24, 3, canvas.back)
+    sw_ox[b] = sw_x
+    sw_oy[b] = sw_y
+    if sw_y != 255: vdp.cmd.copy_t(rover_i.cx[sw_f], rover_i.cy[sw_f] + ROVER_Y, sw_x, sw_y, 32, 24, 2, canvas.back)
+
+# ---------------------------------------------------------------- the hangar
+proc hangar_step() bank 7:
+    hg_t += 1
+    if hangar == H_PARKED:
+        rover_move((hg_t >> 4) & 1, station.rover_x, station.rover_y)
+        let x: u8 = int(walker.x)
+        let y: u8 = int(walker.y)
+        if walker.alive and x + 12 >= station.rover_x and x + 3 < station.rover_x + 32 and y + 14 >= station.rover_y and y + 4 < station.rover_y + 24:
+            Walker[0].kill()
+            clear Zap
+            music stop
+            sound fx.rover priority 5
+            hangar = H_ENGINE
+            hg_t = 0
+    elif hangar == H_ENGINE:
+        rover_move((hg_t >> 2) & 1, station.rover_x, station.rover_y)
+        if hg_t == ENGINE_T:
+            sound fx.door priority 4
+            hangar = H_GATE
+            hg_t = 0
+    elif hangar == H_GATE:
+        station.set_tile_at(GATE_X[hg_t - 1], 0, GATE_OPEN)
+        if hg_t == N_GATE:
+            hangar = H_DRIVE
+            hg_t = 0
+    else:
+        if rv_y > 0:
+            rv_y -= 1
+            rover_move(2 + ((hg_t >> 2) & 1), station.rover_x, rv_y)
+        else:
+            sw_y = 255
+        if rv_y == FADE_Y: pal_k = 0
+        elif rv_y < FADE_Y and hg_t & 1 != 0:
+            if pal_k < 8:
+                vdp.palette_table(B_FADE_OUT, 32 + 32 * u16(pal_k))
+                pal_k += 1
+            else: rover_out()
+
+proc rover_out() bank 7:
+    phase_done = 3
+    b_add_score(POINTS_ROVER)
+    if score > hiscore: hiscore = score
+    vdp.hide()
+    hangar = H_OFF
+    go Run
+
+proc base_step() bank 7:
+    # Base.update
+    let ph: u8 = station.phase
+    station.room_step()
+    if station.loaded != 0:
+        room_loaded()
+        return
+    if ph == station.DRAWING:
+        if station.phase == station.ENTERING: room_drawn()
+        return
+    strip_step()
+    if walker.alive:
+        walker.step()
+        if walker.alive: walker.show()
+    if beam.alive: beam.tick()
+    let moving: bool = station.phase != station.LEAVING and hangar < H_ENGINE
+    if moving:
+        for s in Sentry: Sentry[s].tick()
+        for t in Turret: Turret[t].tick()
+        for z in Zap: Zap[z].tick()
+    for i in Item: Item[i].tick()
+    for b in Burst: Burst[b].tick()
+    if hangar > 0:
+        hangar_step()
+        if hangar > 0:
+            rover_flush()
+            canvas.present()
+    if b_over_t > 0:
+        b_over_t -= 1
+        if b_over_t == 0:
+            vdp.hide()
+            hangar = H_OFF
+            go Title
+
+# ---------------------------------------------------------------- the scene
+scene Base bank 7:
+    enter:
+        vdp.hide()
+        screen bitmap16
+        vdp.hide()
+        vdp.line_irq(off)
+        palette black_p
+        vdp.reg(7, 0)
+        canvas.show()                   # (front 0, back 1 from the boot: no flip left them else)
+        cells_i.load(2, 0)
+        font_i.load(2, FONT_Y)
+        rover_i.load(2, ROVER_Y)
+        sprites.load(base)
+        switches = 0
+        term_read = false
+        chip_taken = false
+        life_taken = false
+        b_over_t = 0
+        hangar = H_OFF
+        edge = NO_EDGE
+        strip_draw()
+        rover_reset()
+        spawn Walker(x = ufix(station.pilot_x), y = ufix(station.pilot_y), facing = UP)
+        entering = true
+        station.change_room(AIRLOCK_HALL % 3, AIRLOCK_HALL // 3)
+        station.fi = station.FADE           # no fade out: the screen is black
+        vdp.cmd.wait()
+        log "base {} {}", score, lives
+        music base_m
+    update:
+        base_step()

@@ -67,6 +67,11 @@ gateway, DNS server and MAC address. displayd asks netd (and wifid)
 every five seconds, and whether the Internet answers (a name resolved)
 every thirty, and at once when the panel opens.
 
+**Someone reading the screen.** While a program reads the screen as a
+viewer (`screenshot`, a VNC server), the top bar shows SHARED, left of
+the network; REMOTE, in red, when that program may also type and move
+the pointer. It goes when the program ends.
+
 The pointer follows the mouse. In QEMU's window the mouse is not
 captured: it moves in and out of the window freely (QEMU's `vmmouse`).
 
@@ -416,7 +421,107 @@ with `&` from `sh`.
 > drawing itself is visible: the Recordings window, with "GUI: shown",
 > lists every frame a window sends.
 
-## 10.16 Step 5: leaving the session
+## 10.16 The screen from another computer — `vncd`
+
+`vncd` shows the session's screen to a VNC client on another computer
+(TigerVNC's `vncviewer`, Remmina, noVNC, a phone's VNC app), and takes
+its keyboard and mouse. It accepts connections from MyNOS itself only:
+from elsewhere you reach it through SSH (chapter 9.9), which gives the
+login and the encryption.
+
+**Step 1.** In MyNOS, start `sshd` (package nettools) and `vncd`, then
+the session:
+
+```
+mynos:/$ sshd &
+mynos:/$ vncd &
+vncd: listening on port 5900, for this machine only (ssh -L 5900:127.0.0.1:5900)
+mynos:/$ gui
+```
+
+**Step 2.** On the other computer, forward a port to it through SSH, and
+point the VNC client there:
+
+```
+$ ssh -L 5900:127.0.0.1:5900 alice@MYNOS
+$ vncviewer 127.0.0.1
+```
+
+(In QEMU, MYNOS is `-p 2222 127.0.0.1` after the forwarding of 9.9.)
+While a client is connected, the top bar says REMOTE. One client at a
+time: a new one takes the place of the one before. Only the pixels that changed travel (a window drawn again the same
+sends nothing), uncompressed; a client that draws the cursor itself
+(TigerVNC, Remmina do) moves the pointer at once, without waiting for
+MyNOS's screen. In QEMU, `VIRTIO=1 tools/run-demo.sh` is far faster:
+QEMU's NE2000 carries about 0.75 MB a second, virtio forty times that.
+VNC's own password is not used (SSH's login stands for it), so a client
+that insists on one (macOS's Screen Sharing) does not connect yet.
+`screenshot` (chapter 13) saves the screen as a picture instead.
+
+**Trying it in QEMU, step by step.** On the host, with MyNOS built
+(`tools/build-all.sh`) and TigerVNC (`vncviewer`) or Remmina installed:
+
+1. Start MyNOS with virtio's network card (the NE2000 is slow for
+   pictures) and this terminal as a console:
+
+   ```
+   $ VIRTIO=1 SERIAL=1 tools/run-demo.sh
+   ```
+
+2. *The quick way, for QEMU only: no SSH.* In MyNOS, let QEMU's host in
+   (`-a 10.0.2.2`: the host as MyNOS sees it), then start the session:
+
+   ```
+   mynos:/$ vncd -a 10.0.2.2 &
+   mynos:/$ gui
+   ```
+
+   In QEMU's monitor (Ctrl-A then C in this terminal; Ctrl-A C again to
+   come back; or Ctrl-Alt-2 and Ctrl-Alt-1 in QEMU's window), forward a
+   port of the host to MyNOS's 5900:
+
+   ```
+   (qemu) hostfwd_add n0 tcp:127.0.0.1:5900-:5900
+   ```
+
+   Then, on the host: `vncviewer 127.0.0.1` (Remmina: a VNC connection to
+   `127.0.0.1`). The top bar says REMOTE; move the mouse, click, type.
+
+3. *The way a real machine is reached: through SSH.* Install nettools
+   once (`pkg install nettools`), give a login, and start the servers
+   before the session:
+
+   ```
+   mynos:/$ mkdir /disk/ssh
+   mynos:/$ echo alice secret > /disk/ssh/passwd
+   mynos:/$ sshd &
+   mynos:/$ vncd &
+   mynos:/$ gui
+   ```
+
+   In QEMU's monitor: `hostfwd_add n0 tcp:127.0.0.1:2222-:22`. On the
+   host, in two terminals:
+
+   ```
+   $ ssh -p 2222 -L 5900:127.0.0.1:5900 alice@127.0.0.1     (password: secret; leave it open)
+   $ vncviewer 127.0.0.1
+   ```
+
+   Slower than the quick way: sshd ciphers in bytecode, about 1 MB a
+   second (the first picture, 3 MB, takes a few seconds; then only what
+   changes travels).
+
+**On a Raspberry Pi.** The same as step 3, from another computer on the
+LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then
+`vncviewer 127.0.0.1`. (Not yet tried on a Pi.)
+
+**If something is wrong.** `vncd -v` prints each client and why it went;
+"refused: this machine only" means a direct connection without `-a` (use
+SSH, or `-a`). The window shows the screen but the pointer lags: the
+NE2000 (use `VIRTIO=1`) or SSH's speed. No window at all: is `gui`
+running? vncd waits for the session before it answers.
+
+## 10.17 Step 5: leaving the session
 
 - **Exit**, in the MyNOS menu, closes every window and returns to the
   text console, as it was when you typed `gui`. `gui` then prints `gui:

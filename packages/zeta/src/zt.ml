@@ -128,7 +128,7 @@ let z80_snapshot_128 (o : Gen.output) =
   let page n data = "\xFF\xFF" ^ String.make 1 (Char.chr n) ^ data in
   let bank b = match b with
     | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000 | 0 -> String.sub ram 0x8000 0x4000
-    | _ -> String.make 0x4000 '\000' in
+    | _ -> (match List.assoc_opt b o.Gen.zx_banks with Some d -> d | None -> String.make 0x4000 '\000') in
   Bytes.to_string h ^ String.concat "" (List.init 8 (fun b -> page (b + 3) (bank b)))
 
 (* the file of a machine's image: a cartridge, or a snapshot *)
