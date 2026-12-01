@@ -1448,6 +1448,14 @@ let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
    document (not when drawn); a frame's page, once loaded, runs (its
    timers) and its iframe's load event fires in the parent's page; an
    iframe taken out, its page closed. The tree held *)
+(* the page whose document is [doc]: this one or one of its frames' (at
+   any depth) *)
+let rec page_of_doc l (doc : Dom.node) =
+  if l.doc == doc then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> page_of_doc c doc)) l.frames None
+
 let rec frames_tick ?top l =
   let top = Option.value top ~default:l in
   let v = match l.session with Some s -> s.Scripts.dom.version | None -> 0 in
@@ -1476,6 +1484,11 @@ let rec frames_tick ?top l =
             | None -> ())
          | None -> ());
         if c.scripts_done && not c.attached then attach c ~width:(fun () -> f.fw) ~height:(fun () -> f.fh);
+        (* its CSS animations and transitions, run as the page's are (each
+           document's animations update at its window's rendering: the
+           HTML Standard's "update the rendering", for every document of
+           the event loop) *)
+        if c.attached then anim_tick c ~top:f.fscroll ~view_h:(max 1 f.fh);
         frames_tick ~top c;
         (* (messages between the page and the frame: whether the frame is
            drawn or not: display none, off the view, no size) *)
@@ -3076,10 +3089,15 @@ let window first =
        | Some s when locked ->
          s.Scripts.view <- (!page_width, box_h);
          Scripts.scrolled_to s (st.hscroll, !offset);
-         (* the CSS animations' events met by the restyles since *)
+         (* the CSS animations' events met by the restyles since: each to
+            its document's page (the page's own, or a frame's) *)
          List.iter (fun ((n : Dom.node), typ, name, t) ->
              let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
-             if root n == st.shown.doc then Scripts.animation_event s n typ name t) (Style.take_anim_events ());
+             let d = root n in
+             if d == st.shown.doc then Scripts.animation_event s n typ name t
+             else match page_of_doc st.shown d with
+               | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
+               | _ -> ()) (Style.take_anim_events ());
          (match s.want_scroll with
           | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
           | None -> ())

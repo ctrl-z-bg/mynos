@@ -2071,7 +2071,7 @@ table { border-spacing: 2px; box-sizing: border-box }
 thead, tbody, tfoot, tr { vertical-align: middle }
 td, th { vertical-align: inherit }
 sub { vertical-align: sub } sup { vertical-align: super }
-img, svg, video, canvas, iframe, input, button, select, textarea { display: inline-block }
+input, button, select, textarea { display: inline-block }
 iframe { border: 2px inset #767676 }
 input, button, select, textarea { overflow: hidden }
 input, button, select, textarea { font: 13.3333px sans-serif; color: fieldtext; letter-spacing: normal }
@@ -2084,7 +2084,6 @@ caption { text-align: center }
 a:link, a:visited { color: linktext; text-decoration: underline }
 abbr[title], acronym[title] { text-decoration: underline }
 nobr { white-space: nowrap }
-img:is([alt=""]) { display: none }
 summary { display: list-item }
 details > :not(summary) { display: none }
 details[open] > :not(summary) { display: block }
