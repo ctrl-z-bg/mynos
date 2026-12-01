@@ -61,6 +61,12 @@ let new_layer () = { image = None; rep_x = true; rep_y = true; pos_x = Len (0., 
                      size = Size_auto; gradient = None }
 let copy_layer l = { l with image = l.image }
 
+(* custom properties by name: an element's are its parent's with its own
+   declarations' added (a map: inherited shared, each declaration and each
+   var() lookup O(log n); a list was O(n), quadratic on pages declaring
+   thousands at the root: YouTube, mynos-ea9s) *)
+module Smap = Map.Make (String)
+
 type t = {
   mutable display : display;
   mutable position : position;
@@ -98,7 +104,7 @@ type t = {
   mutable visible : bool;
   mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
   mutable list_style : string;
-  mutable custom : (string * cv list) list;
+  mutable custom : cv list Smap.t;
   mutable extra : (string * cv list) list;   (* the properties not modelled here: their values (CSSOM's computed values) *)
   (* M5: floats, positioning, overflow *)
   mutable clear : string;
@@ -196,7 +202,7 @@ let initial () = {
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1);
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
-  list_style = "disc"; custom = [];
+  list_style = "disc"; custom = Smap.empty;
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
   clipped = false; vertical_align = "baseline";
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
@@ -506,7 +512,7 @@ let rec substitute ?(seen = []) custom depth (v : cv list) : cv list option =
           | _ -> ("", None) in
         let value =
           if List.mem name seen then None
-          else Option.bind (List.assoc_opt name custom)
+          else Option.bind (Smap.find_opt name custom)
               (substitute ~seen:(name :: seen) custom (depth + 1)) in
         (match value with
          | Some v -> v
@@ -2157,8 +2163,11 @@ type index = {
 }
 
 (* the elements' rules, or (with [~pseudo:true]) the pseudo-elements' *)
-let build_index ?(pseudo = false) ~width ~height sheets =
-  let ix = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] } in
+(* [into]: an index to add the sheets' rules to (a copy of another's) *)
+let build_index ?(pseudo = false) ?into ~width ~height sheets =
+  let ix = match into with
+    | Some ix -> ix
+    | None -> { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] } in
   let add tbl k r = Hashtbl.replace tbl k (r :: Option.value (Hashtbl.find_opt tbl k) ~default:[]) in
   List.iter (fun sh ->
       List.iter (fun r ->
@@ -2198,6 +2207,8 @@ let filter_add (f : filter) n d =
       if v = 0 then Hashtbl.remove f k else Hashtbl.replace f k v) (filter_keys n)
 
 let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
+(* selector tests in the last cascades (the profile's, mynos-ea9s) *)
+let p_tests = ref 0
 
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
@@ -2205,7 +2216,7 @@ let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
 let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   let candidates = ref [] in
   let take l = List.iter (fun r ->
-      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && Selector.matches r.sel n then
+      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && (incr p_tests; Selector.matches r.sel n) then
         candidates := r :: !candidates) l in
   take ix.any;
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
@@ -2253,6 +2264,12 @@ let faces_of scope = Mutex.protect faces_lock (fun () -> Option.value (Hashtbl.f
 
 (* the last cascade's: styles kept, styles computed (the trace's) *)
 let last_counts = ref (0, 0)
+(* the last cascade's costs, by part (ARIADNE_SLOW_CALLS' log: mynos-ea9s) *)
+let last_profile = ref ""
+(* its clock (the core has no Unix: Scripts gives it the wall clock) *)
+let prof_clock : (unit -> float) ref = ref Sys.time
+(* the per-element parts timed (matching, values) only when asked *)
+let profiling = ref false
 
 (* the sheets' rule indexes (elements', pseudo-elements'), kept for the
    next cascade with the same sheets at the same size (a script's change
@@ -2263,15 +2280,40 @@ type feature = { mutable where : int; mutable targets : (string, unit) Hashtbl.t
 
 let index_memo : (sheet list * int * int * index * index * (string, feature) Hashtbl.t) list ref = ref []
 let index_lock = Mutex.create ()
+(* (a copy to add to: the lists are shared, the tables and features not) *)
+let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
+                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any }
+let copy_features feats =
+  let c = Hashtbl.create (Hashtbl.length feats) in
+  Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
+  c
 let indexes ~width ~height sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect index_lock (fun () ->
       List.find_opt (fun (s, w, h, _, _, _) -> w = width && h = height && same s sheets) !index_memo) with
   | Some (_, _, _, ix, pix, feats) -> (ix, pix, feats)
   | None ->
-    let ix = build_index ~width ~height sheets and pix = build_index ~pseudo:true ~width ~height sheets in
+    (* the indexes of fewer sheets, all of them among these (a page that
+       added a sheet: YouTube's <style>s, 22,000 rules indexed again at each
+       one, 100-200 ms, mynos-ea9s): copied, the other sheets' rules added.
+       A rule's place in the cascade is its own (origin, specificity,
+       order), not its place in the index's lists *)
+    let base = Mutex.protect index_lock (fun () ->
+        List.fold_left (fun best ((s, w, h, _, _, _) as e) ->
+            if w = width && h = height && List.for_all (fun x -> List.memq x sheets) s then
+              match best with
+              | Some (bs, _, _, _, _, _) when List.length bs >= List.length s -> best
+              | _ -> Some e
+            else best) None !index_memo) in
+    let ix, pix, feats, todo = match base with
+      | Some (s, _, _, ix, pix, feats) ->
+        (copy_index ix, copy_index pix, copy_features feats, List.filter (fun x -> not (List.memq x s)) sheets)
+      | None ->
+        ({ by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
+         { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
+         Hashtbl.create 1024, sheets) in
+    let ix = build_index ~into:ix ~width ~height todo and pix = build_index ~pseudo:true ~into:pix ~width ~height todo in
     (* the features the rules read, and where (Selector.features) *)
-    let feats = Hashtbl.create 1024 in
     List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
         let subj = Selector.subject_keys r.sel in
         Selector.features r.sel (fun k w ->
@@ -2284,7 +2326,7 @@ let indexes ~width ~height sheets =
               | Some t, Some s -> Hashtbl.replace t s ()
               | Some _, None -> f.targets <- None
               | None, _ -> ()))
-        sh.rules) sheets;
+        sh.rules) todo;
     Mutex.protect index_lock (fun () ->
         index_memo := (sheets, width, height, ix, pix, feats) :: List.filteri (fun i _ -> i < 7) !index_memo);
     (ix, pix, feats)
@@ -2388,7 +2430,12 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let quirks = match doc.kind with Document { quirks = Dom.Quirks; _ } -> true | _ -> false in
   let sheets = Lazy.force ua_sheet :: (if quirks then [ Lazy.force ua_quirks ] else [])
                @ (if Hashtbl.mem Dom.scripted doc.id then [ Lazy.force ua_scripting ] else []) @ sheets in
+  let p_t0 = !prof_clock () in
   let ix, pix, feats = indexes ~width ~height sheets in
+  let p_index = !prof_clock () -. p_t0 in
+  let p_scope_n = ref 0 and p_scope_t = ref 0. and p_extras_n = ref 0 and p_extras_t = ref 0. in
+  p_tests := 0;
+  let p_match = ref 0. and p_cascade = ref 0. and p_decls = ref 0 in
   let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
                    || Hashtbl.length pix.by_tag > 0 in
   let table = Hashtbl.create 4096 and pseudos = Hashtbl.create 256 in
@@ -2492,7 +2539,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       (* custom properties first, then font-size, then the rest *)
       List.iter (fun d ->
           if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
-            s.custom <- (d.name, d.value) :: List.remove_assoc d.name s.custom) decls;
+            s.custom <- Smap.add d.name d.value s.custom) decls;
       let value d =
         if has_var d.value then substitute s.custom 0 d.value else Some d.value in
       let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
@@ -2805,9 +2852,11 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       else match Hashtbl.find_opt scope_ix r.id with
         | Some x -> x
         | None ->
+          let t0 = !prof_clock () in
           let own = ref [] in
           Dom.iter (fun e -> if Dom.is_html e "style" then own := parse_sheet (Dom.text_content e) :: !own) r;
           let x = build_index ~width ~height (Lazy.force ua_sheet :: List.rev !own) in
+          incr p_scope_n; p_scope_t := !p_scope_t +. (!prof_clock () -. t0);
           Hashtbl.replace scope_ix r.id x; x in
   (* CSS Scoping's :host, :host(...) and ::slotted(...): a shadow tree's
      rules for its host and for the elements assigned to its slots (their
@@ -2817,6 +2866,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     match Hashtbl.find_opt extras r.id with
     | Some x -> x
     | None ->
+      let t0 = !prof_clock () in
       let host = ref [] and slotted = ref [] in
       let split cvs =
         let rec go cur acc = function
@@ -2838,6 +2888,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
                       | _ -> ()) (split prelude)
                 | _ -> ()) (Css.parse_stylesheet (Dom.text_content e))) r;
       let x = (List.rev !host, List.rev !slotted) in
+      incr p_extras_n; p_extras_t := !p_extras_t +. (!prof_clock () -. t0);
       Hashtbl.replace extras r.id x; x in
   let matches args (n : Dom.node) = match Selector.parse_list args with Some sels -> Selector.any sels n | None -> false in
   let scoped_decls (n : Dom.node) =
@@ -2907,9 +2958,17 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       | None ->
       incr computed_n;
       let parent = List.hd !stack in
+      let prof = !profiling in
+      let q0 = if prof then !prof_clock () else 0. in
       let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+      let q1 = if prof then !prof_clock () else 0. in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~node:n ~is_root parent decls in
+      if prof then begin
+        let q2 = !prof_clock () in
+        p_match := !p_match +. (q1 -. q0); p_cascade := !p_cascade +. (q2 -. q1);
+        p_decls := !p_decls + List.length decls
+      end;
       Hashtbl.replace table n.id s;
       (* its ::before and ::after *)
       if has_pseudo && s.display <> None_ then
@@ -2937,6 +2996,13 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
   Nodes.flat_walk ~enter ~leave doc;
   last_counts := (!kept_n, !computed_n);
+  let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in
+  last_profile := Printf.sprintf "indexes %.0f ms; shadow trees' indexes %d, %.0f ms; their :host/::slotted %d, %.0f ms; \
+                                  %d rules, %d for any element; %d selector tests; matching %.0f ms, \
+                                  values %.0f ms (%d declarations); all %.0f ms"
+      (p_index *. 1000.) !p_scope_n (!p_scope_t *. 1000.) !p_extras_n (!p_extras_t *. 1000.)
+      rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
+      ((!prof_clock () -. p_t0) *. 1000.);
   { table; pseudos; root = root_style }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)

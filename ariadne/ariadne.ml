@@ -215,7 +215,7 @@ let start_sheet ?get c k href media =
   let start = Mutex.protect sheets_lock (fun () ->
       if Hashtbl.mem c.fetching k || Hashtbl.mem c.parsed k then false else (Hashtbl.replace c.fetching k (); true)) in
   if start then
-    ignore (Thread.create (fun () ->
+    ignore (Thread.create (fun () -> Loader.name_thread "sheet";
         trace "sheet %s: added by a script, fetching" u;
         let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
         trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
@@ -635,7 +635,7 @@ let rec layout_at l ~width ~height =
 and relayout_behind l ~width ~height =
   if not l.relaying then begin
     l.relaying <- true;
-    ignore (Thread.create (fun () ->
+    ignore (Thread.create (fun () -> Loader.name_thread "relayout";
         Mutex.lock Scripts.dom_lock;
         Fun.protect ~finally:(fun () -> Mutex.unlock Scripts.dom_lock; l.relaying <- false) (fun () ->
             if not l.closed then ignore (layout_at l ~width ~height))) ())
@@ -734,7 +734,7 @@ let enqueue ?(first = false) job =
   if not !workers then begin
     workers := true;
     trace "workers start";
-    for _ = 1 to 3 do ignore (Thread.create worker ()) done
+    for _ = 1 to 3 do Loader.spawn "images" worker done
   end
 
 (* the page's width, for the srcset candidate the layout will pick *)
@@ -932,7 +932,7 @@ let rec close_page l =
      scripts' threads may be in them), in a thread of its own (the window
      may hold the lock as it closes the page) *)
   let doc = l.doc in
-  ignore (Thread.create (fun () -> Mutex.protect Scripts.dom_lock (fun () -> Nodes.forget doc)) ());
+  Loader.spawn "forget page" (fun () -> Mutex.protect Scripts.dom_lock (fun () -> Nodes.forget doc));
   let kids = Mutex.protect frames_lock (fun () ->
       Hashtbl.fold (fun _ f acc -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c :: acc) l.frames []) in
   List.iter (Option.iter close_page) kids
@@ -964,7 +964,7 @@ let start_frame f =
   Option.iter close_page old;
   f.started <- false; f.fscroll <- 0;
   let gen = f.gen and src = f.current in
-  ignore (Thread.create (fun () ->
+  ignore (Thread.create (fun () -> Loader.name_thread "frame";
       (* shown once parsed and styled, before its scripts *)
       let early c =
         let keep = Mutex.protect frames_lock (fun () ->
@@ -1302,6 +1302,12 @@ let attach l ~width ~height =
   l.attached <- true;
   (match l.session with
    | Some s ->
+     (* the scripts' layout while loading took their changes (Dom_api's
+        dirt): the window's styles, made before, may not have seen them:
+        made again (mynos-ea9s) *)
+     if s.Scripts.dom.loading_restyled then begin
+       s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
+     end;
      let seen = ref s.Scripts.dom.version in
      (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
      s.styles <- Some (fun () ->
@@ -1506,7 +1512,7 @@ let () =
 
 let fetch_fonts () =
   List.iter (fun url ->
-      ignore (Thread.create (fun () ->
+      ignore (Thread.create (fun () -> Loader.name_thread "fonts";
           let r = Loader.load ~dest:Loader.Font url in
           trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
           let t0 = now () in
@@ -1663,7 +1669,7 @@ let window first =
     st.fetching <- progress;
     let width = !page_width and height = !page_height in
     let on_download _ = Mutex.protect lock (fun () -> became_downloads := n :: !became_downloads) in
-    ignore (Thread.create (fun () ->
+    ignore (Thread.create (fun () -> Loader.name_thread "page load";
         (* given to the window once parsed and styled (laid out here, for
            the width the window has now), before its scripts; an answer
            that is a download: saved, the page shown staying *)
@@ -1685,7 +1691,7 @@ let window first =
   (* a hyperlink downloaded (its download attribute): bytes in hand (a
      blob's), a data: URL's, or fetched *)
   let download_link url name data =
-    ignore (Thread.create (fun () ->
+    ignore (Thread.create (fun () -> Loader.name_thread "download";
         match data, Url.scheme_of url with
         | Some d, _ -> ignore (Loader.save_download ~url ~name:(Loader.name_for ~url ~suggested:(Some name) ~cd:None) d)
         | None, Some "data" ->
@@ -3042,6 +3048,7 @@ let windowed f =
     exit 2
 
 let () =
+  Loader.name_thread "ariadne";
   match List.tl (Array.to_list Sys.argv) with
   | [ "--dump"; url ] -> dump url
   | [ "--layout"; url ] -> layout_dump url 800

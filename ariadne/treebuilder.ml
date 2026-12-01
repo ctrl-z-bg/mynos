@@ -290,8 +290,16 @@ let insertion_place ?override p =
 (* the parser's insertions, as the DOM's: a mutation record each, when
    anything observes (the HTML Standard's "insert an element at the
    adjusted insertion location" inserts the node) *)
+(* the insertions of any parser into a document (not into a fragment, a
+   template's contents): a restyle of the scripts' changes alone (Dom_api's
+   dirt) cannot see them, so their count tells it to restyle all
+   (Scripts' layout while a page loads, mynos-ea9s) *)
+let document_insertions = Atomic.make 0
+
 let insert_at (parent, before) (n : Dom.node) =
   Dom.insert_before parent n before;
+  (let rec top (x : Dom.node) = match x.parent with Some p -> top p | None -> x in
+   match (top parent).kind with Dom.Document _ -> Atomic.incr document_insertions | _ -> ());
   if Nodes.observing () then Nodes.queue_record ~added:[ n ] ?prev:n.prev ?next:n.next "childList" parent
 
 let listed_names = [ "button"; "fieldset"; "input"; "object"; "output"; "select"; "textarea" ]

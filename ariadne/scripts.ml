@@ -34,6 +34,16 @@ module S = Ipc.Make (Protocol)
 
 let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
 
+(* ARIADNE_SLOW_CALLS (Dom_api): the threads' processor time, in the
+   kernel's log *)
+let () =
+  Style.prof_clock := Unix.gettimeofday;
+  Style.profiling := Dom_api.slow_calls_ms >= 0.;
+  Dom_api.thread_times := (fun () ->
+      try List.map (fun (x : Thread_info.t) -> (x.tid, x.name, x.cpu_ms)) (Thread_info.of_process (Mynos.getpid ()))
+      with Mynos.Error _ -> []);
+  Dom_api.slow_call_log := (fun m -> Mynos.log ("ariadne: " ^ m ^ "\n"))
+
 let () = Dom_api.resource_timing := fun url ->
     match Loader.timing url with
     | Some t ->
@@ -62,8 +72,8 @@ let service = lazy (
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
   (* jsd's calls come as a session (one channel, kept: mynos-85zk.4) *)
-  ignore (Thread.create (fun () ->
-      S.serve_sessions ~spawn:(fun f -> ignore (Thread.create f ())) name handler) ());
+  ignore (Thread.create (fun () -> Loader.name_thread "dom/1 listen";
+      S.serve_sessions ~spawn:(Loader.spawn "dom/1 session") name handler) ());
   (* registered by the thread: a moment to be there *)
   Thread.delay 0.05;
   name)
@@ -951,7 +961,7 @@ let post s f = Mutex.protect lock (fun () -> s.posted <- f :: s.posted)
 let take_posted s = Mutex.protect lock (fun () -> let l = List.rev s.posted in s.posted <- []; l)
 
 let start s =
-  ignore (Thread.create (fun () ->
+  ignore (Thread.create (fun () -> Loader.name_thread "page loop";
       let last = ref (Unix.gettimeofday ()) in
       while not s.closed do
         Thread.delay 0.1;
@@ -985,7 +995,7 @@ let rec close s =
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
-    if s.cx.Js.id >= 0 then ignore (Thread.create (fun () -> try Js.destroy s.cx with _ -> ()) ())
+    if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -1029,7 +1039,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
-  t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+  t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -1044,7 +1054,7 @@ let rec spawn_worker owner url code =
         Hashtbl.remove owner.workers id;
         if not owner.closed then
           ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id) (js_string why)))) in
-  ignore (Thread.create (fun () ->
+  ignore (Thread.create (fun () -> Loader.name_thread "web worker";
       let code = if code <> "" then Some code
         else match script_request url with
           | a when a.Loader.a_status >= 200 && a.a_status < 300 ->
@@ -1059,7 +1069,7 @@ let rec spawn_worker owner url code =
         let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create (); progress = progress_of owner } in
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
-        t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+        t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
         t.websocket <- Websocket.call ~origin:(origin url);
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
@@ -1110,7 +1120,7 @@ and end_worker s id =
 
 (* a worker ended from inside a script's call: after it, the tree held *)
 and close_later w ~first =
-  ignore (Thread.create (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w))) ())
+  Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
@@ -1157,19 +1167,82 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
            | exception _ -> (Js.create ~js ~dom:name (), -1, ""))
         | _ -> (Js.create ~js ~dom:name (), -1, "") in
       (* while loading: a layout of its own (no picture sizes yet); the
-         window gives it its own when the page is shown *)
+         window gives it its own when the page is shown. Incremental, as the
+         window's (mynos-ea9s: a script's geometry or style read after a
+         change cost a whole cascade and layout, 230-520 ms on YouTube):
+         the scripts' changes alone restyled (Dom_api's dirt), the rest
+         kept; all of it when the sheets changed, a parser inserted nodes
+         into a document, or a change of all; no restyle when the tree did
+         not change; the changed nodes kept until the next layout, whose
+         cache lays out again only what they touch. Its own styles for a
+         style read: no layout. *)
+      let lcache = Layout.new_cache () in
+      let styled = ref None in    (* (sheets, styles, version, parsers' insertions) *)
+      let changed_since = ref (Some (Hashtbl.create 16)) in    (* since the layout; None: all *)
+      let restyle () =
+        let sheets = sheets () in
+        let ins = Atomic.get Treebuilder.document_insertions in
+        let same_sheets sh = List.length sh = List.length sheets && List.for_all2 ( == ) sh sheets in
+        match !styled with
+        | Some (sh, st, v, i) when v = t.version && i = ins && same_sheets sh -> st
+        | before ->
+          let dirt = Dom_api.take_dirt t in
+          t.loading_restyled <- true;
+          let prev = match before, dirt with
+            | Some (sh, ps, _, i), Some (roots, checks, changes) when i = ins && same_sheets sh ->
+              (* (running CSS animations: theirs too, as the window's) *)
+              List.iter (fun (n : Dom.node) -> Hashtbl.replace roots n.id n) (Style.running_animations doc);
+              Some (ps, roots, checks, changes)
+            | _ -> None in
+          let c0 = Unix.gettimeofday () in
+          let st = Style.compute ?prev ~width ~height sheets doc in
+          (* (ARIADNE_SLOW_CALLS: how, and what it cost) *)
+          if Dom_api.slow_calls_ms >= 0. then begin
+            let why = match before, dirt with
+              | None, _ -> "the first" | _, None -> "a change of all (" ^ !Dom_api.all_by ^ ")"
+              | Some (sh, _, _, i), _ ->
+                String.concat ", " (List.filter_map (fun (c, w) -> if c then Some w else None)
+                  [ i <> ins, Printf.sprintf "a parser inserted %d nodes" (ins - i); not (same_sheets sh), "other sheets" ]) in
+            let kept, computed = !Style.last_counts in
+            !Dom_api.slow_call_log (Printf.sprintf "loading restyle %s: %.0f ms (%d kept, %d computed; %s)"
+                                      (if prev <> None then "of the changes" else "of all: " ^ why)
+                                      ((Unix.gettimeofday () -. c0) *. 1000.) kept computed !Style.last_profile)
+          end;
+          (match prev, !changed_since with
+           | Some (_, roots, checks, changes), Some c ->
+             List.iter (fun tb -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) tb) [ roots; checks ];
+             Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes
+           | _ -> changed_since := None);
+          styled := Some (sheets, st, t.version, ins);
+          st in
+      (* (the session, once made: its freshness, the window's scrolls while
+         loading; an element scrolled, all laid out again: the cache would
+         replay its boxes where they were) *)
+      let self = ref None and fresh_seen = ref 0 in
       let layout () =
-        let styles = Style.compute ~width ~height (sheets ()) doc in
-        (Layout.layout ~scroll_of ~width ~height styles doc, styles) in
+        let styles = restyle () in
+        let fresh = match !self with Some s -> s.fresh () | None -> 0 in
+        let changed = if fresh <> !fresh_seen then None else !changed_since in
+        fresh_seen := fresh;
+        changed_since := Some (Hashtbl.create 16);
+        let l0 = Unix.gettimeofday () in
+        let page = Layout.layout ~cache:lcache ?changed ~scroll_of ~width ~height styles doc in
+        if Dom_api.slow_calls_ms >= 0. then
+          !Dom_api.slow_call_log (Printf.sprintf "loading layout (%s): %.0f ms"
+                                    (match changed with Some c -> Printf.sprintf "%d nodes changed" (Hashtbl.length c) | None -> "all")
+                                    ((Unix.gettimeofday () -. l0) *. 1000.));
+        (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
-                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0 } in
+                workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
+                fresh = (fun () -> 0); laid_fresh = 0 } in
+      self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
-      t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+      t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;

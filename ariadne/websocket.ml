@@ -241,7 +241,7 @@ let call ~origin op args =
   | "wsOpen", url :: protocols ->
     let c = { m = Mutex.create (); events = Queue.create (); out = Queue.create (); close_asked = None; dropped = false } in
     let id = Mutex.protect conns_lock (fun () -> incr next_id; Hashtbl.replace conns !next_id c; !next_id) in
-    ignore (Thread.create (fun () -> run c id url (List.filter (( <> ) "") protocols) origin) ());
+    Loader.spawn "websocket" (fun () -> run c id url (List.filter (( <> ) "") protocols) origin);
     [ string_of_int id ]
   | "wsSend", [ id; kind; data ] ->
     (match Mutex.protect conns_lock (fun () -> Hashtbl.find_opt conns (int_of_string id)) with
