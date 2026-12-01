@@ -269,7 +269,9 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.dom.sheet_text <- (fun n ->
       match Dom.attr n "href" with
       | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
-      | None -> None)
+      | None -> None);
+  ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
+  ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ())
 
 (* the preload scanner (as browsers' speculative parsers): a document's
    text read ahead by its tokens alone, for what it will fetch: its <base>,
@@ -2752,16 +2754,24 @@ let window first =
              | Some ks when not ks.Scripts.closed -> Some ks
              | _ -> l.session in
            match ks with
-           | Some ks ->
-             (match ks.Scripts.dom.caret with
-              | Some (n, b) ->
-                let place =
-                  if (match l.session with Some x -> x == ks | None -> false) then
-                    Some (page, page_x, top, box_x, box_y, box_x + box_w, box_y + box_h)
-                  else List.find_map (fun (x0, y0, x1, y1, _, c, cp, cox, coy) ->
-                      match c.session with Some x when x == ks -> Some (cp, cox, coy, x0, y0, x1, y1) | _ -> None) !frames_drawn in
-                (match place with
-                 | Some (pg, ox, oy, x0, y0, x1, y1) ->
+           | Some ks when ks.Scripts.dom.caret <> None || ks.Scripts.dom.sel_segments <> [] ->
+             let place =
+               if (match l.session with Some x -> x == ks | None -> false) then
+                 Some (page, page_x, top, box_x, box_y, box_x + box_w, box_y + box_h)
+               else List.find_map (fun (x0, y0, x1, y1, _, c, cp, cox, coy) ->
+                   match c.session with Some x when x == ks -> Some (cp, cox, coy, x0, y0, x1, y1) | _ -> None) !frames_drawn in
+             (match place with
+              | Some (pg, ox, oy, x0, y0, x1, y1) ->
+                (* (a selection: its highlight, translucent, over the text) *)
+                List.iter (fun (tn, s0, e0) ->
+                    List.iter (fun (hx, hy, hw, hh) ->
+                        let ax = max x0 (ox + hx) and ay = max y0 (oy + hy)
+                        and bx = min x1 (ox + hx + hw) and by = min y1 (oy + hy + hh) in
+                        if bx > ax && by > ay then
+                          Gfx.draw_mask ~opacity:90 g ax ay (full_mask (bx - ax) (by - ay)) 0x3390FF)
+                      (Layout.text_spans pg tn s0 e0)) ks.Scripts.dom.sel_segments;
+                (match ks.Scripts.dom.caret with
+                 | Some (n, b) ->
                    (match Layout.caret_rect pg n b with
                     | Some (cx, cy, ch) ->
                       let sx = ox + cx and sy = oy + cy in
@@ -2772,7 +2782,7 @@ let window first =
                     | None -> ())
                  | None -> ())
               | None -> ())
-           | None -> ());
+           | _ -> ());
           (* a select's options, over the page *)
           (match st.popup with
            | Some (sel, px, py, pw, font) ->

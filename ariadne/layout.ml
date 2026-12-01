@@ -3940,3 +3940,19 @@ let caret_rect (page : page) (node : Dom.node) off =
       (match find page.frags, find page.hits with
        | Some h, _ | None, Some h -> Some (h.hx, h.hy, min h.hh 20)
        | None, None -> None)
+
+(* a text's selected bytes [s, e) as boxes on the page (x, y, w, h): the
+   selection's highlight, a box for each of its fragments it covers *)
+let text_spans (page : page) (node : Dom.node) s e =
+  Array.fold_left (fun acc h -> match h.htext with
+      | Some t when t.tnode == node && e > t.tstart && s < t.tend ->
+        let sh = t.tshown and len = t.tend - t.tstart in
+        let at off =
+          let k = off - t.tstart in
+          let k = if String.length sh = len then k else if len = 0 then 0 else k * String.length sh / len in
+          let k = max 0 (min k (String.length sh)) in
+          let k = let k = ref k in while !k > 0 && !k < String.length sh && Char.code sh.[!k] land 0xC0 = 0x80 do decr k done; !k in
+          Fonts.width t.tfont (String.sub sh 0 k) in
+        let x0 = h.hx + at (max s t.tstart) and x1 = h.hx + at (min e t.tend) in
+        if x1 > x0 then (x0, h.hy, x1 - x0, h.hh) :: acc else acc
+      | _ -> acc) [] page.frags

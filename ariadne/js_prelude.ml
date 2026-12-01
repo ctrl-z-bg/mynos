@@ -930,10 +930,27 @@ let source = {js|
   const BeforeUnloadEvent = simpleEvent("BeforeUnloadEvent", [["returnValue", ""]]);
   const DragEvent = ({ DragEvent: class extends MouseEvent { constructor(t, i) { super(t, i); this.dataTransfer = initOf(i, "dataTransfer", null); } } }).DragEvent;
   const ClipboardEvent = simpleEvent("ClipboardEvent", [["clipboardData", null]]);
+  // DataTransfer (the HTML Standard's drag and drop data store, which the
+  // clipboard's events carry): its items by format (lower case; "text" as
+  // text/plain, "url" as text/uri-list), in the order set
+  const dtFormat = f => { f = String(f).toLowerCase(); return f === "text" ? "text/plain" : f === "url" ? "text/uri-list" : f; };
+  class DataTransfer {
+    constructor() { Object.defineProperty(this, "__data", { value: new Map() }); this.dropEffect = "none"; this.effectAllowed = "uninitialized"; }
+    get types() { return Object.freeze([...this.__data.keys()]); }
+    getData(f) { return this.__data.get(dtFormat(f)) ?? ""; }
+    setData(f, d) { const k = dtFormat(f); this.__data.delete(k); this.__data.set(k, String(d)); }
+    clearData(f) { if (f === undefined) this.__data.clear(); else this.__data.delete(dtFormat(f)); }
+    get files() { return Object.freeze([]); }
+    get items() {
+      const dt = this, list = [...this.__data].map(([type, v]) => ({ kind: "string", type, getAsString(cb) { if (typeof cb === "function") g.setTimeout(() => cb(v), 0); }, getAsFile() { return null; } }));
+      return Object.assign(list, { add(data, type) { dt.setData(type, data); }, remove(i) { const k = [...dt.__data.keys()][i]; if (k !== undefined) dt.__data.delete(k); }, clear() { dt.__data.clear(); } });
+    }
+    setDragImage() {}
+  }
   const CloseEvent = simpleEvent("CloseEvent", [["wasClean", false], ["code", 0], ["reason", ""]]);
   const eventFamily = { UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent,
     HashChangeEvent, PopStateEvent, PageTransitionEvent, SubmitEvent, FormDataEvent, ProgressEvent, ErrorEvent, StorageEvent,
-    ToggleEvent, MediaQueryListEvent, TransitionEvent, AnimationEvent, BeforeUnloadEvent, DragEvent, ClipboardEvent, CloseEvent };
+    ToggleEvent, MediaQueryListEvent, TransitionEvent, AnimationEvent, BeforeUnloadEvent, DragEvent, ClipboardEvent, CloseEvent, DataTransfer };
   class CustomEvent extends Event {
     constructor(type, init) { super(type, init); this.detail = init ? init.detail : null; }
     // (the DOM Standard's legacy initializer: createEvent("CustomEvent")'s)
@@ -8261,38 +8278,86 @@ let source = {js|
   // (the caret the window draws: a collapsed selection in an editing host;
   // told after each change of the selection)
   let caretShown = "";
+  // (only once an editing host was used, or designMode set: a page that
+  // edits nothing pays nothing for its selection's changes)
+  let editingUsed = false;
+  g.__editingUsed = () => { editingUsed = true; };
+  // (the caret the window draws, or a selection's highlight: a collapsed
+  // selection in an editing host, or the texts a range there covers)
   const tellCaret = () => {
+    if (!editingUsed) return;
     const r = selection.__ranges[0];
+    const host = r && typeof g.__editingHost === "function" ? g.__editingHost(r.commonAncestorContainer) || g.__editingHost(r.startContainer) : null;
     let key = "";
-    if (r && r.collapsed && typeof g.__editingHost === "function" && g.__editingHost(r.startContainer)) key = r.startContainer.__h + " " + r.startOffset;
+    if (r && host) {
+      if (r.collapsed) key = "c " + r.startContainer.__h + " " + r.startOffset;
+      else key = "s " + r.startContainer.__h + " " + r.startOffset + " " + r.endContainer.__h + " " + r.endOffset;
+    }
     if (key === caretShown) return;
     caretShown = key;
-    try { if (key) D("caret", r.startContainer.__h, String(r.startOffset)); else D("caret"); } catch (e) {}
+    try {
+      if (!key) { D("caret"); D("selection"); }
+      else if (r.collapsed) { D("selection"); D("caret", r.startContainer.__h, String(r.startOffset)); }
+      else {
+        D("caret");
+        const segs = [];
+        const walk = n => {
+          for (let c = n.firstChild; c && segs.length < 600; c = c.nextSibling) {
+            if (c.nodeType === 3) {
+              if (!r.intersectsNode(c)) continue;
+              const a = c === r.startContainer ? r.startOffset : 0, b = c === r.endContainer ? r.endOffset : c.length;
+              if (b > a) segs.push(c.__h, String(a), String(b));
+            } else if (c.nodeType === 1 && r.intersectsNode(c)) walk(c);
+          }
+        };
+        walk(r.commonAncestorContainer.nodeType === 3 ? r.commonAncestorContainer.parentNode : r.commonAncestorContainer);
+        D("selection", ...segs);
+      }
+    } catch (e) {}
   };
+  // Selection (the Selection API): one range, its anchor and focus (a
+  // backward one's anchor its end), extend as the standard has it
   class Selection {
-    constructor() { this.__ranges = []; }
+    constructor() { this.__ranges = []; this.__backward = false; }
     get rangeCount() { return this.__ranges.length; }
-    get anchorNode() { const r = this.__ranges[0]; return r ? r.startContainer : null; }
-    get anchorOffset() { const r = this.__ranges[0]; return r ? r.startOffset : 0; }
-    get focusNode() { const r = this.__ranges[0]; return r ? r.endContainer : null; }
-    get focusOffset() { const r = this.__ranges[0]; return r ? r.endOffset : 0; }
+    get anchorNode() { const r = this.__ranges[0]; return r ? (this.__backward ? r.endContainer : r.startContainer) : null; }
+    get anchorOffset() { const r = this.__ranges[0]; return r ? (this.__backward ? r.endOffset : r.startOffset) : 0; }
+    get focusNode() { const r = this.__ranges[0]; return r ? (this.__backward ? r.startContainer : r.endContainer) : null; }
+    get focusOffset() { const r = this.__ranges[0]; return r ? (this.__backward ? r.startOffset : r.endOffset) : 0; }
     get isCollapsed() { const r = this.__ranges[0]; return !r || r.collapsed; }
     get type() { return !this.__ranges.length ? "None" : this.isCollapsed ? "Caret" : "Range"; }
-    get direction() { return this.__ranges.length ? "forwards" : "none"; }
+    get direction() { return !this.__ranges.length || this.isCollapsed ? "none" : this.__backward ? "backward" : "forward"; }
     getRangeAt(i) { if (!this.__ranges[i]) throw new g.DOMException("getRangeAt: no such range", "IndexSizeError"); return this.__ranges[i]; }
-    addRange(r) { if (!this.__ranges.length) this.__ranges.push(r); tellCaret(); }
+    addRange(r) { if (!this.__ranges.length) { this.__ranges.push(r); this.__backward = false; } tellCaret(); }
     removeRange(r) { this.__ranges = this.__ranges.filter(x => x !== r); tellCaret(); }
     removeAllRanges() { this.__ranges = []; tellCaret(); }
     empty() { this.__ranges = []; tellCaret(); }
-    collapse(n, o) { if (!n) { this.__ranges = []; tellCaret(); return; } const r = new Range(); r.setStart(n, o || 0); r.collapse(true); this.__ranges = [r]; tellCaret(); }
+    collapse(n, o) { if (!n) { this.__ranges = []; tellCaret(); return; } const r = new Range(); r.setStart(n, o || 0); r.collapse(true); this.__ranges = [r]; this.__backward = false; tellCaret(); }
     setPosition(n, o) { this.collapse(n, o); }
-    selectAllChildren(n) { const r = new Range(); r.selectNodeContents(n); this.__ranges = [r]; tellCaret(); }
-    setBaseAndExtent(a, ao, f, fo) { const r = new Range(); r.setStart(a, ao); r.setEnd(f, fo); this.__ranges = [r]; tellCaret(); }
-    collapseToStart() { const r = this.__ranges[0]; if (r) r.collapse(true); tellCaret(); }
-    collapseToEnd() { const r = this.__ranges[0]; if (r) r.collapse(false); tellCaret(); }
-    extend(n, o) { const r = this.__ranges[0]; if (r) r.setEnd(n, o); tellCaret(); }
+    selectAllChildren(n) { const r = new Range(); r.selectNodeContents(n); this.__ranges = [r]; this.__backward = false; tellCaret(); }
+    setBaseAndExtent(a, ao, f, fo) {
+      const r = new Range(); r.setStart(a, ao); r.collapse(true);
+      this.__ranges = [r]; this.__backward = false; this.extend(f, fo);
+    }
+    collapseToStart() { const r = this.__ranges[0]; if (r) { r.collapse(true); this.__backward = false; } tellCaret(); }
+    collapseToEnd() { const r = this.__ranges[0]; if (r) { r.collapse(false); this.__backward = false; } tellCaret(); }
+    // (the focus moved, the anchor kept: the range from the earlier to the
+    // later of the two)
+    extend(n, o) {
+      const r = this.__ranges[0];
+      if (!r) throw new g.DOMException("extend: no selection", "InvalidStateError");
+      const an = this.anchorNode, ao = this.anchorOffset;
+      const nr = new Range();
+      nr.setStart(an, ao); nr.collapse(true);
+      let before = false;
+      try { before = nr.comparePoint(n, o) < 0; } catch (e) {}
+      if (before) { nr.setStart(n, o); nr.setEnd(an, ao); this.__backward = true; }
+      else { nr.setEnd(n, o); this.__backward = false; }
+      this.__ranges = [nr];
+      tellCaret();
+    }
     containsNode(n) { const r = this.__ranges[0]; return !!r && r.intersectsNode(n); }
-    deleteFromDocument() { const r = this.__ranges[0]; if (r) r.deleteContents(); }
+    deleteFromDocument() { const r = this.__ranges[0]; if (r) r.deleteContents(); tellCaret(); }
     modify() {}
     toString() { return this.__ranges.map(r => r.toString()).join(""); }
   }
@@ -8337,7 +8402,7 @@ let source = {js|
     fonts: { configurable: true, get() { return fonts; } },
     // (designMode on: the whole document an editing host, its body's)
     designMode: { configurable: true, get() { return this.__designMode || "off"; },
-      set(v) { const m = String(v).toLowerCase(); if (m === "on" || m === "off") this.__designMode = m; } },
+      set(v) { const m = String(v).toLowerCase(); if (m === "on" || m === "off") { this.__designMode = m; if (m === "on" && g.__editingUsed) g.__editingUsed(); } } },
     embeds: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     plugins: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     anchors: { configurable: true, get() { return this.__anchors || (this.__anchors = liveList(HTMLCollection, () => D("queryAll", this.__h, "a[name]"))); } },
@@ -11456,7 +11521,21 @@ let source = {js|
   // may be ""), the language, the platform, no plugins; sendBeacon: a POST
   // sent after this run, its answer unread
   const ua = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1";   // (loader.ml's user_agent)
+  // navigator.clipboard (the Clipboard API's text): written at any time,
+  // read only during the user's activation
+  const asyncClipboard = Object.freeze({
+    writeText(t) { try { D("clipboardWrite", String(t)); return Promise.resolve(); } catch (e) { return Promise.reject(e); } },
+    readText() {
+      let active = false;
+      try { active = D("activation")[1] === "1"; } catch (e) {}
+      if (!active) return Promise.reject(new g.DOMException("readText: no user activation", "NotAllowedError"));
+      try { return Promise.resolve(D("clipboardRead")[0] || ""); } catch (e) { return Promise.reject(e); }
+    },
+    write() { return Promise.reject(new g.DOMException("clipboard.write: only text", "NotAllowedError")); },
+    read() { return Promise.reject(new g.DOMException("clipboard.read: only text", "NotAllowedError")); },
+  });
   class Navigator {
+    get clipboard() { return asyncClipboard; }
     get userAgent() { return ua; }
     get appCodeName() { return "Mozilla"; }
     get appName() { return "Netscape"; }
@@ -11938,49 +12017,95 @@ let source = {js|
   // the caret moved by a key (its default action in a host): a character
   // left or right (across texts), a line up or down and a line's ends (the
   // layout's: the caret's box, then the position at a point beside it)
-  function moveCaret(host, key) {
-    const sel = g.getSelection(), r = editRange(host);
-    if (!r.collapsed) { if (key === "ArrowLeft" || key === "ArrowUp") r.collapse(true); else r.collapse(false); sel.collapse(r.startContainer, r.startOffset); if (key === "ArrowLeft" || key === "ArrowRight") return; }
-    let c = r.startContainer, o = r.startOffset;
+  // where a key moves a text position in a host: a character left or
+  // right (across texts), a line up or down and a line's ends (the
+  // layout's: the caret's box, then the position at a point beside it)
+  function movedPosition(host, key, c, o) {
     if (key === "ArrowLeft" || key === "ArrowRight") {
       const texts = textsIn(host);
       if (c.nodeType !== 3) {
         const kid = c.childNodes[key === "ArrowLeft" ? o - 1 : o];
         const t = kid ? (kid.nodeType === 3 ? kid : key === "ArrowLeft" ? lastText(kid) : textsIn(kid)[0]) : null;
-        if (!t) return;
+        if (!t) return null;
         c = t; o = key === "ArrowLeft" ? t.length : 0;
       }
       const i = texts.indexOf(c), s = c.data;
       if (key === "ArrowLeft") {
         if (o > 0) o -= (o >= 2 && /[\uDC00-\uDFFF]/.test(s[o - 1]) && /[\uD800-\uDBFF]/.test(s[o - 2])) ? 2 : 1;
-        else { const p = texts[i - 1]; if (!p) return; c = p; o = p.length; }
+        else { const p = texts[i - 1]; if (!p) return null; c = p; o = p.length; }
       } else {
         if (o < s.length) o += (/[\uD800-\uDBFF]/.test(s[o]) && /[\uDC00-\uDFFF]/.test(s[o + 1] || "")) ? 2 : 1;
-        else { const nx = texts[i + 1]; if (!nx) return; c = nx; o = 0; }
+        else { const nx = texts[i + 1]; if (!nx) return null; c = nx; o = 0; }
       }
-      sel.collapse(c, o);
-      return;
+      return [c, o];
     }
     const b = D("caretRect", c.__h, String(o));
-    if (b.length < 3) return;
+    if (b.length < 3) return null;
     const x = +b[0], y = +b[1], h = +b[2];
-    const px = key === "Home" ? -100000 : key === "End" ? 100000 : x;
     if (key === "Home" || key === "End") {
-      const at = D("caretAt", String(px), String(y + (h >> 1)));
-      if (at.length >= 4) { const n = one(at.slice(0, 3)); if (host.contains(n)) sel.collapse(n, +at[3]); }
-      return;
+      const at = D("caretAt", String(key === "Home" ? -100000 : 100000), String(y + (h >> 1)));
+      if (at.length >= 4) { const n = one(at.slice(0, 3)); if (host.contains(n)) return [n, +at[3]]; }
+      return null;
     }
     // (up or down: points further away until one is on another line; the
     // gap between paragraphs has none)
     const up = key === "ArrowUp";
     for (let d = 2; d < 600; d += 6) {
-      const at = D("caretAt", String(px), String(up ? y - d : y + h + d));
-      if (at.length < 4) return;
+      const at = D("caretAt", String(x), String(up ? y - d : y + h + d));
+      if (at.length < 4) return null;
       const n = one(at.slice(0, 3));
-      if (!host.contains(n)) return;
+      if (!host.contains(n)) return null;
       const rb = D("caretRect", n.__h, at[3]);
-      if (rb.length >= 3 && (up ? +rb[1] + +rb[2] <= y : +rb[1] >= y + h)) { sel.collapse(n, +at[3]); return; }
+      if (rb.length >= 3 && (up ? +rb[1] + +rb[2] <= y : +rb[1] >= y + h)) return [n, +at[3]];
     }
+    return null;
+  }
+  // the caret moved by a key; with Shift, the selection's focus (extended)
+  function moveCaret(host, key, extend) {
+    const sel = g.getSelection(), r = editRange(host);
+    if (extend) {
+      const p = movedPosition(host, key, sel.focusNode, sel.focusOffset);
+      if (p) sel.extend(p[0], p[1]);
+      return;
+    }
+    if (!r.collapsed) {
+      const atStart = key === "ArrowLeft" || key === "ArrowUp" || key === "Home";
+      sel.collapse(atStart ? r.startContainer : r.endContainer, atStart ? r.startOffset : r.endOffset);
+      if (key === "ArrowLeft" || key === "ArrowRight") return;
+    }
+    const r2 = sel.getRangeAt(0);
+    const p = movedPosition(host, key, r2.startContainer, r2.startOffset);
+    if (p) sel.collapse(p[0], p[1]);
+  }
+  // the Clipboard API's events (the user's copy, cut, paste): at the
+  // focused element, their clipboardData a DataTransfer; their default
+  // actions the system's clipboard (the window's)
+  const clipboardEvent = (target, type, data) => {
+    const dt = new DataTransfer();
+    if (data !== undefined) dt.setData("text/plain", data);
+    const ev = new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+    ev.__byUser = true;
+    return { ok: target.dispatchEvent(ev), dt };
+  };
+  const clipboardWrite = t => { try { D("clipboardWrite", String(t)); } catch (e) {} };
+  const clipboardRead = () => { try { return D("clipboardRead")[0] || ""; } catch (e) { return ""; } };
+  // copy or cut: the selected text (or what the page put in clipboardData)
+  // to the clipboard; cut's text then deleted (did is what deletes it)
+  function copyOut(target, type, text, did) {
+    const { ok, dt } = clipboardEvent(target, type);
+    // (canceled: what the page put in clipboardData; the system's clipboard
+    // holds text: text/plain, else text/html's text, its blocks as lines)
+    if (!ok) {
+      if (dt.types.includes("text/plain")) clipboardWrite(dt.getData("text/plain"));
+      else if (dt.types.includes("text/html")) {
+        const t = (target.ownerDocument || g.document).createElement("template");
+        t.innerHTML = dt.getData("text/html").replace(/<\/(p|div|li|h[1-6]|tr)>|<br\s*\/?>/gi, m => m + "\n");
+        clipboardWrite(t.content.textContent.replace(/\n+$/, ""));
+      }
+      return;
+    }
+    if (text) clipboardWrite(text);
+    if (type === "cut" && text && did) did();
   }
   // a text control's keys in a frame (the window types into the top page's
   // fields itself, not a frame's): the text at its selection, Backspace and
@@ -11991,8 +12116,48 @@ let source = {js|
     && (el.localName === "textarea" || (el.localName === "input" && textTypes.has(el.type)))
     && !el.disabled && !el.readOnly;
   function controlKey(el, key, mods) {
-    if (mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
     const v = el.value, s = el.selectionStart ?? v.length, e = el.selectionEnd ?? s;
+    // (Ctrl+A, C, X, V: all selected, the clipboard's events and actions)
+    if (mods.includes("c") && !mods.includes("a") && !mods.includes("m")) {
+      const k = key.toLowerCase();
+      const secret = el.localName === "input" && el.type === "password";
+      if (k === "a") { el.setSelectionRange(0, v.length); return true; }
+      if (k === "c" || k === "x") {
+        copyOut(el, k === "c" ? "copy" : "cut", secret ? "" : v.slice(s, e), () => {
+          if (el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "deleteByCut" }))) {
+            el.setRangeText("", s, e, "end");
+            el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteByCut" }));
+          }
+        });
+        return true;
+      }
+      if (k === "v") {
+        let text = clipboardRead();
+        const { ok } = clipboardEvent(el, "paste", text);
+        if (!ok) return true;
+        if (el.localName === "input") text = text.replace(/[\r\n]+/g, " ");
+        if (el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "insertFromPaste", data: text }))) {
+          el.setRangeText(text, s, e, "end");
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertFromPaste", data: text }));
+        }
+        return true;
+      }
+      return false;
+    }
+    if (mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
+    // (Shift with an arrow, Home, End: the selection's focus moved, its
+    // anchor kept)
+    if (mods.includes("s") && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) {
+      const back = el.selectionDirection === "backward";
+      const anchor = back ? e : s, focus = back ? s : e;
+      let f = focus;
+      if (key === "ArrowLeft") f = Math.max(0, focus - (focus >= 2 && /[\uDC00-\uDFFF]/.test(v[focus - 1]) ? 2 : 1));
+      else if (key === "ArrowRight") f = Math.min(v.length, focus + (/[\uD800-\uDBFF]/.test(v[focus]) ? 2 : 1));
+      else if (key === "Home") f = el.localName === "textarea" ? v.lastIndexOf("\n", focus - 1) + 1 : 0;
+      else { f = el.localName === "textarea" ? v.indexOf("\n", focus) : -1; if (f < 0) f = v.length; }
+      el.setSelectionRange(Math.min(anchor, f), Math.max(anchor, f), f < anchor ? "backward" : "forward");
+      return true;
+    }
     const edit = (inputType, data, text, from, to, caret) => {
       if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }))) return;
       el.setRangeText(text, from, to, "end");
@@ -12015,9 +12180,38 @@ let source = {js|
   g.__editKey = function (target, key, mods) {
     if (g.parent !== g && isTextControl(target)) return controlKey(target, key, mods);
     const host = editingHost(target);
-    if (!host || mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
+    if (!host) return false;
+    g.__editingUsed();
+    // (Ctrl+A, C, X, V: all of the host selected, the clipboard's events
+    // and actions)
+    if (mods.includes("c") && !mods.includes("a") && !mods.includes("m")) {
+      const k = key.toLowerCase(), sel = g.getSelection();
+      if (k === "a") { sel.selectAllChildren(host); return true; }
+      if (k === "c" || k === "x") {
+        copyOut(host, k === "c" ? "copy" : "cut", sel.toString(), () => {
+          if (fireInput(host, "beforeinput", "deleteByCut", null, true)) {
+            const r = editRange(host); r.deleteContents(); sel.collapse(r.startContainer, r.startOffset);
+            fireInput(host, "input", "deleteByCut", null, false);
+          }
+        });
+        return true;
+      }
+      if (k === "v") {
+        const text = clipboardRead();
+        const { ok } = clipboardEvent(host, "paste", text);
+        if (!ok || !text) return true;
+        if (!fireInput(host, "beforeinput", "insertFromPaste", text, true)) return true;
+        // (its lines: paragraphs, as Enter makes them)
+        const lines = text.replace(/\r\n?/g, "\n").split("\n");
+        lines.forEach((l, i) => { if (i > 0) insertParagraph(host); if (l) insertText(host, l); });
+        fireInput(host, "input", "insertFromPaste", text, false);
+        return true;
+      }
+      return false;
+    }
+    if (mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(key)) {
-      moveCaret(host, key);
+      moveCaret(host, key, mods.includes("s"));
       g.setTimeout(() => (host.ownerDocument || g.document).dispatchEvent(new Event("selectionchange")), 0);
       return true;
     }
@@ -12040,14 +12234,22 @@ let source = {js|
   };
   // a press in an editing host: the caret there (the end of the block
   // pressed), and the selection's change
-  g.__editPress = function (target, x, y) {
+  g.__editPress = function (target, x, y, mods) {
     const host = target && editingHost(target);
     // (a press out of any host: no caret drawn)
-    if (!host) { if (caretShown) { caretShown = ""; try { D("caret"); } catch (e) {} } return; }
-    // (the text position pressed, the layout's; else the end of the block)
+    if (!host) { pointer.editDrag = null; if (caretShown) { caretShown = ""; try { D("caret"); D("selection"); } catch (e) {} } return; }
+    // (a drag from here selects, till the button is up)
+    pointer.editDrag = host;
+    g.__editingUsed();
+    // (the text position pressed, the layout's; else the end of the block;
+    // with Shift, the selection extended to it)
     const r = x === undefined ? [] : D("caretAt", String(x), String(y));
     const at = r.length >= 4 ? one(r.slice(0, 3)) : null;
-    if (at && host.contains(at)) { g.getSelection().collapse(at, +r[3]); }
+    const sel = g.getSelection();
+    if (at && host.contains(at)) {
+      if (String(mods || "").includes("s") && sel.rangeCount && host.contains(sel.anchorNode)) sel.extend(at, +r[3]);
+      else sel.collapse(at, +r[3]);
+    }
     else {
       let b = target.nodeType === 1 ? target : target.parentNode;
       while (b && b !== host && !blockNames.has(b.localName)) b = b.parentNode;
@@ -12058,7 +12260,7 @@ let source = {js|
   // ---- the user's pointer and keys as the page's events (UI Events,
   // Pointer Events 3): what Ariadne's window saw in a frame; each returns
   // "1" when the page prevented its default action ----
-  const pointer = { over: null, capture: null, suppressMouse: false, lastX: 0, lastY: 0 };
+  const pointer = { over: null, capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
   const userDispatch = (target, ev) => { ev.__byUser = true; return target.dispatchEvent(ev); };
   const ancestorsOf = n => { const out = []; for (let x = n; x; x = x.parentNode || (x.host || null)) if (x.nodeType === 1) out.push(x); return out; };
   // the hover's change (UI Events 4.3.3): out and leave from the old,
@@ -12118,7 +12320,16 @@ let source = {js|
     if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
     if (kind === "down" && button === 2) prevented = !userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 })) || prevented;
     // (a press in an editing host, not canceled: its caret, the default action)
-    if (kind === "down" && button === 0 && hit && !prevented && g.__editPress) g.__editPress(hit, x, y);
+    if (kind === "down" && button === 0 && hit && !prevented && g.__editPress) g.__editPress(hit, x, y, m);
+    // (a drag from a press in an editing host: the selection's focus follows)
+    if (kind === "move" && (buttons & 1) && pointer.editDrag && !prevented) {
+      const r = D("caretAt", String(x), String(y));
+      if (r.length >= 4) {
+        const at = one(r.slice(0, 3)), sel = g.getSelection();
+        if (pointer.editDrag.contains(at) && sel.rangeCount) sel.extend(at, +r[3]);
+      }
+    }
+    if (kind === "up" && buttons === 0) pointer.editDrag = null;
     if (kind === "up" && buttons === 0) {
       pointer.suppressMouse = false;
       if (pointer.capture) {

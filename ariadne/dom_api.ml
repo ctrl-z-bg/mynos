@@ -43,6 +43,9 @@ type t = {
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   mutable prefetch_module : string -> unit;        (* a module's import: fetched ahead (a CORS request), from now *)
   mutable caret : (Dom.node * int) option;          (* the caret in an editing host (a node, a byte of its data): the window draws it *)
+  mutable sel_segments : (Dom.node * int * int) list;   (* a selection in an editing host: its texts' selected bytes (the window's highlight) *)
+  mutable clipboard_read : unit -> string;          (* the system's clipboard (the window's: Clipboard.get), for copy/paste events *)
+  mutable clipboard_write : string -> unit;
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
   mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
@@ -100,7 +103,7 @@ let set_doc_csp (doc : Dom.node) l =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -1306,6 +1309,22 @@ let call_ t op (args : string list) : string list =
     let o = Option.value (int_of_string_opt off) ~default:0 in
     let b = match n.kind with Dom.Text _ -> byte_of_utf16 (text_data n) o | _ -> 0 in
     (match t.geometry.caret_rect n b with Some (x, y, hh) -> [ string_of_int x; string_of_int y; string_of_int hh ] | None -> [])
+  (* a selection to highlight in an editing host: (text node, start, end)
+     triples, UTF-16 offsets; none: cleared *)
+  | "selection", segs ->
+    let rec go = function
+      | n :: a :: b :: rest ->
+        (match node t n with
+         | n ->
+           let d = text_data n in
+           (n, byte_of_utf16 d (Option.value (int_of_string_opt a) ~default:0), byte_of_utf16 d (Option.value (int_of_string_opt b) ~default:0)) :: go rest
+         | exception _ -> go rest)
+      | _ -> [] in
+    t.sel_segments <- go segs; []
+  (* the system's clipboard, for the Clipboard API's events (the user's
+     copy, cut, paste) and navigator.clipboard *)
+  | "clipboardRead", [] -> [ t.clipboard_read () ]
+  | "clipboardWrite", [ s ] -> t.clipboard_write s; []
   (* the caret to draw (none: ""), as the selection is in an editing host *)
   | "caret", [] -> t.caret <- None; []
   | "caret", [ n; off ] ->
