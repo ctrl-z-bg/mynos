@@ -128,3 +128,51 @@ Alternatives:
    later. libmynos speaks both for every program, with the same results as
    before. Tests compare consoled's and the registry's descriptions with
    the OCaml modules'. Every service of MyNOS now speaks typed IPC.
+
+## Sessions (2026-12-01, mynos-85zk.4)
+
+Foreseen above ("Connections, errors"), added when a client was found
+that calls often enough to pay for its connections: jsd, whose scripts
+reach a page's DOM in Ariadne (`dom/1`) thousands of times a run (both
+on the `browser` branch, which uses sessions; `next` has them in `Ipc`).
+Measured under KVM on x86-64 (mynos-85zk.1), a `setAttribute` was a cycle
+of about 80 µs from one request to the next: 44 µs in Ariadne's handler,
+9 µs in the kernel's two messages, and 26 µs in jsd from a reply to its
+next request, a channel made and freed on both sides among it; Ariadne
+also asked the kernel who the caller was (`channelPeer`, `processInfo`)
+at every call.
+
+- **A session is a channel kept.** The client connects once and sends
+  its requests one after another, each reply before the next request;
+  the messages are those of a call, so nothing in a protocol changes.
+  The kernel already allowed it: a channel carries any number of
+  messages, and the side that frees its end leaves the other a
+  `MYNOS_ERR_BROKEN`.
+- **The service: a thread per session.** `serve_sessions ~spawn` accepts
+  connections and serves each in a thread its caller provides (`Ipc` is
+  in `mynos.cma`, which programs without the threads library link), the
+  caller asked once per session, until the client frees its end. A
+  client of `call` is a session of one call, so such a service answers
+  both. `serve` stays as it was: one request per connection, one at a
+  time, no thread.
+- **The client: never a request twice.** `session_call` sends again, once
+  and on a new channel, only a request the kernel refused because the
+  service's end was gone (not delivered); after any other failure, a
+  timeout too, the channel is freed, so that a late reply is never read
+  as the next call's. One thread at a time calls on a session.
+- **The recorder unchanged.** Module `Tracer` already began a new call
+  when a client sent again after a reply on the same channel.
+- **jsd** keeps one session per DOM service (a browser's), shared by the
+  contexts of its pages (jsd runs scripts on one thread), freed with its
+  last context; built with `JSD_NO_SESSION` it makes a channel per call,
+  to compare. Ariadne serves `dom/1` with `serve_sessions`.
+- **What it gained** (the same page, before and after, medians): jsd's
+  time from a reply to its next request 26.3 to 18.5 µs, Ariadne's
+  handler 43.8 to 42.0 µs (the caller asked once), one request to the
+  next 79.8 to 69.7 µs; per operation, `setAttribute` 88 to 76 µs, a
+  write and a read 161 to 148, `createElement` and `appendChild` (five
+  calls) 600 to 540. About 10 µs a call: the channel's setup was less of
+  jsd's 26 µs than it looked. What remains is jsd's own work between two
+  calls (the prelude's JavaScript, the arguments and the reply converted,
+  a reply's pages mapped and unmapped) and Ariadne's handler.
+

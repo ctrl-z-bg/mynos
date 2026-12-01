@@ -177,4 +177,81 @@ module Make (P : PROTOCOL) = struct
     assert false
 
   let serve name h = serve_port (Mynos.register name) h
+
+  (* ---- sessions (doc/decisions/typed-ipc.md, "Sessions"): a client's
+     calls on one channel, until it frees its end ---- *)
+
+  let broken = function
+    | Mynos.Error (_, code) -> Mynos.error_name code = "broken"
+    | _ -> false
+
+  (* a session's channel: who calls, asked once (the kernel's channelPeer:
+     the same client until the channel goes); then request, reply, until
+     the client frees its end. A client that makes one call and frees, as
+     [call] does, is a session of one call. *)
+  let session h ch =
+    let caller =
+      match Mynos.channel_peer ch with
+      | pid ->
+        (match Mynos.process_info pid with
+         | Some i -> { pid; io = i.Mynos.io }
+         | None -> { pid; io = false })
+      | exception Mynos.Error _ -> nobody in
+    let rec loop () =
+      match Mynos.recv ch with
+      | msg ->
+        (match Mynos.send ch (answer ~caller h msg) with
+         | () -> loop ()
+         | exception (Mynos.Error _ as e) when broken e -> ())   (* gone meanwhile *)
+      | exception (Mynos.Error _ as e) when broken e -> ()        (* the client's end freed *)
+    in
+    (try loop () with Mynos.Error (fn, code) ->
+       Mynos.log (Printf.sprintf "%s: session: %s: %s" P.id fn (Mynos.error_name code)));
+    (try Mynos.free_channel ch with Mynos.Error _ -> ())
+
+  let serve_sessions_port ~spawn port h =
+    while true do
+      match Mynos.listen port with
+      | ch ->
+        (try spawn (fun () -> session h ch)
+         with e ->
+           Mynos.log (Printf.sprintf "%s: no session: %s" P.id (message e));
+           (try Mynos.free_channel ch with Mynos.Error _ -> ()))
+      | exception Mynos.Error (fn, code) ->
+        Mynos.log (Printf.sprintf "%s: %s: %s" P.id fn (Mynos.error_name code))
+    done;
+    assert false
+
+  let serve_sessions ~spawn name h = serve_sessions_port ~spawn (Mynos.register name) h
+
+  (* the client's side: one channel, opened at the first call and again
+     after one that failed. A request is never sent twice: only one the
+     kernel refused (the service's end already gone: not delivered) goes
+     again, on a new channel. *)
+  type session = { s_client : client; mutable s_ch : int }   (* -1: none open *)
+
+  let open_session c = { s_client = c; s_ch = -1 }
+
+  let close_session s =
+    if s.s_ch >= 0 then begin
+      (try Mynos.free_channel s.s_ch with Mynos.Error _ -> ());
+      s.s_ch <- -1
+    end
+
+  let session_call ?timeout s req =
+    let msg = request_message req in
+    if s.s_ch < 0 then s.s_ch <- channel s.s_client;
+    (match Mynos.send s.s_ch msg with
+     | () -> ()
+     | exception (Mynos.Error _ as e) when broken e ->
+       close_session s;
+       s.s_ch <- channel s.s_client;
+       (try Mynos.send s.s_ch msg with e -> close_session s; raise e)
+     | exception e -> close_session s; raise e);
+    match Mynos.recv ?timeout s.s_ch with
+    | answer -> read_reply_of s.s_client.name answer req
+    | exception e ->
+      (* (no reply, or not in time: the channel goes, so that a late reply
+         is never read as the next call's) *)
+      close_session s; raise e
 end
