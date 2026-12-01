@@ -109,8 +109,10 @@ void time_init() {
 
 void time_now(uint32_t clock, uint32_t * sec, uint32_t * nsec) {
   uint32_t t = timerTicks;
-  if (clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID)
+  if (clock == CLOCK_PROCESS_CPUTIME_ID)
     t = processTable[currProcess]->cpuTicks;
+  else if (clock == CLOCK_THREAD_CPUTIME_ID)
+    t = currThread->cpuTicks;             /* the thread's own (mynos-85zk.5) */
   *sec = t / PIT_FREQ + (clock == CLOCK_REALTIME ? boot_epoch : 0);
   *nsec = (t % PIT_FREQ) * NSEC_PER_TICK;
 }

@@ -665,6 +665,7 @@ static tss_t * copyThread(process_descriptor_t * ddest,
   dest->privSem = __OS_sem_allocateSemaphore(0);
   dest->semHeld = 0;
   dest->tid = pid;          /* the child's first thread: its pid */
+  dest->cpuTicks = 0;       /* (its name, the parent thread's, as Linux's) */
   dest->clearTid = NULL;
   dest->queue = NULL;
   dest->timeToWake = 0;

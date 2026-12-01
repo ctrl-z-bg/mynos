@@ -59,6 +59,7 @@ void pit_handler() {
      kernel's idle thread) is the idle time, which sysmonitor shows */
   if (processTable[currProcess])
     processTable[currProcess]->cpuTicks++;
+  if (currThread) currThread->cpuTicks++;      /* and its thread's */
   random_event(0);
 
   outportb(0x20, 0x20);

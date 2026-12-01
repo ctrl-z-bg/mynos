@@ -74,6 +74,7 @@ tss_t * threadAlloc(void) {
   tss->queue = NULL;
   tss->timeToWake = 0;
   tss->justForked = 0;
+  tss->cpuTicks = 0;             /* (its name, its creator's, as Linux's) */
   return tss;
 }
 
