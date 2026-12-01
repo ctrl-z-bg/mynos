@@ -906,6 +906,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create (); progress = progress_of parent } in
   let t = Dom_api.create ~cookies:parent.dom.cookies ~fetch:(fetch_for ~ah ~page:url ~log:parent.log)
       ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
+  t.websocket <- Websocket.call ~origin:(origin url);
   (* a realm of its parent's runtime: their handles shared *)
   t.runtime_nodes <- parent.dom.runtime_nodes;
   let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
@@ -951,6 +952,7 @@ let rec spawn_worker owner url code =
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+        t.websocket <- Websocket.call ~origin:(origin url);
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
@@ -1024,6 +1026,8 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       let ah = { pre = Hashtbl.create 8; pre_lock = Mutex.create (); progress } in
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
+      t.websocket <- Websocket.call ~origin:(origin url);
+      Websocket.log := log;
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
       (* a same-origin frame (its parent's origin, an about:blank's or a

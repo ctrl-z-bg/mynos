@@ -12,6 +12,9 @@ let source = {js|
   // the engine's own globals (ECMAScript's Object, Array, Error...), as
   // they are before this prelude: not WebIDL's, so not given a class string
   const intrinsicNames = new Set(Object.getOwnPropertyNames(globalThis));
+  // the engine's eval and Function, for the prelude's own use (a page's
+  // Content Security Policy may take the page's away)
+  const realEval = globalThis.eval, RealFunction = Function;
   const raw = globalThis.__dom;
   // the page's session first; the DOM's errors thrown as the DOMExceptions
   // they are ("DOMException:Name:message", or "Name: message")
@@ -198,7 +201,7 @@ let source = {js|
   function radioList(items) {
     internal = true;
     let t; try { t = new RadioNodeList(); } finally { internal = false; }
-    Object.defineProperty(t, "__items", { value: items });
+    Object.defineProperty(t, "__items", { value: items, configurable: true });
     return new Proxy(t, nodeListHandler);
   }
   // the form's names: name -> [elements] (its listed elements first)
@@ -685,7 +688,7 @@ let source = {js|
           } else if (n.nodeType === 1 && typeof n.getAttribute === "function") {
             const code = n.getAttribute("on" + ev.type);
             if (code) {
-              try { if (new Function("event", code).call(n, ev) === false) ev.preventDefault(); }
+              try { if (new RealFunction("event", code).call(n, ev) === false) ev.preventDefault(); }
               catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
             }
           }
@@ -714,7 +717,7 @@ let source = {js|
   const slotted = (C, names) => {
     for (const k of names) Object.defineProperty(C.prototype, k, { configurable: true, enumerable: true,
       get() { const s = this.__s; if (s === undefined) throw new TypeError("Illegal invocation"); return s[k]; },
-      set(v) { let s = this.__s; if (s === undefined) { s = {}; Object.defineProperty(this, "__s", { value: s }); } s[k] = v; } });
+      set(v) { let s = this.__s; if (s === undefined) { s = {}; Object.defineProperty(this, "__s", { value: s, configurable: true }); } s[k] = v; } });
   };
   // list interfaces (DOMRectList, FileList, PluginArray...): indexed,
   // length, item(i), iterable; not constructible by scripts; [make] makes one
@@ -729,7 +732,7 @@ let source = {js|
       Object.defineProperty(C.prototype, k, { configurable: true, enumerable: true, writable: true, value: methods[k] });
     const make = items => {
       const o = Object.create(C.prototype);
-      Object.defineProperty(o, "__items", { value: items });
+      Object.defineProperty(o, "__items", { value: items, configurable: true });
       items.forEach((v, i) => Object.defineProperty(o, i, { value: v, enumerable: true, configurable: true }));
       return o;
     };
@@ -755,7 +758,7 @@ let source = {js|
     constructor(type, init) {
       if (type === undefined) throw new TypeError("Event: a type is needed");
       init = init || {};
-      Object.defineProperty(this, "__isEvent", { value: true });
+      Object.defineProperty(this, "__isEvent", { value: true, configurable: true });
       this.type = String(type); this.bubbles = !!init.bubbles; this.cancelable = !!init.cancelable;
       this.composed = !!init.composed;
       this.defaultPrevented = false; this.target = null; this.currentTarget = null; this.eventPhase = 0;
@@ -933,7 +936,7 @@ let source = {js|
       const before = g.__currentScript;
       g.__currentScript = s;
       g.__refreshNames();
-      try { (0, eval)(code); }
+      try { (0, realEval)(code); }
       catch (e) { console.error("script " + (src || "inline") + ": " + String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       g.__currentScript = before;
     }
@@ -1746,7 +1749,7 @@ let source = {js|
       if (!t || t.at > until) break;
       now = Math.max(now, t.at);
       if (t.every) t.at = now + t.every; else timers.shift();
-      try { typeof t.f === "function" ? t.f(...t.a) : (0, eval)(String(t.f)); }
+      try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       n++;
     }
@@ -2656,7 +2659,7 @@ let source = {js|
       for (const x of urls) {
         const r = request("GET", new URL(String(x), u.href).href, null, null, "script");
         if (r.status >= 400) throw new g.DOMException("importScripts: " + x + ": " + r.status, "NetworkError");
-        (0, eval)(r.body);
+        (0, realEval)(r.body);
       }
     };
     g.__message = function (json) {
@@ -5359,7 +5362,7 @@ let source = {js|
   }
   class Path2D {
     constructor(p) {
-      Object.defineProperty(this, "__p", { value: p instanceof Path2D ? p.__p.clone() : new PathData(), writable: true });
+      Object.defineProperty(this, "__p", { value: p instanceof Path2D ? p.__p.clone() : new PathData(), writable: true, configurable: true });
       if (typeof p === "string") svgPathInto(this, p);
     }
     __m() { return IDENT; }
@@ -6940,6 +6943,97 @@ let source = {js|
     if (g.dispatchEvent(e))
       console.error("Uncaught (in promise) " + String(reason) + (reason && reason.stack ? "\n" + reason.stack : ""));
   };
+  // ---- WebSockets (the WHATWG WebSockets Standard): the connection
+  // Ariadne's (Websocket: RFC 6455 over netd), its events polled ----
+  class WebSocket extends EventTarget {
+    constructor(url, protocols = []) {
+      super();
+      if (arguments.length < 1) throw new TypeError("WebSocket: 1 argument needed");
+      let u;
+      try { u = new URL(String(url), g.document ? g.document.baseURI : g.location.href); }
+      catch (e) { throw new g.DOMException("WebSocket: '" + url + "' is not a URL", "SyntaxError"); }
+      if (u.protocol === "http:") u.protocol = "ws:"; else if (u.protocol === "https:") u.protocol = "wss:";
+      if (u.protocol !== "ws:" && u.protocol !== "wss:") throw new g.DOMException("WebSocket: not a ws: or wss: URL", "SyntaxError");
+      if (u.hash !== "" || String(url).includes("#")) throw new g.DOMException("WebSocket: a URL with a fragment", "SyntaxError");
+      const list = typeof protocols === "string" ? [protocols] : [...protocols].map(String);
+      const token = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+      if (list.some(p => !token.test(p)) || new Set(list).size !== list.length)
+        throw new g.DOMException("WebSocket: a protocol that is not a token, or one twice", "SyntaxError");
+      Object.defineProperty(this, "__w", { value: { url: u.href, state: 0, protocol: "", extensions: "", binaryType: "blob",
+        buffered: 0, id: null, timer: 0, wait: 20 }, configurable: true });
+      const w = this.__w;
+      w.id = D("wsOpen", u.href, ...list)[0];
+      const poll = () => {
+        w.timer = 0;
+        if (w.state === 3) return;
+        let r;
+        try { r = D("wsPoll", w.id); } catch (e) { r = ["error", "close", "1006", "", "0"]; }
+        for (let i = 0; i < r.length;) {
+          const k = r[i];
+          if (k === "open") {
+            w.protocol = r[i + 1]; w.extensions = r[i + 2]; i += 3;
+            if (w.state === 0) { w.state = 1; this.dispatchEvent(new Event("open")); }
+          } else if (k === "text" || k === "binary") {
+            let data = r[i + 1]; i += 2;
+            if (w.state !== 1) continue;
+            if (k === "binary") { const b = bytesOfWire(data); data = w.binaryType === "arraybuffer" ? b.buffer : new Blob([b]); }
+            this.dispatchEvent(new MessageEvent("message", { data, origin: new URL(w.url).origin }));
+          } else if (k === "sent") { w.buffered = Math.max(0, w.buffered - +r[i + 1]); i += 2; }
+          else if (k === "error") { i += 1; this.dispatchEvent(new Event("error")); }
+          else if (k === "close") {
+            const code = +r[i + 1], reason = r[i + 2], clean = r[i + 3] === "1"; i += 4;
+            w.state = 3;
+            this.dispatchEvent(new CloseEvent("close", { wasClean: clean, code, reason }));
+          } else i++;
+        }
+        if (w.state !== 3) { w.wait = r.length ? 10 : Math.min(60, w.wait + 10); w.timer = g.setTimeout(poll, w.wait); }
+      };
+      w.timer = g.setTimeout(poll, 0);
+    }
+    get url() { return this.__w.url; }
+    get readyState() { return this.__w.state; }
+    get bufferedAmount() { return this.__w.buffered; }
+    get extensions() { return this.__w.extensions; }
+    get protocol() { return this.__w.protocol; }
+    get binaryType() { return this.__w.binaryType; }
+    set binaryType(v) { v = String(v); if (v === "blob" || v === "arraybuffer") this.__w.binaryType = v; }
+    send(data) {
+      const w = this.__w;
+      if (arguments.length < 1) throw new TypeError("send: 1 argument needed");
+      if (w.state === 0) throw new g.DOMException("send: the connection is not open yet", "InvalidStateError");
+      let kind, payload, n;
+      if (data instanceof Blob) { kind = "b"; const b = data.__bytes; payload = wireOf(b); n = b.length; }
+      else if (data instanceof ArrayBuffer) { kind = "b"; const b = new Uint8Array(data); payload = wireOf(b); n = b.length; }
+      else if (ArrayBuffer.isView(data)) { kind = "b"; const b = new Uint8Array(data.buffer, data.byteOffset, data.byteLength); payload = wireOf(b); n = b.length; }
+      else { kind = "t"; payload = String(data); n = utf8Of(payload).length; }
+      // (closing or closed: counted, not sent)
+      w.buffered += n;
+      if (w.state === 1) D("wsSend", w.id, kind, payload);
+    }
+    close(code, reason) {
+      const w = this.__w;
+      if (code !== undefined) {
+        code = Number(code);
+        if (!Number.isInteger(code) || (code !== 1000 && (code < 3000 || code > 4999)))
+          throw new g.DOMException("close: the code is 1000 or 3000 to 4999", "InvalidAccessError");
+      }
+      reason = reason === undefined ? "" : String(reason);
+      if (utf8Of(reason).length > 123) throw new g.DOMException("close: the reason is over 123 bytes", "SyntaxError");
+      if (w.state === 2 || w.state === 3) return;
+      // (connecting: the connection failed; else the closing handshake)
+      w.state = 2;
+      D("wsClose", w.id, String(code === undefined ? (reason ? 1000 : 0) : code), reason);
+    }
+  }
+  for (const [k, v] of [["CONNECTING", 0], ["OPEN", 1], ["CLOSING", 2], ["CLOSED", 3]]) {
+    Object.defineProperty(WebSocket, k, { value: v, enumerable: true });
+    Object.defineProperty(WebSocket.prototype, k, { value: v, enumerable: true });
+  }
+  for (const t of ["open", "message", "error", "close"])
+    Object.defineProperty(WebSocket.prototype, "on" + t, { configurable: true, enumerable: true,
+      get() { return this["__on" + t] || null; },
+      set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+  g.WebSocket = WebSocket;
   // structuredClone (the HTML Standard's): plain values, objects, arrays,
   // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
   // cycles kept; functions and DOM nodes refused (DataCloneError)
@@ -8422,7 +8516,7 @@ let source = {js|
   class DocumentTimeline {
     constructor(options) {
       const o = options || {};
-      Object.defineProperty(this, "__origin", { value: o.originTime === undefined ? 0 : +o.originTime });
+      Object.defineProperty(this, "__origin", { value: o.originTime === undefined ? 0 : +o.originTime, configurable: true });
     }
     get currentTime() { return timelineNow() - this.__origin; }
     get duration() { return null; }
@@ -10151,7 +10245,7 @@ let source = {js|
   }
   const ruleList = owner => {
     const t = inst(CSSRuleList);
-    Object.defineProperty(t, "__items", { value: () => owner.__rules });
+    Object.defineProperty(t, "__items", { value: () => owner.__rules, configurable: true });
     return new Proxy(t, nodeListHandler);
   };
   class CSSRule {
@@ -10371,7 +10465,7 @@ let source = {js|
     }
     if (el.__sheet && el.__sheet.__base === base) return el.__sheet;
     let text = base;
-    if (isLink) { const r = D("sheetText", el.__h); if (!r.length) return null; text = r[0]; }
+    if (isLink) { const r = D("sheetText", el.__h); if (!r.length) { return null; } text = r[0]; }
     if (el.__sheet) D("clearSheetText", el.__h);
     const s = inst(CSSStyleSheet);
     s.__owner = el; s.__base = base; s.__docs = new Set();
@@ -10904,7 +10998,7 @@ let source = {js|
     const key = type + "\u0000" + code;
     if (!bodyCompiled.has(key)) {
       let f = null;
-      try { f = new Function("event", code); } catch (e) { g.reportError(e); }
+      try { f = new RealFunction("event", code); } catch (e) { g.reportError(e); }
       bodyCompiled.set(key, f);
     }
     return bodyCompiled.get(key);
@@ -11185,7 +11279,7 @@ let source = {js|
   // keeps it for every page of the origin), sessionStorage this page's;
   // its items as properties too (localStorage.theme)
   class Storage {
-    constructor(back) { Object.defineProperty(this, "__b", { value: back }); }
+    constructor(back) { Object.defineProperty(this, "__b", { value: back, configurable: true }); }
     get length() { return this.__b.keys().length; }
     key(i) { const k = this.__b.keys(); return i >= 0 && i < k.length ? k[i] : null; }
     getItem(k) { return this.__b.get(String(k)); }
@@ -11320,6 +11414,7 @@ let source = {js|
       || D("trustworthy", here.origin).length > 0;
     // ([SecureContext]: Web Cryptography's subtle, SubtleCrypto, CryptoKey)
     if (!g.isSecureContext) { delete Crypto.prototype.subtle; delete g.SubtleCrypto; delete g.CryptoKey; }
+    cspCheck();
     g.document = one(D("document"));
     // the page's own scripts: Ariadne runs them
     markStarted(g.document);
@@ -11358,7 +11453,73 @@ let source = {js|
   // (readystatechange, then DOMContentLoaded), complete (readystatechange,
   // then the window's load)
   const perfNow = () => typeof g.performance === "object" ? g.performance.now() : 0;
+  // ---- Content Security Policy 3: the document's policies (its
+  // response's Content-Security-Policy headers, its <meta http-equiv>s in
+  // its head); script-src's (else default-src's) 'unsafe-eval' enforced:
+  // without it, a string compiled as script (eval, the Function
+  // constructors, a string timer) is refused ----
+  const cspParse = text => text.split(",").map(policy => {
+    const dirs = new Map();
+    for (const part of policy.split(";")) {
+      const tokens = part.trim().split(/[\t\n\f\r ]+/).filter(Boolean);
+      if (!tokens.length) continue;
+      const name = tokens[0].toLowerCase();
+      if (!dirs.has(name)) dirs.set(name, tokens.slice(1).map(v => v.toLowerCase()));   // (a repeat ignored)
+    }
+    return dirs;
+  });
+  let evalBlocked = false;
+  function cspPolicies() {
+    const texts = [...D("csp")];
+    const d = g.document, head = d && d.head;
+    if (head) for (const m of head.querySelectorAll("meta[http-equiv]"))
+      if (m.getAttribute("http-equiv").trim().toLowerCase() === "content-security-policy" && m.hasAttribute("content"))
+        texts.push(m.getAttribute("content"));
+    return texts.flatMap(cspParse);
+  }
+  function cspCheck() {
+    if (evalBlocked) return;
+    let policies;
+    try { policies = cspPolicies(); } catch (e) { return; }
+    const blocks = p => { const l = p.get("script-src") || p.get("default-src"); return l !== undefined && !l.includes("'unsafe-eval'"); };
+    if (!policies.some(blocks)) return;
+    evalBlocked = true;
+    const refuse = () => {
+      try {
+        if (typeof g.SecurityPolicyViolationEvent === "function" && g.document)
+          g.document.dispatchEvent(new g.SecurityPolicyViolationEvent("securitypolicyviolation", { bubbles: true, composed: true,
+            blockedURI: "eval", violatedDirective: "script-src", effectiveDirective: "script-src", disposition: "enforce",
+            documentURI: g.location.href }));
+      } catch (e) {}
+      return new EvalError("Refused to evaluate a string as JavaScript: 'unsafe-eval' is not an allowed source of script in the Content Security Policy");
+    };
+    Object.defineProperty(g, "eval", { value: { eval(x) { if (typeof x !== "string") return x; throw refuse(); } }.eval, writable: true, configurable: true });
+    const ctors = [Function, Object.getPrototypeOf(async function () {}).constructor,
+                   Object.getPrototypeOf(function* () {}).constructor, Object.getPrototypeOf(async function* () {}).constructor];
+    for (const C of ctors) {
+      const P = new Proxy(C, { apply() { throw refuse(); }, construct() { throw refuse(); } });
+      Object.defineProperty(C.prototype, "constructor", { value: P, writable: true, configurable: true });
+      if (C === Function) Object.defineProperty(g, "Function", { value: P, writable: true, configurable: true });
+    }
+    // (a string timer: not compiled, so never run; HTML's timer steps)
+    for (const k of ["setTimeout", "setInterval"]) {
+      const f = g[k];
+      Object.defineProperty(g, k, { value: { [k](h, ...a) { if (typeof h !== "function") { refuse(); h = () => {}; } return f.call(this, h, ...a); } }[k],
+                                    writable: true, configurable: true, enumerable: true });
+    }
+  }
+  if (!g.SecurityPolicyViolationEvent && typeof Event === "function") {
+    g.SecurityPolicyViolationEvent = class SecurityPolicyViolationEvent extends Event {
+      constructor(type, init = {}) {
+        super(type, init);
+        for (const k of ["documentURI", "referrer", "blockedURI", "effectiveDirective", "violatedDirective", "originalPolicy", "sourceFile", "sample", "disposition"])
+          Object.defineProperty(this, k, { value: init[k] === undefined ? (k === "disposition" ? "enforce" : "") : String(init[k]), enumerable: true, configurable: true });
+        for (const k of ["statusCode", "lineNumber", "columnNumber"]) Object.defineProperty(this, k, { value: +init[k] || 0, enumerable: true, configurable: true });
+      }
+    };
+  }
   g.__afterScripts = function () {
+    cspCheck();
     navMarks.domInteractive = perfNow();
     g.__readyState = "interactive";
     g.document.dispatchEvent(new Event("readystatechange"));
@@ -11422,7 +11583,7 @@ let source = {js|
   function stringList(names) {
     internal = true;
     let l; try { l = new DOMStringList(); } finally { internal = false; }
-    Object.defineProperty(l, "__l", { value: names.slice() });
+    Object.defineProperty(l, "__l", { value: names.slice(), configurable: true });
     names.forEach((n, i) => Object.defineProperty(l, i, { value: n, enumerable: true }));
     return l;
   }

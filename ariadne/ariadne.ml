@@ -206,6 +206,18 @@ let source_key = function
   | Style.Linked (h, m) -> "l" ^ Option.value m ~default:"" ^ "\000" ^ h
   | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ t
 
+(* a linked sheet fetched in the background (a link a script added), once *)
+let start_sheet ?get c k href media =
+  let u = Url.resolve c.sheet_base href in
+  let start = Mutex.protect sheets_lock (fun () ->
+      if Hashtbl.mem c.fetching k || Hashtbl.mem c.parsed k then false else (Hashtbl.replace c.fetching k (); true)) in
+  if start then
+    ignore (Thread.create (fun () ->
+        trace "sheet %s: added by a script, fetching" u;
+        let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
+        trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ())
+
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
 let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
@@ -224,17 +236,7 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
           let u = Url.resolve c.sheet_base href in
           let fetched () = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
           if wait || wait_for u then (let s = fetched () in store s; s)
-          else begin
-            let start = Mutex.protect sheets_lock (fun () ->
-                if Hashtbl.mem c.fetching k then false else (Hashtbl.replace c.fetching k (); true)) in
-            if start then
-              ignore (Thread.create (fun () ->
-                  trace "sheet %s: added by a script, fetching" u;
-                  let s = fetched () in
-                  trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
-                  Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ());
-            []
-          end)
+          else (start_sheet ?get c k href media; []))
     (Style.sources doc)
 
 (* realm_frame, defined below (it loads a page itself) *)
@@ -286,7 +288,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
-    | Some body -> { Loader.url; status = "200 OK"; content_type = "text/html; charset=utf-8"; body }
+    | Some body -> { Loader.url; status = "200 OK"; content_type = "text/html; charset=utf-8"; body; headers = [] }
     | None ->
       let dest = if framed = Some true then Loader.Iframe else Loader.Document in
       Loader.counted progress (fun () -> Loader.load ?post ?on_download ~dest ?referrer ?user (Url.of_typed url)) in
@@ -307,6 +309,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
       (try Xml.parse ~ctype:ct raw with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
     else (let p = Treebuilder.start ~scripting:Scripts.enabled text in parser := Some p; p.doc) in
   let parser = !parser in
+  (* its Content Security Policy headers (CSP 3), for its scripts' realm *)
+  Dom_api.set_doc_csp doc (List.filter_map (fun (k, v) -> if k = "content-security-policy" then Some v else None) response.headers);
   let scanned_base, scanned = match parser with Some _ -> preload_scan text | None -> (None, []) in
   let t3 = now () in
   let doc_base = Option.value base_url ~default:response.url in
@@ -397,7 +401,13 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   (* [committed]: the navigation commits (its answer is a document, parsed
      so far), before the page's scripts *)
   Option.iter (fun f -> f ()) committed;
-  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:response.url ~base ~width:878 ~height:600
+  (* the document's URL: the response's, with the request's fragment
+     (Fetch: a response's URL has none; the HTML Standard's navigation
+     keeps the one asked for): an iframe's location.hash, CryptPad's *)
+  let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
+    | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
+    | _ -> response.url in
+  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:878 ~height:600
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -1249,7 +1259,15 @@ let links_tick l =
             let over, fetching, ok = Mutex.protect sheets_lock (fun () ->
                 (Hashtbl.mem l.css.parsed k, Hashtbl.mem l.css.fetching k, Hashtbl.mem css_texts r.lurl)) in
             if over then (r.lsettled <- true; settled := (r.lnode, ok) :: !settled)
-            else if fetching then waiting := true) l.links;
+            else begin
+              (* (fetched whether or not the page is drawn: a frame kept
+                 hidden till its sheets are in, CryptPad's) *)
+              if not fetching then
+                (match Style.sources_of_link r.lnode with
+                 | Style.Linked (h, media) :: _ -> start_sheet l.css k h media
+                 | _ -> ());
+              waiting := true
+            end) l.links;
     (let l' = List.rev !settled in if l' <> [] then Scripts.post s (fun () -> Scripts.loads_done s l'));
     not !waiting
 
@@ -1432,7 +1450,10 @@ let rec frames_tick ?top l =
   (* the window's load, once its frames have loaded, and its pictures *)
   (* (a failure there logged: the browser stays) *)
   let guarded name f = try f l with e -> trace "%s: %s" name (Printexc.to_string e); true in
-  let pictures_in = l.scripts_done && (let i = guarded "images" images_tick in guarded "links" links_tick && i) in
+  (* (links' sheets fetched and their events fired while the page still
+     parses too: a sheet a script adds loads whatever the parser does) *)
+  let links_in = guarded "links" links_tick in
+  let pictures_in = l.scripts_done && guarded "images" images_tick && links_in in
   (* (ARIADNE_DEBUG: what the window's load waits for, when that changes) *)
   if debug && l.scripts_done && not l.window_loaded then begin
     let frames_waiting = Hashtbl.fold (fun _ f acc -> match Mutex.protect frames_lock (fun () -> f.child) with

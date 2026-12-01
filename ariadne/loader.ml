@@ -7,6 +7,7 @@ type response = {
   status : string;         (* "200 OK", "a file", or what went wrong *)
   content_type : string;
   body : string;
+  headers : (string * string) list;   (* an HTTP answer's (names in lower case) *)
 }
 
 (* the User-Agent: the same in each request and in navigator.userAgent
@@ -61,7 +62,7 @@ let listing dir =
       Printf.sprintf "<li><a href=\"%s\">%s</a></li>" n n) names)
   ^ "</ul>"
 
-let html ?(status = "") url body = { url; status; content_type = "text/html"; body }
+let html ?(status = "") url body = { url; status; content_type = "text/html"; body; headers = [] }
 
 (* an answer with content: HTTP's 2xx, a file, a data: URL *)
 let ok r = String.length r.status > 0
@@ -106,7 +107,7 @@ let data_url url =
     let is_b64 = String.ends_with ~suffix:";base64" meta in
     let ct = match String.index_opt meta ';' with Some j -> String.sub meta 0 j | None -> meta in
     let body = if is_b64 then base64 (percent_decode data) else percent_decode data in
-    { url; status = "a data URL"; content_type = (if ct = "" then "text/plain" else ct); body }
+    { url; status = "a data URL"; content_type = (if ct = "" then "text/plain" else ct); body; headers = [] }
 
 (* ---- cookies: Ariadne's jar (Cookies), kept in a file across runs ---- *)
 
@@ -384,7 +385,7 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
           | body ->
             let ct = if Filename.check_suffix path ".html" || Filename.check_suffix path ".htm"
               then "text/html" else "text/plain" in
-            { url; status = "a file"; content_type = ct; body }
+            { url; status = "a file"; content_type = ct; body; headers = [] }
           | exception Sys_error m -> html ~status:m url (message "Cannot open" m))
     | Some ("http" | "https") ->
       let headers = [ "User-Agent", user_agent ] @ fetch_headers ~dest ?referrer ?user url @ [ accept_encoding ]
@@ -432,7 +433,7 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
          note_timing asked { t_start = t0; t_end = now (); t_status = r.status; t_encoded = String.length r.body;
                              t_decoded = String.length body; t_ctype = content_type;
                              t_coding = Option.value (Http.header "content-encoding" r) ~default:"" };
-         { url; status = Printf.sprintf "%d %s" r.status r.reason; content_type; body }
+         { url; status = Printf.sprintf "%d %s" r.status r.reason; content_type; body; headers = r.headers }
        | exception (Downloaded _ as e) -> raise e
        | exception Http.Error m ->
          (match finish () with Some d -> end_download d ~error:m (); raise (Downloaded d) | None -> ());

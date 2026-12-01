@@ -40,7 +40,10 @@
    without it, on the process's 1 MB stack (USER_STACK_NPAGES), 768 KB */
 #define BIG (16 * 1024 * 1024)
 static size_t stack_limit = 768 * 1024;
-#define RUN_MS 5000                      /* a run's time, then an exception */
+#define RUN_MS 20000                     /* a run's script's time, then an exception */
+#define JOB_MS 5000                      /* each of its promise jobs' at least */
+#define RUN_CAP_MS 60000                 /* a run's whole, its jobs too (one page's
+                                            runaway would hold jsd's others) */
 #define CONSOLE_MAX (256 * 1024)         /* what console keeps of a run */
 
 /* a runtime's state, shared by its contexts (a page's, and its same-origin
@@ -850,7 +853,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     {
       JSContext * jc;
       int k;
-      while ((k = JS_ExecutePendingJob(c->rt, &jc)) != 0) {
+      for (;;) {
+        /* (a long chain of jobs, a real app's start under QEMU: each its
+           time, the run as a whole bounded) */
+        long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS;
+        if (c->rs->deadline > 0 && c->rs->deadline < t + JOB_MS) c->rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
+        if ((k = JS_ExecutePendingJob(c->rt, &jc)) == 0) break;
         if (k < 0) {
           JSValue e = JS_GetException(jc);
           const char * m = JS_ToCString(jc, e);

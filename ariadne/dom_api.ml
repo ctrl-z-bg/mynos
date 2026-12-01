@@ -57,6 +57,7 @@ type t = {
   mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
   mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
+  mutable websocket : string -> string list -> string list;   (* WebSockets' operations (Websocket.call) *)
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
@@ -81,12 +82,22 @@ type t = {
      "frame:" ^ an iframe's handle), the data (JSON), the target origin *)
 }
 
+(* each document's Content-Security-Policy headers (its response's; CSP
+   3), by document: the prelude enforces them *)
+let doc_csp : (int, string list) Hashtbl.t = Hashtbl.create 8
+let doc_csp_lock = Mutex.create ()
+let set_doc_csp (doc : Dom.node) l =
+  Mutex.protect doc_csp_lock (fun () ->
+      if Hashtbl.length doc_csp > 64 then Hashtbl.reset doc_csp;
+      if l <> [] then Hashtbl.replace doc_csp doc.Dom.id l)
+
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
+            websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
@@ -739,6 +750,9 @@ let call_ t op (args : string list) : string list =
   (* an origin the user set as potentially trustworthy (Secure Contexts
      lets a user agent be told so): ARIADNE_TRUSTWORTHY, origins
      separated by commas *)
+  | "csp", [] -> Mutex.protect doc_csp_lock (fun () -> Option.value (Hashtbl.find_opt doc_csp t.doc.Dom.id) ~default:[])
+  (* WebSockets: the window's connections (Websocket's, set by Scripts) *)
+  | ("wsOpen" | "wsSend" | "wsClose" | "wsPoll" | "wsDrop") as op, args -> t.websocket op args
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]

@@ -42976,8 +42976,8 @@ static JSValue js_error_set_stack(JSContext *ctx, JSValueConst this_val,
 
     if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
         return JS_ThrowTypeErrorNotAnObject(ctx);
-    if (!JS_IsString(value))
-        return JS_ThrowTypeError(ctx, "Error.prototype.stack setter expects a string");
+    /* (MyNOS: any value, as V8 and SpiderMonkey take: web code assigns
+       others, less.js an object) */
     if (js_same_value(ctx, this_val, ctx->class_proto[JS_CLASS_ERROR]))
         return JS_ThrowTypeError(ctx, "Error.prototype.stack setter called on the home object");
     ret = JS_GetOwnPropertyFlagsInternal(ctx, &flags, JS_VALUE_GET_OBJ(this_val),

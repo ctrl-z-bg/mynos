@@ -1,11 +1,13 @@
 QuickJS-ng v0.18.0 (https://github.com/quickjs-ng/quickjs, the release
 of 2026-11-01): the library's sources (quickjs.c, libregexp.c,
 libunicode.c, dtoa.c and their headers; not quickjs-libc, the REPL or
-the tests), with two changes in quickjs.c/quickjs.h, marked "MyNOS":
+the tests), with three changes in quickjs.c/quickjs.h, marked "MyNOS":
 JS_GetCallerRealm (the realm of a calling JavaScript frame: the HTML
 Standard's incumbent settings object, for postMessage), and
 performance.timeOrigin as the Unix epoch's time (HR-Time's; the release
-gave the monotonic clock's reading), configurable. Fabrice Bellard's,
+gave the monotonic clock's reading), configurable, and Error.prototype.
+stack's setter taking any value (V8's and SpiderMonkey's; less.js sets an
+object, the release threw a TypeError). Fabrice Bellard's,
 Charlie Gordon's and the QuickJS-ng team's JavaScript engine, under the
 MIT licence (LICENSE). MyNOS's JavaScript service, jsd (services/js),
 runs it (doc/decisions/browser.md, M6).
