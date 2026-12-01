@@ -1139,8 +1139,11 @@ version.
   and mouse to the window); it starts the graphical session if it is
   not on and ends it at `SYSTEM`, which leaves BASIC. `basic --boot on`
   makes it MyNOS's start: not another `init.rc` (that is the RAM disk's,
-  the same for everyone), but a service of the package, which init
-  starts after its own; `--boot off` removes it.
+  the same for everyone), but `/disk/autostart`, a line the first shell
+  of a boot runs as if typed, so that BASIC has the keys; `--boot off`
+  removes it. (A service of the package, the first way, shared the keys
+  with the shell reading at its prompt, and BASIC got none: found by the
+  owner.)
 - **The command:** `basic -p FILE.bas` runs a program on standard
   output, as `basic -e` runs a line; `basic --test FILE.md` runs the
   examples of a Markdown file as tests (the suite uses it in MyNOS).

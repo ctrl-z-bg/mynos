@@ -869,7 +869,35 @@ type key =
   | Left | Right | Up | Down | Home | End_ | Ctrl of char | Eof
 
 let pending = Buffer.create 16
+
+(* /disk/autostart: a command line the first sh of a boot runs as if it
+   were typed (MyNOS BASIC's basic --boot on writes "basic --full"). The
+   disk comes some seconds after sh, so for the first 30 s of the boot,
+   while no key waits, sh looks for it every 0.2 s: the prompt is never
+   kept waiting. Run in the foreground, the command has the keys, as a
+   command typed has (a service started by init would share them with
+   sh). Once a boot: /tmp/.autostarted says it was looked for. *)
+let autostart_file = "/disk/autostart"
+let autostart_pending = ref false
+
+let autostart_wait () =
+  let console = lazy (Console.connect ()) in
+  let key_waiting () =
+    try Console.call (Lazy.force console) Console.Ready with _ -> true in
+  while !autostart_pending && Buffer.length pending = 0 do
+    if Mynos.uptime () > 30. || key_waiting () then autostart_pending := false
+    else if Sys.file_exists autostart_file then begin
+      autostart_pending := false;
+      match In_channel.with_open_bin autostart_file In_channel.input_all with
+      | cmd ->
+        let cmd = String.trim cmd in
+        if cmd <> "" then Buffer.add_string pending (cmd ^ "\n")
+      | exception Sys_error _ -> ()
+    end else Mynos.sleep 0.2
+  done
+
 let byte () =
+  if !autostart_pending then autostart_wait ();
   if Buffer.length pending = 0 then begin
     let b = Bytes.create 64 in
     let n = input stdin b 0 64 in
@@ -1128,6 +1156,11 @@ let interactive () =
   (* with standard input from a file, no line editing *)
   let redirected = Sys.getenv_opt "MYNOS_STDIN" <> None in
   if not redirected then history_load ();
+  (* the first sh of this boot, at the text console: /disk/autostart *)
+  if not redirected && not (Sys.file_exists "/tmp/.autostarted") then begin
+    (try close_out (open_out "/tmp/.autostarted") with Sys_error _ -> ());
+    autostart_pending := Sys.file_exists "/tmp/.autostarted"
+  end;
   let rec loop () =
     let prompt = Printf.sprintf "mynos:%s$ " (Sys.getcwd ()) in
     let line =

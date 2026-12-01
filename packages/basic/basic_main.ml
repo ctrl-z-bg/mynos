@@ -160,44 +160,36 @@ let window ?(full = false) file =
 
 (* {1 The full-screen start, at boot}
 
-   A package's service must be a program in /disk/pkg (init refuses the
-   others), and basic's is /disk/bin/basic.byte: basic --boot on copies
-   it to /disk/pkg/basic/boot.byte and writes the service's line. At
-   boot that copy starts the installed program, /disk/bin/basic.byte,
-   so that an upgrade is never left behind. *)
+   basic --boot on writes /disk/autostart, the command line the first sh
+   of a boot runs as if it were typed: basic --full then has the keys, as
+   a command typed has. (A service started by init, the first way, shared
+   the keys with sh, which was reading at its prompt: BASIC got none.)
+   on and off also take away that first way's service, if it is there. *)
 
-let boot_rc = "/disk/pkg/services/basic.rc"
-let boot_prog = "/disk/pkg/basic/boot.byte"
-let installed = "/disk/bin/basic.byte"
+let autostart = "/disk/autostart"
+let command = "basic --full"
+let old_rc = "/disk/pkg/services/basic.rc"
+let old_prog = "/disk/pkg/basic/boot.byte"
 
 let boot_switch on =
+  (try Sys.remove old_rc with Sys_error _ -> ());
+  (try Sys.remove old_prog with Sys_error _ -> ());
+  let current = try Some (String.trim (In_channel.with_open_bin autostart In_channel.input_all))
+    with Sys_error _ -> None in
   (try
-     if on then begin
-       let me = if Sys.file_exists installed then installed else Sys.argv.(0) in
-       let bytes = In_channel.with_open_bin me In_channel.input_all in
-       Out_channel.with_open_bin boot_prog (fun oc -> output_string oc bytes);
-       (try Sys.mkdir "/disk/pkg/services" 0o755 with Sys_error _ -> ());
-       Out_channel.with_open_bin boot_rc (fun oc ->
-           output_string oc "# MyNOS BASIC on the whole screen at boot (basic --boot off: no more)
-";
-           Printf.fprintf oc "start %s --full
-" boot_prog);
+     match on, current with
+     | true, Some c when c <> command ->
+       Printf.eprintf "basic: %s already runs %S at boot: not changed\n" autostart c; exit 1
+     | true, _ ->
+       Out_channel.with_open_bin autostart (fun oc -> output_string oc (command ^ "\n"));
        print_endline "basic: on the whole screen at every boot; basic --boot off undoes it"
-     end else begin
-       (try Sys.remove boot_rc with Sys_error _ -> ());
-       (try Sys.remove boot_prog with Sys_error _ -> ());
+     | false, Some c when c <> command ->
+       Printf.eprintf "basic: %s runs %S, not basic: not changed\n" autostart c; exit 1
+     | false, _ ->
+       (try Sys.remove autostart with Sys_error _ -> ());
        print_endline "basic: no more at boot"
-     end
    with Sys_error e -> Printf.eprintf "basic: %s\n" e; exit 1);
   exit 0
-
-(* started from the boot copy: the installed program, if it is there *)
-let from_boot_copy args =
-  if Sys.argv.(0) = boot_prog && Sys.file_exists installed then begin
-    match Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: installed :: args)) with
-    | pid -> (match Mynos.wait pid with Mynos.Exited n -> exit n | _ -> exit 1)
-    | exception Mynos.Error _ -> ()
-  end
 
 let usage () =
   prerr_endline "usage: basic [FILE.bas] | basic -e LINE | basic -p FILE.bas | basic --test FILE.md... \
@@ -210,8 +202,8 @@ let () =
   | [ "-e"; line ] -> run_line line
   | [ "-p"; file ] -> run_file file
   | "--test" :: files -> exit (Doctest.run files)
-  | [ "--full" ] -> from_boot_copy [ "--full" ]; window ~full:true None
-  | [ "--full"; file ] -> from_boot_copy [ "--full"; file ]; window ~full:true (Some file)
+  | [ "--full" ] -> window ~full:true None
+  | [ "--full"; file ] -> window ~full:true (Some file)
   | [ "--boot"; "on" ] -> boot_switch true
   | [ "--boot"; "off" ] -> boot_switch false
   | [ "-h" ] | [ "--help" ] -> usage ()

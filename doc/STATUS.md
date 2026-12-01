@@ -3213,3 +3213,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `SYSTEM`), `basic --boot on` (a service of the package: MyNOS starts
   straight to Ready.). Tried in QEMU (i386): full screen, SYSTEM back to
   the text console, a boot straight to BASIC.
+- 2026-12-01: MyNOS BASIC's start at boot fixed: as a package's
+  service (the first way) BASIC got no keys, the shell reading at its
+  prompt took them (found by the owner). Now `basic --boot on` writes
+  `/disk/autostart`, which the first sh of a boot runs as if typed, in
+  the boot's first 30 s while no key is pressed: BASIC in the shell's
+  foreground has the keys. Tried in QEMU with keys typed after the boot.

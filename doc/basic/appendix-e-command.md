@@ -23,12 +23,13 @@ the session at `SYSTEM` if it started it. Ctrl-Alt-End ends the session
 from anywhere, as always.
 
 `basic --boot on` makes MyNOS start that way: after its services, the
-machine on the whole screen, at `Ready.`. It is a service of the
-package (`/disk/pkg/services/basic.rc`, which starts
-`/disk/pkg/basic/boot.byte --full`; that copy starts the installed
-`basic`, so an upgrade is never left behind). The shell is still there
-on the text console, after `SYSTEM`. `basic --boot off` takes the
-service away.
+machine on the whole screen, at `Ready.`. It writes `basic --full` in
+`/disk/autostart`, the line the first shell of a boot runs as if it were
+typed (so BASIC has the keys, as a command typed has); after `SYSTEM`,
+the shell's prompt is there. `basic --boot off` deletes the file (it
+leaves alone an `/disk/autostart` that runs something else). If you
+press a key in the first seconds of the boot, before the disk is there,
+the shell does not run it: type `basic --full`.
 
 `basic -e` and `basic -p` need no graphical session: they write on the
 Terminal (or wherever their output goes), and read `INPUT` from it.

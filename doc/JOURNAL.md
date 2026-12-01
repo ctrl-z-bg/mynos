@@ -3932,3 +3932,31 @@ to take, and another gives its old place back.
 
 **Lesson.** Hiding the desktop hides what it says: every warning it
 shows must have another place to show, or it is not a warning.
+
+---
+
+## 2026-12-01 — MyNOS BASIC at boot got no keys: two readers of the console
+
+**Symptom.** After `basic --boot on`, MyNOS started straight to MyNOS
+BASIC on the whole screen, and no key did anything (the owner). From
+the prompt, `basic --full` worked.
+
+**Diagnosis.** displayd reads the keys from the text console (its
+keys_thread); consoled answers the reads in the order they come. With
+`gui` typed at the prompt, sh waits for its child and does not read:
+displayd is the only reader. Started by init as a package's service,
+BASIC ran while sh was reading at its prompt: sh's read came first, and
+took every key, typed blind into a hidden shell.
+
+**Cause.** The first try (a screenshot after the boot) typed nothing, so
+it could not see it.
+
+**Fix.** sh, the first of a boot (/tmp/.autostarted), runs the line in
+`/disk/autostart` as if typed: in the boot's first 30 s, while
+console/1's `ready` says no key waits, it looks for the file every
+0.2 s. `basic --boot on` writes `basic --full` there. In the
+foreground, BASIC has the keys; the prompt is never delayed, even
+without a disk.
+
+**Lesson.** A program's start is tried with its input, not only its
+picture: a screen that looks right says nothing about the keys.

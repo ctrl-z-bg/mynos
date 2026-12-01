@@ -69,6 +69,12 @@ a command's name or a file's; a second Tab lists the choices. While a
 program runs, Ctrl-C ends it; Shift+Page Up and Page Down scroll the
 console back.
 
+**At boot.** The first shell of a boot, at the text console, runs the
+line in `/disk/autostart`, if there is one, as if it were typed: it
+looks for it in the boot's first 30 seconds, while no key has been
+pressed (the disk comes some seconds after the shell). `basic --boot
+on` writes `basic --full` there; delete the file to start as usual.
+
 ## 13.3 The commands
 
 ---
