@@ -163,7 +163,7 @@ type result = {
 (* a box laid out before (incremental layout): where and how, and what it
    gave: its items, links, boxes, anchors, its result *)
 type recorded = {
-  r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int;
+  r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
   r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
   r_items : item array; r_zkeys : (int * int) list array; r_links : link array; r_hits : hit array; r_frags : hit array;
   r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
@@ -182,6 +182,7 @@ type out = {
   vh : int;
   mutable dry : int;                                  (* > 0: measuring, nothing emitted *)
   mutable clip : (int * int * int * int) option;      (* x0, y0, x1, y1 *)
+  mutable cbh : int option;                           (* the containing block's height, when definite: a percentage height's *)
   mutable op : int;                                   (* the opacity what is emitted now is painted with, 0-255 *)
   (* stacking (CSS 2.1 Appendix E): what is emitted now, its place in the
      painting order (a level and a z-index for each stacking context or
@@ -190,7 +191,7 @@ type out = {
   zkeys_ : (int * int) list Dynarray.t;
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
   mutable scrollers_ : (int * scroller) list;
-  measures : (int * int, int * int) Hashtbl.t;         (* element, width -> border box w, h *)
+  measures : (int * int * int, int * int) Hashtbl.t;   (* element, width, cbh (-1: none) -> border box w, h *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
   mutable abs : pending list ref list;                (* per containing block, innermost first *)
   image : string -> (int * int) option;               (* a picture's own size, by its src *)
@@ -214,6 +215,18 @@ let px (l : length) ~of_ = match l with
   | Len (p, pct) -> int_of_float (Float.round (p +. pct *. float of_ /. 100.))
 
 let is_auto = function Auto -> true | _ -> false
+
+(* percentage heights (CSS 2.1 10.5, 10.7): of the containing block's
+   height when it is definite (o.cbh), else auto (min-height: 0,
+   max-height: none); the style with them as lengths *)
+let resolve_heights o (st : Style.t) =
+  let pct = function Len (_, q) -> q <> 0. || Float.sign_bit q | Auto -> false in
+  if not (pct st.height || pct st.min_height || pct st.max_height) then st
+  else
+    let r l = if not (pct l) then l else match l, o.cbh with
+      | Len (p, q), Some c -> Len (Float.round (p +. q *. float c /. 100.), 0.)
+      | _ -> Auto in
+    { st with height = r st.height; min_height = r st.min_height; max_height = r st.max_height }
 let zero_margins = [| Len (0., 0.); Len (0., 0.); Len (0., 0.); Len (0., 0.) |]
 
 let max_depth = 150
@@ -814,6 +827,7 @@ let density_corrected d (w, h) =
 
 (* a replaced or form element, as a box in the line *)
 let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
+  let st = resolve_heights o st in
   let a = Dom.attr n in
   let size default_w default_h =
     let w = match st.width with Auto -> default_w | l -> px l ~of_:cw in
@@ -1351,7 +1365,8 @@ let grid_line (v : Css.cv list) =
 
 (* a box's border-box size, laid out dry [bw] wide (forced) *)
 let rec measure_forced o (node : Dom.node) st ~bw =
-  match Hashtbl.find_opt o.measures (node.id, bw) with
+  let mkey = (node.id, bw, Option.value o.cbh ~default:(-1)) in
+  match Hashtbl.find_opt o.measures mkey with
   | Some r -> r
   | None ->
     incr stats_measures;
@@ -1361,7 +1376,7 @@ let rec measure_forced o (node : Dom.node) st ~bw =
     if profiling then prof_add node (Sys.time () -. t0);
     o.dry <- o.dry - 1;
     let res = (r.w, r.h) in
-    Hashtbl.replace o.measures (node.id, bw) res;
+    Hashtbl.replace o.measures mkey res;
     res
 
 (* min-content and max-content widths of the border box *)
@@ -1554,7 +1569,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     if not candidate then (if o.dry = 0 then why_not.(0) <- why_not.(0) + 1; None)
     else if not clean then (why_not.(1) <- why_not.(1) + 1; None)
     else match Hashtbl.find_opt o.replay n.id with
-      | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign
+      | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
                     && r.r_legacy = legacy && r.r_own = own
                     && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
       | Some _ -> why_not.(3) <- why_not.(3) + 1; None
@@ -1568,13 +1583,13 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     then None
     else if not clean then None
     else match Hashtbl.find_opt o.replay n.id with
-      | Some r when r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign
+      | Some r when r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
                     && r.r_legacy = legacy && r.r_own = own -> Some r.r_result
       | _ -> None in
   match dry_hit with
   | Some res -> incr stats_dry_replayed; res
   | None ->
-  let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ in
+  let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ and cbh_in = o.cbh in
   let rec record res = timed "record" (fun () -> record_ res)
   and record_ res =
     let slice d from = Array.init (Dynarray.length d - from) (fun i -> Dynarray.get d (from + i)) in
@@ -1584,7 +1599,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
       let rec take k l = if k <= 0 then [] else match l with x :: r -> x :: take (k - 1) r | [] -> [] in
       take (List.length l - n0) l in
     Hashtbl.replace o.recorded_ n.id
-      { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_legacy = legacy;
+      { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_cbh = cbh_in; r_legacy = legacy;
         r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi; r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
         r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
@@ -1612,6 +1627,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     res
 
 and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  let st = resolve_heights o st in
   (* its opacity for what is emitted within it, the enclosing box's again after *)
   let op0 = o.op in
   o.op <- op_of st;
@@ -1759,14 +1775,21 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let cx = cx - sleft and cy = cy - stop in
   let collapse_top = not own_bfc && b 0 = 0 && p 0 = 0 && valign = 0 && force_h = None in
   let collapse_bottom = not own_bfc && b 2 = 0 && p 2 = 0 && definite_h = None in
+  (* its children's containing block: this box's content box (its
+     height, if definite, what their percentage heights are of; a table's
+     rows and cells: not that; a grid's items: their grid areas, which the
+     grid resolves them against) *)
+  let cbh0 = o.cbh in
+  o.cbh <- (match st.display with Table | Grid | Inline_grid -> None | _ -> definite_h);
   let content_h, esc_top, esc_bottom =
+    Fun.protect ~finally:(fun () -> o.cbh <- cbh0) (fun () ->
     (* a picture or a form control: no content laid out (a select's options) *)
     if repl <> None then (0, 0, 0) else
     match st.display with
     | Flex | Inline_flex -> (flex o n st ~x:cx ~y:cy ~cw:content_w ~ch:definite_h ~depth, 0, 0)
     | Grid | Inline_grid -> (grid o n st ~x:cx ~y:cy ~cw:content_w ~ch:definite_h ~depth, 0, 0)
     | Table -> (table o n st ~x:cx ~y:cy ~cw:content_w ~depth, 0, 0)
-    | _ -> flow o ~bfc:bfc' n st ~x:cx ~y:cy ~cw:content_w ~depth ~collapse_top ~collapse_bottom in
+    | _ -> flow o ~bfc:bfc' n st ~x:cx ~y:cy ~cw:content_w ~depth ~collapse_top ~collapse_bottom) in
   (* a formatting context's height holds its floats *)
   let content_h =
     if own_bfc then List.fold_left (fun h f -> max h (f.fy + f.fh - cy)) content_h bfc'.floats
@@ -2317,8 +2340,13 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
     let main_prop = if not is_item then Auto else if column then s.height else s.width in
     (* its content's main size: max-content (a row), its height at its
        width (a column); and its min-content *)
+    (* (a column's: its content's height, not its own height's: CSS
+       Flexbox 4.5's content size suggestion, the content-based base) *)
+    let content_only = match it with
+      | Item (c, s) -> Item (c, { s with height = Auto; min_height = Auto; max_height = Auto })
+      | t -> t in
     let content = lazy (
-      if column then fl (item_height o it ~bw:(int_of_float (Float.round cross_w)) ~depth)
+      if column then fl (item_height o content_only ~bw:(int_of_float (Float.round cross_w)) ~depth)
       else let _, mx = item_intrinsic o it in fl (mx - (if is_item then margins_w s else 0))) in
     let content_min = lazy (
       if column then Lazy.force content
@@ -3306,7 +3334,7 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
    (the incremental cascade keeps those it did not change), a node the
    scripts changed in it *)
 type cache = {
-  c_measures : (int * int, int * int) Hashtbl.t;
+  c_measures : (int * int * int, int * int) Hashtbl.t;
   c_intrinsics : (int, int * int) Hashtbl.t;
   mutable c_styles : Style.styles option;
   mutable c_size : int * int;
@@ -3430,7 +3458,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       if not ok then Hashtbl.replace dirty n.id ();
       ok in
     ignore (clean doc);
-    Hashtbl.filter_map_inplace (fun (id, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
+    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
     c.c_dirty <- Some dirty
   | _ ->
@@ -3511,7 +3539,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
     | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 1, None) in
   let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
             anchors_ = []; styles;
-            vw = width; vh = height; dry = 0; clip = None; op = 255; measures;
+            vw = width; vh = height; dry = 0; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0);
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
             zkey = []; zkeys_ = Dynarray.create () } in

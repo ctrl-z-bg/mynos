@@ -647,6 +647,11 @@ static NSVGparser* nsvg__createParser(void)
 	if (p->image == NULL) goto error;
 	memset(p->image, 0, sizeof(NSVGimage));
 
+	// (MyNOS: preserveAspectRatio's initial value, xMidYMid meet, as SVG
+	// has it; a picture with none was stretched to its size)
+	p->alignX = p->alignY = NSVG_ALIGN_MID;
+	p->alignType = NSVG_ALIGN_MEET;
+
 	// Init style
 	nsvg__xformIdentity(p->attr[0].xform);
 	memset(p->attr[0].id, 0, sizeof p->attr[0].id);
