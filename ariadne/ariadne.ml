@@ -1796,7 +1796,43 @@ let window first =
                  | _ -> ());
                 true);
             Printf.bprintf over "# page %d wide, %d elements with a box\n" pw !seen;
-            (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump p))
+            (* then the tree: each element, its display and its box (none
+               shown inside a display: none), shadow trees too *)
+            let tree = Buffer.create 4096 in
+            let short (n : Dom.node) =
+              let a k = match Dom.attr n k with
+                | Some v -> Printf.sprintf " %s=%S" k (if String.length v > 60 then String.sub v 0 60 else v) | None -> "" in
+              Dom.name n ^ a "id" ^ a "class" ^ a "hidden" ^ a "style" in
+            let rec outline root depth0 =
+              let depth = ref depth0 in
+              Dom.walk root
+                ~leave:(fun _ -> decr depth)
+                ~enter:(fun n ->
+                    incr depth;
+                    match n.kind with
+                    | Dom.Element _ when Buffer.length tree < 600_000 ->
+                      let sto = Option.bind l_styles (fun st -> Style.get st n) in
+                      let disp = match sto with Some st -> Scripts.display_name st.display | None -> "-" in
+                      let more = match sto with
+                        | Some st ->
+                          (match st.position with Style.Absolute -> " absolute" | Style.Fixed -> " fixed" | Style.Relative -> " relative"
+                                                | Style.Sticky -> " sticky" | Style.Static -> "")
+                          ^ (if st.clipped then " clipped" else "") ^ (if st.opacity < 1. then Printf.sprintf " opacity %g" st.opacity else "")
+                        | None -> "" in
+                      let box = match Layout.element_box idx n with
+                        | Some r -> Printf.sprintf "%d,%d %dx%d" r.rx r.ry r.rw r.rh | None -> "no box" in
+                      Printf.bprintf tree "%s%s [%s%s] %s\n" (String.make (2 * (!depth - 1)) ' ') (short n) disp more box;
+                      (match n.shadow with
+                       | Some r when disp <> "none" ->
+                         Printf.bprintf tree "%s#shadow-root\n" (String.make (2 * !depth) ' ');
+                         outline r (!depth + 1)
+                       | _ -> ());
+                      disp <> "none"
+                    | Dom.Element _ -> false
+                    | _ -> true) in
+            outline !cur.shown.doc 0;
+            (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump p);
+                                                  output_string oc "# the tree\n"; Buffer.output_buffer oc tree)
              with Sys_error m -> trace "dump: %s" m)
           | None -> ())
        | _ -> ());

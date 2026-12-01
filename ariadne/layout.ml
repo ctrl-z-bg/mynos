@@ -1523,9 +1523,11 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
     | Some t, _ -> cby + t + mt
     | None, Some b -> cby + cbh - b - mb - bh
     | None, None -> sy + mt in
-  (* laid out where it goes, as a positioned (relative, not moved) box *)
+  (* laid out where it goes, as a positioned (relative, not moved) box;
+     still a new block formatting context (its children's margins stay
+     inside it) *)
   ignore (block o ~force_w:bw ?force_h ~bfc:{ floats = [] } p.pn
-            { st with position = Relative; inset = Array.make 4 Auto; margin = zero_margins }
+            { st with position = Relative; inset = Array.make 4 Auto; margin = zero_margins; overflow_bfc = true }
             ~x ~y ~cw:bw ~depth)
 
 (* a block box at (x, y) in a containing block [cw] wide *)
@@ -3527,8 +3529,14 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
        | _ -> 0)
     | None -> 0 in
   (* the initial containing block's absolutely positioned boxes *)
+  (* (fixed boxes inside them join the list as they are laid out: laid
+     out in turn, till none is left) *)
   (match o.abs with
-   | l :: _ -> List.iter (layout_abs o (0, 0, width, max height total) ~depth:1) (List.rev !l)
+   | l :: _ ->
+     let rec drain () = match !l with
+       | [] -> ()
+       | pend -> l := []; List.iter (layout_abs o (0, 0, width, max height total) ~depth:1) (List.rev pend); drain () in
+     drain ()
    | [] -> ());
   let bg_of n = match Option.bind n (Style.get styles) with
     | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
