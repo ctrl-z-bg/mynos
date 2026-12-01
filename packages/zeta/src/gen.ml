@@ -1452,7 +1452,7 @@ let build (g : game) =
       else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
     Hashtbl.iter (fun tr (b, target) ->
         pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr b map target map) tramps;
-    pr "; ---- strings (page 1)\n";
+    pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
     print_tables ();
     if zx () then pr "page1_data_end:\n    ASSERT page1_data_end <= 0xC000, \"the tables do not fit under 0xC000 (the banked code reads them there)\"\n"
@@ -1614,6 +1614,31 @@ let build (g : game) =
           fail "the ROM is full: %d bytes over %d KB; the largest parts: %s" over (g.rom_size / 1024)
             (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
         | exception Zasm.Error _ -> fail "the ROM is full"
+      end else if String.starts_with ~prefix:"the tables do not fit" m
+                  || (let k = "the tables do not fit" in
+                      let n = String.length k and lm = String.length m in
+                      let rec at i = i + n <= lm && (String.sub m i n = k || at (i + 1)) in at 0) then begin
+        (* the tables over page 1: by how much, the largest ones *)
+        let free = String.concat "\n" (List.filter (fun l ->
+            let t = String.trim l in
+            not (String.starts_with ~prefix:"ASSERT page1_data_end" t || String.starts_with ~prefix:"ASSERT rom_end" t
+                 || String.starts_with ~prefix:"ds 0x" t)) lines) in
+        match Zasm.assemble ~file:"zeta" free with
+        | o ->
+          let a0 = try List.assoc "page1_data" o.Zasm.symbols with Not_found -> 0 in
+          let a1 = try List.assoc "page1_data_end" o.Zasm.symbols with Not_found -> 0 in
+          let syms = List.filter (fun (n, a) -> a >= a0 && a <= a1 && not (String.contains n '.')) o.Zasm.symbols
+                     |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
+          let rec sizes = function
+            | (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest
+            | _ -> [] in
+          let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 8) in
+          fail "the tables do not fit in page 1: %d bytes over; the largest: %s (a world's or an object's bank N moves its tables)"
+            (a1 - (if zx () then 0xC000 else 0x8000))
+            (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
+        | exception Zasm.Error (_, l2, m2) ->
+          fail "the tables do not fit in page 1 (and then line %d: %s: %s)" l2
+            (match List.nth_opt (String.split_on_char '\n' free) (l2 - 1) with Some l -> String.trim l | None -> "?") m2
       end else
       fail "the assembly fails at its line %d (%s): %s" line
         (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in

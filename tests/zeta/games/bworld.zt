@@ -7,7 +7,7 @@
 # expect log: room 4 hero 128 80 wall 1 cell 4
 # expect log: slimes 0
 # expect log: changing 1
-# expect log: changed 5 slimes 3 frames 51
+# expect log: changed 5 slimes 3 frames 49
 # expect log: tile 3 chest 1
 
 game "BWorld" for msx2

@@ -3095,3 +3095,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a scene's `vblank:`, M as fire2. The enter lasts 19 frames (msxdsl 15).
   Base, Run and Descent follow (the title goes to Caves, Caves to the
   ending meanwhile).
+- **2026-12-01** — LANDFALL in Zeta, phase 3 (base.zt): Base, the
+  top-down adventure in screen 5; msxdsl's screens to the pixel for 3200
+  frames and through the hangar's rover; Caves now leads to Base, Base's
+  rover to the ending (Run and Descent next). New in Zeta: BitmapWorld's
+  msxdsl fades, `fade_out`/`fade_in`, `cells_per_frame`, `pages` 3,
+  `bank N`; `const … bank N`; topdown's bounds; `clear` hides fixed
+  sprites; empty `update:`s not called; image loads from banked code fixed.

@@ -1868,3 +1868,48 @@ VRAM fills of the mode change and the uploads); the comparisons run from
 each scene's start.
 
 **Size.** caves.py: 755 lines of code (no comments, docstrings or blank lines); caves.zt: 624. The port follows caves.py method by method; the library pieces above are where Zeta saves, the per-method code is about as long.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 3: Base
+
+**Done.** base.py in Zeta (tests/zeta/games/landfall/base.zt): nine
+flip-screen rooms in screen 5 (BitmapWorld) under the bitmap HUD strip,
+the pilot on foot (topdown) with its blaster, the sentries' patrol script,
+the turrets' aimed zaps, the switches and their doors, the terminal typed
+over the strip, the hangar double-buffered with the rover a software
+sprite over page 3's clean copy, the gate, the drive out and the fade.
+Compared with msxdsl's ROM from Base's first update (start_phase 3):
+3200 frames of a run identical to the pixel, and the hangar (pokes put
+the pilot there) identical to the frame Run starts. Caves' recorded run
+still identical to the airlock.
+
+**The library it needed.** BitmapWorld: msxdsl's fades (8 palettes each
+way, the start one left out, where Zeta wrote 9: one frame more each
+fade), `fade_out`/`fade_in` tables, `cells_per_frame`, `pages` 1 or 3 (the
+spare page drawn by the room change and by `set_tile_at`, never in the
+loaded frame), `bank N`; topdown's step bounded at x 240, y 176 as
+msxdsl's TopDown.move (Zeta let a step past the edge through); `clear A`
+hides the fixed sprites as msxdsl's clear; `const … bank N`; a banked
+scene's `vblank:` kept in the home; POKES=symbol+N in the runner.
+
+**Findings.**
+- A room change lost a frame: the loaded frame copied the 192 cells with
+  a Zeta loop; msxdsl's load_room is an LDIR. It is one now.
+- `image.load` from banked code returned to bank 1, not to the caller's
+  bank (zt_img_load_b): it restores rv_bank now.
+- Base's code filled the home, Caves' procs moved to bank 1 and every
+  call from its actors (bank 6) went through a trampoline: Caves' run
+  lost a frame where a bolt kills a crawler (the frame at 55 of 59.7 kT)
+  and the run diverged. Caves is in bank 6 now, as base.py's phase is in
+  its bank; and the frame's dispatcher no longer calls an `update: pass`
+  (about 2 kT a frame of trampolines into empty methods).
+- The page-1 tables' overflow now says which tables are the largest.
+- Comparing two ROMs a frame at a time: the runner's frame labels are not
+  the frame interrupt's, so pokes and keys land on an update or the next
+  by chance; the frame counter read at each update (HITS with HITMEM) is
+  the reliable clock (during an enter's loads, with the interrupts off,
+  it misses frames: it times the game, not the screen).
+- LANDFALL's recorded Base run (tests/runs/base_full.txt) does not replay
+  in packages/msx's emulator, msxdsl's ROM included (the pilot walks onto
+  the sparks at once): openMSX's input timing; not chased.
+
+**Size.** base.py: 709 lines of code; base.zt: 638.
