@@ -336,6 +336,9 @@ let text_field ?(select_on_focus = false) ui id x y w value =
     else f.drag <- false
   end;
   let focused = ui.field = id in
+  (* (a text the program put there while the field is not focused, a
+     browser's new address: shown from its start) *)
+  if not focused && value <> f.last then begin f.cur <- 0; f.first <- 0; f.anchor <- None end;
   let cur = ref (min f.cur (String.length value)) in
   let anchor = ref (match f.anchor with Some a -> Some (min a (String.length value)) | None -> None) in
   let selection () = match !anchor with

@@ -39,6 +39,7 @@ type t = {
   mutable gone : bool;                                 (* its page closed (left): a call waiting gives up *)
   mutable sleep : float -> unit;                       (* a pause, for a call that waits (Scripts': Thread.delay) *)
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
+  mutable prefetch_module : string -> unit;        (* a module's import: fetched ahead (a CORS request), from now *)
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
   mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
@@ -96,7 +97,7 @@ let set_doc_csp (doc : Dom.node) l =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -1145,6 +1146,12 @@ let call_ t op (args : string list) : string list =
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); changed (); []
   | "clearSheetText", [ n ] ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); changed (); []
+  (* a popover shown or hidden (the prelude's showPopover, hidePopover):
+     the state :popover-open matches *)
+  | "popoverOpen", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.popover_open e.id () else Hashtbl.remove Nodes.popover_open e.id;
+    changed (); []
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
@@ -1238,6 +1245,7 @@ let call_ t op (args : string list) : string list =
   | "postMessage", [ target; data; origin ] ->
     if List.length t.outbox < 200 then t.outbox <- (target, data, origin) :: t.outbox; []
   | "prefetch", [ url ] -> t.prefetch url; []
+  | "prefetchModule", [ url ] -> t.prefetch_module url; []
   | "worker", [ url; code ] -> [ t.start_worker url code ]
   | "workerEnd", [ id ] -> t.end_worker id; []
   | "portClaim", [ gid ] -> t.claim_port gid; []

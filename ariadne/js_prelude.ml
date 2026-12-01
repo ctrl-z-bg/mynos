@@ -883,9 +883,16 @@ let source = {js|
     initCompositionEvent(type, bubbles, cancelable, view, data) { this.initEvent(type, bubbles, cancelable); this.view = view; this.data = data; }
   }
   slotted(MouseEvent, MouseEvent.__fields()); slotted(KeyboardEvent, KeyboardEvent.__fields());
+  // (each member converted as WebIDL does by its type, which its default
+  // tells: DOMString, boolean, a number; or by its own converter)
+  const memberOf = (d, conv) => conv || (typeof d === "string" ? String : typeof d === "boolean" ? Boolean
+    : typeof d === "number" ? Number : null);
   const simpleEvent = (name, fields) => {
     const C = ({ [name]: class extends Event {
-      constructor(type, init) { super(type, init); for (const [k, d] of fields) this[k] = initOf(init, k, d); }
+      constructor(type, init) {
+        super(type, init);
+        for (const [k, d, conv] of fields) { const v = initOf(init, k, d), c = memberOf(d, conv); this[k] = c ? c(v) : v; }
+      }
     } })[name];
     slotted(C, fields.map(f => f[0]));
     return C;
@@ -898,7 +905,10 @@ let source = {js|
   const ProgressEvent = simpleEvent("ProgressEvent", [["lengthComputable", false], ["loaded", 0], ["total", 0]]);
   const ErrorEvent = simpleEvent("ErrorEvent", [["message", ""], ["filename", ""], ["lineno", 0], ["colno", 0], ["error", null]]);
   const StorageEvent = simpleEvent("StorageEvent", [["key", null], ["oldValue", null], ["newValue", null], ["url", ""], ["storageArea", null]]);
-  const ToggleEvent = simpleEvent("ToggleEvent", [["oldState", ""], ["newState", ""], ["source", null]]);
+  const ToggleEvent = simpleEvent("ToggleEvent", [["oldState", ""], ["newState", ""], ["source", null, v => {
+    if (v === null || v === undefined) return null;
+    if (!(isNodeObject(v) && v.nodeType === 1)) throw new TypeError("ToggleEvent: source is not an Element");
+    return v; }]]);
   const MediaQueryListEvent = simpleEvent("MediaQueryListEvent", [["media", ""], ["matches", false]]);
   const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
   const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
@@ -1119,12 +1129,31 @@ let source = {js|
     if (asURL !== null) return asURL;
     throw new TypeError("module specifier \"" + spec + "\": a bare specifier, and no import map maps it");
   };
+  // a module's static imports (import ... from "x", import "x", export
+  // ... from "x"), resolved and fetched ahead at once: QuickJS asks for
+  // each as it links its importer, one after the other (Ariadne's
+  // prefetchModule: the same request, its answer kept for that ask)
+  const modulesAsked = new Set();
+  const importRe = /(?:^|[;}\n])\s*(?:import\s*(?:[\w$*{}\s,]+?\s*from\s*)?|export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(["'])([^"'\n]+)\1/g;
+  const prefetchImports = (code, url) => {
+    importRe.lastIndex = 0;
+    let m, n = 0;
+    while ((m = importRe.exec(code)) !== null && n < 64) {
+      let u;
+      try { u = g.__resolveModule(m[2], url); } catch (e) { continue; }
+      if (typeof u !== "string" || !/^https?:/.test(u) || modulesAsked.has(u)) continue;
+      modulesAsked.add(u); n++;
+      try { D("prefetchModule", u); } catch (e) {}
+    }
+  };
   g.__fetchModule = function (url) {
+    modulesAsked.add(String(url));
     const r = request("GET", url, null, null, "cors");
     if (!(r.status >= 200 && r.status < 300)) throw new TypeError("module " + url + ": " + r.status + " " + r.statusText);
     const mime = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (!String(url).startsWith("data:") && !jsMimes.includes(mime))
       throw new TypeError("module " + url + ": not JavaScript (" + (mime || "no type") + ")");
+    prefetchImports(r.body, String(url));
     return r.body;
   };
   g.__importMeta = function (meta, url) {
@@ -2101,10 +2130,12 @@ let source = {js|
         el.dispatchEvent(new Event("change", { bubbles: true }));
       } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
+      if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
       const f = el.form;
       if (f && el.isConnected) { if (el.type === "submit") submitForm(f, el, false); else if (el.type === "reset") f.reset(); }
+      popoverTargetActivation(el);
     } else if (ln === "label") {
       const c = el.control;
       if (!c) return;
@@ -2478,6 +2509,53 @@ let source = {js|
                getCanonicalLocales: l => [].concat(l || []).map(String),
                supportedValuesOf: k => k === "timeZone" ? ["UTC"] : k === "calendar" ? ["gregory"] : [] };
   })();
+  // Intl.Segmenter (ECMA-402 §18): text split into graphemes (extended
+  // grapheme clusters: marks, emoji modifiers and ZWJ sequences, flags,
+  // CRLF), words (letters, marks, digits and _ in runs, joined by ' or .
+  // inside: "It's", "3.14"; the others one by one, isWordLike false) or
+  // sentences (to a terminal mark and its closing quotes and spaces); one
+  // set of rules, every locale's (GitHub's text effects ask for it)
+  if (g.Intl && !g.Intl.Segmenter) {
+    const rules = {
+      grapheme: () => /\r\n|\p{Regional_Indicator}{2}|[\s\S](?:[\p{M}\uFE0E\uFE0F\u{1F3FB}-\u{1F3FF}]|\u200D[\s\S][\p{M}\uFE0F\u{1F3FB}-\u{1F3FF}]*)*/gu,
+      word: () => /[\p{L}\p{M}\p{N}_]+(?:['’.][\p{L}\p{M}\p{N}_]+)*|\r\n|\s|[\s\S]/gu,
+      sentence: () => /[^.!?。！？]*(?:[.!?。！？]+["'”’)\]]*\s*|$)/gu,
+    };
+    const wordLike = /[\p{L}\p{N}]/u;
+    const segmentsOf = (gran, input) => {
+      const out = [];
+      for (const m of input.matchAll(rules[gran]())) {
+        if (m[0] === "") continue;
+        const d = { segment: m[0], index: m.index, input };
+        if (gran === "word") d.isWordLike = wordLike.test(m[0]);
+        out.push(d);
+      }
+      return out;
+    };
+    class Segments {
+      constructor(gran, input) { Object.defineProperty(this, "__all", { value: segmentsOf(gran, input) }); }
+      containing(index) {
+        let i = index === undefined ? 0 : Math.trunc(Number(index));
+        if (Number.isNaN(i)) i = 0;
+        return this.__all.find(d => i >= d.index && i < d.index + d.segment.length);
+      }
+      [Symbol.iterator]() { return this.__all[Symbol.iterator](); }
+    }
+    class Segmenter {
+      constructor(locales, options) {
+        const o = options === undefined ? {} : Object(options);
+        const gran = o.granularity === undefined ? "grapheme" : String(o.granularity);
+        if (!(gran in rules)) throw new RangeError("Intl.Segmenter: granularity " + gran);
+        const ls = [].concat(locales === undefined ? [] : locales).map(String);
+        Object.defineProperty(this, "__opts", { value: { locale: ls[0] || "en-US", granularity: gran } });
+      }
+      segment(input) { return new Segments(this.__opts.granularity, String(input)); }
+      resolvedOptions() { return { ...this.__opts }; }
+      static supportedLocalesOf(l) { return [].concat(l === undefined ? [] : l).map(String); }
+    }
+    Object.defineProperty(Segmenter.prototype, Symbol.toStringTag, { value: "Intl.Segmenter", configurable: true });
+    g.Intl.Segmenter = Segmenter;
+  }
 
   // Blob and File (the File API): their bytes; blob: URLs (this context's)
   const blobs = new Map();
@@ -10562,8 +10640,9 @@ let source = {js|
     } });
     return (this.__sheets = new Proxy(t, nodeListHandler));
   } });
-  // adoptedStyleSheets: constructed sheets only, after the document's own
-  Object.defineProperty(Document.prototype, "adoptedStyleSheets", { configurable: true,
+  // adoptedStyleSheets (DocumentOrShadowRoot: a document's, a shadow
+  // root's): constructed sheets only, after its own
+  const adoptedDesc = { configurable: true,
     get() {
       if (this.__adopted) return this.__adopted;
       const doc = this, list = [];
@@ -10580,15 +10659,20 @@ let source = {js|
       const cur = this.adoptedStyleSheets;
       cur.length = 0;
       for (const s of a) cur.push(s);
-    } });
-  Object.assign(Document.prototype, {
+    } };
+  const adoptedMethods = {
     __adoptedChanged() {
       const list = this.__adopted || [];
       for (const s of list) if (s && s.__docs) s.__docs.add(this);
       this.__syncAdopted();
     },
     __syncAdopted() { D("setAdopted", this.__h, ...[...(this.__adopted || [])].filter(Boolean).map(s => s.__text)); },
-  });
+  };
+  for (const C of [Document, ShadowRoot]) {
+    Object.defineProperty(C.prototype, "adoptedStyleSheets", Object.assign({ enumerable: true }, adoptedDesc));
+    for (const [k, f] of Object.entries(adoptedMethods))
+      Object.defineProperty(C.prototype, k, { value: f, configurable: true, writable: true, enumerable: false });
+  }
   Object.assign(g, { MediaList, CSSRuleList, CSSRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule,
     CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSScopeRule, CSSStartingStyleRule, CSSStyleRule, CSSPageRule,
     CSSFontFaceRule, CSSKeyframeRule, CSSKeyframesRule, CSSImportRule, CSSNamespaceRule, CSSCounterStyleRule, CSSPropertyRule,
@@ -11291,7 +11375,7 @@ let source = {js|
   // gives (appCodeName, appName, appVersion, product, productSub; vendor
   // may be ""), the language, the platform, no plugins; sendBeacon: a POST
   // sent after this run, its answer unread
-  const ua = "Mozilla/5.0 (MyNOS) Ariadne/0.1";
+  const ua = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1";   // (loader.ml's user_agent)
   class Navigator {
     get userAgent() { return ua; }
     get appCodeName() { return "Mozilla"; }
@@ -11499,6 +11583,123 @@ let source = {js|
   // an event from the user (Ariadne): whether its default action stays
   // an event from the user (or Ariadne: an iframe's load): trusted, of its
   // kind; a click a PointerEvent at its place in the viewport
+  // ---- popovers (the HTML Standard's popover attribute): auto, manual
+  // and hint popovers; showPopover, hidePopover, togglePopover with their
+  // beforetoggle (cancelable when showing) and toggle events; buttons'
+  // popovertarget; auto popovers closed by Escape and by a press outside
+  // them (light dismiss). The top layer is approximated (the UA sheet's
+  // highest z-index for :popover-open) ----
+  const popoverState = el => {
+    if (!el.hasAttribute("popover")) return null;
+    const v = el.getAttribute("popover").toLowerCase();
+    return v === "" || v === "auto" ? "auto" : v === "hint" ? "hint" : "manual";
+  };
+  const openPopovers = [];   // in the order shown
+  // (one taken out of its document is hidden, no events: the HTML
+  // Standard's removing steps)
+  const prunePopovers = () => {
+    for (let i = openPopovers.length - 1; i >= 0; i--) {
+      const p = openPopovers[i];
+      if (!p.isConnected) { openPopovers.splice(i, 1); try { D("popoverOpen", p.__h, "0"); } catch (e) {} }
+    }
+  };
+  const isShowing = el => { prunePopovers(); return openPopovers.includes(el); };
+  const queueToggle = (el, oldState, newState, source) => {
+    if (el.__toggleQueued) { el.__toggleQueued.newState = newState; el.__toggleQueued.source = source || null; return; }
+    const t = { oldState, newState, source: source || null };
+    el.__toggleQueued = t;
+    g.setTimeout(() => { el.__toggleQueued = null; el.dispatchEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState, source: t.source })); }, 0);
+  };
+  const checkPopover = (el, expectShowing) => {
+    const kind = popoverState(el);
+    if (!kind) throw new g.DOMException("not a popover", "NotSupportedError");
+    if (expectShowing !== null && isShowing(el) === expectShowing) return false;
+    if (!el.isConnected) throw new g.DOMException("the popover is not in a document", "InvalidStateError");
+    if (el.localName === "dialog" && el.hasAttribute("open") && !isShowing(el)) throw new g.DOMException("an open dialog", "InvalidStateError");
+    return true;
+  };
+  function hidePopover(el, fireEvents) {
+    if (!isShowing(el)) return;
+    // (an auto popover: the ones shown after it, inside it, first)
+    if (popoverState(el) !== "manual") {
+      for (const p of openPopovers.slice(openPopovers.indexOf(el) + 1).reverse())
+        if (popoverState(p) !== "manual") hidePopover(p, fireEvents);
+    }
+    if (fireEvents) el.dispatchEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed", source: el.__hideSource || null }));
+    const i = openPopovers.indexOf(el);
+    if (i < 0) return;
+    openPopovers.splice(i, 1);
+    D("popoverOpen", el.__h, "0");
+    if (fireEvents) queueToggle(el, "open", "closed", el.__hideSource);
+    el.__hideSource = null;
+    const inv = el.__invoker; el.__invoker = null;
+    if (inv && inv.isConnected && el.contains(g.document.activeElement)) try { inv.focus(); } catch (e) {}
+  }
+  function showPopover(el, invoker) {
+    if (!checkPopover(el, true)) return;
+    if (!el.dispatchEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open", source: invoker || null }))) return;
+    if (!checkPopover(el, true)) return;
+    if (popoverState(el) !== "manual") {
+      // the other auto popovers close, but those it is inside (or opened
+      // from): a nested menu keeps its parents
+      const keep = p => p.contains(el) || (invoker && p.contains(invoker));
+      for (const p of openPopovers.slice().reverse()) if (popoverState(p) !== "manual" && !keep(p)) hidePopover(p, true);
+    }
+    openPopovers.push(el);
+    el.__invoker = invoker || null;
+    D("popoverOpen", el.__h, "1");
+    queueToggle(el, "closed", "open", invoker);
+  }
+  Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, enumerable: true,
+    get() { const k = popoverState(this); return k === null ? null : k; },
+    set(v) { if (v === null) this.removeAttribute("popover"); else this.setAttribute("popover", String(v)); } });
+  Object.assign(HTMLElement.prototype, {
+    showPopover(options) { showPopover(this, options && options.source || null); },
+    hidePopover() { checkPopover(this, false); hidePopover(this, true); },
+    togglePopover(options) {
+      const force = typeof options === "boolean" ? options : options && options.force;
+      if (isShowing(this) && force !== true) this.hidePopover();
+      else if (!isShowing(this) && force !== false) this.showPopover(options && typeof options === "object" ? options : undefined);
+      else checkPopover(this, null);
+      return isShowing(this);
+    } });
+  // a button's popovertarget (and an input button's): what its activation
+  // does (popovertargetaction: toggle, show, hide)
+  for (const C of [ifaces.HTMLButtonElement, ifaces.HTMLInputElement].filter(Boolean))
+    Object.defineProperty(C.prototype, "popoverTargetElement", { configurable: true, enumerable: true,
+      get() { const id = this.getAttribute("popovertarget"); return id ? (this.getRootNode().getElementById ? this.getRootNode().getElementById(id) : g.document.getElementById(id)) : (this.__popoverTarget || null); },
+      set(v) { this.__popoverTarget = v; } });
+  function popoverTargetActivation(el) {
+    if (!el || el.nodeType !== 1) return;
+    // (buttons, and inputs in the Button state; a submit button with a form
+    // owner submits instead)
+    const isButton = el.localName === "button" || (el.localName === "input" && el.type === "button");
+    if (!isButton || el.matches(":disabled")) return;
+    if (el.form && el.localName === "button" && el.type === "submit") return;
+    const t = el.popoverTargetElement;
+    if (!t || !popoverState(t)) return;
+    const action = (el.getAttribute("popovertargetaction") || "toggle").toLowerCase();
+    try {
+      if (isShowing(t) && (action === "toggle" || action === "hide")) { t.__hideSource = el; hidePopover(t, true); }
+      else if (!isShowing(t) && (action === "toggle" || action === "show")) showPopover(t, el);
+    } catch (e) {}
+  }
+  g.__popoverActivate = popoverTargetActivation;
+  // light dismiss: a press outside the open auto popovers (and their
+  // invokers) closes those it is not inside; Escape, the last one
+  g.__popoverLightDismiss = target => {
+    if (!openPopovers.some(p => popoverState(p) === "auto")) return;
+    for (const p of openPopovers.slice().reverse()) {
+      if (popoverState(p) !== "auto") continue;
+      if (target && (p.contains(target) || (p.__invoker && p.__invoker.contains(target)))) break;
+      hidePopover(p, true);
+    }
+  };
+  g.__popoverEscape = () => {
+    const last = [...openPopovers].reverse().find(p => popoverState(p) !== "manual");
+    if (last) { hidePopover(last, true); return true; }
+    return false;
+  };
   g.__event = function (h, type, name, what, x, y) {
     g.__refreshNames();
     const n = wrap(h, type, name);
@@ -11517,7 +11718,15 @@ let source = {js|
     ev.__byUser = true;
     // the user's edit (too long, too short count only after one)
     if (what === "input") n.__userEdited = true;
-    return n.dispatchEvent(ev);
+    const ok = n.dispatchEvent(ev);
+    // (a user's click on a popovertarget button: its activation, which
+    // the window does not know)
+    if (ok && what === "click") {
+      let b = n;
+      while (b && !(b.nodeType === 1 && (b.localName === "button" || b.localName === "input"))) b = b.parentNode;
+      if (b) popoverTargetActivation(b);
+    }
+    return ok;
   };
   // ---- the user's pointer and keys as the page's events (UI Events,
   // Pointer Events 3): what Ariadne's window saw in a frame; each returns
@@ -11557,6 +11766,8 @@ let source = {js|
   g.__pointer = function (kind, h, type, name, x, y, button, buttons, detail, mods) {
     g.__refreshNames();
     const hit = h ? wrap(h, type, name) : null;
+    // (a press: open auto popovers it is not inside close, the light dismiss)
+    if (kind === "down" && g.__popoverLightDismiss) g.__popoverLightDismiss(hit);
     const m = String(mods || "");
     const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
                    movementX: kind === "move" ? x - pointer.lastX : 0, movementY: kind === "move" ? y - pointer.lastY : 0,
@@ -11630,6 +11841,8 @@ let source = {js|
                    shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") };
     if (kind === "up") return userDispatch(target, new KeyboardEvent("keyup", init)) ? "0" : "1";
     let ok = userDispatch(target, new KeyboardEvent("keydown", init));
+    // (Escape: the last open auto popover closes, its close request)
+    if (key === "Escape" && g.__popoverEscape && g.__popoverEscape()) return "1";
     if (ok && ([...key].length === 1 || key === "Enter") && !init.ctrlKey && !init.altKey && !init.metaKey) {
       const cc = key === "Enter" ? 13 : key.codePointAt(0);
       ok = userDispatch(target, new KeyboardEvent("keypress", { ...init, keyCode: cc, charCode: cc, which: cc }));

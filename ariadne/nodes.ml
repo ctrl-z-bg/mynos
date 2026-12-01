@@ -119,6 +119,12 @@ let is_focused (n : Dom.node) =
   | Some d -> (match Hashtbl.find_opt focused d.id with Some f -> f == n | None -> false)
   | None -> false
 
+(* popovers showing (the HTML Standard's popover attribute: its showing
+   state, which :popover-open matches), by element id; the prelude's
+   showPopover and hidePopover set it *)
+let popover_open : (int, unit) Hashtbl.t = Hashtbl.create 4
+let is_popover_open (n : Dom.node) = Hashtbl.mem popover_open n.id
+
 (* the focused element is it or in it (the flat tree: through shadow hosts) *)
 let focus_within (n : Dom.node) =
   match Dom.node_document n with

@@ -2019,7 +2019,12 @@ optgroup, frameset, frame, address { display: block }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,
 style, template, title, [hidden]:not([hidden=until-found i]), input[type=hidden i],
 dialog:not([open]), embed[hidden] { display: none }
+[popover]:not(:popover-open):not(dialog[open]) { display: none }
+dialog:popover-open { display: block }
 slot { display: contents }
+[popover] { position: fixed; width: fit-content; height: fit-content; margin: auto; border: solid;
+  padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas }
+:popover-open { z-index: 2147483647 }
 li { display: list-item }
 table { display: table } caption { display: table-caption }
 colgroup, col { display: table-column }
@@ -2420,6 +2425,17 @@ let running_animations (doc : Dom.node) =
 
 let take_anim_events () =
   Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
+
+(* the sheets scripts changed through CSSOM: by their element, the text it
+   had (a <style>'s; for a <link>, its href) and the sheet's text now; it
+   holds while the element's own text is the same (the CSSOM: a new text,
+   a new sheet). A disabled sheet's text: "" *)
+let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
+(* a document's or a shadow root's adopted style sheets (constructed ones),
+   their texts, in order, by its id *)
+let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
+let overrides_lock = Mutex.create ()
+let shadow_adopted (r : Dom.node) = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted r.id) ~default:[])
 
 let compute ?prev ~width ~height sheets (doc : Dom.node) =
   (let faces = List.concat_map (fun (s : sheet) -> s.faces) sheets in
@@ -2855,7 +2871,9 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
           let t0 = !prof_clock () in
           let own = ref [] in
           Dom.iter (fun e -> if Dom.is_html e "style" then own := parse_sheet (Dom.text_content e) :: !own) r;
-          let x = build_index ~width ~height (Lazy.force ua_sheet :: List.rev !own) in
+          (* (its adopted sheets after its own: CSSOM's DocumentOrShadowRoot) *)
+          let adopted = List.map parse_sheet (shadow_adopted r) in
+          let x = build_index ~width ~height (Lazy.force ua_sheet :: List.rev !own @ adopted) in
           incr p_scope_n; p_scope_t := !p_scope_t +. (!prof_clock () -. t0);
           Hashtbl.replace scope_ix r.id x; x in
   (* CSS Scoping's :host, :host(...) and ::slotted(...): a shadow tree's
@@ -2874,8 +2892,9 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
           | Tok Comma :: rest -> go [] (List.rev cur :: acc) rest
           | c :: rest -> go (c :: cur) acc rest in
         List.map Css.trim (go [] [] cvs) in
-      Dom.iter (fun e ->
-          if Dom.is_html e "style" then
+      let texts = ref [] in
+      Dom.iter (fun e -> if Dom.is_html e "style" then texts := Dom.text_content e :: !texts) r;
+      List.iter (fun text ->
             List.iter (function
                 | Css.Style { prelude; decls } ->
                   let decls = valid_decls decls in
@@ -2886,7 +2905,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
                       | Func ("slotted", args) :: Tok Colon :: Tok Colon :: before ->
                         slotted := (List.rev before, args, decls) :: !slotted
                       | _ -> ()) (split prelude)
-                | _ -> ()) (Css.parse_stylesheet (Dom.text_content e))) r;
+                | _ -> ()) (Css.parse_stylesheet text)) (List.rev !texts @ shadow_adopted r);
       let x = (List.rev !host, List.rev !slotted) in
       incr p_extras_n; p_extras_t := !p_extras_t +. (!prof_clock () -. t0);
       Hashtbl.replace extras r.id x; x in
@@ -3013,14 +3032,6 @@ type source =
   | Linked_text of string * string option * string
   (* a <link>'s sheet as a script changed it (CSSOM): href, media, its text *)
 
-(* the sheets scripts changed through CSSOM: by their element, the text it
-   had (a <style>'s; for a <link>, its href) and the sheet's text now; it
-   holds while the element's own text is the same (the CSSOM: a new text,
-   a new sheet). A disabled sheet's text: "" *)
-let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
-(* a document's adopted style sheets (constructed ones), their texts, in order *)
-let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
-let overrides_lock = Mutex.create ()
 
 (* a link's sheet source, if it is a stylesheet link (as [sources] has it) *)
 let sources_of_link (n : Dom.node) =

@@ -11,8 +11,12 @@ type response = {
 }
 
 (* the User-Agent: the same in each request and in navigator.userAgent
-   (the HTML Standard's); "Mozilla/5.0 (" first, as every browser's *)
-let user_agent = "Mozilla/5.0 (MyNOS) Ariadne/0.1"
+   (the HTML Standard's); "Mozilla/5.0 (" first, as every browser's; an
+   "rv:" version (the owner's, 2026-12-01: so that CKEditor 4 runs, which
+   takes a browser whose navigator.product is "Gecko", as every browser's
+   is, and which has no AppleWebKit/ token, for a Gecko, its version from
+   rv:, none being 0: too old; CryptPad's pad). Kept the same as js_prelude.ml's *)
+let user_agent = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1"
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Empty

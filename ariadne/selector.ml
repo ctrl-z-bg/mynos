@@ -27,6 +27,7 @@ type simple =
   | Where of complex list
   | Has of (combinator * complex) list
   | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
+  | Popover_open
   | Never                                  (* :hover, :focus...: no state yet *)
   | Anchor                                 (* :has's subject, while it is matched *)
   | Pseudo_element of string
@@ -151,7 +152,8 @@ and pseudo_class = function
   | "hover" | "active" | "visited" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate"
-  | "default" | "in-range" | "out-of-range" | "fullscreen" | "modal" | "popover-open"
+  | "popover-open" -> Popover_open
+  | "default" | "in-range" | "out-of-range" | "fullscreen" | "modal"
   | "playing" | "paused" | "open" | "closed" | "picture-in-picture" | "blank" | "current"
   | "past" | "future" | "local-link" | "host" | "muted" | "seeking" | "buffering" | "stalled"
   | "volume-locked" -> Never
@@ -371,6 +373,11 @@ let rec simple_matches (n : Dom.node) s =
                && Dom.attr n "disabled" = None
   | Defined -> Nodes.defined n
   | Focus -> Nodes.is_focused n
+  | Popover_open ->
+    (* (one out of its document is not showing: its removing steps) *)
+    Nodes.is_popover_open n
+    && (let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+        match (root n).kind with Dom.Document _ -> true | _ -> false)
   | Focus_within -> Nodes.focus_within n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->

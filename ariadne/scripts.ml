@@ -114,6 +114,27 @@ let prefetch_for ah ~page url =
             | Some p -> Loader.counted_later p (fun () -> script_request ~referrer:page u)
             | None -> fun () -> script_request ~referrer:page u)))
 
+(* a module's static import: fetched ahead, as its loader will ask for it
+   (the same CORS request: GET, its Origin if another origin's, cookies
+   for this origin only), so that a module graph's files come in parallel
+   rather than one after the other, each as QuickJS links its importer
+   (GitHub's: 34 files, 20 s one by one) *)
+let prefetch_module_for ah ~page url =
+  let u = Url.resolve page url in
+  match Url.scheme_of u with
+  | Some ("http" | "https") ->
+    let mine = origin page and theirs = origin u in
+    let same = mine = theirs in
+    let go () = Loader.fetch ~credentials:same ~dest:Loader.Script ~referrer:page ~mode:"cors" ~meth:"GET"
+        ~headers:(if same then [] else [ "Origin", mine ]) u in
+    Mutex.protect ah.pre_lock (fun () ->
+        let key = "cors " ^ u in
+        if not (Hashtbl.mem ah.pre key) then
+          Hashtbl.replace ah.pre key (Loader.ahead (match ah.progress with
+              | Some p -> Loader.counted_later p go
+              | None -> go)))
+  | _ -> ()
+
 let ready_for ah ~page url =
   let u = Url.resolve page url in
   match Mutex.protect ah.pre_lock (fun () -> Hashtbl.find_opt ah.pre u) with
@@ -242,7 +263,16 @@ let rec fetch_for ?ah ~page ~log = function
             match Hashtbl.find_opt ah.pre url with
             | Some a -> Hashtbl.remove ah.pre url; Some a
             | None -> None)
+      (* (a module's import, fetched ahead: the same request) *)
+      | Some ah when mode = "cors" && meth = "GET" && has_body <> "1" && has_body <> "2" && creds = "same-origin"
+                     && List.for_all (fun (k, _) -> k = "Origin") headers ->
+        Mutex.protect ah.pre_lock (fun () ->
+            let key = "cors " ^ url in
+            match Hashtbl.find_opt ah.pre key with
+            | Some a -> Hashtbl.remove ah.pre key; Some a
+            | None -> None)
       | _ -> None in
+    let t_wait = Unix.gettimeofday () in
     let a = match fetched_ahead with
       | Some a -> Loader.await a
       | None ->
@@ -254,9 +284,10 @@ let rec fetch_for ?ah ~page ~log = function
         let fmode = match mode with "script" -> "no-cors" | m -> m in
         count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~dest ~referrer:page ~mode:fmode
                      ?cache ~meth ~headers ?body url) in
-    log (Printf.sprintf "request %s %s%s: %d %s, %d bytes" meth url
+    log (Printf.sprintf "request %s %s%s: %d %s, %d bytes, %.0f ms waited%s" meth url
            (match has_body with "1" | "2" -> Printf.sprintf " (a body of %d)" (String.length body) | _ -> "")
-           a.Loader.a_status a.a_reason (String.length a.a_body));
+           a.Loader.a_status a.a_reason (String.length a.a_body) ((Unix.gettimeofday () -. t_wait) *. 1000.)
+           (if fetched_ahead <> None then " (fetched ahead)" else ""));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
     (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
     (* (a redirect to another origin: that answer CORS's too) *)
@@ -1025,6 +1056,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   let t = Dom_api.create ~cookies:parent.dom.cookies ~fetch:(fetch_for ~ah ~page:url ~log:parent.log)
       ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
   t.websocket <- Websocket.call ~origin:(origin url);
+  t.prefetch_module <- prefetch_module_for ah ~page:url;
   (* a realm of its parent's runtime: their handles shared *)
   t.runtime_nodes <- parent.dom.runtime_nodes;
   let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
@@ -1071,6 +1103,7 @@ let rec spawn_worker owner url code =
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
         t.websocket <- Websocket.call ~origin:(origin url);
+        t.prefetch_module <- prefetch_module_for ah ~page:url;
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
@@ -1145,6 +1178,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
       t.websocket <- Websocket.call ~origin:(origin url);
+      t.prefetch_module <- prefetch_module_for ah ~page:url;
       Websocket.log := log;
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
