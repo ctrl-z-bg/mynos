@@ -26,9 +26,15 @@ clients. Three rules follow:
   request of another protocol gets an error reply, and the service goes
   on.
 - **One connection per call.** Connect, send one request, receive one
-  reply, free the channel; there are no sessions. A request that has to
-  wait (a key, a packet, a window event) keeps its channel open until
-  the service can answer.
+  reply, free the channel. A request that has to wait (a key, a packet, a
+  window event) keeps its channel open until the service can answer. A
+  client that calls often may keep its channel instead, as a **session**
+  (since December 2026: `Ipc`'s `open_session`, `session_call`; the
+  service's `serve_sessions` serves each in a thread of its own, the
+  caller asked once): the same messages, without a channel made and
+  freed per call (jsd's calls to a page's DOM, `dom/1`, on the
+  `browser` branch;
+  `doc/decisions/typed-ipc.md`, "Sessions").
 
 ## E.2 The common language: typed IPC
 
