@@ -20,7 +20,10 @@
                                  and request shapes checked
   net-peer.py files PORT DIR     the files of DIR over HTTP (GET), as the
                                  packages' repository on GitHub serves
-                                 them to pkg (until killed)
+                                 them to pkg (until killed); /redirect/PATH
+                                 answers 302 to /PATH, and /redirect2/PATH
+                                 302 to /redirect/PATH, as GitHub's
+                                 release assets answer with a redirect
 """
 import json
 import socket
@@ -332,6 +335,16 @@ def files(port, root):
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_GET(self):
+            for prefix, to in (("/redirect2/", "/redirect/"), ("/redirect/", "/")):
+                if self.path.startswith(prefix):
+                    self.send_response(302)
+                    self.send_header("Location", to + self.path[len(prefix):])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            super().do_GET()
 
     handler = functools.partial(Quiet, directory=root)
     http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()

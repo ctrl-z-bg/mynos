@@ -221,6 +221,10 @@ int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int w
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
 
+/* the main thread's stack: 8 MB (the kernel's USER_STACK_NPAGES), its
+   pages on first use, a guard page below it; getrlimit(RLIMIT_STACK) */
+#define MYNOS_STACK_BYTES (8UL << 20)
+
 /* the RAM disk (the boot's ".RAMDISK" module: memrofs's files), mapped
    read-only here: its address, its length in *len; NULL without one, or
    without the io privilege. memrofsd asks for it: no other process has

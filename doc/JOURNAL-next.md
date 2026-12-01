@@ -1789,3 +1789,139 @@ free-frame check before a spawn counts those only.
 **Checked.** abi (8 MB of bss, two pages touched) asks for its own
 statistics (`mynos_procstat`): under 4 MB in memory (it was over 8).
 Suites: all passed on the three.
+
+## 2026-11-30 — The main thread's stack: 8 MB, a guard page (mynos-dbrv.6)
+
+**Why.** The owner asked whether a process's stack was held to 1 MB: it
+was, `USER_STACK_NPAGES` 256, on the three architectures. Past it the
+process died, or, if mmap's first fit had put a region right below it,
+wrote into that region unnoticed.
+
+**Change.** 2,048 pages, 8 MB, Linux's default, still on first use (it
+costs page tables, not frames); one more page below it reserved in the
+process's linear map and never mapped: mmap cannot hand it out, a stack
+past its end faults there (SIGSEGV). libmynos's getrlimit(RLIMIT_STACK)
+says 8 MB (`MYNOS_STACK_BYTES`; it said "unlimited").
+
+**Checked.** abi: a recursion 1.5 MB deep (it was fatal); on the 64-bit
+kernels a child recursing without end dies of SIGSEGV (not on the i386:
+its suite machines have 32 MB). Suites: i386 and x86_64 all passed;
+aarch64 failed three virtio checks of lane c, which passed when the lane
+ran alone (an emulated machine's timing under three suites).
+
+## 2026-11-30 — Out of memory: the largest process ends (mynos-dbrv.5)
+
+**Symptom.** After step 4, on the i386 with 64 MB, a child eating memory
+was killed, and so was sh, which happened to fault at that moment.
+
+**Change.** A page fault from user mode with no free frame: first, if
+processes have ended whose memory is not freed yet, the thread yields
+until it is (`zombiesPending`, `sched()`); then `oomKillLargest`
+(process.c) ends the process with the most pages in memory, never init
+nor a driver, and the thread yields until frames are back and retries
+the access; if the largest is itself, it ends. Faults from the kernel
+(copy_user in a system call, perhaps under a lock) do not yield: the
+caller ends, as in step 4.
+
+**The first version was wrong.** Without the wait for ended processes,
+a hog that died left its frames to the reaper, the next fault (sh's)
+found no frame, and sh, now the largest alive, killed itself.
+
+**Checked.** By hand on the i386 (128 MB, about 45 MB free): A takes
+25 MB and sleeps, B asks for 30: "process 23 (oom2) killed: out of
+memory, the largest (6424 pages)", B exits 0, sh answers. The single
+hog of step 4: only it ends, sh lives. httpd ended by itself (exit
+code 0) in one run while memory was at zero: an allocation of its
+failed, not a kill.
+
+## 2026-11-30 — ScummVM on the 32-bit MyNOS
+
+**What changed.** ScummVM was 64-bit only: an i386 program had 4 MB, image
+and bss together, and ScummVM's common code alone takes more. Next's
+memory work (mynos-dbrv) took that ceiling away (step 2) and gave the bss
+on first use (step 3) and an 8 MB stack (step 6). The port needed nothing
+but its architecture: i686's compiler in inside.sh, the sources' tree
+(`.`) for the i386 in build.sh, try.sh and check.sh, 512 MB as DOSBox's.
+
+**Checked.** `check.sh i386` gives the 64-bit screens: the three games
+added, the launcher, Lure through its intro, Beneath a Steel Sky's first
+room, Queen's title; the Sound Blaster's recording has their music.
+The program is 11.4 MB, static. On the same day the 64-bit checks ran
+again on next's new kernel (cea33eb): unchanged.
+
+**Lesson.** A limit written into a decision ("64 bits only: the i386's
+4 MB") should say what it waits for: when the kernel's work removed it,
+the port was a three-line change.
+
+## 2026-11-30 — Native packages (mynos-6mlv)
+
+**Why.** DOSBox, ScummVM and the browsers' services are programs for one
+processor each, of megabytes; the packages' repository is git, whose
+history keeps every archive (doc/decisions/binary-packages.md).
+
+**Change.** index-2.json (format 2) beside index.json (left at format 1:
+MyNOS 1.0's pkg refuses another); native entries with an archive per
+processor, by URL (a GitHub release's asset), .tar.gz. Http follows
+redirects, credentials dropped across hosts. Gzip: a C inflater
+(puff.c's way) as a primitive behind its own module, so that packages
+linking mynos.cma still start on 1.0.1's runtime. pkg installs a native
+package where it is, its commands as `#!!PROGRAM ARGS` scripts (a new
+form of sh's: no script path passed), its configuration if absent, its
+services in /disk/pkg/services, which init starts at boot (start lines
+of /disk/pkg programs only). Tools: pkg-build-native.sh,
+pkg-publish.sh's release assets. DOSBox's and ScummVM's specs.
+
+**Found on the way.**
+- With `#!PROGRAM`, sh passes the script's path to the program (the
+  bytecode packages' commands tell themselves apart by it): DOSBox would
+  have taken /disk/bin/dosbox for a program to run. The test program
+  passed anyway (it ignored arguments): now it fails on any, and the
+  commands use `#!!`.
+- The x86-64 and AArch64 trees are filled from git's index
+  (build-x86_64.sh): a new file not yet added is missing there, and
+  their build fails while the i386's passes.
+- ScummVM's datadir is compiled in (/disk/scummvm/data, try.sh's);
+  rather than a copy of its data outside the package (stale after an
+  upgrade), its command passes `--extrapath=/disk/pkg/scummvm/data`.
+
+**Checked.** Lane g on the three processors: pkghello through two
+redirects, gzip, command, configuration, service; init at boot (i386, by
+hand), a driver line refused; DOSBox and ScummVM from their packages on
+x86-64 (Lure of the Temptress). pkg-publish.sh against a fake gh.
+
+- pkg-publish.sh's first version took the native packages from NATIVE
+  alone: publishing one new package would have dropped the others from
+  index-2.json (and their assets at the next publication). NATIVE's
+  packages now replace those of the same name, the others stay, and only
+  the archives the release lacks are uploaded (a fake gh keeping its
+  assets: one package added, one archive uploaded, nothing deleted;
+  published again, nothing at all).
+
+**Lesson.** A test program must refuse what it does not expect: one
+that ignored its arguments let the script-path bug through.
+
+## 2026-11-30 — The emulators native on the Pis: a bytecode package's native build
+
+**Why.** The owner asked whether MSX and ZX Spectrum could be published
+native for AArch64 alone: what `pkg optimize` compiles on a Pi (with the
+35 MB toolchain on its card, and minutes), done once on the host.
+
+**Change.** `tools/pkg-build-ocaml-native.sh` (dev-aarch64's cross
+ocamlopt) turns a built bytecode package into a native one of the same
+name and version: its data, documentation and sources kept, its sources
+compiled. Pkgdb lets a native entry for this processor take the place of
+a bytecode one of the same name. Commands that tell themselves apart by
+their script's name are `#!` scripts again (`"script": true`): the
+program gets the path where the bytecode got it.
+
+**Found on the way.** pkg-build-native.sh took a spec's first command
+with `${BINARIES%% *}`: a generated spec whose BINARIES began with a
+space gave "", no processor was found from its ELF, and the package was
+skipped without a word. Now `set -- $BINARIES`, and an unknown processor
+is an error.
+
+**Checked.** AArch64 under QEMU, a repository of the bytecode packages
+and these two: index-2.json, 33 packages; `pkg info zxspectrum`: native
+code for aarch64; both installed native, `zx128` and `msx2` as `#!`
+scripts; the programs start and find their files. Lanes g, d and i on
+the three processors.

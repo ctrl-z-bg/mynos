@@ -1,0 +1,132 @@
+# Decision: native packages (programs for one processor)
+
+- **Issues:** mynos-6mlv (the epic), mynos-6mlv.1-.5
+- **Date:** 2026-11-30
+- **Status:** accepted by the owner (2026-11-30: "implementa il formato
+  pacchetti così come lo hai proposto. Correggi il redirect nel client
+  http"); implemented on `next`. Publishing DOSBox and ScummVM: on the
+  owner's go.
+
+## The question
+
+`pkg` (doc/decisions/packages.md) installs packages of bytecode and
+sources, which run on every processor MyNOS runs on. The ports do not:
+DOSBox and ScummVM are C and C++ programs, an ELF for each processor, of
+several megabytes (DOSBox 3.7 MB, ScummVM 10 MB and 2.5 MB of data), and
+a browser brings services with it (Ariadne's jsd). The packages'
+repository is a git repository on GitHub: every archive pushed there
+stays in its history for ever.
+
+## The choices
+
+1. **A second index, `index-2.json`, beside `index.json`.** The pkgs
+   already out (MyNOS 1.0, the `v1.x` line, the cards made so far)
+   refuse an index whose `"format"` is not 1: `index.json` stays as it
+   is, the bytecode packages only. `index-2.json` (format 2) has the
+   same entries and the native ones; the newer pkg reads it first (a 404:
+   `index.json`). `tools/pkg-publish.sh` writes it again at every
+   publication, so that it never lists older bytecode packages than
+   `index.json`.
+2. **A native package has an archive per processor**, by URL:
+   `"kind": "native"`, `"archives": {"i386": {...}, "x86_64": {...},
+   "aarch64": {...}}`, each `{"url", "size", "blake2b-256",
+   "compression"}`. pkg takes the one of `Machine.name ()`; a package
+   with none for this processor is not listed.
+3. **The archives as assets of a GitHub release** of the packages'
+   repository (`native`), not as files of its git tree: no history to
+   carry, each file under 2 GiB, no limit on their total or on the
+   downloads (GitHub's documentation). An asset's URL answers with a
+   redirect to another host: **Http now follows redirects** (301, 302,
+   303, 307, 308; five at most; a 303 or a POST's 301/302 becomes a GET),
+   and drops the headers that carry credentials (`Authorization`,
+   `Cookie`, `x-api-key`) when the host changes.
+4. **Compressed: `.tar.gz`**, the tar made the same way each time (names
+   sorted, owner and date 0) and gzip without name or date (`-n`), so an
+   unchanged package keeps its hash: DOSBox 1.3 MB, ScummVM 5.3 MB. The
+   inflater is C (`mynos-runtime/gzip_stubs.c`, after Mark Adler's
+   puff.c: 3.7 MB in 47 ms on the host), behind a module of its own,
+   `Gzip`, as `Machine`: its primitive came after 1.0.1, and a bytecode
+   package built against `mynos.cma` must not need it.
+5. **Installed where they are.** The files in `/disk/pkg/NAME`; each
+   command a script in `/disk/bin`, `#!!PROGRAM ARGS`, a new form of sh's
+   (the program runs with ARGS and the command's arguments, not the
+   script's path as with `#!`), so no copy of a 10 MB program. `"run"`,
+   the window the Packages and Applications windows start, a path of the
+   package.
+6. **Configuration** (`"config"`): files of the package copied where the
+   program looks (DOSBox's `/disk/.dosbox/dosbox-0.74-3.conf`), only on
+   `/disk`, only if not there yet (the user's own stays), and left when
+   the package is removed. A program's own data stays in the package,
+   found by an argument (`scummvm --extrapath=/disk/pkg/scummvm/data`,
+   in its command's `#!!` line): no stale copy after an upgrade.
+7. **Services** (`"services"`): `PROGRAM ARGS` lines, PROGRAM in the
+   package. pkg writes `/disk/pkg/services/NAME.rc` (`start` lines) and
+   starts them at once; `init` reads that directory at each boot, once
+   `/disk` is there, and supervises them as `init.rc`'s. A package never
+   gets the io privilege: `init` takes only `start` lines of programs in
+   `/disk/pkg`.
+8. **Their sources.** The licences (GPL) ask that a binary come with its
+   sources, or where to get them: each package has `SOURCES.txt` (the
+   upstream archives, their SHA-256, and MyNOS's `ports/` that build
+   them); its README says what it is.
+
+## The tools
+
+- `tools/pkg-build-native.sh OUTDIR SPEC...` builds the archives of
+  specs (`ports/dosbox/package`, `ports/scummvm/package`; the files each
+  port's build leaves in `build/*-ARCH/stage`), checks that each command
+  is an ELF for its processor, and writes `OUTDIR/native.json` and
+  `OUTDIR/index-2.json`.
+- `tools/pkg-publish.sh CLONE [NATIVE]`: NATIVE holds only the native
+  packages to publish, new ones or new versions (each with all its
+  processors); those already published stay as they are. Their archives
+  that the release lacks are uploaded as assets (gh), once, into the one
+  release `native`; the previous index's stay one generation (a cached
+  index finds them), older ones are deleted; the clone's `index-2.json`
+  gets NATIVE's packages in place of those of the same name.
+- `tools/build-all.sh` builds a native package of the tests,
+  `tests/pkgnative` (a program, its configuration, its service), into
+  `tmp/packages`, its URL through two redirects of `tools/net-peer.py
+  files` (as GitHub's assets answer); the suites install it on the three
+  processors (lane g). It is never published: `pkg-publish.sh` takes the
+  native packages from NATIVE only.
+
+## A bytecode package's native build (the emulators on the Pis)
+
+An OCaml package can have, besides its bytecode for every processor, a
+native build for some (MSX and ZX Spectrum for the Pis: what
+`pkg optimize` compiles on a Pi with the toolchain on its card, done once
+on the host, 2026-11-30):
+
+- `tools/pkg-build-ocaml-native.sh OUTDIR NAME...`, in the dev-aarch64
+  container (its cross ocamlopt, `tools/ocamlopt-mynos.sh`), takes the
+  package's archive in `tmp/packages`, compiles the sources it carries,
+  and makes a native package of the same name and version: the same
+  data, documentation and sources, `bin/PROGRAM` instead of the bytecode.
+  The program finds its files as before (beside it, else in
+  `/disk/pkg/NAME`).
+- On a processor that has it, the native entry takes the place of the
+  bytecode one of the same name (Pkgdb); the others keep the bytecode.
+- Commands that tell themselves apart by their script's name (`zx128`,
+  `msx2`) are `#!` scripts (`"script": true`, a spec's
+  `SCRIPT_COMMANDS`): the program gets the script's path as the
+  bytecode did, in the same place of its arguments.
+
+## What it will not do
+
+- Signatures: none yet, as for the bytecode packages (HTTPS from GitHub,
+  and the index's BLAKE2b).
+- Packages that install drivers: a package's service is a plain process.
+- `pkg optimize` of a native package: it is native already.
+
+## Where it stands
+
+Implemented on `next` (2026-11-30): Http's redirects, Gzip, pkg and
+Pkgdb (format 2), init's services, sh's `#!!`, the tools. Checked: the
+suites' lane g on the three processors (pkghello: through two redirects,
+gzip, its command, configuration and service); init starting a package's
+service at boot, and refusing a `driver` line (by hand, i386); DOSBox and
+ScummVM installed from their native packages (x86-64, by hand: DOSBox's
+C: is `/disk/dos`, ScummVM runs Lure of the Temptress with its engine's
+data found through `--extrapath`). Their publication waits for the
+owner's go.

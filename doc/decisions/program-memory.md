@@ -80,4 +80,9 @@ its dynamic core, x86's) is its port's question (doc/decisions/dosbox.md).
 
 ## Where it stands
 
-Decided; step 1 under way.
+Done, 2026-11-30, on `next` and `main`, each step through the three
+suites: 1 (70afbc9), 4 (0ed947e), 2 (33545b3), 3 (9e7938f); and two
+that came of them, the main thread's stack at 8 MB with a guard page
+(mynos-dbrv.6, cea33eb), and out of memory ending the largest process,
+not whoever asks (mynos-dbrv.5). DOSBox and ScummVM build and run on
+the i386.

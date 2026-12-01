@@ -136,6 +136,11 @@ extern uint32_t ncpus;
 #define CURRPID (processTable[currProcess]->pid)
 
 int __OS_touchesRamdisk(vaddr_t start, uint32_t len);
+/* out of memory: the largest process (not init, not a driver) ends;
+   1 if it is another than the caller (process.c) */
+int oomKillLargest(void);
+/* ended processes whose memory is yet to be freed (process.c) */
+int zombiesPending(void);
 /* the RAM disk mapped read-only into the current process (each arch's space.c;
    only memrofsd asks: doc/decisions/program-memory.md): its address, the
    same if it is there already; 0 if it does not fit */

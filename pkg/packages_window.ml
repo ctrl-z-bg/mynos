@@ -46,7 +46,7 @@ let can_optimize = Sys.file_exists "/disk/ocaml/bin/ocamlopt"
 
 (* a program to run: its native code if pkg optimize made it *)
 let program p =
-  let f = Filename.concat bin p in
+  let f = program_path p in
   match Filename.chop_suffix_opt ~suffix:".byte" f with
   | Some b when Sys.file_exists (b ^ ".opt") -> b ^ ".opt"
   | _ -> f

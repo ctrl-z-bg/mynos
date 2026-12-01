@@ -33,8 +33,9 @@ works because the first gigabyte is the same in every process.
   0xFFBFD000 │ process information             │ 2 pages     │ kernel
   0xFFBF9000 │ kernel stack of the 1st thread  │ 4 pages     ┘ only
              ├─────────────────────────────────┤
-             │ user stack                      │ 256 pages (1 MB): the top
-  0xFFAF9000 ├─────────────────────────────────┤   page built, the rest on use
+             │ user stack                      │ 2,048 pages (8 MB): the top
+  0xFF3F9000 ├─────────────────────────────────┤   page built, the rest on use;
+             │ a guard page, never mapped      │   below it a guard page
              │                                 │
              │ free: mmap, IPC messages,       │ the process's free list
              │ other threads' kernel stacks    │ (lmemtrack); in memrofsd
@@ -245,8 +246,8 @@ interrupt gate) decides by the entry of the faulting address:
       ├─ fault at copy_user's instruction ─► the copy returns -1 (B.10)
       ├─ kernel, on a user address ───────► the process ends
       └─ kernel, on a kernel address ─────► kernel panic
-  no free physical page, a user address ──► the process ends (SIGKILL,
-                                             "out of memory")
+  no free physical page, a user address ──► the largest process ends
+                                             (SIGKILL, "out of memory")
   no free physical page, a kernel one ────► kernel panic ("full memory!")
   PF_LOGICAL_PRESENT ─────────────────────► allocate on use
   PF_COW ─────────────────────────────────► copy on write
@@ -257,9 +258,13 @@ missing ends, killed as by `kill -9`, and the system goes on; its frames
 come back when it is reaped. Until 30 November 2026 it was a kernel
 panic, and on the 64-bit kernels `spawn`, `fork` and the fault paths
 could hand out physical page 0 instead (doc/decisions/program-memory.md,
-step 4). The victim is whoever asks: a shell that faults at that moment
-ends too (init starts it again); choosing the largest process, as Linux
-does, is mynos-dbrv.5. `spawn` and `fork` fail (`MYNOS_ERR_INVALID`,
+step 4). A fault from user mode first waits for the memory of processes
+that ended and are not freed yet; then the process with the most pages
+in memory ends (`oomKillLargest`, `process.c`: never init, never a
+driver), as Linux's OOM killer chooses, and the faulting thread waits
+for its frames and tries again; only if it is the largest itself does
+it end. A fault from the kernel (a system call copying the caller's
+memory, perhaps holding a lock) ends the caller at once. `spawn` and `fork` fail (`MYNOS_ERR_INVALID`,
 `-ENOMEM`) and give back what they took; the i386's `spawn` checks the
 free frames before it takes any.
 
@@ -461,9 +466,9 @@ descriptor and the pid remain until the parent collects the status.
 | page size | 4 KB | `PAGE_SIZE`, `mem.h` |
 | kernel linear space | 1 GB, page directory entries 0–255 | `KLAST_PAGE_DIR_ENTRY_USED`, `start.asm` |
 | user space | `0x40000000`–`0xFFBF9000` | `USER_AREA_START`/`END`, `mem.h` |
-| program image | 4 MB, at `0x40000000` | `spawnProcess` |
-| RAM disk | 64 MB (16 page tables), at `0x40400000` | `RAMDISK_MAXPTS`, `process.c` |
-| user stack | 256 pages (1 MB) | `USER_STACK_NPAGES`, `global.h` |
+| program image | at `0x40000000`, as large as it is below the stacks (4 MB until 30 November 2026); its bss on first use | `spawnProcess` |
+| RAM disk | 64 MB (16 page tables), at `0xB0000000`, in memrofsd alone | `RAMDISK_MAXPTS`, `arch/i386/space.c` |
+| user stack | 2,048 pages (8 MB; 1 MB until 30 November 2026), a guard page below | `USER_STACK_NPAGES`, `global.h` |
 | kernel stack per thread | 4 pages | `KERNEL_STACK_NPAGES`, `global.h` |
 | kernel heap classes | 32 B – 2 KB (header included), pages above | `class_size`, `dynalloc.c` |
 | physical memory | the RAM in one piece above 1 MB that multiboot reports (`mem_upper`): with QEMU, up to 3583 MB | `start.asm`, `init_memory` |

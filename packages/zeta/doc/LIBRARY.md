@@ -1044,6 +1044,26 @@ src)` calls the library's.
 
 An actor killed at step 5b still shows this frame's sprite (D6).
 
+**Built** (2026-11-30, without a world, all machines): `hp N` (a field
+reset at the spawn), `score N` (added to the game's `score` variable),
+`die [effect E] [sound S [priority p]]`, `harms A` (A a singleton: its
+`hurt()`), `strikes A, B [once] [every n]` (n a power of 2: the slot
+tests when (frame + slot) % n = 0; with `once` the striker dies at its
+first hit). The library's methods: `hurt` (hp − 1, at 0 `die`), `die`
+(score, then `die_quiet`), `die_quiet` (the effect at the actor's x, y,
+the sound, `kill`: LIBRARY's `die quiet`, the grunt on an electrode);
+an actor's own `hurt:`, `die:` or `proc die_quiet():` replaces the
+library's. **Built** (2026-11-30) for a pool: `hurt [safe n] [blink b]
+[knock v for n] [dying n] [sound S]` (safe: by default 8 with `hp` > 1,
+0 otherwise; knock: vx or vy = ±v on the dominant axis away from the
+one that hit, for n frames instead of its moves; dying: n frames still
+and without collisions, then `die`), the anims' states `hurt` (while
+`safe`) and `dead` (while dying); `src` is the global `hit_x`, `hit_y`,
+which `strikes` and `harms` set before calling `hurt()`. `respawn`: a
+hero's only (the platformer's `entry`, the twinstick's `here`). Not
+built: `knock` and `dying` on the controllers, `respawn start |
+checkpoint`, `stomps`, `deadly`.
+
 ## L22. Effects, short lives, movements (§C7, §C8)
 
 ### `effect`
@@ -1142,6 +1162,23 @@ side, so it dies there too), `bounds clamp` on a twinstick. Of the
 options yet), implied on an actor that a `fire … every` spawns and that
 has no `moves`.
 
+**Built** (2026-11-30, without a world): `effect E [max N] sprite S
+[anim [f, …] every n [loop]] [life n] [rise | fall every n]` (x, y:
+ufix; without `anim` the frame is the spawn's `look`); `life n`;
+`moves chase A speed s [every E]` (E a number, a variable or a field:
+`every grunt_delay`; the field `mt` counts down to the next step, the
+spawn's value is the phase) with `on step: STATEMENT; …`; `moves wander
+speed s [every E] [dirs 4 | 8] turn every a..b [toward A [odds n]]`
+(`every E` is ours: a step every E frames, E a power of 2, the same
+frames for all, msxdsl's `sys.frame & 1`; the turn every a..b steps);
+`bounds kill | clamp | bounce [sprite]` (`bounce` reverses `dir` for
+wander, the velocity otherwise). An actor of the vocabulary has the
+method `act_()` (life, moves, bounds, strikes, harms in that order), so
+that an `update:` written by hand runs them and then draws its own
+frame; without `anims` the frame is the game's `look`. Not built: `on
+tile`, `moves shuttle`, `fall`, `path`, `chase … dirs`, `wander …
+sine`, `kill offscreen`, `scrolls with view`.
+
 ### `scrolls with view [keep]`
 
 The actor has `wy: u16` (`wx` horizontally), its world row; `y`, the
@@ -1180,6 +1217,16 @@ controllers' `fire … every N` clause is in §L11.
 and `dir` (u8) if it does not declare them; the speeds come from a table
 of 8 directions at v. Not built: the statement `fire A from … at B`,
 `dir S`, `dirs` other than 8, `Aim`.
+
+**Built** (2026-11-30): the statement `fire A from (x, y) at B speed v
+[dirs D] [sound S [priority p]]` in an actor's methods: it aims with a
+declared `Aim` that has D directions and the speed v, or one made for
+it, from (x, y) to B's position (corner to corner: the centres, for
+figures of one size), and spawns A there with that step. `place A count
+n random in arena | (x0, y0)..(x1, y1) [away (x, y, r)] [(field e,
+…)]`, `place each A random in …`: the sprite's 16 × 16 inside the
+region, at a distance of r at least (the larger difference), 8 attempts.
+`clear A, B`: the pools emptied.
 
 ### `emits`
 
@@ -1251,6 +1298,10 @@ The demo ends at the first real key press, at the end of the stream or at
 
 ### `freeze`, scene timers, `banner`
 
+- **Built** (2026-11-30): `freeze` and `thaw` (a scene's loop, `go`
+  thaws): a frozen actor runs its `still` (by default: drawn in its last
+  pose; an actor's own `still:` replaces it), the `effect`s and the
+  actors without a sprite run on. At once, not from the next frame.
 - **`freeze`** (a scene or actor statement) arms a bit read by step 5:
   from the next frame, actors still (last pose, no `life`, no collisions
   at 5b), `effect`s alive; HUD, objects, scene scripts and `update` go
@@ -1527,7 +1578,7 @@ adds to it, it says so here.
 | Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
 | `when T: … else: …` | the declarations of the machine built (msx1) | |
 | `twinstick` (§L15), `arena`, `fire … every` | see their "Built" notes | Robotron's controls; `topdown`, `ship`, `racer` not yet |
-| Robotron (msxrobotron) | tests/zeta/games/robotron.zt, the whole game for the MSX2 | written by hand like the original, with `twinstick`, `controls:`, `Aim`, records from CSV, ayFX, MML files, tile sheets; its title and its HUD are the original's to the letter |
+| Robotron (msxrobotron) | tests/zeta/games/robotron.zt, the whole game for the MSX2 and the MSX1 | with the vocabulary (twinstick, effect, chase, wander, bounds, strikes, harms, score, die, fire at, place, freeze): 513 lines, 746 written by hand like the original; its title and its HUD are the original's to the letter |
 | Controls (SPEC §B4) | `controls:` with `stick` and `button` lines: `cursors`, `joy N [a \| b]`, `keys "UDLR"`, `key K`, `on M` | the game's own reading routine (Controls.asm); without the block, the runtime's defaults |
 
 Not built yet: the other controllers, `fire … every`, combat words

@@ -901,6 +901,18 @@ its program in `/disk/bin`, on `PATH`: the bytecode it holds if this
 MyNOS can run it, otherwise (or with `-s`) the program compiled from its
 sources by `ocamlc`; the packages it needs come first, and its commands
 (scripts of one line, `#!PROGRAM`) go beside it. `remove` deletes them.
+A *native* package (`index-2.json`, which `pkg` reads before
+`index.json`: DOSBox, ScummVM) holds programs for one processor: `pkg`
+takes the archive for this machine's (`i386`, `x86_64`, `aarch64`), from
+the URL the index gives (a GitHub release's asset: redirects followed),
+a `.tar.gz`, checked, then unpacked; its commands in `/disk/bin` are
+scripts `#!!PROGRAM ARGS` that run the program where it is, in
+`/disk/pkg/NAME`; its configuration files are copied where it looks
+(only if not there yet, and kept when it is removed); its services are
+started at once and by `init` at each boot (`/disk/pkg/services/NAME.rc`,
+appendix E). `optimize` does not apply to it. A package may be native on
+some processors and bytecode on the others (the emulators, native on the
+Raspberry Pis): `pkg` takes the native one where there is one.
 `upgrade` reads the index and installs the newer versions (and a
 version built again, another archive); `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,
@@ -927,6 +939,7 @@ pkg list -i
 pkg info windtree
 pkg optimize zxspectrum
 MYNOS_PKG_URL=http://10.0.2.2:8000/ pkg install -s windtree
+pkg install dosbox
 pkg remove 2048
 ```
 
@@ -1069,6 +1082,11 @@ sh -c COMMANDS
 `sh FILE` runs a script, its arguments in `$1`, `$2`..., `$#`; `sh -c`
 runs one line. `init` starts the console's `sh` and starts it again when
 it ends. Programs started by `sh -c CMD > FILE` write into `FILE` too.
+A command that is a script whose first line is `#!PROGRAM ARGS` runs as
+`PROGRAM ARGS SCRIPT` and its arguments (`#!/sh.byte`: a script of sh's;
+a package's commands, which tell themselves apart by the script's name);
+`#!!PROGRAM ARGS` runs `PROGRAM ARGS` and its arguments, without the
+script's path (a native package's commands: the program as if typed).
 
 **Examples**
 

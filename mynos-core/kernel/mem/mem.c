@@ -727,7 +727,26 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
   /* no frame left: the process whose page it is ends, not the system
      (doc/decisions/program-memory.md, step 4) */
   if (__number_of_free_physical_pages == 0) {
-    if (addr >= USER_AREA_START && addr < USER_AREA_END) __mem_outOfMemory(addr);
+    if (addr >= USER_AREA_START && addr < USER_AREA_END) {
+      /* from user mode (no kernel lock held, as at a timer's preemption):
+         first the memory of processes that ended and are not freed yet
+         (it is on its way: wait for it); then the largest process ends,
+         if it is another, and this thread waits for its frames. Then the
+         access again (mynos-dbrv.5) */
+      if (errcode & 4) {
+	int tries;
+	for (tries = 0; tries < 100 && __number_of_free_physical_pages == 0 &&
+	       zombiesPending(); tries++)
+	  sched();
+	if (__number_of_free_physical_pages > 0) return;
+	if (oomKillLargest()) {
+	  for (tries = 0; tries < 100 && __number_of_free_physical_pages == 0; tries++)
+	    sched();
+	  if (__number_of_free_physical_pages > 0) return;
+	}
+      }
+      __mem_outOfMemory(addr);
+    }
     KPANIC("full memory!");
   }
 

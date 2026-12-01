@@ -4,8 +4,10 @@ Zeta is a language for Z80 games: one source, built for the MSX1 and the
 ZX Spectrum 48K and 128K (MSX2 to come). This page is what to know before
 writing or changing a game; the rest is in this folder:
 
-- `SPEC.md`: the language as designed (v0.3). **Not all of it is built**:
-  Part A mostly is; of Parts B and C, what The Rooms and Castle use.
+- `SPEC.md`: the language (v0.4: the design, with **Built** notes on what
+  zt does today; §H's last table, what building it changed). **Not all
+  of it is built**: Part A mostly is; of Parts B and C, what The Rooms,
+  Castle and Robotron use.
 - `LIBRARY.md`: the objects, controllers and vocabulary. Its last section,
   "What the compiler does today", is the list of what is built.
 - `../examples/*.zt`: games that build and pass their tests. When the SPEC
@@ -87,6 +89,15 @@ controls:
     button lock = key space, joy 1 a          # held lock, pressed lock
 ```
 
+- Pools of enemies without a world (LIBRARY L21-L23, "Built"): `effect
+  Boom sprite boom_s anim [0, 1, 2] every 4`, in an actor `moves chase
+  Hero speed 4 every 8`, `moves wander … turn every 30..93`, `bounds
+  bounce sprite`, `strikes Grunt once`, `harms Hero`, `hp 2`, `score
+  10`, `die effect Boom sound fx.explode`, `life 120`, `on step: …`;
+  statements `fire Spark from (x, y) at Hero speed 1.75 dirs 16`,
+  `place Grunt count n random in arena away (x, y, r) (mt 1)`, `clear A,
+  B`, `freeze`, `thaw`. An `update:` of your own calls `act_()`.
+  `robotron.zt` and `vocab.zt`, `vocab2.zt` use them.
 - Twin-stick shooters (LIBRARY L15, "Built"): `arena (8, 16)..(248, 184)`,
   `actor Hero twinstick speed 1.5 sprite hero_s:` with the line
   `fire Shot every 6 dirs 8 speed 4 from (6, 6)`, and
@@ -119,9 +130,11 @@ says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
 `when zx:` in a game also for the MSX; on the MSX, `vdp.write(a, v)`,
 `vdp.read(a)`, `vdp.fill`, `vdp.copy(T, a)`, `vdp.blit(T, a, w, h)`,
 `vdp.reg(n, v)`, `vdp.show()`, `vdp.hide()`, and on the MSX2
-`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). The SPEC's rescaling to
-50 Hz (C13) is not built: speeds and times are per frame on every
-machine, so on the ZX a game runs at 5/6 of the MSX's pace.
+`vdp.palette_color(i, r, g, b)` (LIBRARY L24a). The vocabulary's numbers
+are per frame at 60 Hz: on the Spectrum zt rescales them (times x 5/6,
+speeds x 6/5; `rate native` to keep them as written, SPEC C13). Numbers
+in code written by hand are not: write them as `const T = 90 * hz //
+60` (`hz` is 60 or 50; as a `const`, computed with whole numbers).
 
 ## Build, test, look
 
@@ -138,6 +151,7 @@ machine, so on the ZX a game runs at 5/6 of the MSX's pace.
 # expect screen: GAME OVER      text that must be on the screen at the end
 # expect log: score 420         a line `log "score {}", score` printed
 # scenario: second              another scenario starts here
+# on: zx128                     this scenario for those machines only (msx, zx: a family)
 ```
 
   Key names: the letters and digits, SPACE, ENTER, UP, DOWN, LEFT, RIGHT

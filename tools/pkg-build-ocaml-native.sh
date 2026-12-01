@@ -1,0 +1,102 @@
+#!/bin/sh
+# A bytecode package (tools/pkg-build.sh) as a native package
+# (doc/decisions/binary-packages.md): its archive in tmp/packages
+# unpacked, the sources it carries (src/) compiled to native code by the
+# cross ocamlopt (tools/ocamlopt-mynos.sh: the dev-aarch64 container, so
+# AArch64: the Raspberry Pis), its data and documentation kept where they
+# were, the same version. pkg on an AArch64 MyNOS installs it in place of
+# the bytecode one (Pkgdb: a native package of this processor takes the
+# place of the bytecode package of its name); the other processors keep
+# the bytecode. What pkg optimize does on a Pi with TOOLCHAIN=1, done
+# once, on the host.
+#
+# Usage, in the dev-aarch64 container, in build/aarch64/tree:
+#   tools/pkg-build-ocaml-native.sh OUTDIR NAME...
+# (OUTDIR/native/*.tar.gz, OUTDIR/native.json: tools/pkg-publish.sh
+# CLONE OUTDIR publishes them). The program finds its files as its
+# bytecode did (beside it, else in /disk/pkg/NAME): installed in
+# /disk/pkg/NAME/bin, it finds them in /disk/pkg/NAME. Its commands are
+# given the script's path, as the bytecode's were (SCRIPT_COMMANDS: #!).
+set -eu
+out=${1:?usage: tools/pkg-build-ocaml-native.sh OUTDIR NAME...}
+shift
+cd "$(dirname "$0")/.."
+root=$(pwd)
+: "${MYNOS_OCAMLOPT:?no cross ocamlopt here: run in the dev-aarch64 container}"
+[ -f tmp/packages/index.json ] || { echo "pkg-build-ocaml-native: no tmp/packages (tools/build-all.sh)" >&2; exit 1; }
+stage=$root/tmp/pkg-ocaml-native
+rm -rf "$stage"; mkdir -p "$stage"
+specs=
+for name in "$@"; do
+    archive=$(python3 -c 'import json, sys
+for p in json.load(open("tmp/packages/index.json"))["packages"]:
+    if p["name"] == sys.argv[1]: print(p["archive"])' "$name")
+    [ -n "$archive" ] || { echo "pkg-build-ocaml-native: no package $name in tmp/packages" >&2; exit 1; }
+    st=$stage/$name
+    mkdir -p "$st"
+    tar -xf "tmp/packages/$archive" -C "$st"
+    # what its package.json says, as shell assignments
+    eval "$(python3 - "$st/package.json" <<'PY'
+import json, shlex, sys
+m = json.load(open(sys.argv[1]))
+progs = [p["program"] + ":" + ",".join(p["sources"]) for p in m.get("programs", [])]
+run = m.get("run", [])
+if run and run[0].endswith(".byte"):
+    run = ["bin/" + run[0][:-5]] + run[1:]
+for k, v in (("VERSION", m["version"]), ("DESCRIPTION", m["description"]),
+             ("LICENSE", m["license"]), ("PROGS", " ".join(progs)),
+             ("LIBS", " ".join(m.get("libraries", []))),
+             ("COMMANDS", " ".join(m.get("commands", []))),
+             ("DEPENDS", " ".join(m.get("depends", []))),
+             ("RUN", " ".join(run)), ("HASDOC", "yes" if m.get("doc") else "")):
+    print("%s=%s" % (k, shlex.quote(v)))
+PY
+)"
+    [ -n "$PROGS" ] || { echo "pkg-build-ocaml-native: $name: no program" >&2; exit 1; }
+    incs= cmxas=
+    for l in $LIBS; do
+        case $l in
+            unix) incs="$incs -I +unix"; cmxas="$cmxas unix.cmxa" ;;
+            threads) incs="$incs -I +unix -I +threads"; cmxas="$cmxas unix.cmxa threads.cmxa" ;;
+            str) incs="$incs -I +str"; cmxas="$cmxas str.cmxa" ;;
+            num|nums) cmxas="$cmxas nums.cmxa" ;;
+            graphics) incs="$incs -I $root/graphics"; cmxas="$cmxas graphics.cmxa" ;;
+            *) echo "pkg-build-ocaml-native: $name: unknown library $l" >&2; exit 1 ;;
+        esac
+    done
+    bins= first=
+    mkdir -p "$st/bin"
+    for ps in $PROGS; do
+        p=${ps%%:*} srcs=$(echo "${ps#*:}" | tr , ' ')
+        prog=${p%.byte}
+        (cd "$st/src" && "$root/tools/ocamlopt-mynos.sh" $incs mynos.cmxa $cmxas $srcs -o "../bin/$prog" &&
+         rm -f ./*.cm[iox] ./*.o)
+        rm -f "$st/$p"
+        first=${first:-$prog}
+    done
+    rm -f "$st/package.json"
+    # its commands: the program, or (several commands) the program given
+    # each script's path
+    if [ -n "$COMMANDS" ]; then
+        for c in $COMMANDS; do bins="${bins:+$bins }$c:bin/$first"; done
+        script=$COMMANDS
+    else
+        bins="$first:bin/$first" script=
+    fi
+    files=$(cd "$st" && find . -type f | sed 's#^\./##' | sort | while read -r f; do printf '%s ' "$st/$f:$f"; done)
+    {
+        printf 'NAME=%s\nVERSION=%s\nDESCRIPTION=%s\nLICENSE=%s\n' "$name" \
+            "$(printf '%s' "$VERSION" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")" \
+            "$(printf '%s' "$DESCRIPTION" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")" \
+            "$(printf '%s' "$LICENSE" | sed "s/'/'\\\\''/g;s/^/'/;s/\$/'/")"
+        printf "FILES='%s'\nBINARIES='%s'\nSCRIPT_COMMANDS='%s'\nRUN='%s'\nDEPENDS='%s'\n" \
+            "$files" "$bins" "$script" "$RUN" "$DEPENDS"
+        [ -n "$HASDOC" ] && printf "DOC='%s'\n" "$st/README.md"
+        printf "SOURCE='Its OCaml sources are in src/ (packages/%s in MyNOS: https://github.com/ctrl-z-bg/mynos), compiled to native code by OCaml'\"'\"'s ocamlopt (tools/pkg-build-ocaml-native.sh)'\n" "$name"
+    } > "$stage/$name.spec"
+    specs="$specs $stage/$name.spec"
+done
+# (pkg-build-native.sh sources specs by a path from the tree's root)
+rel=
+for s in $specs; do rel="$rel ${s#$root/}"; done
+tools/pkg-build-native.sh "$out" $rel

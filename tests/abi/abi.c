@@ -446,6 +446,25 @@ static void thread_id_checks(void) {
   mynos_freeSem(tid_sem);
 }
 
+/* a deep stack: n frames of 64 KB each */
+__attribute__((noinline)) static int deep(int n) {
+  volatile char buf[65536];
+  buf[0] = (char)n;
+  buf[sizeof buf - 1] = 1;
+  return n == 0 ? buf[0] : deep(n - 1) + buf[0];
+}
+
+/* a stack without end: it must meet the guard page (on purpose: the
+   compiler's warning silenced here) */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winfinite-recursion"
+__attribute__((noinline, unused)) static int bottomless(int n) {
+  volatile char buf[65536];
+  buf[0] = (char)n;
+  return bottomless(n + 1) + buf[0];
+}
+#pragma GCC diagnostic pop
+
 /* 8 MB of bss: abi's image is larger than the 4 MB a program had on the
    i386 until 2026-11-30 (doc/decisions/program-memory.md, step 2) */
 static char abi_big[8 << 20];
@@ -469,6 +488,21 @@ int main(int argc, char ** argv) {
   abi_big[0] = 1; abi_big[sizeof abi_big - 1] = 2;
   check("an image of more than 4 MB (an 8 MB bss)",
         abi_big[0] == 1 && abi_big[sizeof abi_big - 1] == 2 && abi_big[4 << 20] == 0);
+  /* the main thread's stack: 8 MB (it was 1 MB), so 1.5 MB deep is fine;
+     past its end the guard page: SIGSEGV, never a neighbour's memory
+     (program-memory.md, mynos-dbrv.6) */
+  check("the main thread's stack: 1.5 MB deep", deep(24) == 24 * 25 / 2);
+#if defined(__x86_64__) || defined(__aarch64__)
+  /* (not on the i386, whose suite machines have 32 MB: 8 MB of stack
+     would be a good part of them) */
+  {
+    int st = 0;
+    pid_t c = fork();
+    if (c == 0) _exit(bottomless(0) == 42);
+    check("past the stack's end, the guard page: SIGSEGV",
+          c > 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == 11);
+  }
+#endif
   /* and its bss on first use (program-memory.md, step 3): two of its
      2,048 pages touched, so the whole process is under 4 MB in memory */
   {

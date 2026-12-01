@@ -390,3 +390,35 @@ let parse_afb (d : string) =
           | Some z when z < lim && z > e -> Some (String.sub d e (z - e))
           | _ -> None in
       name, List.init (e - o) (fun i -> Char.code d.[o + i]))
+
+(* an ayFX effect's beep (ZX 48K: the derived beep, as a tone's): its
+   frames as msxdsl's ayfx_frames reads them (a flags byte: volume, bit 4
+   tone off, bit 5 a tone period follows, bit 6 a noise period follows,
+   bit 7 noise off; the noise period 0x20 up ends it); a frame with the
+   tone on sounds its period, one with the noise only a noise step, the
+   others are silent; the effect is noise when most of its sounding
+   frames are noise only *)
+let beep_of_afx (data : int list) =
+  let d = Array.of_list data in
+  let n = Array.length d in
+  let rec frames i tone noise acc =
+    if i >= n then List.rev acc
+    else begin
+      let f = d.(i) in
+      let i = i + 1 in
+      let tone, i = if f land 0x20 <> 0 && i + 1 < n then d.(i) lor (d.(i + 1) lsl 8), i + 2 else tone, i in
+      if f land 0x40 <> 0 && i < n && d.(i) >= 0x20 then List.rev acc
+      else begin
+        let noise, i = if f land 0x40 <> 0 && i < n then d.(i), i + 1 else noise, i in
+        frames i tone noise ((f land 15, tone, noise, f land 0x10 = 0, f land 0x80 = 0) :: acc)
+      end
+    end in
+  let fr = frames 0 0 0 [] in
+  let sounding = List.filter (fun (v, _, _, t, nz) -> v > 0 && (t || nz)) fr in
+  let noisy = List.length (List.filter (fun (_, _, _, t, _) -> not t) sounding) in
+  let noise = 2 * noisy > List.length sounding in
+  beep ~noise ~ms:3 (List.map (fun (v, tone, nz, ton, non) ->
+      if v = 0 then None
+      else if ton && not noise then Some (fround (1789772.5 /. (16. *. float_of_int (max 1 tone))))
+      else if non || ton then Some (1200 + 60 * (nz land 31))
+      else None) fr)

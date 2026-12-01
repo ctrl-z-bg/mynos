@@ -11,7 +11,10 @@
    A bytecode program (.byte) runs on ocamlrun. Then init waits for its
    children: it restarts the ones marked respawn whenever they end, and
    services that crash or are killed (not more than 5 times a minute).
-   Its messages go to the kernel log (Mynos.log). *)
+   The services of the packages installed on /disk (pkg's
+   /disk/pkg/services/NAME.rc: start lines only, programs of /disk/pkg;
+   doc/decisions/binary-packages.md) are started too, once /disk is
+   there. Its messages go to the kernel log (Mynos.log). *)
 
 type entry = { respawn : bool; io : bool; argv : string list }
 
@@ -102,21 +105,52 @@ let power_service () =
           act ()));
       match r with Power.Shutdown -> () | Power.Reboot -> () }
 
+(* ---- the packages' services ---- *)
+
+let services_dir = "/disk/pkg/services"
+
+(* /disk/pkg/services/*.rc, once /disk is there (fatfs, which init.rc
+   starts, takes a moment to come; without a disk, 15 s and no more): a
+   package's services, as start lines of programs in /disk/pkg; anything
+   else (a driver: the io privilege) is refused *)
+let package_services () =
+  let rec disk n =
+    Sys.file_exists "/disk" || (n > 0 && (Mynos.sleep 0.5; disk (n - 1))) in
+  if not (disk 30) then []
+  else
+    match Sys.readdir services_dir with
+    | exception Sys_error _ -> []
+    | files ->
+      Array.sort compare files;
+      Array.to_list files
+      |> List.filter (fun f -> Filename.check_suffix f ".rc")
+      |> List.concat_map (fun f -> read_config (Filename.concat services_dir f))
+      |> List.filter (fun e ->
+          let ok = not e.io && not e.respawn
+                   && String.starts_with ~prefix:"/disk/pkg/" (List.hd e.argv)
+                   && not (List.mem ".." (String.split_on_char '/' (List.hd e.argv))) in
+          if not ok then log "%s: refused (start PROGRAM, in /disk/pkg, only)" (describe e);
+          ok)
+
 let () =
   ignore (Domain.spawn power_service);
   let running = Hashtbl.create 8 in            (* pid -> entry *)
   let restarts = Hashtbl.create 8 in           (* a service -> when it was restarted *)
+  (* (the packages' services are launched from another domain) *)
+  let lock = Mutex.create () in
   let launch e =
-    match start e with
-    | Some pid -> Hashtbl.replace running pid (e, Mynos.uptime ())
-    | None -> () in
+    Mutex.protect lock (fun () ->
+        match start e with
+        | Some pid -> Hashtbl.replace running pid (e, Mynos.uptime ())
+        | None -> ()) in
   List.iter launch (read_config "init.rc");
-  while Hashtbl.length running > 0 do
+  ignore (Domain.spawn (fun () -> List.iter launch (package_services ())));
+  while Mutex.protect lock (fun () -> Hashtbl.length running) > 0 do
     let pid, status = Mynos.wait_any () in
-    match Hashtbl.find_opt running pid with
+    match Mutex.protect lock (fun () -> Hashtbl.find_opt running pid) with
     | None -> ()
     | Some (e, started) ->
-      Hashtbl.remove running pid;
+      Mutex.protect lock (fun () -> Hashtbl.remove running pid);
       log "%s (pid %d) ended: %s" (describe e) pid (status_text status);
       if e.respawn then begin
         (* a program that keeps failing at once must not take the CPU *)

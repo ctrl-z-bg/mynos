@@ -239,8 +239,10 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   /* the linear space map: the program, the RAM disk, the stack's top */
   ustackBottom = ustackTop - PAGE_SIZE * USER_STACK_NPAGES;
   __lmt_forceAllocation(&(desc->lmemmap), USERMINPAGE, ((last - base) >> 12) + 1);
-  __lmt_forceAllocation(&(desc->lmemmap), ustackBottom >> 12,
-			USERMAXPAGE - (ustackBottom >> 12) + 1);
+  /* (and a guard page below the stack: never mapped, never mmap's, so an
+     overflow faults instead of writing into a neighbour) */
+  __lmt_forceAllocation(&(desc->lmemmap), (ustackBottom >> 12) - 1,
+			USERMAXPAGE - (ustackBottom >> 12) + 2);
 
   /* the program: a frame for every page up to the file's last byte, the
      file's bytes copied; the pages after it (the bss) on first use, as the

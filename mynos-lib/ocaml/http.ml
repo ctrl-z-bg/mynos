@@ -203,7 +203,7 @@ let give_back k =
 (* a reused connection the server had closed: tried again on a new one *)
 exception Stale
 
-let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
+let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
   let tls, host, port, path = parse_url url in
   let meth = match meth, body with
     | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
@@ -369,7 +369,61 @@ let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?strea
     | `Open -> run (fresh ()) ~reused:false in
   go ()
 
-let get ?net ?headers ?timeout url = request ?net ?headers ?timeout url
+let resolve url location =
+  let l = String.trim location in
+  let has p = String.length l >= String.length p
+              && lower (String.sub l 0 (String.length p)) = p in
+  if has "http://" || has "https://" then l
+  else
+    let tls, host, port, path = parse_url url in
+    let scheme = if tls then "https" else "http" in
+    let authority = if tls && port = 443 || not tls && port = 80 then host
+      else Printf.sprintf "%s:%d" host port in
+    if String.length l >= 2 && String.sub l 0 2 = "//" then scheme ^ ":" ^ l
+    else if l <> "" && l.[0] = '/' then Printf.sprintf "%s://%s%s" scheme authority l
+    else
+      let path = match String.index_opt path '?' with
+        | Some i -> String.sub path 0 i | None -> path in
+      let dir = String.sub path 0 (String.rindex path '/' + 1) in
+      Printf.sprintf "%s://%s%s%s" scheme authority dir l
 
-let post ?net ?headers ?timeout ~body url =
-  request ?net ?meth:(Some "POST") ?headers ~body ?timeout url
+(* the headers that carry a credential: not sent to another host *)
+let credential (k, _) =
+  List.mem (lower k) [ "authorization"; "proxy-authorization"; "cookie"; "x-api-key" ]
+
+let host_of url = let _, h, p, _ = parse_url url in (lower h, p)
+
+(* redirects (301, 302, 303, 307, 308) followed, at most [redirects] (0:
+   the redirect is the answer; a browser follows them itself, by the
+   Fetch Standard's steps: Ariadne) *)
+let request ?net ?meth ?(headers = []) ?body ?timeout ?max_body ?stream ?(redirects = 5) url =
+  let rec go url meth headers body left =
+    let r = request_once ?net ?meth ?body ~headers ?timeout ?max_body ?stream url in
+    match r.status, header "location" r with
+    | (301 | 302 | 303 | 307 | 308), Some loc when left > 0 ->
+      let next = resolve url loc in
+      (* 303, and 301 or 302 after another method than GET or HEAD
+         (what browsers do): a GET without a body; 307 and 308 repeat
+         the request as it was *)
+      let meth, body =
+        match r.status, meth with
+        | (307 | 308), _ -> meth, body
+        | 303, Some "HEAD" -> meth, None
+        | 303, _ -> Some "GET", None
+        | _, (None | Some "GET" | Some "HEAD") -> meth, None
+        | _, Some _ -> Some "GET", None in
+      let headers =
+        List.filter (fun (k, _) -> body <> None || lower k <> "content-length") headers in
+      let headers =
+        if host_of next = host_of url then headers
+        else List.filter (fun h -> not (credential h)) headers in
+      go next meth headers body (left - 1)
+    | (301 | 302 | 303 | 307 | 308), Some _ when redirects > 0 -> error "%s: too many redirects" url
+    | _ -> r in
+  go url meth headers body redirects
+
+let get ?net ?headers ?timeout ?redirects url =
+  request ?net ?headers ?timeout ?redirects url
+
+let post ?net ?headers ?timeout ?redirects ~body url =
+  request ?net ?meth:(Some "POST") ?headers ~body ?timeout ?redirects url
