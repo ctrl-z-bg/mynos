@@ -8290,14 +8290,14 @@ let source = {js|
     const host = r && typeof g.__editingHost === "function" ? g.__editingHost(r.commonAncestorContainer) || g.__editingHost(r.startContainer) : null;
     let key = "";
     if (r && host) {
-      if (r.collapsed) key = "c " + r.startContainer.__h + " " + r.startOffset;
+      if (r.collapsed) key = "c " + r.__id;
       else key = "s " + r.startContainer.__h + " " + r.startOffset + " " + r.endContainer.__h + " " + r.endOffset;
     }
     if (key === caretShown) return;
     caretShown = key;
     try {
       if (!key) { D("caret"); D("selection"); }
-      else if (r.collapsed) { D("selection"); D("caret", r.startContainer.__h, String(r.startOffset)); }
+      else if (r.collapsed) { D("selection"); D("caretRange", String(r.__id)); }
       else {
         D("caret");
         const segs = [];
@@ -12392,6 +12392,14 @@ let source = {js|
     if (ok && g.__editKey(target, key, m)) return "1";
     return ok ? "0" : "1";
   };
+  // (after each of the window's calls into the scripts that may move the
+  // selection, its caret told again: a range the page moved itself, or the
+  // text edited around it, CKEditor's paste; once editing was used)
+  for (const k of ["__runTimers", "__pointer", "__key", "__event", "__wheel"]) {
+    const f = g[k];
+    if (typeof f !== "function") continue;
+    g[k] = function (...a) { try { return f.apply(this, a); } finally { if (editingUsed) tellCaret(); } };
+  }
   // resources in (or not): their elements' load or error events (trusted,
   // not bubbling; imgs' pictures, links' sheets), [h, type, name, ok] each
   g.__loadsDone = function (list) {

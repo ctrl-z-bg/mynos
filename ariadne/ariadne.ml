@@ -2767,7 +2767,7 @@ let window first =
              | Some ks when not ks.Scripts.closed -> Some ks
              | _ -> l.session in
            match ks with
-           | Some ks when ks.Scripts.dom.caret <> None || ks.Scripts.dom.sel_segments <> [] ->
+           | Some ks when ks.Scripts.dom.caret <> None || ks.Scripts.dom.caret_range <> None || ks.Scripts.dom.sel_segments <> [] ->
              let place =
                if (match l.session with Some x -> x == ks | None -> false) then
                  Some (page, page_x, top, box_x, box_y, box_x + box_w, box_y + box_h)
@@ -2783,7 +2783,7 @@ let window first =
                         if bx > ax && by > ay then
                           Gfx.draw_mask ~opacity:90 g ax ay (full_mask (bx - ax) (by - ay)) 0x3390FF)
                       (Layout.text_spans pg tn s0 e0)) ks.Scripts.dom.sel_segments;
-                (match ks.Scripts.dom.caret with
+                (match Dom_api.caret_now ks.Scripts.dom with
                  | Some (n, b) ->
                    (match Layout.caret_rect pg n b with
                     | Some (cx, cy, ch) ->

@@ -3918,13 +3918,17 @@ let next_char s i =
    character under the point; the fragments on the point's line first *)
 let caret_at (page : page) ~x ~y =
   let best = ref None and bd = ref max_int in
+  (* (a fragment its overflow clip hides wholly: not a place to go) *)
+  let shown h = match h.hclip with
+    | Some (x0, y0, x1, y1) -> h.hx < x1 && h.hx + h.hw > x0 && h.hy < y1 && h.hy + h.hh > y0
+    | None -> true in
   Array.iter (fun h -> match h.htext with
-      | Some t ->
+      | Some t when shown h ->
         let dy = if y < h.hy then h.hy - y else if y >= h.hy + h.hh then y - (h.hy + h.hh) + 1 else 0 in
         let dx = if x < h.hx then h.hx - x else if x >= h.hx + h.hw then x - (h.hx + h.hw) + 1 else 0 in
         let d = dy * 100_000 + dx in
         if d < !bd then (bd := d; best := Some (h, t))
-      | None -> ()) page.frags;
+      | _ -> ()) page.frags;
   match !best with
   | None -> None
   | Some (h, t) ->
