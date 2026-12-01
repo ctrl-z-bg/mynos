@@ -83,6 +83,24 @@ Can't continue
 Ready.
 ```
 
+`SAVE` and `LOAD` (in a directory of the tests' own, here):
+
+```session
+> 10 PRINT "saved and loaded"
+> SAVE "basic-test-1"
+Ready.
+> NEW
+Ready.
+> LOAD "basic-test-1"
+Ready.
+> RUN
+saved and loaded
+Ready.
+> LOAD "no-such-program"
+No file /tmp/no-such-program.bas
+Ready.
+```
+
 ## DATA, READ, RESTORE
 
 ```basic
