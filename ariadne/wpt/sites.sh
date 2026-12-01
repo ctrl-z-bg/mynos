@@ -20,7 +20,9 @@ mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin
 # COPY: "LOCAL:NAME ..." files put on the disk (file:///disk/NAME)
 for c in ${COPY:-}; do mcopy -o -i "$OUT/disk.img" "${c%%:*}" "::/${c#*:}"; done
 trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit >/dev/null 2>&1 || true; [ -n "${KEEP_DISK:-}" ] || rm -f "$OUT/disk.img"' EXIT
-(cd "$TREE" && KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm") >/dev/null
+# (virtio's network card and disk, as run-demo.sh's x86-64 default and
+# run.sh's: the NE2000 takes about a second a connection, virtio 0.1 s)
+(cd "$TREE" && VIRTIO=${VIRTIO-1} KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm") >/dev/null
 d() { python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "$@" >/dev/null; }
 d "keys:export ARIADNE_DEBUG=1 ${EXPORTS:-}\n"
 i=0
