@@ -75,6 +75,13 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2);
 int _mynos_syscall_processes(vaddr_t buf, uint32_t max);
 int _mynos_syscall_faults(int32_t pid, vaddr_t buf);
 int _mynos_syscall_procstat(int32_t pid, vaddr_t buf);
+/* threads (41): a process's threads, 24 bytes each (tid, its processor
+   time in ms, its name: 16 bytes, "" if it gave none), into buf, at most
+   max: how many; thread_name (42): the caller's thread's name, its first
+   15 bytes kept (mynos-85zk.5) */
+#define THREAD_ENTRY 24
+int _mynos_syscall_threads(int32_t pid, vaddr_t buf, uint32_t max);
+int _mynos_syscall_threadName(vaddr_t name, uint32_t len);
 int _mynos_syscall_pager(uint32_t op, unsigned long a, unsigned long b, unsigned long c, unsigned long d);
 
 /* a process's name from its argv (base name; for "ocamlrun X.byte", X) */

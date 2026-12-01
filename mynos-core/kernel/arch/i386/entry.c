@@ -90,6 +90,10 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_dmaAlloc\n"\
 	 "   cmpl $40, %eax\n"\
 	 "   je .mynos_ramdisk\n"\
+	 "   cmpl $41, %eax\n"\
+	 "   je .mynos_threads\n"\
+	 "   cmpl $42, %eax\n"\
+	 "   je .mynos_threadName\n"\
 	 "   cmpl $31, %eax\n"\
 	 "   je .mynos_log\n"\
 	 "   cmpl $100, %eax\n"\
@@ -293,6 +297,19 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_dmaAlloc\n"\
+	 "   addl $8, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_threads:\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_threads\n"\
+	 "   addl $12, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_threadName:\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_threadName\n"\
 	 "   addl $8, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_procstat:\n"\
