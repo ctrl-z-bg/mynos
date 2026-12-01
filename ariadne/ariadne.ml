@@ -172,6 +172,9 @@ let trace fmt = Printf.ksprintf (fun m ->
       if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
     end) fmt
 
+(* the page's slow queries (ARIADNE_DEBUG) in the same log *)
+let () = Dom_api.slow_query_log := (fun m -> trace "%s" m)
+
 (* a style sheet's text, fetched ([get]: the page's fetches begun ahead) *)
 (* the sheets' texts, by URL (a <link>'s CSSOM sheet is made from it) *)
 let css_texts : (string, string) Hashtbl.t = Hashtbl.create 32

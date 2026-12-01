@@ -286,10 +286,31 @@ let outer_html (n : Dom.node) =
 
 (* ---- queries ---- *)
 
+(* a selector list parsed once, kept by its text: pages ask the same again
+   and again (YouTube's Polymer, a list of every element it registered, up
+   to 34 KB, 10-15 ms to parse, hundreds of times: mynos-9d65). Parsed
+   selectors are not changed after, so the calls' threads share them; at
+   most [selectors_kept] (the oldest go when full: a list that grows is a
+   new text each time) *)
+let selectors_kept = 256
+let parsed_selectors : (string, Selector.complex list) Hashtbl.t = Hashtbl.create 64
+let parsed_order = Queue.create ()
+let parsed_lock = Mutex.create ()
 let selectors s =
-  match Selector.parse_list (Css.parse_values s) with
+  match Mutex.protect parsed_lock (fun () -> Hashtbl.find_opt parsed_selectors s) with
   | Some l -> l
-  | None -> fail "SyntaxError: '%s' is not a valid selector" s
+  | None ->
+    match Selector.parse_list (Css.parse_values s) with
+    | Some l ->
+      Mutex.protect parsed_lock (fun () ->
+          if not (Hashtbl.mem parsed_selectors s) then begin
+            if Hashtbl.length parsed_selectors >= selectors_kept then
+              Hashtbl.remove parsed_selectors (Queue.pop parsed_order);
+            Hashtbl.replace parsed_selectors s l;
+            Queue.push s parsed_order
+          end);
+      l
+    | None -> fail "SyntaxError: '%s' is not a valid selector" s
 
 (* the elements under [root] (not it) that match, in document order; the
    first only, with [first] *)
@@ -305,6 +326,53 @@ let query ?(first = false) root sels =
         true
       end);
   List.rev !out
+
+(* ARIADNE_DEBUG: a query slower than 2 ms told ([slow_query_log]): its
+   selector, its root and where that root's tree hangs, the nodes under
+   it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
+let debug_queries = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let slow_query_log : (string -> unit) ref = ref prerr_endline
+let describe_root (n : Dom.node) =
+  let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
+  let where = match (top n).kind with
+    | Document _ -> "in a document"
+    | Fragment when Nodes.is_shadow_root (top n) -> "in a shadow tree"
+    | Fragment -> "in a fragment (a template's contents, or not inserted)"
+    | _ -> "not in a document" in
+  Printf.sprintf "%s %s" (Nodes.node_name n) where
+(* [parse ()] the selectors, [run sels] the walk: each timed apart, with
+   the collector's work meanwhile (a slow query: its own work, the
+   collector's, or other threads' turns?) *)
+let timed_query clock op (root : Dom.node) sel parse run =
+  if not debug_queries then run (parse ())
+  else begin
+    let g0 = Gc.quick_stat () in
+    let c0 = Sys.time () in
+    let t0 = clock () in
+    let sels = parse () in
+    let t1 = clock () in
+    let r = run sels in
+    let t2 = clock () in
+    let g1 = Gc.quick_stat () in
+    (* Ariadne's processor time meanwhile, all its threads': near [ms], its
+       other threads were working (the runtime lock); far below, it was
+       waiting on something else *)
+    let cpu = (Sys.time () -. c0) *. 1000. in
+    let ms = (t2 -. t0) *. 1000. in
+    if ms > 2. then begin
+      let k = ref 0 in
+      Dom.walk root ~leave:ignore ~enter:(fun _ -> incr k; true);
+      !slow_query_log (Printf.sprintf
+                         "slow %s %S: %.1f ms (parse %.1f, walk %.1f; Ariadne's processor time %.0f); root %s; \
+                          %d nodes under it, %d matched; \
+                          gc: %d minor, %d major collections, %.0f kwords allocated, heap %d kwords"
+                         op sel ms ((t1 -. t0) *. 1000.) ((t2 -. t1) *. 1000.) cpu (describe_root root) (!k - 1)
+                         (List.length r) (g1.minor_collections - g0.minor_collections)
+                         (g1.major_collections - g0.major_collections)
+                         ((g1.minor_words -. g0.minor_words) /. 1000.) (g1.heap_words / 1000))
+    end;
+    r
+  end
 
 let is_element (n : Dom.node) = match n.kind with Element _ -> true | _ -> false
 
@@ -708,8 +776,12 @@ let call_ t op (args : string list) : string list =
   | "replaceChild", [ p; nw; old ] ->
     let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
   | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
-  | "query", [ root; sel ] -> many (query ~first:true (node t root) (selectors sel))
-  | "queryAll", [ root; sel ] -> many (query (node t root) (selectors sel))
+  | "query", [ root; sel ] ->
+    let r = node t root in
+    many (timed_query t.clock "query" r sel (fun () -> selectors sel) (fun l -> query ~first:true r l))
+  | "queryAll", [ root; sel ] ->
+    let r = node t root in
+    many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
   | "byTag", [ root; tag ] ->
     let tag = String.lowercase_ascii tag in
     many (query (node t root) (selectors (if tag = "*" then "*" else tag)))
@@ -1344,9 +1416,14 @@ let op_lock = Mutex.create ()
 let call t op args =
   if not profiling then call_measured t op args
   else begin
-    let t0 = t.clock () in
+    let t0 = t.clock () and c0 = Sys.time () in
     Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
         let d = t.clock () -. t0 in
+        (* one over 50 ms, with Ariadne's processor time meanwhile (its
+           threads' work, or a wait on something else: mynos-9d65) *)
+        if d > 0.05 then
+          !slow_query_log (Printf.sprintf "slow call %s: %.0f ms; Ariadne's processor time %.0f ms"
+                             op (d *. 1000.) ((Sys.time () -. c0) *. 1000.));
         Mutex.protect op_lock (fun () ->
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
             Hashtbl.replace op_times op (n + 1, s +. d)))
