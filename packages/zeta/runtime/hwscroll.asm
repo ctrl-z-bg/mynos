@@ -27,12 +27,53 @@
 ; 1 the bottom one, 2 none)
 zh_vars:
 
+;@@ zh_road_vars
+;@ram zr_ring 1024
+; a road (msxdsl's RoadScroller hardware): the ring's 32 rows in RAM too
+; (tile_at, flags_at read them), made by the game's row proc
+zh_road_vars:
+
 ;@@ zh_put_row
 ;@deps zh_vars
+;@if ROAD
+;@deps zh_road_vars
+;@endif
 ; HL = a map row m: into ring row m & 31 (R#14 = the ring's page, 32 bytes
 ; at 18 T with outi, the program's page back), in two halves with the
-; interrupts off (~450 T each: a split is not held back)
+; interrupts off (~450 T each: a split is not held back). A road: the row
+; proc makes row m in its buffer, copied into the RAM ring first
 zh_put_row:
+    if ZH_ROAD
+    push hl
+    ld (zh_rowarg),hl
+    call zh_rowproc
+    pop hl
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    push hl
+    ld de,zr_ring
+    add hl,de
+    ex de,hl
+    ld hl,zh_buf
+    ld bc,32
+    ldir
+    pop hl
+    ld d,h
+    ld e,l
+    ld bc,zr_ring
+    add hl,bc
+    ex de,hl
+    ld bc,ZH_RINGOFS
+    add hl,bc
+    ex de,hl
+    else
     ld a,l
     and 31
     ld e,a
@@ -53,6 +94,7 @@ zh_put_row:
     add hl,hl
     ld bc,zs_map
     add hl,bc
+    endif
     dup 2
     di
     ld a,ZH_RPAGE
@@ -174,6 +216,53 @@ zh_start:
     ld hl,ZH_HEIGHT - ZH_ROWS
     xor a                   ; all at once
     jp zh_show
+
+;@@ zh_tiles
+;@deps zh_vars
+; the scroller's tiles (its data, in its bank): the patterns at VRAM 0,
+; the colours at 0x2000, one pattern bank (the view's R#3/R#4 show one)
+zh_tiles:
+    ld hl,zw_tile_pat
+    ld de,0
+    call .copy
+    ld hl,zw_tile_col
+    ld de,0x2000
+.copy:
+    di
+    xor a
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ld a,e
+    out (VDP_CTRL),a
+    ld a,d
+    or 0x40
+    out (VDP_CTRL),a
+    ld bc,zw_tile_len
+.l: ld a,(hl)
+    out (VDP_DATA),a
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jr nz,.l
+    ld a,(RG14SA)
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ei
+    ret
+
+;@@ zh_off
+;@deps zh_vars
+; a scene's enter, in a game of two scrollers: this one's frame and line
+; interrupt halves stop (its scene's show turns them on again)
+zh_off:
+    xor a
+    ld (zh_active),a
+    ld a,2
+    ld (zh_spl),a
+    ret
 
 ;@@ zh_hide
 ;@deps zh_vars rt_wrvdp rt_vscroll
@@ -516,6 +605,9 @@ zh_split:
 
 ;@@ zh_cell
 ;@deps zh_vars
+;@if ROAD
+;@deps zh_road_vars
+;@endif
 ; A = pixel x, L = pixel y of the playfield: HL = the map's cell there
 ; (zs_map + ((world_y + y - PX0) >> 3) * 32 + x >> 3)
 zh_cell:
@@ -529,6 +621,9 @@ zh_cell:
     ld a,l
     and 0xF8
     ld l,a
+    if ZH_ROAD
+    ld h,0                  ; the ring's row: (row & 31) * 32
+    endif
     add hl,hl
     add hl,hl
     ld a,c
@@ -538,7 +633,11 @@ zh_cell:
     and 31
     or l
     ld l,a
+    if ZH_ROAD
+    ld de,zr_ring
+    else
     ld de,zs_map
+    endif
     add hl,de
     ret
 

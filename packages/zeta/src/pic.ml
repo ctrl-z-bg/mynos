@@ -162,8 +162,9 @@ let sprite_frames ~name ~size ~layers ~mirror ~width ?count (im : image) =
    most frequent colour (a CC sprite, OR-mixed). -> frames, planes (as
    sprite_frames: a frame's layers in order, then the mirrored ones), and
    each original plane's line colours *)
-let sprite_frames_lines ?(shared = false) ~name ~size ~layers ~mirror ~width ?count (im : image) =
+let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ~name ~size ~layers ~mirror ~width ?count (im : image) =
   if layers < 1 || layers > 2 then err "%s: layers 1 or 2" name;
+  if overlap then sprite_overlap ~shared ~name ~size ~layers ~mirror ?count im else
   let has_alpha = Array.exists (fun a -> a < 255) im.alpha in
   let transparent = if has_alpha then None else Some im.rgb.(0) in
   let col = colours ?transparent im in
@@ -223,6 +224,51 @@ let sprite_frames_lines ?(shared = false) ~name ~size ~layers ~mirror ~width ?co
       List.map (fun g -> Array.map (fun row -> Array.init size (fun x -> if x < width then row.(width - 1 - x) else row.(x))) g) planes
     else [] in
   List.length cells, planes @ mirrored, lines
+
+(* overlap (msxdsl's overlap=True, layers 2): the picture holds the planes
+   side by side, cell 2f frame f's first plane, 2f + 1 its second; every
+   opaque pixel of a cell is set in its plane (so the planes may overlap),
+   each plane's line colours its lines' main colours (shared: over all the
+   frames of that layer, as one layer's) *)
+and sprite_overlap ~shared ~name ~size ~layers ~mirror ?count (im : image) =
+  if layers <> 2 then err "%s: overlap takes two layers" name;
+  if mirror then err "%s: overlap with mirror: not yet" name;
+  let has_alpha = Array.exists (fun a -> a < 255) im.alpha in
+  let transparent = if has_alpha then None else Some im.rgb.(0) in
+  let col = colours ?transparent im in
+  let nx = im.w / size and ny = im.h / size in
+  let cells = List.concat (List.init ny (fun cy -> List.init nx (fun cx -> cx, cy))) in
+  let cells = match count with Some n -> List.filteri (fun i _ -> i < 2 * n) cells | None -> cells in
+  if List.length cells mod 2 <> 0 then err "%s: overlap: %d cells; the planes come in pairs" name (List.length cells);
+  let order_of hist = List.sort (fun a b -> compare (- hist.(a), a) (- hist.(b), b))
+      (List.filter (fun c -> hist.(c) > 0) (List.init 16 Fun.id)) in
+  let main_lines (cx, cy) =
+    Array.init size (fun y ->
+        let h = Array.make 16 0 in
+        for x = 0 to size - 1 do let v = col.((cy * size + y) * im.w + cx * size + x) in if v > 0 then h.(v) <- h.(v) + 1 done;
+        h) in
+  let joint k =
+    let mine = List.filteri (fun i _ -> i mod 2 = k) cells in
+    Array.init size (fun y ->
+        let hist = Array.make 16 0 in
+        List.iter (fun c -> let h = (main_lines c).(y) in
+                    match order_of h with
+                    | m :: _ -> hist.(m) <- hist.(m) + Array.fold_left ( + ) 0 h
+                    | [] -> ()) mine;
+        match order_of hist with
+        | [] -> 0
+        | [ c ] -> c
+        | _ -> err "%s: shared colours: layer %d's line %d has more than one colour over the frames" name (k + 1) y) in
+  let j = if shared then Some (joint 0, joint 1) else None in
+  let planes = ref [] and lines = ref [] in
+  List.iteri (fun i (cx, cy) ->
+      let at x y = col.((cy * size + y) * im.w + cx * size + x) in
+      let lc = match j with
+        | Some (a, b) -> if i mod 2 = 0 then a else b
+        | None -> Array.map (fun h -> match order_of h with c :: _ -> c | [] -> 0) (main_lines (cx, cy)) in
+      planes := Array.init size (fun y -> Array.init size (fun x -> if at x y > 0 then 1 else 0)) :: !planes;
+      lines := Array.to_list lc :: !lines) cells;
+  List.length cells / 2, List.rev !planes, List.rev !lines
 
 (* a plane as the VDP's bytes: 16 x 16 in the quadrant order (top left,
    bottom left, top right, bottom right), 8 x 8 as it is *)

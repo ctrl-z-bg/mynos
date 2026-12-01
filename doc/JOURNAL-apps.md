@@ -1941,3 +1941,47 @@ host: `ssh -W` to an echo server (a word, 1 MB both ways), `ssh -L`, a
 refused destination. In MyNOS (QEMU, i386, a clean disk): OpenSSH's
 `ssh -W 127.0.0.1:80` and `ssh -L` reached MyNOS's httpd (200, the
 listing), a destination elsewhere refused. On the Pi: not yet.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 4: Run
+
+**Done.** run.py in Zeta (tests/zeta/games/landfall/run.zt, the course's
+tables in run_tables.zt made by run/make_tables.py with run.py's
+arithmetic): the road on a second hardware scroller whose rows make_row
+makes as they come in, the HUD rows under it by the line interrupt, the
+rover, the haulers and drones, the energy cells, the relays, the night's
+16 palette steps in the frame interrupt, the wreck, GAME OVER. LANDFALL's
+recorded Run plan (tests/runs/run_full.txt) replayed on both ROMs from
+Run's first update, the frame counter aligned: msxdsl's screens to the
+pixel to GAME OVER and the title, the same 110, but for one line at the
+HUD's split in the frames of a night step (the split a line earlier in
+msxdsl's ROM) and the first three frames, while the display comes on.
+In packages/msx's emulator neither ROM reaches the beacon with the plan
+(openMSX's input timing, as Base's).
+
+**The library it needed.** Two Scroller hardware in a game: the second's
+runtime a renamed copy (zhb_*, ZHB_*, its data), each in its bank, both
+vblanks in the frame interrupt, a split trying both, both off at a
+scene's enter (that also fixes Caves -> Base: the shaft's vblank went on
+writing R#2 and R#23 in Base). A road: `Scroller hardware(make_row, tiles
+T, length N, buf B, …)`, its RAM ring, `road.tiles()`; `tiles … bank N`;
+`Aim(…, bank N)`; sprites `overlap` (msxdsl's planes side by side, the
+second CC-mixed).
+
+**Findings.**
+- `const … bank N` tables of u16 were emitted with `db`: the low bytes
+  only (row 268 read 12). They are `dw` now, as page 1's.
+- The road's row proc never ran: put_row calls it through an alias
+  (`zh_rowproc equ p_make_row`), which the bank rewriter took for a home
+  label and called through bank 1's trampoline. The alias is the
+  scroller's bank's now.
+- The assembler wants a skipped `if` branch's labels too: a scroller
+  without a road defines its road names as 0.
+- A table in a bank is for that bank's Zeta code only: Base's fades, put
+  in bank 7 to free page 1, were read by the runtime's palette routine
+  through a trampoline to bank 1, and the screen went white. They are in
+  the home again.
+- A poke into the frame counter during an enter's `wait frame` changed
+  the enter's length: the comparisons poke it after the enter.
+
+**Size.** run.py: 651 lines of code; run.zt: 557, and 62 of the tables'
+generator (run.py computes them in its own module).
