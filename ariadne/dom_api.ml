@@ -676,9 +676,16 @@ let call_ t op (args : string list) : string list =
   | "shadowRootOf", [ e ] -> opt (node t e).shadow
   (* ---- the window's named properties (the HTML Standard's §7.2.2.3):
      ids, and embed's, form's, img's, object's names ---- *)
+  (* the HTML Standard's named access on the Window object: the target
+     names of the document's child navigables first (its iframes' and
+     frames' names: Ariadne's target names, as a link's target finds
+     them), then the names of embed, form, img, object, then ids *)
   | "namedProps", [ d ] ->
     let seen = Hashtbl.create 64 and out = ref [] in
     let add v = if v <> "" && not (Hashtbl.mem seen v) then (Hashtbl.replace seen v (); out := v :: !out) in
+    Dom.iter (fun n ->
+        if is_element n && Dom.ns n = Some Dom.Html && List.mem (Dom.name n) [ "iframe"; "frame" ] then
+          Option.iter add (Dom.attr n "name")) (node t d);
     Dom.iter (fun n ->
         if is_element n then begin
           (match Dom.ns n, Dom.attr n "name" with
@@ -687,6 +694,14 @@ let call_ t op (args : string list) : string list =
           Option.iter add (Dom.attr n "id")
         end) (node t d);
     List.rev !out
+  (* a named property that is a child navigable's target name: its
+     iframe (or frame), the first in tree order; its window is the
+     property's value (the prelude's contentWindow) *)
+  | "namedFrame", [ d; name ] ->
+    (match Dom.find (fun n -> is_element n && Dom.ns n = Some Dom.Html
+                             && List.mem (Dom.name n) [ "iframe"; "frame" ] && Dom.attr n "name" = Some name) (node t d) with
+     | Some n -> h n
+     | None -> [])
   | "namedGet", [ d; name ] ->
     let out = ref [] in
     Dom.iter (fun n ->

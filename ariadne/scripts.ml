@@ -719,18 +719,34 @@ let js_string s =
   Buffer.add_char b '"';
   Buffer.contents b
 
-let refresh_pending s =
+(* the sessions alive, by id (BroadcastChannel's messages go to every other
+   of the same origin) *)
+let live : (int, session) Hashtbl.t = Hashtbl.create 8
+
+(* its timers pending (its page loop runs them while there are some); and
+   those of the other windows of its agent (the HTML Standard's
+   similar-origin window agent: same-origin frames, realms of one runtime,
+   sharing its node table): they share one event loop, and a script here
+   may queue a task there (a message on a port made in that window, a
+   timer set through it), which that window's loop must see
+   (mynos-3a9g.2) *)
+let pending_of s =
   match eval s ~name:"timers" "__pendingTimers()" with
   | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
   | _ -> ()
+let refresh_agent s =
+  let others = Mutex.protect lock (fun () ->
+      Hashtbl.fold (fun _ o acc ->
+          if o != s && not o.closed && o.dom.Dom_api.runtime_nodes == s.dom.Dom_api.runtime_nodes then o :: acc else acc)
+        live []) in
+  List.iter pending_of others
+let refresh_pending s = pending_of s; refresh_agent s
 
 (* the window's call into a session done: it, and the sessions sharing its
-   runtime (a page and its same-origin frames' realms), look at their
-   timers again: a handler run for a frame may have set its page's (the
-   page's function, the page's setTimeout: a consent dialog's, hiding
-   itself 50 ms after its form's submit). Set below, with [live] *)
-let refresh_group_ref : (session -> unit) ref = ref refresh_pending
-let refresh_group s = !refresh_group_ref s
+   agent (a page and its same-origin frames' realms), look at their timers
+   again (refresh_pending does both: a handler run for a frame may have set
+   its page's timer, a consent dialog's hiding itself after its submit) *)
+let refresh_group s = refresh_pending s
 
 (* the page laid out anew: its intersection observers look again *)
 (* the user scrolled a scroll container: its scroll event *)
@@ -913,6 +929,8 @@ let tick s ms =
        | [ Some due; Some waiting ] ->
          s.pending <- waiting;
          if due > 0 && i < 100 && Unix.gettimeofday () -. t0 < 0.2 then go (i + 1) false
+         (* (its agent's other windows: a timer may have queued tasks there) *)
+         else refresh_agent s
        | _ -> refresh_pending s)
     | _ -> refresh_pending s in
   go 0 true
@@ -922,18 +940,6 @@ let tick s ms =
 (* messages between a page and its workers (the tree held): the page's to
    each worker (kept while it starts), a worker's to its page (a message
    event on its Worker object) *)
-(* the sessions alive, by id (BroadcastChannel's messages go to every other
-   of the same origin) *)
-let live : (int, session) Hashtbl.t = Hashtbl.create 8
-let () = refresh_group_ref := (fun s ->
-    refresh_pending s;
-    (* (its runtime's first context: up the realms' makers) *)
-    let all = Mutex.protect lock (fun () -> Hashtbl.fold (fun _ x acc -> x :: acc) live []) in
-    let by_cx id = List.find_opt (fun x -> x.cx.Js.id = id) all in
-    let rec root x n = if x.realm_of < 0 || n > 16 then x.cx.Js.id
-      else match by_cx x.realm_of with Some p -> root p (n + 1) | None -> x.realm_of in
-    let r = root s 0 in
-    List.iter (fun x -> if x != s && not x.closed && root x 0 = r then refresh_pending x) all)
 
 (* MessagePorts that crossed contexts, by global id: their context now *)
 let ports : (string, session) Hashtbl.t = Hashtbl.create 16
@@ -1287,8 +1293,11 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
-      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b, %d, %s)" (quote url) width height sid framed
-                              realm_of (quote frame_h));
+      (* (a frame's browsing context name: its iframe's name, as the HTML
+         Standard creates its navigable; window.name gives it) *)
+      let frame_name = match parent with Some (_, el) -> Option.value (Dom.attr el "name") ~default:"" | None -> "" in
+      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b, %d, %s, %s)" (quote url) width height sid framed
+                              realm_of (quote frame_h) (js_string frame_name));
       (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then
