@@ -13,7 +13,10 @@
     request, and services a [serve] loop that hands each request, with
     its {!caller}, to a function of type ['a. caller -> 'a P.request -> 'a]. Messages are encoded with
     {!Wire}: a request is the protocol's [id] then the request; a reply is
-    [Ok value] or [Error message] (case 0 or 1). One connection per call. *)
+    [Ok value] or [Error message] (case 0 or 1). One connection per call,
+    or, for a client that calls often, a session: several calls on one
+    channel (the same messages; a service serves sessions with
+    [serve_sessions]). *)
 
 exception Remote_error of string * string
 (** [(service, message)]: the service could not do the request (it raised
@@ -114,6 +117,40 @@ module Make (P : PROTOCOL) : sig
       time, forever. *)
 
   val serve_port : int -> handler -> 'b
+
+  (** {2 Sessions}
+
+      A client's calls on one channel, until it frees its end: no channel
+      made and freed per call, and the caller asked of the kernel once
+      (doc/decisions/typed-ipc.md, "Sessions"). The messages are those of
+      [call], so a session's service answers [call]'s clients too (each a
+      session of one call). *)
+
+  val serve_sessions : spawn:((unit -> unit) -> unit) -> string -> handler -> 'b
+  (** Register the service under this name and accept connections
+      forever, each served by [spawn]'s thread ([fun f -> ignore
+      (Thread.create f ())]: this library does not link threads), its
+      requests one at a time until the client frees its end. *)
+
+  val serve_sessions_port : spawn:((unit -> unit) -> unit) -> int -> handler -> 'b
+
+  type session
+  (** A client's channel to a service. One thread at a time calls on it. *)
+
+  val open_session : client -> session
+  (** The channel opens at the first call. *)
+
+  val session_call : ?timeout:float -> session -> 'a P.request -> 'a
+  (** As [call], on the session's channel; [timeout] (seconds) bounds the
+      wait for the reply. A request is never sent twice: when the kernel
+      refuses it (the service's end is gone, the request not delivered) it
+      goes once on a new channel; after any other failure the channel is
+      freed (a late reply is never read as the next call's), and the next
+      call opens another. *)
+
+  val close_session : session -> unit
+  (** Free the channel (the service's session ends); a later call opens a
+      new one. *)
 
   (** {2 Answering later}
 

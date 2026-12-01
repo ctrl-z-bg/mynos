@@ -69,7 +69,7 @@ struct context {
   char * out;                            /* console's text in this run */
   size_t out_len, out_cap;
   char dom[64];                          /* the DOM's service (the browser's), or "" */
-  int dom_port;                          /* ... its port, once looked up (-1: not yet) */
+  int dom_svc;                           /* ... its entry in doms[] (-1: none) */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
@@ -160,13 +160,99 @@ static const int dcache_on = 1;
    that of the registry's lookups among it (a slow run logs them) */
 static long dom_calls, dom_lookups;
 static long long dom_us, lookup_us;
-/* JSD_NO_PORT_CACHE (set at build): each call looks the service up (to
-   measure the cache) */
-#ifdef JSD_NO_PORT_CACHE
-static const int port_cache = 0;
+/* the DOM's services (a browser's each: the contexts of its pages share
+   it): the port, looked up once (again if it no longer answers), and a
+   session on it (doc/decisions/typed-ipc.md, "Sessions"; mynos-85zk.4):
+   one channel for all the calls, kept while a context uses the service.
+   jsd runs its scripts on one thread, so the calls on a channel never
+   overlap. JSD_NO_SESSION (set at build): a channel per call, as before
+   (to compare) */
+#define DOM_PROTOCOL "dom/1"
+#define DOM_WAIT_MS 30000                /* a fetch through the DOM's service may take a while */
+#define MAXDOM 16
+struct domsvc {
+  char name[64];
+  int users;                             /* contexts with this DOM (0: a free entry) */
+  int port;                              /* -1: not looked up */
+  int ch;                                /* the session's channel, -1: none open */
+};
+static struct domsvc doms[MAXDOM];
+#ifdef JSD_NO_SESSION
+static const int session_on = 0;
 #else
-static const int port_cache = 1;
+static const int session_on = 1;
 #endif
+
+/* the entry for a DOM's service, one more user: -1 if the table is full */
+static int dom_use(const char * name)
+{
+  int i, free_i = -1;
+  for (i = 0; i < MAXDOM; i++) {
+    if (doms[i].users > 0 && strcmp(doms[i].name, name) == 0) { doms[i].users++; return i; }
+    if (doms[i].users == 0 && free_i < 0) free_i = i;
+  }
+  if (free_i < 0) return -1;
+  snprintf(doms[free_i].name, sizeof doms[free_i].name, "%s", name);
+  doms[free_i].users = 1;
+  doms[free_i].port = -1;
+  doms[free_i].ch = -1;
+  return free_i;
+}
+
+static void dom_close(struct domsvc * d)
+{
+  if (d->ch >= 0) { mynos_freeChannel(d->ch); d->ch = -1; }
+}
+
+/* a context gone: its service's session closes with its last user (the
+   browser's session thread then ends) */
+static void dom_release(int i)
+{
+  if (i < 0 || i >= MAXDOM || doms[i].users == 0) return;
+  if (--doms[i].users == 0) { dom_close(&doms[i]); doms[i].name[0] = 0; }
+}
+
+/* a channel to the service: its port looked up if not yet, or again if it
+   no longer answers (the browser restarted its service); < 0 if none */
+static int dom_connect(struct domsvc * d)
+{
+  int ch = -1;
+  if (d->port >= 0) ch = mynos_connectToPort(d->port);
+  if (ch < 0) {
+    long long l0 = now_us();
+    d->port = mynos_registryLookUp(d->name);
+    lookup_us += now_us() - l0; dom_lookups++;
+    if (d->port < 0 || (ch = mynos_connectToPort(d->port)) < 0) { d->port = -1; return -1; }
+  }
+  return ch;
+}
+
+/* a request to the service and its reply (0), or < 0: the channel freed
+   then, so that a late reply is never read as the next call's. A request
+   is never sent twice: only one the kernel refused (the session's other
+   end already gone: not delivered) goes again, once, on a new channel */
+static int dom_exchange(struct domsvc * d, const char * buf, unsigned int len, mynos_msg_t ** msg)
+{
+  int r;
+  if (!session_on) {
+    int ch = dom_connect(d);
+    if (ch < 0) return -1;
+    mynos_send(ch, (void *)buf, len, 0);
+    r = mynos_recv(ch, msg, 0, DOM_WAIT_MS);
+    mynos_freeChannel(ch);
+    return r < 0 ? -2 : 0;
+  }
+  if (d->ch < 0 && (d->ch = dom_connect(d)) < 0) return -1;
+  r = mynos_send(d->ch, (void *)buf, len, 0);
+  if (r == MYNOS_ERR_BROKEN) {
+    dom_close(d);
+    if ((d->ch = dom_connect(d)) < 0) return -1;
+    r = mynos_send(d->ch, (void *)buf, len, 0);
+  }
+  if (r < 0) { dom_close(d); return -1; }
+  if (mynos_recv(d->ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(d); return -2; }
+  return 0;
+}
 
 /* ---- replies ---- */
 
@@ -342,8 +428,6 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
    (protocol dom/1: one request, call (op:S, args:L<S>) -> L<S>); the
    answer as an array of strings, an error thrown. The arguments are made
    strings; the DOM's API over it is JavaScript (Ariadne's prelude) */
-#define DOM_PROTOCOL "dom/1"
-#define DOM_WAIT_MS 30000                /* a fetch through the DOM's service may take a while */
 
 static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, mynos_msg_t * msg);
 
@@ -353,7 +437,7 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  int port, ch, i;
+  int i;
   (void)this;
   if (c->dom[0] == 0) return JS_ThrowReferenceError(cx, "no DOM in this context");
   if (argc < 1) return JS_ThrowTypeError(cx, "__dom: no operation");
@@ -392,27 +476,20 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   /* the time waited for the browser does not count against the run's */
   long t0 = now_ms();
   long long u0 = now_us();
-  /* the service's port: looked up once (again if it no longer answers) */
-  ch = -1;
-  if (port_cache && c->dom_port >= 0) ch = mynos_connectToPort(c->dom_port);
-  if (ch < 0) {
-    long long l0 = now_us();
-    port = mynos_registryLookUp(c->dom);
-    lookup_us += now_us() - l0; dom_lookups++;
-    c->dom_port = port;
-    if (w.error || port < 0 || (ch = mynos_connectToPort(port)) < 0) {
-      wire_writer_free(&w);
-      c->dom_port = -1;
-      return JS_ThrowInternalError(cx, "the DOM's service is not there");
-    }
+  /* the service's session: the request, its reply */
+  if (w.error || c->dom_svc < 0) {
+    wire_writer_free(&w);
+    return JS_ThrowInternalError(cx, "the DOM's service is not there");
   }
-  mynos_send(ch, w.buf, w.len, 0);
-  if (mynos_recv(ch, &msg, 0, DOM_WAIT_MS) < 0) {
-    mynos_freeChannel(ch);
+  switch (dom_exchange(&doms[c->dom_svc], w.buf, w.len, &msg)) {
+  case 0: break;
+  case -1:
+    wire_writer_free(&w);
+    return JS_ThrowInternalError(cx, "the DOM's service is not there");
+  default:
     wire_writer_free(&w);
     return JS_ThrowInternalError(cx, "the DOM's service did not answer");
   }
-  mynos_freeChannel(ch);
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   dom_calls++; dom_us += now_us() - u0;
   /* the page is gone (Ariadne closed its session: a navigation unloaded
@@ -629,7 +706,9 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
     JS_SetPropertyStr(c->cx, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
     JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
   }
-  c->dom_port = -1;
+  /* its DOM's service, shared with the other contexts of that browser
+     (no entry left: __dom says the service is not there) */
+  c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
   c->used = 1;
   c->id = next_id++;
   JS_SetPropertyStr(c->cx, global, "__ctxId", JS_NewInt32(c->cx, c->id));
@@ -644,6 +723,7 @@ static void free_context(struct context * c)
   { int i; for (i = 0; i < c->n_unhandled; i++) { JS_FreeValue(c->cx, c->unhandled[i][0]); JS_FreeValue(c->cx, c->unhandled[i][1]); } }
   c->n_unhandled = 0;
   if (rs->running == c) rs->running = NULL;
+  if (c->dom[0]) dom_release(c->dom_svc);
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
   if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }

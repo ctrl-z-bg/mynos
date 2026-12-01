@@ -61,7 +61,9 @@ let service = lazy (
          | None -> failwith "no such page"
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
-  ignore (Thread.create (fun () -> S.serve name handler) ());
+  (* jsd's calls come as a session (one channel, kept: mynos-85zk.4) *)
+  ignore (Thread.create (fun () ->
+      S.serve_sessions ~spawn:(fun f -> ignore (Thread.create f ())) name handler) ());
   (* registered by the thread: a moment to be there *)
   Thread.delay 0.05;
   name)
