@@ -759,6 +759,83 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
   refresh_pending s;
   allowed
 
+(* the user's pointer, wheel and keys as the page's events (the prelude's
+   __pointer, __wheel, __key): whether the page prevented the default
+   action. A press and a key are user activation (the HTML Standard's
+   activation-triggering input events) *)
+let input_eval s name js =
+  let prevented = match eval s ~name js with Some r when r.ok -> r.value = "1" | _ -> false in
+  refresh_pending s;
+  prevented
+
+let target_args s (n : Dom.node option) = match n with
+  | Some n -> Printf.sprintf "%S, %S, %S" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n)
+  | None -> "\"\", \"\", \"\""
+
+let pointer s ~kind n ~x ~y ~button ~buttons ~detail ~mods =
+  if kind = "down" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
+  input_eval s ("pointer" ^ kind) (Printf.sprintf "__pointer(%S, %s, %d, %d, %d, %d, %d, %S)" kind (target_args s n) x y button buttons detail mods)
+
+let wheel s n ~x ~y ~dx ~dy ~mods =
+  input_eval s "wheel" (Printf.sprintf "__wheel(%s, %d, %d, %d, %d, %S)" (target_args s n) x y dx dy mods)
+
+(* a key as the toolkit has it (its text: UTF-8, a control character, a
+   VT100 sequence) as UI Events' key, code, keyCode and modifiers (s c a) *)
+let dom_key k =
+  let n = String.length k in
+  let named = function
+    | 'A' -> Some ("ArrowUp", "ArrowUp", 38) | 'B' -> Some ("ArrowDown", "ArrowDown", 40)
+    | 'C' -> Some ("ArrowRight", "ArrowRight", 39) | 'D' -> Some ("ArrowLeft", "ArrowLeft", 37)
+    | 'H' -> Some ("Home", "Home", 36) | 'F' -> Some ("End", "End", 35)
+    | 'P' -> Some ("F1", "F1", 112) | 'Q' -> Some ("F2", "F2", 113) | 'R' -> Some ("F3", "F3", 114) | 'S' -> Some ("F4", "F4", 115)
+    | _ -> None in
+  let tilde = function
+    | "1" | "7" -> Some ("Home", "Home", 36) | "4" | "8" -> Some ("End", "End", 35) | "2" -> Some ("Insert", "Insert", 45)
+    | "3" -> Some ("Delete", "Delete", 46) | "5" -> Some ("PageUp", "PageUp", 33) | "6" -> Some ("PageDown", "PageDown", 34)
+    | "15" -> Some ("F5", "F5", 116) | "17" -> Some ("F6", "F6", 117) | "18" -> Some ("F7", "F7", 118) | "19" -> Some ("F8", "F8", 119)
+    | "20" -> Some ("F9", "F9", 120) | "21" -> Some ("F10", "F10", 121) | "23" -> Some ("F11", "F11", 122) | "24" -> Some ("F12", "F12", 123)
+    | _ -> None in
+  (* xterm's modifier parameter: 1 + shift 1, alt 2, ctrl 4 *)
+  let mods_of p = match int_of_string_opt p with
+    | Some m when m > 1 -> let b = m - 1 in (if b land 1 <> 0 then "s" else "") ^ (if b land 4 <> 0 then "c" else "") ^ (if b land 2 <> 0 then "a" else "")
+    | _ -> "" in
+  let char_key c mods =
+    let lc = String.lowercase_ascii c in
+    if String.length c = 1 && c.[0] >= 'a' && c.[0] <= 'z' then Some (c, "Key" ^ String.uppercase_ascii c, Char.code c.[0] - 32, mods)
+    else if String.length c = 1 && c.[0] >= 'A' && c.[0] <= 'Z' then Some (c, "Key" ^ c, Char.code c.[0], "s" ^ mods)
+    else if String.length c = 1 && c.[0] >= '0' && c.[0] <= '9' then Some (c, "Digit" ^ c, Char.code c.[0], mods)
+    else if c = " " then Some (" ", "Space", 32, mods)
+    else Some (c, "", (if lc = c then 0 else 0), mods) in
+  match k with
+  | "\r" | "\n" -> Some ("Enter", "Enter", 13, "")
+  | "\t" -> Some ("Tab", "Tab", 9, "")
+  | "\027" -> Some ("Escape", "Escape", 27, "")
+  | "\127" | "\b" -> Some ("Backspace", "Backspace", 8, "")
+  | _ when n = 3 && k.[0] = '\027' && (k.[1] = '[' || k.[1] = 'O') ->
+    Option.map (fun (a, b, c) -> (a, b, c, "")) (named k.[2])
+  | _ when n >= 4 && k.[0] = '\027' && k.[1] = '[' && k.[n - 1] = '~' ->
+    (match String.split_on_char ';' (String.sub k 2 (n - 3)) with
+     | [ num ] -> Option.map (fun (a, b, c) -> (a, b, c, "")) (tilde num)
+     | [ num; m ] -> Option.map (fun (a, b, c) -> (a, b, c, mods_of m)) (tilde num)
+     | _ -> None)
+  | _ when n >= 6 && k.[0] = '\027' && k.[1] = '[' && String.contains k ';' ->
+    (match String.split_on_char ';' (String.sub k 2 (n - 3)) with
+     | [ _; m ] -> Option.map (fun (a, b, c) -> (a, b, c, mods_of m)) (named k.[n - 1])
+     | _ -> None)
+  | _ when n = 2 && k.[0] = '\027' -> char_key (String.make 1 k.[1]) "a"
+  | _ when n = 1 && Char.code k.[0] >= 1 && Char.code k.[0] <= 26 ->
+    let c = Char.chr (Char.code k.[0] + 96) in
+    Some (String.make 1 c, "Key" ^ String.make 1 (Char.uppercase_ascii c), Char.code k.[0] + 64, "c")
+  | _ when n >= 1 && Char.code k.[0] >= 32 && k.[0] <> '\127' -> char_key k ""
+  | _ -> None
+
+let key s ~kind k ~repeat =
+  match dom_key k with
+  | None -> false
+  | Some (key, code, kc, mods) ->
+    if kind = "down" && key <> "Escape" then (s.dom.activation <- Unix.gettimeofday (); s.dom.ever_active <- true);
+    input_eval s ("key" ^ kind) (Printf.sprintf "__key(%S, %s, %s, %d, %S, %b)" kind (Dom_api.json_string key) (Dom_api.json_string code) kc mods repeat)
+
 (* a CSS animation's event (CSS Animations 3: animationstart, iteration,
    end) on its element *)
 let animation_event s (n : Dom.node) typ name elapsed =

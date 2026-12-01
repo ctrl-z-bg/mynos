@@ -552,7 +552,14 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~he
       { a_url = r.url; a_status = (if ok r then 200 else 404); a_reason = r.status;
         a_headers = [ "content-type", r.content_type ]; a_body = r.body; a_truncated = false } in
   let a = go meth body url 0 in
-  if dest = Script && a.a_status = 200 then save_script a.a_url a.a_body;
+  (* (and module scripts: fetched as a page's, their type JavaScript's) *)
+  let js = match List.assoc_opt "content-type" a.a_headers with
+    | Some ct -> let ct = String.lowercase_ascii ct in
+      let has t = let n = String.length t in
+        let rec go i = i + n <= String.length ct && (String.sub ct i n = t || go (i + 1)) in go 0 in
+      has "javascript" || has "ecmascript"
+    | None -> false in
+  if (dest = Script || js) && a.a_status = 200 && save_dir <> None then save_script a.a_url a.a_body;
   a
 
 (* ---- fetching ahead: a request begun in a thread of its own (a page's

@@ -10967,9 +10967,19 @@ let source = {js|
   Document.prototype.hasFocus = function () { return this === g.document; };
   // the window's own: the user's click on a control (Ariadne): focused
   // there (""): nothing
+  // the user pressed the main button (HTML's focus on a mousedown, its
+  // default action): the pressed element's nearest focusable
+  // shadow-including inclusive ancestor focused (a host that delegates
+  // focus: its first focusable descendant); none: the viewport (the
+  // focused element blurred)
   g.__focusTo = function (h) {
-    const el = h ? one(D("node", h)) : null;
-    if (el && !focusable(el)) return;
+    let el = h ? one(D("node", h)) : null;
+    while (el && !focusable(el)) {
+      const d = delegate(el);
+      if (d) { el = d; break; }
+      const p = el.parentNode;
+      el = p && p.nodeType === 11 && p.host ? p.host : (p && p.nodeType === 1 ? p : null);
+    }
     focusUpdate(g.document, el);
   };
   // the event handlers as properties (onclick...: their own; a page's
@@ -11430,7 +11440,10 @@ let source = {js|
     g.__refreshNames();
     const n = wrap(h, type, name);
     let ev;
-    if (what === "click")
+    if (what === "dblclick")
+      ev = new MouseEvent("dblclick", { bubbles: true, cancelable: true, composed: true, view: g, detail: 2,
+                                        clientX: x || 0, clientY: y || 0, screenX: x || 0, screenY: y || 0 });
+    else if (what === "click")
       ev = new PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: g, detail: 1,
                                        clientX: x || 0, clientY: y || 0, screenX: x || 0, screenY: y || 0,
                                        pointerType: "mouse", isPrimary: true, pointerId: 1 });
@@ -11442,6 +11455,123 @@ let source = {js|
     // the user's edit (too long, too short count only after one)
     if (what === "input") n.__userEdited = true;
     return n.dispatchEvent(ev);
+  };
+  // ---- the user's pointer and keys as the page's events (UI Events,
+  // Pointer Events 3): what Ariadne's window saw in a frame; each returns
+  // "1" when the page prevented its default action ----
+  const pointer = { over: null, capture: null, suppressMouse: false, lastX: 0, lastY: 0 };
+  const userDispatch = (target, ev) => { ev.__byUser = true; return target.dispatchEvent(ev); };
+  const ancestorsOf = n => { const out = []; for (let x = n; x; x = x.parentNode || (x.host || null)) if (x.nodeType === 1) out.push(x); return out; };
+  // the hover's change (UI Events 4.3.3): out and leave from the old,
+  // over and enter on the new (enter/leave: each element entered or left,
+  // not bubbling)
+  function hoverTo(next, base) {
+    const prev = pointer.over;
+    if (prev === next) return;
+    const prevChain = prev && prev.isConnected ? ancestorsOf(prev) : [];
+    const nextChain = next ? ancestorsOf(next) : [];
+    if (prev && prev.isConnected) {
+      userDispatch(prev, new PointerEvent("pointerout", { ...base, relatedTarget: next }));
+      userDispatch(prev, new MouseEvent("mouseout", { ...base, relatedTarget: next }));
+      for (const a of prevChain.filter(a => !nextChain.includes(a))) {
+        userDispatch(a, new PointerEvent("pointerleave", { ...base, bubbles: false, cancelable: false, relatedTarget: next }));
+        userDispatch(a, new MouseEvent("mouseleave", { ...base, bubbles: false, cancelable: false, relatedTarget: next }));
+      }
+    }
+    pointer.over = next;
+    if (next) {
+      userDispatch(next, new PointerEvent("pointerover", { ...base, relatedTarget: prev }));
+      userDispatch(next, new MouseEvent("mouseover", { ...base, relatedTarget: prev }));
+      for (const a of nextChain.filter(a => !prevChain.includes(a)).reverse()) {
+        userDispatch(a, new PointerEvent("pointerenter", { ...base, bubbles: false, cancelable: false, relatedTarget: prev }));
+        userDispatch(a, new MouseEvent("mouseenter", { ...base, bubbles: false, cancelable: false, relatedTarget: prev }));
+      }
+    }
+  }
+  // kind: down, up, move; h: what is under the pointer ("" none); x, y:
+  // in the viewport; button (0 main, 1 middle, 2 secondary), buttons (the
+  // ones held, a bit each), detail (the click count), mods (s c a m)
+  g.__pointer = function (kind, h, type, name, x, y, button, buttons, detail, mods) {
+    g.__refreshNames();
+    const hit = h ? wrap(h, type, name) : null;
+    const m = String(mods || "");
+    const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+                   movementX: kind === "move" ? x - pointer.lastX : 0, movementY: kind === "move" ? y - pointer.lastY : 0,
+                   button: kind === "move" ? -1 : button, buttons, detail: kind === "move" ? 0 : detail,
+                   shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m"),
+                   pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: buttons ? 0.5 : 0 };
+    pointer.lastX = x; pointer.lastY = y;
+    // (a captured pointer: its events at the capturing element; hover then
+    // follows it, not the element under the pointer)
+    if (pointer.capture && !pointer.capture.isConnected) pointer.capture = null;
+    hoverTo(pointer.capture || hit, base);
+    const target = pointer.capture || hit || g.document.body || g.document.documentElement;
+    if (!target) return "0";
+    const pt = { down: "pointerdown", up: "pointerup", move: "pointermove" }[kind];
+    const mt = { down: "mousedown", up: "mouseup", move: "mousemove" }[kind];
+    let prevented = !userDispatch(target, new PointerEvent(pt, { ...base, cancelable: kind !== "move" || true }));
+    // (a pointerdown prevented: the mouse's compatibility events held back
+    // till the pointer is up; Pointer Events 11)
+    if (kind === "down") pointer.suppressMouse = prevented;
+    if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
+    if (kind === "down" && button === 2) prevented = !userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 })) || prevented;
+    if (kind === "up" && buttons === 0) {
+      pointer.suppressMouse = false;
+      if (pointer.capture) {
+        const c = pointer.capture;
+        pointer.capture = null;
+        userDispatch(c, new PointerEvent("lostpointercapture", { ...base, bubbles: true, cancelable: false }));
+      }
+    }
+    return prevented ? "1" : "0";
+  };
+  // pointer capture (Pointer Events 10): the mouse's pointer, id 1
+  Object.assign(Element.prototype, {
+    setPointerCapture(id) {
+      if (+id !== 1) throw new g.DOMException("setPointerCapture: no such pointer", "NotFoundError");
+      if (!this.isConnected) throw new g.DOMException("setPointerCapture: not in the document", "InvalidStateError");
+      if (pointer.capture === this) return;
+      pointer.capture = this;
+      const el = this;
+      g.queueMicrotask(() => { if (pointer.capture === el) userDispatch(el, new PointerEvent("gotpointercapture", { bubbles: true, composed: true, pointerId: 1, pointerType: "mouse", isPrimary: true })); });
+    },
+    releasePointerCapture(id) {
+      if (+id !== 1) throw new g.DOMException("releasePointerCapture: no such pointer", "NotFoundError");
+      if (pointer.capture !== this) return;
+      pointer.capture = null;
+      userDispatch(this, new PointerEvent("lostpointercapture", { bubbles: true, composed: true, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+    },
+    hasPointerCapture(id) { return +id === 1 && pointer.capture === this; },
+  });
+  // the wheel (UI Events 5): its event before the scroll, which it may stop
+  g.__wheel = function (h, type, name, x, y, dx, dy, mods) {
+    g.__refreshNames();
+    const hit = h ? wrap(h, type, name) : null;
+    const target = hit || g.document.body || g.document.documentElement;
+    if (!target) return "0";
+    const m = String(mods || "");
+    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+                                         deltaX: dx, deltaY: dy, deltaMode: 0, buttons: 0,
+                                         shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") });
+    return userDispatch(target, ev) ? "0" : "1";
+  };
+  // a key (UI Events 6): keydown (then keypress for a character, unless the
+  // keydown was prevented), or keyup, at the focused element (else the body)
+  g.__key = function (kind, key, code, keyCode, mods, repeat) {
+    g.__refreshNames();
+    const d = g.document;
+    const target = (d.activeElement && d.activeElement !== d.body ? d.activeElement : null) || d.body || d.documentElement;
+    if (!target) return "0";
+    const m = String(mods || "");
+    const init = { bubbles: true, cancelable: true, composed: true, view: g, key, code, keyCode, which: keyCode, repeat: !!repeat,
+                   shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") };
+    if (kind === "up") return userDispatch(target, new KeyboardEvent("keyup", init)) ? "0" : "1";
+    let ok = userDispatch(target, new KeyboardEvent("keydown", init));
+    if (ok && ([...key].length === 1 || key === "Enter") && !init.ctrlKey && !init.altKey && !init.metaKey) {
+      const cc = key === "Enter" ? 13 : key.codePointAt(0);
+      ok = userDispatch(target, new KeyboardEvent("keypress", { ...init, keyCode: cc, charCode: cc, which: cc }));
+    }
+    return ok ? "0" : "1";
   };
   // resources in (or not): their elements' load or error events (trusted,
   // not bubbling; imgs' pictures, links' sheets), [h, type, name, ok] each

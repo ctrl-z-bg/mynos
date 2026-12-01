@@ -109,7 +109,9 @@ and rrect = { rx : int; ry : int; rw : int; rh : int; rr : float array }
 type link = { lx : int; ly : int; lw : int; lh : int; href : string; anode : Dom.node }   (* its <a> *)
 
 (* an element's box: what is under the pointer (a script's click target) *)
-type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node }
+type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
+             hpe : bool;                 (* found by hit testing (pointer-events not none, visible) *)
+             hz : (int * int) list }     (* its place in the painting order (the items' zkey) *)
 
 type page = {
   items : item array;
@@ -956,7 +958,10 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
 (* a picture laid out as a block (a flex or grid item, display: block):
    its content size, and its src once its size is known *)
 let replaced o (n : Dom.node) (st : Style.t) ~cw =
+  (* (a canvas, a video... too: positioned or a flex item, its bitmap as
+     an inline one's; Excalidraw's canvases are absolute) *)
   if Dom.is_html n "img" || Dom.is_html n "iframe" || Dom.name n = "svg"
+     || List.exists (Dom.is_html n) [ "canvas"; "video"; "embed"; "object"; "audio" ]
      || (Forms.kind n <> Forms.Not_control && not (Dom.is_html n "button")) then
     match atomic o n st ~cw with
     | Some (Box { w; h; nested = Some (_, b); _ }) when not st.border_box -> Some (w - 2 * b, h - 2 * b, None)
@@ -1718,7 +1723,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let clip_out = o.clip in
   if transformed then o.clip <- None;
   let hit_slot = Dynarray.length o.hits_ in
-  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n };
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey };
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
@@ -1862,7 +1867,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
                         paint = not button })
   end;
   o.clip <- saved_clip;
-  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n };
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey };
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
@@ -2127,7 +2132,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            let fy, fh = match a.kind with
              | Box { h = bh; _ } -> (max line_y (baseline - box_above a), bh)
              | _ -> (ty - f.ascent, f.ascent + f.descent) in
-           Dynarray.add_last o.frags_ { hx = !cx; hy = fy; hw = aw; hh = fh; hnode = owner }
+           Dynarray.add_last o.frags_ { hx = !cx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey }
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
@@ -3807,8 +3812,16 @@ let element_box idx (n : Dom.node) =
 (* what is under a point: the innermost element with a box there (an
    inline element's fragment, else a block) *)
 let element_at _idx page ~x ~y =
-  let inside h = x >= h.hx && x < h.hx + h.hw && y >= h.hy && y < h.hy + h.hh in
-  let frag = Array.fold_left (fun f h -> if inside h then Some h.hnode else f) None page.frags in
-  match frag with
-  | Some n -> Some n
-  | None -> Array.fold_left (fun f h -> if inside h then Some h.hnode else f) None page.hits
+  (* (pointer-events: none, visibility: hidden: not found; the boxes
+     under them are) *)
+  let inside h = h.hpe && x >= h.hx && x < h.hx + h.hw && y >= h.hy && y < h.hy + h.hh in
+  (* the one painted last there (CSS 2.1 Appendix E: by stacking level,
+     then in tree order): a later one at the same level over an earlier *)
+  let top a = Array.fold_left (fun best h ->
+      if not (inside h) then best
+      else match best with Some b when zcompare h.hz b.hz < 0 -> best | _ -> Some h) None a in
+  match top page.frags, top page.hits with
+  | Some f, Some h -> Some (if zcompare f.hz h.hz >= 0 then f.hnode else h.hnode)
+  | Some f, None -> Some f.hnode
+  | None, Some h -> Some h.hnode
+  | None, None -> None

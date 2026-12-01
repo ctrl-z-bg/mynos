@@ -578,6 +578,13 @@ struct JSContext {
     JSShape *mapped_arguments_shape;  /* shape for mapped arguments objects */
     JSShape *regexp_shape;  /* shape for regexp objects */
     JSShape *regexp_result_shape;  /* shape for regexp result objects */
+    /* MyNOS: RegExp's legacy static properties (RegExp.$1-$9, lastMatch,
+       leftContext...; the "RegExp legacy features" proposal, as all
+       browsers have them): the last successful match's input and its
+       groups' offsets (code units; -1: none) */
+    JSValue regexp_last_input;
+    int regexp_last_count;
+    int regexp_last_pos[20];
 
     JSValue *class_proto;
     JSValue function_proto;
@@ -2871,6 +2878,7 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
     ctx->iterator_ctor = JS_NULL;
     ctx->iterator_ctor_getset = JS_NULL;
     ctx->regexp_ctor = JS_NULL;
+    ctx->regexp_last_input = JS_UNDEFINED;   /* (MyNOS) */
     ctx->promise_ctor = JS_NULL;
     ctx->error_ctor = JS_NULL;
     ctx->error_back_trace = JS_UNDEFINED;
@@ -3098,6 +3106,7 @@ void JS_FreeContext(JSContext *ctx)
     JS_FreeValue(ctx, ctx->promise_ctor);
     JS_FreeValue(ctx, ctx->array_ctor);
     JS_FreeValue(ctx, ctx->regexp_ctor);
+    JS_FreeValue(ctx, ctx->regexp_last_input);   /* (MyNOS) */
     JS_FreeValue(ctx, ctx->function_ctor);
     JS_FreeValue(ctx, ctx->function_proto);
 
@@ -49908,6 +49917,21 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
             }
         }
         index = (capture[0] - str_buf) >> shift;
+        /* MyNOS: the legacy statics' last match */
+        {
+            int k;
+            JS_FreeValue(ctx, ctx->regexp_last_input);
+            ctx->regexp_last_input = js_dup(str_val);
+            ctx->regexp_last_count = capture_count < 10 ? capture_count : 10;
+            for (k = 0; k < ctx->regexp_last_count; k++) {
+                if (capture[2 * k] && capture[2 * k + 1]) {
+                    ctx->regexp_last_pos[2 * k] = (capture[2 * k] - str_buf) >> shift;
+                    ctx->regexp_last_pos[2 * k + 1] = (capture[2 * k + 1] - str_buf) >> shift;
+                } else {
+                    ctx->regexp_last_pos[2 * k] = ctx->regexp_last_pos[2 * k + 1] = -1;
+                }
+            }
+        }
         props[0].u.value = js_int32(capture_count); // length
         props[1].u.value = js_int32(index);         // index
         props[2].u.value = str_val;                 // input
@@ -50871,9 +50895,69 @@ done:
     return A;
 }
 
+/* MyNOS: RegExp's legacy static properties: magic 1-9 a group ($1-$9),
+   0 lastMatch, 10 lastParen, 11 leftContext, 12 rightContext, 13 input;
+   "" before any match, or for a group that took no part */
+static JSValue js_regexp_legacy_get(JSContext *ctx, JSValueConst this_val, int magic)
+{
+    JSString *p;
+    int g, s, e;
+    if (JS_VALUE_GET_TAG(ctx->regexp_last_input) != JS_TAG_STRING)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
+    p = JS_VALUE_GET_STRING(ctx->regexp_last_input);
+    if (magic == 13)
+        return js_dup(ctx->regexp_last_input);
+    if (ctx->regexp_last_count < 1)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
+    if (magic == 11)
+        return ctx->regexp_last_pos[0] < 0 ? JS_AtomToString(ctx, JS_ATOM_empty_string)
+            : js_sub_string(ctx, p, 0, ctx->regexp_last_pos[0]);
+    if (magic == 12)
+        return ctx->regexp_last_pos[1] < 0 ? JS_AtomToString(ctx, JS_ATOM_empty_string)
+            : js_sub_string(ctx, p, ctx->regexp_last_pos[1], p->len);
+    g = magic == 10 ? ctx->regexp_last_count - 1 : magic;
+    if (g < 0 || g >= ctx->regexp_last_count || (magic == 10 && g == 0))
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
+    s = ctx->regexp_last_pos[2 * g];
+    e = ctx->regexp_last_pos[2 * g + 1];
+    if (s < 0 || e < s)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
+    return js_sub_string(ctx, p, s, e);
+}
+
+static JSValue js_regexp_legacy_set_input(JSContext *ctx, JSValueConst this_val, JSValueConst val, int magic)
+{
+    JSValue s = JS_ToString(ctx, val);
+    (void)magic;
+    if (JS_IsException(s))
+        return s;
+    JS_FreeValue(ctx, ctx->regexp_last_input);
+    ctx->regexp_last_input = s;
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry js_regexp_funcs[] = {
     JS_CFUNC_DEF("escape", 1, js_regexp_escape ),
     JS_CGETSET_DEF("[Symbol.species]", js_get_this, NULL ),
+    JS_CGETSET_MAGIC_DEF("$1", js_regexp_legacy_get, NULL, 1 ),
+    JS_CGETSET_MAGIC_DEF("$2", js_regexp_legacy_get, NULL, 2 ),
+    JS_CGETSET_MAGIC_DEF("$3", js_regexp_legacy_get, NULL, 3 ),
+    JS_CGETSET_MAGIC_DEF("$4", js_regexp_legacy_get, NULL, 4 ),
+    JS_CGETSET_MAGIC_DEF("$5", js_regexp_legacy_get, NULL, 5 ),
+    JS_CGETSET_MAGIC_DEF("$6", js_regexp_legacy_get, NULL, 6 ),
+    JS_CGETSET_MAGIC_DEF("$7", js_regexp_legacy_get, NULL, 7 ),
+    JS_CGETSET_MAGIC_DEF("$8", js_regexp_legacy_get, NULL, 8 ),
+    JS_CGETSET_MAGIC_DEF("$9", js_regexp_legacy_get, NULL, 9 ),
+    JS_CGETSET_MAGIC_DEF("lastMatch", js_regexp_legacy_get, NULL, 0 ),
+    JS_CGETSET_MAGIC_DEF("$&", js_regexp_legacy_get, NULL, 0 ),
+    JS_CGETSET_MAGIC_DEF("lastParen", js_regexp_legacy_get, NULL, 10 ),
+    JS_CGETSET_MAGIC_DEF("$+", js_regexp_legacy_get, NULL, 10 ),
+    JS_CGETSET_MAGIC_DEF("leftContext", js_regexp_legacy_get, NULL, 11 ),
+    JS_CGETSET_MAGIC_DEF("$`", js_regexp_legacy_get, NULL, 11 ),
+    JS_CGETSET_MAGIC_DEF("rightContext", js_regexp_legacy_get, NULL, 12 ),
+    JS_CGETSET_MAGIC_DEF("$'", js_regexp_legacy_get, NULL, 12 ),
+    JS_CGETSET_MAGIC_DEF("input", js_regexp_legacy_get, js_regexp_legacy_set_input, 13 ),
+    JS_CGETSET_MAGIC_DEF("$_", js_regexp_legacy_get, js_regexp_legacy_set_input, 13 ),
 };
 
 static const JSCFunctionListEntry js_regexp_proto_funcs[] = {

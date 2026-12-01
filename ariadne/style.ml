@@ -96,6 +96,7 @@ type t = {
   mutable max_height : length;
   mutable border_box : bool;
   mutable visible : bool;
+  mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
   mutable list_style : string;
   mutable custom : (string * cv list) list;
   mutable extra : (string * cv list) list;   (* the properties not modelled here: their values (CSSOM's computed values) *)
@@ -194,7 +195,7 @@ let initial () = {
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1);
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
-  min_height = Auto; max_height = Auto; border_box = false; visible = true;
+  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
   clipped = false; vertical_align = "baseline";
@@ -233,7 +234,7 @@ let inherit_from p =
   s.color <- p.color; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
-  s.transform <- p.transform; s.visible <- p.visible; s.list_style <- p.list_style;
+  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
   s.custom <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
@@ -1319,6 +1320,9 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "visibility" ->
     (match ident v with
      | Some "visible" -> s.visible <- true | Some ("hidden" | "collapse") -> s.visible <- false | _ -> ())
+  (* (CSS UI 4; SVG's values all but none hit as auto does here) *)
+  | "pointer-events" ->
+    (match ident v with Some "none" -> s.pointer_events <- false | Some _ -> s.pointer_events <- true | None -> ())
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
@@ -1710,7 +1714,7 @@ let applied = [
   "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
   "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
   "translate"; "rotate"; "scale"; "transform-origin"; "border-radius"; "border-top-left-radius";
-  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "white-space"; "white-space-collapse"; "width" ]
+  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "white-space"; "white-space-collapse"; "width" ]
 let known = applied
 
 (* ---- media queries ---- *)
@@ -2502,7 +2506,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
           | ("unset" | "revert" | "revert-layer") ->
             (* an inherited property takes its parent's value *)
             if List.mem d.name [ "color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
-                                 "text-align"; "text-indent"; "white-space"; "visibility"; "list-style-type";
+                                 "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
                                  "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
@@ -2521,6 +2525,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
         | "white-space" -> s.white_space <- src.white_space
         | "visibility" -> s.visible <- src.visible
+        | "pointer-events" -> s.pointer_events <- src.pointer_events
         | "text-decoration" | "text-decoration-line" ->
           s.underline <- src.underline; s.line_through <- src.line_through
         | "margin" -> s.margin <- Array.copy src.margin

@@ -1538,6 +1538,12 @@ let refresh l ~locked =
   | _ -> ()
 
 let offset = ref 0          (* how far the page is scrolled, as last drawn *)
+(* the pointer as the page's events: the buttons, the place and whether it
+   was over the page in the last frame; whether the last press's events
+   were prevented (then no focus change, no text selection) *)
+let last_buttons = ref 0 and last_pointer = ref (-1, -1) and pointer_inside = ref false
+let press_prevented = ref false
+let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * int | `Up of int * int * int * int * int ] list ref = ref []
 
 (* a mask that covers all of a w x h box (a translucent fill: drawn with
    its alpha as the opacity); the last few kept *)
@@ -1761,7 +1767,7 @@ let window first =
       navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form))
     | _, None -> () in
   let view_h = ref 600 in
-  let held_keys = ref [] in
+  let held_keys = ref [] and held_released = ref [] in
   (* the frames drawn: their visible box, and their page's origin on the
      screen (the innermost first) *)
   let frames_drawn : (int * int * int * int * frame * loaded * Layout.page * int * int) list ref = ref [] in
@@ -1854,7 +1860,32 @@ let window first =
             outline !cur.shown.doc 0;
             (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump p);
                                                   output_string oc "# the tree\n"; Buffer.output_buffer oc tree)
-             with Sys_error m -> trace "dump: %s" m)
+             with Sys_error m -> trace "dump: %s" m);
+            (* and its canvases' bitmaps: path-canvas-ID.ppm, over white *)
+            (match !cur.shown.session with
+             | Some s ->
+               let all = Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.fold (fun id v acc -> (id, v) :: acc) s.Scripts.dom.canvases []) in
+               List.iter (fun (id, (w, h, bgra, _)) ->
+                   if w > 0 && h > 0 && String.length bgra >= w * h * 4 then
+                     try Out_channel.with_open_bin (Printf.sprintf "%s-canvas-%d.ppm" path id) (fun oc ->
+                         Printf.fprintf oc "P6\n%d %d\n255\n" w h;
+                         let row = Bytes.create (w * 3) in
+                         for y = 0 to h - 1 do
+                           for x = 0 to w - 1 do
+                             let o = 4 * (y * w + x) in
+                             let a = Char.code bgra.[o + 3] in
+                             let mix c = (c * a + 255 * (255 - a)) / 255 in
+                             Bytes.set row (3 * x) (Char.chr (mix (Char.code bgra.[o + 2])));
+                             Bytes.set row (3 * x + 1) (Char.chr (mix (Char.code bgra.[o + 1])));
+                             Bytes.set row (3 * x + 2) (Char.chr (mix (Char.code bgra.[o])))
+                           done;
+                           output_bytes oc row
+                         done);
+                       trace "dump: canvas %d (%s), %dx%d" id
+                         (match Dom.find (fun (n : Dom.node) -> n.id = id) !cur.shown.doc with
+                          | Some n -> Option.value (Dom.attr n "class") ~default:"" | None -> "not in the document") w h
+                     with Sys_error m -> trace "dump: %s" m) all
+             | None -> ())
           | None -> ())
        | _ -> ());
       let g = ui.Gui.g and width = Gui.width ui and height = Gui.height ui in
@@ -2011,13 +2042,31 @@ let window first =
            | _ -> s in
          Gui.scroll_to ui 2 s; st.want_scroll <- None
        | None -> ());
-      (* a text control with the keys: typed into; else the keys scroll the
-         page, when the address does not have them *)
+      (* the keys as the page's events first (keydown, keypress at its
+         focused element, keyup): one it prevented is not typed, nor
+         scrolls. While the scripts have the tree, the keys (and keys let
+         go) wait, in order: none lost, none typed without its events *)
       if ui.Gui.field = 1 then st.focus <- None;
-      (* typing changes the tree: only while the frame holds it; the keys
-         typed meanwhile wait (none lost while the scripts have the tree) *)
-      let typed = if st.focus <> None then (let k = !held_keys @ ui.Gui.keys in held_keys := []; k) else ui.Gui.keys in
-      if not locked && st.focus <> None then held_keys := typed;
+      let page_keys = ui.Gui.field <> 1 && st.popup = None && (st.shown.session <> None || st.focus <> None) in
+      let typed =
+        if not page_keys then (held_keys := []; held_released := []; ui.Gui.keys)
+        else if not locked then begin
+          held_keys := List.filteri (fun i _ -> i < 200) (!held_keys @ ui.Gui.keys);
+          held_released := List.filteri (fun i _ -> i < 200) (!held_released @ ui.Gui.released);
+          ui.Gui.keys <- [];
+          []
+        end else begin
+          let keys = !held_keys @ ui.Gui.keys and released = !held_released @ ui.Gui.released in
+          held_keys := []; held_released := [];
+          let keys = match st.shown.session with
+            | Some s ->
+              let kept = List.filter (fun k -> not (Scripts.key s ~kind:"down" k ~repeat:false)) keys in
+              List.iter (fun k -> ignore (Scripts.key s ~kind:"up" k ~repeat:false)) released;
+              kept
+            | None -> keys in
+          ui.Gui.keys <- keys;
+          keys
+        end in
       (match (if locked then st.focus else None) with
        | Some (node, caret) ->
          let v = ref (Forms.value node) in
@@ -2069,6 +2118,65 @@ let window first =
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
+      (* the pointer as the page's events (Pointer Events, UI Events): what
+         it did, queued each frame in order (a move, a button pressed or let
+         go: the toolkit's bits 1 main, 2 secondary, 4 middle, as the
+         DOM's buttons; button 0, 2, 1), given to the page in a frame that
+         has the tree (the scripts busy meanwhile: none lost, as browsers
+         queue them; moves in a row with the same buttons one); the wheel
+         before it scrolls (none if prevented); over a frame or a popup,
+         not the page's *)
+      (let mx = ui.Gui.mx and my = ui.Gui.my and b = ui.Gui.buttons and b0 = !last_buttons in
+       let push e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ] in
+       let move_to x y bs = if (x, y) <> !last_pointer then (push (`Move (x, y, bs)); last_pointer := (x, y)) in
+       if b <> b0 then
+         List.iter (fun (bit, button) ->
+             if b land bit <> 0 && b0 land bit = 0 then begin
+               let px, py = if bit = 1 then ui.Gui.press else (mx, my) in
+               move_to px py b0;
+               push (`Down (px, py, button, b0 lor bit, max 1 ui.Gui.clicks))
+             end else if b land bit = 0 && b0 land bit <> 0 then begin
+               move_to mx my b0;
+               push (`Up (mx, my, button, b0 land (lnot bit), max 1 ui.Gui.clicks))
+             end) [ (1, 0); (2, 2); (4, 1) ];
+       move_to mx my b;
+       last_buttons := b);
+      (match (if locked && st.popup = None then st.shown.session else None) with
+       | Some s ->
+         let inside x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 && frame_at x y = None in
+         let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y + !offset) else None in
+         let q = !input_queue in
+         input_queue := [];
+         (* (moves in a row with the same buttons: the last) *)
+         let rec coalesce = function
+           | `Move (_, _, bs) :: (`Move (_, _, bs') :: _ as rest) when bs = bs' -> coalesce rest
+           | e :: rest -> e :: coalesce rest
+           | [] -> [] in
+         List.iter (function
+             | `Move (x, y, bs) ->
+               let ins = inside x y in
+               if ins || !pointer_inside then
+                 ignore (Scripts.pointer s ~kind:"move" (target x y) ~x:(x - box_x) ~y:(y - box_y) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
+               pointer_inside := ins
+             | `Down (x, y, button, bs, detail) ->
+               if inside x y then begin
+                 let t = target x y in
+                 if debug then trace "press at %d,%d: %s" (x - box_x) (y - box_y) (match t with
+                     | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
+                                 ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
+                     | None -> "nothing");
+                 let p = Scripts.pointer s ~kind:"down" t ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"" in
+                 (* (the focus moves at the press, as its default action) *)
+                 if button = 0 then (press_prevented := p; if not p then Scripts.focus_to s t)
+               end else if button = 0 then press_prevented := false
+             | `Up (x, y, button, bs, detail) ->
+               if inside x y || !pointer_inside then
+                 ignore (Scripts.pointer s ~kind:"up" (target x y) ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:""))
+           (coalesce q);
+         let mx = ui.Gui.mx and my = ui.Gui.my in
+         if ui.Gui.wheel <> 0 && inside mx my then
+           if Scripts.wheel s (target mx my) ~x:(mx - box_x) ~y:(my - box_y) ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
+       | None -> if st.shown.session = None || st.popup <> None then input_queue := []);
       (* the wheel over a frame whose page is taller: that page scrolls;
          one at its end that way, or scrolling="no" (an ad's), leaves it
          to the page (as browsers chain scrolls) *)
@@ -2645,7 +2753,7 @@ let window first =
       let in_page x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
       let dragged = abs (ui.Gui.mx - px0) + abs (ui.Gui.my - py0) > 4 in
       if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None
-         && control_at px0 py0 = None then
+         && control_at px0 py0 = None && not !press_prevented then
         st.sel <- Some ((px0 - page_x, py0 - !top_ref), (ui.Gui.mx - page_x, ui.Gui.my - !top_ref));
       if ui.Gui.clicked && not dragged && in_page px0 py0 then st.sel <- None;
       let page_clicked = ui.Gui.clicked && not frame_clicked && not (dragged && st.sel <> None) in
@@ -2656,9 +2764,14 @@ let window first =
         if page_clicked && locked && st.popup = None && st.shown.session <> None then
           let px, py = ui.Gui.press in
           let target = click_target px py in
-          (* focus first (as at a mousedown), then the click *)
-          Option.iter (fun s -> Scripts.focus_to s target) st.shown.session;
-          match target with Some n -> event ~at:(px - box_x, py - box_y) n "click" | None -> true
+          (* (the focus moved at the press: the pointer's events) the
+             click, and a second's dblclick *)
+          match target with
+          | Some n ->
+            let ok = event ~at:(px - box_x, py - box_y) n "click" in
+            if ui.Gui.clicks = 2 then ignore (event ~at:(px - box_x, py - box_y) n "dblclick");
+            ok
+          | None -> true
         else true in
       let control_clicked =
         page_clicked && locked && (st.popup <> None
@@ -2688,7 +2801,7 @@ let window first =
               | _ -> ())
            | _ -> ()
        end
-       else if page_clicked then st.focus <- None);
+       else if page_clicked && st.shown.session = None then st.focus <- None);
       (if page_clicked && not control_clicked && allowed then
          let px, py = ui.Gui.press in
          match link_record_at px py, link_at ui.Gui.mx ui.Gui.my with
@@ -2756,8 +2869,7 @@ let window first =
                     | Some n when (match Forms.kind n with Forms.Field _ | Forms.Area -> true | _ -> false) ->
                       if (match t.focus with Some (f, _) -> f != n | None -> true) then
                         t.focus <- Some (n, String.length (Forms.value n))
-                    | Some _ -> ()
-                    | None -> t.focus <- None)
+                    | Some _ | None -> t.focus <- None)
                | None -> ());
               (* form.submit() (no submit event), requestSubmit() (one, which
                  may cancel it): the form sent, as a click on its button *)
