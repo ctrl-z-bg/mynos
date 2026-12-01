@@ -802,6 +802,14 @@ let source = {js|
   slotted(Event, ["type", "bubbles", "cancelable", "composed", "defaultPrevented", "target", "currentTarget", "eventPhase", "timeStamp"]);
   class UIEvent extends Event {
     constructor(type, init) { super(type, init); this.view = initOf(init, "view", null); this.detail = initOf(init, "detail", 0); this.which = initOf(init, "which", 0); }
+    // (UI Events' legacy initializer: document.createEvent("UIEvents") then
+    // this; CryptPad's resize)
+    initUIEvent(type, bubbles = false, cancelable = false, view = null, detail = 0) {
+      if (arguments.length < 1) throw new TypeError("initUIEvent: a type is needed");
+      if (this.__dispatching) return;
+      this.initEvent(type, bubbles, cancelable);
+      this.view = view; this.detail = Number(detail) | 0;
+    }
   }
   slotted(UIEvent, ["view", "detail", "which"]);
   const modifiers = ["ctrlKey", "shiftKey", "altKey", "metaKey"];

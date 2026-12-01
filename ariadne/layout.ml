@@ -1434,6 +1434,22 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
                   let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
                   Some (a + m, b + m)
                 | _ -> None) ps in
+            (* floats side by side (CSS 2.1 10.3.5's preferred width: no
+               line breaks but where they must be): a run of floats, until
+               a block or a float that clears, is as wide as its floats
+               together; a toolbar of floated buttons in a floated group,
+               CKEditor's, stood one button wide *)
+            let float_run =
+              let best = ref 0 and run = ref 0 in
+              List.iter (function
+                  | P_float (c, cst) ->
+                    if cst.Style.clear <> "none" then (best := max !best !run; run := 0);
+                    let _, b = intrinsic o c cst in
+                    let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
+                    run := !run + b + m
+                  | P_block _ -> best := max !best !run; run := 0
+                  | _ -> ()) ps;
+              max !best !run in
             let atoms = List.map (fun a -> resolve_atom o a ~cw:0) (atoms_of ps) in
             (* the longest unbreakable run, the longest line *)
             let mn = ref 0 and mx = ref 0 and run = ref 0 and line = ref 0 in
@@ -1447,7 +1463,10 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
                   line := !line + atom_width a; mn := max !mn (!run + ml + bmin + mr); run := 0
                 | _ -> let w = atom_width a in line := !line + w; run := !run + w) atoms;
             mx := max !mx !line; mn := max !mn !run;
-            List.fold_left (fun (a, b) (c, d) -> (max a c, max b d)) (!mn, !mx) blocks in
+            (* (the floats' run beside the longest line: what floats share
+               a line with) *)
+            let mx = if float_run > 0 then !mx + float_run else !mx in
+            List.fold_left (fun (a, b) (c, d) -> (max a c, max b d)) (!mn, mx) blocks in
         (mn + frame, mx + frame) in
     let r = match st.max_width with
       | Len (p, 0.) -> let m = int_of_float p + (if st.border_box then 0 else frame) in (min (fst r) m, min (snd r) m)
@@ -2391,7 +2410,17 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       | None ->
         let prop = if basis_content || (is_item && s.flex_basis <> Auto) then None
           else to_border it main_prop ~of_:main_avail ~frame:frame_m in
-        (match prop with Some b -> b | None -> Float.max frame_m (Lazy.force content)) in
+        (match prop with
+         | Some b -> b
+         | None ->
+           (* (flex-basis: min-content, fit-content: the min-content
+              size; max-content's, at most the space, at least that) *)
+           let c = match (if is_item then s.basis_kw else "") with
+             | "min" when not column -> Lazy.force content_min
+             | "fit" when not column ->
+               Float.max (Lazy.force content_min) (Float.min (Lazy.force content) (Option.value main_avail ~default:infinity))
+             | _ -> Lazy.force content in
+           Float.max frame_m c) in
     let max_prop = if not is_item then Auto else if column then s.max_height else s.max_width in
     let min_prop = if not is_item then Auto else if column then s.min_height else s.min_width in
     let maxm = match to_border it max_prop ~of_:main_avail ~frame:frame_m with Some m -> m | None -> infinity in

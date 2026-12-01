@@ -124,7 +124,8 @@ type t = {
   mutable flex_grow : float;
   mutable flex_shrink : float;
   mutable flex_basis : length;        (* Auto: from width, else the content *)
-  mutable basis_content : bool;       (* flex-basis: content *)
+  mutable basis_content : bool;       (* flex-basis: content (max-content too) *)
+  mutable basis_kw : string;          (* flex-basis: min-content ("min"), fit-content ("fit"), else "" *)
   mutable scope : int;                (* its document's (the node's id): its @font-face fonts *)
   mutable wrap_reverse : bool;        (* flex-wrap: wrap-reverse *)
   mutable align_content : string;
@@ -207,7 +208,7 @@ let initial () = {
   clipped = false; vertical_align = "baseline";
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
-  basis_content = false; wrap_reverse = false; align_content = "normal"; scope = 0;
+  basis_content = false; basis_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
   row_gap = Len (0., 0.); column_gap = Len (0., 0.);
   grid_columns = []; grid_rows = []; grid_areas = []; grid_row_start = []; grid_row_end = []; grid_col_start = []; grid_col_end = [];
   grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
@@ -1402,9 +1403,11 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "flex-shrink" -> (match v with [ Tok (Number (g, _)) ] -> s.flex_shrink <- g | _ -> ())
   | "flex-basis" ->
     (match ident v with
-     | Some "auto" -> s.flex_basis <- Auto; s.basis_content <- false
-     | Some "content" -> s.flex_basis <- Auto; s.basis_content <- true
-     | _ -> len (fun l -> s.flex_basis <- l; s.basis_content <- false))
+     | Some "auto" -> s.flex_basis <- Auto; s.basis_content <- false; s.basis_kw <- ""
+     | Some ("content" | "max-content") -> s.flex_basis <- Auto; s.basis_content <- true; s.basis_kw <- ""
+     | Some "min-content" -> s.flex_basis <- Auto; s.basis_content <- true; s.basis_kw <- "min"
+     | Some "fit-content" -> s.flex_basis <- Auto; s.basis_content <- true; s.basis_kw <- "fit"
+     | _ -> len (fun l -> s.flex_basis <- l; s.basis_content <- false; s.basis_kw <- ""))
   | "flex" ->
     s.basis_content <- false;
     (match List.filter (fun c -> c <> Tok Whitespace) v with
