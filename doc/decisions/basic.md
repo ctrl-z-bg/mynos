@@ -2,8 +2,9 @@
 
 - **Issue:** mynos-pa14 (epic), this document is phase 1, mynos-pa14.1
 - **Date:** 2026-12-01
-- **Status:** proposed (2026-12-01), waiting for the owner's approval. No
-  code before it. The choices the owner took on 2026-12-01 (the "Decided"
+- **Status:** proposed (2026-12-01). The owner decided its five open
+  points the same day (the end of this document); the whole waits for
+  the owner's approval, and no code comes before it. The choices the owner took on 2026-12-01 (the "Decided"
   section of the Claude Docs document "Un home computer del 2026 in
   MyNOS: quale strada", copied in `tmp/mynos-basic.md` of the main
   checkout) are taken as given; this document fixes what they leave
@@ -37,7 +38,7 @@ here only where the language depends on them.
 
 ## Names
 
-**Proposed** (the owner decides): the package `basic`, the command
+Decided by the owner (2026-12-01): the package `basic`, the command
 `basic`, programs in `.bas` files.
 
 - `basic` opens the machine in a window (`Ready.`); `basic FILE.bas`
@@ -519,10 +520,9 @@ PRINT l[0]
 Index 0 out of 1 to 2 at line 2
 ```
 
-**Proposed:** graphics coordinates and colours are not indices, and
-count from 0 as on every home computer: x from 0 to 255, y from 0 to
-191, colours from 0 to 15. The owner decides (the alternative is 1 to
-256, 1 to 192, 1 to 16).
+Graphics coordinates and colours are not indices, and count from 0 as
+on every home computer: x from 0 to 255, y from 0 to 191, colours from
+0 to 15 (decided by the owner, 2026-12-01).
 
 ## Lists and dictionaries
 
@@ -1051,7 +1051,9 @@ minus before it: `-3^2` is -9, as in `calc`); a minus; `*`, `/`, `\`,
   size, palette and font, never written into the code, so that one can
   be added; not now.
 
-## Open for the owner
+## Decided by the owner (2026-12-01)
+
+The five points this proposal left open, all as proposed:
 
 1. The names: the package and the command `basic`, files `.bas`.
 2. Graphics coordinates and colours from 0, text positions and every

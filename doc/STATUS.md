@@ -3101,5 +3101,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `APPROX`/`CLOSE`, comparisons, indices from one, lists and
   dictionaries as values, variables local to procedures with `GLOBAL`,
   jumps checked before `RUN`, Esc, how `ASK$` waits). Waiting for the
-  owner's approval; no code yet. Work on the branch `basic`
+  owner's approval of the whole (its five open points decided: `basic`,
+  coordinates from 0, values, `$` only text, 10 decimals cut); no code
+  yet. Work on the branch `basic`
   (worktree `mynos-worktrees/basic`).
