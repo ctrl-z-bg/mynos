@@ -10,14 +10,32 @@ QJS = ../../third_party/quickjs-ng
 QJS_SRC = quickjs.c libregexp.c libunicode.c dtoa.c
 QJS_OBJ = $(addprefix qjs-, $(QJS_SRC:.c=.o))
 
+# mbedTLS (third_party/mbedtls): Web Cryptography's primitives
+# (webcrypto.c), an archive (only the modules called are linked)
+MBEDTLS = ../../third_party/mbedtls
+MBEDTLS_SRC = $(filter-out $(MBEDTLS)/library/ssl% $(MBEDTLS)/library/x509% $(MBEDTLS)/library/net_sockets.c \
+	$(MBEDTLS)/library/mps%, $(wildcard $(MBEDTLS)/library/*.c))
+MBEDTLS_OBJ = $(patsubst $(MBEDTLS)/library/%.c,mbedtls/%.o,$(MBEDTLS_SRC))
+MBEDTLS_CFLAGS = -I$(MBEDTLS)/include -I. -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_jsd.h"'
+
 all: jsd
 
 qjs-%.o: $(QJS)/%.c $(wildcard $(QJS)/*.h)
 	$(CC) -O2 -w -D_GNU_SOURCE -DQUICKJS_NG_BUILD -I$(QJS) -c $< -o $@
 
-jsd: jsd.c $(QJS_OBJ) ../../mynos-lib/lib/libmynos.a
-	$(CC) $(CFLAGS) -c jsd.c -o jsd.o
-	$(CC) jsd.o $(QJS_OBJ) -o $@ -lm $(LDFLAGS)
+mbedtls/%.o: $(MBEDTLS)/library/%.c mbedtls_jsd.h
+	@mkdir -p mbedtls
+	$(CC) -O2 -w $(MBEDTLS_CFLAGS) -c $< -o $@
+
+libmbedcrypto.a: $(MBEDTLS_OBJ)
+	rm -f $@; ar rcs $@ $(MBEDTLS_OBJ)
+
+webcrypto.o: webcrypto.c webcrypto.h mbedtls_jsd.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I$(QJS) $(MBEDTLS_CFLAGS) -c webcrypto.c -o $@
+
+jsd: jsd.c webcrypto.o $(QJS_OBJ) libmbedcrypto.a ../../mynos-lib/lib/libmynos.a
+	$(CC) $(CFLAGS) -I$(QJS) -c jsd.c -o jsd.o
+	$(CC) jsd.o webcrypto.o $(QJS_OBJ) libmbedcrypto.a -o $@ -lm $(LDFLAGS)
 
 clean:
-	rm -f *.o jsd
+	rm -rf *.o *.a mbedtls jsd

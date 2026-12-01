@@ -28,6 +28,7 @@
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "../../third_party/quickjs-ng/quickjs.h"
+#include "webcrypto.h"
 
 #define SERVICE  "js"
 #define PROTOCOL "js/1"
@@ -612,6 +613,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
   JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
     memcpy(c->dom, dom, dom_len);

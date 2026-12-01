@@ -2668,12 +2668,15 @@ let source = {js|
   };
 
   // crypto (Web Cryptography's): getRandomValues and randomUUID, from
-  // the kernel's random numbers (jsd's __random); subtle not here
+  // the kernel's random numbers (jsd's __random); subtle below
   const intArrays = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
                      typeof BigInt64Array === "function" ? BigInt64Array : Int8Array,
                      typeof BigUint64Array === "function" ? BigUint64Array : Uint8Array];
   class Crypto {
     getRandomValues(a) {
+      if (!(this instanceof Crypto)) throw new TypeError("Illegal invocation");
+      if (arguments.length < 1) throw new TypeError("getRandomValues: 1 argument needed");
+      if (!ArrayBuffer.isView(a)) throw new TypeError("getRandomValues: an ArrayBufferView is needed");
       if (!intArrays.some(t => a instanceof t))
         throw new g.DOMException("getRandomValues: an integer array is needed", "TypeMismatchError");
       if (a.byteLength > 65536)
@@ -2688,7 +2691,738 @@ let source = {js|
       return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
     }
   }
-  g.Crypto = Crypto; g.crypto = new Crypto();
+  {
+    const cryptoObj = new Crypto();
+    Object.defineProperty(g, "Crypto", { value: Crypto, writable: true, configurable: true });
+    Object.defineProperty(g, "crypto", { configurable: true, enumerable: true, get: function crypto() { return cryptoObj; } });
+    Object.defineProperty(Object.getOwnPropertyDescriptor(g, "crypto").get, "name", { value: "get crypto" });
+  }
+  // ---- Web Cryptography (Level 2, and its secure curves' X25519):
+  // SubtleCrypto and CryptoKey, by the spec's steps; the arithmetic is
+  // jsd's (__crypto: mbedTLS). The keys' formats (raw, spki, pkcs8 in
+  // DER, jwk) are read and written here ----
+  const wcErr = (name, msg) => new g.DOMException(msg, name);
+  // a failure of jsd's: its message names the DOMException
+  const wcCall = (...a) => {
+    try { return __crypto(...a); }
+    catch (e) {
+      const m = /^(\w+Error): (.*)$/.exec(e && e.message || "");
+      throw m ? wcErr(m[1], m[2]) : e;
+    }
+  };
+  const u8 = b => new Uint8Array(b);
+  // a BufferSource's bytes, copied (the spec's "a copy of the bytes held")
+  const wcBytes = (v, what) => {
+    // (a detached buffer's: none, WebIDL's "get a copy of the bytes")
+    const buffer = v instanceof ArrayBuffer ? v : ArrayBuffer.isView(v) ? v.buffer : null;
+    if (buffer && buffer.detached) return new Uint8Array(0);
+    if (v instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && v instanceof SharedArrayBuffer)) return new Uint8Array(v.slice(0));
+    if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+    throw new TypeError(what + ": not a BufferSource");
+  };
+  const usageOrder = ["encrypt", "decrypt", "sign", "verify", "deriveKey", "deriveBits", "wrapKey", "unwrapKey",
+                      "encapsulateKey", "encapsulateBits", "decapsulateKey", "decapsulateBits"];
+  // WebIDL's [EnforceRange] integers
+  const enforce = (v, max, what) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new TypeError(what + ": not a finite number");
+    const t = Math.trunc(n);
+    if (t < 0 || t > max) throw new TypeError(what + ": out of range");
+    return t;
+  };
+  // ---- algorithms: names, and the dictionaries their parameters are ----
+  const recognised = {
+    encrypt: ["RSA-OAEP", "AES-CTR", "AES-CBC", "AES-GCM"],
+    decrypt: ["RSA-OAEP", "AES-CTR", "AES-CBC", "AES-GCM"],
+    sign: ["RSASSA-PKCS1-v1_5", "RSA-PSS", "ECDSA", "HMAC", "Ed25519"],
+    verify: ["RSASSA-PKCS1-v1_5", "RSA-PSS", "ECDSA", "HMAC", "Ed25519"],
+    digest: ["SHA-1", "SHA-256", "SHA-384", "SHA-512"],
+    generateKey: ["RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP", "ECDSA", "ECDH", "AES-CTR", "AES-CBC", "AES-GCM", "AES-KW", "HMAC", "X25519", "Ed25519"],
+    deriveBits: ["ECDH", "HKDF", "PBKDF2", "X25519"],
+    importKey: ["RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP", "ECDSA", "ECDH", "AES-CTR", "AES-CBC", "AES-GCM", "AES-KW", "HMAC", "HKDF", "PBKDF2", "X25519", "Ed25519"],
+    exportKey: ["RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP", "ECDSA", "ECDH", "AES-CTR", "AES-CBC", "AES-GCM", "AES-KW", "HMAC", "X25519", "Ed25519"],
+    wrapKey: ["AES-KW"], unwrapKey: ["AES-KW"],
+    "get key length": ["AES-CTR", "AES-CBC", "AES-GCM", "AES-KW", "HMAC", "HKDF", "PBKDF2"],
+  };
+  // each parameter: its type (bytes, hash, octet, ulong, ushort, string,
+  // bigint, key) and whether it is required
+  const rsaGen = { modulusLength: ["ulong", 1], publicExponent: ["bigint", 1], hash: ["hash", 1] };
+  const paramsOf = {
+    encrypt: { "RSA-OAEP": { label: ["bytes", 0] }, "AES-CTR": { counter: ["bytes", 1], length: ["octet", 1] },
+               "AES-CBC": { iv: ["bytes", 1] }, "AES-GCM": { iv: ["bytes", 1], additionalData: ["bytes", 0], tagLength: ["octet", 0] } },
+    sign: { "RSA-PSS": { saltLength: ["ulong", 1] }, "ECDSA": { hash: ["hash", 1] } },
+    generateKey: { "RSASSA-PKCS1-v1_5": rsaGen, "RSA-PSS": rsaGen, "RSA-OAEP": rsaGen,
+                   "ECDSA": { namedCurve: ["string", 1] }, "ECDH": { namedCurve: ["string", 1] },
+                   "AES-CTR": { length: ["ushort", 1] }, "AES-CBC": { length: ["ushort", 1] }, "AES-GCM": { length: ["ushort", 1] },
+                   "AES-KW": { length: ["ushort", 1] }, "HMAC": { hash: ["hash", 1], length: ["ulong", 0] } },
+    deriveBits: { "ECDH": { public: ["key", 1] }, "X25519": { public: ["key", 1] },
+                  "HKDF": { hash: ["hash", 1], salt: ["bytes", 1], info: ["bytes", 1] },
+                  "PBKDF2": { salt: ["bytes", 1], iterations: ["ulong", 1], hash: ["hash", 1] } },
+    importKey: { "RSASSA-PKCS1-v1_5": { hash: ["hash", 1] }, "RSA-PSS": { hash: ["hash", 1] }, "RSA-OAEP": { hash: ["hash", 1] },
+                 "ECDSA": { namedCurve: ["string", 1] }, "ECDH": { namedCurve: ["string", 1] },
+                 "HMAC": { hash: ["hash", 1], length: ["ulong", 0] } },
+    "get key length": { "AES-CTR": { length: ["ushort", 1] }, "AES-CBC": { length: ["ushort", 1] }, "AES-GCM": { length: ["ushort", 1] },
+                        "AES-KW": { length: ["ushort", 1] }, "HMAC": { hash: ["hash", 1], length: ["ulong", 0] } },
+  };
+  paramsOf.decrypt = paramsOf.encrypt; paramsOf.verify = paramsOf.sign;
+  // the spec's "normalize an algorithm"
+  function normalize(alg, op) {
+    if (typeof alg === "string") return normalize({ name: alg }, op);
+    if (alg === null || (typeof alg !== "object" && typeof alg !== "function")) throw new TypeError(op + ": an algorithm is an object or a string");
+    if (alg.name === undefined) throw new TypeError(op + ": the algorithm has no name");
+    const asked = String(alg.name);
+    const lower = t => t.replace(/[A-Z]/g, c => String.fromCharCode(c.charCodeAt(0) + 32));
+    const name = (recognised[op] || []).find(n => lower(n) === lower(asked));
+    if (!name) throw wcErr("NotSupportedError", op + ": " + asked + " is not supported");
+    const spec = (paramsOf[op] || {})[name] || {};
+    const out = { name };
+    // (a dictionary's members in lexicographic order, as WebIDL converts them)
+    for (const k of Object.keys(spec).sort()) {
+      const [type, required] = spec[k], v = alg[k];
+      if (v === undefined) { if (required) throw new TypeError(op + ": " + name + "'s " + k + " is required"); continue; }
+      switch (type) {
+        case "bytes": out[k] = wcBytes(v, k); break;
+        case "hash": out[k] = normalize(v, "digest"); break;
+        case "octet": out[k] = enforce(v, 255, k); break;
+        case "ushort": out[k] = enforce(v, 65535, k); break;
+        case "ulong": out[k] = enforce(v, 4294967295, k); break;
+        case "string": out[k] = String(v); break;
+        case "bigint": if (!(v instanceof Uint8Array)) throw new TypeError(k + ": a BigInteger is a Uint8Array"); out[k] = new Uint8Array(v); break;
+        case "key": if (!(v instanceof CryptoKey)) throw new TypeError(k + ": not a CryptoKey"); out[k] = v; break;
+      }
+    }
+    return out;
+  }
+  // ---- CryptoKey ----
+  const keyMaking = { on: false };
+  class CryptoKey {
+    constructor() { if (!keyMaking.on) throw new TypeError("Illegal constructor"); }
+    get type() { return this.__s.type; }
+    get extractable() { return this.__s.extractable; }
+    get algorithm() { return this.__s.algoObj; }
+    get usages() { return this.__s.usagesObj; }
+  }
+  const keyAlgObject = a => {
+    const o = { name: a.name };
+    if (a.length !== undefined) o.length = a.length;
+    if (a.hash) o.hash = { name: a.hash.name };
+    if (a.namedCurve !== undefined) o.namedCurve = a.namedCurve;
+    if (a.modulusLength !== undefined) { o.modulusLength = a.modulusLength; o.publicExponent = new Uint8Array(a.publicExponent); }
+    return o;
+  };
+  // a key: its type, extractable, algorithm (a KeyAlgorithm dictionary's
+  // values), usages, and its material (handle)
+  function makeKey(type, extractable, alg, usages, handle) {
+    keyMaking.on = true;
+    let k;
+    try { k = new CryptoKey(); } finally { keyMaking.on = false; }
+    const ordered = usageOrder.filter(u => usages.includes(u));
+    Object.defineProperty(k, "__s", { value: { type, extractable, alg, usages: ordered, handle,
+      algoObj: keyAlgObject(alg), usagesObj: ordered.slice() } });
+    return k;
+  }
+  const keyUsagesOf = (usages, what) => {
+    if (usages === null || typeof usages !== "object" || typeof usages[Symbol.iterator] !== "function") throw new TypeError(what + ": usages is a sequence");
+    return [...usages].map(u => { u = String(u); if (!usageOrder.includes(u)) throw new TypeError(what + ": '" + u + "' is not a KeyUsage"); return u; });
+  };
+  const checkUsages = (usages, allowed) => {
+    for (const u of usages) if (!allowed.includes(u)) throw wcErr("SyntaxError", "the usage " + u + " is not allowed for this key");
+  };
+  const wantUsage = (key, u) => { if (!key.__s.usages.includes(u)) throw wcErr("InvalidAccessError", "the key's usages do not have " + u); };
+  // ---- DER: what the spki and pkcs8 formats are written in ----
+  function derRead(b, at = 0, end = b.length) {
+    if (at + 2 > end) throw wcErr("DataError", "truncated DER");
+    const tag = b[at];
+    let len = b[at + 1], p = at + 2;
+    if (len & 0x80) {
+      const n = len & 0x7f;
+      if (n === 0 || n > 4 || p + n > end) throw wcErr("DataError", "a bad DER length");
+      len = 0;
+      for (let i = 0; i < n; i++) len = len * 256 + b[p + i];
+      if (b[p] === 0 || len < 128) throw wcErr("DataError", "a DER length not in its shortest form");
+      p += n;
+    }
+    if (p + len > end) throw wcErr("DataError", "truncated DER");
+    return { tag, start: p, end: p + len, next: p + len, bytes: b.subarray(p, p + len) };
+  }
+  const derKids = (b, el) => { const out = []; for (let p = el.start; p < el.end;) { const k = derRead(b, p, el.end); out.push(k); p = k.next; } return out; };
+  const derTLV = (tag, body) => {
+    const n = body.length;
+    const len = n < 128 ? [n] : n < 256 ? [0x81, n] : n < 65536 ? [0x82, n >> 8, n & 255] : [0x83, n >> 16, (n >> 8) & 255, n & 255];
+    const out = new Uint8Array(1 + len.length + n);
+    out[0] = tag; out.set(len, 1); out.set(body, 1 + len.length);
+    return out;
+  };
+  const cat = (...parts) => { const n = parts.reduce((s, p) => s + p.length, 0), o = new Uint8Array(n); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o; };
+  const derSeq = (...kids) => derTLV(0x30, cat(...kids));
+  const derInt = v => { let i = 0; while (i < v.length - 1 && v[i] === 0) i++; v = v.subarray(i); return derTLV(0x02, v.length && v[0] & 0x80 ? cat([0], v) : v.length ? v : new Uint8Array([0])); };
+  const derOid = s => {
+    const p = s.split(".").map(Number), out = [p[0] * 40 + p[1]];
+    for (const n of p.slice(2)) { const b = [n & 127]; for (let v = Math.floor(n / 128); v > 0; v = Math.floor(v / 128)) b.unshift((v & 127) | 128); out.push(...b); }
+    return derTLV(0x06, new Uint8Array(out));
+  };
+  const oidOf = el => {
+    if (el.tag !== 0x06) throw wcErr("DataError", "not an OID");
+    const b = el.bytes, out = [Math.floor(b[0] / 40), b[0] % 40];
+    let v = 0;
+    for (let i = 1; i < b.length; i++) { v = v * 128 + (b[i] & 127); if (!(b[i] & 128)) { out.push(v); v = 0; } }
+    return out.join(".");
+  };
+  const intOf = el => { if (el.tag !== 0x02) throw wcErr("DataError", "not an INTEGER"); let b = el.bytes; while (b.length > 1 && b[0] === 0) b = b.subarray(1); return new Uint8Array(b); };
+  const OID = { rsa: "1.2.840.113549.1.1.1", ec: "1.2.840.10045.2.1", ecdh: "1.3.132.1.12", x25519: "1.3.101.110", ed25519: "1.3.101.112",
+                "P-256": "1.2.840.10045.3.1.7", "P-384": "1.3.132.0.34", "P-521": "1.3.132.0.35" };
+  const curveOfOid = o => ["P-256", "P-384", "P-521"].find(c => OID[c] === o);
+  const NULL_DER = new Uint8Array([5, 0]);
+  // SubjectPublicKeyInfo: [algorithm OID, its parameters element, the key's bytes]
+  function readSpki(b) {
+    const top = derRead(b);
+    if (top.tag !== 0x30 || top.next !== b.length) throw wcErr("DataError", "not a SubjectPublicKeyInfo");
+    const [alg, key, ...rest] = derKids(b, top);
+    if (!alg || !key || rest.length || alg.tag !== 0x30 || key.tag !== 0x03) throw wcErr("DataError", "not a SubjectPublicKeyInfo");
+    const [oid, params] = derKids(b, alg);
+    if (key.bytes[0] !== 0) throw wcErr("DataError", "a BIT STRING with unused bits");
+    return { oid: oidOf(oid), params, key: key.bytes.subarray(1) };
+  }
+  function readPkcs8(b) {
+    const top = derRead(b);
+    if (top.tag !== 0x30 || top.next !== b.length) throw wcErr("DataError", "not a PrivateKeyInfo");
+    const [ver, alg, key] = derKids(b, top);
+    if (!ver || !alg || !key || ver.tag !== 0x02 || alg.tag !== 0x30 || key.tag !== 0x04) throw wcErr("DataError", "not a PrivateKeyInfo");
+    const [oid, params] = derKids(b, alg);
+    return { oid: oidOf(oid), params, key: key.bytes };
+  }
+  const spki = (algDer, key) => derSeq(algDer, derTLV(0x03, cat([0], key)));
+  const pkcs8 = (algDer, key) => derSeq(derInt(new Uint8Array([0])), algDer, derTLV(0x04, key));
+  // ---- JWK: base64url ----
+  const b64u = b => g.btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64u = (s, what) => {
+    if (typeof s !== "string" || /[^A-Za-z0-9_-]/.test(s) || s.length % 4 === 1) throw wcErr("DataError", "the JWK's " + what + " is not base64url");
+    const t = s.replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(g.atob(t + "===".slice((t.length + 3) % 4)), c => c.charCodeAt(0));
+  };
+  // a JsonWebKey dictionary's checks common to every key type
+  function jwkCommon(jwk, usages, extractable, use) {
+    if (use && usages.length && jwk.use !== undefined && jwk.use !== use) throw wcErr("DataError", "the JWK's use is not " + use);
+    if (jwk.key_ops !== undefined) {
+      if (!Array.isArray(jwk.key_ops) || new Set(jwk.key_ops).size !== jwk.key_ops.length) throw wcErr("DataError", "the JWK's key_ops");
+      for (const u of usages) if (!jwk.key_ops.includes(u)) throw wcErr("DataError", "the JWK's key_ops lack " + u);
+    }
+    if (jwk.ext === false && extractable) throw wcErr("DataError", "the JWK is not extractable");
+  }
+  const jwkOf = v => {
+    if (v === null || typeof v !== "object" || ArrayBuffer.isView(v) || v instanceof ArrayBuffer) throw new TypeError("importKey: a JsonWebKey is an object");
+    const o = {};
+    for (const k of ["kty", "use", "key_ops", "alg", "ext", "crv", "x", "y", "d", "n", "e", "p", "q", "dp", "dq", "qi", "oth", "k"])
+      if (v[k] !== undefined) o[k] = k === "ext" ? !!v[k] : k === "key_ops" ? [...v[k]].map(String) : k === "oth" ? v[k] : String(v[k]);
+    return o;
+  };
+  // ---- the algorithms ----
+  const hashBits = { "SHA-1": 512, "SHA-256": 512, "SHA-384": 1024, "SHA-512": 1024 };   // block sizes
+  const hashSize = { "SHA-1": 160, "SHA-256": 256, "SHA-384": 384, "SHA-512": 512 };
+  const jwkHashSuffix = { "SHA-1": "1", "SHA-256": "256", "SHA-384": "384", "SHA-512": "512" };
+  const isAes = n => /^AES-/.test(n);
+  const isRsa = n => n === "RSASSA-PKCS1-v1_5" || n === "RSA-PSS" || n === "RSA-OAEP";
+  const isEc = n => n === "ECDSA" || n === "ECDH";
+  const aesUsages = n => n === "AES-KW" ? ["wrapKey", "unwrapKey"] : ["encrypt", "decrypt", "wrapKey", "unwrapKey"];
+  const aesJwkAlg = (n, bits) => "A" + bits + (n === "AES-KW" ? "KW" : n.slice(4));
+  const rsaJwkAlg = (n, h) => n === "RSASSA-PKCS1-v1_5" ? "RS" + jwkHashSuffix[h] : n === "RSA-PSS" ? "PS" + jwkHashSuffix[h]
+    : h === "SHA-1" ? "RSA-OAEP" : "RSA-OAEP-" + jwkHashSuffix[h];
+  const rsaUsages = n => n === "RSA-OAEP" ? [["encrypt", "wrapKey"], ["decrypt", "unwrapKey"]] : [["verify"], ["sign"]];
+  const ecUsages = n => n === "ECDSA" ? [["verify"], ["sign"]] : [[], ["deriveKey", "deriveBits"]];
+  const curves = ["P-256", "P-384", "P-521"];
+  const bigIntOf = b => { let v = 0; for (const x of b) v = v * 256 + x; return v; };
+
+  function generate(a, extractable, usages) {
+    const n = a.name;
+    if (isAes(n)) {
+      checkUsages(usages, aesUsages(n));
+      if (![128, 192, 256].includes(a.length)) throw wcErr("OperationError", "an AES key is 128, 192 or 256 bits");
+      return makeKey("secret", extractable, { name: n, length: a.length }, usages, { raw: u8(__random(a.length / 8)) });
+    }
+    if (n === "HMAC") {
+      checkUsages(usages, ["sign", "verify"]);
+      let len = a.length;
+      if (len === undefined) len = hashBits[a.hash.name];
+      else if (len === 0) throw wcErr("OperationError", "an HMAC key of 0 bits");
+      const raw = u8(__random(Math.ceil(len / 8)));
+      if (len % 8) raw[raw.length - 1] &= 0xff << (8 - len % 8);
+      return makeKey("secret", extractable, { name: n, hash: a.hash, length: len }, usages, { raw });
+    }
+    if (isRsa(n)) {
+      const [pubU, privU] = rsaUsages(n);
+      checkUsages(usages, pubU.concat(privU));
+      const e = bigIntOf(a.publicExponent);
+      if (a.publicExponent.length > 4 || (e !== 3 && e !== 65537)) throw wcErr("OperationError", "the public exponent (3 or 65537)");
+      if (a.modulusLength < 256 || a.modulusLength > 16384 || a.modulusLength % 8) throw wcErr("OperationError", "the modulus length");
+      const [nn, ee, d, p, q, dp, dq, qi] = wcCall("rsa_generate", a.modulusLength, e).map(u8);
+      const alg = { name: n, modulusLength: a.modulusLength, publicExponent: a.publicExponent, hash: a.hash };
+      const pub = makeKey("public", true, alg, usages.filter(u => pubU.includes(u)), { n: nn, e: ee });
+      const priv = makeKey("private", extractable, alg, usages.filter(u => privU.includes(u)), { n: nn, e: ee, d, p, q, dp, dq, qi });
+      return { publicKey: pub, privateKey: priv };
+    }
+    if (n === "Ed25519") {
+      checkUsages(usages, ["sign", "verify"]);
+      const d = u8(__random(32)), Q = u8(wcCall("ed_public", d)), alg = { name: n };
+      return { publicKey: makeKey("public", true, alg, usages.filter(u => u === "verify"), { crv: n, Q }),
+               privateKey: makeKey("private", extractable, alg, usages.filter(u => u === "sign"), { crv: n, d, Q }) };
+    }
+    if (isEc(n) || n === "X25519") {
+      const [pubU, privU] = n === "X25519" ? [[], ["deriveKey", "deriveBits"]] : ecUsages(n);
+      checkUsages(usages, pubU.concat(privU));
+      const crv = n === "X25519" ? "X25519" : a.namedCurve;
+      if (n !== "X25519" && !curves.includes(crv)) throw wcErr("NotSupportedError", "the curve " + crv);
+      const [d, Q] = wcCall("ec_generate", crv).map(u8);
+      const alg = n === "X25519" ? { name: n } : { name: n, namedCurve: crv };
+      return { publicKey: makeKey("public", true, alg, usages.filter(u => pubU.includes(u)), { crv, Q }),
+               privateKey: makeKey("private", extractable, alg, usages.filter(u => privU.includes(u)), { crv, d, Q }) };
+    }
+    throw wcErr("NotSupportedError", n);
+  }
+
+  function importK(format, data, a, extractable, usages) {
+    const n = a.name;
+    if (isAes(n) || n === "HMAC") {
+      checkUsages(usages, n === "HMAC" ? ["sign", "verify"] : aesUsages(n));
+      let raw;
+      if (format === "raw") raw = data;
+      else if (format === "jwk") {
+        if (data.kty !== "oct") throw wcErr("DataError", "the JWK's kty is not oct");
+        if (data.k === undefined) throw wcErr("DataError", "the JWK has no k");
+        raw = unb64u(data.k, "k");
+        if (n === "HMAC") {
+          if (data.alg !== undefined && data.alg !== "HS" + jwkHashSuffix[a.hash.name]) throw wcErr("DataError", "the JWK's alg");
+        } else if (data.alg !== undefined && data.alg !== aesJwkAlg(n, raw.length * 8)) throw wcErr("DataError", "the JWK's alg");
+        jwkCommon(data, usages, extractable, n === "HMAC" ? "sig" : "enc");
+      } else throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+      if (n === "HMAC") {
+        let len = raw.length * 8;
+        if (len === 0) throw wcErr("DataError", "an empty HMAC key");
+        if (a.length !== undefined) {
+          if (a.length > len || a.length <= len - 8) throw wcErr("DataError", "the length does not fit the key's bytes");
+          len = a.length;
+        }
+        return makeKey("secret", extractable, { name: n, hash: a.hash, length: len }, usages, { raw });
+      }
+      if (![16, 24, 32].includes(raw.length)) throw wcErr("DataError", "an AES key is 128, 192 or 256 bits");
+      return makeKey("secret", extractable, { name: n, length: raw.length * 8 }, usages, { raw });
+    }
+    if (n === "HKDF" || n === "PBKDF2") {
+      if (format !== "raw") throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+      checkUsages(usages, ["deriveKey", "deriveBits"]);
+      if (extractable) throw wcErr("SyntaxError", n + " keys are not extractable");
+      return makeKey("secret", false, { name: n }, usages, { raw: data });
+    }
+    if (isRsa(n)) {
+      const [pubU, privU] = rsaUsages(n);
+      let h;
+      if (format === "spki") {
+        checkUsages(usages, pubU);
+        const s = readSpki(data);
+        if (s.oid !== OID.rsa) throw wcErr("DataError", "not an RSA key");
+        const k = derRead(s.key);
+        if (k.tag !== 0x30 || k.next !== s.key.length) throw wcErr("DataError", "not an RSAPublicKey");
+        const [nn, ee] = derKids(s.key, k);
+        h = { n: intOf(nn), e: intOf(ee) };
+      } else if (format === "pkcs8") {
+        checkUsages(usages, privU);
+        const s = readPkcs8(data);
+        if (s.oid !== OID.rsa) throw wcErr("DataError", "not an RSA key");
+        const k = derRead(s.key);
+        if (k.tag !== 0x30 || k.next !== s.key.length) throw wcErr("DataError", "not an RSAPrivateKey");
+        const f = derKids(s.key, k).map(intOf);
+        if (f.length < 9) throw wcErr("DataError", "not an RSAPrivateKey");
+        h = { n: f[1], e: f[2], d: f[3], p: f[4], q: f[5], dp: f[6], dq: f[7], qi: f[8] };
+      } else if (format === "jwk") {
+        if (data.kty !== "RSA") throw wcErr("DataError", "the JWK's kty is not RSA");
+        checkUsages(usages, data.d !== undefined ? privU : pubU);
+        jwkCommon(data, usages, extractable, n === "RSA-OAEP" ? "enc" : "sig");
+        if (data.alg !== undefined && data.alg !== rsaJwkAlg(n, a.hash.name)) throw wcErr("DataError", "the JWK's alg");
+        h = { n: unb64u(data.n, "n"), e: unb64u(data.e, "e") };
+        if (data.d !== undefined) {
+          if (data.oth !== undefined) throw wcErr("NotSupportedError", "multi-prime RSA keys");
+          for (const k of ["d", "p", "q", "dp", "dq", "qi"]) h[k] = unb64u(data[k], k);
+        }
+      } else throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+      const priv = h.d !== undefined;
+      const crt = wcCall("rsa_check", h.n, h.e, ...(priv ? [h.d, h.p, h.q] : [])).map(u8);
+      if (priv) { h.dp = crt[0]; h.dq = crt[1]; h.qi = crt[2]; }
+      let nn = h.n; while (nn.length > 1 && nn[0] === 0) nn = nn.subarray(1);
+      const bits = nn.length * 8 - Math.clz32(nn[0]) + 24;
+      let ee = h.e; while (ee.length > 1 && ee[0] === 0) ee = ee.subarray(1);
+      if (priv && !usages.length) throw wcErr("SyntaxError", "a private key with no usages");
+      return makeKey(priv ? "private" : "public", extractable,
+                     { name: n, modulusLength: bits, publicExponent: new Uint8Array(ee), hash: a.hash }, usages, h);
+    }
+    if (isEc(n) || n === "X25519" || n === "Ed25519") {
+      const ed = n === "Ed25519", x = n === "X25519" || ed;
+      const [pubU, privU] = ed ? [["verify"], ["sign"]] : x ? [[], ["deriveKey", "deriveBits"]] : ecUsages(n);
+      const crv = x ? n : a.namedCurve;
+      if (!x && !curves.includes(crv)) throw wcErr("NotSupportedError", "the curve " + crv);
+      const alg = x ? { name: n } : { name: n, namedCurve: crv };
+      const pubKey = Q => {
+        if (ed) { if (Q.length !== 32 || !wcCall("ed_check", Q)) throw wcErr("DataError", "not an Ed25519 public key"); return makeKey("public", extractable, alg, usages, { crv, Q: new Uint8Array(Q) }); }
+        return makeKey("public", extractable, alg, usages, { crv, Q: u8(wcCall("ec_point", crv, Q)) });
+      };
+      const algOk = (oid, params) => {
+        if (x) { if (oid !== (ed ? OID.ed25519 : OID.x25519)) throw wcErr("DataError", "not an " + n + " key"); return; }
+        if (oid !== OID.ec && !(n === "ECDH" && oid === OID.ecdh)) throw wcErr("DataError", "not an EC key");
+        const c = params && curveOfOid(oidOf(params));
+        if (!c) throw wcErr(params ? "NotSupportedError" : "DataError", "the key's curve");
+        if (c !== crv) throw wcErr("DataError", "the key's curve is " + c + ", not " + crv);
+      };
+      if (format === "raw") {
+        checkUsages(usages, pubU);
+        return pubKey(data);
+      }
+      if (format === "spki") {
+        checkUsages(usages, pubU);
+        const s = readSpki(data);
+        algOk(s.oid, s.params);
+        return pubKey(s.key);
+      }
+      if (format === "pkcs8") {
+        checkUsages(usages, privU);
+        const s = readPkcs8(data);
+        algOk(s.oid, s.params);
+        let d;
+        if (x) {
+          const k = derRead(s.key);
+          if (k.tag !== 0x04 || k.bytes.length !== 32) throw wcErr("DataError", "not a CurvePrivateKey");
+          d = new Uint8Array(k.bytes);
+        } else {
+          const k = derRead(s.key);
+          if (k.tag !== 0x30) throw wcErr("DataError", "not an ECPrivateKey");
+          const f = derKids(s.key, k);
+          if (!f[1] || f[1].tag !== 0x04) throw wcErr("DataError", "not an ECPrivateKey");
+          for (const e of f.slice(2)) if (e.tag === 0xa0 && curveOfOid(oidOf(derKids(s.key, e)[0])) !== crv) throw wcErr("DataError", "the key's curve");
+          d = new Uint8Array(f[1].bytes);
+        }
+        const Q = u8(ed ? wcCall("ed_public", d) : wcCall("ec_public", crv, d));
+        if (!usages.length) throw wcErr("SyntaxError", "a private key with no usages");
+        return makeKey("private", extractable, alg, usages, { crv, d, Q });
+      }
+      if (format === "jwk") {
+        if (data.kty !== (x ? "OKP" : "EC")) throw wcErr("DataError", "the JWK's kty");
+        if (data.crv !== crv) throw wcErr("DataError", "the JWK's crv is not " + crv);
+        checkUsages(usages, data.d !== undefined ? privU : pubU);
+        jwkCommon(data, usages, extractable, n === "ECDSA" || ed ? "sig" : "enc");
+        if (ed && data.alg !== undefined && data.alg !== "Ed25519" && data.alg !== "EdDSA") throw wcErr("DataError", "the JWK's alg");
+        if (n === "ECDSA" && data.alg !== undefined && data.alg !== { "P-256": "ES256", "P-384": "ES384", "P-521": "ES512" }[crv])
+          throw wcErr("DataError", "the JWK's alg");
+        const size = x ? 32 : { "P-256": 32, "P-384": 48, "P-521": 66 }[crv];
+        const xs = unb64u(data.x, "x");
+        if (xs.length !== size) throw wcErr("DataError", "the JWK's x");
+        let Q = xs;
+        if (!x) { const ys = unb64u(data.y, "y"); if (ys.length !== size) throw wcErr("DataError", "the JWK's y"); Q = cat([4], xs, ys); }
+        if (data.d === undefined) return pubKey(Q);
+        const d = unb64u(data.d, "d");
+        if (d.length !== size) throw wcErr("DataError", "the JWK's d");
+        if (ed ? b64u(u8(wcCall("ed_public", d))) !== b64u(Q) : !wcCall("ec_check", crv, Q, d)) throw wcErr("DataError", "the JWK's d does not give its x and y");
+        if (!usages.length) throw wcErr("SyntaxError", "a private key with no usages");
+        return makeKey("private", extractable, alg, usages, { crv, d, Q });
+      }
+      throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+    }
+    throw wcErr("NotSupportedError", n);
+  }
+
+  function exportK(format, key) {
+    const s = key.__s, n = s.alg.name, h = s.handle;
+    const jwkEnd = o => { o.key_ops = s.usages.slice(); o.ext = s.extractable; return o; };
+    if (s.type === "secret") {
+      if (format === "raw") { if (n === "HKDF" || n === "PBKDF2") throw wcErr("NotSupportedError", "raw " + n); return h.raw.slice().buffer; }
+      if (format === "jwk") {
+        const o = { kty: "oct", k: b64u(h.raw) };
+        if (n === "HMAC") o.alg = "HS" + jwkHashSuffix[s.alg.hash.name];
+        else if (isAes(n)) o.alg = aesJwkAlg(n, h.raw.length * 8);
+        else throw wcErr("NotSupportedError", "jwk " + n);
+        return jwkEnd(o);
+      }
+      throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+    }
+    if (isRsa(n)) {
+      if (format === "spki") {
+        if (s.type !== "public") throw wcErr("InvalidAccessError", "spki is a public key's");
+        return spki(derSeq(derOid(OID.rsa), NULL_DER), derSeq(derInt(h.n), derInt(h.e))).buffer;
+      }
+      if (format === "pkcs8") {
+        if (s.type !== "private") throw wcErr("InvalidAccessError", "pkcs8 is a private key's");
+        return pkcs8(derSeq(derOid(OID.rsa), NULL_DER),
+                     derSeq(derInt(new Uint8Array([0])), ...["n", "e", "d", "p", "q", "dp", "dq", "qi"].map(k => derInt(h[k])))).buffer;
+      }
+      if (format === "jwk") {
+        const o = { kty: "RSA", alg: rsaJwkAlg(n, s.alg.hash.name), n: b64u(h.n), e: b64u(h.e) };
+        if (s.type === "private") for (const k of ["d", "p", "q", "dp", "dq", "qi"]) o[k] = b64u(h[k]);
+        return jwkEnd(o);
+      }
+      throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+    }
+    if (isEc(n) || n === "X25519" || n === "Ed25519") {
+      const x = n === "X25519" || n === "Ed25519", crv = h.crv;
+      const algDer = x ? derSeq(derOid(n === "Ed25519" ? OID.ed25519 : OID.x25519)) : derSeq(derOid(OID.ec), derOid(OID[crv]));
+      if (format === "raw") {
+        if (s.type !== "public") throw wcErr("InvalidAccessError", "raw is a public key's");
+        return h.Q.slice().buffer;
+      }
+      if (format === "spki") {
+        if (s.type !== "public") throw wcErr("InvalidAccessError", "spki is a public key's");
+        return spki(algDer, h.Q).buffer;
+      }
+      if (format === "pkcs8") {
+        if (s.type !== "private") throw wcErr("InvalidAccessError", "pkcs8 is a private key's");
+        if (x) return pkcs8(algDer, derTLV(0x04, h.d)).buffer;
+        return pkcs8(algDer, derSeq(derInt(new Uint8Array([1])), derTLV(0x04, h.d), derTLV(0xa1, derTLV(0x03, cat([0], h.Q))))).buffer;
+      }
+      if (format === "jwk") {
+        let o;
+        if (x) { o = { kty: "OKP", crv: n, x: b64u(h.Q) }; if (n === "Ed25519") o.alg = "Ed25519"; }
+        else { const size = (h.Q.length - 1) / 2; o = { kty: "EC", crv, x: b64u(h.Q.subarray(1, 1 + size)), y: b64u(h.Q.subarray(1 + size)) }; }
+        if (s.type === "private") o.d = b64u(h.d);
+        return jwkEnd(o);
+      }
+      throw wcErr("NotSupportedError", "the format " + format + " for " + n);
+    }
+    throw wcErr("NotSupportedError", n);
+  }
+
+  const rsaPriv = h => [h.n, h.e, h.d, h.p, h.q];
+  function encryptWith(a, key, data, enc) {
+    const n = a.name, h = key.__s.handle;
+    if (n === "RSA-OAEP") {
+      if (key.__s.type !== (enc ? "public" : "private")) throw wcErr("InvalidAccessError", "an RSA-OAEP " + (enc ? "public" : "private") + " key is needed");
+      return wcCall("rsa_oaep", enc ? 1 : 0, key.__s.alg.hash.name, a.label || new Uint8Array(0), ...(enc ? [h.n, h.e] : rsaPriv(h)), data);
+    }
+    if (n === "AES-CTR") {
+      if (a.counter.length !== 16) throw wcErr("OperationError", "the counter is 16 bytes");
+      if (a.length === 0 || a.length > 128) throw wcErr("OperationError", "the counter's length is 1 to 128 bits");
+      return wcCall("aes", "CTR", enc ? 1 : 0, h.raw, a.counter, data, a.length);
+    }
+    if (n === "AES-CBC") {
+      if (a.iv.length !== 16) throw wcErr("OperationError", "the iv is 16 bytes");
+      return wcCall("aes", "CBC", enc ? 1 : 0, h.raw, a.iv, data, 0);
+    }
+    if (n === "AES-GCM") {
+      const t = a.tagLength === undefined ? 128 : a.tagLength;
+      if (![32, 64, 96, 104, 112, 120, 128].includes(t)) throw wcErr("OperationError", "a bad tag length");
+      return wcCall("aes", "GCM", enc ? 1 : 0, h.raw, a.iv, data, t, a.additionalData || new Uint8Array(0));
+    }
+    throw wcErr("NotSupportedError", n);
+  }
+  function signWith(a, key, data, sig) {
+    const n = a.name, s = key.__s, h = s.handle, verify = sig !== undefined;
+    if (n === "HMAC") {
+      const mac = u8(wcCall("hmac", s.alg.hash.name, h.raw, data));
+      if (!verify) return mac.buffer;
+      return sig.length === mac.length && mac.every((v, i) => v === sig[i]);
+    }
+    if (s.type !== (verify ? "public" : "private")) throw wcErr("InvalidAccessError", "a " + (verify ? "public" : "private") + " key is needed");
+    if (n === "Ed25519") return verify ? wcCall("ed_verify", h.Q, sig, data) : wcCall("ed_sign", h.d, data);
+    if (n === "ECDSA") return verify ? wcCall("ecdsa_verify", h.crv, a.hash.name, h.Q, sig, data) : wcCall("ecdsa_sign", h.crv, a.hash.name, h.d, data);
+    if (n === "RSASSA-PKCS1-v1_5" || n === "RSA-PSS") {
+      const scheme = n === "RSA-PSS" ? "PSS" : "PKCS1", salt = n === "RSA-PSS" ? a.saltLength : 0;
+      return verify ? wcCall("rsa_verify", scheme, s.alg.hash.name, salt, h.n, h.e, sig, data)
+                    : wcCall("rsa_sign", scheme, s.alg.hash.name, salt, ...rsaPriv(h), data);
+    }
+    throw wcErr("NotSupportedError", n);
+  }
+  function deriveBitsWith(a, key, length) {
+    const n = a.name, s = key.__s;
+    if (n === "ECDH" || n === "X25519") {
+      const pub = a.public;
+      if (s.type !== "private") throw wcErr("InvalidAccessError", "the base key is not a private key");
+      if (pub.__s.type !== "public") throw wcErr("InvalidAccessError", "the public member is not a public key");
+      if (pub.__s.alg.name !== s.alg.name) throw wcErr("InvalidAccessError", "the public key is not a " + s.alg.name + " key");
+      if (pub.__s.handle.crv !== s.handle.crv) throw wcErr("InvalidAccessError", "the public key's curve");
+      const secret = u8(wcCall("ecdh", s.handle.crv, s.handle.d, pub.__s.handle.Q));
+      if (length === null) return secret.buffer;
+      if (length > secret.length * 8) throw wcErr("OperationError", "longer than the shared secret");
+      const out = secret.slice(0, Math.ceil(length / 8));
+      if (length % 8) out[out.length - 1] &= 0xff << (8 - length % 8);
+      return out.buffer;
+    }
+    if (n === "HKDF" || n === "PBKDF2") {
+      if (length === null || length % 8) throw wcErr("OperationError", "the length is a multiple of 8");
+      if (n === "PBKDF2") {
+        if (a.iterations === 0) throw wcErr("OperationError", "0 iterations");
+        if (length === 0) return new ArrayBuffer(0);
+        return wcCall("pbkdf2", a.hash.name, s.handle.raw, a.salt, a.iterations, length / 8);
+      }
+      if (length === 0) return new ArrayBuffer(0);
+      return wcCall("hkdf", a.hash.name, s.handle.raw, a.salt, a.info, length / 8);
+    }
+    throw wcErr("NotSupportedError", n);
+  }
+  function keyLength(a) {
+    if (isAes(a.name)) { if (![128, 192, 256].includes(a.length)) throw wcErr("OperationError", "an AES key is 128, 192 or 256 bits"); return a.length; }
+    if (a.name === "HMAC") { if (a.length === undefined) return hashBits[a.hash.name]; if (a.length === 0) throw new TypeError("an HMAC length of 0"); return a.length; }
+    return null;
+  }
+  const keyOf = (k, what) => { if (!(k instanceof CryptoKey)) throw new TypeError(what + ": not a CryptoKey"); return k; };
+  const sameAlg = (a, key) => { if (a.name !== key.__s.alg.name) throw wcErr("InvalidAccessError", "the key is a " + key.__s.alg.name + " key, not " + a.name); };
+  const checkResult = k => {
+    const keys = k instanceof CryptoKey ? [k] : [k.privateKey];
+    for (const x of keys) if ((x.__s.type === "secret" || x.__s.type === "private") && !x.__s.usages.length)
+      throw wcErr("SyntaxError", "a secret or private key with no usages");
+    return k;
+  };
+  const formats = ["raw", "spki", "pkcs8", "jwk"];
+  const formatOf = f => { f = String(f); if (!formats.includes(f)) throw new TypeError("'" + f + "' is not a KeyFormat"); return f; };
+  const keyDataOf = (format, data) => format === "jwk" ? jwkOf(data) : wcBytes(data, "keyData");
+  // each method: its arguments converted and normalized at once (an error,
+  // a rejected promise), its work in a task of its own
+  // (in parallel, then its promise settled: here a job after the call)
+  const later = f => Promise.resolve().then(f);
+  const promised = f => { try { return f(); } catch (e) { return Promise.reject(e); } };
+  class SubtleCrypto {
+    constructor() { if (!keyMaking.on) throw new TypeError("Illegal constructor"); }
+    encrypt(algorithm, key, data) {
+      return promised(() => {
+        if (arguments.length < 3) throw new TypeError("encrypt: 3 arguments needed");
+        const a = normalize(algorithm, "encrypt"); keyOf(key, "encrypt"); const d = wcBytes(data, "data");
+        return later(() => { sameAlg(a, key); wantUsage(key, "encrypt"); return encryptWith(a, key, d, true); });
+      });
+    }
+    decrypt(algorithm, key, data) {
+      return promised(() => {
+        if (arguments.length < 3) throw new TypeError("decrypt: 3 arguments needed");
+        const a = normalize(algorithm, "decrypt"); keyOf(key, "decrypt"); const d = wcBytes(data, "data");
+        return later(() => { sameAlg(a, key); wantUsage(key, "decrypt"); return encryptWith(a, key, d, false); });
+      });
+    }
+    sign(algorithm, key, data) {
+      return promised(() => {
+        if (arguments.length < 3) throw new TypeError("sign: 3 arguments needed");
+        const a = normalize(algorithm, "sign"); keyOf(key, "sign"); const d = wcBytes(data, "data");
+        return later(() => { sameAlg(a, key); wantUsage(key, "sign"); return signWith(a, key, d); });
+      });
+    }
+    verify(algorithm, key, signature, data) {
+      return promised(() => {
+        if (arguments.length < 4) throw new TypeError("verify: 4 arguments needed");
+        const a = normalize(algorithm, "verify"); keyOf(key, "verify");
+        const sig = wcBytes(signature, "signature"), d = wcBytes(data, "data");
+        return later(() => { sameAlg(a, key); wantUsage(key, "verify"); return signWith(a, key, d, sig); });
+      });
+    }
+    digest(algorithm, data) {
+      return promised(() => {
+        if (arguments.length < 2) throw new TypeError("digest: 2 arguments needed");
+        const a = normalize(algorithm, "digest"), d = wcBytes(data, "data");
+        return later(() => wcCall("digest", a.name, d));
+      });
+    }
+    generateKey(algorithm, extractable, keyUsages) {
+      return promised(() => {
+        if (arguments.length < 3) throw new TypeError("generateKey: 3 arguments needed");
+        const usages = keyUsagesOf(keyUsages, "generateKey"), a = normalize(algorithm, "generateKey");
+        return later(() => checkResult(generate(a, !!extractable, usages)));
+      });
+    }
+    deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
+      return promised(() => {
+        if (arguments.length < 5) throw new TypeError("deriveKey: 5 arguments needed");
+        const usages = keyUsagesOf(keyUsages, "deriveKey");
+        const a = normalize(algorithm, "deriveBits"); keyOf(baseKey, "deriveKey");
+        const imp = normalize(derivedKeyType, "importKey"), len = normalize(derivedKeyType, "get key length");
+        return later(() => {
+          sameAlg(a, baseKey); wantUsage(baseKey, "deriveKey");
+          const length = keyLength(len);
+          const secret = u8(deriveBitsWith(a, baseKey, length));
+          return checkResult(importK("raw", secret, imp, !!extractable, usages));
+        });
+      });
+    }
+    deriveBits(algorithm, baseKey, length = null) {
+      return promised(() => {
+        if (arguments.length < 2) throw new TypeError("deriveBits: 2 arguments needed");
+        const a = normalize(algorithm, "deriveBits"); keyOf(baseKey, "deriveBits");
+        const l = length === null ? null : enforce(length, 4294967295, "length");
+        return later(() => { sameAlg(a, baseKey); wantUsage(baseKey, "deriveBits"); return deriveBitsWith(a, baseKey, l); });
+      });
+    }
+    importKey(format, keyData, algorithm, extractable, keyUsages) {
+      return promised(() => {
+        if (arguments.length < 5) throw new TypeError("importKey: 5 arguments needed");
+        const f = formatOf(format), usages = keyUsagesOf(keyUsages, "importKey");
+        if (f === "jwk") jwkOf(keyData); else wcBytes(keyData, "keyData");   // (its type checked first)
+        const a = normalize(algorithm, "importKey"), d = keyDataOf(f, keyData);
+        return later(() => checkResult(importK(f, d, a, !!extractable, usages)));
+      });
+    }
+    exportKey(format, key) {
+      return promised(() => {
+        if (arguments.length < 2) throw new TypeError("exportKey: 2 arguments needed");
+        const f = formatOf(format); keyOf(key, "exportKey");
+        return later(() => {
+          if (!recognised.exportKey.includes(key.__s.alg.name)) throw wcErr("NotSupportedError", "exporting " + key.__s.alg.name);
+          if (!key.__s.extractable) throw wcErr("InvalidAccessError", "the key is not extractable");
+          return exportK(f, key);
+        });
+      });
+    }
+    wrapKey(format, key, wrappingKey, wrapAlgorithm) {
+      return promised(() => {
+        if (arguments.length < 4) throw new TypeError("wrapKey: 4 arguments needed");
+        const f = formatOf(format); keyOf(key, "wrapKey"); keyOf(wrappingKey, "wrapKey");
+        let a;
+        try { a = normalize(wrapAlgorithm, "wrapKey"); }
+        catch (e) { if (e instanceof g.DOMException && e.name === "NotSupportedError") a = normalize(wrapAlgorithm, "encrypt"); else throw e; }
+        return later(() => {
+          sameAlg(a, wrappingKey); wantUsage(wrappingKey, "wrapKey");
+          if (!recognised.exportKey.includes(key.__s.alg.name)) throw wcErr("NotSupportedError", "exporting " + key.__s.alg.name);
+          if (!key.__s.extractable) throw wcErr("InvalidAccessError", "the key is not extractable");
+          const ex = exportK(f, key);
+          const bytes = f === "jwk" ? utf8Of(JSON.stringify(ex)) : u8(ex);
+          if (a.name === "AES-KW") return wcCall("aes", "KW", 1, wrappingKey.__s.handle.raw, new Uint8Array(0), bytes, 0);
+          return encryptWith(a, wrappingKey, bytes, true);
+        });
+      });
+    }
+    unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, keyUsages) {
+      return promised(() => {
+        if (arguments.length < 7) throw new TypeError("unwrapKey: 7 arguments needed");
+        const f = formatOf(format), w = wcBytes(wrappedKey, "wrappedKey"); keyOf(unwrappingKey, "unwrapKey");
+        const usages = keyUsagesOf(keyUsages, "unwrapKey");
+        let a;
+        try { a = normalize(unwrapAlgorithm, "unwrapKey"); }
+        catch (e) { if (e instanceof g.DOMException && e.name === "NotSupportedError") a = normalize(unwrapAlgorithm, "decrypt"); else throw e; }
+        const imp = normalize(unwrappedKeyAlgorithm, "importKey");
+        return later(() => {
+          sameAlg(a, unwrappingKey); wantUsage(unwrappingKey, "unwrapKey");
+          const bytes = a.name === "AES-KW" ? u8(wcCall("aes", "KW", 0, unwrappingKey.__s.handle.raw, new Uint8Array(0), w, 0))
+            : u8(encryptWith(a, unwrappingKey, w, false));
+          let data = bytes;
+          if (f === "jwk") {
+            let o;
+            try { o = JSON.parse(new g.TextDecoder().decode(bytes)); } catch (e) { throw wcErr("DataError", "the unwrapped JWK is not JSON"); }
+            data = jwkOf(o);
+          }
+          return checkResult(importK(f, data, imp, !!extractable, usages));
+        });
+      });
+    }
+  }
+  for (const C of [CryptoKey, SubtleCrypto]) Object.defineProperty(g, C.name, { value: C, writable: true, configurable: true });
+  const cloneKey = k => makeKey(k.__s.type, k.__s.extractable, k.__s.alg, k.__s.usages, k.__s.handle);
+  {
+    keyMaking.on = true;
+    let subtle;
+    try { subtle = new SubtleCrypto(); } finally { keyMaking.on = false; }
+    Object.defineProperty(Crypto.prototype, "subtle", { configurable: true, enumerable: true, get() {
+      if (!(this instanceof Crypto)) throw new TypeError("Illegal invocation");
+      return subtle;
+    } });
+    Object.defineProperty(Object.getOwnPropertyDescriptor(Crypto.prototype, "subtle").get, "name", { value: "get subtle" });
+  }
+  // (WebIDL: operations and attributes enumerable; the class string)
+  for (const C of [Crypto, SubtleCrypto, CryptoKey]) {
+    for (const k of Object.getOwnPropertyNames(C.prototype)) {
+      if (k === "constructor") continue;
+      const d = Object.getOwnPropertyDescriptor(C.prototype, k);
+      if (d.configurable && !d.enumerable) { d.enumerable = true; Object.defineProperty(C.prototype, k, d); }
+    }
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true });
+  }
   // AbortController and AbortSignal (the DOM Standard): a signal is an
   // event target, aborted once (its reason, an "abort" event); abort(),
   // timeout() and any() make signals of their own
@@ -6112,7 +6846,7 @@ let source = {js|
       const to = this.__other;
       if (!to || to.__closed) return;
       let copy;
-      try { copy = data === undefined ? undefined : JSON.parse(JSON.stringify(data)); }
+      try { copy = g.structuredClone(data); }
       catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
       to.__queue.push({ data: copy, ports: [] });
       if (to.__started) to.__flush();
@@ -6228,6 +6962,8 @@ let source = {js|
       else if (v instanceof Error) { r = new (g[v.name] || Error)(v.message); }
       // (ImageData is serializable: its pixels copied)
       else if (g.ImageData && v instanceof g.ImageData) r = new g.ImageData(new Uint8ClampedArray(v.data), v.width, v.height);
+      // (a CryptoKey is serializable: its slots)
+      else if (v instanceof CryptoKey) r = cloneKey(v);
       else if (v instanceof Node || v instanceof EventTarget) throw new g.DOMException("structuredClone: a platform object cannot be cloned", "DataCloneError");
       else {
         r = Array.isArray(v) ? [] : {};
@@ -10575,7 +11311,15 @@ let source = {js|
     g.History = History;
     g.history = new History();
     g.origin = here.origin;
-    g.isSecureContext = here.protocol === "https:" || here.hostname === "localhost" || here.protocol === "about:";
+    // (Secure Contexts: a potentially trustworthy origin: https, wss,
+    // file, loopback hosts, about:'s (the creator's), or one the user
+    // set as trustworthy, ARIADNE_TRUSTWORTHY)
+    g.isSecureContext = ["https:", "wss:", "file:", "about:"].includes(here.protocol)
+      || here.hostname === "localhost" || here.hostname.endsWith(".localhost")
+      || /^127\.\d+\.\d+\.\d+$/.test(here.hostname) || here.hostname === "[::1]"
+      || D("trustworthy", here.origin).length > 0;
+    // ([SecureContext]: Web Cryptography's subtle, SubtleCrypto, CryptoKey)
+    if (!g.isSecureContext) { delete Crypto.prototype.subtle; delete g.SubtleCrypto; delete g.CryptoKey; }
     g.document = one(D("document"));
     // the page's own scripts: Ariadne runs them
     markStarted(g.document);

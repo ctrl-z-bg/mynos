@@ -736,6 +736,13 @@ let call_ t op (args : string list) : string list =
   | "imageState", [ n ] -> t.image_state (node t n)
   | "imagePixels", [ n ] -> t.image_pixels (node t n)
   | "decodePicture", [ data ] -> t.decode_picture (bytes_of data)
+  (* an origin the user set as potentially trustworthy (Secure Contexts
+     lets a user agent be told so): ARIADNE_TRUSTWORTHY, origins
+     separated by commas *)
+  | "trustworthy", [ origin ] ->
+    (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
+     | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
+     | _ -> [])
   (* a CSS colour (a canvas's styles): red, green, blue, alpha (0-255) *)
   | "cssColor", [ c ] ->
     (match Style.color ~current:0 (Css.parse_values c) with
