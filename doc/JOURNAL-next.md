@@ -2035,3 +2035,42 @@ against 0.4. Its cipher was the cost; a Pi runs the native package.
 
 **Lesson.** A protocol's end is part of the protocol: without half close
 a relay must decide what an EOF means.
+
+## 2026-12-01 — The screen in a browser: httpd's /screen (mynos-c9g3.4)
+
+**What.** `http://MYNOS/screen` is a page whose RFB client (JavaScript,
+about 250 lines, httpd/screen.html on the RAM disk) talks over a
+WebSocket, `/screen/ws`, which httpd joins to vncd: the handshake (SHA-1
+and base64 in OCaml, Int32 for the i386), the browser's frames unmasked
+to vncd, vncd's bytes framed back, on a domain each way. Raw pixels,
+the cursor drawn by the browser, a new size; keys as keysyms (a release
+sends what its press sent, by the key's code), the pointer scaled to the
+canvas, the wheel. Allowed as httpd's writes (QEMU's host, `httpd -w`)
+and to 127.0.0.1 (`ssh -L` to httpd); Host and Origin must name the
+server.
+
+**Choices.** Our own client, not noVNC: memrofs, the RAM disk, is one
+flat folder, and noVNC is modules in folders; raw, Cursor and
+DesktopSize are all vncd sends.
+
+**Checked.** tests/vnc/rfbtest.py's `ws` mode (the handshake's accept
+compared with Python's SHA-1, then the screen, the cursor, REMOTE) in
+lane c before the direct run; by hand, the page in headless Chrome
+(driven by its DevTools protocol: a screenshot after a real wait, as its
+virtual time does not wait for a WebSocket) showed the session.
+
+## 2026-12-01 — Finding machines by broadcast without trusting the broadcast (mynos-3vfk.1)
+
+- **Question.** The owner wanted the machines of a local network found by
+  themselves, and asked how a broadcast could be filtered.
+- **Answer.** It is not filtered: the broadcast only finds. Each
+  announcement carries the machine's name and the fingerprint of its
+  Ed25519 key, signed with it; a machine heard is *new* and cannot be
+  called until `ipc trust` shows a short code made from both keys on both
+  screens and the user accepts it. The connection is SSH's, so a forged
+  address or a duplicate name gains nothing. An optional group secret
+  (an HMAC on the announcement) keeps a classroom from seeing the next.
+- **Checked.** netd's lwIP is built without `IP_SOF_BROADCAST`, so a UDP
+  socket already sends to and receives from the broadcast address.
+- **Lesson.** Discovery and trust are two separate steps; mixing them is
+  where such protocols go wrong.

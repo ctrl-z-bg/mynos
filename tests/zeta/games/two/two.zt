@@ -1,9 +1,10 @@
-# two.zt: a game of three files (SPEC A1): this one, parts.zt beside it
-# (no game line: part of this game), and ../common/shared.zt by use; the
-# names go across them, either way.
+# two.zt: a game of four files (SPEC A1): this one, parts.zt and more.zt
+# beside it (no game line: part of this game; STEP is each one's own),
+# and ../common/shared.zt by use; the names go across them, either way.
 # frames: 300
 # expect screen: TWO FILES
 # expect log: total 47
+# expect log: ns 7 3 344 30
 
 game "Two" for msx1, zx48
 
@@ -13,5 +14,6 @@ main:
     screen tiles
     text 2, 2, TITLE
     log "total {}", total()
+    log "ns {} {} {} {}", parts.STEP, more.STEP, more_sum(), PICK_N[1]
     loop:
         wait frame

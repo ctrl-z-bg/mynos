@@ -1,0 +1,203 @@
+# Decision: typed IPC between machines
+
+- **Issues:** mynos-3vfk (the epic); .1 this document, .2 the bridge
+  (phase 1), .3 remote windows (phase 2), .4 the remote caller's identity
+  (phase 3). Transport, later: mynos-o6qh (WireGuard in MyNOS),
+  mynos-ihkx (MyNOS in a tailnet).
+- **Date:** 2026-12-01
+- **Status:** decided. The direction was chosen by the owner on
+  2026-12-01 ("mi piace molto"; on a Tailscale-like connection, "sarebbe
+  fantastico"; "procedi come proponi per ipc remoto"), and the four open
+  points answered the same day (Decided, at the end).
+
+## What it is for
+
+A typed service of one MyNOS called from another as if it were local:
+`pi400/fatfs` opened from a PC, the `llmd` of another machine asked, a
+sound played on another machine's speakers, an emulator on a Pi driven by
+Studio on a PC, a window opened on a Pi's screen in a classroom, the
+agent working across machines ("copy the photos from the Pi"). The
+recorder shows the calls from one machine to the other: a lesson on
+distributed systems with MyNOS as the specimen.
+
+MyNOS is close to it already. Every service speaks a typed protocol
+(`Wire`, `Ipc.Make`, the C services through `mynos_wire.h`), a request
+and its reply are self-contained bytes, and every service describes
+itself (`describe`). Crossing the network is mostly a matter of carrying
+bytes.
+
+## The choice: a bridge in user space
+
+Not in the kernel (QNX's Qnet, Amoeba's way): a kernel that sends
+messages to other machines needs a network stack, retries and failures in
+the kernel, and MyNOS's network is a process (netd). Instead a bridge,
+`ipcd`, an ordinary OCaml service without the io privilege, on each
+machine:
+
+- **Exports.** `/disk/ipc/exports` names the local services other
+  machines may call, each `full` or `read-only` (below). Nothing is
+  exported by default.
+- **Imports.** For a service of another machine, `ipcd` registers a proxy
+  name in the local registry, `MACHINE/SERVICE` (`pi400/fatfs`). A
+  program connects to that name as to any service; `ipcd` carries each
+  message to the other machine's `ipcd`, which calls the real service and
+  carries the reply back.
+- **Programs do not change.** `Ipc.Make`'s `connect "pi400/fatfs"`, the C
+  services' clients, `describe`: the bytes are the same. The service
+  explorer and the agent's `Tools` see remote services by themselves,
+  their descriptions crossing the bridge too.
+- **The two bridges speak one connection** per pair of machines, with
+  every forwarded channel numbered: open (a service's name), a message, a
+  reply, close, an error. Calls that wait (`next_event`, `changes`,
+  `Recv`, `Accept`) keep their number open until their reply; many go at
+  once. A session (`Ipc.open_session`, mynos-85zk.4) is one numbered
+  channel with several requests on it.
+
+## What does not cross, and what is done about it
+
+1. **Shared memory.** A message sent with `MYNOS_IPC_SHARED` (a window's
+   pixels: display/1's `attach` and `resize`) is a mapping, not bytes.
+   Phase 1 refuses such requests across the bridge, with an error that
+   says so. Phase 2 translates display/1: the importing `ipcd` keeps the
+   window's pixels and sends the rectangles a `damage` names, as vncd does
+   (only the tiles that differ); the exporting side keeps a buffer of its
+   own that it attaches to its displayd.
+2. **The caller's identity.** A service asks `channelPeer` who calls; a
+   call through the bridge comes from the exporting machine's `ipcd`.
+   Phase 1 opens a separate local channel per remote program, so that
+   what a service gives to its caller (a window, a socket, a viewer) is
+   held apart, but all of them belong to `ipcd`. Phase 3 gives the remote
+   caller an identity (the machine's key, and the process on it) that a
+   service can ask for, and decides what services do with it.
+3. **Failures.** If the connection drops in the middle of a call, the
+   caller gets an `Ipc.Remote_error` that names the machine. The request
+   may or may not have been carried out: calls through the bridge are at
+   most once, never repeated by the bridge, and a caller that must know
+   asks again (as with a network file system).
+4. **Order and time.** One connection keeps each channel's messages in
+   order; across channels nothing is promised, as locally. A remote call
+   costs the network's round trip and the cipher's time (see Transport).
+
+## Who may do what
+
+- **Exports are explicit**, per service, and `read-only` lets through
+  only the requests a service's description marks `safe` ("it only reads:
+  it changes nothing", already in every typed protocol), and `describe`;
+  the others get an error. `safe` alone is not enough for every protocol:
+  fs/1's `read`, `seek`, `list` are safe, but `open` is not (it may create
+  or truncate a file), and nothing is read without it. A read-only `fatfs`
+  needs a rule of its own: `open` let through with the read flag only.
+  Such rules are built into the bridge, per protocol (fs/1 first), the
+  bridge reading the request's arguments as its description shapes them;
+  `/disk/ipc/exports` says only `full` or `read-only`.
+- **Who may import**: the machines whose keys the exporting machine
+  knows (Transport), as SSH's `authorized_keys`.
+- **The top bar says it** when a service of this machine is being called
+  from elsewhere (`IPC`), as it says SHARED/REMOTE for the screen: `ipcd`
+  tells displayd when its first remote channel opens and its last one
+  closes.
+
+## Transport: replaceable
+
+The bridges need an encrypted, authenticated connection. It is a separate
+choice, so that it can change without the rest:
+
+1. **SSH, first.** A subsystem of nettools' sshd, `mynos-ipc` (as `sftp`
+   is): the login and the cipher are SSH's (Ed25519 keys, ChaCha20-
+   Poly1305), the client side is nettools' ssh. Measured on 2026-12-01:
+   sshd ciphers at about 1 MB/s in bytecode, ten times that native on
+   AArch64: enough for calls, not for moving large files (scp is there
+   for those).
+2. **WireGuard, later** (mynos-o6qh): `wgd` gives netd an interface, the
+   bridges speak plain TCP over it, and the machine's WireGuard key is
+   its identity in phase 3.
+3. **A tailnet, the dream** (mynos-ihkx): over WireGuard, Tailscale's or
+   Headscale's control protocol and DERP's relays: a MyNOS in the owner's
+   tailnet, reachable from anywhere.
+
+## Names of machines
+
+The machines of the local network are **found by broadcast**; which of
+them are **trusted** is decided by their keys, never by the broadcast.
+
+1. **The announcement.** Every `ipcd` that exports something sends, now
+   and then, a UDP datagram to the local network's broadcast address: the
+   machine's name, its port, the fingerprint of its Ed25519 key (sshd's
+   host key), signed with that key. An announcement with someone else's
+   fingerprint fails the signature. A machine that only imports stays
+   silent: it listens. Announcements are few (one every some seconds, and
+   one at start) and never answered in bursts. netd's UDP already sends
+   and receives broadcasts (lwIP's `IP_SOF_BROADCAST` is off): to be
+   checked by the tests.
+2. **The list.** `ipc peers` shows the machines heard, as **known** (their
+   key is in `/disk/ipc/peers`) or **new** (heard, never accepted). A new
+   machine cannot be called.
+3. **The pairing.** `ipc trust NAME` shows a short code made from the two
+   keys, as Bluetooth's pairing does; the other machine shows the same
+   code. If they match, the key goes into `/disk/ipc/peers`, which from
+   then on works as `known_hosts`. Nothing is called without this step.
+4. **The connection** stays SSH's, authenticated by the keys: a forged
+   address or a duplicate name is not enough. Two machines announcing
+   themselves as `pi400` are both listed, and the one whose key is not
+   known stays new.
+5. **A group, optional.** A name and a shared secret (`aula-3`): the
+   announcement carries an HMAC made with the secret, machines outside the
+   group ignore it, and nobody without the secret joins. A classroom does
+   not see the next one's machines.
+
+`/disk/ipc/peers` holds lines `NAME KEY [ADDRESS [PORT]]`: an address
+written by hand reaches a machine the broadcast does not (another network,
+QEMU's user network); the key is checked as `known_hosts` does.
+
+The registry's names are 20 characters at most (`MAXNAMELEN`):
+`mynoshelper/display` fits, `classroom-pi-12/fatfs` does not. Phase 1
+raises it (63, as memrofs's), a small change in the registry and its
+clients.
+
+## The command
+
+`ipc`: `ipc peers` (known and new), `ipc trust NAME`, `ipc list MACHINE`
+(what it exports, from its registry and descriptions), `ipc import
+MACHINE SERVICE...` (proxy names), `ipc exports`. `ipcd` is started by
+hand, for now: not by init.rc.
+
+## Phases and tests
+
+| Phase | What | Estimate |
+|---|---|---|
+| 0 | this document | half a day |
+| 1 | the bridge for request and reply services: exports, imports, waiting calls, `describe`, failures, the registry's longer names, `ipc`; over SSH; fs/1's read-only rule; the top bar's `IPC` | 2-3 days |
+| 1b | finding machines: the signed broadcast, `ipc trust` and its code, the optional group | 1 day |
+| 2 | remote windows: display/1 translated by the bridge | 2 days |
+| 3 | the remote caller's identity, and what services do with it | 2+ days |
+
+Tests: two MyNOS in QEMU on the user network, B reaching A through a
+forwarding of the host's (`10.0.2.2:PORT` to A's 22), A written by hand
+in B's `/disk/ipc/peers`. Phase 1b needs the two on one segment, where a
+broadcast reaches (QEMU's `-netdev socket,mcast=...`, addresses given by
+hand): B hears A, lists it as new, is refused a call, trusts it with the
+code, calls; a third machine with A's name and another key stays new. A exports `fatfs`
+read-only and `llmd` (the suites' fake provider); B lists, reads a file,
+is refused a write, asks the model, and sees an error when A stops.
+Phase 2: a window of B's program on A's screen, checked with a viewer.
+
+## Impact
+
+- Phase 1 touches no service and not the kernel: `ipcd`, the `ipc`
+  command, a subsystem in nettools, the registry's name length.
+- Phase 2 adds display/1's translation to the bridge only.
+- Phase 3 may need the registry's or the kernel's help to name a remote
+  caller (an open point).
+
+## Decided (the owner, 2026-12-01)
+
+1. **Finding machines: by broadcast**, as Names of machines describes it
+   (the announcement signed, `ipc trust` with a code, the key deciding,
+   the optional group), in phase 1b; addresses by hand remain for what
+   the broadcast does not reach.
+2. **The top bar says** when this machine's services are called from
+   elsewhere (`IPC`).
+3. **`ipcd` is started by hand**, for now.
+4. **Rules beyond `safe` are built into the bridge**, for the protocols
+   that need them (fs/1 first: `open` with the read flag only);
+   `/disk/ipc/exports` says only `full` or `read-only`, for now.

@@ -17,10 +17,12 @@ type value =
   | VStr of string
   | VBool of bool
   | VList of value list
+  | VRec of (string * value) list      (* a CSV line at build time: its columns by name *)
 
 let rec show_value = function
   | VInt n -> string_of_int n | VFloat f -> string_of_float f | VStr s -> Printf.sprintf "%S" s
   | VBool b -> string_of_bool b | VList l -> "[" ^ String.concat ", " (List.map show_value l) ^ "]"
+  | VRec r -> "(" ^ String.concat ", " (List.map (fun (k, v) -> k ^ " " ^ show_value v) r) ^ ")"
 
 (* ---------------------------------------------------------------- types *)
 
@@ -131,6 +133,7 @@ type game = {
   scroll_b : bool;                      (* a second Scroller hardware: its runtime renamed (rename_b) *)
   sbank_b : int;                        (* its bank, or 0 *)
   extra_rom_b : string;                 (* its data, renamed *)
+  zt_splits : string list;              (* the line interrupt's splits, when more than one: zt_splits calls them *)
   bank7 : bool;                         (* the 128K: bank 7 kept at 0xC000 (ula.draw_to, Canvas pages 2) *)
   sc8 : bool;                           (* screen bitmap256 (screen 8) in the program *)
   tbtext : bool;                        (* text drawn on a bitmap page (vdp.print) *)
@@ -144,6 +147,7 @@ type game = {
   line_irq : (int * string) option;     (* the line interrupt: its line, its routine (Scroller hardware's split) *)
   sprite_bytes : int list;              (* the sprites' patterns, loaded at screen *)
   sprite_groups : (string * int list) list;   (* group G: its sheets' patterns, loaded by sprites.load(G) from pattern 0 *)
+  sprite_group_banks : (string * int) list;    (* a MegaROM's: each group's bank (sprites.load maps it), 0 page 1 *)
   uses_input : bool;
   controls : bool;                      (* a controls: block (Controls.table): our zt_input_poll *)
   uses_dl : bool;                       (* the sprite display list *)
@@ -196,7 +200,32 @@ let int_of line = function
   | VFloat f -> err line "%g is not a whole number" f
   | v -> err line "%s is not a whole number" (show_value v)
 
-let truth = function VBool b -> b | VInt n -> n <> 0 | VFloat f -> f <> 0. | VStr s -> s <> "" | VList l -> l <> []
+let truth = function VBool b -> b | VInt n -> n <> 0 | VFloat f -> f <> 0. | VStr s -> s <> "" | VList l -> l <> [] | VRec _ -> true
+
+(* a CSV file at build time (beside the source): its lines' cells, a
+   whole number, a fraction or a string each; lines starting with # out *)
+let build_csv line path =
+  let path = if Filename.is_relative path then Filename.concat (Filename.dirname (Syntax.file_of line)) path else path in
+  let text = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> err line "%s: no such file" path in
+  let cell c = let c = String.trim c in
+    match int_of_string_opt c with
+    | Some n -> VInt n
+    | None -> (match float_of_string_opt c with Some f when c <> "" && c <> "nan" && c <> "inf" -> VFloat f | _ -> VStr c) in
+  String.split_on_char '\n' text |> List.map String.trim
+  |> List.filter (fun l -> l <> "" && l.[0] <> '#')
+  |> List.map (fun l -> List.map cell (String.split_on_char ',' l))
+  |> List.map (fun cs -> match List.rev cs with VStr "" :: r -> List.rev r | _ -> cs)
+
+(* a name written in a data file (a CSV's cell) as the code of the file
+   that reads it would see it: its own (FILE__NAME, SPEC A10) first *)
+let own_name line v =
+  let own = Filename.remove_extension (Filename.basename (Syntax.file_of line)) ^ "__" ^ v in
+  if Hashtbl.mem globals own then Some own else if Hashtbl.mem globals v then Some v else None
+
+(* Python's round: halves to the even neighbour (msxdsl computes with it) *)
+let py_round f =
+  let r = Float.round f in
+  if Float.abs (f -. Float.trunc f) = 0.5 then 2. *. Float.round (f /. 2.) else r
 
 (* floor division and its remainder, as Python's *)
 let fdiv a b = let q = a / b in if (a mod b <> 0) && ((a < 0) <> (b < 0)) then q - 1 else q
@@ -278,8 +307,25 @@ and eval (locals : (string * value ref) list) (e : Syntax.expr) : value =
         List.concat (List.init 16 (fun i ->
             let (r, g, bb) = pa.(i) and (r', g', b') = pb.(i) in
             [ VInt ((mix r r' k lsl 4) lor mix bb b' k); VInt (mix g g' k) ])))))
+  | Call ({ e = Name "csv"; _ }, [ Pos { e = Str f; _ } ]) ->
+    (* csv "f.csv": its lines as records, the first line the names *)
+    (match build_csv line f with
+     | head :: rows ->
+       let names = List.map (function VStr s -> s | v -> show_value v) head in
+       VList (List.map (fun r ->
+           if List.length r <> List.length names then err line "%s: a line of %d cells, the names %d" f (List.length r) (List.length names);
+           VRec (List.combine names r)) rows)
+     | [] -> VList [])
+  | Call ({ e = Name "csv_rows"; _ }, [ Pos { e = Str f; _ } ]) ->
+    (* csv_rows("f.csv"): its lines as lists of cells, no names *)
+    VList (List.map (fun r -> VList r) (build_csv line f))
   | Call ({ e = Name f; _ }, args) -> call locals line f (List.map (function Pos x -> ev x | Named (_, x) -> ev x) args)
   | Range _ -> VList (iterate locals e)
+  | Field (a, f) when (match a.e with Name n -> List.mem_assoc n locals | Index _ | Call _ -> true | _ -> false) ->
+    (* a record's column (a CSV line) *)
+    (match ev a with
+     | VRec r -> (match List.assoc_opt f r with Some v -> v | None -> err line "no column %s" f)
+     | v -> err line "%s has no %s" (show_value v) f)
   | Field _ | Call _ | Spawn _ | Probe _ -> err line "this is not a value known at build time"
   | Dict _ -> err line "a {…} belongs to a palette"
 
@@ -332,7 +378,22 @@ and call locals line f args =
   | "min", (_ :: _ :: _ as l) -> List.fold_left (fun a b -> if num line b < num line a then b else a) (List.hd l) l
   | "max", (_ :: _ :: _ as l) -> List.fold_left (fun a b -> if num line b > num line a then b else a) (List.hd l) l
   | "sum", [ VList l ] -> List.fold_left (binop line "+") (VInt 0) l
-  | "round", [ x ] -> let f = num line x in VInt (int_of_float (if f >= 0. then floor (f +. 0.5) else ceil (f -. 0.5)))
+  | "round", [ x ] -> VInt (int_of_float (py_round (num line x)))
+  | "sorted", (VList l :: rest) ->
+    (* sorted(l), sorted(l, "column"), sorted(l, "column", true): stable,
+       as Python's sorted(key=…, reverse=…) *)
+    let key = match rest with VStr k :: _ -> Some k | _ -> None in
+    let rev = match rest with [ _; b ] -> truth b | _ -> false in
+    let k v = match key, v with
+      | Some c, VRec r -> (match List.assoc_opt c r with Some x -> x | None -> err line "no column %s" c)
+      | _ -> v in
+    let cmp a b = match k a, k b with
+      | (VInt _ | VFloat _ as x), (VInt _ | VFloat _ as y) -> compare (num line x) (num line y)
+      | VStr x, VStr y -> compare x y
+      | x, y -> err line "%s and %s cannot be sorted" (show_value x) (show_value y) in
+    VList (List.stable_sort (if rev then (fun a b -> cmp b a) else cmp) l)
+  | "error", [ VStr m ] -> err line "%s" m
+  | "append", [ VList l; x ] -> VList (l @ [ x ])
   | "floor", [ x ] -> VInt (int_of_float (floor (num line x)))
   | "ceil", [ x ] -> VInt (int_of_float (ceil (num line x)))
   | "sin", _ -> VFloat (sin (num line (one ())))
@@ -345,6 +406,11 @@ and call locals line f args =
     let n v = int_of line v land 1 in
     let bright = match rest with b :: _ -> n b | [] -> 0 and flash = match rest with [ _; f ] -> n f | _ -> 0 in
     VInt ((int_of line ink land 7) + 8 * (int_of line paper land 7) + 64 * bright + 128 * flash)
+  (* a screen 8 colour byte (GRB332, msxdsl's GRB): green, red 0..7, blue 0..3 *)
+  | "grb", [ g; r; b ] ->
+    let g = int_of line g and r = int_of line r and b = int_of line b in
+    if g < 0 || g > 7 || r < 0 || r > 7 || b < 0 || b > 3 then err line "grb(g, r, b): g and r 0..7, b 0..3";
+    VInt ((g lsl 5) lor (r lsl 2) lor b)
   | "int", [ x ] -> VInt (int_of_float (num line x))
   | "float", [ x ] -> VFloat (num line x)
   | _ ->
@@ -403,7 +469,7 @@ let raw_of line t v =
   match t, v with
   | (Fix | UFix), (VInt _ | VFloat _) ->
     let f = num line v in
-    let r = int_of_float (Float.round (f *. 256.)) in
+    let r = int_of_float (py_round (f *. 256.)) in     (* msxdsl's int(round(v * 256)) *)
     if not (fits r) then err line "%g does not fit a %s" f (show_ty t);
     r
   | Bool, VBool b -> if b then 1 else 0
@@ -425,7 +491,8 @@ let literal_ty line n =
 type sheet = { sheet_name : string; base : int; frames : int; colour : int;
                mirrored : bool;                 (* frames more, mirrored: draw flip F *)
                layers : int;                    (* planes a frame: sprites drawn one on another *)
-               colours : int list }             (* a plane's colour, frame by frame (png) *)
+               colours : int list;              (* a plane's colour, frame by frame (png) *)
+               quarters : int; fig_nx : int }   (* figure (w, h): its 16 x 16 quarters, across *)
 
 let sheets : (string * sheet) list ref = ref []
 
@@ -558,8 +625,9 @@ let load_csv line f fields =
             | None, Bool when v = "true" || v = "false" -> VBool (v = "true")
             | None, _ when List.mem_assoc v colours -> VInt (List.assoc v colours)
             | None, _ when v = "" -> VInt 0
-            | None, _ when Hashtbl.mem globals v -> const_value v line
-            | None, _ when Hashtbl.mem globals (String.uppercase_ascii v) -> const_value (String.uppercase_ascii v) line
+            | None, _ when own_name line v <> None -> const_value (Option.get (own_name line v)) line
+            | None, _ when own_name line (String.uppercase_ascii v) <> None ->
+              const_value (Option.get (own_name line (String.uppercase_ascii v))) line
             | None, _ -> err line "%s: row %d, %s: %s is not a value (a number, a colour, a constant's name)" f (i + 1) fd v) fields) rows
 
 (* ---------------------------------------------------------------- tiles and worlds *)
@@ -589,12 +657,36 @@ let pal_bytes (p : (int * int * int) array) =
    ROM (rt_img_load's), loaded at (page, y) *)
 type image_info = { im_w : int; im_h : int; im_count : int; im_lines : int;
                     im_mode : int;                      (* 5 (4 bits a pixel) or 8 (a GRB332 byte) *)
-                    im_chunks : (int * int * int) list; (* load: the first 128-byte line, how many, the byte offset *)
+                    im_chunks : (int * int * int * string * int) list; (* load: the first 128-byte line, how many, the byte offset in its table, the table's label, its bank *)
                     im_page : sym; im_y : sym; mutable im_bank : int }
+(* bank auto (SPEC B9): its measuring build's banks start at auto_base *)
+let auto_base = 32
+let auto_top = ref 0                                       (* the measuring build: its banks up to here *)
+let auto_assign : (string, int) Hashtbl.t option ref = ref None   (* a group's key: its bank (zt sets it) *)
+let auto_groups : (string * int) list ref = ref []            (* the measuring build: a thing's key, its bank *)
+(* the measuring build, Gen's: a proc's bank, its name, the banks of the
+   const tables it names, the banks of the procs it calls, the interrupt's *)
+let auto_refs : (int * string * int list * (int * string) list * bool) list ref = ref []
+(* the measuring build's banks with an alignment (a scroller's data on a
+   256-byte boundary): their padding changes with what goes before it *)
+let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
+let reserved_banks : int list ref = ref []             (* the banks the program names: no images there *)
+let group_banks : (string * int) list ref = ref []     (* a sprite group's bank (MegaROM) *)
 let bank_fill : (int * int) list ref = ref []
+(* a MegaROM's bank with size bytes free (images, sprite groups): not one
+   the program names *)
+let alloc_bank line what size =
+  let nb = !megarom / 16 in
+  let rec find b =
+    if b >= nb then err line "%s: no bank with %d bytes free (megarom %d)" what size !megarom
+    else if List.mem b !reserved_banks then find (b + 1)
+    else let used = try List.assoc b !bank_fill with Not_found -> 0 in
+      if used + size <= 16384 then (bank_fill := (b, used + size) :: List.remove_assoc b !bank_fill; b) else find (b + 1) in
+  find 2
+
 let images : (string * image_info) list ref = ref []
 let () = pal_lookup := (fun n -> Option.map fst (List.assoc_opt n !palettes))
 
@@ -951,6 +1043,9 @@ let fresh_sym owner name t =
   { sname = name; label = Printf.sprintf "l_%s_%s" owner name; sty = t; owner; init = None; rom = [] }
 
 (* the generated procedures (SPEC §A7): spawn A(...), hits B *)
+(* an actor's bank: its methods' (0: the home) *)
+let actor_bank a = List.fold_left (fun b (_, (p : proc)) -> if b = 0 then p.pbank else b) 0 a.amethods
+
 let new_helper name ret params locals body =
   let p = { pname = name; plabel = "p_" ^ name; params; ret; locals; body; inline = false;
             budget = None; decl = None; pline = 0; calls = []; pbank = 0 } in
@@ -995,6 +1090,8 @@ let hit_proc a b =
                             [ SIf (live &&& overlap, [ SReturn (Some (mk (Cast (mk (V j) U8)) I8)) ], []) ]) ])
                @ [ SReturn (Some (mk (K (-1)) I8)) ] in
     let p = new_helper name I8 [ self ] [ j; lx; ly ] body in
+    (* in the actor's bank: its methods call it directly *)
+    p.pbank <- actor_bank a;
     a.ahits <- (b.an, p) :: a.ahits; p
 
 (* A.count: the live slots, counted when read (one loop over the pool) *)
@@ -1051,6 +1148,7 @@ let spawn_proc a (given : string list) (consts : (string * ex) list) =
                               (SSetIx (a.alive, vi, mk (K 1) U8) :: sets) @ [ SReturn (Some (mk (Cast vi) I8)) ], []) ]);
                  SReturn (Some (mk (K (-1)) I8)) ] in
     let p = new_helper name I8 params [ i ] body in
+    p.pbank <- actor_bank a;
     Hashtbl.replace spawn_variants key p; p
 
 (* the colours of the game as the Spectrum's: ink 0-7, 8 BRIGHT (zx.asm's
@@ -1642,8 +1740,9 @@ and hide_fixed a slot =
   match a.aslot with
   | None -> []
   | Some base ->
+    (* (a figure's: every quarter of every layer) *)
     let layers = match a.asprite with
-      | Some n -> (match List.assoc_opt n !sheets with Some sh -> sh.layers | None -> 1)
+      | Some n -> (match List.assoc_opt n !sheets with Some sh -> sh.layers * sh.quarters | None -> 1)
       | None -> 1 in
     List.init layers (fun k ->
         let n = if a.single then mk (K (base + k * a.amax)) U8 else mk (B ("+", slot, mk (K (base + k * a.amax)) U8)) U8 in
@@ -1755,12 +1854,12 @@ and image_stmt sc line i m args =
     let first = if im.im_mode = 8
       then mk (B ("+", mk (B ("<<", w16 (mk (V im.im_page) U8), mk (K 9) U8)) U16, mk (B ("<<", w16 (mk (V im.im_y) U8), mk (K 1) U8)) U16)) U16
       else mk (B ("|", mk (B ("<<", w16 (mk (V im.im_page) U8), mk (K 8) U8)) U16, w16 (mk (V im.im_y) U8))) U16 in
-    let chunks = if im.im_chunks = [] then [ (0, im.im_lines, 0) ] else im.im_chunks in
+    let chunks = if im.im_chunks = [] then [ (0, im.im_lines, 0, (tbl "data").label, im.im_bank) ] else im.im_chunks in
     [ SSet (im.im_page, p); SSet (im.im_y, yy) ]
-    @ List.map (fun (k, cnt, off) ->
-        SExpr (mk (Rt ((if im.im_bank > 0 then "zt_img_load_b" else "zt_img_load"),
-                       [ "b", mk (K (cnt land 255)) U8; "hl", mk (B ("+", mk (KStr (tbl "data").label) U16, k16 off)) U16;
-                         "de", mk (B ("+", first, k16 k)) U16 ] @ (if im.im_bank > 0 then [ "a", mk (K im.im_bank) U8 ] else []))) Void)) chunks
+    @ List.map (fun (k, cnt, off, label, bank) ->
+        SExpr (mk (Rt ((if bank > 0 then "zt_img_load_b" else "zt_img_load"),
+                       [ "b", mk (K (cnt land 255)) U8; "hl", mk (B ("+", mk (KStr label) U16, k16 off)) U16;
+                         "de", mk (B ("+", first, k16 k)) U16 ] @ (if bank > 0 then [ "a", mk (K bank) U8 ] else []))) Void)) chunks
   | ("draw" | "draw_t"), [ k; x; y; page ] ->
     let kk = u8 k in
     let sx = mk (Ix (tbl "cx", kk)) U8 and sy = mk (B ("+", mk (Ix (tbl "cy", kk)) U8, mk (V im.im_y) U8)) U8 in
@@ -2201,12 +2300,37 @@ and stmt sc (st : Syntax.stmt) : st list =
     (* sprites.load(G): group G's patterns from pattern 0 (msxdsl's
        sprites.load_group), the screen's pattern table *)
     if not (List.mem_assoc g !sprite_groups) then err line "sprites.load(%s): no sprite has group %s" g g;
-    [ SExpr (mk (Rt ("zt_spr_load", [ "hl", mk (KStr ("spr_group_" ^ g)) U16;
-                                      "bc", mk (KStr (Printf.sprintf "spr_group_%s_end - spr_group_%s" g g)) U16 ])) Void) ]
+    (* a MegaROM: the group's patterns in a bank of their own (the loader,
+       in page 1, maps it) *)
+    let b = if !megarom = 0 then 0 else match List.assoc_opt g !group_banks with
+      | Some b -> b
+      | None ->
+        let size = List.length !(snd (List.assoc g !sprite_groups)) in
+        let b = alloc_bank line ("sprites " ^ g) size in
+        group_banks := (g, b) :: !group_banks; b in
+    [ SExpr (mk (Rt ((if b > 0 then "zt_spr_load_b" else "zt_spr_load"),
+                     [ "hl", mk (KStr ("spr_group_" ^ g)) U16;
+                       "bc", mk (KStr (Printf.sprintf "spr_group_%s_end - spr_group_%s" g g)) U16 ]
+                     @ (if b > 0 then [ "a", mk (K b) U8 ] else []))) Void) ]
   | Expr { e = Call ({ e = Field ({ e = Name "sprites"; _ }, "hide"); _ }, [ Pos n ]); _ }
     when not (List.mem_assoc "sprites" sc.vars) ->
     (* sprites.hide(n): fixed sprite n hidden (its y SPR_HIDE) *)
     [ SCmd (SatHide (convert line U8 (elab sc (Some U8) n))) ]
+  | Expr { e = Call ({ e = Field ({ e = Name "vdp"; _ }, "putc"); _ }, args); _ }
+    when not (List.mem_assoc "vdp" sc.vars) ->
+    (* vdp.putc(x, y, c, ink, paper, page): the BIOS font's glyph c, opaque
+       (msxdsl's text.color(ink, paper), text.at_px(x, y, page).char(c)) *)
+    if !build_target <> "msx2" then err line "vdp.putc: the MSX2's bitmap screens";
+    tbtext := true;
+    let pos = List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "vdp.putc: no named arguments (%s)" n) args in
+    let u8 e = convert line U8 (elab sc (Some U8) e) and u16 e = convert line U16 (elab sc (Some U16) e) in
+    (match pos with
+     | [ x; y; c; ink; paper; page ] ->
+       [ SExpr (mk (Rt ("rt_tb_color", [ "d", u8 ink; "e", u8 paper ])) Void);
+         SExpr (mk (Rt ("rt_tb_atpx", [ "hl", u16 x; "c", u8 y; "a", u8 page ])) Void);
+         SExpr (mk (Rt ("rt_t5_putc", [ "a", u8 c ])) Void);
+         SExpr (mk (Rt ("zt_ei", [])) Void) ]
+     | _ -> err line "vdp.putc(x, y, c, ink, paper, page)")
   | Expr { e = Call ({ e = Field ({ e = Name "vdp"; _ }, "print"); _ }, args); _ }
     when not (List.mem_assoc "vdp" sc.vars) ->
     (* vdp.print(x, y, "TEXT", ink [, page]): the BIOS font's glyphs at a
@@ -2224,7 +2348,8 @@ and stmt sc (st : Syntax.stmt) : st list =
     let pg = match page with Some p -> u8 p | None -> mk (K 0x80) U8 in
     [ SExpr (mk (Rt ("rt_tb_colort", [ "d", u8 ink ])) Void);
       SExpr (mk (Rt ("rt_tb_atpx", [ "hl", u16 x; "c", u8 y; "a", pg ])) Void);
-      SExpr (mk (Rt ("rt_t5_puts", [ "hl", str ])) Void) ]
+      SExpr (mk (Rt ("rt_t5_puts", [ "hl", str ])) Void);
+      SExpr (mk (Rt ("zt_ei", [])) Void) ]
   | Expr { e = Call ({ e = Field ({ e = Field ({ e = Name "vdp"; _ }, "cmd"); _ }, m); _ }, args); _ }
     when not (List.mem_assoc "vdp" sc.vars) ->
     if !build_target <> "msx2" then err line "vdp.cmd.%s: the MSX2's (this build is for %s)" m !build_target;
@@ -2232,9 +2357,11 @@ and stmt sc (st : Syntax.stmt) : st list =
     let pos = List.map (function Syntax.Pos a -> a | Named (n, _) -> err line "vdp.cmd.%s: no named arguments (%s)" m n) args in
     (match m, pos with
      | "fill", [ x; y; w; h; c; page ] ->
-       (* HMMV: a byte of two pixels of colour c (screen 5) *)
+       (* HMMV: a byte of two pixels of colour c (screen 5), c itself in
+          screen 8 (the screen at run time: a game may have both) *)
        let c = u8 c in
-       let col = mk (B ("|", mk (B ("&", c, mk (K 15) U8)) U8, mk (B ("<<", mk (B ("&", c, mk (K 15) U8)) U8, mk (K 4) U8)) U8)) U8 in
+       let col = if !sc8 then mk (Rt ("zt_hmmv_col", [ "a", c ])) U8
+         else mk (B ("|", mk (B ("&", c, mk (K 15) U8)) U8, mk (B ("<<", mk (B ("&", c, mk (K 15) U8)) U8, mk (K 4) U8)) U8)) U8 in
        [ vcmd_set 4 (u8 x); vcmd_set 5 (mk (K 0) U8); vcmd_set 6 (u8 y); vcmd_set 7 (u8 page) ]
        @ vcmd_word line 8 (u16 w) @ vcmd_word line 10 (u16 h)
        @ [ vcmd_set 12 col; vcmd_set 13 (mk (K 0) U8); vcmd_set 14 (mk (K 0xC0) U8); SExpr (mk (Rt ("zt_vcmd36", [])) Void) ]
@@ -2499,6 +2626,25 @@ and stmt sc (st : Syntax.stmt) : st list =
     let px = match ox with Some o -> mk (B ("+", pixel (List.assoc "x" a.afields) slot, o)) U8 | None -> pixel (List.assoc "x" a.afields) slot in
     let py = match oy with Some o -> mk (B ("+", pixel (List.assoc "y" a.afields) slot, o)) U8 | None -> pixel (List.assoc "y" a.afields) slot in
     (match a.aslot with
+     | Some base when sh.quarters > 1 ->
+       (* a figure (msxdsl's draw_figure): quarter q of layer k on sprite
+          base + q + k * Q, at (x + 16 (q mod nx), y + 16 (q / nx)); its
+          pattern piece (frame * Q * L + q * L + k), its colour the piece's *)
+       if not a.single then err line "draw %s: a figure on a pool: not yet (a single actor)" name;
+       let q = sh.quarters and l = sh.layers in
+       if base + q * l > 32 then err line "%s: sprites %d..%d past the 32" a.an base (base + q * l - 1);
+       fixed_top := max !fixed_top (base + q * l);
+       List.concat (List.init l (fun k -> List.init q (fun qi ->
+           let piece = qi * l + k in
+           let pat = match shown with
+             | None -> mk (K (sh.base + 4 * piece)) U8
+             | Some f -> mk (B ("+", mk (B ("*", mk (B ("+", mk (B ("*", f, mk (K (q * l)) U8)) U8, mk (K piece) U8)) U8,
+                                               mk (K 4) U8)) U8, mk (K sh.base) U8)) U8 in
+           let col = match List.assoc_opt "color" opts with
+             | Some (Some c) -> u8 c
+             | _ -> mk (K (List.nth sh.colours piece)) U8 in
+           let off v d = if d = 0 then v else mk (B ("+", v, mk (K d) U8)) U8 in
+           SCmd (DrawFixed (base + qi + k * q, None, off px (16 * (qi mod sh.fig_nx)), off py (16 * (qi / sh.fig_nx)), pat, col)))))
      | Some base ->
        if base + sh.layers * a.amax > 32 then err line "%s: sprites %d..%d past the 32" a.an base (base + sh.layers * a.amax - 1);
        fixed_top := max !fixed_top (base + sh.layers * a.amax);
@@ -3076,6 +3222,7 @@ let check_bank line what b =
   end
   else if String.starts_with ~prefix:"zx" !build_target then err line "%s bank %d: the 48K has no banks" what b
   else if !megarom = 0 then err line "%s bank %d: a MegaROM's (game … megarom N)" what b
+  else if b >= auto_base && b < !auto_top then ()          (* bank auto's measuring build *)
   else if b < 2 || b >= !megarom / 16 then err line "%s bank %d: banks 2 to %d" what b (!megarom / 16 - 1)
 
 let new_proc name label decl line =
@@ -3304,6 +3451,218 @@ let world_bodies (w : world_info) =
   calls step [ wedges; late ];
   step.body <- [ call wedges []; call late [] ]
 
+(* ---------------------------------------------------------------- bank auto (SPEC B9) *)
+(* `bank auto` on a proc, an actor, a scene or a const table: the compiler
+   picks the bank. A first build puts each in a bank of its own past the
+   MegaROM (from auto_base) and Gen records what its code names (the
+   tables, the procs it calls, the interrupt's); auto_pack then makes the
+   groups that must share a bank (a table and its readers), pins those
+   with a fixed reason (a table read by code of bank N or of the home,
+   code the interrupt calls: the home) and packs the others, largest
+   first, in the room left in banks 2.., where their callers are. *)
+let auto_place (decls : Syntax.decl list) : Syntax.decl list =
+  auto_groups := []; auto_top := 0; auto_refs := []; auto_aligned := [];
+  let is_auto (e : Syntax.expr option) = match e with Some { e = Name "auto"; _ } -> true | _ -> false in
+  let nodes = List.concat_map (fun (d : Syntax.decl) -> match d.d with
+      | Proc p when p.bank = Some (-1) -> [ "p:" ^ p.name ]
+      | Actor a when is_auto (Option.join (List.assoc_opt "bank" a.aopts)) -> [ "a:" ^ a.aname ]
+      | Scene sd when is_auto (Option.join (List.assoc_opt "bank" sd.sopts)) -> [ "s:" ^ sd.scname ]
+      | _ -> []) decls
+              @ Hashtbl.fold (fun n (b, _) acc -> if b < 0 then ("t:" ^ n) :: acc else acc) Syntax.const_banks [] in
+  let nodes = List.sort_uniq compare nodes in
+  if nodes = [] then decls
+  else begin
+    if String.starts_with ~prefix:"zx" !build_target then err 0 "bank auto: the MSX's MegaROM only (not yet the 128K)";
+    let bank_of n =
+      match !auto_assign with
+      | Some tbl -> (match Hashtbl.find_opt tbl n with Some b -> b | None -> err 0 "bank auto: %s was not placed" n)
+      | None ->
+        let rec idx i = function x :: r -> if x = n then i else idx (i + 1) r | [] -> 0 in
+        auto_base + idx 0 nodes in
+    if !auto_assign = None then begin
+      auto_top := auto_base + List.length nodes;
+      if !auto_top > 255 then err 0 "bank auto: %d things, too many" (List.length nodes);
+      auto_groups := List.map (fun n -> n, bank_of n) nodes
+    end;
+    let opt_bank b opts = let opts = List.remove_assoc "bank" opts in
+      if b = 0 then opts else opts @ [ "bank", Some { Syntax.e = Int b; at = 0 } ] in
+    Hashtbl.fold (fun n (b, no) acc -> if b < 0 then (n, no) :: acc else acc) Syntax.const_banks []
+    |> List.iter (fun (t, no) -> let b = bank_of ("t:" ^ t) in
+                   if b = 0 then Hashtbl.remove Syntax.const_banks t else Hashtbl.replace Syntax.const_banks t (b, no));
+    List.map (fun (d : Syntax.decl) -> match d.d with
+        | Proc p when p.bank = Some (-1) -> let b = bank_of ("p:" ^ p.name) in { d with d = Proc { p with bank = (if b = 0 then None else Some b) } }
+        | Actor a when is_auto (Option.join (List.assoc_opt "bank" a.aopts)) ->
+          { d with d = Actor { a with aopts = opt_bank (bank_of ("a:" ^ a.aname)) a.aopts } }
+        | Scene sd when is_auto (Option.join (List.assoc_opt "bank" sd.sopts)) ->
+          { d with d = Scene { sd with sopts = opt_bank (bank_of ("s:" ^ sd.scname)) sd.sopts } }
+        | _ -> d) decls
+  end
+
+(* after the measuring build (its symbols, Gen's auto_refs): the groups,
+   their pins, their banks *)
+let auto_pack (symbols : (string * int) list) =
+  let nb = !megarom / 16 in
+  if nb = 0 then err 0 "bank auto: a MegaROM's (game … megarom N)";
+  let virt b = b >= auto_base && b < !auto_top in
+  let used b = match List.assoc_opt (Printf.sprintf "bank%d_end" b) symbols with Some a -> a - 0x8000 | None -> 0 in
+  let key_of = Hashtbl.create 32 in
+  List.iter (fun (n, v) -> Hashtbl.replace key_of v n) !auto_groups;
+  let name v = let n = Hashtbl.find key_of v in String.sub n 2 (String.length n - 2) in
+  (* the groups: a union-find over the measuring banks *)
+  let parent = Hashtbl.create 32 in
+  let rec find x = match Hashtbl.find_opt parent x with Some p when p <> x -> let r = find p in Hashtbl.replace parent x r; r | _ -> x in
+  let union a b = let a = find a and b = find b in if a <> b then Hashtbl.replace parent (max a b) (min a b) in
+  let pins = ref [] and edges = ref [] in
+  (* a table the home reads (or two fixed banks): in page 1, where every
+     bank reads it; its other readers free to go anywhere *)
+  let home_t = List.filter_map (fun (pb, _, tables, _, _) ->
+      if virt pb then None else Some (List.filter_map (fun tb -> if virt tb && pb = 0 then Some tb else None) tables)) !auto_refs
+               |> List.concat in
+  let fixed_by tb = List.sort_uniq compare (List.filter_map (fun (pb, _, tables, _, _) ->
+      if not (virt pb) && pb > 0 && List.mem tb tables then Some pb else None) !auto_refs) in
+  let home_t = home_t @ List.filter (fun v -> List.length (fixed_by v) > 1) (List.map snd !auto_groups) in
+  List.iter (fun (pb, name_, tables, calls, irq) ->
+      if virt pb && irq then pins := (pb, 0) :: !pins;
+      List.iter (fun tb ->
+          if List.mem tb home_t then pins := (tb, 0) :: !pins
+          else if virt pb && virt tb then union pb tb
+          else if virt pb then pins := (pb, tb) :: !pins
+          else if virt tb then pins := (tb, pb) :: !pins) tables;
+      List.iter (fun (cb, cl) -> if cb <> pb then edges := (pb, cb, name_, cl) :: !edges) calls) !auto_refs;
+  let vbanks = List.map snd !auto_groups in
+  let gpin = Hashtbl.create 16 in
+  List.iter (fun (v, b) ->
+      let g = find v in
+      match Hashtbl.find_opt gpin g with
+      | Some b' when b' <> b ->
+        (* read from two banks (or the home and a bank): the home's page 1 *)
+        Hashtbl.replace gpin g 0
+      | _ -> Hashtbl.replace gpin g b) !pins;
+  let groups = List.sort_uniq compare (List.map find vbanks) in
+  let members g = List.filter (fun v -> find v = g) vbanks in
+  let size g = List.fold_left (fun a v -> a + used v) 0 (members g) in
+  let gname g = String.concat ", " (List.map name (members g)) in
+  let free = Array.init nb (fun b -> if b < 2 then 0 else 0x4000 - used b - (if List.mem b !auto_aligned then 255 else 0)) in
+  let tbl = Hashtbl.create 16 in
+  let place g b =
+    if b > 0 then begin
+      if free.(b) < size g then err 0 "bank auto: %s (%d bytes) must be in bank %d (the tables it reads), %d bytes free there" (gname g) (size g) b free.(b);
+      free.(b) <- free.(b) - size g
+    end;
+    List.iter (fun v -> Hashtbl.replace tbl (Hashtbl.find key_of v) b) (members g) in
+  List.iter (fun g -> match Hashtbl.find_opt gpin g with Some b -> place g b | None -> ()) groups;
+  (* a call from the code of every frame (what the updates reach) weighs
+     16 times one from an enter: a trampoline there costs each frame *)
+  let succ = Hashtbl.create 64 in
+  List.iter (fun (_, l, _, calls, _) -> Hashtbl.replace succ l (List.map snd calls)) !auto_refs;
+  let hot = Hashtbl.create 64 in
+  let rec reach l = if not (Hashtbl.mem hot l) then begin
+      Hashtbl.replace hot l ();
+      List.iter reach (try Hashtbl.find succ l with Not_found -> []) end in
+  List.iter (fun (_, l, _, _, _) -> if String.ends_with ~suffix:"_update" l then reach l) !auto_refs;
+  let ew from = if Hashtbl.mem hot from then 16 else 1 in
+  let bank_now v = if virt v then (match Hashtbl.find_opt tbl (Hashtbl.find key_of v) with Some b -> Some b | None -> None) else Some v in
+  let weight g b = List.fold_left (fun w (x, y, from, _) ->
+      let other = if find x = g && (not (virt y) || find y <> g) then Some y
+        else if find y = g && (not (virt x) || find x <> g) then Some x else None in
+      match other with Some o when bank_now o = Some b -> w + ew from | _ -> w) 0 !edges in
+  let free_groups = List.filter (fun g -> not (Hashtbl.mem gpin g)) groups
+                    |> List.map (fun g -> g, size g)
+                    |> List.stable_sort (fun (a, x) (b, y) -> if x <> y then compare y x else compare a b) in
+  List.iter (fun (g, sz) -> if sz > 0x4000 then err 0 "bank auto: %s together are %d bytes, more than a bank" (gname g) sz) free_groups;
+  (* the clusters: the free groups, and banks 2.. (what they hold); the
+     two that call each other most joined while they fit a bank, a bank
+     taking the groups that call into it; then each cluster left in the
+     bank with the most room *)
+  let n_g = List.length free_groups in
+  let ids = Hashtbl.create 32 in
+  List.iteri (fun i (g, _) -> Hashtbl.replace ids g i) free_groups;
+  (* the nodes: 0..n_g-1 the groups, n_g + b bank b *)
+  let node_of v =
+    if virt v then (let g = find v in match Hashtbl.find_opt ids g with
+        | Some i -> Some i
+        | None -> (match Hashtbl.find_opt gpin g with Some b when b >= 2 -> Some (n_g + b) | _ -> None))
+    else if v >= 2 && v < nb then Some (n_g + v) else None in
+  let nn = n_g + nb in
+  let w = Array.make_matrix nn nn 0 in
+  List.iter (fun (x, y, from, _) ->
+      let k = ew from in
+      match node_of x, node_of y with
+      | Some a, Some b when a <> b -> w.(a).(b) <- w.(a).(b) + k; w.(b).(a) <- w.(b).(a) + k
+      | _ -> ()) !edges;
+  let csize = Array.init nn (fun k -> if k < n_g then snd (List.nth free_groups k) else let b = k - n_g in if b >= 2 then 0x4000 - free.(b) else 0x4000) in
+  let alive = Array.init nn (fun k -> k < n_g || k - n_g >= 2) in
+  let owner = Array.init nn (fun k -> k) in   (* a merged node: the one it went into *)
+  let rec merge () =
+    let best = ref None in
+    for a = 0 to nn - 1 do
+      for b = a + 1 to nn - 1 do
+        if alive.(a) && alive.(b) && w.(a).(b) > 0 && not (a >= n_g && b >= n_g) && csize.(a) + csize.(b) <= 0x4000 then
+          match !best with
+          | Some (_, _, k) when k >= w.(a).(b) -> ()
+          | _ -> best := Some (a, b, w.(a).(b))
+      done
+    done;
+    match !best with
+    | None -> ()
+    | Some (a, b, _) ->
+      (* into the bank if one is; else into the first *)
+      let into, from = if b >= n_g then b, a else a, b in
+      csize.(into) <- csize.(into) + csize.(from);
+      alive.(from) <- false;
+      owner.(from) <- into;
+      for k = 0 to nn - 1 do
+        w.(into).(k) <- w.(into).(k) + w.(from).(k); w.(k).(into) <- w.(into).(k);
+        w.(from).(k) <- 0; w.(k).(from) <- 0
+      done;
+      w.(into).(into) <- 0;
+      merge () in
+  merge ();
+  let rec root k = if owner.(k) = k then k else root owner.(k) in
+  (* the clusters still without a bank: the largest first, where the room is most *)
+  let cbank = Hashtbl.create 16 in
+  let loose = List.filter (fun k -> alive.(k) && k < n_g) (List.init nn Fun.id)
+              |> List.stable_sort (fun a b -> compare csize.(b) csize.(a)) in
+  List.iter (fun k ->
+      let best = ref (-1) in
+      for b = 2 to nb - 1 do
+        if free.(b) >= csize.(k) && (!best < 0 || free.(b) > free.(!best)) then best := b
+      done;
+      if !best < 0 then err 0 "bank auto: no bank with %d bytes free for %s (megarom %d)" csize.(k)
+          (String.concat ", " (List.filter_map (fun (i, (g, _)) -> if root i = k then Some (gname g) else None)
+                                 (List.mapi (fun i x -> i, x) free_groups))) !megarom;
+      free.(!best) <- free.(!best) - csize.(k);
+      Hashtbl.replace cbank k !best) loose;
+  List.iteri (fun i (g, sz) ->
+      let r = root i in
+      let b = if r >= n_g then r - n_g else Hashtbl.find cbank r in
+      if r >= n_g then free.(b) <- free.(b) - sz;
+      List.iter (fun v -> Hashtbl.replace tbl (Hashtbl.find key_of v) b) (members g)) free_groups;
+  (* then each group moved where its calls (both ways) stay in the bank,
+     while that gains: fewer trampolines in the home *)
+  let rec improve k =
+    let moved = ref false in
+    List.iter (fun (g, sz) ->
+        let cur = Hashtbl.find tbl (Hashtbl.find key_of g) in
+        let best = ref cur in
+        for b = 2 to nb - 1 do
+          if b <> cur && free.(b) >= sz && weight g b > weight g !best then best := b
+        done;
+        if !best <> cur then begin
+          free.(cur) <- free.(cur) + sz; free.(!best) <- free.(!best) - sz;
+          List.iter (fun v -> Hashtbl.replace tbl (Hashtbl.find key_of v) !best) (members g);
+          moved := true
+        end) free_groups;
+    if !moved && k < 20 then improve (k + 1) in
+  improve 0;
+  if Sys.getenv_opt "ZETA_AUTO" <> None then
+    Array.iteri (fun b f -> if b >= 2 then Printf.eprintf "bank auto: bank %d: %d fixed, %d free after\n" b (used b) f) free;
+  if Sys.getenv_opt "ZETA_AUTO" <> None then
+    List.iter (fun g -> Printf.eprintf "bank auto: %s -> %d (%d bytes%s)\n" (gname g)
+                  (Hashtbl.find tbl (Hashtbl.find key_of g)) (size g)
+                  (match Hashtbl.find_opt gpin g with Some b -> Printf.sprintf ", pinned %d" b | None -> "")) groups;
+  auto_assign := Some tbl
+
 let check (decls : Syntax.decl list) : game =
   Hashtbl.reset globals;
   strings := [];
@@ -3318,7 +3677,7 @@ let check (decls : Syntax.decl list) : game =
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; banked := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; banked := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -3337,6 +3696,32 @@ let check (decls : Syntax.decl list) : game =
       | Actor a -> List.exists (fun (m : Syntax.proc) -> has_freeze m.body) a.methods
       | Scene sd -> List.exists (fun (m : Syntax.proc) -> has_freeze m.body) sd.smethods
       | _ -> false) decls;
+  (* the banks the program names (bank N on procs, actors, scenes,
+     objects, tiles, tables): the images' lines go to the others *)
+  let bank_of_opt opts = match List.assoc_opt "bank" opts with
+    | Some (Some { Syntax.e = Int b; _ }) -> [ b ] | _ -> [] in
+  reserved_banks := List.sort_uniq compare (List.concat_map (fun (d : Syntax.decl) -> match d.d with
+      | Proc p -> List.filter (fun b -> b > 0) (Option.to_list p.bank)
+      | Actor a -> bank_of_opt a.aopts
+      | Scene sd -> bank_of_opt sd.sopts
+      | Object (_, _, _, opts) -> bank_of_opt opts
+      | Tiles (_, _, _, opts) -> bank_of_opt opts
+      | _ -> []) decls @ Hashtbl.fold (fun _ (b, _) acc -> if b > 0 then b :: acc else acc) Syntax.const_banks []);
+  (* bank auto: the banks chosen (the measuring build's past the MegaROM) *)
+  let decls = auto_place decls in
+  (* screen bitmap256 anywhere: known before the bodies (vdp.cmd.fill's
+     colour depends on it) *)
+  let rec has_sc8 (l : Syntax.stmt list) = List.exists (fun (st : Syntax.stmt) -> match st.s with
+      | Cmd ("screen", [ { e = Name "bitmap256"; _ } ], _) -> true
+      | If (arms, els) -> List.exists (fun (_, b) -> has_sc8 b) arms || has_sc8 els
+      | While (_, b) | Loop b | Repeat (_, b) | For (_, _, b) -> has_sc8 b
+      | _ -> false) l in
+  if List.exists (fun (d : Syntax.decl) -> match d.d with
+      | Proc p -> has_sc8 p.body
+      | Main b -> has_sc8 b
+      | Actor a -> List.exists (fun (m : Syntax.proc) -> has_sc8 m.body) a.methods
+      | Scene sd -> List.exists (fun (m : Syntax.proc) -> has_sc8 m.body) sd.smethods
+      | _ -> false) decls then sc8 := true;
   (* the records (type R: f: T, …), before the names that use them *)
   Hashtbl.reset records;
   List.iter (fun (d : Syntax.decl) ->
@@ -3427,6 +3812,11 @@ let check (decls : Syntax.decl list) : game =
         if List.mem_assoc n !sheets then err line "a second sprite %s" n;
         (* palette P: the colours of an MSX2 palette (its 0..255 RGB) *)
         let custom = match List.assoc_opt "palette" opts with
+          | Some (Some { Syntax.e = Name "sprite8"; _ }) ->
+            (* screen 8's 16 fixed sprite colours (msxdsl's SPRITE8, as
+               openMSX shows them) *)
+            Some [| 0, 0, 0; 0, 0, 81; 118, 0, 0; 118, 0, 81; 0, 118, 0; 0, 118, 81; 118, 118, 0; 118, 118, 81;
+                    255, 153, 81; 0, 0, 255; 255, 0, 0; 255, 0, 255; 0, 255, 0; 0, 255, 255; 255, 255, 0; 255, 255, 255 |]
           | Some (Some { Syntax.e = Name p; _ }) ->
             (match List.assoc_opt p !palettes with
              | Some (_, rgb) -> Some (Array.map (fun c -> (c lsr 16) land 255, (c lsr 8) land 255, c land 255) rgb)
@@ -3459,10 +3849,15 @@ let check (decls : Syntax.decl list) : game =
         let size = match opt "size" with Some v -> int_of line v | None -> 16 in
         if size <> 16 then err line "sprites are 16 x 16 for now";
         let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
-        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap"; "figure" ]) then
                       err line "sprite … %s: not yet" k) opts;
         let mirrored = List.mem_assoc "mirror" opts in
         let ints k = Option.map (int_of line) (opt k) in
+        (* figure (w, h): frames of w x h in 16 x 16 quarters (msxdsl's figure=) *)
+        let figure = match opt "figure" with
+          | Some (VList [ a; b ]) -> Some (int_of line a, int_of line b)
+          | Some _ -> err line "sprite … figure (w, h)"
+          | None -> None in
         (match src with
          | File ("png", path) ->
            let layers = Option.value (ints "layers") ~default:1 in
@@ -3480,7 +3875,7 @@ let check (decls : Syntax.decl list) : game =
              try
                if !build_target = "msx2" && ints "color" = None then begin
                  (* sprite mode 2: a colour a line, each plane's an id *)
-                 let nf, planes, lines = Pic.sprite_frames_lines ~shared:(List.mem_assoc "shared" opts) ~overlap:(List.mem_assoc "overlap" opts) ~name:path ~size ~layers ~mirror:mirrored
+                 let nf, planes, lines = Pic.sprite_frames_lines ~shared:(List.mem_assoc "shared" opts) ~overlap:(List.mem_assoc "overlap" opts) ?figure ~name:path ~size ~layers ~mirror:mirrored
                      ~width:(ints "width") ?count:(ints "count") im in
                  nf, planes, List.mapi (fun i l -> spr2_id line ~size ~cc:(layers = 2 && i mod 2 = 1) l) lines
                end else
@@ -3489,7 +3884,9 @@ let check (decls : Syntax.decl list) : game =
            let cols = match ints "color" with Some c -> List.map (fun _ -> c) cols | None -> cols in
            let bytes = List.concat_map (Pic.sprite_bytes size) planes in
            let base = take bytes (4 * List.length planes) in
-           sheets := (n, { sheet_name = n; base; frames = nf; colour = List.hd cols; mirrored; layers; colours = cols }) :: !sheets;
+           sheets := (n, { sheet_name = n; base; frames = nf; colour = List.hd cols; mirrored; layers; colours = cols;
+                                     quarters = (match figure with Some (w, h) -> (w / 16) * (h / 16) | None -> 1);
+                                     fig_nx = (match figure with Some (w, _) -> w / 16 | None -> 1) }) :: !sheets;
            raise_notrace Exit
          | _ -> ());
         let rows = match src with
@@ -3507,7 +3904,7 @@ let check (decls : Syntax.decl list) : game =
           else frames in
         let bytes = List.concat_map (frame_bytes line size) all in
         let base = take bytes (4 * List.length all) in
-        sheets := (n, { sheet_name = n; base; frames = List.length frames; colour; mirrored; layers = 1;
+        sheets := (n, { sheet_name = n; base; frames = List.length frames; colour; mirrored; layers = 1; quarters = 1; fig_nx = 1;
                         colours = List.map (fun _ -> colour) frames }) :: !sheets
         with Exit -> ())
       | Actor a ->
@@ -3733,28 +4130,48 @@ let check (decls : Syntax.decl list) : game =
         let halves = List.concat_map (fun row ->
             if mode = 8 then [ rle_line (Array.sub row 0 128); rle_line (Array.sub row 128 128) ]
             else [ rle_line (Array.init 128 (fun i -> (row.(2 * i) lsl 4) lor row.(2 * i + 1))) ]) (Array.to_list page) in
-        let data = List.concat halves in
-        let chunks =
-          let rec go k off acc = function
-            | [] -> List.rev acc
-            | l -> let c = List.filteri (fun i _ -> i < 254) l and rest = List.filteri (fun i _ -> i >= 254) l in
-              go (k + List.length c) (off + List.length (List.concat c)) ((k, List.length c, off) :: acc) rest in
-          go 0 0 [] halves in
         let rom nm l = define (n ^ "." ^ nm) (GRom { sname = n ^ "." ^ nm; label = Printf.sprintf "t_%s_%s" n nm;
                                                      sty = Rom (U8, List.length l); owner = ""; init = None;
                                                      rom = List.map (fun b -> VInt b) l }) line in
-        rom "data" data; rom "cx" (List.rev !cx); rom "cy" (List.rev !cy);
-        (* in a MegaROM a sheet's lines go to a bank (the first with room) *)
-        let bank = if !megarom = 0 then 0 else begin
-            let size = List.length data and nb = !megarom / 16 in
-            if size > 16384 then err line "image %s: %d bytes, more than a bank's 16 KB" n size;
-            let rec find b =
-              if b >= nb then err line "image %s: no bank with %d bytes free (megarom %d)" n size !megarom
-              else let used = try List.assoc b !bank_fill with Not_found -> 0 in
-                if used + size <= 16384 then (bank_fill := (b, used + size) :: List.remove_assoc b !bank_fill; b) else find (b + 1) in
-            let b = find 2 in
-            banked := (b, Printf.sprintf "t_%s_data" n) :: !banked; b
+        (* in a MegaROM a sheet's lines go to a bank (the first with room);
+           a sheet over 16 KB in parts of whole half-lines, a bank each
+           (msxdsl's Images span banks too) *)
+        let parts =
+          if !megarom = 0 then [ halves ]
+          else begin
+            let rec cut acc cur sz = function
+              | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
+              | h :: r ->
+                let l = List.length h in
+                if sz + l > 16384 && cur <> [] then cut (List.rev cur :: acc) [ h ] l r
+                else cut acc (h :: cur) (sz + l) r in
+            cut [] [] 0 halves
           end in
+        let bank_for size =
+          let nb = !megarom / 16 in
+          let rec find b =
+            if b >= nb then err line "image %s: no bank with %d bytes free (megarom %d)" n size !megarom
+            else if List.mem b !reserved_banks then find (b + 1)
+            else let used = try List.assoc b !bank_fill with Not_found -> 0 in
+              if used + size <= 16384 then (bank_fill := (b, used + size) :: List.remove_assoc b !bank_fill; b) else find (b + 1) in
+          find 2 in
+        let first_line = ref 0 in
+        let chunks = List.concat (List.mapi (fun pi part ->
+            let nm = if pi = 0 then "data" else Printf.sprintf "data%d" pi in
+            let data = List.concat part in
+            rom nm data;
+            let label = Printf.sprintf "t_%s_%s" n nm in
+            let bank = if !megarom = 0 then 0 else begin
+                let b = bank_for (List.length data) in banked := (b, label) :: !banked; b end in
+            let rec go k off acc = function
+              | [] -> List.rev acc
+              | l -> let c = List.filteri (fun i _ -> i < 254) l and rest = List.filteri (fun i _ -> i >= 254) l in
+                go (k + List.length c) (off + List.length (List.concat c)) ((k, List.length c, off, label, bank) :: acc) rest in
+            let cs = go !first_line 0 [] part in
+            first_line := !first_line + List.length part;
+            cs) parts) in
+        rom "cx" (List.rev !cx); rom "cy" (List.rev !cy);
+        let bank = match chunks with (_, _, _, _, b) :: _ -> b | [] -> 0 in
         images := (n, { im_w = cw; im_h = ch; im_count = count; im_lines = lines; im_mode = mode; im_chunks = chunks;
                         im_page = hidden (n ^ "_page") U8; im_y = hidden (n ^ "_y") U8; im_bank = bank }) :: !images
       | Asset (kw, _, _, _, _) -> err line "%s: not yet" kw
@@ -4276,8 +4693,10 @@ let check (decls : Syntax.decl list) : game =
               [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])) !actors in
     (* two scrollers: both off at a scene's enter, its show turns one on
        (msxdsl calls a scroller's vblank from its scene's) *)
-    let offs = if List.exists (fun s -> s.s_pfx <> "") !scrollers
-      then List.map (fun s -> SExpr (mk (Rt (spre s "zh_off", [])) Void)) !scrollers else [] in
+    let offs = (if List.exists (fun s -> s.s_pfx <> "") !scrollers
+                || (Hashtbl.mem globals "__ZBW_EB" && !scrollers <> [])
+      then List.map (fun s -> SExpr (mk (Rt (spre s "zh_off", [])) Void)) !scrollers else [])
+      @ (if Hashtbl.mem globals "__ZBW_EB" then [ SExpr (mk (Rt ("zbw_off", [])) Void) ] else []) in
     zenter.body <- offs @ clears @ dispatch (fun x -> x.sc_enter);
     zenter.calls <- calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
@@ -4422,7 +4841,17 @@ let check (decls : Syntax.decl list) : game =
                 @ (if !beeps <> [] then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
   (* Scroller hardware: its frame-interrupt half first (the scroll the
      sprites take, the HUD table until the split) *)
-  let players = List.filter_map (fun s -> if s.s_hw then Some (SExpr (mk (Rt (spre s "zh_vblank", [])) Void)) else None) !scrollers
+  (* a BitmapWorld scroll (lib.ml): its runtime's constants, __ZBW_* *)
+  let zbw = Hashtbl.fold (fun name (d, _) acc -> match d with
+      | GConst (v, _, _) when String.starts_with ~prefix:"__ZBW_" name ->
+        (String.sub name 2 (String.length name - 2), int_of 0 (eval [] v)) :: acc
+      | _ -> acc) globals [] in
+  (* the MSX: the controls read first thing in the frame interrupt
+     (msxdsl's rt_input_latch); wait frame takes them *)
+  let latch = if !uses_input && not !Controls.custom && not (String.starts_with ~prefix:"zx" !build_target)
+    then [ SExpr (mk (Rt ("zt_input_latch", [])) Void) ] else [] in
+  let players = latch @ List.filter_map (fun s -> if s.s_hw then Some (SExpr (mk (Rt (spre s "zh_vblank", [])) Void)) else None) !scrollers
+                @ (if zbw <> [] then [ SExpr (mk (Rt ("zbw_vblank", [])) Void) ] else [])
                 (* the 128K's vertical scroller: the screen its swap made the shown one *)
                 @ (if !build_target = "zx128" && List.exists (fun s -> not s.s_x) !scrollers
                    then [ SExpr (mk (Rt ("zs2_vblank", [])) Void) ] else [])
@@ -4481,16 +4910,26 @@ let check (decls : Syntax.decl list) : game =
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
-    line_irq = (match List.find_opt (fun s -> s.s_hw) !scrollers with
-        | Some s -> Option.map (fun l -> l, if List.exists (fun s -> s.s_pfx <> "") !scrollers then "zt_split2" else "zh_split") (hw_split s)
-        | None -> None);
-    sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
+    line_irq = (let splits = List.filter_map (fun s -> if s.s_hw && hw_split s <> None then Some (spre s "zh_split") else None) !scrollers
+                             @ (if zbw <> [] then [ "zbw_split" ] else []) in
+                let line = match List.find_opt (fun s -> s.s_hw) !scrollers with
+                  | Some s -> hw_split s
+                  | None -> List.assoc_opt "ZBW_SPLIT" zbw in
+                match splits, line with
+                | [], _ | _, None -> None
+                | [ one ], Some l -> Some (l, one)
+                | _, Some l -> Some (l, "zt_splits"));
+    zt_splits = (let splits = List.filter_map (fun s -> if s.s_hw && hw_split s <> None then Some (spre s "zh_split") else None) !scrollers
+                              @ (if zbw <> [] then [ "zbw_split" ] else []) in
+                 if List.length splits > 1 then splits else []);
+    sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups;
+    sprite_group_banks = !group_banks; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers));
     scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;
     sbank_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> s.s_bank | None -> 0);
     extra_rom_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> rename_b (scroller_rom s) | None -> "");
     spr2 = !spr2_blocks;
-    equates = List.concat_map (fun s -> if s.s_pfx = "" then scroller_equates s
+    equates = zbw @ List.concat_map (fun s -> if s.s_pfx = "" then scroller_equates s
                                 else List.map (fun (n, v) -> rename_b n, v) (hw_equates s)) !scrollers @ List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty; "ZW_TBASE", 128;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;

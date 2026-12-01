@@ -1,0 +1,28 @@
+# MyNOS BASIC: the 16 colours, "Balanced" (2026-12-01), GPL-2.0-or-later.
+# Spaced hues, slightly muted, the greys drawn towards blue. Chosen by
+# the owner on 2026-12-01 among three proposals.
+# A colour: its number (0-15, as COLOR and the graphics use it), its
+# #rrggbb, its name. The BASIC reads this file when it starts: change
+# a colour here, and it changes on the screen.
+0   #101018  black
+1   #f4f1e8  white
+2   #4a4e5a  dark grey
+3   #a3a7b3  light grey
+4   #d8434b  red
+5   #ee8a3a  orange
+6   #f2d45c  yellow
+7   #8a5a3c  brown
+8   #2f8a4e  dark green
+9   #8cd45a  light green
+10  #2fb3a6  teal
+11  #6fb8f0  light blue
+12  #2f5bd0  blue
+13  #1d2a6b  night blue
+14  #8a4fc8  violet
+15  #e87db8  pink
+
+# At power on, by number.
+text        1
+background  13
+border      13
+errors      5

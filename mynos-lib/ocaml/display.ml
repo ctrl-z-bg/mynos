@@ -43,6 +43,7 @@ type _ request =
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
+  | Fullscreen : int * bool -> unit request
   | Pointer : int * int -> unit request
 
 let window_f = Wire.(field "window" int)
@@ -71,6 +72,7 @@ let event_codec =
       case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None) ])
 
 let raw_keys_args = Wire.(pair window_f (field "on" bool))
+let fullscreen_args = Wire.(pair window_f (field "on" bool))
 let viewer_f = Wire.(field "viewer" int)
 let rect_codec = Wire.(pair (pair (field "x" int) (field "y" int)) size_codec)
 let changes_codec =
@@ -167,7 +169,12 @@ module Protocol = struct
          show what the pointer covers instead. The pointer's shape: rows of X (black), . \
          (white), space (transparent); its hot spot is the top left corner."
         viewer_f Wire.(pair size_codec (field "rows" (list string)));
-      request 23 "pointer"
+      request 23 "fullscreen"
+        "A window has the whole screen (on), or its place back: no desktop, no top bar, no \
+         frame; the keys and the mouse go to it. It gets a resize event to the screen's \
+         size (or its old one), to answer with resize. One window at a time."
+        fullscreen_args Wire.unit;
+      request 24 "pointer"
         "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a \
          text I-beam."
         Wire.(pair (field "window" int) (field "shape" int)) Wire.unit ]
@@ -201,7 +208,8 @@ module Protocol = struct
     | Inject_pointer (v, x, y, b, z) -> case 20; Wire.write w inject_pointer_args ((v, x, y), (b, z))
     | Screen_close v -> case 21; Wire.write w viewer_f v
     | Own_pointer v -> case 22; Wire.write w viewer_f v
-    | Pointer (wid, k) -> case 23; Wire.write w Wire.(pair (field "window" int) (field "shape" int)) (wid, k)
+    | Fullscreen (i, b) -> case 23; Wire.write w fullscreen_args (i, b)
+    | Pointer (wid, k) -> case 24; Wire.write w Wire.(pair (field "window" int) (field "shape" int)) (wid, k)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -230,7 +238,8 @@ module Protocol = struct
       Request (Inject_pointer (v, x, y, b, z))
     | 21 -> Request (Screen_close (Wire.read r viewer_f))
     | 22 -> Request (Own_pointer (Wire.read r viewer_f))
-    | 23 -> let w, k = Wire.read r Wire.(pair (field "window" int) (field "shape" int)) in Request (Pointer (w, k))
+    | 23 -> let i, b = Wire.read r fullscreen_args in Request (Fullscreen (i, b))
+    | 24 -> let w, k = Wire.read r Wire.(pair (field "window" int) (field "shape" int)) in Request (Pointer (w, k))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -257,6 +266,7 @@ module Protocol = struct
     | Inject_pointer _ -> Wire.unit
     | Screen_close _ -> Wire.unit
     | Own_pointer _ -> Wire.(pair size_codec (field "rows" (list string)))
+    | Fullscreen _ -> Wire.unit
     | Pointer _ -> Wire.unit
 end
 
@@ -320,6 +330,7 @@ let resize win w h =
 
 let set_resizable win w h = call win.display (Resizable (win.id, w, h))
 let raw_keys win on = call win.display (Raw_keys (win.id, on))
+let fullscreen win on = call win.display (Fullscreen (win.id, on))
 
 type pointer = Arrow | Hand | Text
 

@@ -869,7 +869,40 @@ type key =
   | Left | Right | Up | Down | Home | End_ | Ctrl of char | Eof
 
 let pending = Buffer.create 16
+
+(* /disk/autostart: a command line the first sh of a boot runs as if it
+   were typed (MyNOS BASIC's basic --boot on writes "basic --full"). The
+   disk comes some seconds after sh, so for 30 s from its first prompt,
+   while no key waits, sh looks for it every 0.2 s: the prompt is never
+   kept waiting. Run in the foreground, the command has the keys, as a
+   command typed has (a service started by init would share them with
+   sh). The first sh of a boot: init's child (process 1), started in the boot's first
+   minute (no file to say so: a marker in /tmp showed in its listings). *)
+let autostart_file = "/disk/autostart"
+let autostart_pending = ref false
+let autostart_until = ref 0.
+
+(* init is process 1 (its name, ocamlrun's: it is bytecode) *)
+let first_of_boot () = Mynos.uptime () < 60. && (Mynos.stats ()).Mynos.ppid = 1
+
+let autostart_wait () =
+  let console = lazy (Console.connect ()) in
+  let key_waiting () =
+    try Console.call (Lazy.force console) Console.Ready with _ -> true in
+  while !autostart_pending && Buffer.length pending = 0 do
+    if Mynos.uptime () > !autostart_until || key_waiting () then autostart_pending := false
+    else if Sys.file_exists autostart_file then begin
+      autostart_pending := false;
+      match In_channel.with_open_bin autostart_file In_channel.input_all with
+      | cmd ->
+        let cmd = String.trim cmd in
+        if cmd <> "" then Buffer.add_string pending (cmd ^ "\n")
+      | exception Sys_error _ -> ()
+    end else Mynos.sleep 0.2
+  done
+
 let byte () =
+  if !autostart_pending then autostart_wait ();
   if Buffer.length pending = 0 then begin
     let b = Bytes.create 64 in
     let n = input stdin b 0 64 in
@@ -1128,6 +1161,11 @@ let interactive () =
   (* with standard input from a file, no line editing *)
   let redirected = Sys.getenv_opt "MYNOS_STDIN" <> None in
   if not redirected then history_load ();
+  (* the first sh of this boot, at the text console: /disk/autostart *)
+  if not redirected && (try first_of_boot () with _ -> false) then begin
+    autostart_pending := true;
+    autostart_until := Mynos.uptime () +. 30.
+  end;
   let rec loop () =
     let prompt = Printf.sprintf "mynos:%s$ " (Sys.getcwd ()) in
     let line =

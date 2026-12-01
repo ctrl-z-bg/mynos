@@ -15,6 +15,12 @@
    name this server in Host, and in Origin if there is one: a page of
    another site, open in a browser, cannot send it.
 
+   The graphical session's screen in a browser (mynos-c9g3.4): /screen is
+   a page (/screen.html on the RAM disk) whose RFB client talks over a
+   WebSocket, /screen/ws, which httpd joins to vncd (127.0.0.1:5900).
+   Allowed to whom may write (above), and to this machine (127.0.0.1: an
+   ssh -L to httpd); Host and Origin must name this server.
+
    init starts it at boot; tools/run-demo.sh forwards the host's port 8080
    to it: http://localhost:8080/ shows /disk/web. *)
 
@@ -348,6 +354,142 @@ let write n peer c r =
               (String.concat "" (List.map (fun (name, n) -> Printf.sprintf "%s: %d bytes written\n" name n) saved))
           end
 
+(* {1 The screen: a WebSocket (RFC 6455) joined to vncd} *)
+
+(* SHA-1 (RFC 3174), for the handshake: in Int32, an int being 31 bits
+   on the i386 *)
+let sha1 s =
+  let ( +: ) = Int32.add and rol x n = Int32.logor (Int32.shift_left x n) (Int32.shift_right_logical x (32 - n)) in
+  let ml = String.length s in
+  let padded = Buffer.create (ml + 72) in
+  Buffer.add_string padded s; Buffer.add_char padded '\x80';
+  while (Buffer.length padded + 8) mod 64 <> 0 do Buffer.add_char padded '\000' done;
+  let bits = ml * 8 in
+  for k = 7 downto 0 do Buffer.add_char padded (Char.chr (if k >= 4 then 0 else (bits lsr (8 * k)) land 0xFF)) done;
+  let m = Buffer.contents padded in
+  let h = [| 0x67452301l; 0xEFCDAB89l; 0x98BADCFEl; 0x10325476l; 0xC3D2E1F0l |] in
+  let w = Array.make 80 0l in
+  for chunk = 0 to String.length m / 64 - 1 do
+    for i = 0 to 15 do w.(i) <- String.get_int32_be m (chunk * 64 + 4 * i) done;
+    for i = 16 to 79 do
+      w.(i) <- rol (Int32.logxor (Int32.logxor w.(i - 3) w.(i - 8)) (Int32.logxor w.(i - 14) w.(i - 16))) 1
+    done;
+    let a = ref h.(0) and b = ref h.(1) and c = ref h.(2) and d = ref h.(3) and e = ref h.(4) in
+    for i = 0 to 79 do
+      let f, k =
+        if i < 20 then Int32.logor (Int32.logand !b !c) (Int32.logand (Int32.lognot !b) !d), 0x5A827999l
+        else if i < 40 then Int32.logxor !b (Int32.logxor !c !d), 0x6ED9EBA1l
+        else if i < 60 then
+          Int32.logor (Int32.logor (Int32.logand !b !c) (Int32.logand !b !d)) (Int32.logand !c !d), 0x8F1BBCDCl
+        else Int32.logxor !b (Int32.logxor !c !d), 0xCA62C1D6l in
+      let t = rol !a 5 +: f +: !e +: k +: w.(i) in
+      e := !d; d := !c; c := rol !b 30; b := !a; a := t
+    done;
+    h.(0) <- h.(0) +: !a; h.(1) <- h.(1) +: !b; h.(2) <- h.(2) +: !c;
+    h.(3) <- h.(3) +: !d; h.(4) <- h.(4) +: !e
+  done;
+  let out = Bytes.create 20 in
+  Array.iteri (fun i v -> Bytes.set_int32_be out (4 * i) v) h;
+  Bytes.to_string out
+
+let base64 s =
+  let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+  let b = Buffer.create (4 * (String.length s + 2) / 3) and n = String.length s in
+  let byte i = if i < n then Char.code s.[i] else 0 in
+  let i = ref 0 in
+  while !i < n do
+    let v = (byte !i lsl 16) lor (byte (!i + 1) lsl 8) lor byte (!i + 2) in
+    Buffer.add_char b tbl.[(v lsr 18) land 63];
+    Buffer.add_char b tbl.[(v lsr 12) land 63];
+    Buffer.add_char b (if !i + 1 < n then tbl.[(v lsr 6) land 63] else '=');
+    Buffer.add_char b (if !i + 2 < n then tbl.[v land 63] else '=');
+    i := !i + 3
+  done;
+  Buffer.contents b
+
+(* a frame of ours (a server's: not masked) *)
+let ws_frame opcode payload =
+  let n = String.length payload in
+  let b = Buffer.create (n + 10) in
+  Buffer.add_char b (Char.chr (0x80 lor opcode));
+  if n < 126 then Buffer.add_char b (Char.chr n)
+  else if n < 65536 then begin
+    Buffer.add_char b '\126'; Buffer.add_char b (Char.chr (n lsr 8)); Buffer.add_char b (Char.chr (n land 0xFF))
+  end else begin
+    Buffer.add_char b '\127';
+    for k = 7 downto 0 do Buffer.add_char b (Char.chr (if k >= 4 then 0 else (n lsr (8 * k)) land 0xFF)) done
+  end;
+  Buffer.add_string b payload;
+  Buffer.contents b
+
+(* the client's next frame: (opcode, payload unmasked); End_of_file at the end *)
+let rec ws_read c =
+  let need k = while String.length c.pending < k do if not (more c) then raise End_of_file done in
+  need 2;
+  let b0 = Char.code c.pending.[0] and b1 = Char.code c.pending.[1] in
+  let len7 = b1 land 0x7F and masked = b1 land 0x80 <> 0 in
+  let hd, len =
+    if len7 = 126 then (need 4; 4, String.get_uint16_be c.pending 2)
+    else if len7 = 127 then (need 10; 10, Int32.to_int (String.get_int32_be c.pending 6))
+    else 2, len7 in
+  let mk = if masked then 4 else 0 in
+  need (hd + mk + len);
+  let key = String.sub c.pending hd mk in
+  let payload = Bytes.of_string (String.sub c.pending (hd + mk) len) in
+  if masked then Bytes.iteri (fun i ch -> Bytes.set payload i (Char.chr (Char.code ch lxor Char.code key.[i land 3]))) payload;
+  c.pending <- String.sub c.pending (hd + mk + len) (String.length c.pending - hd - mk - len);
+  match b0 land 0x0F with
+  | 9 -> (9, Bytes.to_string payload)                (* a ping: its pong, by the caller *)
+  | 10 -> ws_read c                                  (* a pong: nothing *)
+  | op -> (op, Bytes.to_string payload)
+
+let may_see_screen n peer = peer = "127.0.0.1" || may_write n peer
+
+(* /screen/ws: the handshake, then the browser's frames to vncd and
+   vncd's bytes to the browser, until one side ends *)
+let screen_ws n s peer c r =
+  let address = match config n with Some cfg -> cfg.Net.address | None -> "" in
+  if not (may_see_screen n peer) then
+    Some (text "403 Forbidden" "the screen: from this machine, QEMU's host, or with httpd -w")
+  else if not (addressed_here r address) then
+    Some (text "403 Forbidden" "Host or Origin is not this server")
+  else match header r "sec-websocket-key" with
+    | None -> Some (text "400 Bad Request" "a WebSocket is needed (Upgrade: websocket)")
+    | Some key ->
+      let accept = base64 (sha1 (key ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) in
+      ignore (Net.call n (Net.Send (s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                                         Connection: Upgrade\r\nSec-WebSocket-Accept: " ^ accept ^ "\r\n\r\n")));
+      Net.call n (Net.Set_timeout (s, 0));
+      let wl = Mutex.create () in
+      let to_browser op data = Mutex.protect wl (fun () -> ignore (Net.call n (Net.Send (s, ws_frame op data)))) in
+      (match Net.call n (Net.Connect ("127.0.0.1", 5900)) with
+       | exception _ ->
+         to_browser 8 "\003\243vncd is not running (start it: vncd &)"
+       | v ->
+         log "%s: the screen, through vncd" peer;
+         let vr = Net.connect () and vw = Net.connect () in
+         let back = Domain.spawn (fun () ->
+             let rec go () =
+               match Net.call vr (Net.Recv (v, 65536)) with
+               | "" -> ()
+               | d -> to_browser 2 d; go ()
+               | exception _ -> () in
+             go ();
+             (try to_browser 8 "" with _ -> ());
+             (try Net.call vw (Net.Close s) with _ -> ())) in
+         (try
+            let rec go () =
+              match ws_read c with
+              | (2 | 0 | 1), d -> ignore (Net.call vw (Net.Send (v, d))); go ()
+              | 9, d -> to_browser 10 d; go ()
+              | _ -> () in
+            go ()
+          with _ -> ());
+         (try Net.call vw (Net.Close v) with _ -> ());
+         Domain.join back;
+         log "%s: the screen closed" peer);
+      None
+
 (* one connection: the request, the reply. A connection that sends nothing
    (browsers open some in advance) times out instead of holding a worker *)
 let serve n s peer =
@@ -358,6 +500,12 @@ let serve n s peer =
      if head <> "" then begin
        let reply =
          match parse_head head with
+         | Some ({ meth = "GET"; target = "/screen/ws"; _ } as r) ->
+           (match screen_ws n s peer c r with Some answer -> answer | None -> "")
+         | Some { meth = "GET"; target = "/screen" | "/screen/"; _ } ->
+           (match In_channel.with_open_bin "/screen.html" In_channel.input_all with
+            | page -> response "200 OK" "text/html; charset=utf-8" page
+            | exception Sys_error _ -> text "404 Not Found" "no /screen.html")
          | Some ({ meth = "GET"; _ } as r) -> get n peer r
          | Some ({ meth = "PUT" | "POST"; _ } as r) ->
            (* curl waits a second for this before it sends a large body *)
@@ -369,7 +517,7 @@ let serve n s peer =
             | exception Sys_error m -> log "%s: %s" peer m; text "500 Internal Server Error" m)
          | _ -> text "400 Bad Request" "bad request" in
        log "%s %s" peer (String.trim (List.hd (String.split_on_char '\n' head)));
-       ignore (Net.call n (Net.Send (s, reply)))
+       if reply <> "" then ignore (Net.call n (Net.Send (s, reply)))
      end
    with Ipc.Remote_error (_, m) -> log "%s: %s" peer m);
   (try Net.call n (Net.Close s) with Ipc.Remote_error _ -> ())

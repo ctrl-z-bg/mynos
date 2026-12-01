@@ -63,6 +63,7 @@ type _ request =
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
+  | Fullscreen : int * bool -> unit request
   | Pointer : int * int -> unit request   (** [(window, shape)]: 0 arrow, 1 hand, 2 text *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -110,6 +111,13 @@ type pointer = Arrow | Hand | Text
 val set_pointer : window -> pointer -> unit
 (** The pointer's shape over the window's content (a hand over a link, an
     I-beam over text); the arrow elsewhere. *)
+
+val fullscreen : window -> bool -> unit
+(** [fullscreen w true]: the window has the whole screen, without the
+    desktop, the top bar or its frame; keys and mouse go to it. A
+    [Resize] event follows, to the screen's size: answer it with
+    {!resize}. [fullscreen w false] gives it its place and size back.
+    One window at a time ([Ipc.Remote_error] for a second). *)
 
 val destroy : window -> unit
 

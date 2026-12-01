@@ -1107,7 +1107,7 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
     ndisk=tests/fat/run-vnc.img
     cp tests/fat/fat16.img "$ndisk"
     tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/keys.byte"
-    NET=1 DISK=$ndisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    NET=1 HTTP=47595 DISK=$ndisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logvnc" \
@@ -1121,6 +1121,11 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
     tools/type-keys.py "$tmp/mon-vnc" 'gui\n'; sleep $((10 * slow))
     printf 'hostfwd_add n0 tcp:127.0.0.1:47593-:5900\n' | socat - "UNIX-CONNECT:$tmp/mon-vnc" >/dev/null
     sleep 1
+    # first through httpd's WebSocket (the browser's page, mynos-c9g3.4),
+    # then straight to vncd: the whole test
+    timeout $((120 * slow)) python3 tests/vnc/rfbtest.py 47595 "$tmp/logvnc" "$slow" ws 2>&1 |
+        sed 's/^rfbtest:/rfbtest-ws:/' >> "$part" || true
+    sleep $((2 * slow))
     timeout $((240 * slow)) python3 tests/vnc/rfbtest.py 47593 "$tmp/logvnc" "$slow" >> "$part" 2>&1 || true
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-vnc" >/dev/null || true
     wait $qemu || true
@@ -1593,6 +1598,14 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install utils calc\n'
     waitfor "pkg: calc 1.0 installed" 90
     shcmd "echo zeta > /tmp/s; echo alpha >> /tmp/s; sort /tmp/s | head -n 1 | grep -n alpha; calc '2^100' '1/3 + 1/6'" 30
+    # MyNOS BASIC (mynos-pa14.2): a line on standard output, and the
+    # examples of its decision and of tests/basic run as tests in MyNOS
+    tools/type-keys.py "$mon7" 'pkg install basic\n'
+    waitfor "pkg: basic 1.0 installed" 90
+    shcmd "basic -e 'PRINT 2^100 / 3'; basic --test /disk/pkg/basic/tests /disk/pkg/basic/manual" 240
+    # its phase 3 for real: the model (llmd, on the fake provider), the
+    # network (this lane's files server) only where --allow lets it
+    shcmd "basic -e 'PRINT ASK\$(\"from basic\")'; basic -e 'PRINT \"fetched \"; LEN(HTTP\$(\"http://10.0.2.2:$files_port/index.json\")) > 100' --allow 10.0.2.2; basic -e 'PRINT HTTP\$(\"http://10.0.2.2:$files_port/index.json\")'" 60
     shcmd "echo '#!/sh.byte' > /disk/bin/hi; echo 'echo script-\$1' >> /disk/bin/hi; hi ran" 15
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
@@ -1895,6 +1908,15 @@ if [ -f system/ramdisk.dsk ]; then
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
+    expect "422550200076076467165567735125.3333333333…"   # basic -e
+    expect "echo: from basic"                          # ASK$, through llmd
+    expect "fetched TRUE"                              # HTTP$, --allow
+    expect "Not allowed: 10.0.2.2"                     # HTTP$, not allowed
+    expect "basic examples: "                          # basic --test...
+    reject "FAIL doc/decisions/basic.md"               # ...each example
+    reject "FAIL /disk/pkg/basic/tests"
+    reject "FAIL /disk/pkg/basic/manual"
+    expect ", 0 failed, "
     expect "script-ran"                               # #!/sh.byte
     expect "Passed: 406, Failed: 0"                   # zmachine, Czech
     expect "717897987691852588770249"                 # scheme
@@ -2031,6 +2053,7 @@ PY
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
+    expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"
     expect "typed-in-text"                             # Text saved a file
     expect "hello.byte"                                # Studio built and ran hello.ml

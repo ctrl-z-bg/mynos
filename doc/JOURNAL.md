@@ -3904,3 +3904,100 @@ filesystem, are EEXIST there too). `tests/stdio` checks /disk, /tmp and
 
 **Lesson.** The order of errors is part of the interface: "it exists"
 comes before "you may not". `mkdir -p` everywhere relies on it.
+
+---
+
+## 2026-12-01 — displayd: a window on the whole screen (fullscreen)
+
+**Done.** display/1's request 23, `fullscreen (window:I,on:B)`, for
+MyNOS BASIC's full-screen start (mynos-pa14.6): while a window has the
+whole screen, `compose` draws only its pixels (black where it has none
+yet), every pointer event goes to it, `resize` accepts the screen's size
+for it and keeps it at 0, 0; a resize event tells the program the size
+to take, and another gives its old place back.
+
+**Found in review (next), before the first try.**
+- vncd's viewers that draw the pointer themselves (`own_pointer`) get,
+  in `frame`, the pixels the pointer covers put back: with no pointer
+  drawn, they were stale, and a pointer's shape of wrong pixels would
+  have shown over the window. `frame` leaves them while a window has
+  the whole screen.
+- The top bar's SHARED/REMOTE goes with the top bar: someone could
+  watch or drive the screen unseen. The warning is drawn over the
+  window's top right corner instead.
+- A window attached meanwhile took the focus, and the keys would have
+  gone to it, hidden behind. The whole-screen window keeps the focus.
+- The old place and size are kept in fields of their own, not in the
+  maximize's, which a maximized window would have lost.
+
+**Lesson.** Hiding the desktop hides what it says: every warning it
+shows must have another place to show, or it is not a warning.
+
+---
+
+## 2026-12-01 — MyNOS BASIC at boot got no keys: two readers of the console
+
+**Symptom.** After `basic --boot on`, MyNOS started straight to MyNOS
+BASIC on the whole screen, and no key did anything (the owner). From
+the prompt, `basic --full` worked.
+
+**Diagnosis.** displayd reads the keys from the text console (its
+keys_thread); consoled answers the reads in the order they come. With
+`gui` typed at the prompt, sh waits for its child and does not read:
+displayd is the only reader. Started by init as a package's service,
+BASIC ran while sh was reading at its prompt: sh's read came first, and
+took every key, typed blind into a hidden shell.
+
+**Cause.** The first try (a screenshot after the boot) typed nothing, so
+it could not see it.
+
+**Fix.** sh, the first of a boot (init's child, started in the boot's
+first minute), runs the line in `/disk/autostart` as if typed: for
+30 s from its first prompt, while console/1's `ready` says no key
+waits, it looks for the file every 0.2 s. `basic --boot on` writes `basic --full` there. In the
+foreground, BASIC has the keys; the prompt is never delayed, even
+without a disk.
+
+The first fix marked the first sh with a file, /tmp/.autostarted: the
+suites failed on the three processors, Files showing /tmp with one
+more name, and the test's clicks on the next ones. The first sh is
+told by its parent and the uptime instead, with no file.
+
+**Lesson.** A program's start is tried with its input, not only its
+picture: a screen that looks right says nothing about the keys. And a
+marker a user can see is a change the user sees: the suites' fixed
+clicks noticed it first.
+
+---
+
+## 2026-12-01 — After the graphical session, Tab did nothing at sh's prompt
+
+**Symptom.** After `basic --full` and `SYSTEM` (the owner, who saw it
+come and go), Tab at sh's prompt completed nothing; the line went to
+sh only at Enter.
+
+**Diagnosis.** The console's log showed the typed line echoed by
+consoled itself: the console was in line mode at sh's prompt, where sh
+reads keys one by one. A script of five rounds (`basic --full`,
+`SYSTEM`, `ech` and Tab) failed five times.
+
+**Cause.** displayd answered `stop` (and `wait_session`, for `gui`)
+before its keys' thread gave the console back. That thread ends at its
+next read (0.1 s later), then sets the console's mode three times
+(scan codes off, releases off, line mode): each call sends the whole
+mode its process holds. Meanwhile the program that asked had ended,
+and sh had set its own raw mode for the prompt: displayd's last call
+put line mode back over it.
+
+**Fix.** The session's end is told only once the keys' thread has
+given the console back: `stop` and the waiters of `wait_session` are
+answered by that thread, last. Five rounds in five then completed.
+
+A session started again within that 0.1 s (next's review) would have
+had two threads reading the console, the old one clearing the new
+one's flag: start_session now waits for the old thread first.
+
+**Lesson.** "Done" must mean done with everything shared: a reply sent
+before the last write to the console let another program run into it.
+The console's mode is the whole state, sent whole, so the last writer
+wins.

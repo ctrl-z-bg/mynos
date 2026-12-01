@@ -1,6 +1,7 @@
 # parts.zt: a file of two.zt (it has no game line of its own)
 
 const TITLE = "TWO FILES"
+const STEP = 7                  # more.zt has its own STEP
 
 proc total() -> u16:
     return BASE + twice(5)
