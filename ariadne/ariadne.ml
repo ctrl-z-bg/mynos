@@ -776,29 +776,23 @@ let pic_natural l src =
    last drew it, at the size it is shown (nearest pixels): kept, by node,
    until it is drawn again *)
 let canvas_shown : (int, int * int * int * Gfx.image) Hashtbl.t = Hashtbl.create 4
+(* a picture (RGBA or BGRA) at another size, the nearest pixel of each, red
+   and blue exchanged if asked: this tree's runtime's (gfx_stubs.c) *)
+external scale_image : string -> int -> int -> int -> int -> bool -> string
+  = "caml_gfx_scale_image_byte" "caml_gfx_scale_image"
 let canvas_image l id w h =
   match l.js with
   | None -> None
   | Some s ->
     match Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt s.Scripts.dom.canvases id) with
     | None -> None
-    | Some (cw, ch, bgra, gen) ->
+    | Some (cw, ch, rgba, gen) ->
       match Hashtbl.find_opt canvas_shown id with
       | Some (g, sw, sh, img) when g = gen && sw = w && sh = h -> Some img
+      | _ when w <= 0 || h <= 0 -> None
       | _ ->
-        let img =
-          if cw = w && ch = h then { Gfx.image_width = w; image_height = h; bgra }
-          else begin
-            let o = Bytes.create (w * h * 4) in
-            for y = 0 to h - 1 do
-              let sy = min (ch - 1) (y * ch / h) in
-              for x = 0 to w - 1 do
-                let sx = min (cw - 1) (x * cw / w) in
-                Bytes.blit_string bgra (4 * (sy * cw + sx)) o (4 * (y * w + x)) 4
-              done
-            done;
-            { Gfx.image_width = w; image_height = h; bgra = Bytes.unsafe_to_string o }
-          end in
+        (* (RGBA to BGRA and the box's size, in C: rule 1) *)
+        let img = { Gfx.image_width = w; image_height = h; bgra = scale_image rgba cw ch w h true } in
         if Hashtbl.length canvas_shown > 64 then Hashtbl.reset canvas_shown;
         Hashtbl.replace canvas_shown id (gen, w, h, img);
         Some img
@@ -1628,6 +1622,9 @@ let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
+(* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
+let frame_marks : (string * float) list ref = ref []
+let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
 
 (* a layout whose replayed boxes differ from the whole one (ARIADNE_LAYOUT_CHECK) *)
 let () = Layout.on_check_fail := fun m -> Mynos.log (Printf.sprintf "ariadne: layout check failed: %s\n" m)
@@ -1786,6 +1783,7 @@ let window first =
       let locked = Mutex.try_lock Scripts.dom_lock in
       Fun.protect ~finally:(fun () -> if locked then Mutex.unlock Scripts.dom_lock) (fun () ->
       let t_frame = now () in
+      if debug then frame_marks := [ ("start", Unix.gettimeofday ()) ];
       (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
          written to path that long after the start (a page as its timers
          left it, which --layout does not wait for) *)
@@ -1878,9 +1876,9 @@ let window first =
                              let o = 4 * (y * w + x) in
                              let a = Char.code bgra.[o + 3] in
                              let mix c = (c * a + 255 * (255 - a)) / 255 in
-                             Bytes.set row (3 * x) (Char.chr (mix (Char.code bgra.[o + 2])));
+                             Bytes.set row (3 * x) (Char.chr (mix (Char.code bgra.[o])));
                              Bytes.set row (3 * x + 1) (Char.chr (mix (Char.code bgra.[o + 1])));
-                             Bytes.set row (3 * x + 2) (Char.chr (mix (Char.code bgra.[o])))
+                             Bytes.set row (3 * x + 2) (Char.chr (mix (Char.code bgra.[o + 2])))
                            done;
                            output_bytes oc row
                          done);
@@ -2022,10 +2020,14 @@ let window first =
       fetch_width := !page_width;
       fetch_height := box_h;
       fetch_fonts ();
+      mark "before anim";
       anim_tick st.shown ~top:!offset ~view_h:box_h;
+      mark "anim";
       refresh st.shown ~locked;
+      mark "refresh";
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
+      mark "frames_tick";
       view_h := box_h; page_height := box_h;
       let page =
         let l = st.shown in
@@ -2045,6 +2047,7 @@ let window first =
            | _ -> s in
          Gui.scroll_to ui 2 s; st.want_scroll <- None
        | None -> ());
+      mark "layout";
       (* the keys as the page's events first (keydown, keypress at its
          focused element, keyup): one it prevented is not typed, nor
          scrolls. While the scripts have the tree, the keys (and keys let
@@ -2415,6 +2418,15 @@ let window first =
               List.iter (fun rect -> within rect resample)
                 [ (sx, sy, ci a.(0), top); (sx + rr.rw - ci a.(2), sy, ci a.(2), top);
                   (sx, sy + rr.rh - bot, ci a.(6), bot); (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot) ]
+            | None when whole ->
+              (* a move by whole pixels (translate(), an identity
+                 matrix: a scroll-driven page's wrapper, madebyigor.com's,
+                 945 x 11288): its items drawn straight on the page, cut
+                 to the group's visible part; resampled, each frame took
+                 400 ms *)
+              let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
+              Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                  paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
             | _ -> resample x0 y0 x1 y1
           end
       (* a group's destination rectangle x0, y0 .. x1, y1 drawn: its
@@ -2629,7 +2641,9 @@ let window first =
            | _ ->
              incr frames_painted;
              frames_drawn := [];
+             mark "before paint";
              paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+             mark "paint";
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
              to_keep := Some key);
@@ -2941,6 +2955,14 @@ let window first =
         Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
       end;
       frames_time := !frames_time +. (now () -. t_frame);
+      mark "end";
+      if debug && now () -. t_frame > 0.15 then begin
+        let l = List.rev !frame_marks in
+        let rec steps = function
+          | (_, t0) :: ((n, t1) :: _ as rest) -> Printf.sprintf "%s %.0f" n ((t1 -. t0) *. 1000.) :: steps rest
+          | _ -> [] in
+        trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
+      end;
       if debug && now () -. !frames_told >= 10. then begin
         trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s" !frames_painted !frames_kept
           (!frames_time *. 1000.) (now () -. !frames_told);

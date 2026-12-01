@@ -47,7 +47,7 @@ type t = {
   mutable image_state : Dom.node -> string list;
   mutable image_pixels : Dom.node -> string list;
   mutable decode_picture : string -> string list;      (* a picture's bytes decoded (createImageBitmap of a Blob): as image_pixels *)      (* an img's pixels for a canvas (the window's): width, height, RGBA bytes *)
-  canvases : (int, int * int * string * int) Hashtbl.t;   (* canvases' bitmaps as last drawn, by node id: width, height, BGRA, generation (canvas_lock) *)
+  canvases : (int, int * int * string * int) Hashtbl.t;   (* canvases' bitmaps as last drawn, by node id: width, height, RGBA, generation (canvas_lock) *)
   mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
   images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
@@ -812,7 +812,13 @@ let call_ t op (args : string list) : string list =
     (match Nodes.find_attr_ns (node t n) (Some ns) local with Some a -> [ a.value ] | None -> [])
   | "setAttr", [ n; k; v ] ->
     let e = node t n in
-    Nodes.set_attribute e k v; changed ();
+    (* (set to the value it has: no change the cascade or the layout can
+       see, though the DOM's records it; an animation's script that sets
+       its element's style each frame, unchanged, laid the page out again
+       each time: madebyigor.com) *)
+    let same = Dom.attr e k = Some v in
+    Nodes.set_attribute e k v;
+    if not same then changed ();
     (* an img's source: fetched even out of the document (the HTML
        Standard's "update the image data") *)
     let k = String.lowercase_ascii k in
@@ -933,14 +939,9 @@ let call_ t op (args : string list) : string list =
     if w <= 0 || h <= 0 || String.length d <> w * h * 4 then
       Mutex.protect canvas_lock (fun () -> Hashtbl.remove t.canvases n.id; incr canvas_gen)
     else begin
-      let o = Bytes.create (w * h * 4) in
-      for i = 0 to w * h - 1 do
-        let k = 4 * i in
-        Bytes.unsafe_set o k d.[k + 2]; Bytes.unsafe_set o (k + 1) d.[k + 1];
-        Bytes.unsafe_set o (k + 2) d.[k]; Bytes.unsafe_set o (k + 3) d.[k + 3]
-      done;
+      (* (kept as RGBA: the window converts it, in C, as it scales it) *)
       Mutex.protect canvas_lock (fun () ->
-          incr canvas_gen; Hashtbl.replace t.canvases n.id (w, h, Bytes.unsafe_to_string o, !canvas_gen))
+          incr canvas_gen; Hashtbl.replace t.canvases n.id (w, h, d, !canvas_gen))
     end;
     []
   | "setAttrNS", [ n; ns; k; v ] -> Nodes.set_attribute_ns (node t n) (Some ns) k v; changed (); []

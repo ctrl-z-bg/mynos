@@ -274,6 +274,45 @@ CAMLprim value caml_gfx_draw_image_byte(value * argv, int argn)
   return caml_gfx_draw_image(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);
 }
 
+/* a picture (sw x sh, 4 bytes a pixel) at dw x dh, the nearest pixel of
+   each (Gfx.scale_image): a new string; with swap, red and blue exchanged
+   (RGBA, a canvas's, to BGRA). Ariadne's canvases, drawn by their
+   scripts at their own size, shown at their box's */
+CAMLprim value caml_gfx_scale_image(value px, value vsw, value vsh, value vdw, value vdh, value vswap)
+{
+  CAMLparam1(px);
+  CAMLlocal1(r);
+  long sw = Long_val(vsw), sh = Long_val(vsh), dw = Long_val(vdw), dh = Long_val(vdh);
+  int swap = Bool_val(vswap);
+  long x, y, * col;
+  unsigned char * d;
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || caml_string_length(px) < (mlsize_t)sw * sh * 4
+      || dw > 32768 || dh > 32768)
+    caml_invalid_argument("Gfx.scale_image");
+  r = caml_alloc_string((mlsize_t)dw * dh * 4);
+  col = malloc(sizeof(long) * dw);
+  if (!col) caml_raise_out_of_memory();
+  for (x = 0; x < dw; x++) { long sx = x * sw / dw; col[x] = 4 * (sx < sw ? sx : sw - 1); }
+  d = (unsigned char *)Bytes_val(r);
+  for (y = 0; y < dh; y++) {
+    long sy = y * sh / dh;
+    const unsigned char * row = (const unsigned char *)String_val(px) + 4 * (sy < sh ? sy : sh - 1) * sw;
+    unsigned char * o = d + 4 * y * dw;
+    if (swap)
+      for (x = 0; x < dw; x++) { const unsigned char * c = row + col[x]; o[0] = c[2]; o[1] = c[1]; o[2] = c[0]; o[3] = c[3]; o += 4; }
+    else
+      for (x = 0; x < dw; x++) { memcpy(o, row + col[x], 4); o += 4; }
+  }
+  free(col);
+  CAMLreturn(r);
+}
+
+CAMLprim value caml_gfx_scale_image_byte(value * argv, int argn)
+{
+  (void)argn;
+  return caml_gfx_scale_image(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
+}
+
 /* ---- text ---- */
 
 static unsigned char glyphs[2][512 * 16];
