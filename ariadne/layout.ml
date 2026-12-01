@@ -1056,7 +1056,9 @@ let atoms_of pieces =
                let flush () = if Buffer.length b > 0 then (add (mk (Word (Buffer.contents b))); Buffer.clear b) in
                String.iter (fun c ->
                    if c = '\t' then Buffer.add_string b "        "
-                   else if c = ' ' && st.white_space = Pre_wrap then (flush (); add (mk (Word " ")))
+                   (* (pre-wrap's spaces: kept, each a place the line
+                      may break; at a line's end they hang) *)
+                   else if c = ' ' && st.white_space = Pre_wrap then (flush (); add (mk Space))
                    else Buffer.add_char b c) line;
                flush ()) lines;
            prev_space := false
@@ -2160,7 +2162,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
     | a :: rest ->
       (match a.kind with
        | Break -> if !line = [] then emit_line [] else flush (); place_all rest
-       | Space when !line = [] -> place_all rest
+       | Space when !line = [] && a.st.white_space <> Pre_wrap -> place_all rest
        | Float node ->
          (* at this line's top: the lines after it go beside it *)
          place_one_float o ~bfc node a.st ~x ~y:!y ~cw:w ~depth;
