@@ -69,6 +69,9 @@ type t = {
   check : (int, Dom.node) Hashtbl.t;
   attr_changes : (int, Dom.node * (string * string option) list) Hashtbl.t;   (* attributes changed: their old values *)                   (* elements whose own style to compute again (their subtrees kept if it is the same) *)
   mutable dirt_all : bool;
+  (* the scripts' layout while the page loads took the dirt (Scripts):
+     the window's styles, when it takes the page, are made again *)
+  mutable loading_restyled : bool;
   (* an iframe's window: its context, if a realm of this one's runtime *)
   (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
   mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
@@ -93,7 +96,7 @@ let set_doc_csp (doc : Dom.node) l =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -1339,6 +1342,12 @@ let mark_dirt ?old t op args =
         | ("beforebegin" | "afterend"), None -> ()
         | _ -> recheck_children t n)
      | None -> t.dirt_all <- true)
+  (* a custom element defined: :defined matches it now, its subtree and its
+     later siblings (descendant and sibling combinators) again, not all (a
+     page defining hundreds restyled all at each: YouTube, mynos-ea9s;
+     :has() makes a cascade of all by itself) *)
+  | "ceDefined", _ ->
+    (match arg 0 with Some n -> dirty t n | None -> t.dirt_all <- true)
   (* a shadow root attached: the host's subtree again *)
   | "attachShadow", _ ->
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)

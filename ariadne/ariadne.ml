@@ -1308,6 +1308,12 @@ let attach l ~width ~height =
   l.attached <- true;
   (match l.session with
    | Some s ->
+     (* the scripts' layout while loading took their changes (Dom_api's
+        dirt): the window's styles, made before, may not have seen them:
+        made again (mynos-ea9s) *)
+     if s.Scripts.dom.loading_restyled then begin
+       s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
+     end;
      let seen = ref s.Scripts.dom.version in
      (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
      s.styles <- Some (fun () ->
