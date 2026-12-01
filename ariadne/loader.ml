@@ -339,7 +339,23 @@ let download_stream ~url ~forced ~(on_download : download -> unit) (cell : (down
     | exception Sys_error m -> end_download d ~error:m (); on_download d; None
   end else None
 
-let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
+(* ARIADNE_SAVE=dir (a debugging aid): each script fetched kept there,
+   dir/N.js, and its URL in dir/index.txt ("N URL") *)
+let save_dir = Sys.getenv_opt "ARIADNE_SAVE"
+let saved = ref 0 and save_lock = Mutex.create ()
+let save_script url body = match save_dir with
+  | Some dir ->
+    Mutex.protect save_lock (fun () ->
+        incr saved;
+        (try
+           let w f s = let oc = open_out_gen [ Open_wronly; Open_creat; Open_append; Open_binary ] 0o644 f in
+             output_string oc s; close_out oc in
+           w (Printf.sprintf "%s/%d.js" dir !saved) body;
+           w (dir ^ "/index.txt") (Printf.sprintf "%d %s\n" !saved url)
+         with _ -> ()))
+  | _ -> ()
+
+let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
   let asked = url and t0 = now () in
   let rec go ?post url redirects =
     if Url.scheme_of url = Some "data" then data_url url else
@@ -428,6 +444,11 @@ let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
     | None -> go ?post (Url.of_typed url) redirects in
   go ?post url 0
 
+let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
+  let r = load_ ?post ?download ?on_download ~dest ?referrer ?user url in
+  if dest = Script && save_dir <> None then save_script r.url r.body;
+  r
+
 (* the response as HTML in UTF-8, and the encoding its bytes were in:
    HTML decoded by its byte order mark, the HTTP header's charset, a <meta>
    or a guess (Encoding); text the same way, as preformatted text; anything
@@ -507,7 +528,9 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ~meth ~headers ?
       let r = load url in
       { a_url = r.url; a_status = (if ok r then 200 else 404); a_reason = r.status;
         a_headers = [ "content-type", r.content_type ]; a_body = r.body; a_truncated = false } in
-  go meth body url 0
+  let a = go meth body url 0 in
+  if dest = Script && a.a_status = 200 then save_script a.a_url a.a_body;
+  a
 
 (* ---- fetching ahead: a request begun in a thread of its own (a page's
    sheets and scripts all at once, as browsers' preload scanners; a

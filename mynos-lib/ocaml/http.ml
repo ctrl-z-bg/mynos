@@ -217,6 +217,9 @@ let request ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?strea
   (match body with
    | Some d when not (has "content-length") ->
      Printf.bprintf b "Content-Length: %d\r\n" (String.length d)
+   (* (the Fetch Standard's: a POST or PUT with no body says it has none) *)
+   | None when (meth = "POST" || meth = "PUT") && not (has "content-length") ->
+     Buffer.add_string b "Content-Length: 0\r\n"
    | _ -> ());
   List.iter (fun (k, v) -> Printf.bprintf b "%s: %s\r\n" k v) headers;
   Buffer.add_string b "\r\n";

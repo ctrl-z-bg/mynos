@@ -41,6 +41,19 @@ let source = {js|
     if (!c || c.at !== clock.n) { c = { at: clock.n }; Object.defineProperty(n, "__c", { value: c, writable: true, configurable: true }); }
     return key in c ? c[key] : (c[key] = f());
   };
+  // a node's tree as the DOM has it: the platform's own accessors read
+  // it so, never through the node's public properties, which a page or a
+  // polyfill may override (ShadyDOM's shady roots: a fragment whose
+  // prototype it changed, childNodes and the rest its own)
+  const parentOf = n => cached(n, "p", () => one(D("parent", n.__h)));
+  const nextOf = n => cached(n, "n", () => one(D("next", n.__h)));
+  const prevOf = n => cached(n, "v", () => one(D("prev", n.__h)));
+  const kidsOf = n => n.__cn || (n.__cn = liveList(NodeList, () => D("children", n.__h)));
+  const elKidsOf = n => n.__ch || (n.__ch = liveList(HTMLCollection, () => D("elements", n.__h)));
+  const firstOf = n => kidsOf(n).item(0);
+  const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
+  const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
+  let treeRoot;   // getRootNode's (below)
   const attrOps = new Set(["setAttr", "setAttrNS", "removeAttr", "removeAttrNS"]);
   // imgs that were loading=lazy before a script changed it (the load
   // event does not wait for them: their request started lazily)
@@ -1229,12 +1242,12 @@ let source = {js|
       if (c) return c;          // a custom element: the element made, or the one upgraded
       this.__h = h; this.nodeType = type; this.nodeName = name;
     }
-    get parentNode() { return cached(this, "p", () => one(D("parent", this.__h))); }
-    get childNodes() { return this.__cn || (this.__cn = liveList(NodeList, () => D("children", this.__h))); }
-    get firstChild() { return this.childNodes.item(0); }
-    get lastChild() { const c = this.childNodes; return c.item(c.length - 1); }
-    get nextSibling() { return cached(this, "n", () => one(D("next", this.__h))); }
-    get previousSibling() { return cached(this, "v", () => one(D("prev", this.__h))); }
+    get parentNode() { return parentOf(this); }
+    get childNodes() { return kidsOf(this); }
+    get firstChild() { return firstOf(this); }
+    get lastChild() { const c = kidsOf(this); return c.item(c.length - 1); }
+    get nextSibling() { return nextOf(this); }
+    get previousSibling() { return prevOf(this); }
   }
   const XHTML = "http://www.w3.org/1999/xhtml";
   const nodeConstants = [["ELEMENT_NODE", 1], ["ATTRIBUTE_NODE", 2], ["TEXT_NODE", 3], ["CDATA_SECTION_NODE", 4],
@@ -1249,8 +1262,8 @@ let source = {js|
   const ancestors = n => { const a = []; for (; n; n = n.parentNode) a.push(n); return a; };
   // CharacterData (Text, Comment, ProcessingInstruction): its data
   class CharacterData extends Node {
-    get previousElementSibling() { let n = this.previousSibling; while (n && n.nodeType !== 1) n = n.previousSibling; return n; }
-    get nextElementSibling() { let n = this.nextSibling; while (n && n.nodeType !== 1) n = n.nextSibling; return n; }
+    get previousElementSibling() { return elPrev(this); }
+    get nextElementSibling() { return elNext(this); }
   }
   // the nodes a script may make with new: in the window's document
   class Text extends CharacterData {
@@ -1524,25 +1537,25 @@ let source = {js|
     }
     get hidden() { return this.hasAttribute("hidden"); } set hidden(v) { this.toggleAttribute("hidden", !!v); }
     get title() { return this.getAttribute("title") || ""; } set title(v) { this.setAttribute("title", v); }
-    get children() { return this.__ch || (this.__ch = liveList(HTMLCollection, () => D("elements", this.__h))); }
-    get childElementCount() { return this.children.length; }
-    get firstElementChild() { return this.children[0] || null; }
-    get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
-    get nextElementSibling() { let n = this.nextSibling; while (n && n.nodeType !== 1) n = n.nextSibling; return n; }
-    get previousElementSibling() { let n = this.previousSibling; while (n && n.nodeType !== 1) n = n.previousSibling; return n; }
+    get children() { return elKidsOf(this); }
+    get childElementCount() { return elKidsOf(this).length; }
+    get firstElementChild() { return elKidsOf(this)[0] || null; }
+    get lastElementChild() { const c = elKidsOf(this); return c[c.length - 1] || null; }
+    get nextElementSibling() { return elNext(this); }
+    get previousElementSibling() { return elPrev(this); }
     get innerHTML() { return D("html", this.__h)[0]; }
     set innerHTML(v) { D("setHtml", this.__h, str(v)); markStarted(this); }
     get outerHTML() { return D("outerHtml", this.__h)[0]; }
     set outerHTML(v) { this.insertAdjacentHTML("beforebegin", v); this.remove(); }
     get innerText() { return this.textContent; } set innerText(v) { this.textContent = v; }
-    insertAdjacentHTML(w, s) { D("insertHtml", this.__h, w, str(s)); markStarted(this.parentNode || this); }
+    insertAdjacentHTML(w, s) { D("insertHtml", this.__h, w, str(s)); markStarted(parentOf(this) || this); }
     insertAdjacentElement(w, el) {
-      const p = this.parentNode;
+      const p = parentOf(this);
       switch (String(w).toLowerCase()) {
-        case "beforebegin": if (p) p.insertBefore(el, this); break;
-        case "afterbegin": this.insertBefore(el, this.firstChild); break;
-        case "beforeend": this.appendChild(el); break;
-        case "afterend": if (p) p.insertBefore(el, this.nextSibling); break;
+        case "beforebegin": if (p) nodeInsert.call(p, el, this); break;
+        case "afterbegin": nodeInsert.call(this, el, firstOf(this)); break;
+        case "beforeend": nodeInsert.call(this, el, null); break;
+        case "afterend": if (p) nodeInsert.call(p, el, nextOf(this)); break;
       }
       return el;
     }
@@ -7118,10 +7131,10 @@ let source = {js|
   // ---- the rest of the DOM's and HTML's core ----
   // ParentNode (elements, documents, fragments): their element children
   const parentNode = {
-    children: { get() { return this.__ch || (this.__ch = liveList(HTMLCollection, () => D("elements", this.__h))); } },
-    firstElementChild: { get() { return this.children[0] || null; } },
-    lastElementChild: { get() { const c = this.children; return c[c.length - 1] || null; } },
-    childElementCount: { get() { return this.children.length; } },
+    children: { get() { return elKidsOf(this); } },
+    firstElementChild: { get() { return elKidsOf(this)[0] || null; } },
+    lastElementChild: { get() { const c = elKidsOf(this); return c[c.length - 1] || null; } },
+    childElementCount: { get() { return elKidsOf(this).length; } },
   };
   for (const C of [Document, DocumentFragment]) {
     for (const [k, d] of Object.entries(parentNode)) Object.defineProperty(C.prototype, k, Object.assign({ configurable: true }, d));
@@ -8420,41 +8433,45 @@ let source = {js|
   // Node
   Object.defineProperties(Node.prototype, {
     ownerDocument: { configurable: true, get() { return this.nodeType === 9 ? null : one(D("ownerDocument", this.__h)); } },
-    isConnected: { configurable: true, get() { return this.getRootNode({ composed: true }).nodeType === 9; } },
+    isConnected: { configurable: true, get() { return treeRoot(this, true).nodeType === 9; } },
     textContent: { configurable: true,
       get() { return cached(this, "t", () => { const r = D("text", this.__h); return r.length ? r[0] : null; }); },
       set(v) { D("setText", this.__h, v === null || v === undefined ? "" : String(v)); } },
     nodeValue: { configurable: true,
       get() { const t = this.nodeType; return t === 3 || t === 4 || t === 7 || t === 8 ? this.textContent : null; },
       set(v) { const t = this.nodeType; if (t === 3 || t === 4 || t === 7 || t === 8) this.textContent = v === null ? "" : v; } },
-    parentElement: { configurable: true, get() { const p = this.parentNode; return p && p.nodeType === 1 ? p : null; } },
+    parentElement: { configurable: true, get() { const p = parentOf(this); return p && p.nodeType === 1 ? p : null; } },
     baseURI: { configurable: true, get() { const d = docOf(this); return d && d !== g.document ? d.URL : (g.document ? g.document.baseURI : g.location.href); } },
   });
+  // (the DOM's insert and replace, as the platform's own methods use
+  // them: not through a page's Node.prototype)
+  function nodeInsert(c, ref) {
+    needNode(c, "insertBefore");
+    if (ref !== null && ref !== undefined) needNode(ref, "insertBefore");
+    const sc = scriptsOf(c); D("insert", this.__h, c.__h, ref ? ref.__h : ""); inserted(sc); return c;
+  }
+  function nodeReplace(n, o) {
+    needNode(n, "replaceChild"); needNode(o, "replaceChild");
+    const sc = scriptsOf(n); D("replaceChild", this.__h, n.__h, o.__h); inserted(sc); return o;
+  }
+  treeRoot = (n, composed) => {
+    for (;;) {
+      for (let p = parentOf(n); p; p = parentOf(p)) n = p;
+      // composed: through shadow roots to their hosts' trees
+      if (composed && n instanceof ShadowRoot) n = n.host; else return n;
+    }
+  };
   Object.assign(Node.prototype, {
-    getRootNode(options) {
-      let n = this;
-      for (;;) {
-        for (let p = n.parentNode; p; p = p.parentNode) n = p;
-        // composed: through shadow roots to their hosts' trees
-        if (options && options.composed && n instanceof ShadowRoot) n = n.host; else return n;
-      }
-    },
-    hasChildNodes() { return this.firstChild !== null; },
+    getRootNode(options) { return treeRoot(this, !!(options && options.composed)); },
+    hasChildNodes() { return firstOf(this) !== null; },
     appendChild(c) {
       needNode(c, "appendChild");
       const sc = scriptsOf(c); D("insert", this.__h, c.__h, ""); inserted(sc); return c;
     },
-    insertBefore(c, ref) {
-      needNode(c, "insertBefore");
-      if (ref !== null && ref !== undefined) needNode(ref, "insertBefore");
-      const sc = scriptsOf(c); D("insert", this.__h, c.__h, ref ? ref.__h : ""); inserted(sc); return c;
-    },
-    replaceChild(n, o) {
-      needNode(n, "replaceChild"); needNode(o, "replaceChild");
-      const sc = scriptsOf(n); D("replaceChild", this.__h, n.__h, o.__h); inserted(sc); return o;
-    },
+    insertBefore(c, ref) { return nodeInsert.call(this, c, ref); },
+    replaceChild(n, o) { return nodeReplace.call(this, n, o); },
     removeChild(c) { needNode(c, "removeChild"); D("removeChild", this.__h, c.__h); return c; },
-    contains(o) { if (o === null || o === undefined) return false; needNode(o, "contains"); for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; },
+    contains(o) { if (o === null || o === undefined) return false; needNode(o, "contains"); for (let n = o; n; n = parentOf(n)) if (n === this) return true; return false; },
     cloneNode(deep = false) { return one(D("clone", this.__h, deep ? "1" : "0")); },
     isEqualNode(o) { if (o === null || o === undefined) return false; needNode(o, "isEqualNode"); return D("isEqual", this.__h, o.__h)[0] === "1"; },
     isSameNode(o) { return this === o; },
@@ -8526,8 +8543,8 @@ let source = {js|
     return f;
   }
   const parentMixin = {
-    prepend(...nodes) { const n = convertNodes(this, nodes); this.insertBefore(n, this.firstChild); },
-    append(...nodes) { const n = convertNodes(this, nodes); this.appendChild(n); },
+    prepend(...nodes) { const n = convertNodes(this, nodes); nodeInsert.call(this, n, firstOf(this)); },
+    append(...nodes) { const n = convertNodes(this, nodes); nodeInsert.call(this, n, null); },
     replaceChildren(...nodes) {
       const n = convertNodes(this, nodes);
       const sc = scriptsOf(n);
@@ -8537,26 +8554,26 @@ let source = {js|
   };
   const childMixin = {
     before(...nodes) {
-      const parent = this.parentNode; if (!parent) return;
-      let prev = this.previousSibling;
-      while (prev && nodes.includes(prev)) prev = prev.previousSibling;
+      const parent = parentOf(this); if (!parent) return;
+      let prev = prevOf(this);
+      while (prev && nodes.includes(prev)) prev = prevOf(prev);
       const n = convertNodes(this, nodes);
-      parent.insertBefore(n, prev ? prev.nextSibling : parent.firstChild);
+      nodeInsert.call(parent, n, prev ? nextOf(prev) : firstOf(parent));
     },
     after(...nodes) {
-      const parent = this.parentNode; if (!parent) return;
-      let next = this.nextSibling;
-      while (next && nodes.includes(next)) next = next.nextSibling;
-      parent.insertBefore(convertNodes(this, nodes), next);
+      const parent = parentOf(this); if (!parent) return;
+      let next = nextOf(this);
+      while (next && nodes.includes(next)) next = nextOf(next);
+      nodeInsert.call(parent, convertNodes(this, nodes), next);
     },
     replaceWith(...nodes) {
-      const parent = this.parentNode; if (!parent) return;
-      let next = this.nextSibling;
-      while (next && nodes.includes(next)) next = next.nextSibling;
+      const parent = parentOf(this); if (!parent) return;
+      let next = nextOf(this);
+      while (next && nodes.includes(next)) next = nextOf(next);
       const n = convertNodes(this, nodes);
-      if (this.parentNode === parent) parent.replaceChild(n, this); else parent.insertBefore(n, next);
+      if (parentOf(this) === parent) nodeReplace.call(parent, n, this); else nodeInsert.call(parent, n, next);
     },
-    remove() { if (this.parentNode) D("remove", this.__h); },
+    remove() { if (parentOf(this)) D("remove", this.__h); },
   };
   for (const k of ["prepend", "append", "replaceChildren", "before", "after", "replaceWith", "remove"]) delete Node.prototype[k];
   for (const C of [Document, DocumentFragment, Element]) Object.assign(C.prototype, parentMixin);
@@ -9696,20 +9713,44 @@ let source = {js|
   const ALREADY = Symbol("already constructed");
   const whenDefinedMap = new Map();
   let ceObserver = null, defining = false;
-  const ceReactions = [];          // [element, callback name, args], in order
+  // (the HTML Standard's custom element reactions: each element's own
+  // queue of reactions; the reactions stack, an element queue for each
+  // [CEReactions] operation running (ceScope), its elements' reactions
+  // invoked as it ends; else the backup element queue, in a microtask)
+  const ceQueues = [], ceBackup = [];
+  let ceBackupQueued = false;
+  const ceQueueOf = el => {
+    if (!Object.prototype.hasOwnProperty.call(el, "__ceRQ")) Object.defineProperty(el, "__ceRQ", { value: [], writable: true, configurable: true });
+    return el.__ceRQ;
+  };
+  function ceInvoke(q) {
+    for (const el of q) {
+      const rq = ceQueueOf(el);
+      while (rq.length) {
+        const [cb, args] = rq.shift();
+        try { cb.apply(el, args); } catch (e) { g.reportError(e); }
+      }
+    }
+  }
   function enqueueReaction(el, name, args) {
     const def = el.__ceDef;
     if (!def) return;
     const cb = def.callbacks[name];
     if (!cb) return;
     if (name === "attributeChangedCallback" && !def.observed.has(args[0])) return;
-    ceReactions.push([el, cb, args]);
-  }
-  function ceFlush() {
-    while (ceReactions.length) {
-      const [el, cb, args] = ceReactions.shift();
-      try { cb.apply(el, args); } catch (e) { g.reportError(e); }
+    ceQueueOf(el).push([cb, args]);
+    if (ceQueues.length) ceQueues[ceQueues.length - 1].push(el);
+    else {
+      ceBackup.push(el);
+      if (!ceBackupQueued) {
+        ceBackupQueued = true;
+        g.queueMicrotask(() => { ceBackupQueued = false; ceInvoke(ceBackup.splice(0)); });
+      }
     }
+  }
+  function ceScope(f) {
+    ceQueues.push([]);
+    try { return f(); } finally { ceInvoke(ceQueues.pop()); }
   }
   // the upgrade of an element by its definition
   Object.defineProperty(Element.prototype, "__is", { configurable: true,
@@ -9728,7 +9769,7 @@ let source = {js|
       if (r !== el) throw new TypeError("a custom element's constructor returned another object");
     } catch (e) {
       ok = false;
-      for (let i = ceReactions.length - 1; i >= 0; i--) if (ceReactions[i][0] === el) ceReactions.splice(i, 1);
+      ceQueueOf(el).length = 0;
       g.reportError(e);
     } finally { def.stack.pop(); }
     if (ok) madeCustom(el);
@@ -9759,14 +9800,13 @@ let source = {js|
         if (n.nodeType === 1 && (n.__ceState !== undefined || definitions.has(n.localName) || n.__is)) f(n);
         if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAll", n.__h, sel))) f(e);
       };
-      for (const rec of recs) {
+      ceScope(() => { for (const rec of recs) {
         for (const n of rec.removedNodes) if (!n.isConnected) each(n, e => { if (e.__ceState === "custom") enqueueReaction(e, "disconnectedCallback", []); });
         for (const n of rec.addedNodes) if (n.isConnected) each(n, e => {
           if (e.__ceState === "custom") enqueueReaction(e, "connectedCallback", []);
           else tryUpgrade(e);
         });
-      }
-      ceFlush();
+      } });
     } } finally { ceBusy = false; }
   }
   let ceBusy = false;
@@ -9816,8 +9856,7 @@ let source = {js|
       // the document's elements of this name: upgraded, in tree order
       const candidates = ext === null ? nodesOf(D("queryAll", g.document.__h, localName))
         : nodesOf(D("queryAll", g.document.__h, localName + "[is]")).filter(e => e.__is === name || e.getAttribute("is") === name);
-      for (const e of candidates) { if (ext !== null) e.__is = name; upgradeElement(e, def); }
-      ceFlush();
+      ceScope(() => { for (const e of candidates) { if (ext !== null) e.__is = name; upgradeElement(e, def); } });
       const w = whenDefinedMap.get(name);
       if (w) { whenDefinedMap.delete(name); w.resolve(ctor); }
     }
@@ -9835,8 +9874,7 @@ let source = {js|
     upgrade(root) {
       needNode(root, "upgrade");
       const all = [root].concat(root.nodeType === 1 || root.nodeType === 11 || root.nodeType === 9 ? nodesOf(D("queryAll", root.__h, "*")) : []);
-      for (const e of all) if (e.nodeType === 1) tryUpgrade(e);
-      ceFlush();
+      ceScope(() => { for (const e of all) if (e.nodeType === 1) tryUpgrade(e); });
     }
   }
   g.CustomElementRegistry = CustomElementRegistry;
@@ -9884,7 +9922,7 @@ let source = {js|
       if (is !== null) {
         el.__is = is;
         const d = definitions.get(is);
-        if (d && d.localName === el.localName && this === g.document) { upgradeElement(el, d); ceFlush(); }
+        if (d && d.localName === el.localName && this === g.document) ceScope(() => upgradeElement(el, d));
       } else if (validCustomName(el.localName)) el.__ceState = "undefined";
     }
     return el;
@@ -9909,7 +9947,7 @@ let source = {js|
   };
   ceAttrAfter = ([el, ns, local, old]) => {
     const r = D("getAttrNS", el.__h, ns ?? "", local), now = r.length ? r[0] : null;
-    if (old !== null || now !== null) { enqueueReaction(el, "attributeChangedCallback", [local, old, now, ns]); ceFlush(); }
+    if (old !== null || now !== null) ceScope(() => enqueueReaction(el, "attributeChangedCallback", [local, old, now, ns]));
   };
   // cloning: the copies' custom elements upgraded before it returns
   for (const [C, m] of [[Node, "cloneNode"], [Document, "importNode"]]) {
@@ -9917,8 +9955,7 @@ let source = {js|
     C.prototype[m] = function (...a) {
       const out = f.apply(this, a);
       if (definitions.size && out && (out.nodeType === 1 || out.nodeType === 11)) {
-        for (const e of [out, ...nodesOf(D("queryAll", out.__h, "*"))]) if (e.nodeType === 1) tryUpgrade(e);
-        ceFlush();
+        ceScope(() => { for (const e of [out, ...nodesOf(D("queryAll", out.__h, "*"))]) if (e.nodeType === 1) tryUpgrade(e); });
       }
       return out;
     };
@@ -9931,8 +9968,7 @@ let source = {js|
       const out = f.call(this, n);
       if (old !== this && definitions.size) {
         const els = n.nodeType === 1 || n.nodeType === 11 ? [n, ...nodesOf(D("queryAll", n.__h, "*"))] : [];
-        for (const e of els) if (e.__ceState === "custom") enqueueReaction(e, "adoptedCallback", [old, this]);
-        ceFlush();
+        ceScope(() => { for (const e of els) if (e.__ceState === "custom") enqueueReaction(e, "adoptedCallback", [old, this]); });
       }
       return out;
     };

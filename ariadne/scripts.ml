@@ -239,7 +239,9 @@ let rec fetch_for ?ah ~page ~log = function
         let fmode = match mode with "script" -> "no-cors" | m -> m in
         count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~dest ~referrer:page ~mode:fmode
                      ~meth ~headers ?body url) in
-    log (Printf.sprintf "request %s %s: %d %s, %d bytes" meth url a.Loader.a_status a.a_reason (String.length a.a_body));
+    log (Printf.sprintf "request %s %s%s: %d %s, %d bytes" meth url
+           (match has_body with "1" | "2" -> Printf.sprintf " (a body of %d)" (String.length body) | _ -> "")
+           a.Loader.a_status a.a_reason (String.length a.a_body));
     if a.Loader.a_status = 0 then failwith ("NetworkError: " ^ a.a_reason);
     (* no-cors (a beacon): sent, its answer opaque: nothing to check *)
     (* (a redirect to another origin: that answer CORS's too) *)
