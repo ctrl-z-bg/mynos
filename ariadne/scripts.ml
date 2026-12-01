@@ -685,10 +685,28 @@ let js_string s =
   Buffer.add_char b '"';
   Buffer.contents b
 
-let refresh_pending s =
+(* the sessions alive, by id (BroadcastChannel's messages go to every other
+   of the same origin) *)
+let live : (int, session) Hashtbl.t = Hashtbl.create 8
+
+(* its timers pending (its page loop runs them while there are some); and
+   those of the other windows of its agent (the HTML Standard's
+   similar-origin window agent: same-origin frames, realms of one runtime,
+   sharing its node table): they share one event loop, and a script here
+   may queue a task there (a message on a port made in that window, a
+   timer set through it), which that window's loop must see
+   (mynos-3a9g.2) *)
+let pending_of s =
   match eval s ~name:"timers" "__pendingTimers()" with
   | Some r when r.ok -> s.pending <- Option.value (int_of_string_opt r.value) ~default:0
   | _ -> ()
+let refresh_agent s =
+  let others = Mutex.protect lock (fun () ->
+      Hashtbl.fold (fun _ o acc ->
+          if o != s && not o.closed && o.dom.Dom_api.runtime_nodes == s.dom.Dom_api.runtime_nodes then o :: acc else acc)
+        live []) in
+  List.iter pending_of others
+let refresh_pending s = pending_of s; refresh_agent s
 
 (* the page laid out anew: its intersection observers look again *)
 (* the user scrolled a scroll container: its scroll event *)
@@ -785,6 +803,8 @@ let tick s ms =
        | [ Some due; Some waiting ] ->
          s.pending <- waiting;
          if due > 0 && i < 100 then go (i + 1) false
+         (* (its agent's other windows: a timer may have queued tasks there) *)
+         else refresh_agent s
        | _ -> refresh_pending s)
     | _ -> refresh_pending s in
   go 0 true
@@ -794,9 +814,6 @@ let tick s ms =
 (* messages between a page and its workers (the tree held): the page's to
    each worker (kept while it starts), a worker's to its page (a message
    event on its Worker object) *)
-(* the sessions alive, by id (BroadcastChannel's messages go to every other
-   of the same origin) *)
-let live : (int, session) Hashtbl.t = Hashtbl.create 8
 
 (* MessagePorts that crossed contexts, by global id: their context now *)
 let ports : (string, session) Hashtbl.t = Hashtbl.create 16
@@ -1147,8 +1164,11 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
-      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b, %d, %s)" (quote url) width height sid framed
-                              realm_of (quote frame_h));
+      (* (a frame's browsing context name: its iframe's name, as the HTML
+         Standard creates its navigable; window.name gives it) *)
+      let frame_name = match parent with Some (_, el) -> Option.value (Dom.attr el "name") ~default:"" | None -> "" in
+      run_one ~name:"init" (Printf.sprintf "__init(%s, %d, %d, %d, %b, %d, %s, %s)" (quote url) width height sid framed
+                              realm_of (quote frame_h) (js_string frame_name));
       (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then

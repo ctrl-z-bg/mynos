@@ -61,6 +61,9 @@ let source = {js|
   // imgs that were loading=lazy before a script changed it (the load
   // event does not wait for them: their request started lazily)
   const lazyOnce = new Set();
+  // (the window's named properties, defined as a change may add them: set
+  // below, with them)
+  let namesAdded = null;
   const D = (op, ...a) => {
     const changes = mutating.has(op);
     if (changes) { clock.n++; if (observing) queueNotify(); }
@@ -82,6 +85,10 @@ let source = {js|
     }
     // (and after it: what was read meanwhile, before the change, is not kept)
     finally { if (changes) clock.n++; }
+    // the names it may have added to the window's: there as the call returns
+    // (the HTML Standard's named properties are live: a script reads an
+    // iframe by name right after inserting it)
+    if (changes && namesAdded) { try { namesAdded(op, a); } catch (e) {} }
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
     if (selBefore === false && selApplies(typed)) typed.__sel = { s: 0, e: 0, d: "none" };
@@ -4820,7 +4827,7 @@ let source = {js|
       const made = ([sid, url, w, h]) => {
         const cw = g.__realm();
         for (const src of prelude()) cw.eval(src);
-        cw.__init(url, +w, +h, +sid, true, g.__ctxId, this.__h);
+        cw.__init(url, +w, +h, +sid, true, g.__ctxId, this.__h, this.getAttribute("name") || "");
         D("frameRealmCx", sid, String(cw.__ctxId));
         return cw;
       };
@@ -11182,23 +11189,46 @@ let source = {js|
   g.Window = Window;
   let namesAt = -1;
   const namedNow = new Set();
-  g.__refreshNames = function () {
-    if (namesAt === clock.n || !g.document) return;
-    namesAt = clock.n;
-    const names = new Set(D("namedProps", g.document.__h));
-    for (const n of namedNow) if (!names.has(n)) { delete windowProps[n]; namedNow.delete(n); }
-    for (const n of names) {
-      if (namedNow.has(n) || Object.prototype.hasOwnProperty.call(g, n) || n in EventTarget.prototype) continue;
+  const defineNamed = n => {
+      if (namedNow.has(n) || Object.prototype.hasOwnProperty.call(g, n) || n in EventTarget.prototype) return;
       // (WebIDL: a named property behaves as a writable data property: an
       // assignment makes the window's own, which shadows it)
       Object.defineProperty(windowProps, n, { configurable: true, enumerable: false, get() {
+        // (a child navigable's target name: its window, before any element
+        // of that name: the HTML Standard's named access on the Window; the
+        // first frame of that name, only if its document is same origin
+        // with this window: a real window of this runtime, not a proxy)
+        const f = one(D("namedFrame", g.document.__h, n));
+        if (f) { const w = f.contentWindow; if (w && w.__ctxId !== undefined) return w; }
         const r = nodesOf(D("namedGet", g.document.__h, n));
         return r.length === 0 ? undefined : r.length === 1 ? r[0] : collection(HTMLCollection, () => r, false);
       }, set(v) {
         Object.defineProperty(this === windowProps ? g : this, n, { value: v, writable: true, enumerable: true, configurable: true });
       } });
       namedNow.add(n);
-    }
+  };
+  g.__refreshNames = function () {
+    if (namesAt === clock.n || !g.document) return;
+    namesAt = clock.n;
+    const names = new Set(D("namedProps", g.document.__h));
+    for (const n of namedNow) if (!names.has(n)) { delete windowProps[n]; namedNow.delete(n); }
+    for (const n of names) defineNamed(n);
+  };
+  // a change's names, at once: those of what it inserted, or of the element
+  // whose id, name or content it set (a name it took away goes at the next
+  // refresh, before the next script, timer or event)
+  namesAdded = (op, a) => {
+    if (!g.document) return;
+    const within = h => {
+      // (a text node, a comment: no names)
+      const o = objects.get(h);
+      if (o && o.nodeType !== 1 && o.nodeType !== 11) return;
+      for (const n of D("namedProps", h)) defineNamed(n);
+    };
+    if (op === "insert" || op === "replaceChild") within(a[1]);
+    else if (op === "setHtml") within(a[0]);
+    else if ((op === "setAttr" || op === "setAttrNS") && /^(id|name)$/.test(String(op === "setAttr" ? a[1] : a[2]))) within(a[0]);
+    else if (op === "insertHtml" || op === "replaceAll") { namesAt = -1; g.__refreshNames(); }
   };
   // the window's methods called bare (addEventListener("load", ...) at a
   // script's top level): the window is their this, as in browsers
@@ -11318,8 +11348,11 @@ let source = {js|
   };
   g.__readyState = "loading";
 
-  g.__init = function (url, width, height, sid, framed, parentCtx, frameHandle) {
+  g.__init = function (url, width, height, sid, framed, parentCtx, frameHandle, frameName) {
     g.__sid = String(sid);
+    // a frame's window.name: its browsing context's name, its iframe's name
+    // when its navigable was made (the HTML Standard)
+    if (framed && typeof frameName === "string") g.name = frameName;
     // in a frame: its parent and the top, a same-origin parent's real
     // window (a realm of this runtime), else proxies; its iframe element,
     // the parent's, if it may see it
