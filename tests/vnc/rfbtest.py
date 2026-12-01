@@ -202,11 +202,22 @@ check("keys: a pressed, through vncd", log_has("keys: down a,", 10))
 check("keys: a released", log_has("keys: up a,", 5))
 check("keys: Shift+B, B", log_has("keys: down B,", 5))
 check("pixels went on changing (updates)", screen_until(lambda: True, 3))
-# a 16-bit format, 5-6-5, little-endian: the top bar's colour, converted
+# a 16-bit format, 5-6-5, little-endian: the top bar's colour, converted.
+# On a connection of its own (it takes the place of this one), the format
+# set before any request: an update asked for in the old format may come
+# after the change, and could not be told apart (aarch64, loaded)
 bar = px(2, 2)
+s.close()
+time.sleep(1 * slow)
+s = socket.create_connection(("127.0.0.1", port), timeout=30)
+if via_ws:
+    raise SystemExit("not reached: the ws mode ends before")
+need(12); s.sendall(b"RFB 003.008\n"); need(need(1)[0]); s.sendall(b"\x01"); need(4); s.sendall(b"\x01")
+need(4); need(16); need(struct.unpack(">I", need(4))[0])
 s.sendall(struct.pack(">BBBB", 0, 0, 0, 0) + struct.pack(">BBBBHHHBBB3x", 16, 16, 0, 1, 31, 63, 31, 11, 5, 0))
+s.sendall(struct.pack(">BBHi", 2, 0, 1, 0))           # raw only
 bpp = 16
-r = update(0)
+r = update(0, 30 * slow)
 c5 = lambda v, m: (v * m + 127) // 255
 want = c5(bar >> 16, 31) << 11 | c5((bar >> 8) & 255, 63) << 5 | c5(bar & 255, 31)
 ok = False
