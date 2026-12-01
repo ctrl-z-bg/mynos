@@ -58,7 +58,8 @@ check("ServerInit: 1024x768, MyNOS", (w, h, name) == (1024, 768, b"MyNOS"))
 check("its pixel format: 32 bits, true colour", pf[0] == 32 and pf[3] == 1)
 bpp = 32
 fb = bytearray(w * h * 4)
-s.sendall(struct.pack(">BBHii", 2, 0, 2, 0, -223))   # raw, DesktopSize
+s.sendall(struct.pack(">BBHiii", 2, 0, 3, 0, -223, -239))   # raw, DesktopSize, Cursor
+cursor = []
 
 def update(incremental, wait=10):
     """ask, then read one FramebufferUpdate into fb (its rectangles)"""
@@ -76,7 +77,10 @@ def update(incremental, wait=10):
     rects = []
     for _ in range(nr):
         x, y, rw, rh, enc = struct.unpack(">HHHHi", need(12))
-        if enc == 0:
+        if enc == -239:                              # the pointer's shape: pixels, mask
+            need(rw * rh * bpp // 8 + (rw + 7) // 8 * rh)
+            cursor.append((rw, rh))
+        elif enc == 0:
             data = need(rw * rh * bpp // 8)
             if bpp == 32:
                 for row in range(rh):
@@ -117,6 +121,10 @@ def type_text(t):
         ks = 0xff0d if ch == "\n" else ord(ch)
         key(ks, True); time.sleep(0.05); key(ks, False); time.sleep(0.05)
 
+check("the cursor: the pointer's shape, 12x18", screen_until(lambda: (12, 18) in cursor, 5 * slow))
+pointer(700, 600, 0)
+check("frames without the pointer (the client draws it)",
+      screen_until(lambda: False, 2 * slow) or px(700, 600) != 0x000000)
 click(20, 10); time.sleep(1); click(40, 39)          # the menu, Terminal
 screen_until(lambda: False, 4 * slow)
 type_text("/disk/keys.byte\n")

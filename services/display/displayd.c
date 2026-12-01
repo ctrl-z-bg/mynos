@@ -556,6 +556,9 @@ static const char * pointer_shape[] = {
 };
 #define PW 12
 #define PH 18
+/* what the pointer covers, as composed under it: for the viewers that
+   draw the pointer themselves (own_pointer: a VNC client's cursor) */
+static unsigned int under[PH][PW];
 
 /* the top bar's tabs: the shown windows, in the order they were made */
 #define TABS_X 96
@@ -1038,6 +1041,7 @@ static void draw_pointer(void)
       char k = pointer_shape[r][c];
       int x = px + c, y = py + r;
       if (k == ' ' || x < cx0 || x >= cx1 || y < cy0 || y >= cy1) continue;
+      under[r][c] = back[y * W + x];
       back[y * W + x] = k == 'X' ? 0x000000 : 0xFFFFFF;
     }
 }
@@ -1176,6 +1180,7 @@ static void post_kind(struct window * w, int kind, int x)
 
 struct viewer {
   int used, id, owner, input;
+  int own_pointer;                     /* its frames without the pointer: it draws its own */
   int n, all;                          /* rectangles changed since the last changes; all: the screen */
   int r[MAXRECT][4];                   /* x0, y0, x1, y1 */
   int waiting;                         /* a changes' channel, or -1 */
@@ -2213,6 +2218,10 @@ static const wire_request_doc requests[] = {
     "The pointer at x, y on the screen, its buttons (1 left, 2 right, 4 middle), the "
     "wheel's notches (positive: up). A viewer opened with input only." },
   { 0, "screen_close", "viewer:I", "U", "Close a viewer." },
+  { 0, "own_pointer", "viewer:I", "((width:I,height:I),rows:L<S>)",
+    "The viewer draws the pointer itself (a VNC client's cursor): its frames from now on "
+    "show what the pointer covers instead. The pointer's shape: rows of X (black), . "
+    "(white), space (transparent); its hot spot is the top left corner." },
 };
 
 static void describe(int ch)
@@ -2519,6 +2528,16 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (!rect) { wire_writer_free(&o); reply_error(ch, "displayd: out of memory"); return; }
       for (row = 0; row < fh; row++)
         memcpy(rect + row * fw, back + (y + row) * W + x, (size_t)fw * 4);
+      if (v->own_pointer) {            /* what the pointer covers, instead of it */
+        int pr, pc;
+        for (pr = 0; pr < PH; pr++)
+          for (pc = 0; pc < PW; pc++) {
+            int sx = px + pc, sy = py + pr;
+            if (pointer_shape[pr][pc] == ' ' || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
+              continue;
+            rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
+          }
+      }
       wire_put_string(&o, rect, (unsigned)fw * fh * 4);
       free(rect);
     }
@@ -2562,6 +2581,22 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(v = viewer_owned(ch, vid, caller))) return;
     reply_unit(ch);
     viewer_close(v);
+    break;
+  }
+  case 22: {                                       /* own_pointer */
+    struct viewer * v;
+    wire_writer o;
+    int k, vid = wire_get_int(&r);
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    v->own_pointer = 1;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, PW);
+    wire_put_int(&o, PH);
+    wire_put_int(&o, PH);
+    for (k = 0; k < PH; k++) wire_put_cstring(&o, pointer_shape[k]);
+    send_reply(ch, &o);
     break;
   }
   case 10: {                                       /* move */

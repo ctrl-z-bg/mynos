@@ -42,6 +42,7 @@ type _ request =
   | Inject_keys : int * string -> unit request
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
+  | Own_pointer : int -> ((int * int) * string list) request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -159,7 +160,12 @@ module Protocol = struct
         "The pointer at x, y on the screen, its buttons (1 left, 2 right, 4 middle), the \
          wheel's notches (positive: up). A viewer opened with input only."
         inject_pointer_args Wire.unit;
-      request 21 "screen_close" "Close a viewer." viewer_f Wire.unit ]
+      request 21 "screen_close" "Close a viewer." viewer_f Wire.unit;
+      request 22 "own_pointer"
+        "The viewer draws the pointer itself (a VNC client's cursor): its frames from now on \
+         show what the pointer covers instead. The pointer's shape: rows of X (black), . \
+         (white), space (transparent); its hot spot is the top left corner."
+        viewer_f Wire.(pair size_codec (field "rows" (list string))) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -189,6 +195,7 @@ module Protocol = struct
     | Inject_keys (v, k) -> case 19; Wire.write w inject_keys_args (v, k)
     | Inject_pointer (v, x, y, b, z) -> case 20; Wire.write w inject_pointer_args ((v, x, y), (b, z))
     | Screen_close v -> case 21; Wire.write w viewer_f v
+    | Own_pointer v -> case 22; Wire.write w viewer_f v
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -216,6 +223,7 @@ module Protocol = struct
     | 20 -> let (v, x, y), (b, z) = Wire.read r inject_pointer_args in
       Request (Inject_pointer (v, x, y, b, z))
     | 21 -> Request (Screen_close (Wire.read r viewer_f))
+    | 22 -> Request (Own_pointer (Wire.read r viewer_f))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -241,6 +249,7 @@ module Protocol = struct
     | Inject_keys _ -> Wire.unit
     | Inject_pointer _ -> Wire.unit
     | Screen_close _ -> Wire.unit
+    | Own_pointer _ -> Wire.(pair size_codec (field "rows" (list string)))
 end
 
 module I = Ipc.Make (Protocol)
@@ -320,3 +329,4 @@ let frame v x y w h = call v.vdisplay (Frame (v.vid, x, y, w, h))
 let inject_keys v k = call v.vdisplay (Inject_keys (v.vid, k))
 let inject_pointer ?(wheel = 0) v x y buttons = call v.vdisplay (Inject_pointer (v.vid, x, y, buttons, wheel))
 let screen_close v = try call v.vdisplay (Screen_close v.vid) with Ipc.Remote_error _ -> ()
+let own_pointer v = snd (call v.vdisplay (Own_pointer v.vid))

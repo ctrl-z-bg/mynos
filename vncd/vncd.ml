@@ -15,8 +15,13 @@
    No VNC password, then (the security type "None"). -a lets ADDRESS
    connect too, with no password: QEMU's host, 10.0.2.2, reaching MyNOS
    through a forwarding of QEMU's (the tests). One client at a
-   time. Pixels raw (no compression), updates of what changed; the
-   client's pixel format honoured (true colour). While a client is
+   time. Pixels raw (no compression), only those that changed: vncd
+   keeps a copy of what the client has, and of what displayd says it
+   composed again sends the 16x16 tiles that differ (a window drawn again
+   the same sends nothing). The client's pixel format honoured (true
+   colour). A client that takes a cursor (RFB's Cursor pseudo-encoding)
+   draws the pointer itself, at once where its mouse is: displayd leaves
+   it out of this viewer's frames (own_pointer). While a client is
    connected the top bar says REMOTE. *)
 
 let verbose = ref false
@@ -204,45 +209,122 @@ type state = {
   cond : Condition.t;
   mutable requested : bool;          (* an update asked for *)
   mutable full : bool;               (* the whole screen asked for *)
+  mutable recheck : bool;            (* the whole screen compared with the client's copy *)
+  mutable cursor : string list option;   (* the pointer's shape, to send *)
   mutable pf : pf;
   mutable desktop_size : bool;       (* the client takes a new size *)
   mutable over : bool;
 }
 
-let raw_rects c st viewer rects =
+(* {1 What the client has: a copy, compared by tiles} *)
+
+let tile = 16
+
+(* a rectangle composed again: frame it, compare it tile by tile with the
+   client's copy (sw wide, displayd's pixels), keep the tiles that differ
+   (into the copy too); runs of them along a row of tiles merged. Each:
+   (x, y, w, h, its pixels) *)
+let changed shadow sw (x, y, w, h) px =
+  let out = ref [] in
+  let ty0 = y / tile and ty1 = (y + h - 1) / tile
+  and tx0 = x / tile and tx1 = (x + w - 1) / tile in
+  for ty = ty0 to ty1 do
+    let cy = max y (ty * tile) and cy1 = min (y + h) ((ty + 1) * tile) in
+    let run = ref None in
+    let flush () = Option.iter (fun r -> out := r :: !out) !run; run := None in
+    for tx = tx0 to tx1 do
+      let cx = max x (tx * tile) and cx1 = min (x + w) ((tx + 1) * tile) in
+      let cw = cx1 - cx in
+      let differs = ref false and line = ref cy in
+      while not !differs && !line < cy1 do
+        let fo = ((!line - y) * w + (cx - x)) * 4 and so = (!line * sw + cx) * 4 in
+        if String.sub px fo (cw * 4) <> Bytes.sub_string shadow so (cw * 4) then differs := true;
+        incr line
+      done;
+      if !differs then begin
+        for line = cy to cy1 - 1 do
+          Bytes.blit_string px (((line - y) * w + (cx - x)) * 4) shadow ((line * sw + cx) * 4) (cw * 4)
+        done;
+        match !run with
+        | Some (rx, ry, rw, rh) when rx + rw = cx -> run := Some (rx, ry, rw + cw, rh)
+        | _ -> flush (); run := Some (cx, cy, cw, cy1 - cy)
+      end else flush ()
+    done;
+    flush ()
+  done;
+  List.rev_map (fun (rx, ry, rw, rh) ->
+      let b = Buffer.create (rw * rh * 4) in
+      for line = ry to ry + rh - 1 do
+        Buffer.add_string b (String.sub px (((line - y) * w + (rx - x)) * 4) (rw * 4))
+      done;
+      (rx, ry, rw, rh, Buffer.contents b)) !out
+
+(* the pointer as RFB's Cursor pseudo-rectangle: its pixels in the
+   client's format, then its mask (a bit a pixel, rows of whole bytes) *)
+let cursor_rect pf rows =
+  let h = List.length rows and w = String.length (List.hd rows) in
+  let px = Buffer.create (w * h * 4) and mask = Buffer.create (h * ((w + 7) / 8)) in
+  List.iter (fun row ->
+      String.iter (fun ch -> Buffer.add_string px (if ch = 'X' then "\000\000\000\000" else "\255\255\255\000")) row;
+      for byte = 0 to (w + 7) / 8 - 1 do
+        let v = ref 0 in
+        for bit = 0 to 7 do
+          let i = byte * 8 + bit in
+          if i < w && row.[i] <> ' ' then v := !v lor (0x80 lsr bit)
+        done;
+        Buffer.add_char mask (Char.chr !v)
+      done) rows;
   let b = Buffer.create 64 in
-  b_u8 b 0; b_u8 b 0; b_u16 b (List.length rects);
+  b_u16 b 0; b_u16 b 0; b_u16 b w; b_u16 b h; b_s32 b (-239);
+  Buffer.contents b ^ convert pf (Buffer.contents px) ^ Buffer.contents mask
+
+let send_update c st cursor rects =
+  let b = Buffer.create 64 in
+  b_u8 b 0; b_u8 b 0; b_u16 b (List.length rects + (if cursor = None then 0 else 1));
   send c (Buffer.contents b);
-  List.iter (fun (x, y, w, h) ->
-      let px = convert st.pf (Display.frame viewer x y w h) in
+  Option.iter (fun rows -> send c (cursor_rect st.pf rows)) cursor;
+  List.iter (fun (x, y, w, h, px) ->
       let hd = Buffer.create 12 in
       b_u16 hd x; b_u16 hd y; b_u16 hd w; b_u16 hd h; b_s32 hd 0;
-      send c (Buffer.contents hd ^ px)) rects
+      send c (Buffer.contents hd ^ convert st.pf px)) rects
 
 let updater c st viewer size =
   let size = ref size in
+  (* the client's copy: nothing yet (a byte no pixel has: all differ) *)
+  let fresh (w, h) = Bytes.make (w * h * 4) '\255' in
+  let shadow = ref (fresh !size) in
   let rec loop () =
     Mutex.lock st.m;
     while not st.requested && not st.over do Condition.wait st.cond st.m done;
-    let over = st.over and full = st.full in
-    st.full <- false;
+    let over = st.over and full = st.full and recheck = st.recheck and cursor = st.cursor in
+    st.full <- false; st.recheck <- false; st.cursor <- None;
     Mutex.unlock st.m;
     if not over then begin
-      let ch = Display.changes ~timeout:(if full then -1. else 0.5) viewer in
+      let ch = Display.changes ~timeout:(if full || recheck || cursor <> None then -1. else 0.5) viewer in
       if not ch.Display.active then loop ()
       else if (ch.width, ch.height) <> !size then begin
         if not st.desktop_size then failwith "the screen changed size, and the client takes no new size";
         size := (ch.width, ch.height);
+        shadow := fresh !size;
         Mutex.protect st.m (fun () -> st.requested <- false);
         let b = Buffer.create 16 in
         b_u8 b 0; b_u8 b 0; b_u16 b 1; b_u16 b 0; b_u16 b 0; b_u16 b ch.width; b_u16 b ch.height; b_s32 b (-223);
         send c (Buffer.contents b);
         loop ()
       end else begin
-        let rects = if full then [ (0, 0, fst !size, snd !size) ] else ch.rects in
-        if rects <> [] then begin
+        let w, h = !size in
+        let rects =
+          if full then begin
+            let px = Display.frame viewer 0 0 w h in
+            Bytes.blit_string px 0 !shadow 0 (String.length px);
+            [ (0, 0, w, h, px) ]
+          end else
+            List.concat_map (fun (x, y, rw, rh) ->
+                changed !shadow w (x, y, rw, rh) (Display.frame viewer x y rw rh))
+              (if recheck then [ (0, 0, w, h) ] else ch.rects) in
+        if rects <> [] || cursor <> None then begin
           Mutex.protect st.m (fun () -> st.requested <- false);
-          raw_rects c st viewer rects
+          send_update c st cursor rects
         end;
         loop ()
       end
@@ -274,13 +356,14 @@ let serve c =
       b_s32 b (String.length name); Buffer.add_string b name;
       send c (Buffer.contents b);
       let st = { m = Mutex.create (); cond = Condition.create (); requested = false; full = false;
-                 pf = native; desktop_size = false; over = false } in
+                 recheck = false; cursor = None; pf = native; desktop_size = false; over = false } in
       let up = Domain.spawn (fun () ->
           try updater c st viewer (w, h)
           with e -> vlog ("updates: " ^ Printexc.to_string e);
             Mutex.protect st.m (fun () -> st.over <- true);
             (try Net.call c.w (Net.Close c.sock) with _ -> ())) in
       let mods = { shift = false; ctrl = false; alt = false } in
+      let own = ref false and shape = ref None in
       let held : (int, string) Hashtbl.t = Hashtbl.create 8 in
       let buttons = ref 0 in
       let finish () =
@@ -291,12 +374,26 @@ let serve c =
            match u8 c with
            | 0 -> ignore (need c 3); let p = read_pf c in
              if not p.truecolour then failwith "a colour map: not supported";
-             Mutex.protect st.m (fun () -> st.pf <- p; st.full <- true)
+             Mutex.protect st.m (fun () ->
+                 st.pf <- p; st.full <- true;
+                 (* the cursor's pixels too, in the new format *)
+                 if st.cursor = None && !own then st.cursor <- !shape)
            | 2 -> ignore (need c 1);
              let n = u16 c in
+             let cursor = ref false in
              for _ = 1 to n do
-               if s32 c = -223 then Mutex.protect st.m (fun () -> st.desktop_size <- true)
-             done
+               match s32 c with
+               | -223 -> Mutex.protect st.m (fun () -> st.desktop_size <- true)
+               | -239 -> cursor := true
+               | _ -> ()
+             done;
+             (* the client draws the pointer: displayd leaves it out of
+                our frames, the client's copy compared again *)
+             if !cursor && not !own then begin
+               let rows = Display.own_pointer viewer in
+               own := true; shape := Some rows;
+               Mutex.protect st.m (fun () -> st.cursor <- Some rows; st.recheck <- true)
+             end
            | 3 ->
              let incremental = u8 c <> 0 in
              ignore (need c 8);

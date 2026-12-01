@@ -619,6 +619,7 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 19 | `inject_keys` | `(viewer:I,keys:S)` | `U` |
 | 20 | `inject_pointer` | `((viewer:I,x:I,y:I),(buttons:I,wheel:I))` | `U` |
 | 21 | `screen_close` | `viewer:I` | `U` |
+| 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's

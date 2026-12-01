@@ -3126,3 +3126,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests/vnc/rfbtest.py in lane c, passed on i386, x86-64, AArch64
   (doc/decisions/remote-display.md, manual 10.16). Not yet: compression,
   VNC's password, the browser (mynos-c9g3.4).
+- **2026-12-01** — vncd faster to point with (mynos-c9g3.6): only the
+  16x16 tiles that differ from the client's copy travel (twenty pointer
+  moves over a window: 174 KB, was 800 KB each), and the client draws
+  the pointer (RFB's Cursor; display/1's `own_pointer`). Measured: QEMU's
+  NE2000 about 0.75 MB/s, virtio 40 times that; sshd's cipher in
+  bytecode about 1 MB/s.

@@ -1985,3 +1985,33 @@ through `ssh -L`, by hand, the same, a direct connection refused.
 
 **Lesson.** A test that says "nothing happens" must know what in the
 system happens by itself: a clock ticks.
+
+## 2026-12-01 — vncd too slow to point with: measured, then only the tiles that differ (mynos-c9g3.6)
+
+**Symptom.** The owner's first try (TigerVNC through `ssh -L`, QEMU):
+the window opened, but "the mouse does not move", and the screen's
+changes came very late.
+
+**Diagnosis.** Measured with an RFB client of a few lines (QEMU, KVM):
+a whole screen (3 MB) 4.2 s direct, 7 s through SSH; a pointer moved,
+until its update, 1.1 s direct, 2 s through SSH, each 206,704 pixels.
+With a virtio network card: 0.1 s and 0.07 s. Through SSH with virtio:
+3 s and 1.1 s.
+
+**Cause.** Three things together. The pointer is in the frames, so it
+moves only when an update comes. A window draws itself again whole on a
+mouse event, so every move composed 800 KB, which vncd sent. And the
+paths are slow: QEMU's NE2000 carries about 0.75 MB/s, sshd ciphers in
+bytecode at about 1 MB/s.
+
+**Fix.** vncd keeps a copy of what the client has and of a composed
+rectangle sends only the 16x16 tiles that differ (runs merged): twenty
+moves over a window, 174 KB in all. A client that takes RFB's Cursor
+pseudo-encoding draws the pointer itself: display/1's `own_pointer`
+gives its shape and leaves it out of that viewer's frames (what the
+pointer covers, kept as displayd draws it). Through SSH, twenty moves:
+60 KB, the pointer at once in the client. For QEMU, `VIRTIO=1`.
+
+**Lesson.** "Damaged" is what a program redrew, not what changed: a
+remote screen compares before it sends. And measure the path before
+blaming the code: the NE2000 cost 40 times virtio.

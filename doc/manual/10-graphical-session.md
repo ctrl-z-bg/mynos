@@ -449,7 +449,11 @@ $ vncviewer 127.0.0.1
 
 (In QEMU, MYNOS is `-p 2222 127.0.0.1` after the forwarding of 9.9.)
 While a client is connected, the top bar says REMOTE. One client at a
-time; the pixels go uncompressed, which a local network carries well.
+time. Only the pixels that changed travel (a window drawn again the same
+sends nothing), uncompressed; a client that draws the cursor itself
+(TigerVNC, Remmina do) moves the pointer at once, without waiting for
+MyNOS's screen. In QEMU, `VIRTIO=1 tools/run-demo.sh` is far faster:
+QEMU's NE2000 carries about 0.75 MB a second, virtio forty times that.
 VNC's own password is not used (SSH's login stands for it), so a client
 that insists on one (macOS's Screen Sharing) does not connect yet.
 `screenshot` (chapter 13) saves the screen as a picture instead.

@@ -49,6 +49,17 @@ QEMU monitor takes them.
   16, 8; Int32 where an int of 31 bits is too small); updates only of
   what changed, as RFB's incremental requests ask; DesktopSize when the
   session restarts at another size. One client at a time.
+- **Only the tiles that differ** (2026-12-01, mynos-c9g3.6). Measured
+  first: a pointer moved over a window sent 800 KB (the window draws
+  itself again whole on a mouse event), 1.1 s on QEMU's NE2000 (about
+  0.75 MB/s), 2 s through SSH (sshd's cipher in bytecode, about 1 MB/s);
+  virtio, 0.07 s direct. vncd now keeps a copy of what the client has
+  and sends the 16x16 tiles of a composed rectangle that differ from it,
+  runs merged: twenty pointer moves, 174 KB in all.
+- **The client's cursor** (RFB's Cursor pseudo-encoding): displayd gives
+  the pointer's shape and leaves the pointer out of that viewer's frames
+  (display/1's `own_pointer`: what the pointer covers, kept as it draws
+  it); the client draws it where its mouse is, at once.
 
 ## Tests
 
@@ -59,7 +70,8 @@ into tests/keys' window, a 16-bit format. By hand: the same through `ssh
 
 ## Not yet
 
-- Compression (ZRLE, Tight), the cursor drawn by the client, the
+- Compression (ZRLE, Tight; Hextile or RRE for flat areas), the
   clipboard, the text console (vncd serves the graphical session only).
+- sshd's cipher in native code (64 bits: `pkg optimize nettools`).
 - VNC's password for the local network; macOS's Screen Sharing wants one.
 - The browser (mynos-c9g3.4), remote windows (mynos-c9g3.5).

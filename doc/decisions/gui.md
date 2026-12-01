@@ -382,6 +382,9 @@ none), display/1 has viewers (mynos-c9g3.2):
 - Anyone may open a viewer (vncd has no privilege): the top bar says so,
   SHARED, or REMOTE in red with input, while one is open. Four at most,
   each its opener's; the timer closes those of programs that ended.
+- `own_pointer` (2026-12-01): the viewer draws the pointer itself (a VNC
+  client's cursor); displayd keeps what the pointer covers as it draws
+  it, and that viewer's frames show it in the pointer's place.
 - `screenshot` (`screenshot/`, on the RAM disk) is the first viewer: a
   PNG, not compressed, its CRC and Adler in Int32 (an int is 31 bits on
   the i386). `tests/viewer` checks all of it from inside (lane c).

@@ -62,6 +62,7 @@ type _ request =
   | Inject_keys : int * string -> unit request
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
+  | Own_pointer : int -> ((int * int) * string list) request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -138,3 +139,9 @@ val inject_pointer : ?wheel:int -> viewer -> int -> int -> int -> unit
     its notches, positive up. *)
 
 val screen_close : viewer -> unit
+
+val own_pointer : viewer -> string list
+(** The viewer draws the pointer itself (a VNC client's cursor): its
+    {!frame}s from now on show what the pointer covers instead. The
+    pointer's shape, its rows: ['X'] black, ['.'] white, [' ']
+    transparent; its hot spot is the top left corner. *)

@@ -826,6 +826,7 @@ type _ request =
   | Inject_keys : int * string -> unit request
   | Inject_pointer : int * int * int * int * int -> unit request
   | Screen_close : int -> unit request
+  | Own_pointer : int -> ((int * int) * string list) request
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 type t
 val connect : unit -> t
@@ -849,6 +850,7 @@ val frame : viewer -> int -> int -> int -> int -> string
 val inject_keys : viewer -> string -> unit
 val inject_pointer : ?wheel:int -> viewer -> int -> int -> int -> unit
 val screen_close : viewer -> unit
+val own_pointer : viewer -> string list
 ```
 
 **DESCRIPTION** — `window ~title w h` makes a window of that content
@@ -863,8 +865,9 @@ positive downwards. `Start`, `Start_at`, `Sizes`, `Stop` and
 server): `changes` waits for what changed (the first time, all of it),
 `frame v x y w h` gives those pixels (32-bit, 0xRRGGBB, little-endian);
 with `~input:true`, `inject_keys` and `inject_pointer` type and point as
-the keyboard and the mouse do. The top bar says SHARED, or REMOTE, while
-a viewer is open.
+the keyboard and the mouse do; `own_pointer` makes the viewer draw the
+pointer itself (its shape, rows of `X`, `.` and spaces), its frames then
+without it. The top bar says SHARED, or REMOTE, while a viewer is open.
 
 **EXCEPTIONS** — `window`: `Ipc.Remote_error` outside the graphical
 session (`no graphical session: start it with gui`); `Mynos.Error`
