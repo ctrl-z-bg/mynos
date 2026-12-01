@@ -503,6 +503,8 @@ let call_ t op (args : string list) : string list =
   | "documentElement", [ d ] -> opt (Nodes.document_element (node t d))
   | "body", [ d ] -> opt (body_of (node t d))
   | "head", [ d ] -> opt (head_of (node t d))
+  (* the tree's version: one more at each change (the prelude's caches) *)
+  | "domVersion", [] -> [ string_of_int t.version ]
   | "byId", [ root; id ] ->
     let root = node t root in
     if id = "" then []

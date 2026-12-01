@@ -1739,24 +1739,40 @@ let source = {js|
   // a run's worth (10 callbacks at most: each run of jsd is limited in
   // time): the window is [ms] from now, or the last one's (ms = 0, its
   // rest); "due waiting": those still due in the window, and in all
-  let until = 0;
+  // The clock follows real time: a callback's own running time moves it
+  // on too (counted once: the next window, which Ariadne measures in real
+  // time, less what the callbacks already moved it), and an interval's
+  // next run is its interval after this one ended. So a slow interval
+  // (a 10 ms one whose callback takes 150 ms) runs back to back but lets
+  // the other timers, due meanwhile, have their turn, as in browsers.
+  let until = 0, advanced = 0;
   g.__pendingTimers = () => timers.length;
   g.__runTimers = function (ms) {
     if (g.__refreshNames) g.__refreshNames();
-    if (ms > 0 || until < now) until = now + ms;
+    if (ms > 0) { const more = Math.max(0, ms - advanced); advanced = 0; until = Math.max(until, now) + more; }
+    else if (until < now) until = now;
     let n = 0;
-    while (n < 10) {
+    const began = Date.now();
+    // (10 callbacks at most, and 100 ms: the tree is held meanwhile)
+    while (n < 10 && (n === 0 || Date.now() - began < 100)) {
       timers.sort((a, b) => a.at - b.at || a.id - b.id);
       const t = timers[0];
       if (!t || t.at > until) break;
       now = Math.max(now, t.at);
       if (t.every) t.at = now + t.every; else timers.shift();
+      const t0 = Date.now();
       try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
+      const spent = Date.now() - t0;
+      if (spent > 0) {
+        now += spent; advanced += spent;
+        if (until < now) until = now;
+        if (t.every) t.at = now + t.every;
+      }
       n++;
     }
     const due = timers.filter(t => t.at <= until).length;
-    if (due === 0) now = until;
+    if (due === 0) now = Math.max(now, until);
     return due + " " + timers.length;
   };
 
@@ -2668,7 +2684,30 @@ let source = {js|
       const { data, ports } = unwrap(json);
       g.dispatchEvent(new MessageEvent("message", { data, ports }));
     };
-    g.WorkerGlobalScope = g.DedicatedWorkerGlobalScope = function WorkerGlobalScope() {};
+    // (WebIDL: the global's prototype DedicatedWorkerGlobalScope's, then
+    // WorkerGlobalScope's, then EventTarget's; neither constructible. A
+    // bundle that serves pages, workers and shared workers asks "self
+    // instanceof WorkerGlobalScope": CryptPad's store)
+    const iface = (name, parent) => {
+      const C = { [name]: function () { throw new TypeError("Illegal constructor"); } }[name];
+      C.prototype = Object.create(parent.prototype, {
+        constructor: { value: C, writable: true, configurable: true },
+        [Symbol.toStringTag]: { value: name, configurable: true } });
+      Object.setPrototypeOf(C, parent);
+      Object.defineProperty(C, "prototype", { writable: false, enumerable: false, configurable: false });
+      Object.defineProperty(g, name, { value: C, writable: true, configurable: true, enumerable: false });
+      return C;
+    };
+    const WGS = iface("WorkerGlobalScope", EventTarget);
+    const DWGS = iface("DedicatedWorkerGlobalScope", WGS);
+    for (const k of ["postMessage", "close"]) {
+      Object.defineProperty(DWGS.prototype, k, { value: g[k], writable: true, configurable: true, enumerable: true });
+      delete g[k];
+    }
+    Object.defineProperty(WGS.prototype, "importScripts", { value: g.importScripts, writable: true, configurable: true, enumerable: true });
+    delete g.importScripts;
+    try { delete g.Window; } catch (e) {}
+    Object.setPrototypeOf(g, DWGS.prototype);
     g.__readyState = "complete";
   };
 
@@ -10495,8 +10534,24 @@ let source = {js|
   Object.defineProperty(Document.prototype, "styleSheets", { configurable: true, get() {
     if (this.__sheets) return this.__sheets;
     const t = inst(StyleSheetList), doc = this;
-    Object.defineProperty(t, "__items", { value: () =>
-      [...doc.querySelectorAll("style, link")].map(elementSheet).filter(Boolean) });
+    // (the elements, and the sheets they have, kept while the tree does
+    // not change: a script polling styleSheets for its link's sheet, as
+    // require-css does every 10 ms, asks again only for the sheets not
+    // in yet; a link's arrives without a change)
+    let cache = null;
+    Object.defineProperty(t, "__items", { value: () => {
+      const v = D("domVersion")[0], els = [...doc.querySelectorAll("style, link")];
+      // (the parser's additions do not count as changes: the list compared too)
+      if (!cache || cache.v !== v || cache.els.length !== els.length || cache.els.some((e, i) => e !== els[i]))
+        cache = { v, els, known: new Map() };
+      const out = [];
+      for (const e of cache.els) {
+        let s = cache.known.get(e);
+        if (!s) { s = elementSheet(e); if (s) cache.known.set(e, s); }
+        if (s) out.push(s);
+      }
+      return out;
+    } });
     return (this.__sheets = new Proxy(t, nodeListHandler));
   } });
   // adoptedStyleSheets: constructed sheets only, after the document's own

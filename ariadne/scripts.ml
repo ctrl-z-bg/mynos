@@ -845,14 +845,20 @@ let animation_event s (n : Dom.node) typ name elapsed =
 
 (* the timers due within [ms] *)
 let tick s ms =
-  (* a run's worth at a time (jsd limits each run), while some are due *)
+  (* a run's worth at a time (jsd limits each run), while some are due,
+     for 200 ms at most: the tree is held meanwhile, and the window (its
+     frames' sheets, the input) must have it too; those still due wait for
+     the next tick (a 10 ms interval whose callback is slow is always due:
+     CryptPad's require-css polling for a sheet that only the window,
+     given the tree, fetches) *)
+  let t0 = Unix.gettimeofday () in
   let rec go i first =
     match eval s ~name:"timers" (Printf.sprintf "__runTimers(%d)" (if first then ms else 0)) with
     | Some r when r.ok ->
       (match List.map int_of_string_opt (String.split_on_char ' ' r.value) with
        | [ Some due; Some waiting ] ->
          s.pending <- waiting;
-         if due > 0 && i < 100 then go (i + 1) false
+         if due > 0 && i < 100 && Unix.gettimeofday () -. t0 < 0.2 then go (i + 1) false
        | _ -> refresh_pending s)
     | _ -> refresh_pending s in
   go 0 true
