@@ -34,6 +34,14 @@ module S = Ipc.Make (Protocol)
 
 let enabled = Sys.getenv_opt "ARIADNE_NOJS" = None
 
+(* ARIADNE_SLOW_CALLS (Dom_api): the threads' processor time, in the
+   kernel's log *)
+let () =
+  Dom_api.thread_times := (fun () ->
+      try List.map (fun (x : Thread_info.t) -> (x.tid, x.name, x.cpu_ms)) (Thread_info.of_process (Mynos.getpid ()))
+      with Mynos.Error _ -> []);
+  Dom_api.slow_call_log := (fun m -> Mynos.log ("ariadne: " ^ m ^ "\n"))
+
 let () = Dom_api.resource_timing := fun url ->
     match Loader.timing url with
     | Some t ->
@@ -62,8 +70,8 @@ let service = lazy (
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
   (* jsd's calls come as a session (one channel, kept: mynos-85zk.4) *)
-  ignore (Thread.create (fun () ->
-      S.serve_sessions ~spawn:(fun f -> ignore (Thread.create f ())) name handler) ());
+  ignore (Thread.create (fun () -> Loader.name_thread "dom/1 listen";
+      S.serve_sessions ~spawn:(Loader.spawn "dom/1 session") name handler) ());
   (* registered by the thread: a moment to be there *)
   Thread.delay 0.05;
   name)
@@ -845,7 +853,7 @@ let post s f = Mutex.protect lock (fun () -> s.posted <- f :: s.posted)
 let take_posted s = Mutex.protect lock (fun () -> let l = List.rev s.posted in s.posted <- []; l)
 
 let start s =
-  ignore (Thread.create (fun () ->
+  ignore (Thread.create (fun () -> Loader.name_thread "page loop";
       let last = ref (Unix.gettimeofday ()) in
       while not s.closed do
         Thread.delay 0.1;
@@ -879,7 +887,7 @@ let rec close s =
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
-    if s.cx.Js.id >= 0 then ignore (Thread.create (fun () -> try Js.destroy s.cx with _ -> ()) ())
+    if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -923,7 +931,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.geometry <- geometry_of s;
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
-  t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+  t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -938,7 +946,7 @@ let rec spawn_worker owner url code =
         Hashtbl.remove owner.workers id;
         if not owner.closed then
           ignore (eval owner ~name:"worker" (Printf.sprintf "__workerError(%s, %s)" (js_string id) (js_string why)))) in
-  ignore (Thread.create (fun () ->
+  ignore (Thread.create (fun () -> Loader.name_thread "web worker";
       let code = if code <> "" then Some code
         else match script_request url with
           | a when a.Loader.a_status >= 200 && a.a_status < 300 ->
@@ -953,7 +961,7 @@ let rec spawn_worker owner url code =
         let ah = { pre = Hashtbl.create 2; pre_lock = Mutex.create (); progress = progress_of owner } in
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
-        t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+        t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
         t.websocket <- Websocket.call ~origin:(origin url);
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
@@ -1004,7 +1012,7 @@ and end_worker s id =
 
 (* a worker ended from inside a script's call: after it, the tree held *)
 and close_later w ~first =
-  ignore (Thread.create (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w))) ())
+  Loader.spawn "worker close" (fun () -> Mutex.protect dom_lock (fun () -> if not w.closed then (first (); close w)))
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
@@ -1063,7 +1071,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       t.end_worker <- end_worker s;
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
-      t.spawn <- (fun f -> ignore (Thread.create f ())); t.sleep <- Thread.delay;
+      t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;

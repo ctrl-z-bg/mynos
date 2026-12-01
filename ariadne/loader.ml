@@ -542,11 +542,16 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ~meth ~headers ?
    when it is needed, in the order the standards ask ---- *)
 type 'a ahead = { am : Mutex.t; ac : Condition.t; mutable av : ('a, exn) result option }
 
+(* a thread that names itself first, as ps -t and Thread_info show it (in
+   a program of several threads: which one works, mynos-85zk.5) *)
+let name_thread name = try Thread_info.set_name name with _ -> ()
+let spawn name f = ignore (Thread.create (fun () -> name_thread name; f ()) ())
+
 let ahead f =
   let a = { am = Mutex.create (); ac = Condition.create (); av = None } in
-  ignore (Thread.create (fun () ->
+  spawn "fetch ahead" (fun () ->
       let r = match f () with v -> Ok v | exception e -> Error e in
-      Mutex.protect a.am (fun () -> a.av <- Some r; Condition.broadcast a.ac)) ());
+      Mutex.protect a.am (fun () -> a.av <- Some r; Condition.broadcast a.ac));
   a
 
 let ready a = Mutex.protect a.am (fun () -> a.av <> None)

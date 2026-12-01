@@ -1411,8 +1411,37 @@ let call_measured t op args =
 let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
 let op_lock = Mutex.create ()
+(* ARIADNE_SLOW_CALLS=MS: a call slower than MS ms told ([slow_call_log]),
+   with each thread's processor time meanwhile, the most first: in this
+   program of threads, which one worked while the call waited (mynos-9d65).
+   [thread_times] reads them (the kernel's: tid, name, ms); a hook, the core
+   being built on the host too. Lighter than ARIADNE_DEBUG: two readings a
+   call, nothing else *)
+let slow_calls_ms =
+  match Sys.getenv_opt "ARIADNE_SLOW_CALLS" with
+  | Some s -> Option.value (float_of_string_opt s) ~default:100.
+  | None -> -1.
+let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
+let slow_call_log : (string -> unit) ref = ref prerr_endline
+let call_timed t op args =
+  let s0 = !thread_times () and t0 = t.clock () in
+  Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
+      let ms = (t.clock () -. t0) *. 1000. in
+      if ms >= slow_calls_ms then begin
+        let before tid = match List.find_opt (fun (t', _, _) -> t' = tid) s0 with Some (_, _, c) -> c | None -> 0 in
+        let d = List.filter_map (fun (tid, name, c) ->
+            let d = c - before tid in if d > 0 then Some (d, name, tid) else None) (!thread_times ()) in
+        let d = List.sort (fun (a, _, _) (b, _, _) -> compare b a) d in
+        let arg = match args with _ :: a :: _ -> " " ^ (if String.length a > 60 then String.sub a 0 60 ^ "..." else a) | _ -> "" in
+        !slow_call_log (Printf.sprintf "slow call %s%s: %.0f ms; threads' processor time meanwhile: %s" op arg ms
+                          (if d = [] then "none"
+                           else String.concat ", " (List.map (fun (d, n, tid) ->
+                               Printf.sprintf "%s (%d) %d ms" (if n = "" then "?" else n) tid d)
+                               (List.filteri (fun i _ -> i < 6) d))))
+      end)
+
 let call t op args =
-  if not profiling then call_measured t op args
+  if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
   else begin
     let t0 = t.clock () and c0 = Sys.time () in
     Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
