@@ -469,6 +469,50 @@ __attribute__((noinline, unused)) static int bottomless(int n) {
    i386 until 2026-11-30 (doc/decisions/program-memory.md, step 2) */
 static char abi_big[8 << 20];
 
+/* each thread's processor time and name (mynos-85zk.5): a thread that
+   spins owns its time (its CLOCK_THREAD_CPUTIME_ID, call 41's entry); the
+   main thread, waiting for it meanwhile, little of it */
+static long ms_of(const struct timespec * t) { return t->tv_sec * 1000L + t->tv_nsec / 1000000L; }
+static long spin_ms = -1, listed_spin_ms = -1, listed_main_ms = -1;
+static int listed_names = 0;
+static void * spinner(void * arg) {
+  struct timespec c, w0, w;
+  (void)arg;
+  mynos_threadName("abi-spinner");
+  clock_gettime(CLOCK_MONOTONIC, &w0);
+  do {
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c);
+    clock_gettime(CLOCK_MONOTONIC, &w);
+  } while (ms_of(&c) < 300 && ms_of(&w) - ms_of(&w0) < 3000);
+  spin_ms = ms_of(&c);
+  {
+    mynos_thread_t ts[16];
+    int n = mynos_threads(getpid(), ts, 16), i;
+    for (i = 0; i < n; i++) {
+      if (strcmp(ts[i].name, "abi-spinner") == 0) { listed_spin_ms = ts[i].ms; listed_names |= 1; }
+      if (strcmp(ts[i].name, "abi-main") == 0) { listed_main_ms = ts[i].ms; listed_names |= 2; }
+    }
+  }
+  return NULL;
+}
+static void thread_time_checks(void) {
+  pthread_t t;
+  struct timespec a, b;
+  mynos_threadName("abi-main");
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+  pthread_create(&t, NULL, spinner, NULL);
+  pthread_join(t, NULL);
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+  check("a spinning thread's own CPU clock: 300 ms", spin_ms >= 300);
+  check("the waiting thread's own CPU clock: little", ms_of(&b) - ms_of(&a) < 100);
+  check("threads (41): both, by the names they gave", listed_names == 3);
+  /* (listed between the main thread's two readings, after the spinner's
+     last: the same ticks as the clocks) */
+  check("threads (41): each one's time, as its clock",
+        listed_spin_ms >= spin_ms && listed_spin_ms < spin_ms + 50 &&
+        listed_main_ms >= ms_of(&a) && listed_main_ms <= ms_of(&b));
+}
+
 int main(int argc, char ** argv) {
   long r;
   int sem;
@@ -743,6 +787,7 @@ int main(int argc, char ** argv) {
   direction_flag_checks();             /* x86's direction flag */
 #endif
   thread_id_checks();
+  thread_time_checks();
 
   printf("abi: %s\n", failures ? "SOME CHECKS FAILED" : "all checks passed");
   return failures;

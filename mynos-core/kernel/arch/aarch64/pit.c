@@ -68,6 +68,7 @@ void ap_timer_handler(void)
   ap_timer_arm();
   if (processTable[currProcess])
     processTable[currProcess]->cpuTicks += SCHED_TICKS;
+  if (currThread) currThread->cpuTicks += SCHED_TICKS;   /* and its thread's */
   sched();
 }
 
@@ -76,6 +77,7 @@ void pit_handler() {
   timerTicks++;
   if (processTable[currProcess])
     processTable[currProcess]->cpuTicks++;
+  if (currThread) currThread->cpuTicks++;      /* and its thread's */
   random_event(0);
   if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue() ||
       sched_tick_wakee())

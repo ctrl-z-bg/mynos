@@ -231,6 +231,8 @@ void smp_interrupt(uint64_t vector)
   if (vector == VEC_IPI) kstat.cpu[c->id].ipi_recv++;
   if (vector == VEC_TIMER && processTable[c->process])
     processTable[c->process]->cpuTicks += 10;     /* PIT ticks: 1 ms */
+  if (vector == VEC_TIMER && c->thread)
+    c->thread->cpuTicks += 10;                    /* and its thread's */
   sched();
 }
 

@@ -932,7 +932,7 @@ volume 50
 
 **Purpose** Lists the processes.
 
-**Syntax** `ps [-f]`
+**Syntax** `ps [-f | -t PID]`
 
 **Type** Built in.
 
@@ -941,7 +941,11 @@ process with the hardware privilege, its name, and the names it
 registered (its services). `ps -f` lists instead the page faults the
 kernel resolved for each process: pages allocated at their first use
 (`alloc`) and pages copied on a write (`cow`); the last line counts
-them for the whole system since boot (appendix B.7).
+them for the whole system since boot (appendix B.7). `ps -t PID` lists
+that process's threads: each one's id, the processor time it used (in
+milliseconds, counted at the timer's ticks) and the name it gave itself
+(`Thread_info.set_name`; empty if none): in a program of several
+threads, which one works (appendix A).
 
 **See also** KILL, SYSTEM; chapter 11, 11.1.
 

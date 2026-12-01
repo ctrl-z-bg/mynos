@@ -170,6 +170,17 @@ is done in software (`kernel/arch/i386/softtaskswitch.c`):
 A thread that has never run starts at `startThread`, which pops its
 segment registers and returns to user mode with `iret`.
 
+**Its processor time and its name** (December 2026, mynos-85zk.5). The
+timer's tick that charges the running process (`cpuTicks`, 1 ms on
+processor 0; 10 ms at each other processor's own timer) charges its
+running thread too; a thread may give itself a name of up to 15 bytes
+(call 42, `mynos_threadName`, `Thread_info.set_name`, as Linux's
+`PR_SET_NAME`). Call 41 lists a process's threads with both (`ps -t
+PID`, `Thread_info.of_process`): in a program of several threads, the
+one that works. A new thread starts at zero with its creator's name;
+`CLOCK_THREAD_CPUTIME_ID` reads the calling thread's own time
+(appendix D).
+
 **The floating-point state** (the x87 registers and control word, MMX,
 SSE) is part of a thread too: each `tss_t` has a 512-byte area for it.
 `switchTo` saves the outgoing thread's state there and loads the
@@ -320,6 +331,8 @@ The native calls:
 | 38 | `procstat`: a process's CPU ticks, page faults, pages in memory, threads; pid 0: the idle time and the RAM (the package `sysmonitor`) | A.5 |
 | 39 | `dmaAlloc`: RAM in one physical piece, mapped, and its physical address (`io` only) | B |
 | 40 | `ramdisk`: the RAM disk mapped read-only into the caller, or its length (`io` only: memrofs) | B |
+| 41 | `threads`: a process's threads, each one's processor time (ms) and name (`ps -t`) | A.4 |
+| 42 | `threadName`: name the calling thread | A.4 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |
