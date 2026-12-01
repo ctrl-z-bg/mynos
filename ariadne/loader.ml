@@ -356,6 +356,21 @@ let save_script url body = match save_dir with
          with _ -> ()))
   | _ -> ()
 
+(* the HTTP cache (Httpcache, RFC 9111) around a request to the network:
+   GET answers kept and given again while fresh, revalidated once stale;
+   a cut answer (past the body limit) neither kept nor given from it *)
+exception Truncated of Http.response
+let with_cache ?cache ~meth ~headers url (go : (string * string) list -> Http.response) : Http.response =
+  let req = List.map (fun (k, v) -> (String.lowercase_ascii k, v)) headers in
+  let call extra =
+    let r = go extra in
+    if r.Http.truncated then raise (Truncated r);
+    { Httpcache.status = r.status; reason = r.reason; headers = r.headers; body = r.body } in
+  match Httpcache.request ?mode:cache ~meth ~url ~req ~now:Unix.gettimeofday ~call () with
+  | a -> { Http.status = a.Httpcache.status; reason = a.reason; headers = a.headers; body = a.body; truncated = false }
+  | exception Truncated r -> r
+  | exception Httpcache.Not_cached -> raise (Http.Error "only-if-cached: not in the cache")
+
 let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
   let asked = url and t0 = now () in
   let rec go ?post url redirects =
@@ -406,6 +421,9 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
       (match (match post with
            | Some (ctype, body) ->
              Http.request ~redirects:0 ~meth:"POST" ~timeout:20000 ~max_body:page_limit ?stream ~headers:(("Content-Type", ctype) :: headers) ~body url
+           | None when stream = None ->
+             with_cache ~meth:"GET" ~headers url (fun extra ->
+                 Http.request ~redirects:0 ~timeout:20000 ~max_body:page_limit ~headers:(headers @ extra) url)
            | None -> Http.request ~redirects:0 ~timeout:20000 ~max_body:page_limit ?stream ~headers url) with
        | r when (match finish () with
            | Some d ->
@@ -493,7 +511,7 @@ type answer = {
 (* any method, headers and body; redirects followed (a 303, or a 301/302
    after POST: then GET); cookies sent and kept when [credentials]. data:,
    about: and file: URLs answer as load does *)
-let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ~meth ~headers ?body url =
+let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~headers ?body url =
   let asked = url and t0 = now () in
   let rec go meth body url redirects =
     match Url.scheme_of url with
@@ -503,7 +521,8 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ~meth ~headers ?
       let headers = headers @ [ "User-Agent", user_agent; accept_encoding ]
                     @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?mode url)
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
-      (match Http.request ~redirects:0 ~meth ~headers ?body ~timeout:20000 ~max_body:body_limit url with
+      (match with_cache ?cache ~meth ~headers url (fun extra ->
+           Http.request ~redirects:0 ~meth ~headers:(headers @ extra) ?body ~timeout:20000 ~max_body:body_limit url) with
        | r ->
          if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.Http.headers;
          (* the Fetch Standard's HTTP-redirect fetch: at most 20; a Location

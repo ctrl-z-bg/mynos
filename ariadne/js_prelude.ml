@@ -3688,8 +3688,10 @@ let source = {js|
       if (req.__bytes !== null) req.__used = true;
       let finished = false;
       const perfStart = typeof g.performance === "object" ? g.performance.now() : 0;
+      // (its cache mode for the HTTP cache: the Fetch Standard's)
       const cancel = requestAsync(req.method, req.url, req.headers, req.__bytes,
-        (["no-cors", "same-origin"].includes(req.mode) ? req.mode : "cors") + "|" + req.credentials, (err, r) => {
+        (["no-cors", "same-origin"].includes(req.mode) ? req.mode : "cors") + "|" + req.credentials
+        + (req.cache && req.cache !== "default" ? "|cache=" + req.cache : ""), (err, r) => {
         if (finished) return;
         finished = true;
         if (err) { reject(new TypeError("Failed to fetch: " + err.message)); return; }

@@ -59,6 +59,29 @@ let layouts () =
 
 let urls () =
   let r = Url.resolve in
+  (* the HTTP cache (RFC 9111) *)
+  check "http cache: an IMF-fixdate" (Httpcache.http_date "Sun, 06 Nov 1994 08:49:37 GMT" = Some 784111777.);
+  check "http cache: an RFC 850 date" (Httpcache.http_date "Sunday, 06-Nov-94 08:49:37 GMT" = Some 784111777.);
+  check "http cache: an asctime date" (Httpcache.http_date "Sun Nov  6 08:49:37 1994" = Some 784111777.);
+  (let a h = { Httpcache.status = 200; reason = "OK"; headers = h; body = "x" } in
+   check "http cache: max-age" (Httpcache.lifetime (a [ "cache-control", "public, max-age=600" ]) = 600.);
+   check "http cache: the heuristic, a tenth" (Httpcache.lifetime (a [ "date", "Sun, 06 Nov 1994 08:49:37 GMT";
+     "last-modified", "Sun, 06 Nov 1994 06:49:37 GMT" ]) = 720.);
+   check "http cache: no-store not kept" (not (Httpcache.storable ~req:[] (a [ "cache-control", "no-store, max-age=60" ])));
+   let calls = ref 0 in
+   let call extra = incr calls;
+     if List.mem_assoc "If-None-Match" extra then { Httpcache.status = 304; reason = "Not Modified"; headers = [ "etag", "\"v1\"" ]; body = "" }
+     else a [ "cache-control", "max-age=10"; "etag", "\"v1\"" ] in
+   let t = ref 1000. in
+   let get () = Httpcache.request ~meth:"GET" ~url:"https://t.example/x.js" ~req:[] ~now:(fun () -> !t) ~call () in
+   let r1 = get () in let r2 = get () in
+   t := 2000.;
+   let r3 = get () in
+   check "http cache: fresh from the cache, then revalidated" (r1.body = "x" && r2.body = "x" && r3.body = "x" && r3.status = 200 && !calls = 2);
+   let before = !calls in
+   ignore (Httpcache.request ~meth:"GET" ~url:"https://t.example/x.js" ~req:[ "if-none-match", "\"v0\"" ] ~now:(fun () -> !t) ~call ());
+   check "http cache: a request's own conditional headers go to the network" (!calls = before + 1);
+   Httpcache.clear ());
   check "url: a relative link" (r "https://a.org/x/y.html" "z.html" = "https://a.org/x/z.html");
   check "url: dots" (r "https://a.org/x/y/" "../z" = "https://a.org/x/z");
   check "url: an absolute path" (r "https://a.org/x/y" "/z?q=1" = "https://a.org/z?q=1");

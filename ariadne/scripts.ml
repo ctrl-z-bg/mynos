@@ -169,10 +169,13 @@ let rec fetch_for ?ah ~page ~log = function
     (* the mode: cors, no-cors, same-origin, script; then the credentials
        mode (omit, same-origin, with_creds), then "preflight" (XHR's upload
        listeners: a preflight in any case) *)
-    let mode, creds, force_preflight = match String.split_on_char '|' mode with
-      | m :: c :: rest -> (m, c, List.mem "preflight" rest)
-      | [ m ] -> (m, "same-origin", false)
-      | [] -> ("cors", "same-origin", false) in
+    (* (and cache=MODE: the request's cache mode, the HTTP cache's) *)
+    let mode, creds, force_preflight, cache = match String.split_on_char '|' mode with
+      | m :: c :: rest ->
+        (m, c, List.mem "preflight" rest,
+         List.find_map (fun t -> if String.starts_with ~prefix:"cache=" t then Some (String.sub t 6 (String.length t - 6)) else None) rest)
+      | [ m ] -> (m, "same-origin", false, None)
+      | [] -> ("cors", "same-origin", false, None) in
     let with_creds = creds = "include" in
     let mine = origin page and theirs = origin url in
     (* the schemes a page's request may have: HTTP(S)'s, data:; a local
@@ -238,7 +241,7 @@ let rec fetch_for ?ah ~page ~log = function
         let dest = if mode = "script" then Loader.Script else Loader.Empty in
         let fmode = match mode with "script" -> "no-cors" | m -> m in
         count ah (fun () -> Loader.fetch ~credentials:((same && creds <> "omit") || with_creds) ~dest ~referrer:page ~mode:fmode
-                     ~meth ~headers ?body url) in
+                     ?cache ~meth ~headers ?body url) in
     log (Printf.sprintf "request %s %s%s: %d %s, %d bytes" meth url
            (match has_body with "1" | "2" -> Printf.sprintf " (a body of %d)" (String.length body) | _ -> "")
            a.Loader.a_status a.a_reason (String.length a.a_body));
