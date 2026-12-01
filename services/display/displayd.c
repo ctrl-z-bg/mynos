@@ -1473,6 +1473,16 @@ static void start_session(int w, int h)
   pthread_t t;
   unsigned int * b;
   if (active) return;
+  /* the previous session's keys' thread, still giving the console back
+     (within 0.1 s: active is 0, it sees it at its next read): waited
+     for, so that one thread reads the console, and its keys_running and
+     ended stay the old session's (next's review) */
+  while (keys_running) {
+    pthread_mutex_unlock(&lock);
+    usleep(10000);
+    pthread_mutex_lock(&lock);
+  }
+  if (active) return;
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;

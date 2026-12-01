@@ -3993,6 +3993,10 @@ put line mode back over it.
 given the console back: `stop` and the waiters of `wait_session` are
 answered by that thread, last. Five rounds in five then completed.
 
+A session started again within that 0.1 s (next's review) would have
+had two threads reading the console, the old one clearing the new
+one's flag: start_session now waits for the old thread first.
+
 **Lesson.** "Done" must mean done with everything shared: a reply sent
 before the last write to the console let another program run into it.
 The console's mode is the whole state, sent whole, so the last writer
