@@ -75,7 +75,9 @@ looks for it for 30 seconds from its first prompt, while no key has
 been pressed (the disk comes some seconds after the shell). `basic
 --boot on` writes `basic --full` there; delete the file to start as
 usual. It runs with the shell's powers: whoever can write on `/disk`
-(sftp, sshd) can make a command start at the next boot.
+(sftp, sshd) can make a command start at the next boot. The first shell
+is init's child started in the boot's first minute: one that `exit`
+ends in that minute comes back, and runs it again.
 
 ## 13.3 The commands
 
