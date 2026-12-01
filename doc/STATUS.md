@@ -3109,6 +3109,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   to the ending; Descent next. New in Zeta: two Scroller hardware, a
   road (`Scroller hardware(make_row, …)`), `tiles … bank N`, `Aim(…,
   bank N)`, sprite `overlap`; banked u16 tables fixed.
+- **2026-12-01** — LANDFALL in Zeta, phase 5 (descent.zt): Descent, the
+  vertical shooter in screen 8; LANDFALL is whole in Zeta, every phase
+  msxdsl's screens to the pixel on LANDFALL's recorded runs. New in Zeta:
+  `BitmapScroll` (L3), sprite figures and `sprite8`, `vdp.putc`, images
+  and sprite groups across banks, the controls latched in the frame
+  interrupt as msxdsl's, actors' helpers in their bank.
 - **2026-12-01** — nettools 1.1 (not published): `sshd` forwards local
   ports, OpenSSH's `ssh -L` and `ssh -W` (direct-tcpip), to MyNOS itself
   by default, anywhere with `sshd -F` (mynos-c9g3.1, the first step of
@@ -3139,3 +3145,128 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the pointer (RFB's Cursor; display/1's `own_pointer`). Measured: QEMU's
   NE2000 about 0.75 MB/s, virtio 40 times that; sshd's cipher in
   bytecode about 1 MB/s.
+- **2026-12-01** — MyNOS BASIC (mynos-pa14), phase 1: the language's
+  meaning proposed in `doc/decisions/basic.md`, with 50-odd examples that
+  are to become its tests (exact numbers and how they are printed,
+  `APPROX`/`CLOSE`, comparisons, indices from one, lists and
+  dictionaries as values, variables local to procedures with `GLOBAL`,
+  jumps checked before `RUN`, Esc, how `ASK$` waits). Accepted by the
+  owner the same day, its five open points as proposed (`basic`,
+  coordinates from 0, values, `$` only text, 10 decimals cut). A
+  manual in the style of the period's (tutorial and reference) at the
+  end: mynos-pa14.5. Next: the machine, mynos-pa14.2. Work on the
+  branch `basic` (worktree `mynos-worktrees/basic`).
+- 2026-12-01: MyNOS BASIC's look, chosen by the owner
+  (`doc/decisions/basic.md`, "The look"): the palette "Balanced" in
+  `packages/basic/palette.txt`, white on night blue with a night-blue
+  border and errors in orange; the 8×8 font, draft 2, thin with a
+  slashed zero, in `packages/basic/font.txt` (109 characters); a
+  blinking block cursor; the first screen. Both files are read when
+  the BASIC starts, never compiled in. No code yet: mynos-pa14.2.
+- 2026-12-01: MyNOS BASIC's interpreter (mynos-pa14.2.1, branch
+  `basic`): `packages/basic` (exact numbers behind `Number`, values
+  with lists and dictionaries copied on change, the parser, a compiler
+  that checks every jump before `RUN`, Ready. with RUN, CONT, LIST,
+  RENUM, SAVE, LOAD). `tests/basic/host.sh` builds it on the host (dev
+  container) and runs the examples of `doc/decisions/basic.md` and
+  `tests/basic/language.md`: 68 pass, the 2 of `ASK$` wait for phase 3.
+  No window yet (mynos-pa14.2.2).
+- 2026-12-01: MyNOS BASIC in a window (mynos-pa14.2.2, mynos-pa14.2.3,
+  branch `basic`): `screen.ml` (256×192, text drawn into the pixels,
+  logical lines), `window.ml` (the scale and the border, the C64's
+  screen editor, EDIT for the whole page, CLS LOCATE COLOR BORDER PSET
+  PRESET LINE RECT CIRCLE PAINT POINT INKEY$ WAIT), `sound_play.ml`
+  (PLAY's MML, SOUND, BEEP in the background, a thread on soundd),
+  `basic_main.ml` (`basic`, `basic FILE`, `-e`, `-p`, `--test`). Tried in
+  QEMU (i386): the first screen, a program typed and run, graphics,
+  errors in orange, Esc. Lane g runs `basic --test` on the examples
+  inside MyNOS: 68 pass. The machine's choices are in
+  `doc/decisions/basic.md`, "The machine", to be confirmed by the owner.
+- 2026-12-01: MyNOS BASIC measured on i386 in QEMU
+  (`tests/basic/measure.bas`): at the quota of 10 000 digits the
+  longest operations take 55 ms emulated, 12 ms with KVM, within Esc's
+  tenth of a second; the Pi 400 is still to be measured. EDIT no longer
+  loses keys typed fast; F5 runs from it. `TIMER` added.
+- 2026-12-01: MyNOS BASIC, phase 2 done (mynos-pa14.2): the owner
+  confirmed the machine's choices ("The machine" in
+  `doc/decisions/basic.md`) and gave the go-ahead to merge `basic` into
+  `main`; the full i386 suite passed on it. Left: the Pi 400's measure
+  (mynos-pa14.2.5); next, the full-screen start (mynos-pa14.6) and the
+  manual (mynos-pa14.5).
+- **2026-12-01** — The screen in a browser (mynos-c9g3.4): httpd's
+  `/screen`, a page with an RFB client of its own over a WebSocket
+  (`/screen/ws`) that httpd joins to vncd; for QEMU's host, `httpd -w`,
+  and 127.0.0.1 (ssh -L). Checked by rfbtest's ws mode (lane c) and in
+  headless Chrome. vncd: a new client takes the place of the one before.
+- 2026-12-01: MyNOS BASIC merged into `main` (032c6bc, a fast-forward;
+  suites passed on i386, x86_64, AArch64). Its manual (mynos-pa14.5,
+  `doc/basic`): a tutorial in ten chapters, the reference of statements,
+  functions and operators, five appendices; in the package as
+  `/disk/pkg/basic/manual`. Its examples are tests (81), run by
+  `tests/basic/host.sh` and by lane g (`basic --test` takes
+  directories); an example without output must at least compile.
+- 2026-12-01: a window on the whole screen (mynos-pa14.6): display/1's
+  request 23, `fullscreen` (`Display.fullscreen`): no desktop, top bar
+  or frame, keys and mouse to the window, SHARED/REMOTE still shown in
+  the top right corner; tests/viewer checks it (lane c). MyNOS BASIC
+  uses it: `basic --full` (the session started if it is not, ended at
+  `SYSTEM`), `basic --boot on` (a service of the package: MyNOS starts
+  straight to Ready.). Tried in QEMU (i386): full screen, SYSTEM back to
+  the text console, a boot straight to BASIC.
+- **2026-12-01** — Typed IPC between machines proposed
+  (`doc/decisions/remote-ipc.md`, mynos-3vfk): a bridge in user space,
+  `ipcd`, exporting chosen services and importing proxy names
+  (`MACHINE/SERVICE`); over SSH first, WireGuard (mynos-o6qh) and a
+  tailnet (mynos-ihkx) later. Phase 1 waits for the owner's reading.
+- 2026-12-01: MyNOS BASIC's start at boot fixed: as a package's
+  service (the first way) BASIC got no keys, the shell reading at its
+  prompt took them (found by the owner). Now `basic --boot on` writes
+  `/disk/autostart`, which the first sh of a boot (init's child, in the
+  boot's first minute) runs as if typed, for 30 s from its first prompt
+  while no key is pressed: BASIC in the shell's foreground has the keys.
+  Tried in QEMU with keys typed after the boot.
+- 2026-12-01: MyNOS BASIC, phase 3 (mynos-pa14.3, branch `basic`): the
+  owner chose TRY … CATCH, NULL as a value, the network allowed host by
+  host at first use, 100 questions and 200 000 tokens a session. Done:
+  `TRY`/`CATCH`/`ERR$`/`ERL`/`RAISE`, `NULL`, `ASK$` (llmd, a thread, the
+  waiting sign, Esc, limits, `LIMIT`), the run's record and `REPLAY`,
+  `LISTING`, `EXPLAIN`, `HTTP$` (permissions, `--allow` for -e/-p),
+  `LOAD`/`RUN "http://…"` (listed first), `SERVICES`, `DESCRIBE`, `CALL`
+  (Tools, confirmation for what is not safe), `TRACE ON`/`OFF` (the
+  recorder, the calls nested, /disk/basic/trace.trc), limits on texts
+  and structures. Semantics in `doc/decisions/basic.md` ("Phase 3"),
+  manual chapter 11; tried in QEMU (ASK$ on the fake provider, HTTP$
+  with its question, TRACE, CALL, TRY on a 404); lane g runs ASK$ and
+  HTTP$ for real.
+- 2026-12-01: displayd tells the session's end (stop, wait_session) only
+  once its keys' thread has given the console back: told before, sh's
+  prompt was put back in line mode and Tab did nothing (found by the
+  owner after `basic --full` and `SYSTEM`; reproduced five times in five
+  in QEMU, then completed five in five with the fix). MyNOS BASIC's
+  first screen on the whole screen says `SYSTEM returns to MyNOS's
+  shell` (the owner's).
+- **2026-12-01** — Zeta for MyNOS alone (mynos-3rsx.24, .25, .26):
+  build-time `fn` with `csv` records, `sorted`, Python's `round`
+  (LANDFALL's course and waves computed in run.zt and descent.zt, the
+  host's Python generators gone, the tables byte for byte the same); a
+  namespace per file (a name in two files is each one's, `FILE.NAME`
+  from elsewhere: LANDFALL's 88 prefixes gone); `bank auto` on procs,
+  actors, scenes and const tables (MegaROM; a measuring build, then the
+  groups joined by their calls and packed), and a table of bank N read
+  from another bank is now an error. The bank checks apply once the
+  jumps are short. Zeta suite: 139 ok. LANDFALL keeps its banks by hand
+  until bank auto passes its recorded runs; the limits (128K, objects,
+  tiles, the audio bank) are mynos-3rsx.27.
+- **2026-12-01** — Zeta: LANDFALL all `bank auto` (but its objects and
+  tiles), msxdsl's screens to the pixel on every phase's recorded run;
+  calls from the code of every frame weigh more in the placement (80
+  trampolines, 79 by hand). The hud library (mynos-3rsx.23): `BitmapHud`
+  and `HudLayer` objects, msxdsl's classes, used by Descent and Run in
+  place of their hand-written HUDs. Zeta suite: 139 ok.
+- **2026-12-01** — Typed IPC between machines decided
+  (`doc/decisions/remote-ipc.md`, mynos-3vfk.1): the owner answered its
+  four open points. Machines found by a signed UDP broadcast, trusted
+  only by `ipc trust` and a code shown on both (phase 1b, mynos-3vfk.5);
+  the top bar says `IPC` when this machine's services are called from
+  elsewhere; `ipcd` started by hand for now; rules beyond `safe` (fs/1's
+  `open` for reading) built into the bridge. Phase 1 (mynos-3vfk.2) next.

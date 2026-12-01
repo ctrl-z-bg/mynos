@@ -511,6 +511,16 @@ that insists on one (macOS's Screen Sharing) does not connect yet.
    second (the first picture, 3 MB, takes a few seconds; then only what
    changes travels).
 
+**In a browser.** MyNOS's web server shows the screen too, in a page:
+`http://MYNOS/screen` (in QEMU with `tools/run-demo.sh`,
+http://localhost:8080/screen). Its client talks over a WebSocket to
+`httpd`, which joins it to `vncd`; start `vncd &` and `gui` first.
+Nothing to install, a phone will do. The page is allowed to whoever may
+write to the web server (QEMU's host; anyone, with `httpd -w`) and to
+MyNOS itself, so from another computer go through SSH:
+`ssh -L 8080:127.0.0.1:80 alice@MYNOS`, then http://localhost:8080/screen.
+Click the screen to type into it.
+
 **On a Raspberry Pi.** The same as step 3, from another computer on the
 LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then
 `vncviewer 127.0.0.1`. (Not yet tried on a Pi.)

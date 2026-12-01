@@ -59,7 +59,7 @@ FILES = ../init/init.byte ../init/shutdown.byte init.rc ocamlrun consoled kilo n
 	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf \
 	../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../screenshot/screenshot.byte ../vncd/vncd.byte \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
 	../services/llm/llmd.byte \
 	../third_party/ca-certificates/cacert.pem \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/pager/mapcat.byte ../services/ata/ata.byte \

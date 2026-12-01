@@ -1,0 +1,234 @@
+(* basic: MyNOS BASIC (doc/decisions/basic.md).
+
+     basic                 the machine in a window, at Ready.
+     basic FILE.bas        the program loaded and run in the window
+     basic -e 'LINE'       a line run here, on standard output
+     basic -p FILE.bas     a program run here, on standard output
+     basic --test FILE.md  the examples of a Markdown file run as tests
+     basic --full [FILE]   the machine on the whole screen (the graphical
+                           session started if it is not); SYSTEM ends it
+     basic --boot on|off   the full-screen start at every boot, or not
+
+   The palette and the font are read from palette.txt and font.txt when
+   it starts: in $BASIC_DIR, or beside the program (/disk/pkg/basic). *)
+
+let version = "1.0"
+
+let data_file name =
+  let dirs = List.filter_map (fun d -> d) [
+      Sys.getenv_opt "BASIC_DIR";
+      Some "/disk/pkg/basic";
+      Some (Filename.dirname Sys.executable_name);
+      (if Array.length Sys.argv > 0 then Some (Filename.dirname Sys.argv.(0)) else None);
+    ] in
+  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d name)) dirs with
+  | Some d -> In_channel.with_open_bin (Filename.concat d name) In_channel.input_all
+  | None ->
+    Printf.eprintf "basic: no %s (in %s)\n%!" name (String.concat ", " dirs);
+    exit 2
+
+(* {1 On standard output} *)
+
+let console_host () =
+  let column = ref 0 in
+  let print s =
+    print_string s;
+    String.iter (fun c -> if c = '\n' then column := 0 else if Char.code c land 0xC0 <> 0x80 then incr column) s in
+  {
+    Interp.print;
+    column = (fun () -> !column);
+    input = (fun () -> flush stdout; match In_channel.input_line stdin with Some l -> column := 0; Some l | None -> None);
+    poll = (fun () -> false);
+    on_break = (fun _ -> ());
+    command = (fun k args -> match k, args with
+        | "WAIT", [ Value.Num n ] -> Mynos.sleep (max 0. (Number.to_float n))
+        | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY"), _ -> ()
+        | _ -> raise (Value.Error (k ^ " needs the window")));
+    point = (fun _ _ -> -1);
+    inkey = (fun () -> "");
+    timer = Mynos.uptime;
+    ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
+    request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
+    (* no one to ask: what --allow named, nothing else *)
+    confirm = (fun _ -> 'N');
+    services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+  }
+  |> Mynos_services.host_fields
+
+let console r =
+  Repl.set_host r (console_host ());
+  r.Repl.dir <- Sys.getcwd ()
+
+(* --allow HOST,SERVICE/REQUEST,...: what basic -e and -p may reach *)
+let granted = ref []
+
+let run_line line =
+  let r = Repl.create (console_host ()) in
+  console r;
+  r.Repl.m.Interp.granted <- !granted;
+  r.Repl.mode <- Repl.Batch;
+  let ok =
+    try
+      (match Repl.command r line with
+       | `Run -> Repl.run_program r
+       | _ -> ());
+      true
+    with
+    | Interp.Basic_error (m, loc) | Interp.Compile_error (m, loc) -> Repl.error r m loc; false
+    | Value.Error m | Number.Error m -> Repl.error r m None; false
+    | Repl.Abandon | Repl.Line_stopped -> false in
+  flush stdout;
+  exit (if ok then 0 else 1)
+
+let run_file file =
+  let r = Repl.create (console_host ()) in
+  console r;
+  r.Repl.m.Interp.granted <- !granted;
+  match Repl.read_file file with
+  | exception Sys_error e -> Printf.eprintf "basic: %s\n" e; exit 2
+  | lines ->
+    let ok = Repl.batch r lines in
+    flush stdout;
+    exit (if ok then 0 else 1)
+
+(* {1 In the window} *)
+
+let free_mb () =
+  try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> 0
+
+let network_up () =
+  match Mynos.lookup "net" with
+  | exception _ -> false
+  | _ ->
+    (try
+       let n = Net.connect () in
+       let c = Net.call n Net.Config in
+       c.Net.address <> "" && c.Net.address <> "0.0.0.0"
+     with _ -> false)
+
+(* the first screen; on the whole screen, a line more: there is no
+   close box, and SYSTEM is the way back (the owner's, 2026-12-01) *)
+let boot ?(full = false) (w : Window.t) =
+  let s = w.Window.screen in
+  Screen.clear s;
+  Screen.print s "\nMyNOS BASIC ";
+  Screen.print s version;
+  Screen.print s "\n";
+  (* the sixteen colours, two cells each *)
+  for c = 0 to 15 do
+    let fg = s.Screen.fg in
+    s.Screen.fg <- c;
+    Screen.put s 0x2580; Screen.put s 0x2580;
+    s.Screen.fg <- fg
+  done;
+  Screen.print s "\n\n";
+  Screen.print s (Printf.sprintf "%d MB free, numbers exact\n" (free_mb ()));
+  Screen.print s (Printf.sprintf "Model: %s   Network: %s\n"
+                    (if Sys.file_exists "/disk/llm.env" then "ready" else "none")
+                    (if network_up () then "up" else "down"));
+  if full then Screen.print s "SYSTEM returns to MyNOS's shell\n";
+  Screen.print s "\nReady.\n"
+
+let window ?(full = false) file =
+  let font = Screen.parse_font (data_file "font.txt") in
+  let palette = Screen.parse_palette (data_file "palette.txt") in
+  let w = Window.open_window ~full ~title:"MyNOS BASIC" font palette in
+  let s = w.Window.screen in
+  let r = Repl.create (console_host ()) in
+  let host = {
+    Interp.print = (fun t -> Screen.print s t);
+    column = (fun () -> Screen.column s);
+    input = (fun () -> Window.read_line w ~input:true);
+    poll = (fun () -> Window.poll w);
+    on_break = (fun _ -> ());
+    command = Window.command w;
+    point = Window.point w;
+    inkey = (fun () -> Window.inkey w);
+    timer = Mynos.uptime;
+    ask = (fun _ _ _ -> ("", 0)); http = (fun _ _ _ _ _ -> (0, "", ""));
+    request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
+    confirm = Window.confirm w;
+    services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+  } |> Mynos_services.host_fields
+         ~aw:{ Mynos_services.await = (fun ~what ~timeout f -> Window.await w ~what ~timeout f) } in
+  Repl.set_host r host;
+  r.Repl.read <- (fun () -> Window.read_line w ~input:false);
+  r.Repl.cls <- (fun () -> Screen.clear s);
+  r.Repl.edit <- Window.edit w;
+  r.Repl.error_colour <- (fun on ->
+      s.Screen.fg <- (if on then s.Screen.palette.Screen.errors else s.Screen.palette.Screen.text));
+  (try Sys.mkdir "/disk/basic" 0o755 with _ -> ());
+  r.Repl.dir <- (if Sys.file_exists "/disk/basic" then "/disk/basic" else "/disk");
+  boot ~full w;
+  (match file with
+   | Some f ->
+     (try
+        Repl.set_program r (Repl.read_file f);
+        Screen.print s ("RUN\n");
+        Repl.run_program r;
+        Repl.ready r
+      with
+      | Interp.Basic_error (m, loc) | Interp.Compile_error (m, loc) -> Repl.error r m loc; Repl.ready r
+      | Value.Error m | Number.Error m -> Repl.error r m None; Repl.ready r
+      | Repl.Abandon | Repl.Line_stopped -> Repl.ready r
+      | Window.Closed -> Window.close w; exit 0)
+   | None -> ());
+  (try Repl.main r with Window.Closed -> ());
+  Window.close w;
+  exit 0
+
+(* {1 The full-screen start, at boot}
+
+   basic --boot on writes /disk/autostart, the command line the first sh
+   of a boot runs as if it were typed: basic --full then has the keys, as
+   a command typed has. (A service started by init, the first way, shared
+   the keys with sh, which was reading at its prompt: BASIC got none.)
+   on and off also take away that first way's service, if it is there. *)
+
+let autostart = "/disk/autostart"
+let command = "basic --full"
+let old_rc = "/disk/pkg/services/basic.rc"
+let old_prog = "/disk/pkg/basic/boot.byte"
+
+let boot_switch on =
+  (try Sys.remove old_rc with Sys_error _ -> ());
+  (try Sys.remove old_prog with Sys_error _ -> ());
+  let current = try Some (String.trim (In_channel.with_open_bin autostart In_channel.input_all))
+    with Sys_error _ -> None in
+  (try
+     match on, current with
+     | true, Some c when c <> command ->
+       Printf.eprintf "basic: %s already runs %S at boot: not changed\n" autostart c; exit 1
+     | true, _ ->
+       Out_channel.with_open_bin autostart (fun oc -> output_string oc (command ^ "\n"));
+       print_endline "basic: on the whole screen at every boot; basic --boot off undoes it"
+     | false, Some c when c <> command ->
+       Printf.eprintf "basic: %s runs %S, not basic: not changed\n" autostart c; exit 1
+     | false, _ ->
+       (try Sys.remove autostart with Sys_error _ -> ());
+       print_endline "basic: no more at boot"
+   with Sys_error e -> Printf.eprintf "basic: %s\n" e; exit 1);
+  exit 0
+
+let usage () =
+  prerr_endline "usage: basic [FILE.bas] | basic -e LINE | basic -p FILE.bas | basic --test FILE.md... \
+                 | basic --full [FILE.bas] | basic --boot on|off";
+  exit 2
+
+let () =
+  let rec strip = function
+    | "--allow" :: what :: rest -> granted := String.split_on_char ',' what @ !granted; strip rest
+    | a :: rest -> a :: strip rest
+    | [] -> [] in
+  match strip (List.tl (Array.to_list Sys.argv)) with
+  | [] -> window None
+  | [ "-e"; line ] -> run_line line
+  | [ "-p"; file ] -> run_file file
+  | "--test" :: files -> exit (Doctest.run ~system:Mynos_services.doctest_system files)
+  | [ "--full" ] -> window ~full:true None
+  | [ "--full"; file ] -> window ~full:true (Some file)
+  | [ "--boot"; "on" ] -> boot_switch true
+  | [ "--boot"; "off" ] -> boot_switch false
+  | [ "-h" ] | [ "--help" ] -> usage ()
+  | [ file ] when String.length file > 0 && file.[0] <> '-' -> window (Some file)
+  | _ -> usage ()

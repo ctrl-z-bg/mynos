@@ -1250,6 +1250,659 @@ proc @change_room(rx: u8, ry: u8):
         else l)
     |> String.concat "\n"
 
+(* BitmapWorld scroll (LIBRARY L3, the MSX2): msxdsl's BitmapWorld(rows,
+   cells, scroll="y", bottom=n) written in Zeta: map rows of 16 cells
+   (row 0 the top, the end of a vertical shooter) in a ring of 16 rows in
+   the scrolled page, R#23 = world_y & 255, nothing ever copied; step(dy)
+   draws one cell of the row ahead (one HMMM); a HUD strip under the view
+   shown by the line interrupt (runtime/bwscroll.asm, its constants the
+   __ZBW_ ones, given to the assembler by the compiler).
+   object W = BitmapWorld scroll(map "f.csv", cells IMG, flags "t.csv",
+                                 page 1, bottom 24, hud_y 212, hud_page 0,
+                                 lines 212, bank B) *)
+(* an expression written back as Zeta text (an object's options passed on
+   to the code it generates, evaluated there with the program's constants) *)
+let rec src_of (e : expr) : string =
+  let args l = String.concat ", " (List.map (function Pos x -> src_of x | Named (k, x) -> k ^ " " ^ src_of x) l) in
+  match e.e with
+  | Int n -> string_of_int n
+  | Fix f -> if Float.is_integer f then Printf.sprintf "%.1f" f else Printf.sprintf "%.17g" f
+  | Str s -> Printf.sprintf "%S" s
+  | Bool b -> if b then "true" else "false"
+  | Name n -> n
+  | Field (a, f) -> src_of a ^ "." ^ f
+  | Index (a, i) -> src_of a ^ "[" ^ src_of i ^ "]"
+  | Call (f, l) -> src_of f ^ "(" ^ args l ^ ")"
+  | Unop ("not", a) -> "(not " ^ src_of a ^ ")"
+  | Unop (o, a) -> "(" ^ o ^ src_of a ^ ")"
+  | Binop (o, a, b) -> "(" ^ src_of a ^ " " ^ o ^ " " ^ src_of b ^ ")"
+  | Compare (a, r) -> "(" ^ src_of a ^ String.concat "" (List.map (fun (o, b) -> " " ^ o ^ " " ^ src_of b) r) ^ ")"
+  | Cond (c, a, b) -> "(" ^ src_of a ^ " if " ^ src_of c ^ " else " ^ src_of b ^ ")"
+  | List l -> "[" ^ String.concat ", " (List.map src_of l) ^ "]"
+  | Comp (b, v, it) -> "[" ^ src_of b ^ " for " ^ v ^ " in " ^ src_of it ^ "]"
+  | Range (a, b, incl) -> src_of a ^ (if incl then "..=" else "..") ^ src_of b
+  | Spawn _ | Dict _ | Probe _ -> err e.at "this cannot be an object's option"
+
+(* BitmapHud (LIBRARY L18, msxdsl's BitmapHud): a HUD in the lines of a
+   bitmap page. Its number fields' cells keep what they should show (want)
+   and what they show (shown); num, add, icons and cell change want, update
+   copies the changed cells (HMMM) from the digit sheet, max_cells_per_frame
+   a frame; a bar is filled (HMMV) where it changed, at once.
+     object hud = BitmapHud(page 0, y 212, lines 24, dy 6, mode 8,
+         digits d_digits, digits_y 192, ink HUD_INK, paper [colour a line…],
+         labels [[4, "SC"], [88, "HI"]],
+         numbers [HI(106, 6), LIVES(192, 5), SCORE(22, 6)],
+         bars [ENERGY(32, 18, 192, 3, 0x3C, 0x09)], max_cells_per_frame 1)
+   hud.draw(), hud.flush(), hud.update(), hud.num(hud.SCORE, v [, zeros]),
+   hud.add(hud.SCORE, points [, place]), hud.icons(F, n, icon, blank),
+   hud.cell(F, k, c), hud.bar(hud.ENERGY, v, max), hud.bar_hide(F).
+   The digit sheet's cells are 8 pixels wide in one row from (0, digits_y)
+   of digits_page; the program loads it there. *)
+let bitmap_hud_text line n opts =
+  List.iter (fun (k, _) ->
+      if not (List.mem k [ "page"; "y"; "lines"; "dy"; "mode"; "digits"; "digits_page"; "digits_y"; "ink"; "paper";
+                           "border"; "labels"; "numbers"; "bars"; "max_cells_per_frame"; "bank"; "cell_h" ]) then
+        err line "BitmapHud(%s …): not an option (page, y, lines, dy, mode, digits, digits_page, digits_y, ink, paper, border, labels, numbers, bars, max_cells_per_frame, bank)" k) opts;
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  let src k d = match get k with Some e -> src_of e | None -> d in
+  let lit k d = match get k with Some e -> int_of line e | None -> d in
+  let mode = lit "mode" 8 in
+  if not (List.mem mode [ 5; 6; 7; 8 ]) then err line "BitmapHud(mode %d): the bitmap screens 5 to 8" mode;
+  let width = if mode = 6 || mode = 7 then 512 else 256 in
+  let xt = if mode = 6 || mode = 7 then "u16" else "u8" in
+  let amask = match mode with 5 | 7 -> 0xFE | 6 -> 0xFC | _ -> 0xFF in
+  let ch = lit "cell_h" 8 in
+  if ch <> 8 && ch <> 16 then err line "BitmapHud(cell_h %d): the digit cells are 8x8 or 8x16" ch;
+  let page = src "page" "0" and y = src "y" "0" and lines = src "lines" (string_of_int ch) in
+  let dy = src "dy" (Printf.sprintf "((%s - %d) // 2)" lines ch) in
+  let dpage = src "digits_page" page and dy0 = src "digits_y" "0" in
+  let ink = src "ink" "15" in
+  let cap = lit "max_cells_per_frame" 2 in
+  if cap < 1 || cap > 254 then err line "BitmapHud: max_cells_per_frame is 1..254";
+  let bk = match get "bank" with
+    | Some { e = Name "auto"; _ } -> " bank auto"
+    | Some e -> Printf.sprintf " bank %d" (int_of line e)
+    | None -> "" in
+  (match get "digits" with Some { e = Name _; _ } | None -> () | Some _ -> err line "BitmapHud(digits IMG): the digit sheet, an image");
+  let entries k = match get k with
+    | Some { e = List l; _ } -> List.map (fun (e : expr) -> match e.e with
+        | Call ({ e = Name f; _ }, a) -> f, List.map (function Pos x | Named (_, x) -> x) a
+        | _ -> err line "BitmapHud(%s [NAME(…), …])" k) l
+    | Some _ -> err line "BitmapHud(%s [NAME(…), …])" k
+    | None -> [] in
+  let numbers = entries "numbers" and bars = entries "bars" in
+  if numbers = [] && bars = [] then err line "BitmapHud: no numbers and no bars: nothing to show";
+  (* the cells: x, the line (y + dy), field by field *)
+  let first = ref [] and last = ref [] and cx = ref [] and cy = ref [] in
+  List.iter (fun (f, a) ->
+      let x, nd, fdy = match a with
+        | [ x; d ] -> src_of x, int_of line d, dy
+        | [ x; d; fd ] -> src_of x, int_of line d, src_of fd
+        | _ -> err line "BitmapHud numbers: %s(x, digits [, dy])" f in
+      if nd < 1 || nd > 16 then err line "BitmapHud numbers: %s: 1..16 digits" f;
+      first := List.length !cx :: !first;
+      for k = 0 to nd - 1 do
+        cx := !cx @ [ if k = 0 then x else Printf.sprintf "%s + %d" x (8 * k) ];
+        cy := !cy @ [ Printf.sprintf "%s + %s" y fdy ]
+      done;
+      last := List.length !cx - 1 :: !last) numbers;
+  let first = List.rev !first and last = List.rev !last and cx = !cx and cy = !cy in
+  let nd = List.length cx and nf = List.length numbers and nb = List.length bars in
+  if nd > 255 then err line "BitmapHud: more than 255 digit cells";
+  let one_cy = List.for_all (( = ) (List.hd (cy @ [ "" ]))) cy in
+  let b = Buffer.create 8192 in
+  let pr fmt = Printf.bprintf b fmt in
+  let p = "__" ^ n ^ "_" in
+  pr "const %sND = %d\nconst %sNB = %d\nconst %sMAXC = %d\nconst %sPAGE = %s\nconst %sDPAGE = %s\nconst %sY = %s\nconst %sLINES = %s\nconst %sAMASK = %d\n"
+    p nd p nb p cap p page p dpage p y p lines p amask;
+  List.iteri (fun k (f, _) -> pr "const %s%s = %d\n" p f k) numbers;
+  List.iteri (fun k (f, _) -> pr "const %s%s = %d\n" p f k) bars;
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  if nd > 0 then begin
+    pr "const %sfirst: rom u8[] = [%s]%s\nconst %slast: rom u8[] = [%s]%s\n" p (ints first) bk p (ints last) bk;
+    pr "const %scx: rom %s[] = [%s]%s\n" p xt (String.concat ", " cx) bk;
+    if one_cy then pr "const %sCY = %s\n" p (List.hd cy)
+    else pr "const %scy: rom u8[] = [%s]%s\n" p (String.concat ", " cy) bk;
+    pr "const %sP10: rom u16[] = [10000, 1000, 100, 10, 1]%s\n" p bk;
+    pr "var %swant: u8[%d]\nvar %sshown: u8[%d]\nvar %spos: u8 = %d\nvar %shi: u8 = 0\nvar %sbuf: u8[5]\nvar %snok: u8[%d]\nvar %snval: u16[%d]\n"
+      p nd p nd p nd p p p (max 1 nf) p (max 1 nf)
+  end;
+  (* the paper: a colour, or a colour a line (one fill a run of equal
+     lines: the runs computed at build time) *)
+  let runs = match get "paper" with
+    | Some ({ e = List _ | Binop _; _ } as e) ->
+      pr "const %sPAPER = %s\n" p (src_of e);
+      pr "fn %sruns() -> list:\n    let l = %sPAPER\n    let py = []\n    let pn = []\n    let pc = []\n    let start = 0\n    let k = 1\n" p p;
+      pr "    if len(l) != %s: error(\"BitmapHud(paper [...]): a colour a line of the HUD\")\n" lines;
+      pr "    while k <= len(l):\n        if k == len(l) or l[k] != l[start]:\n";
+      pr "            py = append(py, %s + start)\n            pn = append(pn, k - start)\n            pc = append(pc, l[start])\n            start = k\n        k += 1\n" y;
+      pr "    return [py, pn, pc]\nconst %sRUNS = %sruns()\nconst %sNRUNS = len(%sRUNS[0])\n" p p p p;
+      pr "const %spy: rom u8[] = %sRUNS[0]%s\nconst %spn: rom u8[] = %sRUNS[1]%s\nconst %spc: rom u8[] = %sRUNS[2]%s\n" p p bk p p bk p p bk;
+      `Runs
+    | Some e -> `One (src_of e)
+    | None -> `None in
+  (* the bars: constants for one, tables for more *)
+  let bar_specs = List.map (fun (f, a) -> match a with
+      | [ x; bdy; w; h; full; empty ] -> f, src_of x, Printf.sprintf "%s + %s" y (src_of bdy), src_of w, src_of h, src_of full, src_of empty
+      | _ -> err line "BitmapHud bars: %s(x, dy, w, h, full, empty)" f) bars in
+  let bar_k what = if nb = 1 then Printf.sprintf "%sB%s" p what else Printf.sprintf "%sb%s[field]" p (String.lowercase_ascii what) in
+  (match bar_specs with
+   | [ (_, x, by, w, h, full, empty) ] ->
+     pr "const %sBX = %s\nconst %sBY = %s\nconst %sBW = %s\nconst %sBH = %s\nconst %sBFULL = %s\nconst %sBEMPTY = %s\n"
+       p x p by p w p h p full p empty;
+     pr "var %sbshown: u8 = 255\nvar %sbval: u8 = 0\nvar %sbmax: u8 = 0\n" p p p
+   | [] -> ()
+   | l ->
+     let col sel = String.concat ", " (List.map sel l) in
+     pr "const %sbx: rom %s[] = [%s]%s\n" p xt (col (fun (_, x, _, _, _, _, _) -> x)) bk;
+     pr "const %sby: rom u8[] = [%s]%s\n" p (col (fun (_, _, y, _, _, _, _) -> y)) bk;
+     pr "const %sbw: rom u8[] = [%s]%s\n" p (col (fun (_, _, _, w, _, _, _) -> w)) bk;
+     pr "const %sbh: rom u8[] = [%s]%s\n" p (col (fun (_, _, _, _, h, _, _) -> h)) bk;
+     pr "const %sbfull: rom u8[] = [%s]%s\n" p (col (fun (_, _, _, _, _, f, _) -> f)) bk;
+     pr "const %sbempty: rom u8[] = [%s]%s\n" p (col (fun (_, _, _, _, _, _, e) -> e)) bk;
+     pr "var %sbshown: u8[%d]\nvar %sbval: u8[%d]\nvar %sbmax: u8[%d]\n" p nb p nb p nb);
+  let bshown = if nb = 1 then p ^ "bshown" else p ^ "bshown[field]" in
+  let bval = if nb = 1 then p ^ "bval" else p ^ "bval[field]" in
+  let bmax = if nb = 1 then p ^ "bmax" else p ^ "bmax[field]" in
+  (* draw: the paper, the border, the labels, every cell queued, the bars
+     drawn whole by their next bar() *)
+  pr "proc %sdraw()%s:\n" p bk;
+  (match runs with
+   | `Runs -> pr "    for i in 0..%sNRUNS: vdp.cmd.fill(0, %spy[i], %d, %spn[i], %spc[i], %s)\n" p p width p p page
+   | `One c -> pr "    vdp.cmd.fill(0, %s, %d, %s, %s, %s)\n" y width lines c page
+   | `None -> ());
+  (match get "border" with Some e -> pr "    vdp.cmd.fill(0, %s, %d, 1, %s, %s)\n" y width (src_of e) page | None -> ());
+  let labels = match get "labels" with
+    | Some { e = List l; _ } -> List.map (fun (e : expr) -> match e.e with
+        | List [ x; { e = Str s; _ } ] -> src_of x, s, dy
+        | List [ x; { e = Str s; _ }; ld ] -> src_of x, s, src_of ld
+        | _ -> err line "BitmapHud(labels [[x, \"TEXT\"] or [x, \"TEXT\", dy], …])") l
+    | Some _ -> err line "BitmapHud(labels [[x, \"TEXT\"], …])"
+    | None -> [] in
+  if labels <> [] then begin
+    pr "    vdp.cmd.wait()\n";
+    List.iter (fun (x, s, ld) ->
+        (match runs with
+         | `One c -> pr "    vdp.cmd.fill(%s, %s + %s, %d, 8, %s, %s)\n    vdp.cmd.wait()\n" x y ld (8 * String.length s) c page
+         | _ -> ());
+        pr "    vdp.print(%s, %s + %s, %S, %s, %s)\n" x y ld s ink page) labels
+  end;
+  if nd > 0 then pr "    for k in 0..%sND: %sshown[k] = 255\n    %spos = 0\n    %shi = %sND - 1\n" p p p p p;
+  if nb = 1 then pr "    %sbshown = 255\n" p
+  else if nb > 1 then pr "    for k in 0..%sNB: %sbshown[k] = 255\n" p p;
+  pr "    pass\n";
+  let replace pairs t =
+    List.fold_left (fun t (pat, by) ->
+        let bf = Buffer.create (String.length t) and k = String.length pat and i = ref 0 in
+        while !i < String.length t do
+          if !i + k <= String.length t && String.sub t !i k = pat then (Buffer.add_string bf by; i := !i + k)
+          else (Buffer.add_char bf t.[!i]; incr i)
+        done;
+        Buffer.contents bf) t pairs in
+  let fill t = replace [ "$BK", bk; "$DY0", dy0; "$CYK", (if one_cy then p ^ "CY" else p ^ "cy[k]");
+                         "$CH", string_of_int ch; "$DPAGE", dpage; "$PAGE", page; "@", p ] t in
+  if nd > 0 then Buffer.add_string b (fill {|proc @cells(cap: u8)$BK:
+    # at most cap cells whose want is not what they show (HMMM from the sheet)
+    let k: u8 = @pos
+    if k >= @ND: return
+    let e: u8 = @hi
+    let n: u8 = 0
+    while k <= e:
+        let c: u8 = @want[k]
+        if @shown[k] != c:
+            if n == cap:
+                @pos = k
+                return
+            @shown[k] = c
+            vdp.cmd.copy(c * 8, $DY0, @cx[k], $CYK, 8, $CH, $DPAGE, $PAGE)
+            n += 1
+        k += 1
+    @pos = @ND
+    @hi = 0
+proc @update()$BK:
+    @cells(@MAXC)
+proc @flush()$BK:
+    @cells(255)
+proc @num(field: u8, value: u16, zeros: u8 = 0)$BK:
+    # value in decimal into the field's cells (its last 5 digits), then
+    # zeros fixed 0s (a score kept in tens)
+    if @nok[field] != 0 and @nval[field] == value: return
+    @nok[field] = 1
+    @nval[field] = value
+    let f: u8 = @first[field]
+    let k: u8 = @last[field]
+    let v: u16 = value
+    for i in 0..5:
+        let d: u8 = 0
+        while v >= @P10[i]:
+            v -= @P10[i]
+            d += 1
+        @buf[i] = d
+    let c: u8 = k
+    let z: u8 = zeros
+    let left: u8 = 5
+    loop:
+        if z > 0:
+            @want[c] = 0
+            z -= 1
+        elif left > 0:
+            left -= 1
+            @want[c] = @buf[left]
+        else: @want[c] = 0
+        if c == f: break
+        c -= 1
+    if f < @pos: @pos = f
+    if k > @hi: @hi = k
+proc @add(field: u8, points: u8, place: u8 = 0)$BK:
+    # points added at decimal place `place` of the field's digits, carrying
+    # to the left; past the first digit the field all nines
+    @nok[field] = 0
+    let f: u8 = @first[field]
+    let k: u8 = @last[field]
+    if place > k - f: return
+    k -= place
+    let c: u8 = points
+    let hh: u8 = 0
+    while c >= 100:
+        c -= 100
+        hh += 1
+    let t: u8 = 0
+    while c >= 10:
+        c -= 10
+        t += 1
+    loop:
+        let v: u8 = @want[k] + c
+        c = t
+        t = hh
+        hh = 0
+        if v >= 10:
+            v -= 10
+            c += 1
+        @want[k] = v
+        if c == 0 and t == 0: break
+        if k == f:
+            k = @last[field]
+            loop:
+                @want[k] = 9
+                if k == f: break
+                k -= 1
+            break
+        k -= 1
+    if f < @pos: @pos = f
+    k = @last[field]
+    if k > @hi: @hi = k
+proc @icons(field: u8, n: u8, icon: u8, blank: u8)$BK:
+    # the field's cells: n copies of sheet cell icon, then blank
+    @nok[field] = 0
+    let k: u8 = @first[field]
+    if k < @pos: @pos = k
+    let e: u8 = @last[field]
+    if e > @hi: @hi = e
+    let i: u8 = 0
+    loop:
+        if i < n: @want[k] = icon
+        else: @want[k] = blank
+        if k == e: break
+        k += 1
+        i += 1
+proc @cell(field: u8, k: u8, c: u8)$BK:
+    # cell k of the field shows sheet cell c (queued for update)
+    @nok[field] = 0
+    let i: u8 = @first[field] + k
+    @want[i] = c
+    if i < @pos: @pos = i
+    if i > @hi: @hi = i
+|});
+  if nb > 0 then begin
+    let fb = replace [ "$BX", bar_k "X"; "$BY", bar_k "Y"; "$BW", bar_k "W"; "$BH", bar_k "H";
+                       "$BFULL", bar_k "FULL"; "$BEMPTY", bar_k "EMPTY";
+                       "$BSHOWN", bshown; "$BVAL", bval; "$BMAX", bmax;
+                       "$MASK", (if amask = 0xFF then "" else Printf.sprintf "\n    px &= %d" amask) ] in
+    Buffer.add_string b (fill (fb {|proc @bar(field: u8, value: u8, max: u8)$BK:
+    # the bar value / max full: only the part that changed filled, now
+    if $BSHOWN != 255 and $BVAL == value and $BMAX == max: return
+    $BVAL = value
+    $BMAX = max
+    let px: u8 = $BW
+    if value < max: px = u8((u16($BW) * u16(value)) // u16(max))$MASK
+    let s: u8 = $BSHOWN
+    if px == s: return
+    $BSHOWN = px
+    if s == 255:
+        vdp.cmd.fill($BX, $BY, $BW, $BH, $BEMPTY, $PAGE)
+        s = 0
+    let c: u8 = $BFULL
+    let a: u8 = s
+    let n: u8 = px - s
+    if px < s:
+        c = $BEMPTY
+        a = px
+        n = s - px
+    if n > 0: vdp.cmd.fill($BX + a, $BY, n, $BH, c, $PAGE)
+|}));
+    (match runs with
+     | `Runs -> Buffer.add_string b (fill (fb {|proc @bar_hide(field: u8)$BK:
+    # the paper over the bar (its lines' runs); the next bar() draws it whole
+    $BSHOWN = 255
+    for i in 0..@NRUNS:
+        let a: u8 = @py[i]
+        let b: u8 = a + @pn[i]
+        if a < $BY: a = $BY
+        if b > $BY + $BH: b = $BY + $BH
+        if a < b: vdp.cmd.fill($BX, a, $BW, b - a, @pc[i], $PAGE)
+|}))
+     | `One c -> Buffer.add_string b (fill (fb (Printf.sprintf {|proc @bar_hide(field: u8)$BK:
+    $BSHOWN = 255
+    vdp.cmd.fill($BX, $BY, $BW, $BH, %s, $PAGE)
+|} c)))
+     | `None -> ())
+  end;
+  Buffer.contents b
+
+(* HudLayer (LIBRARY L18, msxdsl's HudLayer): a HUD of tile rows, the top
+   `rows` and the bottom `bottom` of the 24, each cell's tile kept in a
+   shadow so only what changes is written.
+     object hud = HudLayer(rows 0, bottom 2, digit0 G_0, blank G_SPACE,
+         letters G_A, texts ["READY", "GAME OVER"], bank auto)
+   hud.reset(), hud.put(x, y, t), hud.score(x, y, v [, digits]) (1..5),
+   hud.lives(x, y, n, tile [, max]), hud.bar(x, y, v, max, tile0, levels)
+   (a cell holds 0..levels units, tiles tile0..tile0 + levels),
+   hud.say_text(k, x, y [, per_frame]) and hud.say_step() once a frame
+   (texts[k], per_frame glyphs a frame, cut at the row's end), hud.saying
+   (the glyphs left). A text's letters are letters + 0..25, its digits
+   digit0 + 0..9, the rest blank. *)
+let hud_layer_text line n opts =
+  List.iter (fun (k, _) ->
+      if not (List.mem k [ "rows"; "bottom"; "digit0"; "blank"; "letters"; "texts"; "bank" ]) then
+        err line "HudLayer(%s …): not an option (rows, bottom, digit0, blank, letters, texts, bank)" k) opts;
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  let src k d = match get k with Some e -> src_of e | None -> d in
+  let lit k d = match get k with Some e -> int_of line e | None -> d in
+  let top = lit "rows" 2 and bot = lit "bottom" 0 in
+  if top < 0 || top > 8 || bot < 0 || bot > 8 || top + bot < 1 || top + bot > 8 then
+    err line "HudLayer: rows (the top ones) and bottom 0..8, 1..8 rows in all";
+  let bk = match get "bank" with
+    | Some { e = Name "auto"; _ } -> " bank auto"
+    | Some e -> Printf.sprintf " bank %d" (int_of line e)
+    | None -> "" in
+  let size = (top + bot) * 32 and bofs = 24 - bot - top in
+  let p = "__" ^ n ^ "_" in
+  let b = Buffer.create 4096 in
+  let pr fmt = Printf.bprintf b fmt in
+  pr "const %sTOP = %d\nconst %sBOT = %d\nconst %sBOFS = %d\nconst %sSIZE = %d\n" p top p bot p bofs p size;
+  pr "const %sD0 = %s\nconst %sBLANK = %s\nconst %sLETTERS = %s\n" p (src "digit0" "48") p (src "blank" "32") p (src "letters" "65");
+  pr "const %sP10: rom u16[] = [10000, 1000, 100, 10, 1]%s\n" p bk;
+  pr "var %sshadow: u8[%d]\nvar %slast: u16[%d]\nvar %sbuf: u8[5]\nvar %ssaying: u8 = 0\nvar %ssay_p: u16 = 0\nvar %ssay_s: u8 = 0\nvar %ssay_v: u16 = 0\nvar %ssay_pf: u8 = 4\n"
+    p size p size p p p p p p;
+  (* the shadow cell of (x, y) *)
+  let cell = if bot = 0 then "y * 32 + x" else if top = 0 then "(y - @BOFS) * 32 + x"
+    else "(y if y < @TOP else y - @BOFS) * 32 + x" in
+  let texts = match get "texts" with
+    | Some { e = List l; _ } -> List.map (fun (e : expr) -> match e.e with Str s -> s | _ -> err line "HudLayer(texts [\"…\", …])") l
+    | Some _ -> err line "HudLayer(texts [\"…\", …])"
+    | None -> [] in
+  if List.length texts > 128 then err line "HudLayer: 128 texts at most";
+  if texts <> [] then begin
+    (* the texts as tiles, at build time *)
+    pr "fn %sglyph(c: int) -> int:\n    if c >= 97 and c <= 122: c -= 32\n    if c >= 65 and c <= 90: return %sLETTERS + c - 65\n    if c >= 48 and c <= 57: return %sD0 + c - 48\n    return %sBLANK\n" p p p p;
+    let ts = String.concat ", " (List.map (Printf.sprintf "%S") texts) in
+    pr "const %sTEXTS = [%s]\n" p ts;
+    pr "const %stxt: rom u8[] = [%sglyph(c) for c in %sTEXTS[0]]" p p p;
+    List.iteri (fun i _ -> if i > 0 then pr " + [%sglyph(c) for c in %sTEXTS[%d]]" p p i) texts;
+    pr "%s\n" bk;
+    let offs = List.rev (snd (List.fold_left (fun (o, acc) t -> o + String.length t, o :: acc) (0, []) texts)) in
+    pr "const %stoff: rom u16[] = [%s]%s\n" p (String.concat ", " (List.map string_of_int offs)) bk;
+    pr "const %stlen: rom u8[] = [%s]%s\n" p (String.concat ", " (List.map (fun t -> string_of_int (min 255 (String.length t))) texts)) bk
+  end;
+  let replace pairs t =
+    List.fold_left (fun t (pat, by) ->
+        let bf = Buffer.create (String.length t) and k = String.length pat and i = ref 0 in
+        while !i < String.length t do
+          if !i + k <= String.length t && String.sub t !i k = pat then (Buffer.add_string bf by; i := !i + k)
+          else (Buffer.add_char bf t.[!i]; incr i)
+        done;
+        Buffer.contents bf) t pairs in
+  let fill t = replace [ "$CELL", cell; "$BK", bk; "@", p ] t in
+  Buffer.add_string b (fill {|proc @reset()$BK:
+    # forget what is on screen: the next calls write every tile
+    for k in 0..@SIZE: @shadow[k] = 255
+proc @put(x: u8, y: u8, t: u8)$BK:
+    let i: u8 = $CELL
+    if @shadow[i] != t:
+        @shadow[i] = t
+        tile x, y, t
+proc @score(x: u8, y: u8, value: u16, digits: u8 = 5)$BK:
+    # value in decimal, its last `digits` digits (1..5), leading zeros
+    let i: u8 = $CELL
+    if @shadow[i] != 255 and @last[i] == value: return
+    @last[i] = value
+    let v: u16 = value
+    for k in 0..5:
+        let d: u8 = 0
+        while v >= @P10[k]:
+            v -= @P10[k]
+            d += 1
+        @buf[k] = @D0 + d
+    for k in 0..digits: @put(x + k, y, @buf[k + 5 - digits])
+proc @lives(x: u8, y: u8, n: u8, t: u8, max: u8 = 5)$BK:
+    # n copies of tile t, then blanks up to max cells
+    let i: u8 = $CELL
+    let v: u16 = (u16(t) << 8) | u16(n)
+    if @shadow[i] != 255 and @last[i] == v: return
+    @last[i] = v
+    for k in 0..max:
+        if k < n: @put(x + k, y, t)
+        else: @put(x + k, y, @BLANK)
+proc @bar(x: u8, y: u8, value: u8, max: u8, tile0: u8, levels: u8)$BK:
+    # value units of max, a cell holding 0..levels (tile0 + units)
+    let i: u8 = $CELL
+    if @shadow[i] != 255 and @last[i] == u16(value): return
+    @last[i] = u16(value)
+    let k: u8 = 0
+    let lo: u8 = 0
+    while lo < max:
+        if value <= lo: @put(x + k, y, tile0)
+        elif value >= lo + levels: @put(x + k, y, tile0 + levels)
+        else: @put(x + k, y, tile0 + value - lo)
+        lo += levels
+        k += 1
+|});
+  if texts <> [] then Buffer.add_string b (fill {|proc @say_text(k: u8, x: u8, y: u8, per_frame: u8 = 4)$BK:
+    # texts[k] at (x, y), per_frame glyphs a say_step, cut at the row's end
+    @say_pf = per_frame
+    @say_v = u16(y) * 32 + x
+    @say_s = $CELL
+    @say_p = @toff[k]
+    let n: u8 = @tlen[k]
+    if n > 32 - x: n = 32 - x
+    @saying = n
+proc @say_step()$BK:
+    # once a frame: up to per_frame glyphs of the text, those not shown
+    if @saying == 0: return
+    let n: u8 = @saying
+    if n > @say_pf: n = @say_pf
+    @saying -= n
+    for k in 0..n:
+        let g: u8 = @txt[@say_p]
+        if @shadow[@say_s] != g:
+            @shadow[@say_s] = g
+            tile u8(@say_v) & 31, u8(@say_v >> 5), g
+        @say_s += 1
+        @say_v += 1
+        @say_p += 1
+|});
+  Buffer.contents b
+
+let bitmap_scroll_text line n opts =
+  let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
+  List.iter (fun (k, _) -> if not (List.mem k [ "map"; "cells"; "flags"; "page"; "bottom"; "hud_y"; "hud_page"; "lines"; "bank" ]) then
+                err line "BitmapWorld scroll(%s …): not yet" k) opts;
+  let str k = match get k with Some { e = Str s; _ } -> Some s | Some _ -> err line "BitmapWorld scroll(%s \"FILE\")" k | None -> None in
+  let num k d = match get k with Some e -> int_of line e | None -> d in
+  let rows = match str "map" with Some f -> f | None -> err line "BitmapWorld scroll(map \"f.csv\")" in
+  let img = match get "cells" with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld scroll(cells IMG)" in
+  let page = num "page" 1 and bottom = num "bottom" 0 and hud_y = num "hud_y" 212 and hud_page = num "hud_page" 0 in
+  let lines = num "lines" 212 and bank = num "bank" 0 in
+  if bottom = 0 then err line "BitmapWorld scroll: a strip under the view (bottom n) for now";
+  if bottom mod 8 <> 0 || bottom < 8 || bottom > 40 then err line "BitmapWorld scroll: bottom %d: 8..40, a multiple of 8" bottom;
+  let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
+                                                                                 | None -> err line "%s: %s is not a cell" rows v) r)
+      (csv_rows line rows) in
+  if List.exists (fun r -> List.length r <> 16) grid then err line "%s: rows of 16 cells" rows;
+  let height = List.length grid in
+  let data = List.concat grid in
+  let flags, names = match str "flags" with
+    | Some f ->
+      (match csv_rows line f with
+       | head :: rs ->
+         let ci k = match List.find_index (( = ) k) head with Some i -> i | None -> err line "%s: no column %s" f k in
+         let c = ci "cell" and fl = ci "flags" in
+         let nmi = List.find_index (( = ) "name") head in
+         let fs = List.map (fun r -> int_of_string (List.nth r c), int_of_string (List.nth r fl)) rs in
+         Array.to_list (Array.init 256 (fun k -> match List.assoc_opt k fs with Some v -> v | None -> 0)),
+         (match nmi with
+          | Some i -> List.filter_map (fun r -> let nm = List.nth r i in
+                                        if String.for_all (fun ch -> ch = '_' || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) nm
+                                        then Some (nm, int_of_string (List.nth r c)) else None) rs
+          | None -> [])
+       | [] -> err line "%s: no lines" f)
+    | None -> List.init 256 (fun _ -> 0), [] in
+  let view = lines - bottom in
+  let q = view and early = 5 in
+  let xb = q - 2 in
+  let eb = xb - early in
+  (* msxdsl's _pad(68): a djnz loop, nops, or 0s *)
+  let pad n =
+    let best = ref None in
+    (try
+       for b = 1 to 39 do
+         let r = n - 14 * b - 3 in
+         if r < 0 then raise Exit;
+         for k8 = 0 to 4 do
+           if r - 8 * k8 >= 0 && (r - 8 * k8) mod 5 = 0 then begin
+             best := Some (b, (r - 8 * k8) / 5, k8);
+             if (r - 8 * k8) / 5 <= 2 then raise Exit
+           end
+         done
+       done
+     with Exit -> ());
+    match !best with Some x -> x | None -> err line "split padding" in
+  let dbb, db5, db8 = pad 68 in
+  let b = Buffer.create 32768 in
+  let pr fmt = Printf.bprintf b fmt in
+  let p = "__" ^ n ^ "_" in
+  let ints l = String.concat ", " (List.map string_of_int l) in
+  let bk = if bank > 0 then Printf.sprintf " bank %d" bank else "" in
+  pr "const %smap: rom u8[] = [%s]%s\n" p (ints data) bk;
+  pr "const %sflg: rom u8[] = [%s]%s\n" p (ints flags) bk;
+  List.iter (fun (nm, c) -> pr "const %s%s = %d\n" p nm c) names;
+  pr "const %sHEIGHT = %d\nconst %sMAPSIZE = %d\nconst %sVIEW = %d\nconst %sLASTPX = %d\nconst %sPAGE = %d\n"
+    p height p (16 * height) p view p (max 0 (16 * height - view)) p page;
+  (* the runtime's constants (bwscroll.asm) *)
+  List.iter (fun (k, v) -> pr "const __ZBW_%s = %d\n" k v)
+    [ "EB", eb; "XB", xb; "R2V", (page lsl 5) lor 0x1F; "R2H", (hud_page lsl 5) lor 0x1F;
+      "HUDV", (hud_y - q) land 255; "NPOLL", 4; "DBB", dbb; "DB5", db5; "DB8", db8; "SPLIT", eb + 2 ];
+  pr "var %sworld_y: u16 = 0\nvar %sring: u8[256]\n" p p;
+  let replace pat by t =
+    let bf = Buffer.create (String.length t) and k = String.length pat and i = ref 0 in
+    while !i < String.length t do
+      if !i + k <= String.length t && String.sub t !i k = pat then (Buffer.add_string bf by; i := !i + k)
+      else (Buffer.add_char bf t.[!i]; incr i)
+    done;
+    Buffer.contents bf in
+  let t = {|proc @draw_cell(t: u8, x: u8, y: u8)$BK:
+    $IMG.draw(t, x, y, @PAGE)
+proc @set_vs(v: u8)$BK:
+    asm:
+        ld a,{v}
+        ld (zbw_vs),a
+proc @put_row(r: u16)$BK:
+    let o: u8 = (u8(r) & 15) * 16
+    let m: u16 = r * 16
+    let y: u8 = u8(r) * 16
+    let x: u8 = 0
+    for c in 0..16:
+        let t: u8 = @map[m + c]
+        @ring[o + c] = t
+        @draw_cell(t, x, y)
+        x += 16
+proc @scroll_to(y: u16)$BK:
+    # map pixel row y at the top: the rows on screen, the one above and the
+    # cells of the row below that step(1) would have drawn; R#23, the page
+    @world_y = y
+    let first: u16 = y >> 4
+    if first > 0: first -= 1
+    let last: u16 = (y >> 4) + 14
+    if last >= @HEIGHT: last = @HEIGHT - 1
+    let r: u16 = first
+    while r <= last:
+        @put_row(r)
+        r += 1
+    r = (y >> 4) + 15
+    if r < @HEIGHT:
+        let o: u8 = (u8(r) & 15) * 16
+        let m: u16 = r * 16
+        let ry: u8 = u8(r) * 16
+        let c: u8 = 0
+        while c < (u8(y) & 15):
+            let t: u8 = @map[m + c]
+            @ring[o + c] = t
+            @draw_cell(t, c << 4, ry)
+            c += 1
+    vdp.display_page(@PAGE)
+    let v: u8 = u8(y)
+    vdp.reg(23, v)
+    asm:
+        ld a,{v}
+        ld (zbw_vs),a
+        ld (rv_vscroll),a
+        ld a,1
+        ld (zbw_active),a
+proc @step(dy: i8) -> u8$BK:
+    # one pixel along the map (-1 towards row 0): one cell of the row ahead
+    let q: u16 = @world_y
+    if dy < 0:
+        if q == 0: return 0
+        q -= 1
+        @world_y = q
+        @set_vs(u8(q))
+        if q < 16: return 1
+        q -= 16
+    else:
+        if q >= @LASTPX: return 0
+        @world_y = q + 1
+        @set_vs(u8(q) + 1)
+        q += 240
+        if q >= @MAPSIZE: return 1
+    let t: u8 = @map[q]
+    let k: u8 = u8(q)
+    @ring[k] = t
+    @draw_cell(t, k << 4, k & 0xF0)
+    return 1
+proc @flags_at(px: u8, py: u8) -> u8$BK:
+    return @flg[@ring[((u8(@world_y) + py) & 0xF0) + (px >> 4)]]
+proc @tile_at(px: u8, py: u8) -> u8$BK:
+    return @ring[((u8(@world_y) + py) & 0xF0) + (px >> 4)]
+proc @vram_y(py: u8) -> u8$BK:
+    return u8(@world_y) + py
+proc @refresh(px: u8, py: u8, w: u8, h: u8)$BK:
+    # the cells under the screen rectangle drawn again
+    let y: u8 = (u8(@world_y) + py) & 0xF0
+    let rows: u8 = (((u8(@world_y) + py) & 15) + h + 15) >> 4
+    let cols: u8 = ((px & 15) + w + 15) >> 4
+    while rows > 0:
+        let x: u8 = px & 0xF0
+        let k: u8 = cols
+        while k > 0:
+            @draw_cell(@ring[y + (x >> 4)], x, y)
+            x += 16
+            k -= 1
+        y += 16
+        rows -= 1
+|} in
+  pr "%s" (replace "$BK" bk (replace "$IMG" img (replace "@" p t)));
+  Buffer.contents b
+
 let aim_text line n opts =
   let get k = List.assoc_opt k opts in
   List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell"; "bank" ]) then err line "Aim(dirs N, speeds [v, …], cell C, bank B): not %s" k) opts;
@@ -1425,7 +2078,7 @@ let expand ?(target = "msx1") (decls : decl list) =
     | (_, l) :: _ -> err l "rate 60 or rate native (one line)" in
   rate_scale := String.starts_with ~prefix:"zx" target && not native;
   let world = List.find_map (fun d -> match d.d with
-      | World w -> Some w.wname | Object (n, "BitmapWorld", _, _) -> Some n | _ -> None) decls in
+      | World w -> Some w.wname | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
   let pal_files = List.filter_map (fun d -> match d.d with
       | Asset ("palette", n, "pal", f, _) -> Some (n, f) | _ -> None) decls in
   let mirrored = List.filter_map (fun d -> match d.d with
@@ -1559,6 +2212,9 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block (("rules" | "hud" | "arena" | "rate"), _, _) -> []
       | Object (n, "Aim", _, opts) -> parse_text (aim_text d.dline n opts)
       | Object (n, "BitmapWorld", _, opts) -> parse_text (bitmap_world_text pal_files d.dline n opts)
+      | Object (n, "BitmapScroll", _, opts) -> parse_text (bitmap_scroll_text d.dline n opts)
+      | Object (n, "BitmapHud", _, opts) -> parse_text (bitmap_hud_text d.dline n opts)
+      | Object (n, "HudLayer", _, opts) -> parse_text (hud_layer_text d.dline n opts)
       | Block ("effect", t, _) -> parse_text (effect_text d.dline t)
       | Actor a ->
         let a = fire_rewrite aims newaims a in

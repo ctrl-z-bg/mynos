@@ -1985,3 +1985,349 @@ second CC-mixed).
 
 **Size.** run.py: 651 lines of code; run.zt: 557, and 62 of the tables'
 generator (run.py computes them in its own module).
+
+---
+
+## 2026-12-01 — MyNOS BASIC, phase 1: the meaning before the code
+
+**Done.** `doc/decisions/basic.md` (mynos-pa14.1): what the owner's
+choices of the day (strada 1: a BASIC only for MyNOS) leave open, fixed
+with examples that are tests (a `basic` block and its `output`).
+
+**Choices worth remembering.**
+- An exact fraction is printed with its first 10 decimals cut, not
+  rounded, and `…`: what is shown is the beginning of the true
+  expansion. `~` marks the approximate numbers only. So `10 / 3` shows
+  `3.3333333333…` and `SQR(2)` `~1.4142135623731`, and neither lies.
+- An approximate number is compared by the fraction it really is:
+  `APPROX(0.5) = 0.5` is true, `APPROX(0.1) = 0.1` false. `=` has no
+  tolerance, `CLOSE` has one.
+- The quota on digits (10 000 for numerator and denominator) is what
+  makes Esc work inside arithmetic: one Num operation cannot be
+  interrupted, so each must be short.
+- The first example of a growing fraction was `x = x / 3 + 1 / 7`: its
+  denominator gains half a digit a step, so the quota comes after 21 000
+  steps, each with a gcd of thousands of digits: minutes, not a test.
+  `x = x * x + 1 / 3` doubles the digits a step and stops at the 15th.
+- A label is `name:` at the start of a line, and `TICK : TICK` (two
+  calls of a SUB) reads the same: a label cannot have a SUB's name.
+- Lists and dictionaries are values (copied on assignment and into
+  procedures), so no two names see one list, and SPAWN can later pass
+  them as messages.
+- Jumps have constant targets, so `RUN` checks them all before the first
+  statement: a GOTO into a block or out of a procedure stops the program
+  before it prints anything.
+
+**Lesson.** An example that is also a test must be cheap to run; a
+small change of formula turned an example of minutes into one of a
+millisecond.
+
+## 2026-12-01 — MyNOS BASIC: the look, chosen on a page
+
+**Done.** The palette, the colours at power on, the font, the cursor
+and the first screen, chosen by the owner on a page that drew six
+screens (power on, `LIST` and `RUN`, numbers and errors, `ASK$`
+waiting, `EDIT`, graphics) with three palettes and a first font, live
+as each choice changed. Written into `packages/basic/palette.txt` and
+`packages/basic/font.txt` (draft 2), and "The look" in
+`doc/decisions/basic.md`.
+
+**Symptom.** The owner said "I chose everything on the page", and
+nothing had reached this session.
+
+**Cause.** The page kept the choices in the browser's own storage:
+right for remembering them between visits, invisible to anyone else.
+Four of the six points to choose (zero, errors, cursor, first screen)
+had no control at all, only a description.
+
+**Fix.** A control for each point, and a button that writes the whole
+choice where the session can read it. The choices already made in the
+browser stayed, because the page kept its address.
+
+**Choices worth remembering.**
+- The border has the background's colour: it is there, and `BORDER`
+  shows it, but the first screen is one field of night blue.
+- The font is drawn as text (a code point, then 8 rows of `#` and `.`),
+  so a character is changed with an editor and a diff shows it.
+- Errors in their own colour (orange), unlike the machines of then:
+  the colour tells an error from a program's output.
+
+**Lesson.** A page that asks for a decision must hand it over: the
+choice is finished when the one who builds can read it, not when it is
+clicked.
+
+## 2026-12-01 — MyNOS BASIC: the interpreter, tested on the host
+
+**Done.** `packages/basic`: `number.ml` (Num behind one module, the
+quota on digits, the printing with `…` and `~`), `value.ml` (texts,
+lists, dictionaries, exact JSON), `lexer.ml`, `parser.ml`, `interp.ml`
+(each unit compiled to instructions, the blocks made jumps),
+`repl.ml` (Ready.). `tests/basic/host.sh` builds it with `ocamlc
+-custom` and Num's C stubs in the dev container, and runs the
+Markdown examples as tests in a second.
+
+**Choices worth remembering.**
+- A FOR keeps its limit and step in the frame, under the loop's
+  number, not on a stack: a GOTO out of a loop leaves nothing to undo,
+  as the decision asks.
+- A Break waits inside the program: the host's `on_break` runs a
+  nested Ready.; CONT returns from it, and the program goes on where it
+  was, even deep in procedures. RUN there raises, and unwinds the
+  stopped program.
+- Lists and dictionaries are copied on change without reference
+  counts: one stored in a second place is marked shared, and the first
+  place that changes it takes its own copy.
+
+**Symptom.** Every IF and every FOR ran as if their jumps were missing,
+or the compiler died with Not_found.
+
+**Cause.** The jumps found later were kept in a `Hashtbl` keyed by
+(unit, position), the unit a record with a mutable counter: its hash
+changed as instructions were added, and the entries were never found
+again.
+
+**Fix.** A table per unit, keyed by the position alone.
+
+**Lesson.** A `Hashtbl` key is hashed by its contents: never a record
+that still changes.
+
+## 2026-12-01 — MyNOS BASIC: the window, tried in QEMU
+
+**Done.** The screen, the window, the screen editor, EDIT, graphics
+and sound (mynos-pa14.2.2, .3). `basic --test` runs the Markdown
+examples inside MyNOS, and lane g of the suite does it: the 68 pass
+there as on the host. A try in QEMU (a script of mine, not the suite)
+typed a program at Ready., ran it, drew a circle and painted it, and
+stopped a loop with Esc: the screens were as the look's page drew them.
+
+**Choices worth remembering.**
+- Text is drawn into the pixels (the Spectrum's way), and each cell
+  keeps its character too: the editor reads the characters, the
+  window draws the pixels, and only the cells that changed, a fill per
+  run of one colour (bytecode is slow over pixels).
+- The interpreter never waits for the window: it calls the host's
+  `poll` every thousand instructions, which reads the events, draws
+  what changed (at most 25 times a second) and says whether Esc came.
+- The window's modules need MyNOS's library: `tests/basic/host.sh`
+  type-checks them against its `.cmi`, copied from a built tree into
+  `tmp/basic-host/mynos-lib`, before MyNOS is built.
+
+**Lesson.** The doc's examples run unchanged in both places (the host,
+MyNOS): writing the tests as the manual's examples made the second
+place free.
+
+## 2026-12-01 — MyNOS BASIC: EDIT lost the keys typed fast
+
+**Symptom.** In EDIT, a program typed quickly (QEMU's sendkey) came out
+scrambled: letters of later lines inside the first one, others missing.
+
+**Diagnosis.** A log of the events EDIT received: three for each key
+(the key, its scan code, its release), and many keys never came.
+
+**Cause.** EDIT drew the whole page again at every event (768 cells, in
+bytecode) and asked for the scan codes (raw keys, for F5): the window's
+queue of events filled up while it drew, and displayd dropped them.
+
+**Fix.** Only the cells whose character changed are drawn; after one
+event, all those waiting are taken before the page is drawn again; the
+scan codes stay on (F5 only comes as one), now that the drawing is
+quick. Typed at the same speed, the program came out whole, and F5 ran
+it.
+
+**Lesson.** A window that draws slowly loses keys, it does not only
+show them late: draw what changed, and empty the queue before drawing.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 5: Descent (the whole game)
+
+**Done.** descent.py in Zeta (tests/zeta/games/landfall/descent.zt; the
+spinner's loop, the Warden's sway and the waves in descent_tables.zt, made
+by descent/make_tables.py with Python's math): the vertical shooter in
+screen 8 on a scrolling bitmap world over a 24-line HUD strip, the scripted
+waves, the towers and crawlers, aimed bullets, the twin shot, the Warden (a
+32 x 32 figure of two layers), the canyon and the curtains. SPACE on the
+title starts it, as in msxdsl: LANDFALL is whole in Zeta. LANDFALL's
+whole-game run's Descent keys replayed on both ROMs from Descent's first
+update: msxdsl's screens to the pixel to GAME OVER, ~8700 frames, the same
+490 (the run held the lives at 3 with pokes; without them both lose).
+
+**The library it needed.** `BitmapScroll(map …, cells …, bottom 24, …)`
+(LIBRARY L3; runtime/bwscroll.asm, msxdsl's split); sprites `palette
+sprite8` and `figure (32, 32)`; `vdp.putc`; an image over 16 KB in parts,
+a bank each; sprite groups in banks (a loader in page 1); the images and
+groups kept out of the banks the program names; the line interrupt's
+splits, one dispatcher for all.
+
+**Findings.**
+- The controls were read after `halt`, so later in the frame the longer
+  the interrupt's work: a LEFT -> RIGHT change reached the ship an update
+  early. msxdsl reads them first thing in the frame interrupt
+  (rt_input_latch); Zeta does now on the MSX (zt_input_latch), and wait
+  frame takes them.
+- vdp.cmd.fill doubled the colour's nibble (screen 5's two pixels a byte)
+  in screen 8 too: the HUD's shade came out green. The byte is the
+  screen's at run time now (zt_hmmv_col; a game with screen 8 anywhere).
+- The bitmap text's glyph routine leaves the interrupts off (msxdsl's
+  callers wrap it in DI / EI): after the first glyph of READY the frame
+  never came. vdp.print and vdp.putc end with an `ei`.
+- A sprite group's loader in page 1 called rt_vcopy's own calls in page 2,
+  where the group's bank was mapped: the pinned routines take what they
+  call along now.
+- One frame of Descent ran past its budget: the actors' generated
+  procedures (spawn, hits) were in the home, a trampoline each call from
+  bank 10. They are in the actor's bank now.
+- Comparing: the frame labels again (Descent's first update at 432, not
+  431, for the screens; the input at the same offset).
+
+**Size.** descent.py: 738 lines of code; descent.zt: 743, and 31 of the
+tables' generator. msxdsl's BitmapHud is a library object; here its ~150
+lines are the game's (the next candidate for Zeta's `hud`, L18). LANDFALL
+in all: Python 3007, Zeta 2662 (+93 of generators).
+
+## 2026-12-01 — MyNOS BASIC: the manual, whose examples are tests
+
+**Done.** `doc/basic` (mynos-pa14.5): ten chapters of tutorial (from
+the first `PRINT` to a game, Catch), the reference (statements and
+commands, functions, operators), appendices (errors, keys and
+characters, the palette, the old machines, the command). 81 examples
+run as tests; the drawings and the music, which print nothing, are
+compiled, so that a manual's program is always BASIC.
+
+**Choices worth remembering.**
+- The tests' machine has a clock of its own, which `WAIT` moves and
+  `TIMER` reads: an example about time is exact and instant.
+- `basic -e` and `-p` now really wait in `WAIT` (`Mynos.sleep`).
+- Music in the examples is in the public domain (Frère Jacques,
+  Beethoven's Ode to Joy).
+
+**Lesson.** A manual whose examples run cannot drift from the machine:
+when a statement changes, the chapter that shows it fails in the
+suite, not in a reader's hands.
+
+## 2026-12-01 — MyNOS BASIC on the whole screen, and at boot
+
+**Done.** `basic --full`: displayd's `fullscreen`, the session started
+when it is not (and ended at `SYSTEM`, a new command that leaves
+BASIC). `basic --boot on`: MyNOS straight to Ready. (mynos-pa14.6).
+
+**Choices worth remembering.**
+- Not another `init.rc`, which is the RAM disk's and the same for
+  everyone: a service of the package, `/disk/pkg/services/basic.rc`,
+  which init starts after its own, and `--boot off` removes.
+- init starts only programs in `/disk/pkg` for a package (its rule), and
+  basic's is `/disk/bin/basic.byte`: `--boot on` copies it to
+  `/disk/pkg/basic/boot.byte`, and that copy, when it starts, runs the
+  installed one and waits for it, so an upgrade is never left behind.
+
+## 2026-12-01 — MyNOS BASIC, phase 3: the model, the network, the services
+
+**Done.** What the decision's phase 3 names, on MyNOS's own pieces:
+`Llm` (llmd) for `ASK$`, `LISTING`, `EXPLAIN`; `Http` for `HTTP$` and
+`LOAD "http://"`; `Ipc.describe` and `Tools` for `SERVICES`,
+`DESCRIBE`, `CALL` (from a description alone, JSON both ways); `Tracer`
+for `TRACE`. `TRY … CATCH` and `NULL` as the owner chose.
+
+**Choices worth remembering.**
+- `TRY` needs no stack: its body is a range of instructions, known when
+  compiling. An error at an instruction goes to the innermost range
+  around it; if none, to one around a `GOSUB` still waiting (whose
+  return address is in the frame), the waiting `GOSUB`s dropped; else
+  up, to the caller's frame, where the call's instruction is the place.
+  A `GOTO` out of a `TRY` leaves it with nothing to undo, as `FOR`.
+- The interpreter knows nothing of MyNOS: the host gives `ask`, `http`,
+  `call`, `confirm`, `trace`. The tests give a fake model ("echo: "),
+  a fake server for `.test` and, inside MyNOS, the real services; the
+  same Markdown examples run in both places.
+- The window waits in a thread for the model or the network, and goes
+  on drawing, with the waiting sign turning in the cursor's cell; Esc
+  leaves the thread to end by itself, its answer dropped.
+- The run's record (each `ASK$` and `HTTP$`, keyed by its question)
+  gives `REPLAY` the same answers, in order, offline.
+- `TRY`, `CATCH`, `DATA`... are keywords: a manual's example had a
+  `SUB TRY` and a variable `data`, and the tests said so.
+
+## 2026-12-01 — Zeta: LANDFALL's tables without Python, a namespace per file, bank auto
+
+**Symptom.** Three things that made Zeta less than a language for
+MyNOS alone (mynos-3rsx.24, .25, .26):
+- LANDFALL's course and waves came from two Python scripts
+  (`run/make_tables.py`, `descent/make_tables.py`) run on the host: a
+  game could not be built inside MyNOS from its sources.
+- A game's files shared one namespace, so each file had a prefix by
+  hand (`C_`, `R_`, `D_`, `r_`, `d_`) to avoid clashes.
+- Every proc, actor, scene and table of a MegaROM game carried
+  `bank N`, and overflows were fixed by moving things by hand.
+
+**Fix.**
+- *Build-time `fn`.* `csv "f.csv"` is a list of records in any build
+  expression (`r.row`); `csv_rows`, `sorted(l, "column", reverse)`
+  (stable), `append`, `error`; `fn` bodies already had `let`, `while`,
+  `for`. `round` and the raw value of a `fix` now round halves to even,
+  as Python's. run.zt and descent.zt compute their tables; the two
+  scripts and their outputs are gone, and the ROM's tables are byte for
+  byte the same.
+- *Namespaces.* zt reads the game's files first; a name declared at the
+  top of two of the other files becomes each file's own (written
+  `FILE__NAME` before the parsing), `FILE.NAME` reaches it from
+  elsewhere, a CSV's names are looked up in the reading file first.
+  The 88 prefixes in LANDFALL are gone; the RAM layout changed only in
+  order (the actors' fields are sorted by name).
+- *bank auto.* A first build puts each auto thing in a bank of its own
+  past the MegaROM and has Gen note, from the generated text, the const
+  tables and the procs each proc names; then the groups (a table and
+  its readers) are pinned or packed. A new check makes a table of bank
+  N read from another bank an error.
+
+**Findings on the way.**
+- Analysing the syntax for "who reads which table" missed reads made
+  through an object's methods (`aim.…` reading `__base__aim_vx`); the
+  generated assembly is the only complete answer, and the new check
+  caught it at once.
+- The size checks failed on the assembler's first pass, before the
+  long jumps were shortened: a bank that fits was reported full. They
+  now apply only once the jumps are settled.
+- A scroller's data is aligned to 256 bytes: its padding changes with
+  what goes before it, by up to 255 bytes. Such banks keep that spare.
+- A scroller's row proc is called from the scroller's runtime through
+  an `equ`, invisible to the proc texts: pinned to the scroller's bank.
+- Filling banks first-fit to the brim gave 176 trampolines against
+  the 79 of the hand placement. Joining first the groups that call each
+  other most (a bank with fixed code counts as one), then placing the
+  blocks where the room is most, gives 95.
+- The `..` of a range is not a field's `.`: the renaming skipped
+  `0..MSG_N` at first.
+
+**Lesson.** The compiler's own output is the best source for a
+property of the program (who reads what, how big it is). Measure with
+a real build, then decide.
+
+## 2026-12-01 — Zeta: LANDFALL all bank auto, and the hud library (BitmapHud, HudLayer)
+
+**Done.** Every `bank N` of LANDFALL's procs, actors, scenes and tables
+is now `bank auto` (the objects and tiles keep theirs: mynos-3rsx.27).
+Descent's and Run's HUDs, written by hand as procs, are now library
+objects, msxdsl's two classes with their methods (LIBRARY L18,
+mynos-3rsx.23): `object hud = BitmapHud(…)` and `HudLayer(…)`. Their
+options may name the program's constants (an option is written back as
+Zeta text into the code generated); a paper of a colour a line becomes
+its runs at build time, in a generated `fn`. `grb(g, r, b)` added to the
+build functions.
+
+**Symptom.** With bank auto, Descent's recorded run left msxdsl's at
+frame 6430: the score 200 points behind, then a different game.
+
+**Diagnosis.** A lag frame. The placement weighed every call site the
+same, so Descent's update, which calls each actor's tick every frame,
+ended in another bank than the actors: a trampoline per call per frame.
+Bisecting the recorded run found the frame; the cross-bank calls of the
+two layouts, side by side, found the cause.
+
+**Fix.** A call from the code that a scene's or an actor's update
+reaches (run every frame) weighs 16 times one from an enter. The
+placement now keeps Descent's frame together: 80 trampolines (79 by
+hand), and all five phases are again msxdsl's to the pixel on the
+recorded runs (the one-frame difference at 6430 is in the hand layout
+too: a digit caught while its copy is in flight).
+
+**Lesson.** Size is not the only cost of a placement: what runs every
+frame must not cross banks. A recorded run compared frame by frame
+finds a lag frame that the scenarios' logs do not.

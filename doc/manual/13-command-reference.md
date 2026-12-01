@@ -69,6 +69,16 @@ a command's name or a file's; a second Tab lists the choices. While a
 program runs, Ctrl-C ends it; Shift+Page Up and Page Down scroll the
 console back.
 
+**At boot.** The first shell of a boot, at the text console, runs the
+line in `/disk/autostart`, if there is one, as if it were typed: it
+looks for it for 30 seconds from its first prompt, while no key has
+been pressed (the disk comes some seconds after the shell). `basic
+--boot on` writes `basic --full` there; delete the file to start as
+usual. It runs with the shell's powers: whoever can write on `/disk`
+(sftp, sshd) can make a command start at the next boot. The first shell
+is init's child started in the boot's first minute: one that `exit`
+ends in that minute comes back, and runs it again.
+
 ## 13.3 The commands
 
 ---
@@ -1392,6 +1402,6 @@ hand:
 | `ata`, `consoled`, `displayd`, `netd`, `soundd` | drivers, started by `init` with the `io` privilege; started from `sh` they have none: `ata` says so and stops, the others are ended at their first access to the hardware (status 139) |
 | `pagerd` | the external pager, a driver too (B.14) |
 | `fatfs`, `tmpfs`, `clipboard`, `llmd` | services, started by `init` and restarted by it (chapter 11, 11.7) |
-| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7) |
+| `httpd` | the web server, started by `init`; `httpd [-w] [DIR [PORT]] &` starts another, on another port; it receives files too (`curl -T`) (chapter 9, 9.7); `/screen` shows the graphical session's screen in a browser, through `vncd` (chapter 10.16) |
 | `ocamlrun` | the OCaml runtime, which `sh` uses to run every `.byte` program |
 | `primitives`, `runtime-launch-info` | data files for `ocamlc`, not programs: `sh` does not offer them as commands |

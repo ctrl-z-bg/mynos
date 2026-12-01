@@ -1,0 +1,39 @@
+# bankauto.zt: bank auto (SPEC B9): the compiler picks the banks. SQ is
+# read by sq_sum only: they share a bank; HOME is read by main too: the
+# home's page 1; tick is called by the frame interrupt: the home; double
+# goes where its caller is. The tables read right from any of them.
+# frames: 200
+# expect log: auto 60 21 1
+game "BankAuto" for msx2 megarom 128
+
+const SQ: rom u8[] = [i * i for i in 0..8] bank auto
+const HOME: rom u8[] = [1, 2, 3, 4, 5, 6] bank auto
+
+var ticks_seen: u8 = 0
+
+proc tick() bank auto:
+    if ticks_seen < 250: ticks_seen += 1
+
+on vblank:
+    tick()
+
+proc sq_sum(n: u8) -> u16 bank auto:
+    let s: u16 = 0
+    for i in 0..n: s += SQ[i]
+    return double(s)
+
+proc double(v: u16) -> u16 bank auto:
+    return v * 2
+
+proc home_sum() -> u8 bank auto:
+    let s: u8 = 0
+    for i in 0..6: s += HOME[i]
+    return s
+
+main:
+    screen tiles
+    for i in 0..12: wait frame
+    let seen: u8 = 1 if ticks_seen >= 10 else 0
+    log "auto {} {} {}", sq_sum(5), home_sum() + HOME[0] - 1, seen
+    loop:
+        wait frame

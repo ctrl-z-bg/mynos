@@ -1,0 +1,74 @@
+# Appendix B. Keys and characters
+
+## At Ready. and in INPUT
+
+| Key | |
+|---|---|
+| arrows | move the cursor over the whole screen |
+| a character | written over the one under the cursor |
+| Backspace | deletes the character before the cursor; the rest of the line moves left |
+| Delete | deletes the character under the cursor |
+| Insert | opens a space under the cursor |
+| Home | the top left corner |
+| End | after the last character of the line |
+| Ctrl-L | clears the screen |
+| Enter | the line under the cursor (all its rows) to BASIC |
+| Esc | stops a program, or an `INPUT` |
+
+## In EDIT
+
+| Key | |
+|---|---|
+| a character | inserted at the cursor |
+| arrows, Home, End | move; Home and End within the line |
+| Page Up, Page Down | a page up or down |
+| Enter | splits the line, keeping its indentation |
+| Backspace | deletes before the cursor; at the start of a line, joins it to the one above |
+| Delete | deletes under the cursor; at the end of a line, joins the next to it |
+| Tab | two spaces |
+| Esc | back to `Ready.`, with the program changed |
+| F5, Ctrl-R | runs the program |
+
+## What INKEY$ gives
+
+| Key | `INKEY$` |
+|---|---|
+| a character | that character |
+| → ← ↑ ↓ | `CHR$(28)`, `CHR$(29)`, `CHR$(30)`, `CHR$(31)` |
+| Enter | `CHR$(13)` |
+| Backspace | `CHR$(8)` |
+| other keys | `""` |
+
+## The characters
+
+The font is MyNOS BASIC's own, 8 × 8 dots, its letters in 5 × 7 with a
+row below for the tails of g, j, p, q and y; the zero is slashed, so as
+not to be taken for an O. It has the ASCII characters (space to `~`),
+`à`, `…`, the blocks `▀ ▄ █ ▌ ▐ ░ ▒ ▓`, and the four quarters `◐ ◓ ◑ ◒`
+that turn while the machine waits. A character it does not have is
+drawn as `?`.
+
+The font is the text file `font.txt`, beside the program
+(`/disk/pkg/basic`): each character is its code, then eight rows of
+eight, `#` for ink and `.` for paper. A letter can be drawn again with
+any editor, or a character added, and the machine uses it at its next
+start:
+
+```
+U+0041 A
+..###...
+.#...#..
+.#...#..
+.#####..
+.#...#..
+.#...#..
+.#...#..
+........
+```
+
+```basic
+FOR c = 9600 TO 9619
+  PRINT CHR$(c);
+NEXT
+PRINT
+```
