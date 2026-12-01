@@ -449,7 +449,7 @@ $ vncviewer 127.0.0.1
 
 (In QEMU, MYNOS is `-p 2222 127.0.0.1` after the forwarding of 9.9.)
 While a client is connected, the top bar says REMOTE. One client at a
-time. Only the pixels that changed travel (a window drawn again the same
+time: a new one takes the place of the one before. Only the pixels that changed travel (a window drawn again the same
 sends nothing), uncompressed; a client that draws the cursor itself
 (TigerVNC, Remmina do) moves the pointer at once, without waiting for
 MyNOS's screen. In QEMU, `VIRTIO=1 tools/run-demo.sh` is far faster:

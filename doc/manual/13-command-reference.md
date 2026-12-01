@@ -1287,8 +1287,9 @@ MyNOS itself (`127.0.0.1`): from another computer, through `ssh -L
 composed (it waits for the session if none runs) and types and points as
 MyNOS's keyboard and mouse do; the top bar says REMOTE meanwhile. `-a`
 admits `ADDRESS` too, with no password: QEMU's host, `10.0.2.2`, through
-a forwarding of QEMU's. `-v` prints more. One client at a time; pixels
-raw, in the client's format (true colour).
+a forwarding of QEMU's. `-v` prints more. One client at a time, a new
+one taking the place of the one before; pixels raw, only those that
+changed, in the client's format (true colour).
 
 **See also** SCREENSHOT, GUI; chapter 10.16; appendix E.14.
 

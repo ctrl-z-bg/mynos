@@ -15,7 +15,9 @@
    No VNC password, then (the security type "None"). -a lets ADDRESS
    connect too, with no password: QEMU's host, 10.0.2.2, reaching MyNOS
    through a forwarding of QEMU's (the tests). One client at a
-   time. Pixels raw (no compression), only those that changed: vncd
+   time: a new one takes the place of the one before, which is closed
+   (through SSH a client gone may not be seen: MyNOS's sockets have no
+   half close, mynos-3fk9). Pixels raw (no compression), only those that changed: vncd
    keeps a copy of what the client has, and of what displayd says it
    composed again sends the 16x16 tiles that differ (a window drawn again
    the same sends nothing). The client's pixel format honoured (true
@@ -452,18 +454,30 @@ let () =
     with e -> prerr_endline ("vncd: port " ^ string_of_int !port ^ ": " ^ Printexc.to_string e); exit 1 in
   log (Printf.sprintf "listening on port %d, for this machine only (ssh -L %d:127.0.0.1:%d)"
          !port !port !port);
-  let busy = Atomic.make false in
+  (* the client served: its socket, and whether its serving has ended *)
+  let current = ref None and cur_lock = Mutex.create () in
   while true do
     match Net.call net (Net.Accept ls) with
     | (sock, addr, rport) ->
       if addr <> "127.0.0.1" && not (List.mem addr !also) then begin
         log (Printf.sprintf "%s:%d refused: this machine only (use ssh -L)" addr rport);
         (try Net.call net (Net.Close sock) with _ -> ())
-      end else if not (Atomic.compare_and_set busy false true) then begin
-        log "a second client refused: one at a time";
-        (try Net.call net (Net.Close sock) with _ -> ())
-      end else
+      end else begin
+        (* one at a time: the one before goes (closed: its serving ends),
+           the new one is served once it has *)
+        let before = Mutex.protect cur_lock (fun () -> !current) in
+        Option.iter (fun (old, _) ->
+            log "a new client: the one before closed";
+            (try Net.call net (Net.Close old) with _ -> ())) before;
+        let ended = Atomic.make false in
+        Mutex.protect cur_lock (fun () -> current := Some (sock, ended));
+        let wait_for = Option.map snd before in
         ignore (Domain.spawn (fun () ->
+            (match wait_for with
+             | Some e ->
+               let rec wait n = if not (Atomic.get e) && n > 0 then (Mynos.sleep 0.1; wait (n - 1)) in
+               wait 100
+             | None -> ());
             let c = { sock; r = Net.connect (); w = Net.connect (); buf = ""; pos = 0;
                       wlock = Mutex.create () } in
             log (Printf.sprintf "a client (%s:%d)" addr rport);
@@ -471,6 +485,11 @@ let () =
              | End_of_file -> log "the client left"
              | e -> log ("the client: " ^ Printexc.to_string e));
             (try Net.call c.w (Net.Close sock) with _ -> ());
-            Atomic.set busy false))
+            Atomic.set ended true;
+            Mutex.protect cur_lock (fun () ->
+                match !current with
+                | Some (s, _) when s = sock -> current := None
+                | _ -> ())))
+      end
     | exception e -> log ("accept: " ^ Printexc.to_string e); Mynos.sleep 1.0
   done

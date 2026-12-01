@@ -2015,3 +2015,23 @@ pointer covers, kept as displayd draws it). Through SSH, twenty moves:
 **Lesson.** "Damaged" is what a program redrew, not what changed: a
 remote screen compares before it sends. And measure the path before
 blaming the code: the NE2000 cost 40 times virtio.
+
+## 2026-12-01 — vncd kept a client that had gone; sshd native ten times faster
+
+**Symptom.** Measuring through SSH on AArch64, a second RFB client was
+refused ("one at a time") minutes after the first had closed.
+
+**Cause.** MyNOS's sockets have no half close (mynos-3fk9): the client's
+EOF reaches sshd's forwarded channel and stops there, vncd never sees
+it, and OpenSSH keeps the channel open until the server closes.
+
+**Fix.** A new client takes the place of the one before (closed, its
+serving ended first), as a remote desktop for one person wants anyway.
+
+**Measured too** (QEMU AArch64, emulated, through `ssh -L`): nettools
+built native for AArch64 (tools/pkg-build-ocaml-native.sh) against the
+bytecode: a whole screen 6 s against 60, a pointer's update 0.1 s
+against 0.4. Its cipher was the cost; a Pi runs the native package.
+
+**Lesson.** A protocol's end is part of the protocol: without half close
+a relay must decide what an EOF means.
