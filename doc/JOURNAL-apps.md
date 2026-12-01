@@ -2137,6 +2137,52 @@ it.
 **Lesson.** A window that draws slowly loses keys, it does not only
 show them late: draw what changed, and empty the queue before drawing.
 
+## 2026-12-01 — LANDFALL in Zeta, phase 5: Descent (the whole game)
+
+**Done.** descent.py in Zeta (tests/zeta/games/landfall/descent.zt; the
+spinner's loop, the Warden's sway and the waves in descent_tables.zt, made
+by descent/make_tables.py with Python's math): the vertical shooter in
+screen 8 on a scrolling bitmap world over a 24-line HUD strip, the scripted
+waves, the towers and crawlers, aimed bullets, the twin shot, the Warden (a
+32 x 32 figure of two layers), the canyon and the curtains. SPACE on the
+title starts it, as in msxdsl: LANDFALL is whole in Zeta. LANDFALL's
+whole-game run's Descent keys replayed on both ROMs from Descent's first
+update: msxdsl's screens to the pixel to GAME OVER, ~8700 frames, the same
+490 (the run held the lives at 3 with pokes; without them both lose).
+
+**The library it needed.** `BitmapScroll(map …, cells …, bottom 24, …)`
+(LIBRARY L3; runtime/bwscroll.asm, msxdsl's split); sprites `palette
+sprite8` and `figure (32, 32)`; `vdp.putc`; an image over 16 KB in parts,
+a bank each; sprite groups in banks (a loader in page 1); the images and
+groups kept out of the banks the program names; the line interrupt's
+splits, one dispatcher for all.
+
+**Findings.**
+- The controls were read after `halt`, so later in the frame the longer
+  the interrupt's work: a LEFT -> RIGHT change reached the ship an update
+  early. msxdsl reads them first thing in the frame interrupt
+  (rt_input_latch); Zeta does now on the MSX (zt_input_latch), and wait
+  frame takes them.
+- vdp.cmd.fill doubled the colour's nibble (screen 5's two pixels a byte)
+  in screen 8 too: the HUD's shade came out green. The byte is the
+  screen's at run time now (zt_hmmv_col; a game with screen 8 anywhere).
+- The bitmap text's glyph routine leaves the interrupts off (msxdsl's
+  callers wrap it in DI / EI): after the first glyph of READY the frame
+  never came. vdp.print and vdp.putc end with an `ei`.
+- A sprite group's loader in page 1 called rt_vcopy's own calls in page 2,
+  where the group's bank was mapped: the pinned routines take what they
+  call along now.
+- One frame of Descent ran past its budget: the actors' generated
+  procedures (spawn, hits) were in the home, a trampoline each call from
+  bank 10. They are in the actor's bank now.
+- Comparing: the frame labels again (Descent's first update at 432, not
+  431, for the screens; the input at the same offset).
+
+**Size.** descent.py: 738 lines of code; descent.zt: 743, and 31 of the
+tables' generator. msxdsl's BitmapHud is a library object; here its ~150
+lines are the game's (the next candidate for Zeta's `hud`, L18). LANDFALL
+in all: Python 3007, Zeta 2662 (+93 of generators).
+
 ## 2026-12-01 — MyNOS BASIC: the manual, whose examples are tests
 
 **Done.** `doc/basic` (mynos-pa14.5): ten chapters of tutorial (from

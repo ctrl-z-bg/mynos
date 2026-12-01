@@ -1,0 +1,179 @@
+cell,name,flags
+0,reg 0,0
+1,reg 3,0
+2,reg 1,0
+3,reg 2,0
+4,reg rocks,0
+5,crater 3 0 2 0 < crater 3 0 1 0,0
+6,crater 3 1 2 0 < crater 3 0 2 0 + crater 3 1 1 0 + crater 3 0 1 0,0
+7,crater 3 2 2 0 < crater 3 1 2 0 + crater 3 2 1 0 + crater 3 1 1 0,0
+8,crater 3 0 1 0 < crater 3 0 0 0,0
+9,crater 3 1 1 0 < crater 3 0 1 0 + crater 3 1 0 0 + crater 3 0 0 0,0
+10,crater 3 2 1 0 < crater 3 1 1 0 + crater 3 2 0 0 + crater 3 1 0 0,0
+11,reg 0 < crater 3 2 1 0 + crater 3 2 0 0,0
+12,flat 8 0,0
+13,crater 3 0 0 0,0
+14,crater 3 1 0 0 < crater 3 0 0 0,0
+15,crater 3 2 0 0 < crater 3 1 0 0,0
+16,flat 4 0,0
+17,flat 12 0,0
+18,flat 10 0,0
+19,flat 5 0,0
+20,flat 15 1,0
+21,flat 15 0,0
+22,flat 11 0,0
+23,flat 2 0,0
+24,flat 1 0,0
+25,flat 7 0,0
+26,crater 1 0 0 0,0
+27,flat 3 0,0
+28,crater 2 0 1 0 < crater 2 0 0 0,0
+29,crater 2 1 1 0 < crater 2 0 1 0 + crater 2 1 0 0 + crater 2 0 0 0,0
+30,reg pebbles,0
+31,crater 2 0 0 0,0
+32,crater 2 1 0 0 < crater 2 0 0 0,0
+33,crater 1 0 0 1,0
+34,flat 13 0,0
+35,flat 14 0,0
+36,crater 2 0 1 1 < crater 2 0 0 1,0
+37,crater 2 1 1 1 < crater 2 0 1 1 + crater 2 1 0 1 + crater 2 0 0 1,0
+38,crater 2 0 0 1,0
+39,crater 2 1 0 1 < crater 2 0 0 1,0
+40,track v 0,1
+41,crys 4 0,0
+42,crys 12 0,0
+43,crys 8 0,0
+44,track v 1,1
+45,crys 1 0,0
+46,crys 3 0,0
+47,crys 2 0 < pillar 0,0
+48,pillar 0,0
+49,reg 0 < pillar 0,0
+50,pillar 1,0
+51,reg 0 < pillar 1,0
+52,rubble 0,0
+53,rubble 1,0
+54,wall 3 0 < wall 5 1,0
+55,wall 10 1 < wall 3 0 + wall 5 1,0
+56,wall 10 1 < wall 10 1,0
+57,wall 8 0 < wall 10 1,0
+58,wall 5 1 < wall 5 1,0
+59,reg 0 < wall 5 1 + wall 5 1,0
+60,wall 1 0 < wall 5 0,0
+61,reg 0 < wall 1 0 + wall 5 0,0
+62,crys 5 0,0
+63,crys 14 0,0
+64,wall 5 0 < wall 5 0,0
+65,crys 10 0,0
+66,crys 15 1,0
+67,crys 15 0,0
+68,wall 6 0,0
+69,wall 8 0 < wall 6 0,0
+70,wall 2 0,0
+71,wall 12 0 < wall 2 0,0
+72,reg 0 < wall 12 0,0
+73,crys 11 0,0
+74,crys 7 0,0
+75,crys 13 0,0
+76,dome 0 0 1 < dome 0 0 0,0
+77,dome 0 1 1 < dome 0 0 1 + dome 0 1 0 + dome 0 0 0,0
+78,reg 0 < dome 0 1 1 + dome 0 1 0,0
+79,dome 0 0 0,0
+80,dome 0 1 0 < dome 0 0 0,0
+81,reg 0 < dome 0 1 0,0
+82,plaza 2 0 0,0
+83,plaza 2 1 0,0
+84,plaza 2 2 0,0
+85,plaza 1 0 0,0
+86,plaza 1 1 0,0
+87,plaza 1 2 0,0
+88,plaza 1 1 1,0
+89,plaza 0 0 0,0
+90,plaza 0 1 0,0
+91,plaza 0 2 0,0
+92,dome 1 1 1 < dome 1 0 1 + dome 1 1 0 + dome 1 0 0,0
+93,reg 0 < dome 1 1 1 + dome 1 1 0,0
+94,dome 1 1 0 < dome 1 0 0,0
+95,reg 0 < dome 1 1 0,0
+96,rubble 1 < wall 1 0 + wall 5 1,0
+97,wall 9 0 < wall 2 0 + wall 5 0,0
+98,wall 10 1 < wall 6 0,0
+99,track te 0,1
+100,track h 0,1
+101,track tw 0,1
+102,pad reg,0
+103,wall 8 0 < wall 3 0 + wall 5 1,0
+104,wall 10 0 < wall 2 0,0
+105,wall 10 0 < wall 6 0,0
+106,wall 10 0 < wall 3 0 + wall 4 0,0
+107,wall 4 0,0
+108,crys 4 0 < pillar 1,0
+109,crater 1 0 0 2,0
+110,plate 2 0 0,0
+111,plate 2 1 0,0
+112,plate 2 1 2,0
+113,plate 2 2 0,0
+114,plate 1 0 0 < crater 1 0 0 2,0
+115,plate 1 1 0,0
+116,plate 1 2 0,0
+117,pad plate,0
+118,plate 0 0 0,0
+119,plate 0 1 0,0
+120,plate 0 2 0,0
+121,teeth,0
+122,trench 10,0
+123,trench 10 < trench 10,0
+124,trench 9 < trench 10 + trench 5,0
+125,trench 3 < trench 5,0
+126,trench 10 < trench 3 + trench 5,0
+127,trench track < trench 10,1
+128,trench 10 < trench track,0
+129,trench 5 < trench 6,0
+130,trench 6,0
+131,trench 12 < trench 10,0
+132,bunker,0
+133,plate 1 1 1,0
+134,reg 0 < bunker,0
+135,crater 1 0 0 2 < bunker,0
+136,plate 1 1 0 < bast w 3,0
+137,plate 1 1 0 < bast w 3,0
+138,plate 0 0 0 < gate s False,0
+139,plate 0 1 2 < gate s False + gate s False,0
+140,bast w 3 < bast w 2 + gate s False,0
+141,plate 0 1 2 < bast w 3 + bast w 2,0
+142,plate 0 1 2,0
+143,bast e 3 < bast e 2,0
+144,plate 0 1 2 < bast e 3 + gate s False + bast e 2,0
+145,plate 0 2 0 < gate s False + gate s False,0
+146,gate s False < gate n False,0
+147,bast w 2 < gate s False + bast w 1 + gate n False,0
+148,gfloor 1 < bast w 2 + bast w 1,0
+149,gfloor 1,0
+150,bast e 2 < bast e 1,0
+151,gate s False < bast e 2 + gate n False + bast e 1,0
+152,gate n False,0
+153,gate n False < gate n False,0
+154,gate n True < gate n False,0
+155,bast w 1 < gate n False + bast w 0,0
+156,bast e 1 < bast e 0,0
+157,gate n False < bast e 1 + bast e 0,0
+158,rim 0 0,0
+159,bast w 0,0
+160,rim 0 0 < bast w 0,0
+161,rim 8 0 < rim 10 0,0
+162,rim 0 1 < rim 8 0 + rim 10 0,0
+163,rim 0 1,0
+164,rim 10 0 < rim 10 0,0
+165,rim 0 0 < rim 10 0 + rim 10 0,0
+166,rim 4 0 < rim 0 1 + rim 5 0,0
+167,rim 0 0 < rim 10 0 + rim 8 0 + rim 14 0,0
+168,rim 5 0 < rim 13 0 + rim 4 0,0
+169,rim 14 0 < rim 15 0,0
+170,rim 8 0 < rim 14 0 + rim 10 0 + rim 15 0,0
+171,rim 0 0 < rim 8 0 + rim 10 0,0
+172,rim 13 0 < rim 4 0 + rim 15 0 + rim 5 0,0
+173,rim 15 0 < rim 15 0,0
+174,rim 1 0 < rim 4 0,0
+175,rim 7 0 < rim 1 0 + rim 13 0 + rim 4 0,0
+176,rim 10 0 < rim 15 0,0
+177,rim 0 1 < rim 10 0,0

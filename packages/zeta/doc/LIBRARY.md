@@ -321,6 +321,18 @@ under `when not msx2:` (D15).
 
 ## L3. `BitmapWorld scroll` (MSX2 only)
 
+**Built** (2026-12-01, for LANDFALL's Descent), as `object W =
+BitmapScroll(map "f.csv", cells IMG, flags "t.csv", page 1, bottom 24,
+hud_y 212, hud_page 0, lines 212, bank B)`: msxdsl's
+BitmapWorld(scroll="y", bottom=n) written in Zeta (lib.ml) with its
+interrupt halves in runtime/bwscroll.asm (msxdsl's asm and timing): map
+rows of 16 cells, row 0 the top; `scroll_to(y)`, `step(dy)` (one HMMM of
+the row ahead), `flags_at`, `tile_at`, `vram_y`, `refresh(px, py, w, h)`,
+`world_y`, `LASTPX`, `VIEW`, `HEIGHT`; the HUD strip under the view shown
+by the line interrupt from hud_page's lines hud_y.. (R#2, R#23 in the
+blanking before line VIEW). Not built: a strip above, no strip, mode 5,
+the `auto` scroll, the legend's actions.
+
 A vertically scrolling bitmap world. The page of 256 lines is a ring of
 16 rows of the map, R#23 = `world_y & 255`, and nothing is ever copied.
 

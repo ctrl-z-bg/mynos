@@ -1234,10 +1234,17 @@ let build (g : game) =
                          ram = List.map (fun (a, b, c) -> Check.rename_b a, b, c) r.ram;
                          provides = List.map Check.rename_b r.provides })
       (Hashtbl.copy lib);
-    Hashtbl.replace lib "zt_split2"
-      { rname = "zt_split2"; text = "zt_split2:\n    call zh_split\n    jp zhb_split\n";
-        deps = [ "zh_split"; "zhb_split" ]; ram = []; provides = [] }
   end;
+  (* the line interrupt with more than one split (scrollers, a scrolling
+     bitmap world): each in turn, a no-op but the one armed *)
+  (match g.zt_splits with
+   | [] -> ()
+   | l ->
+     let rec body = function
+       | [ last ] -> Printf.sprintf "    jp %s\n" last
+       | x :: r -> Printf.sprintf "    call %s\n" x ^ body r
+       | [] -> "    ret\n" in
+     Hashtbl.replace lib "zt_splits" { rname = "zt_splits"; text = "zt_splits:\n" ^ body l; deps = l; ram = []; provides = [] });
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1405,7 +1412,17 @@ let build (g : game) =
           rows vals
         | _ -> ()) g.tables;
   in
-  let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ] else [] in
+  let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
+                                      @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else []) else [] in
+  (* (and what they call: page 2 is the bank they read while they run) *)
+  let pinned =
+    let rec close acc = function
+      | [] -> acc
+      | n :: rest when List.mem n acc -> close acc rest
+      | n :: rest ->
+        let deps = match List.find_opt (fun r -> r.rname = n) routines with Some r -> r.deps | None -> [] in
+        close (n :: acc) (deps @ rest) in
+    close [] pinned in
   List.iter (fun r -> if List.mem r.rname pinned then pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
   (* code banks: a call (or jp) to a proc of another bank, or from a bank
      to the home, goes through a trampoline in page 1 that maps the
@@ -1503,8 +1520,22 @@ let build (g : game) =
     pr "spr2_blocks:\n";
     List.iter (fun b -> pr "    db %s\n" (String.concat "," (List.map string_of_int b))) g.spr2
   end;
-  (* sprite groups: each its own patterns, loaded by sprites.load(G) *)
-  List.iter (fun (gname, bytes) ->
+  (* sprite groups: each its own patterns, loaded by sprites.load(G) (a
+     MegaROM's in their banks) *)
+  let group_text gname bytes =
+    let b = Buffer.create 4096 in
+    Printf.bprintf b "spr_group_%s:\n" gname;
+    let rec rows = function
+      | [] -> ()
+      | l -> let row = List.filteri (fun i _ -> i < 16) l in
+        Printf.bprintf b "    db %s\n" (String.concat "," (List.map string_of_int row));
+        rows (List.filteri (fun i _ -> i >= 16) l) in
+    rows bytes;
+    Printf.bprintf b "spr_group_%s_end:\n" gname;
+    Buffer.contents b in
+  List.iter (fun (gname, bytes) -> if List.mem_assoc gname g.sprite_group_banks then () else
+      pr "%s" (group_text gname bytes)) g.sprite_groups;
+  if false then List.iter (fun (gname, bytes) ->
       pr "spr_group_%s:\n" gname;
       let rec rows = function
         | [] -> ()
@@ -1615,6 +1646,7 @@ let build (g : game) =
     for b = 2 to g.megarom / 16 - 1 do
       pr "; ---- bank %d\n    org 0x8000\n" b;
       (match List.assoc_opt b bank_texts with Some t -> pr "%s" t | None -> ());
+      List.iter (fun (gname, gb) -> if gb = b then pr "%s" (group_text gname (List.assoc gname g.sprite_groups))) g.sprite_group_banks;
       List.iter (fun (b', (s : Check.sym)) ->
           if b' = b then begin
             pr "%s:\n" s.label;
@@ -1653,7 +1685,9 @@ let build (g : game) =
           let over = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - (0x4000 + g.rom_size) in
           fail "the ROM is full: %d bytes over %d KB; the largest parts: %s" over (g.rom_size / 1024)
             (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
-        | exception Zasm.Error _ -> fail "the ROM is full"
+        | exception Zasm.Error (_, l2, m2) ->
+          fail "the ROM is full (and then line %d: %s: %s)" l2
+            (match List.nth_opt (String.split_on_char '\n' free) (l2 - 1) with Some l -> String.trim l | None -> "?") m2
       end else if String.starts_with ~prefix:"the tables do not fit" m
                   || (let k = "the tables do not fit" in
                       let n = String.length k and lm = String.length m in

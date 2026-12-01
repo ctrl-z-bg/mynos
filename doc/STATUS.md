@@ -3109,6 +3109,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   to the ending; Descent next. New in Zeta: two Scroller hardware, a
   road (`Scroller hardware(make_row, …)`), `tiles … bank N`, `Aim(…,
   bank N)`, sprite `overlap`; banked u16 tables fixed.
+- **2026-12-01** — LANDFALL in Zeta, phase 5 (descent.zt): Descent, the
+  vertical shooter in screen 8; LANDFALL is whole in Zeta, every phase
+  msxdsl's screens to the pixel on LANDFALL's recorded runs. New in Zeta:
+  `BitmapScroll` (L3), sprite figures and `sprite8`, `vdp.putc`, images
+  and sprite groups across banks, the controls latched in the frame
+  interrupt as msxdsl's, actors' helpers in their bank.
 - **2026-12-01** — nettools 1.1 (not published): `sshd` forwards local
   ports, OpenSSH's `ssh -L` and `ssh -W` (direct-tcpip), to MyNOS itself
   by default, anywhere with `sshd -F` (mynos-c9g3.1, the first step of

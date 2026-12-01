@@ -162,7 +162,7 @@ let sprite_frames ~name ~size ~layers ~mirror ~width ?count (im : image) =
    most frequent colour (a CC sprite, OR-mixed). -> frames, planes (as
    sprite_frames: a frame's layers in order, then the mirrored ones), and
    each original plane's line colours *)
-let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ~name ~size ~layers ~mirror ~width ?count (im : image) =
+let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ?figure ~name ~size ~layers ~mirror ~width ?count (im : image) =
   if layers < 1 || layers > 2 then err "%s: layers 1 or 2" name;
   if overlap then sprite_overlap ~shared ~name ~size ~layers ~mirror ?count im else
   let has_alpha = Array.exists (fun a -> a < 255) im.alpha in
@@ -170,8 +170,20 @@ let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ~name ~size ~la
   let col = colours ?transparent im in
   let nx = im.w / size and ny = im.h / size in
   if nx = 0 || ny = 0 then err "%s is smaller than one %d x %d frame" name size size;
-  let cells = List.concat (List.init ny (fun cy -> List.init nx (fun cx -> cx, cy))) in
-  let cells = match count with Some n -> List.filteri (fun i _ -> i < n) cells | None -> cells in
+  (* figure (w, h) (msxdsl's figure=): frames of w x h, each cut into its
+     16 x 16 quarters (row by row): a quarter a cell, in that order; the
+     shared colours a quarter's over the frames *)
+  let groups, cells = match figure with
+    | None ->
+      let cells = List.concat (List.init ny (fun cy -> List.init nx (fun cx -> cx, cy))) in
+      1, (match count with Some n -> List.filteri (fun i _ -> i < n) cells | None -> cells)
+    | Some (fw, fh) ->
+      if fw mod size <> 0 || fh mod size <> 0 then err "%s: figure (%d, %d): multiples of %d" name fw fh size;
+      if mirror then err "%s: figure with mirror: not yet" name;
+      let qx = fw / size and qy = fh / size in
+      let figs = List.concat (List.init (im.h / fh) (fun fy -> List.init (im.w / fw) (fun fx -> fx, fy))) in
+      let figs = match count with Some n -> List.filteri (fun i _ -> i < n) figs | None -> figs in
+      qx * qy, List.concat_map (fun (fx, fy) -> List.init (qx * qy) (fun q -> fx * qx + q mod qx, fy * qy + q / qx)) figs in
   let planes = ref [] and lines = ref [] in
   let order_of hist = List.sort (fun a b -> compare (- hist.(a), a) (- hist.(b), b))
       (List.filter (fun c -> hist.(c) > 0) (List.init 16 Fun.id)) in
@@ -179,7 +191,7 @@ let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ~name ~size ~la
      frames, most frequent first (with one layer each frame's line counted
      as mode 2 shows it: its set pixels in its main colour); every frame
      then splits its line by them *)
-  let joint = if not shared then None else begin
+  let joint_of cells = if not shared then None else begin
       let j1 = Array.make size 0 and j2 = Array.make size 0 in
       for y = 0 to size - 1 do
         let hist = Array.make 16 0 in
@@ -200,7 +212,9 @@ let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ~name ~size ~la
       done;
       Some (j1, j2)
     end in
-  List.iter (fun (cx, cy) ->
+  let joints = Array.init groups (fun g -> joint_of (List.filteri (fun i _ -> i mod groups = g) cells)) in
+  List.iteri (fun ci (cx, cy) ->
+      let joint = joints.(ci mod groups) in
       let at x y = col.((cy * size + y) * im.w + cx * size + x) in
       let c1 = Array.make size 0 and c2 = Array.make size 0 in
       (match joint with
@@ -223,7 +237,7 @@ let rec sprite_frames_lines ?(shared = false) ?(overlap = false) ~name ~size ~la
   let mirrored = if mirror then
       List.map (fun g -> Array.map (fun row -> Array.init size (fun x -> if x < width then row.(width - 1 - x) else row.(x))) g) planes
     else [] in
-  List.length cells, planes @ mirrored, lines
+  List.length cells / groups, planes @ mirrored, lines
 
 (* overlap (msxdsl's overlap=True, layers 2): the picture holds the planes
    side by side, cell 2f frame f's first plane, 2f + 1 its second; every
