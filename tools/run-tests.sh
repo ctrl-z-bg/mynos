@@ -1514,6 +1514,15 @@ s7_packages() {
     waitfor "pkg: windtree 1.0 installed" 180
     shcmd 'which windtree; windtree; echo windtree-$?; pkg list -i' 30
     shcmd 'pkg remove 2048; ls /disk/bin' 20
+    # a native package (doc/decisions/binary-packages.md): from index-2.json,
+    # its archive for this processor fetched through two redirects (as
+    # GitHub's release assets answer), gzip, its command, its configuration
+    # copied where it looks, its service started
+    tools/type-keys.py "$mon7" 'pkg install pkghello; pkghello; pkg info pkghello\n'
+    # (pkg info's last line waited for: typed while it still printed, the
+    # next command lost its first letter)
+    waitfor "installed: 1.0 (native" 60
+    shcmd 'cat /tmp/pkghello.svc /disk/pkg/services/pkghello.rc' 20
     # a package of several commands, scripts that run its program (utils:
     # "#!/disk/bin/utils.byte"), and one on Num (calc); a script of sh's
     # run by its name
@@ -1812,6 +1821,12 @@ if [ -f system/ramdisk.dsk ]; then
     expect "windtree-2"                                # ran: no session
     expect "windtree   1.0      compiled from its sources"   # pkg list -i
     expect "pkg: 2048 removed"
+    expect "pkg: pkghello 1.0 installed (native, "    # a native package...
+    expect "configuration: greetings from the package" # its configuration
+    expect "pkghello: its service ran"                 # its service
+    expect "bytes, gzip"                               # pkg info
+    expect "start /disk/pkg/pkghello/bin/pkghello --service"
+    reject "pkghello: unexpected argument"             # #!!: no script path
     expect "pkg: utils 1.2 installed (its bytecode): grep wc head tail sort uniq find du df hexdump tree clip top"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc

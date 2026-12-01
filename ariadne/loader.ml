@@ -405,8 +405,8 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
         | None -> None in
       (match (match post with
            | Some (ctype, body) ->
-             Http.request ~meth:"POST" ~timeout:20000 ~max_body:page_limit ?stream ~headers:(("Content-Type", ctype) :: headers) ~body url
-           | None -> Http.request ~timeout:20000 ~max_body:page_limit ?stream ~headers url) with
+             Http.request ~meth:"POST" ~timeout:20000 ~redirects:0 ~max_body:page_limit ?stream ~headers:(("Content-Type", ctype) :: headers) ~body url
+           | None -> Http.request ~timeout:20000 ~redirects:0 ~max_body:page_limit ?stream ~headers url) with
        | r when (match finish () with
            | Some d ->
              (* a coded download: decoded once whole *)
@@ -500,7 +500,7 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ~meth ~headers ?
       let headers = headers @ [ "User-Agent", user_agent; accept_encoding ]
                     @ List.filter (fun (k, _) -> not (has k)) (fetch_headers ~dest ?referrer ?mode url)
                     @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
-      (match Http.request ~meth ~headers ?body ~timeout:20000 ~max_body:body_limit url with
+      (match Http.request ~meth ~headers ?body ~timeout:20000 ~redirects:0 ~max_body:body_limit url with
        | r ->
          if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) r.Http.headers;
          (* the Fetch Standard's HTTP-redirect fetch: at most 20; a Location

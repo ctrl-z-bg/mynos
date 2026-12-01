@@ -49,7 +49,7 @@ let () =
                 let px, py = ui.Gui.press in
                 if ui.Gui.clicked && over && px >= 8 && px < 8 + w && py >= y && py < y + row_h then
                   match a.run with
-                  | p :: args -> Gui.spawn ~args (Filename.concat bin p)
+                  | p :: args -> Gui.spawn ~args (program_path p)
                   | [] -> ())
               st.list;
             row_h * List.length st.list);

@@ -153,6 +153,15 @@ A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
   again after 0.3 s, unless it was already restarted five times in the
   last sixty seconds; then `init` logs that it gives up, for good.
 
+**The packages' services.** Once `/disk` is there (fatfs comes a
+moment after `init.rc` started it; without a disk, `init` waits 15 s and
+no more), `init` reads `/disk/pkg/services/*.rc`, which `pkg` writes for
+the native packages that have services (doc/decisions/binary-packages.md),
+and starts their lines as `init.rc`'s, supervised alike, from a domain
+of its own. Only `start` lines of a program in `/disk/pkg` are taken: a
+`driver` line (the io privilege) or another program is refused and
+logged; a package cannot give itself privileges.
+
 The registry and memrofs are not `init`'s children: nobody restarts
 them.
 

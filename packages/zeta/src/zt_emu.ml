@@ -171,7 +171,7 @@ let test src args =
     else None in
   with_headless m (fun c ->
       let offset = match reference with Some f1 -> first_tick c o rom - f1 | None -> 0 in
-      List.iter (fun (s : Zt.scenario) ->
+      List.iter (fun (s : Zt.scenario) -> if Zt.scenario_for s m.target then
           let name = Filename.basename (Filename.remove_extension src) ^ (if s.name = "" then "" else ":" ^ s.name) ^ suffix in
           let shown = play ~offset m c o rom s in
           let expects = if zx m then List.filter (fun w -> not (String.starts_with ~prefix:"sprites:" w)) s.expects else s.expects in
@@ -215,7 +215,7 @@ let profile src args =
       end
     end in
   with_headless m (fun c ->
-      let s = { Zt.name = ""; frames = !from; keys; pokes = []; inputs; expects = [] } in
+      let s = { Zt.name = ""; frames = !from; keys; pokes = []; inputs; expects = []; on = [] } in
       ignore (play m c o rom s);
       let samples = call c (E.Profile !frames) in
       let by = Hashtbl.create 64 in

@@ -77,7 +77,11 @@ extern int _asm_first_free_physical_page_address;
 /* PROCESS INFORMATION AND STACKs MEMORY SIZE */
 #define PROCESS_INFO_NPAGES  2
 #define KERNEL_STACK_NPAGES  4
-#define USER_STACK_NPAGES  256
+/* the main thread's user stack: 8 MB, as Linux's default, its pages on
+   first use (it was 1 MB until 2026-11-30); a guard page below it is
+   never mapped nor handed out by mmap (doc/decisions/program-memory.md;
+   libmynos's getrlimit says the same: MYNOS_STACK_BYTES) */
+#define USER_STACK_NPAGES  2048
 
 #define MAXMODULES 10
 typedef struct {

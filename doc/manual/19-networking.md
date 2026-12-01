@@ -266,9 +266,15 @@ let r = Http.post ~headers:[ "content-type", "application/json" ]
 form; `get` and `post` are shorthands. It sends `Host`, `User-Agent:
 MyNOS`, `Content-Length` and `Connection: close` unless `headers` gives
 them, opens one connection per request (`Connect_tls` for `https://`),
-reads the whole answer, and decodes a chunked body. It does not follow
-redirects and asks for no compression. A `response` has `status`,
-`reason`, `headers` (names in lower case) and `body`.
+reads the whole answer, and decodes a chunked body. It asks for no
+compression. It follows redirects (301, 302, 303, 307, 308), at most
+`?redirects` of them (5; `~redirects:0` returns the redirect itself): a
+303, and a 301 or 302 after a POST, become a GET without a body, 307 and
+308 repeat the request; `Authorization`, `Proxy-Authorization`, `Cookie`
+and `x-api-key` are not sent to another host than the first (a GitHub
+release's asset answers from another one). `Http.resolve url location`
+is the URL a `Location` names. A `response` has `status`, `reason`,
+`headers` (names in lower case) and `body`: the last answer's.
 
 An answer with a status of 404 or 500 is an answer, not an exception;
 `Http.Error` is raised only for a bad URL, an error of the network (its

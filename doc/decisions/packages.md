@@ -2,7 +2,9 @@
 
 - **Issues:** mynos-vcd
 - **Date:** 2026-11-20
-- **Status:** accepted (2026-11-20), implemented the same day.
+- **Status:** accepted (2026-11-20), implemented the same day. Native
+  packages (programs for one processor, by URL, compressed, with
+  services): doc/decisions/binary-packages.md (2026-11-30).
 
 ## What was asked
 

@@ -1,0 +1,57 @@
+# rate.zt: 50 and 60 Hz (SPEC C13, LIBRARY D58). The vocabulary's numbers
+# are per frame at 60 Hz: on the Spectrum (50 Hz) its times are x 5/6
+# (an effect's life 60: 50 frames; a chase every 12: every 10), its speeds
+# x 6/5 (an Aim's 1.0: 1.2, 307/256); hz is 60 or 50 for code written by hand.
+# scenario: msx
+# on: msx
+# frames: 400
+# expect log: hz 60
+# expect log: life 60
+# expect log: steps 10
+# expect log: aim 100
+# scenario: zx
+# on: zx
+# frames: 400
+# expect log: hz 50
+# expect log: life 50
+# expect log: steps 12
+# expect log: aim 119
+
+game "Rate" for msx1, zx48
+
+sprite dot_s color white:
+    XXXX
+    XXXX
+
+effect Mark max 1 sprite dot_s life 60
+object aim = Aim(dirs 8, speeds [1.0])
+
+actor Hero sprite dot_s:
+    x: u8
+    y: u8
+    update:
+        draw
+
+var steps: u8 = 0
+
+actor Chaser max 1 sprite dot_s:
+    x: u8
+    y: u8
+    moves chase Hero speed 1 every 12
+    on step: steps += 1
+
+var t: u16 = 0
+var alive: u16 = 0
+
+scene Play:
+    enter:
+        spawn Hero(x = 250, y = 100)
+        spawn Chaser(x = 0, y = 100, mt = 1)
+        spawn Mark(x = 50, y = 50)
+        log "hz {}", hz
+        log "aim {}", int(aim.vx[0] * 100)
+    update:
+        t += 1
+        for m in Mark: alive += 1
+        if t == 100: log "life {}", alive
+        if t == 120: log "steps {}", steps

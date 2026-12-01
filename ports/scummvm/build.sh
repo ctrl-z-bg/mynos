@@ -6,17 +6,20 @@
 # (shared with DOSBox, built first: build/sdl-ARCH/inst), and linked with
 # libmynos at 0x40000000, as MyNOS's C programs.
 #
-# Usage: ports/scummvm/build.sh [ARCH]    (x86_64, the default; aarch64)
+# Usage: ports/scummvm/build.sh [ARCH]    (x86_64, the default; aarch64;
+# i386: since 2026-11-30 a program is not held to 4 MB, mynos-dbrv.2)
 # Needs that architecture's MyNOS built first (tools/build-x86_64.sh,
 # tools/build-aarch64.sh: libmynos and its headers). The work is in
 # build/scummvm-ARCH; the program and its data in build/scummvm-ARCH/stage.
+# (tools/build-all.sh for the i386, in the sources.)
 # FRESH=1 starts again from the tarballs (SDL's too).
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
 case $arch in
     x86_64|aarch64) tree=build/$arch/tree ;;
-    *) echo "build.sh: x86_64 or aarch64, not $arch (the i386's 4 MB are too few)" >&2; exit 2 ;;
+    i386) tree=. ;;
+    *) echo "build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "build.sh: no $tree/mynos-lib/lib/libmynos.a: build MyNOS for $arch first" >&2; exit 1; }

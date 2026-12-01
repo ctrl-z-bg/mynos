@@ -1,0 +1,28 @@
+# ScummVM
+
+ScummVM 2026.4.0 on MyNOS: the point-and-click adventures of LucasArts,
+Revolution, Sierra and others, in a window of the graphical session, with
+their sound. ScummVM brings the engines, not the games: you need the
+games' files. Three are free: Beneath a Steel Sky, Flight of the Amazon
+Queen, Lure of the Temptress (www.scummvm.org/games).
+
+## Use
+
+1. Put each game's files in a folder of its own, for instance
+   `/disk/games/sky`.
+2. In a Terminal of the graphical session:
+   `scummvm --add --recursive --path=/disk/games` finds them;
+   `scummvm` opens the launcher, from which a game starts; `scummvm sky`
+   starts one at once.
+
+Its settings and saved games: `/disk/.config/scummvm/scummvm.ini` and
+`/disk/.local/share/scummvm/saves`. The engines' own files (`lure.dat`,
+`sky.cpt`, `queen.tbl`, `drascula.dat`) are in the package, in
+`/disk/pkg/scummvm/data`, where the `scummvm` command tells it to look.
+
+## Where it comes from
+
+ScummVM (GPL 3 or later) with zlib, libogg and libvorbis, on SDL 1.2.15
+(LGPL 2.1) with MyNOS's drivers: `ports/scummvm` and `ports/sdl` in
+MyNOS's sources; `SOURCES.txt` in this package lists where the sources
+are.

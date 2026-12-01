@@ -1,0 +1,12 @@
+# The native package of pkg's tests (tools/pkg-build-native.sh; built by
+# tools/build-all.sh into tmp/packages, never published): a program for
+# the processor it was built for, its configuration, its service
+NAME=pkghello
+VERSION=1.0
+DESCRIPTION='A test of native packages: a program, its configuration, its service'
+LICENSE=GPL-2.0-or-later
+FILES='tests/pkgnative/pkghello:bin/pkghello tests/pkgnative/pkghello.conf:pkghello.conf'
+BINARIES='pkghello:bin/pkghello'
+CONFIG='pkghello.conf:/disk/.pkghello.conf'
+SERVICES='bin/pkghello --service'
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

@@ -77,15 +77,20 @@ let compile ?(target = "msx1") src =
     let decls = game_decls src in
     let game = Check.check (Lib.expand ~target decls) in
     Gen.build game in
+  let has m w = let n = String.length w in
+    let rec at i = i + n <= String.length m && (String.sub m i n = w || at (i + 1)) in at 0 in
   try
-    Gen.shadow_ok := true;
+    Gen.shadow_ok := true; Gen.half_shifts := false;
     (* a 128K's world whose code passes 0xC000: again, without the second
-       screen (the room change of the 48K) *)
-    (try go () with
-     | Gen.Error m when (let n = String.length Gen.shadow_full in
-                        let rec has i = i + n <= String.length m && (String.sub m i n = Gen.shadow_full || has (i + 1)) in
-                        has 0) ->
-       Gen.shadow_ok := false; go ())
+       screen (the room change of the 48K); a Spectrum's code past the
+       memory: again, the sprites pre-shifted in 4 positions *)
+    let rec attempt () =
+      try go () with
+      | Gen.Error m when !Gen.shadow_ok && has m Gen.shadow_full -> Gen.shadow_ok := false; attempt ()
+      | Gen.Error m when String.starts_with ~prefix:"zx" target && not !Gen.half_shifts
+                        && (has m "the memory is full" || has m "out of range (-32768 to 65535)") ->
+        Gen.half_shifts := true; attempt () in
+    attempt ()
   with
   | Syntax.Error (f, l, m) -> Printf.eprintf "%s:%d: %s\n" f l m; exit 1
   | Gen.Error m -> Printf.eprintf "%s: %s\n" src m; exit 1
@@ -142,13 +147,19 @@ type scenario = {
   pokes : (int * string * int) list;
   inputs : (int * string) list;      (* # input: the keys held from a frame *)
   expects : string list;
+  on : string list;                  (* # on: the machines it is for (none: all) *)
 }
+
+(* a scenario's machines: msx1, msx2, zx48, zx128, or msx, zx for both *)
+let scenario_for (s : scenario) target =
+  s.on = [] || List.exists (fun w -> w = target || (w = "msx" && String.starts_with ~prefix:"msx" target)
+                                      || (w = "zx" && String.starts_with ~prefix:"zx" target)) s.on
 
 let scenarios text =
   let lines = String.split_on_char '\n' text in
   let header = List.filter (fun l -> String.length l > 2 && String.sub l 0 2 = "# ") lines in
   let after p l = if String.starts_with ~prefix:p l then Some (String.sub l (String.length p) (String.length l - String.length p)) else None in
-  let blank = { name = ""; frames = 200; keys = []; pokes = []; inputs = []; expects = [] } in
+  let blank = { name = ""; frames = 200; keys = []; pokes = []; inputs = []; expects = []; on = [] } in
   let rec go cur acc = function
     | [] -> List.rev (cur :: acc)
     | l :: rest ->
@@ -168,6 +179,9 @@ let scenarios text =
              | _ -> cur)
           | _, _, _, Some e -> { cur with expects = cur.expects @ [ e ] }
           | _ ->
+            match after "# on: " l with
+            | Some m -> { cur with on = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim m)) }
+            | None ->
             match after "# input: " l with
             | Some k ->
               { cur with inputs = cur.inputs @ List.filter_map (fun w ->

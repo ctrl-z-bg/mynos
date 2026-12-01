@@ -18,12 +18,18 @@
      pkg boot                  pkg upgrade if /disk/pkg/autoupgrade is there
                                (init.rc; PKG=local tools/run-demo.sh)
 
-   The index (index.json) and the packages (tar archives) are files of a
-   repository on the web, by default ctrl-z-bg/mynos-packages on GitHub;
-   MYNOS_PKG_URL names another. A package holds its program as bytecode
-   and its sources: the bytecode is installed when this MyNOS can run it
-   (the same bytecode format, every primitive it needs in the runtime);
-   otherwise, or with -s, the sources are compiled here by ocamlc. The
+   The index (index-2.json, else index.json) and the packages (tar
+   archives) are files of a repository on the web, by default
+   ctrl-z-bg/mynos-packages on GitHub; MYNOS_PKG_URL names another. A
+   package holds its program as bytecode and its sources: the bytecode is
+   installed when this MyNOS can run it (the same bytecode format, every
+   primitive it needs in the runtime); otherwise, or with -s, the sources
+   are compiled here by ocamlc. A native package (index-2.json; doc/
+   decisions/binary-packages.md) holds programs for one processor, an
+   archive for each, compressed (.tar.gz), by URL (a GitHub release's
+   asset): its commands are scripts in /disk/bin ("#!!PROGRAM": sh runs
+   the program with the command's arguments) that run them where they are, its configuration files are copied where its programs look (if
+   not there yet), its services are started by init at each boot. The
    index and the installed packages are read by module Pkgdb, which the
    graphical session's Packages window shares. *)
 
@@ -70,9 +76,16 @@ let download url =
   | r -> fail "%s: %d %s" url r.Http.status r.reason
   | exception Http.Error m -> fail "%s: %s" url m
 
+(* index-2.json (format 2: native packages too), else index.json (format
+   1, what MyNOS 1.0's pkg reads) *)
 let update () =
-  let url = base () ^ "index.json" in
-  let text = download url in
+  let url, text =
+    let url2 = base () ^ "index-2.json" in
+    match Http.get ~timeout:60000 url2 with
+    | { Http.status = 200; body; _ } -> url2, body
+    | { Http.status = 404; _ } -> let url = base () ^ "index.json" in url, download url
+    | r -> fail "%s: %d %s" url2 r.Http.status r.reason
+    | exception Http.Error m -> fail "%s: %s" url2 m in
   let n = List.length (entries text) in
   mkdir_p root;
   write index_file text;
@@ -259,6 +272,7 @@ let optimize name =
   if not (Sys.file_exists ocamlopt) then
     fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1)" ocamlopt;
   let m = match manifest name with Some m -> m | None -> fail "%s: no package.json" name in
+  if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;
   let dir = Filename.concat root name in
   List.iter (fun p ->
@@ -292,7 +306,68 @@ let remove_programs m =
   List.iter (fun f ->
       let f = Filename.concat bin f in
       if Sys.file_exists f then remove_file f)
-    (List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands)
+    (List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands
+     @ List.map (fun (c, _, _, _) -> c) m.binaries)
+
+(* {1 Native packages} *)
+
+let services_dir = root ^ "/services"
+let services_file name = Printf.sprintf "%s/%s.rc" services_dir name
+
+(* a path inside the package: relative, without ".." *)
+let inside name what p =
+  let parts = String.split_on_char '/' p in
+  if p = "" || not (Filename.is_relative p) || List.mem ".." parts then
+    fail "%s: %s: not a path inside the package: %s" name what p
+
+(* its commands, configuration and services, once its files are in dir *)
+let install_native name dir m =
+  if m.binaries <> [] then mkdir_p bin;
+  List.iter (fun (c, f, args, script) ->
+      if c = "" || Filename.basename c <> c then fail "%s: a bad command name" name;
+      inside name "binaries" f;
+      let path = Filename.concat dir f in
+      if not (Sys.file_exists path) then fail "%s: %s is not in the package" name f;
+      if List.exists (fun a -> a = "" || String.contains a ' ' || String.contains a '\n') args then
+        fail "%s: %s: an argument sh would split" name c;
+      (* "#!!": sh runs the program with these arguments and the
+         command's, not the script's path; "#!", with the script's path
+         too (a program that tells its commands apart by it) *)
+      write (Filename.concat bin c)
+        (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
+           (String.concat " " (path :: args)))) m.binaries;
+  (* a configuration: where its programs look, if not there yet (the
+     user's own stays); only on /disk *)
+  List.iter (fun (f, dest) ->
+      inside name "config" f;
+      if not (String.starts_with ~prefix:"/disk/" dest)
+         || List.mem ".." (String.split_on_char '/' dest) then
+        fail "%s: config: not a place on /disk: %s" name dest;
+      if not (Sys.file_exists dest) then begin
+        mkdir_p (Filename.dirname dest);
+        write dest (read (Filename.concat dir f))
+      end) m.config;
+  (* the services: started by init at each boot (start, never driver: a
+     package has no io privilege), and now *)
+  if Sys.file_exists (services_file name) then remove_file (services_file name);
+  let lines = List.map (fun l ->
+      match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+      | prog :: args ->
+        inside name "services" prog;
+        Filename.concat dir prog :: args
+      | [] -> fail "%s: an empty service" name) m.services in
+  if lines <> [] then begin
+    mkdir_p services_dir;
+    write (services_file name)
+      (String.concat "" (List.map (fun a -> "start " ^ String.concat " " a ^ "\n") lines));
+    List.iter (fun argv ->
+        match Mynos.spawn (List.hd argv) (Array.of_list argv) with
+        | _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name
+                 (Filename.basename (List.hd argv))
+        | exception Mynos.Error (m, _) ->
+          say "pkg: %s: service %s not started now (%s): at the next boot\n%!" name
+            (Filename.basename (List.hd argv)) m) lines
+  end
 
 (* [name] and the packages it needs, not yet installed in the index's
    version, those it needs first *)
@@ -307,11 +382,18 @@ let rec install ~source ?(chain = []) name =
         say "pkg: %s needs %s\n%!" name d;
         install ~source ~chain:(name :: chain) d) e.depends;
   say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
-  let data = download (base () ^ e.archive) in
+  let url = if String.starts_with ~prefix:"http://" e.archive
+            || String.starts_with ~prefix:"https://" e.archive then e.archive
+    else base () ^ e.archive in
+  let data = download url in
   if String.length data <> e.size then
     fail "%s: %d bytes, the index says %d" e.archive (String.length data) e.size;
   if Digest.BLAKE256.(to_hex (string data)) <> e.hash then
     fail "%s: its BLAKE2b hash is not the index's" e.archive;
+  let data = match e.compression with
+    | "none" -> data
+    | "gzip" -> (try Gzip.decompress data with Gzip.Error m -> fail "%s: %s" e.archive m)
+    | c -> fail "%s: a compression this pkg does not know: %s" e.archive c in
   let dir = Filename.concat root name in
   let was_native = native name in
   (* an older version: its programs go, the new one may have others *)
@@ -321,6 +403,11 @@ let rec install ~source ?(chain = []) name =
   untar data dir;
   let m = try manifest_of (read (Filename.concat dir "package.json"))
     with Json.Error m | Failure m -> fail "%s: package.json: %s" name m in
+  if m.native_kind <> e.native then
+    fail "%s: package.json says %s, the index %s" name
+      (if m.native_kind then "native" else "bytecode") (if e.native then "native" else "bytecode");
+  if m.native_kind then install_native name dir m
+  else if Sys.file_exists (services_file name) then remove_file (services_file name);
   if m.progs <> [] then mkdir_p bin;
   let hows = List.map (fun p ->
       if Filename.basename p.file <> p.file then fail "%s: a bad program name" name;
@@ -347,16 +434,19 @@ let rec install ~source ?(chain = []) name =
           if Filename.basename c <> c then fail "%s: a bad command name" name;
           write (Filename.concat bin c) (Printf.sprintf "#!%s\n" line)) m.commands) interpreter;
   let how =
-    if m.progs = [] then "data"
+    if m.native_kind then "native, " ^ machine ()
+    else if m.progs = [] then "data"
     else if List.for_all (( = ) `Bytecode) hows then "its bytecode"
     else if List.for_all (( = ) `Compiled) hows then "compiled from its sources"
     else "bytecode and sources" in
   write (Filename.concat dir "installed") (e.version ^ "\n" ^ how ^ "\n" ^ e.hash ^ "\n");
   say "pkg: %s %s installed (%s)%s\n%!" name e.version how
-    (match m.commands, m.progs with
-     | [], [] -> ""
-     | [], ps -> ": " ^ String.concat " " (List.map (fun p -> Filename.remove_extension p.file) ps)
-     | cs, _ -> ": " ^ String.concat " " cs);
+    ((match m.commands, m.progs with
+      | [], [] -> ""
+      | [], ps -> ": " ^ String.concat " " (List.map (fun p -> Filename.remove_extension p.file) ps)
+      | cs, _ -> ": " ^ String.concat " " cs)
+     ^ (match m.binaries with
+         | [] -> "" | bs -> ": " ^ String.concat " " (List.map (fun (c, _, _, _) -> c) bs)));
   (* it was native: native again (else its bytecode, said) *)
   if was_native && m.progs <> [] then
     (try optimize name with Fail msg ->
@@ -369,6 +459,7 @@ let remove name =
    | [] -> ()
    | ns -> say "pkg: %s was needed by %s\n%!" name (String.concat ", " ns));
   Option.iter remove_programs (manifest name);
+  if Sys.file_exists (services_file name) then remove_file (services_file name);
   rm_rf dir;
   say "pkg: %s removed\n%!" name
 
@@ -435,8 +526,10 @@ let list_installed () =
 
 let info name =
   let e = find name in
-  say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes\nbuilt on MyNOS %s\n"
-    e.name e.version e.description e.license e.archive e.size e.mynos;
+  say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
+    e.name e.version e.description e.license e.archive e.size
+    (if e.compression = "none" then "" else ", " ^ e.compression) e.mynos;
+  if e.native then say "native code for %s\n" (machine ());
   if e.programs <> [] then say "commands: %s\n" (String.concat " " e.programs);
   if e.depends <> [] then say "needs: %s\n" (String.concat " " e.depends);
   match installed name with

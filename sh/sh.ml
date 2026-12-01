@@ -14,7 +14,9 @@
    in PATH (also as NAME.opt, a program compiled native by pkg optimize,
    then NAME.byte): bytecode runs on ocamlrun; a file whose
    first line is "#!PROGRAM ARGS" runs as PROGRAM ARGS FILE, its arguments
-   after. "ocaml" is the OCaml toplevel.
+   after; "#!!PROGRAM ARGS", as PROGRAM ARGS and its arguments, without
+   FILE (a native package's command, pkg: the program as if typed).
+   "ocaml" is the OCaml toplevel.
 
    A program's standard input and output are redirected through its
    environment (MYNOS_STDIN, MYNOS_STDOUT), which libmynos applies: MyNOS
@@ -275,16 +277,21 @@ let is_bytecode file =
 
 (* a script: its first line, "#!PROGRAM ARGS", names the program that
    runs it, given ARGS, the script's path and the script's arguments
-   (#!/sh.byte: a script of sh's). OCaml's bytecode starts with a "#!"
-   line too, and is not one *)
+   (#!/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
+   script's arguments only (pkg's commands of a native package: the
+   program runs as if its name had been typed). OCaml's bytecode starts
+   with a "#!" line too, and is not one. (program, args, whether the
+   script's path is passed) *)
 let interpreter file =
   if is_bytecode file then None else
   match In_channel.with_open_bin file (fun ic ->
       if In_channel.length ic < 3L then None else In_channel.input_line ic) with
   | Some l when String.starts_with ~prefix:"#!" l ->
+    let exec = String.length l > 2 && l.[2] = '!' in
+    let skip = if exec then 3 else 2 in
     (match List.filter (( <> ) "")
-             (String.split_on_char ' ' (String.trim (String.sub l 2 (String.length l - 2)))) with
-     | p :: args -> Some (p, args)
+             (String.split_on_char ' ' (String.trim (String.sub l skip (String.length l - skip)))) with
+     | p :: args -> Some (p, args, not exec)
      | [] -> None)
   | _ | exception _ -> None
 
@@ -346,10 +353,10 @@ let reap_jobs () =
 
 let rec run_program ?(background = false) file args c =
   match interpreter file with
-  | Some (p, pargs) ->
+  | Some (p, pargs, with_file) ->
     (match (if String.contains p '/' then (if is_file p then Some p else None) else which p) with
      | Some prog when interpreter prog = None ->
-       run_program ~background prog (pargs @ file :: args) c
+       run_program ~background prog (pargs @ (if with_file then file :: args else args)) c
      | Some prog -> error "%s: its program %s is a script too" file prog; 126
      | None -> error "%s: no program %s" file p; 127)
   | None ->

@@ -2742,6 +2742,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   share (mynos-n34g.2): build.sh builds it first, inside.sh links with
   build/sdl-ARCH/inst (and configures ScummVM again if it was on its own
   SDL). `check.sh` on both architectures: the same screens.
+- **2026-11-30** — ScummVM on the i386 (mynos-5wib): no 4 MB limit since
+  mynos-dbrv.2, so `ports/scummvm/build.sh i386` (11.4 MB, ports/sdl's
+  i386 SDL) and `check.sh i386` (512 MB, as DOSBox's): the games added,
+  the launcher, Lure, Beneath a Steel Sky, Queen, their sound recorded.
+  The 64-bit checks again on next's memory work (bss on first use, an
+  8 MB stack, cea33eb): the same screens.
 - **2026-11-29** — Studio's agent tried in MyNOS with a language model
   (rooms.zt shown, "do its tests pass?"): it ran the zeta tool (`zt test
   --target ''`), three ok. zeta 0.3 (not published): `zt test`'s headless
@@ -2932,3 +2938,98 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   get frames when touched, as the stack's, on the three architectures;
   DOSBox no longer takes its 48 MB at start. abi checks it (8 MB of bss,
   under 4 MB in memory). Suites: all passed on the three.
+- **2026-11-30** — The main thread's stack is 8 MB (it was 1 MB), on first
+  use, with a guard page below it that mmap never hands out
+  (mynos-dbrv.6); getrlimit(RLIMIT_STACK) says so. Suites: all passed
+  (aarch64's virtio lane again alone, after a loaded run's timing).
+- **2026-11-30** — Zeta: the vocabulary of the pools without a world
+  (LIBRARY L21-L23): `effect`, `moves chase` (with `every E`, `on
+  step`), `moves wander` (with `every E`, `turn every`, `toward`),
+  `bounds kill | clamp | bounce [sprite]`, `life`, `strikes`, `harms` on
+  pools, `hp`, `score`, `die` (and `die_quiet`), the statements `fire …
+  at`, `place`, `clear`, `freeze`/`thaw`; `act_()` for an update written
+  by hand. robotron.zt rewritten with it: 513 lines instead of 746, the
+  same scenarios, 40.6 kT a frame. tests/zeta/games/vocab.zt and
+  vocab2.zt (msx1, zx48): each word's values as computed by hand.
+- **2026-11-30** — Zeta: Robotron on the ZX Spectrum 128K (robotron.zt
+  for msx2, msx1, zx128): `T.load()` on the Spectrum (the glyph pages,
+  `reduce` for the logo's three colours a cell), the sprites pre-shifted
+  in 4 positions when 8 do not fit (zt builds again, `--report` says
+  so), the electrodes coloured with `ula.attr`, the logo drawn with
+  `tile` on every machine. Its loop often takes two frames there (56 kT
+  mean, the sprites in software): its scenarios have frames of their
+  own, `# on: MACHINES` (run.sh and zt test). Fixed: `fill` on the
+  Spectrum drew the bitmap but put the attribute and the map elsewhere,
+  so a sprite passing over a filled area drew back what was there before.
+- **2026-11-30** — Zeta: a pool's `hurt [safe n] [blink b] [knock v for
+  n] [dying n] [sound S]` (LIBRARY L21), the anims' states `hurt` and
+  `dead`, `hit_x`/`hit_y` (the one that hits) set by `strikes` and
+  `harms`. tests/zeta/games/vocab3.zt (msx1, zx48): two hits that push
+  back, one in `safe` that does nothing, dying, die; the values computed
+  by hand.
+- **2026-11-30** — Zeta, speed: on the Spectrum (no world, no scroller)
+  a sprite whose entry did not change is not erased and drawn again
+  unless something was drawn under it; Robotron's actors declared the
+  long-lived first (their entries keep their index): its zx128 frame
+  of play 56 → 46 kT (34 with the grunts waiting), MSX2 40.6 → 39.4
+  kT. Also: a `hits` on a singleton without its loop, the scenes' loop
+  tests `freeze` once a pool, `rand(2^k)` a shift, a pool that nothing
+  hurts draws without the blink's test, an effect's frame without a
+  modulo unless it loops.
+- **2026-11-30** — Zeta: the 50 Hz rescaling (SPEC C13, LIBRARY D58;
+  mynos-85sq): on the Spectrum the vocabulary's times x 5/6, speeds x
+  6/5, gravity x 36/25, unless `rate native`; `hz` for hand-written code.
+  The Rooms on the zx48 and zx128 now plays at the MSX's pace (its
+  scenarios pass unchanged); Robotron's own numbers written with `hz`
+  (its zx128 scenarios' frames re-derived: 50 a second now). The tests of
+  the words (vocab*.zt) say `rate native`; tests/zeta/games/rate.zt
+  checks the rescaled values on msx1 and zx48.
+- **2026-11-30** — Zeta: Robotron on the ZX Spectrum 48K too
+  (robotron.zt for msx2, msx1, zx128, zx48): `music none on zx48`, and
+  an ayFX bank on the 48K gives each effect its derived beep (as a
+  `tone`'s); the code fits (28.5 KB, sprites in 4 positions). Its zx
+  scenarios now run on both Spectrums; assets.zt checks the beep plays.
+- **2026-11-30** — Zeta's SPEC is v0.4: the design after building it.
+  Where zt chose differently from v0.3 the text says what is built (the
+  scene loop's order, `freeze` at once, `still`/`act_`/`die_quiet`,
+  `hit_x`/`hit_y`, `wander … every`, `place … away (x, y, r)`, constants
+  on `hz` as `const`, the scenario lines and `# on:`); §H "v0.3 → v0.4"
+  lists the changes and why, the acceptance games' sizes, what is not
+  built.
+- **2026-11-30** — zeta 0.4 (packages/zeta/spec): MSX2, Robotron on four
+  machines, the vocabulary of pools, controls, records and CSV, ayFX
+  and MML files, the 50 Hz rescaling, SPEC v0.4. To publish from main.
+- **2026-11-30** — retro merged into main (8efb1b9; build-all and
+  run-tests.sh: all passed, abi included, with next's kernel memory
+  changes); zeta 0.4 published from it (mynos-packages a1fcf0b), only
+  its index entry replaced.
+- **2026-11-30** — Out of memory ends the largest process (mynos-dbrv.5):
+  a fault from user mode waits for ended processes' memory, then the
+  process with the most pages (not init, not a driver) ends and the
+  thread retries; checked by hand on the i386 (a 25 MB sleeper killed,
+  the 30 MB asker finishing, sh alive). Suites: all passed on the three.
+  A program's memory has no fixed ceilings now
+  (doc/decisions/program-memory.md, mynos-dbrv, done).
+- **2026-11-30** — scummvm merged into next and main (748d86c: ScummVM on
+  the i386, ports/scummvm and its documents only; the system as
+  22a5820's, which passed the three suites).
+- **2026-11-30** — Native packages (doc/decisions/binary-packages.md,
+  mynos-6mlv): index-2.json beside index.json, archives per processor by
+  URL (GitHub release assets), .tar.gz; Http follows redirects; a C
+  inflater (module Gzip); pkg installs commands as `#!!` scripts (sh's
+  new form), configuration, services (init starts them at boot, never
+  as drivers); tools/pkg-build-native.sh, pkg-publish.sh's assets;
+  DOSBox and ScummVM packaged (their publication on the owner's go).
+  Lane g on the three processors installs a test package.
+- **2026-11-30** — The native packages published (the owner's go):
+  dosbox 0.74-3 and scummvm 2026.4.0 for i386, x86_64 and aarch64, the
+  assets of ctrl-z-bg/mynos-packages's release `native`, index-2.json
+  (packages 32a2114); the bytecode packages as they were (PKG_SRC: a
+  copy of the published ones). Suites before: all passed on the three
+  (i386 200, x86_64 200, aarch64 212).
+- **2026-11-30** — A bytecode package's native build
+  (tools/pkg-build-ocaml-native.sh, dev-aarch64's cross ocamlopt): msx
+  and zxspectrum native for AArch64 (the Pis), the same version, taking
+  the bytecode's place there only (Pkgdb); commands told apart by their
+  script's name as `#!` scripts. Checked on AArch64 under QEMU; lanes g,
+  d, i on the three. Their publication: the packages' owners (retro).
