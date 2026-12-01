@@ -15,9 +15,9 @@ lines you type begin with `> `, which does not show on the screen); a
 program. `tests/basic/host.sh` runs them on the host, and the suite in
 MyNOS (`basic --test`).
 
-What phase 3 brings (`ASK$`, `HTTP$`, `LOAD "http://…"`, `SERVICES`,
-`CALL`, `TRACE ON`, `EXPLAIN`, `LISTING`) is not here yet: it will be
-added when it works.
+The examples that need the model are tested with the fake provider of
+MyNOS's tests, which answers `echo: ` and the question; those of the
+network with a fake server for the hosts of `.test`.
 
 ## Contents
 
@@ -33,12 +33,13 @@ added when it works.
 8. [Colours and graphics](08-graphics.md)
 9. [Sound and music](09-sound.md)
 10. [Keys, time and a game](10-games.md)
+11. [The model, the network and MyNOS](11-2026.md)
 
 **Part II — Reference**
 
-11. [Statements and commands](11-statements.md)
-12. [Functions](12-functions.md)
-13. [Operators](13-operators.md)
+12. [Statements and commands](12-statements.md)
+13. [Functions](13-functions.md)
+14. [Operators](14-operators.md)
 
 **Appendices**
 

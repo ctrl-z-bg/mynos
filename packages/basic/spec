@@ -5,7 +5,7 @@ DESCRIPTION='MyNOS BASIC: a home computer of 2026 in a window, Ready. and a scre
 LICENSE=GPL-2.0-or-later
 LIBRARIES='num threads'
 SRC=packages/basic
-SOURCES='number.mli number.ml value.ml lexer.ml ast.ml parser.ml interp.ml repl.ml doctest.ml screen.ml sound_play.ml window.ml basic_main.ml'
+SOURCES='number.mli number.ml value.ml lexer.ml ast.ml parser.ml interp.ml repl.ml doctest.ml screen.ml sound_play.ml window.ml mynos_services.ml basic_main.ml'
 RUN=basic
 # the palette and the font; the decision's examples, the tests and the
 # manual (doc/basic), which basic --test runs in MyNOS (lane g)

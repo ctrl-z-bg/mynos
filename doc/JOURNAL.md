@@ -3967,3 +3967,37 @@ told by its parent and the uptime instead, with no file.
 picture: a screen that looks right says nothing about the keys. And a
 marker a user can see is a change the user sees: the suites' fixed
 clicks noticed it first.
+
+---
+
+## 2026-12-01 — After the graphical session, Tab did nothing at sh's prompt
+
+**Symptom.** After `basic --full` and `SYSTEM` (the owner, who saw it
+come and go), Tab at sh's prompt completed nothing; the line went to
+sh only at Enter.
+
+**Diagnosis.** The console's log showed the typed line echoed by
+consoled itself: the console was in line mode at sh's prompt, where sh
+reads keys one by one. A script of five rounds (`basic --full`,
+`SYSTEM`, `ech` and Tab) failed five times.
+
+**Cause.** displayd answered `stop` (and `wait_session`, for `gui`)
+before its keys' thread gave the console back. That thread ends at its
+next read (0.1 s later), then sets the console's mode three times
+(scan codes off, releases off, line mode): each call sends the whole
+mode its process holds. Meanwhile the program that asked had ended,
+and sh had set its own raw mode for the prompt: displayd's last call
+put line mode back over it.
+
+**Fix.** The session's end is told only once the keys' thread has
+given the console back: `stop` and the waiters of `wait_session` are
+answered by that thread, last. Five rounds in five then completed.
+
+A session started again within that 0.1 s (next's review) would have
+had two threads reading the console, the old one clearing the new
+one's flag: start_session now waits for the old thread first.
+
+**Lesson.** "Done" must mean done with everything shared: a reply sent
+before the last write to the console let another program run into it.
+The console's mode is the whole state, sent whole, so the last writer
+wins.

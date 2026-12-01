@@ -20,7 +20,9 @@ let keywords = [
   "PRINT"; "INPUT"; "LET"; "IF"; "THEN"; "ELSE"; "ELSEIF"; "ENDIF"; "END"; "FOR"; "TO"; "STEP";
   "NEXT"; "EACH"; "IN"; "WHILE"; "WEND"; "EXIT"; "GOTO"; "GOSUB"; "RETURN"; "ON"; "SUB"; "FUNCTION";
   "GLOBAL"; "DIM"; "APPEND"; "REMOVE"; "DATA"; "READ"; "RESTORE"; "STOP"; "REM"; "DIGITS";
-  "RANDOMIZE";
+  "RANDOMIZE"; "TRY"; "CATCH"; "RAISE"; "NULL";
+  (* the things of 2026 *)
+  "LIMIT"; "TRACE"; "CALL"; "SERVICES"; "DESCRIBE"; "REPLAY"; "LISTING"; "EXPLAIN";
   (* the machine *)
   "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM"; "CLS";
   "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE"; "PAINT"; "SOUND";

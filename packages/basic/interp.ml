@@ -39,6 +39,20 @@ type host = {
   point : int -> int -> int;
   inkey : unit -> string;
   timer : unit -> float;                (* seconds, from the machine's start *)
+  (* the things of 2026: each waits, with Esc (Interrupted) and its
+     timeout heard, and raises Value.Error with the message to show *)
+  ask : string -> string -> float -> string * int;
+      (** [ask system question timeout]: the answer, and the tokens it cost *)
+  http : string -> string -> string option -> (string * string) list -> float -> int * string * string;
+      (** [http meth url body headers timeout]: status, reason, body *)
+  request_safe : string -> string -> bool;
+      (** whether a service's request only reads *)
+  call : string -> string -> string -> float -> string;
+      (** [call service request arguments timeout], JSON in and out *)
+  confirm : string -> char;             (* a question's answer: Y, N or A *)
+  services : unit -> string;
+  describe : string -> string;
+  trace : bool -> string;               (* on: start; off: stop, and what was recorded *)
 }
 
 (* {1 Compiled code} *)
@@ -104,6 +118,7 @@ and proc = {
   mutable code : instr array;
   mutable locs : loc option array;
   mutable nloops : int;
+  mutable tries : (int * int * int) array;   (* TRY's body (from, to), its CATCH *)
 }
 
 type loop = {
@@ -138,11 +153,32 @@ type t = {
   mutable program : program option;
   mutable max_depth : int;
   mutable max_gosubs : int;
+  mutable caught : (string * loc option) option;   (* ERR$, ERL *)
+  (* the model's costs, for the session *)
+  mutable questions : int;
+  mutable tokens : int;
+  mutable max_questions : int;
+  mutable max_tokens : int;
+  (* what this run may reach: hosts, "service/request" *)
+  mutable allowed : string list;
+  mutable all_hosts : bool;
+  mutable all_calls : bool;
+  (* the record of ASK$ and HTTP$, and REPLAY's *)
+  mutable record : exchange list;       (* newest first *)
+  mutable replay : exchange array option;
+  mutable replay_pos : int;
+  mutable tracing : bool;
+  mutable granted : string list;        (* for the session: basic --allow ("*": all) *)
 }
+
+and exchange = { key : string; shown : string; result : (string, string) result }
 
 let create host = {
   globals = Hashtbl.create 64; data_pos = 0; depth = 0; host; interrupt = false;
-  budget = 1000; program = None; max_depth = 10_000; max_gosubs = 1000;
+  budget = 1000; program = None; max_depth = 10_000; max_gosubs = 1000; caught = None;
+  questions = 0; tokens = 0; max_questions = 100; max_tokens = 200_000;
+  allowed = []; all_hosts = false; all_calls = false;
+  record = []; replay = None; replay_pos = 0; tracing = false; granted = [];
 }
 
 let global m name =
@@ -161,7 +197,10 @@ let arguments n = if n = 1 then "1 argument" else Printf.sprintf "%d arguments" 
 let is_text_name n = String.ends_with ~suffix:"$" n
 
 let arity = function
-  | "PI" | "INKEY$" | "TIMER" -> (0, 0)
+  | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" -> (0, 0)
+  | "ASK$" -> (1, 2)
+  | "HTTP$" -> (1, 3)
+  | "CALL" -> (2, 3)
   | "RND" -> (0, 1)
   | "ROUND" -> (1, 2)
   | "MID$" | "INSTR" -> (2, 3)
@@ -173,9 +212,10 @@ type block =
   | B_for of { var : string; loop : int; start : int; mutable exits : int list; id : int }
   | B_while of { start : int; test : int; mutable exits : int list; id : int }
   | B_if of { mutable pending : int option; mutable ends : int list; id : int; mutable had_else : bool }
+  | B_try of { start : int; mutable catch_jump : int; id : int }
 
-let block_id = function B_for b -> b.id | B_while b -> b.id | B_if b -> b.id
-let block_kind = function B_for _ -> "FOR" | B_while _ -> "WHILE" | B_if _ -> "IF"
+let block_id = function B_for b -> b.id | B_while b -> b.id | B_if b -> b.id | B_try b -> b.id
+let block_kind = function B_for _ -> "FOR" | B_while _ -> "WHILE" | B_if _ -> "IF" | B_try _ -> "TRY"
 
 (* a unit being compiled *)
 type unit_state = {
@@ -188,6 +228,7 @@ type unit_state = {
   names : (string, int) Hashtbl.t;      (* its locals *)
   globals_of : (string, unit) Hashtbl.t;
   upatches : (int, instr) Hashtbl.t;    (* instructions whose targets came later *)
+  mutable utries : (int * int * int) list;
 }
 
 type fixup = {
@@ -205,7 +246,8 @@ type target = { t_unit : unit_state; t_pc : int; t_path : (int * string) list; t
 let emit u loc i = Queue.add (i, loc) u.code; u.pc <- u.pc + 1; u.pc - 1
 
 let new_proc name is_function = {
-  pname = name; is_function; params = [||]; nlocals = 0; code = [||]; locs = [||]; nloops = 0 }
+  pname = name; is_function; params = [||]; nlocals = 0; code = [||]; locs = [||]; nloops = 0;
+  tries = [||] }
 
 (* the compiler of one program (or one line at Ready.) *)
 type compiler = {
@@ -350,6 +392,24 @@ let rec stmt c u loc (s : Ast.stmt) =
         | None -> ());
        b.pending <- None
      | _ -> cerror loc "ELSE without IF")
+  | Try ->
+    u.blocks <- B_try { start = u.pc; catch_jump = -1; id = fresh_id c } :: u.blocks
+  | Catch ->
+    (match u.blocks with
+     | B_try b :: _ ->
+       if b.catch_jump >= 0 then cerror loc "Two CATCHes";
+       let j = emit u loc INop in
+       b.catch_jump <- j;
+       u.utries <- (b.start, j, j + 1) :: u.utries
+     | _ -> cerror loc "CATCH without TRY")
+  | End_try ->
+    (match u.blocks with
+     | B_try b :: rest ->
+       if b.catch_jump < 0 then cerror loc "TRY without CATCH";
+       set_patch c u b.catch_jump (IJump u.pc);
+       u.blocks <- rest
+     | b :: _ -> cerror loc (Printf.sprintf "END TRY inside a %s block" (block_kind b))
+     | [] -> cerror loc "END TRY without TRY")
   | End_if ->
     (match u.blocks with
      | B_if b :: rest ->
@@ -478,11 +538,13 @@ let finish c u =
       locs.(!i) <- loc;
       incr i) u.code;
   u.proc.code <- code;
-  u.proc.locs <- locs
+  u.proc.locs <- locs;
+  (* the innermost first: the smallest body *)
+  u.proc.tries <- Array.of_list (List.sort (fun (a, b, _) (c, d, _) -> compare (b - a) (d - c)) u.utries)
 
 let new_unit proc is_main kind =
   { proc; is_main; kind; code = Queue.create (); pc = 0; blocks = []; names = Hashtbl.create 16;
-    globals_of = Hashtbl.create 4; upatches = Hashtbl.create 16 }
+    globals_of = Hashtbl.create 4; upatches = Hashtbl.create 16; utries = [] }
 
 let resolve c =
   List.iter (fun f ->
@@ -510,7 +572,7 @@ let check_closed u last_loc =
   | b :: _ ->
     let what = match b with
       | B_for _ -> "FOR without NEXT" | B_while _ -> "WHILE without END WHILE"
-      | B_if _ -> "IF without END IF" in
+      | B_if _ -> "IF without END IF" | B_try _ -> "TRY without END TRY" in
     cerror last_loc what
 
 (* [compile m lines]: a program's text, its lines in order *)
@@ -672,6 +734,8 @@ let get_key container k =
   | _ -> Value.type_mismatch ()
 
 let make_dim sizes text =
+  if List.fold_left (fun acc n -> if n > 0 then acc * n else acc) 1 sizes > Value.max_elements
+  || List.exists (fun n -> n > Value.max_elements) sizes then Value.too_large ();
   let rec build = function
     | [] -> if text then Value.Str "" else Value.Num Number.zero
     | n :: rest ->
@@ -714,8 +778,9 @@ let rec eval m (f : frame) (e : cexpr) : Value.t =
 and binop op x y =
   match op, x, y with
   | OAdd, Value.Num a, Value.Num b -> Value.Num (Number.add a b)
-  | OAdd, Value.Str a, Value.Str b -> Value.Str (a ^ b)
+  | OAdd, Value.Str a, Value.Str b -> Value.Str (Value.check_text (a ^ b))
   | OAdd, Value.List a, Value.List b ->
+    if a.len + b.len > Value.max_elements then Value.too_large ();
     Value.new_list (Array.map Value.share (Array.append (Value.list_items a) (Value.list_items b)))
   | OAdd, _, _ -> Value.type_mismatch ()
   | OSub, _, _ -> Value.Num (Number.sub (num x) (num y))
@@ -804,6 +869,7 @@ and builtin m f name args =
     let k = int_arg "Count" (arg 0) in
     let s = str (arg 1) in
     if k < 0 then fail "Out of domain in STRING$";
+    if k > 0 && Value.Utf8.length s > Value.max_text / k then failf "Too large (%d characters)" Value.max_text;
     let b = Buffer.create (k * String.length s) in
     for _ = 1 to k do Buffer.add_string b s done;
     Value.Str (Buffer.contents b)
@@ -822,6 +888,25 @@ and builtin m f name args =
     let y = Number.to_int_round (num (arg 1)) in
     Value.Num (Number.of_int (m.host.point x y))
   | "INKEY$" -> Value.Str (m.host.inkey ())
+  | "ASK$" ->
+    let q = str (arg 0) in
+    let timeout = if n = 2 then Number.to_float (num (arg 1)) else 60. in
+    if timeout <= 0. then fail "Out of domain in ASK$";
+    Value.Str (exchange m ("ASK " ^ q) q (fun () -> ask_model m q timeout))
+  | "HTTP$" ->
+    let url = str (arg 0) in
+    let body = if n >= 2 then Some (str (arg 1)) else None in
+    let headers = if n = 3 then (match arg 2 with
+        | Value.Dict d -> List.init d.dlen (fun i -> (d.keys.(i), str d.vals.(i)))
+        | _ -> Value.type_mismatch ()) else [] in
+    Value.Str (http m url body headers)
+  | "CALL" -> call_service m (Array.to_list (Array.map (eval m f) args))
+  | "ERR$" -> Value.Str (match m.caught with Some (msg, _) -> msg | None -> "")
+  | "ERL" ->
+    Value.Num (Number.of_int (match m.caught with
+        | Some (_, Some { number = Some k; _ }) -> k
+        | Some (_, Some { line; _ }) -> line
+        | _ -> 0))
   | "TIMER" ->
     (* exact, to the millisecond: a difference of two prints as it is *)
     Value.Num (Number.round_to (Number.exact (Number.of_float (m.host.timer ()))) 3)
@@ -1029,9 +1114,10 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
        | IRandomize (Some e) -> Random.init (Number.to_int_round (num (eval m f e)))
        | ICommand (k, args) ->
          let vs = Array.to_list (Array.map (eval m f) args) in
-         m.host.command k vs
+         command m k vs
      with
-     | Value.Error msg | Number.Error msg -> raise (Basic_error (msg, locs.(at)))
+     | Value.Error msg | Number.Error msg -> caught_or_raise m p f at pc msg locs.(at)
+     | Basic_error (msg, loc) -> caught_or_raise m p f at pc msg loc
      | Interrupted ->
        (* the operation dropped: CONT runs the statement again *)
        m.interrupt <- false;
@@ -1039,6 +1125,118 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
        pc := at)
   done;
   !result
+
+(* an error at [at]: to the CATCH of the innermost TRY around it, or
+   around a GOSUB still waiting for its RETURN (popped then); else on *)
+and caught_or_raise m p f at pc msg loc =
+  let inside pc' = Array.find_opt (fun (a, b, _) -> pc' >= a && pc' < b) p.tries in
+  let rec look k = function
+    | [] -> None
+    | pc' :: rest ->
+      (match inside pc' with
+       | Some (_, _, h) -> Some (k, h)
+       | None -> look (k + 1) rest) in
+  match look 0 (at :: List.map (fun r -> r - 1) f.gosubs) with
+  | Some (k, h) ->
+    for _ = 1 to k do
+      (match f.gosubs with _ :: rest -> f.gosubs <- rest | [] -> ());
+      f.ngosubs <- f.ngosubs - 1
+    done;
+    m.caught <- Some (msg, loc);
+    pc := h
+  | None -> raise (Basic_error (msg, loc))
+
+(* the statements the interpreter does itself; the others are the
+   machine's *)
+and command m k vs =
+  match k, vs with
+  | "RAISE", [ Value.Str s ] -> fail s
+  | "RAISE", _ -> Value.type_mismatch ()
+  | "LIMIT", [ q; t ] ->
+    let q = int_arg "LIMIT" q and t = int_arg "LIMIT" t in
+    if q < 0 || t < 0 then fail "Out of domain in LIMIT";
+    m.max_questions <- q; m.max_tokens <- t
+  | "LIMIT", _ -> fail "LIMIT questions, tokens"
+  | "TRACE", [ Value.Bool on ] ->
+    if on then begin
+      if not m.tracing then (ignore (m.host.trace true); m.tracing <- true)
+    end else if m.tracing then begin
+      m.tracing <- false;
+      m.host.print (m.host.trace false)
+    end
+  | "CALL", _ -> ignore (call_service m vs)
+  | "SERVICES", [] -> m.host.print (m.host.services ())
+  | "DESCRIBE", [ Value.Str s ] -> m.host.print (m.host.describe s)
+  | ("SERVICES" | "DESCRIBE"), _ -> Value.type_mismatch ()
+  | _ -> m.host.command k vs
+
+(* {2 The things of 2026} *)
+
+(* asked first, once a run: "Allow the program to ..." *)
+and permit m ~all ~set_all what words =
+  if not (all () || List.mem what m.allowed || List.mem what m.granted || List.mem "*" m.granted) then
+    match m.host.confirm (Printf.sprintf "Allow the program to %s? (Y/N/A) " words) with
+    | 'Y' -> m.allowed <- what :: m.allowed
+    | 'A' -> set_all ()
+    | _ -> failf "Not allowed: %s" what
+
+(* an ASK$ or an HTTP$: from the record when replaying, else done and
+   recorded *)
+and exchange m key shown perform =
+  match m.replay with
+  | Some r ->
+    if m.replay_pos >= Array.length r || r.(m.replay_pos).key <> key then
+      failf "Not in the record: %s" (Value.quote shown);
+    let e = r.(m.replay_pos) in
+    m.replay_pos <- m.replay_pos + 1;
+    (match e.result with Ok a -> a | Error msg -> fail msg)
+  | None ->
+    match perform () with
+    | a -> m.record <- { key; shown; result = Ok a } :: m.record; a
+    | exception Value.Error msg ->
+      m.record <- { key; shown; result = Error msg } :: m.record;
+      fail msg
+
+and ask_model m ?(system = "") q timeout =
+  if m.questions >= m.max_questions then failf "Model limit reached (%d questions)" m.max_questions;
+  if m.tokens >= m.max_tokens then failf "Model limit reached (%d tokens)" m.max_tokens;
+  m.questions <- m.questions + 1;
+  let a, t = m.host.ask system q timeout in
+  m.tokens <- m.tokens + t;
+  a
+
+and host_of url =
+  let rest = match String.index_opt url ':' with
+    | Some i when i + 3 <= String.length url && String.sub url i 3 = "://" ->
+      String.sub url (i + 3) (String.length url - i - 3)
+    | _ -> failf "Not a URL: %s" (Value.quote url) in
+  let stop = ref (String.length rest) in
+  String.iteri (fun i c -> if (c = '/' || c = ':' || c = '?') && i < !stop then stop := i) rest;
+  String.lowercase_ascii (String.sub rest 0 !stop)
+
+and http m url body headers =
+  let host = host_of url in
+  permit m ~all:(fun () -> m.all_hosts) ~set_all:(fun () -> m.all_hosts <- true) host ("reach " ^ host);
+  let key = "HTTP " ^ url ^ (match body with Some b -> "\000" ^ b | None -> "") in
+  exchange m key url (fun () ->
+      let meth = if body = None then "GET" else "POST" in
+      let status, reason, text = m.host.http meth url body headers 60. in
+      if status / 100 <> 2 then failf "HTTP %d %s" status reason;
+      text)
+
+and call_service m vs =
+  let svc, req, args = match vs with
+    | [ Value.Str s; Value.Str r ] -> (s, r, None)
+    | [ Value.Str s; Value.Str r; a ] -> (s, r, Some a)
+    | _ -> Value.type_mismatch () in
+  let json = match args with
+    | None -> "{}"
+    | Some (Value.Dict _ as d) -> Value.to_json d
+    | Some v -> "{\"value\":" ^ Value.to_json v ^ "}" in
+  let what = svc ^ "/" ^ req in
+  if not (m.host.request_safe svc req) then
+    permit m ~all:(fun () -> m.all_calls) ~set_all:(fun () -> m.all_calls <- true) what ("call " ^ what);
+  Value.of_json (m.host.call svc req json 60.)
 
 and past v limit step =
   let s = Number.compare step Number.zero in

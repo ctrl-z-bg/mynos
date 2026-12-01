@@ -3225,6 +3225,26 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   boot's first minute) runs as if typed, for 30 s from its first prompt
   while no key is pressed: BASIC in the shell's foreground has the keys.
   Tried in QEMU with keys typed after the boot.
+- 2026-12-01: MyNOS BASIC, phase 3 (mynos-pa14.3, branch `basic`): the
+  owner chose TRY … CATCH, NULL as a value, the network allowed host by
+  host at first use, 100 questions and 200 000 tokens a session. Done:
+  `TRY`/`CATCH`/`ERR$`/`ERL`/`RAISE`, `NULL`, `ASK$` (llmd, a thread, the
+  waiting sign, Esc, limits, `LIMIT`), the run's record and `REPLAY`,
+  `LISTING`, `EXPLAIN`, `HTTP$` (permissions, `--allow` for -e/-p),
+  `LOAD`/`RUN "http://…"` (listed first), `SERVICES`, `DESCRIBE`, `CALL`
+  (Tools, confirmation for what is not safe), `TRACE ON`/`OFF` (the
+  recorder, the calls nested, /disk/basic/trace.trc), limits on texts
+  and structures. Semantics in `doc/decisions/basic.md` ("Phase 3"),
+  manual chapter 11; tried in QEMU (ASK$ on the fake provider, HTTP$
+  with its question, TRACE, CALL, TRY on a 404); lane g runs ASK$ and
+  HTTP$ for real.
+- 2026-12-01: displayd tells the session's end (stop, wait_session) only
+  once its keys' thread has given the console back: told before, sh's
+  prompt was put back in line mode and Tab did nothing (found by the
+  owner after `basic --full` and `SYSTEM`; reproduced five times in five
+  in QEMU, then completed five in five with the fix). MyNOS BASIC's
+  first screen on the whole screen says `SYSTEM returns to MyNOS's
+  shell` (the owner's).
 - **2026-12-01** — Zeta for MyNOS alone (mynos-3rsx.24, .25, .26):
   build-time `fn` with `csv` records, `sorted`, Python's `round`
   (LANDFALL's course and waves computed in run.zt and descent.zt, the

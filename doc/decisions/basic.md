@@ -986,12 +986,14 @@ that waits for something outside the machine.
 - **Timeout:** 60 seconds, or `ASK$(question$, seconds)`. Past it, an
   error: `No answer from the model (60 s) at line N`.
 - **Esc** cancels the request: the table above.
-- **Recorded:** every question and its answer (or its timeout, or its
-  cancellation) go into the session's record (the recorder,
-  `doc/decisions/tracer.md`), and a replay of the program gives the same
-  answers without asking again (phase 3 says how).
-- **Costs:** the session has a limit of requests and of tokens; past
-  it, an error, never retries without end (phase 3).
+- **Recorded:** every question and its answer (or its error: a
+  timeout, a refusal) go into the run's record, and `REPLAY` runs the
+  program again with the same answers, without asking (phase 3, below).
+  A question cancelled with Esc is asked again by `CONT`, and only that
+  answer is kept. With `TRACE ON`, MyNOS's recorder
+  (`doc/decisions/tracer.md`) sees the call to `llmd` too.
+- **Costs:** the session has a limit of requests and of tokens (100
+  and 200 000, `LIMIT`); past it, an error, never retries without end.
 - **Without `llm.env`:** a clear error, at once.
 - It sends the question as it is, with no system prompt: `ASK$` is the
   model's own answer, nothing added.
@@ -1010,6 +1012,7 @@ TRUE
 
 Without `llm.env`:
 
+<!-- test: no model -->
 ```basic
 a$ = ASK$("What is MyNOS?")
 ```
@@ -1080,8 +1083,10 @@ Ready.
 ```
 
   The memory is the memory free at that moment; model and network say
-  what MyNOS has. Their words when one is missing are fixed with phase
-  3 (mynos-pa14.3).
+  what MyNOS has (`none` and `down` when they are missing). On the
+  whole screen (`basic --full`), where there is no close box, a line
+  more before `Ready.` (the owner's, 2026-12-01): `SYSTEM returns to
+  MyNOS's shell`.
 
 None of this is written into the code: the BASIC reads the palette and
 the font from their files when it starts, so that the owner can change
@@ -1153,6 +1158,274 @@ version.
   error for now (`JSON null is not a value of BASIC`): phase 3 decides,
   with the network's data in hand.
 
+## Phase 3: the model, the network, the services, the recorder
+
+The first public version (mynos-pa14.3). The owner decided four points
+on 2026-12-01: errors caught with `TRY … CATCH`; JSON's `null` as a
+value of its own, `NULL`; the network allowed host by host, asked at
+the first use; 100 questions and 200 000 tokens a session for the
+model. The rest is proposed here, with examples that are tests.
+
+How the examples are tested: the model is the fake provider (it answers
+`echo: ` and the question), unless `<!-- test: no model -->` stands
+before the example; the network is a fake server for the hosts of the
+reserved domain `.test` (RFC 2606), whose pages the tests define
+(`/hello.txt` is `Hello, BASIC!`, `/data.json` a small object, any
+other a 404); the services and the recorder only inside MyNOS (examples
+marked `<!-- test: mynos -->`, run by lane g).
+
+### Errors a program catches: TRY … CATCH
+
+`TRY` … `CATCH` … `END TRY`: an error in the statements between `TRY`
+and `CATCH`, or in the procedures and `GOSUB`s they call, does not stop
+the program: it goes on after `CATCH`, where `ERR$` is the error's
+message and `ERL` its line (as the messages count it: its number, or its
+place in the text; 0 for a line typed at `Ready.`). After `END TRY` the
+program goes on. An error after `CATCH` is not caught by its own `TRY`
+(an outer one may catch it).
+
+```basic
+TRY
+  PRINT 1 / 0
+  PRINT "not here"
+CATCH
+  PRINT "caught: "; ERR$
+END TRY
+PRINT "and on"
+```
+```output
+caught: Division by zero
+and on
+```
+
+```basic
+SUB FETCH(i)
+  l = [1, 2]
+  PRINT l[i]
+END SUB
+TRY
+  FETCH 5
+CATCH
+  PRINT ERR$; " at line "; ERL
+END TRY
+```
+```output
+Index 5 out of 1 to 2 at line 3
+```
+
+Esc is not an error: `TRY` does not catch a `Break`. The errors found
+before the program starts (a `GOTO` into a block) are not caught either.
+A jump out of a `TRY` leaves it; a jump into one is an error, as into any
+block. `RAISE msg$` makes an error of the program's own, which `TRY`
+catches as the others:
+
+```basic
+TRY
+  RAISE "No more coins"
+CATCH
+  PRINT ERR$
+END TRY
+RAISE "Game over"
+```
+```output
+No more coins
+Game over at line 6
+```
+
+### NULL
+
+JSON's `null`, and the values MyNOS's services leave out (an option
+without its value), are `NULL`, a value of its own, as `TRUE` and
+`FALSE`. `PRINT` writes it `NULL`; `=` and `<>` compare it with anything
+(it equals only itself); anywhere else (a sum, a condition, a `$` name)
+it is a `Type mismatch`.
+
+```basic
+j = JSON("{""title"": ""Elite"", ""sequel"": null}")
+PRINT j
+PRINT j.sequel = NULL; " "; j.title = NULL
+PRINT JSON$([1, NULL])
+x = NULL
+PRINT x
+```
+```output
+{"title": "Elite", "sequel": NULL}
+TRUE FALSE
+[1,null]
+NULL
+```
+
+### ASK$, and what the model costs
+
+`ASK$` is as above. A session (from `basic`'s start to its end) may ask
+100 questions and spend 200 000 tokens (the question's and the answer's,
+as the provider counts them); past either, `ASK$` is an error, `Model
+limit reached (100 questions)`. `LIMIT questions, tokens` changes them
+for the rest of the session.
+
+```basic
+LIMIT 2, 100000
+FOR i = 1 TO 3
+  PRINT ASK$("Question " + STR$(i))
+NEXT
+```
+```output
+echo: Question 1
+echo: Question 2
+Model limit reached (2 questions) at line 3
+```
+
+While `ASK$` waits, the cursor's place shows the turning sign
+(`◐ ◓ ◑ ◒`). Esc cancels it: `Break`, and `CONT` asks again.
+
+**The record.** Every `ASK$` and `HTTP$` of a run, its question and its
+answer (or its error), is kept in the session's record. `REPLAY` runs the
+program again as `RUN` does, but gives each `ASK$` and `HTTP$` the
+answer the record has, in order, without asking: a run that went
+somewhere can be seen again, the same, for free and offline. A question
+that is not the one recorded at that place is an error (`Not in the
+record: "…"`). `RUN` makes a new record; `NEW` forgets it.
+
+```session
+> 10 PRINT ASK$("Hello")
+> RUN
+echo: Hello
+Ready.
+> REPLAY
+echo: Hello
+Ready.
+> 10 PRINT ASK$("Goodbye")
+> REPLAY
+Not in the record: "Goodbye" in 10
+Ready.
+```
+
+### LISTING and EXPLAIN
+
+`LISTING "what the program does"` (at `Ready.`) asks the model for a
+program of MyNOS BASIC: it gets, as its system prompt, a summary of the
+language and of this manual's rules, and answers with the program's
+text. The program is written into a new file of `/disk/basic`
+(`listing1.bas`, `listing2.bas`…) and shown on the screen; the program
+in the machine is not touched, and nothing runs: `LOAD "listing1"` to
+change it, `RUN "listing1"` to run it. Code from a model is shown before
+it runs, always.
+
+`EXPLAIN` (at `Ready.`) asks the model why the last error happened: it
+gets the message, the line, and the program, and its answer is printed.
+`EXPLAIN "in Italian, please"` adds words of yours to the question.
+Without an error since the last `RUN`: `No error to explain`. Both count
+as questions of the session, and both are errors without `llm.env`.
+
+### The network: HTTP$, and programs from the network
+
+`HTTP$(url$)` gets a page (`http://` or `https://`) and gives its body as
+text; `HTTP$(url$, body$)` sends `body$` with a POST;
+`HTTP$(url$, body$, headers)` adds the headers of a dictionary
+(`{"content-type": "application/json"}`). An answer that is not a
+success (not 2xx) is an error, `HTTP 404 Not Found`, which `TRY`
+catches. It waits as `ASK$` does: 60 seconds at most, Esc cancels, the
+record keeps it.
+
+The first time a run reaches a host, the machine asks:
+`Allow the program to reach example.test? (Y/N/A)`: Y for this host, N
+refuses (an error, `Not allowed: example.test`), A for every host of this
+run. The answers last until the next `RUN`. `basic -e` and `basic -p`,
+which have no one to ask, reach only the hosts given with `--allow
+HOST,...` (`--allow '*'`: all).
+
+```basic
+a$ = HTTP$("http://example.test/hello.txt")
+PRINT a$
+j = JSON(HTTP$("http://example.test/data.json"))
+PRINT j.name; " "; j.year
+TRY
+  PRINT HTTP$("http://example.test/nowhere")
+CATCH
+  PRINT ERR$
+END TRY
+```
+```output
+Allow the program to reach example.test? (Y/N/A) ⟨type Y⟩
+Hello, BASIC!
+MyNOS BASIC 2026
+HTTP 404 Not Found
+```
+
+`LOAD "http://…"` (and `https://`) loads a program from the network, as
+`LOAD` from the disk, and lists it: it is shown, never run. `RUN
+"http://…"` lists it too, then asks `Run it? (Y/N)`.
+
+### MyNOS's services: SERVICES, DESCRIBE, CALL
+
+MyNOS's services describe their own protocols (`doc/decisions/llm.md`,
+"Protocols that describe themselves"); BASIC calls them from those
+descriptions, with nothing written for each:
+
+- `SERVICES` lists the services running, with their protocols;
+- `DESCRIBE "net"` lists a service's requests: their arguments, their
+  answers, and whether they only read;
+- `CALL(service$, request$ [, arguments])` calls one: the arguments a
+  dictionary (or a single value), the answer a BASIC value (numbers,
+  texts, lists, dictionaries, `NULL`), converted by the request's
+  description. `CALL service$, request$ [, arguments]` as a statement
+  drops the answer.
+
+A request that only reads runs at once. One that changes something is
+asked first, as the network is: `Allow the program to call
+display/stop? (Y/N/A)`. `CALL` reaches only what the program could reach
+itself: the service knows it as the `basic` process, with no privilege.
+
+<!-- test: mynos -->
+```basic
+c = CALL("net", "config")
+PRINT c.address
+```
+```output
+10.0.2.15
+```
+
+### TRACE: what MyNOS did
+
+`TRACE ON` starts MyNOS's recorder (`doc/decisions/tracer.md`): from
+then on every call between processes is recorded. `TRACE OFF` stops it,
+writes the calls the program made, nested (the services' own calls under
+theirs), each with its time, and keeps the recording in
+`/disk/basic/trace.trc`, for the Recordings window. A program that ends
+with the recorder on stops it the same way. Only one program records at
+a time: `The recorder is busy`.
+
+This is the first public version's program: a question to the model,
+and what MyNOS did to answer it.
+
+```basic
+TRACE ON
+a$ = ASK$("Name a home computer of the 1980s, in two words.")
+PRINT a$
+TRACE OFF
+```
+
+```
+Commodore 64
+basic(31) → llmd(15)   llm/1 Chat                      1203.4 ms
+  llmd(15) → netd(12)    net/1 Connect_tls ("api.anthropic.com", 443)
+  llmd(15) → netd(12)    net/1 Send (…)
+  llmd(15) → netd(12)    net/1 Recv (…)
+TRACE: 4 calls, kept in /disk/basic/trace.trc
+```
+
+### Limits
+
+What a program may take is bounded, so that a mistake costs little and
+Esc always works:
+
+- numbers: 10 000 digits (phase 1); calls 10 000 deep, `GOSUB` 1000;
+- texts: 16 000 000 characters; lists and dictionaries: 1 000 000
+  elements (`Too large (1000000 elements)`);
+- the model: 100 questions and 200 000 tokens a session (`LIMIT`);
+- waiting: 60 seconds for `ASK$`, `HTTP$` and `CALL`, and Esc at any
+  moment.
+
 ## The manual
 
 The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
@@ -1167,9 +1440,6 @@ chapters when its statements work.
 
 ## Not now
 
-- Errors caught by the program (`TRY … CATCH`, or `ON ERROR GOTO`): the
-  network and the model fail in ordinary ways, so phase 3 needs one.
-  To be decided then.
 - `SELECT CASE`, `DO … LOOP UNTIL`, `PRINT USING`, slices of lists.
 - A list or dictionary shared between two names (references): values
   only, above.

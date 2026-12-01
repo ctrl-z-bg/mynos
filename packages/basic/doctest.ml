@@ -67,7 +67,45 @@ let lines_of s = List.map (fun l -> let n = ref (String.length l) in
 
 (* {1 Running one example} *)
 
-let run_example ~session (program : string list) (expected : event list) =
+(* {1 The things of 2026, for the tests}
+
+   The model is the fake provider (it answers "echo: " and the
+   question), or none (<!-- test: no model -->); the network a fake
+   server for the hosts of .test; the services and the recorder MyNOS's
+   own, when the tests run inside it (basic --test gives them), for the
+   examples marked <!-- test: mynos --> *)
+
+type system = {
+  request_safe : string -> string -> bool;
+  call : string -> string -> string -> float -> string;
+  services : unit -> string;
+  describe : string -> string;
+  trace : bool -> string;
+}
+
+let no_system = {
+  request_safe = (fun _ _ -> raise (Value.Error "No services here"));
+  call = (fun _ _ _ _ -> raise (Value.Error "No services here"));
+  services = (fun () -> raise (Value.Error "No services here"));
+  describe = (fun _ -> raise (Value.Error "No services here"));
+  trace = (fun _ -> raise (Value.Error "No recorder here"));
+}
+
+let pages = [
+  "/hello.txt", "Hello, BASIC!";
+  "/data.json", {|{"name": "MyNOS BASIC", "year": 2026, "tags": ["retro", "exact"], "parent": null}|};
+]
+
+let fake_http _meth url _body _headers _timeout =
+  let host = Interp.host_of url in
+  if not (String.ends_with ~suffix:".test" host) then raise (Value.Error ("Network error: host not found"));
+  let i = String.index_from url (String.index url ':' + 3) '/' in
+  let path = String.sub url i (String.length url - i) in
+  match List.assoc_opt path pages with
+  | Some body -> (200, "OK", body)
+  | None -> (404, "Not Found", "")
+
+let run_example ?(model = true) ?(system = no_system) ~session (program : string list) (expected : event list) =
   let out = Buffer.create 256 in
   let column = ref 0 in
   let pending = ref expected in
@@ -121,6 +159,20 @@ let run_example ~session (program : string list) (expected : event list) =
     point = (fun _ _ -> 0);
     inkey = (fun () -> "");
     timer = (fun () -> !clock);
+    ask = (fun _system q _timeout ->
+        if model then ("echo: " ^ q, 10 + String.length q)
+        else raise (Value.Error "No language model (llm.env)"));
+    http = fake_http;
+    request_safe = system.request_safe;
+    call = system.call;
+    confirm = (fun question ->
+        print question;
+        match next_event () with
+        | Some (Type w) -> take_event (); print (w ^ "\n"); if w = "" then 'N' else Char.uppercase_ascii w.[0]
+        | _ -> print "\n"; 'N');
+    services = system.services;
+    describe = system.describe;
+    trace = system.trace;
   } in
   let r = Repl.create host in
   Repl.set_host r host;
@@ -146,6 +198,8 @@ type example = {
   program : string list;
   output : string list;
   compile_only : bool;                  (* a program without output: it must be BASIC *)
+  no_model : bool;                      (* <!-- test: no model --> before it *)
+  mynos : bool;                         (* <!-- test: mynos -->: only inside MyNOS *)
 }
 
 let examples file =
@@ -164,37 +218,41 @@ let examples file =
   let i = ref 0 in
   while !i < n do
     let l = String.trim a.(!i) in
+    (* the marks of the line before the fence *)
+    let mark w = !i > 0 && String.trim a.(!i - 1) = "<!-- test: " ^ w ^ " -->" in
+    let no_model = mark "no model" and mynos = mark "mynos" in
     if l = "```basic" then begin
       let prog, after = block !i in
       if after < n && String.trim a.(after) = "```output" then begin
         let output, after2 = block after in
-        out := { at = !i + 1; session = false; program = prog; output; compile_only = false } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output; compile_only = false; no_model; mynos } :: !out;
         i := after2
       end else begin
-        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true; no_model; mynos } :: !out;
         i := after
       end
     end else if l = "```session" then begin
       let s, after = block !i in
-      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false } :: !out;
+      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false; no_model; mynos } :: !out;
       i := after
     end else incr i
   done;
   List.rev !out
 
-(* phase 3's: they need the model or the network *)
-let later e =
-  List.exists (fun l ->
-      List.exists (fun w -> try ignore (Str_find.find l w); true with Not_found -> false)
-        [ "ASK$"; "HTTP$"; "LISTING"; "EXPLAIN"; "SERVICES"; "DESCRIBE" ]) (e.program @ e.output)
+(* only inside MyNOS: the services, the recorder *)
+let later ~inside e = e.mynos && not inside
 
 let quiet_host = {
   Interp.print = ignore; column = (fun () -> 0); input = (fun () -> None); poll = (fun () -> false);
   on_break = ignore; command = (fun _ _ -> ()); point = (fun _ _ -> -1); inkey = (fun () -> "");
   timer = (fun () -> 0.);
+  ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
+  call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");
+  describe = (fun _ -> ""); trace = (fun _ -> "");
 }
 
-let run args =
+let run ?system args =
+  let inside = system <> None in
   (* a directory: its .md files, in order *)
   let files = List.concat_map (fun a ->
       if Sys.file_exists a && Sys.is_directory a then
@@ -204,7 +262,7 @@ let run args =
   let failed = ref 0 and passed = ref 0 and skipped = ref 0 in
   List.iter (fun file ->
       List.iter (fun e ->
-          if later e then incr skipped
+          if later ~inside e then incr skipped
           else if e.compile_only then begin
             match Interp.compile (Interp.create quiet_host) e.program with
             | _ -> incr passed
@@ -213,7 +271,7 @@ let run args =
               Printf.printf "FAIL %s:%d: %s\n" file e.at (Interp.error_text m loc)
           end else begin
             let events = List.concat_map (events_of_line ~session:e.session) e.output in
-            match run_example ~session:e.session e.program events with
+            match run_example ~model:(not e.no_model) ?system ~session:e.session e.program events with
             | true, _, _, [] -> incr passed
             | ok, got, want, _ ->
               incr failed;

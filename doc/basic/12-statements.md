@@ -1,4 +1,4 @@
-# 11. Statements and commands
+# 12. Statements and commands
 
 In alphabetical order. In the forms, `[ ]` marks what may be left out,
 `…` what may be repeated; `n`, `x`, `c` are numbers (`c` a colour from 0
@@ -33,6 +33,14 @@ already playing. Silent without a sound card.
 ### BORDER
 
 `BORDER c` — the border's colour.
+
+### CALL
+
+`CALL service$, request$ [, arguments]` — calls a request of one of
+MyNOS's services, and drops its answer (the function `CALL` gives it).
+A request that changes something is asked first: `Allow the program to
+call clipboard/set? (Y/N/A)`. Errors: `No service x`, `No request x/y`,
+`Not allowed: x/y`, the service's own.
 
 ### CIRCLE
 
@@ -79,6 +87,12 @@ PRINT 1 / 3
 0.33333…
 ```
 
+### DESCRIBE
+
+`DESCRIBE service$` — writes a service's requests: their arguments and
+answers (in MyNOS's notation: `I` a number, `S` a text, `(a:I,b:S)` a
+dictionary…), and `(reads)` for those that change nothing.
+
 ### DIM
 
 `DIM name(n) [, …]`, `DIM name(n, m)` — makes a list of `n` zeros (of
@@ -105,6 +119,13 @@ Esc back to `Ready.`, F5 or Ctrl-R runs.
 
 `END` — ends the program. Also `END IF`, `END WHILE`, `END SUB`,
 `END FUNCTION`, which close blocks.
+
+### EXPLAIN — Ready.
+
+`EXPLAIN [words$]` — asks the model why the last error happened, and
+writes its answer; `words$` is added to the question. It counts as a
+question of the session. Errors: `No error to explain`, `No language
+model (llm.env)`.
 
 ### EXIT
 
@@ -182,9 +203,20 @@ be an element: `l[2] = 5`, `d.key = "x"`, `t(1, 2) = 0`. Errors: `Type
 mismatch` (text into a name without `$`, or the other way round),
 `Index 5 out of 1 to 3`.
 
+### LIMIT
+
+`LIMIT questions, tokens` — what the model may still cost in this
+session: questions asked, tokens spent (100 and 200 000 at the start).
+
 ### LINE
 
 `LINE x1, y1, x2, y2 [, c]` — a line between two dots.
+
+### LISTING — Ready.
+
+`LISTING what$` — asks the model for a program that does `what$`; it is
+written into `/disk/basic/listing1.bas` (`listing2`… if that is taken)
+and shown, never run, and the program in the machine is not touched.
 
 ### LIST — Ready.
 
@@ -195,7 +227,8 @@ or a part of it.
 
 `LOAD "name"` — reads a program from `/disk/basic` (`.bas` is added
 when the name has none; a name from `/` is a path). The variables stay.
-Errors: `No file /disk/basic/name.bas`.
+`LOAD "http://…"` reads it from the network (the host asked first) and
+lists it. Errors: `No file /disk/basic/name.bas`.
 
 ### LOCATE
 
@@ -235,6 +268,11 @@ they are, lists and dictionaries as in a program.
 
 `PSET x, y [, c]` — a dot.
 
+### RAISE
+
+`RAISE message$` — an error of the program's own, with that message:
+`TRY` catches it as the others.
+
 ### RANDOMIZE
 
 `RANDOMIZE [n]` — `RND`'s sequence from the seed `n` (the same each
@@ -259,6 +297,12 @@ corners; `filled` `TRUE` fills it.
 `REMOVE l, i` — takes the i-th element out of a list; `REMOVE d, k$` the
 key out of a dictionary. Errors: `Index 4 out of 1 to 3`, `No key "x"`.
 
+### REPLAY — Ready.
+
+`REPLAY` — runs the program again, as `RUN`, with each `ASK$` and
+`HTTP$` answered from the last run's record, without asking. Errors:
+`Not in the record: "…"` when the program asks something else.
+
 ### RENUM — Ready.
 
 `RENUM [start [, step]]` — numbers every line again (10, 20… without
@@ -278,11 +322,18 @@ the first one from the line `target`.
 
 `RUN` — runs the program from its start, from a clean state: no
 variables, no `GOSUB` waiting, `DATA` from the start, `DIGITS 10`, the
-screen cleared. `RUN "name"` loads it first.
+screen cleared, no host or service allowed yet, a new record. `RUN
+"name"` loads it first; `RUN "http://…"` lists it and asks before
+running it.
 
 ### SAVE — Ready.
 
 `SAVE "name"` — writes the program into `/disk/basic`.
+
+### SERVICES
+
+`SERVICES` — writes the services running in MyNOS, with their
+protocols.
 
 ### SOUND
 
@@ -303,6 +354,20 @@ on.
 `SUB NAME[(p, …)]` … `END SUB` — a procedure, called as a statement:
 `NAME values`. See chapter 7. Errors: `NAME takes 1 argument`, `No SUB
 name`.
+
+### TRACE
+
+`TRACE ON` — starts MyNOS's recorder. `TRACE OFF` — stops it, writes the
+calls the program made (and those made for them, indented), and keeps
+the recording in `/disk/basic/trace.trc`. A program that ends with it
+on stops it the same way. Errors: `The recorder is busy`.
+
+### TRY … CATCH … END TRY
+
+`TRY` … `CATCH` … `END TRY` — an error in the statements before `CATCH`
+(or in what they call) goes on after `CATCH`, with `ERR$` and `ERL`
+telling what and where. Esc is not caught. Errors: `TRY without CATCH`,
+`TRY without END TRY`.
 
 ### WAIT
 

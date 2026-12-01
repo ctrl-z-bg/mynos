@@ -30,6 +30,9 @@ type stmt =
   | Elseif of expr
   | Else
   | End_if
+  | Try
+  | Catch
+  | End_try
   | For of string * expr * expr * expr option
   | For_each of string * expr
   | Next of string option

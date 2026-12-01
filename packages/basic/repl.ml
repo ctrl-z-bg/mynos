@@ -27,6 +27,7 @@ type t = {
   mutable edit : t -> unit;             (* EDIT: the window's editor *)
   mutable error_colour : bool -> unit;  (* errors in their colour: on, off *)
   mutable file : string option;         (* the program's file: LOAD's, SAVE's *)
+  mutable last_error : (string * Interp.loc option) option;   (* EXPLAIN's *)
 }
 
 let print r s = r.m.Interp.host.Interp.print s
@@ -77,6 +78,7 @@ let set_program r lines =
 (* {1 Commands} *)
 
 let error r msg loc =
+  if msg <> "Break" then r.last_error <- Some (msg, loc);
   newline r;
   r.error_colour true;
   print r (Interp.error_text msg loc);
@@ -121,11 +123,28 @@ let name_arg arg =
   else if arg = "" then raise (Value.Error "A file's name, in quotes")
   else arg
 
+let is_url s = String.starts_with ~prefix:"http://" s || String.starts_with ~prefix:"https://" s
+
+(* LOAD: from the disk; or from the network, the host asked first, and
+   the program listed: shown, never run *)
 let load r arg =
-  let file = path r (name_arg arg) in
-  match read_file file with
-  | lines -> set_program r lines; r.file <- Some file
-  | exception Sys_error _ -> raise (Value.Error ("No file " ^ file))
+  let name = name_arg arg in
+  if is_url name then begin
+    let m = r.m in
+    m.Interp.allowed <- []; m.Interp.all_hosts <- false;
+    let text = Interp.http m name None [] in
+    let lines = String.split_on_char '\n' text in
+    let lines = List.map (fun l -> if String.ends_with ~suffix:"\r" l then String.sub l 0 (String.length l - 1) else l) lines in
+    let lines = match List.rev lines with "" :: rest -> List.rev rest | _ -> lines in
+    set_program r lines;
+    r.file <- None;
+    List.iter (fun l -> print r l; print r "\n") lines
+  end else begin
+    let file = path r name in
+    match read_file file with
+    | lines -> set_program r lines; r.file <- Some file
+    | exception Sys_error _ -> raise (Value.Error ("No file " ^ file))
+  end
 
 let save r arg =
   let file = path r (name_arg arg) in
@@ -197,12 +216,92 @@ let ensure_compiled r =
     r.m.Interp.program <- (try Some (Interp.compile r.m r.lines) with Interp.Compile_error _ -> None)
   end
 
-let run_program r =
+(* a run: what it may reach, asked again; [replay]: the last run's
+   record gives the answers (REPLAY), else a new record (RUN). The
+   recorder, still on at the end, is stopped and shows what it saw. *)
+let run_program ?(replay = false) r =
+  let m = r.m in
   r.cls ();
   r.changed <- false;
   r.compiled <- true;
   r.running <- true;
-  Fun.protect ~finally:(fun () -> r.running <- false) (fun () -> Interp.run r.m r.lines)
+  r.last_error <- None;
+  m.Interp.allowed <- []; m.Interp.all_hosts <- false; m.Interp.all_calls <- false;
+  m.Interp.caught <- None;
+  if replay then (m.Interp.replay <- Some (Array.of_list (List.rev m.Interp.record)); m.Interp.replay_pos <- 0)
+  else (m.Interp.replay <- None; m.Interp.record <- []);
+  Fun.protect
+    ~finally:(fun () ->
+        r.running <- false;
+        m.Interp.replay <- None;
+        if m.Interp.tracing then begin
+          m.Interp.tracing <- false;
+          (try print r (m.Interp.host.Interp.trace false) with _ -> ())
+        end)
+    (fun () -> Interp.run m r.lines)
+
+(* {1 The model at Ready.: LISTING and EXPLAIN} *)
+
+let language_summary = "MyNOS BASIC is a BASIC of the home computers' kind, for MyNOS. \
+Lines may have numbers or not; labels are a name and a colon. Numbers are exact (fractions, \
+integers without limit); SQR, SIN, PI... are approximate. Names ending in $ hold text only. \
+TRUE and FALSE are values; indices count from 1. Lists [1, 2], dictionaries {\"k\": 1} (d.k). \
+Statements: PRINT (; and ,), INPUT, IF ... THEN ... ELSE on one line, or IF c THEN / ELSEIF / \
+ELSE / END IF blocks, FOR v = a TO b STEP s ... NEXT, FOR EACH x IN l ... NEXT, WHILE ... \
+END WHILE, EXIT FOR, EXIT WHILE, GOTO, GOSUB/RETURN, SUB NAME(p) ... END SUB (called as \
+NAME args), FUNCTION NAME(p) ... RETURN value ... END FUNCTION, GLOBAL, DIM, APPEND, REMOVE, \
+DATA/READ/RESTORE, TRY ... CATCH ... END TRY (ERR$), RAISE, END. Functions: LEN, MID$, LEFT$, \
+RIGHT$, INSTR, UPPER$, LOWER$, STR$, VAL, CHR$, ASC, STRING$, ABS, INT, FIX, ROUND, SQR, SIN, \
+COS, RND(n) (1 to n), KEYS, HAS, JSON, JSON$, INKEY$, TIMER. The screen: 32x24 characters, \
+256x192 dots, colours 0-15: CLS, LOCATE col,row (from 1), COLOR fg,bg, BORDER c, PSET x,y,c, \
+LINE x1,y1,x2,y2,c, RECT x1,y1,x2,y2,c,filled, CIRCLE x,y,r,c, PAINT x,y,c, WAIT seconds. \
+Sound: BEEP, SOUND hz,ms, PLAY \"MML\" (MSX). A variable read before it has a value is an error."
+
+let listing_system = language_summary ^ " Write a complete MyNOS BASIC program that does what \
+the user asks. Answer with the program's text only: no explanation, no Markdown fences."
+
+let explain_system = language_summary ^ " The user's program stopped on an error. Explain, in \
+a few sentences for a beginner, why, and how to correct it."
+
+(* a model's program, without the fences it was asked not to write *)
+let program_text a =
+  let lines = String.split_on_char '\n' (String.trim a) in
+  let lines = List.filter (fun l -> not (String.starts_with ~prefix:"```" (String.trim l))) lines in
+  List.map (fun l -> if String.ends_with ~suffix:"\r" l then String.sub l 0 (String.length l - 1) else l) lines
+
+let listing r arg =
+  let what = String.trim arg in
+  let what = if String.length what >= 2 && what.[0] = '"' then name_arg what else what in
+  if what = "" then raise (Value.Error "LISTING \"what the program does\"");
+  let a = Interp.ask_model r.m ~system:listing_system what 120. in
+  let lines = program_text a in
+  let rec free k = let n = Printf.sprintf "listing%d" k in
+    if Sys.file_exists (path r n) then free (k + 1) else n in
+  let name = free 1 in
+  let file = path r name in
+  (try
+     Out_channel.with_open_bin file (fun oc ->
+         List.iter (fun l -> output_string oc l; output_char oc '\n') lines)
+   with Sys_error e -> raise (Value.Error ("Cannot write " ^ file ^ ": " ^ e)));
+  List.iter (fun l -> print r l; print r "\n") lines;
+  say r (Printf.sprintf "Written as %s: LOAD \"%s\" to change it, RUN \"%s\" to run it." name name name)
+
+let explain r arg =
+  match r.last_error with
+  | None -> raise (Value.Error "No error to explain")
+  | Some (msg, loc) ->
+    let line = match loc with
+      | Some { Interp.number = Some n; _ } ->
+        List.find_opt (fun l -> match line_number l with Some (k, _) -> k = n | None -> false) r.lines
+      | Some { Interp.line; _ } -> List.nth_opt r.lines (line - 1)
+      | None -> None in
+    let q = Printf.sprintf "The error: %s\n%sThe program:\n%s\n%s"
+        (Interp.error_text msg loc)
+        (match line with Some l -> "Its line: " ^ l ^ "\n" | None -> "")
+        (String.concat "\n" r.lines)
+        (let extra = String.trim arg in if extra = "" then "" else "\n" ^ name_arg extra) in
+    let a = Interp.ask_model r.m ~system:explain_system q 120. in
+    print r (String.trim a); print r "\n"
 
 (* one line typed at Ready.; [`Cont] when it is CONT and the program
    may go on *)
@@ -219,11 +318,18 @@ let command r (s : string) =
         | None -> (String.uppercase_ascii trimmed, "") in
       match first with
       | "RUN" ->
-        if String.trim rest <> "" then load r rest;
+        if String.trim rest <> "" then begin
+          load r rest;
+          (* a program from the network runs only if you say so *)
+          if is_url (name_arg rest) then
+            match r.m.Interp.host.Interp.confirm "Run it? (Y/N) " with
+            | 'Y' | 'A' -> ()
+            | _ -> raise (Value.Error "Not run")
+        end;
         `Run
       | "CONT" -> `Cont
       | "LIST" -> list r rest; `Done
-      | "NEW" -> set_program r []; r.file <- None; Hashtbl.reset r.m.Interp.globals; r.m.Interp.program <- None; `Done
+      | "NEW" -> set_program r []; r.file <- None; r.m.Interp.record <- []; Hashtbl.reset r.m.Interp.globals; r.m.Interp.program <- None; `Done
       | "CLEAR" -> Hashtbl.reset r.m.Interp.globals; r.compiled <- false; `Done
       | "LOAD" -> load r rest; `Done
       | "SAVE" -> save r rest; `Done
@@ -231,6 +337,9 @@ let command r (s : string) =
       | "RENUM" -> renum r rest; `Done
       | "EDIT" -> r.edit r; `Done
       | "SYSTEM" -> raise Quit
+      | "REPLAY" -> `Replay
+      | "LISTING" -> listing r rest; `Done
+      | "EXPLAIN" -> explain r rest; `Done
       | _ ->
         ensure_compiled r;
         let running = r.running in
@@ -251,6 +360,7 @@ let rec ready_loop r ~nested =
          | `Quiet -> ()
          | `Done -> ready r
          | `Run -> if nested then raise (Restart "RUN") else (run_program r; ready r)
+         | `Replay -> if nested then raise (Restart "REPLAY") else (run_program ~replay:true r; ready r)
          | `Cont ->
            if nested && not r.changed then continue := false
            else (say r "Can't continue"; ready r)
@@ -279,6 +389,7 @@ let rec main r =
   | exception Restart cmd ->
     (try
        if cmd = "RUN" then (run_program r; ready r)
+       else if cmd = "REPLAY" then (run_program ~replay:true r; ready r)
      with
      | Interp.Basic_error (msg, loc) | Interp.Compile_error (msg, loc) -> error r msg loc; ready r
      | Value.Error msg | Number.Error msg -> error r msg None; ready r
@@ -290,7 +401,7 @@ let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
             read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ());
-            edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None } in
+            edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None } in
   r
 
 let set_host r host =
