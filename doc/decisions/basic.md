@@ -2,9 +2,9 @@
 
 - **Issue:** mynos-pa14 (epic), this document is phase 1, mynos-pa14.1
 - **Date:** 2026-12-01
-- **Status:** proposed (2026-12-01). The owner decided its five open
-  points the same day (the end of this document); the whole waits for
-  the owner's approval, and no code comes before it. The choices the owner took on 2026-12-01 (the "Decided"
+- **Status:** accepted by the owner (2026-12-01), with its five open
+  points decided as proposed (the end of this document). Next: the
+  machine, mynos-pa14.2. The choices the owner took on 2026-12-01 (the "Decided"
   section of the Claude Docs document "Un home computer del 2026 in
   MyNOS: quale strada", copied in `tmp/mynos-basic.md` of the main
   checkout) are taken as given; this document fixes what they leave
@@ -1038,6 +1038,16 @@ Not all fixed here, only listed so that the parts above fit:
 Operators, from the tightest: `^` (from the right, and tighter than a
 minus before it: `-3^2` is -9, as in `calc`); a minus; `*`, `/`, `\`,
 `MOD`; `+`, `-`; the comparisons; `NOT`; `AND`; `OR`.
+
+## The manual
+
+At the end (mynos-pa14.5, the owner's request of 2026-12-01), MyNOS
+BASIC gets a complete manual, as the home computers' BASIC manuals
+were: a tutorial, from the first `PRINT` to programs with graphics,
+sound, the model and the network; a reference of every command,
+statement and function (its syntax, meaning, examples and errors); and
+appendices (the error messages, the characters of the font, the
+palette). Its examples are tests too, as in this document.
 
 ## Not now
 

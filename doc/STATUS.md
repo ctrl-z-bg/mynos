@@ -3100,8 +3100,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are to become its tests (exact numbers and how they are printed,
   `APPROX`/`CLOSE`, comparisons, indices from one, lists and
   dictionaries as values, variables local to procedures with `GLOBAL`,
-  jumps checked before `RUN`, Esc, how `ASK$` waits). Waiting for the
-  owner's approval of the whole (its five open points decided: `basic`,
-  coordinates from 0, values, `$` only text, 10 decimals cut); no code
-  yet. Work on the branch `basic`
-  (worktree `mynos-worktrees/basic`).
+  jumps checked before `RUN`, Esc, how `ASK$` waits). Accepted by the
+  owner the same day, its five open points as proposed (`basic`,
+  coordinates from 0, values, `$` only text, 10 decimals cut). A
+  manual in the style of the period's (tutorial and reference) at the
+  end: mynos-pa14.5. Next: the machine, mynos-pa14.2. Work on the
+  branch `basic` (worktree `mynos-worktrees/basic`).
