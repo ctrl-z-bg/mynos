@@ -3,7 +3,8 @@
    block after it, a ```session block. ⟨Esc⟩ presses Esc once what comes
    before it has been written; ⟨type Ada⟩ types Ada and Enter.
 
-   Usage: basic-test FILE.md...   (exit status 1 if one fails) *)
+   basic --test FILE.md... (and tests/basic/host.sh on the host): the
+   exit status is 1 if one fails. *)
 
 type event =
   | Expect of string                    (* written by the machine *)
@@ -126,7 +127,7 @@ let run_example ~session (program : string list) (expected : event list) =
         | _ -> None);
     Repl.main r
   end else
-    Repl.batch r program;
+    ignore (Repl.batch r program);
   let got = lines_of (Buffer.contents out) and want = lines_of (transcript expected) in
   (got = want, Buffer.contents out, transcript expected,
    List.filter (function Expect _ -> false | _ -> true) !pending)
@@ -172,8 +173,7 @@ let later e =
       List.exists (fun w -> try ignore (Str_find.find l w); true with Not_found -> false)
         [ "ASK$"; "HTTP$"; "LISTING"; "EXPLAIN"; "SERVICES"; "DESCRIBE" ]) (e.program @ e.output)
 
-let () =
-  let files = List.tl (Array.to_list Sys.argv) in
+let run files =
   let failed = ref 0 and passed = ref 0 and skipped = ref 0 in
   List.iter (fun file ->
       List.iter (fun e ->
@@ -182,14 +182,13 @@ let () =
             let events = List.concat_map (events_of_line ~session:e.session) e.output in
             match run_example ~session:e.session e.program events with
             | true, _, _, [] -> incr passed
-            | ok, got, want, pending ->
+            | ok, got, want, _ ->
               incr failed;
               Printf.printf "FAIL %s:%d%s\n--- expected\n%s--- got\n%s---\n" file e.at
-                (if ok then " (events not used)" else "") want got;
-              ignore pending
+                (if ok then " (events not used)" else "") want got
             | exception ex ->
               incr failed;
               Printf.printf "FAIL %s:%d: %s\n" file e.at (Printexc.to_string ex)
           end) (examples file)) files;
-  Printf.printf "basic examples: %d passed, %d failed, %d for later\n" !passed !failed !skipped;
-  exit (if !failed > 0 then 1 else 0)
+  Printf.printf "basic examples: %d passed, %d failed, %d for later\n%!" !passed !failed !skipped;
+  if !failed > 0 then 1 else 0

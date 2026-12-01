@@ -23,7 +23,7 @@ let keywords = [
   "RANDOMIZE";
   (* the machine *)
   "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "CLS";
-  "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "CIRCLE"; "PAINT"; "SOUND";
+  "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE"; "PAINT"; "SOUND";
   "PLAY"; "BEEP"; "WAIT";
 ]
 

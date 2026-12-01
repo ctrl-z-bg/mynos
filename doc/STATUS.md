@@ -3121,3 +3121,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   container) and runs the examples of `doc/decisions/basic.md` and
   `tests/basic/language.md`: 68 pass, the 2 of `ASK$` wait for phase 3.
   No window yet (mynos-pa14.2.2).
+- 2026-12-01: MyNOS BASIC in a window (mynos-pa14.2.2, mynos-pa14.2.3,
+  branch `basic`): `screen.ml` (256×192, text drawn into the pixels,
+  logical lines), `window.ml` (the scale and the border, the C64's
+  screen editor, EDIT for the whole page, CLS LOCATE COLOR BORDER PSET
+  PRESET LINE RECT CIRCLE PAINT POINT INKEY$ WAIT), `sound_play.ml`
+  (PLAY's MML, SOUND, BEEP in the background, a thread on soundd),
+  `basic_main.ml` (`basic`, `basic FILE`, `-e`, `-p`, `--test`). Tried in
+  QEMU (i386): the first screen, a program typed and run, graphics,
+  errors in orange, Esc. Lane g runs `basic --test` on the examples
+  inside MyNOS: 68 pass. The machine's choices are in
+  `doc/decisions/basic.md`, "The machine", to be confirmed by the owner.

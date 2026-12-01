@@ -1514,6 +1514,11 @@ s7_packages() {
     tools/type-keys.py "$mon7" 'pkg install utils calc\n'
     waitfor "pkg: calc 1.0 installed" 90
     shcmd "echo zeta > /tmp/s; echo alpha >> /tmp/s; sort /tmp/s | head -n 1 | grep -n alpha; calc '2^100' '1/3 + 1/6'" 30
+    # MyNOS BASIC (mynos-pa14.2): a line on standard output, and the
+    # examples of its decision and of tests/basic run as tests in MyNOS
+    tools/type-keys.py "$mon7" 'pkg install basic\n'
+    waitfor "pkg: basic 1.0 installed" 90
+    shcmd "basic -e 'PRINT 2^100 / 3'; basic --test /disk/pkg/basic/tests/basic.md /disk/pkg/basic/tests/language.md" 180
     shcmd "echo '#!/sh.byte' > /disk/bin/hi; echo 'echo script-\$1' >> /disk/bin/hi; hi ran" 15
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
@@ -1809,6 +1814,11 @@ if [ -f system/ramdisk.dsk ]; then
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
+    expect "422550200076076467165567735125.3333333333…"   # basic -e
+    expect "basic examples: "                          # basic --test...
+    reject "FAIL doc/decisions/basic.md"               # ...each example
+    reject "FAIL /disk/pkg/basic/tests"
+    expect ", 0 failed, "
     expect "script-ran"                               # #!/sh.byte
     expect "Passed: 406, Failed: 0"                   # zmachine, Czech
     expect "717897987691852588770249"                 # scheme

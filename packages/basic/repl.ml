@@ -25,6 +25,8 @@ type t = {
   mutable mode : mode;
   mutable cls : unit -> unit;
   mutable edit : t -> unit;             (* EDIT: the window's editor *)
+  mutable error_colour : bool -> unit;  (* errors in their colour: on, off *)
+  mutable file : string option;         (* the program's file: LOAD's, SAVE's *)
 }
 
 let print r s = r.m.Interp.host.Interp.print s
@@ -74,7 +76,12 @@ let set_program r lines =
 
 (* {1 Commands} *)
 
-let error r msg loc = say r (Interp.error_text msg loc)
+let error r msg loc =
+  newline r;
+  r.error_colour true;
+  print r (Interp.error_text msg loc);
+  r.error_colour false;
+  print r "\n"
 
 let list r arg =
   let arg = String.trim arg in
@@ -117,7 +124,7 @@ let name_arg arg =
 let load r arg =
   let file = path r (name_arg arg) in
   match read_file file with
-  | lines -> set_program r lines
+  | lines -> set_program r lines; r.file <- Some file
   | exception Sys_error _ -> raise (Value.Error ("No file " ^ file))
 
 let save r arg =
@@ -126,7 +133,7 @@ let save r arg =
     let oc = open_out_bin file in
     Fun.protect ~finally:(fun () -> close_out oc) (fun () ->
         List.iter (fun l -> output_string oc l; output_char oc '\n') r.lines);
-    r.changed <- r.changed
+    r.file <- Some file
   with Sys_error e -> raise (Value.Error ("Cannot write " ^ file ^ ": " ^ e))
 
 let dir r =
@@ -216,7 +223,7 @@ let command r (s : string) =
         `Run
       | "CONT" -> `Cont
       | "LIST" -> list r rest; `Done
-      | "NEW" -> set_program r []; Hashtbl.reset r.m.Interp.globals; r.m.Interp.program <- None; `Done
+      | "NEW" -> set_program r []; r.file <- None; Hashtbl.reset r.m.Interp.globals; r.m.Interp.program <- None; `Done
       | "CLEAR" -> Hashtbl.reset r.m.Interp.globals; r.compiled <- false; `Done
       | "LOAD" -> load r rest; `Done
       | "SAVE" -> save r rest; `Done
@@ -255,7 +262,7 @@ let rec ready_loop r ~nested =
 
 (* a Break: "Break in 20", and Ready. inside the program, until CONT *)
 and on_break r loc =
-  say r (Interp.error_text "Break" loc);
+  error r "Break" loc;
   if r.mode = Batch then raise Abandon;
   if not r.running || loc = None then raise Line_stopped;
   ready r;
@@ -282,7 +289,7 @@ let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
             read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ());
-            edit = (fun r -> say r "EDIT needs the window") } in
+            edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None } in
   r
 
 let set_host r host =
@@ -292,6 +299,6 @@ let set_host r host =
 let batch r lines =
   r.mode <- Batch;
   set_program r lines;
-  try run_program r with
-  | Interp.Basic_error (msg, loc) | Interp.Compile_error (msg, loc) -> error r msg loc
-  | Abandon -> ()
+  try run_program r; true with
+  | Interp.Basic_error (msg, loc) | Interp.Compile_error (msg, loc) -> error r msg loc; false
+  | Abandon -> false

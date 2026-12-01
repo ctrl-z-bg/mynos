@@ -25,7 +25,7 @@ let is_builtin s = List.mem s builtins
 let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR" ]
 
 (* the machine's statements: their arguments, expressions between commas *)
-let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "CIRCLE";
+let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";
                  "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT" ]
 
 let lower = String.lowercase_ascii

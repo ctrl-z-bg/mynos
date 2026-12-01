@@ -22,13 +22,22 @@ if [ ! -f "$out/num/nums.cma" ]; then
 fi
 # the interpreter's modules, as the package compiles them (spec)
 . packages/basic/spec
-mods=$(for f in $SOURCES; do case $f in basic_main.ml|machine.ml|window.ml) ;; *) echo $f ;; esac; done)
+# all but the window's (they need MyNOS: checked apart, below)
+window_only='sound_play.ml window.ml basic_main.ml'
+mods=
+for f in $SOURCES; do case " $window_only " in *" $f "*) ;; *) mods="$mods $f" ;; esac; done
 rm -rf "$out/src"; mkdir -p "$out/src"
-for f in $mods; do cp "packages/basic/$f" "$out/src/"; done
-cp tests/basic/doctest.ml "$out/src/"
+for f in $SOURCES; do cp "packages/basic/$f" "$out/src/"; done
+cp tests/basic/host_main.ml tests/basic/screen_test.ml "$out/src/"
 cd "$out/src"
-ocamlc -g -custom -I ../num -o ../basic-test nums.cma ../num/nat_stubs.o ../num/bng.o \
-    $(for f in $mods; do echo $f; done) doctest.ml
+ocamlc -g -custom -I ../num -o ../basic-test nums.cma ../num/nat_stubs.o ../num/bng.o $mods host_main.ml
+ocamlc -g -o ../screen-test screen.cmo screen_test.ml
+# the window's modules, type-checked against MyNOS's library when it is
+# there (tmp/basic-host/mynos-lib: its .cmi, copied from a built tree)
+if [ -d "$out/mynos-lib" ]; then
+    ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods sound_play.ml window.ml basic_main.ml
+fi
 cd "$root"
-[ $# -eq 0 ] && set -- doc/decisions/basic.md
+"$out/screen-test"
+[ $# -eq 0 ] && set -- doc/decisions/basic.md tests/basic/language.md
 exec "$out/basic-test" "$@"

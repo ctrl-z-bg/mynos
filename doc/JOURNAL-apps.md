@@ -1973,3 +1973,28 @@ again.
 
 **Lesson.** A `Hashtbl` key is hashed by its contents: never a record
 that still changes.
+
+## 2026-12-01 — MyNOS BASIC: the window, tried in QEMU
+
+**Done.** The screen, the window, the screen editor, EDIT, graphics
+and sound (mynos-pa14.2.2, .3). `basic --test` runs the Markdown
+examples inside MyNOS, and lane g of the suite does it: the 68 pass
+there as on the host. A try in QEMU (a script of mine, not the suite)
+typed a program at Ready., ran it, drew a circle and painted it, and
+stopped a loop with Esc: the screens were as the look's page drew them.
+
+**Choices worth remembering.**
+- Text is drawn into the pixels (the Spectrum's way), and each cell
+  keeps its character too: the editor reads the characters, the
+  window draws the pixels, and only the cells that changed, a fill per
+  run of one colour (bytecode is slow over pixels).
+- The interpreter never waits for the window: it calls the host's
+  `poll` every thousand instructions, which reads the events, draws
+  what changed (at most 25 times a second) and says whether Esc came.
+- The window's modules need MyNOS's library: `tests/basic/host.sh`
+  type-checks them against its `.cmi`, copied from a built tree into
+  `tmp/basic-host/mynos-lib`, before MyNOS is built.
+
+**Lesson.** The doc's examples run unchanged in both places (the host,
+MyNOS): writing the tests as the manual's examples made the second
+place free.

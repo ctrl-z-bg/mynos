@@ -1082,6 +1082,58 @@ the font from their files when it starts, so that the owner can change
 a colour, a character or the colours at power on by editing a text
 file, and a new `SCREEN` can bring its own.
 
+## The machine (phase 2, proposed: to be confirmed by the owner)
+
+What phase 2 had to choose and the semantics above did not fix. Taken
+from the MSX where it had an answer, kept small; each point can change
+before the first public version.
+
+- **The screen:** text and graphics are one picture, as on the
+  Spectrum: `PRINT` draws its characters into the 256×192 pixels, and a
+  scroll moves the drawings too. A row that goes on from the one above
+  (a line longer than 32) is one logical line.
+- **Text:** `CLS`; `LOCATE col, row` (from 1, as text positions);
+  `COLOR fg [, bg]` and `BORDER c` (from 0).
+- **Graphics:** `PSET x, y [, c]`, `PRESET x, y` (the background's
+  colour), `LINE x1, y1, x2, y2 [, c]`, `RECT x1, y1, x2, y2 [, c [,
+  filled]]` (`filled` `TRUE` or `FALSE`), `CIRCLE x, y, r [, c]`, `PAINT
+  x, y [, c]` (the region of the colour at x, y), `POINT(x, y)` (the
+  colour there, -1 outside). Coordinates may be approximate (`SIN`,
+  `COS`): they are rounded. Without a colour, the text's.
+- **Sound:** `PLAY mml$` plays in the background, the MSX's music
+  language (notes `C`–`B` with `#`, `+`, `-`, lengths and dots, `R`, `O`,
+  `<`, `>`, `L`, `T`, `V`); a second `PLAY` is queued after the first,
+  and the program goes on.
+  `SOUND hz, ms` and `BEEP` go after it, in the same queue. Esc stops
+  the sound. Without a sound card they are silent.
+- **Time and keys:** `WAIT seconds` (Esc stops it); `INKEY$`, the key
+  typed or `""`, with the arrows as the MSX gave them (`CHR$(28)` right,
+  29 left, 30 up, 31 down), Enter `CHR$(13)`, Backspace `CHR$(8)`.
+- **The screen editor:** the arrows move over the whole screen; a
+  character is written over the one under the cursor (as on the C64);
+  Backspace deletes the one before it and Delete the one under it, the
+  rest of the line moving left; Insert opens a space; Home goes to the
+  top left; Ctrl-L clears the screen; Enter gives the logical line
+  under the cursor to BASIC. `INPUT` reads its line the same way, from
+  the end of its prompt; Esc there is a Break.
+- **EDIT:** the whole page for programs without numbers: the file and
+  the line on the first row, `Esc Ready.  F5 RUN` on the last. Typing
+  inserts; Enter splits a line (keeping its indentation), Backspace at
+  the start of a line joins it to the one above, Page Up and Page Down
+  move by a page; Esc goes back to Ready. with the program changed, F5
+  (or Ctrl-R) runs it.
+- **Files:** `SAVE`, `LOAD`, `DIR` and `RUN "name"` work in
+  `/disk/basic` (made at the first start), `.bas` added when the name
+  has no extension; a path from `/` is taken as it is.
+- **The command:** `basic -p FILE.bas` runs a program on standard
+  output, as `basic -e` runs a line; `basic --test FILE.md` runs the
+  examples of a Markdown file as tests (the suite uses it in MyNOS).
+- **Smaller points:** a `$` name holds text, or the list of texts `DIM
+  A$(10)` makes; `RUN` puts `DIGITS` back to 10; `INPUT` given a word
+  for a number asks again (`Not a number, again`); JSON's `null` is an
+  error for now (`JSON null is not a value of BASIC`): phase 3 decides,
+  with the network's data in hand.
+
 ## The manual
 
 At the end (mynos-pa14.5, the owner's request of 2026-12-01), MyNOS
