@@ -15,9 +15,9 @@ let builtins = [
   "RND"; "APPROX"; "EXACT"; "CLOSE"; "BITAND"; "BITOR"; "BITXOR";
   "LEN"; "MID$"; "LEFT$"; "RIGHT$"; "INSTR"; "UPPER$"; "LOWER$"; "STR$"; "VAL"; "FRAC$";
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
-  "POINT"; "INKEY$";
+  "POINT"; "INKEY$"; "TIMER";
 ]
-let no_brackets = [ "PI"; "RND"; "INKEY$" ]
+let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER" ]
 
 let is_builtin s = List.mem s builtins
 

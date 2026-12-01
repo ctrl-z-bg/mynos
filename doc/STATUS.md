@@ -3132,3 +3132,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   errors in orange, Esc. Lane g runs `basic --test` on the examples
   inside MyNOS: 68 pass. The machine's choices are in
   `doc/decisions/basic.md`, "The machine", to be confirmed by the owner.
+- 2026-12-01: MyNOS BASIC measured on i386 in QEMU
+  (`tests/basic/measure.bas`): at the quota of 10 000 digits the
+  longest operations take 55 ms emulated, 12 ms with KVM, within Esc's
+  tenth of a second; the Pi 400 is still to be measured. EDIT no longer
+  loses keys typed fast; F5 runs from it. `TIMER` added.

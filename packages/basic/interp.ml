@@ -38,6 +38,7 @@ type host = {
   command : string -> Value.t list -> unit;
   point : int -> int -> int;
   inkey : unit -> string;
+  timer : unit -> float;                (* seconds, from the machine's start *)
 }
 
 (* {1 Compiled code} *)
@@ -160,7 +161,7 @@ let arguments n = if n = 1 then "1 argument" else Printf.sprintf "%d arguments" 
 let is_text_name n = String.ends_with ~suffix:"$" n
 
 let arity = function
-  | "PI" | "INKEY$" -> (0, 0)
+  | "PI" | "INKEY$" | "TIMER" -> (0, 0)
   | "RND" -> (0, 1)
   | "ROUND" -> (1, 2)
   | "MID$" | "INSTR" -> (2, 3)
@@ -821,6 +822,9 @@ and builtin m f name args =
     let y = Number.to_int_round (num (arg 1)) in
     Value.Num (Number.of_int (m.host.point x y))
   | "INKEY$" -> Value.Str (m.host.inkey ())
+  | "TIMER" ->
+    (* exact, to the millisecond: a difference of two prints as it is *)
+    Value.Num (Number.round_to (Number.exact (Number.of_float (m.host.timer ()))) 3)
   | _ -> failf "No function %s" name
 
 (* {2 Assigning} *)

@@ -7,4 +7,5 @@ LIBRARIES='num threads'
 SRC=packages/basic
 SOURCES='number.mli number.ml value.ml lexer.ml ast.ml parser.ml interp.ml repl.ml doctest.ml screen.ml sound_play.ml window.ml basic_main.ml'
 RUN=basic
-EXTRA='packages/basic/font.txt packages/basic/palette.txt doc/decisions/basic.md:tests/basic.md tests/basic/language.md:tests/language.md'
+EXTRA='packages/basic/font.txt packages/basic/palette.txt doc/decisions/basic.md:tests/basic.md tests/basic/language.md:tests/language.md tests/basic/measure.bas:tests/measure.bas'
+DOC=packages/basic/README.md

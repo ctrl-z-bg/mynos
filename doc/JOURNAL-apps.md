@@ -1998,3 +1998,24 @@ stopped a loop with Esc: the screens were as the look's page drew them.
 **Lesson.** The doc's examples run unchanged in both places (the host,
 MyNOS): writing the tests as the manual's examples made the second
 place free.
+
+## 2026-12-01 — MyNOS BASIC: EDIT lost the keys typed fast
+
+**Symptom.** In EDIT, a program typed quickly (QEMU's sendkey) came out
+scrambled: letters of later lines inside the first one, others missing.
+
+**Diagnosis.** A log of the events EDIT received: three for each key
+(the key, its scan code, its release), and many keys never came.
+
+**Cause.** EDIT drew the whole page again at every event (768 cells, in
+bytecode) and asked for the scan codes (raw keys, for F5): the window's
+queue of events filled up while it drew, and displayd dropped them.
+
+**Fix.** Only the cells whose character changed are drawn; after one
+event, all those waiting are taken before the page is drawn again; the
+scan codes stay on (F5 only comes as one), now that the drawing is
+quick. Typed at the same speed, the program came out whole, and F5 ran
+it.
+
+**Lesson.** A window that draws slowly loses keys, it does not only
+show them late: draw what changed, and empty the queue before drawing.

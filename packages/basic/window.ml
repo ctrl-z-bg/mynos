@@ -303,11 +303,21 @@ let edit w (r : Repl.t) =
   let cy = ref 0 and cx = ref 0 and top = ref 0 and left = ref 0 in
   let view = Screen.rows - 2 in
   let saved_fg = s.Screen.fg and saved_bg = s.Screen.bg in
+  (* what each cell shows, so that only the changed ones are drawn
+     again (a whole page is slow in bytecode) *)
+  let shown = Array.make (Screen.cols * Screen.rows) (-1) in
+  let cell c row code fg bg =
+    let k = row * Screen.cols + c in
+    let key = (code lsl 8) lor (fg lsl 4) lor bg in
+    if shown.(k) <> key then begin
+      shown.(k) <- key;
+      Screen.draw_cell s c row code fg bg
+    end in
   let bar row text =
     let codes = Array.of_list (List.map (fun c -> Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar c 0)))
                                  (Value.Utf8.chars text)) in
     for c = 0 to Screen.cols - 1 do
-      Screen.draw_cell s c row (if c < Array.length codes then codes.(c) else 32) saved_bg saved_fg
+      cell c row (if c < Array.length codes then codes.(c) else 32) saved_bg saved_fg
     done in
   let draw () =
     (* the cursor in sight *)
@@ -325,7 +335,7 @@ let edit w (r : Repl.t) =
       for c = 0 to Screen.cols - 1 do
         let code =
           if i < Array.length !lines && !left + c < Array.length !lines.(i) then !lines.(i).(!left + c) else 32 in
-        Screen.draw_cell s c (row + 1) code saved_fg saved_bg
+        cell c (row + 1) code saved_fg saved_bg
       done
     done;
     bar (Screen.rows - 1) " Esc Ready.  F5 RUN";
@@ -348,78 +358,93 @@ let edit w (r : Repl.t) =
     let rec drop = function "" :: rest -> drop rest | l -> l in
     let ls = List.rev (drop (List.rev ls)) in
     if ls <> r.Repl.lines then Repl.set_program r ls;
-    (try Display.raw_keys w.win false with _ -> ());
+    (try Display.raw_keys w.win false with Ipc.Remote_error _ | Mynos.Error _ -> ());
     s.Screen.fg <- saved_fg; s.Screen.bg <- saved_bg;
     Screen.clear s in
-  (try Display.raw_keys w.win true with _ -> ());
+  (* F5 comes only as a key's scan code *)
+  (try Display.raw_keys w.win true with Ipc.Remote_error _ | Mynos.Error _ -> ());
+  Screen.clear s;
   w.cursor_on <- true;
+  let edit_key k =
+    (match k with
+     | "\027[A" -> if !cy > 0 then (decr cy; clamp ())
+     | "\027[B" -> if !cy < Array.length !lines - 1 then (incr cy; clamp ())
+     | "\027[C" ->
+       if !cx < Array.length (line ()) then incr cx
+       else if !cy < Array.length !lines - 1 then (incr cy; cx := 0)
+     | "\027[D" ->
+       if !cx > 0 then decr cx
+       else if !cy > 0 then (decr cy; cx := Array.length (line ()))
+     | "\027[H" -> cx := 0
+     | "\027[F" -> cx := Array.length (line ())
+     | "\027[5~" -> cy := max 0 (!cy - view); clamp ()
+     | "\027[6~" -> cy := min (Array.length !lines - 1) (!cy + view); clamp ()
+     | "\r" | "\n" ->
+       let l = line () in
+       (* the new line keeps the indentation *)
+       let indent = ref 0 in
+       while !indent < Array.length l && l.(!indent) = 32 && !indent < !cx do incr indent done;
+       set_line (Array.sub l 0 !cx);
+       insert_lines (!cy + 1) [| Array.append (Array.make !indent 32) (Array.sub l !cx (Array.length l - !cx)) |];
+       incr cy; cx := !indent
+     | "\127" | "\b" ->
+       if !cx > 0 then begin
+         let l = line () in
+         set_line (Array.append (Array.sub l 0 (!cx - 1)) (Array.sub l !cx (Array.length l - !cx)));
+         decr cx
+       end else if !cy > 0 then begin
+         let l = line () in
+         remove_line !cy;
+         decr cy;
+         cx := Array.length (line ());
+         set_line (Array.append (line ()) l)
+       end
+     | "\027[3~" ->
+       let l = line () in
+       if !cx < Array.length l then
+         set_line (Array.append (Array.sub l 0 !cx) (Array.sub l (!cx + 1) (Array.length l - !cx - 1)))
+       else if !cy < Array.length !lines - 1 then begin
+         let next = !lines.(!cy + 1) in
+         remove_line (!cy + 1);
+         set_line (Array.append l next)
+       end
+     | "\t" ->
+       let l = line () in
+       set_line (Array.concat [ Array.sub l 0 !cx; [| 32; 32 |]; Array.sub l !cx (Array.length l - !cx) ]);
+       cx := !cx + 2
+     | k when String.length k > 0 && Char.code k.[0] >= 32 && k.[0] <> '\127' ->
+       List.iter (fun ch ->
+           let c = Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar ch 0)) in
+           let l = line () in
+           set_line (Array.concat [ Array.sub l 0 !cx; [| c |]; Array.sub l !cx (Array.length l - !cx) ]);
+           incr cx) (Value.Utf8.chars k)
+     | _ -> ())
+  in
   let result = ref None in
+  let handle ev =
+    match ev with
+    | Display.Close -> finish (); raise Closed
+    | Display.Resize (nw, nh) -> resize w nw nh
+    | Display.Key "\018" | Display.Scan 0x3F -> result := Some `Run      (* Ctrl-R, F5 *)
+    | Display.Key "\027" -> result := Some `Ready
+    | Display.Key k -> edit_key k
+    | _ -> () in
   while !result = None do
     draw ();
     render w;
     let now = Mynos.uptime () in
     let next = (Float.of_int (int_of_float (now /. 0.4) + 1)) *. 0.4 in
-    match Display.next_event ~timeout:(max 0.01 (next -. now)) w.win with
-    | exception (Ipc.Remote_error _ | Mynos.Error _) -> finish (); raise Closed
-    | Display.Close -> finish (); raise Closed
-    | Display.Resize (nw, nh) -> resize w nw nh
-    | Display.Scan 0x3F | Display.Key "\018" -> result := Some `Run
-    | Display.Key "\027" -> result := Some `Ready
-    | Display.Key k ->
-      (match k with
-       | "\027[A" -> if !cy > 0 then (decr cy; clamp ())
-       | "\027[B" -> if !cy < Array.length !lines - 1 then (incr cy; clamp ())
-       | "\027[C" ->
-         if !cx < Array.length (line ()) then incr cx
-         else if !cy < Array.length !lines - 1 then (incr cy; cx := 0)
-       | "\027[D" ->
-         if !cx > 0 then decr cx
-         else if !cy > 0 then (decr cy; cx := Array.length (line ()))
-       | "\027[H" -> cx := 0
-       | "\027[F" -> cx := Array.length (line ())
-       | "\027[5~" -> cy := max 0 (!cy - view); clamp ()
-       | "\027[6~" -> cy := min (Array.length !lines - 1) (!cy + view); clamp ()
-       | "\r" | "\n" ->
-         let l = line () in
-         (* the new line keeps the indentation *)
-         let indent = ref 0 in
-         while !indent < Array.length l && l.(!indent) = 32 && !indent < !cx do incr indent done;
-         set_line (Array.sub l 0 !cx);
-         insert_lines (!cy + 1) [| Array.append (Array.make !indent 32) (Array.sub l !cx (Array.length l - !cx)) |];
-         incr cy; cx := !indent
-       | "\127" | "\b" ->
-         if !cx > 0 then begin
-           let l = line () in
-           set_line (Array.append (Array.sub l 0 (!cx - 1)) (Array.sub l !cx (Array.length l - !cx)));
-           decr cx
-         end else if !cy > 0 then begin
-           let l = line () in
-           remove_line !cy;
-           decr cy;
-           cx := Array.length (line ());
-           set_line (Array.append (line ()) l)
-         end
-       | "\027[3~" ->
-         let l = line () in
-         if !cx < Array.length l then
-           set_line (Array.append (Array.sub l 0 !cx) (Array.sub l (!cx + 1) (Array.length l - !cx - 1)))
-         else if !cy < Array.length !lines - 1 then begin
-           let next = !lines.(!cy + 1) in
-           remove_line (!cy + 1);
-           set_line (Array.append l next)
-         end
-       | "\t" ->
-         let l = line () in
-         set_line (Array.concat [ Array.sub l 0 !cx; [| 32; 32 |]; Array.sub l !cx (Array.length l - !cx) ]);
-         cx := !cx + 2
-       | k when String.length k > 0 && Char.code k.[0] >= 32 && k.[0] <> '\127' ->
-         List.iter (fun ch ->
-             let c = Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar ch 0)) in
-             let l = line () in
-             set_line (Array.concat [ Array.sub l 0 !cx; [| c |]; Array.sub l !cx (Array.length l - !cx) ]);
-             incr cx) (Value.Utf8.chars k)
-       | _ -> ())
-    | _ -> ()
+    (match Display.next_event ~timeout:(max 0.01 (next -. now)) w.win with
+     | exception (Ipc.Remote_error _ | Mynos.Error _) -> finish (); raise Closed
+     | ev -> handle ev);
+    (* the keys typed meanwhile, before the page is drawn again *)
+    let rec drain () =
+      if !result = None then
+        match Display.poll w.win with
+        | Display.Tick -> ()
+        | ev -> handle ev; drain ()
+        | exception (Ipc.Remote_error _ | Mynos.Error _) -> finish (); raise Closed in
+    drain ()
   done;
   w.cursor_on <- false;
   finish ();

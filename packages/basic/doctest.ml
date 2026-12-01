@@ -115,6 +115,7 @@ let run_example ~session (program : string list) (expected : event list) =
     command = (fun _ _ -> ());
     point = (fun _ _ -> 0);
     inkey = (fun () -> "");
+    timer = Sys.time;
   } in
   let r = Repl.create host in
   Repl.set_host r host;

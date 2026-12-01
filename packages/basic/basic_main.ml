@@ -42,6 +42,7 @@ let console_host () =
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");
+    timer = Mynos.uptime;
   }
 
 let console r =
@@ -125,6 +126,7 @@ let window file =
     command = Window.command w;
     point = Window.point w;
     inkey = (fun () -> Window.inkey w);
+    timer = Mynos.uptime;
   } in
   Repl.set_host r host;
   r.Repl.read <- (fun () -> Window.read_line w ~input:false);

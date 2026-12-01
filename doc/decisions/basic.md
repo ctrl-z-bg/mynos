@@ -343,10 +343,14 @@ Overflow in EXP at line 1
 ```
 
 A number's numerator and denominator have at most 10 000 digits each, by
-default (a setting, named in phase 2): the quota keeps each operation
-short, so that Esc is felt at once, and stops fractions that grow
-without end. The figure is to be measured on i386 and on the Pi 400
-(mynos-pa14.2). The error says what to do.
+default: the quota keeps each operation short, so that Esc is felt at
+once, and stops fractions that grow without end. The error says what to
+do. Measured in phase 2 on i386 (`tests/basic/measure.bas`, in QEMU):
+the longest operations at the quota, writing the 10 000 digits of a
+number and a step of `x = x * x + 1 / 3` near it, take 55 and 44 ms
+emulated, 12 and 4 ms with KVM, within the tenth of a second Esc
+promises. On the Pi 400 it is still to be measured (`basic -p
+/disk/pkg/basic/tests/measure.bas`).
 
 ```basic
 PRINT 2 ^ 100000
@@ -903,8 +907,9 @@ Ready.
 
 ## Esc
 
-Esc stops, always, within a tenth of a second (to be measured in phase
-2): a loop without end, a long computation, an `INPUT`, a `PLAY` that
+Esc stops, always, within a tenth of a second (the interpreter looks
+every thousand instructions, a few milliseconds even emulated): a loop
+without end, a long computation, an `INPUT`, a `PLAY` that
 waits, an `ASK$` or `HTTP$` that waits for an answer. The program stops
 with `Break` and the line, the sound stops, and `Ready.` comes back.
 
@@ -1106,7 +1111,8 @@ before the first public version.
   and the program goes on.
   `SOUND hz, ms` and `BEEP` go after it, in the same queue. Esc stops
   the sound. Without a sound card they are silent.
-- **Time and keys:** `WAIT seconds` (Esc stops it); `INKEY$`, the key
+- **Time and keys:** `WAIT seconds` (Esc stops it); `TIMER`, the
+  seconds since MyNOS started, exact to the millisecond; `INKEY$`, the key
   typed or `""`, with the arrows as the MSX gave them (`CHR$(28)` right,
   29 left, 30 up, 31 down), Enter `CHR$(13)`, Backspace `CHR$(8)`.
 - **The screen editor:** the arrows move over the whole screen; a
