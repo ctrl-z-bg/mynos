@@ -2630,6 +2630,26 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
 
     re_emit_op(s, REOP_match);
 
+    /* MyNOS: a pattern that starts with ^ (not multiline:
+       REOP_line_start) can only match at index 0: the search prologue
+       would try every other position in vain, the whole subject for each
+       failing exec (a parser's anchored tokens: quadratic, less.js's on
+       CryptPad's styles; mynos-85zk.1). Dropped, the match is tried
+       where exec starts, as a sticky one: at 0 the same answer, beyond
+       0 the same failure. A top-level | puts a split before the first
+       alternative, so ^ right after save_start is the whole pattern's. */
+    if (!is_sticky) {
+        const int prologue = 5 + 1 + 5;
+        uint8_t *bc = s->byte_code.buf + RE_HEADER_LEN;
+        if (s->byte_code.size >= RE_HEADER_LEN + prologue + 3 &&
+            bc[prologue] == REOP_save_start &&
+            bc[prologue + 2] == REOP_line_start) {
+            memmove(bc, bc + prologue,
+                    s->byte_code.size - RE_HEADER_LEN - prologue);
+            s->byte_code.size -= prologue;
+        }
+    }
+
     if (*s->buf_ptr != '\0') {
         re_parse_error(s, "extraneous characters at the end");
         goto error;
