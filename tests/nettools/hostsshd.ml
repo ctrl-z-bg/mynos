@@ -1,7 +1,8 @@
 (* nettools' SSH server on the host, for OpenSSH's client: 127.0.0.1:PORT,
    user test, password "secret" or the key of PUBFILE; "exec" answers
-   with the command, a shell echoes in capitals until "q". One connection
-   at a time, until killed. tests/nettools/interop.sh runs it.
+   with the command, a shell echoes in capitals until "q"; forwarding
+   (ssh -L, -W) to 127.0.0.1 only. One connection at a time, until
+   killed. tests/nettools/interop.sh runs it.
      hostsshd.byte PORT PUBFILE [SFTPHOME] *)
 
 (* no SIGPIPE (MyNOS has no signals): a write to a closed socket fails *)
@@ -30,6 +31,20 @@ let () =
     key = (fun ~user k -> user = "test" && k = pub);
     failed = ignore;
     log = (fun m -> Printf.printf "server: %s\n%!" m);
+    (* forwarding: to 127.0.0.1 only, as MyNOS's sshd by default *)
+    forward = (fun ~user:_ ~host ~port ->
+        if not (Ssh_server.local host) then Error (1, "this machine only")
+        else
+          let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+          match Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port)) with
+          | () ->
+            Ok { Ssh_server.read = (fun () ->
+                let b = Bytes.create 16384 in
+                match Unix.read fd b 0 16384 with n -> Bytes.sub_string b 0 n | exception _ -> "");
+                 write = (fun s -> ignore (Unix.write_substring fd s 0 (String.length s)));
+                 write_eof = (fun () -> try Unix.shutdown fd Unix.SHUTDOWN_SEND with _ -> ());
+                 close = (fun () -> try Unix.shutdown fd Unix.SHUTDOWN_ALL with _ -> ()) }
+          | exception e -> Unix.close fd; Error (2, Printexc.to_string e));
     subsystem = (fun ~user:_ name ~output ~exited ->
         if name <> "sftp" then None
         else match Sys.getenv_opt "OPENSSH_SFTP" with

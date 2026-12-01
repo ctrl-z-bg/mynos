@@ -65,3 +65,33 @@ rt_pal_step:
     ld (rv_pal_ptr),hl
     ld a,1
     ret
+
+;@@ zt_palette
+;@deps rt_palette
+; palette P: HL = its 32 bytes (the V9938's order), written now (best
+; right after the frame's interrupt)
+zt_palette:
+    di
+    call rt_palette
+    ei
+    ret
+
+;@@ zt_fade
+;@deps rt_palette
+; fade A, B, n: HL = n + 1 palettes of 32 bytes, B = n + 1: one written a
+; frame, after the frame's interrupt (the game waits: the music plays on)
+zt_fade:
+.l: push bc
+    ld a,(sys_frame)
+.w: halt
+    ld de,sys_frame
+    ex de,hl
+    cp (hl)
+    ex de,hl
+    jr z,.w
+    di
+    call rt_palette
+    ei
+    pop bc
+    djnz .l
+    ret

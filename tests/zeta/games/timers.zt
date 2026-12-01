@@ -1,0 +1,40 @@
+# timers.zt: a scene's timers (SPEC A8, LIBRARY D72) and a pool's count
+# (SPEC A7). The scene's update runs first (t is the frame), the timers
+# after the actors. every 10 counts the frames not frozen: 10, 20, then
+# freeze from frame 30 to 49, and thaw at 50 starts it again from 0, so
+# the third tick is frame 59. every 4 while Dot.count < 3 spawns at 4, 8,
+# 12, then waits; a dot killed at 61 lets it count again: one more at 64.
+# after 25 runs once. Dot.MAX is the pool's size.
+# frames: 400
+# expect log: after t 25
+# expect log: thawed a 3 dots 3 max 4
+# expect log: refilled dots 3 at 64
+
+game "Timers" for msx1, zx48
+rate native
+
+actor Dot max 4:
+    x: u8
+
+var t: u8 = 0
+var a: u8 = 0
+var last: u8 = 0
+
+proc kill_one():
+    for d in Dot:
+        d.kill()
+        return
+
+scene Play:
+    every 10: a += 1
+    every 4 while Dot.count < 3:
+        spawn Dot(x = t)
+        last = t
+    after 25: log "after t {}", t
+    update:
+        t += 1
+        if t == 30: freeze
+        if t == 50: thaw
+        if t == 60: log "thawed a {} dots {} max {}", a, Dot.count, Dot.MAX
+        if t == 61: kill_one()
+        if t == 70: log "refilled dots {} at {}", Dot.count, last

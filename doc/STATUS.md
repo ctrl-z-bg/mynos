@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 
 ---
 
@@ -548,7 +548,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
 | — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
-| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
+| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close (mynos-3fk9); no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
@@ -3033,3 +3033,109 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the bytecode's place there only (Pkgdb); commands told apart by their
   script's name as `#!` scripts. Checked on AArch64 under QEMU; lanes g,
   d, i on the three. Their publication: the packages' owners (retro).
+- **2026-11-30** — Zeta: scene timers (`every N [while C]:`, `after N:`,
+  stopped by `freeze`, `every`s restarted by `thaw`, constants rescaled
+  to 50 Hz) and `Pool.count` / `Pool.MAX`; Robotron's grunt speed-ups and
+  enforcer arrivals are two `every` lines (mynos-3rsx.11); tests/zeta:
+  95 ok.
+- **2026-11-30** — msx 2.4, zxspectrum 1.3 and camlboy 1.4 published
+  native for aarch64 (tools/pkg-build-ocaml-native.sh from 308db5c, the
+  same sources as their bytecode; packages 90e76a5, assets of the
+  release `native`): checked under QEMU aarch64 with zeta's native too
+  (installed native, started, zt building hello and Robotron); zeta's
+  native waits for zeta 0.5 (the owner's choice). A new bytecode version
+  of these packages needs its native published again.
+- **2026-11-30** — Zeta: Sky Raid (msxdsl's MSX1 and MSX2 versions as one
+  source, tests/zeta/games/skyraid.zt) on the MSX1 (pixel-identical to
+  msxdsl's ROM) and the MSX2 (Scroller hardware: R#23, the ring, the
+  line interrupt's split, LIBRARY L7); csv maps, `draw … first`, the
+  scroller's poke/put/refresh, 16-bit widening of 8-bit operands, the
+  default black border (mynos-3rsx.6, .18).
+- **2026-11-30** — Zeta: Scroller cells on axis x (MSX1, msxdsl's
+  HScroller; tests/zeta/games/hscroll.zt); Scroller hardware's
+  `screen_y`/`world_line`; LIBRARY L27's note on a phase written again
+  for one machine (LANDFALL's Caves on the Spectrum, mynos-3rsx.13).
+- **2026-11-30** — Zeta on the MSX2's bitmaps: `screen bitmap16`,
+  palettes and fades, image sheets, `vdp.cmd`, Canvas, BitmapWorld rooms,
+  the topdown controller (for Ruins of Ixtal, mynos-3rsx.6); scrollers'
+  `auto` and `follow`; `ula.cell` and `attr()` (mynos-3rsx.19).
+- **2026-11-30** — Zeta: Ruins of Ixtal (msxdsl's MSX2 MegaROM game, in
+  tests/zeta/games/ixtal.zt) runs; its title and first room pixel-equal
+  to msxdsl's ROM. Built for it: PT3 songs, MegaROM data banks (ASCII16),
+  sprites with a game palette and a sheet's row, `fade()`/`codes()`,
+  assignments to an object's members; `run` keeps a screen chosen before
+  it. Sky Raid MSX2 and Ixtal both run: mynos-3rsx.6 done (LANDFALL, the
+  stretch, not attempted).
+- **2026-11-30** — Zeta: MegaROM code banks (`proc … bank N`: trampolines
+  in page 1, the tables in page 1, the interrupts with bank 1; banks.zt,
+  Ixtal unchanged with six procedures banked).
+- **2026-11-30** — Zeta on the 128K: code banks (`proc … bank N`,
+  trampolines on port 0x7FFD, the snapshot's pages), `ula.shadow`,
+  `ula.bank`; `ula.draw_to` and Canvas on the ZX left (mynos-3rsx.19).
+- **2026-11-30** — Zeta: Castle plays frame for frame as msxdsl's ROM
+  (the escape route redone: VICTORY on both), from seven causes (room
+  decode speed, the world's step after the hero, `rand(2^k)`'s low bits,
+  `Play.enter`'s cost, `w.hero_step`, the tiles' animation period, the
+  port's own; mynos-3rsx.20); `bank N` on actors and scenes; scrollers:
+  `follow … max`, `scrolls with VIEW`, `checkpoints`, axis x on the
+  Spectrum, cells on the MSX2, `Scroller smooth` (mynos-3rsx.18).
+- **2026-12-01** — Zeta on the 128K: `ula.draw_to`, the Canvas on the
+  Spectrum (pages 5 and 7, images as bitmap, mask and attributes), the
+  vertical scroller's next view drawn on the second screen (no frame
+  lasting two at the swap); mynos-3rsx.18 and .19 done but `bank auto`
+  and a scroller's bank on the Spectrum.
+- **2026-12-01** — LANDFALL in Zeta, phase 1 (tests/zeta/games/landfall.zt):
+  the title and the ending, pixel for pixel msxdsl's ROM; Zeta gains
+  screen 8 (`screen bitmap256`, mode 8 images, `vdp.print`).
+- **2026-12-01** — LANDFALL in Zeta, phase 2 (tests/zeta/games/landfall/):
+  Caves, the platformer on the hardware scroller; LANDFALL's recorded run
+  replayed on both ROMs is msxdsl's pixel for pixel to the airlock, 5300
+  points both. New in Zeta: fixed sprites (`slot N`), sprite groups,
+  shared-colour mode 2 sheets, tile flags from CSV, `screen tiles nofont`,
+  a scene's `vblank:`, M as fire2. The enter lasts 19 frames (msxdsl 15).
+  Base, Run and Descent follow (the title goes to Caves, Caves to the
+  ending meanwhile).
+- **2026-12-01** — LANDFALL in Zeta, phase 3 (base.zt): Base, the
+  top-down adventure in screen 5; msxdsl's screens to the pixel for 3200
+  frames and through the hangar's rover; Caves now leads to Base, Base's
+  rover to the ending (Run and Descent next). New in Zeta: BitmapWorld's
+  msxdsl fades, `fade_out`/`fade_in`, `cells_per_frame`, `pages` 3,
+  `bank N`; `const … bank N`; topdown's bounds; `clear` hides fixed
+  sprites; empty `update:`s not called; image loads from banked code fixed.
+- **2026-12-01** — LANDFALL in Zeta, phase 4 (run.zt): Run, the road race
+  on a second hardware scroller with generated rows; msxdsl's screens to
+  the pixel along the recorded plan to GAME OVER (a split line in night
+  steps, the first frames apart). Base's rover leads to Run, Run's beacon
+  to the ending; Descent next. New in Zeta: two Scroller hardware, a
+  road (`Scroller hardware(make_row, …)`), `tiles … bank N`, `Aim(…,
+  bank N)`, sprite `overlap`; banked u16 tables fixed.
+- **2026-12-01** — nettools 1.1 (not published): `sshd` forwards local
+  ports, OpenSSH's `ssh -L` and `ssh -W` (direct-tcpip), to MyNOS itself
+  by default, anywhere with `sshd -F` (mynos-c9g3.1, the first step of
+  the display over the network, mynos-c9g3). Tested with OpenSSH on the
+  host (tests/nettools/interop.sh) and in MyNOS (QEMU, i386: `ssh -W`
+  and `ssh -L` to its httpd).
+- **2026-12-01** — Published to mynos-packages (dd0dd36): nettools 1.1,
+  built from 79288e3 (only its entry changed). The sockets' missing half
+  close, which sshd's forwarding meets, is a bead now (mynos-3fk9).
+- **2026-12-01** — Viewers of the screen (mynos-c9g3.2): display/1's
+  `screen_open`, `changes`, `frame`, `inject_keys`, `inject_pointer`,
+  `screen_close` (displayd, Display); the top bar says SHARED or REMOTE
+  while one is open; `screenshot [-d S] [FILE]` writes the screen as a
+  PNG. tests/viewer in lane c, passed on i386, x86-64 and AArch64
+  (lane d's timed clicks failed with three suites at once, passed alone).
+  Next: vncd (mynos-c9g3.3).
+- **2026-12-01** — vncd (mynos-c9g3.3): the graphical session's screen
+  over VNC (RFB 3.8) for this machine's clients, so from elsewhere
+  through `ssh -L` (nettools 1.1's sshd); raw pixels in the client's
+  format, keys as the keyboard types them (scan codes included), the
+  pointer and the wheel; one client at a time, REMOTE in the top bar.
+  tests/vnc/rfbtest.py in lane c, passed on i386, x86-64, AArch64
+  (doc/decisions/remote-display.md, manual 10.16). Not yet: compression,
+  VNC's password, the browser (mynos-c9g3.4).
+- **2026-12-01** — vncd faster to point with (mynos-c9g3.6): only the
+  16x16 tiles that differ from the client's copy travel (twenty pointer
+  moves over a window: 174 KB, was 800 KB each), and the client draws
+  the pointer (RFB's Cursor; display/1's `own_pointer`). Measured: QEMU's
+  NE2000 about 0.75 MB/s, virtio 40 times that; sshd's cipher in
+  bytecode about 1 MB/s.

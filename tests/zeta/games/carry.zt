@@ -1,0 +1,41 @@
+# carry.zt: actors that scroll with the view (actor … scrolls with VIEW,
+# LIBRARY L4): each live one moved with the scenery when the view steps
+# (a row, 8 pixels, on the cells), after the step; a rock born at y 16
+# is at 16 + 8 × 12 after the view's 12 rows; a bird without the option
+# stays where it is.
+# frames: 400
+# expect log: rows 12 rock 112 bird 40
+
+game "Carry" for msx1
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "scroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, rows 23, top 1, chunk 92, auto -1)
+
+actor Rock scrolls with view:
+    update:
+        pass
+
+actor Bird:
+    update:
+        pass
+
+var t: u16 = 0
+var rows: u8 = 0
+
+scene Play:
+    enter:
+        view.start
+        spawn Rock(x = 40, y = 16)
+        spawn Bird(x = 80, y = 40)
+    update:
+        t += 1
+        if view.moved == 2: rows += 1
+        if t == 100:
+            view.stop
+            log "rows {} rock {} bird {}", rows, rock.y, bird.y

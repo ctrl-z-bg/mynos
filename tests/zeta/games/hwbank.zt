@@ -1,0 +1,33 @@
+# hwbank.zt: a scroller in a MegaROM bank (LIBRARY L4, `bank N`): the
+# map, the flags and the runtime's routines that read them in bank 2,
+# called through trampolines; the interrupt's split routines in the home.
+# followmax.zt's diver, the same result.
+# frames: 400
+# expect log: following y 120 over 0
+
+game "HwBank" for msx2 megarom 128
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map shaft = txt "follow_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+
+object view = Scroller hardware(shaft, rows 23, top 1, follow diver, margin (40, 120), max 3, bank 2)
+
+actor Diver:
+    y: u8
+    update:
+        if y < 160: y += 2
+
+var t: u16 = 0
+var over: u8 = 0
+
+scene Play:
+    enter:
+        view.show(0)
+        spawn Diver(y = 60)
+    update:
+        t += 1
+        if t > 40 and t < 150 and diver.y > 120: over += 1
+        if t == 150: log "following y {} over {}", diver.y, over

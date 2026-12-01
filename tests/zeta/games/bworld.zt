@@ -1,0 +1,53 @@
+# bworld.zt: a BitmapWorld of rooms (LIBRARY L2, MSX2 screen 5): Ruins of
+# Ixtal's 12 rooms of 16 x 12 cells, drawn with HMMM from the terrain
+# sheet; the flags and cells by name from terrain.csv; the hero's
+# spawn; a room's slimes into their pool; a room change: fade out, the
+# room drawn with the display off (12 cells a frame, both pages), fade in.
+# frames: 600
+# expect log: room 4 hero 128 80 wall 1 cell 4
+# expect log: slimes 0
+# expect log: changing 1
+# expect log: changed 5 slimes 3 frames 49
+# expect log: tile 3 chest 1
+
+game "BWorld" for msx2
+
+palette pal = pal "ixtal/palette.pal"
+image terrain = png "ixtal/terrain.png" cells (16, 16) count 20 palette pal
+object ruins = BitmapWorld(rooms "ixtal/rooms.csv", cells terrain, flags "ixtal/terrain.csv", palette pal, bottom 20, page 0, spawns "ixtal/spawns.csv", pools [Slime])
+
+sprite dot color white:
+    XXXX
+    XXXX
+
+actor Slime max 4 sprite dot:
+    x: ufix
+    y: ufix
+    update:
+        draw
+
+var n: u8 = 0
+
+proc count() -> u8:
+    let c: u8 = 0
+    for s in Slime: c += 1
+    return c
+
+main:
+    screen bitmap16
+    palette pal
+    terrain.load(2, 0)
+    ruins.show_room(ruins.hero_room % ruins.COLS, ruins.hero_room // ruins.COLS)
+    log "room {} hero {} {} wall {} cell {}", ruins.cur, ruins.hero_x, ruins.hero_y, ruins.flags_at(8, 8), ruins.tile_at(8, 8)
+    log "slimes {}", count()
+    ruins.change_room(1, 1)
+    log "changing {}", ruins.phase
+    let k: u8 = 0
+    while ruins.room_step():
+        wait frame
+        k += 1
+    log "changed {} slimes {} frames {}", ruins.cur, count(), k
+    ruins.set_tile_at(64, 64, ruins.chest)
+    log "tile {} chest {}", ruins.tile_at(64, 64) - ruins.chest + 3, ruins.flags_at(64, 64) >> 3
+    loop:
+        wait frame

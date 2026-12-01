@@ -2,8 +2,8 @@
 # and small network commands, in one program; each command a script of
 # one line that runs it (#!/disk/bin/nettools.byte)
 NAME=nettools
-VERSION=1.0
-DESCRIPTION='Network commands: ssh, scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305), ssh-keygen; nc, dig, sntp, whois, portscan'
+VERSION=1.1
+DESCRIPTION='Network commands: ssh, scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L), ssh-keygen; nc, dig, sntp, whois, portscan'
 LICENSE=GPL-2.0-or-later
 LIBRARIES='threads num'
 SRC=packages/nettools

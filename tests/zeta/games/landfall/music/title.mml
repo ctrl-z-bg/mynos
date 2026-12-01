@@ -1,0 +1,28 @@
+; LANDFALL, the title: the theme. A minor, 120 a minute, 20 bars of 4/4
+; (40 s), loops. Descent's theme slowed down to a march, framed by a
+; broad intro and a lift into C major before the turn back: an eighth-note
+; bass that jumps the octave, the lead, a sixteenth-note arpeggio on C
+; (the least important part: the sound effects borrow channel C).
+;   bars  1-4   Am F  G  E       the intro, long notes
+;   bars  5-12  Am Am F  G  Am Am Dm E    Descent's theme (its bars 1-8)
+;   bars 13-16  F  G  C  Am      the lift
+;   bars 17-20  F  G  E  E       the turn back to the top
+; Every part is 20 bars long (equal loop lengths), one bar a group below.
+loop: yes
+
+A: T120 V12 O4 L8
+A: E2 A2          >C2< A2          B2 >D2<          B1
+A: A4.B >C4E4<    >D C< B4 A2      A4.G F4 A4       G2 B4 >D4<
+A: >E4.D C4 E4<   >A2 R4 G#4<      >F4 E4 D4 F4<    >E2< G#4 B4
+A: >C4.D C4< A4   B4 >D4< G4 B4    >C4.D E4 G4<     >A2.< R4
+A: >F4 E4 C4< A4  >D4 C4< B4 G4    G#2 B2           >E2.< R4
+
+B: V12 O2 L8
+B: A2 A2 F2 F2 G2 G2 E2 E2
+B: [AA>A<A]4 [FF>F<F]2 [GG>G<G]2 [AA>A<A]4 [DD>D<D]2 [EE>E<E]2
+B: [FF>F<F]2 [GG>G<G]2 >[CC>C<C]2< [AA>A<A]2 [FF>F<F]2 [GG>G<G]2 [EE>E<E]4
+
+C: V7 O4 L16
+C: [A>CEA<]4 [FA>CF<]4 [GB>DG<]4 [EG#B>E<]4
+C: [A>CEA<]4 [A>CEA<]4 [FA>CF<]4 [GB>DG<]4 [A>CEA<]4 [A>CEA<]4 [DFA>D<]4 [EG#B>E<]4
+C: [FA>CF<]4 [GB>DG<]4 [CEG>C<]4 [A>CEA<]4 [FA>CF<]4 [GB>DG<]4 [EG#B>E<]4 [EG#B>E<]4

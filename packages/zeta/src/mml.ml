@@ -422,3 +422,57 @@ let beep_of_afx (data : int list) =
       else if ton && not noise then Some (fround (1789772.5 /. (16. *. float_of_int (max 1 tone))))
       else if non || ton then Some (1200 + 60 * (nz land 31))
       else None) fr)
+
+(* ---------------------------------------------------------------- PT3 tables *)
+
+(* msxdsl's audio.note_table / volume_table: the 96 tone periods of PT3
+   tone table [number] (0..3) for a module of version 3.[version], and the
+   256-byte volume table (entry volume * 16 + amplitude) *)
+let pt3_base = function
+  | "PT" -> [| 0x0C22; 0x0B73; 0x0ACF; 0x0A33; 0x09A1; 0x0917; 0x0894; 0x0819; 0x07A4; 0x0737; 0x06CF; 0x066D |]
+  | "ST" -> [| 0x0EF8; 0x0E10; 0x0D60; 0x0C80; 0x0BD8; 0x0B28; 0x0A88; 0x09F0; 0x0960; 0x08E0; 0x0858; 0x07E0 |]
+  | "ASM_OLD" -> [| 0x0D3E; 0x0C80; 0x0BCC; 0x0B22; 0x0A82; 0x09EC; 0x095C; 0x08D6; 0x0858; 0x07E0; 0x076E; 0x0704 |]
+  | "ASM" -> [| 0x0D10; 0x0C55; 0x0BA4; 0x0AFC; 0x0A5F; 0x09CA; 0x093D; 0x08B8; 0x083B; 0x07C5; 0x0755; 0x06EC |]
+  | _ (* RS *) -> [| 0x0CDA; 0x0C22; 0x0B73; 0x0ACF; 0x0A33; 0x09A1; 0x0917; 0x0894; 0x0819; 0x07A4; 0x0737; 0x06CF |]
+
+let pt3_corr = function
+  | "PT_OLD" -> List.map (fun n -> n, -1) [ 0; 2; 4; 5; 6; 7; 9; 10; 12; 18; 30 ]
+  | "PT" -> List.map (fun n -> n, -1) [ 14; 16; 17; 19; 21; 22; 24; 42; 94; 95 ]
+  | "ST" -> [ 46, -1 ]
+  | "ASM_OLD" -> List.map (fun n -> n, -1) [ 24; 27; 38; 41; 47; 56 ]
+                 @ List.map (fun n -> n, 1) [ 65; 70; 78; 79; 80; 83; 84; 85; 86; 87; 87 ]
+  | "ASM" -> List.map (fun n -> n, -1) [ 13; 16; 18; 20; 21; 29; 38; 47; 93; 94; 95 ]
+  | "RS_OLD" -> List.map (fun n -> n, -1) [ 15; 17; 18; 20; 22; 23; 25; 95 ]
+  | _ (* RS *) -> List.map (fun n -> n, -1) [ 43; 15; 17; 18; 20; 22; 23; 25; 95 ]
+
+let pt3_note_table number version =
+  let old = version < 4 in
+  let base, rnd, corr = match number land 3, old with
+    | 0, false -> "PT", true, "PT" | 0, true -> "PT", false, "PT_OLD"
+    | 1, _ -> "ST", false, "ST"
+    | 2, false -> "ASM", true, "ASM" | 2, true -> "ASM_OLD", true, "ASM_OLD"
+    | _, false -> "RS", true, "RS" | _, true -> "RS", true, "RS_OLD" in
+  let nt = Array.make 96 0 in
+  Array.iteri (fun n b ->
+      let v = ref (b * 2) in
+      for o = 0 to 7 do
+        let out = !v land 1 in
+        v := !v lsr 1;
+        nt.(o * 12 + n) <- !v + (if rnd then out else 0)
+      done) (pt3_base base);
+  if base = "ST" then nt.(23) <- (nt.(23) land 0xFF00) lor 0xFD;
+  List.iter (fun (n, d) -> nt.(n) <- (nt.(n) land 0xFF00) lor ((nt.(n) + d) land 0xFF)) (pt3_corr corr);
+  Array.to_list nt
+
+let pt3_volume_table version =
+  let nw = version >= 5 in
+  let vt = ref (List.init 16 (fun _ -> 0)) in
+  let step = ref (if nw then 0 else 0x10) in
+  for _v = 1 to 15 do
+    step := !step + (if nw then 0x11 else 0x10);
+    vt := !vt @ List.init 16 (fun a ->
+        let x = a * !step in
+        ((x lsr 8) + (if nw then (x lsr 7) land 1 else 0)) land 0xFF);
+    if nw && !step = 0x77 then step := 0x78
+  done;
+  !vt

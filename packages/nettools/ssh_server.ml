@@ -1,8 +1,10 @@
 (* A connection to the SSH server, after the transport: the user's
-   authentication (RFC 4252: "password", "publickey" with ssh-ed25519)
-   and the session channels (RFC 4254: pty-req, shell, exec,
-   window-change, exit-status). What a session runs is the backend's: in
-   MyNOS sh (sshd.ml), in the host's test something else. *)
+   authentication (RFC 4252: "password", "publickey" with ssh-ed25519),
+   the session channels (RFC 4254: pty-req, shell, exec, window-change,
+   exit-status) and local port forwarding (direct-tcpip: OpenSSH's
+   ssh -L and -W). What a session runs, and where a forwarded channel
+   may go, is the backend's: in MyNOS sh and netd (sshd.ml), in the
+   host's test something else. *)
 
 open Ssh_wire
 module C = Ssh_chan
@@ -14,6 +16,17 @@ type session = {
   stop : unit -> unit;                    (* the client went away *)
 }
 
+(* a forwarded channel's other end: a TCP connection the backend made *)
+type forwarded = {
+  read : unit -> string;                  (* some bytes; "" at the end *)
+  write : string -> unit;
+  write_eof : unit -> unit;               (* the client's EOF (a half close, if there is one) *)
+  close : unit -> unit;
+}
+
+(* where a forwarded channel may go without asking: this machine *)
+let local host = host = "127.0.0.1" || host = "localhost" || host = "::1"
+
 type backend = {
   password : user:string -> string -> bool;
   key : user:string -> string -> bool;    (* an Ed25519 public key *)
@@ -22,6 +35,8 @@ type backend = {
     output:(string -> unit) -> errors:(string -> unit) -> exited:(int -> unit) -> session;
   subsystem : user:string -> string -> output:(string -> unit) -> exited:(int -> unit) ->
     session option;                       (* None: no such subsystem *)
+  forward : user:string -> host:string -> port:int -> (forwarded, int * string) result;
+                                          (* Error: RFC 4254's reason code and why *)
   log : string -> unit;
 }
 
@@ -152,6 +167,36 @@ and serve_ ~authenticated tr b =
          C.set_peer ch ~peer ~window ~max;
          Mutex.lock lock; Hashtbl.replace chans n { ch; pty = None; session = None }; Mutex.unlock lock;
          send (byte C.open_confirmation ^ u32 peer ^ u32 n ^ u32 C.our_window ^ u32 C.our_max)
+       end else if kind = "direct-tcpip" then begin
+         let host = get_str r in
+         let port = get_u32 r in
+         let n = !next in incr next;
+         let ch = C.create tr n in
+         (* the connection is made by a thread: this one reads the
+            client's packets, the window's adjusts among them *)
+         ignore (Thread.create (fun () ->
+             match (try b.forward ~user ~host ~port
+                    with e -> Error (2, Printexc.to_string e)) with
+             | Error (code, why) ->
+               b.log (Printf.sprintf "%s: forwarding to %s:%d refused: %s" user host port why);
+               (try send (byte C.open_failure ^ u32 peer ^ u32 code ^ str why ^ str "") with _ -> ())
+             | Ok f ->
+               b.log (Printf.sprintf "%s: forwarding to %s:%d" user host port);
+               let s = threaded ~input:f.write ~input_eof:f.write_eof ~stop:f.close in
+               Mutex.lock lock; Hashtbl.replace chans n { ch; pty = None; session = Some s };
+               Mutex.unlock lock;
+               (* confirmed before any byte of the connection's goes out:
+                  the channel has no window until set_peer *)
+               (try send (byte C.open_confirmation ^ u32 peer ^ u32 n ^ u32 C.our_window ^ u32 C.our_max)
+                with _ -> ());
+               C.set_peer ch ~peer ~window ~max;
+               let rec pump () =
+                 match f.read () with
+                 | "" -> ()
+                 | d -> if C.send_data ch d then pump () in
+               (try pump () with _ -> ());
+               (try C.send_eof ch with _ -> ());
+               C.send_close ch) ())
        end else
          send (byte C.open_failure ^ u32 peer ^ u32 3 ^ str ("no " ^ kind ^ " channels") ^ str "")
      | 98 ->

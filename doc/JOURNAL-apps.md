@@ -1378,3 +1378,610 @@ times x 5/6, speeds x 6/5, accelerations x 36/25.
 small integer timings need a rate, not a rounding. And constants folded
 in the game's types surprise: put arithmetic on build constants in
 `const`.
+
+## 2026-11-30 — Scene timers: Robotron's waves without a clock by hand
+
+**Context.** bd mynos-3rsx.11: Robotron's grunts speed up every 150
+frames and enforcers arrive every 200, two at most at once. The game
+kept two counters, reset them in `setup_wave`, and stepped them from the
+scene's `update` while the arena was not frozen: twenty lines of
+bookkeeping. SPEC A8 had designed scene timers (`every N [while C]:`,
+`after N:`) but they were not built, nor was `Grunt.count`.
+
+**Design.**
+- A timer is a line of the scene, beside `enter:` and `update:`. Each
+  has a u16 counter that is one of the scene's variables, so `enter`
+  zeroes it for free. The timers run after the actors and the world's
+  step (the loop's step 7), in a `Scene_timers` procedure.
+- `freeze` stops them (the same test as the actors'); `thaw` restarts
+  the `every`s, as LIBRARY D72 says, but not the `after`s: an `after`
+  restarted by `thaw` would run twice.
+- `every N while C` counts only the frames with C true. For Robotron's
+  arrivals (`while enforcers_due > 0 and Enforcer.count < 2`) this means
+  a full period after an enforcer dies, where the code by hand let one
+  arrive at once: a small change in pace, kept because it is the
+  simpler rule to read.
+- A constant N is a vocabulary time, rescaled to 50 Hz like `life` and
+  `safe`: Robotron's constants lose their `* hz // 60`.
+- `Pool.count` is counted when read (a loop over the alive bytes, ~20 T
+  a slot), not kept by `spawn` and `kill` as the SPEC said: the pools
+  are small, and a kept count would have to follow every path that
+  frees a slot (kill, die, clear, bounds, life, go).
+
+**A false alarm.** The new test stopped logging after frame 32 on the
+MSX1 and not on the Spectrum. Nothing hung: a scenario's frames include
+C-BIOS's boot, and 200 frames were not enough on the MSX (the other
+tests use 400).
+
+**Lesson.** When the design already exists, building it is mostly
+deciding the corner it left open (here: what `thaw` does to an `after`).
+And a test's frame budget on the MSX starts at power-on, not at `main`.
+
+## 2026-11-30 — Robotron's peak wave on the Spectrum 128K, measured
+
+**Context.** bd mynos-3rsx.12: round 2 had estimated wave 8 (14 grunts,
+3 hulks, 8 electrodes, 4 humans, enforcers and sparks) at ~185 kT a
+frame on the 128K against 141.8 kT for two frames, and left the choice
+(smaller pools, fewer redraws, or slowdown) until the sprite engine
+could be measured.
+
+**Measured** (run_zx with COSTS=1, a build that starts at wave 8's
+row; 120 frames of play): standing still, 52.3 kT a frame on average,
+1 frame in 120 using the whole frame; walking and shooting, 44.4 kT
+(the grunts die), about 1 in 25 full. The game runs at 50 Hz with an
+occasional late frame: no smaller pools. The KEEP feature (unchanged
+sprites neither erased nor redrawn) and the 50 Hz rescaling had already
+taken the estimate's margin away.
+
+**Found on the way.** `Grunt.count == 0` (the end of a wave) counted 14
+slots every frame, 640 T; a comparison of a pool's count with 0 now
+calls an `any` helper that stops at the first live slot (21 T).
+
+**Lesson.** Estimates made before an engine exists are for deciding
+what to build, not what to cut: measure before shrinking the game.
+
+## 2026-11-30 — Castle of Shadows played to the exit
+
+**Context.** bd mynos-3rsx.16: castle.zt's scenarios walked, jumped,
+died and opened one door with keys poked; no test took the keys, crossed
+the spikes or reached the exit.
+
+**How the route was found.** A copy of castle.zt that logs, every 8
+frames, the room (`castle.cur`), the knight's position, the keys and the
+hearts; then the route built a room at a time, a jump at a time, from
+those logs (dbg frame + ~301 = the input's frame). The real ROM, without
+the log, plays the same route to VICTORY on the MSX1 and the MSX2.
+
+**Findings.**
+- A tap of SPACE is a cut jump (`cut -1.5`): 16 frames held reach a
+  platform three rows up, with 2 pixels to spare.
+- The tile actions read the tile under the centre: walking fast past a
+  key while falling misses it; the library's key needs a step back.
+- `hazard` respawns at the room's entry unless `safe`: a hit just before
+  the spikes (the dungeon's bat) carries the knight over them.
+- msxdsl's ROM, given the same input, matches up to frame 698; at 699
+  Zeta's knight, landed a pixel further on the belfry's platform, takes a
+  coin msxdsl's does not, and the games part (msxdsl's dies in the great
+  hall). Filed as a bug of its own.
+
+**Lesson.** A deterministic game is a test oracle only as long as the
+two builds agree to the pixel; log the state, not the screen, to find
+where they part.
+
+## 2026-11-30 — Sky Raid in Zeta, MSX1 and MSX2 from one source
+
+**Context.** bd mynos-3rsx.6 asks for Sky Raid on the MSX2. msxdsl has
+two files (skyraid.py, 782 lines; skyraid_msx2.py, 804); the Zeta game
+is one file, the machine's differences in `when msx2:` blocks.
+
+**What the game needed** (built on the way): `map M = csv` and `tiles …
+names csv` (the art's own tables); CSV cells that name a constant
+(`weaver`) or are empty; `Pool.count`; the scroller's `map_at`,
+`vaddr`, `poke`, `put`, `refresh` (screen rows, on both scrollers),
+`state`/`filled`; `draw … first` (the ship out of the MSX1's
+multiplexer rotation: msxdsl's `rt_dl_rotk`, already in the runtime);
+`vdp.copy`'s source offset; and the MSX2's Scroller hardware: msxdsl's
+HWScroller written as runtime routines (hwscroll.asm), its split on a
+new H.KEYI hook.
+
+**Findings.**
+- A tile number times 8 in an address wrapped at 256 (`vdp.PATTERNS +
+  terrain.WATER0 * 8`, 135 × 8): the water rippled in the wrong place.
+  The arithmetic now widens an 8-bit operand in a 16-bit context, which
+  is what SPEC A6 meant by "the context's type".
+- The default colours: the SPEC says a black border, the build left
+  C-BIOS's blue; `screen` now sets white on black, black border.
+- The test reader looked at the name table at 0x1800 only; with two
+  tables it read the one behind half the time. It reads NAMBAS now.
+- With a line interrupt `halt` wakes twice a frame: the game ran two
+  frames in one and scrolled twice as fast. `wait frame` waits for the
+  frame counter when the split is installed (msxdsl does the same).
+- I rebuilt the test compiler while a suite was using it: that run's
+  results do not count (they were rerun).
+
+**Result.** On the MSX1 the Zeta ROM and msxdsl's show the same
+picture, pixel for pixel, at frames 520 to 1800 of a game (the river,
+the squads, the air base, the boss's fortress, GAME OVER) and in the
+attract mode's first run. On the MSX2 the same game but for one line of
+scroll. 615 lines of Zeta (with its scenarios) for 1586 of msxdsl's two files.
+
+**Lesson.** A port to the pixel is the strictest test a compiler gets:
+three of the four bugs above were invisible in every scenario that only
+read text.
+
+## 2026-11-30 — Scroller cells on axis x
+
+**Context.** bd mynos-3rsx.18: the horizontal Scroller cells was
+designed (LIBRARY L5) and not built. msxdsl's HScroller fills the table
+behind whole rows at a time (the rows are contiguous in VRAM, one address
+set-up a frame, the source jumping by the map's width).
+
+**Done.** runtime/hscroll.asm ports it (without the smooth maps), on the
+vertical scroller's variables, swap and HUD copy; maps of any width from
+32 up (`txt` and `csv`); a test that scrolls a 64-column map to its end
+and reads the flags of a wall and the tile of a gem from the view (right
+the first time, after two `jr` that the routine's length pushed out of
+range).
+
+**Not done.** The MSX2 (its sprite tables sit where the second name
+table goes, as for the vertical one), the Spectrum, the smooth maps.
+
+## 2026-11-30 — The MSX2's bitmaps: screen 5, images, Canvas, BitmapWorld, topdown
+
+**Context.** Ruins of Ixtal (bd mynos-3rsx.6) needs screen 5: an image
+sheet in a VRAM page, rooms drawn with VDP commands, palette fades, a
+top-down hero. msxdsl's runtime, which Zeta's is, already had the low
+level (the RLE image loader, the command engine's waits, the palette
+steps, screen 5's set-up); the compiler had none of it.
+
+**Done.**
+- `screen bitmap16`, `palette P = pal "f.pal"` (JASC, to 0..7),
+  `palette P`, `fade A, B, n`; `image I = png … cells (w, h) palette P`
+  (pixels to the palette's nearest entries, 128-byte lines as the
+  loader's RLE tokens); `vdp.cmd.fill/copy/copy_t/wait/busy`: the code
+  fills msxdsl's command block (rv_vcmd) and calls a routine that issues
+  it once the engine is idle.
+- Canvas as a compiler object (its pages in RAM, its flip in the frame
+  interrupt); BitmapWorld and the topdown controller as Zeta text
+  generated by the library, like `Aim`: the room change is msxdsl's
+  state machine, written in Zeta.
+- Tests: bitmap.zt (a sheet drawn with HMMM, LMMM and HMMV, then a fade),
+  canvas.zt, bworld.zt (Ixtal's rooms: a room shown, its slimes spawned,
+  a room change in 51 frames, a chest set), topdown.zt (a wall stops the
+  hero at x 114).
+
+**Findings.** The test reader printed screen 5's bitmap bytes as text;
+it reads characters in screens 2 and 4 only now. The VDP's sprite
+patterns in screen 5 live at 0x7800, past the 14 bits rt_vcopy
+addresses: R#14 = 1 around the copy.
+
+**Lesson.** Writing a library object in Zeta itself (generated text)
+was faster and safer than writing it in the compiler: the type checker
+and the code generator were already tested; only the text was new.
+
+## 2026-11-30 — Ruins of Ixtal in Zeta, and why its title was black
+
+**Context.** bd mynos-3rsx.6's second game: msxdsl's Ruins of Ixtal, a
+128 KB MegaROM in screen 5 (869 lines of Python). The Zeta version
+(tests/zeta/games/ixtal.zt, ~700 lines) uses what this day built: images
+and palettes, Canvas, BitmapWorld, topdown, scripts; and three more
+pieces: PT3 songs (msxdsl's player was in the runtime; the tone and
+volume tables ported), MegaROM data banks (the image sheets' lines in
+banks 2.., loaded with the interrupts off), sprites with a game palette
+and a sheet's row.
+
+**The black title.** Everything drawn, the palette right, the screen
+black. A `main` that drew the same things showed them; the same `main`
+followed by `run` did not. Diffing the two programs' assembly: `run`
+emitted its own `screen tiles` before the scene loop (screen 4 on the
+MSX2), undoing `screen bitmap16`. `run` now keeps a screen the code chose.
+The other bugs on the way: two loops of the same `k` in one procedure
+defined the local twice (a name reused now gets its variable again);
+an object's members could be read but not assigned (`world.pages = 3`).
+
+**Result.** The title and the first room are pixel for pixel msxdsl's
+ROM's, at frames 500 and 700 under the same keys; in the next room the
+slimes walk elsewhere (the scripts' random waits). The home is nearly
+full (32 KB, 23 bytes to spare when a debug log was added): code banks
+are the next need.
+
+**Lesson.** When a picture is right in one program and wrong in another,
+diff the generated code before reading the runtime: the compiler had
+added a statement nobody wrote.
+
+## 2026-11-30 — MegaROM code banks by rewriting the calls
+
+**Context.** Ixtal's home (32 KB) was full to 23 bytes; the next game
+needs code in banks. msxdsl places code with a linker and trampolines;
+Zeta's generator wrote every procedure into one stream.
+
+**Design.** `proc … bank N`. The generator cuts each banked procedure's
+text out of the stream into its bank's buffer, then rewrites the
+`call`/`jp` lines: from the home to a banked procedure, from a bank to
+another bank, and from a bank to anything in the home (a procedure or a
+runtime routine: the home's second half is bank 1 and may not be mapped)
+each become a call to a trampoline in page 1 (`tr_B_label`: save the
+mapped bank, map B, call, map the old one back; A crosses in AF'). The
+tables and strings move to page 1, so banked code reads them whatever is
+mapped; the interrupts map bank 1 while they run. Text rewriting rather
+than a new IR: every runtime call the generator emits, by whatever path,
+is a `call` line, so one rule covers them all.
+
+**Checked.** Ixtal with six procedures in banks 2 and 3 (16
+trampolines): the same pictures at frames 500, 700 and 1300 as without
+banks; tests/zeta/games/banks.zt (procedures calling across banks, the
+home, the runtime, reading tables, waiting frames from a bank).
+
+## 2026-11-30 — The 128K's code banks and paging
+
+**Done.** The MSX's code banks carried to the 128K: `proc … bank N` (1,
+3, 4, 6, 7) at 0xC000, trampolines writing port 0x7FFD (the home is
+bank 0), the frame interrupt with bank 0 in, the tables under 0xC000; the
+generator cuts the banks out of the assembled image after `rom_end` and
+the .z80 snapshot stores each in its page. banks.zt is now one source for
+the MSX2 MegaROM and the 128K (banks 3 and 4 exist on both; `megarom` is
+ignored by a ZX build). `ula.shadow(on|off)` and `ula.bank(n)` are built
+for games without a world or a scroller, the program under 0xC000 with
+`ula.bank`, not with code banks (the same port, a shadow copy each).
+
+**Not done.** `ula.draw_to`: the ZX runtime's drawing routines have
+their screen's address fixed at build time (the `;@scr` lines the SHADOW
+feature rewrites); drawing on either screen at run time means a variable
+base in every routine that touches the screen. Canvas on the ZX rests on
+it.
+
+## 2026-11-30 — Castle and msxdsl frame for frame (mynos-3rsx.20)
+
+**Symptom.** Under the escape scenario's keys msxdsl's Castle took one
+coin less at frame 699 and the two games parted: "the knight lands a
+pixel behind".
+
+**Diagnosis.** A per-frame trace of both ROMs (run_rom's new `SAT=a..b`,
+`HITS=sym:labels` with `HITMEM`, `MEM`) put the first difference much
+earlier, at the first room changes, and the landing was only where it
+showed. Seven causes, one under the other:
+
+1. The second room change missed a vblank: `zw_load` (704 cells in runs
+   of a count and a tile, ~67 T a run and 26 a cell, then 88 bytes of
+   taken bits at ~67 T each) brought the frame to ~54 kT against
+   msxdsl's ~49. Fix: the rooms are now fills (runs of 8 cells or more,
+   written eight at a time) and literals (copied by `ldir`), the taken
+   bits skip their zero bytes faster: 35 kT to 11-22.
+2. The actors a room change spawns moved a frame late: msxdsl's
+   `world.go_edge` runs inside `Hero.update`, before the other actors
+   update; Zeta stepped the world after all of them. Fix: the world's
+   hero part (edges, pickups, doors, hazards; `edges`) right after the
+   hero's behaviour, the rest (`late`: tile animation, the hud) after
+   the actors, as msxdsl's Play.update.
+3. The bats' waits: `rand(64)` took the high bits (`srl a` × 2),
+   msxdsl's `sys.rand(64)` the low ones (`and 63`). Fix: a power of two
+   takes the low bits, as msxdsl; the same seed gives the same waits.
+4. `Play.enter` took two frames more: `zw_forget` cleared 1056 bytes at
+   ~48 T each (now pushes, ~7), and `start` uploaded the world's tiles
+   again (45 kT) though the title had loaded them: a game that calls
+   `w.load_tiles` now keeps that job (msxdsl's world.enter does not
+   upload them).
+5. The spikes hid the knight a frame later: msxdsl checks them inside
+   Hero.update, before the draw. Fix: `w.hero_step`, the hero's part of
+   the step where the game puts it (castle.zt: after `move_()`); the
+   automatic one is then left out.
+6. The tile animation: a frame every `every + 1` calls, its counters
+   reset by `start`; msxdsl's every `every`, set once at boot, and
+   skipped while a room waits for its upload (`zw_busy`).
+7. The game script's own: the title's Intro keeps its x (msxdsl's one
+   Intro is never moved back), `inks()`'s wait before the thirds, the
+   spikes skipped in the frame `safe` runs out (`grace`). Also the
+   display goes off before the room is decoded, not after (no line of
+   the next frame shows half a room).
+
+**Result.** Over the escape route's 3000 frames the two ROMs' sprite
+tables are equal in every frame but the room changes' (msxdsl empties
+its table while the display is off), and the screens equal but in
+single transition frames (a flame's upload half-way through the raster,
+the room's upload spread differently).
+
+**Lesson.** "A pixel behind" was the last visible step of a chain that
+began at frame 472; comparing the first differing frame, not the
+reported one, found it. Behaviour order (who moves before whom, what the
+draw sees) is part of a port as much as arithmetic.
+
+## 2026-11-30 — The scrollers' rest: follow max, carried actors, checkpoints, axis x on the Spectrum, cells on the MSX2, smooth maps (mynos-3rsx.18)
+
+**Done.**
+- `follow A, margin (m0, m1), max n`: on the hardware scroller (a step
+  is a pixel) up to n steps a frame, each while A is out of the margins
+  (followmax.zt: a diver sinking 2 pixels a frame held at line 120 with
+  max 3; with max 1 it sinks past).
+- `actor A … scrolls with VIEW`: every live A moved with the scenery
+  after the view's step, by `auto` or by `follow` (carry.zt).
+- `checkpoints CP`: generated in Zeta by lib.ml as BitmapWorld's members
+  are (`__view_check`, `__view_reach`, `__view_restart`, ROM tables of
+  the rows and xs); the scroller's member names fall back to `__o_m`
+  when the object has one, and a member procedure without arguments may
+  be called without brackets (`view.restart`). The travel's direction is
+  the list's order. With `follow`, `reach` runs after its step with the
+  followed actor's feet (checkp.zt).
+- Axis x on the Spectrum: the ZX build loads hscroll.asm too (zx.asm,
+  last in the alphabetical order, replaces its VRAM routines): the same
+  state machine and frames, the view rebuilt from the map's columns into
+  zw_room at the swap and drawn by zw_rows, only the cells that changed.
+  hscroll.zt gives the same logs on msx1, msx2, zx48 and zx128.
+- Cells on the MSX2: screen 4's sprite tables sit at 0x1C00, the MSX1's
+  second name table; the second table goes to 0x3C00 instead, over the
+  sprite patterns past the first 128 of 8x8 (an error counts them when
+  the game uses more). `ZS_NT1` in the runtime.
+- `Scroller smooth` (L6), msxdsl's Tilemap.smooth_scroll and its
+  HScroller over it: the compiler makes the map's pairs of neighbours
+  (P), and for each step s the pattern 128 + s·P + p, a's pixels shifted
+  by s·8/steps then b's, two colours a row (a third an error naming the
+  pair); the flags of a pair those of its left tile. The runtime is
+  hscroll.asm under `;@if SMOOTH`: the fill adds tsub·P to each byte, the
+  step walks sub 0..steps−1 before the next column, ahead_x and world_x
+  carry the sub-step's pixels, the flag lookups add them to the pixel x.
+  smooth.zt: 127 steps of 2 pixels to the end of a 64-column map, the
+  view moving 2 pixels every 4 frames.
+
+**Not done.** `bank` (the map in a bank: the runtime's routines read it
+directly), the 128K's second screen for the view (the shadow screen is
+the world's machinery; see the STATUS line).
+
+## 2026-11-30 — A scroller in a bank; the 128K's banks lacked the IM2 table
+
+**Done.** `Scroller … bank N` on the MSX's MegaROM: the scroller's data
+(the map, the flags, the rows' addresses) and the runtime's routines
+that read them (zs_*, zsx_*, zh_*, zw_tiles, zw_rows; not zh_vblank and
+zh_split, which the interrupts run, nor the RAM labels) go to bank N's
+text; the generator adds their labels to the banked ones, so the home's
+calls (the procs' and now also the home routines') go through the
+trampolines, and the bank's calls to the home through bank 1's
+(hwbank.zt; checkp.zt's cells in bank 3 give the same logs).
+
+**Finding.** On the 128K the scroller in bank 3 reset the machine after
+its first frames. The 128K's interrupt is IM2 through a table at 0xFE00
+and a jump at 0xFDFD, both in the 16 KB at 0xC000 that a code bank
+replaces: an interrupt while a bank is in jumped through zeros to 0.
+banks.zt passed by luck (its banked procs are short). Fix: every bank of
+the 128K ends with the same jump and table (`bankN_end <= 0xFDFD`).
+The scroller's routines on the Spectrum stay unbanked all the same: they
+share the sprites' drawing (exx, af'), which the trampolines' `ex af,af'`
+would break; an error says so.
+
+**Lesson.** A bank switch replaces everything in its window, the
+interrupt's furniture included; a test that passes on short banked code
+says little about interrupts.
+
+## 2026-12-01 — ula.draw_to and the Canvas on the Spectrum (mynos-3rsx.19)
+
+**Done.** The ZX runtime already had a screen chosen at run time: its
+code is in RAM, every instruction that names the screen is marked
+`;@scr` and zx_flip flips bit 7 of their bytes (0x40/0xC0), which the
+128K worlds use for their second screen. `ula.draw_to(5|7)` is that
+flip (when the target changes) with bank 7 kept at 0xC000 from the boot
+(the program under 0xC000; IM2's table then sits in bank 7). The Canvas
+on the Spectrum is new code that reads the back page from g_zc_back
+(zc_blit, zc_fill, zc_copy, zc_show, the interrupt's zt_canvas_vblank),
+over images converted to bitmap, mask and attributes per cell.
+
+**Finding.** A sprite drawn after `ula.draw_to(7)` and `ula.shadow(on)`
+never showed, and wrote into the program: port 0x7FFD's copy
+(rv_7ffd) started at 0x10 (bank 0 at 0xC000), so `ula.shadow(on)` wrote
+0x18 and unmapped bank 7. The boot meant to set it to 0x17 but asked
+`used`, which does not yet hold the routines' dependencies when the boot
+is printed. Fix: the copy's first value is 0x17 when bank 7 is kept,
+set where the runtime's RAM is laid out (the routines known there).
+
+**Lesson.** A copy of a write-only port must start as the boot leaves
+the port; and what the generator knows depends on where in it one asks.
+
+## 2026-12-01 — The 128K's vertical scroller on its second screen (mynos-3rsx.18)
+
+**Done.** On the 128K the vertical scroller drew each new view on the
+screen shown at the swap: ~110 kT, a frame that lasted two. Now (feature
+SCROLL2, bank 7 kept at 0xC000 when the program fits under it) the next
+view goes onto the hidden screen ZS2_K rows a frame while the step fills,
+its cells compared with what that screen shows (zx_hm5/zx_hm7, the
+world's history maps); zx_map and zx_amap keep describing the screen
+shown, so the sprites' erase stays right. At the swap: the last rows,
+the sprites erased, the HUD's rows copied across (lines and
+attributes), the hidden map into zx_map, the attributes' map copied from
+the hidden screen's own attributes, zx_flip, and the port written by the
+next frame's interrupt (zs2_vblank), not mid-frame.
+
+**Measured** (scroll.zt, 128K): first try 37 kT a frame on average and
+the swap 70.9 kT, over the frame: the swap rebuilt the attributes' map
+cell by cell and the next step's start copied two views. Then: row
+bases computed once a row, the attributes' map taken from the screen
+(ldi), the view read from the map in place, the shown map's history
+copied a row at a time with the rows: 26.5 kT on average, the swap at
+most 65.7 kT. Higher on average than one screen (13.5 kT) because the
+hidden screen is two rows behind, but no frame lasts two and nothing is
+drawn under the beam.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 1: the title and the ending
+
+**Done.** The owner's LANDFALL (msxdsl, four genres on an MSX2 MegaROM)
+is being ported phase by phase (tests/zeta/games/landfall.zt). Phase 1,
+its title and ending, needed screen 8 in Zeta: `screen bitmap256`, mode
+8 images (GRB332 as msxdsl's grb332, a 256-byte line as two of the RLE
+runs the screen 5 loader reads, loads split at 254 of them), and
+`vdp.print` over the runtime's multi-mode text (rt_tb_*, the TBX variant
+msxdsl's runtime already had). BitmapHud's numbers are written in the
+game as two procs (five digits and a fixed 0, blank cells), which is all
+the title and the ending use of it.
+
+**Measured.** Both screens are the same as msxdsl's ROM pixel for pixel,
+the blink of PUSH SPACE included, measured from each scene's enter. The
+title shows 2 frames earlier than msxdsl's from the boot: msxdsl's main
+starts a frame after its boot and its first enter takes one more (the
+boot's work, not the drawing). The first try showed the picture while it
+loaded: msxdsl draws every enter with the display off (common.begin,
+scenes.show); the port does the same with vdp.hide / vdp.show.
+
+**Size.** title.py and ending.py: 154 lines of code (docstrings and
+comments left out); the Zeta of both scenes, the game's shared state
+and the strip: 100.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 2: Caves
+
+**Done.** caves.py in Zeta (tests/zeta/games/landfall/caves.zt): the
+platformer down the shaft on the hardware scroller, the jetpack, the
+lifts, the crawlers, the moths' script, the drippers, the checkpoints,
+the card, the airlock and its door, the fades in the frame interrupt.
+LANDFALL's own recorded run (tests/runs/caves_full.txt, 213 segments)
+replayed on both ROMs from their first Caves.update, the frame counter
+aligned: the screens are msxdsl's pixel for pixel to the airlock's fade,
+and the run ends with the same 5300 points.
+
+**The library it needed** (each with a test or the run as its check):
+fixed sprites (`actor … slot N`, `sprites.hide`, the shadow SAT flushed
+in the interrupt; a killed actor's sprites hidden, as msxdsl's kill);
+sprite groups (`group G`, `sprites.load(G)`); mode 2 sheets with shared
+colours (`shared`: a line's colours over all the frames, the planes
+split by them); tiles with a palette and their flags from a CSV, at any
+base; `screen tiles nofont`; the hardware scroller's `show_rows`,
+`span_v`, `span_h`, `world_y`, `top`; `world W` on an actor (the object
+its body reads) and a body box without the flag; a scene's `vblank:`
+(it was parsed and dropped); M as fire2 on the MSX keyboard.
+
+**Findings, in the order the comparison found them.**
+- The pilot drawn twice a frame: the platformer controller adds an
+  `update:` running its own control and draw when the actor has none;
+  Caves calls its actors' methods in caves.py's order, so each has an
+  empty `update:`.
+- 8x8 sprites: the screen set 16x16 only when the game had patterns
+  outside the groups.
+- The pilot landed 3 pixels high when the view stood between two tiles:
+  the body's move snapped to the screen's 8-pixel grid; msxdsl's
+  Body.move with a vertical scroller (SCROLL_Y) snaps to the tiles'
+  edges, 8k - phase (world_y & 7). Zeta's move_ does the same now for a
+  hardware scroller.
+- The blaster never fired: Zeta's default fire2 on the MSX was trigger B
+  only; rt_joy now reads M too (SPEC: "fire2 (M and B)").
+- A bolt killed nothing: `kill` in Zeta returns from the method, msxdsl's
+  self.kill() goes on; the port does the rest first.
+- Generator: an 8-bit operation whose second operand was the pool's
+  `self` read it from memory, where the method keeps it in C
+  (`4 + self` in the fixed sprites' slot): bin8 uses C now.
+
+**Not equal yet.** Caves' enter lasts 19 frames, msxdsl's 15 (the
+VRAM fills of the mode change and the uploads); the comparisons run from
+each scene's start.
+
+**Size.** caves.py: 755 lines of code (no comments, docstrings or blank lines); caves.zt: 624. The port follows caves.py method by method; the library pieces above are where Zeta saves, the per-method code is about as long.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 3: Base
+
+**Done.** base.py in Zeta (tests/zeta/games/landfall/base.zt): nine
+flip-screen rooms in screen 5 (BitmapWorld) under the bitmap HUD strip,
+the pilot on foot (topdown) with its blaster, the sentries' patrol script,
+the turrets' aimed zaps, the switches and their doors, the terminal typed
+over the strip, the hangar double-buffered with the rover a software
+sprite over page 3's clean copy, the gate, the drive out and the fade.
+Compared with msxdsl's ROM from Base's first update (start_phase 3):
+3200 frames of a run identical to the pixel, and the hangar (pokes put
+the pilot there) identical to the frame Run starts. Caves' recorded run
+still identical to the airlock.
+
+**The library it needed.** BitmapWorld: msxdsl's fades (8 palettes each
+way, the start one left out, where Zeta wrote 9: one frame more each
+fade), `fade_out`/`fade_in` tables, `cells_per_frame`, `pages` 1 or 3 (the
+spare page drawn by the room change and by `set_tile_at`, never in the
+loaded frame), `bank N`; topdown's step bounded at x 240, y 176 as
+msxdsl's TopDown.move (Zeta let a step past the edge through); `clear A`
+hides the fixed sprites as msxdsl's clear; `const … bank N`; a banked
+scene's `vblank:` kept in the home; POKES=symbol+N in the runner.
+
+**Findings.**
+- A room change lost a frame: the loaded frame copied the 192 cells with
+  a Zeta loop; msxdsl's load_room is an LDIR. It is one now.
+- `image.load` from banked code returned to bank 1, not to the caller's
+  bank (zt_img_load_b): it restores rv_bank now.
+- Base's code filled the home, Caves' procs moved to bank 1 and every
+  call from its actors (bank 6) went through a trampoline: Caves' run
+  lost a frame where a bolt kills a crawler (the frame at 55 of 59.7 kT)
+  and the run diverged. Caves is in bank 6 now, as base.py's phase is in
+  its bank; and the frame's dispatcher no longer calls an `update: pass`
+  (about 2 kT a frame of trampolines into empty methods).
+- The page-1 tables' overflow now says which tables are the largest.
+- Comparing two ROMs a frame at a time: the runner's frame labels are not
+  the frame interrupt's, so pokes and keys land on an update or the next
+  by chance; the frame counter read at each update (HITS with HITMEM) is
+  the reliable clock (during an enter's loads, with the interrupts off,
+  it misses frames: it times the game, not the screen).
+- LANDFALL's recorded Base run (tests/runs/base_full.txt) does not replay
+  in packages/msx's emulator, msxdsl's ROM included (the pilot walks onto
+  the sparks at once): openMSX's input timing; not chased.
+
+**Size.** base.py: 709 lines of code; base.zt: 638.
+## 2026-12-01 — sshd forwards local ports (nettools 1.1, mynos-c9g3.1)
+
+**What.** `sshd` accepts OpenSSH's `direct-tcpip` channels (`ssh -L`,
+`ssh -W`): the backend opens the TCP connection (netd in MyNOS, Unix
+sockets in the host's test) and the channel carries its bytes both ways,
+within the windows as a session does. To MyNOS itself only by default
+(127.0.0.1, localhost); `sshd -F` anywhere. For the display over the
+network (mynos-c9g3): a VNC server on MyNOS reached through SSH.
+
+**Two choices.**
+- The connection is made by a thread of its own: the connection's reader
+  must stay free to read the window's adjusts, and a connect may wait.
+- A forwarded channel must be confirmed before its first byte goes to
+  the client. The channel is created with no window (`C.create`), its
+  pump may start at once and waits in `send_data`; `set_peer`, after
+  the confirmation, gives it the window.
+
+**Found.** OpenSSH's `ssh -W` says "stdio forwarding failed" for a
+refused channel at `LogLevel=ERROR`, not the reason the server gave:
+the test reads the refusal in the server's log. MyNOS's sockets have no
+half close, so the client's EOF does not reach the forwarded server
+(the host's test shuts the write side; MyNOS's sshd leaves it open).
+
+**Tests.** tests/nettools/interop.sh, OpenSSH against the server on the
+host: `ssh -W` to an echo server (a word, 1 MB both ways), `ssh -L`, a
+refused destination. In MyNOS (QEMU, i386, a clean disk): OpenSSH's
+`ssh -W 127.0.0.1:80` and `ssh -L` reached MyNOS's httpd (200, the
+listing), a destination elsewhere refused. On the Pi: not yet.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 4: Run
+
+**Done.** run.py in Zeta (tests/zeta/games/landfall/run.zt, the course's
+tables in run_tables.zt made by run/make_tables.py with run.py's
+arithmetic): the road on a second hardware scroller whose rows make_row
+makes as they come in, the HUD rows under it by the line interrupt, the
+rover, the haulers and drones, the energy cells, the relays, the night's
+16 palette steps in the frame interrupt, the wreck, GAME OVER. LANDFALL's
+recorded Run plan (tests/runs/run_full.txt) replayed on both ROMs from
+Run's first update, the frame counter aligned: msxdsl's screens to the
+pixel to GAME OVER and the title, the same 110, but for one line at the
+HUD's split in the frames of a night step (the split a line earlier in
+msxdsl's ROM) and the first three frames, while the display comes on.
+In packages/msx's emulator neither ROM reaches the beacon with the plan
+(openMSX's input timing, as Base's).
+
+**The library it needed.** Two Scroller hardware in a game: the second's
+runtime a renamed copy (zhb_*, ZHB_*, its data), each in its bank, both
+vblanks in the frame interrupt, a split trying both, both off at a
+scene's enter (that also fixes Caves -> Base: the shaft's vblank went on
+writing R#2 and R#23 in Base). A road: `Scroller hardware(make_row, tiles
+T, length N, buf B, …)`, its RAM ring, `road.tiles()`; `tiles … bank N`;
+`Aim(…, bank N)`; sprites `overlap` (msxdsl's planes side by side, the
+second CC-mixed).
+
+**Findings.**
+- `const … bank N` tables of u16 were emitted with `db`: the low bytes
+  only (row 268 read 12). They are `dw` now, as page 1's.
+- The road's row proc never ran: put_row calls it through an alias
+  (`zh_rowproc equ p_make_row`), which the bank rewriter took for a home
+  label and called through bank 1's trampoline. The alias is the
+  scroller's bank's now.
+- The assembler wants a skipped `if` branch's labels too: a scroller
+  without a road defines its road names as 0.
+- A table in a bank is for that bank's Zeta code only: Base's fades, put
+  in bank 7 to free page 1, were read by the runtime's palette routine
+  through a trampoline to bank 1, and the screen went white. They are in
+  the home again.
+- A poke into the frame counter during an enter's `wait frame` changed
+  the enter's length: the comparisons poke it after the enter.
+
+**Size.** run.py: 651 lines of code; run.zt: 557, and 62 of the tables'
+generator (run.py computes them in its own module).

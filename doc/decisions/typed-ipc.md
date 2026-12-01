@@ -133,7 +133,8 @@ Alternatives:
 
 Foreseen above ("Connections, errors"), added when a client was found
 that calls often enough to pay for its connections: jsd, whose scripts
-reach a page's DOM in Ariadne (`dom/1`) thousands of times a run.
+reach a page's DOM in Ariadne (`dom/1`) thousands of times a run (both
+on the `browser` branch, which uses sessions; `next` has them in `Ipc`).
 Measured under KVM on x86-64 (mynos-85zk.1), a `setAttribute` was a cycle
 of about 80 µs from one request to the next: 44 µs in Ariadne's handler,
 9 µs in the kernel's two messages, and 26 µs in jsd from a reply to its

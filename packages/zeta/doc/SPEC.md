@@ -237,9 +237,13 @@ fn bonus(k: int) -> int: return 100 * (k + 1)
 `bool`), `const W: rom R[] = csv "f.csv"` or `= [(1, 2), …]`: a table per
 field, read in the game as `W[i].f`; `len(W)` at build time. The CSV's
 columns are the fields, no more and no fewer, in any order; a cell is a
-whole number, a fraction (for `fix`), `true`/`false` or a colour's name.
-Not built: enums, `flags`, records in RAM, `csv` inside other build
-expressions.
+whole number, a fraction (for `fix`), `true`/`false` or a colour's name;
+v0.5: an empty cell is 0 and a constant's name, as written or in capitals
+(`weaver` for `WEAVER`), is its value (Sky Raid's waves.csv). Not built:
+enums, `flags`, records in RAM, `csv` inside other build expressions.
+v0.5 build functions: `codes(s)` (a string's character codes, a list),
+`fade(A, B, n)` (n + 1 palettes from palette A to B, 32 bytes each, for
+`vdp.palette_table`), `attr(ink, paper [, bright [, flash]])` (ZX).
 - **Properties of assets and objects** are read at build time: the number
   of frames of a sprite, the names and numbers of the tiles, the spawn
   records of a world, the width, height and cells of a map (`level.w`,
@@ -286,13 +290,36 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   - `atomic:`, `bank t:`, `asm:`;
   - `wait frame`;
   - `if msx2:` and the other machine names are build constants (§A10).
+- **Fixed sprites (v0.5):** `actor A … slot N` (msxdsl's `sprite_base`):
+  layer k of A's slot i is hardware sprite N + k · max + i; `draw` writes
+  its shadow SAT entry (y − 1, 208 written 209), the frame interrupt
+  flushes the shadow after the game's `on vblank` (msxdsl's on_vblank:
+  scenes.vblank, then sprites.flush; on the MSX2 only the slots up to the
+  highest a draw writes, SPR_TOP); `sprites.hide(n)` (its y 213,
+  SPR_HIDE); `draw … ox d, oy d` offsets the place; `kill` and
+  `A[i].kill()` hide the slot's layers (msxdsl's kill), `clear A`
+  every slot's. A game's sprites
+  are all fixed or all in the display list.
+- **Screen 8 (v0.5):** `screen bitmap256` (MSX2: 212 lines of a byte a
+  pixel, GRB332, two 64 KB pages; the runtime's SC78/SC678 variants);
+  `image I = png "f.png" mode 8 [opaque] [cells (w, h)]` (each pixel the
+  nearest GRB332 byte as msxdsl's `grb332`, black 1 unless `opaque`; the
+  lines in RLE, a line two runs of 128 bytes, loaded in chunks); the
+  `vdp.cmd` copies take pixels as in screen 5. `vdp.print(x, y, "TEXT",
+  ink [, page])`: the BIOS font's glyphs at a pixel of a bitmap page, their
+  foreground only (msxdsl's text.color(ink, None) and text.at_px; TBX);
+  `vdp.line_irq(on|off)`.
 - **Game values:** `rand()` / `rand(n)` (msxdsl's xorshift; `rand(n)` is
-  `rand() * n >> 8`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
+  `rand() & (n - 1)` for a power of two, `rand() * n >> 8` otherwise, as
+  msxdsl's `sys.rand(n)`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
   frames since start-up).
 - **A constant expression in code** (`100 * hz // 60` as an argument) is
   computed in the type its context wants, which wraps; a `const` is
   computed by the build with whole numbers: write such numbers as `const`
-  (v0.4).
+  (v0.4). v0.5: in a 16-bit context an 8-bit operand of `+ - * <<` is
+  widened first, so `vdp.PATTERNS + T.water * 8` (a tile number, u8, in
+  an address) does not wrap at 256: it did, and Sky Raid's water rippled
+  in the wrong place.
 
 ## A7. Actors
 
@@ -322,8 +349,8 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   Hero(…)`, `kill`, `hero.alive`, `clear Hero`.
 - **Implicit fields** of every actor: `x`, `y` (`u8`, or declared
   `ufix`), `look` (`u8`, the frame to draw), `alive`.
-- **Of the pool:** `Grunt.count` (the live slots, kept by `spawn` and
-  `kill`) and `Grunt.MAX`.
+- **Of the pool:** `Grunt.count` (the live slots; v0.5: counted when
+  read, one loop over the pool, ~20 T a slot) and `Grunt.MAX`.
 - **In the methods** the fields are written without a prefix; `self` is
   the slot.
 - **`for g in Grunt`** gives a reference to a slot: `g.x`, `g.kill()`,
@@ -331,9 +358,14 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
 - **`kill`** frees the slot **and ends the method**.
 - **Collisions:** `hits X` (bool) and `hit X` (the slot, or −1) are
   written in the methods; from outside, `a hits b`.
+- **Sprites** (v0.5): `sprite S = png "f.png" … row r` (that row of the
+  sheet's frames only), `palette P` (MSX2: the colours of a game palette
+  instead of the TMS9918's).
 - **`draw [SHEET] [frame F] [flip] [color C] [at (dx, dy)] [first]`.**
   Without a sheet it uses the actor's `sprite`; `first` puts it at the
-  head of the list (the multiplexer does not make it flicker).
+  head of the list (the multiplexer does not make it flicker). v0.5:
+  `first` is for the first actor declared (its sprites lead the list:
+  msxdsl's `sprites.flush(multiplex=True, keep=n)`).
 - **The implicit drawing.** An actor draws itself at the end of step 5a
   (§A8), after its behaviour, with the `sprite`, the frame of the
   animation and the `draw [options]` line if it declares one (`draw frame
@@ -382,6 +414,8 @@ As in v0.1:
 
 In addition:
 - **A script stops at the end** and stays there (`done`).
+- **An actor whose `update:` is `pass`** is not called by the frame's
+  update (the scene calls its methods itself, in its own order).
 - **An actor without `update:`** runs `step` of each of its scripts at
   every frame, in order of declaration, after the `moves`.
 - **`move to`** evaluates the target once.
@@ -423,16 +457,21 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
   5. the live actors, in order of declaration (frozen: each one's `still`,
      the `effect`s and the actors without a sprite as usual);
   6. a world's step (pickups, hazards, room changes);
-  7. the scripts and the scene timers (*not built*).
+  7. the scene timers (v0.5); the scripts run in their actors' step 5.
 - **`freeze` / `thaw`.** After `freeze` the actors stay still and drawn,
   without collisions: from the same frame, since the scene's `update`
   runs before them (v0.4; v0.3 said the next frame). The `effect`s and
   the `update` go on. `thaw` sets them moving again; `go` thaws. `frozen`
   (to read it) is *not built*.
-- **Timers:** `every N [while C]: STMT` counts the frames in which C is
-  true and there is no `freeze`; at N it runs and starts again. `after N:
-  STMT` runs once, N frames after entering. The timers restart at every
-  `enter` and every `thaw`.
+- **Timers** (lines of the scene, beside `enter:` and `update:`):
+  `every N [while C]: STMT` counts the frames in which C is true and
+  there is no `freeze`; at N it runs and starts again. `after N: STMT`
+  runs once, when N frames without `freeze` have gone by since `enter`.
+  All restart at every `enter`; `thaw` restarts the `every`s (v0.5: not
+  the `after`s, which would run twice). A constant N is a time of the
+  vocabulary: rescaled to 50 Hz on the ZX (§C13), so it is written in
+  frames at 60 Hz, without `hz`. Robotron: `every ENFORCER_EVERY while
+  enforcers_due > 0 and Enforcer.count < 2: enforcer_arrives()`.
 - **`banner S [, E [digits n]] [at r | at (c, r)] [for N]`** writes in the
   playfield, in the scene's font (§B1), centred (§C4) at row r (default:
   halfway down the playfield); after N frames the cells under it go back
@@ -505,6 +544,7 @@ As in v0.1 (§12): `asm:` and `asm(a = e) out a:`; `{name}`, `{&name}`,
 | Form | MSX1 | MSX2 | ZX |
 |---|---|---|---|
 | `screen tiles` | screen 2 | screen 4 | bitmap + attributes, in 8×8 cells |
+| `screen tiles nofont` (v0.5) | the same, without the BIOS font in the patterns | same | as `screen tiles` |
 | `screen text` | screen 0/1 | same | bitmap, the ROM's font |
 | `screen bitmap16`, `screen bitmap256` | — | screen 5, screen 8 | — |
 | `tile x, y, t`, `tile_at(x, y)` | | | |
@@ -652,6 +692,11 @@ sfx crash = beep noise frames 8 [ms 3]
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
   `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+- **Built** (v0.5): `song S = pt3 "f.pt3" [once]` (written `song`, not
+  `music`): the module in ROM as it is, msxdsl's PT3 player in the frame
+  interrupt, the tone and volume tables of the module's version and table
+  (msxdsl's, ported); `music S` stops the MML player (or the PT3 one for
+  an MML song).
 - **A song repeats**; `once` stops it at the end.
 - **Built** (2026-11-29): `song S = mml "f.mml" [once] [volume n]`,
   msxdsl's `Song.from_file` (`A:`, `B:`, `C:` lines, `;` comments, the
@@ -802,12 +847,37 @@ The full signatures are in the annex.
   (`vblank`, `line`, `on vblank`) stay out of it, and are in bank 0.
 - **`bank N` at the end of a declaration** (`proc`, `actor`, `scene`,
   `const`, an asset) applies to that one only and wins over the file's.
+  Built (v0.5): on a `proc`, an `actor`, a `scene` (its `vblank:` stays
+  in the home: the interrupt runs it), a `const T: rom …` table and
+  `tiles T` (only that bank's Zeta code reads them: a runtime routine,
+  palette_table, vdp.copy, runs from another bank and does not see
+  them). An `object … = Aim(…, bank N)` too.
 - **`bank auto`** on a table or an asset has the linker place it.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;
   the compiler puts them there.
 - **On the 128K** globals and stack are never in the bank window. The
   pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
   frame (`--report` says which).
+
+**Built** (v0.5, 2026-11-30): `game "…" for msx2 megarom N` (64, 128,
+256, 512 KB, ASCII16): the first 32 KB are the home (banks 0 and 1, at
+0x4000–0xBFFF, bank 1 mapped at boot), the banks from 2 on hold the image
+sheets' lines (the first bank with room each); `I.load` maps the bank in
+page 2 with the interrupts off, then bank 1 again (its routines in page
+1). `proc NAME(…) bank N` puts the procedure's code in bank N: a call
+across banks (from a bank to the home too: the home's second half is
+bank 1) goes through a trampoline in page 1 that maps the callee's bank
+and the caller's back (A kept through AF'); with code in banks the ROM's
+tables and strings go in page 1 (every bank reads them), the frame and
+line interrupts map bank 1 while they run, and a procedure the interrupt
+calls cannot be banked. `actor A … bank N` puts the actor's methods and
+scripts there, `scene S … bank N` its enter, update and timers (Ixtal:
+the slimes, the archers, the Guardian, the title and the end in banks 3
+and 4). On the 128K the same (v0.5): `proc … bank N`
+with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
+bank 0, the snapshot holding each bank; not with a world (it keeps bank
+7 there). Not built: `bank auto`, the audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+is 128 KB at least to be recognised.)
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
 time. Each part has its own scenes; `load part NAME` loads it and enters

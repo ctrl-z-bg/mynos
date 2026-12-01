@@ -45,12 +45,14 @@
 # cost: 40
 # expect screen: SCORE 0001000    WAVE 01  MEN 03
 # scenario: zx over
+# The last man lost: MEN 00 (GAME OVER is written in the middle of the
+# frozen arena, where the grunts that caught him stand: on the bitmap
+# they hide its letters, so the HUD's line is the test).
 # on: zx
 # frames: 900
 # keys: 300:SPACE
 # poke: 350:g_lives:1
 # expect screen: SCORE 0000000    WAVE 01  MEN 00
-# expect screen: GAME
 # scenario: zx title again
 # on: zx
 # frames: 1100
@@ -390,15 +392,13 @@ type Wave: grunts: u8, hulks: u8, electrodes: u8, family: u8, enforcers: u8, del
 const waves: rom Wave[] = csv "robotron/waves.csv"
 const FASTEST = 4                   # grunts never wait less than this between strides
 const LAP_SPEEDUP = 4               # each lap of the table, grunts wait this much less
-const SPEEDUP_EVERY = 150 * hz // 60       # frames between two grunt speed-ups in a wave
-const ENFORCER_EVERY = 200 * hz // 60      # frames between two enforcer arrivals
+const SPEEDUP_EVERY = 150           # frames between two grunt speed-ups in a wave
+const ENFORCER_EVERY = 200          # frames between two enforcer arrivals
 
 var wave: u8 = 1                    # the wave number shown
 var wave_row: u8 = 0                # its line in the table
 var lap: u8 = 0                     # times the table was played through
 var enforcers_due: u8 = 0
-var speedup_clock: u8 = 0
-var arrival_clock: u8 = 0
 
 proc setup_wave():
     clear Grunt, Hulk, Enforcer, Spark, Electrode, Human, Shot, Boom, Skull, Bonus, Blast
@@ -421,8 +421,6 @@ proc setup_wave():
     if slowest > lap * LAP_SPEEDUP + FASTEST: grunt_delay = slowest - lap * LAP_SPEEDUP
     grunt_delay = at_hz(grunt_delay)
     saved = 0
-    speedup_clock = 0
-    arrival_clock = 0
     hero.reset()
     show_wave()
 
@@ -444,33 +442,19 @@ proc next_wave():
         wave_row = 0
         lap += 1
 
-proc count_enforcers() -> u8:
-    let n: u8 = 0
-    for f in Enforcer: n += 1
-    return n
-
-proc run_wave():
-    # grunts speed up, enforcers arrive from a random corner
-    speedup_clock += 1
-    if speedup_clock == SPEEDUP_EVERY:
-        speedup_clock = 0
-        if grunt_delay > at_hz(FASTEST): grunt_delay -= 1
-    if enforcers_due > 0:
-        arrival_clock += 1
-        if arrival_clock >= ENFORCER_EVERY and count_enforcers() < 2:
-            arrival_clock = 0
-            enforcers_due -= 1
-            let c: u8 = rand() & 3
-            let ex: u8 = RIGHT
-            if c & 1 != 0: ex = LEFT
-            let ey: u8 = BOTTOM
-            if c & 2 != 0: ey = TOP
-            spawn Enforcer(x = ufix(ex), y = ufix(ey), timer = 1, reload = T_FIRST_SHOT)
+proc enforcer_arrives():
+    # from a random corner
+    enforcers_due -= 1
+    let c: u8 = rand() & 3
+    let ex: u8 = RIGHT
+    if c & 1 != 0: ex = LEFT
+    let ey: u8 = BOTTOM
+    if c & 2 != 0: ey = TOP
+    spawn Enforcer(x = ufix(ex), y = ufix(ey), timer = 1, reload = T_FIRST_SHOT)
 
 proc wave_cleared() -> bool:
     # every grunt and enforcer gone (hulks cannot be killed; humans may be left)
-    for g in Grunt: return false
-    return count_enforcers() == 0 and enforcers_due == 0
+    return Grunt.count == 0 and Enforcer.count == 0 and enforcers_due == 0
 
 # ---------------------------------------------------------------- title
 scene Title music title_m:
@@ -534,6 +518,12 @@ proc intro():
     start(INTRO, T_INTRO)
 
 scene Play:
+    # the wave's clocks (stopped while the arena is frozen): grunts speed
+    # up, enforcers arrive, two at most at once
+    every SPEEDUP_EVERY:
+        if grunt_delay > at_hz(FASTEST): grunt_delay -= 1
+    every ENFORCER_EVERY while enforcers_due > 0 and Enforcer.count < 2:
+        enforcer_arrives()
     enter:
         score = 0
         next_extra = EXTRA_EVERY
@@ -550,7 +540,6 @@ scene Play:
         glow_border()
         if score != shown: score_changed()
         if phase == PLAYING:
-            run_wave()
             if hero.dead: start(DYING, T_DYING)
             elif wave_cleared():
                 clear Shot

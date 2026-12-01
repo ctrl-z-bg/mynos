@@ -1,0 +1,38 @@
+# autoscroll.zt: a scroller's auto (LIBRARY L4, D17): the view steps up
+# the map by itself, before the scene's update; view.stop pauses it,
+# view.go starts it again; view.moved is the step's result (2 when the
+# tables swapped: a row). The first row comes at frame 9 (8 frames of 92
+# bytes, then the swap), the next every 8 (the swap's frame fills the
+# next row's first chunk): by frame 100, 12 rows of the 25.
+# frames: 700
+# expect log: stopped rows 12 top 13
+# expect log: still rows 12 top 13
+# expect log: end rows 25 top 0
+
+game "Auto" for msx1
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "scroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, rows 23, top 1, chunk 92, auto -1)
+
+var t: u16 = 0
+var rows: u8 = 0
+
+scene Play:
+    enter:
+        view.start
+    update:
+        t += 1
+        if view.moved == 2: rows += 1
+        if t == 100:
+            view.stop
+            log "stopped rows {} top {}", rows, view.top
+        if t == 200:
+            log "still rows {} top {}", rows, view.top
+            view.go
+        if t == 450: log "end rows {} top {}", rows, view.top

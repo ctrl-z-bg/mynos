@@ -987,3 +987,233 @@ rt_spr_page_back:
     out (VDP_CTRL),a
     ret
 ;@endif
+;@if MSX2
+
+;@@ zt_vcmd32
+;@deps rt_vcmd_vars rt_vcmd_wi rt_vcmd_r17
+; the command block rv_vcmd (R#32..R#46, the compiler's stores) issued
+; once no command runs (HMMM, LMMM): 15 bytes on port 0x9B
+zt_vcmd32:
+    call rt_vcmd_wi
+    ld a,32
+    call rt_vcmd_r17
+    ld hl,rv_vcmd
+    ld bc,0x0F9B
+    otir
+    ei
+    ret
+
+;@@ zt_vcmd36
+;@deps rt_vcmd_vars rt_vcmd_wi rt_vcmd_r17
+; R#36..R#46 from rv_vcmd + 4 (HMMV: no source)
+zt_vcmd36:
+    call rt_vcmd_wi
+    ld a,36
+    call rt_vcmd_r17
+    ld hl,rv_vcmd + 4
+    ld bc,0x0B9B
+    otir
+    ei
+    ret
+
+;@@ zt_vcmd_wait
+;@deps rt_vcmd_wi
+; vdp.cmd.wait(): until no command runs
+zt_vcmd_wait:
+    call rt_vcmd_wi
+    ei
+    ret
+
+;@@ zt_vcmd_busy
+;@deps rt_vcmd_busy
+; vdp.cmd.busy(): A = 1 while a command runs
+zt_vcmd_busy:
+    di
+    call rt_vcmd_busy
+    ei
+    ret
+
+;@@ zt_display_page
+;@deps rt_wrvdp
+; vdp.display_page(A): screen 5's R#2 = page << 5 | 0x1F
+zt_display_page:
+    and 3
+    rrca
+    rrca
+    rrca
+    or 0x1F
+    ld b,a
+    ld c,2
+    di
+    call rt_wrvdp
+    ei
+    ret
+
+;@@ zt_img_load
+;@deps rt_img_load
+; image.load: B lines of line tokens from HL to the lines DE.. (DE = page
+; * 256 + y)
+zt_img_load:
+    jp rt_img_load
+;@endif
+;@if MSX2
+
+;@@ zt_canvas_vblank
+;@deps rt_vcmd_busy rt_wrvdp
+; Canvas (LIBRARY L9), the frame interrupt's half: a page posted by
+; present() is shown (R#2) and swapped with the front one when no VDP
+; command runs; a command still running drops the flip (the next frame
+; draws on the same page again). The compiler's g_zc_front, _back, _posted.
+zt_canvas_vblank:
+    ld a,(g_zc_posted)
+    or a
+    ret z
+    xor a
+    ld (g_zc_posted),a
+    call rt_vcmd_busy
+    or a
+    ret nz
+    ld a,(g_zc_back)
+    ld b,a
+    ld a,(g_zc_front)
+    ld (g_zc_back),a
+    ld a,b
+    ld (g_zc_front),a
+    and 3
+    rrca
+    rrca
+    rrca
+    or 0x1F
+    ld b,a
+    ld c,2
+    jp rt_wrvdp
+;@endif
+;@if MSX2
+
+;@@ rt_img_load_di
+; rt_img_load with the interrupts off throughout (a MegaROM bank in page 2,
+; where the interrupt handler may be): the caller turns them off. Images.load: B lines (1..255) of line tokens from HL to the lines DE..
+; (DE = page * 256 + y: A16..A7 of the line). Each line is decoded straight
+; to the VDP, no RAM buffer (msxdsl-dun): 0x00..0x7F, n + 1 literal bytes
+; follow: otir, 23 T a byte; 0x80..0xFF, the next byte (c - 0x80) + 2
+; times: out (c),a / djnz, 28 T; a line's tokens make exactly 128 bytes.
+; Every write is >= 23 T after the previous one (SPEC §6: 18 T on the
+; V9938, 19 T in screen 0). Interrupts off for one line (R#14 = line >> 7,
+; the address, the bytes, the program's R#14 back: ~3-3.7 kT), on between
+; lines. Clobbers A, BC, DE, HL.
+rt_img_load_di:
+.l: push bc
+    ld a,e
+    rlca
+    ld a,d
+    rla
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a        ; R#14 = A16..A14
+    ld a,e
+    rrca
+    and 0x80
+    out (VDP_CTRL),a
+    ld a,e
+    and 0x7E
+    rrca
+    or 0x40
+    out (VDP_CTRL),a        ; A13..A0 = (line & 127) * 128, write
+    push de
+    ld d,128                ; bytes left in the line
+    ld c,VDP_DATA
+.t: ld a,(hl)
+    inc hl
+    cp 0x80
+    jr nc,.run
+    inc a                   ; n + 1 literal bytes
+    ld b,a
+    ld e,a
+    otir
+    jr .chk
+.run:
+    sub 0x7E                ; (c - 0x80) + 2 times
+    ld b,a
+    ld e,a
+    ld a,(hl)
+    inc hl
+.f: out (c),a
+    djnz .f
+.chk:
+    ld a,d
+    sub e
+    ld d,a
+    jr nz,.t
+    pop de
+    ld a,(RG14SA)
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    inc de
+    pop bc
+    djnz .l
+    ret
+;@@ zt_img_load_b
+;@deps rt_img_load_di
+; image.load from a MegaROM bank: A = the bank (ASCII16, page 2), the
+; interrupts off while it is in, then the caller's bank back (rv_bank: a
+; banked proc's own). The compiler puts it, and rt_img_load_di, in page 1.
+zt_img_load_b:
+    di
+    ld (0x77FF),a
+    call rt_img_load_di
+    ld a,(rv_bank)
+    ld (0x77FF),a
+    ei
+    ret
+;@endif
+
+;@@ zt_line_irq
+;@deps rt_wrvdp
+;@if MSX2
+; vdp.line_irq(on/off): A = 0x10 or 0: IE1 (R#0 bit 4)
+zt_line_irq:
+    ld b,a
+    ld a,(RG0SAV)
+    and 0xEF
+    or b
+    ld b,a
+    ld c,0
+    jp rt_wrvdp
+;@endif
+
+;@@ zt_spr_load
+;@deps rt_vcopy
+;@if MSX2
+;@deps rt_spr2_vars
+;@endif
+; sprites.load(G): HL = a group's patterns, BC = their bytes, from pattern
+; 0 of the sprite pattern table (PATBAS; in screens 5..8 its 16 KB page,
+; rv_spr_hi, in R#14 around the copy)
+zt_spr_load:
+    di
+;@if MSX2
+    ld a,(SCRMOD)
+    cp 5
+    jr c,.lo
+    ld a,(rv_spr_hi)
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ld de,(PATBAS)
+    ld a,d
+    and 0x3F
+    ld d,a
+    call rt_vcopy
+    ld a,(RG14SA)
+    out (VDP_CTRL),a
+    ld a,0x8E
+    out (VDP_CTRL),a
+    ei
+    ret
+.lo:
+;@endif
+    ld de,(PATBAS)
+    call rt_vcopy
+    ei
+    ret

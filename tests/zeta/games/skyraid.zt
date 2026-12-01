@@ -1,0 +1,615 @@
+# skyraid.zt: SKY RAID (msxdsl's examples/games/skyraid/skyraid.py and
+# skyraid_msx2.py, one source) in Zeta: a vertically scrolling shooter in
+# the spirit of Zanac and TwinBee. A 256-row level scrolls: on the MSX1
+# through two name tables (Scroller cells, a row every 8 frames), on the
+# MSX2 a pixel a frame with R#23 over a ring in VRAM page 1, the HUD row
+# held by a line interrupt (Scroller hardware). Turrets stand on the gun pads and
+# aim at the ship, squads of weavers and divers come from waves.csv, a
+# fortress with a sprite core is the boss, twice a lap; a P capsule
+# doubles the shot. The art, the map, the waves and the music are
+# msxdsl's, in skyraid/; the demo's input is msxdsl's (demo.csv).
+# SPACE on the title, then hands off: the river, the weavers, the ship
+# hit; msxdsl's ROM shows the same pictures, pixel for pixel, at frames
+# 520, 700, 900, 1200, 1500 and 1800 (the boss's fortress, GAME OVER);
+# msxdsl's MSX2 ROM the same but for one line of scroll.
+# frames: 700
+# keys: 400:SPACE
+# cost: 40
+# expect screen: 1UP 000000  HI 020000       3
+# scenario: boss
+# (On the MSX2 the messages are in the ring, VRAM page 1, where the test's
+# reading of the name table does not look.)
+# on: msx1
+# frames: 1800
+# keys: 400:SPACE
+# expect screen: BOSS
+# expect screen: GAME OVER
+# scenario: title
+# frames: 380
+# expect screen: TOP SCORE 020000
+# expect screen: MSXDSL 2026  ZANAC TRIBUTE
+# scenario: demo
+# The title left alone: the attract mode, msxdsl's demo input (its first
+# run the same as msxdsl's ROM but for which sprite the multiplexer drops).
+# frames: 1100
+# expect screen: 1UP 001100  DEMO PLAY       3
+
+game "Sky Raid" for msx1, msx2
+
+# ---------------------------------------------------------------- constants
+const VIEW_H = 23                   # map rows on screen (rows 1..23; row 0 is the HUD)
+const PIC0 = 164                    # the logo (title) or the fortress (play)
+const BAR0 = 246                    # the boss's energy bar, 0..8 eighths
+const LIFE_T = 255                  # the ship icon
+const WEAVER = 0                    # waves.csv's kinds
+const DIVER = 1
+const TURRET = 2
+const BOSS = 3
+const DROP = 1                      # waves.csv's flag: the squad's last drops a P
+const BOSS_COL = 10                 # the fortress's top-left cell on screen (in a crater)
+const BOSS_ROW = 3
+const BOSS_X = (BOSS_COL + 5) * 8
+const BOSS_Y = (BOSS_ROW + 2) * 8
+const GUN_L = (BOSS_COL + 1) * 8 - 4
+const GUN_R = (BOSS_COL + 10) * 8 - 4
+const GUN_Y = 28
+const BOSS_HP = 64
+const SPEED = 1.75
+const J_UP = 1                      # demo.csv's joystick bits
+const J_DOWN = 2
+const J_LEFT = 4
+const J_RIGHT = 8
+const J_FIRE = 16
+
+# ---------------------------------------------------------------- the assets
+sprite ship_s = png "skyraid/sprites/ship.png" size 16 layers 2
+sprite shot_s = png "skyraid/sprites/shot.png" size 16
+when msx2:
+    sprite foes_s = png "skyraid/sprites/foes_msx2.png" size 16 # weaver x2, diver x2
+else:
+    sprite foes_s = png "skyraid/sprites/foes.png" size 16
+sprite turret_s = png "skyraid/sprites/turret.png" size 16  # the barrel in 8 directions
+sprite bullet_s = png "skyraid/sprites/bullet.png" size 16
+sprite boom_s = png "skyraid/sprites/boom.png" size 16
+sprite item_s = png "skyraid/sprites/item.png" size 16
+sprite core_s = png "skyraid/sprites/core.png" size 16
+
+tiles terrain = png "skyraid/terrain.png" bg black names csv "skyraid/tiles.csv"
+tiles water = png "skyraid/water.png" bg dark_blue at 0
+tiles hud_t = png "skyraid/hud.png" bg black at BAR0       # bar fill 0..8, ship icon
+tiles logo = png "skyraid/logo.png" dedupe at PIC0
+tiles fort = png "skyraid/fortress.png" dedupe at PIC0
+const BOSS_W = 12                   # the fortress: 12 x 6 cells
+const BOSS_H = 6
+const LIGHT_CYCLE: rom u8[] = [15, 11, 10, 9, 8, 9, 10, 11]          # its lights: a colour a step
+
+map level = csv "skyraid/level.csv" tiles terrain
+# the MSX1 redraws the view in a second name table, a row every 8 frames;
+# the MSX2 scrolls a pixel a frame with R#23 over a ring in VRAM page 1
+when msx2:
+    object view = Scroller hardware(level, rows VIEW_H, top 1)
+else:
+    object view = Scroller cells(level, rows VIEW_H, top 1, chunk 92)
+
+type Wave: row: u8, kind: u8, x: u8, count: u8, gap: u8, dx: i8, flags: u8
+const waves: rom Wave[] = csv "skyraid/waves.csv"
+type Demo: frames: u8, joy: u8
+const demo_in: rom Demo[] = csv "skyraid/demo.csv"
+
+object aim = Aim(dirs 32, speeds [1.25, 1.75])
+const WEAVE: rom i8[] = [round(28 * sin(i * 2 * 3.14159265 / 64)) for i in 0..64]
+const POINTS: rom u8[] = [10, 15, 20]                      # x10: weaver, diver, turret
+const MESSAGES: rom str[] = ["READY", "WARNING", "GAME OVER", "STAGE CLEAR", "DEMO", "BOSS"]
+const MSG_READY = 0
+const MSG_WARNING = 1
+const MSG_OVER = 2
+const MSG_CLEAR = 3
+const MSG_DEMO = 4
+const MSG_BOSS = 5
+
+# ---------------------------------------------------------------- sound
+song game_m = mml "skyraid/music/game.mml"
+song title_m = mml "skyraid/music/title.mml"
+sfx shot_x = tone volume [12, 11, 9, 7, 5, 3, 0] period [60, 70, 80, 95, 110, 130, 150]
+sfx hit_x = tone volume [14, 12, 9, 6, 0] period [200, 150, 120, 100, 90]
+sfx boom_x = tone volume [15, 15, 14, 12, 10, 9, 8, 6, 5, 4, 3, 2, 1, 0] period [10 + i for i in 0..14] noise
+sfx power_x = tone volume [13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 10, 7, 4, 0] \
+    period [254, 226, 201, 190, 169, 151, 127, 113, 100, 95, 85, 75, 75, 75, 75, 75]
+sfx die_x = tone volume [15, 15, 15, 15, 15, 15, 15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] \
+    period [8 + i for i in 0..23] noise
+
+# ---------------------------------------------------------------- RAM
+var score: u16 = 0                  # in tens of points (the HUD prints a trailing 0)
+var hiscore: u16 = 2000
+var next_extra: u16 = 500           # 1UP every 5000 points
+var lives: u8 = 3
+var stage: u8 = 0                   # 0 the first pass, 1 the harder loops
+var double: bool = false
+var demo: bool = false
+var demo_i: u8 = 0
+var demo_n: u8 = 0
+var hud_dirty: bool = false
+var player_hit: bool = false
+var respawn: u8 = 0
+var scrolling: bool = false
+var wave_i: u8 = 0
+var wphase: u8 = 0
+var sq_n: u8 = 0                    # the squad coming in
+var sq_t: u8 = 0
+var sq_kind: u8 = 0
+var sq_x: u8 = 0
+var sq_dx: i8 = 0
+var sq_gap: u8 = 0
+var sq_flags: u8 = 0
+var boss: u8 = 0                    # 0 none, 1 warning, 2 fight, 3 dying, 4 stage clear
+var boss_pending: bool = false
+var boss_t: u8 = 0
+
+# ---------------------------------------------------------------- actors
+proc joy() -> u8:
+    # the joystick's bits: the demo's, or the player's
+    if demo: return demo_in[demo_i].joy
+    let j: u8 = 0
+    if move.y < 0: j |= J_UP
+    if move.y > 0: j |= J_DOWN
+    if move.x < 0: j |= J_LEFT
+    if move.x > 0: j |= J_RIGHT
+    if held fire: j |= J_FIRE
+    return j
+
+actor Player hitbox (5, 5, 6, 6) sprite ship_s:
+    x: ufix
+    y: ufix
+    cool: u8
+    shield: u8
+
+    update:
+        let j = joy()
+        if j & J_LEFT != 0 and x > 4: x -= SPEED
+        if j & J_RIGHT != 0 and x < 236: x += SPEED
+        if j & J_UP != 0 and y > 24: y -= SPEED
+        if j & J_DOWN != 0 and y < 174: y += SPEED
+        if cool > 0: cool -= 1
+        elif j & J_FIRE != 0:
+            let sx: u8 = int(x)
+            let sy: u8 = int(y) - 6
+            if double:
+                spawn Shot(x = sx - 5, y = sy)
+                spawn Shot(x = sx + 5, y = sy)
+            else:
+                spawn Shot(x = sx, y = sy)
+            sound shot_x
+            cool = 7
+        if shield > 0:
+            shield -= 1
+            if shield & 4 != 0: return          # blinking: not drawn this frame
+        draw frame (ticks >> 2) & 1 first
+
+actor Shot max 4 hitbox (6, 0, 4, 10) sprite shot_s:
+    x: u8
+    y: u8
+    update:
+        if y < 14: kill
+        y -= 6
+        let e = hit Enemy
+        if e >= 0:
+            Enemy[e].hp -= 1
+            if Enemy[e].hp == 0: kill_enemy(u8(e))
+            else: sound hit_x priority 1
+            kill
+        if boss == 2 and hits Core:
+            core.hp -= 1
+            core.flash = 3
+            add_score(1)
+            sound hit_x priority 1
+            draw_bar()
+            if core.hp == 0:
+                core.kill()
+                clear Bullet
+                add_score(250 + stage * 250)
+                spawn Item(x = BOSS_X, y = ufix(BOSS_Y))
+                boss = 3
+                boss_t = 96
+            kill
+        draw
+
+actor Enemy max 6 hitbox (2, 2, 12, 12) sprite foes_s:
+    x: ufix
+    y: ufix
+    dx: fix
+    dy: fix
+    x0: u8
+    t: u8
+    kind: u8
+    hp: u8
+    dir: u8
+    drop: u8
+
+    update:
+        t += 1
+        if kind == TURRET:
+            if y > 183: kill                    # scrolled off the bottom (y only grows by 8)
+            if t & 7 == 0:                      # aim at the player
+                dir = aim.toward(int(x), int(y), int(player.x), int(player.y))
+            if t >= 100 - stage * 30 and player.alive and y < 150:
+                t = rand(32)
+                let d: u8 = dir + stage * 32
+                spawn Bullet(x = x, y = y, dx = aim.vx[d], dy = aim.vy[d])
+            draw turret_s frame ((dir + 2) >> 2) & 7
+            return
+        let f: u8 = 0
+        if kind == WEAVER:
+            y += dy
+            x = ufix(x0 + WEAVE[t & 63])
+            f = (t >> 3) & 1
+        else:                                   # diver: drift, then dive at the player
+            if t == 36:
+                if player.x > x: dx = 1.25
+                else: dx = -1.25
+                dy = 2.75
+            x += dx
+            y += dy
+            f = 2 if t < 36 else 3
+            if x > 242: kill
+        if y > 192 and y < 224: kill
+        if player.shield == 0 and hits Player:
+            player_hit = true
+            spawn Boom(x = int(x), y = int(y))
+            kill
+        draw frame f
+
+actor Bullet max 6 hitbox (6, 6, 4, 4) sprite bullet_s:
+    x: ufix
+    y: ufix
+    dx: fix
+    dy: fix
+    update:
+        x += dx
+        y += dy
+        if y > 191 or x > 244: kill
+        if player.shield == 0 and hits Player:
+            player_hit = true
+            kill
+        draw color white if ticks & 2 != 0 else light_red
+
+actor Boom max 4 sprite boom_s:
+    x: u8
+    y: u8
+    t: u8
+    ground: u8
+    update:
+        t += 1
+        if t == 16: kill
+        draw frame t >> 2
+
+actor Item max 1 hitbox (1, 1, 14, 14) sprite item_s:
+    x: u8
+    y: ufix
+    update:
+        y += 0.75
+        if y > 191: kill
+        if hits Player:
+            sound power_x priority 3
+            if double: add_score(100)
+            double = true
+            kill
+        draw color white if ticks & 8 != 0 else light_green
+
+actor Core hitbox (2, 2, 12, 12) sprite core_s:
+    x: u8
+    y: u8
+    hp: u8
+    flash: u8
+    update:
+        let c: u8 = light_red if ticks & 16 != 0 else magenta
+        if flash > 0:
+            flash -= 1
+            c = white
+        draw frame 1 if hp < BOSS_HP // 2 else 0 color c
+
+# ---------------------------------------------------------------- screen helpers
+when msx2:
+    proc message(x: u8, y: u8, s: u8):
+        # into the ring; a refresh takes it away
+        view.text(x, y, MESSAGES[s])
+    proc hud_icon():
+        vdp.write(vdp.NAMES + 26, LIFE_T)     # the HUD table, still above the split
+    proc title_names():
+        view.hide()
+else:
+    proc message(x: u8, y: u8, s: u8):
+        # into the name table shown; the next swap (or a refresh) takes it away
+        text x, y, MESSAGES[s]
+    proc hud_icon():
+        view.poke(26, 0, LIFE_T)
+    proc title_names():
+        view.show(view.LAST)                  # the first name table shown
+
+proc hud_draw(all: bool):
+    if all:
+        text 0, 0, "1UP"
+        text 9, 0, "0"
+        if demo: text 12, 0, "DEMO PLAY"
+        else:
+            text 12, 0, "HI"
+            number 15, 0, hiscore digits 5
+            text 20, 0, "0"
+        hud_icon()
+    number 4, 0, score digits 5
+    number 28, 0, lives digits 1
+    hud_dirty = false
+
+proc draw_bar():
+    for i in 0..8:
+        let v: u8 = 0
+        if core.hp > i * 8: v = core.hp - i * 8
+        if v > 8: v = 8
+        view.poke(15 + i, 1, BAR0 + v)
+
+proc add_score(n: u8):
+    score += n
+    if score >= next_extra:
+        next_extra += 500
+        if lives < 9: lives += 1
+        sound power_x priority 3
+    hud_dirty = true
+
+# ---------------------------------------------------------------- the scroll and the waves
+when msx2:
+    proc scroll_step():
+        # a pixel a frame; a new map row on top every 8
+        let d: i8 = -1 if scrolling else 0
+        let r = view.step(d)
+        if boss_pending and view.sub == 0:
+            boss_pending = false
+            boss_start()
+            return
+        if r == 0: return
+        for e in Enemy:                   # the ground moves with it
+            if Enemy[e].kind == TURRET: Enemy[e].y += 1
+        for b in Boom:
+            if Boom[b].ground != 0: Boom[b].y += 1
+        if view.sub == 4:                 # the water's next ripple (one pattern bank)
+            vdp.copy(water.pat, vdp.PATTERNS + terrain.WATER0 * 8, 8, wphase * 8)
+            wphase = (wphase + 1) & 7
+        if r == 2: spawn_row(u8(view.top))
+    proc ground_y() -> u8:
+        return 8 - view.sub
+else:
+    proc scroll_step():
+        let d: i8 = -1 if scrolling else 0
+        let r = view.step(d)              # first thing in the frame: swaps in the VBLANK
+        if r == 2 and boss_pending:
+            boss_pending = false
+            boss_start()
+            return
+        if view.state == 1 and view.filled == 4 * 92:     # halfway: the water's next ripple
+            vdp.copy(water.pat, vdp.PATTERNS + terrain.WATER0 * 8, 8, wphase * 8)
+            vdp.copy(water.pat, vdp.PATTERNS + 0x800 + terrain.WATER0 * 8, 8, wphase * 8)
+            vdp.copy(water.pat, vdp.PATTERNS + 0x1000 + terrain.WATER0 * 8, 8, wphase * 8)
+            wphase = (wphase + 1) & 7
+        if r == 1:                        # the table behind complete: swap next frame
+            for e in Enemy:               # the ground moves with it
+                if Enemy[e].kind == TURRET: Enemy[e].y += 8
+            for b in Boom:
+                if Boom[b].ground != 0: Boom[b].y += 8
+            spawn_row(u8(view.top) - 1)
+    proc ground_y() -> u8:
+        return 8
+
+proc spawn_row(r: u8):
+    # a turret on each of the row's gun pads, then the waves of that row
+    for c in 0..32:
+        if view.map_at(c, r) == terrain.PAD_TL:
+            spawn Enemy(kind = TURRET, x = ufix(c * 8), y = ufix(ground_y()), hp = 3, t = rand(64))
+    while wave_i < len(waves) and waves[wave_i].row == r:
+        let k = waves[wave_i].kind
+        if k == BOSS: boss_pending = true
+        else:
+            sq_kind = k
+            sq_x = waves[wave_i].x
+            sq_n = waves[wave_i].count
+            sq_gap = waves[wave_i].gap
+            sq_dx = waves[wave_i].dx
+            sq_flags = waves[wave_i].flags
+            sq_t = 1
+        wave_i += 1
+
+proc squad_step():
+    if sq_n == 0: return
+    sq_t -= 1
+    if sq_t != 0: return
+    sq_t = sq_gap
+    sq_n -= 1
+    let d: u8 = 0
+    if sq_n == 0 and sq_flags & DROP != 0: d = 1
+    if sq_kind == WEAVER:
+        spawn Enemy(kind = WEAVER, x0 = sq_x, x = ufix(sq_x), y = 240, dy = 1.0 + 0.25 * stage, hp = 1, drop = d)
+    else:
+        spawn Enemy(kind = DIVER, x = ufix(sq_x), y = 240, dy = 1.25, hp = 2, drop = d)
+    sq_x += sq_dx
+
+# ---------------------------------------------------------------- the boss
+proc boss_start():
+    scrolling = false
+    boss = 1
+    boss_t = 150
+    for k in 0..BOSS_H:
+        view.put(fort.map, BOSS_COL, BOSS_ROW + k, BOSS_W, k * BOSS_W)
+    message(12, 12, MSG_WARNING)
+
+proc fire_from(x: u8, y: u8):
+    let d: u8 = aim.toward(x, y, int(player.x), int(player.y)) + stage * 32
+    spawn Bullet(x = ufix(x), y = ufix(y), dx = aim.vx[d], dy = aim.vy[d])
+
+proc boss_update():
+    boss_t -= 1
+    if boss == 1:
+        if boss_t == 0:
+            view.refresh(12, 1)
+            spawn Core(x = BOSS_X, y = BOSS_Y, hp = BOSS_HP)
+            message(10, 1, MSG_BOSS)
+            draw_bar()
+            boss = 2
+        return
+    if boss_t & 7 == 0:                   # the running lights
+        light((boss_t >> 3) & 7)
+    if boss == 2:
+        if player.alive:
+            let k: u8 = boss_t & 31
+            if k == 0: fire_from(GUN_L, GUN_Y)
+            elif k == 16: fire_from(GUN_R, GUN_Y)
+            elif k == 8 and core.hp < BOSS_HP // 2:
+                for k3 in 1..4:           # a 3-way spread from the core
+                    let d: u8 = k3 * 4 + 32
+                    spawn Bullet(x = ufix(BOSS_X), y = ufix(BOSS_Y + 4), dx = aim.vx[d], dy = aim.vy[d])
+        return
+    if boss == 3:                         # a chain of explosions
+        if boss_t & 7 == 0:
+            spawn Boom(x = BOSS_X - 40 + rand(64) + rand(16), y = BOSS_Y - 16 + rand(32))
+            sound boom_x priority 2
+        if boss_t == 0:
+            view.refresh(1, 1)
+            view.refresh(BOSS_ROW, BOSS_H)
+            if view.top == 0:             # the end of the level
+                message(10, 12, MSG_CLEAR)
+                boss = 4
+                boss_t = 180
+                return
+            boss = 0
+            scrolling = true
+        return
+    if boss_t == 0:                       # 4: stage clear done, the level again
+        boss = 0
+        stage = 1
+        wave_i = 0
+        view.show(view.LAST)
+        hud_draw(true)
+        scrolling = true
+
+proc light(k: u8):
+    # the fortress's light strip (its row 4, cells 2..9): a colour a step
+    let t: u8 = fort.map[4 * BOSS_W + 2]
+    let c: u8 = LIGHT_CYCLE[k] << 4
+    for i in 0..8:
+        let v: u8 = fort.col[(t - PIC0) * 8 + i]
+        if v >> 4 == 15: v = c | (v & 15)
+        vdp.write(vdp.COLORS + t * 8 + i, v)
+
+# ---------------------------------------------------------------- collisions and damage
+proc kill_enemy(e: u8):
+    add_score(POINTS[Enemy[e].kind])
+    spawn Boom(x = int(Enemy[e].x), y = int(Enemy[e].y), ground = 1 if Enemy[e].kind == TURRET else 0)
+    sound boom_x priority 2
+    if Enemy[e].drop != 0 and Item.count == 0:
+        spawn Item(x = int(Enemy[e].x), y = Enemy[e].y)
+    Enemy[e].kill()
+
+proc collide():
+    # the shots' and the capsule's hits are in their updates; the player's
+    # (set by the enemies and the bullets) here, a frame later
+    if player_hit:
+        player_hit = false
+        if player.alive and player.shield == 0:
+            spawn Boom(x = int(player.x), y = int(player.y))
+            sound die_x priority 4
+            player.kill()
+            clear Bullet
+            double = false
+            lives -= 1
+            respawn = 100
+            hud_dirty = true
+
+# ---------------------------------------------------------------- scenes
+scene Title music title_m:
+    var t: u16
+    enter:
+        vdp.hide()
+        title_names()
+        cls
+        logo.load()
+        vdp.blit(logo.map, vdp.NAMES + 2 * 32 + 4, 24, 8)
+        text 7, 12, "TOP SCORE "
+        number 17, 12, hiscore digits 5
+        text 22, 12, "0"
+        text 5, 19, "CURSORS/STICK  MOVE"
+        text 5, 20, "SPACE/TRIGGER  FIRE"
+        text 4, 22, "MSXDSL 2026  ZANAC TRIBUTE"
+        vdp.show()
+    update:
+        t += 1
+        if t & 31 == 0: text 9, 15, "PUSH SPACE KEY"
+        elif t & 31 == 20: text 9, 15, "              "
+        if pressed fire:
+            demo = false
+            seed(t)
+            go Play
+        elif t == 600:
+            demo = true
+            seed(1987)
+            go Play
+
+scene Play music game_m:
+    var ready: u8
+    enter:
+        score = 0
+        next_extra = 500
+        lives = 3
+        stage = 0
+        double = false
+        wave_i = 0
+        sq_n = 0
+        boss = 0
+        boss_pending = false
+        scrolling = false
+        respawn = 0
+        demo_i = 0
+        demo_n = demo_in[0].frames
+        vdp.hide()
+        cls
+        fort.load()
+        hud_t.load()
+        view.start
+        hud_draw(true)
+        vdp.show()
+        message(13, 12, MSG_DEMO if demo else MSG_READY)
+        spawn Player(x = 120, y = 160, shield = 0)
+        ready = 90
+    update:
+        scroll_step()
+        if ready > 0:
+            ready -= 1
+            if ready == 0: scrolling = true
+        if demo:
+            demo_n -= 1
+            if demo_n == 0:
+                demo_i += 1
+                if demo_i == len(demo_in):
+                    go Title
+                    return
+                demo_n = demo_in[demo_i].frames
+            if pressed fire or not player.alive:
+                go Title
+                return
+        if not player.alive and respawn > 0:
+            respawn -= 1
+            if respawn == 0:
+                if lives == 0:
+                    go Over
+                    return
+                spawn Player(x = 120, y = 170, shield = 120)
+        if boss != 0: boss_update()
+        collide()
+        squad_step()
+        if hud_dirty: hud_draw(false)
+
+scene Over:
+    var t: u8
+    enter:
+        message(11, 12, MSG_OVER)
+        if score > hiscore:
+            hiscore = score
+            hud_draw(true)
+    update:
+        t += 1
+        if t == 240 or t > 60 and pressed fire: go Title

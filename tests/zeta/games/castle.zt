@@ -26,13 +26,12 @@
 # scenario: door
 # Two keys given at frame 400; right to the gallery's ladder, down it
 # into the great hall, left past a skeleton: the bump opens the door (a
-# key spent) and the knight is in the armory (msxdsl's ROM: the same).
-# 1160 frames, not 1150: there the MSX2 (its C-BIOS answers the ladder's
-# key a frame later) was taking the armory's second coin.
+# key spent) and the knight is in the armory, its second coin taken
+# (msxdsl's ROM: the same screen, pixel for pixel).
 # frames: 1160
 # keys: 300:SPACE 320:RIGHT:300 621:DOWN:250 790:LEFT:600
 # poke: 400:g_keys:2
-# expect screen: 1           SCORE 000050
+# expect screen: 1           SCORE 000060
 # expect screen: ARMORY
 # scenario: jumps
 # Keys held together (# input: as msx --record writes them): right held,
@@ -41,15 +40,28 @@
 # input: 300:SPACE 302: 320:RIGHT 400:RIGHT+SPACE 404:RIGHT 470:RIGHT+SPACE 474:RIGHT 510:
 # expect screen: 0           SCORE 000030
 # expect screen: GALLERY OF COINS
+# scenario: escape
+# The whole castle played (bd mynos-3rsx.16): the belfry's platforms over
+# the spikes, the tower top's key, down its ladder to the library's key
+# (a skeleton takes a heart), the chapel's platforms (a bat takes
+# another), a jump over the great hall's skeleton, its door (a key
+# spent), the armory's ladder to the crypt's key, the dungeon's
+# platforms, the hall of shadows' door, the last gate's exit: VICTORY
+# with one heart, 140 + 500 points. msxdsl's ROM under the same keys
+# plays the same game, frame for frame (bd mynos-3rsx.20).
+# frames: 3000
+# input: 300:SPACE 302: 320:RIGHT 650:RIGHT+SPACE 666:RIGHT 680:RIGHT+SPACE 696:RIGHT 722:RIGHT+SPACE 738:RIGHT 810:RIGHT+SPACE 826:RIGHT 836: 840:SPACE 856: 860:SPACE 876: 892:SPACE 908: 912:RIGHT 926: 928:SPACE 944: 950:LEFT 958:LEFT+SPACE 974:LEFT 1000: 1000:RIGHT 1022: 1040:LEFT 1052: 1070:LEFT 1090: 1102:RIGHT 1114: 1120:DOWN 1210: 1214:RIGHT 1248: 1250:SPACE 1266: 1270:RIGHT 1420: 1424:LEFT 1434: 1440:LEFT 1593:LEFT+SPACE 1609:LEFT 1624:LEFT+SPACE 1640:LEFT 1668:LEFT+SPACE 1684:LEFT 1823:LEFT+SPACE 1839:LEFT 2086: 2090:DOWN 2264: 2266:RIGHT 2302:RIGHT+SPACE 2318:RIGHT 2356:RIGHT+SPACE 2372:RIGHT 2439:RIGHT+SPACE 2455:RIGHT 2476:RIGHT+SPACE 2492:RIGHT 2521:RIGHT+SPACE 2537:RIGHT
+# expect screen: VICTORY!
+# expect screen: SCORE 000640
 # scenario: victory
-# The victory screen, the play sent there at frame 400 (the route through
-# the three doors is not in the test): the bonus of 500 a heart.
+# The victory screen, the play sent there at frame 400 (the whole route
+# is the escape scenario): the bonus of 500 a heart.
 # frames: 700
 # keys: 300:SPACE
 # poke: 400:g_zt_next:4
 # expect screen: VICTORY!
 # expect screen: YOU ESCAPED THE CASTLE
-# expect screen: SCORE 01500
+# expect screen: SCORE 001500
 
 game "Castle of Shadows" for msx1, msx2
 
@@ -123,7 +135,10 @@ actor Hero platformer speed 1.5 jump -3.75 cut -1.5 hitbox (0, 0, 12, 16) sprite
     knock: u8           # knock-back frames (no control)
     atk: u8             # sword frames left
 
+    grace: u8           # safe this frame: the spikes wait (msxdsl's `if safe: safe -= 1 elif spikes`)
+
     update:
+        grace = safe
         if safe > 0: safe -= 1
         if knock > 0:
             knock -= 1
@@ -139,6 +154,7 @@ actor Hero platformer speed 1.5 jump -3.75 cut -1.5 hitbox (0, 0, 12, 16) sprite
                 sound slash_s
         if atk > 0: atk -= 1
         move_()
+        castle.hero_step            # msxdsl's Hero.update: pickups, doors, spikes, edges before the draw
         pose_()
         if knock > 0: look = 5
         elif atk > 6: look = 6
@@ -157,7 +173,7 @@ actor Hero platformer speed 1.5 jump -3.75 cut -1.5 hitbox (0, 0, 12, 16) sprite
         else: vx = 1.25
 
     hazard:                                     # spikes: back to where it came in
-        if safe > 0: return
+        if grace > 0: return
         hurt(int(x) + 6)
         x = ufix(castle.entry_x)
         y = ufix(castle.entry_y)
@@ -320,6 +336,7 @@ proc backdrop():
         tile 29, 5 + k, castle_t.flame_a + k
     tile 2, 7, castle_t.holder
     tile 29, 7, castle_t.holder
+    wait frame                  # msxdsl's inks() spreads its uploads over the vblanks
     ink light_yellow on black third 0
     ink white on black third 1
     ink cyan on black third 2
@@ -328,7 +345,7 @@ scene Title music title_m:
     enter:
         castle.load_tiles
         backdrop()
-        spawn Intro(x = 0, y = 132)
+        spawn Intro(x = intro.x, y = 132)     # msxdsl: the one Intro, its x not reset
     update:
         castle.animate
         if pressed fire:
@@ -360,6 +377,6 @@ scene Victory music victory_m:
         text 12, 4, "VICTORY!"
         text 5, 10, "YOU ESCAPED THE CASTLE"
         text 10, 11, "OF SHADOWS."
-        text 10, 14, "SCORE"
-        number 16, 14, score digits 5
+        text 10, 14, "SCORE 0"             # msxdsl's six digits (a u16's five, after a 0)
+        number 17, 14, score digits 5
         spawn Intro(x = 0, y = 160, knight = true)

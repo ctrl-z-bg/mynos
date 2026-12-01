@@ -21,6 +21,7 @@
 #   tests/mynos-ocaml/mynos_test.byte  test of the Mynos library
 #   tests/console/echo.byte          reads lines from the console
 #   tests/keys/keys.byte             a window that logs keys and releases
+#   tests/viewer/viewer.byte         display/1's viewers, checked from inside
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -47,6 +48,8 @@
 #   ariadne/ariadne.byte             Ariadne, the browser (doc/decisions/browser.md): the package ariadne
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: WAV files, tones (soundd)
+#   screenshot/screenshot.byte       the graphical session's screen into a PNG
+#   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -82,6 +85,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o greeter.byte greeter.ml)
 (cd tests/keys && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
+(cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o viewer.byte viewer.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \
@@ -112,6 +117,8 @@ make -C trace
 make -C fetch
 make -C log
 make -C play
+make -C screenshot
+make -C vncd
 make -C services/llm
 make -C llm
 make -C agent

@@ -31,6 +31,7 @@ let backend = {
   key = (fun ~user pub -> user = "alice" && pub = alice.pub);
   failed = (fun () -> ());
   log = (fun m -> Printf.printf "     server: %s\n%!" m);
+  forward = (fun ~user:_ ~host:_ ~port:_ -> Error (1, "no forwarding here"));
   subsystem = (fun ~user:_ name ~output ~exited ->
       if name <> "sftp" then None
       else

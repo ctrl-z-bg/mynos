@@ -1,0 +1,208 @@
+# landfall.zt: LANDFALL (msxdsl's four-genre MSX2 MegaROM game, the
+# owner's ~/projects/vibe/msx/landfall) in Zeta. Phase 1: the title and the
+# ending (title.py, ending.py, common.py), phase 2, Caves (caves.zt;
+# the caves scenario replays LANDFALL's recorded run), phase 3, Base
+# (base.zt) and phase 4, Run (run.zt, run_tables.zt):
+# screen 8 pictures in RLE in the
+# MegaROM's banks, the scores on Descent's HUD strip in its digit cells
+# (BitmapHud, written here as procs), PUSH SPACE blinking from two copies
+# kept in page 1, the BIOS font's glyphs drawn over the pictures. Until
+# Descent is ported SPACE on the title starts Caves.
+# frames: 400
+# expect log: title 1000
+# scenario: caves
+# LANDFALL's recorded run down the shaft (tests/runs/caves_full.txt, 12
+# frames a line, from Caves' first update), to the airlock and the ending
+# with msxdsl's score
+# frames: 3200
+# input: 300:SPACE 302: 401:RIGHT+SPACE 461:RIGHT 509:RIGHT+SPACE 581:RIGHT
+# input: 605:LEFT 689:RIGHT 701:LEFT 821:RIGHT 893:RIGHT+M 905:RIGHT
+# input: 977:RIGHT+DOWN 989:DOWN 1001:LEFT 1037:LEFT+SPACE 1049:LEFT 1121:
+# input: 1133:LEFT+M 1145:LEFT 1181:RIGHT 1277:RIGHT+SPACE 1289:
+# input: 1301:RIGHT+M 1313:RIGHT 1361:LEFT 1385:LEFT+M 1397:LEFT 1421:DOWN
+# input: 1445:LEFT 1469:LEFT+M 1481:LEFT 1529:LEFT+SPACE 1541:LEFT
+# input: 1565:RIGHT 1745:LEFT 1925:RIGHT 2045:RIGHT+M 2057:RIGHT 2081:LEFT
+# input: 2105:LEFT+M 2117:LEFT 2201:LEFT+SPACE 2213:LEFT 2225:RIGHT
+# input: 2249:RIGHT+SPACE 2261:SPACE 2285:RIGHT 2297:RIGHT+M
+# input: 2309:RIGHT+SPACE 2345:RIGHT 2357:RIGHT+SPACE 2393:RIGHT 2441:LEFT
+# input: 2537:LEFT+DOWN 2549:DOWN 2573:RIGHT 2609:RIGHT+M 2621:RIGHT
+# input: 2669:LEFT 2729:RIGHT 2741:LEFT 2753: 2825:LEFT 2837:RIGHT 2957:
+# expect log: caves 3
+# expect log: base 530 4
+# scenario: base
+# Base from the title (the debug phase select poked): the airlock hall.
+# frames: 500
+# poke: 290:g_start_phase:3
+# input: 300:SPACE 302:
+# expect log: base 0 3
+# scenario: hangar
+# Base, then the room poked under the hangar and the pilot on the top
+# edge: UP takes it in; then the pilot poked under the rover, UP boards it,
+# the engine, the gate, the drive out and the fade; the rover's 100 points
+# (msxdsl's ROM: the same screens, frame for frame, to Run's start)
+# frames: 860
+# poke: 290:g_start_phase:3
+# poke: 354:g___station_rx:2 354:g___station_ry:1 354:f_Walker_x:0 354:f_Walker_x+256:120 354:f_Walker_y:0 354:f_Walker_y+256:1
+# poke: 613:f_Walker_x:0 613:f_Walker_x+256:120 613:f_Walker_y:0 613:f_Walker_y+256:100
+# input: 300:SPACE 302: 436:UP 802:
+# expect log: base 0 3
+# expect log: run 100 2
+# scenario: run
+# Run from its start (the debug phase select), driven by LANDFALL's
+# recorded Run plan (tests/runs/run_full.txt, from Run's first update),
+# the frame counter set as msxdsl's: msxdsl's screens, frame for frame,
+# to GAME OVER with the same 110 (in packages/msx's emulator neither ROM
+# reaches the beacon with it)
+# frames: 3500
+# poke: 290:g_start_phase:4 330:sys_frame:175
+# input: 300:SPACE 302: 407:UP 695:UP+LEFT 707:UP 1187:UP+RIGHT 1199:UP
+# input: 1463:UP+LEFT 1475:UP 1511:UP+RIGHT 1523:UP 1607:UP+RIGHT 1619:UP
+# input: 1775:UP+RIGHT 1787:UP 1943:UP+LEFT 1967:UP 2087:UP+LEFT 2099:UP
+# input: 2147:UP+RIGHT 2159:UP 2183:UP+LEFT 2195:UP 2243:UP+LEFT 2255:UP
+# input: 2291:UP+LEFT 2315:UP 2327:UP+RIGHT 2351:UP 2387:UP+RIGHT 2411:UP
+# input: 2423:UP+LEFT 2435:UP 2615:UP+LEFT 2627:UP 2651:UP+RIGHT 2675:UP
+# input: 2747:UP+LEFT 2759:UP 2855:UP+RIGHT 2867:UP 2903:UP+LEFT 2915:UP
+# input: 3167:UP+RIGHT 3191:UP 3263:UP+LEFT 3275:UP 3599:UP+LEFT 3611:UP
+# input: 3695:UP+RIGHT 3707:UP 3731:UP+RIGHT 3743:UP 3935:UP+LEFT 3947:UP
+# input: 4031:UP+LEFT 4055:UP+RIGHT 4067:UP 4115:UP+RIGHT 4127:UP
+# input: 4259:UP+LEFT 4271:UP 4295:UP+LEFT 4307:UP 4559:UP+RIGHT 4571:UP
+# input: 4595:UP+LEFT 4607:UP 4619:UP+RIGHT 4631:UP 4679:UP+RIGHT 4703:UP
+# input: 4715:UP+RIGHT 4727:UP 4847:UP+LEFT 4883:UP 5063:UP+RIGHT 5087:UP
+# input: 5339:UP+LEFT 5351:UP 5531:UP+RIGHT 5543:UP 5699:UP+LEFT 5711:UP
+# input: 5771:UP+LEFT 5783:UP 5807:UP+LEFT 5819:UP 5831:UP+LEFT 5843:UP
+# input: 5855:UP+RIGHT 5867:UP 5915:UP+RIGHT 5927:UP 5987:UP+LEFT 5999:UP
+# input: 6035:UP+RIGHT 6059:UP 6095:UP+RIGHT 6107:UP 6167:UP+LEFT 6191:UP
+# input: 6335:
+# expect log: run 0 3
+# expect log: over 110
+
+game "LANDFALL" for msx2 megarom 256
+
+image picture = png "title.png" mode 8 opaque
+image ending_pic = png "ending.png" mode 8 opaque
+image digits = png "digits.png" mode 8 opaque cells (8, 8)
+song title_m = mml "music/title.mml"
+song ending_m = mml "music/ending.mml"
+
+# ---------------------------------------------------------------- common.py
+const HUD_INK = 254                 # GRB(7, 7, 2): pale yellow
+const HUD_DY = 6                    # the digits' and the labels' line in the strip
+const EXTRA = 500                   # a life every 5000 points (the score counts tens)
+const OVER_T = 180                  # 3 s at 60 Hz
+const SHIELD = 120                  # blinking invulnerability after a life lost
+const MAX_LIVES = 6
+
+var score: u16 = 0                  # in tens of points
+var hiscore: u16 = 1000
+var lives: u8 = 3
+var phase_done: u8 = 0
+var next_extra: u16 = EXTRA
+# the debug phase select (common.py's): poked to 2..4, the title's next
+# SPACE starts that phase (2 Caves, 3 Base) with a fresh score and lives
+var start_phase: u8 = 0
+
+# ---------------------------------------------------------------- the strip (title.py)
+# lines 188..211 of both pictures are Descent's HUD strip: SC's number at
+# x 22, HI's at 106 (six cells: five digits, then a fixed 0), the labels and
+# the digits on its line 6, PUSH SPACE a line under them
+const STRIP_Y = 212 - 24
+const TEXT_Y = STRIP_Y + HUD_DY
+const WORDS_Y = TEXT_Y + 9
+const WORDS_X = 128 - 40
+const DIGITS_Y = 0                  # page 1: the digit cells, then PUSH SPACE on
+const ON_Y = 8                      # the strip and the strip without it
+const OFF_Y = 16
+const BLINK = 32
+const BLANK = 11                    # digits.png's blank cell
+const SC_X = 22
+const HI_X = 106
+const P10: rom u16[] = [10000, 1000, 100, 10, 1]
+
+proc num6(x: u8, value: u16):
+    # value in decimal, five digits with their leading zeros, then a 0
+    let v: u16 = value
+    for i in 0..5:
+        let d: u8 = 0
+        while v >= P10[i]:
+            v -= P10[i]
+            d += 1
+        digits.draw(d, x + i * 8, TEXT_Y, 0)
+    digits.draw(0, x + 40, TEXT_Y, 0)
+
+proc blanks6(x: u8):
+    for i in 0..6:
+        digits.draw(BLANK, x + i * 8, TEXT_Y, 0)
+
+proc picture_on(which: u8):
+    # after screen 8: no split, page 0 shown; the digit cells in page 1;
+    # the picture in page 0; PUSH SPACE's two copies made in page 1
+    vdp.line_irq(off)
+    vdp.reg(7, 0)
+    vdp.display_page(0)
+    digits.load(1, DIGITS_Y)
+    if which == 0: picture.load(0, 0)
+    else: ending_pic.load(0, 0)
+    vdp.cmd.copy(WORDS_X, WORDS_Y, WORDS_X, OFF_Y, 80, 8, 0, 1)
+    vdp.cmd.wait()
+    vdp.print(WORDS_X, WORDS_Y, "PUSH SPACE", HUD_INK, 0)
+    vdp.cmd.copy(WORDS_X, WORDS_Y, WORDS_X, ON_Y, 80, 8, 0, 1)
+    vdp.cmd.copy(WORDS_X, OFF_Y, WORDS_X, WORDS_Y, 80, 8, 1, 0)
+
+proc blink(t: u16):
+    # PUSH SPACE on for BLINK frames, off for BLINK
+    let k: u8 = u8(t) & (2 * BLINK - 1)
+    if k == 0: vdp.cmd.copy(WORDS_X, ON_Y, WORDS_X, WORDS_Y, 80, 8, 1, 0)
+    elif k == BLINK: vdp.cmd.copy(WORDS_X, OFF_Y, WORDS_X, WORDS_Y, 80, 8, 1, 0)
+
+proc new_game():
+    score = 0
+    lives = 3
+    phase_done = 0
+    next_extra = EXTRA
+    if start_phase == 3: go Base
+    elif start_phase == 4: go Run
+    else: go Caves                  # Descent, when it is ported
+
+# ---------------------------------------------------------------- the scenes
+scene Title music title_m:
+    var t: u16
+    enter:
+        vdp.hide()                  # common.begin(): the enter with the display off
+        screen bitmap256
+        vdp.hide()                  # (the mode change turns it on)
+        picture_on(0)
+        vdp.print(88, TEXT_Y, "HI", HUD_INK, 0)
+        blanks6(SC_X)
+        num6(HI_X, hiscore)
+        vdp.show()                  # scenes.show()
+        log "title {}", hiscore
+        t = 0
+    update:
+        blink(t)
+        t += 1
+        if pressed fire: new_game()
+
+scene Ending music ending_m:
+    var t: u16
+    enter:
+        vdp.hide()
+        screen bitmap256
+        vdp.hide()
+        picture_on(1)
+        vdp.print(36, 14, "CONGRATULATIONS, PILOT!", HUD_INK, 0)
+        vdp.print(20, 26, "THE CREW IS ON ITS WAY HOME", HUD_INK, 0)
+        vdp.print(4, TEXT_Y, "SC", HUD_INK, 0)
+        vdp.print(88, TEXT_Y, "HI", HUD_INK, 0)
+        num6(SC_X, score)
+        num6(HI_X, hiscore)
+        vdp.show()
+        log "ending {} {}", score, hiscore
+        t = 0
+    update:
+        if t >= OVER_T:
+            blink(t - OVER_T)
+            if pressed fire:
+                go Title
+                return
+        t += 1
+        if t == OVER_T + 2 * BLINK: t = OVER_T

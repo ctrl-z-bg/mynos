@@ -1925,3 +1925,113 @@ and these two: index-2.json, 33 packages; `pkg info zxspectrum`: native
 code for aarch64; both installed native, `zx128` and `msx2` as `#!`
 scripts; the programs start and find their files. Lanes g, d and i on
 the three processors.
+
+## 2026-12-01 — Viewers of the screen in displayd, and screenshot (mynos-c9g3.2)
+
+**What.** display/1 has viewers (cases 16-21): a program reads the
+screen as composed (`changes` waits for the rectangles composed again,
+`frame` copies a rectangle) and, with input, types and points as the
+keyboard and the mouse do (`inject_keys` in the console's raw format,
+`inject_pointer`). The top bar says SHARED, or REMOTE, while one is
+open. `screenshot` (on the RAM disk) is the first viewer; vncd, the
+display over the network (mynos-c9g3), the next. tests/viewer checks it
+from inside, in lane c; it passed on the three processors.
+
+**Choices.** `changes` keeps its channel as `next_event` does, so a
+viewer waiting blocks nobody. Damage is merged when rectangles touch,
+16 at most per viewer, then the whole screen. Keys go through the same
+function as the keyboard's (the keys thread's handling of one key, now
+`deliver_key`): releases and scan codes reach games and emulators.
+
+**Found.**
+- `gui check` compares displayd's description with display.ml's shape
+  by shape: an OCaml request of five ints is nested pairs and triples,
+  and the C notation must say the same nesting (the bytes on the wire
+  are the same either way).
+- `screenshot` linked unix.cma without `-noautolink`: MyNOS's ocamlrun
+  cannot load dllunix ("dynamic loading not supported"); it needed only
+  a sleep, `Mynos.sleep`.
+- A PNG's CRC and Adler are 32 bits: Int32, as an int is 31 bits on the
+  i386 (as packages/retro/png.ml).
+- The three suites at once failed the graphical session's timed clicks
+  on i386 and aarch64 (another boot's ghost in the System window, Files'
+  copy, the image viewer's Back): lane d alone passed on both.
+
+**Lesson.** A protocol described in two languages is checked by
+comparing the descriptions; it caught the nesting at once.
+
+## 2026-12-01 — vncd: the screen over VNC, through SSH (mynos-c9g3.3)
+
+**What.** `vncd` (on the RAM disk) serves RFB 3.8 to connections from
+127.0.0.1: another machine comes through `ssh -L 5900:127.0.0.1:5900`
+and nettools 1.1's sshd (doc/decisions/remote-display.md). The screen
+from display/1's viewers, raw pixels in the client's format, updates of
+what changed; the client's keysyms typed as consoled's raw mode types a
+key (scan code, text, release), its pointer and wheel as the mouse's.
+`-a 10.0.2.2` admits QEMU's host, for tests/vnc/rfbtest.py (an RFB client
+of Python's standard library, lane c): passed on the three processors;
+through `ssh -L`, by hand, the same, a direct connection refused.
+
+**Found.**
+- An int is 31 bits on the i386: a keysym's test `k land 0xFF000000`
+  did not compile (`k lsr 24 = 1` does), and a 32-bit pixel of a shifted
+  format is computed in Int32.
+- tests/viewer's "nothing changed within 0.3 s" failed once on x86-64:
+  the top bar's clock is composed again every second. The check now
+  allows the top bar.
+- The graphical session's timed check "another boot's service, a ghost"
+  (the System window) failed again on i386 with three suites at once,
+  and passed again alone.
+
+**Lesson.** A test that says "nothing happens" must know what in the
+system happens by itself: a clock ticks.
+
+## 2026-12-01 — vncd too slow to point with: measured, then only the tiles that differ (mynos-c9g3.6)
+
+**Symptom.** The owner's first try (TigerVNC through `ssh -L`, QEMU):
+the window opened, but "the mouse does not move", and the screen's
+changes came very late.
+
+**Diagnosis.** Measured with an RFB client of a few lines (QEMU, KVM):
+a whole screen (3 MB) 4.2 s direct, 7 s through SSH; a pointer moved,
+until its update, 1.1 s direct, 2 s through SSH, each 206,704 pixels.
+With a virtio network card: 0.1 s and 0.07 s. Through SSH with virtio:
+3 s and 1.1 s.
+
+**Cause.** Three things together. The pointer is in the frames, so it
+moves only when an update comes. A window draws itself again whole on a
+mouse event, so every move composed 800 KB, which vncd sent. And the
+paths are slow: QEMU's NE2000 carries about 0.75 MB/s, sshd ciphers in
+bytecode at about 1 MB/s.
+
+**Fix.** vncd keeps a copy of what the client has and of a composed
+rectangle sends only the 16x16 tiles that differ (runs merged): twenty
+moves over a window, 174 KB in all. A client that takes RFB's Cursor
+pseudo-encoding draws the pointer itself: display/1's `own_pointer`
+gives its shape and leaves it out of that viewer's frames (what the
+pointer covers, kept as displayd draws it). Through SSH, twenty moves:
+60 KB, the pointer at once in the client. For QEMU, `VIRTIO=1`.
+
+**Lesson.** "Damaged" is what a program redrew, not what changed: a
+remote screen compares before it sends. And measure the path before
+blaming the code: the NE2000 cost 40 times virtio.
+
+## 2026-12-01 — vncd kept a client that had gone; sshd native ten times faster
+
+**Symptom.** Measuring through SSH on AArch64, a second RFB client was
+refused ("one at a time") minutes after the first had closed.
+
+**Cause.** MyNOS's sockets have no half close (mynos-3fk9): the client's
+EOF reaches sshd's forwarded channel and stops there, vncd never sees
+it, and OpenSSH keeps the channel open until the server closes.
+
+**Fix.** A new client takes the place of the one before (closed, its
+serving ended first), as a remote desktop for one person wants anyway.
+
+**Measured too** (QEMU AArch64, emulated, through `ssh -L`): nettools
+built native for AArch64 (tools/pkg-build-ocaml-native.sh) against the
+bytecode: a whole screen 6 s against 60, a pointer's update 0.1 s
+against 0.4. Its cipher was the cost; a Pi runs the native package.
+
+**Lesson.** A protocol's end is part of the protocol: without half close
+a relay must decide what an EOF means.

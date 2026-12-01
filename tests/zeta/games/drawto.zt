@@ -1,0 +1,36 @@
+# drawto.zt: ula.draw_to on the 128K (LIBRARY L24c): the runtime's drawing
+# routines moved to screen 7 (bank 7 kept at 0xC000 from the boot): cls,
+# text and a sprite drawn there, then ula.shadow(on) shows it. The copy
+# of port 0x7FFD starts with bank 7 in (ula.shadow keeps the bank: a
+# copy with bank 0 there sent the sprite's bytes into the program).
+# frames: 120
+# expect screen: ON SEVEN
+# expect log: alive 60
+
+game "DrawTo" for zx128
+
+sprite ball color yellow:
+    .XXXX.
+    XXXXXX
+    XXXXXX
+    .XXXX.
+
+actor Ball:
+    update:
+        draw ball
+
+var t: u8 = 0
+
+main:
+    screen tiles
+    ula.draw_to(7)
+    cls
+    text 2, 2, "ON SEVEN"
+    ula.shadow(on)
+    spawn Ball(x = 100, y = 80)
+    loop:
+        wait frame
+        flush sprites
+        update all Ball
+        t += 1
+        if t == 60: log "alive {}", t
