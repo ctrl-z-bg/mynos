@@ -3213,3 +3213,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `SYSTEM`), `basic --boot on` (a service of the package: MyNOS starts
   straight to Ready.). Tried in QEMU (i386): full screen, SYSTEM back to
   the text console, a boot straight to BASIC.
+- **2026-12-01** — Typed IPC between machines proposed
+  (`doc/decisions/remote-ipc.md`, mynos-3vfk): a bridge in user space,
+  `ipcd`, exporting chosen services and importing proxy names
+  (`MACHINE/SERVICE`); over SSH first, WireGuard (mynos-o6qh) and a
+  tailnet (mynos-ihkx) later. Phase 1 waits for the owner's reading.
