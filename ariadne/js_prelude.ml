@@ -8258,6 +8258,17 @@ let source = {js|
     }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
   }
+  // (the caret the window draws: a collapsed selection in an editing host;
+  // told after each change of the selection)
+  let caretShown = "";
+  const tellCaret = () => {
+    const r = selection.__ranges[0];
+    let key = "";
+    if (r && r.collapsed && typeof g.__editingHost === "function" && g.__editingHost(r.startContainer)) key = r.startContainer.__h + " " + r.startOffset;
+    if (key === caretShown) return;
+    caretShown = key;
+    try { if (key) D("caret", r.startContainer.__h, String(r.startOffset)); else D("caret"); } catch (e) {}
+  };
   class Selection {
     constructor() { this.__ranges = []; }
     get rangeCount() { return this.__ranges.length; }
@@ -8269,17 +8280,17 @@ let source = {js|
     get type() { return !this.__ranges.length ? "None" : this.isCollapsed ? "Caret" : "Range"; }
     get direction() { return this.__ranges.length ? "forwards" : "none"; }
     getRangeAt(i) { if (!this.__ranges[i]) throw new g.DOMException("getRangeAt: no such range", "IndexSizeError"); return this.__ranges[i]; }
-    addRange(r) { if (!this.__ranges.length) this.__ranges.push(r); }
-    removeRange(r) { this.__ranges = this.__ranges.filter(x => x !== r); }
-    removeAllRanges() { this.__ranges = []; }
-    empty() { this.__ranges = []; }
-    collapse(n, o) { if (!n) { this.__ranges = []; return; } const r = new Range(); r.setStart(n, o || 0); r.collapse(true); this.__ranges = [r]; }
+    addRange(r) { if (!this.__ranges.length) this.__ranges.push(r); tellCaret(); }
+    removeRange(r) { this.__ranges = this.__ranges.filter(x => x !== r); tellCaret(); }
+    removeAllRanges() { this.__ranges = []; tellCaret(); }
+    empty() { this.__ranges = []; tellCaret(); }
+    collapse(n, o) { if (!n) { this.__ranges = []; tellCaret(); return; } const r = new Range(); r.setStart(n, o || 0); r.collapse(true); this.__ranges = [r]; tellCaret(); }
     setPosition(n, o) { this.collapse(n, o); }
-    selectAllChildren(n) { const r = new Range(); r.selectNodeContents(n); this.__ranges = [r]; }
-    setBaseAndExtent(a, ao, f, fo) { const r = new Range(); r.setStart(a, ao); r.setEnd(f, fo); this.__ranges = [r]; }
-    collapseToStart() { const r = this.__ranges[0]; if (r) r.collapse(true); }
-    collapseToEnd() { const r = this.__ranges[0]; if (r) r.collapse(false); }
-    extend(n, o) { const r = this.__ranges[0]; if (r) r.setEnd(n, o); }
+    selectAllChildren(n) { const r = new Range(); r.selectNodeContents(n); this.__ranges = [r]; tellCaret(); }
+    setBaseAndExtent(a, ao, f, fo) { const r = new Range(); r.setStart(a, ao); r.setEnd(f, fo); this.__ranges = [r]; tellCaret(); }
+    collapseToStart() { const r = this.__ranges[0]; if (r) r.collapse(true); tellCaret(); }
+    collapseToEnd() { const r = this.__ranges[0]; if (r) r.collapse(false); tellCaret(); }
+    extend(n, o) { const r = this.__ranges[0]; if (r) r.setEnd(n, o); tellCaret(); }
     containsNode(n) { const r = this.__ranges[0]; return !!r && r.intersectsNode(n); }
     deleteFromDocument() { const r = this.__ranges[0]; if (r) r.deleteContents(); }
     modify() {}
@@ -8338,7 +8349,24 @@ let source = {js|
       for (let n = this.elementFromPoint(x, y); n && n.nodeType === 1; n = n.parentNode) out.push(n);
       return out;
     },
-    caretPositionFromPoint(x, y) { const n = this.elementFromPoint(x, y); return n ? { offsetNode: n, offset: 0, getClientRect() { return n.getBoundingClientRect(); } } : null; },
+    // (CSSOM View: the text position at a point, the layout's; else the
+    // element there)
+    caretPositionFromPoint(x, y) {
+      const r = D("caretAt", String(Math.round(+x || 0)), String(Math.round(+y || 0)));
+      if (r.length >= 4) {
+        const node = one(r.slice(0, 3)), offset = +r[3];
+        return { offsetNode: node, offset, getClientRect() {
+          const b = D("caretRect", node.__h, String(offset));
+          return b.length >= 3 ? new DOMRect(+b[0], +b[1], 0, +b[2]) : node.parentElement ? node.parentElement.getBoundingClientRect() : new DOMRect(); } };
+      }
+      const n = this.elementFromPoint(x, y);
+      return n ? { offsetNode: n, offset: 0, getClientRect() { return n.getBoundingClientRect(); } } : null;
+    },
+    caretRangeFromPoint(x, y) {
+      const p = this.caretPositionFromPoint(x, y);
+      if (!p) return null;
+      const r = this.createRange(); r.setStart(p.offsetNode, p.offset); r.collapse(true); return r;
+    },
   });
   Object.assign(Document.prototype, {
     // a range at (this document, 0)
@@ -11796,6 +11824,7 @@ let source = {js|
     if (d && d.__designMode === "on" && d.body && (n === d || d.body.contains(n) || n === d.documentElement)) return d.body;
     return null;
   }
+  g.__editingHost = editingHost;
   Object.defineProperty(HTMLElement.prototype, "isContentEditable", { configurable: true, enumerable: true,
     get() { return !!editingHost(this); } });
   Object.defineProperty(HTMLElement.prototype, "contentEditable", { configurable: true, enumerable: true,
@@ -11894,10 +11923,62 @@ let source = {js|
     const first = textsIn(nb)[0];
     if (first) sel.collapse(first, 0); else sel.collapse(nb, 0);
   }
+  // the caret moved by a key (its default action in a host): a character
+  // left or right (across texts), a line up or down and a line's ends (the
+  // layout's: the caret's box, then the position at a point beside it)
+  function moveCaret(host, key) {
+    const sel = g.getSelection(), r = editRange(host);
+    if (!r.collapsed) { if (key === "ArrowLeft" || key === "ArrowUp") r.collapse(true); else r.collapse(false); sel.collapse(r.startContainer, r.startOffset); if (key === "ArrowLeft" || key === "ArrowRight") return; }
+    let c = r.startContainer, o = r.startOffset;
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      const texts = textsIn(host);
+      if (c.nodeType !== 3) {
+        const kid = c.childNodes[key === "ArrowLeft" ? o - 1 : o];
+        const t = kid ? (kid.nodeType === 3 ? kid : key === "ArrowLeft" ? lastText(kid) : textsIn(kid)[0]) : null;
+        if (!t) return;
+        c = t; o = key === "ArrowLeft" ? t.length : 0;
+      }
+      const i = texts.indexOf(c), s = c.data;
+      if (key === "ArrowLeft") {
+        if (o > 0) o -= (o >= 2 && /[\uDC00-\uDFFF]/.test(s[o - 1]) && /[\uD800-\uDBFF]/.test(s[o - 2])) ? 2 : 1;
+        else { const p = texts[i - 1]; if (!p) return; c = p; o = p.length; }
+      } else {
+        if (o < s.length) o += (/[\uD800-\uDBFF]/.test(s[o]) && /[\uDC00-\uDFFF]/.test(s[o + 1] || "")) ? 2 : 1;
+        else { const nx = texts[i + 1]; if (!nx) return; c = nx; o = 0; }
+      }
+      sel.collapse(c, o);
+      return;
+    }
+    const b = D("caretRect", c.__h, String(o));
+    if (b.length < 3) return;
+    const x = +b[0], y = +b[1], h = +b[2];
+    const px = key === "Home" ? -100000 : key === "End" ? 100000 : x;
+    if (key === "Home" || key === "End") {
+      const at = D("caretAt", String(px), String(y + (h >> 1)));
+      if (at.length >= 4) { const n = one(at.slice(0, 3)); if (host.contains(n)) sel.collapse(n, +at[3]); }
+      return;
+    }
+    // (up or down: points further away until one is on another line; the
+    // gap between paragraphs has none)
+    const up = key === "ArrowUp";
+    for (let d = 2; d < 600; d += 6) {
+      const at = D("caretAt", String(px), String(up ? y - d : y + h + d));
+      if (at.length < 4) return;
+      const n = one(at.slice(0, 3));
+      if (!host.contains(n)) return;
+      const rb = D("caretRect", n.__h, at[3]);
+      if (rb.length >= 3 && (up ? +rb[1] + +rb[2] <= y : +rb[1] >= y + h)) { sel.collapse(n, +at[3]); return; }
+    }
+  }
   // the default action of a key in an editing host (keydown not canceled)
   g.__editKey = function (target, key, mods) {
     const host = editingHost(target);
     if (!host || mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(key)) {
+      moveCaret(host, key);
+      g.setTimeout(() => (host.ownerDocument || g.document).dispatchEvent(new Event("selectionchange")), 0);
+      return true;
+    }
     let inputType, data = null;
     if (key === "Backspace") inputType = "deleteContentBackward";
     else if (key === "Delete") inputType = "deleteContentForward";
@@ -11917,12 +11998,19 @@ let source = {js|
   };
   // a press in an editing host: the caret there (the end of the block
   // pressed), and the selection's change
-  g.__editPress = function (target) {
+  g.__editPress = function (target, x, y) {
     const host = target && editingHost(target);
-    if (!host) return;
-    let b = target.nodeType === 1 ? target : target.parentNode;
-    while (b && b !== host && !blockNames.has(b.localName)) b = b.parentNode;
-    caretAtEnd(g.getSelection(), b || host);
+    // (a press out of any host: no caret drawn)
+    if (!host) { if (caretShown) { caretShown = ""; try { D("caret"); } catch (e) {} } return; }
+    // (the text position pressed, the layout's; else the end of the block)
+    const r = x === undefined ? [] : D("caretAt", String(x), String(y));
+    const at = r.length >= 4 ? one(r.slice(0, 3)) : null;
+    if (at && host.contains(at)) { g.getSelection().collapse(at, +r[3]); }
+    else {
+      let b = target.nodeType === 1 ? target : target.parentNode;
+      while (b && b !== host && !blockNames.has(b.localName)) b = b.parentNode;
+      caretAtEnd(g.getSelection(), b || host);
+    }
     g.setTimeout(() => (host.ownerDocument || g.document).dispatchEvent(new Event("selectionchange")), 0);
   };
   // ---- the user's pointer and keys as the page's events (UI Events,
@@ -11988,7 +12076,7 @@ let source = {js|
     if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
     if (kind === "down" && button === 2) prevented = !userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 })) || prevented;
     // (a press in an editing host, not canceled: its caret, the default action)
-    if (kind === "down" && button === 0 && hit && !prevented && g.__editPress) g.__editPress(hit);
+    if (kind === "down" && button === 0 && hit && !prevented && g.__editPress) g.__editPress(hit, x, y);
     if (kind === "up" && buttons === 0) {
       pointer.suppressMouse = false;
       if (pointer.capture) {

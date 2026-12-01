@@ -108,10 +108,15 @@ and rrect = { rx : int; ry : int; rw : int; rh : int; rr : float array }
 
 type link = { lx : int; ly : int; lw : int; lh : int; href : string; anode : Dom.node }   (* its <a> *)
 
+(* a word's (or a space's) text, where a caret can be: its text node, the
+   bytes of its data it shows (start, end), what it shows, its font *)
+type tsrc = { tnode : Dom.node; tstart : int; tend : int; tshown : string; tfont : Fonts.font }
+
 (* an element's box: what is under the pointer (a script's click target) *)
 type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
              hpe : bool;                 (* found by hit testing (pointer-events not none, visible) *)
-             hz : (int * int) list }     (* its place in the painting order (the items' zkey) *)
+             hz : (int * int) list;      (* its place in the painting order (the items' zkey) *)
+             htext : tsrc option }       (* a word's or space's: its text (carets) *)
 
 type page = {
   items : item array;
@@ -584,7 +589,8 @@ type atom_kind =
 
 type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; bg : int;
               dy : int;   (* raised (negative) or lowered by vertical-align *)
-              owner : Dom.node option }   (* the element it is of: a text's parent, an atomic element *)
+              owner : Dom.node option;   (* the element it is of: a text's parent, an atomic element *)
+              src : (Dom.node * int * int) option }   (* a word's or space's text node, and its bytes there *)
 
 (* how far a box reaches above the baseline: a form control's text sits on
    the line's baseline (the box reaching below it), any other box sits on
@@ -603,7 +609,8 @@ type piece =
   | P_float of Dom.node * Style.t
   | P_abs of Dom.node * Style.t
   | P_atom of atom
-  | P_text of string * Style.t * (string * Dom.node) option * int * int * Dom.node option
+  | P_text of string * Style.t * (string * Dom.node) option * int * int * Dom.node option * Dom.node option
+      (* (its text node, last: None for generated content) *)
   | P_space of int * Style.t
 
 let block_level = function
@@ -987,7 +994,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
   let generated (n : Dom.node) which =
     match Style.pseudo o.styles n which with
     | Some (ps, text) ->
-      add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), Some n))
+      add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), Some n, None))
     | None -> () in
   let enter (n : Dom.node) =
     if n == container then (generated n "before"; true)
@@ -995,7 +1002,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
       | Text { data } ->
         (match Option.bind n.parent (fun p -> Style.get o.styles p) with
          | Some st when st.display <> None_ ->
-           add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), n.parent))
+           add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), n.parent, Some n))
          | _ -> ());
         false
       | Element _ ->
@@ -1005,24 +1012,24 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            if st.display = None_ || st.clipped || st.display = Table_column then false
            else if positioned st then (add (P_abs (n, st)); false)
            else if st.float_ <> "none" then (add (P_float (n, st)); false)
-           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None }); false)
+           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }); false)
            else if block_level st.display && depth < max_depth then (add (P_block (n, st)); false)
            (* a button: its content laid out as any (an inline-block's;
               HTML's rendering), not a control's label *)
            else if Dom.is_html n "button" && inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
-                           link = top_link (); bg = 0; dy = dy (); owner = Some n });
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None });
              false
            end
            else if is_atomic n then begin
              (match atomic o n st ~cw with
               | Some kind -> add (P_atom { kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
-                                           owner = Some n })
+                                           owner = Some n; src = None })
               | None -> ());
              false
            end else if inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
-                           link = top_link (); bg = 0; dy = dy (); owner = Some n });
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None });
              false
            end else begin
              let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
@@ -1066,40 +1073,46 @@ let atoms_of pieces =
   let add a = out := a :: !out in
   List.iter (function
       | P_atom a -> add a; prev_space := (a.kind = Break)
-      | P_space (w, st) -> add { kind = Box { w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None }
-      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None }
-      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None }
+      | P_space (w, st) -> add { kind = Box { w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
       | P_block _ -> ()
-      | P_text (data, st, link, bg, dy, owner) ->
+      | P_text (data, st, link, bg, dy, owner, tnode) ->
         let font = Metrics.font st in
-        let mk kind = { kind; st; font; link; bg; dy; owner } in
+        (* (an atom's bytes in its text node's data: where a caret goes) *)
+        let mk ?(at = (0, 0)) kind =
+          let src = Option.map (fun t -> (t, fst at, snd at)) tnode in
+          { kind; st; font; link; bg; dy; owner; src } in
         (match st.white_space with
          | Pre | Pre_wrap ->
            let lines = String.split_on_char '\n' data in
+           let base = ref 0 in
            List.iteri (fun i line ->
-               if i > 0 then add (mk Break);
-               let b = Buffer.create 16 in
-               let flush () = if Buffer.length b > 0 then (add (mk (Word (Buffer.contents b))); Buffer.clear b) in
-               String.iter (fun c ->
+               if i > 0 then add (mk ~at:(!base - 1, !base) Break);
+               let b = Buffer.create 16 and bstart = ref 0 in
+               let flush k = if Buffer.length b > 0 then (add (mk ~at:(!base + !bstart, !base + k) (Word (Buffer.contents b))); Buffer.clear b) in
+               String.iteri (fun k c ->
+                   if Buffer.length b = 0 then bstart := k;
                    if c = '\t' then Buffer.add_string b "        "
                    (* (pre-wrap's spaces: kept, each a place the line
                       may break; at a line's end they hang) *)
-                   else if c = ' ' && st.white_space = Pre_wrap then (flush (); add (mk Space))
+                   else if c = ' ' && st.white_space = Pre_wrap then (flush k; add (mk ~at:(!base + k, !base + k + 1) Space))
                    else Buffer.add_char b c) line;
-               flush ()) lines;
+               flush (String.length line);
+               base := !base + String.length line + 1) lines;
            prev_space := false
          | Normal | Nowrap | Pre_line ->
            let n = String.length data in
            let i = ref 0 in
            while !i < n do
              if is_ws data.[!i] then begin
-               if st.white_space = Pre_line && data.[!i] = '\n' then (add (mk Break); prev_space := true)
-               else if not !prev_space then (add (mk Space); prev_space := true);
+               if st.white_space = Pre_line && data.[!i] = '\n' then (add (mk ~at:(!i, !i + 1) Break); prev_space := true)
+               else if not !prev_space then (add (mk ~at:(!i, !i + 1) Space); prev_space := true);
                incr i
              end else begin
                let j = ref !i in
                while !j < n && not (is_ws data.[!j]) do incr j done;
-               add (mk (Word (transform st (String.sub data !i (!j - !i)))));
+               add (mk ~at:(!i, !j) (Word (transform st (String.sub data !i (!j - !i)))));
                prev_space := false;
                i := !j
              end
@@ -1742,7 +1755,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let clip_out = o.clip in
   if transformed then o.clip <- None;
   let hit_slot = Dynarray.length o.hits_ in
-  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey };
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None };
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
@@ -1886,7 +1899,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
                         paint = not button })
   end;
   o.clip <- saved_clip;
-  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey };
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None };
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
@@ -2151,7 +2164,11 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            let fy, fh = match a.kind with
              | Box { h = bh; _ } -> (max line_y (baseline - box_above a), bh)
              | _ -> (ty - f.ascent, f.ascent + f.descent) in
-           Dynarray.add_last o.frags_ { hx = !cx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey }
+           let htext = match a.src, a.kind with
+             | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
+             | Some (tnode, tstart, tend), Space -> Some { tnode; tstart; tend; tshown = " "; tfont = f }
+             | _ -> None in
+           Dynarray.add_last o.frags_ { hx = !cx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; htext }
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
@@ -2307,7 +2324,7 @@ and item_intrinsic o it =
     let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
     (a + m, b + m)
   | Txt (data, st) ->
-    let atoms = atoms_of [ P_text (data, st, None, 0, 0, None) ] in
+    let atoms = atoms_of [ P_text (data, st, None, 0, 0, None, None) ] in
     (List.fold_left (fun m a -> max m (atom_width a)) 0 atoms,
      List.fold_left (fun s a -> s + atom_width a) 0 atoms)
 
@@ -2323,14 +2340,14 @@ and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
     ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
               ~x:ix ~y:iy ~cw:bw ~depth:(depth + 1))
   | Txt (data, tst) ->
-    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
 
 and item_height ?natural o it ~bw ~depth =
   match it with
   | Item (c, cst) -> snd (measure_forced ?natural o c { cst with margin = zero_margins } ~bw)
   | Txt (data, tst) ->
     o.dry <- o.dry + 1;
-    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
+    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
     o.dry <- o.dry - 1;
     y'
 
@@ -3854,3 +3871,72 @@ let element_at _idx page ~x ~y =
   | Some f, None -> Some f.hnode
   | None, Some h -> Some h.hnode
   | None, None -> None
+
+(* ---- carets (the selection's ends in text: CSSOM View's
+   caretPositionFromPoint, a click in an editing host, the caret drawn) ---- *)
+
+let next_char s i =
+  let n = String.length s in
+  let j = ref (i + 1) in
+  while !j < n && Char.code s.[!j] land 0xC0 = 0x80 do incr j done;
+  min !j n
+
+(* the text position nearest a point of the page: a word's (or space's)
+   text node and the byte of its data there, the nearer side of the
+   character under the point; the fragments on the point's line first *)
+let caret_at (page : page) ~x ~y =
+  let best = ref None and bd = ref max_int in
+  Array.iter (fun h -> match h.htext with
+      | Some t ->
+        let dy = if y < h.hy then h.hy - y else if y >= h.hy + h.hh then y - (h.hy + h.hh) + 1 else 0 in
+        let dx = if x < h.hx then h.hx - x else if x >= h.hx + h.hw then x - (h.hx + h.hw) + 1 else 0 in
+        let d = dy * 100_000 + dx in
+        if d < !bd then (bd := d; best := Some (h, t))
+      | None -> ()) page.frags;
+  match !best with
+  | None -> None
+  | Some (h, t) ->
+    let s = t.tshown in
+    let n = String.length s in
+    let rel = x - h.hx in
+    let rec go i prev_w =
+      if i >= n then n
+      else
+        let j = next_char s i in
+        let w = Fonts.width t.tfont (String.sub s 0 j) in
+        if rel < (prev_w + w) / 2 then i else go j w in
+    let k = if rel <= 0 then 0 else go 0 0 in
+    let len = t.tend - t.tstart in
+    (* (a word shown as it is in its text: byte for byte; transformed: in
+       proportion) *)
+    let off = if n = len then t.tstart + k else t.tstart + (if n = 0 then 0 else k * len / n) in
+    Some (t.tnode, max t.tstart (min t.tend off))
+
+(* where a caret at a text position is drawn: x, the top of its line's
+   text, its height; a text without fragments (an empty line) or an
+   element: at the start of its element's box *)
+let caret_rect (page : page) (node : Dom.node) off =
+  let inside = ref None and at_end = ref None in
+  Array.iter (fun h -> match h.htext with
+      | Some t when t.tnode == node && off >= t.tstart && off <= t.tend ->
+        if off < t.tend then (if !inside = None then inside := Some (h, t))
+        else at_end := Some (h, t)
+      | _ -> ()) page.frags;
+  match (match !inside with Some _ as v -> v | None -> !at_end) with
+  | Some (h, t) ->
+    let s = t.tshown and len = t.tend - t.tstart in
+    let k = off - t.tstart in
+    let k = if String.length s = len then k else if len = 0 then 0 else k * String.length s / len in
+    (* (on a character's start) *)
+    let k = let k = ref (max 0 (min k (String.length s))) in
+      while !k > 0 && !k < String.length s && Char.code s.[!k] land 0xC0 = 0x80 do decr k done; !k in
+    Some (h.hx + Fonts.width t.tfont (String.sub s 0 k), h.hy, h.hh)
+  | None ->
+    let el = match node.kind with Dom.Element _ -> Some node | _ -> node.parent in
+    match el with
+    | None -> None
+    | Some el ->
+      let find arr = Array.fold_left (fun acc h -> match acc with Some _ -> acc | None -> if h.hnode == el && h.hh > 0 then Some h else None) None arr in
+      (match find page.frags, find page.hits with
+       | Some h, _ | None, Some h -> Some (h.hx, h.hy, min h.hh 20)
+       | None, None -> None)

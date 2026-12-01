@@ -19,13 +19,15 @@ type geometry = {
   computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
   element_at : int -> int -> Dom.node option;       (* the element at a point of the viewport (elementFromPoint) *)
+  caret_at : int -> int -> (Dom.node * int) option; (* the text position at a point of the viewport: a text node, a byte of its data *)
+  caret_rect : Dom.node -> int -> (int * int * int) option;   (* a text position's caret: x, y (the viewport's), height *)
   media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
 }
 
 let no_geometry = {
   box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
-  element_at = (fun _ _ -> None); media = (fun _ -> false);
+  element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
 
 type t = {
@@ -40,6 +42,7 @@ type t = {
   mutable sleep : float -> unit;                       (* a pause, for a call that waits (Scripts': Thread.delay) *)
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   mutable prefetch_module : string -> unit;        (* a module's import: fetched ahead (a CORS request), from now *)
+  mutable caret : (Dom.node * int) option;          (* the caret in an editing host (a node, a byte of its data): the window draws it *)
   ready : string -> bool;                          (* ... and its answer in *)
   nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
   mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
@@ -97,7 +100,7 @@ let set_doc_csp (doc : Dom.node) l =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -523,6 +526,28 @@ let is_js s =
    after this module): seconds since it began and since it ended, status,
    sizes, type; [] if none *)
 let resource_timing : (string -> string list) ref = ref (fun _ -> [])
+
+(* a text node's data; UTF-16 offsets (the DOM's) and UTF-8 bytes (the
+   layout's) of it *)
+let text_data (n : Dom.node) = match n.kind with Dom.Text { data; _ } -> data | _ -> ""
+let utf16_of_byte s b =
+  let b = max 0 (min b (String.length s)) in
+  let u = ref 0 and i = ref 0 in
+  while !i < b do
+    let c = Char.code s.[!i] in
+    let l = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4 in
+    u := !u + (if l = 4 then 2 else 1); i := !i + l
+  done;
+  !u
+let byte_of_utf16 s u =
+  let n = String.length s in
+  let k = ref 0 and i = ref 0 in
+  while !i < n && !k < u do
+    let c = Char.code s.[!i] in
+    let l = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4 in
+    k := !k + (if l = 4 then 2 else 1); i := !i + l
+  done;
+  min !i n
 
 let call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
@@ -1269,6 +1294,24 @@ let call_ t op (args : string list) : string list =
   | "node", [ n ] -> h (node t n)
   | "frameRealmCx", [ sid; id ] -> t.set_realm_cx sid id; []
   | "preludeSource", [] -> t.prelude ()
+  (* carets: a point's text position (CSSOM View's caretPositionFromPoint,
+     a click in an editing host), a position's caret box; the DOM's offsets
+     are UTF-16 code units, the layout's bytes *)
+  | "caretAt", [ x; y ] ->
+    (match t.geometry.caret_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0) with
+     | Some (n, b) -> h n @ [ string_of_int (utf16_of_byte (text_data n) b) ]
+     | None -> [])
+  | "caretRect", [ n; off ] ->
+    let n = node t n in
+    let o = Option.value (int_of_string_opt off) ~default:0 in
+    let b = match n.kind with Dom.Text _ -> byte_of_utf16 (text_data n) o | _ -> 0 in
+    (match t.geometry.caret_rect n b with Some (x, y, hh) -> [ string_of_int x; string_of_int y; string_of_int hh ] | None -> [])
+  (* the caret to draw (none: ""), as the selection is in an editing host *)
+  | "caret", [] -> t.caret <- None; []
+  | "caret", [ n; off ] ->
+    let n = node t n in
+    let o = Option.value (int_of_string_opt off) ~default:0 in
+    t.caret <- Some (n, (match n.kind with Dom.Text _ -> byte_of_utf16 (text_data n) o | _ -> 0)); []
   | "elementAt", [ x; y ] ->
     opt (t.geometry.element_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0))
   | "matchMedia", [ q ] -> [ (if t.geometry.media q then "1" else "0") ]

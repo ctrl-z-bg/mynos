@@ -2714,6 +2714,34 @@ let window first =
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
              to_keep := Some key);
+          (* the caret of the editing host the keys go to (its page's or
+             frame's layout's box for the selection's position), over the
+             page, cut to the page's or the frame's box *)
+          (let ks = match !key_session with
+             | Some ks when not ks.Scripts.closed -> Some ks
+             | _ -> l.session in
+           match ks with
+           | Some ks ->
+             (match ks.Scripts.dom.caret with
+              | Some (n, b) ->
+                let place =
+                  if (match l.session with Some x -> x == ks | None -> false) then
+                    Some (page, page_x, top, box_x, box_y, box_x + box_w, box_y + box_h)
+                  else List.find_map (fun (x0, y0, x1, y1, _, c, cp, cox, coy) ->
+                      match c.session with Some x when x == ks -> Some (cp, cox, coy, x0, y0, x1, y1) | _ -> None) !frames_drawn in
+                (match place with
+                 | Some (pg, ox, oy, x0, y0, x1, y1) ->
+                   (match Layout.caret_rect pg n b with
+                    | Some (cx, cy, ch) ->
+                      let sx = ox + cx and sy = oy + cy in
+                      if sx >= x0 && sx < x1 && sy + ch > y0 && sy < y1 then begin
+                        let ya = max sy y0 and yb = min (sy + ch) y1 in
+                        Gfx.fill g sx ya 1 (yb - ya) 0x000000
+                      end
+                    | None -> ())
+                 | None -> ())
+              | None -> ())
+           | None -> ());
           (* a select's options, over the page *)
           (match st.popup with
            | Some (sel, px, py, pw, font) ->

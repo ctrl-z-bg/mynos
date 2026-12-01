@@ -586,9 +586,19 @@ let geometry_of s : Dom_api.geometry =
     let page, _, _ = laid_out s in
     let sx, sy = s.scroll in
     Layout.element_at () page ~x:(x + sx) ~y:(y + sy) in
+  (* carets: a point's text position, a position's caret box (the
+     viewport's coordinates) *)
+  let caret_at x y =
+    let page, _, _ = laid_out s in
+    let sx, sy = s.scroll in
+    Layout.caret_at page ~x:(x + sx) ~y:(y + sy) in
+  let caret_rect n b =
+    let page, _, _ = laid_out s in
+    let sx, sy = s.scroll in
+    Option.map (fun (x, y, h) -> (x - sx, y - sy, h)) (Layout.caret_rect page n b) in
   (* a media query as the viewport is: the cascade's own test *)
   let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
-  { box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; media }
+  { box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* localStorage (the HTML Standard's): an origin's, every page of it sees
    it while Ariadne runs; keys in the order they were set *)
