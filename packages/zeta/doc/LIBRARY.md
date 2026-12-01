@@ -500,7 +500,12 @@ bottom B)` (`top + rows + bottom = 24`); `start`, `show(top)`, `hide`,
 `step(dy)`, `sub`, `top`, `remaining()`, `progress()`, `at_end()`,
 `tile_at`, `flags_at`, `map_at`, `vaddr(c, y)`, `poke(c, y, t)`, `put(T,
 c, y, n [, from])`, `text(c, y, s)` (into the ring, VRAM page 1),
-`refresh(y, n)`, `ROWS`, `TOP`, `LAST`. The frame interrupt's half
+`refresh(y, n)`, `ROWS`, `TOP`, `LAST`; `tiles()` (a road's, L8).
+Built too (2026-12-01): two Scroller hardware in one game (Caves' shaft
+and Run's road): the second one's routines a renamed copy (zhb_*), each
+in its bank; the frame interrupt calls each one's vblank, the line
+interrupt tries both splits; at a scene's enter both stop, its `show`
+starts one (msxdsl calls a scroller from its scene's vblank). The frame interrupt's half
 (`vblank`) is called before the game's `on vblank`, the split is
 installed on H.KEYI at `SPLIT` (R#19 = SPLIT − 2), and `wait frame`
 waits for the frame counter (a line interrupt wakes `halt` too). Not
@@ -549,6 +554,17 @@ object view = Scroller hardware(level, rows 22, top 1, bottom 1, auto -1)
   be read `rows 21, bottom 3`: `SPLIT` is derived (D16).
 
 ## L8. `Road`
+
+**Built** (2026-12-01, for LANDFALL's Run), on the hardware scroller
+(msxdsl's RoadScroller(hardware=True)): `object road = Scroller
+hardware(make_row, tiles T, length N, buf B, rows R, top T, bottom B,
+show_rows n, bank K)` where `proc make_row(y: u16) bank K` fills `var B:
+u8[32]` with map row y; the scroller's put_row calls it, copies the row
+into a ring of 32 rows in RAM (`tile_at`, `flags_at` read it) and into
+VRAM. `road.tiles()` loads T's patterns and colours (one pattern bank;
+`tiles T … bank K` keeps T's tables with the scroller). `fill` and
+`row_tile` are the game's (run.zt writes `road_fill` in asm). Not built:
+`Road(list of rows)`, a road on the cell scroller.
 
 A vertical scroller whose rows are generated when they enter the view, in
 a ring of 32 rows in RAM (1 KB): the Road Fighter road.

@@ -3102,6 +3102,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   msxdsl fades, `fade_out`/`fade_in`, `cells_per_frame`, `pages` 3,
   `bank N`; `const … bank N`; topdown's bounds; `clear` hides fixed
   sprites; empty `update:`s not called; image loads from banked code fixed.
+- **2026-12-01** — LANDFALL in Zeta, phase 4 (run.zt): Run, the road race
+  on a second hardware scroller with generated rows; msxdsl's screens to
+  the pixel along the recorded plan to GAME OVER (a split line in night
+  steps, the first frames apart). Base's rover leads to Run, Run's beacon
+  to the ending; Descent next. New in Zeta: two Scroller hardware, a
+  road (`Scroller hardware(make_row, …)`), `tiles … bank N`, `Aim(…,
+  bank N)`, sprite `overlap`; banked u16 tables fixed.
 - **2026-12-01** — nettools 1.1 (not published): `sshd` forwards local
   ports, OpenSSH's `ssh -L` and `ssh -W` (direct-tcpip), to MyNOS itself
   by default, anywhere with `sshd -F` (mynos-c9g3.1, the first step of

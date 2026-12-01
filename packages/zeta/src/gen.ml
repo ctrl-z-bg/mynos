@@ -1181,7 +1181,7 @@ let build (g : game) =
           | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code p.pbank b; b in
         Buffer.add_string b text
       end) reachable;
-  let code_banks = banked_labels <> [] || g.sbank > 0 in
+  let code_banks = banked_labels <> [] || g.sbank > 0 || g.sbank_b > 0 in
   if code_banks && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
     fail "ula.shadow and ula.bank with code banks: both write port 0x7FFD (not yet together)";
   if code_banks then use "zt_bank_vars";
@@ -1220,7 +1220,24 @@ let build (g : game) =
          (* screen 8: its sprite tables and mode changes (SC78), the
             multi-mode text (SC678); text on a bitmap page (TBX) *)
          @ (if g.sc8 then [ "SC78"; "SC678" ] else [])
+         (* a road: the hardware scroller's rows made by a proc, a RAM ring *)
+         @ (if List.mem ("ZH_ROAD", 1) g.equates || List.mem ("ZHB_ROAD", 1) g.equates then [ "ROAD" ] else [])
          @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])) in
+  (* a second Scroller hardware: a renamed copy of the scroller's routines
+     (zh_ names become zhb_), and the line interrupt trying both splits *)
+  if g.scroll_b then begin
+    let own n = String.starts_with ~prefix:"zh_" n in
+    Hashtbl.iter (fun n r -> if own n then
+                     Hashtbl.replace lib (Check.rename_b n)
+                       { rname = Check.rename_b r.rname; text = Check.rename_b r.text;
+                         deps = List.map Check.rename_b r.deps;
+                         ram = List.map (fun (a, b, c) -> Check.rename_b a, b, c) r.ram;
+                         provides = List.map Check.rename_b r.provides })
+      (Hashtbl.copy lib);
+    Hashtbl.replace lib "zt_split2"
+      { rname = "zt_split2"; text = "zt_split2:\n    call zh_split\n    jp zhb_split\n";
+        deps = [ "zh_split"; "zhb_split" ]; ram = []; provides = [] }
+  end;
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
@@ -1401,7 +1418,10 @@ let build (g : game) =
   let scroll_family r =
     g.sbank > 0
     && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_"; "zh_" ] || r = "zw_tiles" || r = "zw_rows")
-    && not (List.mem r [ "zh_vblank"; "zh_split" ]) && not (String.ends_with ~suffix:"_vars" r) in
+    && not (List.mem r [ "zh_vblank"; "zh_split"; "zh_off" ]) && not (String.ends_with ~suffix:"_vars" r) in
+  let scroll_family_b r =
+    g.sbank_b > 0 && String.starts_with ~prefix:"zhb_" r
+    && not (List.mem r [ "zhb_vblank"; "zhb_split"; "zhb_off" ]) && not (String.ends_with ~suffix:"_vars" r) in
   let banked_labels =
     if g.sbank = 0 then banked_labels
     else begin
@@ -1411,6 +1431,20 @@ let build (g : game) =
       if g.extra_rom <> "" then Printf.bprintf b "; ---- the scroller's data\n%s" g.extra_rom;
       banked_labels @ List.filter_map (fun r -> if scroll_family r.rname then Some (r.rname, g.sbank) else None) routines
     end in
+  let banked_labels =
+    if g.sbank_b = 0 then banked_labels
+    else begin
+      let b = match Hashtbl.find_opt bank_code g.sbank_b with
+        | Some b -> b | None -> let b = Buffer.create 4096 in Hashtbl.replace bank_code g.sbank_b b; b in
+      List.iter (fun r -> if scroll_family_b r.rname then Printf.bprintf b ";@@ %s (bank %d)\n%s\n" r.rname g.sbank_b r.text) routines;
+      if g.extra_rom_b <> "" then Printf.bprintf b "; ---- the second scroller's data\n%s" g.extra_rom_b;
+      banked_labels @ List.filter_map (fun r -> if scroll_family_b r.rname then Some (r.rname, g.sbank_b) else None) routines
+    end in
+  (* a road's row proc, called by its scroller's put_row through an alias
+     (zh_rowproc equ p_…): in the scroller's bank, a direct call *)
+  let banked_labels = banked_labels
+                      @ (if g.sbank > 0 then [ "zh_rowproc", g.sbank ] else [])
+                      @ (if g.sbank_b > 0 then [ "zhb_rowproc", g.sbank_b ] else []) in
   let tramps = Hashtbl.create 16 in
   let rewrite own text =
     if not code_banks then text
@@ -1543,11 +1577,12 @@ let build (g : game) =
   end;
   if not code_banks then print_tables ();
   if g.extra_rom <> "" && g.sbank = 0 then pr "; ---- the world\n%s" g.extra_rom;
+  if g.extra_rom_b <> "" && g.sbank_b = 0 then pr "; ---- the second scroller\n%s" g.extra_rom_b;
   pr "; ---- runtime\n";
   (* the home's routines: their calls into a banked scroller's through
      trampolines *)
-  List.iter (fun r -> if not (List.mem r.rname pinned) && not (scroll_family r.rname) then
-                pr ";@@ %s\n%s\n" r.rname (if g.sbank > 0 then rewrite 0 r.text else r.text)) routines;
+  List.iter (fun r -> if not (List.mem r.rname pinned) && not (scroll_family r.rname) && not (scroll_family_b r.rname) then
+                pr ";@@ %s\n%s\n" r.rname (if g.sbank > 0 || g.sbank_b > 0 then rewrite 0 r.text else r.text)) routines;
   if List.exists (fun r -> r.rname = "zx_flip") routines then
     pr "zx_scr_tab:\n%s    dw 0\n" (String.concat "" (List.map (fun e -> "    dw " ^ e ^ "\n") (scr_table routines)));
   if init_bytes <> [] then begin
@@ -1587,7 +1622,12 @@ let build (g : game) =
             let rec rows = function
               | [] -> ()
               | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
-                pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row)); rows rest in
+                (* (an element of 2 bytes: dw, as page 1's tables) *)
+                (match s.sty with
+                 | Rom (et, _) when elem_size et = 2 ->
+                   pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                 | _ -> pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row)));
+                rows rest in
             rows vals
           end) g.banked;
       pr "bank%d_end:\n    ASSERT bank%d_end <= 0xC000, \"bank %d is full\"\n    ds 0xC000 - $, 0xFF\n" b b b
@@ -1622,7 +1662,7 @@ let build (g : game) =
         let free = String.concat "\n" (List.filter (fun l ->
             let t = String.trim l in
             not (String.starts_with ~prefix:"ASSERT page1_data_end" t || String.starts_with ~prefix:"ASSERT rom_end" t
-                 || String.starts_with ~prefix:"ds 0x" t)) lines) in
+                 || (String.starts_with ~prefix:"ASSERT bank" t) || String.starts_with ~prefix:"ds 0x" t)) lines) in
         match Zasm.assemble ~file:"zeta" free with
         | o ->
           let a0 = try List.assoc "page1_data" o.Zasm.symbols with Not_found -> 0 in

@@ -848,8 +848,10 @@ The full signatures are in the annex.
 - **`bank N` at the end of a declaration** (`proc`, `actor`, `scene`,
   `const`, an asset) applies to that one only and wins over the file's.
   Built (v0.5): on a `proc`, an `actor`, a `scene` (its `vblank:` stays
-  in the home: the interrupt runs it) and a `const T: rom …` table (only
-  the procs of that bank read it).
+  in the home: the interrupt runs it), a `const T: rom …` table and
+  `tiles T` (only that bank's Zeta code reads them: a runtime routine,
+  palette_table, vdp.copy, runs from another bank and does not see
+  them). An `object … = Aim(…, bank N)` too.
 - **`bank auto`** on a table or an asset has the linker place it.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;
   the compiler puts them there.
