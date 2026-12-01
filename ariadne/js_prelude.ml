@@ -11982,8 +11982,38 @@ let source = {js|
       if (rb.length >= 3 && (up ? +rb[1] + +rb[2] <= y : +rb[1] >= y + h)) { sel.collapse(n, +at[3]); return; }
     }
   }
+  // a text control's keys in a frame (the window types into the top page's
+  // fields itself, not a frame's): the text at its selection, Backspace and
+  // Delete, Enter in a textarea, the caret moved; beforeinput and input
+  // (CodeMirror's hidden textarea, in CryptPad's frame)
+  const textTypes = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
+  const isTextControl = el => el && el.nodeType === 1 && el.namespaceURI === XHTML_NS
+    && (el.localName === "textarea" || (el.localName === "input" && textTypes.has(el.type)))
+    && !el.disabled && !el.readOnly;
+  function controlKey(el, key, mods) {
+    if (mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
+    const v = el.value, s = el.selectionStart ?? v.length, e = el.selectionEnd ?? s;
+    const edit = (inputType, data, text, from, to, caret) => {
+      if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }))) return;
+      el.setRangeText(text, from, to, "end");
+      if (caret !== undefined) el.setSelectionRange(caret, caret);
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType, data }));
+    };
+    const prev = i => i - (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? 2 : 1);
+    const next = i => i + (/[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] || "") ? 2 : 1);
+    if ([...key].length === 1) { edit("insertText", key, key, s, e); return true; }
+    if (key === "Enter") { if (el.localName !== "textarea") return false; edit("insertLineBreak", null, "\n", s, e); return true; }
+    if (key === "Backspace") { if (s !== e) edit("deleteContentBackward", null, "", s, e); else if (s > 0) edit("deleteContentBackward", null, "", prev(s), s); return true; }
+    if (key === "Delete") { if (s !== e) edit("deleteContentForward", null, "", s, e); else if (s < v.length) edit("deleteContentForward", null, "", s, next(s)); return true; }
+    if (key === "ArrowLeft") { const c = s !== e ? s : Math.max(0, prev(s)); el.setSelectionRange(c, c); return true; }
+    if (key === "ArrowRight") { const c = s !== e ? e : Math.min(v.length, next(e)); el.setSelectionRange(c, c); return true; }
+    if (key === "Home") { const c = el.localName === "textarea" ? v.lastIndexOf("\n", s - 1) + 1 : 0; el.setSelectionRange(c, c); return true; }
+    if (key === "End") { let c = el.localName === "textarea" ? v.indexOf("\n", e) : -1; if (c < 0) c = v.length; el.setSelectionRange(c, c); return true; }
+    return false;
+  }
   // the default action of a key in an editing host (keydown not canceled)
   g.__editKey = function (target, key, mods) {
+    if (g.parent !== g && isTextControl(target)) return controlKey(target, key, mods);
     const host = editingHost(target);
     if (!host || mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(key)) {
