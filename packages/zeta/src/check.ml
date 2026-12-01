@@ -2530,7 +2530,7 @@ and stmt sc (st : Syntax.stmt) : st list =
           let a = match actor_named n with Some a -> a | None -> err line "clear %s: not an actor" n in
           let i = new_local sc line (Printf.sprintf "__clr%d_%s" line n) U8 in
           [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-                  [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ]) ]
+                  [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ] @ hide_fixed a (mk (V i) U8)) ]
         | _ -> err line "clear A, B") pools
   | Cmd ("palette", [ { e = Name p; _ } ], []) ->
     (* palette P (SPEC B6): its 16 entries now *)
@@ -3365,6 +3365,12 @@ let check (decls : Syntax.decl list) : game =
            let s = { sname = n; label = "t_" ^ n; sty = Rom (et, len); owner = ""; init = None; rom = [] } in
            s.rom <- [ VList [] ];      (* filled below *)
            define n (GRom s) line;
+           (match Hashtbl.find_opt Syntax.const_banks n with
+            | Some (b, _) ->
+              if !megarom = 0 then err line "const %s … bank %d: a MegaROM's" n b;
+              check_bank line ("const " ^ n) b;
+              banked := (b, s.label) :: !banked
+            | None -> ());
            ignore v
          | _ -> define n (GConst (v, ref None, ref false)) line)
       | Const _ -> err line "a typed const is one name and one value"
@@ -4086,7 +4092,9 @@ let check (decls : Syntax.decl list) : game =
           | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; b
           | _ -> 0 in
         let new_scene_proc suffix =
-          let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in p.pbank <- sbank; p in
+          let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in
+          (* its vblank: in the interrupt, so in the home *)
+          p.pbank <- (if suffix = "vblank" then 0 else sbank); p in
         let scope p = { proc = p; vars = List.map (fun (s, _) -> s.sname, s) x.sc_vars; loop_depth = 0; actor = None; cenv = [] } in
         (* the scene's variables, as it begins: their values, or 0 *)
         let set_vars p = List.map (fun (s, init) ->
@@ -4184,6 +4192,9 @@ let check (decls : Syntax.decl list) : game =
     zenter.calls <- calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
+        | Some { decl = Some d; _ } when d.body <> [] && List.for_all (fun (st : Syntax.stmt) -> st.s = Pass) d.body ->
+          (* update: pass (the scene calls its methods): not called at all *)
+          Some None
         | Some up ->
           let i = fresh_sym "zt_update" ("upd_" ^ a.an) U8 in
           zupdate.locals <- zupdate.locals @ [ i ];
@@ -4197,8 +4208,8 @@ let check (decls : Syntax.decl list) : game =
           (match List.assoc_opt "still" a.amethods with
            | Some still when !uses_freeze ->
              zupdate.calls <- still.pname :: zupdate.calls;
-             Some (SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool, [ over still ], [ over up ]))
-           | _ -> Some (over up))
+             Some (Some (SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool, [ over still ], [ over up ])))
+           | _ -> Some (Some (over up)))
         | None -> None) (List.rev !actors) in
     (* a scene with a world steps it right after its hero's behaviour
        (msxdsl's go_edge inside Hero.update: the actors spawned by a room
@@ -4281,7 +4292,7 @@ let check (decls : Syntax.decl list) : game =
           Some (an, (once [ SSet (zs_moved, step_of s 0) ] :: List.init (mx - 1) (fun _ -> once [])) @ reach)) !scrollers in
     let named_updates = List.map2 (fun (n, _) u -> n, u) (List.filter (fun (_, a) -> List.mem_assoc "update" a.amethods) (List.rev !actors)) updates in
     let updates = List.concat_map (fun (n, u) ->
-        u :: (match List.assoc_opt n follows with Some f -> f | None -> [])
+        Option.to_list u @ (match List.assoc_opt n follows with Some f -> f | None -> [])
         @ List.filter_map (fun (h, st) -> if h = n then Some st else None) hero_steps) named_updates in
     List.iter (fun (n, _) -> if not (List.mem_assoc n named_updates) then err 0 "follow %s: it has no behaviour to follow" n) follows;
     zupdate.body <- autos @ dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);

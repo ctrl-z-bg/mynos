@@ -245,9 +245,18 @@ pages, fade in; `phase` LEAVING, DRAWING, ENTERING), `load_room`,
 `set_tile_at` (both pages), `draw_cell`, `cur`, `rx`, `ry`, `loaded`,
 `front`, `back`, the cells by name (`W.chest`, from the CSV's `name`
 column), `W.hero_room`, `hero_x`, `hero_y` (the spawns' hero), and the
-spawns of the room into the pools at its loading. Not built: the legend's
+spawns of the room into the pools at its loading. Built too (2026-12-01,
+for LANDFALL's Base): msxdsl's fades (`fade N` palettes each way, the
+start one left out: `fade_to`; `W.fi = W.FADE` after `change_room` for no
+fade out), `fade_out F`, `fade_in F` (`fade(A, B, n)` tables),
+`cells_per_frame (a, b)`, `pages` reset to 2 by `change_room` (1 draws the
+front page only, 3 the `spare` too: a soft sprite's clean page, which
+`set_tile_at` draws as well; nothing drawn in the `loaded` frame),
+`ROOM_TOP`, `ROOM_BOTTOM`, `bank N` (the rooms' map and the world's
+procs in that bank), the room copied with LDIR. Not built: the legend's
 actions (pickups, exits), `on room`, `remember`, `cells_per_frame` at 50
-Hz, `double` off, `mode 8` (tests/zeta/games/bworld.zt).
+Hz (a, the 60 Hz count, on both), `double` off, `mode 8`
+(tests/zeta/games/bworld.zt).
 
 Rooms of 16×16 cells from an `image` sheet, drawn with HMMM, with palette
 fades.
@@ -289,7 +298,7 @@ with `bottom 20`.
 | `DRAWING` | `cells_per_frame` cells per frame in the front page, then in the back one and in the `spare` | still, because the screen is off (D14) | 31.6–34.0 kT (12 cells at 60 Hz), 42.6–45.1 kT (16 at 50 Hz) |
 | `ENTERING` | screen on; one step of `fade_in` per frame | they move; the input comes back | 1.25 kT per frame |
 
-With 8-step fades, a single page: 9 + 16 + 9 = 34 frames at 60 Hz. Ixtal
+With 8-step fades, a single page: 8 + 1 + 16 + 8 = 33 frames at 60 Hz (msxdsl's count: until 2026-12-01 Zeta wrote 9 palettes a fade). Ixtal
 does not drop frames (m).
 
 ### In the game
@@ -799,8 +808,9 @@ the phase (`phase_x`, `phase_y`). A box off the screen is not tested.
 **Built** (2026-11-30): `actor A topdown speed v [feet (x, y, w, h)]
 [blocking F]` on a `World` or a `BitmapWorld` (its `span_v`/`span_h`):
 `steer_(mx, my)`, `move_()` (x then y, each refused at the leading side
-of the feet box: one slides along the walls; a step past the screen's
-edge is let through, for the world's room change), `control()`,
+of the feet box, or x past 240, y past 176, msxdsl's max_x and max_y: one
+slides along the walls; the room change is the game's, msxdsl's
+`exit_edge` written in it), `control()`,
 `facing` (down 0, up 1, right 2, left 3), `blocked`, the anims `stand` and
 `walk`. Not built: `dirs 4`, `probe`, `bounds`, `edges`, `exit margin`,
 the knock (tests/zeta/games/topdown.zt).

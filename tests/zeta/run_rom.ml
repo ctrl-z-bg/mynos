@@ -74,8 +74,12 @@ let () =
     | Some p -> List.filter_map (fun w ->
         match String.split_on_char ':' w with
         | [ f; a; v ] ->
-          let addr = match int_of_string_opt a with Some n -> n | None ->
-            (match List.assoc_opt a syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ a)) in
+          (* an address, a symbol, or symbol+N (a field's high bytes: +256) *)
+          let sym a = match List.assoc_opt a syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ a) in
+          let addr = match int_of_string_opt a, String.index_opt a '+' with
+            | Some n, _ -> n
+            | None, Some i -> sym (String.sub a 0 i) + int_of_string (String.sub a (i + 1) (String.length a - i - 1))
+            | None, None -> sym a in
           Some (int_of_string f, addr, int_of_string v)
         | _ -> None) (String.split_on_char ' ' p)
     | None -> [] in

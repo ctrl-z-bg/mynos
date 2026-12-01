@@ -567,8 +567,8 @@ let expand_actor ctx (dline : int) (a : actor) =
     end else if topdown then begin
       (* topdown (§L13): 8 directions at speed (diagonals not slowed, as
          msxdsl's TopDown); x then y, each refused when the leading side of
-         the feet box would enter a blocking cell: one slides along the
-         walls; a step past the screen's edge is the world's (a room) *)
+         the feet box would enter a blocking cell, or x past 240, y past
+         176 (msxdsl's max_x, max_y): one slides along the walls *)
       const "P_SPEED" (fixe dline (rv (pf "speed" 1.0)));
       let fx, fy, fw, fh = match opt_of a.aopts "feet" with
         | Some e -> (match ints_of dline e with [ x; y; w'; h ] -> x, y, w', h | _ -> err dline "feet (x, y, w, h)")
@@ -598,22 +598,21 @@ let expand_actor ctx (dline : int) (a : actor) =
             let top: u8 = int(y) + %d
             let px: u8 = int(nx) + %d
             if vx > 0: px = int(nx) + %d
-            if vx > 0 and int(nx) < int(x) or vx < 0 and int(nx) > int(x): x = nx
-            elif %s.span_v(px, top, top + %d) & %d == 0: x = nx
+            if int(nx) <= 240 and %s.span_v(px, top, top + %d) & %d == 0: x = nx
             else: blocked |= 1
         if vy != 0:
             let ny: ufix = ufix(fix(y) + vy)
             let left: u8 = int(x) + %d
             let py: u8 = int(ny) + %d
             if vy > 0: py = int(ny) + %d
-            if %s.span_h(left, left + %d, py) & %d == 0: y = ny
+            if int(ny) <= %d and %s.span_h(left, left + %d, py) & %d == 0: y = ny
             else: blocked |= 2
     proc control():
         if safe > 0: safe -= 1
         steer_(move.x, move.y)
         move_()
         look_()
-|} fy fx (fx + fw - 1) w (fh - 1) block fx fy (fy + fh - 1) w (fw - 1) block;
+|} fy fx (fx + fw - 1) w (fh - 1) block fx fy (fy + fh - 1) (min 176 (192 - (fy + fh))) w (fw - 1) block;
       if not (has_method "update") then pr "    update:
         control()
 ";
@@ -991,7 +990,8 @@ let csv_rows line path =
 let bitmap_world_text pal_files line n opts =
   let get k = match List.assoc_opt k opts with Some (Some e) -> Some e | _ -> None in
   List.iter (fun (k, _) -> if not (List.mem k [ "rooms"; "cells"; "flags"; "palette"; "top"; "bottom"; "page"; "fade";
-                                                "spawns"; "pools"; "lines"; "canvas" ]) then
+                                                "spawns"; "pools"; "lines"; "canvas";
+                                                "fade_out"; "fade_in"; "cells_per_frame"; "bank" ]) then
                 err line "BitmapWorld(%s …): not yet" k) opts;
   let str k = match get k with Some { e = Str s; _ } -> Some s | Some _ -> err line "BitmapWorld(%s \"FILE\")" k | None -> None in
   let nm k = match get k with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld(%s NAME)" k in
@@ -1001,6 +1001,17 @@ let bitmap_world_text pal_files line n opts =
   let top = num "top" 0 and bottom = num "bottom" 0 and page = num "page" 0 and fade = num "fade" 8 in
   let lines = num "lines" 212 in
   let rh = (lines - top - bottom) / 16 in
+  (* cells_per_frame (a, b): a at 60 Hz (b, at 50, not yet told apart) *)
+  let cpf = match get "cells_per_frame" with
+    | Some e -> (match ints_of line e with [ a; _ ] | [ a ] -> a | _ -> err line "cells_per_frame (a, b)")
+    | None -> 12 in
+  (* fade_out F, fade_in F: fade(A, B, fade) tables (their first palette
+     A, skipped: msxdsl's fade_to); else made from the palette *)
+  let fade_tab k = match get k with
+    | Some { e = Name f; _ } -> Some f
+    | Some _ -> err line "BitmapWorld(%s F): a fade(A, B, n) table" k
+    | None -> None in
+  let fo = fade_tab "fade_out" and fi_t = fade_tab "fade_in" in
   let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
                                                                                  | None -> err line "%s: %s is not a cell" rooms v) r)
       (csv_rows line rooms) in
@@ -1052,6 +1063,7 @@ let bitmap_world_text pal_files line n opts =
   pr "const %sflg: rom u8[] = [%s]\n" p (ints flags);
   List.iter (fun (nm, c) -> pr "const %s%s = %d\n" p nm c) names;
   pr "const %sCOLS = %d\nconst %sROWS = %d\nconst %sSIZE = %d\nconst %sTOP = %d\nconst %sNROOMS = %d\n" p cols p rh p (16 * rh) p top p nrooms;
+  pr "const %sROOM_TOP = %d\nconst %sROOM_BOTTOM = %d\nconst %sCPF = %d\n" p top p (top + 16 * rh) p cpf;
   pr "const %sLEAVING = 1\nconst %sDRAWING = 2\nconst %sENTERING = 3\nconst %sFADE = %d\n" p p p p fade;
   List.iter (fun (k, (r, x, y)) -> pr "const %s%s_room = %d\nconst %s%s_x = %d\nconst %s%s_y = %d\n" p k r p k x p k y) singles;
   if sp <> [] then begin
@@ -1085,8 +1097,13 @@ let bitmap_world_text pal_files line n opts =
     @ry = ry
     @cur = ry * @COLS + rx
     let off: u16 = u16(@cur) * @SIZE
-    for i in 0..@SIZE:
-        @room[i] = @map[off + i]
+    asm:
+        ld hl,{&@map}
+        ld de,{off}
+        add hl,de
+        ld de,{&@room}
+        ld bc,{@SIZE}
+        ldir
 proc @spawn():
 |});
   if pools <> [] then pr "    clear %s\n" (String.concat ", " pools);
@@ -1123,10 +1140,16 @@ proc @span_h(x0: u8, x1: u8, py: u8) -> u8:
 proc @draw_cell(t: u8, x: u8, y: u8, pg: u8):
     $IMG.draw(t, x, y, pg)
 proc @set_tile_at(px: u8, py: u8, t: u8):
+    # the RAM room, then (not in the loaded frame: the room is drawn after
+    # it) both pages, and the spare too while pages is 3 (a soft sprites'
+    # clean page)
+    if py < @TOP or py >= @TOP + @ROWS * 16: return
     let k: u8 = ((py - @TOP) & 0xF0) + (px >> 4)
     @room[k] = t
+    if @loaded != 0: return
     @draw_cell(t, px & 0xF0, ((py - @TOP) & 0xF0) + @TOP, @front)
     @draw_cell(t, px & 0xF0, ((py - @TOP) & 0xF0) + @TOP, @back)
+    if @pages >= 3: @draw_cell(t, px & 0xF0, ((py - @TOP) & 0xF0) + @TOP, @spare)
 proc @draw_all(pg: u8):
     let k: u8 = 0
     while k < @SIZE:
@@ -1144,16 +1167,25 @@ proc @show_room(rx: u8, ry: u8):
     vdp.display_page(@front)
     vdp.show()
 proc @change_room(rx: u8, ry: u8):
+    # (no fade out: W.fi = W.FADE after it)
     @nrx = rx
     @nry = ry
     @fi = 0
+    @cpf = @CPF
+    @pages = 2
+    @loaded = 0
     @phase = @LEAVING
 |});
+  let tpl t = replace "$FOUT" (match fo with Some f -> f | None -> p ^ "fout")
+      (replace "$FOFF" (if fo = None then "0" else "32")
+         (replace "$FIN" (match fi_t with Some f -> f | None -> p ^ "fin")
+            (replace "$FIOFF" (if fi_t = None then "0" else "32") (tpl t)))) in
+  let bank = num "bank" 0 in
   pr "%s" (tpl {|proc @room_step() -> bool:
     if @phase == 0: return false
     if @phase == @LEAVING:
-        if @fi <= @FADE:
-            vdp.palette_table(@fout, u16(@fi) * 32)
+        if @fi < @FADE:
+            vdp.palette_table($FOUT, $FOFF + u16(@fi) * 32)
             @fi += 1
             return true
         vdp.hide()
@@ -1186,8 +1218,8 @@ proc @change_room(rx: u8, ry: u8):
                 @fi = 0
                 @phase = @ENTERING
         return true
-    if @fi <= @FADE:
-        vdp.palette_table(@fin, u16(@fi) * 32)
+    if @fi < @FADE:
+        vdp.palette_table($FIN, $FIOFF + u16(@fi) * 32)
         @fi += 1
         return true
     @phase = 0
@@ -1202,11 +1234,21 @@ proc @change_room(rx: u8, ry: u8):
           | _ -> err line "%s: %s is not R G B" path l) rest)
     | _ -> err line "%s: not a JASC palette" path in
   let mix x k = (x * (fade - k) + fade / 2) / fade in
-  let table up = String.concat ", " (List.concat (List.init (fade + 1) (fun k ->
-      let k = if up then fade - k else k in
+  let table up = String.concat ", " (List.concat (List.init fade (fun k ->
+      let k = if up then fade - 1 - k else k + 1 in
       List.concat_map (fun (r, g, bl) -> [ string_of_int ((mix r k lsl 4) lor mix bl k); string_of_int (mix g k) ]) rgb))) in
   pr "const %sfout: rom u8[] = [%s]\nconst %sfin: rom u8[] = [%s]\n" p (table false) p (table true);
-  Buffer.contents b
+  (* bank N: the rooms' map and the world's procs in MegaROM bank N *)
+  if bank = 0 then Buffer.contents b
+  else
+    String.split_on_char '\n' (Buffer.contents b)
+    |> List.map (fun l ->
+        let n = String.length l in
+        if String.starts_with ~prefix:"proc " l && n > 0 && l.[n - 1] = ':' then
+          String.sub l 0 (n - 1) ^ Printf.sprintf " bank %d:" bank
+        else if String.starts_with ~prefix:("const " ^ p ^ "map:") l then l ^ Printf.sprintf " bank %d" bank
+        else l)
+    |> String.concat "\n"
 
 let aim_text line n opts =
   let get k = List.assoc_opt k opts in

@@ -193,13 +193,13 @@ actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 body (0, 0, 12, 16) hitbox 
             return
         draw pilot_s frame f ox 254 flip flip
 
-proc fire():
+proc fire() bank 6:
     let x: u8 = int(pilot.x)
     if pilot.flip: spawn Bolt(x = x - 14, wy = view.world_line(int(pilot.y)) + 1, dx = -3, t = BOLT_T, y = view.OFF)
     else: spawn Bolt(x = x + 10, wy = view.world_line(int(pilot.y)) + 1, dx = 3, t = BOLT_T, y = view.OFF)
     sound fx.blast priority 1
 
-proc pilot_hit():
+proc pilot_hit() bank 6:
     if pilot.shield > 0 or pilot.dying > 0 or airlock > 0 or not pilot.alive: return
     pilot.dying = 1
     pilot.jet = false
@@ -453,11 +453,11 @@ actor Blast max 2 slot 14 bank 6:
         y = yy
         draw blast_s frame t >> 2
 
-proc blast_at(x: u8, wy: u16):
+proc blast_at(x: u8, wy: u16) bank 6:
     spawn Blast(x = x, wy = wy, y = view.OFF)
     sound fx.boom priority 2
 
-proc caves_clear():
+proc caves_clear() bank 6:
     Pilot[0].kill()
     for s in Slab: Slab[s].kill()
     for c in Crawler: Crawler[c].kill()
@@ -469,12 +469,12 @@ proc caves_clear():
     for b in Blast: Blast[b].kill()
 
 # ---------------------------------------------------------------- the HUD row
-proc hud_put(x: u8, t: u8):
+proc hud_put(x: u8, t: u8) bank 6:
     if hud_sh[x] != t:
         hud_sh[x] = t
         tile x, 0, t
 
-proc hud_draw():
+proc hud_draw() bank 6:
     for k in 0..32: hud_put(k, HUD_ROW[k])
     if card_taken: hud_put(COL_CARD, G_CARD)
     else: hud_put(COL_CARD, G_SPACE)
@@ -482,7 +482,7 @@ proc hud_draw():
     hud_lives = 255
     hud_fuel = 255
 
-proc hud_step():
+proc hud_step() bank 6:
     if hud_msg_t > 0:
         hud_msg_t -= 1
         if hud_msg_t == 0: hud_draw()
@@ -509,22 +509,22 @@ proc hud_step():
             if k < segs: hud_put(COL_FUEL + k, G_FUEL)
             else: hud_put(COL_FUEL + k, G_NOFUEL)
 
-proc hud_msg():
+proc hud_msg() bank 6:
     for k in 0..MSG_N: hud_put(MSG_COL + k, MSG[CM_CARD * MSG_N + k])
     hud_msg_t = MSG_T
 
-proc add_score(n: u8):
+proc add_score(n: u8) bank 6:
     score += n
     if score >= next_extra:
         next_extra += EXTRA
         if lives < MAX_LIVES: lives += 1
         sound fx.power priority 3
 
-proc ring_text(m: u8, row: u8):
+proc ring_text(m: u8, row: u8) bank 6:
     for k in 0..MSG_N: view.poke(MSG_COL + k, row, MSG[m * MSG_N + k])
 
 # ---------------------------------------------------------------- the camera and the spawns
-proc camera():
+proc camera() bank 6:
     cam_dy = 0
     let yy: u8 = int(pilot.y)
     let d: i8 = 0
@@ -541,12 +541,12 @@ proc camera():
         cam_dy = u8(view.world_y) - old
         pilot.y = ufix(fix(pilot.y) - fix(cam_dy))
 
-proc spawn_due():
+proc spawn_due() bank 6:
     while spi < N_SPAWNS and u16(SPAWNS[spi].row) <= view.top + 23:
         spawn_rec(spi)
         spi += 1
 
-proc spawn_rec(i: u8):
+proc spawn_rec(i: u8) bank 6:
     let k: u8 = SPAWNS[i].kind
     let x: u8 = SPAWNS[i].x
     let p: u8 = SPAWNS[i].p
@@ -561,7 +561,7 @@ proc spawn_rec(i: u8):
         spawn Slab(x = x + 16, wy = wy + 8, dy = LIFT_V, n = p << 4, y = view.OFF)
     elif k == CARD and not card_taken: spawn Card(x = x, wy = wy, y = view.OFF)
 
-proc restart():
+proc restart() bank 6:
     restart_due = false
     vdp.hide()
     view.show(CHECK_TOP[check_i])
@@ -571,7 +571,7 @@ proc restart():
     if spi > CARD_SP: spawn_rec(CARD_SP)
     spawn_due()
 
-proc progress():
+proc progress() bank 6:
     if pilot.dying > 0:
         pilot.dying += 1
         if pilot.dying == DIE_T:
@@ -595,7 +595,7 @@ proc progress():
         elif hud_msg_t == 0:
             hud_msg()
 
-proc airlock_step():
+proc airlock_step() bank 6:
     air_t += 1
     if airlock == A_OPEN:
         if air_t % DOOR_T == 0:
@@ -619,15 +619,15 @@ proc airlock_step():
         phase_done = 2
         if score > hiscore: hiscore = score
         vdp.hide()
-        go Ending                       # Base, when it is ported
+        go Base
 
-proc door_step(k: u8):
+proc door_step(k: u8) bank 6:
     let row: u8 = DOOR_ROW - u8(view.top) + 1
     for r in 0..4:
         for c in 0..4:
             view.poke(DOOR_COL + c, row + r, DOOR[(k << 4) + (r << 2) + c].tile)
 
-proc game_over():
+proc game_over() bank 6:
     Pilot[0].kill()
     music stop
     if score > hiscore: hiscore = score
@@ -635,7 +635,7 @@ proc game_over():
     over_t = OVER_T
 
 # ---------------------------------------------------------------- the scene
-scene Caves:
+scene Caves bank 6:
     enter:
         vdp.hide()
         screen tiles nofont
