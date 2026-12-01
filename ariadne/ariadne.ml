@@ -2251,8 +2251,13 @@ let window first =
                     ignore (Scripts.pointer s ~kind:"up" None ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"")))
            now_q;
          let mx = ui.Gui.mx and my = ui.Gui.my in
-         if ui.Gui.wheel <> 0 && inside mx my then
-           if Scripts.wheel s (target mx my) ~x:(mx - box_x) ~y:(my - box_y) ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
+         (* (the wheel's event: to the page's or the frame's scripts under
+            the pointer; prevented, nothing scrolls) *)
+         if ui.Gui.wheel <> 0 then
+           (match route mx my with
+            | Some (rs, t, cx, cy) ->
+              if Scripts.wheel rs t ~x:cx ~y:cy ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
+            | None -> ())
        | None -> if st.shown.session = None || st.popup <> None then input_queue := []);
       let typed =
         if queued_keys then (ui.Gui.keys <- !typed_now; !typed_now)
@@ -2314,6 +2319,24 @@ let window first =
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
+      (* the wheel over a scroll container in a frame's page (the innermost
+         that can move that way): it scrolls, before the frame's page *)
+      (if ui.Gui.wheel <> 0 then
+         match frame_at ui.Gui.mx ui.Gui.my with
+         | Some (_, _, _, _, _, c, cp, cox, coy) ->
+           let px = ui.Gui.mx - cox and py = ui.Gui.my - coy in
+           let d = ui.Gui.wheel * 48 in
+           let under = List.filter (fun (_, (sc : Layout.scroller)) ->
+               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) cp.Layout.scrollers in
+           (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
+            | (_, sc) :: _ ->
+              if set_scroll c sc.snode sc.sleft (sc.stop + d) then begin
+                ui.Gui.wheel <- 0;
+                Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
+              end
+            | [] -> ())
+         | None -> ());
       (* the wheel over a frame whose page is taller: that page scrolls;
          one at its end that way, or scrolling="no" (an ad's), leaves it
          to the page (as browsers chain scrolls) *)
