@@ -3113,3 +3113,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   slashed zero, in `packages/basic/font.txt` (109 characters); a
   blinking block cursor; the first screen. Both files are read when
   the BASIC starts, never compiled in. No code yet: mynos-pa14.2.
+- 2026-12-01: MyNOS BASIC's interpreter (mynos-pa14.2.1, branch
+  `basic`): `packages/basic` (exact numbers behind `Number`, values
+  with lists and dictionaries copied on change, the parser, a compiler
+  that checks every jump before `RUN`, Ready. with RUN, CONT, LIST,
+  RENUM, SAVE, LOAD). `tests/basic/host.sh` builds it on the host (dev
+  container) and runs the examples of `doc/decisions/basic.md` and
+  `tests/basic/language.md`: 68 pass, the 2 of `ASK$` wait for phase 3.
+  No window yet (mynos-pa14.2.2).

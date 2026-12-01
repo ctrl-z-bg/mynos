@@ -1938,3 +1938,38 @@ browser stayed, because the page kept its address.
 **Lesson.** A page that asks for a decision must hand it over: the
 choice is finished when the one who builds can read it, not when it is
 clicked.
+
+## 2026-12-01 — MyNOS BASIC: the interpreter, tested on the host
+
+**Done.** `packages/basic`: `number.ml` (Num behind one module, the
+quota on digits, the printing with `…` and `~`), `value.ml` (texts,
+lists, dictionaries, exact JSON), `lexer.ml`, `parser.ml`, `interp.ml`
+(each unit compiled to instructions, the blocks made jumps),
+`repl.ml` (Ready.). `tests/basic/host.sh` builds it with `ocamlc
+-custom` and Num's C stubs in the dev container, and runs the
+Markdown examples as tests in a second.
+
+**Choices worth remembering.**
+- A FOR keeps its limit and step in the frame, under the loop's
+  number, not on a stack: a GOTO out of a loop leaves nothing to undo,
+  as the decision asks.
+- A Break waits inside the program: the host's `on_break` runs a
+  nested Ready.; CONT returns from it, and the program goes on where it
+  was, even deep in procedures. RUN there raises, and unwinds the
+  stopped program.
+- Lists and dictionaries are copied on change without reference
+  counts: one stored in a second place is marked shared, and the first
+  place that changes it takes its own copy.
+
+**Symptom.** Every IF and every FOR ran as if their jumps were missing,
+or the compiler died with Not_found.
+
+**Cause.** The jumps found later were kept in a `Hashtbl` keyed by
+(unit, position), the unit a record with a mutable counter: its hash
+changed as instructions were added, and the entries were never found
+again.
+
+**Fix.** A table per unit, keyed by the position alone.
+
+**Lesson.** A `Hashtbl` key is hashed by its contents: never a record
+that still changes.
