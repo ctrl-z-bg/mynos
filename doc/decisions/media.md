@@ -3,7 +3,9 @@
 - **Issues:** none yet
 - **Date:** 2026-12-02
 - **Status:** draft, for the owner to review. Nothing is built. Open
-  choices are marked **(open)**, each with a recommendation.
+  choices are marked **(open)**, each with a recommendation. Decided by
+  the owner (2026-12-02): H.264 and AAC are in (choice 9); hardware
+  decoding is to be investigated (choice 11).
 
 ## Why
 
@@ -102,7 +104,7 @@ Containers:
   Source Extensions.
 
 Every one of these formats is royalty-free; MP3's patents expired in
-2017. For H.264 and AAC, see choice 9.
+2017. H.264 and AAC are added by choice 9.
 
 **Assembly code:**
 
@@ -309,28 +311,37 @@ The first nodes:
 - `PannerNode`'s HRTF spatialization, and `ConvolverNode` with long
   impulse responses.
 
-### 9. H.264 and AAC (open)
+### 9. H.264 and AAC: in (the owner's, 2026-12-02)
 
 Much of the web serves only these: most HLS streams, many sites' MP4
-files, and some of YouTube's formats. Both are still covered by patents.
+files, and some of YouTube's formats. The owner's choice: MyNOS plays
+them.
 
-- **(a) Not included:** only the royalty-free formats of choice 2. The
-  browser says so honestly:
-  - `canPlayType("video/mp4; codecs=avc1…")` is `""`;
-  - a site with alternatives picks another format;
-  - a site with only H.264 shows its error;
-  - YouTube works (VP9, AV1 and Opus).
-- **(b) Included:**
-  - H.264 with openh264 (BSD-2). Cisco's patent licence covers only
-    Cisco's own binaries, not builds from source.
-  - AAC with FAAD2 (GPL-2.0-or-later, so compatible with MyNOS's
-    licence), or with fdk-aac, whose licence is not a free-software
-    licence.
-  - Building and distributing either decoder may need patent licences,
-    depending on the country.
+| Format | Library | Licence |
+|---|---|---|
+| H.264 (AVC), Constrained Baseline, Main and High profiles | openh264, its decoder only | BSD-2 |
+| AAC (LC, HE-AAC v1 and v2) | FAAD2 | GPL-2.0-or-later, so compatible with MyNOS's licence |
 
-**Recommendation:** (a) now. Decide (b) once the rest works, when there
-is a measure of how many of the sites that matter need it.
+- **Not fdk-aac:** its licence is not a free-software licence, and is
+  not compatible with the GPL.
+- **Patents:** both formats are still covered by patents in some
+  countries. Cisco's patent licence for H.264 covers only Cisco's own
+  binaries, not builds from source. Building and distributing these
+  decoders may need patent licences, depending on the country. The
+  documentation says so, and the build has a switch that leaves the two
+  decoders out (`MEDIA_PATENTED=0`), for whoever needs an image without
+  them.
+- **Consequences:**
+  - `canPlayType()` and `isTypeSupported()` answer for `avc1.*` and
+    `mp4a.40.*` codec strings;
+  - the MP4 reader of choice 2 reads `avc1`/`avcC` and `mp4a`/`esds`;
+  - MPEG-2 transport streams still need no reader: hls.js converts them
+    to fragmented MP4.
+- **openh264's assembly code** (x86 and AArch64) follows the same rule
+  as the others' (choice 2): plain C first.
+- HEVC (H.265) is not in: few browsers play it on the web, and its
+  free decoders (libde265, LGPL) and patent pools are a decision of
+  their own. It matters for hardware decoding (choice 11).
 
 ### 10. DRM: Clear Key only
 
@@ -349,6 +360,77 @@ is a measure of how many of the sites that matter need it.
     netd uses it).
 - Clear Key is used mostly in tests (WPT's `encrypted-media`), seldom by
   real sites. It comes last, if at all.
+
+### 11. Hardware decoding (to investigate, the owner's, 2026-12-02)
+
+Software decoding is the baseline everywhere (choices 2 and 9).
+Hardware decoding would take the work off the processors, above all
+for H.264 and HEVC at 720p and more, and on the Raspberry Pi. What
+exists, as of 2026-12-02:
+
+- **Virtual machines: virtio-media.**
+  - VIRTIO 1.4 defines a media device (device ID 48): V4L2's interface
+    carried over virtio. A decoder is V4L2's stateful memory-to-memory
+    decoder: the guest gives compressed buffers, the host gives
+    pictures.
+  - QEMU's side is `vhost-user-media` (Albert Esteve's series, June to
+    September 2026, pulled into the virtio maintainer's tree in
+    September 2026). The decoding is done by a vhost-user daemon on the
+    host, such as rust-vmm's `vhost-device-media`, which can use the
+    host's own decoders.
+  - The QEMU installed here (11.0.3) has neither virtio-media nor a
+    video device. Which QEMU release ships it, and which of the
+    daemon's back ends decode H.264 on the host's GPU, must be checked.
+  - The older proposal, virtio-video (its specification at v10 in
+    February 2026), is being overtaken by virtio-media.
+  - For MyNOS: a virtio driver like vblkd and netd, through libmynos's
+    virtio transport (`virtio.md`), speaking V4L2's structures as
+    virtio messages. One driver gives every codec that the host
+    decodes, on x86-64 and AArch64 alike.
+- **virtio-gpu.** Its video paths (virglrenderer's VA-API, Vulkan Video
+  through "native contexts") are experimental, tied to Mesa's drivers in
+  a Linux guest, and not in QEMU's releases. Not a path for MyNOS.
+- **Raspberry Pi 4 and 400 (BCM2711).**
+  - H.264: a hardware block that the VideoCore firmware drives. Linux
+    reaches it through VCHIQ and MMAL (the `bcm2835-codec` V4L2
+    driver), not through registers. MyNOS would need a VCHIQ driver;
+    Circle has one for its sound, which is a starting point.
+  - HEVC: a separate block ("rpivid"), a stateless decoder driven
+    through its registers. Linux's driver is under review (v5 in
+    February 2026); its source is the documentation. A stateless decoder
+    needs the stream parsed by the driver (slice headers, reference
+    lists), so it is more work than a stateful one.
+- **Raspberry Pi 5 (BCM2712).** Only the HEVC block: no H.264 hardware
+  at all. Its Cortex-A76 decodes 1080p H.264 in software (about 15% of
+  the processor at 1080p30, as reported for Linux).
+- **PCs without a virtual machine (Intel, AMD).** Their decoders are
+  part of the GPU (Intel's media engine, AMD's VCN), driven with the
+  GPU's command buffers and signed firmware. That means a GPU driver,
+  which MyNOS does not have. Out of reach, short of a GPU driver.
+
+**The shape, if it pays:**
+
+- a hardware decoder is a **driver**, a process like the others:
+  `vmediad` for virtio-media, later a Pi's;
+- it serves a small protocol, `decode/1` (a stream's parameters,
+  compressed buffers in, pictures out in a shared message);
+- mediad is its client. It uses a hardware decoder when one is
+  registered and can do the stream's codec and profile, and its own
+  software decoders otherwise, or when the hardware fails;
+- Ariadne sees no difference.
+
+**The investigation (milestone H0):**
+
+1. Measure the software decoders first (V1, with choice 9's), in MyNOS
+   under KVM and on a Pi 4: what resolution and frame rate each reaches,
+   at what share of the processors.
+2. virtio-media: a QEMU with `vhost-user-media`, `vhost-device-media`
+   on the host, and what it decodes; then a minimal MyNOS driver that
+   asks the device what it can do (V4L2's `QUERYCAP` and its formats).
+3. The Pi 4: whether VCHIQ and MMAL can be driven from MyNOS with the
+   firmware that MyNOS's Pi image already boots, for H.264.
+4. A short report with each path's cost and gain, for the owner to
+   choose from.
 
 ## Architectures
 
@@ -370,15 +452,16 @@ is a measure of how many of the sites that matter need it.
 | | What | Done when |
 |---|---|---|
 | A0 | soundd: 44100 Hz, a stream's rate and volume, `position`, the shared ring | `play` plays a 44.1 kHz WAV file; the recording made with `SOUND=wav:FILE` has its frequencies |
-| A1 | mediad: MP3, Vorbis, Opus, FLAC, WAV; Ogg, WebM and MP4 audio; `play` uses it | `play song.mp3` (and .ogg, .opus, .flac) in MyNOS, checked through the recording |
+| A1 | mediad: MP3, Vorbis, Opus, FLAC, AAC, WAV; Ogg, WebM and MP4 audio; `play` uses it | `play song.mp3` (and .ogg, .opus, .flac, .m4a) in MyNOS, checked through the recording |
 | A2 | Ariadne: `<audio>`, `new Audio()`, the events, seeking with `Range`, native controls | WPT's `media-elements` tests that use audio; a podcast page plays |
 | A3 | Streamed bodies (mynos-3a9g.28); internet radio | an Icecast MP3 or Ogg stream plays for an hour, its memory flat |
 | A4 | Web Audio, the subset of choice 8 | WPT's `webaudio`, the nodes of choice 8; a game's sound effects |
 | A5 | virtio-sound | sound on AArch64's `virt` and with `VIRTIO=1` |
-| V1 | Video: VP8, VP9 and AV1 in WebM and MP4, frames in a shared ring, kept in step with the sound; full screen; WebVTT | WPT's `media-elements` tests with video; a WebM file plays in step with its sound |
+| V1 | Video: VP8, VP9, AV1 and H.264 in WebM and MP4, frames in a shared ring, kept in step with the sound; full screen; WebVTT | WPT's `media-elements` tests with video; a WebM file plays in step with its sound |
 | V2 | Media Source Extensions | WPT's `media-source`; a YouTube video plays |
 | V3 | SIMD code in the decoders where measurements ask for it | the targets of "Architectures" |
-| later | `playbackRate`; the Media Session API; Clear Key; H.264 and AAC if (b) | — |
+| H0 | Hardware decoding: the investigation of choice 11 | its report, with each path's measurements |
+| later | `playbackRate`; the Media Session API; Clear Key; hardware decoders, as H0 decides | — |
 
 ## Testing
 
@@ -411,18 +494,15 @@ is a measure of how many of the sites that matter need it.
 - `MediaRecorder`, and recording from the microphone. soundd plays, it
   does not record.
 - Picture-in-picture.
-- Hardware video decoding, for example virtio-video, which QEMU does not
-  ship.
 - Surround sound: more than two channels are mixed down to stereo.
 
 ## Open questions
 
-1. H.264 and AAC: (a) or (b) (choice 9).
-2. The card's rate: 44100 Hz everywhere, or 48000 Hz where the card has
+1. The card's rate: 44100 Hz everywhere, or 48000 Hz where the card has
    it (choice 5).
-3. The autoplay policy (choice 6).
-4. Whether Web Audio's graph is rendered in mediad, as proposed, or in a
+2. The autoplay policy (choice 6).
+3. Whether Web Audio's graph is rendered in mediad, as proposed, or in a
    service of its own. One service keeps `MediaElementAudioSourceNode`
    simple; two would keep a slow graph from delaying a video.
-5. The branch: soundd and mediad are system services, so their milestones
+4. The branch: soundd and mediad are system services, so their milestones
    (A0, A1, A5) could go to `next`, and Ariadne's to `browser`.
