@@ -622,6 +622,36 @@ CAMLprim value caml_mynos_procstat(value pid)
   CAMLreturn(r);
 }
 
+/* a process's threads (native 41): (tid, ms, name) array (mynos-85zk.5) */
+CAMLprim value caml_mynos_threads(value pid)
+{
+  CAMLparam1(pid);
+  CAMLlocal2(r, t);
+  mynos_thread_t ts[256];
+  int n = mynos_threads(Int_val(pid), ts, 256), i;
+  if (n < 0) mynos_error("threads", n);
+  r = caml_alloc(n, 0);
+  for (i = 0; i < n; i++) {
+    char name[17];
+    memcpy(name, ts[i].name, 16);
+    name[16] = 0;
+    t = caml_alloc_tuple(3);
+    Store_field(t, 0, Val_int(ts[i].tid));
+    Store_field(t, 1, Val_long(ts[i].ms));
+    Store_field(t, 2, caml_copy_string(name));
+    Store_field(r, i, t);
+  }
+  CAMLreturn(r);
+}
+
+/* the calling thread's name (native 42): the C thread that runs this
+   OCaml thread (systhreads: one each) */
+CAMLprim value caml_mynos_set_thread_name(value name)
+{
+  check("set_thread_name", mynos_threadName(String_val(name)));
+  return Val_unit;
+}
+
 /* ---- the external pager (native 37, module Pager) ---- */
 
 CAMLprim value caml_mynos_pager_register(value unit)

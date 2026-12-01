@@ -163,9 +163,10 @@ services.
 plus, for `CLOCK_REALTIME`, the CMOS clock read once at boot. Their
 resolution is therefore 1 ms. The CPU-time clocks
 (`CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`) give the
-process's CPU time: the timer ticks that found it running, kept in its
-descriptor (`cpuTicks`); a thread's is its process's. Any other clock
-counts from the boot.
+process's CPU time, the timer ticks that found it running, kept in its
+descriptor (`cpuTicks`), and the calling thread's, counted the same way
+in its `tss_t` (since December 2026; before, a thread's was its
+process's: appendix A.4). Any other clock counts from the boot.
 
 | No. | Call | On MyNOS |
 |---|---|---|

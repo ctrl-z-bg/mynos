@@ -121,4 +121,28 @@ let () =
   ok &&& check "session: a call after close opens another"
     (C.session_call s (Add 6) = 21 && !started = 3);
   C.close_session s;
+  (* each thread's processor time and name (mynos-85zk.5): one spins about
+     300 ms, one sleeps as long; both listed while alive *)
+  let finish = ref false and m2 = Mutex.create () and c2 = Condition.create () in
+  let wait_finish () = Mutex.lock m2; while not !finish do Condition.wait c2 m2 done; Mutex.unlock m2 in
+  let spun = ref false in
+  let spinner = Thread.create (fun () ->
+      Thread_info.set_name "spinner";
+      let t0 = Mynos.uptime () and x = ref 0 in
+      while Mynos.uptime () -. t0 < 0.3 do incr x done;
+      spun := !x > 0;
+      wait_finish ()) () in
+  let sleeper = Thread.create (fun () ->
+      Thread_info.set_name "sleeper"; Mynos.sleep 0.3; wait_finish ()) () in
+  Thread.delay 0.5;
+  let ts = Thread_info.of_process (Mynos.getpid ()) in
+  let find n = List.find_opt (fun t -> t.Thread_info.name = n) ts in
+  Mutex.lock m2; finish := true; Condition.broadcast c2; Mutex.unlock m2;
+  Thread.join spinner; Thread.join sleeper;
+  ok &&& check "threads named, as they named themselves"
+    (find "spinner" <> None && find "sleeper" <> None);
+  ok &&& check "the spinner's processor time (>= 150 ms)"
+    (!spun && match find "spinner" with Some t -> t.cpu_ms >= 150 | None -> false);
+  ok &&& check "the sleeper's (< 50 ms)"
+    (match find "sleeper" with Some t -> t.cpu_ms < 50 | None -> false);
   print_endline (if !ok then "threads: all checks passed" else "threads: some checks failed")

@@ -61,6 +61,18 @@ int mynos_procstat(int pid, unsigned int out[6]) {
   return __mynos_syscall(38, pid, (long)out, 0, 0, 0);
 }
 
+/* a process's threads (native 41) */
+int mynos_threads(int pid, mynos_thread_t * buf, int max) {
+  return __mynos_syscall(41, pid, (long)buf, max, 0, 0);
+}
+
+/* the calling thread's name (native 42) */
+int mynos_threadName(const char * name) {
+  unsigned int n = 0;
+  while (name[n] && n < 15) n++;
+  return __mynos_syscall(42, (long)name, n, 0, 0, 0);
+}
+
 int mynos_pagerQuery(int pid, void * addr) {
   return __mynos_syscall(37, MYNOS_PAGER_QUERY, pid, (long)addr, 0, 0);
 }

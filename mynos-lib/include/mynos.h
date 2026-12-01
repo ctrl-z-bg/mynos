@@ -184,6 +184,17 @@ int mynos_faults(int pid, unsigned int out[2]);
    the kernel, whose ticks are the idle time and whose pages are the
    RAM's; 0 or an error */
 int mynos_procstat(int pid, unsigned int out[6]);
+/* a process's threads (native 41): 24 bytes each, at most max: how many
+   (mynos-85zk.5) */
+typedef struct {
+  int tid;                    /* gettid's (the first thread's: the pid) */
+  unsigned int ms;            /* its processor time, in milliseconds */
+  char name[16];              /* the name it gave itself, "" if none */
+} mynos_thread_t;
+int mynos_threads(int pid, mynos_thread_t * buf, int max);
+/* name the calling thread (native 42): its first 15 bytes kept; 0 or an
+   error */
+int mynos_threadName(const char * name);
 
 /* THE EXTERNAL PAGER (native 37; doc/manual/appendix-b-memory.md, B.14) */
 #define MYNOS_PAGER_REGISTER 0
