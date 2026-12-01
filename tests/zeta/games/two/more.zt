@@ -1,0 +1,23 @@
+# more.zt: a file of two.zt. STEP is parts.zt's name too: each file has
+# its own (SPEC A1), two.zt reaches them as parts.STEP and more.STEP.
+# The build-time fn (SPEC A4): variables, loops, csv records, sorted,
+# Python's round.
+
+const STEP = 3
+
+fn evens(n: int) -> list:
+    let out = []
+    let k = 0
+    while k < n:
+        if k % 2 == 0: out = append(out, k)
+        k += 1
+    return out
+
+const EV = len(evens(7))                                   # 0 2 4 6: 4
+const SUMH = sum([round(0.5), round(1.5), round(2.5), round(-0.5)])   # 0 2 2 0: 4
+# by w, the largest first, the equal ones in their order: 20 30 10 40
+const PICKS = sorted(csv "picks.csv", "w", true)
+const PICK_N: rom u8[] = [p.n for p in PICKS]
+
+proc more_sum() -> u16:
+    return STEP * 100 + EV * 10 + SUMH

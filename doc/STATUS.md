@@ -3225,3 +3225,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   boot's first minute) runs as if typed, for 30 s from its first prompt
   while no key is pressed: BASIC in the shell's foreground has the keys.
   Tried in QEMU with keys typed after the boot.
+- **2026-12-01** — Zeta for MyNOS alone (mynos-3rsx.24, .25, .26):
+  build-time `fn` with `csv` records, `sorted`, Python's `round`
+  (LANDFALL's course and waves computed in run.zt and descent.zt, the
+  host's Python generators gone, the tables byte for byte the same); a
+  namespace per file (a name in two files is each one's, `FILE.NAME`
+  from elsewhere: LANDFALL's 88 prefixes gone); `bank auto` on procs,
+  actors, scenes and const tables (MegaROM; a measuring build, then the
+  groups joined by their calls and packed), and a table of bank N read
+  from another bank is now an error. The bank checks apply once the
+  jumps are short. Zeta suite: 139 ok. LANDFALL keeps its banks by hand
+  until bank auto passes its recorded runs; the limits (128K, objects,
+  tiles, the audio bank) are mynos-3rsx.27.

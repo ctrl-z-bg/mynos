@@ -5,18 +5,18 @@
 # sideways at a fixed height, its speed how fast the road comes; haulers
 # and drones drive down the road, energy cells lie on it, the relays and
 # the beacon score; the night darkens the palette in 16 steps in the
-# frame interrupt. The course's tables are run_tables.zt, made by
-# run/make_tables.py from the course as run.py computes them.
+# frame interrupt. The course's tables are computed below from the CSVs,
+# as run.py computes them.
 
 palette dusk_p = pal "run/dusk.pal"
 palette twilight_p = pal "run/twilight.pal"
 palette night_p = pal "run/night.pal"
 # the night (msxdsl's fade_through: 8 steps to the twilight, 8 to night)
-const R_FALL1: rom u8[] = fade(dusk_p, twilight_p, 8)
-const R_FALL2: rom u8[] = fade(twilight_p, night_p, 8)
+const FALL1: rom u8[] = fade(dusk_p, twilight_p, 8)
+const FALL2: rom u8[] = fade(twilight_p, night_p, 8)
 tiles run_t = png "run/tiles.png" palette dusk_p flags csv "run/tiles.csv" count 207 at 0 bank 4
 var road_buf: u8[32]
-object road = Scroller hardware(make_row, tiles run_t, length R_LENGTH, buf road_buf, rows 22, top 0, bottom 2, show_rows 8, bank 4)
+object road = Scroller hardware(make_row, tiles run_t, length LENGTH, buf road_buf, rows 22, top 0, bottom 2, show_rows 8, bank 4)
 
 sprite rover_s = png "run/sprites/rover.png" size 16 layers 2 overlap palette dusk_p shared group run     # up, then the spin
 sprite hauler_s = png "run/sprites/hauler.png" size 16 palette dusk_p shared group run
@@ -25,8 +25,108 @@ sprite cell_s = png "run/sprites/cell.png" size 16 palette dusk_p shared group r
 sprite boom_s = png "run/sprites/boom.png" size 16 palette dusk_p shared group run
 song run_m = mml "music/run.mml"
 
-const R_SOLID = 1                   # tiles.csv's flags
-const R_ROUGH = 32
+# ---------------------------------------------------------------- the course (run.py's tables)
+# course.csv: segments (rows, left, width, ground); each bends the road row
+# by row from where the previous one ended (run.py's _left, _width, _ground:
+# Python's arithmetic and rounding); course row t counts up from the start
+fn ground_no(g: str) -> int:
+    if g == "flat": return 0
+    if g == "climb": return 1
+    if g == "descent": return 2
+    error("run/course.csv: " + g + " is not a ground")
+fn tile_no(n: str) -> int:
+    for r in csv "run/tiles.csv":
+        if r.name == n: return r.cell
+    error("run/tiles.csv has no " + n)
+fn course() -> list:
+    let segs = csv "run/course.csv"
+    let left = [segs[0].left]
+    let width = [segs[0].width]
+    let ground = [ground_no(segs[0].ground)]
+    for s in segs:
+        let l0 = left[-1]
+        let w0 = width[-1]
+        let r = 1
+        while r <= s.rows:
+            let a = l0 + (s.left - l0) * r / s.rows
+            let b = l0 + w0 + (s.left + s.width - l0 - w0) * r / s.rows
+            left = append(left, round(a))
+            width = append(width, round(b) - round(a))
+            ground = append(ground, ground_no(s.ground))
+            r += 1
+    if len(left) != 2083 + 75: error("run/course.csv: the beacon (row 2083) is 75 rows from the end")
+    return [left, width, ground]
+const COURSE = course()
+const LENGTH = len(COURSE[0])
+const LAST = LENGTH - 1
+const RELAY0 = 712                # the relay lines (the beam and its masts: the row after)
+const RELAY1 = 1418
+const BEACON = 2083               # the beacon line (the gantry: the two rows after)
+# the marks' rows: the row, the tile across the road, the shoulders' (0: the usual)
+const MARKS = [[RELAY0, tile_no("relay line"), 0, 0],
+                 [RELAY0 + 1, tile_no("relay beam"), tile_no("relay mast L"), tile_no("relay mast R")],
+                 [RELAY1, tile_no("relay line"), 0, 0],
+                 [RELAY1 + 1, tile_no("relay beam"), tile_no("relay mast L"), tile_no("relay mast R")],
+                 [BEACON, tile_no("beacon line"), 0, 0],
+                 [BEACON + 1, tile_no("beacon gantry lo"), tile_no("beacon tower L lo"), tile_no("beacon tower R lo")],
+                 [BEACON + 2, tile_no("beacon gantry hi"), tile_no("beacon tower L hi"), tile_no("beacon tower R hi")]]
+# per course row: the road's left edge, and its width | ground << 5 | 128 on a mark's row
+fn wg() -> list:
+    let rows = [m[0] for m in MARKS]
+    let width = COURSE[1]
+    let ground = COURSE[2]
+    let out = []
+    let t = 0
+    for w in width:
+        let v = w | (ground[t] << 5)
+        for m in rows:
+            if m == t: v = v | 128
+        out = append(out, v)
+        t += 1
+    return out
+const LEFT: rom u8[] = COURSE[0] bank 4
+const WG: rom u8[] = wg() bank 4
+const MARK_ROW: rom u16[] = [m[0] for m in MARKS] bank 4
+const MARK_FILL: rom u8[] = [m[1] for m in MARKS] bank 4
+const MARK_L: rom u8[] = [m[2] for m in MARKS] bank 4
+const MARK_R: rom u8[] = [m[3] for m in MARKS] bank 4
+# the plain beside the road: 3 blocks of 32 rows of 32 tiles (flat, climb, descent)
+fn plain() -> list:
+    let out = []
+    for row in csv_rows("run/plain.csv"): out = out + row
+    if len(out) != 32 * 96: error("run/plain.csv: 96 rows of 32")
+    return out
+const PLAIN: rom u8[] = plain() bank 4
+# the boulders and craters (a sentinel row past the course ends the table)
+fn obstacle_no(k: str) -> int:
+    if k == "boulder": return 0
+    if k == "crater": return 1
+    error("run/obstacles.csv: " + k)
+const OBS = sorted(csv "run/obstacles.csv", "row")
+const OB_ROW: rom u16[] = [o.row for o in OBS] + [60000] bank 4
+const OB_COL: rom u8[] = [o.col for o in OBS] + [0] bank 4
+const OB_KIND: rom u8[] = [4 * obstacle_no(o.kind) for o in OBS] + [0] bank 4
+# what comes when its row enters the view at the top
+fn arrival_no(k: str) -> int:
+    if k == "hauler": return 0
+    if k == "drone": return 1
+    if k == "cell": return 2
+    error("run/spawns.csv: " + k)
+const ARR = sorted(csv "run/spawns.csv", "row")
+const AR_ROW: rom u16[] = [a.row for a in ARR] + [60000] bank 11
+const AR_KIND: rom u8[] = [arrival_no(a.kind) for a in ARR] + [0] bank 11
+const AR_OFF: rom u8[] = [a.off for a in ARR] + [0] bank 11
+# the tiles' fixed blocks (run.py's legend[...])
+const ROAD0 = tile_no("road flat dust 0")
+const OBST0 = tile_no("obst flat boulder tl")
+const G_SPACE = tile_no("glyph space")
+const G_0 = tile_no("glyph 0")
+const G_A = tile_no("glyph A")
+const G_ROVER = tile_no("glyph rover")
+const BAR0 = tile_no("glyph night 0")
+
+const SOLID = 1                   # tiles.csv's flags
+const ROUGH = 32
 const G_FLAT = 0
 const G_CLIMB = 1
 const G_DOWN = 2
@@ -58,7 +158,7 @@ const DENT_T = 130
 const WRECK_T = 60
 const FREEZE_T = 120
 const BEACON_T = 120
-const R_MSG_T = 120
+const MSG_T = 120
 const POINTS_PASS = 5
 const POINTS_CELL = 50
 const POINTS_RELAY = 100
@@ -67,26 +167,26 @@ const POINTS_STEP = 50
 const ROWS = 22
 const VIEW_END = 176
 const ENTER_Y = 232
-const START_TOP = R_LENGTH - ROWS - 1
-const R_ROVER_Y = 134
+const START_TOP = LENGTH - ROWS - 1
+const ROVER_Y = 134
 
 # the HUD: row 22 the score, the spare lives, the night bar, the metres;
 # row 23 the messages
-const R_HUD_ROW = 22
-const R_MSG_ROW = 23
-const R_COL_SCORE = 0
-const R_COL_LIVES = 7
+const HUD_ROW = 22
+const MSG_ROW = 23
+const COL_SCORE = 0
+const COL_LIVES = 7
 const COL_BAR = 13
 const COL_METRES = 23
-const R_MSG_COL = 9
-const R_MSG_N = 14
+const MSG_COL = 9
+const MSG_N = 14
 fn rglyph(c: int) -> int:
-    if c >= 65 and c <= 90: return R_G_A + c - 65
-    if c >= 48 and c <= 57: return R_G_0 + c - 48
-    return R_G_SPACE
+    if c >= 65 and c <= 90: return G_A + c - 65
+    if c >= 48 and c <= 57: return G_0 + c - 48
+    return G_SPACE
 fn rmsg(s: str) -> list:
     return [rglyph(c) for c in codes(s)]
-const R_MSG_G: rom u8[] = rmsg("    READY     ") + rmsg("    RELAY     ") + rmsg("BEACON REACHED") + \
+const MSG_G: rom u8[] = rmsg("    READY     ") + rmsg("    RELAY     ") + rmsg("BEACON REACHED") + \
     rmsg("    FROZEN    ") + rmsg("  GAME  OVER  ") + rmsg("              ") bank 11
 const M_READY = 0
 const M_RELAY = 1
@@ -114,7 +214,7 @@ var bar_v: u8 = 0
 var respawn: u8 = 0
 var finished: u8 = 0
 var frozen: u8 = 0
-var r_over_t: u8 = 0
+var over_t: u8 = 0
 var msg_t: u8 = 0
 var msg_m: u8 = 0
 var run_t: u16 = 0                  # Run.t: updates since the enter
@@ -132,20 +232,20 @@ var say_v: u16 = 0
 proc make_row(y: u16) bank 4:
     # map row y into road_buf: the plain for its ground, the road's dust and
     # edges (a post every 4 rows) or a mark's row, the obstacle on the row
-    let t: u16 = R_LAST - y
-    let x: u8 = R_LEFT[t]
-    let v: u8 = R_WG[t]
+    let t: u16 = LAST - y
+    let x: u8 = LEFT[t]
+    let v: u8 = WG[t]
     let w: u8 = v & 31
     let g: u8 = (v >> 5) & 3
     let src: u16 = (u16(g) << 10) + ((t & 31) << 5)
     asm:
-        ld hl,{&R_PLAIN}
+        ld hl,{&PLAIN}
         ld de,{src}
         add hl,de
         ld de,{&road_buf}
         ld bc,32
         ldir
-    let r0: u8 = R_ROAD0 + g * 6
+    let r0: u8 = ROAD0 + g * 6
     if v & 128 != 0: mark_row(t, x, w, r0)
     else:
         road_fill(x, w, r0 + (u8(t) & 1))
@@ -155,12 +255,12 @@ proc make_row(y: u16) bank 4:
         else:
             road_buf[x - 1] = r0 + 4
             road_buf[x + w] = r0 + 5
-    while ob_i > 0 and R_OB_ROW[ob_i - 1] + 1 >= t: ob_i -= 1
-    while R_OB_ROW[ob_i] + 1 < t: ob_i += 1
-    let r: u16 = R_OB_ROW[ob_i]
+    while ob_i > 0 and OB_ROW[ob_i - 1] + 1 >= t: ob_i -= 1
+    while OB_ROW[ob_i] + 1 < t: ob_i += 1
+    let r: u16 = OB_ROW[ob_i]
     if r <= t:
-        let c: u8 = R_OB_COL[ob_i]
-        let b: u8 = R_OBST0 + g * 8 + R_OB_KIND[ob_i]
+        let c: u8 = OB_COL[ob_i]
+        let b: u8 = OBST0 + g * 8 + OB_KIND[ob_i]
         if r != t:
             road_buf[c] = b
             road_buf[c + 1] = b + 1
@@ -193,11 +293,11 @@ proc road_fill(x: u8, n: u8, t: u8) bank 4:
 
 proc mark_row(t: u16, x: u8, w: u8, r0: u8) bank 4:
     let k: u8 = 0
-    while R_MARK_ROW[k] != t: k += 1
-    road_fill(x, w, R_MARK_FILL[k])
-    if R_MARK_L[k] != 0: road_buf[x - 1] = R_MARK_L[k]
+    while MARK_ROW[k] != t: k += 1
+    road_fill(x, w, MARK_FILL[k])
+    if MARK_L[k] != 0: road_buf[x - 1] = MARK_L[k]
     else: road_buf[x - 1] = r0 + 4
-    if R_MARK_R[k] != 0: road_buf[x + w] = R_MARK_R[k]
+    if MARK_R[k] != 0: road_buf[x + w] = MARK_R[k]
     else: road_buf[x + w] = r0 + 5
 
 # ---------------------------------------------------------------- the actors
@@ -234,15 +334,15 @@ actor Rover hitbox (2, 1, 12, 14) sprite rover_s slot 0 bank 11:
             if mx > 0 and x < ufix(236): x = ufix(fix(x) + STEER)
         if dent > 0: dent -= 1
         let px: u8 = int(x)
-        let g: u8 = (wg_at(row_at(R_ROVER_Y + 8)) >> 5) & 3
-        let f: u8 = road.flags_at(px + 3, R_ROVER_Y + 3) | road.flags_at(px + 12, R_ROVER_Y + 3) | road.flags_at(px + 3, R_ROVER_Y + 12) | road.flags_at(px + 12, R_ROVER_Y + 12)
+        let g: u8 = (wg_at(row_at(ROVER_Y + 8)) >> 5) & 3
+        let f: u8 = road.flags_at(px + 3, ROVER_Y + 3) | road.flags_at(px + 12, ROVER_Y + 3) | road.flags_at(px + 3, ROVER_Y + 12) | road.flags_at(px + 12, ROVER_Y + 12)
         let top: fix = TOP_SPEED
         let brake: fix = BRAKE
         if g == G_CLIMB: top = CLIMB_TOP
         elif g == G_DOWN:
             top = DOWN_TOP
             brake = BRAKE_DOWN
-        if f & R_ROUGH != 0: top = ROUGH_SPEED
+        if f & ROUGH != 0: top = ROUGH_SPEED
         if finished > 0: top = ROLL_TOP
         if thr and spin == 0:
             if v < HIGH_BAND: v += ACCEL
@@ -254,7 +354,7 @@ actor Rover hitbox (2, 1, 12, 14) sprite rover_s slot 0 bank 11:
             if v < top: v = top
         if v < 0 or frozen > 0: v = 0
         if shield > 0: shield -= 1
-        elif f & R_SOLID != 0 and finished == 0:
+        elif f & SOLID != 0 and finished == 0:
             wreck()
             return
         if shield & 4 != 0:
@@ -275,11 +375,11 @@ actor Vehicle max 6 hitbox (4, 1, 8, 14) slot 8 bank 11:
         y = ufix(fix(y) + road_v)
         let py: u8 = int(y)
         if py >= VIEW_END and py < ENTER_Y:
-            if py < VIEW_END + 32: r_add_score(POINTS_PASS)
+            if py < VIEW_END + 32: add_score(POINTS_PASS)
             kill
         let cy: u8 = 0
         if py < VIEW_END: cy = py + 8
-        if kind == K_DRONE and cy > 32 and cy < R_ROVER_Y - 24 and u8(ticks) & 1 != 0:
+        if kind == K_DRONE and cy > 32 and cy < ROVER_Y - 24 and u8(ticks) & 1 != 0:
             if int(rover.x) > int(x) + 2 and off < 200: off += 1
             elif int(rover.x) + 2 < int(x) and off > 0: off -= 1
         x = ufix(road_x(row_at(cy), off))
@@ -302,7 +402,7 @@ actor Cell max 2 hitbox (3, 3, 10, 10) slot 22 bank 11:
         if py < VIEW_END: cy = py + 8
         x = ufix(road_x(row_at(cy), off))
         if rover.alive and hits Rover:
-            r_add_score(POINTS_CELL)
+            add_score(POINTS_CELL)
             sound fx.cell priority 3
             kill
         draw cell_s frame (u8(ticks) >> 3) & 1
@@ -322,26 +422,26 @@ actor Wreckage slot 25 bank 11:
 # ---------------------------------------------------------------- the course logic
 proc wg_at(t: u16) -> u8 bank 4:
     # the course's tables live with make_row (bank 4): read from elsewhere
-    return R_WG[t]
+    return WG[t]
 
 proc rover_x0(t: u16) -> u8 bank 4:
     # the middle of the road at course row t, for a 16-pixel sprite
-    return R_LEFT[t] * 8 + (R_WG[t] & 31) * 4 - 8
+    return LEFT[t] * 8 + (WG[t] & 31) * 4 - 8
 
 proc row_at(y: u8) -> u16 bank 11:
     # the course row under screen line y
-    return R_LAST - ((road.world_y + u16(y)) >> 3)
+    return LAST - ((road.world_y + u16(y)) >> 3)
 
 proc row_y(t: u16) -> u8 bank 11:
     # the sprite y of a figure standing on course row t
-    return u8((R_LAST - t) * 8 - road.world_y) - 8
+    return u8((LAST - t) * 8 - road.world_y) - 8
 
 proc road_x(t: u16, off: u8) -> u8 bank 4:
     # the screen x of a sprite off pixels in from the road's left edge
-    let lim: u8 = (R_WG[t] & 31) * 8 - 16
+    let lim: u8 = (WG[t] & 31) * 8 - 16
     let o: u8 = off
     if o > lim: o = lim
-    return R_LEFT[t] * 8 + o
+    return LEFT[t] * 8 + o
 
 proc scroll(v: fix) -> u8 bank 11:
     # v more pixels of road (the fractions carried): the pixels moved
@@ -352,23 +452,23 @@ proc scroll(v: fix) -> u8 bank 11:
     if road.step(-i8(n)) == 0: return 0
     return n
 
-proc r_spawn_due() bank 11:
-    if R_AR_ROW[sp_i] <= row_at(0):
-        let t: u16 = R_AR_ROW[sp_i]
-        if R_AR_KIND[sp_i] == K_CELL: spawn Cell(x = ufix(0), y = ufix(row_y(t)), off = R_AR_OFF[sp_i])
-        else: spawn Vehicle(x = ufix(0), y = ufix(row_y(t)), off = R_AR_OFF[sp_i], kind = R_AR_KIND[sp_i])
+proc spawn_due() bank 11:
+    if AR_ROW[sp_i] <= row_at(0):
+        let t: u16 = AR_ROW[sp_i]
+        if AR_KIND[sp_i] == K_CELL: spawn Cell(x = ufix(0), y = ufix(row_y(t)), off = AR_OFF[sp_i])
+        else: spawn Vehicle(x = ufix(0), y = ufix(row_y(t)), off = AR_OFF[sp_i], kind = AR_KIND[sp_i])
         sp_i += 1
 
 proc marks() bank 11:
     if not rover.alive: return
-    let t: u16 = row_at(R_ROVER_Y + 8)
-    let rr: u16 = R_RELAY0
-    if relay_i > 0: rr = R_RELAY1
+    let t: u16 = row_at(ROVER_Y + 8)
+    let rr: u16 = RELAY0
+    if relay_i > 0: rr = RELAY1
     if relay_i < 2 and t >= rr: relay()
-    if t >= R_BEACON and finished == 0: beacon()
+    if t >= BEACON and finished == 0: beacon()
 
 proc night_step() bank 11:
-    if frozen > 0 or finished > 0 or r_over_t > 0: return
+    if frozen > 0 or finished > 0 or over_t > 0: return
     night_t -= 1
     night_c -= 1
     if night_c == 0:
@@ -381,7 +481,7 @@ proc night_step() bank 11:
         bar_v -= 1
     if night_t == 0: freeze()
 
-proc r_add_score(n: u16) bank 11:
+proc add_score(n: u16) bank 11:
     score += n
     if score >= next_extra:
         next_extra += EXTRA
@@ -403,14 +503,14 @@ proc hit_rover(x: u8) bank 11:
 proc hud_reset() bank 11:
     for k in 0..64: hud_shw[k] = 255
 
-proc r_hud_put(x: u8, y: u8, t: u8) bank 11:
-    let i: u8 = (y - R_HUD_ROW) * 32 + x
+proc hud_put(x: u8, y: u8, t: u8) bank 11:
+    let i: u8 = (y - HUD_ROW) * 32 + x
     if hud_shw[i] != t:
         hud_shw[i] = t
         tile x, y, t
 
-proc r_hud_score(x: u8, y: u8, value: u16, digits: u8) bank 11:
-    let i: u8 = (y - R_HUD_ROW) * 32 + x
+proc hud_score(x: u8, y: u8, value: u16, digits: u8) bank 11:
+    let i: u8 = (y - HUD_ROW) * 32 + x
     if hud_shw[i] != 255 and hud_last[i] == value: return
     hud_last[i] = value
     let v: u16 = value
@@ -419,35 +519,35 @@ proc r_hud_score(x: u8, y: u8, value: u16, digits: u8) bank 11:
         while v >= P10[k]:
             v -= P10[k]
             d += 1
-        hud_dig[k] = R_G_0 + d
-    for k in 0..digits: r_hud_put(x + k, y, hud_dig[k + 5 - digits])
+        hud_dig[k] = G_0 + d
+    for k in 0..digits: hud_put(x + k, y, hud_dig[k + 5 - digits])
 
-proc r_hud_lives(x: u8, y: u8, n: u8, t: u8) bank 11:
-    let i: u8 = (y - R_HUD_ROW) * 32 + x
+proc hud_lives(x: u8, y: u8, n: u8, t: u8) bank 11:
+    let i: u8 = (y - HUD_ROW) * 32 + x
     let v: u16 = (u16(t) << 8) | u16(n)
     if hud_shw[i] != 255 and hud_last[i] == v: return
     hud_last[i] = v
     for k in 0..5:
-        if k < n: r_hud_put(x + k, y, t)
-        else: r_hud_put(x + k, y, R_G_SPACE)
+        if k < n: hud_put(x + k, y, t)
+        else: hud_put(x + k, y, G_SPACE)
 
 proc hud_bar(x: u8, y: u8, value: u8) bank 11:
     # 64 units in 8 cells of 9 levels
-    let i: u8 = (y - R_HUD_ROW) * 32 + x
+    let i: u8 = (y - HUD_ROW) * 32 + x
     if hud_shw[i] != 255 and hud_last[i] == u16(value): return
     hud_last[i] = u16(value)
     for k in 0..8:
         let lo: u8 = k * 8
-        if value <= lo: r_hud_put(x + k, y, R_BAR0)
-        elif value >= lo + 8: r_hud_put(x + k, y, R_BAR0 + 8)
-        else: r_hud_put(x + k, y, R_BAR0 + value - lo)
+        if value <= lo: hud_put(x + k, y, BAR0)
+        elif value >= lo + 8: hud_put(x + k, y, BAR0 + 8)
+        else: hud_put(x + k, y, BAR0 + value - lo)
 
 proc say_text(k: u8) bank 11:
     # message k at its place, MSG_STEP glyphs a say_step
-    say_v = u16(R_MSG_ROW) * 32 + R_MSG_COL
-    say_s = (R_MSG_ROW - R_HUD_ROW) * 32 + R_MSG_COL
-    say_p = k * R_MSG_N
-    saying = R_MSG_N
+    say_v = u16(MSG_ROW) * 32 + MSG_COL
+    say_s = (MSG_ROW - HUD_ROW) * 32 + MSG_COL
+    say_p = k * MSG_N
+    saying = MSG_N
 
 proc say_step() bank 11:
     if saying == 0: return
@@ -455,7 +555,7 @@ proc say_step() bank 11:
     if n > MSG_STEP: n = MSG_STEP
     saying -= n
     for k in 0..n:
-        let g: u8 = R_MSG_G[say_p]
+        let g: u8 = MSG_G[say_p]
         if hud_shw[say_s] != g:
             hud_shw[say_s] = g
             tile u8(say_v) & 31, u8(say_v >> 5), g
@@ -463,17 +563,17 @@ proc say_step() bank 11:
         say_v += 1
         say_p += 1
 
-proc r_hud_step() bank 11:
+proc hud_step() bank 11:
     # the numbers, what changed, half a frame; the message, MSG_STEP glyphs
     if u8(ticks) & 1 != 0:
-        let t: u16 = row_at(R_ROVER_Y + 8)
-        if t < R_BEACON: r_hud_score(COL_METRES, R_HUD_ROW, R_BEACON - t, 4)
-        else: r_hud_score(COL_METRES, R_HUD_ROW, 0, 4)
+        let t: u16 = row_at(ROVER_Y + 8)
+        if t < BEACON: hud_score(COL_METRES, HUD_ROW, BEACON - t, 4)
+        else: hud_score(COL_METRES, HUD_ROW, 0, 4)
     else:
-        r_hud_score(R_COL_SCORE, R_HUD_ROW, score, 5)
-        if lives > 0: r_hud_lives(R_COL_LIVES, R_HUD_ROW, lives - 1, R_G_ROVER)
-        else: r_hud_lives(R_COL_LIVES, R_HUD_ROW, 0, R_G_ROVER)
-        hud_bar(COL_BAR, R_HUD_ROW, bar_v)
+        hud_score(COL_SCORE, HUD_ROW, score, 5)
+        if lives > 0: hud_lives(COL_LIVES, HUD_ROW, lives - 1, G_ROVER)
+        else: hud_lives(COL_LIVES, HUD_ROW, 0, G_ROVER)
+        hud_bar(COL_BAR, HUD_ROW, bar_v)
     if saying > 0:
         if msg_t & MSG_NEW != 0: say_new()
         say_step()
@@ -495,26 +595,26 @@ proc say_new() bank 11:
 
 # ---------------------------------------------------------------- the rare events
 proc wreck() bank 11:
-    spawn Wreckage(x = int(rover.x), y = R_ROVER_Y, t = 0)
+    spawn Wreckage(x = int(rover.x), y = ROVER_Y, t = 0)
     sound fx.wreck priority 4
     Rover[0].kill()
     lives -= 1
-    if lives == 0: r_game_over()
+    if lives == 0: game_over()
     else: respawn = WRECK_T
 
 proc new_rover(sh: u8) bank 11:
-    let t: u16 = row_at(R_ROVER_Y + 8)
-    spawn Rover(x = ufix(rover_x0(t)), y = ufix(R_ROVER_Y), v = 0, vx = 0, spin = 0, dent = 0, shield = sh)
+    let t: u16 = row_at(ROVER_Y + 8)
+    spawn Rover(x = ufix(rover_x0(t)), y = ufix(ROVER_Y), v = 0, vx = 0, spin = 0, dent = 0, shield = sh)
 
 proc relay() bank 11:
     relay_i += 1
-    r_add_score(POINTS_RELAY)
-    message(M_RELAY, R_MSG_T)
+    add_score(POINTS_RELAY)
+    message(M_RELAY, MSG_T)
     sound fx.relay priority 3
 
 proc beacon() bank 11:
     finished = 1
-    r_add_score(u16(16 - night_n) * POINTS_STEP)
+    add_score(u16(16 - night_n) * POINTS_STEP)
     message(M_BEACON, 0)
     sound fx.beacon priority 5
 
@@ -524,13 +624,13 @@ proc freeze() bank 11:
     music stop
     sound fx.freeze priority 5
 
-proc r_game_over() bank 11:
+proc game_over() bank 11:
     Rover[0].kill()
     respawn = 0
     music stop
     if score > hiscore: hiscore = score
     message(M_OVER, 0)
-    r_over_t = OVER_T
+    over_t = OVER_T
 
 proc events() -> bool bank 11:
     # READY's end, the rover's return, the beacon's roll, the freeze, GAME
@@ -558,17 +658,17 @@ proc events() -> bool bank 11:
                     vdp.hide()
                     go Run
                     return true
-                r_game_over()
-            elif r_over_t == 0:
+                game_over()
+            elif over_t == 0:
                 if lives > 0:
                     vdp.hide()
                     go Run
                     return true
-                r_game_over()
+                game_over()
         if frozen == 250: frozen = 249
-    if r_over_t > 0:
-        r_over_t -= 1
-        if r_over_t == 0:
+    if over_t > 0:
+        over_t -= 1
+        if over_t == 0:
             log "over {}", score
             vdp.hide()
             go Title
@@ -584,7 +684,7 @@ scene Run bank 11:
         palette dusk_p
         vdp.reg(7, 0)
         road.tiles()                    # one pattern bank for the ring and the HUD rows
-        vdp.fill(vdp.NAMES, R_G_SPACE, 768)
+        vdp.fill(vdp.NAMES, G_SPACE, 768)
         sprites.load(run)
         acc = 0
         ob_i = 0
@@ -599,17 +699,17 @@ scene Run bank 11:
         respawn = 0
         finished = 0
         frozen = 0
-        r_over_t = 0
+        over_t = 0
         run_t = 0
         saying = 0
         road.show(START_TOP)            # 8 rows a frame
         hud_reset()
-        r_hud_put(R_COL_SCORE + 5, R_HUD_ROW, R_G_0)     # the score counts tens
-        r_hud_put(COL_METRES + 4, R_HUD_ROW, R_G_A + 12)   # M
+        hud_put(COL_SCORE + 5, HUD_ROW, G_0)     # the score counts tens
+        hud_put(COL_METRES + 4, HUD_ROW, G_A + 12)   # M
         message(M_READY, 0)
-        r_hud_step()
-        while saying > 0: r_hud_step()
-        r_hud_step()
+        hud_step()
+        while saying > 0: hud_step()
+        hud_step()
         new_rover(0)
         fall_k = 0
         vdp.cmd.wait()
@@ -628,16 +728,16 @@ scene Run bank 11:
         for k in Vehicle: Vehicle[k].tick()
         for c in Cell: Cell[c].tick()
         if wreckage.alive: wreckage.tick()
-        r_spawn_due()
+        spawn_due()
         marks()
         night_step()
-        r_hud_step()
-        if (respawn | finished | frozen | r_over_t) != 0 or run_t == READY:
+        hud_step()
+        if (respawn | finished | frozen | over_t) != 0 or run_t == READY:
             if events(): return
     vblank:
         # a night step: in the border, nothing tears (msxdsl's palette.step)
         if night_due:
-            if fall_k < 8: vdp.palette_table(R_FALL1, 32 + 32 * u16(fall_k))
-            elif fall_k < 16: vdp.palette_table(R_FALL2, 32 + 32 * u16(fall_k - 8))
+            if fall_k < 8: vdp.palette_table(FALL1, 32 + 32 * u16(fall_k))
+            elif fall_k < 16: vdp.palette_table(FALL2, 32 + 32 * u16(fall_k - 8))
             if fall_k < 16: fall_k += 1
             night_due = false

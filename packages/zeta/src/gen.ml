@@ -1168,12 +1168,49 @@ let build (g : game) =
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   (* MegaROM code banks: a proc's text cut out to its bank's buffer *)
   let bank_code : (int, Buffer.t) Hashtbl.t = Hashtbl.create 4 in
+  (* (bank auto's measuring build: the procs' banks, by label, for the
+     calls in each text) *)
+  let proc_banks = Hashtbl.create 64 in
+  List.iter (fun (q : proc) -> Hashtbl.replace proc_banks q.plabel q.pbank) reachable;
+  let const_tables = Hashtbl.fold (fun n (b, _) acc -> if b > 0 then ("t_" ^ n, b) :: acc else acc) Syntax.const_banks [] in
   let banked_labels = List.filter_map (fun (p : proc) -> if p.pbank > 0 then Some (p.plabel, p.pbank) else None) reachable in
   List.iter (fun (p : proc) ->
       let irq = Hashtbl.mem irq_world p.pname in
-      if irq && p.pbank > 0 then fail "%s is in bank %d but the interrupt calls it: the interrupt's code stays in the home" p.pname p.pbank;
+      let measuring = !Check.auto_top > 0 in
+      let virt b = b >= Check.auto_base && b < !Check.auto_top in
+      if irq && p.pbank > 0 && not (measuring && virt p.pbank) then
+        fail "%s is in bank %d but the interrupt calls it: the interrupt's code stays in the home" p.pname p.pbank;
       let before = Buffer.length buf in
       proc_text ~irq p;
+      (* a const table in bank N is read by the code of bank N only: page 2
+         holds another bank while other code runs (SPEC B9) *)
+      let named = ref [] and called = ref [] in
+      if const_tables <> [] || measuring then begin
+        let text = Buffer.sub buf before (Buffer.length buf - before) in
+        let n = String.length text in
+        let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+        let i = ref 0 in
+        while !i < n do
+          if is_id text.[!i] && (!i = 0 || not (is_id text.[!i - 1])) then begin
+            let j = ref !i in
+            while !j < n && is_id text.[!j] do incr j done;
+            let w = String.sub text !i (!j - !i) in
+            if measuring then (match Hashtbl.find_opt proc_banks w with Some b -> called := b :: !called | None -> ());
+            (match List.assoc_opt w const_tables with
+             | Some tb when measuring -> if not (List.mem tb !named) then named := tb :: !named
+             | Some tb when tb <> p.pbank ->
+               fail "%s (%s) reads the table %s of bank %d from %s" p.pname
+                 (if p.pline > 0 then Syntax.where p.pline else "the game")
+                 (String.sub text (!i + 2) (!j - !i - 2)) tb
+                 (if p.pbank = 0 then "the home" else Printf.sprintf "bank %d" p.pbank)
+             | _ -> ());
+            i := !j
+          end else incr i
+        done
+      end;
+      if measuring then begin
+        Check.auto_refs := (p.pbank, p.pname, !named, !called, irq) :: !Check.auto_refs
+      end;
       if p.pbank > 0 then begin
         let text = Buffer.sub buf before (Buffer.length buf - before) in
         Buffer.truncate buf before;
@@ -1643,7 +1680,8 @@ let build (g : game) =
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
   (* a MegaROM's banks 2..: 16 KB each at 0x8000, their tables *)
   if g.megarom > 0 && not (zx ()) then
-    for b = 2 to g.megarom / 16 - 1 do
+    (* (bank auto's measuring build: its banks past the MegaROM's too) *)
+    for b = 2 to max (g.megarom / 16) !Check.auto_top - 1 do
       pr "; ---- bank %d\n    org 0x8000\n" b;
       (match List.assoc_opt b bank_texts with Some t -> pr "%s" t | None -> ());
       List.iter (fun (gname, gb) -> if gb = b then pr "%s" (group_text gname (List.assoc gname g.sprite_groups))) g.sprite_group_banks;
@@ -1665,7 +1703,19 @@ let build (g : game) =
       pr "bank%d_end:\n    ASSERT bank%d_end <= 0xC000, \"bank %d is full\"\n    ds 0xC000 - $, 0xFF\n" b b b
     done;
   let template = Buffer.contents out in
-  let assemble asm =
+  (* the text without its size checks and the paddings to a bank's end
+     (each followed by an org): its labels only *)
+  let loose asm =
+    String.concat "\n" (List.filter (fun l -> let t = String.trim l in
+                                      not (String.starts_with ~prefix:"ASSERT " t
+                                           || (String.starts_with ~prefix:"ds 0x" t && String.ends_with ~suffix:"- $, 0xFF" t)
+                                           || (String.starts_with ~prefix:"ds 0x" t && String.ends_with ~suffix:"- $, 0" t)))
+                          (String.split_on_char '\n' asm)) in
+  let rec assemble ?(strict = true) asm =
+    (* bank auto's measuring build: only its labels count (the home may
+       be over, with every call between them a trampoline) *)
+    if strict && !Check.auto_top > 0 then assemble ~strict:false asm else
+    let asm = if strict then asm else loose asm in
     try Zasm.assemble ~file:"zeta" asm
     with Zasm.Error (_, line, m) ->
       let lines = String.split_on_char '\n' asm in
@@ -1688,6 +1738,31 @@ let build (g : game) =
         | exception Zasm.Error (_, l2, m2) ->
           fail "the ROM is full (and then line %d: %s: %s)" l2
             (match List.nth_opt (String.split_on_char '\n' free) (l2 - 1) with Some l -> String.trim l | None -> "?") m2
+      end else if (match List.rev (String.split_on_char ' ' m) with "full" :: "is" :: n :: "bank" :: _ -> int_of_string_opt n <> None | _ -> false) then begin
+        (* a bank over: by how much, its largest parts *)
+        let b = match List.rev (String.split_on_char ' ' m) with _ :: _ :: n :: _ -> int_of_string n | _ -> 0 in
+        match Zasm.assemble ~file:"zeta" (loose asm) with
+        | o ->
+          let e = try List.assoc (Printf.sprintf "bank%d_end" b) o.Zasm.symbols with Not_found -> 0 in
+          let top = if zx () then 0xC000 else 0x8000 in
+          (* its labels: those of its text, between its org and its end *)
+          let names = String.split_on_char '\n' asm in
+          let rec within acc inside = function
+            | [] -> acc
+            | l :: r ->
+              if l = Printf.sprintf "; ---- bank %d" b then within acc true r
+              else if inside && String.starts_with ~prefix:(Printf.sprintf "bank%d_end:" b) l then acc
+              else if inside && String.length l > 1 && l.[String.length l - 1] = ':' && l.[0] <> ' ' && not (String.contains l '.') then
+                within (String.sub l 0 (String.length l - 1) :: acc) true r
+              else within acc inside r in
+          let labels = within [] false names in
+          let syms = List.filter_map (fun n -> Option.map (fun a -> n, a) (List.assoc_opt n o.Zasm.symbols)) labels
+                     @ [ "end", e ] |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
+          let rec sizes = function (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest | _ -> [] in
+          let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 8) in
+          fail "bank %d is full: %d bytes over; the largest: %s" b (e - top - 0x4000)
+            (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
+        | exception Zasm.Error _ -> fail "bank %d is full" b
       end else if String.starts_with ~prefix:"the tables do not fit" m
                   || (let k = "the tables do not fit" in
                       let n = String.length k and lm = String.length m in
@@ -1718,9 +1793,11 @@ let build (g : game) =
         (match List.nth_opt lines (line - 1) with Some l -> String.trim l | None -> "?") m in
   (* jr where the target is near: assemble, shorten, again until nothing
      changes (shortening a jump only brings the others' targets nearer) *)
+  (* (the sizes checked once the jumps are short: a bank full with the
+     long ones may fit) *)
   let rec relax k =
     let asm = render template in
-    let o = assemble asm in
+    let o = assemble ~strict:false asm in
     let sym n = List.assoc_opt n o.Zasm.symbols in
     let changed = ref false in
     Hashtbl.iter (fun id (cc, target, short, pl) ->
@@ -1731,7 +1808,26 @@ let build (g : game) =
             if d >= -128 && d <= 127 then (short := true; changed := true)
           | _ -> ()) jumps;
     if !changed && k < 20 then relax (k + 1) else asm, o in
-  let asm, o = relax 0 in
+  let asm, _ = relax 0 in
+  let o = assemble asm in
+  if !Check.auto_top > 0 then begin
+    let cur = ref 0 in
+    List.iter (fun l ->
+        if String.starts_with ~prefix:"; ---- bank " l then
+          cur := (try int_of_string (String.trim (String.sub l 12 (String.length l - 12))) with _ -> 0)
+        else if !cur >= 2 && String.trim l = "ds (256 - ($ & 255)) & 255" && not (List.mem !cur !Check.auto_aligned) then
+          Check.auto_aligned := !cur :: !Check.auto_aligned
+        else
+          (* a scroller's row proc: called right from its bank's runtime,
+             so in that bank (as a table of it) *)
+          match String.split_on_char ' ' (String.trim l) with
+          | [ ("zh_rowproc" | "zhb_rowproc") as r; "equ"; lab ] ->
+            let sb = if r = "zh_rowproc" then g.sbank else g.sbank_b in
+            (match Hashtbl.find_opt proc_banks lab with
+             | Some pb when sb > 0 -> Check.auto_refs := (sb, r, [ pb ], [], false) :: !Check.auto_refs
+             | _ -> ())
+          | _ -> ()) (String.split_on_char '\n' asm)
+  end;
   let romend = List.assoc "rom_end" o.Zasm.symbols in
   let sym n = Option.value (List.assoc_opt n o.Zasm.symbols) ~default:0 in
   let report = Buffer.create 1024 in

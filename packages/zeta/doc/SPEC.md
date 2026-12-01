@@ -112,9 +112,16 @@ music on the AY. With `zx48` among the targets one more line is enough
   a `game` line of their own (other games: a folder of examples holds
   several). All names are
   **global to the game**, so the scenes, actors and variables of one file
-  are used in the others without imports, and two things with the same
-  name are an error. A name that starts with `_` is private to its file.
-  `caves.Pilot` is allowed, for clarity, but not required.
+  are used in the others without imports. A name that starts with `_` is
+  private to its file. `caves.Pilot` is allowed, for clarity, but not
+  required.
+- **A namespace per file** (built 2026-12-01): a name declared at the top
+  of two of the other files (not the root, whose names are everyone's)
+  is each file's own, with no error and no prefix by hand: inside its
+  file it is written as it is, from another file `caves.MSG_N`. Its
+  labels carry the file's name (`t_run__LEFT`). The names in a CSV that a
+  file reads are looked for in that file first. A name the root also
+  declares is still an error.
 - **Cycles between files:** allowed. Scenes that call each other in a ring
   (`Title → … → Title`) are not a problem. Only the *build values*
   (constants, assets, objects) must form a graph without cycles; a cycle
@@ -241,6 +248,14 @@ whole number, a fraction (for `fix`), `true`/`false` or a colour's name;
 v0.5: an empty cell is 0 and a constant's name, as written or in capitals
 (`weaver` for `WEAVER`), is its value (Sky Raid's waves.csv). Not built:
 enums, `flags`, records in RAM, `csv` inside other build expressions.
+Built (2026-12-01): `csv "f.csv"` inside build expressions, a list of
+records (the first line the names; `r.name` a column: a whole number, a
+fraction or a string), `csv_rows("f.csv")` (lists of cells, no names),
+`sorted(l [, "column" [, reverse]])` (stable, as Python's), `append(l,
+x)`, `error("msg")`; `fn` bodies with `let`, assignments, `if`, `while`,
+`for`, `return`; `round` and the fixed point's raw value round halves to
+even, as Python's (msxdsl computes with it). No host tool is needed for a
+game's derived tables (LANDFALL's course, waves, loops).
 v0.5 build functions: `codes(s)` (a string's character codes, a list),
 `fade(A, B, n)` (n + 1 palettes from palette A to B, 32 bytes each, for
 `vdp.palette_table`), `attr(ink, paper [, bright [, flash]])` (ZX).
@@ -866,7 +881,20 @@ The full signatures are in the annex.
   `tiles T` (only that bank's Zeta code reads them: a runtime routine,
   palette_table, vdp.copy, runs from another bank and does not see
   them). An `object … = Aim(…, bank N)` too.
-- **`bank auto`** on a table or an asset has the linker place it.
+- **`bank auto`** (built 2026-12-01, the MSX's MegaROM) on a `proc`, an
+  `actor`, a `scene` or a `const T: rom …` table: the compiler picks the
+  bank. A first build measures each in a bank of its own and notes what
+  its code names; then a table and the code that reads it share a bank,
+  a table the home reads (or two fixed banks) goes in page 1, code the
+  interrupt calls stays in the home, a scroller's row proc goes in the
+  scroller's bank, code that reads a table of bank N goes in bank N; the
+  rest joined by its calls (the two that call each other most, while
+  they fit a bank, a bank with fixed code taking what calls into it) and
+  each block put where the room is most. A bank with a 256-byte
+  alignment (a scroller's data) keeps 255 bytes spare. `ZETA_AUTO=1`
+  prints the placement. Not yet: the 128K, objects and `tiles`.
+- **A table of bank N read from elsewhere** is an error (built
+  2026-12-01): `P (f.zt:12) reads the table T of bank 4 from bank 6`.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;
   the compiler puts them there.
 - **On the 128K** globals and stack are never in the bank window. The
@@ -890,7 +918,7 @@ the slimes, the archers, the Guardian, the title and the end in banks 3
 and 4). On the 128K the same (v0.5): `proc … bank N`
 with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
-7 there). Not built: `bank auto`, the audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+7 there). Not built: the audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a

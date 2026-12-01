@@ -23,12 +23,12 @@ const ROVER_Y = 64
 
 object canvas = Canvas(page 0)
 object station = BitmapWorld(rooms "base/rooms.csv", cells cells_i, flags "base/cells.csv", palette base_p, bottom 20, page 0, cells_per_frame (10, 10), fade_out B_FADE_OUT, fade_in B_FADE_IN, spawns "base/spawns.csv", pools [Sentry, Turret], canvas canvas, bank 7)
-const C_SOLID = 1                     # cells.csv's flags
-const C_HAZARD = 2
-const C_DOOR = 4
-const C_SWITCH = 8
-const C_TERMINAL = 16
-const C_GATE = 32
+const SOLID = 1                     # cells.csv's flags
+const HAZARD = 2
+const DOOR = 4
+const SWITCH = 8
+const TERMINAL = 16
+const GATE = 32
 
 # the font: a space, the digits, the capitals, .:,'-! and four icons
 fn fglyph(c: int) -> int:
@@ -220,7 +220,7 @@ actor Walker topdown speed 1.25 blocking 1 hitbox (3, 4, 10, 11) world station s
         else:
             let fx: u8 = int(x) + 8
             let fy: u8 = int(y) + 12
-            if station.flags_at(fx, fy) & C_HAZARD != 0: walker_hurt((fx & 0xF0) + 8, (fy & 0xF0) + 8)
+            if station.flags_at(fx, fy) & HAZARD != 0: walker_hurt((fx & 0xF0) + 8, (fy & 0xF0) + 8)
         if strip == S_HUD and not beam.alive and (pressed fire or pressed fire2):
             let f: u8 = facing
             spawn Beam(x = int(x) + u8(BEAM_OX[f]), y = int(y) + u8(BEAM_OY[f]), d = f, t = BEAM_T)
@@ -258,11 +258,11 @@ proc bump() bank 7:
     let px: u8 = int(walker.x) + FRONT_X[walker.facing]
     let py: u8 = int(walker.y) + FRONT_Y[walker.facing]
     let f: u8 = station.flags_at(px, py)
-    if f & C_SWITCH != 0:
+    if f & SWITCH != 0:
         let s: u8 = 1
         if station.cur == SWITCH_ROOM[0]: s = 0
         if switches & (1 << s) == 0: throw_switch(s, px, py)
-    elif f & C_TERMINAL != 0 and strip == S_HUD:
+    elif f & TERMINAL != 0 and strip == S_HUD:
         strip_type(S_TERM, TERM_AT)
         strip_t = TERM_T
         sound fx.terminal priority 3
@@ -296,7 +296,7 @@ actor Beam hitbox (4, 4, 8, 8) slot 23 bank 7:
         t -= 1
         x += u8(BEAM_DX[d])
         y += u8(BEAM_DY[d])
-        if t == 0 or x > 244 or y > 182 or station.flags_at(x + 8, y + 8) & C_SOLID != 0:
+        if t == 0 or x > 244 or y > 182 or station.flags_at(x + 8, y + 8) & SOLID != 0:
             kill
         let e = -1
         if Sentry.count > 0: e = hit Sentry
@@ -429,7 +429,7 @@ actor Zap max 6 hitbox (5, 5, 6, 6) slot 2 bank 7:
         y = ufix(fix(y) + dy)
         let px: u8 = int(x)
         let py: u8 = int(y)
-        if px > 244 or py > 182 or station.flags_at(px + 8, py + 8) & C_SOLID != 0:
+        if px > 244 or py > 182 or station.flags_at(px + 8, py + 8) & SOLID != 0:
             kill
         if hits Walker:
             walker_hurt(px + 8, py + 8)

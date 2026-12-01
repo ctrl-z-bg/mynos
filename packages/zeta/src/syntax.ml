@@ -1020,7 +1020,8 @@ let rec decl ?(at = 0) src =
         advance st;
         match next st, ns with
         | TInt v, [ n ] -> Hashtbl.replace const_banks n (v, no)
-        | t, _ -> err no "const NAME: rom … = … bank N, not %s" (show t)
+        | TName "auto", [ n ] -> Hashtbl.replace const_banks n (-1, no)
+        | t, _ -> err no "const NAME: rom … = … bank N (or bank auto), not %s" (show t)
       end;
       finish st;
       if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
@@ -1052,7 +1053,9 @@ let rec decl ?(at = 0) src =
       let ps = params st in
       let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
       let budget = if is_name st "budget" then (advance st; match next st with TInt v -> Some v | t -> err no "budget N, not %s" (show t)) else None in
-      let bank = if is_name st "bank" then (advance st; match next st with TInt v -> Some v | t -> err no "bank N, not %s" (show t)) else None in
+      let bank = if is_name st "bank" then (advance st; match next st with
+        | TInt v -> Some v | TName "auto" -> Some (-1)          (* bank auto: the compiler's choice *)
+        | t -> err no "bank N or bank auto, not %s" (show t)) else None in
       finish st;
       mk (Proc { name = n; params = ps; ret; inline; budget; bank; body = b })
     | TName "sprite" :: _ ->
