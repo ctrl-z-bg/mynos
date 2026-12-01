@@ -128,6 +128,9 @@ type game = {
   rom_size : int;                       (* 16 or 32 KB *)
   megarom : int;                        (* an ASCII16 MegaROM's KB, or 0 *)
   sbank : int;                          (* the scroller's bank (its map, flags, routines), or 0 *)
+  scroll_b : bool;                      (* a second Scroller hardware: its runtime renamed (rename_b) *)
+  sbank_b : int;                        (* its bank, or 0 *)
+  extra_rom_b : string;                 (* its data, renamed *)
   bank7 : bool;                         (* the 128K: bank 7 kept at 0xC000 (ula.draw_to, Canvas pages 2) *)
   sc8 : bool;                           (* screen bitmap256 (screen 8) in the program *)
   tbtext : bool;                        (* text drawn on a bitmap page (vdp.print) *)
@@ -689,7 +692,23 @@ type scroller = {
   s_smooth : (int * int) option;        (* Scroller smooth: steps, the map's tile pairs *)
   s_bank : int;                         (* bank N: the map, the flags and the routines there *)
   s_show_rows : int;                    (* show_rows N: show() writes N rows a frame (0: all at once) *)
+  s_pfx : string;                       (* "" the first scroller, "b" a second (Scroller hardware): its runtime renamed *)
+  s_row : (string * string * string * string) option;   (* a road (Scroller hardware(make_row, …)): the row proc's name, its argument's label, the buffer's label *)
 }
+(* a second Scroller hardware: its runtime's names (zh_*, ZH_*, its data's
+   labels) with a b, a copy of the routines of its own *)
+let rename_b t =
+  let subs = [ "zh_", "zhb_"; "ZH_", "ZHB_"; "zr_ring", "zrb_ring"; "zs_map", "zsb_map"; "zw_flags", "zwb_flags";
+               "zw_tile_pat", "zwb_tile_pat"; "zw_tile_col", "zwb_tile_col"; "zw_tile_len", "zwb_tile_len"; "zs_hudrows", "zsb_hudrows" ] in
+  let b = Buffer.create (String.length t) and n = String.length t in
+  let i = ref 0 in
+  while !i < n do
+    match List.find_opt (fun (a, _) -> let l = String.length a in !i + l <= n && String.sub t !i l = a) subs with
+    | Some (a, r) -> Buffer.add_string b r; i := !i + String.length a
+    | None -> Buffer.add_char b t.[!i]; incr i
+  done;
+  Buffer.contents b
+let spre (s : scroller) n = if s.s_pfx = "" then n else rename_b n
 let zs_auto_off = hidden "zs_auto_off" U8   (* view.stop: auto paused *)
 let zs_moved = hidden "zs_moved" U8         (* the last automatic step's result *)
 let zs_autot = hidden "zs_autot" U8
@@ -1517,12 +1536,20 @@ and scroller_call sc line v m args =
 and hw_call sc line s v m pos =
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   let u16 e = convert line U16 (elab sc (Some U16) e) in
-  let rt r a t = mk (Rt (r, a)) t in
+  (* a second scroller's routines: its renamed copy *)
+  let rt r a t = mk (Rt (spre s r, a)) t in
+  if s.s_pfx <> "" && (m = "start" || m = "map_at") then err line "%s.%s: the first scroller's (a second one: show, step …)" v m;
   match m, pos with
   | "start", [] -> rt "zh_start" [] Void
+  | ("show" | "step" | "refresh"), _ when s.s_row <> None && (let p, _, _, _ = Option.get s.s_row in not (List.mem p sc.proc.calls)) ->
+    (* a road's show, step and refresh call its row proc *)
+    let p, _, _, _ = Option.get s.s_row in
+    sc.proc.calls <- p :: sc.proc.calls;
+    hw_call sc line s v m pos
   | "show", [ t ] -> rt "zh_show" [ "hl", u16 t; "a", mk (K s.s_show_rows) U8 ] Void
   | "show", [ t; n ] -> rt "zh_show" [ "hl", u16 t; "a", u8 n ] Void
   | "hide", [] -> rt "zh_hide" [] Void
+  | "tiles", [] -> rt "zh_tiles" [] Void
   | "step", [ d ] -> rt "zh_step" [ "a", convert line I8 (elab sc (Some I8) d) ] U8
   | "tile_at", [ x; y ] -> rt "zh_tile_at" [ "a", u8 x; "l", u8 y ] U8
   | "flags_at", [ x; y ] -> rt "zh_flags_at" [ "a", u8 x; "l", u8 y ] U8
@@ -2530,7 +2557,7 @@ and stmt sc (st : Syntax.stmt) : st list =
           let a = match actor_named n with Some a -> a | None -> err line "clear %s: not an actor" n in
           let i = new_local sc line (Printf.sprintf "__clr%d_%s" line n) U8 in
           [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-                  [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ]) ]
+                  [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ] @ hide_fixed a (mk (V i) U8)) ]
         | _ -> err line "clear A, B") pools
   | Cmd ("palette", [ { e = Name p; _ } ], []) ->
     (* palette P (SPEC B6): its 16 entries now *)
@@ -2956,10 +2983,23 @@ let scroller_rom (s : scroller) =
     Buffer.add_string b "zw_tile_src:\n"; db pats;
     Buffer.add_string b "zw_tile_attr:\n"; db attrs
   end else begin
-    Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
-    Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col
+    (match s.s_row with
+     | Some (_, _, _, tn) ->
+       (* a road: its tiles' own tables (tiles … bank N: the scroller's) *)
+       Printf.bprintf b "zw_tile_pat equ t_%s_pat\nzw_tile_col equ t_%s_col\n" tn tn
+     | None ->
+       Buffer.add_string b "zw_tile_pat:\n"; db s.s_tiles.ts_pat;
+       Buffer.add_string b "zw_tile_col:\n"; db s.s_tiles.ts_col);
+    Printf.bprintf b "zw_tile_len equ %d\n" (List.length s.s_tiles.ts_pat)
   end;
-  Buffer.add_string b "zs_map:\n"; db (Array.to_list s.s_cells);
+  (match s.s_row with
+   | Some (p, a, buf, _) ->
+     (* a road: no map; the row proc, its argument, the buffer it fills *)
+     Printf.bprintf b "zh_rowproc equ p_%s\nzh_rowarg equ %s\nzh_buf equ %s\nzs_map equ 0\n" p a buf
+   | None ->
+     (* (the road's names, in the routines' branches for a road) *)
+     if s.s_hw then Buffer.add_string b "zh_rowproc equ 0\nzh_rowarg equ 0\nzh_buf equ 0\n";
+     Buffer.add_string b "zs_map:\n"; db (Array.to_list s.s_cells));
   if s.s_x then begin
     Buffer.add_string b "zsx_rowaddr:\n";
     List.iter (fun r -> Printf.bprintf b "    dw zs_map + %d\n" (r * s.s_w)) (List.init s.s_rows Fun.id)
@@ -3018,7 +3058,8 @@ and hw_equates (s : scroller) =
     "ZH_H8", s.s_rows * 8; "ZH_XT", xt land 0xFF; "ZH_ET", et; "ZH_TOPHUD", (if top > 0 then 1 else 0);
     "ZH_BOTHUD", (if bottom > 0 then 1 else 0); "ZH_XB", xb; "ZH_EB", eb;
     "ZH_R19T", (if bottom > 0 then eb else et); "ZH_NEXT", (if bottom > 0 then 1 else 2); "ZH_NPOLL", 4;
-    "ZH_DTB", tb; "ZH_DT5", t5; "ZH_DT8", t8; "ZH_DBB", bb; "ZH_DB5", b5; "ZH_DB8", b8 ]
+    "ZH_DTB", tb; "ZH_DT5", t5; "ZH_DT8", t8; "ZH_DBB", bb; "ZH_DB5", b5; "ZH_DB8", b8;
+    "ZH_ROAD", (if s.s_row <> None then 1 else 0) ]
 
 (* the line of Scroller hardware's line interrupt (msxdsl's SPLIT): the
    first split's interrupt + 2; None without HUD rows *)
@@ -3365,6 +3406,12 @@ let check (decls : Syntax.decl list) : game =
            let s = { sname = n; label = "t_" ^ n; sty = Rom (et, len); owner = ""; init = None; rom = [] } in
            s.rom <- [ VList [] ];      (* filled below *)
            define n (GRom s) line;
+           (match Hashtbl.find_opt Syntax.const_banks n with
+            | Some (b, _) ->
+              if !megarom = 0 then err line "const %s … bank %d: a MegaROM's" n b;
+              check_bank line ("const " ^ n) b;
+              banked := (b, s.label) :: !banked
+            | None -> ());
            ignore v
          | _ -> define n (GConst (v, ref None, ref false)) line)
       | Const _ -> err line "a typed const is one name and one value"
@@ -3412,7 +3459,7 @@ let check (decls : Syntax.decl list) : game =
         let size = match opt "size" with Some v -> int_of line v | None -> 16 in
         if size <> 16 then err line "sprites are 16 x 16 for now";
         let colour = match opt "color" with Some v -> int_of line v | None -> 15 in
-        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "size"; "color"; "mirror"; "layers"; "width"; "count"; "row"; "shared"; "overlap" ]) then
                       err line "sprite … %s: not yet" k) opts;
         let mirrored = List.mem_assoc "mirror" opts in
         let ints k = Option.map (int_of line) (opt k) in
@@ -3433,7 +3480,7 @@ let check (decls : Syntax.decl list) : game =
              try
                if !build_target = "msx2" && ints "color" = None then begin
                  (* sprite mode 2: a colour a line, each plane's an id *)
-                 let nf, planes, lines = Pic.sprite_frames_lines ~shared:(List.mem_assoc "shared" opts) ~name:path ~size ~layers ~mirror:mirrored
+                 let nf, planes, lines = Pic.sprite_frames_lines ~shared:(List.mem_assoc "shared" opts) ~overlap:(List.mem_assoc "overlap" opts) ~name:path ~size ~layers ~mirror:mirrored
                      ~width:(ints "width") ?count:(ints "count") im in
                  nf, planes, List.mapi (fun i l -> spr2_id line ~size ~cc:(layers = 2 && i mod 2 = 1) l) lines
                end else
@@ -3713,6 +3760,14 @@ let check (decls : Syntax.decl list) : game =
       | Asset (kw, _, _, _, _) -> err line "%s: not yet" kw
       | Tiles (n, kind, path, opts) ->
         if List.mem_assoc n !tilesets then err line "a second tiles %s" n;
+        (* bank N: its tables in MegaROM bank N (read there: a road's) *)
+        let tbank = match List.assoc_opt "bank" opts with
+          | Some (Some e) -> let b = int_of line (eval [] e) in
+            if !megarom = 0 then err line "tiles %s … bank %d: a MegaROM's" n b;
+            check_bank line ("tiles " ^ n) b; Some b
+          | Some None -> err line "tiles … bank N"
+          | None -> None in
+        let opts = List.remove_assoc "bank" opts in
         let ts = load_tiles line kind path opts in
         let count = List.length ts.ts_pat / 8 in
         (* at N, or after the tiles declared before (128 the first) *)
@@ -3725,6 +3780,9 @@ let check (decls : Syntax.decl list) : game =
                                                      sty = Rom (U8, List.length l); owner = ""; init = None;
                                                      rom = List.map (fun b -> VInt b) l }) line in
         rom "pat" ts.ts_pat; rom "col" ts.ts_col; rom "map" (List.map (fun i -> base + i) ts.ts_map);
+        (match tbank with
+         | Some b -> List.iter (fun nm -> banked := (b, Printf.sprintf "t_%s_%s" n nm) :: !banked) [ "pat"; "col"; "map" ]
+         | None -> ());
         tilesets := (n, ts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
       | Map w -> map_decls := (w, line) :: !map_decls
@@ -3953,10 +4011,42 @@ let check (decls : Syntax.decl list) : game =
         err line "Scroller hardware: the MSX2's (R#23; this build is for %s): Scroller cells under when" !build_target;
       if Hashtbl.mem globals n || List.mem_assoc n !worlds then err line "%s is already defined" n;
       if !worlds <> [] then err line "a world and a scroller in one game: not yet";
-      if !scrollers <> [] then err line "one scroller a game, for now";
-      let mw, ml = match List.find_opt (fun ((w : Syntax.world), _) -> w.wname = m) !map_decls with
-        | Some x -> x | None -> err line "%s is not a map (map %s = txt \"FILE\" tiles T: …)" m m in
-      let ts, cells, h, flags, width = load_map ml mw in
+      (match !scrollers with
+       | [] -> ()
+       | [ s ] when s.s_hw && hw -> ()
+       | _ -> err line "one scroller a game, or two Scroller hardware, for now");
+      (* a road (msxdsl's RoadScroller(row=make_row, hardware=True)): its
+         rows made by a proc of the game into a buffer, a ring of 32 in RAM *)
+      let road = match Hashtbl.find_opt globals m with
+        | Some (GProc p, _) -> Some p | _ -> None in
+      let ts, cells, h, flags, width, s_row = match road with
+        | Some p ->
+          if not hw then err line "%s(%s, …): a road is a Scroller hardware's" cls m;
+          let ts = match List.assoc_opt "tiles" opts with
+            | Some (Some { Syntax.e = Name t; _ }) -> (match List.assoc_opt t !tilesets with
+                | Some ts -> ts | None -> err line "%s is not tiles" t)
+            | _ -> err line "Scroller hardware(%s, tiles T, length N, buf B, …)" m in
+          let flags = Array.make 256 0 in
+          (match ts.ts_flags with
+           | Some fl -> Array.iteri (fun i v -> if ts.ts_base + i < 256 then flags.(ts.ts_base + i) <- v) fl
+           | None -> ());
+          let h = match List.assoc_opt "length" opts with
+            | Some (Some e) -> int_of line (eval [] e) | _ -> err line "Scroller hardware(%s, …, length N)" m in
+          let buf = match List.assoc_opt "buf" opts with
+            | Some (Some { Syntax.e = Name b; _ }) -> (match Hashtbl.find_opt globals b with
+                | Some (GVar v, _) when v.sty = Arr (U8, 32) -> v.label
+                | _ -> err line "buf %s: a var %s: u8[32]" b b)
+            | _ -> err line "Scroller hardware(%s, …, buf B)" m in
+          let arg = match (Option.get p.decl).params with
+            | [ a ] -> Printf.sprintf "a_%s_%s" p.pname a.pname
+            | _ -> err line "%s: proc %s(y: u16), one argument" m m in
+          let tn = match List.assoc_opt "tiles" opts with Some (Some { Syntax.e = Name t; _ }) -> t | _ -> "" in
+          ts, [||], h, flags, 32, Some (p.pname, arg, buf, tn)
+        | None ->
+          let mw, ml = match List.find_opt (fun ((w : Syntax.world), _) -> w.wname = m) !map_decls with
+            | Some x -> x | None -> err line "%s is not a map (map %s = txt \"FILE\" tiles T: …)" m m in
+          let ts, cells, h, flags, width = load_map ml mw in
+          ts, cells, h, flags, width, None in
       let steps = match List.assoc_opt "steps" opts with
         | Some (Some e) -> let v = int_of line (eval [] e) in
           if not (List.mem v [ 2; 4; 8 ]) then err line "steps %d: 2, 4 or 8" v; v
@@ -3977,7 +4067,7 @@ let check (decls : Syntax.decl list) : game =
       if not axis_x && width <> 32 then err line "%s: a vertical scroller's map is 32 wide (%d)" m width;
       let num k d = match List.assoc_opt k opts with
         | Some (Some e) -> int_of line (eval [] e) | Some None -> err line "%s: a number" k | None -> d in
-      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "bank"; "show_rows" ])
+      List.iter (fun (k, _) -> if not (List.mem k [ "rows"; "top"; "bottom"; "chunk"; "axis"; "frames"; "auto"; "every"; "follow"; "margin"; "max"; "steps"; "bank"; "show_rows"; "tiles"; "length"; "buf" ])
                                   || (hw && (k = "chunk" || k = "frames")) || (not axis_x && k = "frames") then
                     err line "%s … %s: not yet (rows, top, bottom%s are)" cls k (if hw then "" else ", chunk, axis, frames")) opts;
       let top = num "top" 1 and bottom = num "bottom" 0 in
@@ -3998,7 +4088,7 @@ let check (decls : Syntax.decl list) : game =
           if f < 1 || f > rows then err line "frames %d: 1 to %d" f rows; (rows + f - 1) / f
         | _ -> (chunk + 31) / 32 in
       if axis_x && width * rows > 65535 then err line "axis x: the map is larger than 64 KB";
-      scrollers := [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
+      scrollers := !scrollers @ [ { s_name = n; s_cells = cells; s_h = h; s_rows = rows; s_top = top; s_chunk = chunk;
                        s_tiles = ts; s_flags = flags; s_hw = hw; s_x = axis_x; s_w = width; s_rpf = rpf; s_smooth = smooth_info;
                        s_show_rows = (let v = num "show_rows" 0 in
                                       if v < 0 || v > 255 then err line "show_rows 0 to 255"; if v >= rows + 2 then 0 else v);
@@ -4032,7 +4122,9 @@ let check (decls : Syntax.decl list) : game =
                              if mx > 1 && not hw then err line "follow … max %d: a cell scroller moves a row a step (max 1)" mx;
                              Some (a, m0, m1, mx)
                            | Some _ -> err line "follow ACTOR margin (m0, m1)"
-                           | None -> None) } ]) (List.rev !object_decls);
+                           | None -> None);
+                       s_pfx = (if !scrollers = [] then "" else "b");
+                       s_row } ]) (List.rev !object_decls);
   (* the procedures' signatures *)
   Hashtbl.iter (fun _ (d, line) ->
       match d with
@@ -4086,7 +4178,9 @@ let check (decls : Syntax.decl list) : game =
           | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; b
           | _ -> 0 in
         let new_scene_proc suffix =
-          let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in p.pbank <- sbank; p in
+          let p = new_proc (sd.scname ^ "_" ^ suffix) ("p_" ^ sd.scname ^ "_" ^ suffix) None sline in
+          (* its vblank: in the interrupt, so in the home *)
+          p.pbank <- (if suffix = "vblank" then 0 else sbank); p in
         let scope p = { proc = p; vars = List.map (fun (s, _) -> s.sname, s) x.sc_vars; loop_depth = 0; actor = None; cenv = [] } in
         (* the scene's variables, as it begins: their values, or 0 *)
         let set_vars p = List.map (fun (s, init) ->
@@ -4180,10 +4274,17 @@ let check (decls : Syntax.decl list) : game =
         zenter.locals <- zenter.locals @ [ i ];
         SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
               [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])) !actors in
-    zenter.body <- clears @ dispatch (fun x -> x.sc_enter);
+    (* two scrollers: both off at a scene's enter, its show turns one on
+       (msxdsl calls a scroller's vblank from its scene's) *)
+    let offs = if List.exists (fun s -> s.s_pfx <> "") !scrollers
+      then List.map (fun s -> SExpr (mk (Rt (spre s "zh_off", [])) Void)) !scrollers else [] in
+    zenter.body <- offs @ clears @ dispatch (fun x -> x.sc_enter);
     zenter.calls <- calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
+        | Some { decl = Some d; _ } when d.body <> [] && List.for_all (fun (st : Syntax.stmt) -> st.s = Pass) d.body ->
+          (* update: pass (the scene calls its methods): not called at all *)
+          Some None
         | Some up ->
           let i = fresh_sym "zt_update" ("upd_" ^ a.an) U8 in
           zupdate.locals <- zupdate.locals @ [ i ];
@@ -4197,8 +4298,8 @@ let check (decls : Syntax.decl list) : game =
           (match List.assoc_opt "still" a.amethods with
            | Some still when !uses_freeze ->
              zupdate.calls <- still.pname :: zupdate.calls;
-             Some (SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool, [ over still ], [ over up ]))
-           | _ -> Some (over up))
+             Some (Some (SIf (mk (Cmp ("!=", mk (V zt_frozen) U8, mk (K 0) U8)) Bool, [ over still ], [ over up ])))
+           | _ -> Some (Some (over up)))
         | None -> None) (List.rev !actors) in
     (* a scene with a world steps it right after its hero's behaviour
        (msxdsl's go_edge inside Hero.update: the actors spawned by a room
@@ -4237,7 +4338,7 @@ let check (decls : Syntax.decl list) : game =
             err 0 "actor %s scrolls with %s: not a scroller" a.an vn
           | _ -> []) !actors in
     let step_of s d = match s with
-      | s when s.s_hw -> mk (Rt ("zh_step", [ "a", mk (K d) I8 ])) U8
+      | s when s.s_hw -> mk (Rt (spre s "zh_step", [ "a", mk (K d) I8 ])) U8
       | s when s.s_x -> mk (Rt ("zsx_step", [ "a", mk (K d) I8 ])) U8
       | _ -> mk (Rt ("zs_step", [ "a", mk (K d) I8 ])) U8 in
     let k8 n = mk (K n) U8 in
@@ -4281,7 +4382,7 @@ let check (decls : Syntax.decl list) : game =
           Some (an, (once [ SSet (zs_moved, step_of s 0) ] :: List.init (mx - 1) (fun _ -> once [])) @ reach)) !scrollers in
     let named_updates = List.map2 (fun (n, _) u -> n, u) (List.filter (fun (_, a) -> List.mem_assoc "update" a.amethods) (List.rev !actors)) updates in
     let updates = List.concat_map (fun (n, u) ->
-        u :: (match List.assoc_opt n follows with Some f -> f | None -> [])
+        Option.to_list u @ (match List.assoc_opt n follows with Some f -> f | None -> [])
         @ List.filter_map (fun (h, st) -> if h = n then Some st else None) hero_steps) named_updates in
     List.iter (fun (n, _) -> if not (List.mem_assoc n named_updates) then err 0 "follow %s: it has no behaviour to follow" n) follows;
     zupdate.body <- autos @ dispatch (fun x -> x.sc_update) @ updates @ world_steps @ dispatch (fun x -> x.sc_timers);
@@ -4321,7 +4422,7 @@ let check (decls : Syntax.decl list) : game =
                 @ (if !beeps <> [] then [ SExpr (mk (Rt ("rt_beep_update", [])) Void) ] else []) in
   (* Scroller hardware: its frame-interrupt half first (the scroll the
      sprites take, the HUD table until the split) *)
-  let players = (if List.exists (fun s -> s.s_hw) !scrollers then [ SExpr (mk (Rt ("zh_vblank", [])) Void) ] else [])
+  let players = List.filter_map (fun s -> if s.s_hw then Some (SExpr (mk (Rt (spre s "zh_vblank", [])) Void)) else None) !scrollers
                 (* the 128K's vertical scroller: the screen its swap made the shown one *)
                 @ (if !build_target = "zx128" && List.exists (fun s -> not s.s_x) !scrollers
                    then [ SExpr (mk (Rt ("zs2_vblank", [])) Void) ] else [])
@@ -4381,12 +4482,16 @@ let check (decls : Syntax.decl list) : game =
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
     line_irq = (match List.find_opt (fun s -> s.s_hw) !scrollers with
-        | Some s -> Option.map (fun l -> l, "zh_split") (hw_split s)
+        | Some s -> Option.map (fun l -> l, if List.exists (fun s -> s.s_pfx <> "") !scrollers then "zt_split2" else "zh_split") (hw_split s)
         | None -> None);
     sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
-    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom !scrollers);
+    extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers));
+    scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;
+    sbank_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> s.s_bank | None -> 0);
+    extra_rom_b = (match List.find_opt (fun s -> s.s_pfx <> "") !scrollers with Some s -> rename_b (scroller_rom s) | None -> "");
     spr2 = !spr2_blocks;
-    equates = List.concat_map scroller_equates !scrollers @ List.concat_map (fun (_, w) ->
+    equates = List.concat_map (fun s -> if s.s_pfx = "" then scroller_equates s
+                                else List.map (fun (n, v) -> rename_b n, v) (hw_equates s)) !scrollers @ List.concat_map (fun (_, w) ->
         [ "ZW_TOP8", w.w_top * 8; "ZW_H8", w.w_h * 8; "ZW_SIZE", 32 * w.w_h; "ZW_TB", 4 * w.w_h; "ZW_EMPTY", w.w_empty; "ZW_TBASE", 128;
           "ZW_TAKEN", 4 * w.w_h * w.w_cols * w.w_rows; "ZW_NT", List.length w.w_tiles.ts_names ]) !worlds;
     clash = !sprite_mode = "clash" }

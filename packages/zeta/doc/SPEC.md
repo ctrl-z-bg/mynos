@@ -297,7 +297,8 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   scenes.vblank, then sprites.flush; on the MSX2 only the slots up to the
   highest a draw writes, SPR_TOP); `sprites.hide(n)` (its y 213,
   SPR_HIDE); `draw … ox d, oy d` offsets the place; `kill` and
-  `A[i].kill()` hide the slot's layers (msxdsl's kill). A game's sprites
+  `A[i].kill()` hide the slot's layers (msxdsl's kill), `clear A`
+  every slot's. A game's sprites
   are all fixed or all in the display list.
 - **Screen 8 (v0.5):** `screen bitmap256` (MSX2: 212 lines of a byte a
   pixel, GRB332, two 64 KB pages; the runtime's SC78/SC678 variants);
@@ -413,6 +414,8 @@ As in v0.1:
 
 In addition:
 - **A script stops at the end** and stays there (`done`).
+- **An actor whose `update:` is `pass`** is not called by the frame's
+  update (the scene calls its methods itself, in its own order).
 - **An actor without `update:`** runs `step` of each of its scripts at
   every frame, in order of declaration, after the `moves`.
 - **`move to`** evaluates the target once.
@@ -844,6 +847,11 @@ The full signatures are in the annex.
   (`vblank`, `line`, `on vblank`) stay out of it, and are in bank 0.
 - **`bank N` at the end of a declaration** (`proc`, `actor`, `scene`,
   `const`, an asset) applies to that one only and wins over the file's.
+  Built (v0.5): on a `proc`, an `actor`, a `scene` (its `vblank:` stays
+  in the home: the interrupt runs it), a `const T: rom …` table and
+  `tiles T` (only that bank's Zeta code reads them: a runtime routine,
+  palette_table, vdp.copy, runs from another bank and does not see
+  them). An `object … = Aim(…, bank N)` too.
 - **`bank auto`** on a table or an asset has the linker place it.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;
   the compiler puts them there.

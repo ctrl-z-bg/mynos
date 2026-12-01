@@ -998,6 +998,31 @@ removed with `rmdir`. Nothing can be removed from `/`.
 
 ---
 
+### SCREENSHOT
+
+**Purpose** Saves the graphical session's screen as a PNG.
+
+**Syntax** `screenshot [-d SECONDS] [FILE]`
+
+**Type** Program (`/screenshot.byte`).
+
+**Description** Reads the screen as the display composed it (a viewer of
+display/1, appendix E.14) and writes it to `FILE` (`/tmp/screen.png`),
+after `-d` seconds if given: 8-bit RGB, not compressed (2.3 MB at
+1024x768). While it reads, the top bar says SHARED. Outside the
+graphical session it says so and ends with status 1.
+
+**Example**
+
+```
+mynos:/$ screenshot -d 5 /disk/desk.png &
+mynos:/$ gui
+```
+
+**See also** GUI; chapter 10.
+
+---
+
 ### SERVICES
 
 **Purpose** The service explorer.
@@ -1244,6 +1269,29 @@ MyNOS 2026.11-71dc1d2
 ```
 
 **See also** the boot's first line, `Welcome to MyNOS - v...`.
+
+---
+
+### VNCD
+
+**Purpose** The graphical session's screen over VNC, for a client on
+another computer.
+
+**Syntax** `vncd [-p PORT] [-a ADDRESS] [-v]`
+
+**Type** Program (`/vncd.byte`).
+
+**Description** Serves RFB 3.8 on `PORT` (5900) to connections from
+MyNOS itself (`127.0.0.1`): from another computer, through `ssh -L
+5900:127.0.0.1:5900` (chapter 10.16). The client sees the screen as
+composed (it waits for the session if none runs) and types and points as
+MyNOS's keyboard and mouse do; the top bar says REMOTE meanwhile. `-a`
+admits `ADDRESS` too, with no password: QEMU's host, `10.0.2.2`, through
+a forwarding of QEMU's. `-v` prints more. One client at a time, a new
+one taking the place of the one before; pixels raw, only those that
+changed, in the client's format (true colour).
+
+**See also** SCREENSHOT, GUI; chapter 10.16; appendix E.14.
 
 ---
 

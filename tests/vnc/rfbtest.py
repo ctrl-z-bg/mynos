@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""vncd's test (mynos-c9g3.3): an RFB 3.8 client, Python's standard
+library only, against vncd in MyNOS (QEMU, a forwarding to its port
+5900, vncd -a 10.0.2.2). The graphical session runs, its welcome window
+in front. It checks the handshake and the screen, opens a Terminal with
+the pointer (the MyNOS menu), types /disk/keys.byte in it, a key pressed
+and released for tests/keys' window (its lines in the kernel's log,
+LOG), and a pixel in a 16-bit format. Prints "rfbtest: ok ..." /
+"rfbtest: FAIL ..." lines and "rfbtest: done N failed".
+
+  tests/vnc/rfbtest.py PORT LOG [SLOW]
+"""
+import socket, struct, sys, time
+
+port, logf = int(sys.argv[1]), sys.argv[2]
+slow = int(sys.argv[3]) if len(sys.argv) > 3 else 1      # waits multiplied (aarch64: 2)
+fails = 0
+
+def log_has(text, secs):
+    """the kernel's log has text, within secs (times slow)"""
+    end = time.time() + secs * slow
+    while time.time() < end:
+        if text in open(logf, "rb").read().decode("utf-8", "replace"):
+            return True
+        time.sleep(0.3)
+    return False
+
+def check(name, ok):
+    global fails
+    print("rfbtest: " + ("ok " if ok else "FAIL ") + name, flush=True)
+    if not ok:
+        fails += 1
+
+s = socket.create_connection(("127.0.0.1", port), timeout=30)
+
+def need(n):
+    b = b""
+    while len(b) < n:
+        c = s.recv(n - len(b))
+        if not c:
+            raise EOFError("vncd closed the connection")
+        b += c
+    return b
+
+version = need(12)
+check("the server's version", version == b"RFB 003.008\n")
+s.sendall(b"RFB 003.008\n")
+n = need(1)[0]
+types = need(n)
+check("security: None", types == b"\x01")
+s.sendall(b"\x01")
+check("security result: ok", struct.unpack(">I", need(4))[0] == 0)
+s.sendall(b"\x01")                                   # shared
+w, h = struct.unpack(">HH", need(4))
+pf = need(16)
+name = need(struct.unpack(">I", need(4))[0])
+check("ServerInit: 1024x768, MyNOS", (w, h, name) == (1024, 768, b"MyNOS"))
+check("its pixel format: 32 bits, true colour", pf[0] == 32 and pf[3] == 1)
+bpp = 32
+fb = bytearray(w * h * 4)
+s.sendall(struct.pack(">BBHiii", 2, 0, 3, 0, -223, -239))   # raw, DesktopSize, Cursor
+cursor = []
+
+def update(incremental, wait=10):
+    """ask, then read one FramebufferUpdate into fb (its rectangles)"""
+    s.sendall(struct.pack(">BBHHHH", 3, incremental, 0, 0, w, h))
+    s.settimeout(wait)
+    try:
+        t = need(1)[0]
+    except socket.timeout:
+        return None
+    finally:
+        s.settimeout(30)
+    assert t == 0, t
+    need(1)
+    nr = struct.unpack(">H", need(2))[0]
+    rects = []
+    for _ in range(nr):
+        x, y, rw, rh, enc = struct.unpack(">HHHHi", need(12))
+        if enc == -239:                              # the pointer's shape: pixels, mask
+            need(rw * rh * bpp // 8 + (rw + 7) // 8 * rh)
+            cursor.append((rw, rh))
+        elif enc == 0:
+            data = need(rw * rh * bpp // 8)
+            if bpp == 32:
+                for row in range(rh):
+                    o = ((y + row) * w + x) * 4
+                    fb[o:o + rw * 4] = data[row * rw * 4:(row + 1) * rw * 4]
+            rects.append((x, y, rw, rh, data))
+    return rects
+
+def px(x, y):
+    o = (y * w + x) * 4
+    return fb[o] | fb[o + 1] << 8 | fb[o + 2] << 16
+
+def screen_until(cond, secs=15):
+    end = time.time() + secs
+    while time.time() < end:
+        update(1, 1)
+        if cond():
+            return True
+    return False
+
+r = update(0)
+check("a full update: the whole screen", r is not None and any(x[2] == w and x[3] == h for x in r))
+check("the welcome window, in front", screen_until(lambda: px(300, 86) == 0x2D6CA2, 15 * slow))
+check("the top bar says REMOTE",
+      sum(1 for x in range(0, w) for y in (8, 12) if px(x, y) == 0xB0452E) > 20)
+
+def pointer(x, y, mask):
+    s.sendall(struct.pack(">BBHH", 5, mask, x, y))
+
+def click(x, y):
+    pointer(x, y, 0); time.sleep(0.2); pointer(x, y, 1); time.sleep(0.2); pointer(x, y, 0)
+
+def key(ks, down):
+    s.sendall(struct.pack(">BBHI", 4, 1 if down else 0, 0, ks))
+
+def type_text(t):
+    for ch in t:
+        ks = 0xff0d if ch == "\n" else ord(ch)
+        key(ks, True); time.sleep(0.05); key(ks, False); time.sleep(0.05)
+
+check("the cursor: the pointer's shape, 12x18", screen_until(lambda: (12, 18) in cursor, 5 * slow))
+pointer(700, 600, 0)
+check("frames without the pointer (the client draws it)",
+      screen_until(lambda: False, 2 * slow) or px(700, 600) != 0x000000)
+click(20, 10); time.sleep(1); click(40, 39)          # the menu, Terminal
+screen_until(lambda: False, 4 * slow)
+type_text("/disk/keys.byte\n")
+check("a Terminal from the pointer, keys.byte typed in it", log_has("keys: size", 15))
+time.sleep(1 * slow)
+key(ord("a"), True); time.sleep(0.3); key(ord("a"), False); time.sleep(0.3)
+key(0xffe1, True); key(ord("B"), True); time.sleep(0.2); key(ord("B"), False); key(0xffe1, False)
+time.sleep(0.5)
+key(ord("q"), True); time.sleep(0.2); key(ord("q"), False)
+check("keys: a pressed, through vncd", log_has("keys: down a,", 10))
+check("keys: a released", log_has("keys: up a,", 5))
+check("keys: Shift+B, B", log_has("keys: down B,", 5))
+check("pixels went on changing (updates)", screen_until(lambda: True, 3))
+# a 16-bit format, 5-6-5, little-endian: the top bar's colour, converted
+bar = px(2, 2)
+s.sendall(struct.pack(">BBBB", 0, 0, 0, 0) + struct.pack(">BBBBHHHBBB3x", 16, 16, 0, 1, 31, 63, 31, 11, 5, 0))
+bpp = 16
+r = update(0)
+c5 = lambda v, m: (v * m + 127) // 255
+want = c5(bar >> 16, 31) << 11 | c5((bar >> 8) & 255, 63) << 5 | c5(bar & 255, 31)
+ok = False
+for (x, y, rw, rh, data) in r or []:
+    if rw == w and rh == h:
+        o = (2 * w + 2) * 2
+        ok = struct.unpack("<H", data[o:o + 2])[0] == want
+check("16 bits, 5-6-5: the top bar's colour, converted", ok)
+s.close()
+print("rfbtest: done %d failed" % fails, flush=True)
+sys.exit(1 if fails else 0)

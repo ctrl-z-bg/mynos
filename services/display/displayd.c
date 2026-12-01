@@ -32,6 +32,12 @@
  * service, read in raw mode while the session lasts, with their releases
  * (CONSOLE_RELEASES): a key event for each key, a key_up for each release.
  *
+ * Viewers (2026-12-01, mynos-c9g3.2): a program may read the screen as
+ * composed (screen_open, changes, frame: vncd, screenshot) and, if it
+ * opened its viewer with input, type keys and move the pointer as the
+ * keyboard and the mouse do (inject_keys, inject_pointer). While a viewer
+ * is open the top bar says so (SHARED, or REMOTE with input).
+ *
  * Threads: requests (listener), the mouse, the keys, a timer (ticks, the
  * clock, windows of programs that ended); one lock for the state.
  */
@@ -550,6 +556,9 @@ static const char * pointer_shape[] = {
 };
 #define PW 12
 #define PH 18
+/* what the pointer covers, as composed under it: for the viewers that
+   draw the pointer themselves (own_pointer: a VNC client's cursor) */
+static unsigned int under[PH][PW];
 
 /* the top bar's tabs: the shown windows, in the order they were made */
 #define TABS_X 96
@@ -585,8 +594,12 @@ static int net_open = 0, net_refresh = 0;
 #define NP_H 220                         /* at most (8 rows): the area redrawn */
 #define NP_HEIGHT (72 + 18 * net_rows())  /* its own: net_rows() */
 #define NP_X (NET_X + NET_W - NP_W > 0 ? NET_X + NET_W - NP_W : 0)
-#define TABS_END (NET_X - 8)
+static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
+#define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
+#define REM_X (NET_X - REM_W)
+#define TABS_END (REM_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
+static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
 static int tabs(int * slots)
 {
@@ -777,6 +790,11 @@ static void draw_desktop(void)
     text(VOL_X + 26, 4, v, 4, c, 0);
   }
   draw_net_icon();
+  if (viewers_open()) {                /* the screen is read, or driven, from elsewhere */
+    int v = viewers_open();
+    fill(REM_X + 2, 3, REM_X + REM_W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
+    text(REM_X + 8, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+  }
 }
 
 /* the volume's panel, under the bar: a slider */
@@ -1023,6 +1041,7 @@ static void draw_pointer(void)
       char k = pointer_shape[r][c];
       int x = px + c, y = py + r;
       if (k == ' ' || x < cx0 || x >= cx1 || y < cy0 || y >= cy1) continue;
+      under[r][c] = back[y * W + x];
       back[y * W + x] = k == 'X' ? 0x000000 : 0xFFFFFF;
     }
 }
@@ -1051,6 +1070,7 @@ static void compose(int x0, int y0, int x1, int y1)
   for (y = y0; y < y1; y++)
     memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
   if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  viewers_damage(x0, y0, x1, y1);
 }
 
 static void compose_window(struct window * w)
@@ -1148,6 +1168,166 @@ static void post_kind(struct window * w, int kind, int x)
   e.kind = kind;
   e.x = x;
   post(w, &e);
+}
+
+/* ---- viewers: the screen read, and driven, by a program (vncd, a
+   screenshot): what changed since its last changes, the pixels of a
+   rectangle, keys and the pointer as the keyboard and the mouse give
+   them (mynos-c9g3.2) ---- */
+
+#define MAXVIEW 4
+#define MAXRECT 16
+
+struct viewer {
+  int used, id, owner, input;
+  int own_pointer;                     /* its frames without the pointer: it draws its own */
+  int n, all;                          /* rectangles changed since the last changes; all: the screen */
+  int r[MAXRECT][4];                   /* x0, y0, x1, y1 */
+  int waiting;                         /* a changes' channel, or -1 */
+  long deadline;                       /* its timeout, in ms (0: none) */
+};
+
+static struct viewer views[MAXVIEW];
+static int next_view = 1;
+
+static int viewers_open(void)
+{
+  int i, v = 0;
+  for (i = 0; i < MAXVIEW; i++)
+    if (views[i].used) v = views[i].input ? 2 : (v ? v : 1);
+  return v;
+}
+
+/* what changed: (active, width, height, its rectangles) */
+static void reply_changes(struct viewer * v)
+{
+  wire_writer o;
+  int k;
+  wire_writer_init(&o);
+  wire_reply_ok(&o);
+  wire_put_bool(&o, active);
+  wire_put_int(&o, active ? W : 0);
+  wire_put_int(&o, active ? H : 0);
+  if (!active) wire_put_int(&o, 0);
+  else if (v->all) {
+    wire_put_int(&o, 1);
+    wire_put_int(&o, 0); wire_put_int(&o, 0); wire_put_int(&o, W); wire_put_int(&o, H);
+  } else {
+    wire_put_int(&o, v->n);
+    for (k = 0; k < v->n; k++) {
+      wire_put_int(&o, v->r[k][0]);
+      wire_put_int(&o, v->r[k][1]);
+      wire_put_int(&o, v->r[k][2] - v->r[k][0]);
+      wire_put_int(&o, v->r[k][3] - v->r[k][1]);
+    }
+  }
+  send_reply(v->waiting, &o);
+  v->waiting = -1;
+  v->n = 0;
+  v->all = 0;
+}
+
+/* a rectangle of the screen composed again (under the lock): to every
+   viewer's list, merged into one that holds it or overlaps it; a full
+   list: the whole screen */
+static void viewers_damage(int x0, int y0, int x1, int y1)
+{
+  int i, k;
+  for (i = 0; i < MAXVIEW; i++) {
+    struct viewer * v = &views[i];
+    if (!v->used) continue;
+    if (!v->all) {
+      for (k = 0; k < v->n; k++) {
+        int * r = v->r[k];
+        if (x0 <= r[2] && x1 >= r[0] && y0 <= r[3] && y1 >= r[1]) {   /* touching: one */
+          if (x0 < r[0]) r[0] = x0;
+          if (y0 < r[1]) r[1] = y0;
+          if (x1 > r[2]) r[2] = x1;
+          if (y1 > r[3]) r[3] = y1;
+          break;
+        }
+      }
+      if (k == v->n) {
+        if (v->n == MAXRECT) v->all = 1;
+        else {
+          v->r[k][0] = x0; v->r[k][1] = y0; v->r[k][2] = x1; v->r[k][3] = y1;
+          v->n++;
+        }
+      }
+    }
+    if (v->waiting >= 0) reply_changes(v);
+  }
+}
+
+/* the session started or ended: every viewer sees it at once */
+static void viewers_all(void)
+{
+  int i;
+  for (i = 0; i < MAXVIEW; i++)
+    if (views[i].used) {
+      views[i].all = 1;
+      if (views[i].waiting >= 0) reply_changes(&views[i]);
+    }
+}
+
+static void viewer_close(struct viewer * v)
+{
+  if (v->waiting >= 0) {
+    v->all = 1;
+    reply_changes(v);
+  }
+  v->used = 0;
+  BAR_CHANGED();
+}
+
+static struct viewer * viewer_owned(int ch, int id, int caller)
+{
+  int i;
+  for (i = 0; i < MAXVIEW; i++)
+    if (views[i].used && views[i].id == id) {
+      if (views[i].owner != caller) { reply_error(ch, "not your viewer"); return NULL; }
+      return &views[i];
+    }
+  reply_error(ch, "no such viewer");
+  return NULL;
+}
+
+static void end_session(void);
+static int release_text(const unsigned char * s, int n, char * text);
+
+/* a key as the console gives it (raw, CONSOLE_RELEASES and
+   CONSOLE_SCANCODES): to the focused window (under the lock). 1: the
+   session ended (Ctrl-Alt-End), 2: no window has the focus */
+static int deliver_key(const unsigned char * k, int len)
+{
+  struct event e;
+  /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the session
+     ends, as the menu's last item (a screen without a mouse: a
+     Raspberry Pi's, for now) */
+  if (len == 6 && !memcmp(k, "\033[1;7F", 6)) {
+    end_session();
+    return 1;
+  }
+  if (focus < 0) return 2;
+  memset(&e, 0, sizeof e);
+  /* a scan code (ESC [ > code k, CONSOLE_SCANCODES): to the focused
+     window if it asked for raw keys, else nothing */
+  if (len >= 5 && k[1] == '[' && k[2] == '>' && k[len - 1] == 'k') {
+    int j;
+    for (j = 3; j < len - 1; j++) e.x = e.x * 10 + (k[j] - '0');
+    if (win[focus].raw_keys) {
+      e.kind = EV_SCAN;
+      post(&win[focus], &e);
+    }
+    return 0;
+  }
+  if (release_text(k, len, e.text)) e.kind = EV_KEY_UP;
+  else {
+    e.kind = EV_KEY;
+    memcpy(e.text, k, len < (int)sizeof e.text ? len : (int)sizeof e.text - 1);
+  }
+  post(&win[focus], &e);
+  return 0;
 }
 
 /* ---- the window stack ---- */
@@ -1275,6 +1455,7 @@ static void start_session(int w, int h)
   active = 1;
   menu_open = 0;
   compose(0, 0, W, H);
+  viewers_all();
   pthread_create(&t, NULL, keys_thread, NULL);
 }
 
@@ -1284,6 +1465,7 @@ static void end_session(void)
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   active = 0;
+  viewers_all();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
   for (i = 0; i < nwaiters; i++) reply_unit(waiters[i]);
   nwaiters = 0;
@@ -1881,7 +2063,6 @@ static void * keys_thread(void * arg)
     pthread_mutex_lock(&lock);
     if (!active) { pthread_mutex_unlock(&lock); break; }
     while (n > 0 && i < n) {
-      struct event e;
       int len = key_length(buf + i, n - i);
       /* unfinished (ESC alone, or ESC [ without its final byte): kept,
          to be whole after the next reads; if nothing more comes, it is
@@ -1897,33 +2078,7 @@ static void * keys_thread(void * arg)
         break;
       }
       waits = 0;
-      /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the
-         session ends, as the menu's last item (a screen without a
-         mouse: a Raspberry Pi's, for now) */
-      if (len == 6 && !memcmp(buf + i, "\033[1;7F", 6)) {
-        end_session();
-        break;
-      }
-      if (focus < 0) break;
-      memset(&e, 0, sizeof e);
-      /* a scan code (ESC [ > code k, CONSOLE_SCANCODES): to the focused
-         window if it asked for raw keys, else nothing */
-      if (len >= 5 && buf[i + 1] == '[' && buf[i + 2] == '>' && buf[i + len - 1] == 'k') {
-        int k;
-        for (k = i + 3; k < i + len - 1; k++) e.x = e.x * 10 + (buf[k] - '0');
-        if (win[focus].raw_keys) {
-          e.kind = EV_SCAN;
-          post(&win[focus], &e);
-        }
-        i += len;
-        continue;
-      }
-      if (release_text(buf + i, len, e.text)) e.kind = EV_KEY_UP;
-      else {
-        e.kind = EV_KEY;
-        memcpy(e.text, buf + i, len < (int)sizeof e.text ? len : (int)sizeof e.text - 1);
-      }
-      post(&win[focus], &e);
+      if (deliver_key(buf + i, len)) break;
       i += len;
     }
     pthread_mutex_unlock(&lock);
@@ -1960,6 +2115,9 @@ static void * timer_thread(void * arg)
 	w->waiting = -1;
       }
     }
+    for (i = 0; i < MAXVIEW; i++)                  /* the viewers' changes: none in time */
+      if (views[i].used && views[i].waiting >= 0 && views[i].deadline && now >= views[i].deadline)
+        reply_changes(&views[i]);
     if (time(NULL) % 60 != last_second) {
       last_second = time(NULL) % 60;
       for (i = 0; i < MAXWIN; i++) {
@@ -1967,6 +2125,12 @@ static void * timer_thread(void * arg)
 	if (!win[i].used) continue;
 	info = mynos_processInfo(win[i].owner);
 	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) remove_window(i);
+      }
+      for (i = 0; i < MAXVIEW; i++) {             /* viewers of programs that ended */
+	int info;
+	if (!views[i].used) continue;
+	info = mynos_processInfo(views[i].owner);
+	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) viewer_close(&views[i]);
       }
       compose(W - 8 * 8 - 12, 0, W, TOP);          /* the clock */
       /* the volume, every five seconds: soundd may have come, gone, or
@@ -2034,6 +2198,30 @@ static const wire_request_doc requests[] = {
   { 0, "raw_keys", "(window:I,on:B)", "U",
     "A window's keys as they are too: a scan event for every key pressed, repeated "
     "and released, Shift, Ctrl and Alt alone included (an emulator's keyboard)." },
+  { 0, "screen_open", "input:B", "I",
+    "A viewer of the screen as composed (a screenshot, vncd): its number. With input, "
+    "it may also type keys and move the pointer. While one is open the top bar says "
+    "SHARED (REMOTE with input). Its first changes is the whole screen." },
+  { 0, "changes", "(viewer:I,timeout_ms:I)",
+    "((active:B,width:I,height:I),rects:L<((x:I,y:I),(width:I,height:I))>)",
+    "What the screen changed since the viewer's last changes: the session (active), the "
+    "screen's size, the rectangles composed again (none within timeout_ms; 0: wait "
+    "forever; negative: do not wait). Waits." },
+  { 0, "frame", "(viewer:I,((x:I,y:I),(width:I,height:I)))", "S",
+    "The pixels of a rectangle of the screen, as composed: width x height 32-bit "
+    "little-endian pixels, 0xRRGGBB, row after row." },
+  { 0, "inject_keys", "(viewer:I,keys:S)", "U",
+    "Keys for the focused window, as the console gives them in raw mode: UTF-8, VT100 "
+    "sequences, releases (ESC [ n ; 1:3 u...), scan codes (ESC [ > code k). A viewer "
+    "opened with input only." },
+  { 0, "inject_pointer", "((viewer:I,x:I,y:I),(buttons:I,wheel:I))", "U",
+    "The pointer at x, y on the screen, its buttons (1 left, 2 right, 4 middle), the "
+    "wheel's notches (positive: up). A viewer opened with input only." },
+  { 0, "screen_close", "viewer:I", "U", "Close a viewer." },
+  { 0, "own_pointer", "viewer:I", "((width:I,height:I),rows:L<S>)",
+    "The viewer draws the pointer itself (a VNC client's cursor): its frames from now on "
+    "show what the pointer covers instead. The pointer's shape: rows of X (black), . "
+    "(white), space (transparent); its hot spot is the top left corner." },
 };
 
 static void describe(int ch)
@@ -2291,6 +2479,124 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->min_h = mh < 16 ? 16 : mh;
     reply_unit(ch);
     compose_window(w);
+    break;
+  }
+  case 16: {                                       /* screen_open */
+    int i, input = wire_get_bool(&r);
+    END();
+    for (i = 0; i < MAXVIEW && views[i].used; i++) ;
+    if (i == MAXVIEW) { reply_error(ch, "too many viewers"); return; }
+    memset(&views[i], 0, sizeof views[i]);
+    views[i].used = 1;
+    views[i].id = next_view++;
+    views[i].owner = caller;
+    views[i].input = input;
+    views[i].all = 1;
+    views[i].waiting = -1;
+    mynos_log("displayd: a viewer of the screen%s (process %d)\n",
+              input ? ", with input" : "", caller);
+    reply_int(ch, views[i].id);
+    BAR_CHANGED();
+    break;
+  }
+  case 17: {                                       /* changes */
+    struct viewer * v;
+    int vid = wire_get_int(&r), timeout = wire_get_int(&r);
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    if (v->waiting >= 0) { reply_error(ch, "already waiting"); return; }
+    v->waiting = ch;
+    if (v->all || v->n > 0 || timeout < 0) reply_changes(v);
+    else v->deadline = timeout > 0 ? now_ms() + timeout : 0;
+    break;
+  }
+  case 18: {                                       /* frame */
+    struct viewer * v;
+    wire_writer o;
+    int vid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
+    int fw = wire_get_int(&r), fh = wire_get_int(&r), row;
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    if (x < 0 || y < 0 || fw <= 0 || fh <= 0 || x + fw > W || y + fh > H) {
+      reply_error(ch, "not within the screen"); return;
+    }
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    {
+      unsigned int * rect = malloc((size_t)fw * fh * 4);
+      if (!rect) { wire_writer_free(&o); reply_error(ch, "displayd: out of memory"); return; }
+      for (row = 0; row < fh; row++)
+        memcpy(rect + row * fw, back + (y + row) * W + x, (size_t)fw * 4);
+      if (v->own_pointer) {            /* what the pointer covers, instead of it */
+        int pr, pc;
+        for (pr = 0; pr < PH; pr++)
+          for (pc = 0; pc < PW; pc++) {
+            int sx = px + pc, sy = py + pr;
+            if (pointer_shape[pr][pc] == ' ' || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
+              continue;
+            rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
+          }
+      }
+      wire_put_string(&o, rect, (unsigned)fw * fh * 4);
+      free(rect);
+    }
+    send_reply(ch, &o);
+    break;
+  }
+  case 19: {                                       /* inject_keys */
+    struct viewer * v;
+    unsigned int kn, i = 0;
+    int vid = wire_get_int(&r);
+    const unsigned char * k = (const unsigned char *)wire_get_string(&r, &kn);
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    if (!v->input) { reply_error(ch, "denied: a viewer without input"); return; }
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    reply_unit(ch);
+    while (i < kn) {
+      int len = key_length(k + i, kn - i);
+      if (deliver_key(k + i, len)) break;
+      i += len;
+    }
+    break;
+  }
+  case 20: {                                       /* inject_pointer */
+    struct viewer * v;
+    int vid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
+    int buttons = wire_get_int(&r), wz = wire_get_int(&r);
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    if (!v->input) { reply_error(ch, "denied: a viewer without input"); return; }
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    reply_unit(ch);
+    pointer_to(x, y, buttons & 7);
+    if (wz) wheel(-wz);                    /* (wheel() takes the PS/2 mouse's sign) */
+    break;
+  }
+  case 21: {                                       /* screen_close */
+    struct viewer * v;
+    int vid = wire_get_int(&r);
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    reply_unit(ch);
+    viewer_close(v);
+    break;
+  }
+  case 22: {                                       /* own_pointer */
+    struct viewer * v;
+    wire_writer o;
+    int k, vid = wire_get_int(&r);
+    END();
+    if (!(v = viewer_owned(ch, vid, caller))) return;
+    v->own_pointer = 1;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, PW);
+    wire_put_int(&o, PH);
+    wire_put_int(&o, PH);
+    for (k = 0; k < PH; k++) wire_put_cstring(&o, pointer_shape[k]);
+    send_reply(ch, &o);
     break;
   }
   case 10: {                                       /* move */

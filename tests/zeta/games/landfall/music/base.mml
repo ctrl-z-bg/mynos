@@ -1,0 +1,37 @@
+; LANDFALL, phase 3 (Base): the song. D minor with the Phrygian E flat,
+; 128 a minute, 24 bars of 4/4 (45.0 s), loops. Tense and electronic: a
+; pulsing eighth-note bass that jumps the octave, a sequencer arpeggio on
+; C (the least important part: the sound effects borrow channel C), and
+; a lead that enters on the third bar and climbs to an alarm.
+;   bars  1-4   Dm Dm Eb Dm     the pulse alone, the lead's first call
+;   bars  5-8   Dm Dm Eb C      the lead: D against E flat
+;   bars  9-12  Bb C  Dm Dm     it opens up
+;   bars 13-16  Bb C  A  A      the dominant, the tension
+;   bars 17-20  Dm Eb Dm Eb     the alarm, an octave up
+;   bars 21-24  Bb A  Dm A      down again, the turn back to the top
+; Every part is 24 bars long (equal loop lengths), one bar a group below.
+loop: yes
+
+A: T128 V12 O4 L4
+A: R1               R1              R2. A8 B-8      A1
+A: A2 B- A          F2. E8 D8       E-2 G B-        A2 G2
+A: F2 D F           G2 E G          A1              A2 >C D<
+A: >D2 C< B-        >C2< G2         A2 >C# E<       >C#2< A2
+A: >D F A F<        >E- G B- G<     >D F A >D<<     >B-2 G2<
+A: >F2 D2<          >E2 C#2<        >D1<            >C#2< A2
+
+B: V11 O2 L8
+B: [DD>D<D]4           [E-E->E-<E-]2  [DD>D<D]2
+B: [DD>D<D]4           [E-E->E-<E-]2  [CC>C<C]2
+B: <[B-B->B-<B-]2> [CC>C<C]2  [DD>D<D]4
+B: <[B-B->B-<B-]2> [CC>C<C]2  <[AA>A<A]4>
+B: [DD>D<D]2  [E-E->E-<E-]2  [DD>D<D]2  [E-E->E-<E-]2
+B: <[B-B->B-<B-]2  [AA>A<A]2>  [DD>D<D]2  <[AA>A<A]2>
+
+C: V8 O4 L8
+C: [DFA>D<]4           [E-GB->E-<]2   [DFA>D<]2
+C: [DFA>D<]4           [E-GB->E-<]2   [CEG>C<]2
+C: [<B->DFB-]2  [CEG>C<]2  [DFA>D<]4
+C: [<B->DFB-]2  [CEG>C<]2  [<A>C#EA]4
+C: [DFA>D<]2  [E-GB->E-<]2  [DFA>D<]2  [E-GB->E-<]2
+C: [<B->DFB-]2  [<A>C#EA]2  [DFA>D<]2  [<A>C#EA]2

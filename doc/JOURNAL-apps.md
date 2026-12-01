@@ -1869,6 +1869,123 @@ each scene's start.
 
 **Size.** caves.py: 755 lines of code (no comments, docstrings or blank lines); caves.zt: 624. The port follows caves.py method by method; the library pieces above are where Zeta saves, the per-method code is about as long.
 
+## 2026-12-01 — LANDFALL in Zeta, phase 3: Base
+
+**Done.** base.py in Zeta (tests/zeta/games/landfall/base.zt): nine
+flip-screen rooms in screen 5 (BitmapWorld) under the bitmap HUD strip,
+the pilot on foot (topdown) with its blaster, the sentries' patrol script,
+the turrets' aimed zaps, the switches and their doors, the terminal typed
+over the strip, the hangar double-buffered with the rover a software
+sprite over page 3's clean copy, the gate, the drive out and the fade.
+Compared with msxdsl's ROM from Base's first update (start_phase 3):
+3200 frames of a run identical to the pixel, and the hangar (pokes put
+the pilot there) identical to the frame Run starts. Caves' recorded run
+still identical to the airlock.
+
+**The library it needed.** BitmapWorld: msxdsl's fades (8 palettes each
+way, the start one left out, where Zeta wrote 9: one frame more each
+fade), `fade_out`/`fade_in` tables, `cells_per_frame`, `pages` 1 or 3 (the
+spare page drawn by the room change and by `set_tile_at`, never in the
+loaded frame), `bank N`; topdown's step bounded at x 240, y 176 as
+msxdsl's TopDown.move (Zeta let a step past the edge through); `clear A`
+hides the fixed sprites as msxdsl's clear; `const … bank N`; a banked
+scene's `vblank:` kept in the home; POKES=symbol+N in the runner.
+
+**Findings.**
+- A room change lost a frame: the loaded frame copied the 192 cells with
+  a Zeta loop; msxdsl's load_room is an LDIR. It is one now.
+- `image.load` from banked code returned to bank 1, not to the caller's
+  bank (zt_img_load_b): it restores rv_bank now.
+- Base's code filled the home, Caves' procs moved to bank 1 and every
+  call from its actors (bank 6) went through a trampoline: Caves' run
+  lost a frame where a bolt kills a crawler (the frame at 55 of 59.7 kT)
+  and the run diverged. Caves is in bank 6 now, as base.py's phase is in
+  its bank; and the frame's dispatcher no longer calls an `update: pass`
+  (about 2 kT a frame of trampolines into empty methods).
+- The page-1 tables' overflow now says which tables are the largest.
+- Comparing two ROMs a frame at a time: the runner's frame labels are not
+  the frame interrupt's, so pokes and keys land on an update or the next
+  by chance; the frame counter read at each update (HITS with HITMEM) is
+  the reliable clock (during an enter's loads, with the interrupts off,
+  it misses frames: it times the game, not the screen).
+- LANDFALL's recorded Base run (tests/runs/base_full.txt) does not replay
+  in packages/msx's emulator, msxdsl's ROM included (the pilot walks onto
+  the sparks at once): openMSX's input timing; not chased.
+
+**Size.** base.py: 709 lines of code; base.zt: 638.
+## 2026-12-01 — sshd forwards local ports (nettools 1.1, mynos-c9g3.1)
+
+**What.** `sshd` accepts OpenSSH's `direct-tcpip` channels (`ssh -L`,
+`ssh -W`): the backend opens the TCP connection (netd in MyNOS, Unix
+sockets in the host's test) and the channel carries its bytes both ways,
+within the windows as a session does. To MyNOS itself only by default
+(127.0.0.1, localhost); `sshd -F` anywhere. For the display over the
+network (mynos-c9g3): a VNC server on MyNOS reached through SSH.
+
+**Two choices.**
+- The connection is made by a thread of its own: the connection's reader
+  must stay free to read the window's adjusts, and a connect may wait.
+- A forwarded channel must be confirmed before its first byte goes to
+  the client. The channel is created with no window (`C.create`), its
+  pump may start at once and waits in `send_data`; `set_peer`, after
+  the confirmation, gives it the window.
+
+**Found.** OpenSSH's `ssh -W` says "stdio forwarding failed" for a
+refused channel at `LogLevel=ERROR`, not the reason the server gave:
+the test reads the refusal in the server's log. MyNOS's sockets have no
+half close, so the client's EOF does not reach the forwarded server
+(the host's test shuts the write side; MyNOS's sshd leaves it open).
+
+**Tests.** tests/nettools/interop.sh, OpenSSH against the server on the
+host: `ssh -W` to an echo server (a word, 1 MB both ways), `ssh -L`, a
+refused destination. In MyNOS (QEMU, i386, a clean disk): OpenSSH's
+`ssh -W 127.0.0.1:80` and `ssh -L` reached MyNOS's httpd (200, the
+listing), a destination elsewhere refused. On the Pi: not yet.
+
+## 2026-12-01 — LANDFALL in Zeta, phase 4: Run
+
+**Done.** run.py in Zeta (tests/zeta/games/landfall/run.zt, the course's
+tables in run_tables.zt made by run/make_tables.py with run.py's
+arithmetic): the road on a second hardware scroller whose rows make_row
+makes as they come in, the HUD rows under it by the line interrupt, the
+rover, the haulers and drones, the energy cells, the relays, the night's
+16 palette steps in the frame interrupt, the wreck, GAME OVER. LANDFALL's
+recorded Run plan (tests/runs/run_full.txt) replayed on both ROMs from
+Run's first update, the frame counter aligned: msxdsl's screens to the
+pixel to GAME OVER and the title, the same 110, but for one line at the
+HUD's split in the frames of a night step (the split a line earlier in
+msxdsl's ROM) and the first three frames, while the display comes on.
+In packages/msx's emulator neither ROM reaches the beacon with the plan
+(openMSX's input timing, as Base's).
+
+**The library it needed.** Two Scroller hardware in a game: the second's
+runtime a renamed copy (zhb_*, ZHB_*, its data), each in its bank, both
+vblanks in the frame interrupt, a split trying both, both off at a
+scene's enter (that also fixes Caves -> Base: the shaft's vblank went on
+writing R#2 and R#23 in Base). A road: `Scroller hardware(make_row, tiles
+T, length N, buf B, …)`, its RAM ring, `road.tiles()`; `tiles … bank N`;
+`Aim(…, bank N)`; sprites `overlap` (msxdsl's planes side by side, the
+second CC-mixed).
+
+**Findings.**
+- `const … bank N` tables of u16 were emitted with `db`: the low bytes
+  only (row 268 read 12). They are `dw` now, as page 1's.
+- The road's row proc never ran: put_row calls it through an alias
+  (`zh_rowproc equ p_make_row`), which the bank rewriter took for a home
+  label and called through bank 1's trampoline. The alias is the
+  scroller's bank's now.
+- The assembler wants a skipped `if` branch's labels too: a scroller
+  without a road defines its road names as 0.
+- A table in a bank is for that bank's Zeta code only: Base's fades, put
+  in bank 7 to free page 1, were read by the runtime's palette routine
+  through a trampoline to bank 1, and the screen went white. They are in
+  the home again.
+- A poke into the frame counter during an enter's `wait frame` changed
+  the enter's length: the comparisons poke it after the enter.
+
+**Size.** run.py: 651 lines of code; run.zt: 557, and 62 of the tables'
+generator (run.py computes them in its own module).
+
 ---
 
 ## 2026-12-01 — MyNOS BASIC, phase 1: the meaning before the code

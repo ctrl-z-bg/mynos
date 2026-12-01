@@ -548,7 +548,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
 | — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
-| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
+| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close (mynos-3fk9); no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
@@ -3095,6 +3095,50 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a scene's `vblank:`, M as fire2. The enter lasts 19 frames (msxdsl 15).
   Base, Run and Descent follow (the title goes to Caves, Caves to the
   ending meanwhile).
+- **2026-12-01** — LANDFALL in Zeta, phase 3 (base.zt): Base, the
+  top-down adventure in screen 5; msxdsl's screens to the pixel for 3200
+  frames and through the hangar's rover; Caves now leads to Base, Base's
+  rover to the ending (Run and Descent next). New in Zeta: BitmapWorld's
+  msxdsl fades, `fade_out`/`fade_in`, `cells_per_frame`, `pages` 3,
+  `bank N`; `const … bank N`; topdown's bounds; `clear` hides fixed
+  sprites; empty `update:`s not called; image loads from banked code fixed.
+- **2026-12-01** — LANDFALL in Zeta, phase 4 (run.zt): Run, the road race
+  on a second hardware scroller with generated rows; msxdsl's screens to
+  the pixel along the recorded plan to GAME OVER (a split line in night
+  steps, the first frames apart). Base's rover leads to Run, Run's beacon
+  to the ending; Descent next. New in Zeta: two Scroller hardware, a
+  road (`Scroller hardware(make_row, …)`), `tiles … bank N`, `Aim(…,
+  bank N)`, sprite `overlap`; banked u16 tables fixed.
+- **2026-12-01** — nettools 1.1 (not published): `sshd` forwards local
+  ports, OpenSSH's `ssh -L` and `ssh -W` (direct-tcpip), to MyNOS itself
+  by default, anywhere with `sshd -F` (mynos-c9g3.1, the first step of
+  the display over the network, mynos-c9g3). Tested with OpenSSH on the
+  host (tests/nettools/interop.sh) and in MyNOS (QEMU, i386: `ssh -W`
+  and `ssh -L` to its httpd).
+- **2026-12-01** — Published to mynos-packages (dd0dd36): nettools 1.1,
+  built from 79288e3 (only its entry changed). The sockets' missing half
+  close, which sshd's forwarding meets, is a bead now (mynos-3fk9).
+- **2026-12-01** — Viewers of the screen (mynos-c9g3.2): display/1's
+  `screen_open`, `changes`, `frame`, `inject_keys`, `inject_pointer`,
+  `screen_close` (displayd, Display); the top bar says SHARED or REMOTE
+  while one is open; `screenshot [-d S] [FILE]` writes the screen as a
+  PNG. tests/viewer in lane c, passed on i386, x86-64 and AArch64
+  (lane d's timed clicks failed with three suites at once, passed alone).
+  Next: vncd (mynos-c9g3.3).
+- **2026-12-01** — vncd (mynos-c9g3.3): the graphical session's screen
+  over VNC (RFB 3.8) for this machine's clients, so from elsewhere
+  through `ssh -L` (nettools 1.1's sshd); raw pixels in the client's
+  format, keys as the keyboard types them (scan codes included), the
+  pointer and the wheel; one client at a time, REMOTE in the top bar.
+  tests/vnc/rfbtest.py in lane c, passed on i386, x86-64, AArch64
+  (doc/decisions/remote-display.md, manual 10.16). Not yet: compression,
+  VNC's password, the browser (mynos-c9g3.4).
+- **2026-12-01** — vncd faster to point with (mynos-c9g3.6): only the
+  16x16 tiles that differ from the client's copy travel (twenty pointer
+  moves over a window: 174 KB, was 800 KB each), and the client draws
+  the pointer (RFB's Cursor; display/1's `own_pointer`). Measured: QEMU's
+  NE2000 about 0.75 MB/s, virtio 40 times that; sshd's cipher in
+  bytecode about 1 MB/s.
 - **2026-12-01** — MyNOS BASIC (mynos-pa14), phase 1: the language's
   meaning proposed in `doc/decisions/basic.md`, with 50-odd examples that
   are to become its tests (exact numbers and how they are printed,

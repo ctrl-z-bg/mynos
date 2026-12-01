@@ -1,13 +1,13 @@
 # landfall.zt: LANDFALL (msxdsl's four-genre MSX2 MegaROM game, the
 # owner's ~/projects/vibe/msx/landfall) in Zeta. Phase 1: the title and the
-# ending (title.py, ending.py, common.py) and phase 2, Caves (caves.zt;
-# the caves scenario replays LANDFALL's recorded run):
+# ending (title.py, ending.py, common.py), phase 2, Caves (caves.zt;
+# the caves scenario replays LANDFALL's recorded run), phase 3, Base
+# (base.zt) and phase 4, Run (run.zt, run_tables.zt):
 # screen 8 pictures in RLE in the
 # MegaROM's banks, the scores on Descent's HUD strip in its digit cells
 # (BitmapHud, written here as procs), PUSH SPACE blinking from two copies
 # kept in page 1, the BIOS font's glyphs drawn over the pictures. Until
-# Descent is ported SPACE on the title starts Caves, and Caves' airlock
-# leads to the ending.
+# Descent is ported SPACE on the title starts Caves.
 # frames: 400
 # expect log: title 1000
 # scenario: caves
@@ -28,7 +28,53 @@
 # input: 2537:LEFT+DOWN 2549:DOWN 2573:RIGHT 2609:RIGHT+M 2621:RIGHT
 # input: 2669:LEFT 2729:RIGHT 2741:LEFT 2753: 2825:LEFT 2837:RIGHT 2957:
 # expect log: caves 3
-# expect log: ending 530 1000
+# expect log: base 530 4
+# scenario: base
+# Base from the title (the debug phase select poked): the airlock hall.
+# frames: 500
+# poke: 290:g_start_phase:3
+# input: 300:SPACE 302:
+# expect log: base 0 3
+# scenario: hangar
+# Base, then the room poked under the hangar and the pilot on the top
+# edge: UP takes it in; then the pilot poked under the rover, UP boards it,
+# the engine, the gate, the drive out and the fade; the rover's 100 points
+# (msxdsl's ROM: the same screens, frame for frame, to Run's start)
+# frames: 860
+# poke: 290:g_start_phase:3
+# poke: 354:g___station_rx:2 354:g___station_ry:1 354:f_Walker_x:0 354:f_Walker_x+256:120 354:f_Walker_y:0 354:f_Walker_y+256:1
+# poke: 613:f_Walker_x:0 613:f_Walker_x+256:120 613:f_Walker_y:0 613:f_Walker_y+256:100
+# input: 300:SPACE 302: 436:UP 802:
+# expect log: base 0 3
+# expect log: run 100 2
+# scenario: run
+# Run from its start (the debug phase select), driven by LANDFALL's
+# recorded Run plan (tests/runs/run_full.txt, from Run's first update),
+# the frame counter set as msxdsl's: msxdsl's screens, frame for frame,
+# to GAME OVER with the same 110 (in packages/msx's emulator neither ROM
+# reaches the beacon with it)
+# frames: 3500
+# poke: 290:g_start_phase:4 330:sys_frame:175
+# input: 300:SPACE 302: 407:UP 695:UP+LEFT 707:UP 1187:UP+RIGHT 1199:UP
+# input: 1463:UP+LEFT 1475:UP 1511:UP+RIGHT 1523:UP 1607:UP+RIGHT 1619:UP
+# input: 1775:UP+RIGHT 1787:UP 1943:UP+LEFT 1967:UP 2087:UP+LEFT 2099:UP
+# input: 2147:UP+RIGHT 2159:UP 2183:UP+LEFT 2195:UP 2243:UP+LEFT 2255:UP
+# input: 2291:UP+LEFT 2315:UP 2327:UP+RIGHT 2351:UP 2387:UP+RIGHT 2411:UP
+# input: 2423:UP+LEFT 2435:UP 2615:UP+LEFT 2627:UP 2651:UP+RIGHT 2675:UP
+# input: 2747:UP+LEFT 2759:UP 2855:UP+RIGHT 2867:UP 2903:UP+LEFT 2915:UP
+# input: 3167:UP+RIGHT 3191:UP 3263:UP+LEFT 3275:UP 3599:UP+LEFT 3611:UP
+# input: 3695:UP+RIGHT 3707:UP 3731:UP+RIGHT 3743:UP 3935:UP+LEFT 3947:UP
+# input: 4031:UP+LEFT 4055:UP+RIGHT 4067:UP 4115:UP+RIGHT 4127:UP
+# input: 4259:UP+LEFT 4271:UP 4295:UP+LEFT 4307:UP 4559:UP+RIGHT 4571:UP
+# input: 4595:UP+LEFT 4607:UP 4619:UP+RIGHT 4631:UP 4679:UP+RIGHT 4703:UP
+# input: 4715:UP+RIGHT 4727:UP 4847:UP+LEFT 4883:UP 5063:UP+RIGHT 5087:UP
+# input: 5339:UP+LEFT 5351:UP 5531:UP+RIGHT 5543:UP 5699:UP+LEFT 5711:UP
+# input: 5771:UP+LEFT 5783:UP 5807:UP+LEFT 5819:UP 5831:UP+LEFT 5843:UP
+# input: 5855:UP+RIGHT 5867:UP 5915:UP+RIGHT 5927:UP 5987:UP+LEFT 5999:UP
+# input: 6035:UP+RIGHT 6059:UP 6095:UP+RIGHT 6107:UP 6167:UP+LEFT 6191:UP
+# input: 6335:
+# expect log: run 0 3
+# expect log: over 110
 
 game "LANDFALL" for msx2 megarom 256
 
@@ -51,6 +97,9 @@ var hiscore: u16 = 1000
 var lives: u8 = 3
 var phase_done: u8 = 0
 var next_extra: u16 = EXTRA
+# the debug phase select (common.py's): poked to 2..4, the title's next
+# SPACE starts that phase (2 Caves, 3 Base) with a fresh score and lives
+var start_phase: u8 = 0
 
 # ---------------------------------------------------------------- the strip (title.py)
 # lines 188..211 of both pictures are Descent's HUD strip: SC's number at
@@ -110,7 +159,9 @@ proc new_game():
     lives = 3
     phase_done = 0
     next_extra = EXTRA
-    go Caves                        # Descent, when it is ported
+    if start_phase == 3: go Base
+    elif start_phase == 4: go Run
+    else: go Caves                  # Descent, when it is ported
 
 # ---------------------------------------------------------------- the scenes
 scene Title music title_m:

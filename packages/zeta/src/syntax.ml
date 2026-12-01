@@ -9,6 +9,9 @@
 
 exception Error of string * int * string     (* file, line, message *)
 
+(* const … bank N: the tables in MegaROM banks (name -> bank, line) *)
+let const_banks : (string, int * int) Hashtbl.t = Hashtbl.create 8
+
 let file = ref ""
 
 (* A game of several files (SPEC A1): a line's number carries its file,
@@ -1011,6 +1014,14 @@ let rec decl ?(at = 0) src =
         let e = expr st in
         if is_op st "," then (advance st; values (e :: acc)) else List.rev (e :: acc) in
       let vs = values [] in
+      (* const T: rom … = … bank N: the table in MegaROM bank N (read by
+         the procs of that bank) *)
+      if is_name st "bank" then begin
+        advance st;
+        match next st, ns with
+        | TInt v, [ n ] -> Hashtbl.replace const_banks n (v, no)
+        | t, _ -> err no "const NAME: rom … = … bank N, not %s" (show t)
+      end;
       finish st;
       if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
       mk (Const (ns, t, vs))
@@ -1058,7 +1069,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" | "shared" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let opts = options [] in

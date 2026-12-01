@@ -5,14 +5,20 @@
    Ctrl-U, Ctrl-D; Ctrl-C ends the program sh waits for) and turns "\n"
    into "\r\n"; without one, bytes go through as they are.
 
-     sshd [-p PORT] [-v]
+     sshd [-p PORT] [-F] [-v]
 
    Who may log in: /disk/ssh/passwd, lines "USER PASSWORD" (in clear, for
    now), and /disk/ssh/authorized_keys, OpenSSH's lines of public keys
    (ssh-ed25519), good for any user name: MyNOS has one user. The host
-   key, /disk/ssh/ssh_host_ed25519_key, is made the first time. *)
+   key, /disk/ssh/ssh_host_ed25519_key, is made the first time.
+
+   Local port forwarding (ssh -L, ssh -W): to this machine's servers only
+   (127.0.0.1, localhost), unless -F (anywhere). MyNOS's sockets have no
+   half close: the client's EOF leaves the connection open until either
+   side closes it. *)
 
 let verbose = ref false
+let forward_anywhere = ref false
 let log m = Printf.printf "sshd: %s\n%!" m
 
 let host_key_file = Filename.concat Net_io.ssh_dir "ssh_host_ed25519_key"
@@ -275,6 +281,16 @@ let subsystem ~user name ~output ~exited =
     Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop)
   end
 
+(* a forwarded channel: a TCP connection through netd *)
+let forward ~user:_ ~host ~port =
+  if not (!forward_anywhere || Ssh_server.local host) then
+    Error (1, "forwarding goes to this machine only (sshd -F: anywhere)")
+  else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
+    | sock ->
+      let io = Net_io.io sock in
+      Ok { Ssh_server.read = io.read; write = io.write; write_eof = ignore; close = io.close }
+    | exception e -> Error (2, Net_io.error e)
+
 let backend = {
   Ssh_server.password = (fun ~user pw ->
       List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
@@ -282,6 +298,7 @@ let backend = {
   failed = (fun () -> Thread.delay 1.0);
   start;
   subsystem;
+  forward;
   log = (fun m -> if !verbose then log m);
 }
 
@@ -290,8 +307,9 @@ let main args =
   let rec opts = function
     | "-p" :: p :: rest -> port := int_of_string p; opts rest
     | "-v" :: rest -> verbose := true; opts rest
+    | "-F" :: rest -> forward_anywhere := true; opts rest
     | [] -> ()
-    | _ -> prerr_endline "usage: sshd [-p PORT] [-v]"; exit 2 in
+    | _ -> prerr_endline "usage: sshd [-p PORT] [-F] [-v]"; exit 2 in
   opts args;
   let key = host_key () in
   if passwords () = [] && Ssh_keys.authorized keys_file = [] then begin

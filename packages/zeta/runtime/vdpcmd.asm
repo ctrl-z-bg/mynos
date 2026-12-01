@@ -1156,13 +1156,13 @@ rt_img_load_di:
 ;@@ zt_img_load_b
 ;@deps rt_img_load_di
 ; image.load from a MegaROM bank: A = the bank (ASCII16, page 2), the
-; interrupts off while it is in, then bank 1 back. The compiler puts it,
-; and rt_img_load_di, in page 1.
+; interrupts off while it is in, then the caller's bank back (rv_bank: a
+; banked proc's own). The compiler puts it, and rt_img_load_di, in page 1.
 zt_img_load_b:
     di
     ld (0x77FF),a
     call rt_img_load_di
-    ld a,1
+    ld a,(rv_bank)
     ld (0x77FF),a
     ei
     ret

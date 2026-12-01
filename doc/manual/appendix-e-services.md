@@ -26,9 +26,15 @@ clients. Three rules follow:
   request of another protocol gets an error reply, and the service goes
   on.
 - **One connection per call.** Connect, send one request, receive one
-  reply, free the channel; there are no sessions. A request that has to
-  wait (a key, a packet, a window event) keeps its channel open until
-  the service can answer.
+  reply, free the channel. A request that has to wait (a key, a packet, a
+  window event) keeps its channel open until the service can answer. A
+  client that calls often may keep its channel instead, as a **session**
+  (since December 2026: `Ipc`'s `open_session`, `session_call`; the
+  service's `serve_sessions` serves each in a thread of its own, the
+  caller asked once): the same messages, without a channel made and
+  freed per call (jsd's calls to a page's DOM, `dom/1`, on the
+  `browser` branch;
+  `doc/decisions/typed-ipc.md`, "Sessions").
 
 ## E.2 The common language: typed IPC
 
@@ -612,11 +618,29 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 12 | `resizable` | `(window:I,min_width:I,min_height:I)`; 0: not | `U` |
 | 13 | `start_at` | `(width:I,height:I)` | `U`: the session begins at that size |
 | 14 | `sizes` (safe) | `U` | `L<(width:I,height:I)>`: the sizes it can start at |
+| 15 | `raw_keys` | `(window:I,on:B)` | `U`: `scan` events too |
+| 16 | `screen_open` | `input:B` | `I`: a viewer of the screen |
+| 17 | `changes` | `(viewer:I,timeout_ms:I)` | `((active:B,width:I,height:I),rects:L<((x:I,y:I),(width:I,height:I))>)` |
+| 18 | `frame` | `(viewer:I,((x:I,y:I),(width:I,height:I)))` | `S`: the rectangle's pixels |
+| 19 | `inject_keys` | `(viewer:I,keys:S)` | `U` |
+| 20 | `inject_pointer` | `((viewer:I,x:I,y:I),(buttons:I,wheel:I))` | `U` |
+| 21 | `screen_close` | `viewer:I` | `U` |
+| 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's
   32-bit pixels, mapped in both processes. The program draws and sends
   `damage`; displayd copies the rectangle to the screen.
+- *Viewers* (16-21): a program reads the screen as composed
+  (`screenshot`; a VNC server, mynos-c9g3): `changes` waits, as
+  `next_event` does, for the rectangles composed again since its last
+  call (the first: the whole screen; 16 at most, else the whole screen),
+  `frame` gives a rectangle's 32-bit pixels (0xRRGGBB, little-endian). A
+  viewer opened with `input` may also `inject_keys` (as the console gives
+  them in raw mode: releases and scan codes included) and
+  `inject_pointer` (absolute). Four viewers at most, each its opener's;
+  while one is open the top bar says SHARED (REMOTE with input); a
+  viewer of a program that ended is closed within a second.
 - *Events wait in a queue* per window (64 at most); `next_event` on an
   empty queue keeps its channel until an event comes, or answers `tick`
   after `timeout_ms`; with a negative `timeout_ms`, at once.

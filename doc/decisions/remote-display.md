@@ -1,0 +1,77 @@
+# Decision: the display over the network
+
+- **Issues:** mynos-c9g3 (the epic), .1 (sshd's forwarding), .2 (displayd's
+  viewers), .3 (vncd)
+- **Date:** 2026-12-01
+- **Status:** accepted by the owner (2026-12-01: "Mi va bene partire da
+  vncd. Ma forse possiamo prima aggiungere port forwarding al nostro
+  sshd"; vncd for SSH's tunnel first, "va bene così, procedi pure");
+  .1-.3 implemented.
+
+## What it is for
+
+MyNOS's screen, keyboard and mouse from another machine: a Raspberry
+Pi 400 without a monitor driven from a PC, MyNOS in QEMU from a phone,
+a session shown to a class; and screenshots on real hardware, where no
+QEMU monitor takes them.
+
+## The roads (2026-12-01)
+
+1. **A VNC server**, vncd: any client, the screen as displayd composes it.
+   Chosen first.
+2. **A viewer in the browser**, served by httpd (WebSocket, or noVNC in
+   front of vncd): nothing to install. After 1 (mynos-c9g3.4).
+3. **Remote windows**, display/1 over the network (X11's way): a program
+   opens a window on another MyNOS. Later (mynos-c9g3.5).
+
+## Choices
+
+- **Security through SSH.** VNC's own authentication is weak (DES, eight
+  characters) and its traffic clear. vncd accepts connections from
+  127.0.0.1 only; another machine comes through `ssh -L`, which sshd
+  forwards since nettools 1.1 (direct-tcpip, to MyNOS itself by default).
+  The login and the encryption are SSH's; vncd offers the security type
+  None. `-a ADDRESS` admits one more address with no password, for QEMU's
+  host (10.0.2.2, through QEMU's forwarding: the tests). A password for
+  the local network (VNC authentication) is for later.
+- **displayd gives viewers** (display/1, cases 16-21, doc/decisions/
+  gui.md): the composed picture by rectangles that changed, keys in the
+  console's raw format, the pointer absolute. Anyone may open one; the
+  top bar says SHARED or REMOTE.
+- **Keys as MyNOS's keyboard types them.** X11's keysyms become what
+  consoled sends in raw mode: the scan code (set 1, US positions; the
+  grey keys E0), then the text (Return \r, BackSpace 0x7F, control
+  characters with Ctrl, VT100 sequences, Shift with the arrows), and on
+  release the scan code with 0x80 and the release of the text the press
+  sent. Games and emulators that read scan codes get theirs; F1-F12 and
+  the modifiers alone send scan codes only, as the keyboard does.
+- **Raw pixels**, in the client's pixel format (true colour: 32 bits,
+  16, 8; Int32 where an int of 31 bits is too small); updates only of
+  what changed, as RFB's incremental requests ask; DesktopSize when the
+  session restarts at another size. One client at a time.
+- **Only the tiles that differ** (2026-12-01, mynos-c9g3.6). Measured
+  first: a pointer moved over a window sent 800 KB (the window draws
+  itself again whole on a mouse event), 1.1 s on QEMU's NE2000 (about
+  0.75 MB/s), 2 s through SSH (sshd's cipher in bytecode, about 1 MB/s);
+  virtio, 0.07 s direct. vncd now keeps a copy of what the client has
+  and sends the 16x16 tiles of a composed rectangle that differ from it,
+  runs merged: twenty pointer moves, 174 KB in all.
+- **The client's cursor** (RFB's Cursor pseudo-encoding): displayd gives
+  the pointer's shape and leaves the pointer out of that viewer's frames
+  (display/1's `own_pointer`: what the pointer covers, kept as it draws
+  it); the client draws it where its mouse is, at once.
+
+## Tests
+
+tests/vnc/rfbtest.py, an RFB client of the standard library, in lane c:
+the handshake, the screen, a Terminal opened with the pointer, keys typed
+into tests/keys' window, a 16-bit format. By hand: the same through `ssh
+-L` and nettools' sshd (a direct connection refused).
+
+## Not yet
+
+- Compression (ZRLE, Tight; Hextile or RRE for flat areas), the
+  clipboard, the text console (vncd serves the graphical session only).
+- sshd's cipher in native code (64 bits: `pkg optimize nettools`).
+- VNC's password for the local network; macOS's Screen Sharing wants one.
+- The browser (mynos-c9g3.4), remote windows (mynos-c9g3.5).
