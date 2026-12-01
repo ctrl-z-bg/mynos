@@ -65,7 +65,7 @@ const K_CHIP = 0
 const K_LIFE = 1
 
 song base_m = mml "music/base.mml"
-object aim = Aim(dirs 32, speeds [1.25], cell 16)    # Descent's aimed bullets
+object aim = Aim(dirs 32, speeds [1.25], cell 16, bank 7)    # Descent's aimed bullets
 
 # the rooms (room r = ry * 3 + rx)
 const AIRLOCK_HALL = 7
@@ -105,7 +105,7 @@ const POW10: rom u16[] = [10000, 1000, 100, 10, 1]
 # 64 glyphs a message (two rows of 32): the terminal's lines, blank rows,
 # GAME OVER
 const STRIP: rom u8[] = centre("LOG: THE BUILDERS FLED THE NIGHT") + centre("ROVER FUELLED. BEACON LIES EAST.") + \
-    centre("") + centre("") + centre("GAME OVER") + centre("")
+    centre("") + centre("") + centre("GAME OVER") + centre("") bank 7
 const TERM_AT = 0
 const BLANK_AT = 64
 const OVER_AT = 128
@@ -670,7 +670,7 @@ proc rover_out() bank 7:
     if score > hiscore: hiscore = score
     vdp.hide()
     hangar = H_OFF
-    go Ending                       # Run, when it is ported
+    go Run
 
 proc base_step() bank 7:
     # Base.update

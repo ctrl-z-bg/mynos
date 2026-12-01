@@ -1252,7 +1252,9 @@ proc @change_room(rx: u8, ry: u8):
 
 let aim_text line n opts =
   let get k = List.assoc_opt k opts in
-  List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell" ]) then err line "Aim(dirs N, speeds [v, …], cell C): not %s" k) opts;
+  List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell"; "bank" ]) then err line "Aim(dirs N, speeds [v, …], cell C, bank B): not %s" k) opts;
+  (* bank B: the table and the procs in MegaROM bank B (its users' bank) *)
+  let bank = match get "bank" with Some (Some e) -> Printf.sprintf " bank %d" (int_of line e) | _ -> "" in
   let dirs = match get "dirs" with Some (Some e) -> int_of line e | Some None -> err line "dirs N" | None -> 32 in
   let cell = match get "cell" with Some (Some e) -> int_of line e | Some None -> err line "cell C" | None -> 16 in
   let speeds = match get "speeds" with
@@ -1278,11 +1280,11 @@ let aim_text line n opts =
       Printf.sprintf "%.8f" (if Float.abs x < 1e-12 then 0. else x))) speeds in
   let bits k = let rec go b = if 1 lsl b >= k then b else go (b + 1) in go 0 in
   let sh = bits cell and csh = bits cols in
-  Printf.sprintf {|const __%s_table: rom u8[] = [%s]
-const __%s_vx: rom fix[] = [%s]
-const __%s_vy: rom fix[] = [%s]
+  Printf.sprintf {|const __%s_table: rom u8[] = [%s]%s
+const __%s_vx: rom fix[] = [%s]%s
+const __%s_vy: rom fix[] = [%s]%s
 const __%s_N = %d
-proc __%s_dir(dx: i16, dy: i16) -> u8:
+proc __%s_dir(dx: i16, dy: i16) -> u8%s:
     let x: i16 = dx + 256
     let y: i16 = dy + 192
     if x < 0: x = 0
@@ -1290,14 +1292,14 @@ proc __%s_dir(dx: i16, dy: i16) -> u8:
     if y < 0: y = 0
     elif y > 383: y = 383
     return __%s_table[((u16(y) >> %d) << %d) + (u16(x) >> %d)]
-proc __%s_toward(x: u8, y: u8, tx: u8, ty: u8) -> u8:
+proc __%s_toward(x: u8, y: u8, tx: u8, ty: u8) -> u8%s:
     let yy: u16 = u16(ty) + 192 - y
     if yy > 383:
         if ty < y: yy = 0
         else: yy = 383
     return __%s_table[((yy >> %d) << %d) + ((u16(tx) + 256 - x) >> %d)]
-|} n (String.concat ", " (List.map string_of_int table)) n (String.concat ", " (steps cos)) n (String.concat ", " (steps sin))
-    n dirs n n sh csh sh n n sh csh sh
+|} n (String.concat ", " (List.map string_of_int table)) bank n (String.concat ", " (steps cos)) bank n (String.concat ", " (steps sin)) bank
+    n dirs n bank n sh csh sh n bank n sh csh sh
 
 (* effect E [max N] sprite S [anim [f, …] every n [loop]] [life n] [rise |
    fall every n] (§L22): a pool (4) without collisions or input that

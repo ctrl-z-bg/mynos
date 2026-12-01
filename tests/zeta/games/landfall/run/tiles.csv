@@ -1,0 +1,208 @@
+cell,name,flags
+0,road flat dust 0,0
+1,road flat dust 1,0
+2,road flat edge L,0
+3,road flat edge R,0
+4,road flat post L,0
+5,road flat post R,0
+6,road climb dust 0,0
+7,road climb dust 1,0
+8,road climb edge L,0
+9,road climb edge R,0
+10,road climb post L,0
+11,road climb post R,0
+12,road descent dust 0,0
+13,road descent dust 1,0
+14,road descent edge L,0
+15,road descent edge R,0
+16,road descent post L,0
+17,road descent post R,0
+18,obst flat boulder tl,33
+19,obst flat boulder tr,33
+20,obst flat boulder bl,33
+21,obst flat boulder br,33
+22,obst flat crater tl,32
+23,obst flat crater tr,32
+24,obst flat crater bl,32
+25,obst flat crater br,32
+26,obst climb boulder tl,33
+27,obst climb boulder tr,33
+28,obst climb boulder bl,33
+29,obst climb boulder br,33
+30,obst climb crater tl,32
+31,obst climb crater tr,32
+32,obst climb crater bl,32
+33,obst climb crater br,32
+34,obst descent boulder tl,33
+35,obst descent boulder tr,33
+36,obst descent boulder bl,33
+37,obst descent boulder br,33
+38,obst descent crater tl,32
+39,obst descent crater tr,32
+40,obst descent crater bl,32
+41,obst descent crater br,32
+42,relay line,0
+43,relay beam,0
+44,relay mast L,0
+45,relay mast R,0
+46,beacon line,0
+47,beacon gantry lo,0
+48,beacon gantry hi,0
+49,beacon tower L lo,0
+50,beacon tower R lo,0
+51,beacon tower L hi,0
+52,beacon tower R hi,0
+53,glyph space,0
+54,glyph 0,0
+55,glyph 1,0
+56,glyph 2,0
+57,glyph 3,0
+58,glyph 4,0
+59,glyph 5,0
+60,glyph 6,0
+61,glyph 7,0
+62,glyph 8,0
+63,glyph 9,0
+64,glyph A,0
+65,glyph B,0
+66,glyph C,0
+67,glyph D,0
+68,glyph E,0
+69,glyph F,0
+70,glyph G,0
+71,glyph H,0
+72,glyph I,0
+73,glyph J,0
+74,glyph K,0
+75,glyph L,0
+76,glyph M,0
+77,glyph N,0
+78,glyph O,0
+79,glyph P,0
+80,glyph Q,0
+81,glyph R,0
+82,glyph S,0
+83,glyph T,0
+84,glyph U,0
+85,glyph V,0
+86,glyph W,0
+87,glyph X,0
+88,glyph Y,0
+89,glyph Z,0
+90,glyph rover,0
+91,glyph night 0,0
+92,glyph night 1,0
+93,glyph night 2,0
+94,glyph night 3,0
+95,glyph night 4,0
+96,glyph night 5,0
+97,glyph night 6,0
+98,glyph night 7,0
+99,glyph night 8,0
+100,plain flat b0 v2,32
+101,plain flat b0 v0,32
+102,plain flat b0 pebbles v1,32
+103,plain flat b0 v1,32
+104,plain flat b0 rock v0,33
+105,plain flat b0 pebbles v0,32
+106,plain flat crater bl,32
+107,plain flat crater br,32
+108,plain flat boulder bl,33
+109,plain flat boulder br,33
+110,plain flat crater tl,32
+111,plain flat crater tr,32
+112,plain flat b3 craterlet v0,32
+113,plain flat boulder tl,33
+114,plain flat boulder tr,33
+115,plain climb b0 v2,32
+116,plain climb b0 v0,32
+117,plain climb b0 v1,32
+118,plain climb b1 v1,32
+119,plain climb b1 v2,32
+120,plain climb b1 v0,32
+121,plain climb b1 craterlet v0,32
+122,plain climb b1 pebbles v1,32
+123,plain climb crater bl,32
+124,plain climb crater br,32
+125,plain climb b2 v0,32
+126,plain climb b2 v1,32
+127,plain climb b2 craterlet v0,32
+128,plain climb b2 v2,32
+129,plain climb b2 pebbles v0,32
+130,plain climb boulder bl,33
+131,plain climb boulder br,33
+132,plain climb crater tl,32
+133,plain climb crater tr,32
+134,plain climb b3 v0,32
+135,plain climb b3 v1,32
+136,plain climb b3 pebbles v0,32
+137,plain climb b3 v2,32
+138,plain climb b3 rock v0,33
+139,plain climb b3 pebbles v1,32
+140,plain climb boulder tl,33
+141,plain climb b4 v1,32
+142,plain climb b4 v0,32
+143,plain climb b4 v2,32
+144,plain climb b4 pebbles v0,32
+145,plain climb b4 craterlet v0,32
+146,plain climb b5 v1,32
+147,plain climb b5 v0,32
+148,plain climb b5 v2,32
+149,plain climb b6 v0,32
+150,plain climb b6 v2,32
+151,plain climb b6 v1,32
+152,plain climb b7 v1,32
+153,plain climb b7 v2,32
+154,plain climb b7 v0,32
+155,plain climb b1 rock v0,33
+156,plain climb b1 pebbles v0,32
+157,plain climb b2 pebbles v1,32
+158,plain climb b2 rock v0,33
+159,plain climb b3 craterlet v0,32
+160,plain climb b4 pebbles v1,32
+161,plain climb b4 rock v0,33
+162,plain descent b0 v2,32
+163,plain descent b0 v1,32
+164,plain descent b0 v0,32
+165,plain descent b1 v2,32
+166,plain descent b1 rock v0,33
+167,plain descent b1 v0,32
+168,plain descent b1 v1,32
+169,plain descent crater bl,32
+170,plain descent crater br,32
+171,plain descent b2 v0,32
+172,plain descent b2 v1,32
+173,plain descent b2 v2,32
+174,plain descent boulder bl,33
+175,plain descent boulder br,33
+176,plain descent b2 pebbles v1,32
+177,plain descent crater tl,32
+178,plain descent crater tr,32
+179,plain descent b3 rock v0,33
+180,plain descent b3 v0,32
+181,plain descent b3 v1,32
+182,plain descent b3 v2,32
+183,plain descent boulder tl,33
+184,plain descent boulder tr,33
+185,plain descent b4 v1,32
+186,plain descent b4 v2,32
+187,plain descent b4 v0,32
+188,plain descent b4 pebbles v1,32
+189,plain descent b5 v0,32
+190,plain descent b5 v2,32
+191,plain descent b5 v1,32
+192,plain descent b6 v0,32
+193,plain descent b6 v1,32
+194,plain descent b6 v2,32
+195,plain descent b7 v1,32
+196,plain descent b7 v2,32
+197,plain descent b7 v0,32
+198,plain descent b1 pebbles v1,32
+199,plain descent b1 pebbles v0,32
+200,plain descent b3 craterlet v0,32
+201,plain descent b4 pebbles v0,32
+202,plain descent b4 craterlet v0,32
+203,plain descent b2 craterlet v0,32
+204,plain descent b2 rock v0,33
+205,plain descent b2 pebbles v0,32
+206,plain descent b3 pebbles v0,32
