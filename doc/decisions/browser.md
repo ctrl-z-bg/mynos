@@ -70,6 +70,12 @@ a rendering proxy, Ladybird, Servo and an OCaml browser.
 6. **Speed is measured from the start.** A fixed set of pages, timed in
    MyNOS under KVM at every milestone: parsing, cascade, layout and
    painting separately.
+7. **64-bit MyNOS only, for now** (the owner's, 2026-12-01). Colours are
+   32-bit ARGB and the hashes (SHA-1, WOFF2's checksum) use 32-bit words,
+   all in OCaml ints, which have 31 bits on the i386. The build makes
+   Ariadne only where OCaml's word size is 64 (x86-64, aarch64), its
+   package says `WORD_SIZE=64`, and a 32-bit `pkg` leaves it out. A port
+   to the i386 comes later (mynos-67if).
 
 ## Milestones
 

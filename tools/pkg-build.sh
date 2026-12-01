@@ -23,7 +23,11 @@
 # licence, data), each at the package's top, or where SOURCE:PATH says
 # (third_party/glazx/glazx48.tap:games/glazx.tap); PRIMITIVES=tree, a
 # package that needs this tree's runtime primitives (linked against them,
-# not 1.0.1's: it starts only on a MyNOS as new; Ariadne's).
+# not 1.0.1's: it starts only on a MyNOS as new; Ariadne's); WORD_SIZE=64,
+# a package whose code needs 63-bit integers (Ariadne's 32-bit colours
+# and hashes): not built where OCaml's int has 31 bits (the i386), and
+# marked so ("word_size": 64) in its package.json and the index, where a
+# pkg on a 32-bit MyNOS leaves it out.
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a
@@ -66,8 +70,12 @@ jlist() {
 entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
-    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES=
+    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE=
     . "./$spec"
+    if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then
+        echo "pkg-build: $NAME: needs a $WORD_SIZE-bit OCaml, not built here"
+        continue
+    fi
     d=$stage/$NAME
     rm -rf "$d"; mkdir -p "$d/src"
     # a source may be another package's (../view/png.ml): kept by its name
@@ -141,7 +149,7 @@ $pjson
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
   "depends": [$(jlist "$DEPENDS")],
-  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )
+  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$WORD_SIZE" ] && printf '\n  "word_size": %s,' "$WORD_SIZE" )
   "mynos": "$(json "$mynos")"
 }
 JSON
@@ -173,10 +181,11 @@ JSON
     hash=$(b2sum -l 256 "$out/packages/.building.tar" | cut -d' ' -f1)
     tar=packages/$NAME-$VERSION-$(printf '%s' "$hash" | cut -c1-12).tar
     mv "$out/packages/.building.tar" "$out/$tar"
-    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "archive": "%s", "size": %s,\n     "blake2b-256": "%s", "mynos": "%s",\n     "depends": [%s], "programs": [%s]}' \
+    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "archive": "%s", "size": %s,\n     "blake2b-256": "%s", "mynos": "%s",\n     "depends": [%s], "programs": [%s]%s}' \
         "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" \
         "$(json "$LICENSE")" "$tar" "$size" "$hash" "$(json "$pkg_mynos")" \
-        "$(jlist "$DEPENDS")" "$(jlist "${COMMANDS:-$names}")")
+        "$(jlist "$DEPENDS")" "$(jlist "${COMMANDS:-$names}")" \
+        "$( [ -n "$WORD_SIZE" ] && printf ', "word_size": %s' "$WORD_SIZE" )")
     entries=${entries:+$entries,
 }$entry
     echo "pkg-build: $tar, $size bytes"

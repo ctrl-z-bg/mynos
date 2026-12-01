@@ -128,8 +128,12 @@ make -C gui
 make -C graphics
 make -C tests/net
 make -C shell
+# (Ariadne: 64-bit only, for now: its colours and hashes need more than
+# the 31 bits of an OCaml int on the i386; mynos-67if)
+if [ "$(ocamlc -config-var word_size)" = 64 ]; then
 make -C ariadne
 make -C tests/ariadne
+fi
 make -C pkg
 make -C system
 tools/build-examples.sh

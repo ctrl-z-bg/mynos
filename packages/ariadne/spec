@@ -11,6 +11,9 @@ LICENSE=GPL-2.0-or-later
 LIBRARIES=threads
 # (this tree's primitives: it draws pictures with Picture, after 1.0.1)
 PRIMITIVES=tree
+# (64-bit MyNOS only, for now: its colours, 32-bit ARGB, and its hashes'
+# 32-bit words are OCaml ints, 31 bits on the i386; mynos-67if)
+WORD_SIZE=64
 SRC=ariadne
 # in the order its Makefile links them
 SOURCES='url.ml request.ml encoding_data.ml encoding.ml entities_data.ml tokenizer.mli
