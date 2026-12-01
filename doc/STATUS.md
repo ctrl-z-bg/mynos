@@ -3245,3 +3245,21 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   in QEMU, then completed five in five with the fix). MyNOS BASIC's
   first screen on the whole screen says `SYSTEM returns to MyNOS's
   shell` (the owner's).
+- **2026-12-01** — Zeta for MyNOS alone (mynos-3rsx.24, .25, .26):
+  build-time `fn` with `csv` records, `sorted`, Python's `round`
+  (LANDFALL's course and waves computed in run.zt and descent.zt, the
+  host's Python generators gone, the tables byte for byte the same); a
+  namespace per file (a name in two files is each one's, `FILE.NAME`
+  from elsewhere: LANDFALL's 88 prefixes gone); `bank auto` on procs,
+  actors, scenes and const tables (MegaROM; a measuring build, then the
+  groups joined by their calls and packed), and a table of bank N read
+  from another bank is now an error. The bank checks apply once the
+  jumps are short. Zeta suite: 139 ok. LANDFALL keeps its banks by hand
+  until bank auto passes its recorded runs; the limits (128K, objects,
+  tiles, the audio bank) are mynos-3rsx.27.
+- **2026-12-01** — Zeta: LANDFALL all `bank auto` (but its objects and
+  tiles), msxdsl's screens to the pixel on every phase's recorded run;
+  calls from the code of every frame weigh more in the placement (80
+  trampolines, 79 by hand). The hud library (mynos-3rsx.23): `BitmapHud`
+  and `HudLayer` objects, msxdsl's classes, used by Descent and Run in
+  place of their hand-written HUDs. Zeta suite: 139 ok.

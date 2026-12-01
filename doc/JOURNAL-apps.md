@@ -2244,3 +2244,90 @@ for `TRACE`. `TRY … CATCH` and `NULL` as the owner chose.
   gives `REPLAY` the same answers, in order, offline.
 - `TRY`, `CATCH`, `DATA`... are keywords: a manual's example had a
   `SUB TRY` and a variable `data`, and the tests said so.
+
+## 2026-12-01 — Zeta: LANDFALL's tables without Python, a namespace per file, bank auto
+
+**Symptom.** Three things that made Zeta less than a language for
+MyNOS alone (mynos-3rsx.24, .25, .26):
+- LANDFALL's course and waves came from two Python scripts
+  (`run/make_tables.py`, `descent/make_tables.py`) run on the host: a
+  game could not be built inside MyNOS from its sources.
+- A game's files shared one namespace, so each file had a prefix by
+  hand (`C_`, `R_`, `D_`, `r_`, `d_`) to avoid clashes.
+- Every proc, actor, scene and table of a MegaROM game carried
+  `bank N`, and overflows were fixed by moving things by hand.
+
+**Fix.**
+- *Build-time `fn`.* `csv "f.csv"` is a list of records in any build
+  expression (`r.row`); `csv_rows`, `sorted(l, "column", reverse)`
+  (stable), `append`, `error`; `fn` bodies already had `let`, `while`,
+  `for`. `round` and the raw value of a `fix` now round halves to even,
+  as Python's. run.zt and descent.zt compute their tables; the two
+  scripts and their outputs are gone, and the ROM's tables are byte for
+  byte the same.
+- *Namespaces.* zt reads the game's files first; a name declared at the
+  top of two of the other files becomes each file's own (written
+  `FILE__NAME` before the parsing), `FILE.NAME` reaches it from
+  elsewhere, a CSV's names are looked up in the reading file first.
+  The 88 prefixes in LANDFALL are gone; the RAM layout changed only in
+  order (the actors' fields are sorted by name).
+- *bank auto.* A first build puts each auto thing in a bank of its own
+  past the MegaROM and has Gen note, from the generated text, the const
+  tables and the procs each proc names; then the groups (a table and
+  its readers) are pinned or packed. A new check makes a table of bank
+  N read from another bank an error.
+
+**Findings on the way.**
+- Analysing the syntax for "who reads which table" missed reads made
+  through an object's methods (`aim.…` reading `__base__aim_vx`); the
+  generated assembly is the only complete answer, and the new check
+  caught it at once.
+- The size checks failed on the assembler's first pass, before the
+  long jumps were shortened: a bank that fits was reported full. They
+  now apply only once the jumps are settled.
+- A scroller's data is aligned to 256 bytes: its padding changes with
+  what goes before it, by up to 255 bytes. Such banks keep that spare.
+- A scroller's row proc is called from the scroller's runtime through
+  an `equ`, invisible to the proc texts: pinned to the scroller's bank.
+- Filling banks first-fit to the brim gave 176 trampolines against
+  the 79 of the hand placement. Joining first the groups that call each
+  other most (a bank with fixed code counts as one), then placing the
+  blocks where the room is most, gives 95.
+- The `..` of a range is not a field's `.`: the renaming skipped
+  `0..MSG_N` at first.
+
+**Lesson.** The compiler's own output is the best source for a
+property of the program (who reads what, how big it is). Measure with
+a real build, then decide.
+
+## 2026-12-01 — Zeta: LANDFALL all bank auto, and the hud library (BitmapHud, HudLayer)
+
+**Done.** Every `bank N` of LANDFALL's procs, actors, scenes and tables
+is now `bank auto` (the objects and tiles keep theirs: mynos-3rsx.27).
+Descent's and Run's HUDs, written by hand as procs, are now library
+objects, msxdsl's two classes with their methods (LIBRARY L18,
+mynos-3rsx.23): `object hud = BitmapHud(…)` and `HudLayer(…)`. Their
+options may name the program's constants (an option is written back as
+Zeta text into the code generated); a paper of a colour a line becomes
+its runs at build time, in a generated `fn`. `grb(g, r, b)` added to the
+build functions.
+
+**Symptom.** With bank auto, Descent's recorded run left msxdsl's at
+frame 6430: the score 200 points behind, then a different game.
+
+**Diagnosis.** A lag frame. The placement weighed every call site the
+same, so Descent's update, which calls each actor's tick every frame,
+ended in another bank than the actors: a trampoline per call per frame.
+Bisecting the recorded run found the frame; the cross-bank calls of the
+two layouts, side by side, found the cause.
+
+**Fix.** A call from the code that a scene's or an actor's update
+reaches (run every frame) weighs 16 times one from an enter. The
+placement now keeps Descent's frame together: 80 trampolines (79 by
+hand), and all five phases are again msxdsl's to the pixel on the
+recorded runs (the one-frame difference at 6430 is in the hand layout
+too: a digit caught while its copy is in flight).
+
+**Lesson.** Size is not the only cost of a placement: what runs every
+frame must not cross banks. A recorded run compared frame by frame
+finds a lag frame that the scenarios' logs do not.

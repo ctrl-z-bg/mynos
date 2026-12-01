@@ -43,14 +43,122 @@ let has_game_line text =
 
 let read_file f = In_channel.with_open_bin f In_channel.input_all
 
+(* a namespace per file (SPEC A10): a name declared at the top of two of a
+   game's files (not the file with the game line, whose names are
+   everyone's) is each file's own: written FILE__NAME inside it before the
+   parsing, and FILE.NAME reaches it from anywhere. The top-level names of
+   a text: the word after const (and the names before its =), var, proc,
+   inline proc, fn, actor, scene, sprite, image, song, palette, tiles,
+   object, type, map, world, sfx at the start of a line *)
+let top_names text =
+  let words l = String.split_on_char ' ' (String.map (fun c -> if c = '\t' || c = ',' || c = ':' || c = '=' || c = '(' then ' ' else c) l)
+                |> List.filter (( <> ) "") in
+  let ident w = w <> "" && (Char.lowercase_ascii w.[0] >= 'a' && Char.lowercase_ascii w.[0] <= 'z' || w.[0] = '_') in
+  List.concat_map (fun l ->
+      if l = "" || l.[0] = ' ' || l.[0] = '\t' || l.[0] = '#' then []
+      else match words l with
+        | "const" :: rest ->
+          (* const A, B = …: the names before the = *)
+          let before = match String.index_opt l '=' with Some i -> String.sub l 0 i | None -> l in
+          let before = match String.index_opt before ':' with Some i -> String.sub before 0 i | None -> before in
+          ignore rest;
+          List.filter ident (List.tl (words before))
+        | ("var" | "proc" | "fn" | "actor" | "scene" | "sprite" | "image" | "song" | "palette" | "tiles"
+          | "object" | "type" | "map" | "world" | "sfx") :: n :: _ when ident n -> [ n ]
+        | "inline" :: "proc" :: n :: _ when ident n -> [ n ]
+        | _ -> []) (String.split_on_char '\n' text)
+
+(* the text with the names in [own] written STEM__NAME, and STEM.NAME of any
+   file in [stems] written STEM__NAME when [owns STEM NAME] (else NAME):
+   identifiers outside strings and comments, not after a '.' (a field) *)
+let rename_text ~stem ~own ~stems ~owns text =
+  let b = Buffer.create (String.length text) in
+  let n = String.length text in
+  let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+  let i = ref 0 in
+  while !i < n do
+    let c = text.[!i] in
+    if c = '"' then begin
+      (* a string, as written *)
+      Buffer.add_char b c; incr i;
+      while !i < n && text.[!i] <> '"' && text.[!i] <> '\n' do
+        if text.[!i] = '\\' && !i + 1 < n then (Buffer.add_char b text.[!i]; incr i);
+        Buffer.add_char b text.[!i]; incr i
+      done;
+      if !i < n then (Buffer.add_char b text.[!i]; incr i)
+    end else if c = '#' then begin
+      while !i < n && text.[!i] <> '\n' do Buffer.add_char b text.[!i]; incr i done
+    end else if is_id c && not (c >= '0' && c <= '9') then begin
+      let j = ref !i in
+      while !j < n && is_id text.[!j] do incr j done;
+      let w = String.sub text !i (!j - !i) in
+      (* a field (x.NAME), not a range's end (0..NAME) *)
+      let after_dot = !i > 0 && text.[!i - 1] = '.' && not (!i > 1 && text.[!i - 2] = '.') in
+      if not after_dot && List.mem w stems && !j + 1 < n && text.[!j] = '.' && is_id text.[!j + 1] then begin
+        (* FILE.NAME: that file's own name *)
+        let k = ref (!j + 1) in
+        while !k < n && is_id text.[!k] do incr k done;
+        let nm = String.sub text (!j + 1) (!k - !j - 1) in
+        Buffer.add_string b (if owns w nm then w ^ "__" ^ nm else nm);
+        i := !k
+      end else begin
+        Buffer.add_string b (if not after_dot && List.mem w own then stem ^ "__" ^ w else w);
+        i := !j
+      end
+    end else (Buffer.add_char b c; incr i)
+  done;
+  Buffer.contents b
+
 let game_decls src =
   Syntax.files := [];
   let seen = Hashtbl.create 8 in
   let parsed = ref [] in
+  (* the files first, their clashing names (two files or more, the game's
+     file left out), then each parsed with its own names renamed *)
+  let texts = ref [] in
+  let rec gather f =
+    if not (List.mem_assoc f !texts) then begin
+      let t = read_file f in
+      texts := !texts @ [ f, t ];
+      String.split_on_char '\n' t |> List.iter (fun l ->
+          let l = String.trim l in
+          if String.starts_with ~prefix:"use \"" l then
+            match String.split_on_char '"' l with
+            | _ :: d :: _ ->
+              let dir = if Filename.is_relative d then Filename.concat (Filename.dirname f) d else d in
+              if Sys.file_exists dir && Sys.is_directory dir then folder_g ~root:false dir
+            | _ -> ())
+    end
+  and folder_g ~root dir =
+    Array.to_list (Sys.readdir dir) |> List.sort compare
+    |> List.filter (fun n -> Filename.check_suffix n ".zt")
+    |> List.iter (fun n ->
+        let f = Filename.concat dir n in
+        if (not root || f <> src) && not (has_game_line (read_file f)) then gather f) in
+  gather src;
+  folder_g ~root:true (Filename.dirname src);
+  let stem f = Filename.remove_extension (Filename.basename f) in
+  let others = List.filter (fun (f, _) -> f <> src) !texts in
+  let root_names = top_names (read_file src) in
+  let count = Hashtbl.create 64 in
+  List.iter (fun (_, t) -> List.iter (fun n -> Hashtbl.replace count n (1 + try Hashtbl.find count n with Not_found -> 0))
+                (List.sort_uniq compare (top_names t))) others;
+  let clash = Hashtbl.fold (fun n k acc -> if k > 1 && not (List.mem n root_names) then n :: acc else acc) count [] in
+  let all_names = List.concat_map (fun (_, t) -> top_names t) !texts in
+  (* a file's name before a '.': FILE.NAME, unless a declared name (an
+     object's fields) *)
+  let stems = List.filter (fun s -> not (List.mem s all_names)) (List.map (fun (f, _) -> stem f) others) in
+  let own_of t = List.filter (fun n -> List.mem n clash) (top_names t) in
+  (* FILE.NAME: FILE's own NAME, or the one everyone sees *)
+  let owns st nm = List.exists (fun (f, t) -> stem f = st && List.mem nm (own_of t)) others in
+  let text_of f =
+    let t = read_file f in
+    if f = src then rename_text ~stem:"" ~own:[] ~stems ~owns t
+    else rename_text ~stem:(stem f) ~own:(own_of t) ~stems ~owns t in
   let rec add f =
     if not (Hashtbl.mem seen f) then begin
       Hashtbl.replace seen f ();
-      let ds = Syntax.parse ~file:f (read_file f) in
+      let ds = Syntax.parse ~file:f (text_of f) in
       parsed := !parsed @ ds;
       List.iter (fun (d : Syntax.decl) -> match d.d with
           | Syntax.Use dir ->
@@ -77,6 +185,13 @@ let compile ?(target = "msx1") src =
     let decls = game_decls src in
     let game = Check.check (Lib.expand ~target decls) in
     Gen.build game in
+  (* bank auto: a first build measures the groups (each in a bank past the
+     MegaROM), then they are packed and the game built again *)
+  let go () =
+    Check.auto_assign := None;
+    let o = go () in
+    if !Check.auto_groups = [] then o
+    else (Check.auto_pack o.Gen.symbols; go ()) in
   let has m w = let n = String.length w in
     let rec at i = i + n <= String.length m && (String.sub m i n = w || at (i + 1)) in at 0 in
   try

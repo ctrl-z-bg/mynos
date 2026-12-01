@@ -23,12 +23,12 @@ const ROVER_Y = 64
 
 object canvas = Canvas(page 0)
 object station = BitmapWorld(rooms "base/rooms.csv", cells cells_i, flags "base/cells.csv", palette base_p, bottom 20, page 0, cells_per_frame (10, 10), fade_out B_FADE_OUT, fade_in B_FADE_IN, spawns "base/spawns.csv", pools [Sentry, Turret], canvas canvas, bank 7)
-const C_SOLID = 1                     # cells.csv's flags
-const C_HAZARD = 2
-const C_DOOR = 4
-const C_SWITCH = 8
-const C_TERMINAL = 16
-const C_GATE = 32
+const SOLID = 1                     # cells.csv's flags
+const HAZARD = 2
+const DOOR = 4
+const SWITCH = 8
+const TERMINAL = 16
+const GATE = 32
 
 # the font: a space, the digits, the capitals, .:,'-! and four icons
 fn fglyph(c: int) -> int:
@@ -105,7 +105,7 @@ const POW10: rom u16[] = [10000, 1000, 100, 10, 1]
 # 64 glyphs a message (two rows of 32): the terminal's lines, blank rows,
 # GAME OVER
 const STRIP: rom u8[] = centre("LOG: THE BUILDERS FLED THE NIGHT") + centre("ROVER FUELLED. BEACON LIES EAST.") + \
-    centre("") + centre("") + centre("GAME OVER") + centre("") bank 7
+    centre("") + centre("") + centre("GAME OVER") + centre("") bank auto
 const TERM_AT = 0
 const BLANK_AT = 64
 const OVER_AT = 128
@@ -179,7 +179,7 @@ var sw_oy: u8[2]
 # ---------------------------------------------------------------- the actors
 # fixed sprites (base.py's sprite_base): the pilot 0-1, zaps 2-7, sentries
 # 16-18, turrets 19-20, items 21-22, the bolt 23, bursts 25-27
-actor Walker topdown speed 1.25 blocking 1 hitbox (3, 4, 10, 11) world station sprite walker_v slot 0 bank 7:
+actor Walker topdown speed 1.25 blocking 1 hitbox (3, 4, 10, 11) world station sprite walker_v slot 0 bank auto:
     update:                         # the scene calls its methods, in base.py's order
         pass
     anim: u8
@@ -220,7 +220,7 @@ actor Walker topdown speed 1.25 blocking 1 hitbox (3, 4, 10, 11) world station s
         else:
             let fx: u8 = int(x) + 8
             let fy: u8 = int(y) + 12
-            if station.flags_at(fx, fy) & C_HAZARD != 0: walker_hurt((fx & 0xF0) + 8, (fy & 0xF0) + 8)
+            if station.flags_at(fx, fy) & HAZARD != 0: walker_hurt((fx & 0xF0) + 8, (fy & 0xF0) + 8)
         if strip == S_HUD and not beam.alive and (pressed fire or pressed fire2):
             let f: u8 = facing
             spawn Beam(x = int(x) + u8(BEAM_OX[f]), y = int(y) + u8(BEAM_OY[f]), d = f, t = BEAM_T)
@@ -236,7 +236,7 @@ actor Walker topdown speed 1.25 blocking 1 hitbox (3, 4, 10, 11) world station s
         elif facing == UP: draw walker_v frame 2 + f
         else: draw walker_h frame f flip facing == LEFT
 
-proc walker_hurt(sx: u8, sy: u8) bank 7:
+proc walker_hurt(sx: u8, sy: u8) bank auto:
     # a life less, knocked away from (sx, sy), 2 s of blinking; not while
     # it blinks, nor while the room fades out
     if walker.safe > 0 or not walker.alive or station.phase == station.LEAVING: return
@@ -253,16 +253,16 @@ proc walker_hurt(sx: u8, sy: u8) bank 7:
     if int(walker.y) + 8 >= sy: walker.ky = KNOCK
     else: walker.ky = -KNOCK
 
-proc bump() bank 7:
+proc bump() bank auto:
     # walking into a cell uses it: the switch turns on, the terminal speaks
     let px: u8 = int(walker.x) + FRONT_X[walker.facing]
     let py: u8 = int(walker.y) + FRONT_Y[walker.facing]
     let f: u8 = station.flags_at(px, py)
-    if f & C_SWITCH != 0:
+    if f & SWITCH != 0:
         let s: u8 = 1
         if station.cur == SWITCH_ROOM[0]: s = 0
         if switches & (1 << s) == 0: throw_switch(s, px, py)
-    elif f & C_TERMINAL != 0 and strip == S_HUD:
+    elif f & TERMINAL != 0 and strip == S_HUD:
         strip_type(S_TERM, TERM_AT)
         strip_t = TERM_T
         sound fx.terminal priority 3
@@ -270,7 +270,7 @@ proc bump() bank 7:
             term_read = true
             b_add_score(POINTS_TERMINAL)
 
-proc throw_switch(s: u8, px: u8, py: u8) bank 7:
+proc throw_switch(s: u8, px: u8, py: u8) bank auto:
     # switch s on, remembered; its door's cells in this room open now, the
     # others when their room loads
     switches |= 1 << s
@@ -284,7 +284,7 @@ proc throw_switch(s: u8, px: u8, py: u8) bank 7:
     b_add_score(POINTS_SWITCH)
     sound fx.switch priority 3
 
-actor Beam hitbox (4, 4, 8, 8) slot 23 bank 7:
+actor Beam hitbox (4, 4, 8, 8) slot 23 bank auto:
     update:
         pass
     x: u8
@@ -296,7 +296,7 @@ actor Beam hitbox (4, 4, 8, 8) slot 23 bank 7:
         t -= 1
         x += u8(BEAM_DX[d])
         y += u8(BEAM_DY[d])
-        if t == 0 or x > 244 or y > 182 or station.flags_at(x + 8, y + 8) & C_SOLID != 0:
+        if t == 0 or x > 244 or y > 182 or station.flags_at(x + 8, y + 8) & SOLID != 0:
             kill
         let e = -1
         if Sentry.count > 0: e = hit Sentry
@@ -323,7 +323,7 @@ actor Beam hitbox (4, 4, 8, 8) slot 23 bank 7:
         if d < RIGHT: draw beam_s frame 0
         else: draw beam_s frame 1
 
-actor Sentry max 3 topdown speed 0.75 blocking 1 hitbox (3, 2, 10, 12) world station sprite sentry_s slot 16 bank 7:
+actor Sentry max 3 topdown speed 0.75 blocking 1 hitbox (3, 2, 10, 12) world station sprite sentry_s slot 16 bank auto:
     update:
         pass
     k: u8
@@ -372,12 +372,12 @@ actor Sentry max 3 topdown speed 0.75 blocking 1 hitbox (3, 2, 10, 12) world sta
         if mv > 0: draw sentry_s frame (u8(ticks) >> 3) & 1
         else: draw sentry_s frame 0
 
-proc in_line(x: u8, y: u8) -> bool bank 7:
+proc in_line(x: u8, y: u8) -> bool bank auto:
     # the pilot (alive, not blinking) within 6 px of (x, y) on one axis
     if not walker.alive or walker.safe > 0: return false
     return u8(int(walker.x) - x + 6) < 12 or u8(int(walker.y) - y + 6) < 12
 
-proc sentry_fire(x: u8, y: u8) bank 7:
+proc sentry_fire(x: u8, y: u8) bank auto:
     # a zap from (x, y) along the axis on which the pilot is farther
     if not walker.alive: return
     let dx: i16 = i16(int(walker.x)) - i16(x)
@@ -394,7 +394,7 @@ proc sentry_fire(x: u8, y: u8) bank 7:
         else: spawn Zap(x = ufix(x), y = ufix(y), dx = 0, dy = -ZAP_V)
     sound fx.zap
 
-actor Turret max 2 hitbox (3, 3, 10, 12) slot 19 bank 7:
+actor Turret max 2 hitbox (3, 3, 10, 12) slot 19 bank auto:
     update:
         pass
     x: ufix
@@ -416,7 +416,7 @@ actor Turret max 2 hitbox (3, 3, 10, 12) slot 19 bank 7:
         if t < CHARGE_T: draw turret_s frame 1
         else: draw turret_s frame 0
 
-actor Zap max 6 hitbox (5, 5, 6, 6) slot 2 bank 7:
+actor Zap max 6 hitbox (5, 5, 6, 6) slot 2 bank auto:
     update:
         pass
     x: ufix
@@ -429,14 +429,14 @@ actor Zap max 6 hitbox (5, 5, 6, 6) slot 2 bank 7:
         y = ufix(fix(y) + dy)
         let px: u8 = int(x)
         let py: u8 = int(y)
-        if px > 244 or py > 182 or station.flags_at(px + 8, py + 8) & C_SOLID != 0:
+        if px > 244 or py > 182 or station.flags_at(px + 8, py + 8) & SOLID != 0:
             kill
         if hits Walker:
             walker_hurt(px + 8, py + 8)
             kill
         draw zap_s frame (u8(ticks) >> 2) & 1
 
-actor Item max 2 hitbox (3, 2, 10, 12) slot 21 bank 7:
+actor Item max 2 hitbox (3, 2, 10, 12) slot 21 bank auto:
     update:
         pass
     x: u8
@@ -457,7 +457,7 @@ actor Item max 2 hitbox (3, 2, 10, 12) slot 21 bank 7:
             kill
         draw item_s frame kind
 
-actor Burst max 3 slot 25 bank 7:
+actor Burst max 3 slot 25 bank auto:
     update:
         pass
     x: u8
@@ -469,17 +469,17 @@ actor Burst max 3 slot 25 bank 7:
         if t == 16: kill
         draw burst_s frame t >> 2
 
-proc burst_at(x: u8, y: u8) bank 7:
+proc burst_at(x: u8, y: u8) bank auto:
     spawn Burst(x = x, y = y)
     sound fx.boom priority 2
 
 # ---------------------------------------------------------------- the HUD strip
-proc glyph(g: u8, x: u8, y: u8) bank 7:
+proc glyph(g: u8, x: u8, y: u8) bank auto:
     # glyph g at (x, y) of both world pages (two HMMM 8 x 8)
     font_i.draw(g, x, y, 0)
     font_i.draw(g, x, y, 1)
 
-proc strip_items() bank 7:
+proc strip_items() bank auto:
     # at most one item of the strip a frame: the labels, the score (five
     # digits and a fixed 0), the spare lives as icons, the two lamps
     if hud_dirty & HUD_LABELS != 0:
@@ -507,12 +507,12 @@ proc strip_items() bank 7:
         if switches & 2 != 0: glyph(F_LAMP_ON, LAMPS_X + 16, B_STRIP_Y)
         else: glyph(F_LAMP_OFF, LAMPS_X + 16, B_STRIP_Y)
 
-proc strip_type(s: u8, at: u8) bank 7:
+proc strip_type(s: u8, at: u8) bank auto:
     strip = s
     strip_i = at
     strip_end = at + 64
 
-proc strip_step() bank 7:
+proc strip_step() bank auto:
     # the HUD's next changed item; or a message typed TYPE_N glyphs a
     # frame, the terminal's lines held 6 s or until fire, then rubbed out
     if strip == S_HUD:
@@ -531,7 +531,7 @@ proc strip_step() bank 7:
         strip = S_HUD
         hud_dirty = HUD_ALL
 
-proc strip_draw() bank 7:
+proc strip_draw() bank auto:
     # the whole strip on both pages, now (the display is off)
     for p in 0..2:
         vdp.cmd.fill(0, STRIP_TOP, 256, 20, PAPER, p)
@@ -540,7 +540,7 @@ proc strip_draw() bank 7:
     hud_dirty = HUD_ALL
     while hud_dirty != 0: strip_items()
 
-proc b_add_score(n: u8) bank 7:
+proc b_add_score(n: u8) bank auto:
     score += n
     hud_dirty |= HUD_SCORE
     if score >= next_extra:
@@ -550,7 +550,7 @@ proc b_add_score(n: u8) bank 7:
             hud_dirty |= HUD_LIVES
         sound fx.power priority 3
 
-proc b_game_over() bank 7:
+proc b_game_over() bank auto:
     Walker[0].kill()
     music stop
     if score > hiscore: hiscore = score
@@ -558,7 +558,7 @@ proc b_game_over() bank 7:
     b_over_t = OVER_T
 
 # ---------------------------------------------------------------- the rooms
-proc leave_room(e: u8) bank 7:
+proc leave_room(e: u8) bank auto:
     edge = e
     hangar = H_OFF
     let rx: u8 = station.rx
@@ -569,7 +569,7 @@ proc leave_room(e: u8) bank 7:
     else: ry += 1
     station.change_room(rx, ry)
 
-proc room_loaded() bank 7:
+proc room_loaded() bank auto:
     # the room in RAM, the display off: the opened doors and a lit switch
     # patched in; the shots gone; the chip and the life back unless taken;
     # the pilot at the edge it came in by; three pages in the hangar
@@ -596,7 +596,7 @@ proc room_loaded() bank 7:
         station.pages = 3
         rover_reset()
 
-proc room_drawn() bank 7:
+proc room_drawn() bank auto:
     # the display back on (the fade-in starts); in the hangar the rover
     # parked, the flips from now on
     if entering: entering = false
@@ -606,17 +606,17 @@ proc room_drawn() bank 7:
         rv_y = station.rover_y
 
 # ---------------------------------------------------------------- the rover (soft sprite)
-proc rover_move(f: u8, x: u8, y: u8) bank 7:
+proc rover_move(f: u8, x: u8, y: u8) bank auto:
     sw_x = x & 0xFE
     sw_y = y
     sw_f = f
 
-proc rover_reset() bank 7:
+proc rover_reset() bank auto:
     sw_y = 255
     sw_oy[0] = 255
     sw_oy[1] = 255
 
-proc rover_flush() bank 7:
+proc rover_flush() bank auto:
     # the old place restored from the clean page (HMMM), then the rover
     # drawn (LMMM TIMP), on the back page
     let b: u8 = 0
@@ -627,7 +627,7 @@ proc rover_flush() bank 7:
     if sw_y != 255: vdp.cmd.copy_t(rover_i.cx[sw_f], rover_i.cy[sw_f] + ROVER_Y, sw_x, sw_y, 32, 24, 2, canvas.back)
 
 # ---------------------------------------------------------------- the hangar
-proc hangar_step() bank 7:
+proc hangar_step() bank auto:
     hg_t += 1
     if hangar == H_PARKED:
         rover_move((hg_t >> 4) & 1, station.rover_x, station.rover_y)
@@ -664,7 +664,7 @@ proc hangar_step() bank 7:
                 pal_k += 1
             else: rover_out()
 
-proc rover_out() bank 7:
+proc rover_out() bank auto:
     phase_done = 3
     b_add_score(POINTS_ROVER)
     if score > hiscore: hiscore = score
@@ -672,7 +672,7 @@ proc rover_out() bank 7:
     hangar = H_OFF
     go Run
 
-proc base_step() bank 7:
+proc base_step() bank auto:
     # Base.update
     let ph: u8 = station.phase
     station.room_step()
@@ -707,7 +707,7 @@ proc base_step() bank 7:
             go Title
 
 # ---------------------------------------------------------------- the scene
-scene Base bank 7:
+scene Base bank auto:
     enter:
         vdp.hide()
         screen bitmap16

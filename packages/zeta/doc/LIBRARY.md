@@ -991,6 +991,41 @@ action.
 
 It replaces msxdsl's `Hud`, `HudLayer` and `BitmapHud`.
 
+**Built (2026-12-01): msxdsl's two classes as objects**, their methods
+as msxdsl's (LANDFALL's Run and Descent use them):
+
+```
+object hud = HudLayer(rows 0, bottom 2, digit0 G_0, blank G_SPACE,
+    letters G_A, texts ["READY", "GAME OVER"], bank auto)
+    # hud.reset(), hud.put(x, y, t), hud.score(x, y, v [, digits 1..5]),
+    # hud.lives(x, y, n, tile [, max]), hud.bar(x, y, v, max, tile0, levels),
+    # hud.say_text(k, x, y [, per_frame]), hud.say_step(), hud.saying
+object hud = BitmapHud(page 0, y 212, lines 24, dy 6, mode 8,
+    digits d_digits, digits_y 192, ink HUD_INK,
+    paper [grb(2, 5, 3)] + [grb(0, 3, 2)] * 23,      # a colour, or one a line
+    labels [[4, "SC"], [88, "HI"]],
+    numbers [HI(106, 6), LIVES(192, 5), SCORE(22, 6)],
+    bars [ENERGY(32, 18, 192, 3, grb(1, 7, 0), grb(0, 2, 1))],
+    max_cells_per_frame 1, bank auto)
+    # hud.draw(), hud.flush(), hud.update() (once a frame),
+    # hud.num(hud.SCORE, v [, zeros]), hud.add(hud.SCORE, points [, place]),
+    # hud.icons(hud.LIVES, n, icon, blank), hud.cell(F, k, c),
+    # hud.bar(hud.ENERGY, v, max), hud.bar_hide(hud.ENERGY)
+```
+
+HudLayer keeps each cell's tile (a shadow) and writes only what changes;
+a text's letters are `letters + 0..25`, its digits `digit0 + 0..9`, the
+rest `blank`, made into tiles at build time. BitmapHud keeps, for each
+digit cell, the sheet cell it should show and the one it shows: `num`,
+`add` (decimal digits, no division), `icons` and `cell` change the first,
+`update` copies the changed cells (HMMM), `max_cells_per_frame` a frame;
+a bar fills (HMMV) only the part that changed, at once; a paper of a
+colour a line is filled a run of equal lines at a time (the runs made at
+build time). The digit sheet: 8-pixel cells in one row from
+`(0, digits_y)` of `digits_page`, loaded by the program. Options may name
+constants. Not yet: the declarative `hud top:` below for the bitmap
+screens.
+
 ```
 hud top:                                   # or: top 2, bottom, bottom 2, at (x, y), pages 2
     "SC" at 0; score at 3
