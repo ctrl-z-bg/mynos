@@ -1479,6 +1479,24 @@ const near = (a, b, e) => Math.abs(a - b) < (e || 1e-6);
     for (let i = 0; i < n; i++) w.setInt16(44 + 2 * i, Math.round(16000 * Math.sin(2 * Math.PI * 100 * i / 8000)), true);
     const db = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(w.buffer);
     r.decode = db.numberOfChannels === 1 && db.length === 16000 && db.sampleRate === 16000 && near(db.getChannelData(0)[40], 16000 / 32768 * Math.sin(2 * Math.PI * 100 * 40 / 16000), 0.01);
+    // a game's sounds, on the card (lane g records it: 1100 and 1500 Hz):
+    // an effect decoded, played twice, then a beep
+    const ac = new AudioContext();
+    r.running = ac.state === "running";
+    const m = 11025, fw = new DataView(new ArrayBuffer(44 + 2 * m)), fs = (o, t) => { for (let i = 0; i < t.length; i++) fw.setUint8(o + i, t.charCodeAt(i)); };
+    fs(0, "RIFF"); fw.setUint32(4, 36 + 2 * m, true); fs(8, "WAVEfmt "); fw.setUint32(16, 16, true); fw.setUint16(20, 1, true);
+    fw.setUint16(22, 1, true); fw.setUint32(24, 22050, true); fw.setUint32(28, 44100, true); fw.setUint16(32, 2, true); fw.setUint16(34, 16, true);
+    fs(36, "data"); fw.setUint32(40, 2 * m, true);
+    for (let i = 0; i < m; i++) fw.setInt16(44 + 2 * i, Math.round(16000 * Math.sin(2 * Math.PI * 1100 * i / 22050)), true);
+    const fx = await ac.decodeAudioData(fw.buffer);
+    let ends = 0;
+    const t = ac.currentTime + 0.1;
+    for (const at of [t, t + 0.7]) { const b = ac.createBufferSource(); b.buffer = fx; b.connect(ac.destination); b.onended = () => ends++; b.start(at); }
+    const beep = new OscillatorNode(ac, { frequency: 1500 }), env = new GainNode(ac, { gain: 0.5 });
+    beep.connect(env).connect(ac.destination); beep.onended = () => ends++; beep.start(t + 1.4); beep.stop(t + 1.9);
+    for (let i = 0; i < 60 && ends < 3; i++) await new Promise(res => setTimeout(res, 100));
+    r.effects = ends === 3;
+    await ac.close();
   } catch (e) { r.error = String(e); }
   document.title = "done " + JSON.stringify(r);
 })();
@@ -1509,9 +1527,9 @@ let check_media () =
   let rec wwait i = let t = wtitle () in
     if String.starts_with ~prefix:"done " t || i = 0 then t else (Thread.delay 0.1; wwait (i - 1)) in
   let wt = wwait 300 in
-  let wexpected = {|done {"sine":true,"ramp":true,"delay":true,"biquad":true,"analyser":true,"decode":true}|} in
+  let wexpected = {|done {"sine":true,"ramp":true,"delay":true,"biquad":true,"analyser":true,"decode":true,"running":true,"effects":true}|} in
   let wok = wt = wexpected in
-  Printf.printf "ariadne: media: %-40s %s\n" "Web Audio: an offline graph, a decode" (if wok then "ok" else "FAIL");
+  Printf.printf "ariadne: media: %-40s %s\n" "Web Audio: a graph, a decode, a game's sounds" (if wok then "ok" else "FAIL");
   if not wok then Printf.printf "ariadne: media: %s\n" wt;
   (match w.session with Some s -> Scripts.close s | None -> ());
   print_endline (if ok && wok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");

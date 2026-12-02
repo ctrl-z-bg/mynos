@@ -1534,7 +1534,8 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     # 0.4 s at 660 Hz through a shared ring, 0.3 s at 1320 Hz, then half a
     # second of each media file through mediad (tests/media: MP3 500 Hz,
     # Vorbis 560, Opus 620, FLAC 740, AAC 800, Opus in WebM 1000; windows
-    # of 0.1 s, their zero crossings)
+    # of 0.1 s, their zero crossings); and a page's Web Audio (ariadne
+    # --check-media: an effect at 1100 Hz twice, a beep at 1500 Hz)
     python3 - "$wav" <<'PY' && sound_ok=yes
 import sys, struct
 # (read by hand: QEMU, stopped, leaves the RIFF and data sizes at 0,
@@ -1553,7 +1554,7 @@ low = sum(1 for f in hz if 430 <= f <= 450); mid = sum(1 for f in hz if 870 <= f
 ring = sum(1 for f in hz if 650 <= f <= 670); high = sum(1 for f in hz if 1300 <= f <= 1340)
 # (within 3%: QEMU's recording of an emulated card wanders by about 2%
 # under TCG, soundd's own tone too; the tones stay apart)
-media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in (500, 560, 620, 740, 800, 1000)}
+media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in (500, 560, 620, 740, 800, 1000, 1100, 1500)}
 missing = [f0 for f0, n in media.items() if n < 3]
 if missing: print("sound: no %s Hz in the recording" % missing, file=sys.stderr)
 sys.exit(0 if low >= 3 and mid >= 2 and ring >= 2 and high >= 2 and not missing else 1)
@@ -1839,7 +1840,7 @@ s7_packages() {
         ariadne_checks=
     else
         waitfor "pkg: ariadne 0.1 installed" 120
-        ariadne_checks='ariadne --check-images; ariadne --check-js; ariadne --check-media; '
+        ariadne_checks='ariadne --check-images; ariadne --check-js; ARIADNE_AUTOPLAY=1 ariadne --check-media; '
     fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
@@ -2183,9 +2184,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "play: a stream's position follows the card"
     expect "ringtest: 19200 frames through a shared ring, played"
     if [ -n "$sound_ok" ]; then
-        echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"
+        echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), and a page's Web Audio, as the card played them"
     else
-        echo "FAIL  sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"; fail=1
+        echo "FAIL  sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), and a page's Web Audio, as the card played them"; fail=1
     fi
     else expect "soundd: no Sound Blaster at 0x220: no sound"; fi
     if [ -n "$httpd_private" ]; then
