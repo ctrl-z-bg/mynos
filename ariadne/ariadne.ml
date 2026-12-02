@@ -3152,6 +3152,12 @@ let window first =
       let click_target mx my =
         if my < box_y || my >= box_y + box_h then None
         else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
+      (* the click's activation target (the DOM Standard's: its nearest
+         inclusive ancestor with an activation behavior) when that is a
+         submit button: its form submitted once the click is not canceled,
+         drawn or not (an invisible input over a styled label, Amazon's
+         Continue) *)
+      let activation_submit = ref None in
       let allowed =
         if page_clicked && locked && st.popup = None && st.shown.session <> None then
           let px, py = ui.Gui.press in
@@ -3163,6 +3169,17 @@ let window first =
             let ok = event ~at:(px - box_x, py - box_y) n "click" in
             if debug && not ok then trace "click at %d,%d: canceled by the page's scripts" px py;
             if ui.Gui.clicks = 2 then ignore (event ~at:(px - box_x, py - box_y) n "dblclick");
+            (if ok then
+               let rec activation (n : Dom.node) =
+                 match Forms.kind n with
+                 | Forms.Button { submit = true; _ } -> if Forms.disabled n then None else Some n
+                 | Forms.Not_control when not (Dom.is_html n "label" || Dom.is_html n "summary"
+                                               || ((Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None)) ->
+                   (match n.parent with Some p -> activation p | None -> None)
+                 | _ -> None in
+               match activation n with
+               | Some b when Forms.form_of b <> None -> activation_submit := Some b
+               | _ -> ());
             ok
           | None -> true
         else true in
@@ -3212,6 +3229,18 @@ let window first =
            | _ -> ()
        end
        else if page_clicked && st.shown.session = None then st.focus <- None);
+      (* (a submit button not drawn as a control, or not where the press
+         was: its activation here; one drawn and clicked was submitted
+         above) *)
+      (match !activation_submit with
+       | Some b ->
+         let px, py = ui.Gui.press in
+         let drawn = control_clicked && (match control_at px py with Some (c, _, _, _, _, _) -> c == b | None -> false) in
+         if not drawn then begin
+           if debug then trace "click: the activation of %s, its form submitted" (Dom.name b);
+           st.focus <- None; submit ~submitter:b b
+         end
+       | None -> ());
       (if page_clicked && not control_clicked && allowed then
          let px, py = ui.Gui.press in
          let anchor x y = Option.bind (click_target x y) anchor_of in
