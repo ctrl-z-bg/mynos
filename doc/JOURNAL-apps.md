@@ -2916,6 +2916,14 @@ Caves (music and effects, 145 different states). On bankauto.zt the
 MSX2's PSG and the 128K's AY were the same over 300 frames, compared
 with the same game without `bank auto` on its sound.
 
+The picture comparisons with msxdsl first showed Run one metre behind
+from its 110th frame. The cause was not a lost frame: Run's frames cost
+24 kT of 59.7. The new layout made Run's `enter` one frame faster, and
+the comparison script was set for Run's first update at frame 408, with
+`sys_frame` poked to suit that frame. Once it was set to 407, every Run
+and beacon point was the same as before; Caves's 2600 lost its jitter
+line. Z0 is now a setting of tmp/zq's Run scripts.
+
 **Finding: the interrupt mapped back the wrong bank inside a wrapper.**
 Until now the frame interrupt mapped the home's bank (MSX bank 1, the
 128K's bank 0) without writing rv_bank. A wrapper called from the
@@ -2934,3 +2942,50 @@ keeps: the interrupt is a writer too. The WAV of the 128K differed while
 the sound did not: it records when each write came, and the wrapper
 moves the writes by a few hundred T-states. Comparing the registers
 frame by frame was the true test.
+
+## 2026-12-02 — Zeta: the forms LIBRARY promised (mynos-3rsx.29), and how many more it promises
+
+**Symptom.** Writing Boot to Shell, five forms the LIBRARY describes were
+refused by zt:
+- `extra life every`;
+- `lives … out S after k`;
+- `counter a, b`;
+- a screen's `after N or BUTTON after M`;
+- `level.start(rx, ry)`.
+
+**Built.**
+- `counter a, b, …` on one line.
+- `score … extra life every N [max M] [sound S [priority p]]`. The rules
+  make a `per game` threshold, `__life_next`, and a proc that check calls
+  after every `score +=`. It is a compare with no division: one life for
+  each `score +=`, which is enough for scores added a few points at a
+  time.
+- A screen's `after N or BUTTON after M: STMT`. At frame N, or at the
+  button from frame M on, once in a frame. N is read as arithmetic only,
+  so the line's `or` is not taken for a boolean.
+- `level.start(rx, ry)`: start's body from that room. The world gets a
+  `start_at` proc; the rest of start (tiles, room, present, entry, HUD)
+  is now shared by both.
+
+Boot to Shell uses two of them: `counter packages, keys`, and the
+Panic's `after 240 or fire after 30`, so a fire still held from the game
+does not skip the message. tests/zeta/games/rules.zt checks the five
+built ones on the MSX1 and the 48K. The "early" scenarios press fire
+before M and expect the title still there: Play's `cls` makes that test
+mean something.
+
+**Diagnosis: the gap is wider than five forms.** zt also builds none of
+these LIBRARY entries:
+- L20 (rules): `best`, the statement `lose life`, the packed BCD score
+  (zt's score is a u16), `safe n blink b`, `lives … max m`, `after k`,
+  `counter … max m`;
+- L1 (the world): `level.enter`, `go_edge`, `exit_edge`, `go(dx, dy)`.
+  LANDFALL's base.zt wrote its own exit_edge.
+
+They are now marked "not yet" in LIBRARY, and zt names them in its
+errors. The audit of the whole LIBRARY is mynos-3rsx.31.
+
+**Lesson.** A spec written before the compiler describes the language
+that was planned, not the one that exists. Each "built" note has to be
+earned by a test, and every line without one is suspect, however
+confident its wording.

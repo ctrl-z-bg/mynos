@@ -3485,3 +3485,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sound is in bank 7, the PSG the same register for register. The
   interrupt now writes rv_bank; the 128K's rv_bank starts at 0.
   mynos-3rsx.27 done.
+- **2026-12-02** — Zeta (mynos-3rsx.29): `counter a, b`, `extra life
+  every N [max M] [sound S]`, a screen's `after N or BUTTON after M`,
+  `level.start(rx, ry)` built (tests/zeta/games/rules.zt; Boot to Shell
+  uses two). LIBRARY marks "not yet" what zt does not build: `best`,
+  `lose life`, the BCD score, `lives … max/after`, `level.enter`,
+  `go_edge`, `exit_edge`, `go`; the full audit is mynos-3rsx.31.

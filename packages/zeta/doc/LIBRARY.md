@@ -185,11 +185,11 @@ world level = rooms "rooms.txt" tiles rooms_t top 1:
 
 | Member | Effect | Cost |
 |---|---|---|
-| `level.start` / `level.start(rx, ry)` | `forget` + `enter` of the starting room: the game begins in this world | as `enter` |
-| `level.enter(rx, ry)` | shows the room; the hero from the map; the pools emptied and reborn; `entry_x/y` recorded | 23.9 kT (m) + `present` |
-| `level.go_edge(e)` | the room beyond edge `e`; the hero at the opposite edge; the pools as in `enter` | 23.9–28.3 kT (m) |
-| `level.exit_edge(A) -> Edge` | `none/left/right/up/down`: the edge A is crossing | 141–241 T (m) |
-| `level.go(dx, dy)` | the neighbouring room, without moving the hero | as `go_edge` |
+| `level.start` / `level.start(rx, ry)` | `forget` + `enter` of the starting room: the game begins in this world (`(rx, ry)` built 2026-12-02) | as `enter` |
+| `level.enter(rx, ry)` | shows the room; the hero from the map; the pools emptied and reborn; `entry_x/y` recorded. **Not yet** (mynos-3rsx.31) | 23.9 kT (m) + `present` |
+| `level.go_edge(e)` | the room beyond edge `e`; the hero at the opposite edge; the pools as in `enter`. **Not yet** (mynos-3rsx.31) | 23.9–28.3 kT (m) |
+| `level.exit_edge(A) -> Edge` | `none/left/right/up/down`: the edge A is crossing. **Not yet** (mynos-3rsx.31; LANDFALL's base.zt writes its own) | 141–241 T (m) |
+| `level.go(dx, dy)` | the neighbouring room, without moving the hero. **Not yet** (mynos-3rsx.31) | as `go_edge` |
 | `level.leave` | pools and hero emptied, no sprites. It is implicit in a `go` towards a scene that does not use the world | ~1 kT (s) |
 | `level.forget` | the remembered pickups and doors go back to their place | ~0.2 kT per 100 remembered tiles (s) |
 | `level.flags_at(px, py) -> Tile` | flags of the tile under the pixel; 0 outside | 128 T (m) |
@@ -1120,7 +1120,7 @@ A scene without logic (§C4).
 | `on key K: STMT` | |
 | `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s) |
 | `enter: STMT` | after the lines drawn, with the screen off (built 2026-12-01: Boot to Shell's logo) |
-| `after N or BUTTON after M: STMT` | after N frames, or at the button if at least M frames have passed |
+| `after N or BUTTON after M: STMT` | after N frames, or at the button if at least M frames have passed (built 2026-12-02: Boot to Shell's Panic) |
 | `demo` (as a statement) | §L23 |
 
 - **Every frame:** blink → numbers → `on` in order → `after` in order.
@@ -1137,12 +1137,12 @@ A scene without logic (§C4).
 
 | Line | Semantics | Cost |
 |---|---|---|
-| `score digits n` | `score` is a **packed BCD** of n digits (⌈n/2⌉ bytes; D29). `score + k` with k constant is an addition with DAA; with k variable (u8/u16) it goes through a conversion first | ~100 T (k constant); ~1 kT (k variable) (s) |
-| `… extra life every N [max M] [sound S [priority p]]` | at every `score +` that passes a multiple of N: `lives + 1`, at most M (default 9) | +~60 T per `score +` |
-| `… best NAME [= V]` | the record, `per boot`, initial value V (0). It is updated when leaving the `out` scene (which can still test `score > best`) and when the `flow` goes back to the first scene after a victory (D30, revised) | |
-| `lives n [max m] out SCENE [after k]` | `lives` u8 `per game`. `lose life` takes 1 away; at 0, after k frames (default 0) it does `go SCENE` (D31) | |
-| `counter a, b [max m]` | u8 counters `per game`, saturated at m (255) | |
-| `safe n blink b` | the values of `hurt` when the actor does not give them (90, 4) | |
+| `score digits n` | `score` is a **packed BCD** of n digits (⌈n/2⌉ bytes; D29). `score + k` with k constant is an addition with DAA; with k variable (u8/u16) it goes through a conversion first. **Built so far:** `score` is a u16 (0..65535), `score += k`, shown with n digits by the HUD; the packed BCD is not yet | ~100 T (k constant); ~1 kT (k variable) (s) |
+| `… extra life every N [max M] [sound S [priority p]]` | at every `score +` that passes a multiple of N: `lives + 1`, at most M (default 9). Built 2026-12-02 (mynos-3rsx.29): after each `score += k` the score is compared with the next threshold (one life a `score +=`) | +~60 T per `score +` |
+| `… best NAME [= V]` | the record, `per boot`, initial value V (0). It is updated when leaving the `out` scene (which can still test `score > best`) and when the `flow` goes back to the first scene after a victory (D30, revised). **Not yet** | |
+| `lives n [max m] out SCENE [after k]` | `lives` u8 `per game`. `lose life` takes 1 away; at 0, after k frames (default 0) it does `go SCENE` (D31). **Built so far:** `lives n [out SCENE]`, `hurt` takes a life and at 0 goes to SCENE at once; `max m`, `after k` and the statement `lose life` are not yet (zt says so) | |
+| `counter a, b [max m]` | u8 counters `per game`, saturated at m (255). Built: `counter a, b, …` (2026-12-02); `max m` not yet | |
+| `safe n blink b` | the values of `hurt` when the actor does not give them (90, 4). **Not yet** in `rules` (the actor's `safe`, `blink` are) | |
 
 `new game` resets `score`, `lives`, counters, `var … per game` and worlds
 (`forget`); it does not touch `best`. `over [fade N]` goes to the `out`

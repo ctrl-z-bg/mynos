@@ -947,7 +947,19 @@ let scene_body src (l : line) scname screen_ keep sopts =
             let h, rest = header src m toks in
             let st = { toks = h; no = m.no } in
             let kind = name st in
-            let arg = if kind = "after" then Some (expr st) else (let k = name st in Some { e = Name k; at = m.no }) in
+            let arg = if kind = "after" then begin
+                (* (N's arithmetic only: its "or" is the line's) *)
+                let n = arith st in
+                (* after N or BUTTON after M (LIBRARY L19) *)
+                if is_name st "or" then begin
+                  advance st;
+                  let k = name st in
+                  if not (is_name st "after") then err m.no "after N or BUTTON after M: STMT";
+                  advance st;
+                  let mm = expr st in
+                  Some { e = List [ n; { e = Name k; at = m.no }; mm ]; at = m.no }
+                end else Some n
+              end else (let k = name st in Some { e = Name k; at = m.no }) in
             finish st;
             handlers := (kind, arg, stmt_block src m.indent rest m.no) :: !handlers
           | TName (("every" | "after") as kind) :: _ when not screen_ ->

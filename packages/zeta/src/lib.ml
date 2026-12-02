@@ -2232,23 +2232,55 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("rules", _, _) -> err d.dline "rules: takes nothing before its ':'"
       | _ -> []) decls in
   let digits = Hashtbl.create 4 in
-  let lives = ref None in
-  let new_vars = List.filter_map (fun (t, l) ->
+  let lives = ref None and extra = ref None in
+  let new_vars = List.concat_map (fun (t, l) ->
       let var n ty init =
-        if List.mem_assoc n vars then None
-        else Some { d = Var (n, TyName ty, Some { e = Int init; at = l }, Some "game"); dline = l } in
+        if List.mem_assoc n vars then []
+        else [ { d = Var (n, TyName ty, Some { e = Int init; at = l }, Some "game"); dline = l } ] in
       match t with
       | TName "score" :: rest ->
-        (match words l [] rest with
-         | [ "digits", Some n ] -> Hashtbl.replace digits "score" (int_of l n)
-         | [] -> () | _ -> err l "score [digits n]");
+        (* score [digits n] [extra life every N [max M] [sound S [priority p]]] *)
+        let ws = words l [ "extra"; "life" ] rest in
+        List.iter (fun (k, _) -> if not (List.mem k [ "digits"; "extra"; "life"; "every"; "max"; "sound"; "priority" ]) then
+                      err l "score [digits n] [extra life every N [max M] [sound S [priority p]]]: %s?" k) ws;
+        (match opt_of ws "digits" with Some n -> Hashtbl.replace digits "score" (int_of l n) | None -> ());
+        (match List.mem_assoc "extra" ws && List.mem_assoc "life" ws, opt_of ws "every" with
+         | true, Some n ->
+           let snd = match opt_of ws "sound" with
+             | Some { e = Name s; _ } ->
+               Printf.sprintf "            sound %s%s\n" s
+                 (match opt_of ws "priority" with Some p -> Printf.sprintf " priority %d" (int_of l p) | None -> "")
+             | Some _ -> err l "extra life … sound S" | None -> "" in
+           extra := Some (int_of l n, (match opt_of ws "max" with Some m -> int_of l m | None -> 9), snd, l)
+         | false, None -> ()
+         | _ -> err l "score … extra life every N [max M] [sound S]");
         var "score" "u16" 0
       | TName "lives" :: TInt n :: rest ->
-        let out = match rest with [ TName "out"; TName s ] -> Some s | [] -> None | _ -> err l "lives N [out Scene]" in
+        let out = match rest with
+          | [ TName "out"; TName s ] -> Some s | [] -> None
+          | TName "out" :: TName _ :: TName "after" :: _ -> err l "lives N out Scene after k: not yet (out Scene goes at once)"
+          | TName "max" :: _ -> err l "lives N max M: not yet"
+          | _ -> err l "lives N [out Scene]" in
         lives := Some ("lives", out);
         var "lives" "u8" n
-      | [ TName "counter"; TName c ] -> var c "u8" 0
-      | _ -> err l "rules: score [digits n], lives N [out Scene], counter NAME") rules in
+      | TName "counter" :: rest ->
+        (* counter a, b, …: u8 per game *)
+        let rec names = function
+          | [] -> []
+          | TName c :: TOp "," :: r -> c :: names r
+          | [ TName c ] -> [ c ]
+          | TName c :: TName "max" :: _ -> ignore c; err l "counter … max m: not yet"
+          | _ -> err l "counter NAME[, NAME …]" in
+        List.concat_map (fun c -> var c "u8" 0) (names rest)
+      | _ -> err l "rules: score [digits n] [extra life every N …], lives N [out Scene], counter NAME, …") rules in
+  (* extra life every N (LIBRARY L20): the next score that gives one, per
+     game; check calls __extra_life after each score += *)
+  let new_vars = new_vars @ match !extra with
+    | None -> []
+    | Some (n, m, snd, l) ->
+      if !lives = None then err l "extra life: the rules need lives N";
+      { d = Var ("__life_next", TyName "u16", Some { e = Int n; at = l }, Some "game"); dline = l }
+      :: parse_text (Printf.sprintf "proc __extra_life():\n    if score >= __life_next:\n        __life_next += %d\n        if lives < %d:\n            lives += 1\n%s" n m snd) in
   (* arena (x0, y0)..(x1, y1) (§L22): its corners, arena.x0 … in the game *)
   let arenas = List.filter_map (fun d -> match d.d with Block ("arena", t, _) -> Some (t, d.dline) | _ -> None) decls in
   let arena = match arenas with

@@ -1587,6 +1587,11 @@ and world_call sc line w m args =
     let p = Hashtbl.find world_procs (w ^ ".start") in
     if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
     mk (Callp (p, [])) Void
+  | "start", [ rx; ry ] ->
+    (* level.start(rx, ry): the game begins in that room *)
+    let p = Hashtbl.find world_procs (w ^ ".start_at") in
+    if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+    mk (Callp (p, [ u8 rx; u8 ry ])) Void
   | "flags_at", [ x; y ] -> mk (Rt ("zw_flags_at", [ "a", u8 x; "l", u8 y ])) U8
   | "tile_at", [ x; y ] -> mk (Rt ("zw_tile_at", [ "a", u8 x; "l", u8 y ])) U8
   | "span_v", [ x; y0; y1 ] -> mk (Rt ("zw_span_v", [ "a", u8 x; "d", u8 y0; "e", u8 y1 ])) U8
@@ -2463,7 +2468,13 @@ and stmt sc (st : Syntax.stmt) : st list =
   | Assign _ -> err line "only a variable or an array's element can be assigned"
   | Aug (op, target, e) ->
     let value = { Syntax.e = Binop (op, target, e); at = line } in
-    stmt sc { st with s = Assign (target, value) }
+    let set = stmt sc { st with s = Assign (target, value) } in
+    (* rules' extra life every N (LIBRARY L20): tested after score += *)
+    (match op, target.e, Hashtbl.find_opt globals "__extra_life" with
+     | "+", Name "score", Some (GProc p, _) when sc.proc.pname <> "__extra_life" ->
+       if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+       set @ [ SExpr (mk (Callp (p, [])) Void) ]
+     | _ -> set)
   | If (arms, els) ->
     List.fold_right (fun (c, b) rest -> [ SIf (cond sc c, block b, rest) ]) arms (block els)
   | While (c, b) -> [ SWhile (cond sc c, stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
@@ -3256,7 +3267,7 @@ let new_proc name label decl line =
    centre (pickup, key, exit), a door it bumps, a hazard *)
 let world_bodies (w : world_info) =
   let pr m = Hashtbl.find world_procs (w.w_name ^ "." ^ m) in
-  let show = pr "show" and start = pr "start" and step = pr "step" and take = pr "take"
+  let show = pr "show" and start = pr "start" and start_at = pr "start_at" and step = pr "step" and take = pr "take"
   and wedges = pr "edges" and late = pr "late"
   and clear_col = pr "clear_column" and animate = pr "animate" in
   let v s = mk (V s) s.sty and k n t = mk (K n) t in
@@ -3343,17 +3354,22 @@ let world_bodies (w : world_info) =
   (* the display off first (msxdsl's go_edge: no line of this frame shows
      the old room under the new actors), then the room decoded *)
   show.body <- [ SSet (cur, idx); rt "zw_show" []; rt "zw_load" [ "a", v cur ] ] @ clears @ pop @ onroom;
-  (* start: forget, the hero's room *)
+  (* start: forget, the hero's room; the tiles, the room, the rest *)
+  let start_rest = (if !world_tiles_by_game then [] else [ rt "zw_tiles" [] ]) @ [ call show [ k 1 U8 ] ]
+                   @ (if !scenes = [] then [ rt "zw_present" [] ] else []) @ entry
+                   @ (if !scenes <> [] then [ SSet (w.w_scene, v zt_scene) ] else [])
+                   @ (match hud_reset with Some p -> [ call p [] ] | None -> []) in
   let hr = match List.find_opt (fun (_, sp) -> List.exists (fun (a, _, _, _) -> Some a = w.w_hero) sp) w.w_spawns with
     | Some (r, _) -> r | None -> 0 in
-  start.body <- [ rt "zw_forget" []; SSet (w.w_rx, k (hr mod w.w_cols) U8); SSet (w.w_ry, k (hr / w.w_cols) U8);
-                  (* a game that loads the tiles itself (w.load_tiles, msxdsl's
-                     world.load_tiles) has them: start does not upload them again *)
-                ] @ (if !world_tiles_by_game then [] else [ rt "zw_tiles" [] ]) @ [ call show [ k 1 U8 ] ]
-                @ (if !scenes = [] then [ rt "zw_present" [] ] else []) @ entry
-                @ (if !scenes <> [] then [ SSet (w.w_scene, v zt_scene) ] else [])
-                @ (match hud_reset with Some p -> [ call p [] ] | None -> []);
+  (* (a game that loads the tiles itself, w.load_tiles as msxdsl's
+     world.load_tiles, has them: start does not upload them again) *)
+  start.body <- [ rt "zw_forget" []; SSet (w.w_rx, k (hr mod w.w_cols) U8); SSet (w.w_ry, k (hr / w.w_cols) U8) ] @ start_rest;
   start.calls <- show.pname :: (match hud_reset with Some p -> [ p.pname ] | None -> []);
+  (* start_at(rx, ry): the same, from that room *)
+  (match start_at.params with
+   | [ prx; pry ] -> start_at.body <- [ rt "zw_forget" []; SSet (w.w_rx, v prx); SSet (w.w_ry, v pry) ] @ start_rest
+   | _ -> ());
+  start_at.calls <- start.calls;
   (* step *)
   calls wedges [ show ];
   wedges.body <- (match hero with
@@ -4457,6 +4473,9 @@ let check (decls : Syntax.decl list) : game =
       let cc = mkp "clear_column" in
       cc.params <- [ { sname = "px"; label = Printf.sprintf "a_%s__cc_px" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] };
                      { sname = "flag"; label = Printf.sprintf "a_%s__cc_flag" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] } ];
+      let sa = mkp "start_at" in
+      sa.params <- List.map (fun n -> { sname = n; label = Printf.sprintf "a_%s__sa_%s" w.wname n; sty = U8; owner = sa.pname;
+                                        init = None; rom = [] }) [ "rx"; "ry" ];
       let show = mkp "show" in
       show.params <- [ { sname = "hero"; label = Printf.sprintf "a_%s__show_hero" w.wname; sty = U8; owner = show.pname;
                          init = None; rom = [] } ]) (List.rev !world_decls);
@@ -4677,6 +4696,14 @@ let check (decls : Syntax.decl list) : game =
           let handlers = List.concat_map (fun (kind, arg, body) ->
               let b = stmts su body in
               match kind, arg with
+              | "after", Some { e = List [ n; { e = Name k; at }; m ]; _ } ->
+                (* after N or BUTTON after M: at N, or at the button from M on;
+                   once in a frame *)
+                let t = mk (V zt_timer) U16 in
+                let probe = { Syntax.e = Probe ("pressed", k); at } in
+                [ SIf (mk (Cmp ("==", t, convert 0 U16 (elab su (Some U16) n))) Bool, b,
+                       [ SIf (elab su (Some Bool) probe,
+                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body, []) ], []) ]) ]
               | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
               | "on", Some { e = Name k; at } ->
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
