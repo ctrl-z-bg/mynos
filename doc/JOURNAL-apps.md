@@ -2665,3 +2665,30 @@ by pixel they did not. The example moved (102, 101), the rule stayed.
 
 **Lesson.** Moving the statements out of the window was what made the
 screen testable: a test that cannot see the screen tests nothing of it.
+
+## 2026-12-02 — Phase 4 tried in QEMU: two machines, the chip's sound, SCREEN 2
+
+**LINK between two QEMUs** (tmp/try-link.sh: QEMU's `-netdev
+socket,mcast`, `tools/net-peer.py dhcp`, no `-net user` on the segment):
+A waited on 10.0.9.11, B linked; a text, 10/3 and back 20/3 exact in a
+list; B ended, A's `RECEIVE` said `Link lost`. The first try showed
+nothing: `basic -p` wrote into stdout's buffer, flushed only at an
+`INPUT` or the end, and a program waiting in `LINK` had said nothing.
+The console's print now flushes at each end of line.
+
+**SHARE**: A shared `dice`, B's `DIR "http://10.0.9.11"` listed it
+(`dice 1 KB 2026-12-02 Two dice, for two`), `LOAD` took it, `RUN` ran it.
+
+**The sound, recorded** (`SOUND=wav:`; tmp/try-av.sh): the four parts
+in order, the envelope's notes a second apart and dying away, the
+noise's zero crossings at about 2900 a second. Without KVM (QEMU
+emulating the processor) the music came about three times too slow,
+with gaps: the chip in bytecode costs about a tenth of real time on
+this PC's processor (5 s of sound in 0.46 s), and emulated it does not
+keep up. With KVM it keeps time. To measure on a Pi 400 (mynos-pa14.2.5
+is the Pi's measure).
+
+**SCREEN 2**: the cube of 216 colours and the 24 greys, eight sprites
+of a pattern of colours, one moved with `FRAME` (no flicker), `HIT`.
+On a 1024×768 screen SCREEN 2 is at ×1 (the integer scale the decision
+chose; ×2 at 1080p).

@@ -33,7 +33,9 @@ let console_host () =
   let column = ref 0 in
   let print s =
     print_string s;
-    String.iter (fun c -> if c = '\n' then column := 0 else if Char.code c land 0xC0 <> 0x80 then incr column) s in
+    String.iter (fun c -> if c = '\n' then column := 0 else if Char.code c land 0xC0 <> 0x80 then incr column) s;
+    (* a line at once: a program that waits (LINK, RECEIVE) has said why *)
+    if String.contains s '\n' then flush stdout in
   {
     Interp.print;
     column = (fun () -> !column);

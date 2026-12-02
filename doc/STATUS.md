@@ -3397,6 +3397,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   statements now in `screen.ml`, so the examples' tests have a screen.
   Chapter 8, the reference, appendices A and C updated; host tests: 220
   examples, none left "not yet": phase 4's parts are all made.
+- **2026-12-02** — Phase 4 tried in QEMU: LINK between two QEMUs (one
+  segment, net-peer's DHCP), SHARE/DIR/LOAD from one to the other, the
+  chip's music recorded (in time with KVM; about three times too slow
+  without it: the chip in bytecode), SCREEN 2 and sprites in
+  screenshots. `basic -p` now flushes its output at each line.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in
