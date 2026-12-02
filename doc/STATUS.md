@@ -3491,3 +3491,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-02** — MyNOS BASIC pastes: Ctrl-V at Ready. types the
   clipboard line by line (a listing goes in), in EDIT inserts it
   (JOURNAL-apps). BASIC's host tests passed (228); tried in QEMU.
+- **2026-12-02** — basic 1.0 built again and published (mynos-packages
+  9ee1ec3, from 17fe9df, the owner's go): Ctrl-V pastes. Only its entry
+  changed; its sources differ from the first publication (6c4ab9d) by
+  that alone. `pkg upgrade` takes it (the same version built again).
