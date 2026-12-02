@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 ---
 
@@ -3325,3 +3325,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (msxdsl's 21.9); the frame it lost after the control room's switch is
   back, and the terminal and both switches are msxdsl's to the pixel.
   run_rom's PROFASM profiles a MegaROM's banks apart. Zeta suite 151 ok.
+- **2026-12-02** — `main` moved up to `next` (the owner's decision; a
+  fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
+  commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in
+  `main`. The suites before the move: the remote IPC checks (ipctest,
+  ipcpair, ipcwin) ok on i386, x86_64 and AArch64; gui and files failed
+  only under the load of all lanes at once and pass when their lane runs
+  alone; on i386 the ariadne checks fail (ariadne is 64-bit only, but
+  the i386 suite expects it installed).
