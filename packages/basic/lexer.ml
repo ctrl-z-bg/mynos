@@ -23,10 +23,14 @@ let keywords = [
   "RANDOMIZE"; "TRY"; "CATCH"; "RAISE"; "NULL";
   (* the things of 2026 *)
   "LIMIT"; "TRACE"; "CALL"; "SERVICES"; "DESCRIBE"; "REPLAY"; "LISTING"; "EXPLAIN";
+  (* the debugger, the tasks (phase 4) *)
+  "BREAK"; "SPAWN"; "SEND"; "SHARE"; "HELP";
   (* the machine *)
   "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM"; "CLS";
   "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE"; "PAINT"; "SOUND";
   "PLAY"; "BEEP"; "WAIT";
+  (* the screen (phase 4) *)
+  "SCREEN"; "PALETTE"; "SPRITE"; "PUT"; "FRAME";
 ]
 
 let keyword_table = Hashtbl.create 97

@@ -648,19 +648,20 @@ let connect_machine machine =
     | Some p -> p
     | None -> failwith (Printf.sprintf "%s is not in %s" machine peers_file) in
   (* with a key (ipc trust): as "ipc", with this machine's key, to the
-     address in peers or the one it is heard at; without (phase 1's
-     lines): as the user, with id_ed25519, the host in known_hosts *)
+     address it is heard at now, else the one in peers (a lease of DHCP
+     changes; the key is checked all the same); without (phase 1's lines):
+     as the user, with id_ed25519, the host in known_hosts *)
   let host, ssh_port, user, keys, check =
     match p.key with
     | Some pub ->
       let h = List.find_opt (fun h -> h.h_pub = pub) (heard_now ()) in
-      let host = match p.host, h with
-        | Some a, _ -> a
-        | None, Some h -> h.h_addr
+      let host = match h, p.host with
+        | Some h, _ -> h.h_addr
+        | None, Some a -> a
         | None, None -> failwith (Printf.sprintf "%s has no address in %s and is not heard"
                                     machine peers_file) in
-      let port = match p.ssh_port, h with
-        | Some n, _ -> n | None, Some h -> h.h_ssh | None, None -> 22 in
+      let port = match h, p.ssh_port with
+        | Some h, _ -> h.h_ssh | None, Some n -> n | None, None -> 22 in
       host, port, Sshd.ipc_user, [ my_key () ], (fun k -> k = pub)
     | None ->
       let host = Option.get p.host and port = Option.value p.ssh_port ~default:22 in
@@ -929,10 +930,10 @@ let handle : I.handler = { handle = fun (type a) _caller (r : a request) : a ->
       let known = List.map (fun (p : Ipc_disc.peer) ->
           let h = match p.key with
             | Some k -> List.find_opt (fun h -> h.h_pub = k) hs | None -> None in
-          let addr = match p.host, h with
-            | Some a, _ -> a | None, Some h -> h.h_addr | None, None -> "-" in
-          let port = match p.ssh_port, h with
-            | Some n, _ -> n | None, Some h -> h.h_ssh | None, None -> 22 in
+          let addr = match h, p.host with
+            | Some h, _ -> h.h_addr | None, Some a -> a | None, None -> "-" in
+          let port = match h, p.ssh_port with
+            | Some h, _ -> h.h_ssh | None, Some n -> n | None, None -> 22 in
           let up = locked lock (fun () -> Hashtbl.mem conns p.pname) in
           p.pname, addr, port,
           (if p.key = None then "by hand" else "trusted") ^ (if up then ", connected" else ""))

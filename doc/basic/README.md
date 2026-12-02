@@ -17,7 +17,11 @@ MyNOS (`basic --test`).
 
 The examples that need the model are tested with the fake provider of
 MyNOS's tests, which answers `echo: ` and the question; those of the
-network with a fake server for the hosts of `.test`.
+network with a fake server for the hosts of `.test` (`example.test`
+also serves what `SHARE` shared; `echo.test` is a machine that `LINK`
+reaches, and that sends back what it gets). The drawings are tested
+too: the examples have a screen of their own, and `POINT` reads it, so
+an example that draws ends by asking the screen what it has.
 
 ## Contents
 
@@ -34,12 +38,13 @@ network with a fake server for the hosts of `.test`.
 9. [Sound and music](09-sound.md)
 10. [Keys, time and a game](10-games.md)
 11. [The model, the network and MyNOS](11-2026.md)
+12. [A game for two](12-two-players.md)
 
 **Part II — Reference**
 
-12. [Statements and commands](12-statements.md)
-13. [Functions](13-functions.md)
-14. [Operators](14-operators.md)
+13. [Statements and commands](13-statements.md)
+14. [Functions](14-functions.md)
+15. [Operators](15-operators.md)
 
 **Appendices**
 
@@ -48,3 +53,4 @@ network with a fake server for the hosts of `.test`.
 - C. [The palette](appendix-c-palette.md)
 - D. [For those who knew the old machines](appendix-d-old-machines.md)
 - E. [The command `basic`](appendix-e-command.md)
+- F. [Index](appendix-f-index.md)

@@ -8,7 +8,11 @@
      3.8 client over a WebSocket to httpd (/screen/ws), which joins it to
      vncd. Raw pixels in vncd's own format (32-bit 0xRRGGBB, little-endian),
      the pointer drawn by the browser (RFB's Cursor), a new size
-     (DesktopSize). Keys as X11's keysyms, the pointer and the wheel. -->
+     (DesktopSize). Keys as X11's keysyms, the pointer and the wheel.
+     The clipboard (mynos-c1xi): Ctrl+V on the page gives the computer's
+     to MyNOS's (ClientCutText, in UTF-8: vncd takes it so), then the V;
+     what MyNOS copies comes back (ServerCutText, Latin-1) to the
+     computer's clipboard. -->
 <style>
   html, body { margin: 0; background: #1c2630; color: #e8eef2; font: 14px sans-serif; }
   #bar { padding: 6px 10px; display: flex; gap: 12px; align-items: center; }
@@ -54,6 +58,7 @@ const u16 = (b, i) => (b[i] << 8) | b[i + 1];
 const u32 = (b, i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
 const s32 = (b, i) => (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
 function send(bytes) { if (ws.readyState === 1) ws.send(new Uint8Array(bytes)); }
+function sendBytes(u8) { if (ws.readyState === 1) ws.send(u8); }
 const be16 = (v) => [(v >> 8) & 255, v & 255];
 const be32 = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
 
@@ -71,7 +76,8 @@ need(12, () => {
         W = u16(si, 0); H = u16(si, 2);
         need(u32(si, 20), (name) => {
           canvas.width = W; canvas.height = H;
-          say(new TextDecoder().decode(name) + ", " + W + "x" + H + " — click the screen to type");
+          say(new TextDecoder().decode(name) + ", " + W + "x" + H +
+              " — click the screen to type; Ctrl+V pastes this computer's clipboard");
           // encodings: raw, Cursor, DesktopSize
           send([2, 0, ...be16(3), ...be32(0), ...be32(-239), ...be32(-223)]);
           request(false);
@@ -89,7 +95,7 @@ function request(incremental) {
 function message(t) {
   if (t[0] === 0) need(3, (h) => rects(u16(h, 1)));
   else if (t[0] === 2) need(1, message);                  // bell
-  else if (t[0] === 3) need(7, (h) => need(u32(h, 3), () => need(1, message)));   // cut text
+  else if (t[0] === 3) need(7, (h) => need(u32(h, 3), (b) => { copied(b); need(1, message); }));
   else { say("unknown message " + t[0]); ws.close(); }
 }
 
@@ -178,6 +184,43 @@ canvas.addEventListener("keyup", (ev) => {
   if (ks === null) return;
   send([4, 0, 0, 0, ...be32(ks)]);
   ev.preventDefault();
+});
+// the clipboard: MyNOS's text to the computer's (a browser may want a
+// click or a key first: then at the next one)
+let pendingCopy = null;
+function copied(b) {
+  const text = Array.from(b, (c) => String.fromCharCode(c)).join("");   // Latin-1
+  const put = (t) => navigator.clipboard && navigator.clipboard.writeText(t)
+    .then(() => { pendingCopy = null; say("MyNOS's text copied to this computer's clipboard"); })
+    .catch(() => { pendingCopy = t; say("MyNOS copied a text: click the page to take it"); });
+  if (navigator.clipboard) put(text);
+}
+const takePending = () => { if (pendingCopy !== null && navigator.clipboard)
+  navigator.clipboard.writeText(pendingCopy).then(() => { pendingCopy = null;
+    say("MyNOS's text copied to this computer's clipboard"); }).catch(() => {}); };
+canvas.addEventListener("mousedown", takePending);
+canvas.addEventListener("keydown", takePending);
+
+// Ctrl+V: the computer's clipboard to MyNOS's, then the key itself (the
+// window there pastes); Cmd+V (a Mac's): the clipboard only
+let pasting = null;
+canvas.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === "v" || ev.key === "V")) {
+    pasting = ev.ctrlKey ? "ctrl" : "meta";
+    ev.stopImmediatePropagation();        // the browser's paste, not a key, first
+    setTimeout(() => { if (pasting === "ctrl") { pasting = null; send([4, 1, 0, 0, ...be32(0x76)]); } }, 300);
+  }
+}, true);
+document.addEventListener("paste", (ev) => {
+  const t = ev.clipboardData ? ev.clipboardData.getData("text") : "";
+  ev.preventDefault();
+  if (t) {
+    const text = new TextEncoder().encode(t), b = new Uint8Array(8 + text.length);
+    b.set([6, 0, 0, 0, ...be32(text.length)]); b.set(text, 8);
+    sendBytes(b);
+  }
+  if (pasting === "ctrl") send([4, 1, 0, 0, ...be32(0x76)]);   // then V, Ctrl held
+  pasting = null;
 });
 canvas.focus();
 </script>

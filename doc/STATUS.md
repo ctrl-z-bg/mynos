@@ -3325,6 +3325,110 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (msxdsl's 21.9); the frame it lost after the control room's switch is
   back, and the terminal and both switches are msxdsl's to the pixel.
   run_rom's PROFASM profiles a MegaROM's banks apart. Zeta suite 151 ok.
+- **2026-12-02** — MyNOS BASIC, phase 4 decided (mynos-pa14.4,
+  `doc/decisions/basic.md`, "Phase 4"): messages as the one way to talk,
+  between tasks (`SPAWN` on OCaml's domains) and between two machines
+  (`LINK`, TCP 6502, for two Pi 400s), with `SEND`/`RECEIVE`; the
+  debugger with `BREAK`, `STEP`, `STEP BACK` (an undo record of 10 000
+  statements, what left the machine not undone and said); `SHARE`
+  publishes a program through httpd, as on a BBS, `DIR "http://…"`
+  lists another machine's. Order .4.1-.4.4; richer sound, another
+  `SCREEN`, an 8-bit mode out (mynos-pa14.7-.9). The examples are marked
+  `<!-- test: not yet -->` (counted, not run) until made. No code yet.
+- **2026-12-02** — MyNOS BASIC, two requests of the owner's: the font
+  has the Italian keyboard's letters and signs (`è é ì ò ù À È É Ì Ò Ù
+  ç ° £ § €`, 125 characters; they were drawn as `?`), and Insert at
+  `Ready.` is the MSX's insert mode (the cursor's lower half; typing
+  pushes the line right; Enter or an arrow ends it), no longer a space
+  opened. Tutorial chapter 1, appendix B and the decision updated.
+- **2026-12-02** — MyNOS BASIC: the MSX's sound added to phase 4 by the
+  owner (mynos-pa14.7, now 4.5; `doc/decisions/basic.md`, "Sound"):
+  `PLAY a$, b$, c$`, `PLAY(n)`, the envelopes `S` and `M`, noise `X` and
+  `Y` (ours), on packages/retro's AY-3-8910. No code yet.
+- **2026-12-02** — MyNOS BASIC: the screen added to phase 4 by the owner
+  (mynos-pa14.8, now 4.6; `doc/decisions/basic.md`, "The screen"):
+  `SCREEN 2` (512×384, 64×48 characters, 256 colours, `PALETTE`,
+  `XSIZE`/`YSIZE`), sprites as the MSX's (`SPRITE`, `PUT SPRITE`,
+  `HIT`), `FRAME`. No code yet.
+- **2026-12-02** — MyNOS BASIC's debugger (mynos-pa14.4.1): `BREAK`,
+  `STEP [n]`, `STEP BACK [n]`. A run counts the statements it starts
+  (the compiler marks them, a statement's bytes kept for `In 40: PRINT
+  x`) and keeps a journal of what came from outside (INPUT, INKEY$,
+  TIMER, the answers of ASK$/HTTP$/CALL, permissions, seeds, the stops at
+  Ready. with what was typed there and the screen as left); going back
+  runs the program again to the statement wanted, from the journal. A
+  line typed at a stop in a procedure now sees its locals. Host tests:
+  183 examples (the debugger's in the decision, the tutorial, the
+  reference, tests/basic/language.md).
+- **2026-12-02** — MyNOS BASIC's debugger tried in its window (QEMU,
+  i386): BREAK, STEP, STEP BACK, CONT as in the tests; a stop's screen is
+  now the one at its last `Ready.`, not after the line that left it
+  (mynos-pa14.4.1 closed). `LINK` is for any two MyNOS machines (the
+  owner): tried first on two QEMUs on one host. The suites on 9de92fe
+  (basic with main f2f45d4): i386 all ok but the 5 ariadne checks (64-bit
+  only), x86_64 237 ok, AArch64 247 ok. main not moved: phase 4 first
+  (the owner).
+- **2026-12-02** — MyNOS BASIC's tasks (mynos-pa14.4.2): `SPAWN`,
+  `SEND`, `RECEIVE`, `TASK`, `PARENT`, each task an OCaml domain with
+  its own machine (the program compiled again for it); the window's
+  host under one lock, let go while it waits; a task's Break or error
+  shown by the program with its number. Tutorial chapter 7, the
+  reference, the errors, the decision updated; host tests: 198 examples.
+- **2026-12-02** — MyNOS BASIC's `LINK` (mynos-pa14.4.3): `other =
+  LINK` waits on TCP 6502, `LINK("address")` reaches it; `SEND`/`RECEIVE`
+  as with tasks; numbers exact on the wire (JSON, fractions as `10/3`);
+  `Link lost` when the other ends. Any two MyNOS machines (the owner);
+  the examples' tests link two tasks through a network of their own.
+  Chapter 11, the reference, the errors updated; host tests: 203
+  examples. Tried in two QEMUs: see the next line.
+- **2026-12-02** — MyNOS BASIC's `SHARE` (mynos-pa14.4.4): `SHARE
+  "name"` publishes the program through httpd (`/disk/web/basic`,
+  `index.json`), `SHARE` lists, `SHARE OFF` takes back; `DIR
+  "http://host"` lists another machine's. Chapter 11, the reference, the
+  errors updated; host tests: 204 examples.
+- **2026-12-02** — MyNOS BASIC's sound on the AY-3-8910 (mynos-pa14.7):
+  `PLAY a$, b$, c$` (three voices, started together), `PLAY(n)`,
+  envelopes `S`/`M`, noise `X`/`Y`; `mml.ml` checks the music
+  everywhere. Chapter 9, the reference updated; host tests: 209
+  examples. Heard in QEMU: see below.
+- **2026-12-02** — MyNOS BASIC's screen (mynos-pa14.8): `SCREEN 2`
+  (512×384, 64×48 characters, 256 colours), `PALETTE`, `XSIZE`/`YSIZE`,
+  sprites (`SPRITE`, `PUT SPRITE`, `HIT`), `FRAME`; the drawing
+  statements now in `screen.ml`, so the examples' tests have a screen.
+  Chapter 8, the reference, appendices A and C updated; host tests: 220
+  examples, none left "not yet": phase 4's parts are all made.
+- **2026-12-02** — Phase 4 tried in QEMU: LINK between two QEMUs (one
+  segment, net-peer's DHCP), SHARE/DIR/LOAD from one to the other, the
+  chip's music recorded (in time with KVM; about three times too slow
+  without it: the chip in bytecode), SCREEN 2 and sprites in
+  screenshots. `basic -p` now flushes its output at each line.
+- **2026-12-02** — MyNOS BASIC's manual: the new chapters' examples
+  all tests with their output (the owner's request), as the old
+  manuals': drawings checked with `POINT` on the examples' screen (the
+  machine's font and palette), `LINK` with `echo.test`, `SHARE` in a
+  session; host tests: 224 examples.
+- **2026-12-02** — `main` moved to MyNOS BASIC's phase 4 (f38b25a, a
+  fast-forward from 7147304, the owner's go; mynos-pa14.4 closed). The
+  suites: i386 all ok but Ariadne's 5 (64-bit only; the sound check
+  passed at its second run); x86_64 and AArch64 ok once the examples'
+  SHARE directory was fixed for MyNOS's /tmp; inside MyNOS 225 (i386)
+  and 231 (64-bit) examples pass.
+- **2026-12-02** — MyNOS BASIC's manual (mynos-pa14.5, the owner's six
+  points): keys in the examples' transcripts and a fixed `RND` seed in
+  the tests (chapter 10's games tested); `HELP` at `Ready.` from the
+  manual's own reference; chapter 12 "A game for two" (Duel over LINK,
+  tested against echo.test), the reference now chapters 13 to 15. Host
+  tests: 227 examples.
+- **2026-12-02** — MyNOS BASIC's manual: appendix D brought to phase 4
+  (the MSX's ways, written here), the reference read against the
+  interpreter (alphabetical, `ENDIF`, appendix A's 77 messages), and
+  appendix F, the index, made by `tools/basic-index.py` and checked by
+  the suite. Host tests: 228 examples.
+- **2026-12-02** — Published to mynos-packages (cc75a94): basic 1.0, its
+  first publication (phases 1 to 4, the manual, HELP), built from
+  6c4ab9d. Only basic's entry and files added (index.json, index-2.json,
+  docs/basic.md, its archive); the previous generation's archives left
+  as they were. Lane g passed on i386, x86_64 and AArch64 before.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in
@@ -3345,3 +3449,64 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sides have ended (JOURNAL). Lane e's checks (`net_test.ml`,
   `sockets.c`) ok on i386, x86_64 and AArch64. Manual 14.2, 19.1,
   appendix E.
+- **2026-12-02** — A fixed address (netd): `/disk/address`, one line
+  `ADDRESS/BITS [GATEWAY [DNS]]`, in place of DHCP, read every 2 s and
+  at start (manual 9.2); a network without a DHCP server, as two MyNOS
+  on one QEMU segment. nettools 1.3: ipcd goes to the address a trusted
+  machine is heard at now (a new lease), not the one written at pairing
+  (JOURNAL-next). The guide's QEMU section uses only `run-demo.sh` and
+  `/disk/address`; lane h too, in place of `tools/net-peer.py dhcp`.
+- **2026-12-02** — Published to mynos-packages: nettools 1.2 (c0e6f01,
+  from 1db2493: ipcd and ipc, the half close in sshd), then 1.3
+  (dc15b80, from 7a7db47: the address a machine is heard at). Only
+  nettools' entry changed. Lanes e and h passed on i386, x86_64 and
+  AArch64 before; the guide's steps tried by hand on two QEMUs with
+  nettools from GitHub. Windowed packages built before today ignore
+  MYNOS_DISPLAY (mynos-tj30).
+- **2026-12-02** — `main` moved up to `next` again (b7e0e6b, the owner's
+  go): remote IPC's fixed addresses and nettools 1.3, the half close,
+  MyNOS BASIC's phase 4. Suites: every failure of the full run passed
+  in its lane alone, but i386's sound check (`no [500, 620] Hz`), which
+  fails on `main` without `next`'s changes too (mynos-basic saw it on
+  f38b25a), intermittently. The packages with windows rebuilt from it
+  and published (mynos-packages 09c6c11, mynos-tj30): 22, same versions,
+  sources unchanged, so that their Display reads MYNOS_DISPLAY; zeta
+  left out (Apps).
+- **2026-12-02** — A window's zoom (mynos-1jx1): each pixel 2 x 2 to
+  4 x 4 on the screen, from the title's button or Ctrl-Alt-Page Up/Down,
+  in displayd (no GPU, no change of protocol, every program, old
+  packages too); the whole screen entered zoomed shows the window by the
+  largest whole factor that fits. consoled sends Ctrl-Alt-Page Up/Down.
+  A row zoomed once and copied, a rectangle inside a window drawn from
+  that window up: GavML at 2x 12% of the processor for displayd (7% at
+  1x; over 20% before). tests/viewer checks it (lane c); lanes c, d and
+  i passed on i386, x86_64 and AArch64. Manual 10.4, appendix E.
+- **2026-12-02** — `main` moved up to `next` (5f19540, the owner's go):
+  displayd's zoom, BASIC's manual. Suites: i386 all passed (234); on
+  x86_64 and AArch64 the failures of the full run passed in their lanes
+  alone, but for the BASIC index check, which failed because the 64-bit
+  trees kept files no longer tracked (BASIC's renamed chapters):
+  build-x86_64.sh and build-aarch64.sh now take them away.
+- **2026-12-02** — The clipboard through VNC (mynos-c1xi): vncd joins
+  the client's clipboard and MyNOS's (clipboard/1) both ways; the page
+  /screen gives the computer's on Ctrl+V and takes MyNOS's (the
+  browser's clipboard API). Latin-1 to VNC clients, UTF-8 from the page.
+  rfbtest checks it (lane c, all three passed); the page by hand.
+  Manual 10.16.
+- **2026-12-02** — MyNOS BASIC pastes: Ctrl-V at Ready. types the
+  clipboard line by line (a listing goes in), in EDIT inserts it
+  (JOURNAL-apps). BASIC's host tests passed (228); tried in QEMU.
+- **2026-12-02** — basic 1.0 built again and published (mynos-packages
+  9ee1ec3, from 17fe9df, the owner's go): Ctrl-V pastes. Only its entry
+  changed; its sources differ from the first publication (6c4ab9d) by
+  that alone. `pkg upgrade` takes it (the same version built again).
+- **2026-12-02** — MyNOS's disk is 256 MB (mynos-5x1i, the owner's):
+  system/Makefile's DISK_MB, so the release's clean disk too; a sparse
+  file. A disk made before keeps its 64 MB: `tools/grow-disk.sh` makes
+  a larger one with the same files (manual 5.6). Room for /disk/ocaml
+  on x86-64 (mynos-p47q).
+- **2026-12-02** — `main` moved up to `next` (024c634, the owner's go):
+  the clipboard through VNC, BASIC's Ctrl-V, the 256 MB disk; lanes c
+  and g passed on the three before. basic republished from it
+  (mynos-packages 2f75db1): Ctrl-V and chapter 1's full-screen
+  greeting (mynos-basic's).

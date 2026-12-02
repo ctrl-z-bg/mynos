@@ -118,6 +118,66 @@ Ready.
 Before it runs anything, `RUN` reads the whole program: a line that is
 not BASIC, or a `GOTO` to a line that is not there, is found at once.
 
+## Finding mistakes: STEP, BREAK, STEP BACK
+
+The machine can run a program a statement at a time. `STEP` runs one
+and stops before the next, writing it; at `Ready.` you look at the
+variables, or change them, and `STEP` again, or `CONT` to go on.
+`STEP` with no program stopped starts it and stops before its first
+statement; `STEP 2` runs two.
+
+```session
+> 10 total = 0
+> 20 FOR i = 1 TO 3
+> 30   total = total + i
+> 40 NEXT
+> 50 PRINT total
+> STEP
+In 10: total = 0
+Ready.
+> STEP 2
+In 30: total = total + i
+Ready.
+> PRINT i; " "; total
+1 0
+Ready.
+> STEP
+In 40: NEXT
+Ready.
+> PRINT total
+1
+Ready.
+> CONT
+6
+Ready.
+> STEP BACK
+In 50: PRINT total
+Ready.
+> STEP BACK 2
+In 30: total = total + i
+Ready.
+> PRINT i; " "; total
+3 3
+Ready.
+```
+
+`BREAK 50` stops the program each time it comes to line 50, as if you
+had pressed Esc there. `BREAK` alone lists the lines, `BREAK OFF 50`
+forgets one, `BREAK OFF` all of them.
+
+And the machine can go back, as the end of the example shows. `STEP
+BACK` undoes the last statement: the variables, the loops, the screen
+are as they were before it. `STEP BACK 5` undoes five. It works after
+the program ended, and after an error too, where `CONT` cannot: go
+back, look, change what was wrong, and go on.
+
+To go back, the machine runs the program again from its start, without
+showing it, to the statement you asked for; what came from outside the
+first time (what you typed for `INPUT`, the keys, the time, the model's
+and the network's answers) is taken from what it kept of the run. What
+has left the machine is not undone: a question to the model was asked,
+a page was fetched. The machine says so: `Not undone: the ASK$ of 10`.
+
 ## Keeping programs
 
 `SAVE "name"` writes the program to the disk, `LOAD "name"` reads it

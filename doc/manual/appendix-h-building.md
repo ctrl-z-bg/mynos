@@ -197,7 +197,7 @@ its modules, and the `primitives` list.
 `/disk` by `fatfs`:
 
 ```
-  mkfs.fat -C -F 32 -n MYNOS disk.img 65536      a 64 MB FAT32 image
+  mkfs.fat -C -F 32 -n MYNOS disk.img 262144     a 256 MB FAT32 image
 ```
 
 with a `README.TXT`. It is made once, when missing, and then kept: it

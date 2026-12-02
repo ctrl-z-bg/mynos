@@ -11,9 +11,22 @@ PRINT "Press keys; Q to stop"
 k$ = ""
 WHILE k$ <> "q" AND k$ <> "Q"
   k$ = INKEY$
-  IF k$ <> "" THEN PRINT ASC(k$);
+  IF k$ <> "" THEN PRINT ASC(k$)
 END WHILE
 ```
+```output
+Press keys; Q to stop
+⟨key a⟩⟨key B⟩⟨key left⟩⟨key enter⟩⟨key q⟩
+97
+66
+29
+13
+113
+```
+
+Here the keys pressed were a, B (with Shift), ←, Enter and q (in this
+manual, ⟨key a⟩ is a key pressed while the program runs): each code
+is written as it comes.
 
 The arrows come as the MSX gave them: `CHR$(28)` right, `CHR$(29)` left,
 `CHR$(30)` up, `CHR$(31)` down; Enter is `CHR$(13)`, Backspace
@@ -72,6 +85,14 @@ NEXT
 LOCATE 1, 1
 PRINT "Caught "; score; " of 10"
 ```
+```output
+⟨key left⟩⟨key left⟩⟨key left⟩
+Caught 1 of 10
+```
+
+The balls fall at random, so a game of yours will go otherwise: this
+is one where ← was pressed three times at the start, and the bat
+waited there.
 
 Ways to make it yours: a faster ball each time (`STEP 4 + ball`), a
 smaller bat, a sound that changes with the score, a `PLAY` at the end.
