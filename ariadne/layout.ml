@@ -2164,10 +2164,20 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (match Dom.attr n "id" with Some id -> add_anchor o id y | None -> ());
   let start = mark o in
   (* (a transformed element: laid out unclipped, its ancestors' clip
-     applied after its transform) *)
-  let transformed = o.dry = 0 && transforms st <> [] && not (only_translations st) in
+     applied after its transform; translations alone are moves of what it
+     emitted, unless an ancestor clips: the clip does not move with it,
+     Leaflet's map pane in its container) *)
+  let transformed = o.dry = 0 && transforms st <> [] && (not (only_translations st) || o.clip <> None) in
   let clip_out = o.clip in
-  if transformed then o.clip <- None;
+  (* (relatively positioned: its offset known now; laid out with its
+     ancestors' clip moved back by as much, so that its move puts the clip
+     back where it is: a carousel's slides in their frame) *)
+  let rel_pre = if st.position = Relative && o.dry = 0 then rel_offsets o st ~cw else (0, 0) in
+  if transformed then o.clip <- None
+  else if rel_pre <> (0, 0) then begin
+    let dx, dy = rel_pre in
+    o.clip <- Option.map (fun (a, b, c, d) -> (a - dx, b - dy, c - dx, d - dy)) o.clip
+  end;
   let hit_slot = Dynarray.length o.hits_ in
   if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext = None; hclip = None; hstick = 0 };
   (* the background first: its height is known after the content *)
@@ -2397,7 +2407,8 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* relative positioning: moved, without moving anything else *)
   let rdx, rdy =
     if st.position = Relative then begin
-      let dx, dy = rel_offsets o st ~cw in
+      let dx, dy = if o.dry = 0 then rel_pre else rel_offsets o st ~cw in
+      if not transformed then o.clip <- clip_out;
       translate o start dx dy; (dx, dy)
     end else (0, 0) in
   (* its transform: translations only: moved as drawn (a percentage: of

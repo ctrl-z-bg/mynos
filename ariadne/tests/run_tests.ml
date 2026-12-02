@@ -612,6 +612,24 @@ let generated () =
     && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
   check "positioned, z-index auto: an earlier absolute box painted under a later relative one"
     (under "block" && under "flex" && under "grid");
+  (* an ancestor's clip does not move with a relatively positioned or
+     translated box (Leaflet's map pane in its container, a carousel) *)
+  let visible html =
+    let _, page = laid (base ^ "<div style='overflow:hidden;width:100px;height:50px'>" ^ html ^ "</div>") in
+    Array.fold_left (fun (a, b) it -> match it with
+        | Layout.Fill f when f.color = 0xFF0000 -> (min a f.x, max b (f.x + f.w))
+        | Layout.Group { m; items; _ } ->
+          Array.fold_left (fun (a, b) it -> match it with
+              | Layout.Fill f when f.color = 0xFF0000 -> (min a (f.x + int_of_float m.(4)), max b (f.x + f.w + int_of_float m.(4)))
+              | _ -> (a, b)) (a, b) items
+        | _ -> (a, b)) (max_int, min_int) page.Layout.items in
+  let red = "<div style='width:300px;height:20px;background:#f00'></div>" in
+  check "clip: an ancestor's not moved with a relatively positioned box"
+    (visible ("<div style='position:relative;left:-50px'>" ^ red ^ "</div>") = (0, 100));
+  check "clip: an ancestor's applied after a translation"
+    (let page_of html = snd (laid (base ^ "<div style='overflow:hidden;width:100px;height:50px'>" ^ html ^ "</div>")) in
+     let p = page_of ("<div style='transform:translate(-50px,0)'>" ^ red ^ "</div>") in
+     Array.exists (function Layout.Group { clip = Some (0, 0, 100, 50); _ } -> true | _ -> false) p.Layout.items);
   (* an inline-block with max-width: 100% in a flex item (GitHub's file
      names): its content's width counts in the item's (a cyclic percentage
      as none, CSS Sizing 3 5.2.1), not 0 *)
