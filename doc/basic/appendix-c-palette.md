@@ -51,3 +51,29 @@ FOR bg = 0 TO 15
   PRINT
 NEXT
 ```
+```output
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAA
+```
+
+(Here the letters only; on the screen, each in its colours.)
+
+In `SCREEN 2` there are 256 colours: these sixteen are 0 to 15; 16 to
+231 are a cube of red, green and blue in six steps each (0, 95, 135,
+175, 215, 255: colour 16 + 36 r + 6 g + b), and 232 to 255 are 24 greys
+(8, 18, … 238), as on the terminals with 256 colours. `PALETTE` changes
+any of them, in both modes.

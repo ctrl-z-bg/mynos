@@ -1,152 +1,162 @@
 (* MyNOS BASIC's sound: PLAY's music in the background, as on the MSX
-   (the program goes on while it plays), SOUND and BEEP. A thread makes
-   square waves and gives them to soundd (Sound, a stream); Esc stops
-   them at once.
+   (the program goes on while it plays), SOUND and BEEP; since phase 4
+   (doc/decisions/basic.md, "Sound") on the MSX's own sound chip, the
+   AY-3-8910 that MyNOS emulates for its MSX (packages/retro/ay8910.ml):
+   three voices, the chip's channels A, B and C, each with its queue of
+   notes (mml.ml reads them); one envelope and one noise for the three,
+   as the chip has.
 
-   PLAY's music is the MSX's MML: notes C D E F G A B, with # or + (a
-   sharp), - (a flat), a length (4 a quarter) and dots; R a rest; O the
-   octave (1-8, 4 to start), < and > one down and up; L the length of the
-   notes without one (4); T the tempo, quarters a minute (120); V the
-   volume (0-15, 8). *)
+   A thread runs the chip 5 ms at a time: at each step a voice whose note
+   has ended takes its next one, and the chip's registers are written for
+   it; the samples go to soundd (Sound, a stream), 50 ms a write. Esc
+   stops everything at once. *)
 
-let rate = Sound.rate
+let cpu_clock = 3579545                 (* the MSX's: the chip counts T-states of it *)
+let chip_clock = 1789772
+let step_t = cpu_clock / 200            (* 5 ms *)
+let step = float step_t /. float cpu_clock
 
-type note = { hz : float; secs : float; volume : int }    (* hz 0: a rest *)
-
-type t = {
-  queue : note Queue.t;
-  lock : Mutex.t;
-  ready : Condition.t;
-  mutable stream : Sound.stream option;
-  mutable generation : int;                 (* stop: what was queued before is dropped *)
+type voice = {
+  queue : Mml.note Queue.t;
+  mutable cur : Mml.note option;
+  mutable left : float;                 (* of the note sounding, in seconds *)
+  mutable until : float;                (* when its music ends (uptime): PLAY(n) *)
 }
 
-(* {1 MML} *)
+type t = {
+  chip : Ay8910.t;
+  voices : voice array;
+  lock : Mutex.t;                       (* the voices and the chip *)
+  ready : Condition.t;
+  mutable stream : Sound.stream option;
+  mutable generation : int;             (* stop: what was being made is dropped *)
+}
 
-let parse mml =
-  let s = String.uppercase_ascii mml in
-  let n = String.length s in
-  let i = ref 0 in
-  let tempo = ref 120 and octave = ref 4 and length = ref 4 and volume = ref 8 in
-  let out = ref [] in
-  let number () =
-    let st = !i in
-    while !i < n && s.[!i] >= '0' && s.[!i] <= '9' do incr i done;
-    if !i = st then None else Some (int_of_string (String.sub s st (!i - st))) in
-  let dots () = let d = ref 0 in while !i < n && s.[!i] = '.' do incr d; incr i done; !d in
-  let duration len d =
-    let quarter = 60. /. float !tempo in
-    let base = quarter *. 4. /. float len in
-    let rec add b k = if k = 0 then b else b +. add (b /. 2.) (k - 1) in
-    add base d in
-  let bad what = Error (Printf.sprintf "Bad music: %s at %d" what (!i + 1)) in
-  let rec go () =
-    if !i >= n then Ok (List.rev !out)
-    else begin
-      let c = s.[!i] in
-      incr i;
-      match c with
-      | ' ' | '\t' -> go ()
-      | 'A' .. 'G' | 'R' | 'N' ->
-        let semis =
-          if c = 'R' then None
-          else if c = 'N' then (match number () with Some k -> Some (k - 1 - 12 * (!octave - 1)) | None -> Some (-1000))
-          else begin
-            let base = match c with 'C' -> 0 | 'D' -> 2 | 'E' -> 4 | 'F' -> 5 | 'G' -> 7 | 'A' -> 9 | _ -> 11 in
-            let acc = if !i < n && (s.[!i] = '#' || s.[!i] = '+') then (incr i; 1)
-              else if !i < n && s.[!i] = '-' then (incr i; -1) else 0 in
-            Some (base + acc)
-          end in
-        (match semis with
-         | Some k when k = -1000 -> bad "N needs a number"
-         | _ ->
-           let len = match (if c = 'N' then None else number ()) with Some l -> l | None -> !length in
-           if len < 1 || len > 64 then bad "a length from 1 to 64"
-           else begin
-             let d = dots () in
-             let secs = duration len d in
-             let hz = match semis with
-               | None -> 0.
-               | Some k -> 440. *. Float.pow 2. (float ((!octave - 4) * 12 + k - 9) /. 12.) in
-             out := { hz; secs; volume = !volume } :: !out;
-             go ()
-           end)
-      | 'O' -> (match number () with Some o when o >= 1 && o <= 8 -> octave := o; go () | _ -> bad "an octave from 1 to 8")
-      | 'L' -> (match number () with Some l when l >= 1 && l <= 64 -> length := l; go () | _ -> bad "a length from 1 to 64")
-      | 'T' -> (match number () with Some t when t >= 32 && t <= 255 -> tempo := t; go () | _ -> bad "a tempo from 32 to 255")
-      | 'V' -> (match number () with Some v when v >= 0 && v <= 15 -> volume := v; go () | _ -> bad "a volume from 0 to 15")
-      | '<' -> if !octave > 1 then decr octave; go ()
-      | '>' -> if !octave < 8 then incr octave; go ()
-      | _ -> bad (Printf.sprintf "%c" c)
-    end in
-  go ()
+let reg t r v = Ay8910.select t.chip r; Ay8910.write t.chip ~tstate:0 v
 
-(* {1 Samples} *)
+(* a voice's note begins: its registers *)
+let start t ch (n : Mml.note) =
+  if n.hz > 0. then begin
+    let p = max 1 (min 4095 (int_of_float (Float.round (float chip_clock /. (16. *. n.hz))))) in
+    reg t (2 * ch) (p land 0xFF);
+    reg t (2 * ch + 1) (p lsr 8)
+  end;
+  if n.mix > 0 then reg t 6 n.noise;
+  match n.envelope with
+  | Some (shape, period) when n.hz > 0. ->
+    reg t 11 (period land 0xFF);
+    reg t 12 (period lsr 8);
+    reg t 13 shape;                     (* written again: the envelope starts again, as on the MSX *)
+    reg t (8 + ch) 16
+  | _ -> reg t (8 + ch) (if n.hz > 0. then n.volume else 0)
 
-(* a note's samples: a square wave, stereo, 16 bits; its last 5 ms fade *)
-let samples note =
-  let count = int_of_float (note.secs *. float rate) in
-  let b = Bytes.create (count * 4) in
-  let amp = float note.volume /. 15. *. 6000. in
-  let fade = max 1 (rate / 200) in
-  let period = if note.hz > 0. then float rate /. note.hz else 0. in
-  for k = 0 to count - 1 do
-    let v =
-      if note.hz <= 0. || note.volume = 0 then 0
-      else begin
-        let phase = Float.rem (float k) period in
-        let a = if k > count - fade then amp *. float (count - k) /. float fade else amp in
-        int_of_float (if phase < period /. 2. then a else -. a)
-      end in
-    Bytes.set_int16_le b (4 * k) v;
-    Bytes.set_int16_le b (4 * k + 2) v
-  done;
-  Bytes.to_string b
+(* the mixer: each voice's note and noise, on or off (port A in, B out) *)
+let mixer t =
+  let v = ref 0xBF in
+  Array.iteri (fun ch vc ->
+      match vc.cur with
+      | Some n when n.Mml.hz > 0. ->
+        if n.mix <= 1 then v := !v land lnot (1 lsl ch);
+        if n.mix >= 1 then v := !v land lnot (8 lsl ch)
+      | _ -> ()) t.voices;
+  reg t 7 !v
+
+let busy t = Array.exists (fun v -> v.cur <> None || not (Queue.is_empty v.queue)) t.voices
+
+(* one step of 5 ms, under the lock: the voices' notes, the chip's samples *)
+let one_step t =
+  Array.iteri (fun ch v ->
+      let rec next () =
+        if v.cur = None || v.left <= 0. then
+          match Queue.take_opt v.queue with
+          | Some n ->
+            v.cur <- Some n;
+            v.left <- v.left +. n.Mml.secs;
+            start t ch n;
+            if v.left <= 0. then next ()
+          | None -> if v.cur <> None then (v.cur <- None; v.left <- 0.; reg t (8 + ch) 0) in
+      next ()) t.voices;
+  mixer t;
+  let s = Ay8910.samples t.chip ~frame_tstates:step_t in
+  Array.iter (fun v -> if v.cur <> None then v.left <- v.left -. step) t.voices;
+  s
 
 let player t =
   while true do
-    let note, gen = Mutex.protect t.lock (fun () ->
-        while Queue.is_empty t.queue do Condition.wait t.ready t.lock done;
-        (Queue.pop t.queue, t.generation)) in
-    let data = samples note in
-    (* in pieces of a tenth of a second, so that a stop is felt *)
-    let piece = rate / 10 * 4 in
-    let n = String.length data in
-    let i = ref 0 in
-    while !i < n && Mutex.protect t.lock (fun () -> gen = t.generation) do
-      let len = min piece (n - !i) in
-      (match t.stream with
-       | Some s -> (try Sound.write s (String.sub data !i len) with _ -> ())
-       | None -> ());
-      i := !i + len
-    done
+    let gen = Mutex.protect t.lock (fun () ->
+        while not (busy t) do Condition.wait t.ready t.lock done;
+        t.generation) in
+    let b = Buffer.create 8820 in
+    let k = ref 0 in
+    while !k < 10 && Mutex.protect t.lock (fun () ->
+        if busy t && gen = t.generation then (Buffer.add_string b (one_step t); true) else false) do
+      incr k
+    done;
+    if Mutex.protect t.lock (fun () -> gen = t.generation) then
+      match t.stream with
+      | Some s -> (try Sound.write s (Buffer.contents b) with _ -> ())
+      | None -> ()
   done
 
 let create () =
   match Sound.open_stream () with
   | exception _ -> None
   | stream ->
-    let t = { queue = Queue.create (); lock = Mutex.create (); ready = Condition.create ();
+    let chip = Ay8910.create ~clock:chip_clock ~cpu_clock in
+    Ay8910.set_on chip true;
+    let voices = Array.init 3 (fun _ -> { queue = Queue.create (); cur = None; left = 0.; until = 0. }) in
+    let t = { chip; voices; lock = Mutex.create (); ready = Condition.create ();
               stream = Some stream; generation = 0 } in
     ignore (Thread.create (fun () -> try player t with _ -> ()) ());
     Some t
 
-let add t notes =
+let total notes = List.fold_left (fun a n -> a +. n.Mml.secs) 0. notes
+
+let rest secs = { Mml.hz = 0.; secs; volume = 0; envelope = None; mix = 0; noise = 16 }
+
+(* the voices' music added, [given.(ch)]: those given start together *)
+let add t (given : Mml.note list option array) =
+  let now = Mynos.uptime () in
   Mutex.protect t.lock (fun () ->
-      List.iter (fun n -> Queue.add n t.queue) notes;
+      let begins = ref now in
+      Array.iteri (fun ch g -> if g <> None then begins := Float.max !begins t.voices.(ch).until) given;
+      Array.iteri (fun ch g ->
+          match g with
+          | None -> ()
+          | Some notes ->
+            let v = t.voices.(ch) in
+            let from = Float.max now v.until in
+            if !begins > from then Queue.add (rest (!begins -. from)) v.queue;
+            List.iter (fun n -> Queue.add n v.queue) notes;
+            v.until <- !begins +. total notes) given;
       Condition.signal t.ready)
 
-let play t mml =
-  match parse mml with
-  | Ok notes -> add t notes; Ok ()
-  | Error e -> Error e
+(* PLAY a$, b$, c$: an empty string adds nothing to its voice *)
+let play t strings =
+  let parsed = List.map (fun s -> if s = "" then Ok None else Result.map Option.some (Mml.parse s)) strings in
+  match List.find_map (function Error e -> Some e | Ok _ -> None) parsed with
+  | Some e -> Error e
+  | None ->
+    let given = Array.make 3 None in
+    List.iteri (fun ch p -> match p with Ok g when ch < 3 -> given.(ch) <- g | _ -> ()) parsed;
+    add t given;
+    Ok ()
 
-let tone t hz secs = add t [ { hz; secs; volume = 10 } ]
+let tone t hz secs =
+  add t [| Some [ { (rest secs) with hz; volume = 10 } ]; None; None |]
+
+(* PLAY(n): voice n's music still playing; 0: any voice's *)
+let playing t n =
+  let now = Mynos.uptime () in
+  Mutex.protect t.lock (fun () ->
+      if n = 0 then Array.exists (fun v -> v.until > now) t.voices
+      else n >= 1 && n <= 3 && t.voices.(n - 1).until > now)
 
 (* everything stops: what is queued, what the stream holds *)
 let stop t =
   Mutex.protect t.lock (fun () ->
-      Queue.clear t.queue;
+      Array.iter (fun v -> Queue.clear v.queue; v.cur <- None; v.left <- 0.; v.until <- 0.) t.voices;
+      for ch = 0 to 2 do reg t (8 + ch) 0 done;
       t.generation <- t.generation + 1);
   match t.stream with
   | Some s ->

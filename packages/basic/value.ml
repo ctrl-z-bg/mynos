@@ -119,6 +119,17 @@ let copy_dict d =
   { keys = Array.sub d.keys 0 d.dlen; vals = Array.map share (Array.sub d.vals 0 d.dlen);
     dlen = d.dlen; index = Hashtbl.copy d.index; dshared = false }
 
+(* a copy sharing nothing with [v]: a message to another task (an OCaml
+   domain), where "shared until one is changed" would not be safe *)
+let rec deep_copy v =
+  match v with
+  | List l -> List { items = Array.map deep_copy (list_items l); len = l.len; shared = false }
+  | Dict d ->
+    Dict { keys = Array.sub d.keys 0 d.dlen; vals = Array.map deep_copy (Array.sub d.vals 0 d.dlen);
+           dlen = d.dlen; index = Hashtbl.copy d.index; dshared = false }
+  | Num n -> Num (Number.copy n)
+  | v -> v
+
 (* what a structure or a text may hold (doc/decisions/basic.md, "Limits") *)
 let max_elements = 1_000_000
 let max_text = 16_000_000
@@ -268,7 +279,20 @@ let rec to_json v =
     "{" ^ String.concat "," (List.init d.dlen (fun i -> json_string d.keys.(i) ^ ":" ^ to_json d.vals.(i))) ^ "}"
   | Null | Unset -> "null"
 
-let of_json s =
+(* a message between two machines (LINK): JSON, with the numbers as
+   they are: an exact one as a fraction ("10/3", "5"), an approximate one
+   after "~" ("~0.1"); one line *)
+let rec to_wire v =
+  match v with
+  | Num n ->
+    if Number.is_exact n then Number.frac_string n
+    else Printf.sprintf "~%.17g" (Number.to_float n)
+  | List l -> "[" ^ String.concat "," (List.map to_wire (Array.to_list (list_items l))) ^ "]"
+  | Dict d ->
+    "{" ^ String.concat "," (List.init d.dlen (fun i -> json_string d.keys.(i) ^ ":" ^ to_wire d.vals.(i))) ^ "}"
+  | v -> to_json v
+
+let of_json ?(wire = false) s =
   let n = String.length s in
   let i = ref 0 in
   let bad () = errorf "Not JSON at character %d" (!i + 1) in
@@ -347,10 +371,17 @@ let of_json s =
     | 't' -> word "true" (Bool true)
     | 'f' -> word "false" (Bool false)
     | 'n' -> word "null" Null
+    | '~' when wire ->
+      incr i;
+      let st = !i in
+      while !i < n && (match s.[!i] with '0' .. '9' | '.' | 'e' | 'E' | '+' | '-' -> true | _ -> false) do incr i done;
+      (match float_of_string_opt (String.sub s st (!i - st)) with
+       | Some f -> Num (Number.approx (Number.of_float f))
+       | None -> bad ())
     | '-' | '0' .. '9' ->
       let st = !i in
       incr i;
-      while !i < n && (match s.[!i] with '0' .. '9' | '.' | 'e' | 'E' | '+' | '-' -> true | _ -> false) do incr i done;
+      while !i < n && (match s.[!i] with '0' .. '9' | '.' | 'e' | 'E' | '+' | '-' -> true | '/' -> wire | _ -> false) do incr i done;
       (match Number.of_string (String.sub s st (!i - st)) with
        | Some x -> Num x
        | None -> bad ())
@@ -359,3 +390,5 @@ let of_json s =
   ws ();
   if !i < n then bad ();
   v
+
+let of_wire s = of_json ~wire:true s

@@ -109,6 +109,65 @@ PRINT a; " "; b
 [1, 2] [1, 2, 0]
 ```
 
+## Procedures at the same time: SPAWN
+
+`SPAWN` starts a procedure as a **task**: it runs at the same time as
+the program, which goes on at once. `SPAWN` gives the task's number.
+A task has its own variables only, and it talks with the program with
+messages: `SEND t, value` sends a copy of a value to task `t`,
+`RECEIVE` waits for the next message and gives it. `PARENT` is the
+task that started this one; the program is task 0.
+
+```basic
+SUB SQUARES(n)
+  FOR i = 1 TO n
+    SEND PARENT, i * i
+  NEXT
+  SEND PARENT, NULL
+END SUB
+t = SPAWN SQUARES(4)
+x = RECEIVE
+WHILE x <> NULL
+  PRINT x
+  x = RECEIVE
+END WHILE
+PRINT "task "; t; " is done"
+```
+```output
+1
+4
+9
+16
+task 1 is done
+```
+
+On a machine with several cores the tasks really run together: four
+tasks add up a thousand numbers, a quarter each, and the program adds
+their four answers, in whatever order they come.
+
+```basic
+SUB PART(first, last)
+  s = 0
+  FOR i = first TO last : s = s + i : NEXT
+  SEND PARENT, s
+END SUB
+FOR k = 0 TO 3
+  t = SPAWN PART(k * 250 + 1, k * 250 + 250)
+NEXT
+total = 0
+FOR k = 1 TO 4 : total = total + RECEIVE : NEXT
+PRINT total
+```
+```output
+500500
+```
+
+`RECEIVE(seconds)` waits at most that long, and gives `NULL` if nothing
+came. Every task may `PRINT` and draw, on the one screen; only the
+program reads the keys. When the program ends, its tasks end with it;
+Esc stops all of them, and `CONT` goes on with all of them. At most 16
+tasks run at once.
+
 ## Procedures or GOSUB?
 
 `GOSUB` shares every variable and has no parameters: fine for a few

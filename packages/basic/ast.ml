@@ -67,4 +67,5 @@ type line = {
   number : int option;                  (* its BASIC number *)
   label : string option;
   stmts : stmt list;
+  spans : (int * int) list;             (* each statement's bytes in the text: STEP shows it *)
 }

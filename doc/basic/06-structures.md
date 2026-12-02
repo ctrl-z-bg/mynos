@@ -119,7 +119,13 @@ A text taken out of a structure goes into a `$` name; the other values
 into names without it:
 
 ```basic
+game = {"title": "Space invaders", "year": 1978}
 title$ = game.title
+year = game.year
+PRINT title$; ", "; year
+```
+```output
+Space invaders, 1978
 ```
 
 ## Values, not shared

@@ -8,8 +8,10 @@ same way: the language model's (`llmd`), the sound's, an emulator's.
 **What you need:**
 
 - two MyNOS on the same local network (the steps call them `pi400` and
-  `pc`; any names do), or two in QEMU (at the end);
-- the package `nettools`, 1.2 or later, on both: `pkg install nettools`.
+  `pc`; any names do), or two in QEMU (at the end), both built from
+  `main` of 2026-12-02 or later (windows on another machine's screen,
+  fixed addresses);
+- the package `nettools`, 1.3 or later, on both: `pkg install nettools`.
 
 **How long:** ten minutes.
 
@@ -129,15 +131,18 @@ The Pi's graphical session must be on (`gui` there). On the PC:
 mynos:/$ ipc import pi400 display
 pi400/display
 mynos:/$ export MYNOS_DISPLAY=pi400/display
-mynos:/$ mines
+mynos:/$ clock &
 ```
 
-The game runs on the PC; its window opens on the Pi's screen, and the
-Pi's mouse plays it. Here, three clicks on the Pi: `MYNOS_DISPLAY` works like X11's `DISPLAY`: every
-program started from that shell opens its windows on the Pi.
+The clock runs on the PC; its window opens on the Pi's screen, where
+the Pi's mouse moves it and closes it. `MYNOS_DISPLAY` works like X11's
+`DISPLAY`: every program started from that shell opens its windows on
+the Pi. A package's program does too once the package is built from
+`main` of 2026-12-02 or later; one built before (the games published
+in November) still opens its windows on the PC.
 `unset MYNOS_DISPLAY` brings them back.
 
-![The PC's mines on the Pi's screen; IPC in the top bar](images/remote-ipc-window.png)
+![The PC's clock on the Pi's screen; IPC in the top bar](images/remote-ipc-window.png)
 
 Only what changes travels: the squares of 16 x 16 pixels that differ
 from the last time. A game or a clock is quick; a film is not (a whole
@@ -148,51 +153,75 @@ from the last time. A game or a clock is quick; a film is not (a whole
 - The Pi's top bar says **IPC**, in green, while the PC calls its
   services, and for a few seconds after.
 - `ipc peers` on the PC says `pi400 ... trusted, connected`.
-- End `mines` on the PC: its window goes from the Pi's screen.
+- End the clock on the PC (`kill` and its number): its window goes from
+  the Pi's screen.
 
 ![IPC in the top bar](images/remote-ipc-badge.png)
 
 ## Trying it in QEMU
 
-Two MyNOS in QEMU are each alone on their own network: no broadcast
-reaches the other. Put them on one segment, with a small DHCP server
-that gives them addresses, from MyNOS's sources on your computer:
+Two MyNOS in QEMU, from MyNOS's sources (`tools/build-all.sh` done),
+each with a disk of its own. QEMU's usual network gives each MyNOS a
+private network of its own, where the other's broadcast never arrives:
+so each installs `nettools` there first, then both start on one network
+of their own, a QEMU segment, where nobody gives addresses by DHCP: each
+has a fixed one, in `/disk/address` (manual 9.2).
 
-First two disks of their own (FAT32, 64 MB; `mkfs.vfat` is in
-dosfstools), each with `nettools` installed: start MyNOS once on each
-with the usual network, `NET=1 DISK=a.img tools/run-qemu.sh`, and
-`pkg install nettools` there.
+1. Two disks (FAT32, 64 MB; `mkfs.vfat` is in dosfstools):
 
-```
-you@computer:~/mynos$ for d in a b; do
->   dd if=/dev/zero of=$d.img bs=1M count=64 && mkfs.vfat -F 32 $d.img; done
-```
+   ```
+   you@computer:~/mynos$ for d in a b; do
+   >   dd if=/dev/zero of=$d.img bs=1M count=64 && mkfs.vfat -F 32 $d.img; done
+   ```
 
-Then the segment and the two machines:
+2. Each MyNOS once with the usual network, one after the other:
+   `nettools`, the name (step 1) and the address of the segment.
 
-```
-you@computer:~/mynos$ python3 tools/net-peer.py dhcp 230.0.0.1 47630 &
-you@computer:~/mynos$ NET=1 NETDEV=socket,id=n0,mcast=230.0.0.1:47630,localaddr=127.0.0.1 \
-    MAC=52:54:00:00:00:a1 DISK=a.img tools/run-qemu.sh
-```
+   ```
+   you@computer:~/mynos$ DISK=a.img tools/run-demo.sh
+   mynos:/$ pkg install nettools
+   mynos:/$ mkdir /disk/ipc
+   mynos:/$ echo pi400 > /disk/ipc/name
+   mynos:/$ echo 10.0.9.1/24 > /disk/address
+   mynos:/$ shutdown
+   ```
 
-and, in another terminal, the same with `MAC=52:54:00:00:00:a2
-DISK=b.img`. They get 10.0.9.10 and 10.0.9.11, and no Internet. Follow
-the steps, one QEMU as the Pi and one as the PC.
+   Then the same with `DISK=b.img`, `pc` and `10.0.9.2/24`.
 
-This is what `tools/run-tests.sh` does in lane h (`sec_ipc_pair`): if
-this guide stops working, the suite says so.
+3. Both on one segment, each in a terminal of its own:
+
+   ```
+   you@computer:~/mynos$ NET=1 NETDEV=socket,id=n0,mcast=230.0.0.1:47630,localaddr=127.0.0.1 \
+       MAC=52:54:00:00:00:a1 DISK=a.img tools/run-demo.sh
+   ```
+
+   and, in the other terminal, the same with `MAC=52:54:00:00:00:a2
+   DISK=b.img` (each card its own MAC). `ifconfig` says 10.0.9.1 on the
+   first, 10.0.9.2 on the second; there is no Internet on the segment.
+
+Then follow the steps from 2, `a.img` as the Pi and `b.img` as the PC;
+`ipc peers` shows `pi400` at `10.0.9.1:22`.
+
+Do not add QEMU's usual network (`-net user`) to the segment: it sees
+the packets between the two machines and answers them as if they went
+to the Internet, with a reset, and the connections fail.
+
+`tools/run-tests.sh` does the same in lane h (`sec_ipc_pair`: the
+addresses in `/disk/address`, steps 2 to 7): if this guide stops
+working, the suite says so.
 
 ## If something does not work
 
 | You see | What to do |
 |---|---|
 | `ipc: ipcd is not running` | `ipcd &` on that machine |
-| the Pi is not in `ipc peers` | its `ipcd` must run and export something (step 2); both on the same network (a broadcast does not cross a router); the same group, if one has `/disk/ipc/group` |
+| the Pi is not in `ipc peers` | its `ipcd` must run and export something (step 2); both on the same network (a broadcast does not cross a router; in QEMU, the same segment and addresses of one network, `10.0.9.x/24`); the same group, if one has `/disk/ipc/group` |
+| `connection reset` or `connection refused` in QEMU | QEMU's usual network is on the segment (`-net user`): take it away |
 | `ipc: not_found: no machine called pi400 heard` | as above: `ipc trust` needs the machine heard |
 | `pi400: pi400 does not trust this machine yet` | `ipc trust pc` on the Pi (step 4) |
 | `pi400: the machine at ... is not the pi400 this one trusts` | another key answers there: the Pi was installed again, or it is another machine. Take its line out of `/disk/ipc/peers` and pair again |
 | `read_only: fatfs is exported read-only; ...` | the Pi lets its files be read only (step 2) |
+| with `MYNOS_DISPLAY` set, `no graphical session: start it with gui` | the program comes from a package built before 2026-12-02: it does not know `MYNOS_DISPLAY` and asks the PC's own display. Use the system's programs (`clock`, `terminal`) until its package is published again |
 | `denied: display is exported for windows only; ...` | the program tried to read the Pi's screen: `windows` does not allow it |
 | `sshd: nobody may log in` | write `/disk/ipc/exports` before starting `sshd` (step 2) |
 

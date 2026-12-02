@@ -1179,7 +1179,8 @@ fi
 sec_ipc_pair() {
 # typed IPC between machines: finding and pairing them (mynos-3vfk.5), two
 # boots at once (lane h) on one segment (QEMU's -netdev socket,mcast;
-# tools/net-peer.py dhcp gives their addresses), where a broadcast
+# fixed addresses, /disk/address, as doc/guides/remote-ipc.md has them:
+# no DHCP there), where a broadcast
 # reaches. A exports fatfs read-only and runs sshd; both run ipcd. B hears
 # A's announcement (ipc peers: new), pairs with it (ipc trust a, its
 # code), is refused while A does not trust it, then A pairs with B (the
@@ -1205,12 +1206,12 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/a/big.bin"
     printf 'b\n' > "$w/b/name"
+    printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/address"
     done
     seg=230.0.0.1:47631
-    python3 tools/net-peer.py dhcp "${seg%:*}" "${seg#*:}" > "$tmp/dhcp-ipc" 2>&1 & dhcp_pid=$!
     qpids=
     for m in a b; do
         : > "$tmp/logipc-$m"
@@ -1227,14 +1228,17 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     upto() { i=0; while [ $i -lt $(($2 * slow)) ] && ! seen "$1" "$3"; do sleep 1; i=$((i + 1)); done; }
     tk() { tools/type-keys.py "$tmp/mon-ipc-$1" "$2"; }
     upto a 40 'mynos:/'; upto b 40 'mynos:/'
+    upto a 30 'netd: address 10\.0\.9\.1/24 \(fixed'; upto b 30 'netd: address 10\.0\.9\.2/24 \(fixed'
+    seen a 'netd: address 10\.0\.9\.1/24 \(fixed' && seen b 'netd: address 10\.0\.9\.2/24 \(fixed' &&
+        echo "ipcpair: ok fixed addresses (/disk/address)" >> "$part"
     tk a '/disk/nettools.byte sshd &\n'; upto a 60 'sshd: listening'
     tk a '/disk/nettools.byte ipcd &\n'; tk b '/disk/nettools.byte ipcd &\n'
     # B hears A (an announcement every 10 s)
     n=0
-    while [ $n -lt 8 ] && ! seen b '^a +[0-9.]+:22 +new$'; do
+    while [ $n -lt 8 ] && ! seen b '^a +10\.0\.9\.1:22 +new$'; do
         sleep $((5 * slow)); tk b '/disk/nettools.byte ipc peers\n'; sleep 2; n=$((n + 1))
     done
-    seen b '^a +[0-9.]+:22 +new$' && echo "ipcpair: ok heard" >> "$part"
+    seen b '^a +10\.0\.9\.1:22 +new$' && echo "ipcpair: ok heard" >> "$part"
     tk b '/disk/nettools.byte ipc trust a\n'; upto b 60 'The same \(yes/no\)'
     tk b 'yes\n'; upto b 20 '^a trusted'
     tk b '/disk/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
@@ -1257,7 +1261,6 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
     done
     for p in $qpids; do wait "$p" || true; done
-    kill "$dhcp_pid" 2>/dev/null || true
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
         sed 's/^wintest:/ipcwin:/' >> "$part"
@@ -2131,6 +2134,15 @@ if [ -f system/ramdisk.dsk ]; then
     reject "FAIL /disk/pkg/basic/tests"
     reject "FAIL /disk/pkg/basic/manual"
     expect ", 0 failed, "
+    # the manual's index (appendix F) as the manual makes it (on the
+    # host, where python3 is: not in the containers)
+    if command -v python3 >/dev/null 2>&1; then
+        if python3 tools/basic-index.py --check >/dev/null; then
+            echo "ok    basic: the manual's index is the manual's (tools/basic-index.py)"
+        else
+            echo "FAIL  basic: the manual's index is not the manual's: run tools/basic-index.py"; fail=1
+        fi
+    fi
     expect "script-ran"                               # #!/sh.byte
     expect "Passed: 406, Failed: 0"                   # zmachine, Czech
     expect "717897987691852588770249"                 # scheme
@@ -2285,6 +2297,7 @@ PY
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
     expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
+    expect "ipcpair: ok fixed addresses (/disk/address)" # netd without DHCP
     expect "ipcpair: ok heard"                         # ipcd's announcement heard
     expect "ipcpair: ok refused until trusted"         # before the other trusts this one
     expect "ipcpair: ok the same code on both"         # ipc trust's code

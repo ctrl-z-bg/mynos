@@ -44,7 +44,7 @@
 #   NETDEV   with NET, QEMU's -netdev (id n0) in place of the user network:
 #            socket,id=n0,mcast=230.0.0.1:47630 puts several MyNOS on one
 #            segment, where a broadcast reaches (remote IPC's; their
-#            addresses: tools/net-peer.py dhcp)
+#            addresses: /disk/address, or tools/net-peer.py dhcp)
 #   MAC      with NET, the card's MAC address (each MyNOS of a segment its own)
 #   VIRTIO   if set, DISK and NET are virtio devices (virtio-blk-pci,
 #            virtio-net-pci: vblkd and netd's virtio driver) instead of

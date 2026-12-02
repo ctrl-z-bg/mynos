@@ -1,4 +1,4 @@
-# 13. Functions
+# 14. Functions
 
 In alphabetical order. `x` is a number, `a$` a text, `l` a list, `d` a
 dictionary. Where the answer is a number, it is exact unless the
@@ -23,6 +23,7 @@ function says it is approximate (`~`).
 | `FIX(x)` | `x` without its decimals |
 | `FRAC$(x)` | `x` written as a fraction: `10/3` |
 | `HAS(d, k$)` | `TRUE` if the dictionary has the key |
+| `HIT(n)` | the list of the sprites whose dots touch sprite `n`'s, `[]` if none |
 | `HTTP$(url$ [, body$ [, headers]])` | a page's text (GET; POST with a body); not 2xx: an error |
 | `INKEY$` | the key typed since it was last asked, or `""` |
 | `INSTR(a$, w$ [, start])` | where `w$` is in `a$` (from 1), or 0 |
@@ -32,11 +33,15 @@ function says it is approximate (`~`).
 | `KEYS(d)` | the keys of a dictionary, a list of texts, in order |
 | `LEFT$(a$, n)` | the first `n` characters |
 | `LEN(x)` | the characters of a text, the elements of a list, the keys of a dictionary |
+| `LINK [(address$)]` | a link with another machine's program, as a task's number: waited for (without an address), or reached |
 | `LOG(x)` | the natural logarithm (~) |
 | `LOWER$(a$)` | in small letters |
 | `MID$(a$, start [, n])` | `n` characters from `start` (all the rest without `n`) |
+| `PARENT` | the number of the task that started this one (0: the program) |
 | `PI` | π (~) |
+| `PLAY(n)` | `TRUE` while voice `n` (1 to 3) has music to play; `PLAY(0)`, any voice |
 | `POINT(x, y)` | the colour of a dot, -1 outside the screen |
+| `RECEIVE [(seconds)]` | the next message sent to this task, from anyone, waiting for it; with `seconds`, `NULL` past them (`RECEIVE(0)` only looks) |
 | `RIGHT$(a$, n)` | the last `n` characters |
 | `RND(n)` | a whole number from 1 to `n` |
 | `RND` | a number from 0 up to 1 (~) |
@@ -47,9 +52,11 @@ function says it is approximate (`~`).
 | `STR$(x)` | the number as `PRINT` writes it |
 | `STRING$(n, a$)` | `a$` repeated `n` times |
 | `TAN(x)` | the tangent, `x` in radians (~) |
+| `TASK` | this task's number (0: the program) |
 | `TIMER` | the seconds since MyNOS started, to the thousandth |
 | `UPPER$(a$)` | in capitals |
 | `VAL(a$)` | the number a text writes: `12`, `-0.5`, `1E3`, `&HFF`, `10/3` |
+| `XSIZE`, `YSIZE` | the screen's size in dots: 256 and 192, or 512 and 384 in `SCREEN 2` |
 
 A few of them at work:
 
