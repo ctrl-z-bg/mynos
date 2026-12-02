@@ -29,7 +29,11 @@ let size = lazy (
   | Some n -> max 0 n
   | None -> max 0 (min 3 (Domain.recommended_domain_count () - 2)))
 
-let workers () = Lazy.force size
+(* everything run by its callers, for now (a check: the same work without
+   the workers, to compare) *)
+let sequential = ref false
+
+let workers () = if !sequential then 0 else Lazy.force size
 
 let lock = Mutex.create ()
 let wake = Condition.create ()

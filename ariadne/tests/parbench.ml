@@ -78,6 +78,18 @@ let () =
         (Hashtbl.length parted.Style.table - Hashtbl.length whole.Style.table) !pd
         (if !differ + !missing + !pd = 0 && Hashtbl.length parted.Style.table = Hashtbl.length whole.Style.table then "" else "  MISMATCH");
       let image _ = Some (100, 100) in
+      (* the layout with the worker domains (measuring ahead) against without *)
+      let lay () = Layout.dump (Layout.layout ~image ~width:866 ~height:600 styles.(0) docs.(0)) in
+      (* (a first one for the fonts' caches; then each twice, in turn, the best) *)
+      ignore (lay ());
+      let run seq = Par.sequential := seq; let t0 = now () in let d = lay () in Par.sequential := false; (d, now () -. t0) in
+      let alone, a1 = run true in
+      let shared, s1 = run false in
+      let _, a2 = run true in
+      let _, s2 = run false in
+      let t_alone = Float.min a1 a2 and t_shared = Float.min s1 s2 in
+      Printf.printf "  layout with %d workers: %.0f ms, alone %.0f ms; dumps %s (%d bytes)\n%!" (Par.workers ())
+        (t_shared *. 1000.) (t_alone *. 1000.) (if alone = shared then "equal" else "DIFFER") (String.length alone);
       let stages = [
         ("css", fun _ -> ignore (parse_sheets texts));
         ("cascade", fun i -> ignore (Style.compute ~width:866 ~height:600 sheets docs.(i)));

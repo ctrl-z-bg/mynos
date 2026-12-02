@@ -34,7 +34,7 @@ let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
 (* (self time: the timed parts within a part not counted in it) *)
 let prof_inner = ref 0.
 let timed name f =
-  if not prof_on then f ()
+  if not prof_on || not (Domain.is_main_domain ()) then f ()
   else begin
     let outer = !prof_inner in
     prof_inner := 0.;
@@ -213,6 +213,7 @@ type out = {
   replay : (int, recorded) Hashtbl.t;                 (* the last layout's boxes, for those whose subtree is clean *)
   dirty : (int, unit) Hashtbl.t option;               (* ... the elements whose subtree changed (None: all) *)
   recorded_ : (int, recorded) Hashtbl.t;              (* this layout's, for the next *)
+  base : out option;                                  (* a worker's copy (ahead): the measures and intrinsics read through to its caller's *)
 }
 
 let rgb c = c land 0xFFFFFF
@@ -1283,9 +1284,11 @@ let prof_key (n : Dom.node) =
     | None -> "" in
   Dom.name n ^ cls
 let prof_count n =
+  if Domain.is_main_domain () then
   let k = prof_key n in
   match Hashtbl.find_opt prof_calls k with Some r -> incr r | None -> Hashtbl.replace prof_calls k (ref 1)
 let prof_add n dt =
+  if Domain.is_main_domain () then
   let k = prof_key n in
   match Hashtbl.find_opt prof_time k with Some r -> r := !r +. dt | None -> Hashtbl.replace prof_time k (ref dt)
 let take_profile () =
@@ -1433,6 +1436,57 @@ let grid_line (v : Css.cv list) =
      | [], Some n -> L_name n
      | [], None -> L_auto)
 
+(* ---- measuring ahead, in the worker domains (Par) ---- *)
+
+(* a measure, an element's intrinsic widths: this layout's, or (a worker's
+   copy) its caller's *)
+let rec find_measure o k = match Hashtbl.find_opt o.measures k with
+  | Some _ as r -> r
+  | None -> (match o.base with Some b -> find_measure b k | None -> None)
+let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
+  | Some _ as r -> r
+  | None -> (match o.base with Some b -> find_intrinsic b k | None -> None)
+
+(* a worker's copy: measuring only (dry: nothing emitted, no positioned
+   box registered), its caches its own, its caller's read *)
+let fork_out o =
+  { o with base = Some o; measures = Hashtbl.create 64; intrinsics = Hashtbl.create 16; dry = o.dry + 1;
+           items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create ();
+           frags_ = Dynarray.create (); zkeys_ = Dynarray.create (); recorded_ = Hashtbl.create 1 }
+
+(* what a copy found, its caller's: its measures, the pictures it waits for *)
+let join_out o c =
+  Hashtbl.iter (Hashtbl.replace o.measures) c.measures;
+  Hashtbl.iter (Hashtbl.replace o.intrinsics) c.intrinsics;
+  List.iter (fun u -> if not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_) (List.rev c.unsized_)
+
+(* an element with [k] elements in its subtree at least (counted to k) *)
+let at_least k (n : Dom.node) =
+  let c = ref 0 in
+  (try Dom.iter (fun d -> match d.kind with
+       | Dom.Element _ -> incr c; if !c >= k then raise Exit
+       | _ -> ()) n
+   with Exit -> ());
+  !c >= k
+
+(* measurements a container is about to make, made before in the worker
+   domains: in a few copies, each a share of them, their caches the
+   caller's after. A measurement is a function of its element, width and
+   containing block's height (what the caches are kept by): the layout
+   that follows finds them made, as it would have made them. A failure is
+   left to that layout, which meets it again *)
+let ahead o (jobs : (out -> unit) list) =
+  let n = List.length jobs and w = Par.workers () in
+  if w > 0 && n >= 2 then begin
+    let k = min n (2 * (w + 1)) in
+    let shares = Array.make k [] in
+    List.iteri (fun i j -> shares.(i mod k) <- j :: shares.(i mod k)) jobs;
+    let copies = Par.run (Array.map (fun js () ->
+        let c = fork_out o in
+        List.iter (fun j -> try j c with _ -> ()) (List.rev js); c) shares) in
+    Array.iter (join_out o) copies
+  end
+
 (* ---- the layout itself ---- *)
 
 (* a box's border-box size, laid out dry [bw] wide (forced); [natural]:
@@ -1440,7 +1494,7 @@ let grid_line (v : Css.cv list) =
 let rec measure_forced ?(natural = false) o (node : Dom.node) (st : Style.t) ~bw =
   let st = if natural then { st with height = Auto; min_height = Auto; max_height = Auto } else st in
   let mkey = (node.id, (if natural then - bw - 1 else bw), Option.value o.cbh ~default:(-1)) in
-  match Hashtbl.find_opt o.measures mkey with
+  match find_measure o mkey with
   | Some r -> r
   | None ->
     incr stats_measures;
@@ -1456,7 +1510,7 @@ let rec measure_forced ?(natural = false) o (node : Dom.node) (st : Style.t) ~bw
 (* min-content and max-content widths of the border box *)
 and intrinsic o n st = timed "intrinsic" (fun () -> intrinsic_ o n st)
 and intrinsic_ o (n : Dom.node) (st : Style.t) =
-  match Hashtbl.find_opt o.intrinsics n.id with
+  match find_intrinsic o n.id with
   | Some r -> r
   | None ->
     let frame = hframe st ~cw:0 ~margins:false in
@@ -2513,7 +2567,7 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       Some (if s.border_box then Float.max v frame else Float.max 0. v +. frame)
     | Len (p, _), Txt _ -> Some p in
   let margins_w (s : Style.t) = hframe s ~cw:0 ~margins:true - hframe s ~cw:0 ~margins:false in
-  let mk it =
+  let mk_in o it =
     let s = style_of it in
     let is_item = match it with Item _ -> true | Txt _ -> false in
     let mms = marg it ms and mme = marg it me and mcs = marg it cs and mce = marg it ce in
@@ -2586,6 +2640,14 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
     { fit = it; mms; mme; mcs; mce; mmain; mcross; frame_m; base; minm; maxm; hyp;
       grow = (if is_item then s.flex_grow else 0.); shrink = (if is_item then s.flex_shrink else 1.);
       falign; cross_w; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
+  (* (ahead, in the worker domains: each large item's flex base size and
+     what it measures for it; a row's, if its intrinsic widths are not
+     known yet) *)
+  ahead o (List.filter_map (function
+      | Item (c, _) as it when (column || find_intrinsic o c.id = None) && at_least 32 c ->
+        Some (fun o' -> ignore (mk_in o' it))
+      | _ -> None) items);
+  let mk = mk_in o in
   let fitems = List.map mk items in
   let avail = match main_avail with Some a -> a | None -> infinity in
   (* §9.3.5: the lines *)
@@ -2642,7 +2704,15 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       loop 0
     end in
   List.iter resolve lines;
-  (* §9.4: cross sizes. Hypothetical: the item laid out at its main size *)
+  (* §9.4: cross sizes. Hypothetical: the item laid out at its main size
+     (ahead, in the worker domains, those not known yet) *)
+  if not column then
+    ahead o (List.filter_map (fun i -> match i.fit with
+        | Item (c, _) when at_least 32 c ->
+          let bw = int_of_float (Float.round i.target) in
+          if find_measure o (c.id, bw, Option.value o.cbh ~default:(-1)) = None
+          then Some (fun o' -> ignore (item_height o' i.fit ~bw ~depth)) else None
+        | _ -> None) fitems);
   List.iter (fun i ->
       i.hcross <- (if column then i.cross_w
                    else fl (item_height o i.fit ~bw:(int_of_float (Float.round i.target)) ~depth))) fitems;
@@ -3435,6 +3505,9 @@ and table_grid o (n : Dom.node) =
 
 (* the columns' minimum and maximum widths *)
 and table_columns o (cells, _, ncols, _) ~avail =
+  (* (ahead, in the worker domains: the cells' intrinsic widths not known yet) *)
+  ahead o (List.filter_map (fun (c, cst, _, _, _, _) ->
+      if find_intrinsic o c.Dom.id = None then Some (fun o' -> ignore (intrinsic o' c cst)) else None) cells);
   let mins = Array.make (max 1 ncols) 0 and maxs = Array.make (max 1 ncols) 0 in
   let sizes = List.map (fun (c, cst, _, col, cs, _) ->
       let mn, mx = intrinsic o c cst in
@@ -3493,6 +3566,11 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
     let span_w col cs = col_x.(min ncols (col + cs)) - col_x.(col) - sp in
     let nrows = max 1 (Array.length row_nodes) in
     let heights = Array.make nrows 0 in
+    (* (ahead, in the worker domains: the cells' heights not known yet) *)
+    ahead o (List.filter_map (fun (c, cst, _, col, cs, _) ->
+        let w = span_w col cs in
+        if find_measure o (c.Dom.id, w, Option.value o.cbh ~default:(-1)) = None
+        then Some (fun o' -> ignore (measure_forced o' c cst ~bw:w)) else None) cells);
     let measured = List.map (fun (c, cst, r, col, cs, rs) ->
         let w = span_w col cs in
         let _, h = measure_forced o c cst ~bw:w in
@@ -3743,7 +3821,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
             anchors_ = []; styles;
             vw = width; vh = height; dry = 0; clip = None; cbh = Some height; op = 255; measures;
-            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0);
+            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); base = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
             zkey = []; zkeys_ = Dynarray.create () } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
