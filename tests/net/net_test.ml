@@ -47,6 +47,30 @@ let () =
        print_string ("net: the host says: " ^ answer);
        answer = "HELLO FROM MYNOS\n"
      | exception e -> print_endline (error e); false);
+  (* a half close (mynos-3fk9): no newline, so the host answers only at
+     our end *)
+  ok &&& check "Shutdown: the host answers after our end"
+    (match Net.call n (Net.Connect ("10.0.2.2", 47001)) with
+     | s ->
+       ignore (Net.call n (Net.Send (s, "half closed")));
+       Net.call n (Net.Shutdown s);
+       let answer = recv_all n s "" in
+       let refused = match Net.call n (Net.Send (s, "more")) with
+         | _ -> false
+         | exception Ipc.Remote_error (_, "sending shut down") -> true in
+       Net.call n (Net.Close s);
+       answer = "HALF CLOSED" && refused
+     | exception e -> print_endline (error e); false);
+  ok &&& check "Shutdown after the host's end"
+    (match Net.call n (Net.Connect ("10.0.2.2", 47001)) with
+     | s ->
+       ignore (Net.call n (Net.Send (s, "first\n")));
+       let answer = recv_all n s "" in
+       Net.call n (Net.Shutdown s);
+       let again = Net.call n (Net.Recv (s, 100)) in
+       Net.call n (Net.Close s);
+       answer = "FIRST\n" && again = ""
+     | exception e -> print_endline (error e); false);
   ok &&& check "Recv with a timeout"
     (match Net.call n (Net.Connect ("10.0.2.2", 47001)) with
      | s ->
@@ -210,8 +234,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 18 requests of 2 services, as tools"
-    (List.length tools = 18
+  ok &&& check "tools: 19 requests of 2 services, as tools"
+    (List.length tools = 19
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"

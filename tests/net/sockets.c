@@ -110,6 +110,20 @@ int main(void)
   check("a closed socket is gone", write(s, "x", 1) < 0 && errno == EBADF);
   if (res) freeaddrinfo(res);
 
+  /* a half close (mynos-3fk9): no newline, the host answers at our end */
+  s = socket(AF_INET, SOCK_STREAM, 0);
+  a = addr("10.0.2.2", 47001);
+  r = connect(s, (struct sockaddr *)&a, sizeof a);
+  r = r == 0 ? (int)write(s, "half closed", 11) : -1;
+  r = r == 11 ? shutdown(s, SHUT_WR) : -1;
+  check("shutdown(SHUT_WR)", r == 0);
+  r = r == 0 ? read_all(s, buf, sizeof buf) : -1;
+  check("the host answers after our end", r == 11 && !strcmp(buf, "HALF CLOSED"));
+  r = write(s, "x", 1);
+  e = errno;
+  check("a write after it: EPIPE", r < 0 && e == EPIPE);
+  close(s);
+
   /* a receive timeout: the host waits for a whole line */
   s = socket(AF_INET, SOCK_STREAM, 0);
   a = addr("10.0.2.2", 47001);

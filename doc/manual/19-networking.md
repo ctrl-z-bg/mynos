@@ -38,6 +38,7 @@ a GADT, each indexed by the type of its reply:
 | `Send (socket, data)` | `int` | all of `data` sent; its length |
 | `Recv (socket, max)` | `string` | at most `max` bytes (≤ 16384); `""` at the end |
 | `Close socket` | `unit` | |
+| `Shutdown socket` | `unit` | no more sends: the peer gets the end after the data sent; `Recv` goes on until its end (not on TLS) |
 | `Set_timeout (socket, ms)` | `unit` | a bound on `Recv`, `Accept`, `Recv_from` |
 | `Udp_bind port` | `int` | a UDP socket (0: any port) |
 | `Send_to (socket, address, port, data)` | `int` | one datagram, at most 8192 bytes |

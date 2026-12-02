@@ -268,6 +268,7 @@ struct sock {
   char host[256];               /* Connect_tls: the server's name */
   struct pbuf * rx;             /* received, not read yet */
   int eof;
+  int tx_shut;                  /* Shutdown: no more Sends; the end after the data */
   err_t err;
   /* a request waiting for something to come: Connect, Recv, Accept */
   int rx_ch, rx_kind, rx_max;
@@ -289,6 +290,7 @@ struct sock {
 static struct sock socks[MAXSOCK];
 
 static void start_wait(struct sock * s);
+static void release_pcb(struct sock * s);
 
 /* the pid of the process whose request is being handled (channelPeer of
    its channel, taken by the listener thread) */
@@ -436,7 +438,8 @@ static const char * tls_error(err_t err) {
 static void on_err(void * arg, err_t err) {
   struct sock * s = &socks[IDX(arg)];
   s->pcb = NULL;
-  s->err = err;
+  /* both sides ended, the last ACK came (LAST_ACK): not a failure */
+  if (!(err == ERR_CLSD && s->tx_shut && s->eof)) s->err = err;
   if (s->rx_kind == W_CONNECT) {
     /* a reset while connecting: nobody listens on that port */
     reply_error(s->rx_ch, err == ERR_RST ? "connection refused"
@@ -891,6 +894,7 @@ static void do_send(int ch, long long id, const char * data, unsigned int n) {
   if (s == NULL) { reply_error(ch, sock_error); return; }
   if (s->state != S_OPEN) { reply_error(ch, "not a connected socket"); return; }
   if (s->tx_ch >= 0) { reply_error(ch, "a Send is already waiting"); return; }
+  if (s->tx_shut) { reply_error(ch, "sending shut down"); return; }
   if ((s->tx = malloc(n ? n : 1)) == NULL) { reply_error(ch, "out of memory"); return; }
   memcpy(s->tx, data, n);
   s->tx_len = n;
@@ -936,6 +940,7 @@ static void socket_timeouts(void) {
       }
       continue;
     }
+    if (s->state == S_OPEN && s->tx_shut && s->eof && s->pcb) release_pcb(s);
     if (s->state != S_FREE && s->rx_ch >= 0 &&
         (s->rx_kind == W_RECV || s->rx_kind == W_ACCEPT ||
          s->rx_kind == W_RECVFROM) && s->rx_deadline &&
@@ -959,6 +964,43 @@ static void do_close(int ch, long long id) {
   struct sock * s = get_sock(id, current_caller);
   if (s == NULL) { reply_error(ch, sock_error); return; }
   close_sock(s);
+  reply_unit(ch);
+}
+
+/* the pcb given back to lwIP, the socket kept (its data still to read):
+   once both sides have ended (by the main loop, not inside lwIP's
+   callbacks). lwIP frees a pcb that ends in TIME_WAIT by itself, telling
+   nobody; closed, it is lwIP's alone. Our FIN is sent, so the close
+   sends nothing (no reset: that is only in ESTABLISHED and CLOSE_WAIT) */
+static void release_pcb(struct sock * s) {
+  altcp_arg(s->pcb, NULL);
+  altcp_recv(s->pcb, NULL);
+  altcp_sent(s->pcb, NULL);
+  altcp_err(s->pcb, NULL);
+  if (altcp_close(s->pcb) != ERR_OK) altcp_abort(s->pcb);
+  s->pcb = NULL;
+}
+
+/* Shutdown: the end of what this side sends (TCP's FIN, after the data
+   already sent); recv goes on until the peer's end. Not on TLS (it would
+   end without TLS's close_notify) */
+static void do_shutdown(int ch, long long id) {
+  struct sock * s = get_sock(id, current_caller);
+  err_t e;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->state != S_OPEN) { reply_error(ch, "not a connected socket"); return; }
+  if (s->tls) { reply_error(ch, "not on a TLS socket"); return; }
+  if (s->tx_shut) { reply_unit(ch); return; }
+  if (s->tx_ch >= 0) { reply_error(ch, "a Send is still waiting"); return; }
+  if (s->pcb == NULL) {
+    reply_error(ch, err_text(s->err != ERR_OK ? s->err : ERR_CLSD));
+    return;
+  }
+  /* a FIN after the data, also when the peer has ended (a close there
+     would reset the connection if data is still unread) */
+  s->tx_shut = 1;
+  e = altcp_shutdown(s->pcb, 0, 1);
+  if (e != ERR_OK) { s->tx_shut = 0; reply_error(ch, err_text(e)); return; }
   reply_unit(ch);
 }
 
@@ -1232,6 +1274,9 @@ static const wire_request_doc requests[] = {
     "and 4 the peer closed, 8 failed, 16 not a socket of ours." },
   { 1, "interface", "U", "(card:S,link:I)",
     "The card netd drives (ne2k, virtio, genet or wifi) and whether its link is up (1)." },
+  { 0, "shutdown", "socket:I", "U",
+    "Send no more on a TCP socket: the peer gets the end after the data "
+    "already sent; recv goes on until its end. Not on TLS." },
 };
 
 static void describe(int ch) {
@@ -1295,6 +1340,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
     do_recv_from(ch, x, y); break;
   case 14: do_poll(ch, &r); break;
   case 15: END(); do_interface(ch); break;
+  case 16: x = wire_get_int(&r); END(); do_shutdown(ch, x); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

@@ -73,6 +73,12 @@ type _ request =
   | Interface : (string * int) request
       (** the card netd drives (["ne2k"], ["virtio"], ["genet"],
           ["wifi"]) and whether its link is up (1) *)
+  | Shutdown : int -> unit request
+      (** a TCP socket sends no more: the peer gets the end (its [Recv]
+          gives [""]) after the data already sent, while [Recv] here goes
+          on until the peer's end ([shutdown(SHUT_WR)]). A [Send] after it
+          fails with ["sending shut down"]. Not on a TLS socket. A netd
+          older than 2026-12-02 answers ["unknown request"]. *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
