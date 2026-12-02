@@ -3441,3 +3441,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 before; the guide's steps tried by hand on two QEMUs with
   nettools from GitHub. Windowed packages built before today ignore
   MYNOS_DISPLAY (mynos-tj30).
+- **2026-12-02** — `main` moved up to `next` again (b7e0e6b, the owner's
+  go): remote IPC's fixed addresses and nettools 1.3, the half close,
+  MyNOS BASIC's phase 4. Suites: every failure of the full run passed
+  in its lane alone, but i386's sound check (`no [500, 620] Hz`), which
+  fails on `main` without `next`'s changes too (mynos-basic saw it on
+  f38b25a), intermittently. The packages with windows rebuilt from it
+  and published (mynos-packages 09c6c11, mynos-tj30): 22, same versions,
+  sources unchanged, so that their Display reads MYNOS_DISPLAY; zeta
+  left out (Apps).
