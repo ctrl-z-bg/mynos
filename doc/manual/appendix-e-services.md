@@ -526,6 +526,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
 | 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
+| 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread

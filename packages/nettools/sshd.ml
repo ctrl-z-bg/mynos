@@ -299,7 +299,10 @@ let forward ~user ~host ~port =
   else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
     | sock ->
       let io = Net_io.io sock in
-      Ok { Ssh_server.read = io.read; write = io.write; write_eof = ignore; close = io.close }
+      (* the client's EOF: the end of what the server reads (net/1's
+         Shutdown; nothing on a netd older than 2026-12-02) *)
+      let write_eof () = try Net_io.call (Net.Shutdown sock) with _ -> () in
+      Ok { Ssh_server.read = io.read; write = io.write; write_eof; close = io.close }
     | exception e -> Error (2, Net_io.error e)
 
 let backend = {
