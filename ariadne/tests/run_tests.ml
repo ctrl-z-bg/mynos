@@ -558,7 +558,17 @@ let generated () =
      match Layout.element_box (Layout.index page) (by_id doc "p") with Some r -> r.rx = 10 && r.rw = 780 | None -> false);
   let doc, page = laid (base ^ "<style>#p::before{content:'';display:block;height:40px}</style><div id=p>x</div>") in
   check "::before: a hit on its box is on its element"
-    (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false)
+    (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false);
+  (* a flex item's z-index applies though it is not positioned (CSS
+     Flexbox 4.3): above a later positioned box with a lower one (Amazon's
+     navbar over its cover); not a flex item: z-index ignored *)
+  let over flex =
+    let doc, page = laid (base ^ "<div style='display:" ^ flex ^ "'><div id=i style='z-index:5;width:100px;height:50px'>x</div></div>"
+                          ^ "<div id=c style='position:absolute;top:0;left:0;width:800px;height:600px;z-index:4'></div>") in
+    match Layout.element_at (Layout.index page) page ~x:10 ~y:10 with
+    | Some n -> Some (Dom.attr n "id") | None -> None in
+  check "z-index: a flex item's, not positioned, stacks it"
+    (over "flex" = Some (Some "i") && over "grid" = Some (Some "i") && over "block" = Some (Some "c"))
 
 (* rule 3: a tree far deeper than any stack would allow a recursion *)
 let deep () =

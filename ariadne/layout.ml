@@ -1748,6 +1748,18 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     if candidate && List.map (fun l -> List.length !l) o.abs = abs0 && (own || bfc.floats = []) then record res;
     res
 
+(* a flex or grid item: an in-flow child of a flex or grid container (its
+   parent box: the nearest ancestor that is not display: contents) *)
+and flex_or_grid_item o (n : Dom.node) (st : Style.t) =
+  st.position <> Absolute && st.position <> Fixed
+  && (let rec up (p : Dom.node option) = match p with
+      | None -> false
+      | Some p -> (match Style.get o.styles p with
+          | Some ps when ps.Style.display = Contents -> up p.parent
+          | Some ps -> (match ps.Style.display with Flex | Inline_flex | Grid | Inline_grid -> true | _ -> false)
+          | None -> false) in
+      up n.parent)
+
 and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
   let st = resolve_heights o st in
   (* its opacity for what is emitted within it, the enclosing box's again after *)
@@ -1759,7 +1771,9 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      z-index, fixed or sticky, an opacity below 1) groups its descendants,
      its own background under its negative ones *)
   let z0 = o.zkey in
-  let positioned_box = st.position <> Static in
+  (* (a flex or grid item: its z-index applies even if it is not
+     positioned, CSS Flexbox 4.3, CSS Grid 9.5) *)
+  let positioned_box = st.position <> Static || (st.z_index <> None && flex_or_grid_item o n st) in
   let context = (positioned_box && st.z_index <> None) || st.position = Fixed || st.position = Sticky
                 || st.own_opacity < 1. || transforms st <> [] in
   let level = match st.z_index with

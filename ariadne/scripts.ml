@@ -587,7 +587,8 @@ let geometry_of s : Dom_api.geometry =
             | None, None -> "0px")
          (* (sticky, absolute, fixed: auto stays auto) *)
          | _ -> (match used i with Some v -> px v | None -> "auto"))
-      | "z-index" -> "auto"
+      (* (as specified: an integer or auto, CSS 2 9.9.1) *)
+      | "z-index" -> (match st.z_index with Some z -> string_of_int z | None -> "auto")
       (* flexbox's (CSS Flexible Box Layout, Box Alignment): as specified *)
       | "flex-direction" -> st.flex_direction
       | "flex-wrap" -> if st.wrap_reverse then "wrap-reverse" else if st.flex_wrap then "wrap" else "nowrap"
