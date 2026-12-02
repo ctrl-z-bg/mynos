@@ -2332,6 +2332,49 @@ too: a digit caught while its copy is in flight).
 frame must not cross banks. A recorded run compared frame by frame
 finds a lag frame that the scenarios' logs do not.
 
+## 2026-12-01 — Boot to Shell: a Zeta game to learn Zeta from (four machines)
+
+**Done.** tests/zeta/games/mynos: a platform game about MyNOS
+(mynos-3rsx.28):
+- a camel (OCaml's) carries the boot from the bootloader to the shell
+  through six rooms (the kernel, the IPC bus, the packages, the
+  services), gathering packages and root's key, avoiding the kernel
+  panics, bugs, segfaults and the garbage collector;
+- one source for the MSX1, the MSX2 and the ZX Spectrum 48K and 128K;
+- everything is text (art, rooms, MML), and the logo is computed by a
+  build-time `fn`.
+
+At the owner's request it is written as an example for a human:
+- one topic a file (`mynos.zt` the game, `art.zt`, `sound.zt`,
+  `level.zt`), each construct commented with its section of SPEC or
+  LIBRARY;
+- a README that walks through it and suggests changes to try.
+
+12 scenarios pass on the four machines.
+
+**Symptom.** The title's `enter:` (drawing the logo) did nothing.
+
+**Cause.** A `screen`'s `enter:` was parsed into its methods and never
+compiled. Check built a screen from its lines and handlers only, though
+LIBRARY L19 documents `enter:`.
+
+**Fix.** The screen's `enter` body runs after its lines are drawn. No
+other game had one.
+
+**Found too** (mynos-3rsx.29): five forms LIBRARY describes that zt
+refuses:
+- `extra life every`;
+- `lives … out S after k`;
+- `counter a, b` on one line;
+- `after N or BUTTON after M`;
+- `level.start(rx, ry)`.
+
+The game uses the forms that work.
+
+**Lesson.** Writing a game as a beginner would, from the documents
+alone, finds the places where the documents promise more than the
+compiler does. A showcase is also a test of the manual.
+
 ## 2026-12-02 — MyNOS BASIC, phase 4 decided: messages, a debugger that goes back
 
 **Decided by the owner, as proposed** (`doc/decisions/basic.md`, "Phase

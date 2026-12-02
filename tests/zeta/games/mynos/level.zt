@@ -1,0 +1,93 @@
+# level.zt: Boot to Shell's world and its actors (a file of mynos.zt).
+#
+# ---------------------------------------------------------------- the world
+# A world of rooms (LIBRARY L1): level.txt draws six rooms of 32 x 22
+# cells, one character a cell, three side by side and two rows of them:
+#
+#     the shell        the services     the packages
+#     the bootloader   the kernel       the IPC bus
+#
+# The camel starts in the bootloader (the '@'), goes right through the
+# kernel to the IPC bus, climbs its ladder up into the packages, then goes
+# left through the services to the shell. When it walks off a room's edge
+# the next room appears (the screen flips).
+#
+# `top 2` leaves rows 0 and 1 of the screen to the HUD and the room's name.
+# The legend says what each character of level.txt is: a tile of art.zt,
+# its flags (`solid`: a wall; `platform`: stood on from above, jumped
+# through from below; `ladder`; `hazard`: hurts), and what it does when
+# the camel touches it (LIBRARY L17):
+#   pickup   the tile goes, the statements after it run (score + 50 ...)
+#   key      a pickup that also adds 1 to a counter (keys)
+#   door     solid; bumped with a key, the key is used and the door opens
+#   exit     runs a statement: here, the shell is reached
+#   spawn A  an actor A is born there each time the camel enters the room
+# Pickups and doors are remembered: a package taken stays taken when the
+# camel comes back to its room.
+world level = rooms "level.txt" tiles tiles top 2:
+    '.': empty
+    '#': brick solid
+    '=': platform platform
+    'H': ladder ladder
+    '^': panic hazard
+    'p': package pickup score 50, packages + 1, sound pick_s priority 1
+    'k': key key keys, score 200, sound key_s priority 2
+    'D': door door opens with keys sound door_s
+    '$': prompt exit: go Shell
+    'b': spawn Bug
+    's': spawn Segfault
+    'g': spawn GC
+    '@': spawn Hero
+    on room: room_name()
+
+# The room's name on row 1, each time a room appears. level.cur is the
+# room's number, in reading order (0 the shell ... 5 the IPC bus).
+proc room_name():
+    text 0, 1, "                                "      # the last room's name away
+    let r: u8 = level.cur
+    if r == 0: text center 1, "/BIN/SH: THE SHELL"
+    elif r == 1: text center 1, "THE SERVICES: DAEMONS"
+    elif r == 2: text center 1, "/PKG: THE PACKAGES"
+    elif r == 3: text center 1, "THE BOOTLOADER"
+    elif r == 4: text center 1, "RING 0: THE KERNEL"
+    else: text center 1, "THE IPC BUS"
+
+# ---------------------------------------------------------------- the camel
+# An actor is a figure with its own code. `platformer` (LIBRARY L12) gives
+# it a whole controller: it walks (speed, in pixels a frame), jumps (the
+# speed upwards: -4.0 reaches about 4 cells), falls, climbs the ladders,
+# collides with the world, acts on the tiles and changes room at the
+# edges. Without `update:` it needs no code of its own.
+#   hitbox   the box that collides, from the sprite's top left (x, y, w, h)
+#   anims    which frame of camel_s for each state: standing, walking
+#            (frames 1, 0, 2, 0, 6 frames each), in the air, climbing
+#   hurt     what a hit does: the sound; then the camel blinks, safe for
+#            a while, and starts again from where it entered the room
+#            (lose a life: at 0 the game goes to Panic, see `rules`)
+actor Hero platformer speed 1.5 jump -4.0 cut -4.0 hitbox (0, 0, 12, 16) sprite camel_s:
+    anims stand 0, walk [1, 0, 2, 0] every 6, air 3, climb [1, 2] every 10, hang 0
+    jump sound jump_s
+    hurt sound hurt_s priority 2
+
+# ---------------------------------------------------------------- the enemies
+# Each enemy is a few lines of the vocabulary (LIBRARY L22): `moves` says
+# how it moves, `harms Hero` that touching the camel hurts it. `max 3`:
+# up to three at once (a pool); `anim [0, 1] every 8` switches its two
+# frames every 8 frames. Their art is 16 x 16 like the camel's.
+
+# A bug patrols its floor, turning round at walls and at the floor's ends.
+actor Bug max 3 sprite bug_s anim [0, 1] every 8 hitbox (2, 8, 12, 8):
+    moves patrol speed 0.5 turn walls turn ledges
+    harms Hero
+
+# A segfault flutters: right for 64 frames, then left (a square wave),
+# up and down every 16, bouncing off the walls.
+actor Segfault max 2 sprite segfault_s anim [0, 1] every 8 hitbox (1, 1, 14, 9):
+    moves wave vx 1.0 period 64 vy -0.5 period 16 bounce walls
+    harms Hero
+
+# The garbage collector follows the camel, slowly (a step every 3
+# frames) and through everything: it is a collector, not a body.
+actor GC max 1 sprite gc_s anim [0, 1] every 16 hitbox (3, 2, 10, 12):
+    moves chase Hero speed 1 every 3
+    harms Hero

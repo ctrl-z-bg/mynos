@@ -3263,6 +3263,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   trampolines, 79 by hand). The hud library (mynos-3rsx.23): `BitmapHud`
   and `HudLayer` objects, msxdsl's classes, used by Descent and Run in
   place of their hand-written HUDs. Zeta suite: 139 ok.
+- **2026-12-01** — Typed IPC between machines decided
+  (`doc/decisions/remote-ipc.md`, mynos-3vfk.1): the owner answered its
+  four open points. Machines found by a signed UDP broadcast, trusted
+  only by `ipc trust` and a code shown on both (phase 1b, mynos-3vfk.5);
+  the top bar says `IPC` when this machine's services are called from
+  elsewhere; `ipcd` started by hand for now; rules beyond `safe` (fs/1's
+  `open` for reading) built into the bridge. Phase 1 (mynos-3vfk.2) next.
+- **2026-12-01** — Boot to Shell (tests/zeta/games/mynos, mynos-3rsx.28):
+  a platform game about MyNOS in Zeta, one source for MSX1, MSX2, ZX 48K
+  and 128K, written to learn Zeta from (a file a topic, every construct
+  commented, a README). Fixed on the way: a screen's `enter:` was
+  ignored. Five forms LIBRARY documents and zt refuses: mynos-3rsx.29.
 - **2026-12-02** — MyNOS BASIC, phase 4 decided (mynos-pa14.4,
   `doc/decisions/basic.md`, "Phase 4"): messages as the one way to talk,
   between tasks (`SPAWN` on OCaml's domains) and between two machines

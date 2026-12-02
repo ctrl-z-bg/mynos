@@ -5,10 +5,10 @@
   (phase 3). Transport, later: mynos-o6qh (WireGuard in MyNOS),
   mynos-ihkx (MyNOS in a tailnet).
 - **Date:** 2026-12-01
-- **Status:** proposed. The direction was chosen by the owner on
+- **Status:** decided. The direction was chosen by the owner on
   2026-12-01 ("mi piace molto"; on a Tailscale-like connection, "sarebbe
-  fantastico"; "procedi come proponi per ipc remoto"). This document is
-  for the owner to read before phase 1 is written.
+  fantastico"; "procedi come proponi per ipc remoto"), and the four open
+  points answered the same day (Decided, at the end).
 
 ## What it is for
 
@@ -86,13 +86,16 @@ machine:
   the others get an error. `safe` alone is not enough for every protocol:
   fs/1's `read`, `seek`, `list` are safe, but `open` is not (it may create
   or truncate a file), and nothing is read without it. A read-only `fatfs`
-  needs a rule of its own: `open` let through with the read flag only. So
-  an export may carry rules per request, the bridge reading the request's
-  arguments as its description shapes them.
+  needs a rule of its own: `open` let through with the read flag only.
+  Such rules are built into the bridge, per protocol (fs/1 first), the
+  bridge reading the request's arguments as its description shapes them;
+  `/disk/ipc/exports` says only `full` or `read-only`.
 - **Who may import**: the machines whose keys the exporting machine
   knows (Transport), as SSH's `authorized_keys`.
-- The top bar could say that a service of this machine is being called
-  from elsewhere, as it says SHARED/REMOTE for the screen: an open point.
+- **The top bar says it** when a service of this machine is being called
+  from elsewhere (`IPC`), as it says SHARED/REMOTE for the screen: `ipcd`
+  tells displayd when its first remote channel opens and its last one
+  closes.
 
 ## Transport: replaceable
 
@@ -114,9 +117,37 @@ choice, so that it can change without the rest:
 
 ## Names of machines
 
-`/disk/ipc/peers`: lines `NAME ADDRESS [PORT]` (the key checked as
-`known_hosts` does). An open point: finding the machines of the local
-network by themselves (a UDP broadcast, or mDNS) rather than by hand.
+The machines of the local network are **found by broadcast**; which of
+them are **trusted** is decided by their keys, never by the broadcast.
+
+1. **The announcement.** Every `ipcd` that exports something sends, now
+   and then, a UDP datagram to the local network's broadcast address: the
+   machine's name, its port, the fingerprint of its Ed25519 key (sshd's
+   host key), signed with that key. An announcement with someone else's
+   fingerprint fails the signature. A machine that only imports stays
+   silent: it listens. Announcements are few (one every some seconds, and
+   one at start) and never answered in bursts. netd's UDP already sends
+   and receives broadcasts (lwIP's `IP_SOF_BROADCAST` is off): to be
+   checked by the tests.
+2. **The list.** `ipc peers` shows the machines heard, as **known** (their
+   key is in `/disk/ipc/peers`) or **new** (heard, never accepted). A new
+   machine cannot be called.
+3. **The pairing.** `ipc trust NAME` shows a short code made from the two
+   keys, as Bluetooth's pairing does; the other machine shows the same
+   code. If they match, the key goes into `/disk/ipc/peers`, which from
+   then on works as `known_hosts`. Nothing is called without this step.
+4. **The connection** stays SSH's, authenticated by the keys: a forged
+   address or a duplicate name is not enough. Two machines announcing
+   themselves as `pi400` are both listed, and the one whose key is not
+   known stays new.
+5. **A group, optional.** A name and a shared secret (`aula-3`): the
+   announcement carries an HMAC made with the secret, machines outside the
+   group ignore it, and nobody without the secret joins. A classroom does
+   not see the next one's machines.
+
+`/disk/ipc/peers` holds lines `NAME KEY [ADDRESS [PORT]]`: an address
+written by hand reaches a machine the broadcast does not (another network,
+QEMU's user network); the key is checked as `known_hosts` does.
 
 The registry's names are 20 characters at most (`MAXNAMELEN`):
 `mynoshelper/display` fits, `classroom-pi-12/fatfs` does not. Phase 1
@@ -125,22 +156,27 @@ clients.
 
 ## The command
 
-`ipc`: `ipc peers`, `ipc list MACHINE` (what it exports, from its
-registry and descriptions), `ipc import MACHINE SERVICE...` (proxy
-names), `ipc exports`. `ipcd` started by hand, or by init.rc's `start`
-line when `/disk/ipc` exists.
+`ipc`: `ipc peers` (known and new), `ipc trust NAME`, `ipc list MACHINE`
+(what it exports, from its registry and descriptions), `ipc import
+MACHINE SERVICE...` (proxy names), `ipc exports`. `ipcd` is started by
+hand, for now: not by init.rc.
 
 ## Phases and tests
 
 | Phase | What | Estimate |
 |---|---|---|
 | 0 | this document | half a day |
-| 1 | the bridge for request and reply services: exports, imports, waiting calls, `describe`, failures, the registry's longer names, `ipc`; over SSH | 2-3 days |
+| 1 | the bridge for request and reply services: exports, imports, waiting calls, `describe`, failures, the registry's longer names, `ipc`; over SSH; fs/1's read-only rule; the top bar's `IPC` | 2-3 days |
+| 1b | finding machines: the signed broadcast, `ipc trust` and its code, the optional group | 1 day |
 | 2 | remote windows: display/1 translated by the bridge | 2 days |
 | 3 | the remote caller's identity, and what services do with it | 2+ days |
 
 Tests: two MyNOS in QEMU on the user network, B reaching A through a
-forwarding of the host's (`10.0.2.2:PORT` to A's 22). A exports `fatfs`
+forwarding of the host's (`10.0.2.2:PORT` to A's 22), A written by hand
+in B's `/disk/ipc/peers`. Phase 1b needs the two on one segment, where a
+broadcast reaches (QEMU's `-netdev socket,mcast=...`, addresses given by
+hand): B hears A, lists it as new, is refused a call, trusts it with the
+code, calls; a third machine with A's name and another key stays new. A exports `fatfs`
 read-only and `llmd` (the suites' fake provider); B lists, reads a file,
 is refused a write, asks the model, and sees an error when A stops.
 Phase 2: a window of B's program on A's screen, checked with a viewer.
@@ -153,13 +189,15 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
 - Phase 3 may need the registry's or the kernel's help to name a remote
   caller (an open point).
 
-## Open points, for the owner
+## Decided (the owner, 2026-12-01)
 
-1. The machines found by hand (`/disk/ipc/peers`) or by themselves on the
-   local network?
-2. Should the top bar say when this machine's services are called from
-   elsewhere?
-3. `ipcd` started at boot when `/disk/ipc` exists, or only by hand?
-4. Rules per export beyond `safe` (as fs/1's `open` for reading needs):
-   written in `/disk/ipc/exports`, or built into the bridge for the
-   protocols that need them (fs/1 first)?
+1. **Finding machines: by broadcast**, as Names of machines describes it
+   (the announcement signed, `ipc trust` with a code, the key deciding,
+   the optional group), in phase 1b; addresses by hand remain for what
+   the broadcast does not reach.
+2. **The top bar says** when this machine's services are called from
+   elsewhere (`IPC`).
+3. **`ipcd` is started by hand**, for now.
+4. **Rules beyond `safe` are built into the bridge**, for the protocols
+   that need them (fs/1 first: `open` with the read flag only);
+   `/disk/ipc/exports` says only `full` or `read-only`, for now.

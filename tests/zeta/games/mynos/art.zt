@@ -1,0 +1,73 @@
+# art.zt: Boot to Shell's pictures (a file of mynos.zt).
+#
+# Tiles are the 8 x 8 cells the rooms are built of; sprites are the
+# 16 x 16 figures that move over them. Both are drawn as text here
+# (SPEC B1, B2): one character per pixel, '.' the background, the other
+# characters the colours of a palette. Open tiles.txt or camel.txt in an
+# editor to see them.
+
+# ---------------------------------------------------------------- tiles
+# tiles.txt holds the tiles side by side, a column of spaces between them;
+# `names` names them in that order, and the program uses them by name:
+# tiles.brick, tiles.package... The palette gives each character a colour
+# (black, gray, cyan... the machine translates each name to its nearest
+# colour).
+#
+# The machines' limits decide how a tile is drawn: the MSX has two colours
+# in each row of 8 pixels, the Spectrum two in each cell. So each tile
+# here is one colour on black, and is the same on all four machines.
+tiles tiles = txt "tiles.txt" \
+    names "empty brick platform ladder panic package key door prompt camel block" \
+    palette {'.': black, 'G': gray, 'C': cyan, 'Y': dark_yellow, 'L': light_red,
+             'O': light_yellow, 'K': light_green, 'R': dark_red, 'P': light_green}
+
+# ---------------------------------------------------------------- sprites
+# A sprite sheet's frames sit side by side in its .txt file; a frame
+# narrower than `size` (the camel's are 12 wide) is completed with '.'.
+# `mirror` adds the frames turned round: the camel faces where it walks.
+# A sprite has one colour, `color`.
+sprite camel_s = txt "camel.txt" size 16 mirror color light_yellow   # stand, walk, walk, jump
+sprite bug_s = txt "bug.txt" size 16 color light_red                # two steps
+sprite segfault_s = txt "segfault.txt" size 16 color magenta        # wings up, down
+sprite gc_s = txt "gc.txt" size 16 color cyan                       # lid down, up
+
+# On the MSX the sprites are the VDP's own, over the tiles. The Spectrum
+# has no sprites: Zeta draws them into the screen's bitmap, and `clash`
+# gives the cells under a sprite its colour (the Spectrum's colour clash).
+# `when` keeps a line for some machines only (SPEC A10).
+when zx: sprites clash
+
+# ---------------------------------------------------------------- the logo
+# The title's MYNOS, drawn with the tile `block`. The letters are written
+# here as text; logo_cells, a function run by the compiler while it builds
+# the game (SPEC A4), turns each '#' into its cell on the screen (row * 32
+# + column). Only the result, a table of numbers, goes into the ROM.
+const LOGO = ["#   # #   # #   #  ###   ### ",
+              "## ## #   # ##  # #   # #    ",
+              "# # #  # #  # # # #   #  ### ",
+              "#   #   #   #  ## #   #     #",
+              "#   #   #   #   #  ###   ### "]
+const LOGO_X = (32 - 29) // 2           # centred: the letters are 29 cells wide
+const LOGO_Y = 2
+
+fn logo_cells() -> list:
+    let out = []
+    let r = 0
+    for line in LOGO:
+        let c = 0
+        for ch in line:                 # a string gives its characters' codes
+            if ch == 35: out = append(out, (LOGO_Y + r) * 32 + LOGO_X + c)   # 35: '#'
+            c += 1
+        r += 1
+    return out
+
+const LOGO_AT: rom u16[] = logo_cells()
+
+# A `proc` is code that runs in the game (SPEC A6). `T.load()` puts the
+# tiles' patterns and colours in the video memory; the world does it
+# itself for the rooms, the title does it here.
+proc draw_logo():
+    tiles.load()
+    for i in 0..len(LOGO_AT):
+        let at: u16 = LOGO_AT[i]
+        tile u8(at & 31), u8(at >> 5), tiles.block
