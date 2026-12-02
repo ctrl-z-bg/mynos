@@ -1,0 +1,11 @@
+libopus 1.6.1 (https://github.com/xiph/opus, tag v1.6.1, commit
+22244de5a79bd1d6d623c32e72bf1954b56235be): include/, celt/, silk/,
+silk/float/ and src/'s sources and headers, and the lists of them
+(celt_sources.mk, silk_sources.mk, opus_sources.mk and their *_headers.mk),
+unchanged; not the fixed-point code (silk/fixed), the SIMD code (x86, arm,
+mips), the neural network code (dnn: deep PLC, DRED, OSCE, off by
+default), the demos, tests, documentation and build files. Xiph.Org's,
+Skype's and others', under a BSD licence (COPYING); its authors in
+AUTHORS. Built as its Makefile.unix builds it (float, USE_ALLOCA) by
+services/media/Makefile; MyNOS's media service, mediad, decodes Opus with
+it, in Ogg, WebM and MP4 (doc/decisions/media.md, choice 2).
