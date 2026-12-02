@@ -208,6 +208,9 @@ let grammar tbl name =
     let g = Option.value g ~default:(Ty ("declaration-value", None)) in
     cell := Some g; Some g
 
+(* the tables made (before several domains read them: Style.prepare) *)
+let ready () = ignore (Lazy.force prop_syntax); ignore (Lazy.force type_syntax); ignore (Lazy.force func_syntax)
+
 let known_property name = Hashtbl.mem (Lazy.force prop_syntax) name
 
 (* ---- the base types ---- *)

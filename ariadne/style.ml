@@ -1883,7 +1883,10 @@ type keyframes = (float list * decl list) list
 type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
                keyframes : (string * keyframes) list }
 
-let counter = ref 0
+(* rules are numbered in the order their sheets were parsed: a sheet's
+   from 1 by [flatten], then given their place by [number] (a sheet may be
+   parsed in a worker domain, Par; numbered by its caller, in order) *)
+let counter = Atomic.make 0
 
 (* url()s made absolute: against the sheet's own URL (a data: URL, or a
    fragment, as they are) *)
@@ -1961,6 +1964,7 @@ and font_face ?base (decls : decl list) =
 
 let flatten ~origin ?base ?(media = []) rules_in =
   let out = ref [] and imports = ref [] and faces = ref [] and keyframes = ref [] in
+  let counter = ref 0 in
   let rec go media = function
     | [] -> ()
     | Css.Style { prelude; decls } :: rest ->
@@ -2019,11 +2023,24 @@ let flatten ~origin ?base ?(media = []) rules_in =
   go media rules_in;
   { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
 
-let parse_sheet ?(origin = Author) ?base ?media text =
+(* a sheet's rules after those of the sheets parsed before it *)
+let number (sh : sheet) =
+  let base = Atomic.fetch_and_add counter (List.length sh.rules) in
+  if base = 0 then sh else { sh with rules = List.map (fun r -> { r with order = r.order + base }) sh.rules }
+
+(* a sheet whose rules are not yet numbered ([number]): what a worker
+   domain may do, nothing shared touched (after [prepare]) *)
+let parse_sheet_unnumbered ?(origin = Author) ?base ?media text =
   let media = match media with
     | Some m when String.trim m <> "" -> [ Css.parse_values m ]
     | _ -> [] in
   flatten ~origin ?base ~media (Css.parse_stylesheet text)
+
+let parse_sheet ?origin ?base ?media text = number (parse_sheet_unnumbered ?origin ?base ?media text)
+
+(* before sheets are parsed in several domains: the tables they read made
+   (a lazy value forced by two domains at once fails) *)
+let prepare () = Cssgrammar.ready (); ignore (Lazy.force prop_info)
 
 (* the browser's own style sheet (the HTML Standard's rendering section,
    15.3), for a screen *)
@@ -2234,6 +2251,8 @@ let filter_add (f : filter) n d =
 let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
 (* selector tests in the last cascades (the profile's, mynos-ea9s) *)
 let p_tests = ref 0
+(* the per-element parts timed (matching, values), the tests counted, only when asked *)
+let profiling = ref false
 
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
@@ -2241,7 +2260,7 @@ let p_tests = ref 0
 let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   let candidates = ref [] in
   let take l = List.iter (fun r ->
-      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && (incr p_tests; Selector.matches r.sel n) then
+      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
         candidates := r :: !candidates) l in
   take ix.any;
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
@@ -2298,8 +2317,6 @@ let last_counts = ref (0, 0)
 let last_profile = ref ""
 (* its clock (the core has no Unix: Scripts gives it the wall clock) *)
 let prof_clock : (unit -> float) ref = ref Sys.time
-(* the per-element parts timed (matching, values) only when asked *)
-let profiling = ref false
 
 (* the sheets' rule indexes (elements', pseudo-elements'), kept for the
    next cascade with the same sheets at the same size (a script's change
@@ -2462,7 +2479,25 @@ let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
 let overrides_lock = Mutex.create ()
 let shadow_adopted (r : Dom.node) = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted r.id) ~default:[])
 
+(* a part of a cascade's walk, for a worker domain: sibling subtrees and
+   the walk's state where they are *)
+type part = {
+  mutable g_nodes : Dom.node list;   (* the last first *)
+  mutable g_size : int;              (* their elements *)
+  g_stack : t list;                  (* the parents' styles *)
+  g_filter : filter;                 (* the ancestors', a copy *)
+  g_marks : bool list;
+  g_depth : int;
+  g_active : (bool * (string, unit) Hashtbl.t list) list;
+}
+
+(* a tree of fewer elements: walked by its caller alone (ARIADNE_PAR_MIN) *)
+let par_min = ref (Option.value (Option.bind (Sys.getenv_opt "ARIADNE_PAR_MIN") int_of_string_opt) ~default:1500)
+(* the parts of the last cascade (0: walked whole) *)
+let last_parts = ref 0
+
 let compute ?prev ~width ~height sheets (doc : Dom.node) =
+  prepare ();
   (let faces = List.concat_map (fun (s : sheet) -> s.faces) sheets in
    Mutex.protect faces_lock (fun () ->
        let before = Option.value (Hashtbl.find_opt faces_by_scope doc.id) ~default:[] in
@@ -2488,7 +2523,6 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let recheck : (int, unit) Hashtbl.t = Hashtbl.create 64 in
   (* subtrees where elements of some keys (class, id, type) are rechecked *)
   let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
-  let active = ref [] in
   (match prev with
    | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id _ -> Hashtbl.replace recheck id ()) checks
    | None -> ());
@@ -2557,7 +2591,6 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     ps
   | _ ->
   let same_style (a : t) (b : t) = try a = b with _ -> false in
-  let dirty_depth = ref 0 and marks = ref [] and kept_n = ref 0 and computed_n = ref 0 in
   let root_style = initial () in
   root_style.scope <- doc.id;
   (* the sheets' @keyframes, by name (a later one wins) *)
@@ -2570,8 +2603,6 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       | None -> let t = Hashtbl.create 8 in Hashtbl.replace animating doc.id t; t) in
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
-  let stack = ref [ root_style ] in
-  let filter : filter = Hashtbl.create 256 in
   (* a style from its parent's and the declarations that apply *)
   let rec cascade ?node ~is_root parent decls =
       let s = inherit_from parent in
@@ -2885,9 +2916,11 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     | None ->
       let r = match n.parent with Some p -> tree_root p | None -> n in
       Hashtbl.replace scope_of n.id r; r in
+  (* (the shadow trees' caches: a subtree's walk may be in another domain) *)
+  let scope_lock = Mutex.create () in
   let index_for (n : Dom.node) =
     if not scoped then ix
-    else
+    else Mutex.protect scope_lock @@ fun () ->
       let r = tree_root n in
       if not (Nodes.is_shadow_root r) then ix
       else match Hashtbl.find_opt scope_ix r.id with
@@ -2906,6 +2939,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      declarations before the outer tree's: for normal ones, the outer wins) *)
   let extras = Hashtbl.create 4 in
   let extras_for (r : Dom.node) =
+    Mutex.protect scope_lock @@ fun () ->
     match Hashtbl.find_opt extras r.id with
     | Some x -> x
     | None ->
@@ -2953,8 +2987,37 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
            | None -> [])
         | _ -> [] in
       host_decls @ slotted_decls in
+  (* a large tree walked in parts (Par): the walk stops at subtrees of a
+     slice of it (by their elements), walked then in the worker domains,
+     each part with the state the walk had there (its parent's styles, the
+     ancestors' filter, the changes' marks); siblings together *)
+  let sizes = Hashtbl.create 1024 in
+  let total =
+    if Par.workers () = 0 || !profiling then 0
+    else begin
+      let seen = ref 0 and starts = ref [] in
+      Nodes.flat_walk doc
+        ~enter:(fun n -> (match n.kind with Element _ -> starts := !seen :: !starts; incr seen | _ -> ()); true)
+        ~leave:(fun n -> match n.kind, !starts with
+            | Element _, s :: rest -> starts := rest; Hashtbl.replace sizes n.id (!seen - s)
+            | _ -> ());
+      !seen
+    end in
+  let limit = if total >= !par_min then max 32 (total / (4 * (Par.workers () + 1))) else 0 in
+  let size (n : Dom.node) = Option.value (Hashtbl.find_opt sizes n.id) ~default:max_int in
+  let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
+  let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
+  let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None in
   let enter (n : Dom.node) =
     match n.kind with
+    | Element _ when forking && size n <= limit ->
+      let sz = size n in
+      (match !groups with
+       | g :: _ when g.g_stack == !stack && g.g_size + sz <= limit -> g.g_nodes <- n :: g.g_nodes; g.g_size <- g.g_size + sz
+       | _ -> groups := { g_nodes = [ n ]; g_size = sz; g_stack = !stack; g_filter = Hashtbl.copy filter;
+                          g_marks = !marks; g_depth = !dirty_depth; g_active = !active } :: !groups);
+      forked := Some n;
+      false
     | Element _ ->
       let is_dirty = match prev with Some (_, roots, _) -> Hashtbl.mem roots n.id | None -> false in
       (* a targeted subtree: its elements of the rules' subjects' keys *)
@@ -3032,14 +3095,31 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     | _ -> false in
   let leave (n : Dom.node) =
     match n.kind with
+    | Element _ when (match !forked with Some f -> f == n | None -> false) -> forked := None
     | Element _ ->
       stack := List.tl !stack; filter_add filter n (-1);
       (match !active with _ :: rest -> active := rest | [] -> ());
       (match !marks with m :: rest -> marks := rest; if m then decr dirty_depth | [] -> ())
     | _ -> () in
+  (enter, leave, kept_n, computed_n, groups) in
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
+  let enter, leave, kept_n, computed_n, groups =
+    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(Hashtbl.create 256) ~marks0:[] ~depth0:0 ~active0:[]
+      ~table ~pseudos in
   Nodes.flat_walk ~enter ~leave doc;
+  (* the parts left, in the worker domains *)
+  let parts = Par.map (fun g ->
+      let t = Hashtbl.create (g.g_size + 16) and p = Hashtbl.create 16 in
+      let enter, leave, kept, computed, _ =
+        walker ~forking:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth
+          ~active0:g.g_active ~table:t ~pseudos:p in
+      List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes);
+      (t, p, !kept, !computed)) (List.rev !groups) in
+  List.iter (fun (t, p, k, c) ->
+      Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
+      kept_n := !kept_n + k; computed_n := !computed_n + c) parts;
   last_counts := (!kept_n, !computed_n);
+  last_parts := List.length parts;
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in
   last_profile := Printf.sprintf "indexes %.0f ms; shadow trees' indexes %d, %.0f ms; their :host/::slotted %d, %.0f ms; \
                                   %d rules, %d for any element; %d selector tests; matching %.0f ms, \

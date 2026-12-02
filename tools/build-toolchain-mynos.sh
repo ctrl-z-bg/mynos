@@ -1,6 +1,6 @@
 #!/bin/sh
-# OCaml's native compiler for use inside MyNOS on AArch64 (btq.4.1,
-# doc/decisions/ocaml-native.md): ocamlopt, GNU as and ld, the native
+# OCaml's native compiler for use inside MyNOS on AArch64 (btq.4.1) and
+# x86-64 (mynos-p47q; doc/decisions/ocaml-native.md): ocamlopt, GNU as and ld, the native
 # standard library (with Mynos, Num, unix, threads, str), the C start
 # files and libraries, laid out for the card's /disk/ocaml:
 #   bin/ocamlopt  bin/as  bin/ld  bin/tm   lib/ (OCaml)   c/ (C)
@@ -9,8 +9,10 @@
 # it: not OCAMLLIB, which MyNOS sets to the bytecode library).
 #
 # Usage: tools/build-toolchain-mynos.sh      (after tools/build-aarch64.sh)
-# Output: build/toolchain-aarch64/stage/ocaml; tools/make-sd-raspi.sh
-# runs it and puts it on the card (TOOLCHAIN=0: not).
+#        ARCH=x86_64 tools/build-toolchain-mynos.sh  (after build-x86_64.sh)
+# Output: build/toolchain-ARCH/stage/ocaml. tools/make-sd-raspi.sh runs
+# it for AArch64 and puts it on the card (TOOLCHAIN=0: not);
+# tools/toolchain-to-disk.sh puts it on a disk image (x86-64's).
 #
 # The sources, downloaded once and checked (sums below): GNU binutils
 # 2.44 (GPL v3: on the card the README says where its source is) and
@@ -22,8 +24,14 @@
 # (libmynos may have changed).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-tree=$root/build/aarch64/tree
-work=$root/build/toolchain-aarch64
+arch=${ARCH:-aarch64}
+case $arch in
+    aarch64) image=mynos-dev-aarch64 ;;
+    x86_64) image=mynos-dev-x86_64 ;;
+    *) echo "build-toolchain-mynos.sh: no native OCaml for $arch (64 bits only)" >&2; exit 1 ;;
+esac
+tree=$root/build/$arch/tree
+work=$root/build/toolchain-$arch
 BINUTILS=binutils-2.44
 BINUTILS_SUM=ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237
 OCAML=ocaml-5.5.2
@@ -31,7 +39,7 @@ OCAML_SUM=0b2fa96469edb7dd770afba8bcab72808ebb308fe5d3b9379f42d7956523fa86
 
 for f in mynos-lib/lib/libmynos.a mynos-runtime/libmynosrt.a mynos-lib/ocaml/mynos.cmxa \
          third_party/num/nums.cmxa; do
-    [ -f "$tree/$f" ] || { echo "build-toolchain-mynos.sh: no $tree/$f: tools/build-aarch64.sh first" >&2; exit 1; }
+    [ -f "$tree/$f" ] || { echo "build-toolchain-mynos.sh: no $tree/$f: tools/build-$arch.sh first" >&2; exit 1; }
 done
 mkdir -p "$work/src"
 get() {                                 # name url sum
@@ -51,4 +59,4 @@ cp "$root/tools/toolchain-mynos/tm.ml" "$root/tools/toolchain-mynos/README.TXT" 
 
 exec podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -v "$work:/w:Z" \
     -v "$root/tools/toolchain-mynos:/t:ro,Z" -w /w \
-    -e BINUTILS=$BINUTILS -e OCAML=$OCAML mynos-dev-aarch64 sh /t/inside.sh
+    -e BINUTILS=$BINUTILS -e OCAML=$OCAML -e ARCH=$arch $image sh /t/inside.sh

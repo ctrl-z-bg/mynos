@@ -2203,3 +2203,32 @@ the signed announcement says where, the SSH host key checks who.
 **Lesson.** Try a guide the way its reader will, from GitHub's packages
 and two fresh disks: the suite's own set-up (its DHCP, machines never
 restarted) hid both.
+
+## 2026-12-02 — ocamlopt inside MyNOS on x86-64: there was no native OCaml to start from, and binutils linked itself dynamically
+
+**Symptom.** Building the AArch64 toolchain's steps for x86-64
+(mynos-p47q): the x86-64 tree had no libmynosrt.a, no mynos.cmxa;
+then GNU as failed to link: `undefined reference to __libc_malloc`,
+`__mmap`, from libmynos.
+
+**Diagnosis.** The `dev-x86_64` container had OCaml in bytecode only:
+the native OCaml for musl that doc/decisions/ocaml-native.md planned
+for x86-64 had never been built, so neither had the native libraries
+(their Makefiles build them only where MYNOS_OCAMLOPT is set). And the
+link of `as-new` had no `-static`: libtool drops it from LDFLAGS. On
+AArch64 the musl of the container has only a static libc, so the link
+was static all the same; Debian's x86-64 musl has a libc.so too, and
+the internal symbols libmynos calls (`__libc_malloc`, its allocator's
+wrapper; `__mmap`) are not exported by it.
+
+**Fix.** The container builds OCaml 5.5.2 with musl, native, static,
+and sets MYNOS_OCAMLOPT (only libraries change in the x86-64 build: no
+service becomes native). The toolchain's `mcc` wrapper passes `-static`
+itself. python3 in the container (the compiler's configuration is
+edited with it). Then: hello compiled inside MyNOS in 9 s, 36 times as
+fast as its bytecode; `pkg optimize bench`, cpu 73 to 497 (QEMU without
+KVM).
+
+**Lesson.** A port that "works on the other architecture" carries that
+architecture's accidents: a static-only libc hid a flag libtool had
+always dropped.

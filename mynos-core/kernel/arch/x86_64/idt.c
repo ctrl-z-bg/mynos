@@ -115,6 +115,25 @@ void x86_trap(struct frame * f)
     printk(" at ");
     print_ulong_hex(f->rip);
     print_char('\n');
+    /* (what it was doing: its registers, the top of its stack, where
+       the return addresses of its calls are; mynos-m1hr) */
+    {
+      static char * rn[] = { "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+                                   "r8", "r9", "r12", "r13", "r14", "r15", "error" };
+      uint64_t rv[] = { f->rax, f->rbx, f->rcx, f->rdx, f->rsi, f->rdi, f->rbp, f->rsp,
+                        f->r8, f->r9, f->r12, f->r13, f->r14, f->r15, f->error };
+      uint64_t st[16];
+      int i;
+      for (i = 0; i < 15; i++) {
+        printk(i % 5 == 0 ? "  " : " "); printk(rn[i]); print_char('='); print_ulong_hex(rv[i]);
+        if (i % 5 == 4) print_char('\n');
+      }
+      if (copy_from_user(st, (const void *)f->rsp, sizeof st) == 0)
+        for (i = 0; i < 16; i++) {
+          printk(i % 4 == 0 ? "  stack " : " "); print_ulong_hex(st[i]);
+          if (i % 4 == 3) print_char('\n');
+        }
+    }
     killProcess(SIGNAL_STATUS(f->vector == 13 ? 11 : 4));
     sched();
     return;

@@ -3505,6 +3505,33 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   file. A disk made before keeps its 64 MB: `tools/grow-disk.sh` makes
   a larger one with the same files (manual 5.6). Room for /disk/ocaml
   on x86-64 (mynos-p47q).
+- **2026-12-02** — `main` moved up to `next` (024c634, the owner's go):
+  the clipboard through VNC, BASIC's Ctrl-V, the 256 MB disk; lanes c
+  and g passed on the three before. basic republished from it
+  (mynos-packages 2f75db1): Ctrl-V and chapter 1's full-screen
+  greeting (mynos-basic's).
+- **2026-12-02** — ocamlopt inside MyNOS on x86-64 too (mynos-p47q, the
+  owner's option A): the dev-x86_64 container has a native OCaml for
+  musl (MYNOS_OCAMLOPT: the x86-64 tree's native libraries);
+  `ARCH=x86_64 tools/build-toolchain-mynos.sh` (32 MB) and
+  `tools/toolchain-to-disk.sh`; `pkg optimize` there. Tried in QEMU:
+  hello 36 times as fast as bytecode, bench's cpu 73 to 497
+  (JOURNAL-next, doc/decisions/ocaml-native.md). Not in the suites.
+- **2026-12-02** — `main` moved up to `next` (the owner's go): the
+  x86-64 toolchain inside MyNOS. Suites: every failure of the full run
+  (gui, files, trace, sound, and on x86-64 the browser's checks, whose
+  `pkg` lost its first key under the load) passed in its lane alone.
+- **2026-12-02** — The Services window: its list of services scrolls
+  (the wheel, its bar); with many (a studio's, packages') it went over
+  the words below it (the owner's screenshot).
+- **2026-12-02** — MyNOS Studio: the Output pane scrolls (the wheel, its
+  bar), all of a program's output there, at its end when more comes; it
+  showed only the last rows that fitted (the owner's screenshot). Lane
+  i passed (i386). The package not published again yet.
+- **2026-12-02** — `main` moved up to `next` (the owner's go): Services'
+  list and Studio's Output scroll, Studio's Output at its end when more
+  comes, Gui.scroll's end measured with the new content. Lanes d and i
+  passed on i386, x86_64 and AArch64. studio published again from it.
 - **2026-12-02** — LANDFALL in Zeta checked beyond the recorded runs
   (mynos-3rsx.22, closed): Base's terminal and switches (pokes and held
   keys) and Run's beacon and ending (the lives and the night's clock held,

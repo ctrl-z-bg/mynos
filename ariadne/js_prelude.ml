@@ -11758,8 +11758,20 @@ let source = {js|
   };
   const disabledControl = el => el.namespaceURI === XHTML_NS && el.hasAttribute("disabled")
     && ["button", "input", "select", "textarea", "optgroup", "option", "fieldset"].includes(el.localName);
+  // inert (HTML 6.3): inside an inert subtree (the flat tree), or blocked
+  // by a modal dialog (not inside the topmost one); not a focusable area
+  function inert(el) {
+    for (let n = el; n; n = n.assignedSlot || n.parentNode || n.host)
+      if (n.nodeType === 1 && n.hasAttribute("inert")) return true;
+    const blocking = g.__blockingDialog && g.__blockingDialog();
+    if (blocking) {
+      for (let n = el; n; n = n.assignedSlot || n.parentNode || n.host) if (n === blocking) return false;
+      return true;
+    }
+    return false;
+  }
   function focusable(el) {
-    if (!el || el.nodeType !== 1 || !el.isConnected || disabledControl(el)) return false;
+    if (!el || el.nodeType !== 1 || !el.isConnected || disabledControl(el) || inert(el)) return false;
     const ti = el.getAttribute("tabindex");
     if (!(ti !== null && /^\s*[-+]?\d+/.test(ti)) && !focusableByDefault(el)) return false;
     // being rendered (a box)
@@ -12475,8 +12487,14 @@ let source = {js|
   // it; closedby="any": a press and release outside the topmost one
   // closes it (light dismiss). The top layer is approximated (:modal:
   // fixed, the UA sheet's highest z-index); the rest of the document is
-  // not made inert ----
+  // inert for focus (focusable), not yet for the pointer ----
   const openDialogs = [];    // shown with show() or showModal(), in that order
+  // the topmost modal dialog: the rest of its document blocked (inert)
+  g.__blockingDialog = () => {
+    for (let i = openDialogs.length - 1; i >= 0; i--)
+      if (openDialogs[i].hasAttribute("open") && openDialogs[i].isConnected && isModal(openDialogs[i])) return openDialogs[i];
+    return null;
+  };
   const dialogToggle = (d, oldState, newState) => {
     if (d.__dialogToggle) { d.__dialogToggle.newState = newState; return; }
     const t = { oldState, newState };
@@ -12504,8 +12522,16 @@ let source = {js|
   const dialogFocusingSteps = d => {
     if (!d.isConnected) return;
     const control = (d.hasAttribute("autofocus") ? d : null) || focusDelegateOf(d) || d;
-    if (control.ownerDocument) focusUpdate(control.ownerDocument, control);
+    const doc = control.ownerDocument;
+    if (!doc) return;
+    // (an inert control: not focused; the focused element made inert (a
+    // modal dialog blocking it): the focus fixup, to the document)
+    if (!inert(control)) focusUpdate(doc, control);
+    else if (doc.__focused && inert(doc.__focused)) focusUpdate(doc, null);
   };
+  // (modal: the layout's state, which a removal from the document ends:
+  // the removing steps, Nodes)
+  const isModal = d => { try { return d.matches(":modal"); } catch (e) { return false; } };
   const setModal = (d, on) => {
     d.__modal = on;
     try { D("dialogModal", d.__h, on ? "1" : "0"); } catch (e) {}
@@ -12515,17 +12541,17 @@ let source = {js|
   const closedByState = d => {
     const v = (d.getAttribute("closedby") || "").toLowerCase();
     if (v === "any" || v === "closerequest" || v === "none") return v;
-    return d.__modal ? "closerequest" : "none";
+    return isModal(d) ? "closerequest" : "none";
   };
   const pruneDialogs = () => {
     for (let i = openDialogs.length - 1; i >= 0; i--) {
       const d = openDialogs[i];
-      if (!d.hasAttribute("open")) { openDialogs.splice(i, 1); if (d.__modal) setModal(d, false); }
+      if (!d.hasAttribute("open")) { openDialogs.splice(i, 1); if (isModal(d)) setModal(d, false); }
     }
   };
   const showDialog = (d, modal) => {
     if (d.hasAttribute("open")) {
-      if (!!d.__modal === modal) return;
+      if (isModal(d) === modal) return;
       throw new g.DOMException("the dialog is open already", "InvalidStateError");
     }
     if (modal && !d.isConnected) throw new g.DOMException("showModal: the dialog is not in a document", "InvalidStateError");
@@ -12534,7 +12560,13 @@ let source = {js|
     if (d.hasAttribute("open") || (modal && (!d.isConnected || (d.hasAttribute("popover") && isShowing(d))))) return;
     dialogToggle(d, "closed", "open");
     d.setAttribute("open", "");
-    if (modal) setModal(d, true);
+    if (modal) {
+      setModal(d, true);
+      // (the auto popovers close, but those it is inside: hide all popovers
+      // until its topmost popover ancestor, else its document)
+      for (const p of openPopovers.slice().reverse())
+        if (popoverState(p) === "auto" && !shadowIncludingContains(p, d)) hidePopover(p, true);
+    }
     pruneDialogs();
     const i = openDialogs.indexOf(d);
     if (i >= 0) openDialogs.splice(i, 1);
@@ -12555,7 +12587,7 @@ let source = {js|
     if (!d.hasAttribute("open")) return;
     dialogToggle(d, "open", "closed");
     d.removeAttribute("open");
-    const wasModal = !!d.__modal;
+    const wasModal = isModal(d);
     setModal(d, false);
     const i = openDialogs.indexOf(d);
     if (i >= 0) openDialogs.splice(i, 1);

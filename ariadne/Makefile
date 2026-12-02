@@ -17,7 +17,7 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
-CORE = url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
+CORE = par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
 	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo dom_api.cmo svg.cmo layout.cmo pages.cmo
 
 all: ariadne.byte
@@ -71,12 +71,12 @@ text.cmo: text.cmi
 css.cmo: encoding.cmo
 cssgrammar.cmo: css.cmo css_data.cmo
 selector.cmo: css.cmo dom.cmi nodes.cmo
-style.cmo: css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
+style.cmo: par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
 fonts.cmo: ttf.cmo inflate.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
 dom_api.cmo: dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
 svg.cmo: style.cmo dom.cmi
-layout.cmo: style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo
+layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo
 
 # the checks, on the host's ocamlrun: the core's (tests/run_tests.ml), and
 # html5lib-tests (tests/html5lib.ml, with a copy of MyNOS's Json)
@@ -102,6 +102,10 @@ tests/render.byte: $(CORE) tests/render.ml
 # the stages timed on saved pages: ocamlrun tests/bench.byte FILE...
 tests/bench.byte: $(CORE) tests/bench.ml
 	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/bench.ml
+
+# the stages in several domains at once (mynos-3a9g.70): ocamlrun tests/parbench.byte DIR...
+tests/parbench.byte: $(CORE) tests/parbench.ml $(MYNOS)
+	$(OCAMLC) -I . -o $@ unix.cma $(CORE) tests/parbench.ml
 
 HTML5LIB = ../third_party/html5lib-tests/tokenizer ../third_party/wpt-html-parsing
 

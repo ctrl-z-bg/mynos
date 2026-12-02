@@ -190,8 +190,11 @@ let fetch_css ?(get = fun u -> Loader.load ~dest:Loader.Style u) url =
 
 (* a sheet, after the sheets it imports (three levels at most): those
    fetched together, used in their order *)
-let rec with_imports ?get ~base ~depth ?media text =
-  let sh = Style.parse_sheet ~base ?media text in
+let rec with_imports ?get ?parsed ~base ~depth ?media text =
+  (* (parsed already, with the page's other sheets: numbered now, in order) *)
+  let sh = match parsed with
+    | Some sh -> Style.number sh
+    | None -> Style.parse_sheet ~base ?media text in
   let imported =
     if depth >= 3 then []
     else
@@ -225,23 +228,42 @@ let start_sheet ?get c k href media =
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
 let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
+  let sources = Style.sources doc in
+  let parsed k = Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) in
+  (* the sheets to parse now: their base, text (None: a fetch that failed)
+     and media, by key *)
+  let todo = List.filter_map (fun src ->
+      let k = source_key src in
+      if parsed k <> None then None
+      else match src with
+        | Style.Inline_sheet (t, media) -> Some (k, (c.sheet_base, Some t, media))
+        | Style.Linked_text (href, media, t) -> Some (k, (Url.resolve c.sheet_base href, Some t, media))
+        | Style.Linked (href, media) ->
+          let u = Url.resolve c.sheet_base href in
+          if wait || wait_for u then Some (k, (u, fetch_css ?get u, media)) else None) sources in
+  (* parsed together, in the worker domains (Par); numbered below, in order *)
+  Style.prepare ();
+  let tp = now () in
+  let sheets = Par.map (fun (_, (base, t, media)) -> Option.map (Style.parse_sheet_unnumbered ~base ?media) t) todo in
+  if todo <> [] then
+    trace "sheets: %d parsed in %.0f ms (%d bytes; %d worker domains)" (List.length todo) ((now () -. tp) *. 1000.)
+      (List.fold_left (fun a (_, (_, t, _)) -> a + Option.fold ~none:0 ~some:String.length t) 0 todo) (Par.workers ());
+  let ready = List.combine (List.map fst todo) sheets in
   List.concat_map (fun src ->
       let k = source_key src in
-      match Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) with
+      match parsed k with
       | Some s -> s
       | None ->
         let store s = Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s) in
-        match src with
-        | Style.Inline_sheet (t, media) ->
-          let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
-        | Style.Linked_text (href, media, t) ->
-          let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s
-        | Style.Linked (href, media) ->
-          let u = Url.resolve c.sheet_base href in
-          let fetched () = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
-          if wait || wait_for u then (let s = fetched () in store s; s)
-          else (start_sheet ?get c k href media; []))
-    (Style.sources doc)
+        match List.assoc_opt k ready, List.assoc_opt k todo with
+        | Some (Some sh), Some (base, Some t, media) ->
+          let s = with_imports ?get ~parsed:sh ~base ~depth:0 ?media t in store s; s
+        | Some None, _ -> store []; []
+        | _ ->
+          match src with
+          | Style.Linked (href, media) -> start_sheet ?get c k href media; []
+          | _ -> [])
+    sources
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
@@ -1781,6 +1803,8 @@ let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
+(* of which the page's items drawn (the frames painted, not copied) *)
+let paint_time = ref 0.
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
 let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
@@ -2960,7 +2984,9 @@ let window first =
              incr frames_painted;
              frames_drawn := [];
              mark "before paint";
+             let tp0 = now () in
              paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+             paint_time := !paint_time +. (now () -. tp0);
              mark "paint";
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
@@ -3210,9 +3236,7 @@ let window first =
                  ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
                else ("", 0.) in
              (match st.shown.session with
-              | Some s when action <> "" ->
-                let h = Dom_api.handle s.Scripts.dom node in
-                ignore (Scripts.eval s ~name:"controls" (Printf.sprintf "__mediaControl(%s, %S, %g)" (Scripts.js_string h) action frac))
+              | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
@@ -3405,8 +3429,9 @@ let window first =
         trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
       end;
       if debug && now () -. !frames_told >= 10. then begin
-        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s" !frames_painted !frames_kept
-          (!frames_time *. 1000.) (now () -. !frames_told);
+        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms" !frames_painted !frames_kept
+          (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.);
+        paint_time := 0.;
         frames_painted := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
       end;
       if now () -. t_frame > 0.05 then
