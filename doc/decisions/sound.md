@@ -131,3 +131,8 @@ reads the ring where soundd's own queue would be; `wait` answers once the
 ring holds no more than asked. No request and no copy per write: what
 mediad (media.md) and SDL's audio need.
 
+A stream can be paused (`pause`, 2026-12-02, for mediad): it is not
+mixed and its position stays, so what its ring holds is heard when it
+plays again, not after the pause. mediad also opens a stream paused and
+lets it play once its ring holds a quarter of a second.
+

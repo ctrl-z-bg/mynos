@@ -70,6 +70,8 @@ int mynos_sound_ring_wait(mynos_sound_ring * r, unsigned int level);
 int mynos_sound_ring_position(mynos_sound_ring * r, long long * played, long long * queued);
 /* the stream's own volume, 0 to 100 (-1 asks): the one in use, or -1 */
 int mynos_sound_ring_volume(mynos_sound_ring * r, int level);
+/* paused (1: not mixed, its position kept) or playing again (0): 0, or -1 */
+int mynos_sound_ring_pause(mynos_sound_ring * r, int paused);
 /* the end: once what it holds has played (drain), or at once; frees r */
 int mynos_sound_ring_close(mynos_sound_ring * r, int drain);
 

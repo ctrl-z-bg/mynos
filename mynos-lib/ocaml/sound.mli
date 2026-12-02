@@ -32,6 +32,8 @@ type _ request =
           ring follows as a shared message (C programs: mynos_sound.h) *)
   | Wait : int * int -> unit request
       (** [(stream, frames)]: a shared stream: until its ring holds no more *)
+  | Pause : int * bool -> unit request
+      (** [(stream, paused)]: not mixed, its position kept; or mixed again *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

@@ -138,6 +138,7 @@ static void dma16_program(unsigned long phys, int bytes)
 
 struct stream {
   int used, id, owner, closing;
+  int paused;                      /* not mixed: its position stays */
   int rate, vol;                   /* its frames a second; its volume, 0 to 100 */
   short * q;                       /* stereo frames, a ring of cap frames: soundd's
                                       own (a second), or the shared one's */
@@ -296,7 +297,7 @@ static int mix_into(short * out, int frames)
     for (i = 0; i < MAXSTREAM; i++) {
       struct stream * s = &streams[i];
       int al, ar, bl, br, next;
-      if (!s->used || s->count == 0) continue;
+      if (!s->used || s->paused || s->count == 0) continue;
       al = s->q[2 * s->head];
       ar = s->q[2 * s->head + 1];
       if (s->frac && s->count > 1) {
@@ -478,6 +479,8 @@ static const wire_request_doc requests[] = {
     "frames. Its number." },
   { 0, "wait", "(stream:I,frames:I)", "U",
     "A shared stream: waits until its ring holds that many frames or fewer." },
+  { 0, "pause", "(stream:I,paused:I)", "U",
+    "A stream paused (1) is not mixed and its position stays, until it plays again (0)." },
 };
 
 static void describe(int ch)
@@ -552,6 +555,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s->id = next_id++;
     s->owner = caller;
     s->closing = 0;
+    s->paused = 0;
     s->rate = rate;
     s->vol = 100;
     s->step = (unsigned int)(((unsigned long long)rate << 16) / RATE);
@@ -662,6 +666,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s->waiting = s->closer = -1;
     s->rest = NULL;
     s->closing = 0;
+    s->paused = 0;
     s->count = 0;
     s->taken = s->taken1 = s->taken0 = 0;
     s->rate = rate;
@@ -698,6 +703,15 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (shared_held(s) <= (unsigned int)level) { reply_unit(ch); return; }
     s->wait_level = (unsigned int)level;
     s->waiting = ch;                               /* answered by the mix (feed) */
+    break;
+  }
+  case 13: {                                       /* pause */
+    int sid = wire_get_int(&r), on = wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    s->paused = on != 0;
+    if (!s->paused && held(s) > 0) play();         /* the card goes on */
+    reply_unit(ch);
     break;
   }
   default:

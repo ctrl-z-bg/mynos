@@ -15,6 +15,7 @@ type _ request =
   | Output : (int * int) request
   | Open_shared : int * int -> int request
   | Wait : int * int -> unit request
+  | Pause : int * bool -> unit request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -26,6 +27,7 @@ let stream_volume_args = Wire.(pair stream_f level_f)
 let position_codec = Wire.(pair (field "played" int) (field "queued" int))
 let open_shared_args = Wire.(pair rate_f (field "frames" int))
 let wait_args = Wire.(pair stream_f (field "frames" int))
+let pause_args = Wire.(pair stream_f (field "paused" int))
 
 module Protocol = struct
   let id = "sound/1"
@@ -67,7 +69,10 @@ module Protocol = struct
          frames. Its number."
         open_shared_args Wire.int;
       request 12 "wait" "A shared stream: waits until its ring holds that many frames or fewer."
-        wait_args Wire.unit ]
+        wait_args Wire.unit;
+      request 13 "pause"
+        "A stream paused (1) is not mixed and its position stays, until it plays again (0)."
+        pause_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -88,6 +93,7 @@ module Protocol = struct
     | Output -> case 10
     | Open_shared (r, f) -> case 11; Wire.write w open_shared_args (r, f)
     | Wait (s, f) -> case 12; Wire.write w wait_args (s, f)
+    | Pause (s, p) -> case 13; Wire.write w pause_args (s, if p then 1 else 0)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -104,6 +110,7 @@ module Protocol = struct
     | 10 -> Request Output
     | 11 -> let r, f = Wire.read r open_shared_args in Request (Open_shared (r, f))
     | 12 -> let s, f = Wire.read r wait_args in Request (Wait (s, f))
+    | 13 -> let s, p = Wire.read r pause_args in Request (Pause (s, p <> 0))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -120,6 +127,7 @@ module Protocol = struct
     | Output -> info_codec
     | Open_shared _ -> Wire.int
     | Wait _ -> Wire.unit
+    | Pause _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

@@ -155,6 +155,15 @@ int mynos_sound_ring_volume(mynos_sound_ring * r, int level)
   return v;
 }
 
+int mynos_sound_ring_pause(mynos_sound_ring * r, int paused)
+{
+  wire_writer w;
+  start(&w, 13);                                   /* pause */
+  wire_put_int(&w, r->stream);
+  wire_put_int(&w, paused != 0);
+  return call_unit(r->port, &w);
+}
+
 int mynos_sound_ring_close(mynos_sound_ring * r, int drain)
 {
   wire_writer w;
