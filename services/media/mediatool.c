@@ -17,8 +17,11 @@
  *
  *   mediatool FILE [OUT.wav [PIECE]]
  *
- * prints the format, codec, rate, channels, duration and the frames
- * decoded. For mediad's tests (tests/media) and fuzzing.
+ * prints the format, codec, rate, channels, duration, the frames decoded
+ * and the tone heard (the left channel's zero crossings: the test files
+ * are tones). For mediad's tests (tests/media) and fuzzing, on the host,
+ * and in MyNOS (obj/mediatool), where its decoding is mediad's on each
+ * architecture, sound card or not (tools/run-tests.sh, lane g).
  */
 
 #include <stdio.h>
@@ -65,7 +68,8 @@ int main(int argc, char ** argv)
   unsigned char * file;
   long size, fed = 0, piece = argc > 3 ? atol(argv[3]) : 4096;
   unsigned int bytes = 0;
-  int r;
+  long long crossings = 0;
+  int r, last = 0;
   if (argc < 2 || piece < 1) {
     fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE]]\n");
     return 2;
@@ -89,7 +93,13 @@ int main(int argc, char ** argv)
       if (m.pcm_len - m.pcm_at >= MEDIA_PCM_FRAMES / 2) r = MEDIA_OK;
       else r = media_decode(&m);
       if (m.pcm_len > m.pcm_at) {
+        long long i;
         if (out) fwrite(m.pcm + 2 * m.pcm_at, 4, (size_t)(m.pcm_len - m.pcm_at), out);
+        for (i = m.pcm_at; i < m.pcm_len; i++) {
+          int v = m.pcm[2 * i];
+          if (v && last && (v < 0) != (last < 0)) crossings++;
+          if (v) last = v;
+        }
         bytes += (unsigned int)(m.pcm_len - m.pcm_at) * 4;
         m.pcm_at = m.pcm_len;
       }
@@ -103,8 +113,10 @@ int main(int argc, char ** argv)
     }
   }
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
-  printf("%s %s %d Hz %d ch, duration %lld, decoded %lld%s%s\n", m.fmt ? m.fmt->name : "-", m.codec ? m.codec : "-",
-         m.rate, m.channels, m.duration, m.decoded, m.error ? ": " : "", m.error ? m.error : "");
+  printf("%s %s %d Hz %d ch, duration %lld, decoded %lld, tone %lld Hz%s%s\n", m.fmt ? m.fmt->name : "-",
+         m.codec ? m.codec : "-", m.rate, m.channels, m.duration, m.decoded,
+         bytes ? (crossings * m.rate / 2 + bytes / 8) / (bytes / 4) : 0LL,
+         m.error ? ": " : "", m.error ? m.error : "");
   media_close(&m);
   source_free(&src);
   free(file);

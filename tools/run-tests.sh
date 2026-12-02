@@ -1295,7 +1295,7 @@ w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
             "tests/fat/run-a880$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* ::/media/ && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
         rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -1660,7 +1660,9 @@ s7_packages() {
     # then its checks of imaged, compd, fontd and jsd
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     waitfor "pkg: ariadne 0.1 installed" 120
-    shcmd 'ariadne --check-images; ariadne --check-js; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 60
+    # mediad's decoding, by mediatool, the same code (services/media): on
+    # every architecture, AArch64's virt too, which has no sound card
+    shcmd 'ariadne --check-images; ariadne --check-js; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -1761,6 +1763,17 @@ expect() {
         printf 'ok    %s\n' "$1"
     else
         printf 'FAIL  %s\n' "$1"; fail=1
+    fi
+}
+# a line of mediatool's: $1, then a tone within 1% of $2 Hz (its zero
+# crossings: their count in half a second is one short, or not, and the
+# float decoders round apart on each architecture)
+expect_media() {
+    t=$(grep -aF -- "$1, tone " "$log" | head -n 1 | sed 's/.*, tone \([0-9]*\) Hz.*/\1/')
+    if [ -n "$t" ] && [ $(( (t - $2) * (t - $2) * 10000 )) -le $(( $2 * $2 )) ]; then
+        printf 'ok    %s, tone %s Hz\n' "$1" "$2"
+    else
+        printf 'FAIL  %s, tone %s Hz (%s)\n' "$1" "$2" "${t:-no line}"; fail=1
     fi
 }
 if [ -z "$lanes_ok" ]; then
@@ -1965,13 +1978,21 @@ if [ -f system/ramdisk.dsk ]; then
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
     expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
+    # media (mynos-gyzz.2): mediad answers, and decodes each file to its
+    # length and its tone, sound card or not (mediatool, the same code)
+    expect "play: mediad describes media/1 as media.ml does"
+    expect "play: mediad answers canPlayType"
+    expect_media "mp3 mp3 44100 Hz 2 ch, duration 22050, decoded 22050" 500
+    expect_media "ogg vorbis 44100 Hz 2 ch, duration 22050, decoded 22050" 560
+    expect_media "ogg opus 48000 Hz 2 ch, duration 24000, decoded 24000" 620
+    expect_media "flac flac 44100 Hz 2 ch, duration 22050, decoded 22050" 740
+    expect_media "mp4 aac 44100 Hz 2 ch, duration 22050, decoded 22050" 800
+    expect_media "webm opus 48000 Hz 2 ch, duration 24384, decoded 24000" 1000
     if [ -n "$pc" ]; then                            # no sound card on virt
     expect "soundd: Sound Blaster 16 (DSP 4.05)"
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
     expect "ringtest: 19200 frames through a shared ring, played"
-    expect "play: mediad describes media/1 as media.ml does"
-    expect "play: mediad answers canPlayType"
     if [ -n "$sound_ok" ]; then
         echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"
     else

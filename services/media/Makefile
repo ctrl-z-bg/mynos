@@ -1,8 +1,10 @@
 # mediad: the media service (doc/decisions/media.md): MP3 (minimp3), Vorbis
 # (libvorbis), Opus (libopus), FLAC (dr_flac), AAC (FAAD2), WAV; Ogg
 # (libogg), WebM and MP4 (its own readers). And mediatool, the same
-# decoding as a command for the host's tools and tests (built with the
-# host's cc: make mediatool). Built by tools/build-all.sh.
+# decoding as a command: for the host's tools and tests (built with the
+# host's cc: make mediatool), and for MyNOS's tests (obj/mediatool, which
+# decodes on each architecture, sound card or not). Built by
+# tools/build-all.sh.
 #
 # MEDIA_PATENTED=0 leaves out the decoders of formats under patents in
 # some countries (AAC now, H.264 with video; media.md, choice 9).
@@ -48,7 +50,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o decoders.o
 HEADERS = media.h
 
-all: mediad
+all: mediad obj/mediatool
 
 # the libraries' objects, in obj/ for MyNOS and host/ for mediatool
 # ($(1): the directory, $(2): the compiler)
@@ -81,7 +83,9 @@ $(eval $(call LIBRARIES,host,cc))
 mediad: obj/mediad.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
 	$(CC) obj/mediad.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
 
-# the host's: a media decoded to a WAV file, as mediad decodes it
+# a media decoded to a WAV file, as mediad decodes it: MyNOS's, the host's
+obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
 mediatool: host/mediatool.o $(addprefix host/,$(MEDIA_OBJ)) host/libdecoders.a
 	cc $^ -o $@ -lm
 

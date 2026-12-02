@@ -5,8 +5,8 @@
                           FLAC, M4A and MP4 (AAC), WebM, WAV (mediad)
      play -t HZ [MS]      a tone (200 ms by default)
      play -v [LEVEL]      the volume (0 to 100), or what it is
-     play check           compare soundd's and mediad's descriptions of
-                          their protocols with modules Sound's and Media's,
+     play check           compare mediad's and soundd's descriptions of
+                          their protocols with modules Media's and Sound's,
                           and follow a stream's position as the card plays
                           it (the tests) *)
 
@@ -24,14 +24,8 @@ let int s = match int_of_string_opt s with Some n -> n | None -> usage ()
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "check" ] ->
-    ignore (sound ());
     let shape (rs : Ipc.request_doc list) =
       List.map (fun (r : Ipc.request_doc) -> (r.case, r.name, r.args, r.reply, r.safe)) rs in
-    let d = Ipc.describe "sound" in
-    if d.Ipc.protocol = "sound/1" && shape d.requests = shape Sound.Protocol.requests
-       && d.requests = Sound.Protocol.requests
-    then print_endline "play: soundd describes sound/1 as sound.ml does"
-    else (print_endline "play: soundd's description differs from sound.ml's"; exit 1);
     let d = Ipc.describe "media" in
     if d.Ipc.protocol = "media/1" && shape d.requests = shape Media.Protocol.requests
        && d.requests = Media.Protocol.requests
@@ -44,6 +38,13 @@ let () =
     if answers = [ "maybe"; "probably"; "probably"; "probably"; ""; "" ]
     then print_endline "play: mediad answers canPlayType"
     else (Printf.printf "play: mediad's canPlayType: %s\n" (String.concat "," answers); exit 1);
+    (* then soundd's, which needs a sound card (none on AArch64's virt) *)
+    ignore (sound ());
+    let d = Ipc.describe "sound" in
+    if d.Ipc.protocol = "sound/1" && shape d.requests = shape Sound.Protocol.requests
+       && d.requests = Sound.Protocol.requests
+    then print_endline "play: soundd describes sound/1 as sound.ml does"
+    else (print_endline "play: soundd's description differs from sound.ml's"; exit 1);
     (* a fifth of a second at 48000 Hz, quiet: its position, read every
        20 ms, never goes back, and reaches all of it at the card's pace *)
     let n = 9600 in

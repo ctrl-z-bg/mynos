@@ -504,6 +504,11 @@ so V3's SIMD work may be needed for sound as well as for video.
     on the host with ffmpeg and kept small (a second each) in
     `tests/media/`.
   - The check is that each file sounds right, not just that it plays.
+  - On every architecture, even one without a sound card (AArch64's
+    virt until A5), `mediatool` is built for MyNOS. It decodes each test
+    file with mediad's own code, and the test checks the exact frame
+    count and the tone, within 1%. The float decoders round differently
+    on each architecture, so the samples are not compared bit for bit.
 - **Pictures:**
   - a test video whose frames are solid colours, numbered;
   - screenshots taken at known times check the colour and its timing

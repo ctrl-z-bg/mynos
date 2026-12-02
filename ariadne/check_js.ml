@@ -33,7 +33,9 @@ let run () =
   let t0 = Unix.gettimeofday () in
   let r = Js.eval b "for (;;) {}" in
   let took = Unix.gettimeofday () -. t0 in
-  check "an endless loop, stopped" ((not r.ok) && took < 8.);
+  (* (stopped when the run's script has had its 20 s: jsd's RUN_MS, since
+     a real app's start under QEMU took more than 5) *)
+  check "an endless loop, stopped" ((not r.ok) && took < 25.);
   let r = Js.eval b "1 + 1" in
   check "and the context goes on" (r.ok && r.value = "2");
   (* the stack: deep recursion as pages use it; an endless one a
