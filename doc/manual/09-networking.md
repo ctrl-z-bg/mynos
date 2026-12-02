@@ -423,7 +423,8 @@ lets it go anywhere MyNOS reaches.
 
 ## 9.10 Services of another machine — `ipcd`, `ipc` (package nettools)
 
-Every MyNOS service speaks a typed protocol (chapter 16). `ipcd` carries
+Every MyNOS service speaks a typed protocol (chapter 16). (A guide, step
+by step: `doc/guides/remote-ipc.md`.) `ipcd` carries
 those messages to another MyNOS, so that a program here calls a service
 there as if it were local: `pi400/fatfs` is the files of the Pi 400, read
 from the PC. The connection is SSH's (9.9): its keys say who may come in,
@@ -538,19 +539,11 @@ checks the other's key in `/disk/ssh/known_hosts` (log in once with
 `ssh` first).
 
 In QEMU, each MyNOS is alone on its user network, where no broadcast
-reaches another. Two of them on one segment:
-
-```
-you@computer:~/mynos$ python3 tools/net-peer.py dhcp 230.0.0.1 47630 &
-you@computer:~/mynos$ NET=1 NETDEV=socket,id=n0,mcast=230.0.0.1:47630,localaddr=127.0.0.1 \
-    MAC=52:54:00:00:00:a1 DISK=a.img tools/run-qemu.sh
-```
-
-and the same in another terminal with `MAC=52:54:00:00:00:a2
-DISK=b.img`: the helper gives them 10.0.9.10 and 10.0.9.11 (they have no
-Internet). Or, by hand, through your computer: on the one that offers,
-QEMU's monitor `hostfwd_add n0 tcp:127.0.0.1:2222-:22`; on the other,
-`/disk/ipc/peers` says `a 10.0.2.2 2222`.
+reaches another: `doc/guides/remote-ipc.md` puts two on one segment, and
+goes through all of this step by step. Or, by hand, through your
+computer: on the one that offers, QEMU's monitor `hostfwd_add n0
+tcp:127.0.0.1:2222-:22`; on the other, `/disk/ipc/peers` says `a
+10.0.2.2 2222`.
 
 ## 9.11 When something does not work
 

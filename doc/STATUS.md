@@ -3310,3 +3310,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (no viewers, no session). ipcd closes a remote program's windows when
   it ends or its machine goes. Lane h's `sec_ipc_pair` checks it
   (`tests/ipc/wintest.ml`). Manual 9.10, appendix E.
+- **2026-12-02** — Guides, `doc/guides/` (the owner's decision): one
+  result each, step by step, pointing to the manual for the details. The
+  first: `remote-ipc.md`, using one MyNOS from another (names, exports,
+  pairing with the code, a Pi's files from the PC, the PC's mines on the
+  Pi's screen, two MyNOS in QEMU on one segment), with two screenshots
+  made from the same two-machine setup as lane h's `sec_ipc_pair`, which
+  runs its steps (mynos-3vfk.6). Manual 9.10 points to it.
