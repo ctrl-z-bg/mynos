@@ -14,7 +14,8 @@
  * must give, without mediad (wa_call directly, as webaudio/1 calls it):
  * a DelayNode in a cycle, the ConvolverNode against a direct
  * convolution, the WaveShaperNode oversampled, decodeAudioData keeping
- * a file's six channels. On the host (make watest) and in MyNOS (lane
+ * a file's six channels, a ScriptProcessorNode's script (as jsd runs
+ * it: its buffers taken, its output put back). On the host (make watest) and in MyNOS (lane
  * g: obj/watest). Prints "watest: all N checks passed", or what failed.
  */
 
@@ -78,7 +79,7 @@ static void check(int ok, const char * what, double got)
   if (!ok) { failed++; printf("watest: FAIL %s (%g)\n", what, got); }
 }
 
-enum { K_GAIN = 1, K_BUFSRC = 2, K_OSC = 3, K_DELAY = 6, K_WAVESHAPER = 10, K_CONVOLVER = 17 };
+enum { K_GAIN = 1, K_BUFSRC = 2, K_OSC = 3, K_DELAY = 6, K_WAVESHAPER = 10, K_CONVOLVER = 17, K_SCRIPT = 18 };
 
 /* 1.18: a delay in a cycle is a quantum at least (WPT's
    delay-time-clamping): an impulse fed back each 128 frames */
@@ -196,6 +197,54 @@ static void six_channels(void)
   check(bad == 0, "decodeAudioData: each channel its own samples (wrong)", bad);
 }
 
+/* 1.29: a script processor adding 1 to its input (WPT's
+   simple-input-output): its output two buffers later; an offline
+   rendering stopping at each buffer for the script */
+static void script(void)
+{
+  enum { RATE = 48000, LEN = 8192, B = 512 };
+  const double * r = C3("ctx.new", RATE, 1, LEN);
+  double ctx = r[0], dest = r[1], osc, sp, at = 0;
+  static float in[LEN], y[LEN];
+  int i, events = 0, bad = 0, late = 0;
+  osc = C3("node.new", ctx, K_OSC, 0)[0];
+  sp = C3("node.new", ctx, K_SCRIPT, B)[0];
+  C3("node.set", sp, 18, 1 * 64 + 1);
+  C3("node.set", sp, 19, 1);
+  C4("connect", osc, 0, sp, 0);
+  C4("connect", sp, 0, dest, 0);
+  C4("start", osc, 0, 0, -1);
+  for (;;) {
+    double frame, out;
+    r = C2("ctx.render", ctx, -1);
+    frame = r[0]; out = r[1];
+    for (;;) {
+      double n[2], f, node;
+      float ob[B];
+      const char * b[1];
+      unsigned int bl[1];
+      r = C1("script.take", ctx);
+      if (o.nn == 0) break;
+      node = r[0]; f = r[1];
+      if (node != sp || r[2] != 1 || r[3] != B || f != at + 2 * B) late++;
+      for (i = 0; i < B; i++) { float x; memcpy(&x, o.b[0] + 4 * i, 4); ob[i] = x + 1; if (at + i < LEN) in[(int)at + i] = x; }
+      at += B;
+      events++;
+      n[0] = sp; n[1] = f; b[0] = (const char *)ob; bl[0] = sizeof ob;
+      call("script.put", 2, n, 1, b, bl);
+    }
+    if (out) {
+      C4("buffer.read", out, 0, 0, LEN);
+      memcpy(y, o.b[0], sizeof y);
+      break;
+    }
+    if (frame >= LEN) break;
+  }
+  for (i = 0; i < LEN; i++) if (y[i] != (i < 2 * B ? 0 : in[i - 2 * B] + 1)) bad++;
+  check(events == LEN / B && late == 0, "a script processor: an event a buffer, in order (events)", events);
+  check(bad == 0, "a script processor: its script's output two buffers later (frames wrong)", bad);
+}
+
 int main(void)
 {
   delay_cycle();
@@ -203,6 +252,7 @@ int main(void)
   oversampled(2);
   oversampled(4);
   six_channels();
+  script();
   wa_out_free(&o);
   if (failed) { printf("watest: %d of %d checks failed\n", failed, checks); return 1; }
   printf("watest: all %d checks passed\n", checks);

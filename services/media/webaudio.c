@@ -338,7 +338,7 @@ static void ev_compact(struct param * p, double t)
 
 enum {
   K_DEST, K_GAIN, K_BUFSRC, K_OSC, K_CONST, K_STEREO, K_DELAY, K_MERGER, K_SPLITTER,
-  K_BIQUAD, K_WAVESHAPER, K_IIR, K_ANALYSER, K_COMPRESSOR, K_PANNER, K_LISTENER, K_MEDIASRC, K_CONVOLVER, K_KINDS
+  K_BIQUAD, K_WAVESHAPER, K_IIR, K_ANALYSER, K_COMPRESSOR, K_PANNER, K_LISTENER, K_MEDIASRC, K_CONVOLVER, K_SCRIPT, K_KINDS
 };
 enum { MODE_MAX, MODE_CLAMPED, MODE_EXPLICIT };
 enum { OSC_SINE, OSC_SQUARE, OSC_SAW, OSC_TRIANGLE, OSC_CUSTOM };
@@ -428,6 +428,24 @@ struct node {
   /* ConvolverNode (1.19): its response's partitions, its state */
   struct conv * conv;
   int conv_normalize;
+  /* ScriptProcessorNode (1.29): its buffer's frames, its channels; the
+     input gathered (sp_fill frames of it), the buffers full waiting for
+     the script (sp_nq of them from sp_qh); the script's outputs, a ring
+     of sp_ring frames (a frame's slot: its number modulo sp_ring),
+     played sp_delay frames after their input; sp_read the next frame it
+     plays; sp_listen: the script listens (else its buffers not kept) */
+  int sp_size, sp_nin, sp_nout, sp_fill, sp_qh, sp_nq, sp_listen;
+  long sp_delay, sp_ring;
+  long long sp_read;
+  float * sp_in, * sp_out;
+  struct sp_chunk * sp_q[16];
+};
+
+/* a ScriptProcessorNode's input buffer, full: its first frame's number,
+   its channels' frames */
+struct sp_chunk {
+  long long frame;
+  float x[];
 };
 
 struct ctx {
@@ -444,6 +462,8 @@ struct ctx {
   struct pcm * rendered;                /* offline: what it rendered */
   int closed;
   int graph_changed;                    /* its cycles to be found again */
+  int script_ready;                     /* a ScriptProcessorNode's buffer
+                                           filled (offline: rendering stops) */
   /* realtime: running (resumed), its sink, the list of them */
   int running;
   void * sink;
@@ -1675,6 +1695,69 @@ static void process_mediasrc(struct node * n)
   }
 }
 
+/* ScriptProcessorNode (1.29): its input gathered a buffer at a time
+   for the script (its audioprocess event, jsd's: script.take), the
+   script's output (script.put) played sp_delay frames after it: two
+   buffers offline, as WPT's simple-input-output has it; a realtime
+   context's more (the script is reached through jsd's polls, the graph
+   rendered ahead): a fifth of a second at least */
+#define SP_MAXQ 16
+static void sp_release(struct node * n)
+{
+  int i;
+  for (i = 0; i < n->sp_nq; i++) free(n->sp_q[(n->sp_qh + i) % SP_MAXQ]);
+  n->sp_nq = n->sp_qh = 0;
+  free(n->sp_in); free(n->sp_out);
+  n->sp_in = n->sp_out = NULL;
+  n->sp_fill = 0;
+}
+
+static void process_script(struct node * n)
+{
+  struct ctx * c = n->ctx;
+  long long f = c->quantum * Q;
+  int B = n->sp_size, nin = n->sp_nin, nout = n->sp_nout, ch, i;
+  struct input * in = &n->in[0];
+  input_mix(n, in, nin > 0 ? nin : 1, MODE_EXPLICIT, n->interp);
+  out_silence(&n->out[0], nout);
+  if (!n->sp_out) {
+    long blocks = c->length ? 2 : (long)ceil(0.2 * c->rate / B) + 1;
+    if (blocks < 2) blocks = 2;
+    n->sp_delay = blocks * B;
+    n->sp_ring = n->sp_delay + B;
+    n->sp_out = calloc((size_t)nout * (size_t)n->sp_ring, sizeof (float));
+    n->sp_in = calloc((size_t)(nin > 0 ? nin : 1) * (size_t)B, sizeof (float));
+    if (!n->sp_out || !n->sp_in) { sp_release(n); return; }
+    n->sp_read = f;
+  }
+  /* (not pulled for a while: what it held is stale) */
+  if (n->sp_read != f) { memset(n->sp_out, 0, (size_t)nout * (size_t)n->sp_ring * sizeof (float)); n->sp_read = f; }
+  for (ch = 0; ch < nin; ch++) memcpy(n->sp_in + (size_t)ch * B + n->sp_fill, in->bus + ch * Q, Q * sizeof (float));
+  n->sp_fill += Q;
+  if (n->sp_fill >= B) {
+    n->sp_fill = 0;
+    if (n->sp_listen) {
+      struct sp_chunk * k = malloc(sizeof *k + (size_t)nin * (size_t)B * sizeof (float));
+      if (k) {
+        k->frame = f + Q - B;
+        memcpy(k->x, n->sp_in, (size_t)nin * (size_t)B * sizeof (float));
+        if (n->sp_nq == SP_MAXQ) { free(n->sp_q[n->sp_qh]); n->sp_qh = (n->sp_qh + 1) % SP_MAXQ; n->sp_nq--; }   /* (the oldest dropped) */
+        n->sp_q[(n->sp_qh + n->sp_nq++) % SP_MAXQ] = k;
+        c->script_ready = 1;
+      }
+    }
+  }
+  for (ch = 0; ch < nout; ch++) {
+    float * r = n->sp_out + (size_t)ch * n->sp_ring, * o = n->out[0].buf + ch * Q;
+    for (i = 0; i < Q; i++) {
+      long at = (long)((f + i) % n->sp_ring);
+      o[i] = r[at];
+      r[at] = 0;
+    }
+  }
+  n->sp_read = f + Q;
+}
+
 static void pull(struct node * n)
 {
   int early = 0;
@@ -1704,6 +1787,7 @@ static void pull(struct node * n)
   case K_COMPRESSOR: process_compressor(n); break;
   case K_MEDIASRC: process_mediasrc(n); break;
   case K_CONVOLVER: process_convolver(n); break;
+  case K_SCRIPT: process_script(n); break;
   default: out_silence(&n->out[0], 1); break;
   }
   (void)early;
@@ -1743,6 +1827,24 @@ static void input_drop_from(struct input * in, const struct node * from, int out
   in->n = j;
 }
 
+/* a node's own parts freed, and it */
+static void node_parts_free(struct node * n)
+{
+  int i;
+  for (i = 0; i < MAXIO; i++) { free(n->in[i].c); free(n->in[i].bus); free(n->out[i].buf); }
+  for (i = 0; i < n->nparam; i++) param_free(n->param[i]);
+  pcm_drop(n->pcm);
+  if (n->cwave) { wave_free(n->cwave); free(n->cwave); }
+  free(n->line); free(n->line_chs); conv_free(n->conv); free(n->os_past);
+  free(n->bq);
+  free(n->an_ring); free(n->an_smooth); free(n->an_db);
+  free(n->curve); free(n->iir_x); free(n->iir_y); free(n->look);
+  sp_release(n);
+  if (n->feed) { n->feed->node_gone = 1; wa_feed_release(n->feed); }
+  obj_remove(&n->o);
+  free(n);
+}
+
 static void node_free(struct node * n)
 {
   int i;
@@ -1752,17 +1854,7 @@ static void node_free(struct node * n)
     for (i = 0; i < m->nin; i++) input_drop_from(&m->in[i], n, -1);
     for (i = 0; i < m->nparam; i++) input_drop_from(&m->param[i]->in, n, -1);
   }
-  for (i = 0; i < MAXIO; i++) { free(n->in[i].c); free(n->in[i].bus); free(n->out[i].buf); }
-  for (i = 0; i < n->nparam; i++) param_free(n->param[i]);
-  pcm_drop(n->pcm);
-  if (n->cwave) { wave_free(n->cwave); free(n->cwave); }
-  free(n->line); free(n->line_chs); conv_free(n->conv); free(n->os_past);
-  free(n->bq);
-  free(n->an_ring); free(n->an_smooth); free(n->an_db);
-  free(n->curve); free(n->iir_x); free(n->iir_y); free(n->look);
-  if (n->feed) { n->feed->node_gone = 1; wa_feed_release(n->feed); }
-  obj_remove(&n->o);
-  free(n);
+  node_parts_free(n);
 }
 
 static struct node * node_new(struct ctx * c, int kind, double arg, int owner)
@@ -1850,6 +1942,11 @@ static struct node * node_new(struct ctx * c, int kind, double arg, int owner)
     n->mode = MODE_CLAMPED;
     n->conv_normalize = 1;
     break;
+  case K_SCRIPT:                                   /* (arg: its buffer's frames) */
+    n->sp_size = arg >= 256 && arg <= 16384 && ((int)arg & ((int)arg - 1)) == 0 ? (int)arg : 1024;
+    n->sp_nin = n->sp_nout = 2;
+    n->mode = MODE_EXPLICIT;
+    break;
   case K_LISTENER:
     n->nin = 0; n->nout = 0;
     {
@@ -1886,20 +1983,7 @@ static void ctx_free(struct ctx * c)
     c->nodes = n->all;
     n->all = NULL;
     /* (the others go too: no connections to clear) */
-    {
-      int i;
-      for (i = 0; i < MAXIO; i++) { free(n->in[i].c); free(n->in[i].bus); free(n->out[i].buf); }
-      for (i = 0; i < n->nparam; i++) param_free(n->param[i]);
-      pcm_drop(n->pcm);
-      if (n->cwave) { wave_free(n->cwave); free(n->cwave); }
-      free(n->line); free(n->line_chs); conv_free(n->conv); free(n->os_past);
-      free(n->bq);
-      free(n->an_ring); free(n->an_smooth); free(n->an_db);
-      free(n->curve); free(n->iir_x); free(n->iir_y); free(n->look);
-      if (n->feed) { n->feed->node_gone = 1; wa_feed_release(n->feed); }
-      obj_remove(&n->o);
-      free(n);
-    }
+    node_parts_free(n);
   }
   pcm_drop(c->rendered);
   free(c->ended);
@@ -1993,11 +2077,12 @@ static const float * render_quantum(struct ctx * c)
   if (c->graph_changed) find_cycles(c);
   pull(c->dest);
   /* (analysers and media sources process whether the destination reaches
-     them or not: a media element routed into a graph plays on; and so do
+     them or not: a media element routed into a graph plays on; script
+     processors whose script listens: their events; and so do
      the sources scheduled, to end: their ended events, WPT's
      constant-source-onended-not-connected) */
   for (n = c->nodes; n; n = n->all)
-    if (n->kind == K_ANALYSER || n->kind == K_MEDIASRC
+    if (n->kind == K_ANALYSER || n->kind == K_MEDIASRC || (n->kind == K_SCRIPT && n->sp_listen)
         || ((n->kind == K_BUFSRC || n->kind == K_OSC || n->kind == K_CONST) && n->scheduled && !n->finished)) pull(n);
   /* the delays read first: their inputs written (which may pull nodes
      only they reach, and so other delays) */
@@ -2010,12 +2095,14 @@ static const float * render_quantum(struct ctx * c)
   return c->dest->out[0].buf;
 }
 
-/* an offline context rendered up to frame `until` (its length at most) */
+/* an offline context rendered up to frame `until` (its length at most),
+   or until a ScriptProcessorNode's buffer is full (its event first) */
 static int render_offline(struct ctx * c, long long until)
 {
   if (until < 0 || until > c->length) until = c->length;
   if (!c->rendered && !(c->rendered = pcm_new(c->channels, (long)c->length, c->rate))) return -1;
-  while (c->quantum * Q < until) {
+  c->script_ready = 0;
+  while (c->quantum * Q < until && !c->script_ready) {
     long long at = c->quantum * Q;
     const float * o = render_quantum(c);
     int k = c->dest->out[0].ch, ch, n = (int)(c->length - at < Q ? c->length - at : Q);
@@ -2317,6 +2404,16 @@ int wa_call(int owner, int group, const char * op, const struct wa_args * a, str
       case 14: n->cone_out = v; break;
       case 15: n->cone_gain = v; break;
       case 16: n->conv_normalize = v != 0; break;
+      case 18:                                     /* a script processor's channels: in * 64 + out */
+        if (n->kind != K_SCRIPT) return fail(o, "webaudio: not a script processor");
+        sp_release(n);
+        n->sp_nin = (int)v / 64; n->sp_nout = (int)v % 64;
+        if (n->sp_nin > WA_MAXCH) n->sp_nin = WA_MAXCH;
+        if (n->sp_nout < 1) n->sp_nout = 1;
+        if (n->sp_nout > WA_MAXCH) n->sp_nout = WA_MAXCH;
+        n->count = n->sp_nin > 0 ? n->sp_nin : 1;
+        break;
+      case 19: n->sp_listen = v != 0; break;       /* (its script listens) */
       case 17:                                     /* oversample: 1, 2, 4 */
         n->oversample = v == 4 ? 4 : v == 2 ? 2 : 1;
         free(n->os_past); n->os_past = NULL; n->os_ch = 0; n->os_at = 0;
@@ -2669,6 +2766,52 @@ int wa_call(int owner, int group, const char * op, const struct wa_args * a, str
       }
       if (!(b = buffer_of(p, owner))) { pcm_drop(p); return fail(o, "webaudio: out of memory"); }
       put_n(o, b->o.id);
+    }
+    return 0;
+  }
+  if (!strcmp(op, "script.take")) {                /* ctx: a script processor's buffer
+                                                      (the earliest): node, its output's
+                                                      frame, channels, frames; its
+                                                      channels (Float32). None: nothing */
+    NEED(1);
+    {
+      CTX(0);
+      struct node * n, * best = NULL;
+      struct sp_chunk * k;
+      int ch;
+      for (n = c->nodes; n; n = n->all)
+        if (n->kind == K_SCRIPT && n->sp_nq && (!best || n->sp_q[n->sp_qh]->frame < best->sp_q[best->sp_qh]->frame)) best = n;
+      if (!best) { c->script_ready = 0; return 0; }
+      k = best->sp_q[best->sp_qh];
+      best->sp_qh = (best->sp_qh + 1) % SP_MAXQ;
+      best->sp_nq--;
+      put_n(o, best->o.id);
+      put_n(o, (double)(k->frame + best->sp_delay));
+      put_n(o, best->sp_nin);
+      put_n(o, best->sp_size);
+      for (ch = 0; ch < best->sp_nin; ch++)
+        if (put_b(o, k->x + (size_t)ch * best->sp_size, (size_t)best->sp_size * sizeof (float)) < 0) { free(k); return fail(o, "webaudio: out of memory"); }
+      free(k);
+    }
+    return 0;
+  }
+  if (!strcmp(op, "script.put")) {                 /* node, frame; its output's channels (Float32) */
+    NEED(2);
+    {
+      NODE(n, 0);
+      long long at = (long long)a->n[1], i, from, to;
+      int ch;
+      if (n->kind != K_SCRIPT) return fail(o, "webaudio: not a script processor");
+      if (!n->sp_out) return 0;
+      /* (frames already played, or past the ring: not kept) */
+      from = at > n->sp_read ? at : n->sp_read;
+      to = at + n->sp_size;
+      if (to > n->sp_read + n->sp_ring) to = n->sp_read + n->sp_ring;
+      for (ch = 0; ch < a->nb && ch < n->sp_nout; ch++) {
+        long long len = a->blen[ch] / sizeof (float);
+        float * r = n->sp_out + (size_t)ch * n->sp_ring;
+        for (i = from; i < to && i - at < len; i++) memcpy(&r[i % n->sp_ring], a->b[ch] + 4 * (i - at), 4);
+      }
     }
     return 0;
   }

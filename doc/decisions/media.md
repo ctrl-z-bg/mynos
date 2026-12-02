@@ -433,8 +433,20 @@ The first nodes:
   convolver (uniformly partitioned FFT convolution, a quantum a
   partition; 1, 2 or 4 response channels). A host program checks the
   engine (`watest`, lane g on each architecture).
+- **`ScriptProcessorNode`** (the owner's, 2026-12-03: deprecated, but
+  Emscripten's SDL2 audio and older pages play through it, and WPT
+  measures with it): mediad gathers its input a buffer at a time while
+  its script listens; each buffer is an `audioprocess` event in jsd (a
+  task), its `outputBuffer` sent back and played two buffers after the
+  input (offline, as WPT's simple-input-output has it; an offline
+  rendering stops at each buffer for the script), a realtime context's
+  a fifth of a second at least (jsd polls every 20 ms; `playbackTime`
+  says when). The event's buffers are the script's own arrays.
 - **Realtime contexts** render ahead into a soundd ring of a tenth of a
-  second (without a card, a clock), in mediad's player thread; an
+  second (without a card, a clock), in mediad's player thread, paced
+  (20 ms of frames a turn, a turn each 10 ms, while the ring is more than
+  half full: `currentTime` moves evenly, what a script schedules a little
+  after it is still ahead of the rendering); an
   `AudioContext` runs at once when the page may play sound (the user
   has used it, or `ARIADNE_AUTOPLAY`; its state "running" from a task
   after, 1.2.1), else from `resume()` after that.
@@ -442,7 +454,7 @@ The first nodes:
   by its owner (Ariadne, media/1's `route`), writes into the node's feed
   (half a second) instead of soundd's ring; the node takes it at the
   context's rate; the element's time is what the graph took.
-- **WPT** `webaudio` (but AudioWorklet, ScriptProcessor and MediaStream):
+- **WPT** `webaudio` (but AudioWorklet and MediaStream):
   4132 of 4216 subtests, 227 tests (2026-12-02, four processors). Lane
   g hears a page's game sounds on the card (`ariadne --check-media`: an
   effect decoded, a beep). What fails: tests that need
@@ -455,7 +467,6 @@ The first nodes:
 
 - `AudioWorklet`, which runs JavaScript in the audio thread: QuickJS
   cannot meet its deadlines;
-- `ScriptProcessorNode`, which is deprecated;
 - `PannerNode`'s HRTF spatialization; long convolver responses cost a
   multiply-add per partition and bin each quantum (non-uniform
   partitions would be cheaper).

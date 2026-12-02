@@ -35,7 +35,7 @@ let source = {js|
 
   const MODES = ["max", "clamped-max", "explicit"], INTERPS = ["speakers", "discrete"];
   const OSC = ["sine", "square", "sawtooth", "triangle", "custom"];
-  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17 };
+  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17, script: 18 };
   const BQ = ["lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"];
 
   // ---- events
@@ -48,6 +48,20 @@ let source = {js|
       S.set(this, { buffer: init.renderedBuffer });
     }
     get renderedBuffer() { return st(this).buffer; }
+  }
+  // AudioProcessingEvent (1.30)
+  class AudioProcessingEvent extends g.Event {
+    constructor(type, init) {
+      super(type, init);
+      init = dict(init, "init");
+      for (const k of ["inputBuffer", "outputBuffer", "playbackTime"]) if (init[k] === undefined) throw new TypeError(k + " is required");
+      if (!(init.inputBuffer instanceof AudioBuffer)) throw new TypeError("inputBuffer is not an AudioBuffer");
+      if (!(init.outputBuffer instanceof AudioBuffer)) throw new TypeError("outputBuffer is not an AudioBuffer");
+      S.set(this, { input: init.inputBuffer, output: init.outputBuffer, time: num(init.playbackTime, "playbackTime") });
+    }
+    get playbackTime() { return st(this).time; }
+    get inputBuffer() { return st(this).input; }
+    get outputBuffer() { return st(this).output; }
   }
   const task = f => g.setTimeout(f, 0);
   const fire = (t, type) => t.dispatchEvent(new g.Event(type));
@@ -108,6 +122,13 @@ let source = {js|
     S.set(b, { id, nch, len, rate, data: [] });
     return b;
   };
+  // a buffer of the script's own (a ScriptProcessorNode's event's): its
+  // arrays here, a buffer of mediad's made only if a source acquires it
+  const localBuffer = (nch, len, rate, data) => {
+    const b = new AudioBuffer(key);
+    S.set(b, { id: null, nch, len, rate, data });
+    return b;
+  };
   const bufferOf = (id) => {
     const r = A("buffer.info", [id])[0];
     const b = new AudioBuffer(key);
@@ -119,6 +140,7 @@ let source = {js|
   // detached: as the engines do, and WPT's analyser-output expects
   const acquire = b => {
     const s = st(b);
+    if (s.id === null) s.id = A("buffer.new", [Math.max(1, s.nch), s.len, s.rate])[0][0];
     // (an array of its detached: its contents not acquired, silence
     // instead: 1.4.3's "return false")
     if (s.data.some(d => d && d.buffer.detached === true)) {
@@ -737,6 +759,82 @@ let source = {js|
 
   // ConvolverNode (1.19): its response's spectra made in mediad when it
   // is set (normalized then, if asked: 1.19.3), the samples acquired
+  // ScriptProcessorNode (1.29, deprecated; Emscripten's SDL2 audio and
+  // older pages play through it): mediad gathers its input a buffer at a
+  // time; each buffer is an audioprocess event here (a task), its
+  // outputBuffer sent back, played two buffers after its input (offline;
+  // a realtime context's more: its playbackTime says when)
+  class ScriptProcessorNode extends AudioNode {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get bufferSize() { return st(this).size; }
+    get onaudioprocess() { return st(this).onaudioprocess || null; }
+    set onaudioprocess(f) {                      // (dispatch calls it)
+      const s = st(this);
+      s.onaudioprocess = typeof f === "function" ? f : null;
+      listen(this);
+    }
+    addEventListener(type, f, o) {
+      super.addEventListener(type, f, o);
+      if (String(type) === "audioprocess" && f) { st(this).listener = true; listen(this); }
+    }
+  }
+  // its script listens (or no longer): mediad keeps its buffers for it
+  const listen = node => {
+    const s = st(node), on = !!(s.onaudioprocess || s.listener);
+    if (on === !!s.listening) return;
+    s.listening = on;
+    A("node.set", [s.id, 19, on ? 1 : 0]);
+    if (on) kick(s.ctx);
+  };
+  const SP_SIZES = [256, 512, 1024, 2048, 4096, 8192, 16384];
+  const makeScript = (ctx, size, nin, nout) => {
+    size = size === undefined ? 0 : ulong(size);
+    nin = nin === undefined ? 2 : ulong(nin);
+    nout = nout === undefined ? 2 : ulong(nout);
+    if (size === 0) size = 1024;                 // (the implementation's choice)
+    if (!SP_SIZES.includes(size)) throw DE("a bufferSize of 0 or a power of two from 256 to 16384", "IndexSizeError");
+    if (nin === 0 && nout === 0) throw DE("no input nor output channels", "IndexSizeError");
+    if (nin > 32 || nout > 32) throw DE("more than 32 channels", "IndexSizeError");
+    if (size % st(ctx).quantum !== 0) throw DE("a bufferSize not a multiple of the render quantum", "NotSupportedError");
+    const node = Reflect.construct(AudioNode, [], ScriptProcessorNode);
+    const io = {
+      count: nin, mode: "explicit",
+      checkCount: v => { if (v !== nin) throw DE("a ScriptProcessorNode's channelCount is fixed", "NotSupportedError"); },
+      checkMode: v => { if (v !== "explicit") throw DE("a ScriptProcessorNode's channelCountMode is explicit", "NotSupportedError"); },
+    };
+    const s = makeNode(node, ctx, K.script, size, io, null);
+    s.size = size; s.chans = nout;
+    A("node.set", [s.id, 18, nin * 64 + nout]);
+    st(ctx).scripts.set(s.id, node);
+    return node;
+  };
+  // the buffers mediad gathered for the context's script processors:
+  // their events queued (tasks, in time order), their outputs sent back
+  // once dispatched. How many
+  const scriptEvents = c => {
+    const s = st(c);
+    let n = 0;
+    if (s.scripts.size === 0) return 0;
+    for (;;) {
+      const r = A("script.take", [s.id]);
+      if (r[0].length < 4) break;
+      const [id, frame, nin, size] = r[0];
+      const node = s.scripts.get(id);
+      if (!node) continue;
+      const nout = st(node).chans;
+      const input = localBuffer(nin, size, s.rate, r[1].map(b => new Float32Array(b)));
+      const output = localBuffer(nout, size, s.rate, Array.from({ length: nout }, () => new Float32Array(size)));
+      n++;
+      task(() => {
+        node.dispatchEvent(new AudioProcessingEvent("audioprocess", { playbackTime: frame / s.rate, inputBuffer: input, outputBuffer: output }));
+        const chans = [];
+        for (let ch = 0; ch < nout; ch++) chans.push(output.getChannelData(ch));
+        try { A("script.put", [id, frame], chans); } catch (e) {}
+      });
+    }
+    return n;
+  };
+
   class ConvolverNode extends AudioNode {
     constructor(ctx, options) {
       super();
@@ -916,7 +1014,9 @@ let source = {js|
     get destination() { return st(this).dest; }
     get listener() { return st(this).listener; }
     get sampleRate() { return st(this).rate; }
-    get currentTime() { const s = st(this); if (!s.offline && s.state === "running") poll(this); return s.frame / s.rate; }
+    // (a realtime context's: what mediad has rendered, from its
+    // construction when it may play, its state "running" a task later)
+    get currentTime() { const s = st(this); if (!s.offline && s.state !== "closed") poll(this); return s.frame / s.rate; }
     get state() { return st(this).state; }
     get renderQuantumSize() { return st(this).quantum; }
     get onstatechange() { return st(this).onstatechange || null; }
@@ -935,6 +1035,7 @@ let source = {js|
     createPanner() { return new PannerNode(this); }
     createDynamicsCompressor() { return new DynamicsCompressorNode(this); }
     createConvolver() { return new ConvolverNode(this); }
+    createScriptProcessor(size, nin, nout) { return makeScript(this, size, nin, nout); }
     // (1.1.8): the bytes to mediad (the ArrayBuffer detached), decoded and
     // resampled there; the buffer's handle back
     decodeAudioData(data, ok, bad) {
@@ -968,7 +1069,7 @@ let source = {js|
   }
   const makeContext = (c, rate, nch, length) => {
     const r = A("ctx.new", [rate, nch, length])[0];
-    const s = { id: r[0], rate, nch, length, frame: 0, quantum: 128, state: "suspended", offline: length > 0, nodes: new Map(), sources: new Map() };
+    const s = { id: r[0], rate, nch, length, frame: 0, quantum: 128, state: "suspended", offline: length > 0, nodes: new Map(), sources: new Map(), scripts: new Map() };
     S.set(c, s);
     const d = Reflect.construct(g.EventTarget, [], AudioDestinationNode);
     S.set(d, { ctx: c, id: r[1], kind: K.dest, nin: 1, nout: 1, count: nch, mode: "explicit", interp: "speakers", conns: new Set(), max: length > 0 ? nch : 2,
@@ -993,8 +1094,11 @@ let source = {js|
     const r = A("ctx.time", [s.id])[0];
     s.frame = r[0];
     told(c, r.slice(1));
+    scriptEvents(c);
   };
-  // a realtime context's sources' ends, watched while some play
+  // a realtime context's sources' ends, watched while some play; its
+  // script processors' buffers, while their scripts listen (more often)
+  const listening = s => { for (const n of s.scripts.values()) if (st(n).listening) return true; return false; };
   const kick = c => {
     const s = st(c);
     if (s.offline || s.watching) return;
@@ -1002,15 +1106,17 @@ let source = {js|
     const watch = () => {
       if (s.state === "closed") { s.watching = false; return; }
       poll(c);
-      if (s.sources.size === 0) { s.watching = false; return; }
-      g.setTimeout(watch, 50);
+      const scripts = listening(s);
+      if (s.sources.size === 0 && !scripts) { s.watching = false; return; }
+      g.setTimeout(watch, scripts ? 20 : 50);
     };
-    g.setTimeout(watch, 50);
+    g.setTimeout(watch, 20);
   };
   const setState = (c, v) => {
     const s = st(c);
     if (s.state === v) return;
     s.state = v;
+    if (v === "running") s.ran = true;
     task(() => fire(c, "statechange"));
   };
 
@@ -1079,6 +1185,8 @@ let source = {js|
     s.frame = r[0];
     s.rendered = true;
     told(c, r.slice(2));
+    // (stopped at a script processor's buffer: its events, then on)
+    if (scriptEvents(c) && !r[1] && (next === undefined || s.frame < next)) { task(() => renderOn(c, reject)); return; }
     if (r[1]) {                              // the end: its buffer
       // (the promise resolved, then statechange and complete: 1.3.4)
       const b = bufferOf(r[1]);
@@ -1093,6 +1201,7 @@ let source = {js|
       return;
     }
     const resolve = s.suspends.get(next);
+    if (!resolve) { task(() => renderOn(c, reject)); return; }
     s.suspends.delete(next);
     s.state = "suspended";
     task(() => { fire(c, "statechange"); resolve(); });
@@ -1176,7 +1285,9 @@ let source = {js|
     const take = () => {
       if (snap) return snap;
       const s = st(c);
-      const total = s.state === "closed" ? (s.lastTotal || 0) : c.currentTime;
+      // (the time played: none before its state is "running", though
+      // mediad has rendered ahead from its construction)
+      const total = s.state === "closed" ? (s.lastTotal || 0) : s.ran ? c.currentTime : 0;
       s.lastTotal = total;
       const lat = c.baseLatency + c.outputLatency;
       snap = { totalDuration: total, underrunDuration: 0, underrunEvents: 0,
@@ -1228,7 +1339,8 @@ let source = {js|
     AudioParam, AudioNode, AudioDestinationNode, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode,
     PeriodicWave, ConstantSourceNode, GainNode, DelayNode, StereoPannerNode, ChannelMergerNode, ChannelSplitterNode,
     BiquadFilterNode, AnalyserNode, WaveShaperNode, IIRFilterNode, AudioListener, PannerNode,
-    DynamicsCompressorNode, MediaElementAudioSourceNode, AudioPlaybackStats, ConvolverNode };
+    DynamicsCompressorNode, MediaElementAudioSourceNode, AudioPlaybackStats, ConvolverNode,
+    ScriptProcessorNode, AudioProcessingEvent };
   for (const [n, c] of Object.entries(ifaces)) {
     Object.defineProperty(g, n, { value: c, writable: true, configurable: true, enumerable: false });
     // (WebIDL: attributes and operations enumerable on the prototype)

@@ -2214,7 +2214,7 @@ if [ -f system/ramdisk.dsk ]; then
     # a live stream (A3): an Ogg chain played through its three links
     expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
     # Web Audio's engine (A4): its graphs checked in MyNOS (watest)
-    expect "watest: all 6 checks passed"
+    expect "watest: all 8 checks passed"
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
         expect "soundd: virtio sound (stream 0 of"

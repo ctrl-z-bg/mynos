@@ -450,11 +450,23 @@ static void * wa_open(int rate)
   return r;
 }
 
+/* the frames to render now: the ring's room, paced while it is more than
+   half full (20 ms a turn, the player's turns 10 ms apart while a context
+   runs): the graph rendered evenly, not in soundd's periods, so that
+   currentTime moves smoothly and what a script schedules a little after
+   it (WPT's realtime-conv: 31 ms) is still ahead of the rendering */
+#define WA_TICK_MS 10
 static unsigned int wa_room(void * p)
 {
   struct wa_ring * r = p;
   long long held = r->silent ? r->written - wa_played(r) : (long long)mynos_sound_ring_held(&r->ring);
-  return held >= r->cap ? 0 : (unsigned int)(r->cap - held);
+  unsigned int room, step;
+  if (held >= r->cap) return 0;
+  room = (unsigned int)(r->cap - held);
+  step = (unsigned int)r->rate * 2 * WA_TICK_MS / 1000;
+  if (step < WA_QUANTUM) step = WA_QUANTUM;
+  if (held >= r->cap / 2 && room > step) room = step;
+  return room;
 }
 
 static void wa_write(void * p, const short * pcm, unsigned int n)
@@ -502,9 +514,9 @@ static void * player(void * arg)
       turn(s);
       if (s->state == S_PLAYING) busy = 1;
     }
-    if (wa_turn()) busy = 1;
+    if (wa_turn()) busy = 2;
     clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += (busy ? TICK_MS : 1000) * 1000000L;
+    until.tv_nsec += (busy == 2 ? WA_TICK_MS : busy ? TICK_MS : 1000) * 1000000L;
     while (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
     pthread_cond_timedwait(&wake, &lock, &until);
   }
