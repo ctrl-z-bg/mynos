@@ -2610,3 +2610,26 @@ shares, lists, lists from "another machine" and loads.
 
 **Lesson.** The smallest part of phase 4 was the one whose pieces
 already existed: the work was the listing's format and the index.
+
+## 2026-12-02 — BASIC's sound on the MSX's chip: three voices, envelopes, noise
+
+**What.** Phase 4's sound (mynos-pa14.7): `PLAY a$, b$, c$` on the
+AY-3-8910 that MyNOS emulates for its MSX (`packages/retro/ay8910.ml`,
+now in BASIC's package too), `PLAY(n)`, `S`/`M` envelopes, `X`/`Y`
+noise.
+
+**How.** `mml.ml` reads the music into notes (pure: the interpreter
+checks a `PLAY`'s strings with it, so that a mistake is the same error in
+the window, in `basic -p` and in the tests); `sound_play.ml` keeps a
+queue per voice and runs the chip 5 ms at a time, writing a voice's
+registers when its note begins (the shape register written again at
+each note: the envelope starts again, as the MSX's `PLAY` does), and the
+mixer from the voices' `X`. Voices given music in one `PLAY` start
+together: the shorter queues get a rest first. `PLAY(n)` is answered
+from each voice's end time (uptime), kept when its music is queued: no
+need to ask the player thread. For the debugger, `PLAY(n)`'s answers
+are in the journal (as `TIMER`'s), since `WHILE PLAY(0) : WEND` would
+otherwise count other statements when run again.
+
+**Lesson.** The chip existed and was tested by the MSX's games: BASIC's
+part was the bookkeeping of the queues, not the sound.

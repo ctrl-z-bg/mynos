@@ -232,6 +232,7 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
     describe = system.describe;
     trace = system.trace;
     sleep;
+    playing = (fun _ -> false);
     link_wait = fake_link_wait sleep;
     link_to = fake_link_to sleep;
   } in
@@ -316,7 +317,7 @@ let quiet_host = {
   timer = (fun () -> 0.);
   ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
   call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");
-  describe = (fun _ -> ""); trace = (fun _ -> ""); sleep = ignore;
+  describe = (fun _ -> ""); trace = (fun _ -> ""); sleep = ignore; playing = (fun _ -> false);
   link_wait = (fun _ _ -> raise (Value.Error "No network here"));
   link_to = (fun _ -> raise (Value.Error "No network here"));
 }

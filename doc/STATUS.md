@@ -3386,6 +3386,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `index.json`), `SHARE` lists, `SHARE OFF` takes back; `DIR
   "http://host"` lists another machine's. Chapter 11, the reference, the
   errors updated; host tests: 204 examples.
+- **2026-12-02** — MyNOS BASIC's sound on the AY-3-8910 (mynos-pa14.7):
+  `PLAY a$, b$, c$` (three voices, started together), `PLAY(n)`,
+  envelopes `S`/`M`, noise `X`/`Y`; `mml.ml` checks the music
+  everywhere. Chapter 9, the reference updated; host tests: 205
+  examples. Heard in QEMU: see below.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

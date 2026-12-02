@@ -910,3 +910,44 @@ Share hello on the network? Anyone who reaches this machine can load it (Y/N) ‚ü
 Not shared
 Ready.
 ```
+
+## Sound: three voices, envelopes, noise
+
+The music is checked wherever the program runs (here there is no sound:
+`PLAY(n)` is `FALSE`).
+
+```basic
+PLAY "T150 O5 L8 E E R E R C E R G4", "T150 O3 L8 C C R C R C C R G4", "S8 M500 C1"
+PLAY "", "X1 Y10 C", ""
+PRINT PLAY(0), PLAY(3)
+FOR k = 1 TO 6
+  READ m$
+  TRY
+    PLAY m$
+  CATCH
+    PRINT ERR$
+  END TRY
+NEXT
+TRY
+  PLAY "C", "D", "E", "F"
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  PRINT PLAY(4)
+CATCH
+  PRINT ERR$
+END TRY
+DATA "S16 C", "M0 C", "X3 C", "Y32 C", "N97", "O9"
+```
+```output
+FALSE   FALSE
+Bad music: a shape from 0 to 15 at 4
+Bad music: a period from 1 to 65535 at 3
+Bad music: X from 0 to 2 at 3
+Bad music: a noise from 0 to 31 at 4
+Bad music: N and a number from 0 to 96 at 4
+Bad music: an octave from 1 to 8 at 3
+PLAY takes 1 to 3 arguments
+Out of domain in PLAY
+```

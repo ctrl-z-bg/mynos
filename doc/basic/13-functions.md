@@ -38,6 +38,7 @@ function says it is approximate (`~`).
 | `MID$(a$, start [, n])` | `n` characters from `start` (all the rest without `n`) |
 | `PARENT` | the number of the task that started this one (0: the program) |
 | `PI` | π (~) |
+| `PLAY(n)` | `TRUE` while voice `n` (1 to 3) has music to play; `PLAY(0)`, any voice |
 | `POINT(x, y)` | the colour of a dot, -1 outside the screen |
 | `RECEIVE [(seconds)]` | the next message sent to this task, from anyone, waiting for it; with `seconds`, `NULL` past them (`RECEIVE(0)` only looks) |
 | `RIGHT$(a$, n)` | the last `n` characters |

@@ -595,12 +595,14 @@ let command w k args =
          if hz < 0. || ms < 0. then fail "Out of domain in SOUND";
          Sound_play.tone p hz (ms /. 1000.)
        | _ ->
-         arity 1 1;
-         let mml = match arg 0 with Value.Str m -> m | _ -> Value.type_mismatch () in
-         (match Sound_play.play p mml with
+         arity 1 3;
+         let strings = List.map (function Value.Str m -> m | _ -> Value.type_mismatch ()) args in
+         (match Sound_play.play p strings with
           | Ok () -> ()
           | Error e -> fail e))
   | _ -> fail (k ^ " is not here yet")
+
+let playing w k = match w.sound with Some p -> Sound_play.playing p k | None -> false
 
 let point w x y =
   if x < 0 || x >= Screen.width || y < 0 || y >= Screen.height then -1 else Screen.pixel w.screen x y

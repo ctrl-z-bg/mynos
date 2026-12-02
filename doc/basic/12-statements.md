@@ -261,8 +261,11 @@ lists it. Errors: `No file /disk/basic/name.bas`.
 
 ### PLAY
 
-`PLAY music$` — plays music in the MSX's language (chapter 9), in the
-background. Errors: `Bad music: … at n`.
+`PLAY a$ [, b$ [, c$]]` — plays music in the MSX's language (chapter
+9), in the background, on the sound chip's three voices: each string
+its voice's, started together; `""` adds nothing to its voice. `S`, `M`
+(envelopes), `X`, `Y` (noise) as well as the MSX's letters. Errors:
+`Bad music: … at n`, `PLAY takes 1 to 3 arguments`.
 
 ### PRESET
 

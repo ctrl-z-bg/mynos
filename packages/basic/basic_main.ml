@@ -57,6 +57,7 @@ let console_host () =
     confirm = (fun _ -> 'N');
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
     sleep = Mynos.sleep;
+    playing = (fun _ -> false);
     link_wait = (fun _ _ -> raise (Value.Error "No network here"));
     link_to = (fun _ -> raise (Value.Error "No network here"));
   }
@@ -171,6 +172,7 @@ let window ?(full = false) file =
     confirm = Window.confirm w;
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
     sleep = Mynos.sleep;
+    playing = Window.playing w;
     link_wait = (fun _ _ -> raise (Value.Error "No network here"));
     link_to = (fun _ -> raise (Value.Error "No network here"));
   } |> Mynos_services.host_fields

@@ -181,6 +181,9 @@ and primary st =
     expect_sym st "(";
     Builtin ("CALL", args st)
   | Some (Lexer.Keyword "SPAWN") -> advance st; spawn st
+  | Some (Lexer.Keyword "PLAY") when (match peek2 st with Some (Lexer.Sym "(") -> true | _ -> false) ->
+    advance st; advance st;
+    Builtin ("PLAY", args st)
   | Some (Lexer.Sym "(") ->
     advance st;
     let e = expr st in

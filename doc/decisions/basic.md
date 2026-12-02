@@ -1772,7 +1772,6 @@ music written as the MSX's sounds as on the MSX.
   the chip, as its noise generator is one).
 - `SOUND hz, ms` and `BEEP` as in phase 2, on the first voice.
 
-<!-- test: not yet -->
 ```basic
 PLAY "T150 O5 L8 E E R E R C E R G4", "T150 O3 L8 C C R C R C C R G4"
 WHILE PLAY(0) : WEND

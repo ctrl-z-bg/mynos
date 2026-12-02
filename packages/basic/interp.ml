@@ -72,6 +72,7 @@ type host = {
   describe : string -> string;
   trace : bool -> string;               (* on: start; off: stop, and what was recorded *)
   sleep : float -> unit;                (* seconds: a wait for a message *)
+  playing : int -> bool;                (* PLAY(n): voice n's music still playing (0: any) *)
   link_wait : (unit -> unit) -> (string -> unit) -> link;
       (** [link_wait check waiting]: another machine's link, waited for
           on port 6502; [waiting] is told this machine's address, [check]
@@ -188,6 +189,7 @@ type event =
   | J_input of string option
   | J_inkey of string * int             (* the same key (or none) n times *)
   | J_timer of float * int
+  | J_play of bool * int                (* PLAY(n)'s answers, the same n times *)
   | J_answer of string * (string, string) result * string * loc option
       (** an ASK$, HTTP$ or CALL: its key, its result, what it was, where *)
   | J_interrupted                       (* Esc while waiting for one *)
@@ -281,6 +283,7 @@ let is_text_name n = String.ends_with ~suffix:"$" n
 let arity = function
   | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" | "PARENT" | "TASK" -> (0, 0)
   | "RECEIVE" | "LINK" -> (0, 1)
+  | "PLAY" -> (1, 1)
   | "SPAWN" -> (1, max_int)
   | "ASK$" -> (1, 2)
   | "HTTP$" -> (1, 3)
@@ -923,6 +926,25 @@ let get_timer m =
     t
   end
 
+(* PLAY(n), asked in loops (WHILE PLAY(0) : WEND): as TIMER *)
+let get_play m k =
+  if going_back m && m.back_pos < Array.length m.back then begin
+    match m.back.(m.back_pos) with
+    | J_play (p, n) ->
+      if n > 1 then m.back.(m.back_pos) <- J_play (p, n - 1) else m.back_pos <- m.back_pos + 1;
+      (match m.journal with
+       | J_play (p', c) :: rest when p' = p -> m.journal <- J_play (p, c + 1) :: rest
+       | j -> m.journal <- J_play (p, 1) :: j);
+      p
+    | _ -> diverged ()
+  end else begin
+    let p = m.host.playing k in
+    (match m.journal with
+     | J_play (p', c) :: rest when p' = p -> m.journal <- J_play (p, c + 1) :: rest
+     | j -> m.journal <- J_play (p, 1) :: j);
+    p
+  end
+
 (* an answer from outside (ASK$, HTTP$, CALL): [live] asks, and raises
    Value.Error with the message to show, or Interrupted *)
 let answer m key what live =
@@ -1029,6 +1051,7 @@ let locked (h : host) =
     command = (fun k a -> w (fun () -> h.command k a));
     point = (fun x y -> w (fun () -> h.point x y));
     inkey = (fun () -> w h.inkey);
+    playing = (fun k -> w (fun () -> h.playing k));
     ask = (fun s q t -> w (fun () -> h.ask s q t));
     http = (fun a b c d e -> w (fun () -> h.http a b c d e));
     request_safe = (fun s r -> w (fun () -> h.request_safe s r));
@@ -1400,6 +1423,10 @@ and builtin m f name args =
     receive m timeout
   | "SPAWN" -> let name = str (arg 0) in spawn m name (Array.init (n - 1) (fun i -> arg (i + 1)))
   | "LINK" -> link m (if n = 1 then Some (str (arg 0)) else None)
+  | "PLAY" ->
+    let k = int_arg "PLAY" (arg 0) in
+    if k < 0 || k > 3 then fail "Out of domain in PLAY";
+    Value.Bool (get_play m k)
   | _ -> failf "No function %s" name
 
 (* {2 Assigning} *)
@@ -1660,6 +1687,14 @@ and command m k vs =
   match k, vs with
   (* going back: no waiting, no sound, no recorder *)
   | ("WAIT" | "SOUND" | "PLAY" | "BEEP" | "TRACE"), _ when going_back m -> ()
+  (* the music checked here: a mistake is an error wherever it runs *)
+  | "PLAY", vs ->
+    let n = List.length vs in
+    if n < 1 || n > 3 then fail "PLAY takes 1 to 3 arguments";
+    List.iter (function
+        | Value.Str s -> (match Mml.check s with Some e -> fail e | None -> ())
+        | _ -> Value.type_mismatch ()) vs;
+    m.host.command "PLAY" vs
   | "RAISE", [ Value.Str s ] -> fail s
   | "RAISE", _ -> Value.type_mismatch ()
   | "LIMIT", [ q; t ] ->

@@ -23,7 +23,7 @@ fi
 # the interpreter's modules, as the package compiles them (spec)
 . packages/basic/spec
 # all but the window's (they need MyNOS: checked apart, below)
-window_only='sound_play.ml window.ml mynos_services.ml basic_main.ml'
+window_only='../retro/ay8910.mli ../retro/ay8910.ml sound_play.ml window.ml mynos_services.ml basic_main.ml'
 mods=
 for f in $SOURCES; do case " $window_only " in *" $f "*) ;; *) mods="$mods $f" ;; esac; done
 rm -rf "$out/src"; mkdir -p "$out/src"
@@ -40,7 +40,7 @@ if [ -d "$out/mynos-lib" ]; then
      for m in $(ocamldep -sort *.mli); do
          ocamlc -c -I "$out/mynos-lib" -I +unix -I +threads -o "$out/mynos-lib/${m%.mli}.cmi" "$m" 2>/dev/null || true
      done)
-    ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods sound_play.ml window.ml mynos_services.ml basic_main.ml
+    ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods ay8910.mli ay8910.ml sound_play.ml window.ml mynos_services.ml basic_main.ml
 fi
 cd "$root"
 "$out/screen-test"
