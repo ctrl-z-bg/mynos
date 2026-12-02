@@ -96,8 +96,14 @@ let pages = [
   "/data.json", {|{"name": "MyNOS BASIC", "year": 2026, "tags": ["retro", "exact"], "parent": null}|};
 ]
 
-(* SHARE's directory in the tests: served by the .test hosts as /basic *)
-let share_root = Filename.concat (Filename.get_temp_dir_name ()) "basic-share-test"
+(* SHARE's directory in the tests: served by the .test hosts as /basic;
+   a directory of its own, or the temporary directory itself where one
+   cannot be made (MyNOS's /tmp) *)
+let share_root =
+  let tmp = Filename.get_temp_dir_name () in
+  let d = Filename.concat tmp "basic-share-test" in
+  (try Sys.mkdir d 0o755 with Sys_error _ -> ());
+  if Sys.file_exists d && Sys.is_directory d then d else tmp
 
 let fake_http _meth url _body _headers _timeout =
   let host = Interp.host_of url in
@@ -267,9 +273,11 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
   r.Repl.at_run <- (fun () -> Screen.at_run screen);
   r.Repl.snapshot <- (fun () -> Screen.snapshot screen);
   r.Repl.dir <- Filename.get_temp_dir_name ();
-  (* SHARE: a directory of the tests' own, empty at each example *)
-  (try Array.iter (fun f -> Sys.remove (Filename.concat share_root f)) (Sys.readdir share_root) with Sys_error _ -> ());
+  (* SHARE: nothing shared at each example's start *)
   r.Repl.share_dir <- share_root;
+  List.iter (fun e -> try Sys.remove (Filename.concat share_root (Repl.field_s e "name" ^ ".bas")) with Sys_error _ -> ())
+    (Repl.read_index r);
+  (try Sys.remove (Repl.index_file r) with Sys_error _ -> ());
   r.Repl.address <- (fun () -> "example.test");
   if session then begin
     r.Repl.read <- (fun () ->

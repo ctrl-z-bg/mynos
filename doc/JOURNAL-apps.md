@@ -2719,3 +2719,21 @@ frames off by one.
 
 **Lesson.** An example with its output is a claim the tests check; an
 example without one only shows that the program is BASIC.
+
+## 2026-12-02 — SHARE's examples inside MyNOS: no directory in /tmp
+
+**Symptom.** The suites on three architectures: inside MyNOS (lane g)
+the two `SHARE` sessions failed, `Cannot share:
+/tmp/basic-share-test/hello.bas: Invalid argument`; on the host they
+passed.
+
+**Cause.** The examples' share directory was a directory made in the
+temporary one; MyNOS's `/tmp` makes no directories (the `mkdir` failed
+quietly, the file's open then failed).
+
+**Fix.** The tests use their own directory where one can be made, the
+temporary directory itself otherwise, and at each example take away
+the index and the programs it lists.
+
+**Lesson.** The host's file system is not MyNOS's: a test that makes
+directories must be run where the program runs.
