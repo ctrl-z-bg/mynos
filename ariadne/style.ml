@@ -2247,6 +2247,10 @@ let content_text (n : Dom.node) (v : cv list) =
   match List.filter (fun c -> c <> Tok Whitespace) v with
   | [ Tok (Ident ("none" | "normal")) ] -> None
   | parts ->
+    (* (after a /: its alternative text, for accessibility, not shown:
+       CSS Generated Content 3, 2) *)
+    let rec shown = function [] -> [] | Tok (Delim "/") :: _ -> [] | c :: r -> c :: shown r in
+    let parts = shown parts in
     let b = Buffer.create 16 in
     List.iter (function
         | Tok (String s) -> Buffer.add_string b s
@@ -2257,8 +2261,9 @@ let content_text (n : Dom.node) (v : cv list) =
         | Tok (Ident "open-quote") -> Buffer.add_string b "\xe2\x80\x9c"
         | Tok (Ident "close-quote") -> Buffer.add_string b "\xe2\x80\x9d"
         | _ -> ()) parts;
-    let t = Buffer.contents b in
-    if t = "" then None else Some t
+    (* (an empty string is content too: an empty box, a clearfix's;
+       CSS 2 12.2: only none and normal make no box) *)
+    Some (Buffer.contents b)
 
 (* each document's @font-face rules, as its last cascade had them (Fonts
    reads them: a style's scope is its document's) *)

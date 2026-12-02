@@ -43,6 +43,7 @@ type t = {
   prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
   mutable prefetch_module : string -> unit;        (* a module's import: fetched ahead (a CORS request), from now *)
   mutable caret : (Dom.node * int) option;          (* the caret in an editing host (a node, a byte of its data): the window draws it *)
+  mutable caret_range : int option;                 (* ... or the live range it is (Nodes.ranges): where the DOM's changes move it *)
   mutable sel_segments : (Dom.node * int * int) list;   (* a selection in an editing host: its texts' selected bytes (the window's highlight) *)
   mutable clipboard_read : unit -> string;          (* the system's clipboard (the window's: Clipboard.get), for copy/paste events *)
   mutable clipboard_write : string -> unit;
@@ -103,7 +104,7 @@ let set_doc_csp (doc : Dom.node) l =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -1326,10 +1327,13 @@ let call_ t op (args : string list) : string list =
   | "clipboardRead", [] -> [ t.clipboard_read () ]
   | "clipboardWrite", [ s ] -> t.clipboard_write s; []
   (* the caret to draw (none: ""), as the selection is in an editing host *)
-  | "caret", [] -> t.caret <- None; []
+  | "caret", [] -> t.caret <- None; t.caret_range <- None; []
+  (* the caret: a collapsed live range (the selection's), drawn where it is *)
+  | "caretRange", [ id ] -> t.caret <- None; t.caret_range <- int_of_string_opt id; []
   | "caret", [ n; off ] ->
     let n = node t n in
     let o = Option.value (int_of_string_opt off) ~default:0 in
+    t.caret_range <- None;
     t.caret <- Some (n, (match n.kind with Dom.Text _ -> byte_of_utf16 (text_data n) o | _ -> 0)); []
   | "elementAt", [ x; y ] ->
     opt (t.geometry.element_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0))
@@ -1559,3 +1563,15 @@ let take_op_times () =
       Hashtbl.reset op_times;
       List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
 
+
+(* the caret to draw now: a live range's start (if collapsed), or the one
+   told *)
+let caret_now t =
+  match t.caret_range with
+  | Some id ->
+    (match Nodes.range id with
+     | r when r.Nodes.sc == r.ec && r.so = r.eo ->
+       Some (r.sc, (match r.sc.Dom.kind with Dom.Text _ -> byte_of_utf16 (text_data r.sc) r.so | _ -> 0))
+     | _ -> None
+     | exception _ -> None)
+  | None -> t.caret
