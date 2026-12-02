@@ -3424,6 +3424,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   interpreter (alphabetical, `ENDIF`, appendix A's 77 messages), and
   appendix F, the index, made by `tools/basic-index.py` and checked by
   the suite. Host tests: 228 examples.
+- **2026-12-02** — Published to mynos-packages (cc75a94): basic 1.0, its
+  first publication (phases 1 to 4, the manual, HELP), built from
+  6c4ab9d. Only basic's entry and files added (index.json, index-2.json,
+  docs/basic.md, its archive); the previous generation's archives left
+  as they were. Lane g passed on i386, x86_64 and AArch64 before.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in
