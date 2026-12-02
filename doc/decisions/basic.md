@@ -63,7 +63,17 @@ them: `tests/basic/`, in a lane of `tools/run-tests.sh`).
   error is the last line. The `Ready.` that follows is not written.
 - In an output block, `⟨Esc⟩`: the test presses Esc once what comes
   before it has appeared; `⟨type Ada⟩`: the test types `Ada` and Enter
-  (`Ada` then shows on the screen in its place).
+  (`Ada` then shows on the screen in its place); `⟨key q⟩`, `⟨key
+  left⟩`: a key pressed for `INKEY$`, once what comes before it has
+  appeared (phase 4's manual: the games are tests).
+- `RND` draws the same numbers in every run of the tests (a seed of the
+  tests'); `RANDOMIZE` alone draws its own. A game's output in the manual
+  is one game's, and says so.
+- The examples have a screen of their own, with the machine's font and
+  palette: the drawing statements run on it, and an example that draws
+  ends by asking it (`POINT`, `HIT`). The network is the tests' own:
+  `example.test` serves pages and what `SHARE` shared, `echo.test` is a
+  machine `LINK` reaches that sends back what it gets.
 - A ```` ```session ```` block is a dialogue at `Ready.`: the lines the
   user types start with `> ` (on the real screen there is no `>`);
   everything else is what the machine writes, `Ready.` included.
@@ -1896,6 +1906,14 @@ messages, the keys and the characters, the palette, the differences
 from the old machines, the command). Its examples are tests too, as in
 this document, and lane g runs them in MyNOS. Phase 3 adds its
 chapters when its statements work.
+
+Phase 4's, by the owner (2026-12-02): every example with its output
+where it can have one; chapter 12, "A game for two", the game that
+ends the tutorial as the old manuals' did (two ships over `LINK`, with
+sprites, `FRAME` and `PLAY`), so the reference became chapters 13 to
+15; an index (appendix F); and `HELP` at `Ready.`, which writes the
+reference's entry for a statement or a function from the manual in the
+package, so that the machine's help and its manual are one text.
 
 ## Not now
 

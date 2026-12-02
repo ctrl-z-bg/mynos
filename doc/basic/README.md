@@ -53,3 +53,4 @@ an example that draws ends by asking the screen what it has.
 - C. [The palette](appendix-c-palette.md)
 - D. [For those who knew the old machines](appendix-d-old-machines.md)
 - E. [The command `basic`](appendix-e-command.md)
+- F. [Index](appendix-f-index.md)

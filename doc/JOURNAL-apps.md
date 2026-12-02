@@ -2763,3 +2763,25 @@ in its output showed it, and the prose moved before the program.
 
 **Lesson.** A passing test that cannot fail tests nothing: break it
 once on purpose.
+
+## 2026-12-02 — BASIC's manual: appendix D, a reading, an index
+
+**What** (mynos-pa14.5, the owner's points 1, 2 and 5):
+- Appendix D said `SCREEN` and `SPRITE` were "not there": it now says
+  how the MSX's `SCREEN`, `SPRITE$`, `PUT SPRITE`, `ON SPRITE`, `COLOR=`,
+  `SOUND`, `PLAY` and `TRON` are written here, lists phase 4 among what
+  is new, and carries a tested example of an MSX program's sprites.
+- A reading: a script compared the reference with the lexer's keywords
+  and the parser's functions (all there), the statements' entries were
+  put back in alphabetical order (eight were not), `ENDIF` is named
+  (it was accepted, never said), and appendix A gained the messages the
+  code gives that it did not explain (SHARE's, HELP's, LINK's, the
+  statements' "written otherwise", the blocks' misplaced parts): 77.
+- Appendix F, the index, is made from the manual by
+  `tools/basic-index.py`: BASIC's words with the chapters that use them
+  and their reference entry in bold, then the tutorial's topics. The
+  suite checks that it is the one the manual makes (on the host: the
+  containers have no python3).
+
+**Lesson.** An index written by hand is out of date at the next
+chapter; one made from the text, and checked, cannot be.

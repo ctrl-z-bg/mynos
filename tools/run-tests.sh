@@ -2131,6 +2131,15 @@ if [ -f system/ramdisk.dsk ]; then
     reject "FAIL /disk/pkg/basic/tests"
     reject "FAIL /disk/pkg/basic/manual"
     expect ", 0 failed, "
+    # the manual's index (appendix F) as the manual makes it (on the
+    # host, where python3 is: not in the containers)
+    if command -v python3 >/dev/null 2>&1; then
+        if python3 tools/basic-index.py --check >/dev/null; then
+            echo "ok    basic: the manual's index is the manual's (tools/basic-index.py)"
+        else
+            echo "FAIL  basic: the manual's index is not the manual's: run tools/basic-index.py"; fail=1
+        fi
+    fi
     expect "script-ran"                               # #!/sh.byte
     expect "Passed: 406, Failed: 0"                   # zmachine, Czech
     expect "717897987691852588770249"                 # scheme
