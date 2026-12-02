@@ -103,6 +103,10 @@ tests/render.byte: $(CORE) tests/render.ml
 tests/bench.byte: $(CORE) tests/bench.ml
 	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/bench.ml
 
+# the stages in several domains at once (mynos-3a9g.70): ocamlrun tests/parbench.byte DIR...
+tests/parbench.byte: $(CORE) tests/parbench.ml $(MYNOS)
+	$(OCAMLC) -I . -o $@ unix.cma $(CORE) tests/parbench.ml
+
 HTML5LIB = ../third_party/html5lib-tests/tokenizer ../third_party/wpt-html-parsing
 
 test: tests/run_tests.byte tests/html5lib.byte
