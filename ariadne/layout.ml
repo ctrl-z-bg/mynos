@@ -82,13 +82,14 @@ type item =
       (** an iframe's content box: the window draws the document it holds
           there (a page of its own) *)
   | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
-               clip : (int * int * int * int) option; round : rrect option }
+               clip : (int * int * int * int) option; round : rrect option; sticky : sticky option }
       (** a transformed element's items (CSS Transforms), in their painting
           order, as laid out (within gx, gy, gw x gh), drawn through [m]
           (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
           page); [clip]: its ancestors' (x0, y0, x1, y1), after the
           transform; [round]: a rounded box (border-radius) its items are
-          cut to, before the transform *)
+          cut to, before the transform; [sticky]: a sticky box's items,
+          moved as the scroll makes it stick ({!scrolled}) *)
   | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : int;
                sides : int array option; clip : (int * int * int * int) option }
       (** a rounded box filled (border-radius: a background's colour), or
@@ -96,6 +97,15 @@ type item =
           radii, top left (x, y), top right, bottom right, bottom left;
           [sides]: a ring's colours, top, right, bottom, left (-1: none),
           instead of [color] *)
+
+(* a sticky box (CSS Positioned Layout 3 §3.4): its element; its border
+   box as laid out (in flow, as a relative one at 0); its insets (top,
+   right, bottom, left); its containing block, its parent's content box
+   (its element, the widths of its border and padding: top, right, bottom,
+   left; the box itself, known once the page is laid out); its scroll
+   container's element (None: the viewport) *)
+and sticky = { kid : int; kx : int; ky : int; kw : int; kh : int; kins : Style.length array;
+               kcb : int; kpad : int array; kcbr : (int * int * int * int) option; kport : int option }
 
 (* a rounded rectangle: x, y, w, h and its radii (as Round's) *)
 and rrect = { rx : int; ry : int; rw : int; rh : int; rr : float array }
@@ -106,7 +116,8 @@ and rrect = { rx : int; ry : int; rw : int; rh : int; rr : float array }
       (** a box's background picture (or mask: its alpha in [tint]),
           painted in the box x, y, w, h: its tiles from {!tiles} *)
 
-type link = { lx : int; ly : int; lw : int; lh : int; href : string; anode : Dom.node }   (* its <a> *)
+type link = { lx : int; ly : int; lw : int; lh : int; href : string; anode : Dom.node;   (* its <a> *)
+              lstick : int }   (* inside a sticky box: its element, else 0 *)
 
 (* a word's (or a space's) text, where a caret can be: its text node, the
    bytes of its data it shows (start, end), what it shows, its font *)
@@ -117,6 +128,7 @@ type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
              hpe : bool;                 (* found by hit testing (pointer-events not none, visible) *)
              hz : (int * int) list;      (* its place in the painting order (the items' zkey) *)
              htext : tsrc option;        (* a word's or space's: its text (carets) *)
+             hstick : int;               (* inside a sticky box: its element (its innermost), else 0 *)
              hclip : (int * int * int * int) option }
              (* the overflow clip it is cut by (x0, y0, x1, y1), as its
                 items are: hit testing misses it outside (CSS Overflow 3:
@@ -135,7 +147,18 @@ type page = {
   unsized : string list;             (* pictures whose size was asked for and not known *)
   grids : (int * (string * string)) list;   (* grid containers' tracks as getComputedStyle resolves them *)
   scrollers : (int * scroller) list;  (* the scroll containers (overflow auto, scroll), by element *)
+  pins : pins;                       (* the boxes fixed to the viewport *)
+  sticks : pins;                     (* the items holding sticky boxes, the hits, frags, links in them *)
+  view : int * int;                  (* the viewport's size it was laid out for *)
+  base : page option;                (* {!scrolled}: the page as laid out *)
+  mutable shifted : (int * int * page) option;   (* the last {!scrolled} *)
 }
+
+(* the boxes fixed to the viewport (position: fixed: CSS 2 §9.6.1, their
+   containing block the viewport, CSS 2 §10.1; they do not move as the
+   page scrolls): their entries, as indices in items, hits, frags and
+   links, and their scroll containers' elements *)
+and pins = { pitems : int array; phits : int array; pfrags : int array; plinks : int array; pscrollers : int list }
 
 (* a scroll container (CSS Overflow 3): its element, its padding box (page
    coordinates, as laid out, not scrolled), its scrollable overflow's
@@ -345,34 +368,39 @@ type mark = { mi : int; ml : int; ma : int; mh : int; mf : int; ms : int }
 let mark o = { mi = Dynarray.length o.items_; ml = Dynarray.length o.links_; ma = List.length o.anchors_;
                mh = Dynarray.length o.hits_; mf = Dynarray.length o.frags_; ms = List.length o.scrollers_ }
 
+(* an item moved by (dx, dy) *)
+let move_item dx dy = function
+  (* (an empty fill, a slot's that nothing filled: left at 0,0) *)
+  | Fill f when f.w = 0 && f.h = 0 -> Fill f
+  | Fill f -> Fill { f with x = f.x + dx; y = f.y + dy }
+  | Text t -> Text { t with x = t.x + dx; y = t.y + dy }
+  | Image i -> Image { i with x = i.x + dx; y = i.y + dy;
+                              clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) i.clip }
+  | Bg b -> Bg { b with x = b.x + dx; y = b.y + dy;
+                        clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) b.clip }
+  | Control c -> Control { c with x = c.x + dx; y = c.y + dy }
+  | Frame f -> Frame { f with x = f.x + dx; y = f.y + dy;
+                              clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) f.clip }
+  | Gradient gr -> Gradient { gr with x = gr.x + dx; y = gr.y + dy;
+                                      clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip }
+  (* (moved in the page: after its transform) *)
+  | Round r ->
+    let mv (a, b, c, d) = (a + dx, b + dy, c + dx, d + dy) in
+    Round { r with x = r.x + dx; y = r.y + dy; clip = Option.map mv r.clip;
+                   hole = Option.map (fun h -> { h with rx = h.rx + dx; ry = h.ry + dy }) r.hole }
+  | Group gr ->
+    let m = Array.copy gr.m in
+    m.(4) <- m.(4) +. float dx; m.(5) <- m.(5) +. float dy;
+    Group { gr with m; clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip;
+                    sticky = Option.map (fun k -> { k with kx = k.kx + dx; ky = k.ky + dy;
+                                                           kcbr = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c, d)) k.kcbr }) gr.sticky }
+
 let translate o m dx dy =
   (* (a hit's clip moved with it, as an item's is) *)
   let move_clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
   if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
     for i = m.mi to Dynarray.length o.items_ - 1 do
-      Dynarray.set o.items_ i (match Dynarray.get o.items_ i with
-          (* (an empty fill, a slot's that nothing filled: left at 0,0) *)
-          | Fill f when f.w = 0 && f.h = 0 -> Fill f
-          | Fill f -> Fill { f with x = f.x + dx; y = f.y + dy }
-          | Text t -> Text { t with x = t.x + dx; y = t.y + dy }
-          | Image i -> Image { i with x = i.x + dx; y = i.y + dy;
-                                      clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) i.clip }
-          | Bg b -> Bg { b with x = b.x + dx; y = b.y + dy;
-                                clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) b.clip }
-          | Control c -> Control { c with x = c.x + dx; y = c.y + dy }
-          | Frame f -> Frame { f with x = f.x + dx; y = f.y + dy;
-                                      clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) f.clip }
-          | Gradient gr -> Gradient { gr with x = gr.x + dx; y = gr.y + dy;
-                                              clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip }
-          (* (moved in the page: after its transform) *)
-          | Round r ->
-            let mv (a, b, c, d) = (a + dx, b + dy, c + dx, d + dy) in
-            Round { r with x = r.x + dx; y = r.y + dy; clip = Option.map mv r.clip;
-                           hole = Option.map (fun h -> { h with rx = h.rx + dx; ry = h.ry + dy }) r.hole }
-          | Group gr ->
-            let m = Array.copy gr.m in
-            m.(4) <- m.(4) +. float dx; m.(5) <- m.(5) +. float dy;
-            Group { gr with m; clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip })
+      Dynarray.set o.items_ i (move_item dx dy (Dynarray.get o.items_ i))
     done;
     for i = m.mh to Dynarray.length o.hits_ - 1 do
       let h = Dynarray.get o.hits_ i in
@@ -438,6 +466,78 @@ let map_rect m x y w h =
   let x0 = int_of_float (Float.floor (fmin xs)) and y0 = int_of_float (Float.floor (fmin ys)) in
   (x0, y0, int_of_float (Float.ceil (fmax xs)) - x0, int_of_float (Float.ceil (fmax ys)) - y0)
 
+(* a sticky box's offset (CSS Positioned Layout 3 §3.4), its scroll
+   container's scrollport at (px, py, pw, ph) in the page: moved to stay
+   inside the scrollport less its insets (top over bottom, left over
+   right), as far as its containing block lets it *)
+let sticky_offset (k : sticky) ~port:(px0, py0, pw, ph) =
+  let ins i ~of_ = match k.kins.(i) with Style.Auto -> None | l -> Some (px l ~of_) in
+  let cx0, cy0, cw, ch = match k.kcbr with Some r -> r | None -> (min_int / 2, min_int / 2, max_int, max_int) in
+  let axis ~pos ~size ~p0 ~psize ~c0 ~csize ~near ~far =
+    match near, far with
+    | Some t, _ when pos < p0 + t -> min (p0 + t - pos) (max 0 (c0 + csize - (pos + size)))
+    | _, Some bo when pos + size > p0 + psize - bo -> - (min (pos + size - (p0 + psize - bo)) (max 0 (pos - c0)))
+    | _ -> 0 in
+  let dx = axis ~pos:k.kx ~size:k.kw ~p0:px0 ~psize:pw ~c0:cx0 ~csize:cw ~near:(ins 3 ~of_:pw) ~far:(ins 1 ~of_:pw) in
+  let dy = axis ~pos:k.ky ~size:k.kh ~p0:py0 ~psize:ph ~c0:cy0 ~csize:ch ~near:(ins 0 ~of_:ph) ~far:(ins 2 ~of_:ph) in
+  (dx, dy)
+
+let rec has_sticky = function
+  | Group { sticky = Some _; _ } -> true
+  | Group { items; _ } -> Array.exists has_sticky items
+  | _ -> false
+
+(* the page as the viewport shows it scrolled to (sx, sy): its boxes fixed
+   to the viewport moved with it (CSS 2 §9.6.1: they stay where they are
+   in the viewport), its sticky boxes where they stick, the rest as laid
+   out; the same page again for the same scroll *)
+let scrolled page ~sx ~sy =
+  let b = Option.value page.base ~default:page in
+  let p = b.pins and k = b.sticks in
+  if p.pitems = [||] && p.phits = [||] && p.pfrags = [||] && p.plinks = [||] && p.pscrollers = [] && k.pitems = [||] then b
+  else match b.shifted with
+    | Some (x, y, q) when x = sx && y = sy -> q
+    | _ ->
+      let move_clip dx dy = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
+      let move_hit dx dy h = { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip dx dy h.hclip } in
+      let move_link dx dy l = { l with lx = l.lx + dx; ly = l.ly + dy } in
+      let moved a idx f = if idx = [||] then a else (let a = Array.copy a in Array.iter (fun i -> a.(i) <- f a.(i)) idx; a) in
+      (* the fixed boxes, by the scroll *)
+      let items = moved b.items p.pitems (move_item sx sy) in
+      let hits = moved b.hits p.phits (move_hit sx sy) and frags = moved b.frags p.pfrags (move_hit sx sy) in
+      let links = moved b.links p.plinks (move_link sx sy) in
+      let scrollers = List.map (fun (id, (sc : scroller)) ->
+          if List.mem id p.pscrollers then (id, { sc with spx = sc.spx + sx; spy = sc.spy + sy }) else (id, sc))
+          b.scrollers in
+      (* the sticky ones, outer before inner (an inner one sticks where
+         the outer has gone); each one's total offset, for its boxes *)
+      let offsets = Hashtbl.create 8 in
+      let vw, vh = b.view in
+      let port (kk : sticky) = match kk.kport with
+        | None -> Some (sx, sy, vw, vh)
+        | Some id -> Option.map (fun (sc : scroller) -> (sc.spx, sc.spy, sc.spw, sc.sph)) (List.assoc_opt id scrollers) in
+      let rec stick (ax, ay) it = match it with
+        | Group { sticky = Some kk; _ } ->
+          let dx, dy = match port kk with Some pt -> sticky_offset kk ~port:pt | None -> (0, 0) in
+          let ax = ax + dx and ay = ay + dy in
+          Hashtbl.replace offsets kk.kid (ax, ay);
+          (match move_item dx dy it with
+           | Group gr -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+           | it -> it)
+        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+        | it -> it in
+      let items = if k.pitems = [||] then items else (let a = if items == b.items then Array.copy items else items in
+                                                      Array.iter (fun i -> a.(i) <- stick (0, 0) a.(i)) k.pitems; a) in
+      let by id f x = match Hashtbl.find_opt offsets id with Some (dx, dy) when dx <> 0 || dy <> 0 -> f dx dy x | _ -> x in
+      let restick a idx get f = if idx = [||] then a else (let a = if a == get b then Array.copy a else a in
+                                                           Array.iter (fun i -> a.(i) <- f a.(i)) idx; a) in
+      let hits = restick hits k.phits (fun b -> b.hits) (fun h -> by h.hstick move_hit h) in
+      let frags = restick frags k.pfrags (fun b -> b.frags) (fun h -> by h.hstick move_hit h) in
+      let links = restick links k.plinks (fun b -> b.links) (fun l -> by l.lstick move_link l) in
+      let q = { b with items; hits; frags; links; scrollers; base = Some b; shifted = None } in
+      b.shifted <- Some (sx, sy, q);
+      q
+
 (* an item's box (x, y, w, h): a text's from its font; a group's after
    its transform *)
 let item_box = function
@@ -471,7 +571,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     Dynarray.truncate o.items_ m.mi;
     Dynarray.truncate o.zkeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
-      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None });
+      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None });
       Dynarray.add_last o.zkeys_ o.zkey
     end;
     let remap get set len from =
@@ -544,7 +644,7 @@ let rr_cover rr px py =
 (* an item cut to a rounded box: a group of it, untransformed *)
 let rounded it rr =
   let gx, gy, gw, gh = item_box it in
-  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr }
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None }
 
 (* what a box emitted since [m], cut to its rounded box (overflow) *)
 let round_group o m rr =
@@ -562,10 +662,58 @@ let round_group o m rr =
     Dynarray.truncate o.zkeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
       Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                          clip = None; round = Some rr });
+                                          clip = None; round = Some rr; sticky = None });
       Dynarray.add_last o.zkeys_ key
     end
   end
+
+(* a sticky box: what it emitted since [m], one Group (its items in
+   their painting order, at its place in its parent's), moved as the
+   scroll makes it stick; its boxes for the pointer and its links marked
+   as its (an inner sticky box's: kept) *)
+let sticky_group o m (k : sticky) =
+  let n = Dynarray.length o.items_ in
+  if o.dry = 0 then begin
+    if m.mi < n then begin
+      let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+      Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
+      let items = Array.map snd subs in
+      let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
+          let x, y, w, h = item_box it in
+          if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
+          (max_int, max_int, min_int, min_int) items in
+      Dynarray.truncate o.items_ m.mi;
+      Dynarray.truncate o.zkeys_ m.mi;
+      if x1 > x0 && y1 > y0 then begin
+        Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
+                                            clip = None; round = None; sticky = Some k });
+        Dynarray.add_last o.zkeys_ o.zkey
+      end
+    end;
+    for i = m.mh to Dynarray.length o.hits_ - 1 do
+      let h = Dynarray.get o.hits_ i in if h.hstick = 0 then Dynarray.set o.hits_ i { h with hstick = k.kid }
+    done;
+    for i = m.mf to Dynarray.length o.frags_ - 1 do
+      let h = Dynarray.get o.frags_ i in if h.hstick = 0 then Dynarray.set o.frags_ i { h with hstick = k.kid }
+    done;
+    for i = m.ml to Dynarray.length o.links_ - 1 do
+      let l = Dynarray.get o.links_ i in if l.lstick = 0 then Dynarray.set o.links_ i { l with lstick = k.kid }
+    done
+  end
+
+(* a sticky box's scroll container (CSS Overflow 3): its nearest ancestor
+   whose overflow is not visible, the root's and (the root's visible) the
+   body's the viewport's (CSS Overflow 3 §3.3: they propagate) *)
+let sticky_port o (n : Dom.node) =
+  let visible (x : Dom.node) = match Style.get o.styles x with Some st -> not st.Style.overflow_clip | None -> true in
+  let rec up (x : Dom.node) = match Nodes.parent_element x with
+    | None -> None
+    | Some p when Dom.is_html p "html" -> None
+    | Some p when Dom.is_html p "body" && (match Nodes.parent_element p with Some r -> visible r | None -> true) -> up p
+    | Some p -> (match Style.get o.styles p with
+        | Some pst when pst.Style.overflow_clip || pst.scroll_x || pst.scroll_y -> Some p.Dom.id
+        | _ -> up p) in
+  up n
 
 (* ---- floats ---- *)
 
@@ -1845,7 +1993,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let clip_out = o.clip in
   if transformed then o.clip <- None;
   let hit_slot = Dynarray.length o.hits_ in
-  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = None };
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = None; hstick = 0 };
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
@@ -1999,7 +2147,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     end
   end;
   o.clip <- saved_clip;
-  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = o.clip };
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = o.clip; hstick = 0 };
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
@@ -2115,6 +2263,16 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
         | Style.Tf_translate (tx, ty) -> (dx + px tx ~of_:bw, dy + px ty ~of_:h)
         | _ -> (dx, dy)) (0, 0) (transforms st) in
     translate o start dx dy
+  end;
+  (* sticky: grouped, to stick as the page scrolls *)
+  if st.position = Sticky && o.dry = 0 then begin
+    let parent = Nodes.parent_element n in
+    let kpad = match Option.bind parent (Style.get o.styles) with
+      | Some pst -> Array.init 4 (fun k -> int_of_float (Style.border pst k) + px pst.Style.padding.(k) ~of_:cw)
+      | None -> Array.make 4 0 in
+    sticky_group o start { kid = n.id; kx = bx; ky = y; kw = bw; kh = h; kins = st.inset;
+                           kcb = (match parent with Some p -> p.id | None -> -1); kpad; kcbr = None;
+                           kport = sticky_port o n }
   end;
   let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
   o.op <- op0;
@@ -2294,7 +2452,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
              | Some (tnode, tstart, tend), Space -> Some { tnode; tstart; tend; tshown = " "; tfont = f }
              | _ -> None in
-           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; htext; hclip = o.clip }
+           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; htext; hclip = o.clip; hstick = 0 }
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
@@ -2368,7 +2526,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            | _ -> ())
         end;
         (match a.link with
-         | Some (href, anode) when aw > 0 -> add_link o { lx = !cx; ly = line_y; lw = aw; lh = lh; href; anode }
+         | Some (href, anode) when aw > 0 -> add_link o { lx = !cx; ly = line_y; lw = aw; lh = lh; href; anode; lstick = 0 }
          | _ -> ());
         cx := !cx + aw) line;
     y := !y + lh;
@@ -3762,13 +3920,26 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   (* the initial containing block's absolutely positioned boxes *)
   (* (fixed boxes inside them join the list as they are laid out: laid
      out in turn, till none is left) *)
+  (* (a fixed box's: the viewport (CSS 2 §10.1), at the scroll 0; what it
+     emitted kept, for {!scrolled}) *)
+  let fixed = ref [] in
   (match o.abs with
    | l :: _ ->
      let rec drain () = match !l with
        | [] -> ()
-       | pend -> l := []; List.iter (layout_abs o (0, 0, width, max height total) ~depth:1) (List.rev pend); drain () in
+       | pend -> l := [];
+         List.iter (fun (p : pending) ->
+             if p.pst.position = Fixed then begin
+               let m0 = mark o in
+               layout_abs o (0, 0, width, height) p ~depth:1;
+               fixed := (m0, mark o) :: !fixed
+             end else layout_abs o (0, 0, width, max height total) p ~depth:1) (List.rev pend);
+         drain () in
      drain ()
    | [] -> ());
+  let ranges f = List.concat_map (fun (a, b) -> List.init (max 0 (f b - f a)) (fun i -> f a + i)) !fixed in
+  let pinned_item = Array.make (Dynarray.length o.items_) false in
+  List.iter (fun i -> pinned_item.(i) <- true) (ranges (fun m -> m.mi));
   let bg_of n = match Option.bind n (Style.get styles) with
     | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
   let canvas = match bg_of root with
@@ -3776,10 +3947,11 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
     | None -> bg_of (Dom.find (fun n -> Dom.is_html n "body") doc) in
   let background = Option.value canvas ~default:0xFFFFFF in
   (* positioned boxes may reach below the flow *)
-  let bottom = Dynarray.fold_left (fun m it -> match it with
+  (* (the fixed boxes: not the page's, CSS Overflow 3's scrollable overflow) *)
+  let bottom = Dynarray.fold_left (fun (m, i) it -> (if pinned_item.(i) then m else match it with
       | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
       | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ | Round _ -> m
-      | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)) total o.items_ in
+      | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)), i + 1) (total, 0) o.items_ |> fst in
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the
      flow's, (0, 0) *)
@@ -3789,16 +3961,41 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
     | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else compare_zkeys [] ys
     | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else compare_zkeys xs ys in
   let items = Dynarray.to_array o.items_ and zkeys = Dynarray.to_array o.zkeys_ in
+  let order = Array.init (Array.length items) Fun.id in
+  if not (Array.length zkeys <> Array.length items || not (Array.exists (fun k -> k <> []) zkeys)) then
+    Array.stable_sort (fun a b -> compare_zkeys zkeys.(a) zkeys.(b)) order;
+  let items = Array.map (fun i -> items.(i)) order in
+  (* sticky boxes: their containing blocks' boxes, now that they are laid out *)
   let items =
-    if Array.length zkeys <> Array.length items || not (Array.exists (fun k -> k <> []) zkeys) then items
+    if not (Array.exists has_sticky items) then items
     else begin
-      let idx = Array.init (Array.length items) Fun.id in
-      Array.stable_sort (fun a b -> compare_zkeys zkeys.(a) zkeys.(b)) idx;
-      Array.map (fun i -> items.(i)) idx
+      let boxes = Hashtbl.create 64 in
+      Dynarray.iter (fun h -> Hashtbl.replace boxes h.hnode.Dom.id h) o.hits_;
+      let rec fill = function
+        | Group ({ sticky = Some k; _ } as gr) ->
+          let kcbr = Option.map (fun h -> (h.hx + k.kpad.(3), h.hy + k.kpad.(0),
+                                           max 0 (h.hw - k.kpad.(3) - k.kpad.(1)), max 0 (h.hh - k.kpad.(0) - k.kpad.(2))))
+              (Hashtbl.find_opt boxes k.kcb) in
+          Group { gr with sticky = Some { k with kcbr }; items = Array.map fill gr.items }
+        | Group gr as it when has_sticky it -> Group { gr with items = Array.map fill gr.items }
+        | it -> it in
+      Array.map fill items
     end in
-  let page = { items; links = Dynarray.to_array o.links_; height = max total bottom; background; canvas;
-    anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = Dynarray.to_array o.hits_;
-    frags = Dynarray.to_array o.frags_; scrollers = o.scrollers_ } in
+  let indices a f = Array.of_list (List.filter (fun i -> f a.(i)) (List.init (Array.length a) Fun.id)) in
+  let hits_a = Dynarray.to_array o.hits_ and frags_a = Dynarray.to_array o.frags_ and links_a = Dynarray.to_array o.links_ in
+  let sticks = { pitems = indices items has_sticky; phits = indices hits_a (fun h -> h.hstick <> 0);
+                 pfrags = indices frags_a (fun h -> h.hstick <> 0); plinks = indices links_a (fun l -> l.lstick <> 0);
+                 pscrollers = [] } in
+  let pins = { pitems = Array.of_list (List.filter (fun j -> pinned_item.(order.(j))) (List.init (Array.length order) Fun.id));
+               phits = Array.of_list (ranges (fun m -> m.mh)); pfrags = Array.of_list (ranges (fun m -> m.mf));
+               plinks = Array.of_list (ranges (fun m -> m.ml));
+               (* (the scroll containers added: the list's first ones) *)
+               pscrollers = List.concat_map (fun (a, b) ->
+                   List.filteri (fun i _ -> i < b.ms - a.ms) (List.filteri (fun i _ -> i >= List.length o.scrollers_ - b.ms) o.scrollers_)
+                   |> List.map fst) !fixed } in
+  let page = { items; links = links_a; height = max total bottom; background; canvas;
+    anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
+    frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None } in
   (match cache with
    | Some c ->
      c.c_boxes <- o.recorded_;

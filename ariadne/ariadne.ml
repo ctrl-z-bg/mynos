@@ -2271,6 +2271,8 @@ let window first =
            | _ -> s in
          Gui.scroll_to ui 2 s; st.want_scroll <- None
        | None -> ());
+      (* (its fixed boxes where the viewport, as scrolled, shows them) *)
+      let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
       mark "layout";
       (* the frames drawn last frame: the one under the pointer (the
          innermost); the link there in its page *)
@@ -2533,7 +2535,7 @@ let window first =
       let g = Option.value target ~default:g in
       Array.iter (fun (it : Layout.item) ->
           match it with
-          | Group { m; items; gx; gy; gw; gh; clip; round } ->
+          | Group { m; items; gx; gy; gw; gh; clip; round; _ } ->
             paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth
           | Round { x; y; w; h; r; hole; color; sides; clip } ->
             incr drawn;
@@ -2922,6 +2924,7 @@ let window first =
                    | Some s when locked -> s.Scripts.view <- (w, h); Scripts.scrolled_to s (0, f.fscroll)
                    | _ -> ());
                   let cox = sx and coy = sy - f.fscroll in
+                  let cp = Layout.scrolled cp ~sx:0 ~sy:f.fscroll in
                   frames_drawn := (x0, y0, x1, y1, f, c, cp, cox, coy) :: !frames_drawn;
                   Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
                       Option.iter (Gfx.fill g x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
@@ -2934,6 +2937,7 @@ let window first =
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           offset := box_y - top;
+          let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
           let l = st.shown in
           let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in
           let frames = Hashtbl.fold (fun _ f acc ->

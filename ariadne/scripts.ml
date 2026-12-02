@@ -344,6 +344,7 @@ type session = {
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
+  mutable laid_scrolled : (Layout.page * Layout.index) option;   (* ... scrolled ({!Layout.scrolled}), its index *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
   mutable want_scroll : (int * int) option;   (* asked by a script (scrollTo) *)
@@ -376,6 +377,17 @@ let laid_out s =
     s.laid <- Some (s.dom.version, page, idx, styles);
     s.laid_fresh <- fresh; s.laid_ins <- ins;
     (page, idx, styles)
+
+(* ... as the viewport shows it, scrolled: its fixed boxes where they are
+   seen (CSS 2 §9.6.1) *)
+let laid_out s =
+  let page, idx, styles = laid_out s in
+  let sx, sy = s.scroll in
+  let q = Layout.scrolled page ~sx ~sy in
+  if q == page then (page, idx, styles)
+  else match s.laid_scrolled with
+    | Some (q', idx') when q' == q -> (q, idx', styles)
+    | _ -> let idx' = Layout.index q in s.laid_scrolled <- Some (q, idx'); (q, idx', styles)
 
 (* the styles as the tree is now, without a layout if the window can give
    them (a script's style reads among its writes: no layout each time) *)
@@ -1154,7 +1166,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     let styles = Style.compute ~width ~height [] doc in
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
-  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
+  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
@@ -1198,7 +1210,7 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
+                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -1357,7 +1369,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
                                     (match changed with Some c -> Printf.sprintf "%d nodes changed" (Hashtbl.length c) | None -> "all")
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
-      let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
+      let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
