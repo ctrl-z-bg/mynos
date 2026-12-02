@@ -96,6 +96,9 @@ let pages = [
   "/data.json", {|{"name": "MyNOS BASIC", "year": 2026, "tags": ["retro", "exact"], "parent": null}|};
 ]
 
+(* SHARE's directory in the tests: served by the .test hosts as /basic *)
+let share_root = Filename.concat (Filename.get_temp_dir_name ()) "basic-share-test"
+
 let fake_http _meth url _body _headers _timeout =
   let host = Interp.host_of url in
   if not (String.ends_with ~suffix:".test" host) then raise (Value.Error ("Network error: host not found"));
@@ -103,7 +106,16 @@ let fake_http _meth url _body _headers _timeout =
   let path = String.sub url i (String.length url - i) in
   match List.assoc_opt path pages with
   | Some body -> (200, "OK", body)
-  | None -> (404, "Not Found", "")
+  | None ->
+    let shared = "/basic/" in
+    let n = String.length shared in
+    if String.length path > n && String.sub path 0 n = shared && not (String.contains path '\\')
+       && not (String.length path > n + 1 && String.sub path n 2 = "..") then
+      match In_channel.with_open_bin (Filename.concat share_root (String.sub path n (String.length path - n)))
+              In_channel.input_all with
+      | body -> (200, "OK", body)
+      | exception Sys_error _ -> (404, "Not Found", "")
+    else (404, "Not Found", "")
 
 (* LINK, for the tests: two ends of a pipe of lines, in this process;
    the machine waiting is 127.0.0.1, and a link to any address reaches it *)
@@ -228,6 +240,10 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
   (* going back, what the program writes again is not the test's *)
   r.Repl.quiet_back <- true;
   r.Repl.dir <- Filename.get_temp_dir_name ();
+  (* SHARE: a directory of the tests' own, empty at each example *)
+  (try Array.iter (fun f -> Sys.remove (Filename.concat share_root f)) (Sys.readdir share_root) with Sys_error _ -> ());
+  r.Repl.share_dir <- share_root;
+  r.Repl.address <- (fun () -> "example.test");
   if session then begin
     r.Repl.read <- (fun () ->
         match next_event () with

@@ -24,6 +24,9 @@ type t = {
   mutable running : bool;               (* a program runs (not a line typed) *)
   mutable read : unit -> string option; (* a line typed at Ready. *)
   mutable dir : string;                 (* SAVE, LOAD and DIR's *)
+  mutable share_dir : string;           (* SHARE's: what httpd serves as /basic *)
+  mutable today : unit -> string;       (* "2026-12-02": SHARE's dates *)
+  mutable address : unit -> string;     (* this machine's, for SHARE's address *)
   mutable mode : mode;
   mutable cls : unit -> unit;
   mutable edit : t -> unit;             (* EDIT: the window's editor *)
@@ -193,6 +196,110 @@ let dir r =
     let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".bas") (Array.to_list files)) in
     if files = [] then say r "No programs"
     else List.iter (fun f -> print r (Filename.chop_suffix f ".bas"); print r "\n") files
+
+(* {1 SHARE: programs for others, as on a BBS (doc/decisions/basic.md, "SHARE")}
+
+   Shared, a program is a file of share_dir (/disk/web/basic, which
+   MyNOS's web server serves as /basic) and an entry of its index.json:
+   its name, its first REM, its size, its date. DIR "http://…" lists
+   another machine's. *)
+
+let index_file r = Filename.concat r.share_dir "index.json"
+
+let read_index r =
+  match In_channel.with_open_bin (index_file r) In_channel.input_all with
+  | exception Sys_error _ -> []
+  | text ->
+    match Value.of_json text with
+    | Value.List l -> Array.to_list (Value.list_items l)
+    | _ -> []
+    | exception Value.Error _ -> []
+
+let field e k = match e with
+  | Value.Dict d -> (match Value.dict_get d k with Some v -> v | None -> Value.Null)
+  | _ -> Value.Null
+
+let field_s e k = match field e k with Value.Str s -> s | _ -> ""
+
+let write_index r entries =
+  let text = Value.to_json (Value.new_list (Array.of_list entries)) in
+  Out_channel.with_open_bin (index_file r) (fun oc -> output_string oc text; output_char oc '\n')
+
+(* the listing of an index: name, size, date, description *)
+let list_index r entries =
+  if entries = [] then say r "No programs shared"
+  else
+    List.iter (fun e ->
+        let name = field_s e "name" in
+        let size = match field e "size" with Value.Num n -> Number.to_int_round n | _ -> 0 in
+        print r (Printf.sprintf "%-*s%3d KB  %s  %s\n" (max 10 (String.length name + 1)) name
+                   (max 1 ((size + 1023) / 1024)) (field_s e "date") (field_s e "description"))) entries
+
+(* the first REM: the program's description *)
+let description lines =
+  let rem l =
+    let l = String.trim l in
+    let i = ref 0 in
+    while !i < String.length l && Lexer.is_digit l.[!i] do incr i done;
+    let l = String.trim (String.sub l !i (String.length l - !i)) in
+    if String.length l >= 3 && String.uppercase_ascii (String.sub l 0 3) = "REM" then
+      Some (String.trim (String.sub l 3 (String.length l - 3)))
+    else if String.length l >= 1 && l.[0] = '\'' then Some (String.trim (String.sub l 1 (String.length l - 1)))
+    else None in
+  match List.find_map rem lines with Some d -> d | None -> ""
+
+let mkdirs dir =
+  let rec go d =
+    if not (Sys.file_exists d) then begin
+      go (Filename.dirname d);
+      (try Sys.mkdir d 0o755 with Sys_error _ -> ())
+    end in
+  go dir
+
+let share r arg =
+  let arg = String.trim arg in
+  let off = String.length arg >= 3 && String.uppercase_ascii (String.sub arg 0 3) = "OFF" in
+  if arg = "" then list_index r (read_index r)
+  else if off then begin
+    let name = String.lowercase_ascii (name_arg (String.sub arg 3 (String.length arg - 3))) in
+    let entries = read_index r in
+    if not (List.exists (fun e -> field_s e "name" = name) entries) then
+      raise (Value.Error ("Not shared: " ^ name));
+    (try Sys.remove (Filename.concat r.share_dir (name ^ ".bas")) with Sys_error _ -> ());
+    write_index r (List.filter (fun e -> field_s e "name" <> name) entries)
+  end else begin
+    let name = String.lowercase_ascii (name_arg arg) in
+    if name = "" || not (String.for_all (fun c -> Lexer.is_digit c || (c >= 'a' && c <= 'z') || c = '-' || c = '_') name) then
+      raise (Value.Error "A name of letters, digits, - and _");
+    if r.lines = [] then raise (Value.Error "No program to share");
+    (match r.m.Interp.host.Interp.confirm
+             (Printf.sprintf "Share %s on the network? Anyone who reaches this machine can load it (Y/N) " name) with
+     | 'Y' -> ()
+     | _ -> raise (Value.Error "Not shared"));
+    (try
+       mkdirs r.share_dir;
+       let text = String.concat "" (List.map (fun l -> l ^ "\n") r.lines) in
+       Out_channel.with_open_bin (Filename.concat r.share_dir (name ^ ".bas")) (fun oc -> output_string oc text);
+       let d = Value.new_dict () in
+       Value.dict_set d "name" (Value.Str name);
+       Value.dict_set d "description" (Value.Str (description r.lines));
+       Value.dict_set d "size" (Value.Num (Number.of_int (String.length text)));
+       Value.dict_set d "date" (Value.Str (r.today ()));
+       write_index r (List.filter (fun e -> field_s e "name" <> name) (read_index r) @ [ Value.Dict d ])
+     with Sys_error e -> raise (Value.Error ("Cannot share: " ^ e)));
+    say r (Printf.sprintf "Shared as http://%s/basic/%s.bas" (r.address ()) name)
+  end
+
+(* DIR "http://host": the programs another machine shares *)
+let dir_remote r url =
+  let url = if String.ends_with ~suffix:"/" url then String.sub url 0 (String.length url - 1) else url in
+  let m = r.m in
+  m.Interp.allowed <- []; m.Interp.all_hosts <- false;
+  let text = Interp.http m (url ^ "/basic/index.json") None [] in
+  match Value.of_json text with
+  | Value.List l -> list_index r (Array.to_list (Value.list_items l))
+  | _ -> raise (Value.Error "Not a list of programs")
+  | exception Value.Error _ -> raise (Value.Error "Not a list of programs")
 
 (* RENUM [start[, step]]: every line numbered, the jumps to numbers
    following them *)
@@ -469,7 +576,13 @@ let command r (s : string) =
         `Done
       | "LOAD" -> load r rest; `Done
       | "SAVE" -> save r rest; `Done
-      | "DIR" -> dir r; `Done
+      | "DIR" ->
+        let a = String.trim rest in
+        if a = "" then dir r
+        else if is_url (name_arg a) then dir_remote r (name_arg a)
+        else raise (Value.Error "DIR, or DIR \"http://address\"");
+        `Done
+      | "SHARE" -> share r rest; `Done
       | "RENUM" -> renum r rest; `Done
       | "EDIT" -> r.edit r; `Done
       | "SYSTEM" -> raise Quit
@@ -584,6 +697,7 @@ let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
             read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ());
+            share_dir = "/disk/web/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
             edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None;
             snapshot = (fun () -> fun () -> ()); quiet_back = false; start_screen = (fun () -> ());
             start_seed = Random.get_state (); cur_stop = None; cur_ctx = None; stop_inside = false; can_back = false;

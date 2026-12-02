@@ -117,7 +117,9 @@ PRINT a; b$; t
 
 ### DIR — Ready.
 
-`DIR` — the programs in `/disk/basic`.
+`DIR` — the programs in `/disk/basic`. `DIR "http://10.0.9.10"` — the
+programs another machine shares (`SHARE`): name, size, date,
+description.
 
 ### EDIT — Ready.
 
@@ -351,6 +353,19 @@ Errors: `No task 9`, `Link lost`.
 
 `SERVICES` — writes the services running in MyNOS, with their
 protocols.
+
+### SHARE — Ready.
+
+`SHARE "name"` — publishes the program in memory on the network, as on
+a BBS, after asking (`Share name on the network? Anyone who reaches
+this machine can load it (Y/N)`): it is saved as
+`/disk/web/basic/name.bas`, which MyNOS's web server serves, with its
+first `REM` as its description, and the machine says where:
+`Shared as http://10.0.9.10/basic/name.bas`. `SHARE` alone lists what
+this machine shares; `SHARE OFF "name"` takes one back. From another
+machine, `DIR "http://10.0.9.10"` lists them, `LOAD
+"http://10.0.9.10/basic/name.bas"` loads one. Errors: `Not shared`, `Not
+shared: name`, `No program to share`.
 
 ### SOUND
 

@@ -869,3 +869,44 @@ other = LINK
 Allow another machine to link with this one? (Y/N) ⟨type N⟩
 Not allowed: a link at line 1
 ```
+
+## SHARE
+
+`SHARE` publishes the program in memory, as on a BBS; another machine
+lists what this one shares with `DIR "http://…"`, and loads it (here,
+the tests' `example.test` is this machine).
+
+```session
+> 10 REM A greeting, in one line
+> 20 PRINT "hello"
+> SHARE "hello"
+Share hello on the network? Anyone who reaches this machine can load it (Y/N) ⟨type Y⟩
+Shared as http://example.test/basic/hello.bas
+Ready.
+> SHARE
+hello       1 KB  2026-12-02  A greeting, in one line
+Ready.
+> DIR "http://example.test"
+Allow the program to reach example.test? (Y/N/A) ⟨type Y⟩
+hello       1 KB  2026-12-02  A greeting, in one line
+Ready.
+> NEW
+Ready.
+> LOAD "http://example.test/basic/hello.bas"
+Allow the program to reach example.test? (Y/N/A) ⟨type Y⟩
+10 REM A greeting, in one line
+20 PRINT "hello"
+Ready.
+> SHARE OFF "hello"
+Ready.
+> SHARE
+No programs shared
+Ready.
+> SHARE OFF "hello"
+Not shared: hello
+Ready.
+> SHARE "hello"
+Share hello on the network? Anyone who reaches this machine can load it (Y/N) ⟨type N⟩
+Not shared
+Ready.
+```

@@ -3381,6 +3381,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the examples' tests link two tasks through a network of their own.
   Chapter 11, the reference, the errors updated; host tests: 203
   examples. Tried in two QEMUs: see the next line.
+- **2026-12-02** — MyNOS BASIC's `SHARE` (mynos-pa14.4.4): `SHARE
+  "name"` publishes the program through httpd (`/disk/web/basic`,
+  `index.json`), `SHARE` lists, `SHARE OFF` takes back; `DIR
+  "http://host"` lists another machine's. Chapter 11, the reference, the
+  errors updated; host tests: 204 examples.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

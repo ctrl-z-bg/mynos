@@ -40,6 +40,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `Network error: …` | the host was not found, the connection failed… |
 | `No answer from the model (60 s)` (the network, a service) | nothing came in time |
 | `No more steps back` | `STEP BACK` past the program's start |
+| `No program to share` | `SHARE` with no program in memory |
 | `No program to go back in` | `STEP BACK` with no program run since `NEW` or `LOAD` |
 | `No error to explain` | `EXPLAIN` with no error since the last `RUN` |
 | `No language model (llm.env)` | MyNOS has no model configured |
@@ -49,7 +50,9 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `Not in the record: "…"` | `REPLAY` met a question the last run did not ask there |
 | `Not JSON at character n` | `JSON` of a text that is not JSON |
 | `Number too large (use APPROX)` | an exact number past 10 000 digits |
+| `Not a list of programs` | `DIR "http://…"` of a machine that shares no programs (no `/basic/index.json`) |
 | `Not allowed: a link` | N to "Allow another machine to link with this one?" |
+| `Not shared`, `Not shared: name` | N to `SHARE`'s question; `SHARE OFF` of a program not shared |
 | `Only the program reads the keys` | `INPUT` or `INKEY$` in a task: the keys are task 0's |
 | `Out of DATA` | `READ` after the last `DATA` |
 | `Out of domain in SQR` (and others) | a value the function does not accept: `SQR(-1)`, `LOG(0)`, `COLOR 16` |

@@ -1736,6 +1736,13 @@ LOAD "http://192.168.1.20/basic/invaders.bas"
 Only the program's text goes on the network, never the rest of the
 disk (httpd serves `/disk/web` only).
 
+Made (2026-12-02): `SHARE` says where it is, `Shared as
+http://10.0.9.10/basic/invaders.bas`; a name is of small letters,
+digits, `-` and `_`; `index.json` is a JSON list of `{"name",
+"description", "size", "date"}`; the date is MyNOS's clock's. In the
+examples' tests the `.test` hosts serve the shared programs, so that
+`SHARE`, `DIR "http://example.test"` and `LOAD` meet in one session.
+
 ### Sound: the MSX's three voices, envelopes and noise
 
 The sound of phase 2 is one voice of square waves. The MSX had three,

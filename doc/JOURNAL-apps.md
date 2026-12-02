@@ -2593,3 +2593,20 @@ and `RECEIVE` as with tasks.
 
 **Lesson.** A connection whose other end ended must become something the
 program sees: here, an error in its next `RECEIVE`, which `TRY` catches.
+
+## 2026-12-02 — BASIC's SHARE: programs for others, through httpd
+
+**What.** Phase 4's `SHARE` (mynos-pa14.4.4): `SHARE "name"` writes the
+program into `/disk/web/basic` (httpd, started at boot, serves it as
+`/basic`) and its entry into `index.json`; `SHARE`, `SHARE OFF`;
+`DIR "http://host"` reads another machine's index.
+
+**Details.** Nothing new on the network side: the web server was there,
+and `LOAD "http://…"` (phase 3) already shows a program without running
+it. The date comes from MyNOS's clock (`Mynos.time`, days turned into a
+civil date: Hinnant's algorithm, no Unix library in the package). In the
+tests, the fake `.test` hosts serve the shared directory: one session
+shares, lists, lists from "another machine" and loads.
+
+**Lesson.** The smallest part of phase 4 was the one whose pieces
+already existed: the work was the listing's format and the index.

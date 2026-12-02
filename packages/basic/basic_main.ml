@@ -100,6 +100,20 @@ let run_file file =
 
 (* {1 In the window} *)
 
+(* the date, "2026-12-02", from MyNOS's clock (days to a civil date:
+   H. Hinnant's algorithm) *)
+let today () =
+  let z = int_of_float (Mynos.time () /. 86400.) + 719468 in
+  let era = (if z >= 0 then z else z - 146096) / 146097 in
+  let doe = z - era * 146097 in
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 in
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100) in
+  let mp = (5 * doy + 2) / 153 in
+  let d = doy - (153 * mp + 2) / 5 + 1 in
+  let m = if mp < 10 then mp + 3 else mp - 9 in
+  let y = yoe + era * 400 + (if m <= 2 then 1 else 0) in
+  Printf.sprintf "%04d-%02d-%02d" y m d
+
 let free_mb () =
   try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> 0
 
@@ -168,6 +182,9 @@ let window ?(full = false) file =
   r.Repl.edit <- Window.edit w;
   r.Repl.error_colour <- (fun on ->
       s.Screen.fg <- (if on then s.Screen.palette.Screen.errors else s.Screen.palette.Screen.text));
+  r.Repl.today <- today;
+  r.Repl.address <- (fun () ->
+      try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "this machine");
   (try Sys.mkdir "/disk/basic" 0o755 with _ -> ());
   r.Repl.dir <- (if Sys.file_exists "/disk/basic" then "/disk/basic" else "/disk");
   boot ~full w;
