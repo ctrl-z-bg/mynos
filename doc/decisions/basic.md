@@ -1447,8 +1447,9 @@ tasks on the processor's cores (OCaml's domains: in parallel on x86-64
 and AArch64, in turn on the i386); `SHARE` publishes a program for
 others to load over the network, as the BBSes did, and `LINK` is for
 playing in two, on two Pi 400s. The order: the debugger (mynos-pa14.4.1),
-the tasks (.4.2), `LINK` (.4.3), `SHARE` (.4.4). Out of this phase,
-each with its own bead: richer sound (mynos-pa14.7), another `SCREEN`
+the tasks (.4.2), `LINK` (.4.3), `SHARE` (.4.4), then the MSX's sound,
+three voices, envelopes and noise (mynos-pa14.7, added by the owner the
+same day). Out of this phase, each with its own bead: another `SCREEN`
 (mynos-pa14.8), an 8-bit mode (mynos-pa14.9).
 
 The examples below are marked `<!-- test: not yet -->`: the tests count
@@ -1698,6 +1699,45 @@ LOAD "http://192.168.1.20/basic/invaders.bas"
 Only the program's text goes on the network, never the rest of the
 disk (httpd serves `/disk/web` only).
 
+### Sound: the MSX's three voices, envelopes and noise
+
+The sound of phase 2 is one voice of square waves. The MSX had three,
+from its sound chip, the AY-3-8910, with envelopes and noise; phase 4
+gives them to `PLAY` (mynos-pa14.7), with the chip MyNOS already
+emulates for its MSX and Spectrum (`packages/retro/ay8910.ml`): the
+music written as the MSX's sounds as on the MSX.
+
+- `PLAY a$, b$, c$`: three voices, the chip's channels A, B and C,
+  started together; each string its own octave, length, tempo and
+  volume. Each voice has its own queue: a later `PLAY` adds to the
+  voices it gives a string to (`PLAY "", b$` to the second alone).
+  `PLAY a$` is phase 2's, on the first voice.
+- `PLAY(n)`: `TRUE` while voice n (1 to 3) still has music to play,
+  `PLAY(0)` while any has. A program waits for its music with
+  `WHILE PLAY(0) : WEND`.
+- **Envelopes, as the MSX's `PLAY`:** `S` and a number, the shape (0 to
+  15, the chip's: 0 a note that dies away, 8 one that repeats dying
+  away, 14 one that rises and falls...), and `M` and a number, its
+  length (1 to 65535, the chip's period). After `S`, the voice's notes
+  follow the envelope; `V` gives them back a fixed volume. One envelope
+  for the three voices, as the chip has one.
+- **Noise, ours** (the MSX's `PLAY` had none: its programs wrote the
+  chip's registers with `SOUND`): `X` and a number, what the voice
+  sounds, 0 its note (at the start), 1 its note and the noise, 2 the
+  noise alone; `Y` and a number, the noise's pitch, 0 to 31 (one for
+  the chip, as its noise generator is one).
+- `SOUND hz, ms` and `BEEP` as in phase 2, on the first voice.
+
+<!-- test: not yet -->
+```basic
+PLAY "T150 O5 L8 E E R E R C E R G4", "T150 O3 L8 C C R C R C C R G4"
+WHILE PLAY(0) : WEND
+PLAY "X2 Y20 S0 M2000 C1"
+```
+
+The first `PLAY` is a melody and its bass; the last an explosion: the
+noise alone, dying away.
+
 ## The manual
 
 The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
@@ -1718,8 +1758,10 @@ chapters when its statements work.
 - Another `SCREEN` (a higher resolution): the screen is described by its
   size, palette and font, never written into the code, so that one can
   be added; not now (mynos-pa14.8, which mode is the owner's to choose).
-- Richer sound (mynos-pa14.7) and an 8-bit mode, an emulated Z80
-  ("MyNOS 8bit", mynos-pa14.9): not in phase 4.
+- The C64's timbres (other waves, ADSR, a filter) and sounds from WAV
+  files: not now (the sound of phase 4 is the MSX's).
+- An 8-bit mode, an emulated Z80 ("MyNOS 8bit", mynos-pa14.9): not in
+  phase 4.
 
 ## Decided by the owner (2026-12-01)
 

@@ -3291,4 +3291,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `Ready.` is the MSX's insert mode (the cursor's lower half; typing
   pushes the line right; Enter or an arrow ends it), no longer a space
   opened. Tutorial chapter 1, appendix B and the decision updated.
+- **2026-12-02** — MyNOS BASIC: the MSX's sound added to phase 4 by the
+  owner (mynos-pa14.7, now 4.5; `doc/decisions/basic.md`, "Sound"):
+  `PLAY a$, b$, c$`, `PLAY(n)`, the envelopes `S` and `M`, noise `X` and
+  `Y` (ours), on packages/retro's AY-3-8910. No code yet.
 
