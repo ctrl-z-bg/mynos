@@ -124,6 +124,10 @@ let is_focused (n : Dom.node) =
    showPopover and hidePopover set it *)
 let popover_open : (int, unit) Hashtbl.t = Hashtbl.create 4
 let is_popover_open (n : Dom.node) = Hashtbl.mem popover_open n.id
+(* modal dialogs open (the HTML Standard's is modal flag, which :modal
+   matches); the prelude's showModal and close set it *)
+let dialog_modal : (int, unit) Hashtbl.t = Hashtbl.create 4
+let is_modal (n : Dom.node) = Hashtbl.mem dialog_modal n.id
 
 (* the focused element is it or in it (the flat tree: through shadow hosts) *)
 let focus_within (n : Dom.node) =

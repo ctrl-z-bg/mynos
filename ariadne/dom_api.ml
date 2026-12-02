@@ -1212,6 +1212,12 @@ let call_ t op (args : string list) : string list =
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.popover_open e.id () else Hashtbl.remove Nodes.popover_open e.id;
     changed (); []
+  (* a dialog shown modal or closed (the prelude's showModal, close):
+     the state :modal matches *)
+  | "dialogModal", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
+    changed (); []
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])

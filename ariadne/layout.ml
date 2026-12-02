@@ -1576,7 +1576,13 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
   let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:(if i = 0 || i = 2 then cbh else cbw)) in
   let ml = px st.margin.(3) ~of_:cbw and mr = px st.margin.(1) ~of_:cbw in
   let mt = px st.margin.(0) ~of_:cbw in
+  (* (an intrinsic size keyword, CSS Sizing 3: fit-content shrinks to fit
+     the room between the insets; min-content, max-content) *)
+  let room = cbw - Option.value (ins 3) ~default:0 - Option.value (ins 1) ~default:0 - ml - mr in
   let bw = match st.width, ins 3, ins 1 with
+    | Auto, _, _ when st.width_kw = "fit" -> shrink_to_fit o p.pn st ~avail:(max 0 room)
+    | Auto, _, _ when st.width_kw = "min" -> shrink_to_fit o p.pn st ~avail:0
+    | Auto, _, _ when st.width_kw = "max" -> shrink_to_fit o p.pn st ~avail:max_int
     | Auto, Some l, Some r -> max 0 (cbw - l - r - ml - mr)
     | Auto, _, _ when ratio_width st ~cw:cbw <> None -> Option.get (ratio_width st ~cw:cbw)
     | Auto, _, _ -> shrink_to_fit o p.pn st ~avail:(max 0 (cbw - ml - mr))
@@ -1591,9 +1597,32 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
     | Len (hp, pct), _, _ ->
       let v = int_of_float (hp +. pct *. float cbh /. 100.) in
       Some (if st.border_box then max v vframe else max 0 v + vframe)
-    | Auto, Some t, Some b -> Some (max vframe (cbh - t - b - mt - mb))
+    | Auto, Some t, Some b when st.height_kw = "" -> Some (max vframe (cbh - t - b - mt - mb))
     | Auto, _, _ -> None in
   let bh = match force_h with Some h -> h | None -> snd (measure_forced o p.pn st ~bw) in
+  (* auto margins (CSS 2 10.3.7, 10.6.4): both insets and the size given,
+     the room left shared by the auto ones (both: equal halves, the left
+     one not negative); else they are 0 *)
+  let auto i = st.margin.(i) = Auto in
+  let ml, mr = match ins 3, ins 1 with
+    | Some l, Some r when not (st.width = Auto && st.width_kw = "") ->
+      let free = cbw - l - r - bw in
+      (match auto 3, auto 1 with
+       | true, true -> let h = max 0 (free / 2) in (h, free - h)
+       | true, false -> (free - mr, mr)
+       | false, true -> (ml, free - ml)
+       | false, false -> (ml, mr))
+    | _ -> (ml, mr) in
+  let mt, mb = match ins 0, ins 2 with
+    | Some t, Some b when not (st.height = Auto && st.height_kw = "" ) || force_h = None ->
+      let free = cbh - t - b - bh in
+      (match auto 0, auto 2 with
+       | true, true -> (free / 2, free - free / 2)
+       | true, false -> (free - mb, mb)
+       | false, true -> (mt, free - mt)
+       | false, false -> (mt, mb))
+    | _ -> (mt, mb) in
+
   (* auto insets: the static position (in a grid area: its start; in a
      flex container: where it would go as its sole item, along its main
      axis by justify-content, across by align-self, wrap-reverse and the
@@ -1938,7 +1967,17 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     let bx0, by0, bw0, bh0 = if button then (bx, y, bw, h) else (cx, cy, content_w, content_h) in
     if bw0 > 0 && bh0 > 0 then
       emit o (Control { x = bx0; y = by0; w = bw0; h = bh0; node = n; font = Metrics.font st; color = st.color;
-                        paint = not button })
+                        paint = not button });
+    (* its own frame, as a control in a line has (the native look), unless
+       it has borders of its own *)
+    let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. in
+    if not button && not bordered && Forms.kind n <> Forms.Radio && bw > 0 && h > 0 then begin
+      let c = 0x767676 in
+      emit o (Fill { x = bx; y; w = bw; h = 1; color = c });
+      emit o (Fill { x = bx; y = y + h - 1; w = bw; h = 1; color = c });
+      emit o (Fill { x = bx; y; w = 1; h; color = c });
+      emit o (Fill { x = bx + bw - 1; y; w = 1; h; color = c })
+    end
   end;
   o.clip <- saved_clip;
   if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = o.clip };

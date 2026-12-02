@@ -547,6 +547,15 @@ let generated () =
   check "content: its alternative text (after /) not shown"
     (let doc, page = laid (base ^ "<style>#p::after{content:'a' / ' (alt)'}</style><div id=p></div>") in
      ignore doc; not (String.exists (fun c -> c = '(') (Layout.dump page)));
+  (* an absolutely positioned box between its insets: fit-content and
+     auto margins center it (CSS Sizing 3, CSS 2 10.3.7, 10.6.4: a dialog's,
+     a popover's UA style) *)
+  let centered = base ^ "<div id=p style='position:absolute;inset:0;width:fit-content;height:fit-content;margin:auto'>x</div>" in
+  check "absolute: fit-content and auto margins, centered"
+    (match box centered "p" with Some (y, h) -> h = 20 && y = 290 | None -> false);
+  check "absolute: auto width between insets, stretched"
+    (let doc, page = laid (base ^ "<div id=p style='position:absolute;left:10px;right:10px;top:0;height:10px'>x</div>") in
+     match Layout.element_box (Layout.index page) (by_id doc "p") with Some r -> r.rx = 10 && r.rw = 780 | None -> false);
   let doc, page = laid (base ^ "<style>#p::before{content:'';display:block;height:40px}</style><div id=p>x</div>") in
   check "::before: a hit on its box is on its element"
     (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false)

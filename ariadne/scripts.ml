@@ -894,6 +894,18 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
   refresh_group s;
   allowed
 
+(* the user's edit of a text control: its beforeinput ([before]: whether
+   the page let it be made) or its input event *)
+let input_event s (n : Dom.node) ~before ~input_type ~data =
+  let allowed =
+    match eval s ~name:(if before then "beforeinput" else "input")
+            (Printf.sprintf "__inputEvent(%S, %S, %S, %b, %S, %s)" (Dom_api.handle s.dom n) (Dom_api.type_tag n)
+               (Dom_api.node_name n) before input_type (match data with Some d -> js_string d | None -> "null")) with
+    | Some r when r.ok -> r.value <> "false"
+    | _ -> true in
+  refresh_group s;
+  allowed
+
 (* the user's pointer, wheel and keys as the page's events (the prelude's
    __pointer, __wheel, __key): whether the page prevented the default
    action. A press and a key are user activation (the HTML Standard's

@@ -6936,9 +6936,7 @@ let source = {js|
   iface("HTMLLIElement", ["LI"], [["value", "n"]]);
   iface("HTMLDetailsElement", ["DETAILS"], [["open", "b"], ["name", "s"]]);
   iface("HTMLDialogElement", ["DIALOG"], [["open", "b"]]);
-  Object.assign(ifaces.HTMLDialogElement.prototype, {
-    show() { this.open = true; }, showModal() { this.open = true; },
-    close(v) { if (this.open) { this.open = false; if (v !== undefined) this.returnValue = String(v); this.dispatchEvent(new Event("close")); } } });
+  // (its methods: with the focus's and the popovers', below)
   iface("HTMLTemplateElement", ["TEMPLATE"]);
   formOwner(iface("HTMLObjectElement", ["OBJECT"], [["data", "u"], ["type", "s"], ["name", "s"], ["width", "s"], ["height", "s"]]));
   iface("HTMLEmbedElement", ["EMBED"], [["src", "u"], ["type", "s"], ["width", "s"], ["height", "s"]]);
@@ -11774,6 +11772,11 @@ let source = {js|
     return v === "" || v === "auto" ? "auto" : v === "hint" ? "hint" : "manual";
   };
   const openPopovers = [];   // in the order shown
+  // (an event the browser fires: trusted)
+  const uaEvent = ev => { ev.__byUser = true; return ev; };
+  // the order close watchers were made in (popovers', dialogs'): Escape's
+  // close request goes to the newest
+  let closeWatcherSeq = 0;
   // (one taken out of its document is hidden, no events: the HTML
   // Standard's removing steps)
   const prunePopovers = () => {
@@ -11787,7 +11790,7 @@ let source = {js|
     if (el.__toggleQueued) { el.__toggleQueued.newState = newState; el.__toggleQueued.source = source || null; return; }
     const t = { oldState, newState, source: source || null };
     el.__toggleQueued = t;
-    g.setTimeout(() => { el.__toggleQueued = null; el.dispatchEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState, source: t.source })); }, 0);
+    g.setTimeout(() => { el.__toggleQueued = null; el.dispatchEvent(uaEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState, source: t.source }))); }, 0);
   };
   const checkPopover = (el, expectShowing) => {
     const kind = popoverState(el);
@@ -11804,7 +11807,7 @@ let source = {js|
       for (const p of openPopovers.slice(openPopovers.indexOf(el) + 1).reverse())
         if (popoverState(p) !== "manual") hidePopover(p, fireEvents);
     }
-    if (fireEvents) el.dispatchEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed", source: el.__hideSource || null }));
+    if (fireEvents) el.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed", source: el.__hideSource || null })));
     const i = openPopovers.indexOf(el);
     if (i < 0) return;
     openPopovers.splice(i, 1);
@@ -11816,7 +11819,7 @@ let source = {js|
   }
   function showPopover(el, invoker) {
     if (!checkPopover(el, true)) return;
-    if (!el.dispatchEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open", source: invoker || null }))) return;
+    if (!el.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open", source: invoker || null })))) return;
     if (!checkPopover(el, true)) return;
     if (popoverState(el) !== "manual") {
       // the other auto popovers close, but those it is inside (or opened
@@ -11825,6 +11828,7 @@ let source = {js|
       for (const p of openPopovers.slice().reverse()) if (popoverState(p) !== "manual" && !keep(p)) hidePopover(p, true);
     }
     openPopovers.push(el);
+    el.__cwSeq = ++closeWatcherSeq;
     el.__invoker = invoker || null;
     D("popoverOpen", el.__h, "1");
     queueToggle(el, "closed", "open", invoker);
@@ -11874,10 +11878,169 @@ let source = {js|
       hidePopover(p, true);
     }
   };
-  g.__popoverEscape = () => {
-    const last = [...openPopovers].reverse().find(p => popoverState(p) !== "manual");
-    if (last) { hidePopover(last, true); return true; }
+  const escapablePopover = () => { prunePopovers(); return [...openPopovers].reverse().find(p => popoverState(p) !== "manual") || null; };
+  // ---- the dialog element (the HTML Standard's 4.11.4): show(),
+  // showModal(), close(), requestClose(), closedBy; their beforetoggle and
+  // toggle events; the dialog focusing steps (its autofocus element, else
+  // its focus delegate, else itself); the focus given back on close; close
+  // in a task; close watchers: Escape (a keydown not canceled) a close
+  // request to the newest open dialog or popover, closedby="none" ignoring
+  // it; closedby="any": a press and release outside the topmost one
+  // closes it (light dismiss). The top layer is approximated (:modal:
+  // fixed, the UA sheet's highest z-index); the rest of the document is
+  // not made inert ----
+  const openDialogs = [];    // shown with show() or showModal(), in that order
+  const dialogToggle = (d, oldState, newState) => {
+    if (d.__dialogToggle) { d.__dialogToggle.newState = newState; return; }
+    const t = { oldState, newState };
+    d.__dialogToggle = t;
+    g.setTimeout(() => { d.__dialogToggle = null; d.dispatchEvent(uaEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState }))); }, 0);
+  };
+  // the focus delegate (focusTrigger "other"): its autofocus delegate, else
+  // its first focusable descendant (a shadow host's: its own delegate)
+  const focusDelegateOf = el => {
+    const where = el.__shadow ? (el.__shadow.delegatesFocus ? el.__shadow : null) : el;
+    if (!where) return null;
+    for (const c of where.querySelectorAll("[autofocus]")) {
+      if (focusable(c)) return c;
+      const dd = c.__shadow ? focusDelegateOf(c) : null;
+      if (dd) return dd;
+    }
+    for (const c of where.querySelectorAll("*")) {
+      if (focusable(c)) return c;
+      if (c.__shadow) { const dd = focusDelegateOf(c); if (dd) return dd; }
+    }
+    return null;
+  };
+  // (control: the dialog itself when it has autofocus, else its focus
+  // delegate, else the dialog; not when it is not in a document)
+  const dialogFocusingSteps = d => {
+    if (!d.isConnected) return;
+    const control = (d.hasAttribute("autofocus") ? d : null) || focusDelegateOf(d) || d;
+    if (control.ownerDocument) focusUpdate(control.ownerDocument, control);
+  };
+  const setModal = (d, on) => {
+    d.__modal = on;
+    try { D("dialogModal", d.__h, on ? "1" : "0"); } catch (e) {}
+  };
+  // its computed closed-by state: the closedby attribute's keyword, else
+  // (auto) closerequest for a modal dialog, none for another
+  const closedByState = d => {
+    const v = (d.getAttribute("closedby") || "").toLowerCase();
+    if (v === "any" || v === "closerequest" || v === "none") return v;
+    return d.__modal ? "closerequest" : "none";
+  };
+  const pruneDialogs = () => {
+    for (let i = openDialogs.length - 1; i >= 0; i--) {
+      const d = openDialogs[i];
+      if (!d.hasAttribute("open")) { openDialogs.splice(i, 1); if (d.__modal) setModal(d, false); }
+    }
+  };
+  const showDialog = (d, modal) => {
+    if (d.hasAttribute("open")) {
+      if (!!d.__modal === modal) return;
+      throw new g.DOMException("the dialog is open already", "InvalidStateError");
+    }
+    if (modal && !d.isConnected) throw new g.DOMException("showModal: the dialog is not in a document", "InvalidStateError");
+    if (modal && d.hasAttribute("popover") && isShowing(d)) throw new g.DOMException("showModal: the dialog is a popover showing", "InvalidStateError");
+    if (!d.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open" })))) return;
+    if (d.hasAttribute("open") || (modal && (!d.isConnected || (d.hasAttribute("popover") && isShowing(d))))) return;
+    dialogToggle(d, "closed", "open");
+    d.setAttribute("open", "");
+    if (modal) setModal(d, true);
+    pruneDialogs();
+    const i = openDialogs.indexOf(d);
+    if (i >= 0) openDialogs.splice(i, 1);
+    openDialogs.push(d);
+    d.__cwSeq = ++closeWatcherSeq;
+    const doc = d.ownerDocument;
+    d.__previouslyFocused = doc && doc.__focused && doc.__focused.isConnected ? doc.__focused : null;
+    dialogFocusingSteps(d);
+  };
+  // (b a shadow-including inclusive descendant of a)
+  const shadowIncludingContains = (a, b) => {
+    for (let n = b; n; n = n.parentNode || (n.nodeType === 11 && n.host ? n.host : null)) if (n === a) return true;
     return false;
+  };
+  const closeDialog = (d, result) => {
+    if (!d.hasAttribute("open")) return;
+    d.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed" })));
+    if (!d.hasAttribute("open")) return;
+    dialogToggle(d, "open", "closed");
+    d.removeAttribute("open");
+    const wasModal = !!d.__modal;
+    setModal(d, false);
+    const i = openDialogs.indexOf(d);
+    if (i >= 0) openDialogs.splice(i, 1);
+    if (result !== null && result !== undefined) d.__returnValue = String(result);
+    const doc = d.ownerDocument;
+    const f = doc && doc.__focused;
+    const inside = !!f && shadowIncludingContains(d, f);
+    const prev = d.__previouslyFocused;
+    d.__previouslyFocused = null;
+    if (prev && (wasModal || inside)) focusUpdate(doc, prev);
+    // (else the focus fixup: what is focused in it, no longer rendered,
+    // loses the focus)
+    if (doc && doc.__focused && shadowIncludingContains(d, doc.__focused)) focusUpdate(doc, null);
+    g.setTimeout(() => d.dispatchEvent(uaEvent(new Event("close"))), 0);
+  };
+  // a request to close it (its close watcher's): cancel (cancelable),
+  // then closed unless canceled; not while its cancel event is being
+  // dispatched; not out of its document
+  const requestCloseDialog = (d, result) => {
+    if (!d.hasAttribute("open") || !d.isConnected || d.__cancelRunning) return;
+    d.__cancelRunning = true;
+    let go;
+    try { go = d.dispatchEvent(uaEvent(new Event("cancel", { cancelable: true }))); }
+    finally { d.__cancelRunning = false; }
+    if (go) closeDialog(d, result);
+  };
+  Object.assign(ifaces.HTMLDialogElement.prototype, {
+    show() { showDialog(this, false); },
+    showModal() { showDialog(this, true); },
+    close(result) { closeDialog(this, result === undefined ? null : result); },
+    requestClose(result) { requestCloseDialog(this, result === undefined ? null : result); },
+  });
+  Object.defineProperty(ifaces.HTMLDialogElement.prototype, "returnValue", { configurable: true, enumerable: true,
+    get() { return this.__returnValue === undefined ? "" : this.__returnValue; }, set(v) { this.__returnValue = String(v); } });
+  Object.defineProperty(ifaces.HTMLDialogElement.prototype, "closedBy", { configurable: true, enumerable: true,
+    get() { return closedByState(this); }, set(v) { this.setAttribute("closedby", String(v)); } });
+  // a close request (Escape, its keydown not canceled): to the newest
+  // close watcher, an open dialog's (not closedby="none") or an auto
+  // popover's
+  g.__closeRequest = () => {
+    pruneDialogs();
+    let dlg = null;
+    for (let i = openDialogs.length - 1; i >= 0; i--) {
+      const d = openDialogs[i];
+      if (d.isConnected && closedByState(d) !== "none") { dlg = d; break; }
+    }
+    const pop = escapablePopover();
+    if (pop && (!dlg || (pop.__cwSeq || 0) > (dlg.__cwSeq || 0))) { hidePopover(pop, true); return true; }
+    if (dlg) { requestCloseDialog(dlg, null); return true; }
+    return false;
+  };
+  // light dismiss (closedby="any"): the dialog a press, then its release,
+  // fall in (the nearest open one around the target, the point in its
+  // box); both the same and not the topmost: the topmost is asked to close
+  const clickedDialog = (target, x, y) => {
+    for (let n = target; n; n = n.parentNode || (n.nodeType === 11 && n.host ? n.host : null)) {
+      if (n.nodeType === 1 && n.localName === "dialog" && n.hasAttribute("open")) {
+        const r = n.getBoundingClientRect();
+        return x >= r.left && x < r.right && y >= r.top && y < r.bottom ? n : null;
+      }
+    }
+    return null;
+  };
+  g.__dialogLightDismiss = (kind, target, x, y) => {
+    pruneDialogs();
+    if (!openDialogs.length) return;
+    const d = clickedDialog(target, x, y);
+    if (kind === "down") { g.document.__dialogDown = d; return; }
+    if (g.document.__dialogDown !== d) return;
+    const top = openDialogs[openDialogs.length - 1];
+    if (d === top || closedByState(top) !== "any") return;
+    requestCloseDialog(top, null);
   };
   g.__event = function (h, type, name, what, x, y) {
     g.__refreshNames();
@@ -11906,6 +12069,18 @@ let source = {js|
       if (b) popoverTargetActivation(b);
     }
     return ok;
+  };
+  // the user's edit of a text control (Input Events 2, UI Events): before
+  // it, beforeinput (cancelable: canceled, no edit), after it, input; each
+  // with its inputType and data (null for a deletion or a line break)
+  g.__inputEvent = function (h, type, name, before, inputType, data) {
+    g.__refreshNames();
+    const n = wrap(h, type, name);
+    if (!before) n.__userEdited = true;
+    const ev = new InputEvent(before ? "beforeinput" : "input",
+                              { bubbles: true, cancelable: before, composed: true, view: g, inputType, data });
+    ev.__byUser = true;
+    return n.dispatchEvent(ev);
   };
   // ---- editing (the HTML Standard's contenteditable and designMode,
   // Input Events 2): the user's keys in an editing host, after a keydown
@@ -12314,6 +12489,7 @@ let source = {js|
     const hit = h ? wrap(h, type, name) : null;
     // (a press: open auto popovers it is not inside close, the light dismiss)
     if (kind === "down" && g.__popoverLightDismiss) g.__popoverLightDismiss(hit);
+    if ((kind === "down" || kind === "up") && g.__dialogLightDismiss) g.__dialogLightDismiss(kind, hit, x, y);
 
     const m = String(mods || "");
     const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
@@ -12392,15 +12568,19 @@ let source = {js|
   g.__key = function (kind, key, code, keyCode, mods, repeat) {
     g.__refreshNames();
     const d = g.document;
-    const target = (d.activeElement && d.activeElement !== d.body ? d.activeElement : null) || d.body || d.documentElement;
+    // (the focused element itself, in its shadow tree: the event's
+    // retargeting shows its host outside)
+    const f = d.__focused && d.__focused.isConnected ? d.__focused : null;
+    const target = f || (d.activeElement && d.activeElement !== d.body ? d.activeElement : null) || d.body || d.documentElement;
     if (!target) return "0";
     const m = String(mods || "");
     const init = { bubbles: true, cancelable: true, composed: true, view: g, key, code, keyCode, which: keyCode, repeat: !!repeat,
                    shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") };
     if (kind === "up") return userDispatch(target, new KeyboardEvent("keyup", init)) ? "0" : "1";
     let ok = userDispatch(target, new KeyboardEvent("keydown", init));
-    // (Escape: the last open auto popover closes, its close request)
-    if (key === "Escape" && g.__popoverEscape && g.__popoverEscape()) return "1";
+    // (Escape, its keydown not canceled: a close request, to the newest
+    // open dialog or popover)
+    if (ok && key === "Escape" && g.__closeRequest && g.__closeRequest()) return "1";
     if (ok && ([...key].length === 1 || key === "Enter") && !init.ctrlKey && !init.altKey && !init.metaKey) {
       const cc = key === "Enter" ? 13 : key.codePointAt(0);
       ok = userDispatch(target, new KeyboardEvent("keypress", { ...init, keyCode: cc, charCode: cc, which: cc }));

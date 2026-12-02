@@ -2323,16 +2323,33 @@ let window first =
        | Some (node, caret) ->
          let v = ref (Forms.value node) in
          let c = ref (min caret (String.length !v)) in
-         let insert t = v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t in
+         (* each edit as the user's (Input Events 2): beforeinput, which
+            may cancel it; the value changed; input. A handler that set
+            the value itself: its value kept, the caret at its end *)
+         let edit input_type data f =
+           let session = !cur.shown.session in
+           let ask before = match session with
+             | Some s -> Scripts.input_event s node ~before ~input_type ~data | None -> true in
+           let reread () = let now = Forms.value node in
+             if now <> !v then (v := now; c := String.length now) in
+           if ask true then begin
+             reread ();
+             f ();
+             Forms.set_value node !v;
+             ignore (ask false);
+             reread ()
+           end else reread () in
+         let insert t = edit (if t = "\n" then "insertLineBreak" else "insertText") (if t = "\n" then None else Some t)
+             (fun () -> v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t) in
          List.iter (fun k ->
              match k with
              | "\r" | "\n" -> (match Forms.kind node with Forms.Area -> insert "\n" | _ -> submit node)
-             | "\127" | "\b" -> if !c > 0 then begin
+             | "\127" | "\b" -> if !c > 0 then edit "deleteContentBackward" None (fun () ->
                  let p = prev_char !v !c in
-                 v := String.sub !v 0 p ^ String.sub !v !c (String.length !v - !c); c := p end
-             | "\027[3~" -> if !c < String.length !v then begin
+                 v := String.sub !v 0 p ^ String.sub !v !c (String.length !v - !c); c := p)
+             | "\027[3~" -> if !c < String.length !v then edit "deleteContentForward" None (fun () ->
                  let nx = next_char !v !c in
-                 v := String.sub !v 0 !c ^ String.sub !v nx (String.length !v - nx) end
+                 v := String.sub !v 0 !c ^ String.sub !v nx (String.length !v - nx))
              | "\027[D" -> c := prev_char !v !c
              | "\027[C" -> c := next_char !v !c
              | "\027[H" | "\027[1~" | "\001" -> c := 0
@@ -2340,7 +2357,6 @@ let window first =
              | "\027" -> st.focus <- None
              | k when String.length k > 0 && k.[0] <> '\027' && Char.code k.[0] >= 32 -> insert k
              | _ -> ()) typed;
-         if !v <> Forms.value node then (Forms.set_value node !v; ignore (event node "input"));
          (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
        | None -> ());
       if ui.Gui.field <> 1 && st.focus = None then
