@@ -2374,3 +2374,44 @@ The game uses the forms that work.
 **Lesson.** Writing a game as a beginner would, from the documents
 alone, finds the places where the documents promise more than the
 compiler does. A showcase is also a test of the manual.
+
+## 2026-12-02 — LANDFALL's Base: a lost frame after a switch, and faster Zeta code
+
+**Symptom.** Checking Base against msxdsl beyond the recorded runs
+(mynos-3rsx.22), I set up each case with pokes (the room and the pilot's
+place) and held keys (tmp/zq/swcmp.sh):
+- the terminal and the generator's switch were msxdsl's to the pixel;
+- the control room's switch was identical until three frames after it.
+  Then the sentries ran one frame behind for the rest of the run.
+
+**Diagnosis.**
+- Dumping both ROMs' RAM frame by frame showed Zeta's sentries skipping
+  one update. HITS with sys_frame showed the update at frame E9 starting,
+  and the next starting at EB.
+- That update (the HUD strip redrawing the lamp and the score) ended
+  past the next vblank. `wait frame` then waits for the frame counter to
+  change again, so frame EA was lost.
+- The CPU was not overloaded. Zeta's every-frame code in Base was simply
+  ~20% slower than msxdsl's, so a heavy frame crossed the line:
+  26.6 kT against 21.9.
+- The profile could not say where until it told the banks apart
+  (run_rom's new PROFASM: the labels of each bank from the assembly,
+  page 2's bank from rv_bank). Then it could: the topdown collisions
+  (span_v and span_h calling flags_at through memory), comparisons
+  with 0 done as full 16-bit signed subtractions, constant indices and
+  `x + 0` computed at run time.
+
+**Fix.** In the generator and the library, for every game:
+- a comparison with 0 tests the flags (`ld a,h` / `or l`, `bit 7,h`);
+- an `or a` after `and`, `or` or `xor` goes;
+- `x + 0`, `x * 1` and two constants' operations are folded before the
+  code is made;
+- a column or SAT entry with a constant index is a constant address;
+- BitmapWorld's flags_at, span_v and span_h are written in assembly, as
+  msxdsl's flags_at is.
+
+Base now costs 23.9 kT a frame, and the switch is msxdsl's again.
+
+**Lesson.** A port that matches the reference only while it has time to
+spare breaks on the heaviest frame. Compare the cost a frame, not only
+the pictures, and make the profiler see the banks.
