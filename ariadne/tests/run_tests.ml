@@ -612,6 +612,15 @@ let generated () =
     && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
   check "positioned, z-index auto: an earlier absolute box painted under a later relative one"
     (under "block" && under "flex" && under "grid");
+  (* a z-index in a z-index auto positioned box: its level in the nearest
+     stacking context (BBC's consent: an overlay, z 2147483646, first; then
+     a relative box, z auto, holding the dialog, z 2147483646: the dialog
+     on top, its buttons hit) *)
+  let doc, page = laid (base ^ "<div id=o style='position:absolute;inset:0;z-index:10;background:#000;height:300px'></div>"
+                        ^ "<div style='position:relative'><div style='position:absolute;z-index:10;top:0;left:0'>"
+                        ^ "<p id=b>I agree</p></div></div>") in
+  check "z-index: a box's in a z-index auto positioned one, in the nearest stacking context"
+    (match Layout.element_at (Layout.index page) page ~x:10 ~y:24 with Some n -> n == by_id doc "b" | None -> false);
   (* sticky (CSS Positioned Layout 3 §3.4): in flow, then held inside the
      viewport less its insets, as far as its containing block goes *)
   let doc, page = laid (base ^ "<div style='height:60px'>top</div><div id=h style='position:sticky;top:0;height:40px'>header</div>"

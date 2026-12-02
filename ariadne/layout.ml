@@ -225,6 +225,7 @@ type out = {
      painting order (a level and a z-index for each stacking context or
      positioned box it is in); each item's, beside it *)
   mutable zkey : (int * int) list;
+  mutable zctx : (int * int) list;                   (* the nearest stacking context's key (a z-index auto box forms none) *)
   zkeys_ : (int * int) list Dynarray.t;
   (* ... and, at the same level, tree order (CSS 2.1 Appendix E: positioned
      boxes with z-index auto or 0, and the flow, in tree order): each item's
@@ -1680,7 +1681,7 @@ let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
 let fork_out o =
   { o with caller = Some o; measures = Hashtbl.create 64; intrinsics = Hashtbl.create 16; dry = o.dry + 1;
            items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create ();
-           frags_ = Dynarray.create (); zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1 }
+           frags_ = Dynarray.create (); zkeys_ = Dynarray.create (); zctx = []; oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1 }
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
@@ -2082,7 +2083,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      below it, a positive above, by its value); a stacking context (a
      z-index, fixed or sticky, an opacity below 1) groups its descendants,
      its own background under its negative ones *)
-  let z0 = o.zkey in
+  let z0 = o.zkey and ctx0 = o.zctx in
   (* (a flex or grid item: its z-index applies even if it is not
      positioned, CSS Flexbox 4.3, CSS Grid 9.5) *)
   let positioned_box = st.position <> Static || (st.z_index <> None && flex_or_grid_item o n st) in
@@ -2093,7 +2094,13 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | _ when positioned_box -> Some (1, 0)
     | _ when context -> Some (0, 0)
     | _ -> None in
-  (match level with Some l when o.dry = 0 -> o.zkey <- z0 @ [ l ] | _ -> ());
+  (* (a positioned box forming a stacking context, by its z-index, fixed
+     or sticky, takes its level in the nearest one: its positioned
+     ancestors with z-index auto form none, CSS 2.1 9.9.1 and Appendix E;
+     the others are placed within their positioned ancestor, as before) *)
+  let base = if positioned_box && (st.z_index <> None || st.position = Fixed || st.position = Sticky) then ctx0 else z0 in
+  (match level with Some l when o.dry = 0 -> o.zkey <- base @ [ l ] | _ -> ());
+  if context && o.dry = 0 then o.zctx <- o.zkey;
   let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
   let slot it = add_item o it bg_key in
   (if o.dry > 0 then incr stats_dry else incr stats_real);
@@ -2416,7 +2423,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   end;
   let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
   o.op <- op0;
-  o.zkey <- z0;
+  o.zkey <- z0; o.zctx <- ctx0;
   { h; w = bw;
     mt = (if collapse_top && esc_top <> 0 then collapse mt esc_top else mt);
     mb = (if collapse_bottom && esc_bottom <> 0 then collapse mb esc_bottom else mb) }
@@ -4089,7 +4096,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
             vw = width; vh = height; dry = 0; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
-            zkey = []; zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 64 } in
+            zkey = []; zctx = []; zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 64 } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with
