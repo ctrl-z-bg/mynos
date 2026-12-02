@@ -246,6 +246,92 @@ static void check_address(void) {
   ready = 1;
 }
 
+/* a fixed address, /disk/address: one line "ADDRESS/BITS [GATEWAY [DNS]]"
+   ("10.0.9.1/24"; # a comment), in place of DHCP (a network without a
+   DHCP server: two MyNOS on one QEMU segment, a cable between two
+   machines). Read by a thread of its own every 2 s (the file system may
+   come after netd), applied by lwIP's thread when it changes; the file
+   gone, or without an address: DHCP again */
+#define ADDRESS_FILE "/disk/address"
+static pthread_mutex_t fixed_lock = PTHREAD_MUTEX_INITIALIZER;
+static int fixed_version, fixed_applied, fixed_valid, fixed_on;
+static ip4_addr_t fixed_a, fixed_m, fixed_g, fixed_d;
+static int fixed_bits, fixed_dns;
+
+static void * address_reader(void * arg) {
+  static char text[512], last[512] = "-";
+  (void)arg;
+  for (;;) {
+    FILE * f = fopen(ADDRESS_FILE, "r");
+    size_t n = 0;
+    if (f) { n = fread(text, 1, sizeof text - 1, f); fclose(f); }
+    text[n] = 0;
+    if (strcmp(text, last)) {
+      char copy[512], * line, * save, * w, * save2, * slash;
+      ip4_addr_t a, m, g, d;
+      int valid = 0, bits = 0, dns = 0;
+      strcpy(last, text);
+      strcpy(copy, text);
+      ip4_addr_set_zero(&g);
+      for (line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char * hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        if ((w = strtok_r(line, " \t\r", &save2)) == NULL) continue;
+        slash = strchr(w, '/');
+        bits = slash ? atoi(slash + 1) : 24;
+        if (slash) *slash = 0;
+        if (!ip4addr_aton(w, &a) || bits < 1 || bits > 30) break;
+        ip4_addr_set_u32(&m, lwip_htonl(0xFFFFFFFFu << (32 - bits)));
+        if ((w = strtok_r(NULL, " \t\r", &save2)) != NULL && !ip4addr_aton(w, &g)) break;
+        if (w && (w = strtok_r(NULL, " \t\r", &save2)) != NULL) {
+          if (!ip4addr_aton(w, &d)) break;
+          dns = 1;
+        }
+        valid = 1;
+        break;
+      }
+      if (f && !valid && text[0])
+        mynos_log("netd: %s: not ADDRESS/BITS [GATEWAY [DNS]]\n", ADDRESS_FILE);
+      pthread_mutex_lock(&fixed_lock);
+      fixed_valid = valid;
+      if (valid) {
+        fixed_a = a; fixed_m = m; fixed_g = g; fixed_bits = bits;
+        fixed_dns = dns;
+        if (dns) fixed_d = d;
+      }
+      fixed_version++;
+      pthread_mutex_unlock(&fixed_lock);
+    }
+    mynos_sleep(2000000);
+  }
+  return NULL;
+}
+
+/* lwIP's thread: the fixed address, if it changed */
+static void apply_fixed(void) {
+  pthread_mutex_lock(&fixed_lock);
+  if (fixed_version != fixed_applied) {
+    fixed_applied = fixed_version;
+    if (fixed_valid) {
+      if (!fixed_on) dhcp_release_and_stop(&netif);
+      fixed_on = 1;
+      ready = 1;                          /* (status_changed: no second line) */
+      netif_set_addr(&netif, &fixed_a, &fixed_m, &fixed_g);
+      if (fixed_dns) dns_setserver(0, &fixed_d);
+      mynos_log("netd: address %s/%d (fixed, %s)\n", ip4addr_ntoa(&fixed_a),
+                fixed_bits, ADDRESS_FILE);
+    } else if (fixed_on) {
+      fixed_on = 0;
+      ready = 0;
+      netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+      started = sys_now();
+      dhcp_start(&netif);
+      mynos_log("netd: no fixed address (%s): DHCP\n", ADDRESS_FILE);
+    }
+  }
+  pthread_mutex_unlock(&fixed_lock);
+}
+
 /* ---------------------------------------------------------------- sockets */
 
 enum { S_FREE, S_CONNECTING, S_OPEN, S_LISTEN, S_UDP };
@@ -1462,6 +1548,7 @@ int main(void) {
   netif_set_link_up(&netif);
   started = sys_now();
   dhcp_start(&netif);
+  pthread_create(&t, NULL, address_reader, NULL);
 
   if (card != WIFI) {
     int sem = mynos_driverRegister(card == VIRTIO ? "virtio-net" : card == GENET ? "genet" : "ne2k",
@@ -1509,6 +1596,7 @@ int main(void) {
     poll_card();
     netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
+    apply_fixed();
     check_address();
     ping_timeouts();
     socket_timeouts();

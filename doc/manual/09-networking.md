@@ -48,6 +48,19 @@ MyNOS has on the network, its netmask, the router it sends everything
 through, and the name server it asks for names. `ifconfig` takes no
 arguments: it only shows, it does not change.
 
+MyNOS asks for its address by DHCP, as nearly every network wants. On a
+network without a DHCP server (two machines on a cable, two MyNOS on one
+QEMU segment: `doc/guides/remote-ipc.md`) write it in `/disk/address`,
+one line, `ADDRESS/BITS [GATEWAY [DNS]]`:
+
+```
+mynos:/$ echo 10.0.9.1/24 > /disk/address
+```
+
+It takes effect within two seconds (`ifconfig` shows it), and at every
+start; `rm /disk/address` goes back to DHCP. Each machine of the
+network needs an address of its own (`10.0.9.2/24` on the second).
+
 ## 9.3 Step 2: is it there? — `ping`
 
 `ping HOST` sends a small packet (ICMP echo) to a machine and waits up to
@@ -479,8 +492,10 @@ pc`. There, `ipc trust pc` shows the same code; answer yes if it is.
 If the codes differ, answer no: another machine is in the middle. Until
 the Pi trusts the PC, the PC's calls are refused (`pi400 does not trust
 this machine yet`). Each machine's key is now in the other's
-`/disk/ipc/peers`. The machines log in to each other's `sshd` as the
-user `ipc`, which that file's keys only may use, and only to reach
+`/disk/ipc/peers`, with the address it was heard at; when it is heard
+at another one (DHCP gave it a new address), that one is used: the key
+says which machine it is. The machines log in to each other's `sshd` as
+the user `ipc`, which that file's keys only may use, and only to reach
 `ipcd`: no shell, no files.
 
 Then:
@@ -508,11 +523,13 @@ and the program is started with the display's proxy name in
 (on the Pi, which shows)       echo display windows >> /disk/ipc/exports
 (on the PC, which runs)        ipc import pi400 display
                                export MYNOS_DISPLAY=pi400/display
-                               mines
+                               clock &
 ```
 
-The game's window (the package mines) opens on the Pi's screen; the Pi's keys and mouse
-reach the program on the PC. The pixels cannot be shared across machines
+The clock's window opens on the Pi's screen; the Pi's keys and mouse
+reach the program on the PC. A program reads `MYNOS_DISPLAY` through
+module `Display`, as it was when it was built: a package built before
+2026-12-02 ignores it. The pixels cannot be shared across machines
 as they are on one: they go by value, only the 16 x 16 squares that
 changed since the last `damage`, so a window that changes little is
 quick and a film is not. `windows` lets the other machine open and
