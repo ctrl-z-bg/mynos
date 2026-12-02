@@ -3524,3 +3524,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-02** — The Services window: its list of services scrolls
   (the wheel, its bar); with many (a studio's, packages') it went over
   the words below it (the owner's screenshot).
+- **2026-12-02** — MyNOS Studio: the Output pane scrolls (the wheel, its
+  bar), all of a program's output there, at its end when more comes; it
+  showed only the last rows that fitted (the owner's screenshot). Lane
+  i passed (i386). The package not published again yet.

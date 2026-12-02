@@ -296,6 +296,8 @@ let lists_read = ref 0
 
 type pane = Output | Problems | Watched
 let pane = ref Output
+(* the Output pane's text seen so far: more of it scrolls it to its end *)
+let output_seen = ref (-1)
 
 let alive pid = pid > 0 && (match Mynos.process_info pid with
     | Some i -> i.Mynos.alive | None -> false | exception Mynos.Error _ -> false)
@@ -597,14 +599,20 @@ let () =
       let box_y = py + 28 and box_h = pane_h - 30 in
       (match !pane with
        | Output ->
-         let lines = String.split_on_char '\n' (Runner.text ()) in
-         let rows = max 1 ((box_h - 28) / ch) in
-         let n = List.length lines in
-         let shown_lines = List.filteri (fun i _ -> i >= n - rows) lines in
-         Gfx.fill g 6 box_y (ed_w - 12) (box_h - 26) 0x10151C;
-         List.iteri (fun i l ->
-             ignore (Gui.text ~max:((ed_w - 24) / Gfx.char_w) ui 10 (box_y + 2 + i * ch) l 0xD8DEE4))
-           shown_lines;
+         (* all of it, in a box that scrolls (the wheel, its bar), at its
+            end when more comes; the lines out of sight not drawn *)
+         let text = Runner.text () in
+         let lines = String.split_on_char '\n' text in
+         if String.length text <> !output_seen then begin
+           output_seen := String.length text; Gui.scroll_to_end ui 10 end;
+         let out_h = box_h - 26 in
+         Gui.scroll ~colour:0x10151C ui 10 6 box_y (ed_w - 12) out_h (fun top ->
+             List.iteri (fun i l ->
+                 let y = top + 2 + i * ch in
+                 if y + ch > box_y && y < box_y + out_h then
+                   ignore (Gui.text ~max:((ed_w - 36) / Gfx.char_w) ui 10 y l 0xD8DEE4))
+               lines;
+             4 + ch * List.length lines);
          let go = enter 3 in
          us.line <- Gui.text_field ui 3 6 (box_y + box_h - 24) (ed_w - 80) us.line;
          if (Gui.button ~h:22 ui (ed_w - 70) (box_y + box_h - 24) 64 "Send" || go) then begin
