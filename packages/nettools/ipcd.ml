@@ -104,7 +104,8 @@ let message_of = function
 
 (* this machine: its key (sshd's host key, made if there is none) and name *)
 let me = lazy (
-  let key = Sshd.host_key () in
+  let key = Sshd.host_key ~say:(fun _ ->
+      warn ("made this machine's key, " ^ Sshd.host_key_file ^ " (sshd's host key too)")) () in
   let name = match lines name_file with
     | (n :: _) :: _ when Ipc_disc.valid_name n -> n
     | _ ->

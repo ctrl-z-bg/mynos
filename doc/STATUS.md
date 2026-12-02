@@ -3333,3 +3333,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   only under the load of all lanes at once and pass when their lane runs
   alone; on i386 the ariadne checks fail (ariadne is 64-bit only, but
   the i386 suite expects it installed).
+- **2026-12-02** — Two small fixes to remote IPC: display/1's summary
+  names the windows copied from another machine as well as the shared
+  ones; `ipcd`'s first run says it made this machine's key (also sshd's
+  host key) instead of a line from `sshd`. Lanes b, d and h ok (i386).

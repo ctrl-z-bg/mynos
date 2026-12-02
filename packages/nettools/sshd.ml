@@ -27,7 +27,7 @@ let host_key_file = Filename.concat Net_io.ssh_dir "ssh_host_ed25519_key"
 let passwd_file = Filename.concat Net_io.ssh_dir "passwd"
 let keys_file = Filename.concat Net_io.ssh_dir "authorized_keys"
 
-let host_key () =
+let host_key ?(say = log) () =
   if Sys.file_exists host_key_file then
     match Ssh_keys.of_file (Net_io.read_file host_key_file) with
     | Ok k -> k
@@ -37,7 +37,7 @@ let host_key () =
     let k = Ssh_keys.generate ~comment:"root@mynos" in
     Net_io.write_file host_key_file (Ssh_keys.to_file k);
     Net_io.write_file ~perm:0o644 (host_key_file ^ ".pub") (Ssh_keys.pub_line k ^ "\n");
-    log ("made the host key " ^ host_key_file);
+    say ("made the host key " ^ host_key_file);
     k
   end
 
