@@ -25,6 +25,8 @@ type _ request =
   | Close : int -> unit request
   | Seek : int * int -> int request
       (** [(session, time in ms)]: the byte offset to feed from next *)
+  | Live : int -> unit request
+      (** a live stream: a window of its bytes held; no seek *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -55,6 +57,11 @@ val feed : session -> string -> unit
 
 val end_of_data : session -> unit
 (** All its bytes have been fed. *)
+
+val live : session -> unit
+(** The media is a live stream (internet radio: its length not known, no
+    Range): mediad holds only a window of its bytes, dropping those
+    decoded, so that it plays for hours; it does not seek. *)
 
 type info = {
   container : string;            (** ["mp3"], ["ogg"], ["webm"], ["mp4"], ... *)

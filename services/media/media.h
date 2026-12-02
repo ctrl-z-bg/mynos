@@ -36,11 +36,23 @@
 /* the most decoded frames waiting to go out */
 #define MEDIA_PCM_FRAMES 16384
 
+/* a live stream's window: the bytes kept behind the readers' place, and
+   the most held ahead of it (a paused stream's: those fed past it are
+   dropped, the stream skipping there when it plays again) */
+#define LIVE_KEEP  (256u << 10)
+#define LIVE_AHEAD (8u << 20)
+
 /* a media's bytes, as fed: [base, base + len) of the whole */
 struct source {
   unsigned char * buf;
   size_t base, len, cap;
   int ended;                   /* all its bytes have been fed */
+  /* live (a stream that does not seek: internet radio): the bytes more
+     than LIVE_KEEP before `hi`, the furthest place a reader has read
+     from, dropped as more come; `skipped`: the bytes dropped unread */
+  int live;
+  size_t hi;
+  unsigned long long skipped;
 };
 
 /* the bytes [off, off + n), or NULL if they have not all arrived (or

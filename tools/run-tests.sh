@@ -1843,7 +1843,7 @@ s7_packages() {
     fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2175,6 +2175,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect_media "flac flac 44100 Hz 2 ch, duration 22050, decoded 22050" 740
     expect_media "mp4 aac 44100 Hz 2 ch, duration 22050, decoded 22050" 800
     expect_media "webm opus 48000 Hz 2 ch, duration 24384, decoded 24000" 1000
+    # a live stream (A3): an Ogg chain played through its three links
+    expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
     if [ -n "$pc" ]; then                            # no sound card on virt
     expect "soundd: Sound Blaster 16 (DSP 4.05)"
     expect "play: soundd describes sound/1 as sound.ml does"

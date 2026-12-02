@@ -76,6 +76,8 @@ struct session {
   long long seek_ms;             /* its time */
   long long decode_us;           /* time spent decoding (the log's measure) */
   long long final_ms;            /* the time once ended */
+  long long live_log_ms;         /* a live stream's: the time of its next
+                                    line in the log (its bytes held) */
   int waiter;                    /* wait's channel, or -1 */
 };
 
@@ -327,6 +329,12 @@ static void turn(struct session * s)
 {
   int r;
   if (s->state == S_ENDED || s->state == S_FAILED) return;
+  if (s->src.live && time_ms(s) >= s->live_log_ms) {
+    /* (an hour's radio: what it holds stays a window) */
+    mynos_log("mediad: live session %d: %lld min played, %zu KB held (%zu KB allocated), %llu KB skipped\n",
+              s->id, time_ms(s) / 60000, s->src.len >> 10, s->src.cap >> 10, s->src.skipped >> 10);
+    s->live_log_ms += 600000;
+  }
   if (open_now(s) <= 0) return;
   if (s->seeking) {                               /* (answered: no jump now) */
     size_t need;
@@ -437,6 +445,9 @@ static const wire_request_doc requests[] = {
     "the end of the bytes fed, or a place past or before them (fetched with a Range request), "
     "the bytes held dropped. Until the bytes that say the place have come, status says 5 "
     "(seeking)." },
+  { 0, "live", "session:I", "U",
+    "A live stream (a length not known, no Range): only a window of its bytes is held, "
+    "those decoded dropped; it does not seek." },
 };
 
 static void describe(int ch)
@@ -548,7 +559,8 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     wire_put_cstring(&w, s->m.opened && s->m.codec ? s->m.codec : "");
     wire_put_int(&w, s->m.opened ? s->m.rate : 0);
     wire_put_int(&w, s->m.opened ? s->m.channels : 0);
-    wire_put_int(&w, s->m.opened && s->m.duration >= 0 && s->m.rate > 0 ?
+    /* (a live stream's: none, whatever its first headers say) */
+    wire_put_int(&w, s->m.opened && !s->src.live && s->m.duration >= 0 && s->m.rate > 0 ?
                  s->m.duration * 1000 / s->m.rate : -1);
     send_reply(ch, &w);
     return;
@@ -609,6 +621,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     END();
     if (!(s = owned(ch, sid, caller))) return;
     if (s->state == S_FAILED) { reply_error(ch, s->m.error ? s->m.error : "the media failed"); return; }
+    if (s->src.live) { reply_error(ch, "a live stream does not seek"); return; }
     close_ring(s);                                 /* its sound dropped */
     s->decoded_all = 0;
     s->written = 0;
@@ -623,6 +636,16 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     }
     pthread_cond_signal(&wake);
     reply_int(ch, need != (size_t)-1 ? (long long)need : (long long)(s->src.base + s->src.len));
+    return;
+  }
+  case 12: {                                       /* live */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    s->src.live = 1;
+    s->live_log_ms = 600000;
+    mynos_log("mediad: session %d is a live stream\n", s->id);
+    reply_unit(ch);
     return;
   }
   default:

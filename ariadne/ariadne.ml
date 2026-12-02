@@ -3403,8 +3403,12 @@ let window first =
         trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
       end;
       if debug && now () -. !frames_told >= 10. then begin
-        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s" !frames_painted !frames_kept
-          (!frames_time *. 1000.) (now () -. !frames_told);
+        (* (and the memory: Ariadne's heap, the system's free pages; an
+           hour's radio shows them flat) *)
+        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s; heap %d MB, free %d MB"
+          !frames_painted !frames_kept (!frames_time *. 1000.) (now () -. !frames_told)
+          ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
+          (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
         frames_painted := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
       end;
       if now () -. t_frame > 0.05 then

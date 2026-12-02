@@ -14,6 +14,7 @@ type _ request =
   | Wait : int -> (int * int * string) request
   | Close : int -> unit request
   | Seek : int * int -> int request
+  | Live : int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -61,7 +62,11 @@ module Protocol = struct
          the end of the bytes fed, or a place past or before them (fetched with a Range request), \
          the bytes held dropped. Until the bytes that say the place have come, status says 5 \
          (seeking)."
-        seek_args Wire.int ]
+        seek_args Wire.int;
+      request 12 "live"
+        "A live stream (a length not known, no Range): only a window of its bytes is held, \
+         those decoded dropped; it does not seek."
+        session_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -81,6 +86,7 @@ module Protocol = struct
     | Wait s -> case 9; Wire.write w session_f s
     | Close s -> case 10; Wire.write w session_f s
     | Seek (s, t) -> case 11; Wire.write w seek_args (s, t)
+    | Live s -> case 12; Wire.write w session_f s
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -96,6 +102,7 @@ module Protocol = struct
     | 9 -> Request (Wait (Wire.read r session_f))
     | 10 -> Request (Close (Wire.read r session_f))
     | 11 -> let s, t = Wire.read r seek_args in Request (Seek (s, t))
+    | 12 -> Request (Live (Wire.read r session_f))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -111,6 +118,7 @@ module Protocol = struct
     | Wait _ -> status_codec
     | Close _ -> Wire.unit
     | Seek _ -> Wire.int
+    | Live _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -145,6 +153,7 @@ let open_session ?media ?(hint = "") () =
 
 let feed s b = call s.media (Feed (s.id, b))
 let end_of_data s = call s.media (End s.id)
+let live s = call s.media (Live s.id)
 
 type info = {
   container : string;
