@@ -3510,3 +3510,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and g passed on the three before. basic republished from it
   (mynos-packages 2f75db1): Ctrl-V and chapter 1's full-screen
   greeting (mynos-basic's).
+- **2026-12-02** — ocamlopt inside MyNOS on x86-64 too (mynos-p47q, the
+  owner's option A): the dev-x86_64 container has a native OCaml for
+  musl (MYNOS_OCAMLOPT: the x86-64 tree's native libraries);
+  `ARCH=x86_64 tools/build-toolchain-mynos.sh` (32 MB) and
+  `tools/toolchain-to-disk.sh`; `pkg optimize` there. Tried in QEMU:
+  hello 36 times as fast as bytecode, bench's cpu 73 to 497
+  (JOURNAL-next, doc/decisions/ocaml-native.md). Not in the suites.

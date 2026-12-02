@@ -217,3 +217,22 @@ code); x86-64 could (amd64 is OCaml's own), left until a program needs
 it: under KVM bytecode is fast enough (cpu 967 in bench against the
 Pi's 148).
 
+
+## x86-64 too (2026-12-02, mynos-p47q)
+
+The owner asked for it (option A: the compiler inside MyNOS, as on the
+Pi; with a disk of 256 MB for room). What was missing: x86-64 had no
+native OCaml at all, the "second OCaml" of the toolchain section above
+never made: the `dev-x86_64` container now builds OCaml 5.5.2 with musl,
+native and static (`/opt/ocaml-musl-native`, `MYNOS_OCAMLOPT`), and the
+x86-64 tree gets the native libraries (libmynosrt.a, mynos.cmxa,
+nums.cmxa, graphics.cmxa). `tools/build-toolchain-mynos.sh` takes
+`ARCH=x86_64`: binutils for x86_64-linux-musl with libmynos, and
+ocamlopt from a native tree (not a cross one) with the disk's paths;
+32 MB. `tools/toolchain-to-disk.sh` puts it on a disk image.
+
+Measured in QEMU without KVM (a disk of its own): a hello world (a loop
+of 10^8) compiled, assembled and linked inside MyNOS in 9.1 s; it runs
+in 0.43 s, its bytecode in 15.4 s. `pkg optimize bench` in 18 s: bench's
+cpu score from 73 to 497 (the sieve 22 to 619 runs a second, Mandelbrot
+10 to 281). Under KVM the bytecode is faster and the gain smaller.
