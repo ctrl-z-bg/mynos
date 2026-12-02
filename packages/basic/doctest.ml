@@ -153,7 +153,20 @@ let fake_link_wait sleep check waiting =
     | None -> check (); sleep 0.005; go () in
   Fun.protect ~finally:(fun () -> Mutex.protect fake_lock (fun () -> fake_waiting := None)) go
 
+(* echo.test: a machine of the tests' own that sends back what it gets *)
+let echo sleep =
+  let mine, its = fake_pair sleep in
+  ignore (Domain.spawn (fun () ->
+      let rec go () =
+        match its.Interp.recv_line 0.05 with
+        | Some l -> its.Interp.send_line l; go ()
+        | None -> go ()
+        | exception _ -> () in
+      go ()));
+  { mine with Interp.peer = "echo.test" }
+
 let fake_link_to sleep addr =
+  if addr = "echo.test" then echo sleep else
   Mutex.protect fake_lock (fun () ->
       match !fake_waiting with
       | Some give ->
@@ -162,6 +175,10 @@ let fake_link_to sleep addr =
         give b;
         a
       | None -> raise (Value.Error ("Cannot link with " ^ addr)))
+
+(* the machine's font and palette, for the tests' screen (the window's) *)
+let font_text = ref ""
+let palette_text = ref ""
 
 let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.cpu_relax ()) ~session (program : string list) (expected : event list) =
   let out = Buffer.create 256 in
@@ -196,9 +213,10 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
         | _ -> ())
     | [] -> () in
   let clock = ref 1000. in
-  (* a screen of the test's own: the drawing statements run as in the
-     window, POINT, XSIZE and HIT read it (no font: no text drawn) *)
-  let screen = Screen.create (Screen.parse_font "") (Screen.parse_palette "") in
+  (* a screen of the test's own, the window's colours: the drawing
+     statements run as in the window, POINT, XSIZE and HIT read it (what
+     PRINT writes goes to the test's text, not to it) *)
+  let screen = Screen.create (Screen.parse_font !font_text) (Screen.parse_palette !palette_text) in
   let host = {
     Interp.print;
     column = (fun () -> !column);
@@ -331,7 +349,9 @@ let quiet_host = {
   link_to = (fun _ -> raise (Value.Error "No network here"));
 }
 
-let run ?system ?sleep args =
+let run ?system ?sleep ?(font = "") ?(palette = "") args =
+  font_text := font;
+  palette_text := palette;
   let inside = system <> None in
   (* a directory: its .md files, in order *)
   let files = List.concat_map (fun a ->

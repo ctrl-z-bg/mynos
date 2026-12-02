@@ -3402,6 +3402,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   chip's music recorded (in time with KVM; about three times too slow
   without it: the chip in bytecode), SCREEN 2 and sprites in
   screenshots. `basic -p` now flushes its output at each line.
+- **2026-12-02** — MyNOS BASIC's manual: the new chapters' examples
+  all tests with their output (the owner's request), as the old
+  manuals': drawings checked with `POINT` on the examples' screen (the
+  machine's font and palette), `LINK` with `echo.test`, `SHARE` in a
+  session; host tests: 224 examples.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

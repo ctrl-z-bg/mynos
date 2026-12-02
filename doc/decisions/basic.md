@@ -1453,9 +1453,14 @@ three voices, envelopes and noise (mynos-pa14.7), and the screen,
 the same day. Out of this phase, with its own bead: an 8-bit mode
 (mynos-pa14.9).
 
-The examples below are marked `<!-- test: not yet -->`: the tests count
-them without running them, until their part is made; then the mark goes
-and they run as the others.
+The examples below were marked `<!-- test: not yet -->` (counted, not
+run) until their part was made. All of it was made on 2026-12-02: the
+marks are gone, and they run as the others; each part's "Made" notes
+say what was settled while making it. The manual (`doc/basic`) teaches
+each part with examples that are tests too: the tasks in chapter 7,
+the screen in chapter 8, the sound in chapter 9, `LINK` and `SHARE` in
+chapter 11 (where `echo.test`, a machine of the examples' own, sends
+back what it gets, and `example.test` serves what `SHARE` shared).
 
 ### The debugger: BREAK, STEP, STEP BACK
 

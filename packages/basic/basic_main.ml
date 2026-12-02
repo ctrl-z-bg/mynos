@@ -259,7 +259,9 @@ let () =
   | [] -> window None
   | [ "-e"; line ] -> run_line line
   | [ "-p"; file ] -> run_file file
-  | "--test" :: files -> exit (Doctest.run ~system:Mynos_services.doctest_system ~sleep:Mynos.sleep files)
+  | "--test" :: files ->
+    exit (Doctest.run ~system:Mynos_services.doctest_system ~sleep:Mynos.sleep
+            ~font:(data_file "font.txt") ~palette:(data_file "palette.txt") files)
   | [ "--full" ] -> window ~full:true None
   | [ "--full"; file ] -> window ~full:true (Some file)
   | [ "--boot"; "on" ] -> boot_switch true

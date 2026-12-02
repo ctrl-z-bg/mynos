@@ -2692,3 +2692,30 @@ is the Pi's measure).
 of a pattern of colours, one moved with `FRAME` (no flicker), `HIT`.
 On a 1024×768 screen SCREEN 2 is at ×1 (the integer scale the decision
 chose; ×2 at 1080p).
+
+## 2026-12-02 — BASIC's manual: every new example a test with its output
+
+**What.** The owner asked for the documentation of phase 4 with
+examples that are tests, as the old manuals'. Every example of the
+manual now has its output, except the games that read keys (chapter
+10), the dice for two real machines (chapter 11) and the drawings'
+demonstration of `FRAME` alone.
+
+**How.**
+- The examples' screen took the machine's font and palette
+  (`Doctest.run ~font ~palette`): a drawing ends with `PRINT POINT(…)`,
+  and the numbers are the window's (the background 13, not 0).
+- `echo.test`, a machine of the examples' own that sends back what it
+  gets, lets chapter 11 show `LINK` as a reader would use it. Two tasks
+  linked to each other were a true test but a poor lesson, and their
+  two permission questions came in either order.
+- The sound examples wait for their music (`WHILE PLAY(0) : WEND`) and
+  say so: the same output in the window and in the tests.
+
+**Found by the tests.** Three of the new examples were wrong, not the
+interpreter: a colour's square looked for at the wrong place, `PALETTE`
+given approximate numbers (it takes whole ones: `INT`), and a count of
+frames off by one.
+
+**Lesson.** An example with its output is a claim the tests check; an
+example without one only shows that the program is BASIC.
