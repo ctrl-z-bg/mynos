@@ -11662,6 +11662,20 @@ let source = {js|
     let here = new URL(url);
     const navigate = (to, replace) => {
       const u = new URL(String(to), (g.document && g.document.baseURI) || here.href);
+      // a javascript: URL (the HTML Standard's): its script, percent-decoded,
+      // run in this page as a task; a string it gives, the page's new
+      // document; no navigation otherwise
+      if (u.protocol === "javascript:") {
+        let src = u.href.slice("javascript:".length);
+        try { src = decodeURIComponent(src); }
+        catch (e) { src = src.replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))); }
+        g.setTimeout(() => {
+          let r;
+          try { r = (0, g.eval)(src); } catch (e) { g.reportError(e); return; }
+          if (typeof r === "string" && g.document) { g.document.open(); g.document.write(r); g.document.close(); }
+        }, 0);
+        return;
+      }
       const same = u.href.split("#")[0] === here.href.split("#")[0];
       if (same && u.href.includes("#")) {
         const old = here.href;

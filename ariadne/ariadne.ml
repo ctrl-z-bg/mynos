@@ -1702,6 +1702,27 @@ let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
         | None -> None)
     | None -> None)
 
+(* the hyperlink a click activates (the HTML Standard's: the click
+   event's target, or its nearest ancestor in the flat tree, an a or area
+   element with an href): not the box drawn last there, so a link under
+   another element (an overlay, a dialog) is not followed through it *)
+let rec anchor_of (n : Dom.node) =
+  if (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None then Some n
+  else match Nodes.find_slot n with
+    | Some s -> anchor_of s
+    | None ->
+      match n.parent with
+      | Some p when Nodes.is_shadow_root p -> (match p.host with Some h -> anchor_of h | None -> None)
+      | Some p -> anchor_of p
+      | None -> None
+
+(* a javascript: link followed: its script run by the page (its
+   Location's navigation: the HTML Standard's javascript: URL); a page
+   without scripts has no realm to run it in: nothing happens there *)
+let run_javascript_url s url =
+  ignore (Scripts.eval s ~name:"javascript: URL" (Printf.sprintf "window.location.href = %s" (Scripts.js_string url)));
+  Scripts.refresh_pending s                    (* (its task: a timer) *)
+
 let window first =
   let lock = Mutex.create () in
   (* pages loaded, each for the tab that asked (its load's number) *)
@@ -1979,7 +2000,8 @@ let window first =
       (let became = Mutex.protect lock (fun () -> let b = !became_downloads in became_downloads := []; b) in
        List.iter (fun t -> match t.loading with
            | Some (_, m) when List.mem m became ->
-             t.loading <- None; t.arrival_scroll <- None; t.address <- t.shown.response.url
+             t.loading <- None; t.arrival_scroll <- None;
+             if not (t == !cur && ui.Gui.field = 1) then t.address <- t.shown.response.url
            | _ -> ()) !tabs);
       (* pages arrived: each shown in the tab that asked for it last (one
          no tab waits for any more: closed) *)
@@ -1988,11 +2010,16 @@ let window first =
             match List.find_opt (fun t -> match t.loading with Some (_, m) -> m = n | None -> false) !tabs with
             | Some t ->
               let asked = match t.loading with Some (u, _) -> u | None -> l.response.url in
+              (* an address the user is typing stays (a page arriving
+                 meanwhile, a redirect, does not overwrite it) *)
+              let typing = t == !cur && ui.Gui.field = 1
+                           && fst (Url.strip_fragment t.address) <> fst (Url.strip_fragment t.shown.response.url) in
               close_page t.shown;
               t.shown <- l; t.loading <- None; t.hscroll <- 0; t.sel <- None;
               fetch_pictures l;
-              t.address <- l.response.url ^ (match snd (Url.strip_fragment asked) with
-                  | Some f -> "#" ^ f | None -> "");
+              if not typing then
+                t.address <- l.response.url ^ (match snd (Url.strip_fragment asked) with
+                    | Some f -> "#" ^ f | None -> "");
               (* the scroll the navigation asked for, now (the top) *)
               t.want_scroll <- Some (Option.value t.arrival_scroll ~default:0);
               t.arrival_scroll <- None
@@ -2884,13 +2911,6 @@ let window first =
           Array.fold_left (fun found (l : Layout.link) ->
               if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l.href else found)
             None page.links in
-      let link_record_at mx my =
-        if my < box_y || my >= box_y + box_h then None
-        else
-          let px = mx - page_x and py = my - !top_ref in
-          Array.fold_left (fun found (l : Layout.link) ->
-              if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l else found)
-            None page.links in
       (* the form control under the pointer: the last box there *)
       let control_at mx my =
         if my < box_y || my >= box_y + box_h then None
@@ -2975,12 +2995,14 @@ let window first =
                    ok
                  | None -> if debug then trace "click in a frame at %d,%d: nothing" x y; true)
              | None -> if debug then trace "click in a frame: no scripts"; true in
-           (match link_in cp x y, link_in cp (ui.Gui.mx - cox) (ui.Gui.my - coy) with
-            | Some k, Some k2 when allowed && k.href = k2.href ->
-              let url = Url.resolve c.base k.href in
-              let target = match Dom.attr k.anode "target" with Some t -> String.trim t | None -> "" in
-              (match Url.scheme_of url with
-               | Some ("mailto" | "javascript" | "tel") -> ()
+           let anchor x y = Option.bind (Layout.element_at () cp ~x ~y) anchor_of in
+           (match anchor x y, anchor (ui.Gui.mx - cox) (ui.Gui.my - coy) with
+            | Some a, Some a2 when allowed && a == a2 ->
+              let url = Url.resolve c.base (Option.value (Dom.attr a "href") ~default:"") in
+              let target = match Dom.attr a "target" with Some t -> String.trim t | None -> "" in
+              (match Url.scheme_of url, c.session with
+               | Some "javascript", Some s -> run_javascript_url s url
+               | Some ("mailto" | "javascript" | "tel"), _ -> ()
                | _ -> navigate_to ~frame:f target (`Get url))
             | _ -> ())
          | None -> ());
@@ -3006,6 +3028,7 @@ let window first =
           match target with
           | Some n ->
             let ok = event ~at:(px - box_x, py - box_y) n "click" in
+            if debug && not ok then trace "click at %d,%d: canceled by the page's scripts" px py;
             if ui.Gui.clicks = 2 then ignore (event ~at:(px - box_x, py - box_y) n "dblclick");
             ok
           | None -> true
@@ -3041,10 +3064,11 @@ let window first =
        else if page_clicked && st.shown.session = None then st.focus <- None);
       (if page_clicked && not control_clicked && allowed then
          let px, py = ui.Gui.press in
-         match link_record_at px py, link_at ui.Gui.mx ui.Gui.my with
-         | Some k, Some h2 when k.Layout.href = h2 ->
-           let h = k.href in
-           let named = match Dom.attr k.anode "target" with Some t -> String.trim t | None -> "" in
+         let anchor x y = Option.bind (click_target x y) anchor_of in
+         match anchor px py, anchor ui.Gui.mx ui.Gui.my with
+         | Some a, Some a2 when a == a2 ->
+           let h = Option.value (Dom.attr a "href") ~default:"" in
+           let named = match Dom.attr a "target" with Some t -> String.trim t | None -> "" in
            let target = Url.resolve st.shown.base h in
            let here, _ = Url.strip_fragment st.shown.response.url in
            (match Url.strip_fragment target with
@@ -3058,7 +3082,7 @@ let window first =
               let origin u = match Url.scheme_of u with
                 | Some ("http" | "https") -> (match Http.parse_url u with tls, h, port, _ -> Some (tls, h, port) | exception _ -> None)
                 | _ -> None in
-              let download = match Dom.attr k.anode "download" with
+              let download = match Dom.attr a "download" with
                 | Some name ->
                   (match Url.scheme_of target with
                    | Some "blob" ->
@@ -3074,9 +3098,13 @@ let window first =
                    | _ -> false)
                 | None -> false in
               if not download then
-              match Url.scheme_of target with
-              | Some ("mailto" | "javascript" | "tel") -> ()
+              match Url.scheme_of target, st.shown.session with
+              | Some "javascript", Some s -> run_javascript_url s target
+              | Some ("mailto" | "javascript" | "tel"), _ -> ()
               | _ -> navigate_to named (`Get target))
+         | Some a, a2 ->
+           if debug then trace "link %s not followed: the release at %d,%d is over %s" (Option.value (Dom.attr a "href") ~default:"")
+               ui.Gui.mx ui.Gui.my (match a2 with Some a2 -> Option.value (Dom.attr a2 "href") ~default:"" | None -> "no link")
          | _ -> ());
       (* (the pointer where it is now, after a replayed click) *)
       (match !replayed with
