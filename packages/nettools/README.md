@@ -179,8 +179,17 @@ the other's ipcd, on 127.0.0.1:7419, which takes links from 127.0.0.1
 only. One connection per machine carries numbered channels: open, a
 message, close, refused. Calls are at most once: if the connection
 drops, a waiting caller gets an error naming the machine, and the
-request is not sent again. A window's pixels (shared memory) do not
-cross yet. While another machine calls, the top bar says IPC.
+request is not sent again. While another machine calls, the top bar
+says IPC.
+
+Windows on another machine's screen: that machine exports `display
+windows` (its own windows and their events only: no viewer of the
+screen, no session started or stopped); here, `ipc import NAME display`
+and a program started with `MYNOS_DISPLAY=NAME/display`. Its window's
+pixels go by value (`Display` sends the 16 x 16 tiles that changed at
+each damage; displayd keeps them: display/1's attach_copy and put).
+ipcd closes the windows of a program that ended, or of a machine whose
+connection went.
 
 ## Speed
 

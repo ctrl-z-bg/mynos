@@ -441,7 +441,8 @@ mynos:/$ sshd &
 mynos:/$ ipcd &
 ```
 
-Nothing else is reachable. A `read-only` service lets through only the
+Nothing else is reachable (the modes: `full`, `read-only`, and
+`windows` for `display`, below). A `read-only` service lets through only the
 requests its description marks safe (they change nothing): from `fatfs`,
 reading files and directories; opening for writing, removing, renaming
 are refused with `read_only`. While it exports something, `ipcd`
@@ -497,13 +498,32 @@ the service explorer and the agent see it as any service.
 `/disk/ipc/imports`, lines `MACHINE SERVICE`, imports at `ipcd`'s start.
 `ipc peers`, `ipc exports` and `ipc imports` show the rest.
 
+**Windows on another machine's screen.** A program can open its
+windows on another MyNOS: that machine exports its display for windows,
+and the program is started with the display's proxy name in
+`MYNOS_DISPLAY`, as X11's DISPLAY:
+
+```
+(on the Pi, which shows)       echo display windows >> /disk/ipc/exports
+(on the PC, which runs)        ipc import pi400 display
+                               export MYNOS_DISPLAY=pi400/display
+                               mines
+```
+
+The game's window (the package mines) opens on the Pi's screen; the Pi's keys and mouse
+reach the program on the PC. The pixels cannot be shared across machines
+as they are on one: they go by value, only the 16 x 16 squares that
+changed since the last `damage`, so a window that changes little is
+quick and a film is not. `windows` lets the other machine open and
+drive its own windows, nothing else: it cannot read the screen nor type
+into other windows (`full` would allow that, as vncd does). When the
+program ends, or its machine goes, its windows close.
+
 While another machine calls this one's services, the top bar says
 **IPC**, as it says SHARED or REMOTE when the screen is watched (10.16).
 If the connection drops, a program waiting for an answer gets an error
 that names the machine (`pi400: disconnected: ...`): its request may or
-may not have been done, and is never sent twice. A window's pixels do
-not cross machines yet: a program cannot open a window on another
-machine's screen (`invalid: a window's pixels ...`).
+may not have been done, and is never sent twice.
 
 **A group.** On a network of many machines (a classroom),
 `/disk/ipc/group`, `NAME SECRET` (`aula-3 tre-gatti-blu`), keeps to the

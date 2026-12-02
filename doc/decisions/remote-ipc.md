@@ -279,3 +279,40 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
   A heard, B refused until A trusts it, the same code on both, tests/ipc
   through the user `ipc`. Not tested in MyNOS: a group (the host's tests
   check its HMAC), two machines of one name.
+
+## Phase 2, as built (2026-12-02, mynos-3vfk.3)
+
+- **Not in the bridge, as first written.** The importing ipcd was to
+  map the program's shared pixels and send what a damage names. OCaml's
+  `Mynos.recv` copies a message, shared ones too: a mapping needs a new
+  runtime primitive, and a package built with one does not start on
+  MyNOS 1.0.1 (packages link against `tools/primitives-1.0.txt`).
+  nettools would have needed a new system. So the translation is in
+  `Display` and displayd, and the bridge carries it unchanged:
+  - display/1 got `attach_copy` (26: the window's pixels kept by
+    displayd, white), `put` (27: rectangles of 32-bit pixels), and
+    `resize_copy` (28);
+  - `Display.connect` takes the display's name from `MYNOS_DISPLAY`
+    (X11's DISPLAY); a window of a display other than "display" is
+    attached by copy, and `damage` compares the window's 16 x 16 tiles
+    with a shadow of what it sent, and puts the runs of tiles that
+    changed (one call: a list of rectangles).
+  Any program that draws through `Display` works remotely, unchanged.
+- **The mode `windows`** for `display` (decision 4: rules in the bridge):
+  info, create, damage, next_event, destroy, set_title, move, resizable,
+  sizes, raw_keys, fullscreen, pointer, attach_copy, put, resize_copy;
+  not the viewers (screen_open, frame, inject_*: the screen read and
+  driven), not the session (start, stop). `full` allows them.
+- **Windows closed when their program ends.** displayd's windows are the
+  exporting ipcd's (its process calls), so displayd's own cleaning (a
+  dead owner) never comes. The importing ipcd remembers the window of
+  each display/1 create it carries, with the program (the channel's
+  peer), and destroys it on the other machine when that program has
+  ended (every 2 s); the exporting ipcd destroys the windows of a link
+  that ended (the other machine gone).
+- Tests: lane h's `sec_ipc_pair` goes on with `tests/ipc/wintest.ml`: B
+  refused A's screen as a viewer, B's red window seen on A, A's key
+  reaching B's program, B's green square (a damage of 40 x 40) seen, the
+  window gone when B's program ended.
+- Not done: the pointer's shape, the clipboard, and speed: a full
+  640 x 480 change is 1.2 MB, about a second over SSH in bytecode.

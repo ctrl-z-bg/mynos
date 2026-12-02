@@ -2367,6 +2367,14 @@ static const wire_request_doc requests[] = {
   { 0, "remote_calls", "on:B", "U",
     "This machine's services are being called from another machine (on), or no longer: "
     "the top bar says IPC while it is on and the caller (ipcd) runs." },
+  { 0, "attach_copy", "window:I", "U",
+    "Give a window pixels that displayd keeps, white, instead of shared ones: for a "
+    "program of another machine (no shared memory), which sends them with put." },
+  { 0, "put", "(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)", "U",
+    "Rectangles of an attach_copy window's pixels: width x height 32-bit little-endian "
+    "pixels, 0xRRGGBB, row after row; shown at once." },
+  { 0, "resize_copy", "(window:I,width:I,height:I)", "U",
+    "An attach_copy window's new size: its pixels white again, to put." },
 };
 
 static void describe(int ch)
@@ -2790,6 +2798,81 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     } else if (!on && had >= 0) ipc_pids[had] = 0;
     reply_unit(ch);
     compose(0, 0, W, H);
+    break;
+  }
+  case 26: {                                       /* attach_copy */
+    int wid = wire_get_int(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    free(w->copy);
+    if (!(w->copy = malloc((size_t)w->w * w->h * 4))) { reply_error(ch, "out of memory"); return; }
+    memset(w->copy, 0xFF, (size_t)w->w * w->h * 4);
+    if (w->msg) mynos_freeMsg(&w->msg);
+    w->pix = NULL;
+    w->shown = 1;
+    BAR_CHANGED();
+    reply_unit(ch);
+    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    compose_window(w);
+    break;
+  }
+  case 27: {                                       /* put */
+    int wid = wire_get_int(&r), k, nt = (int)wire_get_int(&r);
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
+    if (!(w = find(wid))) { reply_error(ch, "no such window"); return; }
+    if (w->owner != caller) { reply_error(ch, "not your window"); return; }
+    if (w->pix || !w->copy) { reply_error(ch, "put: not an attach_copy window"); return; }
+    for (k = 0; k < nt && !r.error; k++) {
+      int tx = wire_get_int(&r), ty = wire_get_int(&r);
+      int tw = wire_get_int(&r), th = wire_get_int(&r), row;
+      unsigned int n;
+      const unsigned char * px = (const unsigned char *)wire_get_string(&r, &n);
+      if (r.error) break;
+      if (tx < 0 || ty < 0 || tw <= 0 || th <= 0 || tx + tw > w->w || ty + th > w->h
+          || n != (unsigned)(tw * th * 4)) {
+        reply_error(ch, "put: a rectangle outside the window, or not its size");
+        return;
+      }
+      for (row = 0; row < th; row++)
+        memcpy(w->copy + (ty + row) * w->w + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
+      if (tx < x0) x0 = tx;
+      if (ty < y0) y0 = ty;
+      if (tx + tw > x1) x1 = tx + tw;
+      if (ty + th > y1) y1 = ty + th;
+    }
+    END();
+    reply_unit(ch);
+    if (x1 > x0) compose(w->x + x0, w->y + y0, w->x + x1, w->y + y1);
+    break;
+  }
+  case 28: {                                       /* resize_copy */
+    int wid = wire_get_int(&r), ww = wire_get_int(&r), hh = wire_get_int(&r);
+    int ox, oy, ow, oh, full;
+    unsigned int * c;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (w->pix) { reply_error(ch, "resize_copy: not an attach_copy window"); return; }
+    full = fullscreen >= 0 && w == &win[fullscreen];
+    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+      reply_error(ch, "bad size"); return;
+    }
+    if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
+    memset(c, 0xFF, (size_t)ww * hh * 4);
+    free(w->copy);
+    w->copy = c;
+    ox = w->x; oy = w->y; ow = w->w; oh = w->h;
+    w->w = ww; w->h = hh;
+    if (full) { w->x = 0; w->y = 0; }
+    else {
+      if (w->x + ww > W - 1) w->x = W - 1 - ww;
+      if (w->y + hh > H - 1) w->y = H - 1 - hh;
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
+    reply_unit(ch);
+    compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+    compose_window(w);
+    BAR_CHANGED();
     break;
   }
   case 10: {                                       /* move */

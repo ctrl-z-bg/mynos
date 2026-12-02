@@ -23,6 +23,7 @@
 #   tests/keys/keys.byte             a window that logs keys and releases
 #   tests/viewer/viewer.byte         display/1's viewers, checked from inside
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
+#   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -93,6 +94,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o viewer.byte viewer.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \

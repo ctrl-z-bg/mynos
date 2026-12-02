@@ -3299,3 +3299,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on the host, lane h's `sec_ipc_pair` (two MyNOS on one QEMU segment;
   `tools/run-qemu.sh` NETDEV and MAC, `tools/net-peer.py dhcp`). Manual
   9.10. Next: phase 2, windows of another machine (mynos-3vfk.3).
+- **2026-12-02** — Typed IPC between machines, phase 2 (mynos-3vfk.3):
+  a program's windows on another machine's screen. `MYNOS_DISPLAY`
+  (X11's DISPLAY) names the display, `pi400/display` through ipcd; such
+  a window's pixels go by value: display/1's `attach_copy`, `put`,
+  `resize_copy` (26-28), and `Display.damage` sends only the 16 x 16
+  tiles that changed. The bridge carries them unchanged (not translated
+  in ipcd as first planned: it would have needed a runtime primitive that
+  packages built for 1.0.1 cannot use). Export mode `windows` for display
+  (no viewers, no session). ipcd closes a remote program's windows when
+  it ends or its machine goes. Lane h's `sec_ipc_pair` checks it
+  (`tests/ipc/wintest.ml`). Manual 9.10, appendix E.

@@ -2136,3 +2136,34 @@ virtual time does not wait for a WebSocket) showed the session.
 - **Again: pkill -f matched its own shell** (exit 144) while stopping
   the DHCP helper; `pgrep -f '^python3 tools/net-peer.py'`, anchored at
   the command's start, does not.
+
+## 2026-12-02 — Remote windows: the translation moved out of the bridge (mynos-3vfk.3)
+
+- **Plan.** The decision had the importing ipcd keep the program's
+  window pixels (shared with it as with displayd) and send what each
+  damage names.
+- **Found.** `Mynos.recv` in OCaml copies every message into a string,
+  a shared one too: ipcd would hold a snapshot, not the live pixels. A
+  mapping needs a new runtime primitive, and pkg-build links packages
+  against MyNOS 1.0.1's primitives (`tools/primitives-1.0.txt`): nettools
+  would no longer start on 1.0.1.
+- **Choice.** The pixels go by value, decided where they are drawn:
+  `Display` knows its display's name (`MYNOS_DISPLAY`); for one that is
+  not "display" it attaches by copy (displayd keeps the pixels: its
+  window copy, which it had already, is the only buffer) and `damage`
+  compares the window's 16 x 16 tiles with a shadow, sending the runs
+  that changed in one `put`. Bigarray's structural comparison of two row
+  slices is C's, so the comparison costs little even in bytecode. ipcd
+  carries `put` as any request.
+- **A cost found on the way.** displayd's windows belong to the process
+  that called: through the bridge, the exporting ipcd. displayd's own
+  cleaning (a dead owner) never comes for them, so ipcd does it: the
+  importing side remembers each create's window with the program that
+  asked, and destroys it there when the program ends; the exporting side
+  destroys a lost link's windows.
+- **Security.** Exporting `display` full gives the screen's viewers too
+  (read it, type into any window). The mode `windows` lets through only
+  a program's own windows and their events.
+- **Tested.** Lane h: B refused as a viewer; B's window seen on A, A's
+  key received by B, a 40 x 40 change seen, the window gone with its
+  program. All passed the first time.

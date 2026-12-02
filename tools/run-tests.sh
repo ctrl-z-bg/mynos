@@ -1184,14 +1184,22 @@ sec_ipc_pair() {
 # A's announcement (ipc peers: new), pairs with it (ipc trust a, its
 # code), is refused while A does not trust it, then A pairs with B (the
 # same code) and tests/ipc's checks pass through sshd's user ipc. Lines
-# "ipcpair: ..."
+# "ipcpair: ...". Then a window of B's program on A's screen (phase 2,
+# mynos-3vfk.3): A exports display for windows only and starts its
+# graphical session; B is refused A's screen as a viewer, opens a red
+# window there (MYNOS_DISPLAY=a/display), which A sees, types into, sees
+# turn partly green, and sees go when B's program ends. Lines
+# "ipcwin: ..." (tests/ipc/wintest.ml)
 nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
 if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
        && [ -f tests/fat/fat16.img ]; then
     w=tests/fat/run-ipcpair
     rm -rf "$w"; mkdir -p "$w/a" "$w/b" "$w/pkg"
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
-    printf 'fatfs read-only\n' > "$w/a/exports"
+    printf 'fatfs read-only\ndisplay windows\n' > "$w/a/exports"
+    printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
+        '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
+        > "$w/wincheck.sh"
     printf 'a\n' > "$w/a/name"
     printf 'hello, ipc!\n' > "$w/a/hello.txt"
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
@@ -1199,7 +1207,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'b\n' > "$w/b/name"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh"
     done
     seg=230.0.0.1:47631
     python3 tools/net-peer.py dhcp "${seg%:*}" "${seg#*:}" > "$tmp/dhcp-ipc" 2>&1 & dhcp_pid=$!
@@ -1237,13 +1245,23 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
     tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    # phase 2: B's window on A's screen
+    tk a 'sh /disk/wincheck.sh &\n'; sleep 2; tk a 'gui\n'
+    tk b '/disk/nettools.byte ipc import a display\n'; upto b 30 '^a/display$'
+    tk b 'export MYNOS_DISPLAY=a/display\n'; sleep 1
+    tk b '/disk/wintest.byte peek\n'; upto b 60 'wintest: (ok|FAIL) peek'
+    sleep $((10 * slow))
+    tk b '/disk/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
+    upto a 150 'wintest: (ok|FAIL) gone'
     for m in a b; do
         printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
     done
     for p in $qpids; do wait "$p" || true; done
     kill "$dhcp_pid" 2>/dev/null || true
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
-    grep -aq 'ipcpair: done' "$part" ||
+    cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
+        sed 's/^wintest:/ipcwin:/' >> "$part"
+    { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
         for m in a b; do
             tr -d '\r' < "$tmp/logipc-$m" | grep -av "$(printf '\033')\\[K" | tail -20 |
                 sed "s/^/ipcpair-log-$m: /" >> "$part"
@@ -2259,6 +2277,12 @@ PY
     expect "ipcpair: ok refused until trusted"         # before the other trusts this one
     expect "ipcpair: ok the same code on both"         # ipc trust's code
     expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
+    expect "ipcwin: ok peek refused"                   # display exported for windows only
+    expect "ipcwin: ok window"                         # B's window, on A's screen
+    expect "ipcwin: ok seen c03020"                    #   seen there, red
+    expect "ipcwin: ok key"                            #   A's key reached B's program
+    expect "ipcwin: ok seen 20c030"                    #   B's green square, only what changed sent
+    expect "ipcwin: ok gone"                           #   closed when B's program ended
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"

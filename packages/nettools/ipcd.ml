@@ -56,9 +56,17 @@ let locked m f = Mutex.lock m; Fun.protect ~finally:(fun () -> Mutex.unlock m) f
 
 (* ---------------------------------------------------------------- files *)
 
-type mode = Full | Read_only
+(* full: every request; read-only: those that change nothing (and fs/1's
+   open for reading); windows (display/1 only): a program's own windows,
+   their events, not the screen's viewers nor the session *)
+type mode = Full | Read_only | Windows
 
-let mode_name = function Full -> "full" | Read_only -> "read-only"
+let mode_name = function Full -> "full" | Read_only -> "read-only" | Windows -> "windows"
+
+let window_requests =
+  [ "info"; "create"; "damage"; "next_event"; "destroy"; "set_title"; "move";
+    "resizable"; "sizes"; "raw_keys"; "fullscreen"; "pointer";
+    "attach_copy"; "put"; "resize_copy" ]
 
 (* the lines of a file, without comments, split into words *)
 let lines f =
@@ -78,6 +86,7 @@ let exports () =
       | [ s ] -> Some (s, Read_only)
       | [ s; "full" ] -> Some (s, Full)
       | [ s; "read-only" ] -> Some (s, Read_only)
+      | [ s; "windows" ] -> Some (s, Windows)
       | l -> warn (exports_file ^ ": not understood: " ^ String.concat " " l); None)
     (lines exports_file)
 
@@ -291,13 +300,41 @@ let listing = Wire.(list (triple string string string))
 
 (* ---------------------------------------------------------------- exporting *)
 
+(* display/1's create, and its reply's window, and destroy: the windows
+   another machine's program opened here are closed when it ends, or
+   when its machine goes (phase 2) *)
+let is_create msg =
+  match
+    let r = Wire.reader msg in
+    let id = Wire.read r Wire.string in
+    id, Wire.read r Wire.int
+  with
+  | "display/1", 1 -> true
+  | _ -> false
+  | exception _ -> false
+
+let created reply =
+  match Wire.of_string (Wire.result Wire.int Wire.string) reply with
+  | Ok w -> Some w
+  | Error _ -> None
+  | exception _ -> None
+
+let destroy_message wid =
+  let w = Wire.writer () in
+  Wire.write w Wire.string "display/1";
+  Wire.write w Wire.int 5;                       (* destroy *)
+  Wire.write w Wire.int wid;
+  Wire.contents w
+
 type exported = {
   mutable ch : int;                    (* our channel to the service: -1 until
                                           the first request that passes *)
   service : string;
-  rules : Ipc.description option;      (* read-only: what may pass *)
+  mode : mode;
+  rules : Ipc.description option;      (* read-only, windows: what may pass *)
   mutable drop : bool;                 (* the next message: refused pixels *)
   mutable closed : bool;
+  mutable creating : bool;             (* a display/1 create sent, its reply awaited *)
 }
 
 (* why a request may not pass, or None *)
@@ -322,6 +359,10 @@ let refusal e msg =
             Some (Printf.sprintf "invalid: %s speaks %s" e.service d.Ipc.protocol)
           else match List.find_opt (fun (q : Ipc.request_doc) -> q.case = case) d.requests with
             | None -> Some "invalid: no such request"
+            | Some q when e.mode = Windows ->
+              if id = "display/1" && List.mem q.name window_requests then None
+              else Some (Printf.sprintf "denied: %s is exported for windows only; not %s"
+                           e.service q.name)
             | Some q when q.safe -> None
             | Some _ when id = "fs/1" && case = 0 ->
               (* open: for reading only *)
@@ -348,11 +389,11 @@ let open_export service =
   | None -> Error ("not_found: " ^ service ^ " is not exported")
   | Some mode ->
     match
-      let rules = if mode = Read_only then Some (description service) else None in
+      let rules = if mode = Full then None else Some (description service) in
       ignore (Mynos.lookup service);
       rules
     with
-    | rules -> Ok { ch = -1; service; rules; drop = false; closed = false }
+    | rules -> Ok { ch = -1; service; mode; rules; drop = false; closed = false; creating = false }
     | exception e -> Error (Printf.sprintf "not_found: %s: %s" service (message e))
 
 let summary service =
@@ -386,10 +427,17 @@ let indicator () =
   done
 
 (* the services' replies to the link, until the channel ends *)
-let pump l chans lock id e =
+let pump l chans lock windows id e =
   let rec go () =
     match Mynos.recv e.ch with
-    | m -> send_frame l k_msg id m; go ()
+    | m ->
+      if e.creating then begin
+        e.creating <- false;
+        match created m with
+        | Some w -> locked lock (fun () -> windows := w :: !windows)
+        | None -> ()
+      end;
+      send_frame l k_msg id m; go ()
     | exception _ -> () in
   (try go () with _ -> ());
   let ours = locked lock (fun () ->
@@ -407,6 +455,7 @@ let pump l chans lock id e =
 let serve_link (io : Ssh_transport.io) =
   let l = { peer = "a link"; write = io.write; wlock = Mutex.create (); shut = io.close } in
   let chans = Hashtbl.create 16 and lock = Mutex.create () in
+  let windows = ref [] in              (* display/1's windows opened through the link *)
   let find id = locked lock (fun () -> Hashtbl.find_opt chans id) in
   let handle kind id payload =
     if kind = k_hello then begin
@@ -430,11 +479,14 @@ let serve_link (io : Ssh_transport.io) =
              (a service connected and left without a word may complain) *)
           if e.ch < 0 then begin
             match Mynos.connect (Mynos.lookup e.service) with
-            | ch -> e.ch <- ch; ignore (Thread.create (fun () -> pump l chans lock id e) ())
+            | ch -> e.ch <- ch; ignore (Thread.create (fun () -> pump l chans lock windows id e) ())
             | exception ex ->
               send_frame l k_msg id (error_reply ("not_found: " ^ e.service ^ ": " ^ message ex))
           end;
-          if e.ch >= 0 then (try Mynos.send e.ch payload with Mynos.Error _ -> ())
+          if e.ch >= 0 then begin
+            if is_create payload then e.creating <- true;
+            (try Mynos.send e.ch payload with Mynos.Error _ -> ())
+          end
         | Some why ->
           log (e.service ^ ": refused: " ^ why);
           (* attach and resize are followed by the pixels: dropped *)
@@ -469,7 +521,14 @@ let serve_link (io : Ssh_transport.io) =
       List.iter (fun e -> e.closed <- true) l;
       Hashtbl.reset chans; l) in
   opened (- List.length left);
-  List.iter (fun e -> if e.ch >= 0 then try Mynos.free_channel e.ch with Mynos.Error _ -> ()) left
+  List.iter (fun e -> if e.ch >= 0 then try Mynos.free_channel e.ch with Mynos.Error _ -> ()) left;
+  (* the other machine gone: its programs' windows here closed *)
+  List.iter (fun wid ->
+      try
+        let ch = Mynos.connect (Mynos.lookup "display") in
+        Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
+          (fun () -> Mynos.send ch (destroy_message wid); ignore (Mynos.recv ~timeout:2.0 ch))
+      with _ -> ()) (locked lock (fun () -> !windows))
 
 (* links from 127.0.0.1 (sshd's forwarded channels) only *)
 let listen port =
@@ -491,6 +550,9 @@ let listen port =
 
 type client = {
   pc : int;                            (* the local program's channel *)
+  pid : int;                           (* the program *)
+  service : string;                    (* the other machine's *)
+  mutable creating : bool;             (* a display/1 create sent, its reply awaited *)
   mutable opened : bool;
   mutable refused : string option;     (* every later request: this error *)
   mutable closed : bool;
@@ -530,6 +592,15 @@ let down machine c why =
   List.iter (fun cl -> try Mynos.send cl.pc (error_reply why) with Mynos.Error _ -> ()) waiting;
   c.link.shut ()
 
+(* the windows this machine's programs opened on other machines: (the
+   program, the machine, the service, the window); closed there when the
+   program ends (reaper) *)
+let remote_windows : (int * string * string * int) list ref = ref []
+
+let remember_window pid machine service w =
+  if pid > 0 then
+    locked lock (fun () -> remote_windows := (pid, machine, service, w) :: !remote_windows)
+
 let handle_import machine c kind id payload =
   if kind = k_hello then begin
     if payload <> version then failwith ("another version: " ^ payload)
@@ -538,7 +609,14 @@ let handle_import machine c kind id payload =
         match Hashtbl.find_opt c.clients id with
         | Some cl when not cl.closed -> cl.waiting <- max 0 (cl.waiting - 1); Some cl
         | _ -> None) with
-    | Some cl -> (try Mynos.send cl.pc payload with Mynos.Error _ -> ())
+    | Some cl ->
+      if cl.creating then begin
+        cl.creating <- false;
+        match created payload with
+        | Some w -> remember_window cl.pid machine cl.service w
+        | None -> ()
+      end;
+      (try Mynos.send cl.pc payload with Mynos.Error _ -> ())
     | None -> ()
   end else if kind = k_close then begin
     match locked lock (fun () ->
@@ -649,7 +727,9 @@ let conn_of machine =
 (* one program's channel to a proxy name *)
 let serve_client machine service pc =
   let id = fresh () in
-  let cl = { pc; opened = false; refused = None; closed = false; waiting = 0 } in
+  let pid = try Mynos.channel_peer pc with Mynos.Error _ -> -1 in
+  let cl = { pc; pid; service; creating = false; opened = false; refused = None; closed = false;
+             waiting = 0 } in
   let conn = ref None in
   let fail why = try Mynos.send pc (error_reply why) with Mynos.Error _ -> () in
   let rec loop () =
@@ -671,6 +751,7 @@ let serve_client machine service pc =
                  send_frame c.link k_open id service
                end;
                locked lock (fun () -> cl.waiting <- cl.waiting + 1);
+               if is_create msg then cl.creating <- true;
                send_frame c.link k_msg id msg; None
              with e -> Some (machine ^ ": " ^ message e) in
            match sent with
@@ -712,6 +793,30 @@ let import machine service =
     log ("imported " ^ name);
     name
   end
+
+(* the windows of programs that ended, closed on their machines *)
+let reaper () =
+  while true do
+    Thread.delay 2.0;
+    let dead = locked lock (fun () ->
+        let alive (pid, _, _, _) =
+          match Mynos.process_info pid with Some i -> i.Mynos.alive | None -> false in
+        let d, a = List.partition (fun w -> not (alive w)) !remote_windows in
+        remote_windows := a; d) in
+    List.iter (fun (_, machine, service, wid) ->
+        match locked lock (fun () -> Hashtbl.find_opt conns machine) with
+        | None -> ()                   (* no connection: its windows went with it *)
+        | Some c ->
+          let id = fresh () in
+          (try
+             send_frame c.link k_open id service;
+             send_frame c.link k_msg id (destroy_message wid);
+             ignore (Thread.create (fun () ->
+                 Thread.delay 2.0;
+                 try send_frame c.link k_close id "" with _ -> ()) ())
+           with _ -> ());
+          log (Printf.sprintf "closed window %d on %s: its program ended" wid machine)) dead
+  done
 
 (* what a machine exports *)
 let list machine =
@@ -860,7 +965,11 @@ let main args =
   (match Mynos.lookup "ipc" with
    | _ -> prerr_endline "ipcd: already running (the name ipc is taken)"; exit 1
    | exception Mynos.Error _ -> ());
+  (* the IPC sign goes to this machine's display, whatever the shell
+     that started ipcd said (MYNOS_DISPLAY: Display.connect) *)
+  Unix.putenv "MYNOS_DISPLAY" "";
   ignore (Thread.create indicator ());
+  ignore (Thread.create reaper ());
   log (Printf.sprintf "this machine: %s, key %s" (my_name ())
          (Ssh_keys.fingerprint (my_key ()).Ssh_keys.pub));
   (match Net_io.call (Net.Udp_bind default_port) with
