@@ -612,6 +612,14 @@ let generated () =
     && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
   check "positioned, z-index auto: an earlier absolute box painted under a later relative one"
     (under "block" && under "flex" && under "grid");
+  (* an inline-block with max-width: 100% in a flex item (GitHub's file
+     names): its content's width counts in the item's (a cyclic percentage
+     as none, CSS Sizing 3 5.2.1), not 0 *)
+  let doc, page = laid (base ^ "<div style='display:flex;width:300px'><span style='width:16px;flex:none'>i</span>"
+                        ^ "<div id=o style='overflow:hidden'><div><div style='display:inline-block;max-width:100%;"
+                        ^ "overflow:hidden;white-space:nowrap'><a id=a>README.md</a></div></div></div></div>") in
+  check "flex: an item's inline-block with max-width: 100% sized by its content"
+    (match Layout.element_box (Layout.index page) (by_id doc "o") with Some r -> r.rw > 40 | None -> false);
   (* a z-index in a z-index auto positioned box: its level in the nearest
      stacking context (BBC's consent: an overlay, z 2147483646, first; then
      a relative box, z auto, holding the dialog, z 2147483646: the dialog

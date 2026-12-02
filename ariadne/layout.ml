@@ -1802,8 +1802,13 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
                 | Space when a.st.white_space <> Nowrap ->
                   line := !line + atom_width a; mn := max !mn !run; run := 0
                 | Ibox { node; ml; mr; _ } ->
-                  let bmin, _ = intrinsic o node a.st in
-                  line := !line + atom_width a; mn := max !mn (!run + ml + bmin + mr); run := 0
+                  (* (its min- and max-content contributions: a percentage
+                     width or max-width, cyclic here, as their initial
+                     values, CSS Sizing 3 5.2.1; not laid out at the width
+                     0 measured in, which made max-width: 100% 0: GitHub's
+                     file names) *)
+                  let bmin, bmax = intrinsic o node a.st in
+                  line := !line + ml + bmax + mr; mn := max !mn (!run + ml + bmin + mr); run := 0
                 | _ -> let w = atom_width a in line := !line + w; run := !run + w) atoms;
             mx := max !mx !line; mn := max !mn !run;
             (* (the floats' run beside the longest line: what floats share
