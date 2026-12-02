@@ -967,7 +967,7 @@ appendix H, H.9.
 **Type** Program (`/play.byte`).
 
 **Description** Plays a WAV file (PCM, 8 or 16 bits, mono or stereo, any
-rate, converted to the card's 22050 Hz stereo) and returns when it has
+rate from 8000 to 96000 Hz, resampled to the card's 44100 Hz stereo) and returns when it has
 played; `-t` plays a tone of `HZ` for `MS` milliseconds (200); `-v` sets
 the volume (0 to 100) or prints it. Several programs may play at once:
 `soundd` mixes them. On a Raspberry Pi 4 or 400 the sound is the HDMI

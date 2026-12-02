@@ -699,12 +699,14 @@ without the card it logs it at boot and ends with code 0. The card reads
 its samples from the kernel's **DMA area**: 64 KB of RAM below 16 MB on a
 64 KB boundary, as ISA DMA requires, chosen at boot where the bootloader
 put nothing and mapped for a driver by call 29 (appendices A and B).
-Two halves of 4 KB (46 ms) play in turn; at the card's interrupt for one,
+Two halves of 8 KB (46 ms) play in turn; at the card's interrupt for one,
 `soundd` fills it again with the mix of what programs play. The output is
-22050 Hz, 16-bit, stereo; after 20 s of silence the card pauses.
+44100 Hz, 16-bit, stereo. Each stream has its own rate (22050 Hz from
+`open`, 8000 to 96000 from `open_at`), which the mix resamples to the
+card's by linear interpolation; after 20 s of silence the card pauses.
 
 On a **Raspberry Pi 4 or 400** the sound goes out over **HDMI**, to the
-screen's loudspeakers (`services/sound/hdmi.c`): the same mix, doubled to
+screen's loudspeakers (`services/sound/hdmi.c`): the same mix, at
 44100 Hz, IEC 958 subframes that a DMA channel feeds to the HDMI
 transmitter from two buffers of 43.5 ms; the screen is told the rate and
 how to rebuild the audio clock from the pixel clock, which `soundd`
@@ -716,18 +718,22 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 
 | Case | Request | Arguments | Reply |
 |---|---|---|---|
-| 0 | `info` (safe) | `U` | `(rate:I,channels:I)` |
-| 1 | `open` | `U` | `I`: a stream |
+| 0 | `info` (safe) | `U` | `(rate:I,channels:I)`: a stream's from `open` (22050, 2) |
+| 1 | `open` | `U` | `I`: a stream at 22050 Hz |
 | 2 | `write` | `(stream:I,samples:S)` | `U`; waits while the stream holds more than a second |
 | 3 | `close` | `stream:I` | `U`, once what it holds has played |
 | 4 | `stop` | `stream:I` | `U`: it ends at once |
 | 5 | `tone` | `(hz:I,ms:I)` | `U`: a square wave, mixed in |
 | 6 | `volume` | `level:I` (0–100, -1 asks) | `I` |
+| 7 | `open_at` | `rate:I` (8000–96000) | `I`: a stream at that rate |
+| 8 | `stream_volume` | `(stream:I,level:I)` (0–100, -1 asks) | `I`: its own volume, before the mix's |
+| 9 | `position` | `stream:I` | `(played:I,queued:I)`: its frames the card has played (the clock a player follows), and those it holds |
+| 10 | `output` (safe) | `U` | `(rate:I,channels:I)`: the card's (44100, 2) |
 
 A stream is its creator's, and goes when that process ends. The pace of
 the music is the card's: a program writes a second at a time and waits.
-`play` (chapter 13) plays WAV files and tones; module `Sound` converts a
-WAV file's rate and format on the way.
+`play` (chapter 13) plays WAV files and tones; module `Sound` opens a
+stream at a WAV file's rate and converts its format on the way.
 
 ## E.16 pagerd: memory from the pager
 

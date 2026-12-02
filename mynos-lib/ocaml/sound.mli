@@ -1,10 +1,12 @@
 (** Sound, over typed IPC with the service [sound] (soundd,
     services/sound): streams of samples, mixed and played by a Sound
-    Blaster 16, tones, the volume. Protocol ["sound/1"].
+    Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume.
+    Protocol ["sound/1"].
 
-    The output is {!rate} samples a second, stereo, 16-bit signed
-    little-endian: a stream gets them as they are; {!play_file} converts a
-    WAV file on the way.
+    The card plays 44100 Hz. A stream's samples are stereo, 16-bit signed
+    little-endian, at the stream's rate: {!rate} (22050) by default, or
+    the one given to {!open_stream}; soundd resamples them to the card's.
+    {!play_file} plays a WAV file at its own rate.
 
     {[
       Sound.tone 440 200;                       (* a beep *)
@@ -20,6 +22,11 @@ type _ request =
   | Stop : int -> unit request          (** it ends at once *)
   | Tone : int * int -> unit request    (** [(hz, ms)]: a square wave *)
   | Volume : int -> int request         (** 0 to 100, -1 unchanged: the volume *)
+  | Open_at : int -> int request        (** a stream at this rate: its number *)
+  | Stream_volume : int * int -> int request  (** [(stream, level)]: its own volume *)
+  | Position : int -> (int * int) request
+      (** a stream's frames played by the card, and those it still holds *)
+  | Output : (int * int) request        (** the card's rate and channels *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -31,7 +38,7 @@ val connect : unit -> t
 val call : t -> 'a request -> 'a
 
 val rate : int
-(** 22050 *)
+(** 22050: a stream's rate unless {!open_stream} is given another. *)
 
 val tone : ?sound:t -> int -> int -> unit
 (** [tone hz ms]. *)
@@ -43,9 +50,22 @@ val volume : ?sound:t -> int -> int
 
 type stream
 
-val open_stream : ?sound:t -> unit -> stream
+val open_stream : ?sound:t -> ?rate:int -> unit -> stream
+(** A stream at [rate] samples a second (8000 to 96000; {!rate} by
+    default). *)
+
 val write : stream -> string -> unit
-(** Samples, as the output takes them; waits while the stream is full. *)
+(** Samples, stereo 16-bit at the stream's rate; waits while the stream
+    holds more than a second. *)
+
+val stream_volume : stream -> int -> int
+(** [stream_volume st level] (0 to 100; -1 asks): the stream's own volume,
+    before the mix's. *)
+
+val position : stream -> int * int
+(** [(played, queued)]: the stream's frames the card has played (the clock
+    of what it plays, to within a few milliseconds), and those written but
+    not played yet. *)
 
 val close : stream -> unit
 (** The stream ends once what it holds has played: returns then. *)
@@ -68,4 +88,5 @@ val frames : wav -> int
 (** Its length, in output frames. *)
 
 val play_file : ?sound:t -> string -> unit
-(** Play a WAV file, a second at a time; returns when it has played. *)
+(** Play a WAV file at its own rate, a second at a time; returns when it
+    has played. *)

@@ -19,19 +19,22 @@
  * 64 KB of RAM below 16 MB, chosen at boot), by 16-bit auto-init DMA on
  * channel 5: two halves of BLOCK bytes, played in turn; the card's
  * interrupt (IRQ 5) at the end of each says which half to fill again,
- * with the next BLOCK bytes of the mix. The output is 22050 Hz, 16-bit,
- * stereo; programs send that (module Sound converts WAV files). When
- * nothing plays for 20 s the DMA pauses, and resumes with the next
- * sound.
+ * with the next BLOCK bytes of the mix. The output is 44100 Hz, 16-bit,
+ * stereo. A stream has its own rate (open: 22050 Hz, what programs have
+ * always sent; open_at: 8000 to 96000), and the mix resamples it to the
+ * card's, by linear interpolation (media.md, choice 5). When nothing
+ * plays for 20 s the DMA pauses, and resumes with the next sound.
  *
  * Protocol "sound/1" (typed IPC): info, open a stream, write samples to
  * it (the request waits while the stream holds more than a second: the
  * pace of the music is the card's), close it (it ends when played) or
  * stop it (at once), a tone (a square wave, for beeps and games), the
- * volume. A stream belongs to the process that opened it, and goes
- * when that process ends.
+ * volume; a stream's own volume, and its position: the frames of it
+ * the card has played, the clock that a player's pictures follow. A
+ * stream belongs to the process that opened it, and goes when that
+ * process ends.
  *
- * Over HDMI the mix is the same, at 22050 Hz (hdmi.c doubles it), in
+ * Over HDMI the mix is the same, at 44100 Hz, in
  * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
  * a thread that looks every 10 ms which one it plays; after two silent
  * buffers it stops refilling them (the DMA goes on, playing silence).
@@ -44,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "hdmi.h"
@@ -61,10 +65,12 @@
 #define MIXER_DATA (SB + 0x5)
 #define SB_IRQ 5
 
-#define RATE 22050
-#define BLOCK 4096                 /* bytes: 1024 frames, 46 ms */
+#define RATE 44100                 /* the card's */
+#define OPEN_RATE 22050            /* a stream's from open (sound/1's first) */
+#define MIN_RATE 8000
+#define MAX_RATE 96000
+#define BLOCK 8192                 /* bytes: 2048 frames, 46 ms */
 #define FRAMES (BLOCK / 4)
-#define QUEUE (RATE)               /* a stream holds up to a second */
 #define MAXSTREAM 8
 #define MAXTONE 4
 /* 20 s of silence: pause. Not less: under QEMU with a real audio
@@ -129,8 +135,14 @@ static void dma16_program(unsigned long phys, int bytes)
 
 struct stream {
   int used, id, owner, closing;
-  short q[QUEUE * 2];              /* stereo frames, a ring */
+  int rate, vol;                   /* its frames a second; its volume, 0 to 100 */
+  short * q;                       /* stereo frames, a ring of a second (rate frames) */
   int head, count;
+  unsigned int frac, step;         /* the mix's place between q[head] and the next
+                                      (1/65536 of a frame), and its step a card's frame */
+  /* its frames taken by the mix: all, before the last mix, and before the
+     one before (the half the card plays now began there) */
+  unsigned long long taken, taken1, taken0;
   int waiting;                     /* a write's channel that waits, or -1 */
   int closer;                      /* close's channel, answered when played, or -1 */
   char * rest;                     /* what that write could not queue yet */
@@ -150,6 +162,14 @@ static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
 static unsigned long blocks = 0;
 static int hdmi;                     /* the output is HDMI's (hdmi.c) */
+static long half_began;              /* when the card began the half it plays (ms) */
+
+static long now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
 
 static void send_reply(int ch, wire_writer * w)
 {
@@ -191,10 +211,10 @@ static void reply_int(int ch, int v)
 /* queue frames (bytes of stereo 16-bit samples): how many bytes fit */
 static unsigned int enqueue(struct stream * s, const char * data, unsigned int len)
 {
-  unsigned int frames = len / 4, room = QUEUE - s->count, i;
+  unsigned int frames = len / 4, room = s->rate - s->count, i;
   if (frames > room) frames = room;
   for (i = 0; i < frames; i++) {
-    int at = (s->head + s->count + i) % QUEUE;
+    int at = (s->head + s->count + i) % s->rate;
     memcpy(&s->q[2 * at], data + 4 * i, 4);
   }
   s->count += frames;
@@ -220,23 +240,48 @@ static void drop(struct stream * s)
   if (s->closer >= 0) { reply_unit(s->closer); s->closer = -1; }
   free(s->rest);
   s->rest = NULL;
+  free(s->q);
+  s->q = NULL;
   s->used = 0;
 }
 
 /* the next frames of the mix (stereo, 16-bit), into out; whether there
-   was anything to play */
+   was anything to play. A stream at another rate than the card's is
+   resampled: between its frame at head and the next, linearly */
 static int mix_into(short * out, int frames)
 {
   int f, i, any = 0;
+  for (i = 0; i < MAXSTREAM; i++) {
+    struct stream * s = &streams[i];
+    if (!s->used) continue;
+    s->taken0 = s->taken1;
+    s->taken1 = s->taken;
+  }
   for (f = 0; f < frames; f++) {
     int l = 0, r = 0;
     for (i = 0; i < MAXSTREAM; i++) {
       struct stream * s = &streams[i];
+      int al, ar, bl, br, next;
       if (!s->used || s->count == 0) continue;
-      l += s->q[2 * s->head];
-      r += s->q[2 * s->head + 1];
-      s->head = (s->head + 1) % QUEUE;
-      s->count--;
+      al = s->q[2 * s->head];
+      ar = s->q[2 * s->head + 1];
+      if (s->frac && s->count > 1) {
+        next = (s->head + 1) % s->rate;
+        bl = s->q[2 * next];
+        br = s->q[2 * next + 1];
+        al += (int)(((long long)(bl - al) * s->frac) >> 16);
+        ar += (int)(((long long)(br - ar) * s->frac) >> 16);
+      }
+      l += al * s->vol / 100;
+      r += ar * s->vol / 100;
+      s->frac += s->step;
+      while (s->frac >= 65536 && s->count > 0) {
+        s->frac -= 65536;
+        s->head = (s->head + 1) % s->rate;
+        s->count--;
+        s->taken++;
+      }
+      if (s->count == 0) s->frac = 0;
       any = 1;
     }
     for (i = 0; i < MAXTONE; i++) {
@@ -274,6 +319,20 @@ static int mix(int h)
   return mix_into(area + h * (BLOCK / 2), FRAMES);
 }
 
+/* the frames of a stream that the card has played: those before the half
+   it plays now, and of that half's, as many as the time since it began
+   (the card's pace is its rate) */
+static unsigned long long played(struct stream * s)
+{
+  unsigned long long in_half = s->taken1 - s->taken0, more;
+  long t;
+  if (!playing) return s->taken;              /* paused: after silence, all heard */
+  t = now_ms() - half_began;
+  if (t < 0) t = 0;
+  more = (unsigned long long)t * (unsigned long long)s->rate / 1000;
+  return s->taken0 + (more < in_half ? more : in_half);
+}
+
 /* something to play: the card starts, or resumes */
 static void play(void)
 {
@@ -292,12 +351,14 @@ static void play(void)
     dsp_write(0x30);                              /* signed, stereo */
     dsp_write((BLOCK / 2 - 1) & 0xFF);            /* a half, in samples, less one */
     dsp_write((BLOCK / 2 - 1) >> 8);
+    half_began = now_ms();
     started = 1;
   } else {
     /* the card resumes in the half it paused in (silence), then plays
        the other: the new sound goes there at once */
     mix(half ^ 1);
     dsp_write(0xD6);                              /* continue 16-bit DMA */
+    half_began = now_ms();
   }
   playing = 1;
 }
@@ -309,6 +370,7 @@ static void * irq_thread(void * arg)
     if (mynos_P(sem) < 0) return NULL;
     inportb(DSP_ACK16);                           /* the card's interrupt, seen */
     pthread_mutex_lock(&lock);
+    half_began = now_ms();
     if (playing) {
       /* the half just played is filled again; after 20 s of silence the
          card pauses (on silence it fills) */
@@ -337,6 +399,7 @@ static void * hdmi_thread(void * arg)
     h = hdmi_current();
     if (h < 0 || h == cur) continue;
     pthread_mutex_lock(&lock);
+    half_began = now_ms();
     if (playing) {
       if (mix_into(pcm, HDMI_FRAMES)) idle = 0;
       else if (++idle >= 2) playing = 0;        /* both buffers silent */
@@ -352,16 +415,25 @@ static void * hdmi_thread(void * arg)
 
 static const wire_request_doc requests[] = {
   { 1, "info", "U", "(rate:I,channels:I)",
-    "The output: samples a second, and channels (16-bit signed samples, little-endian)." },
-  { 0, "open", "U", "I", "A stream of samples, mixed with the others: its number." },
+    "A stream's from open: samples a second, and channels (16-bit signed samples, "
+    "little-endian)." },
+  { 0, "open", "U", "I", "A stream of samples at 22050 Hz, mixed with the others: its number." },
   { 0, "write", "(stream:I,samples:S)", "U",
     "Samples for a stream: stereo pairs of 16-bit signed little-endian samples at the "
-    "output's rate. Waits while the stream holds more than a second." },
+    "stream's rate. Waits while the stream holds more than a second." },
   { 0, "close", "stream:I", "U",
     "The stream ends when what it holds has played. Waits until then." },
   { 0, "stop", "stream:I", "U", "The stream ends at once." },
   { 0, "tone", "(hz:I,ms:I)", "U", "A tone (a square wave), mixed with the rest." },
   { 0, "volume", "level:I", "I", "The volume, 0 to 100 (-1: unchanged): the one in use." },
+  { 0, "open_at", "rate:I", "I",
+    "A stream of samples at this rate (8000 to 96000 Hz), resampled to the card's: its number." },
+  { 0, "stream_volume", "(stream:I,level:I)", "I",
+    "A stream's own volume, 0 to 100 (-1: unchanged), before the mix's: the one in use." },
+  { 0, "position", "stream:I", "(played:I,queued:I)",
+    "The stream's frames that the card has played (the clock of what it plays), and "
+    "those it holds, not played yet." },
+  { 1, "output", "U", "(rate:I,channels:I)", "The card's rate and channels." },
 };
 
 static void describe(int ch)
@@ -407,31 +479,44 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
 #define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
   kind = wire_get_int(&r);
   switch (kind) {
-  case 0: {                                        /* info */
+  case 0:                                          /* info */
+  case 10: {                                       /* output */
     wire_writer o;
     END();
     wire_writer_init(&o);
     wire_reply_ok(&o);
-    wire_put_int(&o, RATE);
+    wire_put_int(&o, kind == 0 ? OPEN_RATE : RATE);
     wire_put_int(&o, 2);
     send_reply(ch, &o);
     break;
   }
   case 1:                                          /* open */
+  case 7: {                                        /* open_at */
+    int rate = OPEN_RATE;
+    if (kind == 7) rate = wire_get_int(&r);
     END();
+    if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
     for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
     if (i == MAXSTREAM) { reply_error(ch, "too many streams"); return; }
     s = &streams[i];
+    s->q = malloc((size_t)rate * 4);
+    if (!s->q) { reply_error(ch, "out of memory"); return; }
     s->used = 1;
     s->id = next_id++;
     s->owner = caller;
     s->closing = 0;
+    s->rate = rate;
+    s->vol = 100;
+    s->step = (unsigned int)(((unsigned long long)rate << 16) / RATE);
+    s->frac = 0;
+    s->taken = s->taken1 = s->taken0 = 0;
     s->head = s->count = 0;
     s->waiting = -1;
     s->closer = -1;
     s->rest = NULL;
     reply_int(ch, s->id);
     break;
+  }
   case 2: {                                        /* write */
     int sid = wire_get_int(&r);
     unsigned int dlen;
@@ -474,7 +559,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     for (i = 0; i < MAXTONE && tones[i].used; i++) ;
     if (i == MAXTONE) i = 0;                       /* the oldest gives way */
     tones[i].used = 1;
-    tones[i].step = hz * 65536 / RATE;
+    tones[i].step = (int)((long long)hz * 65536 / RATE);
     tones[i].left = RATE / 1000 * ms + RATE % 1000 * ms / 1000;
     tones[i].phase = 0;
     reply_unit(ch);
@@ -486,6 +571,27 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (v >= 0) volume = v > 100 ? 100 : v;
     reply_int(ch, volume);
+    break;
+  }
+  case 8: {                                        /* stream_volume */
+    int sid = wire_get_int(&r), v = wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (v >= 0) s->vol = v > 100 ? 100 : v;
+    reply_int(ch, s->vol);
+    break;
+  }
+  case 9: {                                        /* position */
+    wire_writer o;
+    int sid = wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, (long long)played(s));
+    wire_put_int(&o, (long long)(s->taken - played(s)) + s->count +
+                     (s->waiting >= 0 ? (s->rest_len - s->rest_off) / 4 : 0));
+    send_reply(ch, &o);
     break;
   }
   default:

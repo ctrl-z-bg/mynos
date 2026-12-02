@@ -9,12 +9,19 @@ type _ request =
   | Stop : int -> unit request
   | Tone : int * int -> unit request
   | Volume : int -> int request
+  | Open_at : int -> int request
+  | Stream_volume : int * int -> int request
+  | Position : int -> (int * int) request
+  | Output : (int * int) request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
 let write_args = Wire.(pair stream_f (field "samples" string))
 let tone_args = Wire.(pair (field "hz" int) (field "ms" int))
 let level_f = Wire.(field "level" int)
+let rate_f = Wire.(field "rate" int)
+let stream_volume_args = Wire.(pair stream_f level_f)
+let position_codec = Wire.(pair (field "played" int) (field "queued" int))
 
 module Protocol = struct
   let id = "sound/1"
@@ -23,20 +30,33 @@ module Protocol = struct
      tones, the volume."
   let requests = Ipc.[
       request ~safe:true 0 "info"
-        "The output: samples a second, and channels (16-bit signed samples, little-endian)."
+        "A stream's from open: samples a second, and channels (16-bit signed samples, \
+         little-endian)."
         Wire.unit info_codec;
-      request 1 "open" "A stream of samples, mixed with the others: its number."
+      request 1 "open" "A stream of samples at 22050 Hz, mixed with the others: its number."
         Wire.unit Wire.int;
       request 2 "write"
         "Samples for a stream: stereo pairs of 16-bit signed little-endian samples at the \
-         output's rate. Waits while the stream holds more than a second."
+         stream's rate. Waits while the stream holds more than a second."
         write_args Wire.unit;
       request 3 "close" "The stream ends when what it holds has played. Waits until then."
         stream_f Wire.unit;
       request 4 "stop" "The stream ends at once." stream_f Wire.unit;
       request 5 "tone" "A tone (a square wave), mixed with the rest." tone_args Wire.unit;
       request 6 "volume" "The volume, 0 to 100 (-1: unchanged): the one in use."
-        level_f Wire.int ]
+        level_f Wire.int;
+      request 7 "open_at"
+        "A stream of samples at this rate (8000 to 96000 Hz), resampled to the card's: its \
+         number."
+        rate_f Wire.int;
+      request 8 "stream_volume"
+        "A stream's own volume, 0 to 100 (-1: unchanged), before the mix's: the one in use."
+        stream_volume_args Wire.int;
+      request 9 "position"
+        "The stream's frames that the card has played (the clock of what it plays), and \
+         those it holds, not played yet."
+        stream_f position_codec;
+      request ~safe:true 10 "output" "The card's rate and channels." Wire.unit info_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -51,6 +71,10 @@ module Protocol = struct
     | Stop s -> case 4; Wire.write w stream_f s
     | Tone (hz, ms) -> case 5; Wire.write w tone_args (hz, ms)
     | Volume v -> case 6; Wire.write w level_f v
+    | Open_at r -> case 7; Wire.write w rate_f r
+    | Stream_volume (s, v) -> case 8; Wire.write w stream_volume_args (s, v)
+    | Position s -> case 9; Wire.write w stream_f s
+    | Output -> case 10
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -61,6 +85,10 @@ module Protocol = struct
     | 4 -> Request (Stop (Wire.read r stream_f))
     | 5 -> let hz, ms = Wire.read r tone_args in Request (Tone (hz, ms))
     | 6 -> Request (Volume (Wire.read r level_f))
+    | 7 -> Request (Open_at (Wire.read r rate_f))
+    | 8 -> let s, v = Wire.read r stream_volume_args in Request (Stream_volume (s, v))
+    | 9 -> Request (Position (Wire.read r stream_f))
+    | 10 -> Request Output
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -71,6 +99,10 @@ module Protocol = struct
     | Stop _ -> Wire.unit
     | Tone _ -> Wire.unit
     | Volume _ -> Wire.int
+    | Open_at _ -> Wire.int
+    | Stream_volume _ -> Wire.int
+    | Position _ -> position_codec
+    | Output -> info_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -88,8 +120,12 @@ let volume ?sound level = call (get sound) (Volume level)
 
 type stream = { sound : t; id : int }
 
-let open_stream ?sound () = let s = get sound in { sound = s; id = call s Open }
+let open_stream ?sound ?rate () =
+  let s = get sound in
+  { sound = s; id = call s (match rate with None -> Open | Some r -> Open_at r) }
 let write st data = call st.sound (Write (st.id, data))
+let stream_volume st level = call st.sound (Stream_volume (st.id, level))
+let position st = call st.sound (Position st.id)
 let close st = call st.sound (Close st.id)
 let stop st = call st.sound (Stop st.id)
 
@@ -162,14 +198,27 @@ let convert w first count =
   done;
   Bytes.to_string b
 
+(* the file's frames as a stream takes them (stereo, 16-bit), at the
+   file's own rate: soundd resamples *)
+let stereo w first count =
+  let count = max 0 (min count (in_frames w - first)) in
+  let b = Bytes.create (4 * count) in
+  for k = 0 to count - 1 do
+    for c = 0 to 1 do
+      Bytes.set_uint16_le b (4 * k + 2 * c) (sample w (first + k) c land 0xFFFF)
+    done
+  done;
+  Bytes.to_string b
+
 let play_file ?sound path =
   let w = read_wav (In_channel.with_open_bin path In_channel.input_all) in
-  let st = open_stream ?sound () in
-  let total = frames w in
+  if w.wav_rate < 8000 || w.wav_rate > 96000 then failwith "WAV: a rate of 8000 to 96000 Hz";
+  let st = open_stream ?sound ~rate:w.wav_rate () in
+  let total = in_frames w in
   let rec go first =
     if first < total then begin
-      write st (convert w first rate);
-      go (first + rate)
+      write st (stereo w first w.wav_rate);
+      go (first + w.wav_rate)
     end in
   (try go 0 with e -> (try stop st with _ -> ()); raise e);
   close st
