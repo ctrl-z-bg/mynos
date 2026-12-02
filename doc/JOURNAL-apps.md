@@ -3142,3 +3142,67 @@ and is a plan. The cheapest guard is the compiler's: an option it does
 not read must be an error. An option accepted and ignored is a lie the
 documentation cannot correct. SPEC.md was not part of this audit and may
 hold the same kind of gaps.
+
+## 2026-12-02 — Zeta: the SPEC audited form by form too (mynos-3rsx.46)
+
+**Why.** After the LIBRARY (mynos-3rsx.31) the owner asked for the SPEC
+too: "dobbiamo essere precisi".
+
+**Method.** Four agents each audited a part of SPEC.md and marked it in
+the same pass, every gap verified with a probe built by the current zt
+(tmp/specaudit):
+- A1–A6;
+- A7–A11;
+- Part B;
+- Parts C–E. §H is history and kept as it is, but its "Not built" list,
+  read as today's state, was wrong and is fixed.
+
+The same check went over GUIDE.md, the agents' short guide, by hand.
+
+**Diagnosis.** SPEC now carries 101 **Not yet**, 74 **zt today:**, 22
+**Built so far:** and 29 comments in its examples.
+- Beyond the vocabulary LIBRARY already marked, Part A describes a
+  language core that is not built:
+  - enum, flags, str, record variables;
+  - assert, slices, most build functions;
+  - atomic, inline, budget, traits;
+  - `if msx2` in code, parts and .tap.
+- The audit also found real bugs, which give wrong results:
+  - `i16(f)`/`u16(f)` of a fix keep the raw 8.8 bits;
+  - a constant with `hz` is computed at run time, differently from its
+    folded twin (100 * hz // 60 → 112 // 60);
+  - an actor with vocabulary lines and no update never runs its
+    scripts;
+  - an actor with a sprite and no update is never drawn;
+  - a PT3 song on the 128K fails at link.
+
+  They are mynos-3rsx.47, for 0.6, with the rest.
+- GUIDE still said "MSX2 to come" and pointed to LIBRARY's last section
+  as the list of what is built.
+
+**Fix.**
+- SPEC marked, with a note at its head on what the marks mean. GUIDE
+  updated: the four machines, the marks, the namespaces, the MSX2's
+  bitmaps, scrollers, palettes and VDP commands, MegaROM and the banks.
+- zt now says "not yet", or gives a real error, for these:
+  - words after `on vblank` (`on vblank first`);
+  - `else when` (it was read as else);
+  - a `when` name that is no machine (`when megarom` was always false);
+  - `inline`, `budget`, `asm … out`;
+  - `number …` and `blink …` words other than digits and every;
+  - `palette`/`fade` off the MSX2 (no effect on the MSX1, a link error
+    on the ZX);
+  - a pool's `hurt … priority` (dropped);
+  - `hurt … respawn` values a controller does not do, and a `respawn:`
+    method on a controller's actor (never called);
+  - a `hud` without a world of rooms (never drawn);
+  - `music S` in a game without songs (but a machine whose music is left
+    out stays fine).
+- Not refused: `reduce` on the MSX. It is the Spectrum's, and a source
+  for every machine carries it.
+- The fixes go in 0.6: the epic mynos-3rsx.51 gathers mynos-3rsx.32–.45,
+  .47, .49, .50 and .51.1.
+
+**Lesson.** The first draft of a check is as fallible as the code. The
+music check broke three games on the 48K, where `music none on zx48`
+leaves the songs out on purpose. The suite caught it before a commit.

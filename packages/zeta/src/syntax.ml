@@ -676,6 +676,7 @@ and compound src l toks =
     let inputs = if is_op st "(" then (advance st; call_args st) else [] in
     let inputs = List.map (function Named (r, e) -> (r, e) | Pos _ -> err no "asm(a = …, hl = …): registers by name") inputs in
     let out = if is_name st "out" then (advance st; Some (name st)) else None in
+    if out <> None then err no "asm … out REG: not yet (an asm block is a statement)";
     finish st;
     let text = String.concat "\n" (raw_block src l.indent) in
     mk (Asm (inputs, out, text))
@@ -1065,6 +1066,9 @@ let rec decl ?(at = 0) src =
       let ps = params st in
       let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
       let budget = if is_name st "budget" then (advance st; match next st with TInt v -> Some v | t -> err no "budget N, not %s" (show t)) else None in
+      (* (SPEC A6: inline and budget are not built: nothing reads them) *)
+      if inline then err no "inline proc: not yet (a proc is a call)";
+      if budget <> None then err no "proc … budget N: not yet (nothing checks it)";
       let bank = if is_name st "bank" then (advance st; match next st with
         | TInt v -> Some v | TName "auto" -> Some (-1)          (* bank auto: the compiler's choice *)
         | t -> err no "bank N or bank auto, not %s" (show t)) else None in
@@ -1315,7 +1319,9 @@ let rec decl ?(at = 0) src =
           (match tokenize m.no m.text with
            | TName "else" :: _ as et ->
              src.i <- src.i + 1;
-             let _, erest = header src m et in
+             let eh, erest = header src m et in
+             (* else when X: (a chain) is not built: it was read as else *)
+             if List.length eh > 1 then err m.no "else …: when chains are not built (else: only)";
              block erest
            | _ -> [])
         | _ -> [] in
@@ -1339,7 +1345,12 @@ let rec decl ?(at = 0) src =
       let st = { toks = List.tl h; no } in
       let ev = name st in
       let rec words acc = if at_end st then List.rev acc else words (name st :: acc) in
-      mk (On (ev, words [], b))
+      (* (on vblank first: SPEC A9's, not built: every word after the
+         event an error, not ignored) *)
+      (match words [] with
+       | [] -> ()
+       | w :: _ -> err no "on %s %s: not yet" ev w);
+      mk (On (ev, [], b))
     | t :: _ -> err no "%s does not start a declaration" (show t)
     | [] -> err no "an empty declaration"
 

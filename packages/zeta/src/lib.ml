@@ -283,6 +283,9 @@ let expand_actor ctx (dline : int) (a : actor) =
    | Some (_, _, l) when platformer || topdown -> err l "bounds on a %s: not yet (its world's tiles stop it)" (if platformer then "platformer" else "topdown")
    | _ -> ());
   if twin then List.iter (fun k -> if List.mem_assoc k a.aopts then err dline "%s twinstick … %s: not yet" a.aname k) [ "feet"; "blocking" ];
+  (* a respawn: method of one's own: the controllers' hurt never calls it *)
+  if (platformer || topdown || twin) && List.exists (fun (m : proc) -> m.name = "respawn") a.methods then
+    err dline "%s: a respawn: method on a controller's actor: not yet (its hurt does the respawn)" a.aname;
   (* a controller's hurt takes a life: hp is a pool's (LIBRARY L21) *)
   (match line "hp" with
    | Some (_, _, l) when platformer || topdown || twin -> err l "hp on a controller's actor: not yet (its hurt takes a life)"
@@ -385,6 +388,13 @@ let expand_actor ctx (dline : int) (a : actor) =
         (* (blink: the header's blink is the one read, LIBRARY L21) *)
         List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "respawn"; "entry" ]) then
                       err dline "hurt … %s: not yet" k) hw;
+        (* respawn: what the controller does (the platformer and topdown
+           back to the room's entry, the twinstick where it is) *)
+        let can = if twin then "here" else "entry" in
+        (match List.assoc_opt "respawn" hw with
+         | None | Some None -> ()
+         | Some (Some { e = Name v; _ }) when v = can -> ()
+         | Some _ -> err dline "hurt … respawn: this controller's is respawn %s (the others not yet)" can);
         let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
           | Some e, _ | None, Some e -> int_of dline e | None, None -> 90) in
         pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
@@ -865,6 +875,7 @@ let expand_actor ctx (dline : int) (a : actor) =
           pr "    hurt:\n";
           if safe > 0 || line "hurt" <> None then pr "        if safe > 0: return\n";
           if dying_n <> None then pr "        if dying_t > 0: return\n";
+          if opt_of hw "priority" <> None then err dline "hurt … priority on %s: not yet (the controllers' hurt takes it)" a.aname;
           (match opt_of hw "sound" with
            | Some { e = Name snd; _ } -> pr "        sound %s\n" snd
            | Some { e = Field ({ e = Name b; _ }, m); _ } -> pr "        sound %s.%s\n" b m
@@ -2219,7 +2230,12 @@ let expand ?(target = "msx1") (decls : decl list) =
                   || (t = "msx" && String.starts_with ~prefix:"msx" target) in
   let rec flat ds = List.concat_map (fun d ->
       match d.d with
-      | When (ts, yes, no) -> flat (if List.exists matches ts then yes else no)
+      | When (ts, yes, no) ->
+        (* a name that is no machine (megarom, a typo) is never true: an
+           error, not a silent else *)
+        List.iter (fun t -> if not (List.mem t [ "msx"; "zx"; "msx1"; "msx2"; "zx48"; "zx128" ]) then
+                      err d.dline "when %s: the machines are msx, zx, msx1, msx2, zx48, zx128" t) ts;
+        flat (if List.exists matches ts then yes else no)
       | Use _ -> []                               (* zt read its files *)
       | Block ("inline", (TName "sprites" :: m), _) -> [ { d with d = Block ("sprites", m, []) } ]
       | Block ("inline", t, _) -> err d.dline "when …: %s: not yet" (String.concat " " (List.map show t))
@@ -2356,6 +2372,10 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("hud", h, lines) ->
         let row = match h with [ TName "top" ] -> 0 | [ TName "bottom" ] -> 23 | [] -> 0
                                | _ -> err d.dline "hud [top | bottom]:" in
+        (* a world of rooms draws it (its start, its late step): without
+           one it would never show *)
+        if not (List.exists (fun d -> match d.d with World _ -> true | _ -> false) decls) then
+          err d.dline "hud: drawn by a world of rooms (world W = rooms …); without one: not yet (HudLayer, BitmapHud draw by the game)";
         List.concat_map (fun (t, l) -> List.map (fun t -> row, t, l) (split_semi t)) lines
       | _ -> []) decls in
   let hud_decls =

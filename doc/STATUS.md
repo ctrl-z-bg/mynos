@@ -3575,3 +3575,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (189), **zt today:** (54) or **Built so far:** (18), and the wrong
   marks are fixed. zt says "not yet" for the options it used to ignore.
   The missing subsystems are mynos-3rsx.32 to .45.
+- **2026-12-02** — Zeta's SPEC audited form by form (mynos-3rsx.46):
+  101 **Not yet**, 74 **zt today:**, 22 **Built so far:**. GUIDE brought
+  up to date. More silently ignored forms are now errors. Real bugs
+  found, for 0.6: mynos-3rsx.47. The 0.6 epic: mynos-3rsx.51.

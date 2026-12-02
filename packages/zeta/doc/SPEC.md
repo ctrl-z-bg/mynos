@@ -13,6 +13,15 @@ The validation material stays outside the repository, in the developer's
 round (`validation/`) and of the second (`round2/`), the list of changes
 (`CHANGES-v0.3.md`) and the analysis of msxdsl (`msxdsl-ocaml-analisi.md`).*
 
+*Checked form by form against zt on 2026-12-02 (mynos-3rsx.46, as
+LIBRARY in mynos-3rsx.31). Where zt does not match the text:
+- **Not yet** marks a form zt does not build (in an example, a `# not
+  yet` comment);
+- **zt today:** says what zt does where it differs;
+- **Built so far:** says which part is built.
+
+A claim without a mark is what zt does.*
+
 **The criterion:** do a lot by writing little. A game is written by
 *declaring* what it is, with a game vocabulary whose behaviours are
 already there (Part C). Only what is the game's own is programmed. Under
@@ -51,7 +60,7 @@ rules:
     lives 3 out Over
     counter coins
 
-world level = rooms "rooms.txt" tiles rooms_t top 1:
+world level = rooms "rooms.txt" tiles rooms_t top 1:   # '.' empty by default: not yet
     '#': brick solid
     'H': ladder ladder
     '^': spikes hazard
@@ -80,7 +89,7 @@ screen Title:
     text center 16, "PRESS SPACE"
     on fire: new game; go Play
 
-scene Play world level music tune
+scene Play world level music tune          # not yet: world W (and zt wants the ':')
 
 screen Over keep:
     text center 12, "GAME OVER"
@@ -93,7 +102,7 @@ the source), against the 156 of `rooms.py`; the second round measured 51
 (§H). The procedural part is `on fire: new game; go Play` and `after 150:
 go Title`. The rest comes from the defaults: no short jump, `hang` on the
 first frame of `climb`, no `hurt` state after the respawn, the wave that
-starts with the sign written, `'.'` empty, the zeros in the HUD, the
+starts with the sign written, `'.'` empty (**Not yet**), the zeros in the HUD, the
 music that stops in the scenes that have none. The x of COINS is written
 because `rooms.py` does not centre it as it does the other two lines. On
 the ZX 128K the same source runs with the sprites in software and the
@@ -113,7 +122,8 @@ music on the AY. With `zx48` among the targets one more line is enough
   several). All names are
   **global to the game**, so the scenes, actors and variables of one file
   are used in the others without imports. A name that starts with `_` is
-  private to its file. `caves.Pilot` is allowed, for clarity, but not
+  private to its file (**zt today:** it is not: another file reads it,
+  with no error). `caves.Pilot` is allowed, for clarity, but not
   required.
 - **A namespace per file** (built 2026-12-01): a name declared at the top
   of two of the other files (not the root, whose names are everyone's)
@@ -125,18 +135,25 @@ music on the AY. With `zx48` among the targets one more line is enough
 - **Cycles between files:** allowed. Scenes that call each other in a ring
   (`Title → … → Title`) are not a problem. Only the *build values*
   (constants, assets, objects) must form a graph without cycles; a cycle
-  there is an error that names it.
+  there is an error that names it. **zt today:** a constant may name a
+  later one, and a cycle of them is "A is defined in terms of itself" (one
+  name, not the cycle); an asset's options take only the constants
+  declared before it.
 - **Shared folders** are used with `use "../comune"`: it adds that
   folder's `.zt` files to the game.
 - **Assets** are looked for in the game's folder; `assets "DIR"` (a line
-  in the root) gives the asset paths another base. The build reads only
-  there and in the game's folder.
+  in the root) gives the asset paths another base (**Not yet**). The build reads only
+  there and in the game's folder (**zt today:** a path may leave it: `../`,
+  an absolute path).
 - **The order of declaration**, where it matters (updating the actors, the
   sprite list, collisions), is the file's; between files, first the root,
-  then the other files in alphabetical order, then the `use` folders.
-  `--report` prints it. For another order, the declarations are moved
+  then the other files in alphabetical order, then the `use` folders
+  (**zt today:** a `use` folder's files come right after the file that
+  names it, the root's before the other files).
+  `--report` prints it (**zt today:** it prints the sizes, the procs and
+  their frames, not this order). For another order, the declarations are moved
   (D51).
-- **The first scene** is the first of the `flow`; without a `flow`, the
+- **The first scene** is the first of the `flow` (**Not yet**); without a `flow`, the
   first `scene` or `screen` declared; a `main` written by hand wins.
 - **Two times:**
   - *At build time* the compiler evaluates the constants, the assets, the
@@ -156,7 +173,7 @@ music on the AY. With `zx48` among the targets one more line is enough
 | Form | Examples |
 |---|---|
 | integers | `42`, `0x1F`, `0b1010`, `'A'` (the character's code), `1_000` |
-| fixed point (8.8; rounded to the nearest, with a warning if inexact) | `1.5` |
+| fixed point (8.8; rounded to the nearest, with a warning if inexact; **zt today:** halves to even, no warning) | `1.5` |
 | strings | `"…"` |
 | booleans | `true`, `false` |
 | ranges | `a..b` (b excluded), `a..=b` (b included) |
@@ -164,7 +181,8 @@ music on the AY. With `zx48` among the targets one more line is enough
 - **Reserved words:** they are not used as names (the error suggests a
   synonym). Among them are `wait`, `frame`, `spawn`, `kill`, `draw`,
   `hit`, `hits`, `play`, `go`, `when`, `on`, `every`, `after`, `score`,
-  `lives`.
+  `lives`. **Not yet:** zt takes them as names (`var wait: u8`,
+  `proc kill(…)` build, with no error).
 - **The vocabulary's words** (Part C: `moves`, `hurt`, `fire`, `anims`…)
   and the controllers' building blocks (`read`, `walk`, `jet`, `look`…)
   are reserved only where they are used: at the head of a declaration
@@ -179,32 +197,37 @@ music on the AY. With `zx48` among the targets one more line is enough
 | `bool` | 1 | `true`/`false`; an integer in a test means "not 0" |
 | `fix`, `ufix` | 2 | 8.8 signed / unsigned |
 | `T[N]` | | array in RAM |
-| `str` | 2 | pointer to a string in ROM |
-| `enum E: a, b, c` | 1 | also `enum E: a = 1, b = 4`, or `enum E from csv "f.csv" column kind` |
-| `flags F: solid, ladder, …` | 1 | named bits; `f has solid`, `f & (solid \| ladder)` |
-| `type R: x: u8, y: ufix` | | record; `rom R[]` is a table per field |
+| `str` | 2 | pointer to a string in ROM. **zt today:** a `str` variable takes no initial value (`var s: str = "…"`: "is not a str") |
+| `enum E: a, b, c` | 1 | also `enum E: a = 1, b = 4`, or `enum E from csv "f.csv" column kind`. **Not yet** |
+| `flags F: solid, ladder, …` | 1 | named bits; `f has solid`, `f & (solid \| ladder)`. **Not yet** |
+| `type R: x: u8, y: ufix` | | record; `rom R[]` is a table per field. **Built so far:** `rom R[]` tables (a record variable in RAM: **Not yet**) |
 
 - **The type rules** are msxdsl's (SPEC v0.6 §2): literals take their type
   from the context; in arithmetic the result has the type of the left
-  operand, which wraps (`x += dx` with `u8`, `i8`); `ufix + fix` gives
+  operand, which wraps (`x += dx` with `u8`, `i8`; **zt today:** the right
+  one's type when it is 16-bit and the left 8-bit, or fixed point and the left an integer); `ufix + fix` gives
   `ufix`; comparisons use a type that contains both; `u16` against `i16`
   needs a cast; compound assignments compute in the type of the target.
 - **Division and remainder, one rule:** `//` and `%` round down, both at
   build time and in the game (as in Python). On signed values, in the
   game, the compiler generates the correction; with divisors that are
-  powers of two they cost a shift.
-- **`round` at build time:** rounds half away from zero.
+  powers of two they cost a shift (**zt today:** on unsigned values only; a
+  signed one calls the division routine).
+- **`round` at build time:** rounds half away from zero. **zt today:**
+  halves to even, as Python's (below).
 - **Casts:** `u8(e)`, `i16(e)`, `fix(e)`, `ufix(e)`; from `fix` to an
-  integer truncates down. In the game there are also `min`, `max`, `abs`.
-- **Enums:** the members are scoped to the enum (`Kind.card`, distinct
+  integer truncates down (**zt today:** to `u8`/`i8` only; `i16(f)` and
+  `u16(f)` keep the raw 8.8 bits: `i16(int(f))`). In the game there are also `min`, `max`, `abs`.
+- **Enums** (**Not yet**): the members are scoped to the enum (`Kind.card`, distinct
   from the singleton `card`). The bare name is enough where the expected
   type is the enum: the lines of `waves`, a comparison or an assignment
   with a value of that enum, a CSV column. A member and a global name that
   are the same are not an error (D53).
 - **`Color`** is a predefined enum with the TMS9918's numbers (`black` =
   1, … `white` = 15), for the colours in tables and CSVs; each machine
-  translates it as it does the names (§B1). `rgb(r, g, b)` (0..7) is an
-  MSX2 colour, the nearest one elsewhere.
+  translates it as it does the names (§B1). **zt today:** the colour names
+  are constants, `Color` is not a type. `rgb(r, g, b)` (0..7) is an
+  MSX2 colour, the nearest one elsewhere. **Not yet.**
 
 ## A4. Constants, `fn`, the build
 
@@ -214,31 +237,36 @@ const LEFT, TOP, RIGHT, BOTTOM = 8, 16, 232, 168
 const DIR_X: rom i8[] = [1, 1, 0, -1, -1, -1, 0, 1]
 const SINE: rom i8[64] = [round(sin(i * PI / 32) * 40) for i in 0..64]
 const WAVES: rom Wave[] = csv "waves.csv"
-assert len(WAVES) <= 32, "too many waves"
+assert len(WAVES) <= 32, "too many waves"       # not yet
 
 fn bonus(k: int) -> int: return 100 * (k + 1)
 ```
 
 - **Build types:** `int` (unbounded), `float`, `string`, `bool`, tuples,
   `list[T]`, dictionaries (`{k: v}`), records, `T?`, anonymous functions
-  (`fn x: x * 2`).
+  (`fn x: x * 2`). **Built so far:** `int` (63 bits, not unbounded),
+  `float`, `string`, `bool`, tuples (as lists), lists, records (a CSV's
+  rows); a `fn`'s parameter and result types are not checked, and
+  `list[T]` is refused there. **Not yet:** dictionaries, `T?`, anonymous
+  functions.
 - **Build functions:**
 
 | Group | Functions |
 |---|---|
 | numbers | `sin cos atan2 sqrt round floor ceil abs min max sum` |
-| sequences | `len range zip enumerate sorted reversed any all map filter index` |
-| slices | `a[i:j]` |
-| strings | `split join upper lower format` (`"{} pts".format(n)`) |
-| chance | `random(seed)` |
-| control | `error "msg"`, `assert c, "msg"` |
+| sequences | `len range zip enumerate sorted reversed any all map filter index`. **Built so far:** `len`, `sorted` (`a..b` for `range`) |
+| slices | `a[i:j]`. **Not yet** |
+| strings | `split join upper lower format` (`"{} pts".format(n)`). **Not yet** |
+| chance | `random(seed)`. **Not yet** |
+| control | `error "msg"`, `assert c, "msg"`. **zt today:** `error("msg")`; `assert`: **Not yet** |
 
 - **Lists and dictionaries:** `[12, 20] * 4` repeats; `a + b`
   concatenates; list and dictionary comprehensions (`{r.cell: r.flags for
-  r in csv "f.csv"}`).
+  r in csv "f.csv"}`). **Built so far:** list comprehensions; a dictionary
+  comprehension: **Not yet**.
 - **CSV:** the first line gives the names of the columns; lines that start
   with `#` are comments; a column is converted to the type of the
-  record's field (an enum by member name, `Color` by number or name).
+  record's field (an enum by member name (**Not yet**), `Color` by number or name).
 
 **Built** (2026-11-29): `type R: f: T, g: T` on one line (numbers and
 `bool`), `const W: rom R[] = csv "f.csv"` or `= [(1, 2), …]`: a table per
@@ -247,7 +275,7 @@ columns are the fields, no more and no fewer, in any order; a cell is a
 whole number, a fraction (for `fix`), `true`/`false` or a colour's name;
 v0.5: an empty cell is 0 and a constant's name, as written or in capitals
 (`weaver` for `WEAVER`), is its value (Sky Raid's waves.csv). Not built:
-enums, `flags`, records in RAM, `csv` inside other build expressions.
+enums, `flags`, records in RAM (`csv` inside other build expressions: built, below).
 Built (2026-12-01): `csv "f.csv"` inside build expressions, a list of
 records (the first line the names; `r.name` a column: a whole number, a
 fraction or a string), `csv_rows("f.csv")` (lists of cells, no names),
@@ -263,12 +291,15 @@ v0.5 build functions: `codes(s)` (a string's character codes, a list),
   of frames of a sprite, the names and numbers of the tiles, the spawn
   records of a world, the width, height and cells of a map (`level.w`,
   `level.h`, `level.cells`), the rows of a scroller (`view.HEIGHT`, in
-  rows of the map) (§B).
+  rows of the map) (§B). **Not yet:** zt reads none of them at build time
+  ("this is not a value known at build time"); in the game's code `T.name`
+  is a tile's number.
 - **`hz`** is a build constant: the frequency of the game logic on the
   target (60 on the MSX, 50 on the Spectrum; less with `tick`, §C13,
   *not built*), to scale the numbers of code written by hand: `const
   T_DYING = 100 * hz // 60` (§A6 on why a `const`).
-- **The build** reads only the game's files. For large procedural
+- **The build** reads only the game's files (**zt today:** a path may
+  leave the game's folder). For large procedural
   generation an external program is used (OCaml or other) that writes
   PNG, CSV or PT3; the game loads them. It is deterministic: the same
   source gives the same ROM.
@@ -278,33 +309,38 @@ v0.5 build functions: `codes(s)` (a string's character codes, a list),
 ```
 var best: u16 = 1000                    # initialised at boot
 var keys: u8 per game                   # reset to its initial value (0) by `new game` (§C1)
-var room_seen: bool[12] per room        # reset to 0 at each change of room
-var xs: u16[8] layout(align, split)
+var room_seen: bool[12] per room        # reset to 0 at each change of room; not yet
+var xs: u16[8] layout(align, split)     # not yet
 ```
 
 Globals and locals are at fixed addresses, with the procedures' frames
 overlapped, as in msxdsl. A multi-byte variable shared with an interrupt
-must be read in an `atomic:` block, and the compiler points it out.
+must be read in an `atomic:` block, and the compiler points it out (**Not yet**:
+no `atomic:`, no message).
 
 ## A6. Procedures and statements
 
 ```
 proc dist(a: u8, b: u8) -> u8:
     return a - b if a > b else b - a
-inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
+inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inline accepted, a call
 ```
 
 - As in v0.1: no recursion; arguments in registers chosen by the
-  compiler; `budget N`; `static` parameters (one copy per constant
-  value).
+  compiler (**zt today:** a call stores them in the callee's parameters,
+  in RAM; a method's self in A); `budget N` (**zt today:** accepted, not
+  checked); `static` parameters (one copy per constant
+  value) (**Not yet**).
 - **Statements:**
-  - `=`, `+=` and the other compound ones;
+  - `=`, `+=` and the other compound ones (**Built so far:** `+= -= *= &=
+    |= ^= <<= >>=`; `//=`, `%=`: **Not yet**);
   - `if/elif/else`, `while`, `loop`, `repeat N`;
   - `for i in a..b [step k]`, `for e in Pool`;
   - `break`, `continue`, `return`, `pass`;
-  - `atomic:`, `bank t:`, `asm:`;
+  - `atomic:`, `bank t:`, `asm:` (`atomic:`, `bank t:`: **Not yet**);
   - `wait frame`;
   - `if msx2:` and the other machine names are build constants (§A10).
+    **Not yet** (zt has `when T:` for declarations).
 - **Figures (v0.5):** `sprite S = png "f.png" size 16 figure (32, 32) …`
   (msxdsl's figure=): frames of 32 x 32, each cut into its 16 x 16
   quarters (their shared colours a quarter's over the frames); a single
@@ -317,7 +353,7 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   flushes the shadow after the game's `on vblank` (msxdsl's on_vblank:
   scenes.vblank, then sprites.flush; on the MSX2 only the slots up to the
   highest a draw writes, SPR_TOP); `sprites.hide(n)` (its y 213,
-  SPR_HIDE); `draw … ox d, oy d` offsets the place; `kill` and
+  SPR_HIDE); `draw … ox d, oy d` offsets the place (**zt today:** `ox d oy d`, no comma); `kill` and
   `A[i].kill()` hide the slot's layers (msxdsl's kill), `clear A`
   every slot's. A game's sprites
   are all fixed or all in the display list.
@@ -332,11 +368,13 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8
   foreground only (msxdsl's text.color(ink, None) and text.at_px; TBX);
   `vdp.line_irq(on|off)`.
 - **Game values:** `rand()` / `rand(n)` (msxdsl's xorshift; `rand(n)` is
-  `rand() & (n - 1)` for a power of two, `rand() * n >> 8` otherwise, as
+  `rand() & (n - 1)` for a power of two (**zt today:** a constant one), `rand() * n >> 8` otherwise, as
   msxdsl's `sys.rand(n)`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
   frames since start-up).
 - **A constant expression in code** (`100 * hz // 60` as an argument) is
-  computed in the type its context wants, which wraps; a `const` is
+  computed in the type its context wants, which wraps (**zt today:** only
+  with `hz` in it; of `const`s and numbers alone it is computed by the
+  build, `100 * N // 60` is 100); a `const` is
   computed by the build with whole numbers: write such numbers as `const`
   (v0.4). v0.5: in a 16-bit context an 8-bit operand of `+ - * <<` is
   widened first, so `vdp.PATTERNS + T.water * 8` (a tile number, u8, in
@@ -356,12 +394,12 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
         pause -= 1
         if pause == 0:
             stride()
-            if hits Electrode: die
+            if hits Electrode: die     # zt today: die(), with brackets, and only with a hp, score or die line (or a pool's hurt)
         draw frame look
 
     proc stride:
         pause = grunt_delay
-        x += STRIDE if x + STRIDE < hero.x else -STRIDE if x > hero.x + STRIDE else 0
+        x += STRIDE if x + STRIDE < hero.x else -STRIDE if x > hero.x + STRIDE else 0     # zt today: -STRIDE does not fit a u8
         look ^= 1
 ```
 
@@ -376,10 +414,11 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
 - **In the methods** the fields are written without a prefix; `self` is
   the slot.
 - **`for g in Grunt`** gives a reference to a slot: `g.x`, `g.kill()`,
-  `g.slot` (the number of the slot).
+  `g.slot` (the number of the slot). `g.slot`: **Not yet** (**zt today:**
+  `g` is the number of the slot).
 - **`kill`** frees the slot **and ends the method**.
 - **Collisions:** `hits X` (bool) and `hit X` (the slot, or −1) are
-  written in the methods; from outside, `a hits b`.
+  written in the methods; from outside, `a hits b`. `a hits b`: **Not yet**.
 - **Sprites** (v0.5): `sprite S = png "f.png" … row r` (that row of the
   sheet's frames only), `palette P` (MSX2: the colours of a game palette
   instead of the TMS9918's).
@@ -387,13 +426,18 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   Without a sheet it uses the actor's `sprite`; `first` puts it at the
   head of the list (the multiplexer does not make it flicker). v0.5:
   `first` is for the first actor declared (its sprites lead the list:
-  msxdsl's `sprites.flush(multiplex=True, keep=n)`).
+  msxdsl's `sprites.flush(multiplex=True, keep=n)`). `at (dx, dy)`:
+  **Not yet** (**zt today:** `ox dx oy dy`).
 - **The implicit drawing.** An actor draws itself at the end of step 5a
   (§A8), after its behaviour, with the `sprite`, the frame of the
   animation and the `draw [options]` line if it declares one (`draw frame
   kind * 2 + step`, evaluated at each frame). An `update:` that contains a
   `draw` statement draws by itself and removes the implicit drawing; one
-  that contains none keeps it (D54).
+  that contains none keeps it (D54). **zt today:** only an actor without
+  `update:` draws itself (one with the vocabulary's lines, by `look_()`;
+  one with scripts, after them); an `update:` without `draw` does not
+  draw, and a plain actor without `update:` or scripts is neither updated
+  nor drawn. The `draw [options]` line: **Not yet**.
 - **Who updates:** `run` (§A8) updates all live actors by itself, in
   order of declaration (§A1). `update all X` is needed only in a `main`
   written by hand.
@@ -410,6 +454,8 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
 - **`bank N`** on an actor puts its methods in that bank (§B9).
 
 ### Traits
+
+**Not yet** (zt has no `trait` and no `super`).
 
 ```
 trait Hurtable(grace = 90, blink = 4):
@@ -439,48 +485,62 @@ In addition:
 - **An actor whose `update:` is `pass`** is not called by the frame's
   update (the scene calls its methods itself, in its own order).
 - **An actor without `update:`** runs `step` of each of its scripts at
-  every frame, in order of declaration, after the `moves`.
+  every frame, in order of declaration, after the `moves`. **zt today:**
+  only without the vocabulary's lines: with `moves` (or another) the
+  vocabulary's update runs and the scripts never do.
 - **`move to`** evaluates the target once.
 
 ## A8. Scenes
 
 ```
-scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
+scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:   # not yet: world, palette, fade
     var fuel: u8 = 90
     enter: border black
     update: ...
-    every 150 while boss.alive: play roar_s     # scene timer
-    on over: banner "GAME OVER"                 # at zero lives, before the `after` of rules
-    script intro:                               # a scene script: sequences without an enum
-        banner "READY" for 90
+    every 150 while boss.alive: play roar_s     # scene timer; play: not yet (zt: sound S)
+    on over: banner "GAME OVER"                 # at zero lives, before the `after` of rules; not yet
+    script intro:                               # a scene script: sequences without an enum; not yet
+        banner "READY" for 90                   # not yet
         wait 30
-        play go_s
+        play go_s                               # not yet (zt: sound S)
 ```
 
 - **The scene's header** declares the screen (`screen tiles` if it is
-  missing), world, palette, music and fade. `enter` starts with the
+  missing), world, palette, music and fade. **Built so far:** `music`
+  (and `bank N`); `screen`, `world`, `palette`, `fade`: **Not yet** (`run`
+  sets `screen tiles` once, unless the code chose a screen before it).
+  `enter` starts with the
   screen off and those things already done. At the end of `enter` the
   screen comes on by itself, with the fade if one is declared (`show` is
-  needed only to turn it on earlier). A scene without a body (`scene Play
-  world level music tune`) is allowed.
+  needed only to turn it on earlier). **zt today:** the screen stays on
+  during `enter` (LANDFALL calls `vdp.hide()` and `vdp.show()` itself);
+  `show`: **Not yet**. A scene without a body (`scene Play
+  world level music tune`) is allowed. **zt today:** with its `:`
+  (`scene Play music tune:`).
 - **`world W`** binds the scene to a world or a scroller: before `enter`,
   `W.start` runs, which makes the hero appear (from the `'@'` of a
   `World`, from the first checkpoint of a scroller, §C6). Its interrupt
-  halves are installed (L0, D2).
+  halves are installed (L0, D2). **Not yet** (**zt today:** the scene's
+  `enter` calls `W.start` itself).
 - **`music M`** starts it (it repeats, §B3); **`music keep`** leaves the
   one that is playing; **without `music`** the scene stops it.
-- **`fade N [every k]`:** N steps, one every k frames (1).
+- **`fade N [every k]`:** N steps, one every k frames (1). **Not yet.**
 - **The loop of `run Scene`**, at every frame (v0.4: as built; v0.3 had
   the scene's `update` last):
   1. `wait frame`, which takes the input (on the MSX read first thing in
      the frame interrupt, msxdsl's rt_input_latch: a key reaches the same
-     update however long the interrupt's work);
+     update however long the interrupt's work); **zt today:** with a
+     `controls:` block, read by `wait frame` itself;
   2. the sprite list drawn (the one built in the frame before);
-  3. a world's room change, if one is pending;
+  3. a world's room change, if one is pending; **zt today:** before step
+     2 (a `World`'s pending room uploaded); a BitmapWorld's change is the
+     game's `room_step()`;
   4. the scene's `update` (at the first frame, its `enter`);
   5. the live actors, in order of declaration (frozen: each one's `still`,
      the `effect`s and the actors without a sprite as usual);
-  6. a world's step (pickups, hazards, room changes);
+  6. a world's step (pickups, hazards, room changes); **zt today:** the
+     hero's part (edges, pickups, doors, hazards) right after the hero's
+     behaviour, in step 5; here the tile animation and the HUD;
   7. the scene timers (v0.5); the scripts run in their actors' step 5.
 - **`freeze` / `thaw`.** After `freeze` the actors stay still and drawn,
   without collisions: from the same frame, since the scene's `update`
@@ -501,23 +561,30 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
   halfway down the playfield); after N frames the cells under it go back
   to the world's, without `for` they stay until the exit. It writes where
   the scene shows: the world's buffer, the scroller's ring, the bitmap.
+  **Not yet.**
 - **`go X [fade N]`** changes scene: X's `enter` runs at every entry, the
   scene scripts restart. **`go` empties all the pools** (their fixed
   sprites hidden, as `kill` does), except towards a
-  `screen … keep actors` (§C4) (D55).
+  `screen … keep actors` (§C4) (D55). `fade N`, the scene scripts and
+  `keep actors`: **Not yet**.
 - **`line at E:`** is the scene's line interrupt (MSX2). The runtime arms
-  R#19 for the scene shown; scenes without `line` turn it off.
+  R#19 for the scene shown; scenes without `line` turn it off. **Not yet.**
 - **The hold-off** of the key that changed scene stays as in msxdsl.
+  **zt today:** no hold-off: `pressed` waits for a new press, `held` sees
+  a key still down.
 
 ## A9. Interrupts
 
 - **`on vblank:`** runs after the runtime's work: counter, player, input,
   the scene's `vblank`. **`on vblank first:`** runs before everything,
-  for the page changes that must fall in the vblank.
+  for the page changes that must fall in the vblank. **zt today:** `first`
+  is accepted and ignored: it runs as `on vblank:`.
 - **The two worlds** (main code and interrupt), the `di`/`ei` guards and
-  `atomic` stay as in v0.1.
+  `atomic` stay as in v0.1. `atomic`: **Not yet**.
 - **Where the sprite list is flushed:** on MSX in the vblank; on ZX in the
   main loop, right after `wait frame` (there is no VRAM to synchronise).
+  **zt today:** on the MSX too, in the main loop after `wait frame`; only
+  the fixed sprites' table (`slot N`) in the vblank.
 
 ## A10. Machines and `when`
 
@@ -531,24 +598,31 @@ game "Castle" for msx1 megarom 128
 - **Formats:**
   - MSX: 16 or 32 KB ROM, or ASCII16 MegaROM with `megarom N`.
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
-    `part`s, loaded from the tape one at a time (§B9).
+    `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
+    **Not yet** (zt writes a `.z80`).
 - **Build constants for the machines:** `msx1`, `msx2`, `msx` (`msx1 or
   msx2`), `zx48`, `zx128`, `zx`, `megarom`. They are used everywhere: `if
   msx2:` in the code, `X if zx else Y` in expressions, and in
-  declarations and assets:
+  declarations and assets (**Built so far:** the machines' names in
+  `when`; `if msx2:` and `X if zx else Y`: **Not yet**; **zt today:**
+  `when megarom:` is accepted and always false):
 
 ```
 when msx2:
-    scene Caves … line at 160: …
-when zx48, zx128: const MAX_SPRITES = 6
-when not zx: const MAX_SPRITES = 12
+    scene Caves … line at 160: …       # line at: not yet
+when zx48, zx128: const MAX_SPRITES = 6     # not yet on one line (zt: the declarations below, indented)
+when not zx: const MAX_SPRITES = 12         # not yet (not, and on one line)
 ```
 
-`when … else:` is a pair; there are no chains.
+`when … else:` is a pair; there are no chains. **zt today:** `else when
+…:` is accepted and read as `else:`.
 
 - **Capabilities.** Every construct has the machines on which it exists
   (the tables of Part B and Part C say so). A construct missing on a
-  target is an error that gives the alternative:
+  target is an error that gives the alternative (**zt today:** the error
+  comes from the build for that machine and names it: `Scroller
+  hardware: the MSX2's (R#23; this build is for zx128): Scroller cells
+  under when`):
 
 ```
 caves.zt:42: `scroll hardware` needs msx2; this game is also for zx128.
@@ -558,7 +632,8 @@ caves.zt:42: `scroll hardware` needs msx2; this game is also for zx128.
 ## A11. Inline assembly
 
 As in v0.1 (§12): `asm:` and `asm(a = e) out a:`; `{name}`, `{&name}`,
-`{name.lo}`, `{EXPR}`.
+`{name.lo}`, `{EXPR}`. **zt today:** the inputs are `a` and `hl`; `out a`
+is accepted and ignored (the block is a statement, not a value).
 
 ---
 
@@ -570,23 +645,26 @@ As in v0.1 (§12): `asm:` and `asm(a = e) out a:`; `{name}`, `{&name}`,
 |---|---|---|---|
 | `screen tiles` | screen 2 | screen 4 | bitmap + attributes, in 8×8 cells |
 | `screen tiles nofont` (v0.5) | the same, without the BIOS font in the patterns | same | as `screen tiles` |
-| `screen text` | screen 0/1 | same | bitmap, the ROM's font |
+| `screen text` | screen 0/1. **zt today:** screen 1 | same | bitmap, the ROM's font |
 | `screen bitmap16`, `screen bitmap256` | — | screen 5, screen 8 | — |
-| `tile x, y, t`, `tile_at(x, y)` | | | |
-| `fill x, y, w, h, t`; `box x, y, w, h, T` (the 8 tiles of T: `tl top tr left right bl bottom br`) | | | |
-| `blit x, y, MAP` | | | |
-| `text [color C [on P]] x, y, s`; `text center y, s` | | | |
-| `number x, y, v digits n [spaces]` | | | |
-| `blink x, y, s every n` | | | |
+| `tile x, y, t`, `tile_at(x, y)`. `tile_at`: **Not yet** (a world's and a scroller's `tile_at` are) | | | |
+| `fill x, y, w, h, t`; `box x, y, w, h, T` (the 8 tiles of T: `tl top tr left right bl bottom br`). `box`: **Not yet** | | | |
+| `blit x, y, MAP` **Not yet** (zt has `vdp.blit(T.map, …)`, MSX) | | | |
+| `text [color C [on P]] x, y, s`; `text center y, s`. `color C [on P]`: **Not yet**. **Built so far:** `center` with a constant string | | | |
+| `number x, y, v digits n [spaces]`. **zt today:** `digits n` pads with zeros; `spaces` (and any other word after the value) is accepted and ignored | | | |
+| `blink x, y, s every n`. **Built so far:** in a `screen`'s lines only (every 30 without `every`) | | | |
 | `border c` | | | |
 | `cls` | | | |
-| `recolor TILES ink c [on p]` | colour table | same | the attributes of the cells of those tiles |
-| `cycle TILES ink [c, …] every n` | the colour table | a reserved palette entry | the attributes of the cells |
+| `recolor TILES ink c [on p]` **Not yet** | colour table | same | the attributes of the cells of those tiles |
+| `cycle TILES ink [c, …] every n` **Not yet** | the colour table | a reserved palette entry | the attributes of the cells |
 
 - **Default colours:** white on black, black border, on all machines.
 - **`center`** is the column (32 − len) // 2, rounded down; on bitmaps the
-  centre in pixels.
+  centre in pixels. On bitmaps: **Not yet** (**zt today:** there `text`
+  writes the characters' codes into the bitmap as into a name table, and
+  `center` is the column; `vdp.print` draws text on a bitmap).
 - **`cycle`** runs at step 4d in all the scenes that show those tiles.
+  **Not yet.**
 
 **Maps and cell images:** `map M = csv "f.csv" | txt "f.txt"` (a grid of
 characters or numbers, with `legend`), `image I = png "f.png" cells (w,
@@ -594,12 +672,12 @@ h)` (a sheet of cells for the bitmap worlds, MSX2).
 
 **Tiles** are values, not numbers. The compiler assigns the patterns;
 `T.name` is the number of a tile by name (`T["glyph 0"]` for a name with
-spaces), `T.count` how many there are.
+spaces: **Not yet**), `T.count` how many there are.
 
 ```
-tiles T = png "f.png" [at N] [names "a b c" | names csv "f.csv"] [dedupe] [reduce]
+tiles T = png "f.png" [at N] [names "a b c" | names csv "f.csv"] [dedupe] [reduce]   # zt today: reduce on the ZX only
 tiles T = txt "f.txt" names "…" palette {'R': dark_red, …}       # art in text
-font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # not yet
 ```
 
 - **`txt`:** one character per pixel; the tiles sit side by side,
@@ -611,7 +689,9 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
   `T.map` is the image as a map, for `blit` (a logo).
 - **`reduce`:** where a cell (ZX) or a row of 8 (MSX) has more colours
   than allowed it keeps the two most frequent, with a warning; without
-  it, it is an error that names the tile (D13).
+  it, it is an error that names the tile (D13). **zt today:** on the ZX
+  only, without a warning; on every machine a row of 8 with three
+  colours stays an error (it names the picture and the cell).
 - **Built** (2026-11-29): `tiles T = png "f.png" [bg C] [names "…"]
   [count n] [at N] [dedupe]`; each sheet's first tile is `at N`, or
   follows the sheets declared before it (128 the first; a world's or a
@@ -627,10 +707,13 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
-  machine's is used.
+  machine's is used. **Not yet** (`font` is not a declaration).
 
 The tiles and sprites of a scene are loaded at the `enter` of the scene
-that uses them. The compiler checks the limits of each machine: 256
+that uses them. **zt today:** a world loads its tiles at its `start`;
+otherwise the game loads them (`T.load()`, a scroller's `tiles()`, a
+sprite group's `sprites.load(G)`); the sprites without a group are
+loaded by `screen`. The compiler checks the limits of each machine: 256
 patterns per third of the screen, 64 16×16 sprite patterns on MSX1.
 
 **Colours** are called by name: `black`, `blue`, `red`, `magenta`,
@@ -638,7 +721,9 @@ patterns per third of the screen, 64 16×16 sprite patterns on MSX1.
 Each machine translates them into its nearest colour, with a fixed,
 published table. On the Spectrum `light_*` becomes BRIGHT. The numbers
 are those of `Color` (§A3); a PNG is read in the colours of the palette
-of the scene that uses it (MSX2), otherwise in the nearest ones.
+of the scene that uses it (MSX2), otherwise in the nearest ones. **zt
+today:** in those of the asset's own `palette P` option (tiles, sprite,
+image), not the scene's.
 
 ## B2. Sprites
 
@@ -646,9 +731,9 @@ of the scene that uses it (MSX2), otherwise in the nearest ones.
 sprite hero_s = png "hero.png" size 16 mirror          # frames from left to right
 sprite hero_s = txt "hero.txt" size 16 mirror color light_green   # art in text
 sprite boss_s = png "boss.png" figure (32, 32) layers 2 # MSX2
-sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position
-sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt
-sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line)
+sprite (slime, archer, bat) = png "sprites/{}.png" size 16        # by position; not yet
+sprites spr = png "sprites/*.png" size 16               # a bank: spr.hero, spr.grunt; not yet
+sprites keep Hero, Boss                                 # never flickering (MSX1: 4 per line); not yet (zt has draw … first)
 sprites clash                                           # ZX: the sprite's colour goes into the cell
 ```
 
@@ -657,7 +742,7 @@ sprites clash                                           # ZX: the sprite's colou
   the right and at the bottom.
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
-  clash with the singleton `hero`.
+  clash with the singleton `hero`. **Built so far:** the `.afb` banks.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
@@ -666,7 +751,7 @@ sprites clash                                           # ZX: the sprite's colou
 |---|---|---|---|
 | What they are | hardware, 4 per line | hardware, mode 2, 8 per line | software |
 | Colours | one per sprite; more colours with layers | one per line | from the cell's attribute (`sprites mono` or `clash`) |
-| Beyond the per-line limit | rotating multiplexer | same | — |
+| Beyond the per-line limit | rotating multiplexer | same. **zt today:** the list's order, no rotation (below) | — |
 
 **Built** (2026-11-30): on the Spectrum, without a world or a scroller,
 an entry of the display list that is the same as the frame before's at
@@ -694,34 +779,42 @@ The software sprite on the ZX works like this (L27):
 - it is erased by redrawing the cells underneath from the map, not by
   saving the background;
 - if an entry is the same as in the frame before and nothing covers it,
-  it is not redrawn;
+  it is not redrawn; **Built so far:** without a world or a scroller
+  (above);
 - **without flicker:** after the interrupt, when the beam is in the top
   border, the sprites are erased and redrawn in order of y, from the top,
   chasing the beam; before drawing one, the old cells of the rows it
   covers are restored. A sprite finished before the beam reaches it does
-  not flicker; after that, at worst it tears for one frame;
+  not flicker; after that, at worst it tears for one frame; **zt today:**
+  after the interrupt all the old rectangles are erased first, then the
+  entries are drawn in the list's order (the actors' declaration order),
+  not sorted by y;
 - `--report` estimates the cost per frame of the maximum number of
-  sprites.
+  sprites. **Not yet** (it prints the sizes).
 
 ## B3. Sound and music
 
 ```
 song theme = mml "theme.mml" [once]          # or mml a: "…" b: "…"
-music boss = pt3 "boss.pt3"
-sfx (slash, hit_s, boom) = afb "fx.afb"      # by position
+music boss = pt3 "boss.pt3"                  # not yet (song boss = pt3 "…" is, below)
+sfx (slash, hit_s, boom) = afb "fx.afb"      # by position; not yet
 sfx fx = afb "sfx.afb" [names "shoot die …"] # a bank: fx.shoot, fx.die
-sfx jump_s = tone volume [...] period [...] [noise] [beep [hz, …] [ms m]]
+sfx jump_s = tone volume [...] period [...] [noise] [beep [hz, …] [ms m]]   # the beep clause: not yet
 sfx zap = beep [2000, 1500, 1000] ms 3       # beeper only
 sfx crash = beep noise frames 8 [ms 3]
 ```
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
   `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+  `play`, `stop music`, `music tempo`: **Not yet** (**zt today:** `music
+  S`, `music stop`, `sound S [priority p] [channel c]`). **zt today:** a
+  pool's `hurt … sound S priority p` drops the priority.
 - **Built** (v0.5): `song S = pt3 "f.pt3" [once]` (written `song`, not
   `music`): the module in ROM as it is, msxdsl's PT3 player in the frame
   interrupt, the tone and volume tables of the module's version and table
   (msxdsl's, ported); `music S` stops the MML player (or the PT3 one for
-  an MML song).
+  an MML song). **zt today:** on the MSX only (on the 128K: `the runtime
+  has no routine rt_pt3_play`).
 - **A song repeats**; `once` stops it at the end.
 - **Built** (2026-11-29): `song S = mml "f.mml" [once] [volume n]`,
   msxdsl's `Song.from_file` (`A:`, `B:`, `C:` lines, `;` comments, the
@@ -733,21 +826,24 @@ sfx crash = beep noise frames 8 [ms 3]
   derived from it (2026-11-30: a frame with the tone on sounds its
   period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
-  = afb` by position, `pt3`, `.afx` files.
+  = afb` by position, `.afx` files (`pt3` is built since: above).
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).
 - **Mixer:** the effects take the channel where the music is quietest and
-  give it back.
+  give it back. **zt today:** an `afb` effect does; a `tone` effect takes
+  channel 2 unless `channel c`.
 - **The beeper** (ZX 48K, and anywhere with `beep`): one step per frame,
   which sounds for `ms` milliseconds within the frame (default 3, ~10
   kT): it does not block the game. `beep noise frames n` is noise for n
-  frames.
+  frames. **zt today:** a `beep` on the Spectrums only (on the MSX an
+  error).
 - **The derived beep:** on the zx48 a `tone` without a `beep` clause
   becomes a beep by itself: one step per frame, the frequency clock / (16
   · period), a step at volume 0 silent; `noise` becomes `beep noise`.
 - **ZX 48K:** it has no music; `play` of a song is an error, except with
-  `music none on zx48`.
+  `music none on zx48`. **zt today:** the `song` declaration is the error;
+  with `music none on zx48` the songs and their `music S` are dropped.
 - **Music in the audio bank** (built 2026-12-02): `bank auto` at the end
   of a `song` or an `sfx` line puts its data in the audio bank, one bank
   for all of them (every song and effect has it, or none: the players
@@ -759,6 +855,9 @@ sfx crash = beep noise frames 8 [ms 3]
   scroller's second screen, `ula.draw_to`), the data stays in the
   program. An `mml` is compiled for the target's frequency; a `pt3` is
   at 50 Hz, and on MSX at 60 Hz the player skips one frame in six.
+  **zt today:** the MML player counts its tempo at the machine's rate (50
+  or 60 Hz, read at run time on the MSX); the PT3 player (MSX only) runs
+  at every frame interrupt: the skip is **Not yet**.
 
 ## B4. Input
 
@@ -771,7 +870,7 @@ controls:
 ```
 
 - **Reading:** `move.x` and `move.y` are −1, 0 or +1; `held fire`,
-  `pressed fire`, `released fire`; `pressed key f5`.
+  `pressed fire`, `released fire`; `pressed key f5` (**Not yet**).
 - **`keys "…"`** gives the keys in the order up, down, left, right
   (`"QAOP"`, `"WSAD"`). `on M` limits a source to those machines.
 - **The sources on the ZX:** `cursors` are 7, 6, 5, 8 (up, down, left,
@@ -780,7 +879,9 @@ controls:
   does not write lines only for the ZX.
 - **Default value**, if `controls` is missing: `stick move` (cursors and
   joystick 1, on ZX also QAOP), `button fire` (space and A), `button
-  fire2` (M and B).
+  fire2` (M and B). **zt today:** on the MSX `fire2` is B only (no M); on
+  the ZX no joystick: `move` the cursors and QAOP, `fire` space and 0,
+  `fire2` M.
 
 **Built** (2026-11-29, MSX1, MSX2, ZX): `controls:` with `stick NAME =`
 and `button NAME =` lines; the sources `cursors`, `joy N` (a stick),
@@ -797,22 +898,25 @@ A source may feed two controls (`key space` for `fire` and `lock`). Not
 built: `pressed key f5`, the keys outside that list. The reading, once
 a frame, costs (from the instructions' times, not measured) about 55 T
 for each keyboard row or port read and 20 T for each bit tested, 40 when
-it is pressed.
+it is pressed. **zt today** (counted the same way): 55 T is an MSX
+keyboard row; a Spectrum half-row about 30 T, the Kempston about 40, an
+MSX joystick port about 160.
 
 ## B5. Library objects
 
 ```
-object view = Scroller hardware(level, rows 21, bottom 3)     # SPLIT derived
-object road = Road(track, tiles road_t)
-object canvas = Canvas(pages 2, clean 3)
+object view = Scroller hardware(level, rows 21, bottom 3)     # SPLIT derived; zt today: an error without top 0 (1 + 21 + 3 is not 24), view.SPLIT not yet
+object road = Road(track, tiles road_t)                       # not yet (zt: Scroller hardware(make_row, tiles T, …))
+object canvas = Canvas(pages 2, clean 3)                      # zt today: clean not yet; on the MSX2 page P, not pages
 ```
 
 Worlds are declared with `world`: `world W = rooms … tiles T` is a
-`World`, `world W = rooms … cells IMG` a `BitmapWorld` (MSX2); the other
+`World`, `world W = rooms … cells IMG` a `BitmapWorld` (MSX2: **Not
+yet**; `object W = BitmapWorld(rooms …, cells IMG, …)` is); the other
 objects with `object`. An object is declared with named arguments; its
 methods are called in the bodies (`view.step`); its constants and
 properties are read at build time and in the game (`view.SPLIT`,
-`level.spawns`). The APIs are in the annex `LIBRARY.md`. The
+`level.spawns`: **Not yet**). The APIs are in the annex `LIBRARY.md`. The
 declarations:
 
 | Object | What | MSX1 | MSX2 | ZX |
@@ -822,48 +926,62 @@ declarations:
 | `Scroller cells` | character scroll, vertical or horizontal | yes | yes | yes (shadow screen on the 128K; at most ~1 px per frame, L5) |
 | `Scroller smooth` | to the pixel, pre-shifted tiles | yes | yes | — |
 | `Scroller hardware` | R#23 + line interrupt | — | yes | — |
-| `BitmapWorld scroll` | scrolling bitmap world | — | yes | — |
-| `Road` | Road Fighter-style road | yes | yes (hardware) | yes (in cells) |
+| `BitmapWorld scroll` | scrolling bitmap world. **zt today:** written `BitmapScroll(…)` | — | yes | — |
+| `Road` | Road Fighter-style road. **Not yet** (zt: `Scroller hardware(make_row, …)`, MSX2) | yes | yes (hardware) | yes (in cells) |
 | `Canvas` | blits, pages | — | yes | yes (CPU) |
 | `Aim` | aiming tables | yes | yes | yes |
 
 Objects accept the game's functions as arguments: `row = make_row` (a
 `proc`), `pools = [Sentry, Turret]` (actors), `on_loaded = patch`.
+**zt today:** `name value`, without `=` (`pools [Sentry, Turret]`); a row
+proc is the first argument (`Scroller hardware(make_row, …)`);
+`on_loaded`: **Not yet**.
 
 The scrollers also have (L4): `follow A margin (m0, m1) [max n]`,
 `checkpoints TABLE [kind K]` (§C6), and the writes into the ring
 `view.poke(c, row, t)`, `view.blit(c, row, MAP)` (rows of the map; the map
-in ROM does not change).
+in ROM does not change). **Built so far:** `follow A, margin (m0, m1),
+max n` as the object's arguments; `checkpoints` a list of `(row, x)` on
+the vertical scrollers (`kind K`: **Not yet**). **zt today:** `poke(c, y,
+t)` at row y of the view shown, on the MSX only, not on axis x nor
+`Scroller smooth`; `view.blit`: **Not yet**.
 
 ## B6. Palettes (MSX2)
 
 ```
-palette dusk = png "dusk.png"             # 16 of 512
+palette dusk = png "dusk.png"             # 16 of 512; not yet (pal is)
 palette night = pal "night.pal"
-fade dusk -> night in 16
+fade dusk -> night in 16                  # not yet (zt: the statement fade dusk, night, 16)
 ```
 
 - **Statements:** `palette p`; `fade in 8`; `fade out 8`; `fade to p in n`.
+  `fade in`, `fade out`, `fade to`: **Not yet** (**zt today:** `fade A,
+  B, n`, from palette A to B in n + 1 frames, the game waiting).
 - **On the other machines:** a palette is an error; `fade in/out` is
   allowed. On MSX1 and ZX it becomes a screen that turns on and off; on
   the Spectrum the attributes pass through BRIGHT and then through black.
+  **zt today:** on the MSX1 a palette, `palette p` and `fade A, B, n` are
+  accepted and change nothing on the screen; on the ZX the declaration
+  is accepted and `palette p` fails at the link (`the runtime has no
+  routine zt_palette`). `fade in/out`: **Not yet** (as above).
 
 ## B7. Direct hardware
 
 | Namespace | Machines | Contents |
 |---|---|---|
-| `vdp` | MSX | `vdp.reg(n, v)`, `vdp.scroll_y` (R#23, MSX2), `vdp.cmd.copy/fill/line/pset` (MSX2), `vdp.page` |
-| `ay` | MSX, ZX 128K | registers |
-| `ula` | ZX | `ula.border`, `ula.attr(x, y, a)`, `ula.shadow on/off` (128K) |
-| `bios` | MSX | |
+| `vdp` | MSX | `vdp.reg(n, v)`, `vdp.scroll_y` (R#23, MSX2), `vdp.cmd.copy/fill/line/pset` (MSX2), `vdp.page`. `scroll_y`, `line`, `pset`, `vdp.page`: **Not yet** |
+| `ay` | MSX, ZX 128K | registers. **Not yet** |
+| `ula` | ZX | `ula.border`, `ula.attr(x, y, a)`, `ula.shadow on/off` (128K). **zt today:** the call forms `ula.border(c)`, `ula.shadow(on \| off)` |
+| `bios` | MSX | **Not yet** |
 
 The full signatures are in the annex.
 
 ## B8. Debugging
 
 - **`log "x={}", x`** writes to the emulator's debug port (§E).
-- **`mark NAME`** puts a mark for the profiler.
-- **In the final ROM** both disappear, except with `--debug`.
+- **`mark NAME`** puts a mark for the profiler. **Not yet.**
+- **In the final ROM** both disappear, except with `--debug`. **Not
+  yet:** zt keeps `log` in every build and has no `--debug`.
 
 ## B9. Memory and banks
 
@@ -877,6 +995,7 @@ The full signatures are in the annex.
 - **`bank N` at the start of a file** puts in that bank everything the
   file contains: actors, scenes, procedures, tables. The interrupt parts
   (`vblank`, `line`, `on vblank`) stay out of it, and are in bank 0.
+  **Not yet** (`bank does not start a declaration`).
 - **An image over 16 KB** (its RLE lines) is split into parts of whole
   lines, a bank each; `I.load` loads each part from its bank. The images
   and the sprite groups go to banks the program does not name; a sprite
@@ -918,7 +1037,9 @@ The full signatures are in the annex.
   the compiler puts them there.
 - **On the 128K** globals and stack are never in the bank window. The
   pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
-  frame (`--report` says which).
+  frame (`--report` says which). **zt today:** they are in the program,
+  with the code; the bank: **Not yet** (`--report` says only when they
+  are in 4 positions).
 
 **Built** (v0.5, 2026-11-30): `game "…" for msx2 megarom N` (64, 128,
 256, 512 KB, ASCII16): the first 32 KB are the home (banks 0 and 1, at
@@ -943,7 +1064,7 @@ is 128 KB at least to be recognised.)
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a
 time. Each part has its own scenes; `load part NAME` loads it and enters
 it. The `per game` variables and the globals declared in the root are
-kept from one part to the next.
+kept from one part to the next. **Not yet** (`part` and `load part`).
 
 ---
 
@@ -957,23 +1078,27 @@ and a documented cost. Every actor can redefine `update:` or a method
 
 ```
 rules:
-    score digits 6 extra life every 25000 best best
-    lives 3 max 6 out GameOver
+    score digits 6 extra life every 25000 best best   # best: not yet
+    lives 3 max 6 out GameOver               # max: not yet
     counter coins, keys
-    safe 90 blink 4                          # after a hit
+    safe 90 blink 4                          # after a hit; not yet
 ```
 
 - **What it declares:** `score` (packed BCD of `digits` digits: it is
   added and shown without divisions; it is compared with constants),
-  `lives`, the counters. All are `per game`.
+  `lives`, the counters. All are `per game`. **zt today:** `score` is a
+  u16 (0..65535); `digits` is the HUD's.
 - **Statements that come from it:**
-  - `score + n`;
-  - `lose life`, which at zero sends to the `out` scene;
+  - `score + n` (**zt today:** written `score += n`);
+  - `lose life`, which at zero sends to the `out` scene (**Not yet**);
   - `new game`, which resets everything that is `per game`.
 - **`best`** is the record. It is updated when leaving the `out` scene
   (which can still compare `score > best`) and at a victory (D30).
+  **Not yet.**
 
 ## C2. Sequence
+
+**Not yet** (zt has no `flow`, `skip key`, `done`, `over`, `on over`).
 
 ```
 flow Title -> Descent -> Caves -> Base -> Run -> Ending -> Title
@@ -988,42 +1113,45 @@ skip key f5                                   # debug: moves on to the next phas
 ## C3. HUD
 
 ```
-hud top:                                      # or: bottom, at (x, y), pages 2 (bitmap)
-    "SC" at 0; score at 3
-    "HI" at 12; best at 15
-    lives at 26 icon life max 5
-    fuel at 21 bar 8 of FUEL_MAX tiles [fuel_empty, fuel_full]
-    boss.hp at 8 bar 16 of 64 while boss.alive
-    say at 11                                  # messages: `say "KEY CARD!" for 120`
+hud top:                                      # or: bottom, at (x, y), pages 2 (bitmap); at, pages: not yet
+    "SC" at 0; score at 3                      # "SC" at 0: not yet
+    "HI" at 12; best at 15                     # not yet
+    lives at 26 icon life max 5                # zt today: icon T.name (a sheet's tile)
+    fuel at 21 bar 8 of FUEL_MAX tiles [fuel_empty, fuel_full]   # not yet
+    boss.hp at 8 bar 16 of 64 while boss.alive   # not yet
+    say at 11                                  # messages: `say "KEY CARD!" for 120`; not yet
 ```
 
 - **On all screens:** the HUD is drawn on cells or in bitmap, in the font
-  of the game or of the scene (§B1).
+  of the game or of the scene (§B1). **Built so far:** on cells, in a game
+  with a `world` (without one the `hud` draws nothing).
 - **Where:** a `hud` at the game level belongs to all the `scene`s that do
   not declare one of their own, and stays visible in the `screen … keep`s;
-  a `hud` in the body of a scene is its own only. `screen`s without
+  a `hud` in the body of a scene is its own only (**Not yet**). `screen`s without
   `keep` have no HUD (D56).
 - **Update:** every entry bound to a variable is redrawn when it changes,
-  at most one entry per frame (with a budget).
+  at most one entry per frame (with a budget). **zt today:** every changed
+  entry is redrawn in the same frame.
 - **Change of room or scene:** the HUD redraws itself; when a `say` is
-  over, the entries it covered are redrawn.
+  over, the entries it covered are redrawn. **zt today:** the HUD is drawn
+  whole only at the world's `start`; `say`: **Not yet**.
 - **Defaults:** numbers have leading zeros (`spaces` to remove them, as
-  msxdsl's `Hud.score`); `icon` has `max 5`.
+  msxdsl's `Hud.score`); `icon` has `max 5`. **Not yet:** `spaces`.
 
 ## C4. Screens
 
 ```
-screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles
+screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles; not yet
     text center 8, "THE ROOMS"
-    number 20, 2, best digits 6
+    number 20, 2, best digits 6                      # best: not yet; zt today: digits 1 to 5
     blink center 20, "PUSH SPACE" every 32
     on fire: new game; go Play
-    after 900: demo                                  # §C12
+    after 900: demo                                  # §C12; not yet
 screen Over keep:                                    # over the last room
     text center 12, "GAME OVER"
     after 150 or fire after 60: go Title
-screen GameOver keep actors music over_song:         # over the stopped arena
-    enter: if score > best: text center 13, "NEW HIGH SCORE"
+screen GameOver keep actors music over_song:         # over the stopped arena; keep actors: not yet
+    enter: if score > best: text center 13, "NEW HIGH SCORE"   # best: not yet
     text center 11, "GAME OVER"
 ```
 
@@ -1033,26 +1161,26 @@ keys. Statements are written on `on`/`after` and in `enter:`.
 - **The screen:** a `screen` starts clean. **`keep`** keeps the screen of
   the scene before, with its HUD, and turns off the sprites; **`keep
   actors`** also keeps the actors, still as with `freeze` and drawn, with
-  the `effect`s going on. On leaving, the pools are emptied as at every
+  the `effect`s going on (**Not yet**). On leaving, the pools are emptied as at every
   `go` (D55).
 
 ## C5. Controllers
 
 | Trait | Main parameters |
 |---|---|
-| `platformer` | `speed jump cut gravity`, `ladders`, `jetpack fuel thrust cap`, `run accel friction skid`, `rides A` |
-| `topdown` | `speed dirs 8`, `bounds` |
-| `ship` | `speed`, `bounds` |
+| `platformer` | `speed jump cut gravity`, `ladders`, `jetpack fuel thrust cap`, `run accel friction skid`, `rides A`. **Not yet:** `ladders`, `jetpack`, `run`, `rides` |
+| `topdown` | `speed dirs 8`, `bounds`. **Not yet:** `bounds` |
+| `ship` | `speed`, `bounds`. **Not yet** |
 | `twinstick` | `speed`, `move stick`, `aim stick`, `lock button` |
-| `racer` | `top accel brake`, `ground from MAP`, `rough T speed` |
-| all | `fire A every N [on BUTTON] [dirs D \| dir facing] [speed v] [from (dx, dy)] [sound S]` |
+| `racer` | `top accel brake`, `ground from MAP`, `rough T speed`. **Not yet** |
+| all | `fire A every N [on BUTTON] [dirs D \| dir facing] [speed v] [from (dx, dy)] [sound S]`. **Built so far:** on the `twinstick`, with `dirs 8`; not `on`, `dir facing` |
 
 ```
-actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 jetpack sprite pilot_s hitbox (3, 2, 10, 14) body (2, 0, 12, 16):
-    anims stand 0, walk 1..=2 every 8, air 3, jet 4, climb 5..=6 by y, hurt 7
-    rides Slab                                   # its lifts
-    fire Bolt on fire2 dir facing speed 3 from (12, 1) sound blast_s
-    still while opening
+actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 jetpack sprite pilot_s hitbox (3, 2, 10, 14) body (2, 0, 12, 16):   # jetpack: not yet
+    anims stand 0, walk 1..=2 every 8, air 3, jet 4, climb 5..=6 by y, hurt 7   # not yet: ranges, jet, by y, hurt
+    rides Slab                                   # its lifts; not yet
+    fire Bolt on fire2 dir facing speed 3 from (12, 1) sound blast_s   # not yet on a platformer
+    still while opening                          # not yet
 ```
 
 - **What they do:** they read the controls, move (with collision on the
@@ -1061,34 +1189,39 @@ actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 jetpack sprite pilot_s hitb
 - **Two boxes:** `body` is the one the movement moves against the tiles
   and the `bounds`; `hitbox` the one for collisions between actors. Each
   one, if missing, is the other; if both are missing, the sprite (D57).
+  **zt today:** a missing `body` is the `hitbox`; a missing `hitbox` is
+  (0, 0, 16, 16), whatever the `body` or the sprite.
   `hit`/`hits` compare the boxes modulo 256 on an axis whose positions
   are bytes, as msxdsl's aabb: a box across the screen's edge (y 254, 12
   high) also covers 0..9 (2026-12-02; wide positions: modulo 2^16).
 - **`anims`** maps the controller's states to frames; also allowed
-  without a controller (`stand`, `hurt`, `dead`).
+  without a controller (`stand`, `hurt`, `dead`). **Built so far:** `hurt`
+  and `dead` on a pool whose `hurt` line has `safe`, `knock` or `dying`.
 - **Defaults of the `platformer`** (those of `rooms.py`): no short jump
   (`cut v` turns it on), `hang` on the first frame of `climb`, `fire2`
-  runs only with `run`.
+  runs only with `run`. **Not yet:** `run`.
 - **`rides A`:** the top of A's hitbox acts as a `platform` and carries
-  whoever stands on it by A's displacement in the frame.
+  whoever stands on it by A's displacement in the frame. **Not yet.**
 - **`fire`** shoots while the button is held (`fire` if `on` is missing);
   `dir facing` is the actor's facing, and `from` is mirrored with it.
+  **Built so far:** the `twinstick`'s (while the aim is off centre or the
+  lock held); not `on`, `dir facing`.
 - **Variants are written:** an `update:` of the actor replaces the
   controller. Inside it, `control` runs the default behaviour, so things
-  can be added before or after.
+  can be added before or after. **zt today:** `control()`.
 
 ## C6. Combat
 
 ```
 actor Bat max 6 sprite bat_s:
-    hp 2 score 100 die effect Puff sound boom_s
+    hp 2 score 100 die effect Puff sound boom_s   # zt today: hp, score, die a line each
     harms Hero                                 # touching it calls hero.hurt
-actor Sword sprite sword_s life 14:
+actor Sword sprite sword_s life 14:              # zt today: life n a line of its own
     strikes Bat, Skeleton, Ghost               # hitting them calls their hurt
 actor Shot max 4 sprite shot_s:
     strikes Grunt, Hulk once every 2           # on alternate frames
 actor Hero …:
-    hurt safe 90 blink 4 knock 2.5 for 10 respawn entry sound hurt_s
+    hurt safe 90 blink 4 knock 2.5 for 10 respawn entry sound hurt_s   # blink, knock: not yet on a controller
 ```
 
 - **`hp`** gives the enemy its hit points. `hurt` takes them away; at zero
@@ -1100,24 +1233,29 @@ actor Hero …:
   globals `hit_x`, `hit_y` to the hitter's position, which `knock` uses;
   `n` and `src` in `hurt:` are *not built*.
 - **`deadly`** marks an actor as deadly to the touch; it is used with
-  `hits deadly` or with `harms`.
+  `hits deadly` or with `harms`. **Not yet.**
 - **`every n`** on a declared collision tests it for each slot one frame
-  in n.
+  in n. **Built so far:** on `strikes` (n a power of 2); not on `harms`.
 - **The declared collisions** are all tested after the actors (L0, step
-  5b), `deadly` included.
+  5b), `deadly` included. **zt today:** each actor tests its own in its
+  step (`act_()`), not after all the actors.
 - **`on Shot hits Air: …`**, at the scene level, is a collision written
-  by hand, evaluated by the runtime once per frame.
+  by hand, evaluated by the runtime once per frame. **Not yet.**
 - **The `hurt` state** follows only a non-fatal hit and lasts `knock … for
   n`, or otherwise `safe` frames. The respawn clears it, together with
-  the velocity and the ladder.
+  the velocity and the ladder. **zt today:** a pool's `hurt` state lasts
+  `safe` frames, also with `knock`; a controller has none.
 - **`respawn entry|here|start|checkpoint`**, or a `respawn:` method, runs
   at step 4a of the frame after the death, with the screen off. Built:
   the hero's only, `entry` (the platformer: the room's entry) and `here`
-  (the twinstick: where it is), at once in `hurt`.
+  (the twinstick: where it is), at once in `hurt`. **Not yet:** `start`,
+  `checkpoint`, a `respawn:` method.
   `checkpoint` uses the scroller's `checkpoints`: the next one is passed
   when the hero is on the ground beyond its row, and play restarts with
-  the view centred there; the first is the start. `safe` is re-armed at
-  the respawn.
+  the view centred there; the first is the start. **Built so far:** a
+  vertical scroller's `checkpoints`, passed by the followed actor's feet
+  without the ground test; `view.restart`, called by the game. `safe` is
+  re-armed at the respawn.
 
 ## C7. Effects and short lives
 
@@ -1125,71 +1263,79 @@ actor Hero …:
 effect Puff sprite puff_s anim [0, 1, 2, 3] every 4      # animates and dies
 effect Blast sprite boom_s anim [0, 1, 2, 1] every 4 loop # until someone removes it
 effect Bonus sprite bonus_s life 60 rise every 4
-actor Shot max 4 sprite shot_s life 40 kill offscreen
+actor Shot max 4 sprite shot_s life 40 kill offscreen   # zt today: life n a line; kill offscreen: not yet
 actor Bat max 3 sprite bat_s anim [0, 1] every 8         # `anim` on actors too
-actor Electrode max 8 cells electrode_t                  # drawn with tiles, without sprites
+actor Electrode max 8 cells electrode_t                  # drawn with tiles, without sprites; not yet
 ```
 
 ## C8. Movements
 
 | Form | Movement |
 |---|---|
-| `moves straight vx vy` | in a straight line |
-| `moves patrol speed s turn walls ledges` | back and forth, turns at walls and ledges |
-| `moves wave vx a period p vy b period q [bounce walls [xy]]` | square wave; the first half-wave has the sign written |
+| `moves straight vx vy` | in a straight line. **Built so far:** `moves straight`, with the spawn's vx, vy |
+| `moves patrol speed s turn walls ledges` | back and forth, turns at walls and ledges. **Built so far:** `moves patrol speed s` (it always turns at both) |
+| `moves wave vx a period p vy b period q [bounce walls [xy]]` | square wave; the first half-wave has the sign written. **Not yet:** `xy` |
 | `moves chase Hero speed s every E` | chases the hero, in steps; E a number or a variable (a field), the spawn's `mt` its phase |
-| `moves wander speed s [every E] [dirs 4\|8] turn every a..b [toward A [odds n]]` | turns at random, sometimes towards A; `every E` (v0.4): a step every E frames |
-| `moves shuttle vx\|vy v for E` | back and forth, E frames each way |
-| `moves fall [gravity g] [max v]` | falls |
-| `moves path PATH speed s` | a declared path |
+| `moves wander speed s [every E] [dirs 4\|8] turn every a..b [toward A [odds n]]` | turns at random, sometimes towards A; `every E` (v0.4): a step every E frames. **zt today:** E a power of 2 |
+| `moves shuttle vx\|vy v for E` | back and forth, E frames each way. **Not yet** |
+| `moves fall [gravity g] [max v]` | falls. **Not yet** |
+| `moves path PATH speed s` | a declared path. **Not yet** |
 
 Alongside the movement:
 - **`bounds clamp|bounce|kill|turn [sprite]`**, on the `body` (or on the
   sprite's rectangle with `sprite`), with respect to the arena or the
-  screen;
-- **`arena (x0, y0)..(x1, y1)`**, at the game or scene level;
+  screen. **Not yet:** `turn`; `bounds` on a `platformer` or a `topdown`;
+- **`arena (x0, y0)..(x1, y1)`**, at the game or scene level. **Built so
+  far:** at the game level;
 - **`on step: STMT`** (at each step of `chase`), **`on tile F, …: STMT`**
   (when the centre of the `body`, or with `fall` its bottom, enters a tile
-  with one of those flags: `on tile solid: kill`);
+  with one of those flags: `on tile solid: kill`; **Not yet**);
 - **`scrolls with view [keep]`**: an actor in world coordinates,
   converted by the scroller; out of view it is not drawn and does not
-  act, beyond the view it dies, unless `keep`.
+  act, beyond the view it dies, unless `keep`. **Built so far:**
+  `scrolls with VIEW` moves the actor's `y` with the scenery; out of view,
+  beyond it, `keep`: **Not yet**.
 
 ## C9. Firing and aiming
 
 ```
 fire Bullet from (x, y) at hero speed 1.25 dirs 32
-fire Shot from (x, y + 4) dir move speed 3
-emits Drop every p * 8                        # an actor line: a dripper
+fire Shot from (x, y + 4) dir move speed 3      # not yet
+emits Drop every p * 8                        # an actor line: a dripper; not yet
 ```
 
 The aiming tables (`Aim`) are generated by the compiler, one per number
 of directions and speed, shared also with an `Aim` declared the same.
-With `dirs D` the projectile also receives `dir` (0..D−1). `emits A every
-E [while C]` makes A appear on the actor every E frames.
+With `dirs D` the projectile also receives `dir` (0..D−1). **zt today:**
+only from a `twinstick`'s `fire … every`; `fire … at` (in an actor's
+methods only) does not set it. `emits A every
+E [while C]` makes A appear on the actor every E frames. **Not yet.**
 
 ## C10. Spawns and waves
 
 ```
-waves WAVES on view rows [up|down]:         # while the view advances
+waves WAVES on view rows [up|down]:         # while the view advances; not yet
     weaver -> spawn Enemy(kind WEAVER) every 16 count 4
     turret on tile pad -> spawn Turret
     boss -> go Boss
 place Grunt count w.grunts random in arena away (CENTER_X, CENTER_Y, 41) (mt 1 + rand(32))
 place each Grunt random in (16, 24)..(240, 176) away (CENTER_X, CENTER_Y, 41)   # repositions the live ones
-spawns from level                            # the map's 'b's (World)
+spawns from level                            # the map's 'b's (World); not yet
 ```
 
 - **Named arguments** without `=` everywhere: `spawn A(x, y, kind
-  WEAVER)`.
-- **`place`** makes `count` actors appear, or with `each P` (or a slot)
+  WEAVER)`. **zt today:** `spawn A(x = …, y = …, kind = …)`, each field
+  named, with `=`.
+- **`place`** makes `count` actors appear, or with `each P` (or a slot: **Not yet**)
   moves the live ones; the rectangle is `arena` or a written one, the
   sprite's 16 × 16 inside it; `away (x, y, r)`: at a distance of r at
   least, by the larger of the differences (8 attempts, then the last);
-  the fields in parentheses are evaluated for each spawn. `clear A, B`
+  the fields in parentheses are evaluated for each spawn (**zt today:**
+  only after an `away (x, y, r)`). `clear A, B`
   empties pools.
 - **`'@': spawn Hero`** makes the hero appear only with `start` and
-  `enter`, never at a change of room.
+  `enter`, never at a change of room. **zt today:** with `start`
+  (`level.enter` is not built).
 
 ## C11. Tiles that act (worlds)
 
@@ -1201,14 +1347,17 @@ In the legend of a `world`:
 | `key keys`, `door opens with keys sound door_s` | keys and doors |
 | `exit if keys > 0: go Victory` | conditional exit |
 | `hazard` | calls the hero's `hurt` |
-| `switch opens doors from "doors.csv" becomes switch_on` | switches |
-| `say lines "terminal.txt" for 360` | messages in the HUD |
+| `switch opens doors from "doors.csv" becomes switch_on` | switches. **Not yet** |
+| `say lines "terminal.txt" for 360` | messages in the HUD. **Not yet** |
 | `on room: …` | the change of room (exit and entry are already handled) |
 
 `'.'` and `' '` without an entry are the empty tile (the first of the
-sheet).
+sheet). **Not yet.**
 
 ## C12. Demo, transitions, palettes over time
+
+**Not yet** (zt has no `demo`, `palette schedule`, `go … fade`, `soft …
+over page`).
 
 ```
 demo keys "demo.keys"                        # or: demo random seed 4 frames 1500
@@ -1224,16 +1373,17 @@ palette schedule DUSK -> TWILIGHT -> NIGHT over 7200 steps 16      # MSX2
 
 All the vocabulary of this part exists on all machines, with four
 exceptions:
-- `palette schedule` is MSX2 only;
-- `soft over page` is MSX2 only (the ZX has software sprites of its own);
-- `picture` on ZX needs a convertible image (a `.scr`, or a PNG that
+- `palette schedule` (**Not yet**) is MSX2 only;
+- `soft over page` (**Not yet**) is MSX2 only (the ZX has software sprites of its own);
+- `picture` (**Not yet**) on ZX needs a convertible image (a `.scr`, or a PNG that
   respects the cells);
 - songs on the 48K (§B3).
 
 The cost changes from machine to machine: `--report` estimates per target
 the cost per frame of the declared actors and warns when a frame does not
-fit. `tick every 2 on zx128` halves the frequency of the game logic
-without rewriting the timings.
+fit (**Not yet:** `--report` gives the sizes of ROM, RAM and procedures).
+`tick every 2 on zx128` halves the frequency of the game logic
+without rewriting the timings. **Not yet.**
 
 **50 and 60 Hz.** The timings and speeds of the vocabulary are written
 per frame at 60 Hz (`rate 60`, the default: the msxdsl games). On the ZX,
@@ -1259,19 +1409,22 @@ computes with whole numbers (robotron.zt's `T_INTRO`).
 
 **Scroller cells on the ZX** moves the view by one row every 8 frames,
 about 1 px per frame (L5): a game that asks for more (`follow … max 4`)
-gets a warning from `--report`. LANDFALL Caves on the ZX is not a `when`
-block, but another version of the phase (a shaft of rooms).
+gets a warning from `--report` (**Not yet:** the warning). LANDFALL Caves on the ZX is not a `when`
+block, but another version of the phase (a shaft of rooms). **Not yet**
+(LANDFALL is built for the MSX2 only).
 
 ---
 
 # Part D — Tools
 
-Built (v0.4): `zt build GAME.zt [--target T] [--report] [--asm] [--sym]`,
+Built (v0.4): `zt build GAME.zt [--target T] [--report] [--asm] [--sym]`
+(**zt today:** `--asm FILE`, `--sym FILE`, and `-o OUT`),
 `zt run`, `zt test`, `zt profile` (the T-states of a frame by routine);
 `run`, `test` and `profile` use MyNOS's emulators through emu/1, headless
 for `test` and `profile`. Not built: `zt assets`, `--debug`.
 
-**Testing a game:** its first comment lines are scenarios, each run on
+**Testing a game:** its first comment lines are scenarios (**zt today:**
+such a `# ` line anywhere in the file counts), each run on
 every machine of the game line (or on those its `on` line names):
 
 ```
@@ -1281,7 +1434,7 @@ every machine of the game line (or on those its `on` line names):
 # poke: 120:g_lives:1             a byte into a symbol at a frame
 # expect screen: GAME OVER        text on the screen at the end (a line's start)
 # expect log: score 420           a line printed by `log`
-# cost: 60                        the last 60 frames' cost (tests/zeta)
+# cost: 60                        the last 60 frames' cost (tests/zeta)   # zt today: 60 frames more after the run, each measured
 # scenario: second                another scenario starts here
 # on: zx                          this scenario on those machines only (msx, zx: a family)
 ```
@@ -1289,7 +1442,8 @@ every machine of the game line (or on those its `on` line names):
 On the Spectrum the screen's text is read from the bitmap: a sprite over
 a letter hides it. On the MSX2 the scenarios' frames are shifted by its
 later start (C-BIOS). Not built: assertions on RAM and VRAM, budgets per
-frame, the log of the scene joins.
+frame, the log of the scene joins. **Built so far:** `# expect sprites: N`,
+the sprites in the MSX1's sprite table.
 
 ---
 
@@ -1425,5 +1579,8 @@ enums and flags, MegaROM and banks, `part`s, the bitmap worlds and the
 MSX2 scrollers, `Road`, `Canvas`, palettes over time, `topdown`, `ship`,
 `racer`, the HUD without a world, `rules` extras (`extra life`, `best`),
 `flow`, `waves`, `demo`, `tick`, `say`, `banner`, switches; the LIBRARY's
-"Built" notes and its last table say exactly what is.
+"Built" notes and its last table say exactly what is. **zt today:** built
+since: MegaROM and banks, the bitmap worlds, the MSX2 scrollers, `Canvas`,
+`topdown`, `extra life`, a road (as `Scroller hardware(make_row, …)`), the
+HUD objects `HudLayer` and `BitmapHud`.
 

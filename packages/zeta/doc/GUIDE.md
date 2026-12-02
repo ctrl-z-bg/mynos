@@ -1,19 +1,19 @@
 # Zeta: a short guide (for an agent, or a programmer in a hurry)
 
-Zeta is a language for Z80 games: one source, built for the MSX1 and the
-ZX Spectrum 48K and 128K (MSX2 to come). This page is what to know before
+Zeta is a language for Z80 games: one source, built for the MSX1, the
+MSX2 and the ZX Spectrum 48K and 128K. This page is what to know before
 writing or changing a game; the rest is in this folder:
 
-- `SPEC.md`: the language (v0.4: the design, with **Built** notes on what
-  zt does today; §H's last table, what building it changed). **Not all
-  of it is built**: Part A mostly is; of Parts B and C, what The Rooms,
-  Castle and Robotron use.
-- `LIBRARY.md`: the objects, controllers and vocabulary. Its last section,
-  "What the compiler does today", is the list of what is built.
+- `SPEC.md`: the language (v0.4: the design; §H, what building it
+  changed). **Not all of it is built**: checked form by form against zt
+  (2026-12-02), what zt does not build is marked **Not yet**, what it
+  does otherwise **zt today:**; a claim without a mark is built.
+- `LIBRARY.md`: the objects, controllers and vocabulary, with the same
+  marks, form by form.
 - `../examples/*.zt`: games that build and pass their tests. When the SPEC
   and an example disagree, the example is right. `rooms.zt` (a world of
   rooms, a platformer hero, bats, a HUD, songs; for msx1, zx48, zx128) and
-  `castle.zt` (PNG art, a Tiled map) and `robotron.zt` (MSX2: twinstick,
+  `castle.zt` (PNG art, a Tiled map) and `robotron.zt` (all four machines: twinstick,
   waves from a CSV, ayFX sounds, MML files, tile sheets, Aim) are whole
   games; `twin.zt` (a
   twinstick hero, `controls:`, an arena), `hello.zt`,
@@ -30,8 +30,10 @@ Python-like but it is not Python.
 The file with the `game` line, and the other `.zt` files of its folder
 that have none (a file with its own `game` line is another game);
 `use "../common"` adds the files of another folder. Names are global to
-the game: a file uses what another declares, in any order; a name
-declared twice is an error that says both places. The scenarios are
+the game: a file uses what another declares, in any order. A name
+declared in two files other than the root is each file's own (from
+another file `caves.N`, SPEC A1); one the root also declares is an
+error that says both places. The scenarios are
 read from the game line's file. Its assets (`txt`, `png`, `tmx`, `csv`)
 are in its folder.
 
@@ -70,7 +72,8 @@ main:
 - Instead of `main:`, scenes: `screen Title:` (text, `on fire: go Play`),
   `scene Play music tune:` (`enter:`, `update:`), `screen Over keep:`
   (`after 150: go Title`). The first one declared runs first.
-- A vertical scroller (MSX1, ZX): `map cave = txt "cave.txt" tiles T:` with
+- A vertical scroller (every machine; on the MSX2 also `Scroller
+  hardware`, LIBRARY L7): `map cave = txt "cave.txt" tiles T:` with
   its legend, `object view = Scroller cells(cave, rows 23, top 1)`,
   `view.start`, then `view.step(-1)` each frame (LIBRARY L5, "Built").
 - Assets and tables: `song S = mml "f.mml"`, `sfx fx = afb "f.afb"` (then
@@ -112,8 +115,10 @@ controls:
 `when zx: ...`, `when zx48: ... else: ...`; the names are `msx1`,
 `msx2`, `msx`, `zx48`, `zx128`, `zx`. The MSX2 builds what the MSX1 does,
 in screen 4, its sprites in mode 2: a PNG sheet gets a colour a line
-(`layers 2`: up to three a line); not yet the scroller, bitmaps,
-palettes, the VDP's commands. What differs:
+(`layers 2`: up to three a line); and its own: the bitmap screens (5, 8),
+`BitmapWorld`, `BitmapScroll`, `Scroller hardware`, `Canvas`, palettes and
+`fade`, the VDP's commands (`vdp.cmd`, LIBRARY L2, L3, L7, L9, L24a). What
+differs:
 
 | | MSX1 (and MSX2) | ZX 48K | ZX 128K |
 |---|---|---|---|
@@ -121,7 +126,7 @@ palettes, the VDP's commands. What differs:
 | Frame | 60 Hz, 59,736 T | 50 Hz, 69,888 T | 50 Hz, 70,908 T |
 | Sprites | hardware, 4 on a line (MSX2: screen 4, sprite mode 2, 8 on a line) | software; `when zx: sprites clash` colours their cells | same |
 | Music, `tone` sfx | AY | none: `music none on zx48`, sfx as `beep [...] ms n` | AY |
-| Memory | 16/32 KB ROM, RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same (a world's code past 0xC000: the 48K's room change) |
+| Memory | 16/32 KB ROM, or a MegaROM (`megarom N`: banks, `bank auto`, SPEC B9), RAM from 0xC000 | code 0x8000-0xFDFD, variables 0x5C00-0x7700 | same (a world's code past 0xC000: the 48K's room change); banks at 0xC000 for code and the audio bank (`bank auto`, SPEC B9) |
 
 A song or an AY `sfx` on zx48 without its zx48 form is a build error that
 says so. On the Spectrum, `ula.border(c)`, `ula.attr(x, y, a)`,
@@ -140,8 +145,8 @@ in code written by hand are not: write them as `const T = 90 * hz //
 
 - `zt build GAME.zt [--target T]`: the images; errors as `FILE:LINE: message`.
   `--report`: the code's and RAM's sizes, procedure by procedure.
-- `zt test GAME.zt [--target T]`: the scenarios in the comment lines at the
-  top of the file, on each machine of the game line (headless):
+- `zt test GAME.zt [--target T]`: the scenarios in the game line's file's
+  comment lines, on each machine of the game line (headless):
 
 ```
 # frames: 900                   frames to run (default 200)

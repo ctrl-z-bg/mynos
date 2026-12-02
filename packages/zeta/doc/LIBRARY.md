@@ -1158,7 +1158,7 @@ A scene without logic (§C4).
 | `on BUTTON: STMT` | at the first `pressed` (after the hold-off of §A8) |
 | `on key K: STMT` | **Not yet.** |
 | `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s). `every` in a `screen`: **Not yet.** |
-| `enter: STMT` | after the lines drawn, with the screen off (built 2026-12-01: Boot to Shell's logo) |
+| `enter: STMT` | after the lines drawn (built 2026-12-01: Boot to Shell's logo), with the screen off. **zt today:** the screen stays on (no blanking) |
 | `after N or BUTTON after M: STMT` | after N frames, or at the button if at least M frames have passed (built 2026-12-02: Boot to Shell's Panic) |
 | `demo` (as a statement) | §L23. **Not yet.** |
 

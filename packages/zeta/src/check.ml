@@ -852,6 +852,10 @@ let csv_names line f =
     List.map (fun r -> match List.nth_opt (List.map String.trim (String.split_on_char ',' r)) k with
         | Some v -> v | None -> err line "%s: a row without a name" f) rows
 
+(* reduce: the Spectrum's cells (two colours each); on the MSX it does
+   nothing (a source for every machine may carry it) *)
+let reduce_ok _line opts = List.mem_assoc "reduce" opts
+
 let load_tiles_png line path opts =
   let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
   List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at"; "reduce"; "palette"; "flags" ]) then err line "tiles = png … %s?" k) opts;
@@ -904,7 +908,7 @@ let load_tiles_png line path opts =
   if List.length names > n then err line "%d names for %d tiles" (List.length names) n;
   let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
   { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base;
-    ts_reduce = List.mem_assoc "reduce" opts; ts_flags = flags_csv }
+    ts_reduce = reduce_ok line opts; ts_flags = flags_csv }
 
 let load_tiles line kind path opts =
   if kind = "png" then load_tiles_png line path opts else begin
@@ -944,7 +948,7 @@ let load_tiles line kind path opts =
       done) frames;
   let n = List.length frames in
   { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
-    ts_base = tile_base; ts_reduce = List.mem_assoc "reduce" opts; ts_flags = None }
+    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = None }
   end
 
 (* ---------------------------------------------------------------- typing procedures *)
@@ -2045,7 +2049,14 @@ let music_play n (s : sym) =
 (* a scene's music (SPEC §A8, AMB §L19): music S plays S as the scene
    begins, music keep lets the song go on, no music stops it *)
 let scene_music (sd : Syntax.scene) =
-  if !songs = [] then []
+  if !songs = [] then begin
+    (* (no songs: a music S names nothing; none and keep are fine) *)
+    (match List.assoc_opt "music" sd.sopts with
+     | Some (Some { Syntax.e = Name ("keep" | "none"); _ }) | None -> ()
+     | Some (Some { Syntax.e = Name n; at }) when not !no_music -> err at "music %s: the game has no songs" n
+     | Some _ -> ());
+    []
+  end
   else match List.assoc_opt "music" sd.sopts with
     | Some (Some { Syntax.e = Name "keep"; _ }) -> []
     | Some (Some { Syntax.e = Name n; at }) ->
@@ -2744,11 +2755,13 @@ and stmt sc (st : Syntax.stmt) : st list =
         | _ -> err line "clear A, B") pools
   | Cmd ("palette", [ { e = Name p; _ } ], []) ->
     (* palette P (SPEC B6): its 16 entries now *)
+    if !build_target <> "msx2" then err line "palette %s: the MSX2's (this build is for %s; put it under when msx2:)" p !build_target;
     if not (List.mem_assoc p !palettes) then err line "%s is not a palette" p;
     [ SExpr (mk (Rt ("zt_palette", [ "hl", mk (KStr ("t_pal_" ^ p)) U16 ])) Void) ]
   | Cmd ("fade", [ { e = Name a; _ }; { e = Name b; _ }; n ], []) ->
     (* fade A, B, n (SPEC B6): n + 1 palettes from A to B, one a frame (the
        game waits; the frame interrupt goes on: music) *)
+    if !build_target <> "msx2" then err line "fade: the MSX2's palette (this build is for %s; put it under when msx2:)" !build_target;
     let pa = match List.assoc_opt a !palettes with Some (p, _) -> p | None -> err line "%s is not a palette" a in
     let pb = match List.assoc_opt b !palettes with Some (p, _) -> p | None -> err line "%s is not a palette" b in
     let n = int_of line (eval sc.cenv n) in
@@ -2800,6 +2813,7 @@ and command sc line c args opts =
     Text (u8 x, u8 y, s)
   | "text", _ -> err line "text x, y, \"…\""
   | "number", [ x; y; v ] ->
+    List.iter (fun (k, _) -> if k <> "digits" then err line "number … %s: not yet (digits n is)" k) opts;
     let v = elab sc None v in
     if not (is_int v.t) then err line "number x, y, a whole number (int(f) of a fix)";
     let d = match opt "digits" with
@@ -4703,6 +4717,7 @@ let check (decls : Syntax.decl list) : game =
           let shows = List.concat_map (fun (st : Syntax.stmt) ->
               match st.s with
               | Cmd ("blink", args, opts) ->
+                List.iter (fun (k, _) -> if k <> "every" then err st.line "blink … %s: not yet (every n is)" k) opts;
                 let n = match List.assoc_opt "every" opts with
                   | Some (Some e) -> int_of st.line (eval [] e) | _ -> 30 in
                 let blank = match List.rev args with
