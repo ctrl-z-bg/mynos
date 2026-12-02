@@ -916,7 +916,7 @@ let call_ t op (args : string list) : string list =
     []
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
-    | "mediaDrop" | "mediaHold" | "mediaAutoplay") as op, args -> t.media op args
+    | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute") as op, args -> t.media op args
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]

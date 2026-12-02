@@ -26,6 +26,9 @@
 
 const unsigned char * source_at(const struct source * s, size_t off, size_t n)
 {
+  /* (the readers' place, for a live stream's window: the source is the
+     media's own, const here only for the readers' sake) */
+  if (s->live && off > s->hi) ((struct source *)s)->hi = off;
   if (off < s->base || off - s->base > s->len || s->len - (off - s->base) < n) return NULL;
   return s->buf + (off - s->base);
 }
@@ -36,8 +39,29 @@ size_t source_avail(const struct source * s, size_t off)
   return s->len - (off - s->base);
 }
 
+/* a live stream's bytes the readers are done with, dropped (once they
+   make a MB, a move of what is left a minute or so of radio apart) */
+static void live_window(struct source * s)
+{
+  size_t keep_from = s->hi > LIVE_KEEP ? s->hi - LIVE_KEEP : 0, drop;
+  if (keep_from <= s->base) return;
+  drop = keep_from - s->base;
+  if (drop > s->len) drop = s->len;
+  if (drop < (1u << 20)) return;
+  memmove(s->buf, s->buf + drop, s->len - drop);
+  s->base += drop;
+  s->len -= drop;
+}
+
 int source_feed(struct source * s, const void * p, size_t n)
 {
+  if (s->live) {
+    size_t read_to;
+    live_window(s);
+    read_to = s->hi > s->base ? s->hi - s->base : 0;
+    if (read_to > s->len) read_to = s->len;
+    if (s->len - read_to + n > LIVE_AHEAD) { s->skipped += n; return 0; }
+  }
   if (n > MEDIA_MAX_BYTES - s->len) return -1;
   if (s->len + n > s->cap) {
     size_t cap = s->cap ? s->cap : 65536;
@@ -56,6 +80,7 @@ int source_feed(struct source * s, const void * p, size_t n)
 
 void source_restart(struct source * s, size_t off)
 {
+  s->hi = off;
   s->base = off;
   s->len = 0;
   s->ended = 0;
@@ -329,7 +354,9 @@ static int take_skip(struct media * m, int * frames)
     m->skip -= drop;
   }
   *frames -= drop;
-  if (m->limit >= 0 && m->decoded + *frames > m->limit)
+  /* (a live stream has no end: a length its first headers say, an MP3's
+     Xing frame count, is not its) */
+  if (m->limit >= 0 && !m->src->live && m->decoded + *frames > m->limit)
     *frames = m->decoded >= m->limit ? 0 : (int)(m->limit - m->decoded);
   return drop;
 }

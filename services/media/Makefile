@@ -48,7 +48,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o decoders.o
-HEADERS = media.h
+HEADERS = media.h webaudio.h
 
 all: mediad obj/mediatool
 
@@ -80,8 +80,9 @@ endef
 $(eval $(call LIBRARIES,obj,$(CC)))
 $(eval $(call LIBRARIES,host,cc))
 
-mediad: obj/mediad.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
-	$(CC) obj/mediad.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
+# (and the Web Audio API's graph: webaudio.c, webaudio/1)
+mediad: obj/mediad.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/mediad.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
 
 # a media decoded to a WAV file, as mediad decodes it: MyNOS's, the host's
 obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a

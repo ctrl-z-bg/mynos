@@ -1145,7 +1145,7 @@ let rec close s =
 let workers_made = ref 0
 
 (* the prelude's texts, which a parent's script runs in a new realm *)
-let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source ]
+let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio.source ]
 
 (* a realm's context, told by its parent's script *)
 let set_realm_cx sid id =
@@ -1398,6 +1398,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
         around (fun () -> match eval s ~name code with Some r when not r.ok -> incr failed | _ -> ()) in
       run_one ~name:"url.js" Js_prelude.url_polyfill;
       run_one ~name:"prelude.js" Js_prelude.source;
+      run_one ~name:"webaudio.js" Js_webaudio.source;
       let quote x = "\"" ^ String.concat "\\\"" (String.split_on_char '"' x) ^ "\"" in
       (* (a frame's browsing context name: its iframe's name, as the HTML
          Standard creates its navigable; window.name gives it) *)

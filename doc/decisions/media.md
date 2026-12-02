@@ -217,6 +217,18 @@ WPT's media-elements and the-audio-element (but text tracks): 472 of
 670 subtests (2026-12-02); text tracks, `loading=lazy`, `playbackRate`,
 `moveBefore`, MediaSource and video are their own work.
 
+**Live streams (A3):** internet radio is a `200` with no length and no
+`Accept-Ranges` (Icecast's; SHOUTcast's `ICY 200 OK` read as HTTP/1.0,
+as browsers do). Ariadne tells mediad so (media/1's `live`): mediad then
+holds only a window of its bytes, those more than 256 KB behind the
+reader's place dropped once they make a MB, and at most 8 MB ahead of it
+(a long-paused stream skips there when it plays again); its duration
+stays unknown (`Infinity`, nothing seekable) and it does not seek. An
+Ogg station is a chain of logical streams, one a song (RFC 3533, 4):
+read on from link to link, at the same rate and channels. A slow stream's
+bytes go to mediad at least every quarter of a second, so the element
+progresses and does not stall.
+
 A media above soundd's 96000 Hz (a 192 kHz Vorbis, as HPR's are) plays at
 a k-th of its rate: mediad averages each k frames into one; times stay
 the media's.
@@ -383,6 +395,49 @@ The first nodes:
 - `AudioParam`'s automation: `setValueAtTime`, the ramps,
   `setTargetAtTime`, `setValueCurveAtTime`;
 - `OfflineAudioContext`, the same graph rendered as fast as it can be.
+
+**As built in A4** (2026-12-02):
+
+- **The path:** jsd's native `__audio(op, numbers, blobs)` speaks
+  `webaudio/1` to mediad directly (one request, `call (op:S, group:I,
+  numbers:L<F>, blobs:L<S>) -> (numbers:L<F>, blobs:L<S>)`, as `dom/1`
+  is one), its blobs the bytes of typed arrays: samples never become
+  strings, nor pass through Ariadne. The group is jsd's context: its
+  objects are freed when the page goes. Errors are plain `Error`s
+  (QuickJS-ng's `InternalError` cannot be caught).
+- **The samples stay in mediad.** An `AudioBuffer` is a buffer of
+  mediad's, the script holding its handle: `decodeAudioData` sends the
+  file's bytes once (decoded by mediad's decoders, resampled with a
+  windowed sinc), an `OfflineAudioContext`'s rendering is one; a
+  channel's samples go to the script only when it reads them
+  (`getChannelData`), and back when a source acquires the contents (the
+  arrays then detached, as the specification allows). A game's sounds
+  never leave mediad.
+- **The engine** (`services/media/webaudio.c`, no input or output: a
+  host program drives it) pulls the graph from the destination once a
+  quantum; AudioParams' timelines as 1.6.3 has them, frame times
+  computed as `frame / rate`; the channels' mixing of 6; cycles found
+  again when the connections change (Tarjan's), muted without a
+  DelayNode, a DelayNode in one clamped to a quantum. Nodes: gain,
+  buffer source (the specification's playback algorithm, sub-sample
+  starts), oscillator (band-limited tables, a third of an octave each),
+  constant source, stereo panner, delay, channel merger and splitter,
+  biquad (the specification's coefficients and limits), analyser,
+  wave shaper (oversampling not yet), IIR filter, panner (equal power;
+  HRTF the same for now) with its listener, dynamics compressor,
+  media element source.
+- **Realtime contexts** render ahead into a soundd ring of a tenth of a
+  second (without a card, a clock), in mediad's player thread; an
+  `AudioContext` runs at once when the page may play sound (the user
+  has used it, or `ARIADNE_AUTOPLAY`), else from `resume()` after that.
+- **A media element's sound into the graph**: its mediad session, routed
+  by its owner (Ariadne, media/1's `route`), writes into the node's feed
+  (half a second) instead of soundd's ring; the node takes it at the
+  context's rate; the element's time is what the graph took.
+- **WPT** `webaudio` (but AudioWorklet, ScriptProcessor, MediaStream and
+  Convolver): 3524 of 3670 subtests, 224 tests (2026-12-02, on one
+  processor). Lane g hears a page's game sounds on the card (`ariadne
+  --check-media`: an effect decoded, a beep).
 
 **Later or never:**
 
@@ -557,6 +612,17 @@ bar's seek, mute) on real pages: Hacker Public Radio's episode hpr4000
 plays its Ogg (`preload="none"`, two `source`s, a 302 to a mirror,
 Range requests for the seek), at 192 kHz.
 
+**A3** (2026-12-02): internet radio for an hour, in Ariadne, a VM each
+(aleforce2): Radio Paradise (MP3 over HTTPS) 1:01:31, an Ogg chain of
+3-second links (about 1200 songs' changes) 1:01:30, a 192 kbit/s MP3 over
+`ICY` 1:01:29 (86 MB in the hour: past the 64 MB a file may have; on one
+processor, a known SMP fault having ended a first try). mediad's bytes
+held stayed 0.3 to 1.3 MB (2 MB allocated), nothing skipped. The
+system's free memory fell 20 MB in the first ten minutes (the page
+loading), then about 1 MB each ten minutes, Ariadne's heap 8 to 13 MB
+(mynos-6ujq). Its MP3 found that a Xing header's frame count stopped a
+live stream at the first file's length (a live stream has no end now).
+
 ## Testing
 
 - **WPT in MyNOS** (`ariadne/wpt/run.sh`, with `VIRTIO=1`):
@@ -576,6 +642,14 @@ Range requests for the seek), at 192 kHz.
     file with mediad's own code, and the test checks the exact frame
     count and the tone, within 1%. The float decoders round differently
     on each architecture, so the samples are not compared bit for bit.
+- **Live streams:** `tools/live-stream.py FILE PORT RATE [--icy]` serves
+  a file again and again at a fixed byte rate, as Icecast serves a
+  station (no length, no Range; `--icy`: SHOUTcast's status line). An
+  hour of it in Ariadne shows mediad's held bytes and the system's free
+  memory flat (mediad logs a live session's bytes every ten minutes;
+  `ARIADNE_DEBUG`'s window line, Ariadne's heap and the free memory).
+  Lane g plays `tests/media/tone-chain.ogg`, an Ogg chain, through its
+  links as a live stream (`MEDIATOOL_LIVE`).
 - **Pictures:**
   - a test video whose frames are solid colours, numbered;
   - screenshots taken at known times check the colour and its timing

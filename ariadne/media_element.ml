@@ -16,6 +16,7 @@ type res = {
   hint : string;                         (* a source's type: no Content-Type *)
   mutable want_play : bool;              (* asked before the session: done then *)
   mutable want_volume : int option;
+  mutable want_route : int;              (* a MediaElementAudioSourceNode's (0: none) *)
   events : string list Queue.t;          (* for the prelude, in order *)
   mutable fed : int;                     (* the offset of the next byte fed *)
   mutable restart : int option;          (* a seek's jump: fetch from there *)
@@ -81,14 +82,24 @@ let open_session r ~url headers =
     Mutex.protect r.m (fun () ->
         r.session <- Some session;
         (try Option.iter (fun v -> ignore (Media.volume session v)) r.want_volume;
+           if r.want_route > 0 then Media.route session r.want_route;
            if r.want_play then Media.play session with _ -> ()))
+
+let accepts_ranges headers =
+  match List.assoc_opt "accept-ranges" headers with
+  | Some v -> String.lowercase_ascii (String.trim v) = "bytes"
+  | None -> false
 
 let run r ~url ~credentials ~referrer ~dest =
   (* (fed in pieces of 32 KB at least: one call of mediad's each) *)
   let pending = Buffer.create piece_size in
   let started = ref 0 in
+  (* (a slow stream's bytes, a radio's 8 to 40 KB a second, sent on at
+     least every quarter of a second: the element's progress, not stalled) *)
+  let flushed = ref (Unix.gettimeofday ()) in
   let flush ?(tell = true) () =
     if Buffer.length pending > 0 then begin
+      flushed := Unix.gettimeofday ();
       let piece = Buffer.contents pending in
       Buffer.clear pending;
       Mutex.protect r.m (fun () ->
@@ -111,6 +122,11 @@ let run r ~url ~credentials ~referrer ~dest =
         Loader.stream ~credentials ?referrer ~dest ~from url
           ~head:(fun _status headers from_ok total ->
               if Option.is_none r.session then open_session r ~url headers;
+              (* a live stream (internet radio): from its start, no
+                 length, no Range; mediad holds only a window of it *)
+              if from = 0 && total = None && Url.scheme_of url <> Some "file"
+                 && not (accepts_ranges headers) then
+                Option.iter (fun s -> try Media.live s with _ -> ()) r.session;
               skip := if from_ok then 0 else from;
               if from = 0 then Option.iter (fun n -> push r [ "total"; string_of_int n ]) total)
           ~write:(fun piece ->
@@ -118,7 +134,7 @@ let run r ~url ~credentials ~referrer ~dest =
               let k = min !skip n in
               skip := !skip - k;
               if k < n then Buffer.add_substring pending piece k (n - k);
-              if Buffer.length pending >= piece_size then flush ()
+              if Buffer.length pending >= piece_size || Unix.gettimeofday () -. !flushed > 0.25 then flush ()
               else if Mutex.protect r.m (fun () -> r.dropped || r.restart <> None || r.hold) then flush ());
         (* (the last piece's info once the end is in: an Ogg's duration) *)
         flush ~tell:false ();
@@ -186,7 +202,7 @@ let call ~owner ~page op args =
      service: a network error, then) *)
   | "mediaOpen", [ url; hint; credentials; video ] ->
     let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint; want_play = false;
-              want_volume = None; events = Queue.create (); fed = 0;
+              want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
               restart = None; dropped = false; meta = false; lengthed = false; hold = false; owner } in
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
     let dest = if video = "1" then Loader.Video else Loader.Audio in
@@ -201,6 +217,12 @@ let call ~owner ~page op args =
   | "mediaVolume", [ id; level ] ->
     let v = int_of_string level in
     Option.iter (fun r -> with_session r (fun () -> r.want_volume <- Some v) (fun s -> ignore (Media.volume s v))) (find id); []
+  (* the element's sound into a page's Web Audio graph (its
+     MediaElementAudioSourceNode, mediad's node: the session's owner routes
+     it), now and for the session to come *)
+  | "mediaRoute", [ id; node ] ->
+    let n = int_of_string node in
+    Option.iter (fun r -> with_session r (fun () -> r.want_route <- n) (fun s -> r.want_route <- n; Media.route s n)) (find id); []
   (* a seek (ms): mediad's place; its bytes fetched from where it says *)
   | "mediaSeek", [ id; ms ] ->
     (match find id with

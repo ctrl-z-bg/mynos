@@ -37,9 +37,17 @@
 #include <mynos_registry.h>
 #include <mynos_sound.h>
 #include "media.h"
+#include "webaudio.h"
 
 #define SERVICE  "media"
 #define PROTOCOL "media/1"
+/* the Web Audio API's graph (webaudio.c), on the same service: one
+   request, call (op:S, group:I, numbers:L<F>, blobs:L<S>) ->
+   (numbers:L<F>, blobs:L<S>), as dom/1 has; its operations are
+   webaudio.c's (wa_call), their blobs Float32 samples; the group the
+   caller's (jsd's: a page's context, forgotten when it goes). For jsd's
+   __audio */
+#define WEBAUDIO "webaudio/1"
 
 #define MAXSESSION 16
 #define TICK_MS 20               /* the player's pace while something plays */
@@ -76,6 +84,11 @@ struct session {
   long long seek_ms;             /* its time */
   long long decode_us;           /* time spent decoding (the log's measure) */
   long long final_ms;            /* the time once ended */
+  long long live_log_ms;         /* a live stream's: the time of its next
+                                    line in the log (its bytes held) */
+  struct wa_feed * feed;         /* routed into a Web Audio graph (a
+                                    MediaElementAudioSourceNode): its sound
+                                    there, not to soundd */
   int waiter;                    /* wait's channel, or -1 */
 };
 
@@ -129,6 +142,7 @@ static long long clock_now_played(struct session * s)
 
 static int ring_position(struct session * s, long long * played, long long * queued)
 {
+  if (s->feed) { *played = wa_feed_consumed(s->feed); *queued = wa_feed_held(s->feed); return 0; }
   if (!s->silent) return mynos_sound_ring_position(&s->ring, played, queued);
   *played = clock_now_played(s);
   *queued = s->clock_written - *played;
@@ -138,6 +152,12 @@ static int ring_position(struct session * s, long long * played, long long * que
 static unsigned int ring_write(struct session * s, const short * pcm, unsigned int n)
 {
   long long room;
+  if (s->feed) {
+    unsigned int k = wa_feed_room(s->feed);
+    if (n > k) n = k;
+    wa_feed_write(s->feed, pcm, n);
+    return n;
+  }
   if (!s->silent) return mynos_sound_ring_write(&s->ring, pcm, n);
   room = ring_rate(s) / 2 - (s->clock_written - clock_now_played(s));
   if (room <= 0) return 0;
@@ -148,12 +168,14 @@ static unsigned int ring_write(struct session * s, const short * pcm, unsigned i
 
 static long long ring_held(struct session * s)
 {
+  if (s->feed) return wa_feed_held(s->feed);
   if (!s->silent) return mynos_sound_ring_held(&s->ring);
   return s->clock_written - clock_now_played(s);
 }
 
 static void ring_pause(struct session * s, int on)
 {
+  if (s->feed) { wa_feed_pause(s->feed, on); return; }
   if (!s->silent) { mynos_sound_ring_pause(&s->ring, on); return; }
   if (on && s->clock_since >= 0) { s->clock_played = clock_now_played(s); s->clock_since = -1; }
   else if (!on && s->clock_since < 0) s->clock_since = now_us();
@@ -230,7 +252,8 @@ static void reply_status(int ch, struct session * s)
 
 static void close_ring(struct session * s)
 {
-  if (s->ring_open && !s->silent) mynos_sound_ring_close(&s->ring, 0);
+  if (s->feed) wa_feed_pause(s->feed, 1);
+  else if (s->ring_open && !s->silent) mynos_sound_ring_close(&s->ring, 0);
   s->ring_open = 0;
   s->silent = 0;
 }
@@ -259,6 +282,8 @@ static void drop(struct session * s)
     finish(s, S_FAILED);
   }
   close_ring(s);
+  wa_feed_release(s->feed);
+  s->feed = NULL;
   media_close(&s->m);
   source_free(&s->src);
   s->used = 0;
@@ -270,6 +295,14 @@ static void drop(struct session * s)
 static int open_ring(struct session * s)
 {
   static int told;
+  if (s->feed) {                                   /* (into a graph) */
+    wa_feed_start(s->feed, ring_rate(s));
+    s->silent = 0;
+    s->ring_open = 1;
+    s->primed = 0;
+    ring_pause(s, 1);
+    return 0;
+  }
   s->silent = mynos_sound_ring_open(&s->ring, ring_rate(s), (unsigned int)(ring_rate(s) / 2)) < 0;
   if (s->silent) {
     if (!told) { mynos_log("mediad: no sound card (soundd refused a stream): media play silently\n"); told = 1; }
@@ -327,6 +360,12 @@ static void turn(struct session * s)
 {
   int r;
   if (s->state == S_ENDED || s->state == S_FAILED) return;
+  if (s->src.live && time_ms(s) >= s->live_log_ms) {
+    /* (an hour's radio: what it holds stays a window) */
+    mynos_log("mediad: live session %d: %lld min played, %zu KB held (%zu KB allocated), %llu KB skipped\n",
+              s->id, time_ms(s) / 60000, s->src.len >> 10, s->src.cap >> 10, s->src.skipped >> 10);
+    s->live_log_ms += 600000;
+  }
   if (open_now(s) <= 0) return;
   if (s->seeking) {                               /* (answered: no jump now) */
     size_t need;
@@ -376,6 +415,72 @@ static long long now_ms(void)
   return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* ---- the Web Audio API's realtime contexts' sound (webaudio.c's sink):
+   a ring of soundd's of a tenth of a second (their output latency), or
+   without a card a clock that takes the frames as they would play ---- */
+
+#define WA_RING_FRAMES(rate) ((unsigned int)(rate) / 10)
+
+struct wa_ring {
+  mynos_sound_ring ring;
+  int silent, rate, paused;
+  unsigned int cap;
+  long long written, played, since;      /* the clock's: frames, from when */
+};
+
+static long long wa_played(struct wa_ring * r)
+{
+  long long p = r->played;
+  if (!r->paused) p += (now_us() - r->since) * r->rate / 1000000;
+  if (p > r->written) {                     /* (ran dry: from now) */
+    r->played = p = r->written;
+    r->since = now_us();
+  }
+  return p;
+}
+
+static void * wa_open(int rate)
+{
+  struct wa_ring * r = calloc(1, sizeof *r);
+  if (!r) return NULL;
+  r->rate = rate;
+  r->cap = WA_RING_FRAMES(rate);
+  r->silent = mynos_sound_ring_open(&r->ring, rate, r->cap) < 0;
+  r->since = now_us();
+  return r;
+}
+
+static unsigned int wa_room(void * p)
+{
+  struct wa_ring * r = p;
+  long long held = r->silent ? r->written - wa_played(r) : (long long)mynos_sound_ring_held(&r->ring);
+  return held >= r->cap ? 0 : (unsigned int)(r->cap - held);
+}
+
+static void wa_write(void * p, const short * pcm, unsigned int n)
+{
+  struct wa_ring * r = p;
+  if (r->silent) r->written += n;
+  else mynos_sound_ring_write(&r->ring, pcm, n);
+}
+
+static void wa_pause(void * p, int paused)
+{
+  struct wa_ring * r = p;
+  if (!r->silent) { mynos_sound_ring_pause(&r->ring, paused); return; }
+  if (paused && !r->paused) { r->played = wa_played(r); r->paused = 1; }
+  else if (!paused && r->paused) { r->since = now_us(); r->paused = 0; }
+}
+
+static void wa_close(void * p)
+{
+  struct wa_ring * r = p;
+  if (!r->silent) mynos_sound_ring_close(&r->ring, 0);
+  free(r);
+}
+
+static const struct wa_sink_ops wa_sink = { wa_open, wa_room, wa_write, wa_pause, wa_close };
+
 static void * player(void * arg)
 {
   struct timespec until;
@@ -397,6 +502,7 @@ static void * player(void * arg)
       turn(s);
       if (s->state == S_PLAYING) busy = 1;
     }
+    if (wa_turn()) busy = 1;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_nsec += (busy ? TICK_MS : 1000) * 1000000L;
     while (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
@@ -407,6 +513,7 @@ static void * player(void * arg)
 
 /* ---- requests ---- */
 
+/* (in the order of their cases: a description numbers them so) */
 static const wire_request_doc requests[] = {
   { 1, "can_play", "type:S", "S",
     "Whether a MIME type plays, with its codecs parameter: \"probably\", \"maybe\" or \"\" "
@@ -437,6 +544,12 @@ static const wire_request_doc requests[] = {
     "the end of the bytes fed, or a place past or before them (fetched with a Range request), "
     "the bytes held dropped. Until the bytes that say the place have come, status says 5 "
     "(seeking)." },
+  { 0, "live", "session:I", "U",
+    "A live stream (a length not known, no Range): only a window of its bytes is held, "
+    "those decoded dropped; it does not seek." },
+  { 0, "route", "(session:I,node:I)", "U",
+    "The session's sound into a Web Audio graph (webaudio/1's node: a "
+    "MediaElementAudioSourceNode), not to soundd; node 0: to soundd again." },
 };
 
 static void describe(int ch)
@@ -464,6 +577,44 @@ static struct session * owned(int ch, int id, int caller)
 
 #define END() do { if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; } } while (0)
 
+/* webaudio/1's call: its operation, numbers and blobs to wa_call; its
+   answer back */
+static void webaudio(int ch, wire_reader * r, int caller)
+{
+  char op[48];
+  double nums[64];
+  const char * blobs[WA_MAXCH + 2];
+  unsigned int blen[WA_MAXCH + 2];
+  struct wa_args a;
+  struct wa_out o;
+  long long k, nn, nb;
+  wire_writer w;
+  int i, group;
+  (void)wire_get_int(r);                           /* (the request: call, 0) */
+  wire_get_cstring(r, op, sizeof op);
+  group = (int)wire_get_int(r);
+  nn = wire_get_int(r);
+  if (nn < 0 || nn > 64) { reply_error(ch, "webaudio: too many numbers"); return; }
+  for (k = 0; k < nn; k++) nums[k] = wire_get_float(r);
+  nb = wire_get_int(r);
+  if (nb < 0 || nb > WA_MAXCH + 2) { reply_error(ch, "webaudio: too many blobs"); return; }
+  for (k = 0; k < nb; k++) blobs[k] = wire_get_string(r, &blen[k]);
+  if (r->error || !wire_at_end(r)) { reply_error(ch, "malformed request"); return; }
+  a.nn = (int)nn; a.n = nums; a.nb = (int)nb; a.b = blobs; a.blen = blen;
+  if (wa_call(caller, group, op, &a, &o) < 0) { reply_error(ch, o.error); wa_out_free(&o); return; }
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, o.nn);
+  for (i = 0; i < o.nn; i++) wire_put_float(&w, o.n[i]);
+  wire_put_int(&w, o.nb);
+  for (i = 0; i < o.nb; i++) wire_put_string(&w, o.b[i], o.blen[i]);
+  send_reply(ch, &w);
+  wa_out_free(&o);
+  /* (a context resumed, a source started: the player's turn now, not after
+     its idle second) */
+  pthread_cond_signal(&wake);
+}
+
 static void handle(int ch, const char * msg, unsigned int len, int caller)
 {
   wire_reader r;
@@ -478,8 +629,12 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     describe(ch);
     return;
   }
+  if (!r.error && n == strlen(WEBAUDIO) && !memcmp(id, WEBAUDIO, n)) {
+    webaudio(ch, &r, caller);
+    return;
+  }
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
-    reply_error(ch, "protocol: mediad speaks " PROTOCOL);
+    reply_error(ch, "protocol: mediad speaks " PROTOCOL " and " WEBAUDIO);
     return;
   }
   kind = (int)wire_get_int(&r);
@@ -548,7 +703,8 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     wire_put_cstring(&w, s->m.opened && s->m.codec ? s->m.codec : "");
     wire_put_int(&w, s->m.opened ? s->m.rate : 0);
     wire_put_int(&w, s->m.opened ? s->m.channels : 0);
-    wire_put_int(&w, s->m.opened && s->m.duration >= 0 && s->m.rate > 0 ?
+    /* (a live stream's: none, whatever its first headers say) */
+    wire_put_int(&w, s->m.opened && !s->src.live && s->m.duration >= 0 && s->m.rate > 0 ?
                  s->m.duration * 1000 / s->m.rate : -1);
     send_reply(ch, &w);
     return;
@@ -573,7 +729,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (!(s = owned(ch, sid, caller))) return;
     if (v >= 0) {
       s->vol = v > 100 ? 100 : v;
-      if (s->ring_open && !s->silent) mynos_sound_ring_volume(&s->ring, s->vol);
+      if (s->ring_open && !s->silent && !s->feed) mynos_sound_ring_volume(&s->ring, s->vol);
     }
     reply_int(ch, s->vol);
     return;
@@ -609,6 +765,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     END();
     if (!(s = owned(ch, sid, caller))) return;
     if (s->state == S_FAILED) { reply_error(ch, s->m.error ? s->m.error : "the media failed"); return; }
+    if (s->src.live) { reply_error(ch, "a live stream does not seek"); return; }
     close_ring(s);                                 /* its sound dropped */
     s->decoded_all = 0;
     s->written = 0;
@@ -625,6 +782,35 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     reply_int(ch, need != (size_t)-1 ? (long long)need : (long long)(s->src.base + s->src.len));
     return;
   }
+  case 13: {                                       /* route */
+    int sid = (int)wire_get_int(&r), node = (int)wire_get_int(&r);
+    struct wa_feed * f = NULL;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (node > 0 && !(f = wa_feed_of(node))) { reply_error(ch, "no such MediaElementAudioSourceNode"); return; }
+    if (s->ring_open) {
+      /* (switched while it plays: from the decoder's place, the sound
+         queued dropped) */
+      if (s->base >= 0) s->base += s->written * kk(s);
+      s->written = 0;
+      close_ring(s);
+    }
+    wa_feed_release(s->feed);
+    s->feed = f;
+    pthread_cond_signal(&wake);
+    reply_unit(ch);
+    return;
+  }
+  case 12: {                                       /* live */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    s->src.live = 1;
+    s->live_log_ms = 600000;
+    mynos_log("mediad: session %d is a live stream\n", s->id);
+    reply_unit(ch);
+    return;
+  }
   default:
     reply_error(ch, "unknown request");
   }
@@ -639,6 +825,7 @@ int main(void)
     mynos_log("mediad: cannot register (%d)\n", port);
     return 1;
   }
+  wa_set_sink(&wa_sink);
   /* the decoders want more stack than a thread's default */
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 1 << 20);

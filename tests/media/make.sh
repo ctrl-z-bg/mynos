@@ -17,3 +17,11 @@ tone 620 48000 tone-620.opus -c:a libopus -b:a 48k
 tone 740 44100 tone-740.flac -c:a flac
 tone 800 44100 tone-800.m4a -c:a aac -b:a 96k
 tone 1000 48000 tone-1000.webm -c:a libopus -b:a 48k
+# a live stream's chain (RFC 3533, 4; Icecast's): three Vorbis links, one
+# after the other, each its own serial number; played through as a live
+# stream (MEDIATOOL_LIVE), the tone their average, 550 Hz
+for hz in 440 550 660; do
+    tone $hz 44100 link-$hz.ogg -c:a libvorbis -q:a 2 -serial_offset $hz
+done
+cat link-440.ogg link-550.ogg link-660.ogg > tone-chain.ogg
+rm link-440.ogg link-550.ogg link-660.ogg

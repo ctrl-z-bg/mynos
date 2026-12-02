@@ -16,6 +16,7 @@
  * says:
  *
  *   mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]
+ *   (MEDIATOOL_LIVE set: fed as a live stream, its window's bytes told)
  *
  * With SEEK_MS, once AFTER_MS of the media have been decoded (0: at the
  * start), a seek to SEEK_MS (media_seek, as mediad's seek): the WAV holds
@@ -76,6 +77,7 @@ int main(int argc, char ** argv)
   unsigned int bytes = 0;
   long long crossings = 0, seek_ms = argc > 4 ? atoll(argv[4]) : -1, after_ms = argc > 5 ? atoll(argv[5]) : 0;
   long long first = -1;
+  size_t most = 0;
   int r, last = 0, seeking = seek_ms >= 0;
   if (argc < 2 || piece < 1) {
     fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]\n");
@@ -90,6 +92,9 @@ int main(int argc, char ** argv)
   fclose(in);
   memset(&src, 0, sizeof src);
   m.src = &src;
+  /* MEDIATOOL_LIVE set: fed as a live stream (mediad's live request):
+     its window, and the most bytes it held, said at the end */
+  src.live = getenv("MEDIATOOL_LIVE") != NULL;
   if (argc > 2) {
     if (!(out = fopen(argv[2], "wb"))) { perror(argv[2]); return 1; }
     wav_header(out, 0, 0);
@@ -135,8 +140,11 @@ int main(int argc, char ** argv)
       if (n > 0 && source_feed(&src, file + fed, (size_t)n) < 0) { fprintf(stderr, "mediatool: too large\n"); return 1; }
       fed += n;
       if (fed >= size) src.ended = 1;
+      if (src.len > most) most = src.len;
     }
   }
+  if (src.live) printf("live: at most %zu KB held, %zu KB allocated, %llu KB skipped\n",
+                       most >> 10, src.cap >> 10, src.skipped >> 10);
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
   printf("%s %s %d Hz %d ch, duration %lld, decoded %lld, tone %lld Hz%s%s\n", m.fmt ? m.fmt->name : "-",
          m.codec ? m.codec : "-", m.rate, m.channels, m.duration, m.decoded,
