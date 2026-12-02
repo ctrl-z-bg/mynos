@@ -553,6 +553,12 @@ let generated () =
   let centered = base ^ "<div id=p style='position:absolute;inset:0;width:fit-content;height:fit-content;margin:auto'>x</div>" in
   check "absolute: fit-content and auto margins, centered"
     (match box centered "p" with Some (y, h) -> h = 20 && y = 290 | None -> false);
+  check "absolute: max-height 100% of its containing block, at the top though taller"
+    (match box (base ^ "<div id=p style='position:fixed;inset:0;margin:auto;height:20000px;max-height:100%'>x</div>") "p" with
+     | Some (y, h) -> y = 0 && h = 600 | None -> false);
+  check "absolute: auto margins, the top one not negative"
+    (match box (base ^ "<div id=p style='position:fixed;inset:0;margin:auto;height:2000px'>x</div>") "p" with
+     | Some (y, _) -> y = 0 | None -> false);
   check "absolute: auto width between insets, stretched"
     (let doc, page = laid (base ^ "<div id=p style='position:absolute;left:10px;right:10px;top:0;height:10px'>x</div>") in
      match Layout.element_box (Layout.index page) (by_id doc "p") with Some r -> r.rx = 10 && r.rw = 780 | None -> false);

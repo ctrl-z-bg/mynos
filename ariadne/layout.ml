@@ -1752,7 +1752,16 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
       Some (if st.border_box then max v vframe else max 0 v + vframe)
     | Auto, Some t, Some b when st.height_kw = "" -> Some (max vframe (cbh - t - b - mt - mb))
     | Auto, _, _ -> None in
-  let bh = match force_h with Some h -> h | None -> snd (measure_forced o p.pn st ~bw) in
+  let bh0 = match force_h with Some h -> h | None -> snd (measure_forced o p.pn st ~bw) in
+  (* max-height, then min-height (CSS 2 10.7; a percentage: of the
+     containing block's height) *)
+  let to_border_h l =
+    let v = int_of_float (match l with Len (hp, pct) -> hp +. pct *. float cbh /. 100. | Auto -> 0.) in
+    if st.border_box then max v vframe else max 0 v + vframe in
+  let bh = match st.max_height with Auto -> bh0 | l -> min bh0 (to_border_h l) in
+  let bh = match st.min_height with Auto -> bh | l -> max bh (to_border_h l) in
+  let force_h0 = force_h in
+  let force_h = if bh <> bh0 then Some bh else force_h in
   (* auto margins (CSS 2 10.3.7, 10.6.4): both insets and the size given,
      the room left shared by the auto ones (both: equal halves, the left
      one not negative); else they are 0 *)
@@ -1767,10 +1776,12 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
        | false, false -> (ml, mr))
     | _ -> (ml, mr) in
   let mt, mb = match ins 0, ins 2 with
-    | Some t, Some b when not (st.height = Auto && st.height_kw = "" ) || force_h = None ->
+    | Some t, Some b when not (st.height = Auto && st.height_kw = "" ) || force_h0 = None || bh <> bh0 ->
       let free = cbh - t - b - bh in
+      (* (both auto: equal halves, the top one not negative: CSS Positioned
+         Layout 3 4.2, as the left one) *)
       (match auto 0, auto 2 with
-       | true, true -> (free / 2, free - free / 2)
+       | true, true -> let h = max 0 (free / 2) in (h, free - h)
        | true, false -> (free - mb, mb)
        | false, true -> (mt, free - mt)
        | false, false -> (mt, mb))

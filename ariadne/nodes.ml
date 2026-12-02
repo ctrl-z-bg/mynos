@@ -129,6 +129,17 @@ let is_popover_open (n : Dom.node) = Hashtbl.mem popover_open n.id
 let dialog_modal : (int, unit) Hashtbl.t = Hashtbl.create 4
 let is_modal (n : Dom.node) = Hashtbl.mem dialog_modal n.id
 
+(* a dialog's removing steps (HTML 4.11.4): one taken out of its document
+   is not modal any more (re-inserted: an ordinary one, open) *)
+let () = Dom.on_remove := fun n ->
+    if Hashtbl.length dialog_modal > 0 then begin
+      let rec go (x : Dom.node) =
+        Hashtbl.remove dialog_modal x.id;
+        let rec kids = function Some (c : Dom.node) -> go c; kids c.next | None -> () in
+        kids x.first_child in
+      go n
+    end
+
 (* the focused element is it or in it (the flat tree: through shadow hosts) *)
 let focus_within (n : Dom.node) =
   match Dom.node_document n with
