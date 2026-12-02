@@ -70,6 +70,9 @@ them: `tests/basic/`, in a lane of `tools/run-tests.sh`).
 - Examples that need a language model run with the fake provider of the
   network tests (`tools/net-peer.py llm`), which answers `echo: ` and the
   question.
+- `<!-- test: not yet -->` on the line before a block: the example of a
+  statement still to be made (phase 4); the tests count it (`N not yet
+  made`) and do not run it. The mark goes when the statement is made.
 
 ## Lines, numbers and labels
 
@@ -1426,6 +1429,268 @@ Esc always works:
 - waiting: 60 seconds for `ASK$`, `HTTP$` and `CALL`, and Esc at any
   moment.
 
+## Phase 4: the debugger, tasks, two machines, shared programs
+
+After the first public version (mynos-pa14.4). The owner decided on
+2026-12-02, as proposed: one way for two things to talk, **messages**,
+between the tasks of a program (`SPAWN`) and between two machines
+(`LINK`), with the same `SEND` and `RECEIVE`, and never shared memory
+(lists and dictionaries are already values: a message is a copy); the
+tasks on the processor's cores (OCaml's domains: in parallel on x86-64
+and AArch64, in turn on the i386); `SHARE` publishes a program for
+others to load over the network, as the BBSes did, and `LINK` is for
+playing in two, on two Pi 400s. The order: the debugger (mynos-pa14.4.1),
+the tasks (.4.2), `LINK` (.4.3), `SHARE` (.4.4). Out of this phase,
+each with its own bead: richer sound (mynos-pa14.7), another `SCREEN`
+(mynos-pa14.8), an 8-bit mode (mynos-pa14.9).
+
+The examples below are marked `<!-- test: not yet -->`: the tests count
+them without running them, until their part is made; then the mark goes
+and they run as the others.
+
+### The debugger: BREAK, STEP, STEP BACK
+
+The debugger is the machine's own `Ready.`: a program stopped (Esc,
+`STOP`, a break point) waits there, its variables can be looked at and
+changed, and `CONT` goes on, as in phase 2. Phase 4 adds:
+
+- `BREAK 120` (or `BREAK name`, a label): the program stops before that
+  line, `Break in 120`, as if Esc had been pressed there. In a program
+  without numbers, the line is its place, as the messages count it.
+  `BREAK` alone lists the break points; `BREAK OFF 120` removes one,
+  `BREAK OFF` all. They stay with the program until `NEW` or `LOAD`, and
+  are not saved with it.
+- `STEP` runs one statement and stops before the next, writing it:
+  `In 40: PRINT x` (`At line 4: …` without numbers). Into procedures
+  too: the next statement may be the first of a `SUB`. `STEP n` runs n.
+  With no program stopped, `STEP` starts it, as `RUN`, and stops before
+  its first statement.
+- `STEP BACK` undoes the last statement run, and writes the statement
+  where the program now stands; `STEP BACK n` undoes n. Undone: the
+  variables, the loops and the calls waiting, the `GOSUB`s, the `DATA`
+  read, `ERR$` and `ERL`, the screen (text, pixels, colours, border),
+  the random numbers (`RND` gives the same ones again).
+
+<!-- test: not yet -->
+```session
+> 10 x = 1
+> 20 x = x * 2
+> 30 x = x * 3
+> 40 PRINT x
+> BREAK 30
+Ready.
+> RUN
+Break in 30
+Ready.
+> PRINT x
+2
+Ready.
+> STEP
+In 40: PRINT x
+Ready.
+> PRINT x
+6
+Ready.
+> STEP BACK
+In 30: x = x * 3
+Ready.
+> PRINT x
+2
+Ready.
+> CONT
+6
+Ready.
+```
+
+**After an error.** `CONT` cannot go on (`Can't continue`, as now), but
+`STEP BACK` can: it goes back from the statement that failed, and the
+program is then stopped as after Esc: look, change a variable, `STEP`
+or `CONT`.
+
+<!-- test: not yet -->
+```session
+> 10 s = 0 : l = [1, 2, 3]
+> 20 FOR i = 1 TO 4
+> 30   s = s + l[i]
+> 40 NEXT
+> RUN
+Index 4 out of 1 to 3 in 30
+Ready.
+> STEP BACK
+In 40: NEXT
+Ready.
+> PRINT i; " "; s
+3 6
+Ready.
+```
+
+**What cannot be undone**, and is said: what has left the machine. A
+question to the model, a page fetched, a `CALL` to a service, a file
+saved, a sound played, a message sent (below). `STEP BACK` over such a
+statement goes back all the same, and writes what stays done:
+
+```
+In 10: a$ = HTTP$("https://example.com/")
+Not undone: the HTTP$ of 10
+```
+
+Going forward again, `ASK$` and `HTTP$` take their answer from the run's
+record when the question is the same (as `REPLAY`, phase 3): no new
+request, the same answer. `CALL` and `INPUT` are made again; `TIMER`
+keeps the real time.
+
+**How far back:** the last 10 000 statements, and at most 16 MB of
+what they changed; past it, `No more steps back`. Changing the program
+(a line typed, `LOAD`, `NEW`) forgets them, as it forbids `CONT`.
+
+**What it costs.** To go back from where a program stopped, the machine
+keeps, while it runs, what each statement changes: the value a variable
+had (values are shared until changed, so keeping one is a pointer), and
+the cells and pixels the screen had. The aim: at most 10% slower on
+`tests/basic/measure.bas`. If it costs more, the record starts only in a
+session where `BREAK` or `STEP` was used, and the measure decides.
+
+### Tasks: SPAWN, SEND, RECEIVE
+
+`t = SPAWN NAME(arguments)` starts the procedure `NAME` as a task of
+its own, which runs at the same time as the program, and gives its
+number. A task has its own variables only: it gets copies of its
+arguments, and its `GLOBAL`s are its own (empty at its start), not the
+program's. Tasks talk only with messages:
+
+- `SEND t, value`: a copy of the value goes to task t's mailbox (at
+  most 1000 messages waiting: past them `SEND` waits). `PARENT` is the
+  task that started this one (the program is task 0), `TASK` this
+  task's number.
+- `RECEIVE` waits for the next message, from anyone, and gives it;
+  `RECEIVE(seconds)` waits at most that long and gives `NULL` if none
+  came (`RECEIVE(0)` only looks). Esc stops the wait. Whoever must know
+  the sender writes it in the message: `SEND PARENT, {"from": TASK, …}`.
+
+<!-- test: not yet -->
+```basic
+SUB PART(first, last)
+  s = 0
+  FOR i = first TO last : s = s + i : NEXT
+  SEND PARENT, s
+END SUB
+FOR k = 0 TO 3
+  t = SPAWN PART(k * 250 + 1, k * 250 + 250)
+NEXT
+total = 0
+FOR k = 1 TO 4 : total = total + RECEIVE : NEXT
+PRINT total
+```
+```output
+500500
+```
+
+A message is a copy: what a task does to it is not seen by the sender.
+
+<!-- test: not yet -->
+```basic
+SUB MORE(l)
+  APPEND l, 4
+  SEND PARENT, l
+END SUB
+a = [1, 2, 3]
+t = SPAWN MORE(a)
+PRINT RECEIVE
+PRINT a
+PRINT RECEIVE(0)
+```
+```output
+[1, 2, 3, 4]
+[1, 2, 3]
+NULL
+```
+
+- **The machine is one:** every task may `PRINT`, draw and `PLAY` on
+  the one screen and sound, a statement at a time (a `PRINT` is never
+  cut by another task's). The keys are the program's: `INPUT` and
+  `INKEY$` only in task 0 (`Only the program reads the keys`).
+- **The things of 2026** work in tasks: `ASK$`, `HTTP$`, `CALL`; the
+  permissions are asked once for the whole program, and the model's
+  limits count for the session, whoever asks.
+- **An error** in a task that its `TRY` does not catch stops the whole
+  program: `Index 5 out of 1 to 2 in 30 (task 2)`.
+- **The end:** a task ends with its procedure. The program ends when
+  task 0 ends; the tasks still running stop with it. Esc stops all of
+  them, `CONT` goes on with all of them.
+- **At most 16 tasks** at once (`Too many tasks (16)`).
+- **The debugger:** `BREAK` stops every task; `STEP` and `STEP BACK`
+  act on task 0, and `STEP BACK` does not go back over a `SPAWN`, a
+  `SEND` or a `RECEIVE` (a message already seen by another task cannot
+  be taken back).
+
+How: each task is an OCaml domain with its own machine state, sharing
+the program's code (read only). A message is copied whole (deep), since
+the values' sharing until a change is not made for two domains. On the
+i386 the domains run in turn on its one processor; on x86-64 and AArch64
+on the cores, under MyNOS's one kernel lock (`doc/decisions/smp.md`):
+the computation in parallel, the system calls one at a time.
+
+### LINK: two machines
+
+`other = LINK` waits for another machine to link to this one, writing
+its address (`Waiting for a link on 192.168.1.20 (Esc stops)`);
+`other = LINK("192.168.1.20")` links to it. Then `other` is like a task:
+`SEND other, value` and `RECEIVE` carry messages between the two
+programs, with the same rules (copies, `NULL` on a timeout). Two
+programs, one on each Pi 400, a game for two:
+
+<!-- test: not yet -->
+```basic
+INPUT "Address of the other (empty: wait)"; a$
+IF a$ = "" THEN other = LINK ELSE other = LINK(a$)
+x = 0
+WHILE TRUE
+  k$ = INKEY$
+  IF k$ = "a" THEN x = x - 1
+  IF k$ = "d" THEN x = x + 1
+  SEND other, x
+  m = RECEIVE(0)
+  IF m <> NULL THEN PRINT "the other is at "; m
+  WAIT 0.05
+END WHILE
+```
+
+- **The permission** as for `HTTP$`: `Allow the program to link with
+  192.168.1.20? (Y/N/A)`; waiting asks `Allow another machine to link
+  with this one? (Y/N)`, and says who linked: `Linked with 192.168.1.21`.
+- **The wire:** TCP, port 6502; each message one line, the value's text
+  with its numbers exact (a fraction stays a fraction). Only MyNOS BASIC
+  speaks it.
+- **A link lost** (the other ended, the network went): `SEND` and
+  `RECEIVE` to it give the error `Link lost`, which `TRY` catches.
+- **The tests:** two programs on one MyNOS, linked through 127.0.0.1
+  (lane g); two QEMUs once, by hand; the owner's two Pi 400s.
+
+### SHARE: programs for others, as on a BBS
+
+`SHARE "invaders"` publishes the program in memory on the network: it is
+saved as `/disk/web/basic/invaders.bas`, which MyNOS's web server
+(`httpd`, started at boot) serves, and its line goes into
+`/disk/web/basic/index.json` (the name, the first `REM` as its
+description, the size, the date). It asks first: `Share invaders on the
+network? Anyone who reaches this machine can load it (Y/N)`.
+`SHARE` alone lists what this machine shares; `SHARE OFF "invaders"`
+takes one back.
+
+From another machine, `DIR "http://192.168.1.20"` lists the programs it
+shares, as a BBS's file list, and `LOAD` takes one (phase 3: the
+program is shown, not run, and `RUN` with an address asks first):
+
+```
+DIR "http://192.168.1.20"
+invaders    2 KB  2026-12-12  Space invaders, in 200 lines
+maze        1 KB  2026-12-10  A maze drawn with RND
+LOAD "http://192.168.1.20/basic/invaders.bas"
+```
+
+Only the program's text goes on the network, never the rest of the
+disk (httpd serves `/disk/web` only).
+
 ## The manual
 
 The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
@@ -1445,7 +1710,9 @@ chapters when its statements work.
   only, above.
 - Another `SCREEN` (a higher resolution): the screen is described by its
   size, palette and font, never written into the code, so that one can
-  be added; not now.
+  be added; not now (mynos-pa14.8, which mode is the owner's to choose).
+- Richer sound (mynos-pa14.7) and an 8-bit mode, an emulated Z80
+  ("MyNOS 8bit", mynos-pa14.9): not in phase 4.
 
 ## Decided by the owner (2026-12-01)
 

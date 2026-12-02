@@ -200,6 +200,7 @@ type example = {
   compile_only : bool;                  (* a program without output: it must be BASIC *)
   no_model : bool;                      (* <!-- test: no model --> before it *)
   mynos : bool;                         (* <!-- test: mynos -->: only inside MyNOS *)
+  not_yet : bool;                       (* <!-- test: not yet -->: a statement still to be made *)
 }
 
 let examples file =
@@ -220,20 +221,20 @@ let examples file =
     let l = String.trim a.(!i) in
     (* the marks of the line before the fence *)
     let mark w = !i > 0 && String.trim a.(!i - 1) = "<!-- test: " ^ w ^ " -->" in
-    let no_model = mark "no model" and mynos = mark "mynos" in
+    let no_model = mark "no model" and mynos = mark "mynos" and not_yet = mark "not yet" in
     if l = "```basic" then begin
       let prog, after = block !i in
       if after < n && String.trim a.(after) = "```output" then begin
         let output, after2 = block after in
-        out := { at = !i + 1; session = false; program = prog; output; compile_only = false; no_model; mynos } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output; compile_only = false; no_model; mynos; not_yet } :: !out;
         i := after2
       end else begin
-        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true; no_model; mynos } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true; no_model; mynos; not_yet } :: !out;
         i := after
       end
     end else if l = "```session" then begin
       let s, after = block !i in
-      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false; no_model; mynos } :: !out;
+      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false; no_model; mynos; not_yet } :: !out;
       i := after
     end else incr i
   done;
@@ -259,10 +260,11 @@ let run ?system args =
         List.map (Filename.concat a)
           (List.sort compare (List.filter (fun f -> Filename.check_suffix f ".md") (Array.to_list (Sys.readdir a))))
       else [ a ]) args in
-  let failed = ref 0 and passed = ref 0 and skipped = ref 0 in
+  let failed = ref 0 and passed = ref 0 and skipped = ref 0 and not_yet = ref 0 in
   List.iter (fun file ->
       List.iter (fun e ->
-          if later ~inside e then incr skipped
+          if e.not_yet then incr not_yet
+          else if later ~inside e then incr skipped
           else if e.compile_only then begin
             match Interp.compile (Interp.create quiet_host) e.program with
             | _ -> incr passed
@@ -281,5 +283,6 @@ let run ?system args =
               incr failed;
               Printf.printf "FAIL %s:%d: %s\n" file e.at (Printexc.to_string ex)
           end) (examples file)) files;
-  Printf.printf "basic examples: %d passed, %d failed, %d for later\n%!" !passed !failed !skipped;
+  Printf.printf "basic examples: %d passed, %d failed, %d for later%s\n%!" !passed !failed !skipped
+    (if !not_yet > 0 then Printf.sprintf ", %d not yet made" !not_yet else "");
   if !failed > 0 then 1 else 0

@@ -2331,3 +2331,30 @@ too: a digit caught while its copy is in flight).
 **Lesson.** Size is not the only cost of a placement: what runs every
 frame must not cross banks. A recorded run compared frame by frame
 finds a lag frame that the scenarios' logs do not.
+
+## 2026-12-02 — MyNOS BASIC, phase 4 decided: messages, a debugger that goes back
+
+**Decided by the owner, as proposed** (`doc/decisions/basic.md`, "Phase
+4"): the debugger first (`BREAK`, `STEP`, `STEP BACK`), then tasks
+(`SPAWN`, `SEND`, `RECEIVE`), `LINK` for two machines, `SHARE` for
+programs published on the network.
+
+**Choices worth remembering.**
+- One way to talk: messages. A task and a linked machine are the same
+  thing to a program (a number to `SEND` to, a mailbox to `RECEIVE`
+  from). Values were already copies, so a message is a copy and no
+  memory is shared; across domains the copy is deep, since the values'
+  "shared until changed" flag is not made for two domains.
+- `STEP BACK` keeps, while the program runs, what each statement
+  changes. Values shared until changed make keeping one a pointer; the
+  screen's cells and pixels are the costly part. The cost is measured on
+  `measure.bas` before deciding whether the record is always on.
+- What left the machine is not undone, and the machine says so; going
+  forward again, `ASK$` and `HTTP$` come from phase 3's record, as
+  `REPLAY`, so a step back never asks the model twice.
+- `SHARE` needs no new service: httpd already serves `/disk/web` and
+  `LOAD "http://…"` already shows a program before running it.
+- A decision written before its code keeps runnable examples: the mark
+  `<!-- test: not yet -->` makes the tests count them, not run them, so
+  the document can say what will be without breaking lane g.
+

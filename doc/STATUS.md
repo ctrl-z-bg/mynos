@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 ---
 
@@ -3263,3 +3263,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   trampolines, 79 by hand). The hud library (mynos-3rsx.23): `BitmapHud`
   and `HudLayer` objects, msxdsl's classes, used by Descent and Run in
   place of their hand-written HUDs. Zeta suite: 139 ok.
+- **2026-12-02** — MyNOS BASIC, phase 4 decided (mynos-pa14.4,
+  `doc/decisions/basic.md`, "Phase 4"): messages as the one way to talk,
+  between tasks (`SPAWN` on OCaml's domains) and between two machines
+  (`LINK`, TCP 6502, for two Pi 400s), with `SEND`/`RECEIVE`; the
+  debugger with `BREAK`, `STEP`, `STEP BACK` (an undo record of 10 000
+  statements, what left the machine not undone and said); `SHARE`
+  publishes a program through httpd, as on a BBS, `DIR "http://…"`
+  lists another machine's. Order .4.1-.4.4; richer sound, another
+  `SCREEN`, an 8-bit mode out (mynos-pa14.7-.9). The examples are marked
+  `<!-- test: not yet -->` (counted, not run) until made. No code yet.
