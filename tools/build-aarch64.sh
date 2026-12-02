@@ -10,6 +10,15 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$root/build/aarch64/tree
 mkdir -p "$tree"
 (cd "$root" && git ls-files -z) | (cd "$root" && rsync -a --from0 --files-from=- ./ "$tree/")
+# files tracked at the last copy and no longer (renamed, removed): gone
+# from the tree too, else a check that reads a directory (BASIC's
+# manual index) finds them. $tree/.tracked: the last copy's list
+(cd "$root" && git ls-files) | sort > "$tree/.tracked.new"
+if [ -f "$tree/.tracked" ]; then
+    comm -23 "$tree/.tracked" "$tree/.tracked.new" |
+        while IFS= read -r f; do rm -f -- "$tree/$f"; done
+fi
+mv "$tree/.tracked.new" "$tree/.tracked"
 version=$("$root/tools/version.sh")
 [ "$(cat "$tree/VERSION" 2>/dev/null)" = "$version" ] || echo "$version" > "$tree/VERSION"
 # (a Raspberry Pi has no clock: its kernel's time starts at the last
