@@ -3476,3 +3476,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   that window up: GavML at 2x 12% of the processor for displayd (7% at
   1x; over 20% before). tests/viewer checks it (lane c); lanes c, d and
   i passed on i386, x86_64 and AArch64. Manual 10.4, appendix E.
+- **2026-12-02** — `main` moved up to `next` (5f19540, the owner's go):
+  displayd's zoom, BASIC's manual. Suites: i386 all passed (234); on
+  x86_64 and AArch64 the failures of the full run passed in their lanes
+  alone, but for the BASIC index check, which failed because the 64-bit
+  trees kept files no longer tracked (BASIC's renamed chapters):
+  build-x86_64.sh and build-aarch64.sh now take them away.
