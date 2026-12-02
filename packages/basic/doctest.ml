@@ -1,7 +1,9 @@
 (* The examples of a Markdown file run as tests (doc/decisions/basic.md,
    "How the examples are tests"): a ```basic block and the ```output
    block after it, a ```session block. ⟨Esc⟩ presses Esc once what comes
-   before it has been written; ⟨type Ada⟩ types Ada and Enter.
+   before it has been written; ⟨type Ada⟩ types Ada and Enter; ⟨key q⟩
+   (or ⟨key left⟩...) presses a key for INKEY$. RND gives the same
+   numbers in every run (a seed of the tests').
 
    basic --test FILE.md... (and tests/basic/host.sh on the host): the
    exit status is 1 if one fails. *)
@@ -11,6 +13,7 @@ type event =
   | Command of string                   (* typed at Ready.: "> " in a session *)
   | Esc
   | Type of string                      (* typed for an INPUT *)
+  | Key of string                       (* pressed for INKEY$, as INKEY$ gives it *)
 
 module Str_find = struct
   let find s w =
@@ -19,31 +22,39 @@ module Str_find = struct
     go 0
 end
 
-(* "Name? ⟨type Ada⟩" -> Expect "Name? ", Type "Ada" *)
+(* ⟨key …⟩: a character, or a key's name; as INKEY$ gives it (the MSX's
+   codes for the arrows) *)
+let key_of name =
+  match String.lowercase_ascii name with
+  | "left" -> "\029" | "right" -> "\028" | "up" -> "\030" | "down" -> "\031"
+  | "enter" -> "\r" | "backspace" -> "\b" | "space" -> " "
+  | _ -> name
+
+(* "Name? ⟨type Ada⟩" -> Expect "Name? ", Type "Ada"; ⟨Esc⟩, ⟨key q⟩ *)
 let events_of_line ~session line =
   if session && String.length line >= 2 && String.sub line 0 2 = "> " then
     [ Command (String.sub line 2 (String.length line - 2)) ]
   else begin
-    let esc = "⟨Esc⟩" and ty = "⟨type " and close = "⟩" in
+    let opening = "⟨" and closing = "⟩" in
     let find s w = try Some (Str_find.find s w) with Not_found -> None in
     let cut s i = String.sub s i (String.length s - i) in
     let rec go s acc text_before =
-      match find s esc, find s ty with
-      | Some i, None ->
+      match find s opening with
+      | Some i when (match find (cut s i) closing with Some _ -> true | None -> false) ->
         let acc = if i > 0 then Expect (String.sub s 0 i) :: acc else acc in
-        go (cut s (i + String.length esc)) (Esc :: acc) (text_before || i > 0)
-      | Some i, Some j when i < j ->
-        let acc = if i > 0 then Expect (String.sub s 0 i) :: acc else acc in
-        go (cut s (i + String.length esc)) (Esc :: acc) (text_before || i > 0)
-      | _, Some j ->
-        let acc = if j > 0 then Expect (String.sub s 0 j) :: acc else acc in
-        let rest = cut s (j + String.length ty) in
-        let k = Str_find.find rest close in
-        go (cut rest (k + String.length close)) (Type (String.sub rest 0 k) :: acc) false
-      | None, None ->
+        let rest = cut s (i + String.length opening) in
+        let k = Str_find.find rest closing in
+        let inside = String.sub rest 0 k in
+        let after = cut rest (k + String.length closing) in
+        let starts p = String.length inside > String.length p && String.sub inside 0 (String.length p) = p in
+        if inside = "Esc" then go after (Esc :: acc) (text_before || i > 0)
+        else if starts "type " then go after (Type (cut inside 5) :: acc) false
+        else if starts "key " then go after (Key (key_of (cut inside 4)) :: acc) (text_before || i > 0)
+        else go after (Expect (opening ^ inside ^ closing) :: acc) true
+      | _ ->
         (match acc with
          | Type _ :: _ when s = "" -> List.rev acc
-         | Esc :: _ when s = "" -> List.rev (if text_before then Expect "\n" :: acc else acc)
+         | (Esc | Key _) :: _ when s = "" -> List.rev (if text_before then Expect "\n" :: acc else acc)
          | _ -> List.rev (Expect (s ^ "\n") :: acc)) in
     go line [] false
   end
@@ -53,7 +64,7 @@ let transcript events =
   String.concat "" (List.map (function
       | Expect s -> s
       | Command c -> "> " ^ c ^ "\n"
-      | Esc -> ""
+      | Esc | Key _ -> ""
       | Type w -> w ^ "\n") events)
 
 let rstrip s =
@@ -185,6 +196,7 @@ let fake_link_to sleep addr =
 (* the machine's font and palette, for the tests' screen (the window's) *)
 let font_text = ref ""
 let palette_text = ref ""
+let manual_dir = ref ""                 (* HELP's *)
 
 let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.cpu_relax ()) ~session (program : string list) (expected : event list) =
   let out = Buffer.create 256 in
@@ -219,6 +231,9 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
         | _ -> ())
     | [] -> () in
   let clock = ref 1000. in
+  (* RND as the same numbers in every run of the tests (RANDOMIZE alone
+     still draws a seed of its own) *)
+  Random.init 2026;
   (* a screen of the test's own, the window's colours: the drawing
      statements run as in the window, POINT, XSIZE and HIT read it (what
      PRINT writes goes to the test's text, not to it) *)
@@ -244,7 +259,11 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
     point = (fun x y ->
         if x < 0 || y < 0 || x >= screen.Screen.width || y >= screen.Screen.height then -1
         else Screen.pixel screen x y);
-    inkey = (fun () -> "");
+    (* a key of the transcript, once what comes before it is written *)
+    inkey = (fun () ->
+        match next_event () with
+        | Some (Key k) when ready_for_event () -> take_event (); k
+        | _ -> "");
     timer = (fun () -> !clock);
     ask = (fun _system q _timeout ->
         if model then ("echo: " ^ q, 10 + String.length q)
@@ -271,6 +290,7 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
   (* going back, what the program writes again is not the test's *)
   r.Repl.quiet_back <- true;
   r.Repl.at_run <- (fun () -> Screen.at_run screen);
+  r.Repl.manual <- !manual_dir;
   r.Repl.snapshot <- (fun () -> Screen.snapshot screen);
   r.Repl.dir <- Filename.get_temp_dir_name ();
   (* SHARE: nothing shared at each example's start *)
@@ -357,9 +377,10 @@ let quiet_host = {
   link_to = (fun _ -> raise (Value.Error "No network here"));
 }
 
-let run ?system ?sleep ?(font = "") ?(palette = "") args =
+let run ?system ?sleep ?(font = "") ?(palette = "") ?(manual = "") args =
   font_text := font;
   palette_text := palette;
+  manual_dir := manual;
   let inside = system <> None in
   (* a directory: its .md files, in order *)
   let files = List.concat_map (fun a ->

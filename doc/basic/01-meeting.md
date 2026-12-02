@@ -152,6 +152,25 @@ Esc is always the way out: from a program that loops forever, from a
 long computation, from a question the machine is waiting for you to
 answer.
 
+## Asking the machine: HELP
+
+The machine knows its own manual: `HELP` and the name of a statement,
+a command or a function writes what this manual's reference says of it
+(chapters 13 and 14), on the lines of the screen.
+
+```session
+> HELP WAIT
+WAIT
+WAIT s — waits s seconds; Esc stops it. In a task, it sleeps without looking at the keys.
+Ready.
+> HELP LEN
+LEN(x): the characters of a text, the elements of a list, the keys of a dictionary
+Ready.
+> HELP ZORK
+No help for ZORK
+Ready.
+```
+
 ## Leaving
 
 Close the window with its close box, or type `SYSTEM`. What is in the

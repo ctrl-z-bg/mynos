@@ -27,6 +27,8 @@ type t = {
   mutable share_dir : string;           (* SHARE's: what httpd serves as /basic *)
   mutable today : unit -> string;       (* "2026-12-02": SHARE's dates *)
   mutable address : unit -> string;     (* this machine's, for SHARE's address *)
+  mutable manual : string;              (* the manual's directory: HELP reads its reference *)
+  mutable width : unit -> int;          (* the screen's columns: HELP's lines (0: as they are) *)
   mutable mode : mode;
   mutable cls : unit -> unit;
   mutable at_run : unit -> unit;        (* RUN: the machine's colours back, no sprites *)
@@ -301,6 +303,97 @@ let dir_remote r url =
   | Value.List l -> list_index r (Array.to_list (Value.list_items l))
   | _ -> raise (Value.Error "Not a list of programs")
   | exception Value.Error _ -> raise (Value.Error "Not a list of programs")
+
+(* {1 HELP: the manual's reference, at Ready.}
+
+   HELP NAME writes the entries of the reference (the manual's chapters
+   13 and 14, as the package has them) for a statement, a command or a
+   function: the manual itself, so that the two never differ. *)
+
+let read_text file = try Some (In_channel.with_open_bin file In_channel.input_all) with Sys_error _ -> None
+
+(* the manual's markdown as text for the screen: no backticks, no bold *)
+let plain s =
+  let b = Buffer.create (String.length s) in
+  String.iter (fun c -> if c <> '`' && c <> '*' then Buffer.add_char b c) s;
+  Buffer.contents b
+
+(* words to the screen's width *)
+let wrap width text =
+  if width <= 0 then [ text ]
+  else begin
+    let lines = ref [] and cur = Buffer.create width in
+    List.iter (fun w ->
+        if w <> "" then begin
+          let l = Value.Utf8.length (Buffer.contents cur) in
+          if l > 0 && l + 1 + Value.Utf8.length w > width then begin
+            lines := Buffer.contents cur :: !lines; Buffer.clear cur
+          end;
+          if Buffer.length cur > 0 then Buffer.add_char cur ' ';
+          Buffer.add_string cur w
+        end) (String.split_on_char ' ' text);
+    if Buffer.length cur > 0 then lines := Buffer.contents cur :: !lines;
+    List.rev !lines
+  end
+
+(* the statements' entries: "### PLAY", its paragraphs *)
+let statement_entries text name =
+  let lines = String.split_on_char '\n' text in
+  let rec go acc cur = function
+    | [] -> List.rev (match cur with Some (h, b) -> (h, List.rev b) :: acc | None -> acc)
+    | l :: rest when String.length l > 4 && String.sub l 0 4 = "### " ->
+      let acc = match cur with Some (h, b) -> (h, List.rev b) :: acc | None -> acc in
+      go acc (Some (String.sub l 4 (String.length l - 4), [])) rest
+    | l :: rest when String.length l > 2 && String.sub l 0 2 = "# " -> go acc cur rest
+    | l :: rest -> go acc (match cur with Some (h, b) -> Some (h, l :: b) | None -> None) rest in
+  List.filter (fun (h, _) ->
+      let h = String.uppercase_ascii h in
+      let first = match String.index_opt h ' ' with Some i -> String.sub h 0 i | None -> h in
+      let first = if String.ends_with ~suffix:"," first then String.sub first 0 (String.length first - 1) else first in
+      first = name || h = name || (String.length h > String.length name
+                                    && String.sub h 0 (String.length name + 1) = name ^ " "
+                                    && String.contains name ' '))
+    (go [] None lines)
+
+(* the functions' rows: "| `PLAY(n)` | what it gives |" *)
+let function_entries text name =
+  List.filter_map (fun l ->
+      match String.split_on_char '|' l with
+      | "" :: f :: g :: _ ->
+        let names = List.filter_map (fun part ->
+            let part = String.trim part in
+            if String.length part > 2 && part.[0] = '`' then
+              let p = String.sub part 1 (String.length part - 1) in
+              let stop = ref 0 in
+              while !stop < String.length p && (match p.[!stop] with 'A' .. 'Z' | '$' -> true | _ -> false) do incr stop done;
+              Some (String.sub p 0 !stop)
+            else None) (String.split_on_char ',' f) in
+        if List.mem name names then Some (String.trim (plain f), String.trim (plain g)) else None
+      | _ -> None) (String.split_on_char '\n' text)
+
+let help r arg =
+  let name = String.uppercase_ascii (String.trim (String.map (fun c -> if c = '"' then ' ' else c) arg)) in
+  let width = r.width () in
+  let out text = List.iter (fun l -> print r l; print r "\n") (wrap width text) in
+  if name = "" then
+    List.iter out [ "HELP and a statement, a command or a function: HELP PLAY, HELP LEN, HELP RUN.";
+                    "The whole manual is in " ^ (if r.manual = "" then "the package" else r.manual) ^ "." ]
+  else begin
+    let file f = read_text (Filename.concat r.manual f) in
+    let statements = match file "13-statements.md" with Some t -> statement_entries t name | None -> [] in
+    let functions = match file "14-functions.md" with Some t -> function_entries t name | None -> [] in
+    if statements = [] && functions = [] then
+      raise (Value.Error (if file "13-statements.md" = None then "No manual here" else "No help for " ^ name));
+    List.iter (fun (h, body) ->
+        out (plain h);
+        (* the paragraphs, each on lines of its own *)
+        let paras = List.fold_left (fun (cur, acc) l ->
+            if String.trim l = "" then ([], if cur = [] then acc else List.rev cur :: acc)
+            else (String.trim l :: cur, acc)) ([], []) body in
+        let paras = List.rev (match paras with (cur, acc) -> if cur = [] then acc else List.rev cur :: acc) in
+        List.iter (fun p -> out (plain (String.concat " " p))) paras) statements;
+    List.iter (fun (f, g) -> out (f ^ ": " ^ g)) functions
+  end
 
 (* RENUM [start[, step]]: every line numbered, the jumps to numbers
    following them *)
@@ -585,6 +678,7 @@ let command r (s : string) =
         else raise (Value.Error "DIR, or DIR \"http://address\"");
         `Done
       | "SHARE" -> share r rest; `Done
+      | "HELP" -> help r rest; `Done
       | "RENUM" -> renum r rest; `Done
       | "EDIT" -> r.edit r; `Done
       | "SYSTEM" -> raise Quit
@@ -700,6 +794,7 @@ let create host =
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
             read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
             share_dir = "/disk/web/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
+            manual = ""; width = (fun () -> 0);
             edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None;
             snapshot = (fun () -> fun () -> ()); quiet_back = false; start_screen = (fun () -> ());
             start_seed = Random.get_state (); cur_stop = None; cur_ctx = None; stop_inside = false; can_back = false;

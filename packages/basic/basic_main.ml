@@ -14,18 +14,27 @@
 
 let version = "1.0"
 
-let data_file name =
-  let dirs = List.filter_map (fun d -> d) [
+let data_dirs () =
+  List.filter_map (fun d -> d) [
       Sys.getenv_opt "BASIC_DIR";
       Some "/disk/pkg/basic";
       Some (Filename.dirname Sys.executable_name);
       (if Array.length Sys.argv > 0 then Some (Filename.dirname Sys.argv.(0)) else None);
-    ] in
+    ]
+
+let data_file name =
+  let dirs = data_dirs () in
   match List.find_opt (fun d -> Sys.file_exists (Filename.concat d name)) dirs with
   | Some d -> In_channel.with_open_bin (Filename.concat d name) In_channel.input_all
   | None ->
     Printf.eprintf "basic: no %s (in %s)\n%!" name (String.concat ", " dirs);
     exit 2
+
+(* the manual (the package's manual/), for HELP *)
+let manual_dir () =
+  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "manual/13-statements.md")) (data_dirs ()) with
+  | Some d -> Filename.concat d "manual"
+  | None -> ""
 
 (* {1 On standard output} *)
 
@@ -68,6 +77,7 @@ let console_host () =
 
 let console r =
   Repl.set_host r (console_host ());
+  r.Repl.manual <- manual_dir ();
   r.Repl.dir <- Sys.getcwd ()
 
 (* --allow HOST,SERVICE/REQUEST,...: what basic -e and -p may reach *)
@@ -185,6 +195,8 @@ let window ?(full = false) file =
   r.Repl.read <- (fun () -> Window.read_line w ~input:false);
   r.Repl.cls <- (fun () -> Screen.clear s);
   r.Repl.at_run <- (fun () -> Screen.at_run s);
+  r.Repl.manual <- manual_dir ();
+  r.Repl.width <- (fun () -> s.Screen.cols);
   r.Repl.snapshot <- (fun () -> Screen.snapshot s);
   r.Repl.edit <- Window.edit w;
   r.Repl.error_colour <- (fun on ->
@@ -261,7 +273,7 @@ let () =
   | [ "-p"; file ] -> run_file file
   | "--test" :: files ->
     exit (Doctest.run ~system:Mynos_services.doctest_system ~sleep:Mynos.sleep
-            ~font:(data_file "font.txt") ~palette:(data_file "palette.txt") files)
+            ~font:(data_file "font.txt") ~palette:(data_file "palette.txt") ~manual:(manual_dir ()) files)
   | [ "--full" ] -> window ~full:true None
   | [ "--full"; file ] -> window ~full:true (Some file)
   | [ "--boot"; "on" ] -> boot_switch true

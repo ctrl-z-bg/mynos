@@ -26,7 +26,7 @@ let is_builtin s = List.mem s builtins
 
 (* only at Ready. *)
 let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM";
-                       "REPLAY"; "LISTING"; "EXPLAIN"; "BREAK"; "SHARE" ]
+                       "REPLAY"; "LISTING"; "EXPLAIN"; "BREAK"; "SHARE"; "HELP" ]
 
 (* the machine's statements: their arguments, expressions between commas *)
 let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";

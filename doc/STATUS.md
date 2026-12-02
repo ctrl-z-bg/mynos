@@ -3407,6 +3407,23 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   manuals': drawings checked with `POINT` on the examples' screen (the
   machine's font and palette), `LINK` with `echo.test`, `SHARE` in a
   session; host tests: 224 examples.
+- **2026-12-02** — `main` moved to MyNOS BASIC's phase 4 (f38b25a, a
+  fast-forward from 7147304, the owner's go; mynos-pa14.4 closed). The
+  suites: i386 all ok but Ariadne's 5 (64-bit only; the sound check
+  passed at its second run); x86_64 and AArch64 ok once the examples'
+  SHARE directory was fixed for MyNOS's /tmp; inside MyNOS 225 (i386)
+  and 231 (64-bit) examples pass.
+- **2026-12-02** — MyNOS BASIC's manual (mynos-pa14.5, the owner's six
+  points): keys in the examples' transcripts and a fixed `RND` seed in
+  the tests (chapter 10's games tested); `HELP` at `Ready.` from the
+  manual's own reference; chapter 12 "A game for two" (Duel over LINK,
+  tested against echo.test), the reference now chapters 13 to 15. Host
+  tests: 227 examples.
+- **2026-12-02** — MyNOS BASIC's manual: appendix D brought to phase 4
+  (the MSX's ways, written here), the reference read against the
+  interpreter (alphabetical, `ENDIF`, appendix A's 77 messages), and
+  appendix F, the index, made by `tools/basic-index.py` and checked by
+  the suite. Host tests: 228 examples.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

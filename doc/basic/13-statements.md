@@ -1,4 +1,4 @@
-# 12. Statements and commands
+# 13. Statements and commands
 
 In alphabetical order. In the forms, `[ ]` marks what may be left out,
 `…` what may be repeated; `n`, `x`, `c` are numbers (`c` a colour from 0
@@ -83,6 +83,12 @@ can go back, and then `CONT` goes on).
 texts without quotes (to the next comma). The program does not run
 them; `READ` takes them in the order they are written.
 
+### DESCRIBE
+
+`DESCRIBE service$` — writes a service's requests: their arguments and
+answers (in MyNOS's notation: `I` a number, `S` a text, `(a:I,b:S)` a
+dictionary…), and `(reads)` for those that change nothing.
+
 ### DIGITS
 
 `DIGITS n` — how many decimals a fraction that goes on is written with,
@@ -95,12 +101,6 @@ PRINT 1 / 3
 ```output
 0.33333…
 ```
-
-### DESCRIBE
-
-`DESCRIBE service$` — writes a service's requests: their arguments and
-answers (in MyNOS's notation: `I` a number, `S` a text, `(a:I,b:S)` a
-dictionary…), and `(reads)` for those that change nothing.
 
 ### DIM
 
@@ -131,18 +131,18 @@ Esc back to `Ready.`, F5 or Ctrl-R runs.
 `END` — ends the program (in a task, the task). Also `END IF`, `END WHILE`, `END SUB`,
 `END FUNCTION`, which close blocks.
 
+### EXIT
+
+`EXIT FOR`, `EXIT WHILE` — leaves the innermost loop of that kind.
+`EXIT SUB`, `EXIT FUNCTION` — leaves the procedure (a `FUNCTION` left so
+gives no value: an error where its value is used).
+
 ### EXPLAIN — Ready.
 
 `EXPLAIN [words$]` — asks the model why the last error happened, and
 writes its answer; `words$` is added to the question. It counts as a
 question of the session. Errors: `No error to explain`, `No language
 model (llm.env)`.
-
-### EXIT
-
-`EXIT FOR`, `EXIT WHILE` — leaves the innermost loop of that kind.
-`EXIT SUB`, `EXIT FUNCTION` — leaves the procedure (a `FUNCTION` left so
-gives no value: an error where its value is used).
 
 ### FOR … NEXT
 
@@ -199,11 +199,18 @@ Errors: `GOSUB too deep (1000)`; the jumps' errors of `GOTO`.
 program starts: `No line 100`, `No label again`, `GOTO into a FOR block`
 (or `WHILE`, `IF`), `GOTO into a SUB`, `GOTO out of a SUB`.
 
+### HELP — Ready.
+
+`HELP name` — writes what this reference says of a statement, a
+command or a function (`HELP PLAY` gives both the statement and
+`PLAY(n)`); `HELP` alone says how. The text is the manual's own, from
+the package (`/disk/pkg/basic/manual`). Errors: `No help for NAME`.
+
 ### IF
 
 `IF cond THEN statements [ELSE statements]` on one line;
 `IF cond THEN target` jumps. With nothing after `THEN`, a block:
-`IF cond THEN` … `[ELSEIF cond THEN …]` … `[ELSE …]` … `END IF`.
+`IF cond THEN` … `[ELSEIF cond THEN …]` … `[ELSE …]` … `END IF` (or `ENDIF`).
 Errors: `Type mismatch` if the condition is a text or a structure;
 `IF without END IF`.
 
@@ -230,16 +237,16 @@ session: questions asked, tokens spent (100 and 200 000 at the start).
 
 `LINE x1, y1, x2, y2 [, c]` — a line between two dots.
 
+### LIST — Ready.
+
+`LIST`, `LIST 20`, `LIST 10-50`, `LIST -50`, `LIST 50-` — the program,
+or a part of it.
+
 ### LISTING — Ready.
 
 `LISTING what$` — asks the model for a program that does `what$`; it is
 written into `/disk/basic/listing1.bas` (`listing2`… if that is taken)
 and shown, never run, and the program in the machine is not touched.
-
-### LIST — Ready.
-
-`LIST`, `LIST 20`, `LIST 10-50`, `LIST -50`, `LIST 50-` — the program,
-or a part of it.
 
 ### LOAD — Ready.
 
@@ -266,6 +273,13 @@ lists it. Errors: `No file /disk/basic/name.bas`.
 
 `PAINT x, y [, c]` — fills the region of the colour of `x, y`.
 
+### PALETTE
+
+`PALETTE n, r, g, b` — colour `n` (0 to 255) becomes red `r`, green
+`g`, blue `b` (0 to 255), at once on the whole screen. `PALETTE` alone,
+and `RUN`, give the machine's colours back. Errors: `Out of domain in
+PALETTE`.
+
 ### PLAY
 
 `PLAY a$ [, b$ [, c$]]` — plays music in the MSX's language (chapter
@@ -273,13 +287,6 @@ lists it. Errors: `No file /disk/basic/name.bas`.
 its voice's, started together; `""` adds nothing to its voice. `S`, `M`
 (envelopes), `X`, `Y` (noise) as well as the MSX's letters. Errors:
 `Bad music: … at n`, `PLAY takes 1 to 3 arguments`.
-
-### PALETTE
-
-`PALETTE n, r, g, b` — colour `n` (0 to 255) becomes red `r`, green
-`g`, blue `b` (0 to 255), at once on the whole screen. `PALETTE` alone,
-and `RUN`, give the machine's colours back. Errors: `Out of domain in
-PALETTE`.
 
 ### PRESET
 
@@ -292,6 +299,10 @@ between items, `,` goes to the next column of 8; a `;` or `,` at the
 end keeps the cursor on the row. Numbers as chapter 3 says, texts as
 they are, lists and dictionaries as in a program.
 
+### PSET
+
+`PSET x, y [, c]` — a dot.
+
 ### PUT SPRITE
 
 `PUT SPRITE n, x, y, p [, colour]` — sprite `n` (0 to 31) shows pattern
@@ -299,10 +310,6 @@ they are, lists and dictionaries as in a program.
 one); off the screen, partly or wholly, is allowed. `PUT SPRITE n, OFF`
 takes it away. The lower number is above. See chapter 8. Errors: `No
 sprite 7 (SPRITE 7, ...)`, `Out of domain in PUT SPRITE`.
-
-### PSET
-
-`PSET x, y [, c]` — a dot.
 
 ### RAISE
 
@@ -333,16 +340,16 @@ corners; `filled` `TRUE` fills it.
 `REMOVE l, i` — takes the i-th element out of a list; `REMOVE d, k$` the
 key out of a dictionary. Errors: `Index 4 out of 1 to 3`, `No key "x"`.
 
+### RENUM — Ready.
+
+`RENUM [start [, step]]` — numbers every line again (10, 20… without
+arguments), and the jumps to numbers with them.
+
 ### REPLAY — Ready.
 
 `REPLAY` — runs the program again, as `RUN`, with each `ASK$` and
 `HTTP$` answered from the last run's record, without asking. Errors:
 `Not in the record: "…"` when the program asks something else.
-
-### RENUM — Ready.
-
-`RENUM [start [, step]]` — numbers every line again (10, 20… without
-arguments), and the jumps to numbers with them.
 
 ### RESTORE
 
@@ -402,13 +409,6 @@ shared: name`, `No program to share`.
 
 `SOUND hz, ms` — a tone, after the music already playing.
 
-### SPRITE
-
-`SPRITE p, rows` — pattern `p` (0 to 63) from a list of up to 16 texts
-of up to 16 characters: `.` or a space clear, `#` the sprite's colour,
-`0` to `9` and `A` to `F` the colours 0 to 15. Errors: `A sprite: up to
-16 rows of up to 16 of . # 0-9 A-F`.
-
 ### SPAWN
 
 `t = SPAWN NAME(values)` — starts the `SUB` (or `FUNCTION`) `NAME` as a
@@ -420,6 +420,13 @@ keys. An error a task does not catch stops the program; the program's
 end ends its tasks; Esc stops all of them, `CONT` goes on with all of
 them. See chapter 7. Errors: `Too many tasks (16)`, `No SUB or FUNCTION
 name`, `Only the program reads the keys`.
+
+### SPRITE
+
+`SPRITE p, rows` — pattern `p` (0 to 63) from a list of up to 16 texts
+of up to 16 characters: `.` or a space clear, `#` the sprite's colour,
+`0` to `9` and `A` to `F` the colours 0 to 15. Errors: `A sprite: up to
+16 rows of up to 16 of . # 0-9 A-F`.
 
 ### STEP — Ready.
 
@@ -447,16 +454,16 @@ again).
 `STOP` — stops the program as Esc does: `Break in 30`, and `CONT` goes
 on.
 
-### SYSTEM — Ready.
-
-`SYSTEM` — leaves MyNOS BASIC: the window closes; on the whole screen
-(`basic --full`), the graphical session ends too, if BASIC started it.
-
 ### SUB … END SUB
 
 `SUB NAME[(p, …)]` … `END SUB` — a procedure, called as a statement:
 `NAME values`. See chapter 7. Errors: `NAME takes 1 argument`, `No SUB
 name`.
+
+### SYSTEM — Ready.
+
+`SYSTEM` — leaves MyNOS BASIC: the window closes; on the whole screen
+(`basic --full`), the graphical session ends too, if BASIC started it.
 
 ### TRACE
 
