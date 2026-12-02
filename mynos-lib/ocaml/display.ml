@@ -98,8 +98,8 @@ let inject_pointer_args =
 module Protocol = struct
   let id = "display/1"
   let summary =
-    "The display (displayd, in C): the graphical session, windows whose \
-     pixels are shared with it, their events."
+    "The display (displayd, in C): the graphical session, windows (their \
+     pixels shared with it, or copied, from another machine), their events."
   let requests = Ipc.[
       request ~safe:true 0 "info" "The screen's size, in pixels." Wire.unit size_codec;
       request 1 "create" "A window, of this size (its content): its number. It shows once attached."
