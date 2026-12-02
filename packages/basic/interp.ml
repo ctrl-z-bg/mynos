@@ -39,6 +39,14 @@ let error_text msg loc =
 let fail msg = raise (Value.Error msg)
 let failf fmt = Printf.ksprintf fail fmt
 
+(* a link to another machine (LINK): lines of text, both ways *)
+type link = {
+  peer : string;                        (* its address *)
+  send_line : string -> unit;           (* raises Value.Error when it cannot *)
+  recv_line : float -> string option;   (* waits at most so many seconds: None; End_of_file: gone *)
+  close : unit -> unit;
+}
+
 type host = {
   print : string -> unit;
   column : unit -> int;                 (* the cursor's, from 0 *)
@@ -64,6 +72,11 @@ type host = {
   describe : string -> string;
   trace : bool -> string;               (* on: start; off: stop, and what was recorded *)
   sleep : float -> unit;                (* seconds: a wait for a message *)
+  link_wait : (unit -> unit) -> (string -> unit) -> link;
+      (** [link_wait check waiting]: another machine's link, waited for
+          on port 6502; [waiting] is told this machine's address, [check]
+          is called often (it raises to stop) *)
+  link_to : string -> link;             (* a link to the machine waiting at that address *)
 }
 
 (* {1 Compiled code} *)
@@ -233,7 +246,7 @@ type t = {
   (* the tasks (phase 4, "Tasks") *)
   mutable task_id : int;                (* this machine's task: 0, the program *)
   mutable parent_id : int;
-  mutable had_tasks : bool;             (* this run started one: no going back *)
+  mutable no_back : string option;      (* why this run cannot be gone back in: a task, a link *)
 }
 
 and exchange = { key : string; shown : string; result : (string, string) result }
@@ -247,7 +260,7 @@ let create host = {
   steps = 0; stop_at = max_int; breaks = Hashtbl.create 8; stopping = Stop_break; stop_inside = false;
   journal = []; back = [||]; back_pos = 0; back_to = -1; apply_stop = (fun _ -> ());
   undone = []; future = []; stmt_loc = None; stop_ctx = None;
-  task_id = 0; parent_id = 0; had_tasks = false;
+  task_id = 0; parent_id = 0; no_back = None;
 }
 
 let global m name =
@@ -267,7 +280,7 @@ let is_text_name n = String.ends_with ~suffix:"$" n
 
 let arity = function
   | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" | "PARENT" | "TASK" -> (0, 0)
-  | "RECEIVE" -> (0, 1)
+  | "RECEIVE" | "LINK" -> (0, 1)
   | "SPAWN" -> (1, max_int)
   | "ASK$" -> (1, 2)
   | "HTTP$" -> (1, 3)
@@ -949,9 +962,21 @@ exception Task_end                      (* the program ended: a task stops where
 let max_tasks = 16
 let max_waiting = 1000                  (* messages in a mailbox: past them SEND waits *)
 
+type message = Msg of Value.t | Lost_link    (* a link gone: RECEIVE's error *)
+
+type link_state = {
+  l : link;
+  owner : int;                          (* the task that made it: its mailbox, its end *)
+  send_lock : Mutex.t;
+  mutable lost : bool;
+  mutable closed : bool;
+}
+
 type group = {
   glock : Mutex.t;
-  boxes : (int, Value.t Queue.t) Hashtbl.t;   (* by task: those running, and 0 *)
+  boxes : (int, message Queue.t) Hashtbl.t;   (* by task: those running, and 0 *)
+  links : (int, link_state) Hashtbl.t;        (* by number, as tasks *)
+  mutable readers : unit Domain.t list;       (* a link's: its lines into its owner's mailbox *)
   mutable next_task : int;
   mutable live : int;
   mutable domains : unit Domain.t list;
@@ -1032,13 +1057,45 @@ let ensure_group m =
   match Atomic.get tasks with
   | Some g -> g
   | None ->
-    let g = { glock = Mutex.create (); boxes = Hashtbl.create 16; next_task = 1; live = 0; domains = [];
+    let g = { glock = Mutex.create (); boxes = Hashtbl.create 16; links = Hashtbl.create 4; readers = [];
+              next_task = 1; live = 0; domains = [];
               ended = false; paused = false; resumes = 0; break_at = None; failure = None;
               plain = m.host; program_m = m } in
     Hashtbl.replace g.boxes 0 (Queue.create ());
     m.host <- locked m.host;
     Atomic.set tasks (Some g);
     g
+
+(* the links a task made, closed when it ends (the other machine's
+   RECEIVE then gives "Link lost") *)
+let close_links g which =
+  let ls = group_locked g (fun () ->
+      Hashtbl.fold (fun _ ls acc -> if which ls && not ls.closed then (ls.closed <- true; ls :: acc) else acc) g.links []) in
+  List.iter (fun ls -> try ls.l.close () with _ -> ()) ls
+
+(* a link's reader: its lines, as values, into its owner's mailbox *)
+let link_reader g ls sleep =
+  let deliver e =
+    let rec go () =
+      match group_locked g (fun () ->
+          if g.ended || ls.closed then `Done
+          else match Hashtbl.find_opt g.boxes ls.owner with
+            | Some q when Queue.length q >= max_waiting -> `Full
+            | Some q -> Queue.add e q; `Done
+            | None -> `Done) with
+      | `Full -> sleep 0.005; go ()
+      | `Done -> () in
+    go () in
+  let rec go () =
+    if not (group_locked g (fun () -> g.ended || ls.closed)) then
+      match ls.l.recv_line 0.2 with
+      | None -> go ()
+      | Some line ->
+        (match Value.of_wire line with
+         | v -> deliver (Msg v); go ()
+         | exception _ -> ls.lost <- true; deliver Lost_link)
+      | exception _ -> ls.lost <- true; deliver Lost_link in
+  go ()
 
 (* the program's end (task 0's): the tasks stop, and are waited for *)
 let end_tasks m =
@@ -1050,6 +1107,8 @@ let end_tasks m =
       | [] -> ()
       | ds -> List.iter Domain.join ds; join () in
     join ();
+    close_links g (fun _ -> true);
+    List.iter Domain.join (group_locked g (fun () -> let r = g.readers in g.readers <- []; r));
     m.host <- g.plain;
     Atomic.set tasks None
   | _ -> ()
@@ -1340,6 +1399,7 @@ and builtin m f name args =
     (match timeout with Some t when t < 0. -> fail "Out of domain in RECEIVE" | _ -> ());
     receive m timeout
   | "SPAWN" -> let name = str (arg 0) in spawn m name (Array.init (n - 1) (fun i -> arg (i + 1)))
+  | "LINK" -> link m (if n = 1 then Some (str (arg 0)) else None)
   | _ -> failf "No function %s" name
 
 (* {2 Assigning} *)
@@ -1789,6 +1849,10 @@ and receive m timeout =
           match Hashtbl.find_opt g.boxes m.task_id with
           | Some q when not (Queue.is_empty q) -> Some (Queue.pop q)
           | _ -> None) in
+  let take () = match take () with
+    | Some (Msg v) -> Some v
+    | Some Lost_link -> fail "Link lost"
+    | None -> None in
   (* going back over a run without tasks: no one sends; the wait an Esc
      stopped is stopped again *)
   if going_back m then (match timeout with Some _ -> Value.Null | None -> raise Interrupted)
@@ -1819,15 +1883,56 @@ and send m target v =
       | None -> `No
       | Some g ->
         group_locked g (fun () ->
-            match Hashtbl.find_opt g.boxes k with
-            | Some q when Queue.length q >= max_waiting -> `Full
-            | Some q -> Queue.add v q; `Sent
-            | None -> if k > 0 && k < g.next_task then `Sent else `No) in
+            match Hashtbl.find_opt g.links k with
+            | Some ls -> `Link ls
+            | None ->
+              match Hashtbl.find_opt g.boxes k with
+              | Some q when Queue.length q >= max_waiting -> `Full
+              | Some q -> Queue.add (Msg v) q; `Sent
+              | None -> if k > 0 && k < g.next_task then `Sent else `No) in
     match r with
     | `Sent -> ()
+    | `Link ls ->
+      (* over the network: one line; a link that cannot is lost *)
+      if ls.lost || ls.closed then fail "Link lost";
+      (try Mutex.protect ls.send_lock (fun () -> ls.l.send_line (Value.to_wire v))
+       with Value.Error _ | Sys_error _ | End_of_file | Failure _ -> ls.lost <- true; fail "Link lost")
     | `No -> failf "No task %d" k
     | `Full -> waiting m; m.host.sleep 0.005; go () in
   go ()
+
+(* LINK: another machine's program, as a task: waited for (no address),
+   or reached *)
+and link m addr =
+  let r = session m in
+  let g = ensure_group r in
+  let l = match addr with
+    | Some a ->
+      permit m ~all:(fun () -> r.all_hosts) ~set_all:(fun () -> r.all_hosts <- true) a ("link with " ^ a);
+      m.host.link_to a
+    | None ->
+      if not (List.mem "links" r.allowed || List.mem "links" r.granted || List.mem "*" r.granted) then begin
+        match get_confirm m "Allow another machine to link with this one? (Y/N) " with
+        | 'Y' | 'A' -> r.allowed <- "links" :: r.allowed
+        | _ -> fail "Not allowed: a link"
+      end;
+      let l = m.host.link_wait (fun () -> waiting m) (fun a ->
+          m.host.print (Printf.sprintf "Waiting for a link on %s (Esc stops)\n" a)) in
+      m.host.print (Printf.sprintf "Linked with %s\n" l.peer);
+      l in
+  let ls = { l; owner = m.task_id; send_lock = Mutex.create (); lost = false; closed = false } in
+  let id = group_locked g (fun () ->
+      let id = g.next_task in
+      g.next_task <- id + 1;
+      Hashtbl.replace g.links id ls;
+      id) in
+  let sleep = m.host.sleep in
+  let d = Domain.spawn (fun () -> link_reader g ls sleep) in
+  group_locked g (fun () -> g.readers <- d :: g.readers);
+  let why = Some "the program made a LINK" in
+  m.no_back <- why;
+  r.no_back <- why;
+  Value.Num (Number.of_int id)
 
 (* SPAWN: the procedure in a domain of its own, on a machine of its own *)
 and spawn m name args =
@@ -1859,8 +1964,9 @@ and spawn m name args =
      match e with
      | Failure _ -> failf "Too many tasks (%d)" max_tasks
      | e -> raise e);
-  m.had_tasks <- true;
-  g.program_m.had_tasks <- true;
+  let why = Some "the program started a task" in
+  m.no_back <- why;
+  g.program_m.no_back <- why;
   Value.Num (Number.of_int id)
 
 (* a task's life: its procedure, then its mailbox gone; an error is the
@@ -1876,6 +1982,7 @@ and task_body g tm p args =
    | Value.Error msg | Number.Error msg -> failed msg tm.stmt_loc
    | Stack_overflow -> failed (Printf.sprintf "Too deep (%d calls)" tm.max_depth) tm.stmt_loc
    | e -> failed (Printexc.to_string e) tm.stmt_loc);
+  close_links g (fun ls -> ls.owner = tm.task_id);
   group_locked g (fun () -> Hashtbl.remove g.boxes tm.task_id; g.live <- g.live - 1)
 
 let new_frame p =
@@ -1898,7 +2005,7 @@ let run m (lines : string list) =
   Number.digits := 10;
   m.steps <- 0;
   m.stmt_loc <- None;
-  m.had_tasks <- false;
+  m.no_back <- None;
   let prog = compile m lines in
   m.program <- Some prog;
   install_check m;

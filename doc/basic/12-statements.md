@@ -344,7 +344,8 @@ running it.
 `SEND t, value` — a copy of the value to task `t`'s mailbox (`PARENT`,
 `0` the program, or a number `SPAWN` gave). At most 1000 messages wait
 in a mailbox: past them `SEND` waits. To a task that has ended, the
-message is dropped. Errors: `No task 9`.
+message is dropped. To a `LINK`, the value goes to the other machine.
+Errors: `No task 9`, `Link lost`.
 
 ### SERVICES
 

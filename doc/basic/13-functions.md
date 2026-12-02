@@ -32,6 +32,7 @@ function says it is approximate (`~`).
 | `KEYS(d)` | the keys of a dictionary, a list of texts, in order |
 | `LEFT$(a$, n)` | the first `n` characters |
 | `LEN(x)` | the characters of a text, the elements of a list, the keys of a dictionary |
+| `LINK [(address$)]` | a link with another machine's program, as a task's number: waited for (without an address), or reached |
 | `LOG(x)` | the natural logarithm (~) |
 | `LOWER$(a$)` | in small letters |
 | `MID$(a$, start [, n])` | `n` characters from `start` (all the rest without `n`) |

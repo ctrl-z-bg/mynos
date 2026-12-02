@@ -17,9 +17,9 @@ let builtins = [
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
   "POINT"; "INKEY$"; "TIMER";
   "ASK$"; "HTTP$"; "CALL"; "ERR$"; "ERL";
-  "RECEIVE"; "PARENT"; "TASK";
+  "RECEIVE"; "PARENT"; "TASK"; "LINK";
 ]
-let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK" ]
+let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK"; "LINK" ]
 
 let is_builtin s = List.mem s builtins
 

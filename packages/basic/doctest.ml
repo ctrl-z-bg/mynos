@@ -105,6 +105,52 @@ let fake_http _meth url _body _headers _timeout =
   | Some body -> (200, "OK", body)
   | None -> (404, "Not Found", "")
 
+(* LINK, for the tests: two ends of a pipe of lines, in this process;
+   the machine waiting is 127.0.0.1, and a link to any address reaches it *)
+let fake_waiting : (Interp.link -> unit) option ref = ref None
+let fake_lock = Mutex.create ()
+
+let fake_pair sleep =
+  let m = Mutex.create () and closed = ref false in
+  let ab = Queue.create () and ba = Queue.create () in
+  let side inq outq = {
+    Interp.peer = "127.0.0.1";
+    send_line = (fun s -> Mutex.protect m (fun () ->
+        if !closed then raise (Value.Error "Link lost");
+        Queue.add s outq));
+    recv_line = (fun t ->
+        let rec go w =
+          match Mutex.protect m (fun () ->
+              if not (Queue.is_empty inq) then `Line (Queue.pop inq)
+              else if !closed then `Gone else `Nothing) with
+          | `Line s -> Some s
+          | `Gone -> raise End_of_file
+          | `Nothing -> if w >= t then None else (sleep 0.005; go (w +. 0.005)) in
+        go 0.);
+    close = (fun () -> Mutex.protect m (fun () -> closed := true));
+  } in
+  (side ba ab, side ab ba)
+
+let fake_link_wait sleep check waiting =
+  let got = ref None in
+  Mutex.protect fake_lock (fun () -> fake_waiting := Some (fun l -> got := Some l));
+  waiting "127.0.0.1";
+  let rec go () =
+    match Mutex.protect fake_lock (fun () -> !got) with
+    | Some l -> l
+    | None -> check (); sleep 0.005; go () in
+  Fun.protect ~finally:(fun () -> Mutex.protect fake_lock (fun () -> fake_waiting := None)) go
+
+let fake_link_to sleep addr =
+  Mutex.protect fake_lock (fun () ->
+      match !fake_waiting with
+      | Some give ->
+        let a, b = fake_pair sleep in
+        fake_waiting := None;
+        give b;
+        a
+      | None -> raise (Value.Error ("Cannot link with " ^ addr)))
+
 let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.cpu_relax ()) ~session (program : string list) (expected : event list) =
   let out = Buffer.create 256 in
   let column = ref 0 in
@@ -174,6 +220,8 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
     describe = system.describe;
     trace = system.trace;
     sleep;
+    link_wait = fake_link_wait sleep;
+    link_to = fake_link_to sleep;
   } in
   let r = Repl.create host in
   Repl.set_host r host;
@@ -253,6 +301,8 @@ let quiet_host = {
   ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
   call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");
   describe = (fun _ -> ""); trace = (fun _ -> ""); sleep = ignore;
+  link_wait = (fun _ _ -> raise (Value.Error "No network here"));
+  link_to = (fun _ -> raise (Value.Error "No network here"));
 }
 
 let run ?system ?sleep args =

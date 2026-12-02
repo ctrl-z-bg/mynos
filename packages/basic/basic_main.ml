@@ -57,6 +57,8 @@ let console_host () =
     confirm = (fun _ -> 'N');
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
     sleep = Mynos.sleep;
+    link_wait = (fun _ _ -> raise (Value.Error "No network here"));
+    link_to = (fun _ -> raise (Value.Error "No network here"));
   }
   |> Mynos_services.host_fields
 
@@ -155,6 +157,8 @@ let window ?(full = false) file =
     confirm = Window.confirm w;
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
     sleep = Mynos.sleep;
+    link_wait = (fun _ _ -> raise (Value.Error "No network here"));
+    link_to = (fun _ -> raise (Value.Error "No network here"));
   } |> Mynos_services.host_fields
          ~aw:{ Mynos_services.await = (fun ~what ~timeout f -> Window.await w ~what ~timeout f) } in
   Repl.set_host r host;

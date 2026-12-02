@@ -1673,7 +1673,6 @@ programs, with the same rules (copies, `NULL` on a timeout). Any two
 machines running MyNOS (two PCs, two Raspberry Pis, a PC and a Pi, two
 QEMUs on one host); the same program on each, a game for two:
 
-<!-- test: not yet -->
 ```basic
 INPUT "Address of the other (empty: wait)"; a$
 IF a$ = "" THEN other = LINK ELSE other = LINK(a$)
@@ -1698,8 +1697,19 @@ END WHILE
 - **A link lost** (the other ended, the network went): `SEND` and
   `RECEIVE` to it give the error `Link lost`, which `TRY` catches.
 - **The tests:** first two QEMUs on one host (the owner's choice: the
-  easiest), each a MyNOS of its own; then two programs on one MyNOS,
-  linked through 127.0.0.1, in the suite (lane g); real machines last.
+  easiest), each a MyNOS of its own; real machines last. The examples'
+  tests link two tasks of one program through a network of the tests'
+  own (as `HTTP$`'s `.test` hosts), where the machine waiting is
+  127.0.0.1.
+- **Made (2026-12-02):** `other` is a number, as a task's; the link's
+  lines are read by a domain of its own into the mailbox of the task
+  that made it, and a link ends with that task (the other side's
+  `RECEIVE` then gives `Link lost`). The wire is JSON with the numbers
+  as they are: an exact one as a fraction (`10/3`), an approximate one
+  after `~`. `basic -p` has `--allow links` (waiting) and `--allow
+  ADDRESS`. Errors: `Cannot link with 10.0.9.10` (no one waits there),
+  `Cannot wait for a link: …` (port 6502 taken), `Not allowed: a link`.
+  `STEP BACK` does not go back in a run that made a link.
 
 ### SHARE: programs for others, as on a BBS
 

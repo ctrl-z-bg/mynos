@@ -2566,3 +2566,30 @@ copies between them; `TASK`, `PARENT`.
 **Lesson.** The phrase "sharing the program's code (read only)" was true
 of the instructions and false of the variables they point to: what
 looks read-only must be checked for the references it holds.
+
+## 2026-12-02 — BASIC's LINK: another machine's program as a task
+
+**What.** Phase 4's `LINK` (mynos-pa14.4.3): `other = LINK` waits on
+TCP 6502, `other = LINK("10.0.9.10")` reaches it; then `SEND other, v`
+and `RECEIVE` as with tasks.
+
+**Decisions taken while making it.**
+- *A link is a task's number.* `SEND` looks in the group's links before
+  the mailboxes; a reader (a domain of its own, as `Recv` waits) turns
+  each line into a value in the mailbox of the task that made the link.
+  A link ends with that task, so that the other machine's `RECEIVE`
+  says `Link lost` (a marker in its mailbox) rather than waiting forever.
+- *The wire is JSON with exact numbers*: a fraction as `10/3` (JSON's
+  decimals would have lost 10/3), an approximate one after `~`; the
+  JSON reader of `Value` takes both with `~wire:true`.
+- *The network is the host's* (`link_wait`, `link_to`): MyNOS's `Net`
+  in the program, with `Accept` and `Recv` under a 200 ms timeout so
+  that Esc is heard and the program's end is seen; in the examples'
+  tests, two ends of a pipe in the process (the tests' 127.0.0.1), as
+  `HTTP$` has its `.test` hosts.
+- `LINK` asks: waiting, `Allow another machine to link with this one?
+  (Y/N)` (`--allow links` for `basic -p`); reaching, as `HTTP$` does for
+  a host.
+
+**Lesson.** A connection whose other end ended must become something the
+program sees: here, an error in its next `RECEIVE`, which `TRY` catches.

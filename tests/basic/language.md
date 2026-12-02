@@ -796,3 +796,76 @@ Ready.
 Can't go back: the program started a task
 Ready.
 ```
+
+## LINK
+
+Two machines, here two tasks of one program, through the tests' own
+network (the machine waiting is 127.0.0.1). The first `LINK` finds no
+one waiting; the task tries again until the program waits. Numbers go
+as they are: a fraction stays a fraction.
+
+```basic
+SUB FRIEND
+  c = -1
+  WHILE c < 0
+    TRY
+      c = LINK("127.0.0.1")
+    CATCH
+      WAIT 0.01
+    END TRY
+  END WHILE
+  x = RECEIVE
+  SEND c, {"twice": x * 2, "back": x, "approx": APPROX(1/10)}
+END SUB
+TRY
+  c = LINK("127.0.0.1")
+CATCH
+  PRINT ERR$
+END TRY
+t = SPAWN FRIEND()
+other = LINK
+SEND other, 10/3
+m = RECEIVE
+PRINT FRAC$(m.twice); " "; m.back = 10/3; " "; m.approx = APPROX(1/10)
+TRY
+  x = RECEIVE
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  SEND other, 1
+CATCH
+  PRINT ERR$
+END TRY
+```
+```output
+Allow the program to link with 127.0.0.1? (Y/N/A) ⟨type Y⟩
+Cannot link with 127.0.0.1
+Allow another machine to link with this one? (Y/N) ⟨type Y⟩
+Waiting for a link on 127.0.0.1 (Esc stops)
+Linked with 127.0.0.1
+20/3 TRUE TRUE
+Link lost
+Link lost
+```
+
+Esc stops the wait; N refuses it.
+
+```session
+> 10 other = LINK
+> 20 PRINT "linked"
+> RUN
+Allow another machine to link with this one? (Y/N) ⟨type Y⟩
+Waiting for a link on 127.0.0.1 (Esc stops)
+⟨Esc⟩
+Break in 10
+Ready.
+```
+
+```basic
+other = LINK
+```
+```output
+Allow another machine to link with this one? (Y/N) ⟨type N⟩
+Not allowed: a link at line 1
+```

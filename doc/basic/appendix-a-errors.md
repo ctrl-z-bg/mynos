@@ -15,6 +15,8 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `Can't go back: the program started a task` | `STEP BACK` over a run with `SPAWN`: the order of the tasks' messages cannot be had again |
 | `Cannot go back: the program went another way` | `STEP BACK` ran the program again, and it read something the machine had not kept |
 | `Cannot assign to NAME` | `NAME` is a procedure |
+| `Cannot link with 10.0.9.10` | `LINK(address$)` found no machine waiting there |
+| `Cannot wait for a link: …` | `LINK` could not wait on port 6502 (another program waits there) |
 | `Division by zero` | `/`, `\` or `MOD` by 0 |
 | `END IF without IF`, `NEXT without FOR`, `END WHILE without WHILE` | a block closed that was not open |
 | `FOR without NEXT`, `WHILE without END WHILE`, `IF without END IF` | a block still open at the end |
@@ -28,6 +30,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `NAME takes 2 arguments` | a procedure called with another number of values |
 | `No file /disk/basic/x.bas` | `LOAD` or `RUN "x"` found nothing |
 | `No key "x"` | a dictionary without that key |
+| `Link lost` | `SEND` or `RECEIVE` with a `LINK` whose other end ended, or whose network went |
 | `No break point at 50` | `BREAK OFF 50` with no `BREAK 50` |
 | `No line 100`, `No label again` | a jump to a line that is not there |
 | `No SUB name`, `No FUNCTION name` | a call to a procedure that is not there |
@@ -46,6 +49,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `Not in the record: "…"` | `REPLAY` met a question the last run did not ask there |
 | `Not JSON at character n` | `JSON` of a text that is not JSON |
 | `Number too large (use APPROX)` | an exact number past 10 000 digits |
+| `Not allowed: a link` | N to "Allow another machine to link with this one?" |
 | `Only the program reads the keys` | `INPUT` or `INKEY$` in a task: the keys are task 0's |
 | `Out of DATA` | `READ` after the last `DATA` |
 | `Out of domain in SQR` (and others) | a value the function does not accept: `SQR(-1)`, `LOG(0)`, `COLOR 16` |

@@ -130,6 +130,80 @@ let trace on =
       report rc "(not kept: cannot write)"
   end
 
+(* {1 LINK: two machines (doc/decisions/basic.md, "LINK")}
+
+   TCP, port 6502; each message a line. The socket is the process's:
+   the link's reader (a domain of its own) has its own connection to
+   netd, the senders share the one that made it, one at a time. *)
+
+let link_port = 6502
+
+let timed_out m = String.length m >= 7 && String.sub m 0 7 = "timeout"
+
+let link_of n peer s =
+  let buf = Buffer.create 256 and rn = ref None in
+  let take_line () =
+    let b = Buffer.contents buf in
+    match String.index_opt b '\n' with
+    | Some i ->
+      Buffer.clear buf;
+      Buffer.add_string buf (String.sub b (i + 1) (String.length b - i - 1));
+      Some (String.sub b 0 i)
+    | None -> None in
+  {
+    Interp.peer;
+    send_line = (fun l ->
+        try ignore (Net.call n (Net.Send (s, l ^ "\n")))
+        with Ipc.Remote_error _ | Mynos.Error _ -> raise (Value.Error "Link lost"));
+    recv_line = (fun t ->
+        match take_line () with
+        | Some l -> Some l
+        | None ->
+          let r = match !rn with Some r -> r | None -> let r = Net.connect () in rn := Some r; r in
+          (try Net.call r (Net.Set_timeout (s, max 1 (int_of_float (t *. 1000.))))
+           with Ipc.Remote_error _ | Mynos.Error _ -> raise End_of_file);
+          match Net.call r (Net.Recv (s, 16384)) with
+          | "" -> raise End_of_file
+          | data -> Buffer.add_string buf data; take_line ()
+          | exception Ipc.Remote_error (_, m) when timed_out m -> None
+          | exception (Ipc.Remote_error _ | Mynos.Error _) -> raise End_of_file);
+    close = (fun () -> try Net.call n (Net.Close s) with Ipc.Remote_error _ | Mynos.Error _ -> ());
+  }
+
+let is_address a = a <> "" && String.for_all (fun c -> c = '.' || (c >= '0' && c <= '9')) a
+
+let link_to addr =
+  let fail () = raise (Value.Error ("Cannot link with " ^ addr)) in
+  match Net.connect () with
+  | exception (Ipc.Remote_error _ | Mynos.Error _ | Failure _) -> raise (Value.Error "No network")
+  | n ->
+    let ip = if is_address addr then addr
+      else try Net.call n (Net.Resolve addr) with Ipc.Remote_error _ | Mynos.Error _ -> fail () in
+    match Net.call n (Net.Connect (ip, link_port)) with
+    | s -> link_of n ip s
+    | exception (Ipc.Remote_error _ | Mynos.Error _) -> fail ()
+
+let link_wait check waiting =
+  match Net.connect () with
+  | exception (Ipc.Remote_error _ | Mynos.Error _ | Failure _) -> raise (Value.Error "No network")
+  | n ->
+    let address = try (Net.call n Net.Config).Net.address with Ipc.Remote_error _ | Mynos.Error _ -> "?" in
+    let l = try Net.call n (Net.Listen link_port)
+      with Ipc.Remote_error (_, m) | Mynos.Error (m, _) -> raise (Value.Error ("Cannot wait for a link: " ^ m)) in
+    Fun.protect ~finally:(fun () -> try Net.call n (Net.Close l) with Ipc.Remote_error _ | Mynos.Error _ -> ())
+      (fun () ->
+         (try Net.call n (Net.Set_timeout (l, 200)) with Ipc.Remote_error _ | Mynos.Error _ -> ());
+         waiting address;
+         let rec go () =
+           check ();
+           match Net.call n (Net.Accept l) with
+           | s, peer, _ ->
+             (try Net.call n (Net.Set_timeout (s, 0)) with Ipc.Remote_error _ | Mynos.Error _ -> ());
+             link_of n peer s
+           | exception Ipc.Remote_error (_, m) when timed_out m -> go ()
+           | exception (Ipc.Remote_error (_, m) | Mynos.Error (m, _)) -> raise (Value.Error ("Cannot wait for a link: " ^ m)) in
+         go ())
+
 (* {1 A host's fields} *)
 
 let host_fields ?(aw = direct) (h : Interp.host) = {
@@ -141,6 +215,8 @@ let host_fields ?(aw = direct) (h : Interp.host) = {
   services;
   describe;
   trace;
+  link_wait;
+  link_to;
 }
 
 (* the tests' system inside MyNOS (basic --test) *)
