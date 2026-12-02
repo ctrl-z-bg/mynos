@@ -2,7 +2,7 @@
 # and small network commands, in one program; each command a script of
 # one line that runs it (#!/disk/bin/nettools.byte)
 NAME=nettools
-VERSION=1.2
+VERSION=1.3
 DESCRIPTION='Network commands: ssh, scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L), ssh-keygen; ipcd and ipc: the services of another MyNOS, over SSH; nc, dig, sntp, whois, portscan'
 LICENSE=GPL-2.0-or-later
 LIBRARIES='threads num'

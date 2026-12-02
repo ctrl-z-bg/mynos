@@ -3444,3 +3444,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sides have ended (JOURNAL). Lane e's checks (`net_test.ml`,
   `sockets.c`) ok on i386, x86_64 and AArch64. Manual 14.2, 19.1,
   appendix E.
+- **2026-12-02** — A fixed address (netd): `/disk/address`, one line
+  `ADDRESS/BITS [GATEWAY [DNS]]`, in place of DHCP, read every 2 s and
+  at start (manual 9.2); a network without a DHCP server, as two MyNOS
+  on one QEMU segment. nettools 1.3: ipcd goes to the address a trusted
+  machine is heard at now (a new lease), not the one written at pairing
+  (JOURNAL-next). The guide's QEMU section uses only `run-demo.sh` and
+  `/disk/address`; lane h too, in place of `tools/net-peer.py dhcp`.
+- **2026-12-02** — Published to mynos-packages: nettools 1.2 (c0e6f01,
+  from 1db2493: ipcd and ipc, the half close in sshd), then 1.3
+  (dc15b80, from 7a7db47: the address a machine is heard at). Only
+  nettools' entry changed. Lanes e and h passed on i386, x86_64 and
+  AArch64 before; the guide's steps tried by hand on two QEMUs with
+  nettools from GitHub. Windowed packages built before today ignore
+  MYNOS_DISPLAY (mynos-tj30).

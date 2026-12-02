@@ -2167,3 +2167,39 @@ virtual time does not wait for a WebSocket) showed the session.
 - **Tested.** Lane h: B refused as a viewer; B's window seen on A, A's
   key received by B, a 40 x 40 change seen, the window gone with its
   program. All passed the first time.
+
+## 2026-12-02 — Two MyNOS in QEMU for the guide: QEMU's user network resets the segment; a trusted machine lost at its new address
+
+**Symptom.** Trying the guide's QEMU section with no helper script:
+one MyNOS had QEMU's user network and the multicast segment on one
+emulated hub (DHCP and the Internet for both), the other the segment
+only. Both got addresses (10.0.2.15, .16) and installed nettools from
+GitHub; pairing worked; then most `ipc list pi400` failed, `connection
+reset`. With `-net user,restrict=on`: `connection refused`, every time.
+After a restart the machines had swapped addresses, and the PC still
+went to the old one.
+
+**Diagnosis.** A hub sends every frame to every port: slirp saw the
+PC's SYN to the Pi, took it for a connection to the Internet, failed to
+open it from the host and answered with a reset, faster than the Pi's
+own answer. `restrict=on` answers the same way. The second problem was
+in ipcd: `ipc trust` writes the address a machine was heard at into
+`/disk/ipc/peers`, and the connection took that one first, before the
+address the machine is heard at now.
+
+**Cause.** QEMU's user network is a router that answers for every
+address it does not know; it cannot share a segment with machines that
+talk to each other. And an address from DHCP is a lease, not a name:
+the key is the name.
+
+**Fix.** The guide's segment has no user network: `nettools` is
+installed first with the usual network, and on the segment each MyNOS
+has a fixed address, `/disk/address`, a new file of netd (manual 9.2;
+no DHCP server needed, no helper script). Lane h uses it too (in place
+of `tools/net-peer.py dhcp`). ipcd connects to the address a machine is
+heard at now, the one in peers only when it is not heard (nettools 1.3):
+the signed announcement says where, the SSH host key checks who.
+
+**Lesson.** Try a guide the way its reader will, from GitHub's packages
+and two fresh disks: the suite's own set-up (its DHCP, machines never
+restarted) hid both.
