@@ -1278,12 +1278,13 @@ sec_vnc() {
 # vncd -a 10.0.2.2 (QEMU's host, through a forwarding), and
 # tests/vnc/rfbtest.py, an RFB client on the host: the handshake, the
 # screen, a Terminal opened with the pointer, keys typed into tests/keys'
-# window (its lines in the log), a 16-bit pixel format
+# window (its lines in the log), the clipboard both ways (tests/vnc/
+# cliptest), a 16-bit pixel format
 if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logvnc"
     ndisk=tests/fat/run-vnc.img
     cp tests/fat/fat16.img "$ndisk"
-    tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/keys.byte"
+    tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/cliptest.byte"
     NET=1 HTTP=47595 DISK=$ndisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \

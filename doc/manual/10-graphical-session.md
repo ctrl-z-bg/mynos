@@ -112,11 +112,12 @@ item starts a new program, so choosing Clock twice gives two clocks.
 
 ## 10.4 Step 4: windows and tabs
 
-Every window has a title bar, with a close box at its right:
+Every window has a title bar, with its zoom and a close box at its
+right:
 
 ```
-   ┌─ Terminal ────────────────────────────[x]┐   ◄── drag the title bar to move it
-   │                                          │       [x]: close (on release)
+   ┌─ Terminal ───────────────────────[1x][x]┐   ◄── drag the title bar to move it
+   │                                          │       [1x]: the zoom; [x]: close (on release)
 ```
 
 - **Focus.** A click in a window brings it to the front and gives it the
@@ -124,6 +125,17 @@ Every window has a title bar, with a close box at its right:
 - **Moving.** Drag a window by its title bar.
 - **Closing.** Press the close box and release on it: the window closes.
   If you slip off it before releasing, nothing happens.
+- **Zoom.** The button left of the close box shows each of the window's
+  pixels 2 x 2, then 3 x 3, 4 x 4, and back to 1 x 1, as far as the
+  window still fits on the screen; Ctrl-Alt-Page Up and Ctrl-Alt-Page
+  Down do the same for the window that has the keyboard. The pixels stay
+  sharp (each one becomes a square: no blur), and nothing is asked of
+  the processor's graphics: displayd copies them. The program does not
+  know: it draws at its own size and gets the clicks at its own
+  coordinates, so every program zooms, an emulator, a game, an old
+  package. A window zoomed when it takes the whole screen (an emulator's
+  fullscreen) is shown as large as fits, by a whole factor, in the
+  middle: an MSX's 256 x 192 on 1024 x 768 is 4 x 4, the screen exactly.
 - **Copy and paste.** One clipboard for every window and the console:
   a service (`clipboard`), so what Text copies Studio pastes, and back.
   Ctrl-C, Ctrl-X, Ctrl-V in the text boxes and fields; in a Terminal a
@@ -525,6 +537,18 @@ write to the web server (QEMU's host; anyone, with `httpd -w`) and to
 MyNOS itself, so from another computer go through SSH:
 `ssh -L 8080:127.0.0.1:80 alice@MYNOS`, then http://localhost:8080/screen.
 Click the screen to type into it.
+
+**Copy and paste with the other computer.** Through `vncd` the two
+clipboards are one: what the VNC client's computer copies is in MyNOS's
+clipboard (10.4: Ctrl-V in a field, a right click in a Terminal, `clip`),
+and what is copied in MyNOS reaches the client within a second. TigerVNC
+and Remmina do it by themselves. In the browser's page, Ctrl+V on the
+page gives the computer's clipboard to MyNOS and then presses Ctrl-V
+there (Cmd+V on a Mac: the clipboard only); what MyNOS copies goes to
+the computer's clipboard, or, if the browser wants a click first, at the
+next click on the page (the page says so). Text only. VNC carries
+Latin-1: letters outside it (Greek, emoji) reach a VNC client as `?`;
+the page sends all of Unicode to MyNOS.
 
 **On a Raspberry Pi.** The same as step 3, from another computer on the
 LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then

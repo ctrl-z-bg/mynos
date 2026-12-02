@@ -15,16 +15,16 @@
    No VNC password, then (the security type "None"). -a lets ADDRESS
    connect too, with no password: QEMU's host, 10.0.2.2, reaching MyNOS
    through a forwarding of QEMU's (the tests). One client at a
-   time: a new one takes the place of the one before, which is closed
-   (through SSH a client gone may not be seen: MyNOS's sockets have no
-   half close, mynos-3fk9). Pixels raw (no compression), only those that changed: vncd
+   time: a new one takes the place of the one before, which is closed.
+   Pixels raw (no compression), only those that changed: vncd
    keeps a copy of what the client has, and of what displayd says it
    composed again sends the 16x16 tiles that differ (a window drawn again
    the same sends nothing). The client's pixel format honoured (true
    colour). A client that takes a cursor (RFB's Cursor pseudo-encoding)
    draws the pointer itself, at once where its mouse is: displayd leaves
    it out of this viewer's frames (own_pointer). While a client is
-   connected the top bar says REMOTE. *)
+   connected the top bar says REMOTE. The clipboard is shared with the
+   client both ways (mynos-c1xi: below). *)
 
 let verbose = ref false
 let log m = Printf.printf "vncd: %s\n%!" m
@@ -280,15 +280,66 @@ let cursor_rect pf rows =
   b_u16 b 0; b_u16 b 0; b_u16 b w; b_u16 b h; b_s32 b (-239);
   Buffer.contents b ^ convert pf (Buffer.contents px) ^ Buffer.contents mask
 
+(* one message, sent at once: the clipboard's (another thread's) never
+   comes in the middle of it *)
 let send_update c st cursor rects =
-  let b = Buffer.create 64 in
+  let b = Buffer.create 65536 in
   b_u8 b 0; b_u8 b 0; b_u16 b (List.length rects + (if cursor = None then 0 else 1));
-  send c (Buffer.contents b);
-  Option.iter (fun rows -> send c (cursor_rect st.pf rows)) cursor;
+  Option.iter (fun rows -> Buffer.add_string b (cursor_rect st.pf rows)) cursor;
   List.iter (fun (x, y, w, h, px) ->
-      let hd = Buffer.create 12 in
-      b_u16 hd x; b_u16 hd y; b_u16 hd w; b_u16 hd h; b_s32 hd 0;
-      send c (Buffer.contents hd ^ convert st.pf px)) rects
+      b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 0;
+      Buffer.add_string b (convert st.pf px)) rects;
+  send c (Buffer.contents b)
+
+(* {1 The clipboard (mynos-c1xi)}
+
+   The client's (ClientCutText) is MyNOS's (clipboard/1), and MyNOS's,
+   when it changes, the client's (ServerCutText). RFB's text is Latin-1;
+   a client that sends valid UTF-8 (this repository's page, /screen) is
+   taken as UTF-8. What has no Latin-1 goes to the client as '?'. *)
+
+let utf8_of_latin1 s =
+  let b = Buffer.create (String.length s) in
+  String.iter (fun ch -> Buffer.add_utf_8_uchar b (Uchar.of_int (Char.code ch))) s;
+  Buffer.contents b
+
+let latin1_of_utf8 s =
+  let b = Buffer.create (String.length s) in
+  let rec go i =
+    if i < String.length s then begin
+      let d = String.get_utf_8_uchar s i in
+      let u = Uchar.to_int (Uchar.utf_decode_uchar d) in
+      Buffer.add_char b (if u < 0x100 then Char.chr u else '?');
+      go (i + Uchar.utf_decode_length d)
+    end in
+  go 0;
+  Buffer.contents b
+
+let client_text s =
+  let s = if String.is_valid_utf_8 s then s else utf8_of_latin1 s in
+  (* a client's line ends may be CR LF: MyNOS's are LF *)
+  String.concat "\n" (List.map (fun l ->
+      let n = String.length l in
+      if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l)
+      (String.split_on_char '\n' s))
+
+let server_cut_text c text =
+  let t = latin1_of_utf8 text in
+  let b = Buffer.create (8 + String.length t) in
+  b_u8 b 3; b_u8 b 0; b_u16 b 0; b_s32 b (String.length t); Buffer.add_string b t;
+  send c (Buffer.contents b)
+
+(* MyNOS's clipboard looked at every second: sent when it changes (what
+   the client gave it is not sent back) *)
+let clip_watch c over last =
+  while not (over ()) do
+    Mynos.sleep 1.0;
+    match Clipboard.get () with
+    | t when t <> "" && t <> Atomic.get last ->
+      Atomic.set last t;
+      (try server_cut_text c t with _ -> ())
+    | _ -> ()
+  done
 
 let updater c st viewer size =
   let size = ref size in
@@ -364,13 +415,18 @@ let serve c =
           with e -> vlog ("updates: " ^ Printexc.to_string e);
             Mutex.protect st.m (fun () -> st.over <- true);
             (try Net.call c.w (Net.Close c.sock) with _ -> ())) in
+      (* the clipboard: what it holds now is not sent, only its changes *)
+      let last_clip = Atomic.make (Clipboard.get ()) in
+      let clip = Domain.spawn (fun () ->
+          clip_watch c (fun () -> Mutex.protect st.m (fun () -> st.over)) last_clip) in
       let mods = { shift = false; ctrl = false; alt = false } in
       let own = ref false and shape = ref None in
       let held : (int, string) Hashtbl.t = Hashtbl.create 8 in
       let buttons = ref 0 in
       let finish () =
         Mutex.protect st.m (fun () -> st.over <- true; Condition.broadcast st.cond);
-        Domain.join up in
+        Domain.join up;
+        Domain.join clip in
       (try
          while not (Mutex.protect st.m (fun () -> st.over)) do
            match u8 c with
@@ -434,7 +490,11 @@ let serve c =
              let wheel = if pressed 8 then 1 else if pressed 16 then -1 else 0 in
              buttons := mask;
              Display.inject_pointer ~wheel viewer x y b
-           | 6 -> ignore (need c 3); let n = s32 c in ignore (need c n)   (* the client's clipboard: not yet *)
+           | 6 -> ignore (need c 3);                (* the client's clipboard: MyNOS's *)
+             let n = s32 c in
+             let t = client_text (need c n) in
+             Atomic.set last_clip t;
+             Clipboard.set t
            | t -> failwith (Printf.sprintf "unknown message %d" t)
          done
        with e -> finish (); raise e);

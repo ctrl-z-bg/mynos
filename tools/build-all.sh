@@ -22,6 +22,7 @@
 #   tests/console/echo.byte          reads lines from the console
 #   tests/keys/keys.byte             a window that logs keys and releases
 #   tests/viewer/viewer.byte         display/1's viewers, checked from inside
+#   tests/vnc/cliptest.byte          the clipboard, for rfbtest.py (vncd)
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
 #   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
@@ -92,6 +93,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o viewer.byte viewer.ml)
+(cd tests/vnc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \

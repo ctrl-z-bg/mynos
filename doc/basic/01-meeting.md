@@ -23,6 +23,24 @@ much memory MyNOS has free, and whether a language model and the
 network are there. `Ready.` means the machine waits for you, and the
 blinking block is the cursor: what you type appears there.
 
+MyNOS can also start the machine on the whole screen, as a home
+computer was: `basic --full` from the shell, or at every boot after
+`basic --boot on` (the end of this chapter, and appendix E). There is
+no window then, and no close box: the greeting has one line more, the
+way back to MyNOS.
+
+```
+MyNOS BASIC 1.0
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+143 MB free, numbers exact
+Model: none   Network: up
+SYSTEM returns to MyNOS's shell
+
+Ready.
+█
+```
+
 The screen holds 24 rows of 32 characters, and 256 × 192 dots for
 drawing. You can make the window larger: the picture grows in whole
 steps (twice, three times), with the border around it.

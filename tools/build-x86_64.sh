@@ -9,6 +9,15 @@ tree=$root/build/x86_64/tree
 mkdir -p "$tree"
 # the sources: what git tracks, and the third-party files the build needs
 (cd "$root" && git ls-files -z) | (cd "$root" && rsync -a --from0 --files-from=- ./ "$tree/")
+# files tracked at the last copy and no longer (renamed, removed): gone
+# from the tree too, else a check that reads a directory (BASIC's
+# manual index) finds them. $tree/.tracked: the last copy's list
+(cd "$root" && git ls-files) | sort > "$tree/.tracked.new"
+if [ -f "$tree/.tracked" ]; then
+    comm -23 "$tree/.tracked" "$tree/.tracked.new" |
+        while IFS= read -r f; do rm -f -- "$tree/$f"; done
+fi
+mv "$tree/.tracked.new" "$tree/.tracked"
 # the version (tools/version.sh: the tree is not a git checkout), rewritten
 # only when it changes, as build-all.sh does
 version=$("$root/tools/version.sh")

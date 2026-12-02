@@ -4041,3 +4041,73 @@ line without a newline only at our end (`net_test.ml`, `sockets.c`).
 **Lesson.** In lwIP's raw API, the question for every new state is
 who frees the pcb and who is told: TIME_WAIT is the one state that
 frees silently.
+
+## 2026-12-02 — A window's zoom belongs to the compositor, not to the programs
+
+**Symptom.** None: a design question (the owner's, mynos-1jx1). An
+emulator's 256 x 192 screen is small on 1024 x 768; the emulators each
+doubled their pixels themselves (`scale = 2`, packages/retro), DOSBox
+and the games did not, and none could go larger.
+
+**Diagnosis.** A whole factor with the nearest pixel is a copy: each
+pixel a k x k square, no filter, nothing for a GPU to do. The question
+was where. In the programs (a library's `scale`), every program would
+have to be built again, and the packages published before would never
+zoom; the same day, Display's MYNOS_DISPLAY had shown what a library
+change costs: 22 packages built again and published. In displayd,
+which composes anyway, every program zooms, old ones too, and none
+draws more pixels than its own.
+
+**Fix.** displayd keeps a zoom per window (the title's button, Ctrl-Alt-
+Page Up/Down): its composition reads `src[y/k][x/k]`, every rectangle
+of the window on the screen is its size times k (`SW`, `SH`), the
+pointer's coordinates reach the program divided by k. A window zoomed
+when it takes the whole screen keeps its size (no `resize`) and is
+shown by the largest whole factor that fits, in the middle. No change
+of protocol. consoled sent Ctrl-Alt with End only: Page Up and Down now
+go too, as xterm's modifier 7 (`ESC [ 5 ; 7 ~`). Checked by
+tests/viewer (lane c): the keys injected, four times the red pixels, a
+click halved, the whole screen at 5 x 5, back to 1 x 1.
+
+The first version cost: GavML at 2x took displayd from 7% of the
+processor to over 20% (the owner, with sysmonitor). Each pixel of the
+screen was `src[(y/k)*w + x/k]`, two divisions, where 1x copies a row
+at once. Now a source row is zoomed once (each pixel k times, k = 2 two
+at a time, no division) and the k - 1 rows below are copies of it; and
+a rectangle inside the content of a window is no longer drawn from the
+desktop up through the windows below (their pixels covered at once).
+GavML at 2x: 12%, against 7% at 1x: about what writing four times the
+pixels costs, which no zoom without a GPU avoids.
+
+**Lesson.** What can be done once in the server, where the pixels are
+already copied, should not be done in every client: the clients
+published yesterday benefit too. And the inner loop of a compositor is
+measured, not assumed: a division per pixel tripled its cost.
+
+## 2026-12-02 — vncd's clipboard: a message that must not come in the middle of another
+
+**Symptom.** None yet: found while adding the clipboard to vncd
+(mynos-c1xi). The client's clipboard (ClientCutText) had been read and
+dropped ("not yet"); MyNOS's had no way to the client.
+
+**Diagnosis.** MyNOS's clipboard (clipboard/1) tells no one when it
+changes, so vncd looks at it every second, from a thread of its own,
+and sends a ServerCutText when it changed. But the updater, in another
+thread, sent a FramebufferUpdate in pieces: its header, the cursor, then
+each rectangle, each piece its own `send` under the connection's lock.
+A ServerCutText sent between two pieces would have been read by the
+client as a rectangle's pixels.
+
+**Cause.** The lock made each `send` whole, not each message.
+
+**Fix.** A FramebufferUpdate is built whole, then sent at once (one
+`send`, the lock held for all of it): any message of another thread
+comes before it or after it. RFB's text is Latin-1: a client's text is
+taken as UTF-8 when it is valid UTF-8 (the page /screen sends UTF-8),
+else as Latin-1; MyNOS's goes to the client as Latin-1, `?` for the
+rest. What the client gave is not sent back. tests/vnc/rfbtest.py
+checks both ways (lane c), with tests/vnc/cliptest in a Terminal.
+
+**Lesson.** A lock around writes makes writes whole, not messages: a
+protocol's unit is the message, so the message is what the lock must
+cover.

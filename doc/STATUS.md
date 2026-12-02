@@ -3424,6 +3424,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   interpreter (alphabetical, `ENDIF`, appendix A's 77 messages), and
   appendix F, the index, made by `tools/basic-index.py` and checked by
   the suite. Host tests: 228 examples.
+- **2026-12-02** — Published to mynos-packages (cc75a94): basic 1.0, its
+  first publication (phases 1 to 4, the manual, HELP), built from
+  6c4ab9d. Only basic's entry and files added (index.json, index-2.json,
+  docs/basic.md, its archive); the previous generation's archives left
+  as they were. Lane g passed on i386, x86_64 and AArch64 before.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in
@@ -3458,6 +3463,48 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 before; the guide's steps tried by hand on two QEMUs with
   nettools from GitHub. Windowed packages built before today ignore
   MYNOS_DISPLAY (mynos-tj30).
+- **2026-12-02** — `main` moved up to `next` again (b7e0e6b, the owner's
+  go): remote IPC's fixed addresses and nettools 1.3, the half close,
+  MyNOS BASIC's phase 4. Suites: every failure of the full run passed
+  in its lane alone, but i386's sound check (`no [500, 620] Hz`), which
+  fails on `main` without `next`'s changes too (mynos-basic saw it on
+  f38b25a), intermittently. The packages with windows rebuilt from it
+  and published (mynos-packages 09c6c11, mynos-tj30): 22, same versions,
+  sources unchanged, so that their Display reads MYNOS_DISPLAY; zeta
+  left out (Apps).
+- **2026-12-02** — A window's zoom (mynos-1jx1): each pixel 2 x 2 to
+  4 x 4 on the screen, from the title's button or Ctrl-Alt-Page Up/Down,
+  in displayd (no GPU, no change of protocol, every program, old
+  packages too); the whole screen entered zoomed shows the window by the
+  largest whole factor that fits. consoled sends Ctrl-Alt-Page Up/Down.
+  A row zoomed once and copied, a rectangle inside a window drawn from
+  that window up: GavML at 2x 12% of the processor for displayd (7% at
+  1x; over 20% before). tests/viewer checks it (lane c); lanes c, d and
+  i passed on i386, x86_64 and AArch64. Manual 10.4, appendix E.
+- **2026-12-02** — `main` moved up to `next` (5f19540, the owner's go):
+  displayd's zoom, BASIC's manual. Suites: i386 all passed (234); on
+  x86_64 and AArch64 the failures of the full run passed in their lanes
+  alone, but for the BASIC index check, which failed because the 64-bit
+  trees kept files no longer tracked (BASIC's renamed chapters):
+  build-x86_64.sh and build-aarch64.sh now take them away.
+- **2026-12-02** — The clipboard through VNC (mynos-c1xi): vncd joins
+  the client's clipboard and MyNOS's (clipboard/1) both ways; the page
+  /screen gives the computer's on Ctrl+V and takes MyNOS's (the
+  browser's clipboard API). Latin-1 to VNC clients, UTF-8 from the page.
+  rfbtest checks it (lane c, all three passed); the page by hand.
+  Manual 10.16.
+- **2026-12-02** — MyNOS BASIC pastes: Ctrl-V at Ready. types the
+  clipboard line by line (a listing goes in), in EDIT inserts it
+  (JOURNAL-apps). BASIC's host tests passed (228); tried in QEMU.
+- **2026-12-02** — basic 1.0 built again and published (mynos-packages
+  9ee1ec3, from 17fe9df, the owner's go): Ctrl-V pastes. Only its entry
+  changed; its sources differ from the first publication (6c4ab9d) by
+  that alone. `pkg upgrade` takes it (the same version built again).
+- **2026-12-02** — MyNOS's disk is 256 MB (mynos-5x1i, the owner's):
+  system/Makefile's DISK_MB, so the release's clean disk too; a sparse
+  file. A disk made before keeps its 64 MB: `tools/grow-disk.sh` makes
+  a larger one with the same files (manual 5.6). Room for /disk/ocaml
+  on x86-64 (mynos-p47q).
 - **2026-12-02** — LANDFALL in Zeta checked beyond the recorded runs
   (mynos-3rsx.22, closed): Base's terminal and switches (pokes and held
   keys) and Run's beacon and ending (the lives and the night's clock held,
