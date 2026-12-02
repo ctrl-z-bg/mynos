@@ -959,6 +959,11 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
        window's); transparent until they draw *)
     let w, h = size 300 150 in
     Some (Box { w; h; label = ""; frame = false; img = Some ("canvas:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
+  (* an audio's native controls (the HTML Standard's rendering, 15.4.17:
+     the user agent's): the window draws them *)
+  | "audio" when a "controls" <> None ->
+    let w, h = size 300 32 in
+    Some (Box { w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None })
   | "video" | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
     Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })

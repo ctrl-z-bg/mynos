@@ -6,6 +6,7 @@
      ariadne --time URL             the time of each stage
      ariadne --check-images         imaged checked (tools/run-tests.sh)
      ariadne --check-js             jsd checked (tools/run-tests.sh)
+     ariadne --check-media          media elements checked (tools/run-tests.sh)
 
    A page is loaded (Loader), decoded (Encoding), parsed by the HTML
    Standard's parser (Html, into Dom); its style sheets are fetched and
@@ -914,6 +915,52 @@ let draw_string g x y s color (font : Fonts.font) =
       (Fonts.glyphs font s)
   | None -> ignore (Gfx.text g x (y - font.ascent) s color)
 
+(* ---- an audio's native controls: play or pause, the time and the
+   duration, the bar of its time (a click seeks there), mute; from its
+   state as the prelude tells it (Dom_api.media_shown) ---- *)
+let media_time t =
+  if Float.is_nan t || t = Float.infinity || t < 0. then "--:--"
+  else let s = int_of_float t in
+    if s >= 3600 then Printf.sprintf "%d:%02d:%02d" (s / 3600) (s / 60 mod 60) (s mod 60)
+    else Printf.sprintf "%d:%02d" (s / 60) (s mod 60)
+
+let media_state (node : Dom.node) =
+  Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt Dom_api.media_shown node.Dom.id)
+  |> Option.value ~default:{ Dom_api.m_paused = true; m_time = 0.; m_duration = Float.nan; m_muted = false }
+
+(* its parts' places, in its box: the button (0 to h), the time's text,
+   the bar, the mute button (w - h to w) *)
+let media_parts ~w ~h (font : Fonts.font) =
+  let text_w = Fonts.width font "00:00 / 00:00" + 8 in
+  let bar_x = h + text_w and bar_w = max 0 (w - 2 * h - text_w - 4) in
+  (bar_x, bar_w)
+
+let draw_media_controls g sx sy w h (font : Fonts.font) color node =
+  let m = media_state node in
+  let cy = sy + h / 2 in
+  (* play: a triangle; pause: two bars *)
+  let bx = sx + h / 2 - 5 in
+  if m.m_paused then
+    for i = 0 to 9 do Gfx.fill g (bx + i) (cy - (10 - i) / 2) 1 (10 - i) color done
+  else (Gfx.fill g bx (cy - 6) 3 12 color; Gfx.fill g (bx + 6) (cy - 6) 3 12 color);
+  let txt = media_time m.m_time ^ " / " ^ media_time m.m_duration in
+  draw_string g (sx + h) (sy + (h + font.ascent - font.descent) / 2) txt color font;
+  let bar_x, bar_w = media_parts ~w ~h font in
+  if bar_w > 0 then begin
+    Gfx.fill g (sx + bar_x) (cy - 2) bar_w 4 0xC8CCD0;
+    if Float.is_finite m.m_duration && m.m_duration > 0. then begin
+      let done_w = int_of_float (float bar_w *. Float.min 1. (Float.max 0. (m.m_time /. m.m_duration))) in
+      Gfx.fill g (sx + bar_x) (cy - 2) done_w 4 accent;
+      Gfx.fill g (sx + bar_x + done_w - 2) (cy - 5) 5 10 accent
+    end
+  end;
+  (* mute: a speaker, struck through when muted *)
+  let mx = sx + w - h + h / 2 - 6 in
+  Gfx.fill g mx (cy - 3) 3 6 color;
+  for i = 0 to 4 do Gfx.fill g (mx + 3 + i) (cy - 3 - i) 1 (6 + 2 * i) color done;
+  if m.m_muted then Gfx.line g (mx - 2) (cy + 7) (mx + 11) (cy - 7) 0xC5221F
+  else (Gfx.fill g (mx + 10) (cy - 2) 1 4 color; Gfx.fill g (mx + 12) (cy - 4) 1 8 color)
+
 (* UTF-8: the start of the character before, or after, byte i *)
 let prev_char s i =
   let i = ref (i - 1) in
@@ -1360,6 +1407,52 @@ let attach l ~width ~height =
    | None -> ())
 
 let () = image_state_ref := image_state
+
+(* ariadne --check-media: media elements, from MyNOS (tools/run-tests.sh):
+   an <audio> of a WAV the page makes (2 s, a data: URL), muted (allowed
+   to play), its events in order, its metadata, a seek, its end; mediad
+   plays it on the card, or silently without one *)
+let media_check_page = {|<!doctype html><title>media</title><script>
+const le = (v, n) => { let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode((v >>> (8 * i)) & 255); return s; };
+const n = 16000;
+let b = "RIFF" + le(36 + n, 4) + "WAVEfmt " + le(16, 4) + le(1, 2) + le(1, 2) + le(8000, 4) + le(8000, 4) + le(1, 2) + le(8, 2) + "data" + le(n, 4);
+for (let i = 0; i < n; i++) b += String.fromCharCode(128 + Math.round(60 * Math.sin(2 * Math.PI * 440 * i / 8000)));
+const log = [], a = new Audio();
+const types = [a.canPlayType("audio/mpeg"), a.canPlayType("audio/ogg; codecs=opus"), a.canPlayType("video/x-nothing")];
+for (const t of ["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing",
+                 "pause", "seeking", "seeked", "ended", "error", "emptied", "abort", "waiting"])
+  a.addEventListener(t, () => log.push(t));
+let duration = null, seekedAt = null;
+a.addEventListener("loadedmetadata", () => { duration = a.duration; });
+a.addEventListener("seeked", () => { seekedAt = a.currentTime; });
+a.addEventListener("playing", () => setTimeout(() => { a.currentTime = 1.5; }, 300), { once: true });
+a.addEventListener("ended", () => {
+  document.title = "done " + JSON.stringify({ types, log, duration, seeked: Math.abs(seekedAt - 1.5) < 0.25, time: a.currentTime, ended: a.ended, paused: a.paused,
+    seekable: a.seekable.length ? a.seekable.end(0) : -1, error: a.error && a.error.message });
+});
+a.addEventListener("error", () => { document.title = "done " + JSON.stringify({ log, error: a.error.code + " " + a.error.message }); });
+a.muted = true;
+a.src = "data:audio/wav;base64," + btoa(b);
+a.play().then(() => log.push("resolved"), e => log.push("rejected " + e.name));
+</script>|}
+
+let check_media () =
+  let l = load ~html:media_check_page "http://media.check/" in
+  attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
+  let title () = match l.session with
+    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+        match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
+    | None -> "" in
+  let rec wait i = let t = title () in
+    if String.starts_with ~prefix:"done " t || i = 0 then t else (Thread.delay 0.1; wait (i - 1)) in
+  let t = wait 300 in
+  let expected = {|done {"types":["maybe","probably",""],"log":["play","waiting","loadstart","durationchange","loadedmetadata","loadeddata","canplay","playing","resolved","canplaythrough","seeking","seeked","pause","ended"],"duration":2,"seeked":true,"time":2,"ended":true,"paused":true,"seekable":2,"error":null}|} in
+  let ok = t = expected in
+  Printf.printf "ariadne: media: %-40s %s\n" "an <audio>: events, seek, end" (if ok then "ok" else "FAIL");
+  if not ok then Printf.printf "ariadne: media: %s\n" t;
+  print_endline (if ok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
+  (match l.session with Some s -> Scripts.close s | None -> ());
+  exit (if ok then 0 else 1)
 
 (* an img's pixels for a canvas's drawImage (createPattern): at its own
    size, from a picture decoded at that size or decoded now (a
@@ -2502,6 +2595,10 @@ let window first =
               | None -> ())
           | Control { x; y; w; h; node; font; color; paint } ->
             let sx = ox + x and sy = oy + y in
+            if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
+              incr drawn;
+              draw_media_controls g sx sy w h font color node
+            end else
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 then begin
               incr drawn;
               let sh = Forms.shown node in
@@ -2846,7 +2943,7 @@ let window first =
           let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
                     :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
-                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.canvas_gen))
+                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> (!Dom_api.canvas_gen, !Dom_api.media_gen)))
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)
@@ -3080,6 +3177,23 @@ let window first =
            st.popup <- None
          | None ->
            match control_at px py, control_at ui.Gui.mx ui.Gui.my with
+           (* an audio's controls: the part clicked, the element's own
+              steps (its play(), pause(), muted, currentTime) *)
+           | Some (node, x, _, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && Dom.is_html node "audio" ->
+             let rx = px - (page_x + x) in
+             let bar_x, bar_w = media_parts ~w ~h font in
+             let action, frac =
+               if rx < h then ("toggle", 0.)
+               else if rx >= w - h then ("mute", 0.)
+               else if bar_w > 0 && rx >= bar_x - 4 && rx < bar_x + bar_w + 4 then
+                 ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
+               else ("", 0.) in
+             (match st.shown.session with
+              | Some s when action <> "" ->
+                let h = Dom_api.handle s.Scripts.dom node in
+                ignore (Scripts.eval s ~name:"controls" (Printf.sprintf "__mediaControl(%s, %S, %g)" (Scripts.js_string h) action frac))
+              | _ -> ());
+             st.focus <- None
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
              (match Forms.kind node with
               | Forms.Field _ | Forms.Area ->
@@ -3287,6 +3401,7 @@ let () =
   | [ "--time"; url ] -> time url
   | [ "--check-images" ] -> Check_images.run ()
   | [ "--check-js" ] -> Check_js.run ()
+  | [ "--check-media" ] -> check_media ()
   | [ url ] when url <> "" && url.[0] <> '-' -> windowed (fun () -> window (Url.of_typed url))
   | [] -> windowed (fun () -> window "about:start")
   | _ -> usage ()

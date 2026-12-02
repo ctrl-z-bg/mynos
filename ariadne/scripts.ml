@@ -1111,6 +1111,7 @@ let rec close s =
        thread of its own (jsd serves one call at a time: it may be busy
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
+    s.dom.media_end ();
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
     if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
   end
@@ -1142,6 +1143,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   let t = Dom_api.create ~cookies:parent.dom.cookies ~fetch:(fetch_for ~ah ~page:url ~log:parent.log)
       ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
   t.websocket <- Websocket.call ~origin:(origin url);
+  Media_element.wire t ~page:url;
   t.prefetch_module <- prefetch_module_for ah ~page:url;
   (* a realm of its parent's runtime: their handles shared *)
   t.runtime_nodes <- parent.dom.runtime_nodes;
@@ -1189,6 +1191,7 @@ let rec spawn_worker owner url code =
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
         t.websocket <- Websocket.call ~origin:(origin url);
+        Media_element.wire t ~page:url;
         t.prefetch_module <- prefetch_module_for ah ~page:url;
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
@@ -1264,6 +1267,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
       t.websocket <- Websocket.call ~origin:(origin url);
+      Media_element.wire t ~page:url;
       t.prefetch_module <- prefetch_module_for ah ~page:url;
       Websocket.log := log;
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;

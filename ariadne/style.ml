@@ -2036,6 +2036,7 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 style, template, title, [hidden]:not([hidden=until-found i]), input[type=hidden i],
 dialog:not([open]), embed[hidden] { display: none }
 [popover]:not(:popover-open):not(dialog[open]) { display: none }
+audio:not([controls]) { display: none !important }
 dialog:popover-open { display: block }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto;
   border: solid; padding: 1em; background-color: Canvas; color: CanvasText }
