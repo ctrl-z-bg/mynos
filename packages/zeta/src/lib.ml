@@ -1114,28 +1114,142 @@ proc @spawn():
   end;
   pr "    pass\n";
   pr "%s" (tpl {|proc @flags_at(px: u8, py: u8) -> u8:
-    if py < @TOP or py >= @TOP + @ROWS * 16: return 0
-    return @flg[@room[((py - @TOP) & 0xF0) + (px >> 4)]]
+    # the flags of the cell under (px, py), 0 outside the room (msxdsl's,
+    # ~150 T: the collisions call it most)
+    let f: u8 = 0
+    asm:
+        ld a,{py}
+        sub {@TOP}
+        cp {@ROWS * 16}
+        jr nc,.out
+        and 0xF0
+        ld c,a
+        ld a,{px}
+        rrca
+        rrca
+        rrca
+        rrca
+        and 0x0F
+        or c
+        ld e,a
+        ld d,0
+        ld hl,{@room}
+        add hl,de
+        ld e,(hl)
+        ld hl,{@flg}
+        add hl,de
+        ld a,(hl)
+        ld {f},a
+        .out:
+    return f
 proc @tile_at(px: u8, py: u8) -> u8:
     if py < @TOP or py >= @TOP + @ROWS * 16: return 255
     return @room[((py - @TOP) & 0xF0) + (px >> 4)]
 proc @span_v(px: u8, y0: u8, y1: u8) -> u8:
-    let f: u8 = @flags_at(px, y1)
-    let y: u8 = y0
-    while y < y1:
-        f |= @flags_at(px, y)
-        let ny: u8 = (y & 0xF0) + 16
-        if ny <= y: return f
-        y = ny
+    # the OR of the flags of column px from y0 to y1, a cell a step (the
+    # collisions' test of a side): y1's, then y0's and each cell's below it
+    let f: u8 = 0
+    asm:
+        ld a,{px}
+        rrca
+        rrca
+        rrca
+        rrca
+        and 0x0F
+        ld c,a
+        ld b,0
+        ld a,{y1}
+        call .cell
+        ld a,{y0}
+        .lp:
+        ld d,a
+        ld a,{y1}
+        cp d
+        jr z,.done
+        jr c,.done
+        ld a,d
+        call .cell
+        ld a,d
+        and 0xF0
+        add a,16
+        jr c,.done
+        jr .lp
+        .cell:
+        sub {@TOP}
+        cp {@ROWS * 16}
+        ret nc
+        and 0xF0
+        or c
+        ld l,a
+        ld h,0
+        push de
+        ld de,{@room}
+        add hl,de
+        ld e,(hl)
+        ld d,0
+        ld hl,{@flg}
+        add hl,de
+        pop de
+        ld a,(hl)
+        or b
+        ld b,a
+        ret
+        .done:
+        ld a,b
+        ld {f},a
     return f
 proc @span_h(x0: u8, x1: u8, py: u8) -> u8:
-    let f: u8 = @flags_at(x1, py)
-    let x: u8 = x0
-    while x < x1:
-        f |= @flags_at(x, py)
-        let nx: u8 = (x & 0xF0) + 16
-        if nx <= x: return f
-        x = nx
+    # the OR of the flags of row py from x0 to x1, a cell a step
+    let f: u8 = 0
+    asm:
+        ld a,{py}
+        sub {@TOP}
+        cp {@ROWS * 16}
+        jr nc,.out
+        and 0xF0
+        ld c,a
+        ld b,0
+        ld a,{x1}
+        call .cell
+        ld a,{x0}
+        .lp:
+        ld d,a
+        ld a,{x1}
+        cp d
+        jr z,.done
+        jr c,.done
+        ld a,d
+        call .cell
+        ld a,d
+        and 0xF0
+        add a,16
+        jr c,.done
+        jr .lp
+        .cell:
+        rrca
+        rrca
+        rrca
+        rrca
+        and 0x0F
+        or c
+        ld l,a
+        ld h,0
+        push de
+        ld de,{@room}
+        add hl,de
+        ld e,(hl)
+        ld d,0
+        ld hl,{@flg}
+        add hl,de
+        pop de
+        ld a,(hl)
+        or b
+        ld b,a
+        ret
+        .done:
+        ld a,b
+        ld {f},a
+        .out:
     return f
 proc @draw_cell(t: u8, x: u8, y: u8, pg: u8):
     $IMG.draw(t, x, y, pg)
