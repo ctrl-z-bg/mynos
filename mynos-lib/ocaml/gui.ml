@@ -444,7 +444,10 @@ let scroll ?(colour = panel_colour) ui id x y w h content =
   let s = state id in
   let inner = h - 2 in
   let max_off () = max 0 (s.content - inner) in
-  if s.to_end then (s.offset <- max_off (); s.to_end <- false);
+  (* to its end: with the content's height measured last time, and again
+     below with this time's (new content: its end is further) *)
+  let to_end = s.to_end in
+  if to_end then (s.offset <- max_off (); s.to_end <- false);
   (* the wheel over it: three lines a notch *)
   if ui.wheel <> 0 && hovered ui x y w h then begin
     s.offset <- s.offset + ui.wheel * 3 * 18;
@@ -465,6 +468,7 @@ let scroll ?(colour = panel_colour) ui id x y w h content =
   let used = Gfx.with_clip (x + 1) (y + 1) (w - 2 - bar_w) inner
       (fun () -> content (y + 1 - s.offset)) in
   s.content <- used;
+  if to_end then s.offset <- max_off ();
   s.offset <- max 0 (min (max_off ()) s.offset);
   Gfx.rect ui.g x y w h 0xD5DBE1;
   if max_off () > 0 then begin

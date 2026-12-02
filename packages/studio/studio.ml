@@ -603,8 +603,8 @@ let () =
             end when more comes; the lines out of sight not drawn *)
          let text = Runner.text () in
          let lines = String.split_on_char '\n' text in
-         if String.length text <> !output_seen then begin
-           output_seen := String.length text; Gui.scroll_to_end ui 10 end;
+         let grew = String.length text <> !output_seen in
+         output_seen := String.length text;
          let out_h = box_h - 26 in
          Gui.scroll ~colour:0x10151C ui 10 6 box_y (ed_w - 12) out_h (fun top ->
              List.iteri (fun i l ->
@@ -613,6 +613,9 @@ let () =
                    ignore (Gui.text ~max:((ed_w - 36) / Gfx.char_w) ui 10 y l 0xD8DEE4))
                lines;
              4 + ch * List.length lines);
+         (* to its end at the next frame (0.2 s), measured with the new
+            text: asked before drawing, the end was the old text's *)
+         if grew then Gui.scroll_to_end ui 10;
          let go = enter 3 in
          us.line <- Gui.text_field ui 3 6 (box_y + box_h - 24) (ed_w - 80) us.line;
          if (Gui.button ~h:22 ui (ed_w - 70) (box_y + box_h - 24) 64 "Send" || go) then begin
