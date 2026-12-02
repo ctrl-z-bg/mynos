@@ -190,8 +190,11 @@ let fetch_css ?(get = fun u -> Loader.load ~dest:Loader.Style u) url =
 
 (* a sheet, after the sheets it imports (three levels at most): those
    fetched together, used in their order *)
-let rec with_imports ?get ~base ~depth ?media text =
-  let sh = Style.parse_sheet ~base ?media text in
+let rec with_imports ?get ?parsed ~base ~depth ?media text =
+  (* (parsed already, with the page's other sheets: numbered now, in order) *)
+  let sh = match parsed with
+    | Some sh -> Style.number sh
+    | None -> Style.parse_sheet ~base ?media text in
   let imported =
     if depth >= 3 then []
     else
@@ -225,23 +228,42 @@ let start_sheet ?get c k href media =
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
 let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
+  let sources = Style.sources doc in
+  let parsed k = Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) in
+  (* the sheets to parse now: their base, text (None: a fetch that failed)
+     and media, by key *)
+  let todo = List.filter_map (fun src ->
+      let k = source_key src in
+      if parsed k <> None then None
+      else match src with
+        | Style.Inline_sheet (t, media) -> Some (k, (c.sheet_base, Some t, media))
+        | Style.Linked_text (href, media, t) -> Some (k, (Url.resolve c.sheet_base href, Some t, media))
+        | Style.Linked (href, media) ->
+          let u = Url.resolve c.sheet_base href in
+          if wait || wait_for u then Some (k, (u, fetch_css ?get u, media)) else None) sources in
+  (* parsed together, in the worker domains (Par); numbered below, in order *)
+  Style.prepare ();
+  let tp = now () in
+  let sheets = Par.map (fun (_, (base, t, media)) -> Option.map (Style.parse_sheet_unnumbered ~base ?media) t) todo in
+  if todo <> [] then
+    trace "sheets: %d parsed in %.0f ms (%d bytes; %d worker domains)" (List.length todo) ((now () -. tp) *. 1000.)
+      (List.fold_left (fun a (_, (_, t, _)) -> a + Option.fold ~none:0 ~some:String.length t) 0 todo) (Par.workers ());
+  let ready = List.combine (List.map fst todo) sheets in
   List.concat_map (fun src ->
       let k = source_key src in
-      match Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) with
+      match parsed k with
       | Some s -> s
       | None ->
         let store s = Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s) in
-        match src with
-        | Style.Inline_sheet (t, media) ->
-          let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
-        | Style.Linked_text (href, media, t) ->
-          let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s
-        | Style.Linked (href, media) ->
-          let u = Url.resolve c.sheet_base href in
-          let fetched () = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
-          if wait || wait_for u then (let s = fetched () in store s; s)
-          else (start_sheet ?get c k href media; []))
-    (Style.sources doc)
+        match List.assoc_opt k ready, List.assoc_opt k todo with
+        | Some (Some sh), Some (base, Some t, media) ->
+          let s = with_imports ?get ~parsed:sh ~base ~depth:0 ?media t in store s; s
+        | Some None, _ -> store []; []
+        | _ ->
+          match src with
+          | Style.Linked (href, media) -> start_sheet ?get c k href media; []
+          | _ -> [])
+    sources
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])

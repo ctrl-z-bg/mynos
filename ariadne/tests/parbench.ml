@@ -53,6 +53,30 @@ let () =
       (* each domain's own copies, made here (the node ids from one counter) *)
       let docs = Array.init !max_d (fun _ -> parse_doc ()) in
       let styles = Array.map (fun doc -> Style.compute ~width:866 ~height:600 sheets doc) docs in
+      (* the cascade in parts (Par) against the whole, element by element *)
+      let cascade ~parts doc =
+        let saved = !Style.par_min in
+        Style.par_min := (if parts then 1 else max_int);
+        let st = Style.compute ~width:866 ~height:600 sheets doc in
+        Style.par_min := saved; st in
+      let whole = cascade ~parts:false docs.(0) in
+      let t0 = now () in
+      let parted = cascade ~parts:true docs.(0) in
+      let t_parted = now () -. t0 in
+      let t0 = now () in
+      ignore (cascade ~parts:false docs.(0));
+      let t_whole = now () -. t0 in
+      let differ = ref 0 and missing = ref 0 in
+      Hashtbl.iter (fun id (a : Style.t) -> match Hashtbl.find_opt parted.Style.table id with
+          | Some b -> if a <> b then incr differ
+          | None -> incr missing) whole.Style.table;
+      let pd = ref 0 in
+      Hashtbl.iter (fun k (a, ta) -> match Hashtbl.find_opt parted.Style.pseudos k with
+          | Some (b, tb) when a = b && ta = tb -> () | _ -> incr pd) whole.Style.pseudos;
+      Printf.printf "  cascade in %d parts (%d workers): %.0f ms, whole %.0f ms; %d styles, %d differ, %d missing, %d extra; pseudos %d differ%s\n%!"
+        !Style.last_parts (Par.workers ()) (t_parted *. 1000.) (t_whole *. 1000.) (Hashtbl.length whole.Style.table) !differ !missing
+        (Hashtbl.length parted.Style.table - Hashtbl.length whole.Style.table) !pd
+        (if !differ + !missing + !pd = 0 && Hashtbl.length parted.Style.table = Hashtbl.length whole.Style.table then "" else "  MISMATCH");
       let image _ = Some (100, 100) in
       let stages = [
         ("css", fun _ -> ignore (parse_sheets texts));
