@@ -2544,8 +2544,10 @@ and place_one_float o ~bfc child cst ~x ~y ~cw ~depth =
   let ow = ml + bw + mr and oh = mt + bh + mb in
   let y = if cst.clear <> "none" then clear_y bfc cst.clear y else y in
   let fx, fy = place_float bfc ~left ~w:ow ~h:oh ~x0:x ~x1:(x + cw) ~y in
-  ignore (block o ~force_w:bw ~bfc:{ floats = [] } child { cst with margin = zero_margins }
-            ~x:(fx + ml) ~y:(fy + mt) ~cw:bw ~depth:(depth + 1));
+  (* (measuring: its size is all that counts, measured above) *)
+  if o.dry = 0 then
+    ignore (block o ~force_w:bw ~bfc:{ floats = [] } child { cst with margin = zero_margins }
+              ~x:(fx + ml) ~y:(fy + mt) ~cw:bw ~depth:(depth + 1));
   bfc.floats <- { left; fx; fy; fw = ow; fh = oh } :: bfc.floats
 
 (* lines from [y], in [x, x + w) less the floats; the y after them *)
@@ -2676,6 +2678,8 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                | "baseline", Some (_, up) -> baseline - up
                | _ -> baseline - bh in
              let by = max line_y (min by (line_y + lh - bh)) in
+             (* (measuring: its size is all that counts, measured) *)
+             if o.dry = 0 then
              (match bv with
               | Some (v, _) when v > 0 ->
                 ignore (block o ~force_w:bw ~force_h:bh ~valign:v ~bfc:{ floats = [] } node { st with margin = zero_margins }
@@ -2788,13 +2792,19 @@ and abs_children o (n : Dom.node) ~x ~y =
 
 (* an item laid out at (ix, iy), its border box bw wide (and bh high) *)
 and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
-  (match it with Item (nd, _) when o.dry = 0 -> Hashtbl.replace o.item_keys nd.Dom.id (here_key o) | _ -> ());
+  (* (measuring, its container: the item's size is all that counts, and
+     its container has it; laid out again here, each level of nested
+     measuring would double the work: Amazon's results, 46000 dry boxes
+     for 7000) *)
+  if o.dry = 0 then begin
+  (match it with Item (nd, _) -> Hashtbl.replace o.item_keys nd.Dom.id (here_key o) | Txt _ -> ());
   match it with
   | Item (c, cst) ->
     ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
               ~x:ix ~y:iy ~cw:bw ~depth:(depth + 1))
   | Txt (data, tst) ->
     ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+  end
 
 and item_height ?natural o it ~bw ~depth =
   match it with
@@ -3888,8 +3898,10 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
             | "middle" -> max 0 ((rh - h) / 2)
             | "bottom" -> max 0 (rh - h)
             | _ -> 0 in
-          ignore (block o ~force_w:w ~force_h:rh ~valign ~bfc:{ floats = [] } c cst ~x:col_x.(col) ~y:row_y.(r)
-                    ~cw:w ~depth:(depth + 1))
+          (* (measuring: the cells' sizes are all that counts) *)
+          if o.dry = 0 then
+            ignore (block o ~force_w:w ~force_h:rh ~valign ~bfc:{ floats = [] } c cst ~x:col_x.(col) ~y:row_y.(r)
+                      ~cw:w ~depth:(depth + 1))
         end) measured;
     cur_y := row_y.(nrows);
     lay_captions below;
