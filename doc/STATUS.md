@@ -3295,4 +3295,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   owner (mynos-pa14.7, now 4.5; `doc/decisions/basic.md`, "Sound"):
   `PLAY a$, b$, c$`, `PLAY(n)`, the envelopes `S` and `M`, noise `X` and
   `Y` (ours), on packages/retro's AY-3-8910. No code yet.
+- **2026-12-02** — MyNOS BASIC: the screen added to phase 4 by the owner
+  (mynos-pa14.8, now 4.6; `doc/decisions/basic.md`, "The screen"):
+  `SCREEN 2` (512×384, 64×48 characters, 256 colours, `PALETTE`,
+  `XSIZE`/`YSIZE`), sprites as the MSX's (`SPRITE`, `PUT SPRITE`,
+  `HIT`), `FRAME`. No code yet.
 

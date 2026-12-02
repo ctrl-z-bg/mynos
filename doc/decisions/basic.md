@@ -1448,9 +1448,10 @@ and AArch64, in turn on the i386); `SHARE` publishes a program for
 others to load over the network, as the BBSes did, and `LINK` is for
 playing in two, on two Pi 400s. The order: the debugger (mynos-pa14.4.1),
 the tasks (.4.2), `LINK` (.4.3), `SHARE` (.4.4), then the MSX's sound,
-three voices, envelopes and noise (mynos-pa14.7, added by the owner the
-same day). Out of this phase, each with its own bead: another `SCREEN`
-(mynos-pa14.8), an 8-bit mode (mynos-pa14.9).
+three voices, envelopes and noise (mynos-pa14.7), and the screen,
+`SCREEN 2`, sprites and `FRAME` (mynos-pa14.8): both added by the owner
+the same day. Out of this phase, with its own bead: an 8-bit mode
+(mynos-pa14.9).
 
 The examples below are marked `<!-- test: not yet -->`: the tests count
 them without running them, until their part is made; then the mark goes
@@ -1738,6 +1739,96 @@ PLAY "X2 Y20 S0 M2000 C1"
 The first `PLAY` is a melody and its bass; the last an explosion: the
 noise alone, dying away.
 
+### The screen: SCREEN 2, sprites, FRAME
+
+Added by the owner on 2026-12-02, as proposed (mynos-pa14.8): a second
+mode, sprites and frames, the last two in both modes. The look of
+phase 2 stays the machine's own: it starts in `SCREEN 1`.
+
+**`SCREEN 2`: 512×384, 64×48 characters, 256 colours.** Twice `SCREEN
+1` each way, so the picture keeps an integer scale everywhere (the
+window as it is, the whole screen of a Pi 400 at ×2 in 1080p), its
+border twice as wide. The same font: twice as much text.
+
+- `SCREEN n` (1 or 2) clears the screen, takes the sprites away and
+  changes the mode; the program goes on. `RUN` and `NEW` do not change
+  it; `SCREEN 1` at `Ready.` is the way back.
+- The same statements, the coordinates from 0 as in phase 2; `LOCATE`
+  up to 64 columns and 48 rows; `COLOR` and the drawing colours up to
+  255 (`SCREEN 1`: up to 15, as now).
+- `XSIZE` and `YSIZE`: the screen's size in pixels (256 and 192, or 512
+  and 384), so that a program can draw for both.
+- **The 256 colours:** 0 to 15 are phase 2's (a program for `SCREEN 1`
+  has its colours in `SCREEN 2`), 16 to 231 a cube of 6 × 6 × 6 (red,
+  green, blue in six steps each: 16 + 36 r + 6 g + b), 232 to 255 24
+  greys, as the terminals with 256 colours.
+- `PALETTE n, r, g, b` (0 to 255 each) changes colour n, in both modes,
+  at once on the whole screen (the MSX2's `COLOR=`): the old trick of
+  colours that run. `PALETTE` alone gives the machine's colours back;
+  `RUN` does too.
+
+<!-- test: not yet -->
+```basic
+SCREEN 2
+PRINT XSIZE; " x "; YSIZE
+SCREEN 1
+PRINT XSIZE; " x "; YSIZE
+```
+```output
+512 x 384
+256 x 192
+```
+
+**Sprites, as the MSX's.** Figures that move over the picture without
+touching it, for games:
+
+- `SPRITE p, rows`: pattern p (0 to 63) from a list of up to 16 texts
+  of up to 16 characters: `.` or a space is clear, `#` the sprite's
+  colour, `0` to `9` and `A` to `F` the colours 0 to 15 (a figure of
+  several colours).
+- `PUT SPRITE n, x, y, p [, colour]`: sprite n (0 to 31) shows pattern
+  p with its top left corner at x, y (in pixels; partly or wholly off
+  the screen is allowed), `#` in that colour (15 if none). `PUT SPRITE
+  n, OFF` takes it away.
+- Sprites are above the picture and the text, the lower number above
+  the higher (as on the MSX); `POINT` sees the picture under them, and
+  `CLS` does not take them away (`SCREEN` does).
+- `HIT(n)`: the list of the sprites whose pixels (not the clear ones)
+  touch sprite n's, `[]` if none.
+
+<!-- test: not yet -->
+```basic
+SPRITE 0, ["..##..", ".####.", "######", ".####.", "..##.."]
+PUT SPRITE 1, 100, 100, 0, 6
+PUT SPRITE 2, 104, 102, 0, 9
+PUT SPRITE 3, 200, 50, 0
+PRINT HIT(1); HIT(3)
+```
+```output
+[2][]
+```
+
+**`FRAME`: pictures drawn without being seen.** After a `FRAME`, what
+the program draws (text, graphics, sprites) is shown only at the next
+`FRAME`, all at once, and `FRAME` waits for the next frame of the
+machine (50 a second), so that a game's loop has its pace and nothing
+flickers. `FRAME OFF` shows everything as it is drawn again, and so do
+the program's end, an error, a `Break`, `INPUT` and `Ready.`.
+
+<!-- test: not yet -->
+```basic
+SPRITE 0, ["#####", "#####", "#####"]
+FOR x = 0 TO XSIZE - 5
+  PUT SPRITE 0, x, 90, 0, 10
+  FRAME
+NEXT
+```
+
+How: the screen's size becomes a value of the screen (`screen.ml`),
+as phase 1 meant; the pixels stay a byte each (a colour's number, up to
+255); the sprites and the palette are drawn when the window is, on the
+picture's copy at its scale, never in the picture's pixels.
+
 ## The manual
 
 The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
@@ -1757,7 +1848,7 @@ chapters when its statements work.
   only, above.
 - Another `SCREEN` (a higher resolution): the screen is described by its
   size, palette and font, never written into the code, so that one can
-  be added; not now (mynos-pa14.8, which mode is the owner's to choose).
+  be added. Phase 4 adds `SCREEN 2` (mynos-pa14.8, above).
 - The C64's timbres (other waves, ADSR, a filter) and sounds from WAV
   files: not now (the sound of phase 4 is the MSX's).
 - An 8-bit mode, an emulated Z80 ("MyNOS 8bit", mynos-pa14.9): not in
