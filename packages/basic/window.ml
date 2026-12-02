@@ -126,7 +126,8 @@ let poll w =
   go ();
   if Mynos.uptime () -. w.last_render > 0.04 then render w;
   if !esc then stop_sound w;
-  !esc
+  (* a task's Break or error, for the program; the program's stop, for a task *)
+  !esc || Interp.tasks_wanted ()
 
 (* {1 Waiting: ASK$, HTTP$, CALL}
 
@@ -158,7 +159,7 @@ let await w ~what ~timeout f =
       if poll w then (restore (); raise Interp.Interrupted);
       Screen.draw_cell s cx cy signs.(int_of_float (now /. 0.15) mod 4) s.Screen.fg s.Screen.bg;
       render w;
-      Thread.delay 0.05;
+      Interp.released (fun () -> Thread.delay 0.05);
       wait () in
   wait ()
 
@@ -170,7 +171,7 @@ let confirm w question =
   render w;
   Queue.clear w.keys;
   let rec key () =
-    match Display.next_event ~timeout:0.1 w.win with
+    match Interp.released (fun () -> Display.next_event ~timeout:0.1 w.win) with
     | Display.Key "\027" -> w.cursor_on <- false; Screen.print s "\n"; raise Interp.Interrupted
     | Display.Key k when String.length k = 1 && String.contains "yYnNaA" k.[0] ->
       let c = Char.uppercase_ascii k.[0] in
@@ -342,7 +343,7 @@ let read_line w ~input =
       else begin
         let now = Mynos.uptime () in
         let next = (Float.of_int (int_of_float (now /. 0.4) + 1)) *. 0.4 in
-        match Display.next_event ~timeout:(max 0.01 (next -. now)) w.win with
+        match Interp.released (fun () -> Display.next_event ~timeout:(max 0.01 (next -. now)) w.win) with
         | e -> e
         | exception (Ipc.Remote_error _ | Mynos.Error _) -> raise Closed
       end in
@@ -580,7 +581,7 @@ let command w k args =
     render w;
     while Mynos.uptime () < until do
       if poll w then raise Interp.Interrupted;
-      Mynos.sleep (min 0.02 (max 0. (until -. Mynos.uptime ())))
+      Interp.released (fun () -> Mynos.sleep (min 0.02 (max 0. (until -. Mynos.uptime ()))))
     done
   | "BEEP" | "SOUND" | "PLAY" ->
     (match w.sound with

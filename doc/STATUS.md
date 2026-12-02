@@ -3368,6 +3368,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (basic with main f2f45d4): i386 all ok but the 5 ariadne checks (64-bit
   only), x86_64 237 ok, AArch64 247 ok. main not moved: phase 4 first
   (the owner).
+- **2026-12-02** — MyNOS BASIC's tasks (mynos-pa14.4.2): `SPAWN`,
+  `SEND`, `RECEIVE`, `TASK`, `PARENT`, each task an OCaml domain with
+  its own machine (the program compiled again for it); the window's
+  host under one lock, let go while it waits; a task's Break or error
+  shown by the program with its number. Tutorial chapter 7, the
+  reference, the errors, the decision updated; host tests: 198 examples.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

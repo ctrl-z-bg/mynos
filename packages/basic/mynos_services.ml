@@ -10,7 +10,9 @@ let fail m = raise (Value.Error m)
 
 type await = { await : 'a. what:string -> timeout:float -> (unit -> 'a) -> 'a }
 
-let direct = { await = (fun ~what:_ ~timeout:_ f -> f ()) }
+(* without a window: the call made here (the machine left to the other
+   tasks meanwhile) *)
+let direct = { await = (fun ~what:_ ~timeout:_ f -> Interp.released f) }
 
 (* {1 The model} *)
 

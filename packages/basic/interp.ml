@@ -20,18 +20,21 @@ type loc = {
   number : int option;                  (* its BASIC number *)
   stmt : int;                           (* the statement's place in its line, from 0 *)
   span : int * int;                     (* its bytes in the line's text: STEP shows them *)
+  task : int;                           (* the task whose code it is (0: the program's) *)
 }
 
-let loc_at line number = { line; number; stmt = 0; span = (0, 0) }
+let loc_at line number = { line; number; stmt = 0; span = (0, 0); task = 0 }
 
 exception Basic_error of string * loc option
 exception End_program
 exception Interrupted                   (* Esc, inside a long operation *)
 
-let error_text msg = function
+let error_text msg loc =
+  let t = match loc with Some { task; _ } when task > 0 -> Printf.sprintf " (task %d)" task | _ -> "" in
+  match loc with
   | None -> msg
-  | Some { number = Some n; _ } -> Printf.sprintf "%s in %d" msg n
-  | Some { line; _ } -> Printf.sprintf "%s at line %d" msg line
+  | Some { number = Some n; _ } -> Printf.sprintf "%s in %d%s" msg n t
+  | Some { line; _ } -> Printf.sprintf "%s at line %d%s" msg line t
 
 let fail msg = raise (Value.Error msg)
 let failf fmt = Printf.ksprintf fail fmt
@@ -60,6 +63,7 @@ type host = {
   services : unit -> string;
   describe : string -> string;
   trace : bool -> string;               (* on: start; off: stop, and what was recorded *)
+  sleep : float -> unit;                (* seconds: a wait for a message *)
 }
 
 (* {1 Compiled code} *)
@@ -147,6 +151,7 @@ type frame = {
 }
 
 type program = {
+  source : string list;                 (* its text: a task compiles it again, for its own variables *)
   main : proc;
   procs : (string, proc) Hashtbl.t;
   data : (Ast.data_item * loc) array;
@@ -225,6 +230,10 @@ type t = {
   mutable future : exchange list;       (* answers gone back over, for going forward again *)
   mutable stmt_loc : loc option;        (* the statement running *)
   mutable stop_ctx : (proc * frame) option;   (* where the stop is: its procedure's locals *)
+  (* the tasks (phase 4, "Tasks") *)
+  mutable task_id : int;                (* this machine's task: 0, the program *)
+  mutable parent_id : int;
+  mutable had_tasks : bool;             (* this run started one: no going back *)
 }
 
 and exchange = { key : string; shown : string; result : (string, string) result }
@@ -238,6 +247,7 @@ let create host = {
   steps = 0; stop_at = max_int; breaks = Hashtbl.create 8; stopping = Stop_break; stop_inside = false;
   journal = []; back = [||]; back_pos = 0; back_to = -1; apply_stop = (fun _ -> ());
   undone = []; future = []; stmt_loc = None; stop_ctx = None;
+  task_id = 0; parent_id = 0; had_tasks = false;
 }
 
 let global m name =
@@ -256,7 +266,9 @@ let arguments n = if n = 1 then "1 argument" else Printf.sprintf "%d arguments" 
 let is_text_name n = String.ends_with ~suffix:"$" n
 
 let arity = function
-  | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" -> (0, 0)
+  | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" | "PARENT" | "TASK" -> (0, 0)
+  | "RECEIVE" -> (0, 1)
+  | "SPAWN" -> (1, max_int)
   | "ASK$" -> (1, 2)
   | "HTTP$" -> (1, 3)
   | "CALL" -> (2, 3)
@@ -353,6 +365,13 @@ let rec cexpr c u loc (e : expr) : cexpr =
      | None ->
        if args = [] then cerror loc ("No FUNCTION " ^ n);
        List.fold_left (fun acc i -> CIndex (acc, ce i)) (CVar (var_of c u n, n)) args)
+  | Builtin ("SPAWN", (Lit (Value.Str n) :: rest)) ->
+    (match Hashtbl.find_opt c.procs n with
+     | Some p ->
+       if Array.length p.params <> List.length rest then
+         cerror loc (Printf.sprintf "%s takes %s" p.pname (arguments (Array.length p.params)));
+       CBuiltin ("SPAWN", Array.of_list (CLit (Value.Str n) :: List.map ce rest))
+     | None -> cerror loc ("No SUB or FUNCTION " ^ n))
   | Builtin (f, args) ->
     let lo, hi = arity f in
     let n = List.length args in
@@ -665,7 +684,7 @@ let compile m (lines : string list) : program =
      counts it (the ends of blocks only jump) *)
   let stmt_loc (l : Ast.line) i =
     Some { line = l.text_line; number = l.number; stmt = i;
-           span = (match List.nth_opt l.spans i with Some sp -> sp | None -> (0, 0)) } in
+           span = (match List.nth_opt l.spans i with Some sp -> sp | None -> (0, 0)); task = m.task_id } in
   let counted = function
     | Else | Elseif _ | End_if | End_while | Try | Catch | End_try | Global _ | Data _ -> false
     | _ -> true in
@@ -744,7 +763,7 @@ let compile m (lines : string list) : program =
   resolve c;
   finish c main;
   Hashtbl.iter (fun _ u -> finish c u) units;
-  { main = main.proc; procs = c.procs; data = Array.of_list (List.rev c.data) }
+  { source = lines; main = main.proc; procs = c.procs; data = Array.of_list (List.rev c.data) }
 
 (* a line typed at Ready.: its own unit, on the program's procedures *)
 let compile_line ?ctx m (prog : program option) (s : string) : proc =
@@ -913,6 +932,187 @@ let randomize m =
     m.journal <- J_seed (Random.get_state ()) :: m.journal
   end
 
+(* {2 Tasks (phase 4, "Tasks")}
+
+   Each task is an OCaml domain with a machine of its own, the program
+   compiled again for it: its variables are its own, its GLOBALs too.
+   Tasks talk only with messages, which are copies: a mailbox for each,
+   behind the group's lock. The machine (the screen, the keys, the sound,
+   the window) is one: while tasks run, its host is called one task at a
+   time, under [machine_lock], which the window lets go while it waits
+   ([released]). A task's Break, STOP or error is the program's: task 0
+   stops (or fails) and shows it, the other tasks wait until it goes on
+   (or ends). *)
+
+exception Task_end                      (* the program ended: a task stops where it is *)
+
+let max_tasks = 16
+let max_waiting = 1000                  (* messages in a mailbox: past them SEND waits *)
+
+type group = {
+  glock : Mutex.t;
+  boxes : (int, Value.t Queue.t) Hashtbl.t;   (* by task: those running, and 0 *)
+  mutable next_task : int;
+  mutable live : int;
+  mutable domains : unit Domain.t list;
+  mutable ended : bool;
+  mutable paused : bool;                (* task 0 at Ready., in a stop *)
+  mutable resumes : int;                (* the stops task 0 has left *)
+  mutable break_at : loc option;        (* a task's Break, for task 0 to show *)
+  mutable failure : (string * loc option) option;   (* a task's error, for task 0 to give *)
+  plain : host;                         (* task 0's host, without the lock *)
+  program_m : t;                        (* task 0's machine: the session's permissions and limits *)
+}
+
+let tasks : group option Atomic.t = Atomic.make None
+let task_key = Domain.DLS.new_key (fun () -> 0)        (* the task this domain runs *)
+let machine_lock = Mutex.create ()
+let holding = Domain.DLS.new_key (fun () -> ref false)
+
+let tasks_on () = match Atomic.get tasks with Some _ -> true | None -> false
+
+(* the machine's host called, alone, while tasks run (again inside: free) *)
+let with_machine f =
+  let h = Domain.DLS.get holding in
+  if !h || not (tasks_on ()) then f ()
+  else begin
+    Mutex.lock machine_lock;
+    h := true;
+    match f () with
+    | v -> h := false; Mutex.unlock machine_lock; v
+    | exception e -> h := false; Mutex.unlock machine_lock; raise e
+  end
+
+(* a wait inside the host's call (a key, a sleep, the network): the
+   machine left to the other tasks meanwhile *)
+let released f =
+  let h = Domain.DLS.get holding in
+  if not !h then f ()
+  else begin
+    h := false;
+    Mutex.unlock machine_lock;
+    Fun.protect ~finally:(fun () -> Mutex.lock machine_lock; h := true) f
+  end
+
+let locked (h : host) =
+  let w f = with_machine f in
+  { h with
+    print = (fun s -> w (fun () -> h.print s));
+    column = (fun () -> w h.column);
+    input = (fun () -> w h.input);
+    poll = (fun () -> w h.poll);
+    command = (fun k a -> w (fun () -> h.command k a));
+    point = (fun x y -> w (fun () -> h.point x y));
+    inkey = (fun () -> w h.inkey);
+    ask = (fun s q t -> w (fun () -> h.ask s q t));
+    http = (fun a b c d e -> w (fun () -> h.http a b c d e));
+    request_safe = (fun s r -> w (fun () -> h.request_safe s r));
+    call = (fun s r a t -> w (fun () -> h.call s r a t));
+    confirm = (fun q -> w (fun () -> h.confirm q));
+    services = (fun () -> w h.services);
+    describe = (fun s -> w (fun () -> h.describe s));
+    trace = (fun b -> w (fun () -> h.trace b)) }
+
+(* whether this domain's task must stop what it waits for: task 0, for
+   a task's Break or error; the others, for the program's stop or end *)
+let tasks_wanted () =
+  match Atomic.get tasks with
+  | None -> false
+  | Some g ->
+    if Domain.DLS.get task_key = 0 then g.failure <> None || g.break_at <> None
+    else g.ended || g.paused
+
+let group_locked g f = Mutex.protect g.glock f
+
+(* the machine the session's things are kept in: task 0's *)
+let session m = match Atomic.get tasks with Some g when m.task_id > 0 -> g.program_m | _ -> m
+
+(* the first task: the group, and the host under the lock *)
+let ensure_group m =
+  match Atomic.get tasks with
+  | Some g -> g
+  | None ->
+    let g = { glock = Mutex.create (); boxes = Hashtbl.create 16; next_task = 1; live = 0; domains = [];
+              ended = false; paused = false; resumes = 0; break_at = None; failure = None;
+              plain = m.host; program_m = m } in
+    Hashtbl.replace g.boxes 0 (Queue.create ());
+    m.host <- locked m.host;
+    Atomic.set tasks (Some g);
+    g
+
+(* the program's end (task 0's): the tasks stop, and are waited for *)
+let end_tasks m =
+  match Atomic.get tasks with
+  | Some g when g.program_m == m ->
+    group_locked g (fun () -> g.ended <- true);
+    let rec join () =
+      match group_locked g (fun () -> let d = g.domains in g.domains <- []; d) with
+      | [] -> ()
+      | ds -> List.iter Domain.join ds; join () in
+    join ();
+    m.host <- g.plain;
+    Atomic.set tasks None
+  | _ -> ()
+
+(* a task, while task 0 is at Ready.: until it goes on, or the program ends *)
+let pause_here m g r0 =
+  let rec go () =
+    let ended, resumes = group_locked g (fun () -> (g.ended, g.resumes)) in
+    if ended then raise Task_end
+    else if resumes = r0 then (m.host.sleep 0.01; go ()) in
+  go ()
+
+(* a task, between its statements and in its waits *)
+let task_check m =
+  match Atomic.get tasks with
+  | None -> raise Task_end
+  | Some g ->
+    match group_locked g (fun () -> if g.ended then None else Some (g.paused, g.resumes)) with
+    | None -> raise Task_end
+    | Some (true, r0) -> pause_here m g r0
+    | Some (false, _) -> ()
+
+(* a task's stop (BREAK, STOP, Esc in its wait): the program's, shown by task 0 *)
+let task_break m loc =
+  match Atomic.get tasks with
+  | None -> raise Task_end
+  | Some g ->
+    let r0 = group_locked g (fun () ->
+        if g.ended then raise Task_end;
+        if not g.paused && g.break_at = None then
+          g.break_at <- Some (match loc with Some l -> l | None -> { (loc_at 0 None) with task = m.task_id });
+        g.resumes) in
+    pause_here m g r0
+
+(* a stop of task 0 at Ready.: a task's error given instead, a task's
+   Break shown instead; the tasks wait meanwhile *)
+let live_stop m kind ~inside loc =
+  match Atomic.get tasks with
+  | Some g when m.task_id = 0 ->
+    let failure, asked = group_locked g (fun () ->
+        let f = g.failure and b = g.break_at in
+        g.break_at <- None;
+        if f = None then g.paused <- true;
+        (f, b)) in
+    (match failure with Some (msg, l) -> raise (Basic_error (msg, l)) | None -> ());
+    let kind, loc = match asked with Some l -> (Stop_break, Some l) | None -> (kind, loc) in
+    m.stopping <- kind;
+    m.stop_inside <- inside;
+    Fun.protect ~finally:(fun () -> group_locked g (fun () -> g.paused <- false; g.resumes <- g.resumes + 1))
+      (fun () -> m.host.on_break loc)
+  | _ ->
+    m.stopping <- kind;
+    m.stop_inside <- inside;
+    m.host.on_break loc
+
+(* task 0's look at the machine: Esc, or a task's Break or error *)
+let poll_machine m = m.host.poll () || tasks_wanted ()
+
+(* in a wait (RECEIVE, SEND to a full mailbox): what stops it *)
+let waiting m =
+  if m.task_id > 0 then task_check m
+  else if poll_machine m then raise Interrupted
+
 (* a stop: at Ready., or, going back, the one the run had there *)
 let stop ?ctx m kind ~inside loc =
   m.stop_ctx <- ctx;
@@ -923,11 +1123,9 @@ let stop ?ctx m kind ~inside loc =
       m.journal <- J_stop s :: m.journal;
       m.apply_stop s
     | _ -> diverged ()
-  end else begin
-    m.stopping <- kind;
-    m.stop_inside <- inside;
-    m.host.on_break loc
   end
+  else if m.task_id > 0 then task_break m loc
+  else live_stop m kind ~inside loc
 
 (* going back, at a statement's start: the stops the run had here, then
    whether this is the statement wanted (or Esc) *)
@@ -1112,7 +1310,7 @@ and builtin m f name args =
     let x = Number.to_int_round (num (arg 0)) in
     let y = Number.to_int_round (num (arg 1)) in
     Value.Num (Number.of_int (m.host.point x y))
-  | "INKEY$" -> Value.Str (get_inkey m)
+  | "INKEY$" -> if m.task_id > 0 then fail "Only the program reads the keys"; Value.Str (get_inkey m)
   | "ASK$" ->
     let q = str (arg 0) in
     let timeout = if n = 2 then Number.to_float (num (arg 1)) else 60. in
@@ -1135,6 +1333,13 @@ and builtin m f name args =
   | "TIMER" ->
     (* exact, to the millisecond: a difference of two prints as it is *)
     Value.Num (Number.round_to (Number.exact (Number.of_float (get_timer m))) 3)
+  | "TASK" -> Value.Num (Number.of_int m.task_id)
+  | "PARENT" -> Value.Num (Number.of_int m.parent_id)
+  | "RECEIVE" ->
+    let timeout = if n = 1 then Some (Number.to_float (num (arg 0))) else None in
+    (match timeout with Some t when t < 0. -> fail "Out of domain in RECEIVE" | _ -> ());
+    receive m timeout
+  | "SPAWN" -> let name = str (arg 0) in spawn m name (Array.init (n - 1) (fun i -> arg (i + 1)))
   | _ -> failf "No function %s" name
 
 (* {2 Assigning} *)
@@ -1229,7 +1434,8 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
     m.budget <- m.budget - 1;
     if m.budget <= 0 then begin
       m.budget <- 1000;
-      if m.host.poll () then m.interrupt <- true
+      if m.task_id > 0 then task_check m
+      else if poll_machine m then m.interrupt <- true
     end;
     let at = !pc in
     if counted then begin
@@ -1247,8 +1453,7 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
       end
     end else if m.interrupt then begin
       m.interrupt <- false;
-      m.stopping <- Stop_break; m.stop_inside <- false;
-      m.host.on_break locs.(at)
+      live_stop m Stop_break ~inside:false locs.(at)
     end;
     pc := at + 1;
     (try
@@ -1364,7 +1569,7 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
        (* the operation dropped: CONT runs the statement again *)
        m.interrupt <- false;
        if counted then stop ~ctx:(p, f) m Stop_break ~inside:true locs.(at)
-       else (m.stopping <- Stop_break; m.stop_inside <- true; m.stop_ctx <- None; m.host.on_break locs.(at));
+       else (m.stop_ctx <- None; live_stop m Stop_break ~inside:true locs.(at));
        pc := at)
   done;
   !result
@@ -1410,6 +1615,15 @@ and command m k vs =
       m.host.print (m.host.trace false)
     end
   | "CALL", _ -> ignore (call_service m vs)
+  | "SEND", [ t; v ] -> send m t v
+  | "SEND", _ -> fail "SEND task, value"
+  | "SPAWN", _ -> ()                    (* SPAWN NAME(...) alone: started as its argument was *)
+  | "WAIT", [ Value.Num n ] when m.task_id > 0 ->
+    (* a task's: a sleep, the window not looked at (its keys are the program's) *)
+    let t = Number.to_float n in
+    if t < 0. then fail "Out of domain in WAIT";
+    let rec go left = if left > 0. then (task_check m; m.host.sleep (Float.min left 0.01); go (left -. 0.01)) in
+    go t
   | "SERVICES", [] -> m.host.print (m.host.services ())
   | "DESCRIBE", [ Value.Str s ] -> m.host.print (m.host.describe s)
   | ("SERVICES" | "DESCRIBE"), _ -> Value.type_mismatch ()
@@ -1419,9 +1633,10 @@ and command m k vs =
 
 (* asked first, once a run: "Allow the program to ..." *)
 and permit m ~all ~set_all what words =
-  if not (all () || List.mem what m.allowed || List.mem what m.granted || List.mem "*" m.granted) then
+  let r = session m in
+  if not (all () || List.mem what r.allowed || List.mem what r.granted || List.mem "*" r.granted) then
     match get_confirm m (Printf.sprintf "Allow the program to %s? (Y/N/A) " words) with
-    | 'Y' -> m.allowed <- what :: m.allowed
+    | 'Y' -> r.allowed <- what :: r.allowed
     | 'A' -> set_all ()
     | _ -> failf "Not allowed: %s" what
 
@@ -1448,11 +1663,12 @@ and exchange m key shown perform =
       fail msg
 
 and ask_model m ?(system = "") q timeout =
-  if m.questions >= m.max_questions then failf "Model limit reached (%d questions)" m.max_questions;
-  if m.tokens >= m.max_tokens then failf "Model limit reached (%d tokens)" m.max_tokens;
-  m.questions <- m.questions + 1;
+  let r = session m in
+  if r.questions >= r.max_questions then failf "Model limit reached (%d questions)" r.max_questions;
+  if r.tokens >= r.max_tokens then failf "Model limit reached (%d tokens)" r.max_tokens;
+  r.questions <- r.questions + 1;
   let a, t = m.host.ask system q timeout in
-  m.tokens <- m.tokens + t;
+  r.tokens <- r.tokens + t;
   a
 
 and host_of url =
@@ -1466,7 +1682,8 @@ and host_of url =
 
 and http m url body headers =
   let host = host_of url in
-  permit m ~all:(fun () -> m.all_hosts) ~set_all:(fun () -> m.all_hosts <- true) host ("reach " ^ host);
+  let r = session m in
+  permit m ~all:(fun () -> r.all_hosts) ~set_all:(fun () -> r.all_hosts <- true) host ("reach " ^ host);
   let key = "HTTP " ^ url ^ (match body with Some b -> "\000" ^ b | None -> "") in
   answer m key "HTTP$" (fun () ->
       exchange m key url (fun () ->
@@ -1486,7 +1703,8 @@ and call_service m vs =
     | Some v -> "{\"value\":" ^ Value.to_json v ^ "}" in
   let what = svc ^ "/" ^ req in
   if not (m.host.request_safe svc req) then
-    permit m ~all:(fun () -> m.all_calls) ~set_all:(fun () -> m.all_calls <- true) what ("call " ^ what);
+    (let r = session m in
+     permit m ~all:(fun () -> r.all_calls) ~set_all:(fun () -> r.all_calls <- true) what ("call " ^ what));
   Value.of_json (answer m ("CALL " ^ what ^ " " ^ json) "CALL" (fun () -> m.host.call svc req json 60.))
 
 and past v limit step =
@@ -1496,13 +1714,29 @@ and past v limit step =
 and print_items m f items =
   let h = m.host in
   let n = Array.length items in
-  Array.iter (function
-      | PExpr e -> h.print (Value.to_print (eval m f e))
-      | PSemi -> ()
-      | PComma -> let c = h.column () in h.print (String.make (8 - (c mod 8)) ' ')) items;
-  if n = 0 || (match items.(n - 1) with PExpr _ -> true | _ -> false) then h.print "\n"
+  let comma () = let c = h.column () in h.print (String.make (8 - (c mod 8)) ' ') in
+  let ends () = if n = 0 || (match items.(n - 1) with PExpr _ -> true | _ -> false) then h.print "\n" in
+  if not (tasks_on ()) then begin
+    Array.iter (function
+        | PExpr e -> h.print (Value.to_print (eval m f e))
+        | PSemi -> ()
+        | PComma -> comma ()) items;
+    ends ()
+  end else begin
+    (* the values first, then the line at once: a PRINT is not cut by
+       another task's *)
+    let parts = Array.map (function PExpr e -> Some (Value.to_print (eval m f e)) | _ -> None) items in
+    with_machine (fun () ->
+        Array.iteri (fun i p ->
+            match p, items.(i) with
+            | Some t, _ -> h.print t
+            | None, PComma -> comma ()
+            | None, _ -> ()) parts;
+        ends ())
+  end
 
 and input m f prompt lvs =
+  if m.task_id > 0 then fail "Only the program reads the keys";
   let h = m.host in
   let rec ask () =
     h.print (match prompt with Some p -> p ^ "? " | None -> "? ");
@@ -1543,14 +1777,116 @@ and read_data m f (lv : lvalue) =
           | None -> failf "Not a number: %s" (Value.quote s) in
     assign m f lv v
 
+(* {2 Tasks: SPAWN, SEND, RECEIVE} *)
+
+(* RECEIVE: the next message, from anyone; [timeout]: NULL past it *)
+and receive m timeout =
+  let take () =
+    match Atomic.get tasks with
+    | None -> None
+    | Some g ->
+      group_locked g (fun () ->
+          match Hashtbl.find_opt g.boxes m.task_id with
+          | Some q when not (Queue.is_empty q) -> Some (Queue.pop q)
+          | _ -> None) in
+  (* going back over a run without tasks: no one sends; the wait an Esc
+     stopped is stopped again *)
+  if going_back m then (match timeout with Some _ -> Value.Null | None -> raise Interrupted)
+  else begin
+    let start = m.host.timer () and waited = ref 0. in
+    let rec go () =
+      match take () with
+      | Some v -> v
+      | None ->
+        match timeout with
+        | Some t when !waited >= t || m.host.timer () -. start >= t -> Value.Null
+        | _ ->
+          waiting m;
+          let dt = match timeout with Some t -> Float.min 0.005 (t -. !waited) | None -> 0.005 in
+          m.host.sleep dt;
+          waited := !waited +. dt;
+          go () in
+    go ()
+  end
+
+(* SEND: a copy to the task's mailbox; to one that ended, dropped *)
+and send m target v =
+  let k = int_arg "Task" target in
+  let v = Value.deep_copy v in
+  if k = 0 then ignore (ensure_group (session m));
+  let rec go () =
+    let r = match Atomic.get tasks with
+      | None -> `No
+      | Some g ->
+        group_locked g (fun () ->
+            match Hashtbl.find_opt g.boxes k with
+            | Some q when Queue.length q >= max_waiting -> `Full
+            | Some q -> Queue.add v q; `Sent
+            | None -> if k > 0 && k < g.next_task then `Sent else `No) in
+    match r with
+    | `Sent -> ()
+    | `No -> failf "No task %d" k
+    | `Full -> waiting m; m.host.sleep 0.005; go () in
+  go ()
+
+(* SPAWN: the procedure in a domain of its own, on a machine of its own *)
+and spawn m name args =
+  let source = match m.program with Some p -> p.source | None -> failf "No SUB or FUNCTION %s" name in
+  let g = ensure_group (session m) in
+  let id = group_locked g (fun () ->
+      if g.ended then raise Task_end;
+      if g.live >= max_tasks then failf "Too many tasks (%d)" max_tasks;
+      let id = g.next_task in
+      g.next_task <- id + 1;
+      g.live <- g.live + 1;
+      Hashtbl.replace g.boxes id (Queue.create ());
+      id) in
+  (try
+     let tm = create m.host in
+     tm.task_id <- id;
+     tm.parent_id <- m.task_id;
+     tm.max_depth <- m.max_depth;
+     tm.max_gosubs <- m.max_gosubs;
+     Hashtbl.iter (fun l () -> Hashtbl.replace tm.breaks l ()) g.program_m.breaks;
+     let prog = compile tm source in
+     tm.program <- Some prog;
+     let p = Hashtbl.find prog.procs name in
+     let args = Array.map Value.deep_copy args in
+     let d = Domain.spawn (fun () -> task_body g tm p args) in
+     group_locked g (fun () -> g.domains <- d :: g.domains)
+   with e ->
+     group_locked g (fun () -> Hashtbl.remove g.boxes id; g.live <- g.live - 1);
+     match e with
+     | Failure _ -> failf "Too many tasks (%d)" max_tasks
+     | e -> raise e);
+  m.had_tasks <- true;
+  g.program_m.had_tasks <- true;
+  Value.Num (Number.of_int id)
+
+(* a task's life: its procedure, then its mailbox gone; an error is the
+   program's *)
+and task_body g tm p args =
+  Domain.DLS.set task_key tm.task_id;
+  Number.set_check (fun () -> task_check tm);
+  let failed msg loc =
+    group_locked g (fun () -> if g.failure = None && not g.ended then g.failure <- Some (msg, loc)) in
+  (try task_check tm; ignore (call tm p args) with
+   | Task_end | End_program | Interrupted -> ()
+   | Basic_error (msg, loc) -> failed msg loc
+   | Value.Error msg | Number.Error msg -> failed msg tm.stmt_loc
+   | Stack_overflow -> failed (Printf.sprintf "Too deep (%d calls)" tm.max_depth) tm.stmt_loc
+   | e -> failed (Printexc.to_string e) tm.stmt_loc);
+  group_locked g (fun () -> Hashtbl.remove g.boxes tm.task_id; g.live <- g.live - 1)
+
 let new_frame p =
   { locals = Array.make (max 1 p.nlocals) Value.Unset;
     loops = Array.init p.nloops (fun _ -> { limit = Number.zero; step = Number.zero; items = [||]; pos = 0 });
     gosubs = []; ngosubs = 0 }
 
 let install_check m =
-  Number.check := (fun () ->
-      if m.host.poll () then raise Interrupted)
+  Number.set_check (fun () ->
+      if m.task_id > 0 then task_check m
+      else if poll_machine m then raise Interrupted)
 
 (* RUN: a clean state (no variables, the DATA from the start, the
    digits shown back to 10), then the program from its start *)
@@ -1562,11 +1898,14 @@ let run m (lines : string list) =
   Number.digits := 10;
   m.steps <- 0;
   m.stmt_loc <- None;
+  m.had_tasks <- false;
   let prog = compile m lines in
   m.program <- Some prog;
   install_check m;
   m.depth <- 0;
-  try ignore (exec m prog.main (new_frame prog.main) 0) with End_program -> ()
+  (* the program's end is its tasks' *)
+  Fun.protect ~finally:(fun () -> end_tasks m) (fun () ->
+      try ignore (exec m prog.main (new_frame prog.main) 0) with End_program -> ())
 
 (* a line typed at Ready. (the program's procedures are there to call) *)
 let run_line ?ctx m (s : string) =
@@ -1578,5 +1917,8 @@ let run_line ?ctx m (s : string) =
     | _ -> new_frame p in
   let depth = m.depth in
   m.depth <- 0;
-  Fun.protect ~finally:(fun () -> m.depth <- depth) (fun () ->
+  (* tasks started by a line typed at Ready. end with it; at a stop, with
+     the program *)
+  let had = tasks_on () in
+  Fun.protect ~finally:(fun () -> m.depth <- depth; if not had then end_tasks m) (fun () ->
       try ignore (exec m p f 0) with End_program -> ())

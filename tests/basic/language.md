@@ -602,3 +602,197 @@ Ready.
 100 7
 Ready.
 ```
+
+## Tasks
+
+A task's variables are its own, its `GLOBAL`s too; `TASK` is its
+number, `PARENT` the one that started it.
+
+```basic
+SUB WHO
+  GLOBAL g$
+  g$ = "the task's"
+  SEND PARENT, {"me": TASK, "parent": PARENT, "g": g$}
+END SUB
+g$ = "the program's"
+t = SPAWN WHO()
+m = RECEIVE
+PRINT m.me = t
+PRINT m.parent
+PRINT m.g
+PRINT g$
+```
+```output
+TRUE
+0
+the task's
+the program's
+```
+
+`RECEIVE(seconds)` gives `NULL` when nothing came; a program may send to
+itself.
+
+```basic
+PRINT RECEIVE(0)
+PRINT RECEIVE(0.05)
+SEND TASK, "to myself"
+PRINT RECEIVE(0)
+```
+```output
+NULL
+NULL
+to myself
+```
+
+The messages of one sender come in the order sent; past 1000 waiting,
+`SEND` waits. A `FUNCTION` may be a task (its value is dropped).
+
+```basic
+FUNCTION COUNT(n)
+  FOR i = 1 TO n : SEND PARENT, i : NEXT
+  RETURN 0
+END FUNCTION
+t = SPAWN COUNT(1500)
+s = 0
+ok = TRUE
+FOR k = 1 TO 1500
+  x = RECEIVE
+  IF x <> k THEN ok = FALSE
+  s = s + x
+NEXT
+PRINT ok, s
+```
+```output
+TRUE    1125750
+```
+
+A task catches its own errors with `TRY`, starts tasks of its own, and
+ends with `END`:
+
+```basic
+SUB INNER
+  SEND 0, "from the inner task"
+END SUB
+SUB OUTER
+  TRY
+    RAISE "oops"
+  CATCH
+    SEND PARENT, "caught " + ERR$
+  END TRY
+  t = SPAWN INNER()
+  END
+  SEND PARENT, "never"
+END SUB
+t = SPAWN OUTER()
+PRINT RECEIVE
+PRINT RECEIVE
+PRINT RECEIVE(0.1)
+```
+```output
+caught oops
+from the inner task
+NULL
+```
+
+An error a task does not catch stops the program, with the task's
+number:
+
+```basic
+SUB BAD(l)
+  PRINT l[5]
+END SUB
+t = SPAWN BAD([1, 2])
+x = RECEIVE
+```
+```output
+Index 5 out of 1 to 2 at line 2 (task 1)
+```
+
+The keys are the program's:
+
+```basic
+SUB READKEY
+  k$ = INKEY$
+END SUB
+t = SPAWN READKEY()
+x = RECEIVE
+```
+```output
+Only the program reads the keys at line 2 (task 1)
+```
+
+At most 16 tasks at once; a message to a task that never was is an
+error:
+
+```basic
+SUB IDLE
+  x = RECEIVE
+END SUB
+FOR i = 1 TO 17
+  t = SPAWN IDLE()
+NEXT
+```
+```output
+Too many tasks (16) at line 5
+```
+
+```basic
+SEND 9, "hello"
+```
+```output
+No task 9 at line 1
+```
+
+The program's end is its tasks' end:
+
+```basic
+SUB SPIN
+  WHILE TRUE
+  END WHILE
+END SUB
+t = SPAWN SPIN()
+PRINT "done"
+```
+```output
+done
+```
+
+Esc stops all of them, `CONT` goes on with all of them; `BREAK` on a
+task's line stops the program there; `STEP BACK` does not go back over
+a run that started a task.
+
+```session
+> 10 SUB SPIN
+> 20   WHILE TRUE
+> 30   END WHILE
+> 40 END SUB
+> 50 t = SPAWN SPIN()
+> 60 x = RECEIVE
+> RUN
+⟨Esc⟩
+Break in 60
+Ready.
+> CONT
+⟨Esc⟩
+Break in 60
+Ready.
+```
+
+```session
+> 10 SUB WORK
+> 20   SEND PARENT, 42
+> 30 END SUB
+> 40 t = SPAWN WORK()
+> 50 PRINT RECEIVE
+> BREAK 20
+Ready.
+> RUN
+Break in 20 (task 1)
+Ready.
+> CONT
+42
+Ready.
+> STEP BACK
+Can't go back: the program started a task
+Ready.
+```

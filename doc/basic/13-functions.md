@@ -35,8 +35,10 @@ function says it is approximate (`~`).
 | `LOG(x)` | the natural logarithm (~) |
 | `LOWER$(a$)` | in small letters |
 | `MID$(a$, start [, n])` | `n` characters from `start` (all the rest without `n`) |
+| `PARENT` | the number of the task that started this one (0: the program) |
 | `PI` | π (~) |
 | `POINT(x, y)` | the colour of a dot, -1 outside the screen |
+| `RECEIVE [(seconds)]` | the next message sent to this task, from anyone, waiting for it; with `seconds`, `NULL` past them (`RECEIVE(0)` only looks) |
 | `RIGHT$(a$, n)` | the last `n` characters |
 | `RND(n)` | a whole number from 1 to `n` |
 | `RND` | a number from 0 up to 1 (~) |
@@ -47,6 +49,7 @@ function says it is approximate (`~`).
 | `STR$(x)` | the number as `PRINT` writes it |
 | `STRING$(n, a$)` | `a$` repeated `n` times |
 | `TAN(x)` | the tangent, `x` in radians (~) |
+| `TASK` | this task's number (0: the program) |
 | `TIMER` | the seconds since MyNOS started, to the thousandth |
 | `UPPER$(a$)` | in capitals |
 | `VAL(a$)` | the number a text writes: `12`, `-0.5`, `1E3`, `&HFF`, `10/3` |

@@ -1586,7 +1586,6 @@ program's. Tasks talk only with messages:
   came (`RECEIVE(0)` only looks). Esc stops the wait. Whoever must know
   the sender writes it in the message: `SEND PARENT, {"from": TASK, …}`.
 
-<!-- test: not yet -->
 ```basic
 SUB PART(first, last)
   s = 0
@@ -1606,7 +1605,6 @@ PRINT total
 
 A message is a copy: what a task does to it is not seen by the sender.
 
-<!-- test: not yet -->
 ```basic
 SUB MORE(l)
   APPEND l, 4
@@ -1637,16 +1635,33 @@ NULL
   task 0 ends; the tasks still running stop with it. Esc stops all of
   them, `CONT` goes on with all of them.
 - **At most 16 tasks** at once (`Too many tasks (16)`).
+- **Made (2026-12-02), and settled while making it:** `SPAWN NAME(…)`
+  alone, without `t =`, starts it all the same; a `FUNCTION` may be a
+  task (its value is dropped); `END` in a task ends that task; a `SEND`
+  to a task that has ended is dropped, to one that never was is the
+  error `No task 9`; a program may `SEND TASK, …` to itself; `WAIT` in a
+  task sleeps without looking at the keys (they are the program's);
+  `PARENT` of the program is 0.
 - **The debugger:** `BREAK` stops every task; `STEP` acts on task 0.
   `STEP BACK` does not go back in a run that started a task (or a
   `LINK`): the order their messages came in cannot be had again.
 
-How: each task is an OCaml domain with its own machine state, sharing
-the program's code (read only). A message is copied whole (deep), since
-the values' sharing until a change is not made for two domains. On the
-i386 the domains run in turn on its one processor; on x86-64 and AArch64
-on the cores, under MyNOS's one kernel lock (`doc/decisions/smp.md`):
-the computation in parallel, the system calls one at a time.
+How: each task is an OCaml domain with a machine of its own, and the
+program compiled again for it (the compiled code holds its variables:
+compiled once, a task's `GLOBAL` would have been the program's; a
+program is compiled in a few milliseconds). A message is copied whole
+(deep), since the values' sharing until a change is not made for two
+domains. The machine's host (the screen, the window, the keys, the
+sound) is called one task at a time, under one lock, which the window
+lets go while it waits (for a key, the network, the time); a `PRINT`'s
+values are worked out first, then written at once. A task looks at the
+program's state every 1000 instructions and in its waits: when task 0
+stops at `Ready.` the others wait, when it ends they end. A task's
+Break or error goes to task 0, which shows it (`Break in 20 (task 1)`).
+On the i386 the domains run in turn on its one processor; on x86-64 and
+AArch64 on the cores, under MyNOS's one kernel lock
+(`doc/decisions/smp.md`): the computation in parallel, the system calls
+one at a time.
 
 ### LINK: two machines
 

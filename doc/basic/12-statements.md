@@ -126,7 +126,7 @@ Esc back to `Ready.`, F5 or Ctrl-R runs.
 
 ### END
 
-`END` — ends the program. Also `END IF`, `END WHILE`, `END SUB`,
+`END` — ends the program (in a task, the task). Also `END IF`, `END WHILE`, `END SUB`,
 `END FUNCTION`, which close blocks.
 
 ### EXPLAIN — Ready.
@@ -339,6 +339,13 @@ running it.
 
 `SAVE "name"` — writes the program into `/disk/basic`.
 
+### SEND
+
+`SEND t, value` — a copy of the value to task `t`'s mailbox (`PARENT`,
+`0` the program, or a number `SPAWN` gave). At most 1000 messages wait
+in a mailbox: past them `SEND` waits. To a task that has ended, the
+message is dropped. Errors: `No task 9`.
+
 ### SERVICES
 
 `SERVICES` — writes the services running in MyNOS, with their
@@ -347,6 +354,18 @@ protocols.
 ### SOUND
 
 `SOUND hz, ms` — a tone, after the music already playing.
+
+### SPAWN
+
+`t = SPAWN NAME(values)` — starts the `SUB` (or `FUNCTION`) `NAME` as a
+task, which runs at the same time as the program, and gives its
+number; `SPAWN NAME(values)` alone starts it too. The task gets copies
+of the values; its variables, its `GLOBAL`s too, are its own. Tasks
+talk with `SEND` and `RECEIVE`; only the program (task 0) reads the
+keys. An error a task does not catch stops the program; the program's
+end ends its tasks; Esc stops all of them, `CONT` goes on with all of
+them. See chapter 7. Errors: `Too many tasks (16)`, `No SUB or FUNCTION
+name`, `Only the program reads the keys`.
 
 ### STEP — Ready.
 
@@ -365,7 +384,9 @@ lines typed, the keys, the time, the answers of the model, the network
 and the services); what has left the machine is not undone, and said:
 `Not undone: the ASK$ of 10`. Errors: `No more steps back`, `No program
 to go back in`, `Can't go back: the program was changed`, `Cannot go
-back: the program went another way`.
+back: the program went another way`, `Can't go back: the program
+started a task` (the order the tasks' messages came in cannot be had
+again).
 
 ### STOP
 
@@ -399,7 +420,8 @@ telling what and where. Esc is not caught. Errors: `TRY without CATCH`,
 
 ### WAIT
 
-`WAIT s` — waits `s` seconds; Esc stops it.
+`WAIT s` — waits `s` seconds; Esc stops it. In a task, it sleeps
+without looking at the keys.
 
 ### WHILE … END WHILE
 

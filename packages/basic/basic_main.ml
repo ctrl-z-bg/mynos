@@ -37,11 +37,15 @@ let console_host () =
   {
     Interp.print;
     column = (fun () -> !column);
-    input = (fun () -> flush stdout; match In_channel.input_line stdin with Some l -> column := 0; Some l | None -> None);
+    input = (fun () ->
+        flush stdout;
+        match Interp.released (fun () -> In_channel.input_line stdin) with
+        | Some l -> column := 0; Some l
+        | None -> None);
     poll = (fun () -> false);
     on_break = (fun _ -> ());
     command = (fun k args -> match k, args with
-        | "WAIT", [ Value.Num n ] -> Mynos.sleep (max 0. (Number.to_float n))
+        | "WAIT", [ Value.Num n ] -> Interp.released (fun () -> Mynos.sleep (max 0. (Number.to_float n)))
         | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY"), _ -> ()
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
@@ -52,6 +56,7 @@ let console_host () =
     (* no one to ask: what --allow named, nothing else *)
     confirm = (fun _ -> 'N');
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+    sleep = Mynos.sleep;
   }
   |> Mynos_services.host_fields
 
@@ -149,6 +154,7 @@ let window ?(full = false) file =
     request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
     confirm = Window.confirm w;
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+    sleep = Mynos.sleep;
   } |> Mynos_services.host_fields
          ~aw:{ Mynos_services.await = (fun ~what ~timeout f -> Window.await w ~what ~timeout f) } in
   Repl.set_host r host;
@@ -225,7 +231,7 @@ let () =
   | [] -> window None
   | [ "-e"; line ] -> run_line line
   | [ "-p"; file ] -> run_file file
-  | "--test" :: files -> exit (Doctest.run ~system:Mynos_services.doctest_system files)
+  | "--test" :: files -> exit (Doctest.run ~system:Mynos_services.doctest_system ~sleep:Mynos.sleep files)
   | [ "--full" ] -> window ~full:true None
   | [ "--full"; file ] -> window ~full:true (Some file)
   | [ "--boot"; "on" ] -> boot_switch true

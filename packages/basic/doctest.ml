@@ -105,7 +105,7 @@ let fake_http _meth url _body _headers _timeout =
   | Some body -> (200, "OK", body)
   | None -> (404, "Not Found", "")
 
-let run_example ?(model = true) ?(system = no_system) ~session (program : string list) (expected : event list) =
+let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.cpu_relax ()) ~session (program : string list) (expected : event list) =
   let out = Buffer.create 256 in
   let column = ref 0 in
   let pending = ref expected in
@@ -173,6 +173,7 @@ let run_example ?(model = true) ?(system = no_system) ~session (program : string
     services = system.services;
     describe = system.describe;
     trace = system.trace;
+    sleep;
   } in
   let r = Repl.create host in
   Repl.set_host r host;
@@ -251,10 +252,10 @@ let quiet_host = {
   timer = (fun () -> 0.);
   ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
   call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");
-  describe = (fun _ -> ""); trace = (fun _ -> "");
+  describe = (fun _ -> ""); trace = (fun _ -> ""); sleep = ignore;
 }
 
-let run ?system args =
+let run ?system ?sleep args =
   let inside = system <> None in
   (* a directory: its .md files, in order *)
   let files = List.concat_map (fun a ->
@@ -275,7 +276,7 @@ let run ?system args =
               Printf.printf "FAIL %s:%d: %s\n" file e.at (Interp.error_text m loc)
           end else begin
             let events = List.concat_map (events_of_line ~session:e.session) e.output in
-            match run_example ~model:(not e.no_model) ?system ~session:e.session e.program events with
+            match run_example ~model:(not e.no_model) ?system ?sleep ~session:e.session e.program events with
             | true, _, _, [] -> incr passed
             | ok, got, want, _ ->
               incr failed;

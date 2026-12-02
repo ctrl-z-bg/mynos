@@ -358,6 +358,8 @@ let back_target r ~nested n =
   let m = r.m in
   if not nested && not r.can_back then raise (Value.Error "No program to go back in");
   if r.changed then raise (Value.Error "Can't go back: the program was changed");
+  (* the order the tasks' messages came in cannot be had again *)
+  if m.Interp.had_tasks then raise (Value.Error "Can't go back: the program started a task");
   let cur =
     if nested then (if r.stop_inside then m.Interp.steps - 1 else m.Interp.steps)
     else if r.can_back then (if r.ended_inside then m.Interp.steps - 1 else m.Interp.steps)

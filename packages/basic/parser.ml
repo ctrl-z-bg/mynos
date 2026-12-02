@@ -17,8 +17,9 @@ let builtins = [
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
   "POINT"; "INKEY$"; "TIMER";
   "ASK$"; "HTTP$"; "CALL"; "ERR$"; "ERL";
+  "RECEIVE"; "PARENT"; "TASK";
 ]
-let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL" ]
+let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK" ]
 
 let is_builtin s = List.mem s builtins
 
@@ -30,7 +31,7 @@ let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "
 let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";
                  "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT";
                  (* the interpreter's own *)
-                 "RAISE"; "LIMIT"; "CALL"; "SERVICES"; "DESCRIBE" ]
+                 "RAISE"; "LIMIT"; "CALL"; "SERVICES"; "DESCRIBE"; "SEND" ]
 
 let lower = String.lowercase_ascii
 
@@ -179,6 +180,7 @@ and primary st =
     advance st;
     expect_sym st "(";
     Builtin ("CALL", args st)
+  | Some (Lexer.Keyword "SPAWN") -> advance st; spawn st
   | Some (Lexer.Sym "(") ->
     advance st;
     let e = expr st in
@@ -215,6 +217,15 @@ and primary st =
     else if List.mem u no_brackets then Builtin (u, [])
     else Var (lower n)
   | _ -> unexpected st
+
+(* SPAWN NAME(arguments), after SPAWN: the procedure's name first *)
+and spawn st =
+  match peek st with
+  | Some (Lexer.Name n) ->
+    advance st;
+    let a = if accept_sym st "(" then args st else [] in
+    Builtin ("SPAWN", Lit (Value.Str (lower n)) :: a)
+  | _ -> error ("Syntax error: SPAWN needs a SUB or FUNCTION, not " ^ describe (peek st))
 
 (* {1 Statements} *)
 
@@ -425,6 +436,7 @@ and keyword_statement st k =
   | "DIGITS" -> Digits (expr st)
   | "RANDOMIZE" -> if statement_end st then Randomize None else Randomize (Some (expr st))
   | "GOTO_" -> unexpected st
+  | "SPAWN" -> Command ("SPAWN", [ spawn st ])
   | k when List.mem k commands -> Command (k, comma_exprs st)
   | k when List.mem k ready_commands -> Ready_command (k, "")
   | k -> error ("Syntax error: " ^ k ^ " cannot start a statement")

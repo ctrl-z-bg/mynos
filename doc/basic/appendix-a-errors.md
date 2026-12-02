@@ -3,7 +3,7 @@
 An error stops the program and is written in orange, with where it
 happened: `in 30` for a line with a number, `at line 3` for one
 without (its place in the text, as `EDIT` counts), nothing for a line
-typed at `Ready.`. The program's variables stay, to be looked at.
+typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's variables stay, to be looked at.
 
 | Message | What happened |
 |---|---|
@@ -12,6 +12,7 @@ typed at `Ready.`. The program's variables stay, to be looked at.
 | `Break` | Esc, or `STOP`: not an error, but said the same way; `CONT` goes on |
 | `Can't continue` | `CONT` after an end, an error, or a change to the program |
 | `Can't go back: the program was changed` | `STEP BACK` after a line was typed into the program, or it was loaded |
+| `Can't go back: the program started a task` | `STEP BACK` over a run with `SPAWN`: the order of the tasks' messages cannot be had again |
 | `Cannot go back: the program went another way` | `STEP BACK` ran the program again, and it read something the machine had not kept |
 | `Cannot assign to NAME` | `NAME` is a procedure |
 | `Division by zero` | `/`, `\` or `MOD` by 0 |
@@ -30,6 +31,8 @@ typed at `Ready.`. The program's variables stay, to be looked at.
 | `No break point at 50` | `BREAK OFF 50` with no `BREAK 50` |
 | `No line 100`, `No label again` | a jump to a line that is not there |
 | `No SUB name`, `No FUNCTION name` | a call to a procedure that is not there |
+| `No SUB or FUNCTION name` | `SPAWN` of a procedure that is not there |
+| `No task 9` | `SEND` to a task that never was |
 | `Model limit reached (100 questions)`, `(200000 tokens)` | the session's model limits (`LIMIT`) |
 | `Network error: …` | the host was not found, the connection failed… |
 | `No answer from the model (60 s)` (the network, a service) | nothing came in time |
@@ -43,6 +46,7 @@ typed at `Ready.`. The program's variables stay, to be looked at.
 | `Not in the record: "…"` | `REPLAY` met a question the last run did not ask there |
 | `Not JSON at character n` | `JSON` of a text that is not JSON |
 | `Number too large (use APPROX)` | an exact number past 10 000 digits |
+| `Only the program reads the keys` | `INPUT` or `INKEY$` in a task: the keys are task 0's |
 | `Out of DATA` | `READ` after the last `DATA` |
 | `Out of domain in SQR` (and others) | a value the function does not accept: `SQR(-1)`, `LOG(0)`, `COLOR 16` |
 | `Overflow`, `Overflow in EXP` | an approximate number past what a double holds |
@@ -53,6 +57,7 @@ typed at `Ready.`. The program's variables stay, to be looked at.
 | `TRY without CATCH`, `TRY without END TRY`, `CATCH without TRY` | a `TRY` block not whole |
 | `Text without its closing quote` | a quote opened and not closed |
 | `Too deep (10000 calls)` | procedures calling each other 10 000 deep |
+| `Too many tasks (16)` | a 17th task while 16 run |
 | `Two lines 10`, `Two labels again`, `Two procedures called X` | the same name twice |
 | `Type mismatch` | a value of the wrong kind: text where a number goes, text into a name without `$`, a list as a condition |
 | `x has no value` | a variable read before it was given one |

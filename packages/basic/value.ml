@@ -119,6 +119,17 @@ let copy_dict d =
   { keys = Array.sub d.keys 0 d.dlen; vals = Array.map share (Array.sub d.vals 0 d.dlen);
     dlen = d.dlen; index = Hashtbl.copy d.index; dshared = false }
 
+(* a copy sharing nothing with [v]: a message to another task (an OCaml
+   domain), where "shared until one is changed" would not be safe *)
+let rec deep_copy v =
+  match v with
+  | List l -> List { items = Array.map deep_copy (list_items l); len = l.len; shared = false }
+  | Dict d ->
+    Dict { keys = Array.sub d.keys 0 d.dlen; vals = Array.map deep_copy (Array.sub d.vals 0 d.dlen);
+           dlen = d.dlen; index = Hashtbl.copy d.index; dshared = false }
+  | Num n -> Num (Number.copy n)
+  | v -> v
+
 (* what a structure or a text may hold (doc/decisions/basic.md, "Limits") *)
 let max_elements = 1_000_000
 let max_text = 16_000_000

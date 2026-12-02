@@ -2531,3 +2531,38 @@ with what the lines typed there wrote.
 
 **Lesson.** The tests do not draw (they run with `quiet_back`): what
 going back looks like is seen only in the window.
+
+## 2026-12-02 — BASIC's tasks: SPAWN, SEND, RECEIVE on OCaml's domains
+
+**What.** Phase 4's tasks (mynos-pa14.4.2): `t = SPAWN NAME(…)` runs a
+procedure in a domain of its own; `SEND t, v` and `RECEIVE[(s)]` carry
+copies between them; `TASK`, `PARENT`.
+
+**Decisions taken while making it.**
+- *The program compiled again for each task.* The plan said "the
+  program's code shared, read only"; but the compiled code holds its
+  variables (`Global of Value.t ref`, the cell itself): shared, a task's
+  `GLOBAL` would have been the program's. Compiling again is a few
+  milliseconds, and leaves the interpreter as it was.
+- *One lock for the machine's host*, not a queue of requests to task 0:
+  the host (window, screen, keys, sound) is called by one task at a
+  time; the window lets the lock go where it waits (`next_event`, the
+  sleeps of `WAIT` and of the network's wait), so a task's `PRINT` shows
+  while the program waits for a key. A `PRINT`'s values are worked out
+  first and written at once: a FUNCTION in it that waits for a message
+  does not hold the screen.
+- *Stops go through task 0.* A task's Break (BREAK, STOP, Esc in its
+  wait) or error is put in the group; task 0 sees it when it looks
+  (every 1000 instructions, in its waits, in the window's `poll`) and
+  stops or fails with the task's place: `Break in 20 (task 1)`, `Index 5
+  out of 1 to 2 at line 2 (task 1)` (the place records its task). While
+  task 0 is at `Ready.` the others wait; when it ends, they end
+  (`Task_end`, then joined).
+- `Number.check` (Esc in a long operation) became the domain's own: a
+  global ref would have been the last task's.
+- The host has a `sleep` (a wait for a message sleeps 5 ms at a time):
+  OCaml's `Condition` has no timeout, and Esc must be heard.
+
+**Lesson.** The phrase "sharing the program's code (read only)" was true
+of the instructions and false of the variables they point to: what
+looks read-only must be checked for the references it holds.

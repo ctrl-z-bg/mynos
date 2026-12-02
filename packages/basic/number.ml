@@ -6,12 +6,23 @@ exception Error of string
 
 let quota = ref 10_000
 let digits = ref 10
-let check = ref (fun () -> ())
+(* the domain's own: each task of a program (an OCaml domain) has its own *)
+let check_key = Domain.DLS.new_key (fun () -> fun () -> ())
+let set_check f = Domain.DLS.set check_key f
+let check () = (Domain.DLS.get check_key) ()
 
 let () = Arith_status.set_normalize_ratio true
 
 let error s = raise (Error s)
 let too_large () = error "Number too large (use APPROX)"
+
+(* a fraction's record is normalised in place, when it is not yet: a
+   task gets its own *)
+let copy = function
+  | Exact (Num.Ratio r) ->
+    let r = Ratio.normalize_ratio r in
+    Exact (Num.Ratio (Ratio.create_normalized_ratio (Ratio.numerator_ratio r) (Ratio.denominator_ratio r)))
+  | n -> n
 
 let zero = Exact (Num.Int 0)
 let one = Exact (Num.Int 1)
@@ -118,7 +129,7 @@ let pow a b =
         | _ -> too_large () in
       (* each factor has at least (bits - 1) bits more: a lower bound *)
       if (size x - 1) * e > limit () || (size x <= 1 && e > limit ()) then too_large ();
-      !check ();
+      check ();
       ex (Num.power_num x y)
     end
   | Approx f, Exact y when Num.is_integer_num y -> checked "^" (Float.pow f (float_of_exact y))
@@ -272,7 +283,7 @@ and terminating n =
     let continue = ref true in
     while !continue do
       let d, m = Big_int.quomod_big_int !q fb in
-      if Big_int.sign_big_int m = 0 then begin incr k; q := d; if !k land 255 = 0 then !check () end
+      if Big_int.sign_big_int m = 0 then begin incr k; q := d; if !k land 255 = 0 then check () end
       else continue := false
     done;
     (!k, !q) in

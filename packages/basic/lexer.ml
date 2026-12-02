@@ -23,8 +23,8 @@ let keywords = [
   "RANDOMIZE"; "TRY"; "CATCH"; "RAISE"; "NULL";
   (* the things of 2026 *)
   "LIMIT"; "TRACE"; "CALL"; "SERVICES"; "DESCRIBE"; "REPLAY"; "LISTING"; "EXPLAIN";
-  (* the debugger (phase 4) *)
-  "BREAK";
+  (* the debugger, the tasks (phase 4) *)
+  "BREAK"; "SPAWN"; "SEND";
   (* the machine *)
   "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM"; "CLS";
   "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE"; "PAINT"; "SOUND";
