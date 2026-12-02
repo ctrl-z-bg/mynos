@@ -344,6 +344,7 @@ type session = {
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
+  mutable laid_scrolled : (Layout.page * Layout.index) option;   (* ... scrolled ({!Layout.scrolled}), its index *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
   mutable want_scroll : (int * int) option;   (* asked by a script (scrollTo) *)
@@ -376,6 +377,17 @@ let laid_out s =
     s.laid <- Some (s.dom.version, page, idx, styles);
     s.laid_fresh <- fresh; s.laid_ins <- ins;
     (page, idx, styles)
+
+(* ... as the viewport shows it, scrolled: its fixed boxes where they are
+   seen (CSS 2 §9.6.1) *)
+let laid_out s =
+  let page, idx, styles = laid_out s in
+  let sx, sy = s.scroll in
+  let q = Layout.scrolled page ~sx ~sy in
+  if q == page then (page, idx, styles)
+  else match s.laid_scrolled with
+    | Some (q', idx') when q' == q -> (q, idx', styles)
+    | _ -> let idx' = Layout.index q in s.laid_scrolled <- Some (q, idx'); (q, idx', styles)
 
 (* the styles as the tree is now, without a layout if the window can give
    them (a script's style reads among its writes: no layout each time) *)
@@ -919,6 +931,15 @@ let input_eval s name js =
   refresh_group s;
   prevented
 
+(* an audio's native controls clicked: the element's own steps (the
+   prelude's __mediaControl: play(), pause(), muted, currentTime); a
+   timer they set (the play event's task, the polls) told, as a
+   handler's is *)
+let media_control s (n : Dom.node) action frac =
+  ignore (eval s ~name:"controls"
+            (Printf.sprintf "__mediaControl(%s, %S, %g)" (js_string (Dom_api.handle s.dom n)) action frac));
+  refresh_group s
+
 let target_args s (n : Dom.node option) = match n with
   | Some n -> Printf.sprintf "%S, %S, %S" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n)
   | None -> "\"\", \"\", \"\""
@@ -1154,7 +1175,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     let styles = Style.compute ~width ~height [] doc in
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
-  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
+  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
@@ -1198,7 +1219,7 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
+                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -1357,7 +1378,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
                                     (match changed with Some c -> Printf.sprintf "%d nodes changed" (Hashtbl.length c) | None -> "all")
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
-      let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
+      let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
@@ -1402,6 +1423,10 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
   (* a parser's script run: started, the current script; an ext one's
      writes ignored (the ignore-destructive-writes counter), its load or
      error event *)
+  let has_media () =
+    let found = ref false in
+    Dom.iter (fun n -> if Dom.is_html n "audio" || Dom.is_html n "video" then found := true) doc;
+    !found in
   let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
   let aborted () = match parser with Some (p : Treebuilder.p) -> p.aborted | None -> false in
   let execute ((s : session), run_one) sc =
@@ -1485,6 +1510,9 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
          parsed (); drive () in
      drive ();
      if still_active p then Hashtbl.remove Treebuilder.active doc.id;
+     (* a page without scripts that has media elements: their steps (the
+        prelude's) need the session all the same, as their controls do *)
+     if !made = None && has_media () then ignore (setup ());
      (match !made with
       | Some ((_, run_one) as sess) ->
         run_one ~name:"parsed" "__parseEnded()";
@@ -1494,7 +1522,9 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
      let scripts = ref [] in
      Dom.iter (fun n -> if Dom.is_html n "script" && is_js n then scripts := n :: !scripts) doc;
      let scripts = List.rev !scripts in
-     if scripts <> [] then
+     if scripts = [] && has_media () then
+       (match setup () with Some (_, run_one) -> run_one ~name:"parsed" "__parseEnded()" | None -> ())
+     else if scripts <> [] then
        match setup () with
        | Some sess ->
       (* the HTML Standard's order: the parser's scripts as they come (async
