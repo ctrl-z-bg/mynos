@@ -3528,3 +3528,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   bar), all of a program's output there, at its end when more comes; it
   showed only the last rows that fitted (the owner's screenshot). Lane
   i passed (i386). The package not published again yet.
+- **2026-12-02** — `main` moved up to `next` (the owner's go): Services'
+  list and Studio's Output scroll, Studio's Output at its end when more
+  comes, Gui.scroll's end measured with the new content. Lanes d and i
+  passed on i386, x86_64 and AArch64. studio published again from it.
