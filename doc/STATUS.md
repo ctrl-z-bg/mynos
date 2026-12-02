@@ -3360,6 +3360,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   line typed at a stop in a procedure now sees its locals. Host tests:
   183 examples (the debugger's in the decision, the tutorial, the
   reference, tests/basic/language.md).
+- **2026-12-02** — MyNOS BASIC's debugger tried in its window (QEMU,
+  i386): BREAK, STEP, STEP BACK, CONT as in the tests; a stop's screen is
+  now the one at its last `Ready.`, not after the line that left it
+  (mynos-pa14.4.1 closed). `LINK` is for any two MyNOS machines (the
+  owner): tried first on two QEMUs on one host. The suites on 9de92fe
+  (basic with main f2f45d4): i386 all ok but the 5 ariadne checks (64-bit
+  only), x86_64 237 ok, AArch64 247 ok. main not moved: phase 4 first
+  (the owner).
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

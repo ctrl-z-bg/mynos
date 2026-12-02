@@ -2514,3 +2514,20 @@ almost nothing while running; going back takes as long as getting there
 the code. "Undo each statement" assumed the interpreter kept its state
 in data; it keeps half of it in OCaml's stack.
 
+
+## 2026-12-02 — BASIC's debugger in its window: the screen a stop leaves
+
+**Symptom.** Tried by hand in QEMU (BREAK 20, RUN, STEP, STEP, STEP
+BACK 2): the place was right, but the screen put back showed `STEP`
+under `Break in 20` and none of what that STEP had printed, as if it
+had done nothing.
+
+**Cause.** A stop's screen was taken when the stop ended, after the
+line that ended it (the `STEP`) had been typed and echoed.
+
+**Fix.** The screen is taken at each `Ready.` of the stop, before a
+line is read: the last one is the screen before the line that left it,
+with what the lines typed there wrote.
+
+**Lesson.** The tests do not draw (they run with `quiet_back`): what
+going back looks like is seen only in the window.

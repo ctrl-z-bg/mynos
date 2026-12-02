@@ -1446,7 +1446,7 @@ between the tasks of a program (`SPAWN`) and between two machines
 tasks on the processor's cores (OCaml's domains: in parallel on x86-64
 and AArch64, in turn on the i386); `SHARE` publishes a program for
 others to load over the network, as the BBSes did, and `LINK` is for
-playing in two, on two Pi 400s. The order: the debugger (mynos-pa14.4.1),
+playing in two, on any two MyNOS machines. The order: the debugger (mynos-pa14.4.1),
 the tasks (.4.2), `LINK` (.4.3), `SHARE` (.4.4), then the MSX's sound,
 three voices, envelopes and noise (mynos-pa14.7), and the screen,
 `SCREEN 2`, sprites and `FRAME` (mynos-pa14.8): both added by the owner
@@ -1654,8 +1654,9 @@ the computation in parallel, the system calls one at a time.
 its address (`Waiting for a link on 192.168.1.20 (Esc stops)`);
 `other = LINK("192.168.1.20")` links to it. Then `other` is like a task:
 `SEND other, value` and `RECEIVE` carry messages between the two
-programs, with the same rules (copies, `NULL` on a timeout). Two
-programs, one on each Pi 400, a game for two:
+programs, with the same rules (copies, `NULL` on a timeout). Any two
+machines running MyNOS (two PCs, two Raspberry Pis, a PC and a Pi, two
+QEMUs on one host); the same program on each, a game for two:
 
 <!-- test: not yet -->
 ```basic
@@ -1681,8 +1682,9 @@ END WHILE
   speaks it.
 - **A link lost** (the other ended, the network went): `SEND` and
   `RECEIVE` to it give the error `Link lost`, which `TRY` catches.
-- **The tests:** two programs on one MyNOS, linked through 127.0.0.1
-  (lane g); two QEMUs once, by hand; the owner's two Pi 400s.
+- **The tests:** first two QEMUs on one host (the owner's choice: the
+  easiest), each a MyNOS of its own; then two programs on one MyNOS,
+  linked through 127.0.0.1, in the suite (lane g); real machines last.
 
 ### SHARE: programs for others, as on a BBS
 

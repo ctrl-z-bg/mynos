@@ -485,10 +485,12 @@ let command r (s : string) =
         `Done
     end
 
-(* Ready.: lines until the input ends; nested in a Break, until CONT *)
-let rec ready_loop r ~nested =
+(* Ready.: lines until the input ends; nested in a Break, until CONT;
+   at_prompt before each line read *)
+let rec ready_loop ?(at_prompt = ignore) r ~nested =
   let continue = ref true in
   while !continue do
+    at_prompt ();
     match r.read () with
     | None -> raise Quit
     | Some s ->
@@ -530,7 +532,9 @@ and on_break r loc =
   if not r.running || loc = None then raise Line_stopped;
   ready r;
   (* the stop in the run's journal: what is typed here is done again,
-     and the screen put back, when going back over it *)
+     and the screen put back, when going back over it: as it was at the
+     last Ready. of the stop, before the line that left it (a STEP left
+     on the screen without what it did would look as if it did nothing) *)
   let st = { Interp.at = m.Interp.steps; inside = m.Interp.stop_inside; lines = []; restore = (fun () -> ()) } in
   m.Interp.journal <- Interp.J_stop st :: m.Interp.journal;
   let prev = r.cur_stop and prev_inside = r.stop_inside and prev_ctx = r.cur_ctx in
@@ -545,9 +549,8 @@ and on_break r loc =
         r.stopped <- false;
         r.cur_stop <- prev;
         r.cur_ctx <- prev_ctx;
-        r.stop_inside <- prev_inside;
-        st.Interp.restore <- r.snapshot ())
-    (fun () -> ready_loop r ~nested:true)
+        r.stop_inside <- prev_inside)
+    (fun () -> ready_loop r ~nested:true ~at_prompt:(fun () -> st.Interp.restore <- r.snapshot ()))
 
 (* the machine at Ready., until the input ends *)
 let rec main r =
