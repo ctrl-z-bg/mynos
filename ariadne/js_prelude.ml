@@ -11311,10 +11311,20 @@ let source = {js|
       s.__href = u ? u.href : base;
       s.__clean = !u || u.origin === g.location.origin || el.hasAttribute("crossorigin");
     }
-    s.__rules = parseRules(text, s, null);
+    s.__unparsed = text;
     el.__sheet = s;
     return s;
   }
+  // (an element's sheet's rules parsed when first asked for, by cssRules,
+  // a rule's insertion or deletion, its text: reading el.sheet or
+  // document.styleSheets alone, as pages do to find a sheet by its href,
+  // parses nothing: Amazon's results, 1.8 s of sheets parsed for nothing)
+  Object.defineProperty(CSSStyleSheet.prototype, "__rules", { configurable: true,
+    get() {
+      if (this.__unparsed !== undefined) { const t = this.__unparsed; this.__unparsed = undefined; this.__parsed = parseRules(t, this, null); }
+      return this.__parsed;
+    },
+    set(v) { this.__unparsed = undefined; this.__parsed = v; } });
   for (const k of ["HTMLStyleElement", "HTMLLinkElement"])
     if (ifaces[k]) Object.defineProperty(ifaces[k].prototype, "sheet", { configurable: true, get() { return elementSheet(this); } });
   // StyleSheetList: the document's sheets, in tree order, live
