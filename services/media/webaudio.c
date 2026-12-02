@@ -338,7 +338,7 @@ static void ev_compact(struct param * p, double t)
 
 enum {
   K_DEST, K_GAIN, K_BUFSRC, K_OSC, K_CONST, K_STEREO, K_DELAY, K_MERGER, K_SPLITTER,
-  K_BIQUAD, K_WAVESHAPER, K_IIR, K_ANALYSER, K_COMPRESSOR, K_PANNER, K_LISTENER, K_MEDIASRC, K_KINDS
+  K_BIQUAD, K_WAVESHAPER, K_IIR, K_ANALYSER, K_COMPRESSOR, K_PANNER, K_LISTENER, K_MEDIASRC, K_CONVOLVER, K_KINDS
 };
 enum { MODE_MAX, MODE_CLAMPED, MODE_EXPLICIT };
 enum { OSC_SINE, OSC_SQUARE, OSC_SAW, OSC_TRIANGLE, OSC_CUSTOM };
@@ -386,6 +386,11 @@ struct node {
   float * line;                         /* ch lines of len frames */
   long line_len, line_at;
   int line_ch;
+  unsigned char * line_chs;             /* the channels written, a quantum
+                                           each (0: none), line_nb of them */
+  long line_nb;
+  long long line_total;                 /* the frames written before this quantum */
+  int write_pending;                    /* read this quantum, its input not yet written */
   double max_delay;
   /* BiquadFilterNode (1.13): its type, each channel's state */
   int filter_type;
@@ -398,9 +403,13 @@ struct node {
   double * an_smooth;
   float * an_db;
   int an_size;
-  /* WaveShaperNode (1.32): its curve (NULL: none) */
+  /* WaveShaperNode (1.32): its curve (NULL: none), its oversampling
+     (1, 2, 4) and each channel's filters' past (os_ch of them) */
   float * curve;
   int ncurve;
+  int oversample;
+  double * os_past;
+  int os_ch, os_at;
   /* IIRFilterNode (1.21): b, a (normalized by a0), each channel's past */
   double iir_b[20], iir_a[20];
   int iir_nb, iir_na;
@@ -416,6 +425,9 @@ struct node {
   double env_db, reduction;
   /* MediaElementAudioSourceNode (1.22): its feed */
   struct wa_feed * feed;
+  /* ConvolverNode (1.19): its response's partitions, its state */
+  struct conv * conv;
+  int conv_normalize;
 };
 
 struct ctx {
@@ -745,7 +757,11 @@ static float buf_sample(const struct node * n, int c, double x, double loop_s, d
   if (frac == 0) return a;
   k1 = k + 1;
   if (n->entered_loop && n->loop && (double)k1 >= loop_e) k1 = (long)ceil(loop_s);
-  b = k1 >= 0 && k1 < p->len ? p->ch[c][k1] : 0;
+  if (k1 >= 0 && k1 < p->len) b = p->ch[c][k1];
+  /* (past the last frame, before the buffer's end: extrapolated from the
+     last two, WPT's buffer-resampling) */
+  else if (k1 == p->len) b = k > 0 ? 2 * a - p->ch[c][k - 1] : a;
+  else b = 0;
   return (float)(a + (b - a) * frac);
 }
 
@@ -769,8 +785,11 @@ static void process_bufsrc(struct node * n)
     len = (double)n->pcm->len;
     step *= prate / cx->rate;
     if (n->loop) {
-      if (n->loop_start >= 0 && n->loop_end > 0 && n->loop_start < n->loop_end) {
-        loop_s = n->loop_start * prate;
+      /* (a loopStart before 0 is 0's, as WPT's playbackrate-negative
+         expects and the engines do) */
+      double ls = n->loop_start > 0 ? n->loop_start : 0;
+      if (n->loop_end > 0 && ls < n->loop_end) {
+        loop_s = ls * prate;
         loop_e = n->loop_end * prate < len ? n->loop_end * prate : len;
       }
       else { loop_s = 0; loop_e = len; }
@@ -791,6 +810,10 @@ static void process_bufsrc(struct node * n)
       /* sub-sample accurate: the playhead where the start time would
          have put it at this frame */
       n->buffer_time = offset + (t - n->start) * cx->rate * step;
+      /* (and the grain's duration counted from the start time: WPT's
+         sub-sample-scheduling) */
+      n->elapsed = fabs((t - n->start) * cx->rate * step);
+      if (n->elapsed >= n->duration * prate) continue;
       n->started_play = 1;
       n->playing = 1;
     }
@@ -849,24 +872,41 @@ static void process_stereo(struct node * n)
    interpolated; read before its input is pulled when its delay is at
    least a quantum (so that a cycle through it sees this quantum's
    output), else after */
-static void delay_read(struct node * n, int ch)
+static void delay_read(struct node * n)
 {
-  int c, i;
-  out_silence(&n->out[0], ch);
+  double pos[Q];
+  int c, i, ch = 0;
+  long long cur = n->line_total / Q;
+  /* the places read (in frames written, from the first), and the most
+     channels written there: the output's (1.18: the delayed input's) */
+  for (i = 0; i < Q; i++) {
+    double d = n->param[0]->out[i] * n->ctx->rate, p;
+    long long k;
+    int j;
+    if (d < 0) d = 0;
+    if (n->in_cycle && d < Q) d = Q;  /* (in a cycle: a quantum at least, 1.18) */
+    pos[i] = p = (double)(n->line_total + i) - d;
+    k = (long long)floor(p);
+    for (j = 0; j < 2; j++, k++) {
+      long long b = k < 0 ? -1 : k / Q;
+      if (b < 0 || b > cur || b <= cur - n->line_nb || !n->line_chs) continue;
+      if (n->line_chs[b % n->line_nb] > ch) ch = n->line_chs[b % n->line_nb];
+    }
+  }
+  out_silence(&n->out[0], ch > 0 ? ch : 1);
   if (!n->line) return;
   for (c = 0; c < ch && c < n->line_ch; c++)
     for (i = 0; i < Q; i++) {
-      double d = n->param[0]->out[i] * n->ctx->rate;
-      double pos = (double)(n->line_at + i) - d, frac;
-      long k;
+      double p = pos[i], frac;
+      long long k = (long long)floor(p);
+      long at;
       float a, b;
       const float * line = n->line + (size_t)c * n->line_len;
-      if (d < 0) d = 0;
-      k = (long)floor(pos);
-      frac = pos - k;
-      k %= n->line_len; if (k < 0) k += n->line_len;
-      a = line[k];
-      b = line[(k + 1) % n->line_len];
+      frac = p - (double)k;
+      if (k < 0) { n->out[0].buf[c * Q + i] = 0; continue; }
+      at = (long)(k % n->line_len);
+      a = line[at];
+      b = line[(at + 1) % n->line_len];
       n->out[0].buf[c * Q + i] = (float)(a + (b - a) * frac);
     }
 }
@@ -874,6 +914,11 @@ static void delay_read(struct node * n, int ch)
 static void delay_write(struct node * n, const struct input * in)
 {
   int c, i;
+  if (!n->line_chs) {
+    n->line_nb = n->line_len / Q + 3;
+    if (!(n->line_chs = calloc((size_t)n->line_nb, 1))) return;
+  }
+  n->line_chs[(n->line_total / Q) % n->line_nb] = (unsigned char)(in->ch < 255 ? in->ch : 255);
   if (in->ch > n->line_ch) {
     float * line = realloc(n->line, (size_t)in->ch * n->line_len * sizeof (float));
     if (!line) return;
@@ -883,7 +928,7 @@ static void delay_write(struct node * n, const struct input * in)
   }
   for (c = 0; c < n->line_ch; c++)
     for (i = 0; i < Q; i++)
-      n->line[(size_t)c * n->line_len + (n->line_at + i) % n->line_len] = c < in->ch ? in->bus[c * Q + i] : 0;
+      n->line[(size_t)c * n->line_len + (long)((n->line_total + i) % n->line_len)] = c < in->ch ? in->bus[c * Q + i] : 0;
 }
 
 static void process_delay(struct node * n, int * early)
@@ -891,23 +936,34 @@ static void process_delay(struct node * n, int * early)
   struct input * in = &n->in[0];
   int i, read_first = 1;
   param_compute(n, n->param[0]);
-  /* (in a cycle: a quantum at least, 1.18) */
-  if (n->in_cycle) for (i = 0; i < Q; i++) if (n->param[0]->out[i] * n->ctx->rate < Q) n->param[0]->out[i] = (float)(Q / n->ctx->rate);
-  for (i = 0; i < Q; i++) if (n->param[0]->out[i] * n->ctx->rate < Q) { read_first = 0; break; }
+  /* (in a cycle, a quantum at least: delay_read) */
+  if (!n->in_cycle) for (i = 0; i < Q; i++) if (n->param[0]->out[i] * n->ctx->rate < Q) { read_first = 0; break; }
   if (read_first) {
-    delay_read(n, n->line_ch > 0 ? n->line_ch : 1);
-    *early = 1;                         /* (its output is this quantum's) */
-    n->done = n->ctx->quantum;
-    input_mix(n, in, n->count, n->mode, n->interp);
-    delay_write(n, in);
+    /* its output this quantum's now; its input written once the quantum
+       is rendered (render_quantum: a cycle through it has then computed
+       what it feeds back) */
+    delay_read(n);
+    *early = 1;
+    n->write_pending = 1;
+    return;
   }
   else {
     input_mix(n, in, n->count, n->mode, n->interp);
     delay_write(n, in);
     /* (the frames written are read at this quantum's places) */
-    delay_read(n, in->ch);
+    delay_read(n);
   }
-  n->line_at = (n->line_at + Q) % n->line_len;
+  n->line_total += Q;
+}
+
+/* a delay read first: its input now, written (render_quantum) */
+static void delay_finish(struct node * n)
+{
+  struct input * in = &n->in[0];
+  n->write_pending = 0;
+  input_mix(n, in, n->count, n->mode, n->interp);
+  delay_write(n, in);
+  n->line_total += Q;
 }
 
 static void process_merger(struct node * n)
@@ -1115,25 +1171,84 @@ static int an_spectrum(struct node * n, int size, double tau)
 /* WaveShaperNode (1.32): each sample through the curve, linearly
    interpolated across it (-1 to 1); no curve: as it is. (Oversampling
    not yet: as "none") */
+/* a value through the curve (1.32.3) */
+static double shape(const struct node * n, double x)
+{
+  double v = (n->ncurve - 1) / 2.0 * (x + 1), f;
+  long k;
+  if (!n->curve) return x;
+  if (!(v > 0)) return n->curve[0];
+  if (v >= n->ncurve - 1) return n->curve[n->ncurve - 1];
+  k = (long)v; f = v - k;
+  return n->curve[k] * (1 - f) + n->curve[k + 1] * f;
+}
+
+/* oversampling (1.32: "2x", "4x"): the input up-sampled (zeros between
+   its frames, then a low-pass filter), shaped at that rate, low-passed
+   again and down-sampled. The filters: windowed sincs (a Blackman
+   window), cut off at 0.45 of the input's rate, OS_HALF * L taps a side */
+#define OS_HALF 12
+#define OS_TAPS(L) (2 * OS_HALF * (L) + 1)
+
+static const double * os_filter(int L)
+{
+  static double h2[OS_TAPS(2)], h4[OS_TAPS(4)];
+  static int made2, made4;
+  double * h = L == 2 ? h2 : h4;
+  int * made = L == 2 ? &made2 : &made4, T = OS_TAPS(L), j;
+  if (!*made) {
+    double fc = 0.45 / L;                          /* (cycles a frame, at L times the rate) */
+    for (j = 0; j < T; j++) {
+      double x = j - (T - 1) / 2.0, w = 0.42 - 0.5 * cos(2 * M_PI * j / (T - 1)) + 0.08 * cos(4 * M_PI * j / (T - 1));
+      h[j] = (x == 0 ? 2 * fc : sin(2 * M_PI * fc * x) / (M_PI * x)) * w;
+    }
+    *made = 1;
+  }
+  return h;
+}
+
 static void process_shaper(struct node * n)
 {
   struct input * in = &n->in[0];
-  int c, i;
+  int c, i, L = n->curve ? n->oversample : 1;
   input_mix(n, in, n->count, n->mode, n->interp);
   out_size(&n->out[0], in->ch);
-  for (c = 0; c < in->ch; c++)
-    for (i = 0; i < Q; i++) {
-      float x = in->bus[c * Q + i], y;
-      if (!n->curve) y = x;
-      else {
-        double v = (n->ncurve - 1) / 2.0 * (x + 1), f;
-        long k;
-        if (!(v > 0)) y = n->curve[0];
-        else if (v >= n->ncurve - 1) y = n->curve[n->ncurve - 1];
-        else { k = (long)v; f = v - k; y = (float)(n->curve[k] * (1 - f) + n->curve[k + 1] * f); }
-      }
-      n->out[0].buf[c * Q + i] = y;
+  if (L == 1) {
+    for (c = 0; c < in->ch; c++)
+      for (i = 0; i < Q; i++) n->out[0].buf[c * Q + i] = (float)shape(n, in->bus[c * Q + i]);
+    return;
+  }
+  {
+    const double * h = os_filter(L);
+    int T = OS_TAPS(L), at = n->os_at, j, m;
+    if (in->ch > n->os_ch) {                       /* (each channel: the two filters' rings) */
+      double * past = realloc(n->os_past, (size_t)in->ch * 2 * T * sizeof (double));
+      if (!past) { out_silence(&n->out[0], in->ch); return; }
+      memset(past + (size_t)n->os_ch * 2 * T, 0, (size_t)(in->ch - n->os_ch) * 2 * T * sizeof (double));
+      n->os_past = past;
+      n->os_ch = in->ch;
     }
+    for (c = 0; c < in->ch; c++) {
+      double * up = n->os_past + (size_t)c * 2 * T, * down = up + T;
+      int a = at;
+      for (i = 0; i < Q; i++) {
+        double y = 0;
+        for (m = 0; m < L; m++) {
+          double z = 0;
+          /* up: the zero-stuffed input (L times its frames), filtered */
+          up[a] = m == 0 ? L * (double)in->bus[c * Q + i] : 0;
+          for (j = 0; j < T; j++) z += h[j] * up[(a - j + T) % T];
+          /* shaped, then into the down filter's ring */
+          down[a] = shape(n, z);
+          if (m == 0)                              /* (the frame's own place: a whole latency) */
+            for (j = 0; j < T; j++) y += h[j] * down[(a - j + T) % T];
+          a = (a + 1) % T;
+        }
+        n->out[0].buf[c * Q + i] = (float)y;
+      }
+    }
+    n->os_at = (at + Q * L) % T;
+  }
 }
 
 /* IIRFilterNode (1.21): y[n] = sum b[k] x[n-k] - sum a[k] y[n-k] (k >= 1) */
@@ -1162,6 +1277,133 @@ static void process_iir(struct node * n)
       memmove(xs + 1, xs, 19 * sizeof *xs); xs[0] = x;
       memmove(ys + 1, ys, 19 * sizeof *ys); ys[0] = y;
       n->out[0].buf[c * Q + i] = (float)y;
+    }
+  }
+}
+
+/* ConvolverNode (1.19): the response cut into partitions of a quantum,
+   each's spectrum (an FFT of two quanta) kept; each quantum's input's
+   spectrum kept as long as the response, multiplied by theirs and
+   summed (uniformly partitioned overlap-add): the output a quantum's
+   inverse FFT, its second half the next quantum's to add. Its channels
+   (1.19.5): a mono input and response, mono; else the input as stereo,
+   and a response of 1 channel for both, 2 one each, 4 a matrix (L: in L
+   by 0 and in R by 2; R: in L by 1 and in R by 3) */
+#define CONV_N (2 * Q)
+#define CONV_B (Q + 1)                  /* the bins kept (the rest mirror them) */
+
+struct conv {
+  int rch, parts;                       /* the response's channels, partitions */
+  double * hre, * him;                  /* [rch][parts][CONV_B] */
+  double * xre, * xim;                  /* [2][parts][CONV_B], a ring */
+  int at;                               /* the ring's newest */
+  int stereo_left;                      /* quanta a stereo input still sounds in */
+  double over[2][Q];                    /* the overlap still to add */
+};
+
+static void conv_free(struct conv * v)
+{
+  if (!v) return;
+  free(v->hre); free(v->him); free(v->xre); free(v->xim);
+  free(v);
+}
+
+/* the response's spectra (scaled), or NULL */
+static struct conv * conv_new(const struct pcm * h, double scale)
+{
+  struct conv * v = calloc(1, sizeof *v);
+  double re[CONV_N], im[CONV_N];
+  size_t cells;
+  int c, p, k;
+  if (!v) return NULL;
+  v->rch = h->nch;
+  v->parts = (int)((h->len + Q - 1) / Q);
+  if (v->parts < 1) v->parts = 1;
+  cells = (size_t)v->parts * CONV_B;
+  v->hre = calloc(cells * v->rch, sizeof (double));
+  v->him = calloc(cells * v->rch, sizeof (double));
+  v->xre = calloc(cells * 2, sizeof (double));
+  v->xim = calloc(cells * 2, sizeof (double));
+  if (!v->hre || !v->him || !v->xre || !v->xim) { conv_free(v); return NULL; }
+  for (c = 0; c < v->rch; c++)
+    for (p = 0; p < v->parts; p++) {
+      for (k = 0; k < CONV_N; k++) {
+        long at = (long)p * Q + k;
+        re[k] = k < Q && at < h->len ? h->ch[c][at] * scale : 0;
+        im[k] = 0;
+      }
+      fft(re, im, CONV_N, 0);
+      memcpy(v->hre + ((size_t)c * v->parts + p) * CONV_B, re, CONV_B * sizeof (double));
+      memcpy(v->him + ((size_t)c * v->parts + p) * CONV_B, im, CONV_B * sizeof (double));
+    }
+  return v;
+}
+
+/* 1.19's normalization: the response's RMS power, calibrated */
+static double conv_scale(const struct pcm * h)
+{
+  double power = 0;
+  long j;
+  int c;
+  for (c = 0; c < h->nch; c++)
+    for (j = 0; j < h->len; j++) power += (double)h->ch[c][j] * h->ch[c][j];
+  power = sqrt(power / ((double)h->nch * h->len));
+  if (!isfinite(power) || power < 0.000125) power = 0.000125;
+  return 1 / power * 0.00125 * (44100 / h->rate) * (h->nch == 4 ? 0.5 : 1);
+}
+
+/* the sum over the partitions of the inputs' spectra (channel xc) by the
+   response's (channel hc), added into (yre, yim) */
+static void conv_mac(const struct conv * v, int xc, int hc, double * yre, double * yim)
+{
+  int p, k;
+  for (p = 0; p < v->parts; p++) {
+    int slot = ((v->at - p) % v->parts + v->parts) % v->parts;
+    const double * xr = v->xre + ((size_t)xc * v->parts + slot) * CONV_B, * xi = v->xim + ((size_t)xc * v->parts + slot) * CONV_B;
+    const double * hr = v->hre + ((size_t)hc * v->parts + p) * CONV_B, * hi = v->him + ((size_t)hc * v->parts + p) * CONV_B;
+    for (k = 0; k < CONV_B; k++) {
+      yre[k] += xr[k] * hr[k] - xi[k] * hi[k];
+      yim[k] += xr[k] * hi[k] + xi[k] * hr[k];
+    }
+  }
+}
+
+static void process_convolver(struct node * n)
+{
+  struct input * in = &n->in[0];
+  struct conv * v = n->conv;
+  int c, k, i, och;
+  input_mix(n, in, n->count, n->mode, n->interp);
+  if (!v) { out_silence(&n->out[0], 1); return; }
+  /* this quantum's input spectra, a channel each: a mono input up-mixed
+     as its interpretation says (speakers: both; discrete: left only).
+     Both convolved always, so that the output is the convolution of the
+     up-mixed input (linear: WPT's convolver-upmixing); mono while the
+     input and the response are, and no stereo input sounds still */
+  v->at = (v->at + 1) % v->parts;
+  if (in->ch > 1) v->stereo_left = v->parts + 1;
+  else if (v->stereo_left > 0) v->stereo_left--;
+  for (c = 0; c < 2; c++) {
+    double re[CONV_N], im[CONV_N];
+    const float * x = in->bus + (size_t)(c < in->ch ? c : 0) * Q;
+    int silent = c >= in->ch && n->interp == MIX_DISCRETE;
+    for (k = 0; k < CONV_N; k++) { re[k] = k < Q && !silent ? x[k] : 0; im[k] = 0; }
+    fft(re, im, CONV_N, 0);
+    memcpy(v->xre + ((size_t)c * v->parts + v->at) * CONV_B, re, CONV_B * sizeof (double));
+    memcpy(v->xim + ((size_t)c * v->parts + v->at) * CONV_B, im, CONV_B * sizeof (double));
+  }
+  och = in->ch == 1 && v->rch == 1 && v->stereo_left == 0 ? 1 : 2;
+  out_silence(&n->out[0], och);
+  for (c = 0; c < 2; c++) {
+    double re[CONV_N], im[CONV_N];
+    memset(re, 0, sizeof re); memset(im, 0, sizeof im);
+    if (v->rch == 4) { conv_mac(v, 0, c, re, im); conv_mac(v, 1, 2 + c, re, im); }
+    else conv_mac(v, c, v->rch == 2 ? c : 0, re, im);
+    for (k = CONV_B; k < CONV_N; k++) { re[k] = re[CONV_N - k]; im[k] = -im[CONV_N - k]; }
+    fft(re, im, CONV_N, 1);
+    for (i = 0; i < Q; i++) {
+      if (c < och) n->out[0].buf[c * Q + i] = (float)(re[i] / CONV_N + v->over[c][i]);
+      v->over[c][i] = re[Q + i] / CONV_N;
     }
   }
 }
@@ -1461,6 +1703,7 @@ static void pull(struct node * n)
   case K_PANNER: process_panner(n); break;
   case K_COMPRESSOR: process_compressor(n); break;
   case K_MEDIASRC: process_mediasrc(n); break;
+  case K_CONVOLVER: process_convolver(n); break;
   default: out_silence(&n->out[0], 1); break;
   }
   (void)early;
@@ -1513,7 +1756,7 @@ static void node_free(struct node * n)
   for (i = 0; i < n->nparam; i++) param_free(n->param[i]);
   pcm_drop(n->pcm);
   if (n->cwave) { wave_free(n->cwave); free(n->cwave); }
-  free(n->line);
+  free(n->line); free(n->line_chs); conv_free(n->conv); free(n->os_past);
   free(n->bq);
   free(n->an_ring); free(n->an_smooth); free(n->an_db);
   free(n->curve); free(n->iir_x); free(n->iir_y); free(n->look);
@@ -1576,6 +1819,8 @@ static struct node * node_new(struct ctx * c, int kind, double arg, int owner)
     n->an_quantum = -1;
     break;
   case K_WAVESHAPER:
+    n->oversample = 1;
+    break;
   case K_IIR:
     break;
   case K_PANNER:
@@ -1601,6 +1846,10 @@ static struct node * node_new(struct ctx * c, int kind, double arg, int owner)
     n->nin = 0;
     if (!(n->feed = feed_new())) { free(n); return NULL; }
     break;
+  case K_CONVOLVER:
+    n->mode = MODE_CLAMPED;
+    n->conv_normalize = 1;
+    break;
   case K_LISTENER:
     n->nin = 0; n->nout = 0;
     {
@@ -1613,7 +1862,7 @@ static struct node * node_new(struct ctx * c, int kind, double arg, int owner)
     n->param[n->nparam++] = param_new(350, 0, nyq, 1);                  /* frequency */
     n->param[n->nparam++] = param_new(0, -detune_max, detune_max, 1);  /* detune */
     n->param[n->nparam++] = param_new(1, -FLT_BIG, FLT_BIG, 1);        /* Q */
-    n->param[n->nparam++] = param_new(0, -FLT_BIG, 40 * log10(FLT_BIG), 1);   /* gain */
+    n->param[n->nparam++] = param_new(0, -FLT_BIG, (float)(40 * (float)log10(FLT_BIG)), 1);   /* gain */
     break;
   default:
     free(n);
@@ -1643,7 +1892,7 @@ static void ctx_free(struct ctx * c)
       for (i = 0; i < n->nparam; i++) param_free(n->param[i]);
       pcm_drop(n->pcm);
       if (n->cwave) { wave_free(n->cwave); free(n->cwave); }
-      free(n->line);
+      free(n->line); free(n->line_chs); conv_free(n->conv); free(n->os_past);
       free(n->bq);
       free(n->an_ring); free(n->an_smooth); free(n->an_db);
       free(n->curve); free(n->iir_x); free(n->iir_y); free(n->look);
@@ -1744,8 +1993,19 @@ static const float * render_quantum(struct ctx * c)
   if (c->graph_changed) find_cycles(c);
   pull(c->dest);
   /* (analysers and media sources process whether the destination reaches
-     them or not: a media element routed into a graph plays on) */
-  for (n = c->nodes; n; n = n->all) if (n->kind == K_ANALYSER || n->kind == K_MEDIASRC) pull(n);
+     them or not: a media element routed into a graph plays on; and so do
+     the sources scheduled, to end: their ended events, WPT's
+     constant-source-onended-not-connected) */
+  for (n = c->nodes; n; n = n->all)
+    if (n->kind == K_ANALYSER || n->kind == K_MEDIASRC
+        || ((n->kind == K_BUFSRC || n->kind == K_OSC || n->kind == K_CONST) && n->scheduled && !n->finished)) pull(n);
+  /* the delays read first: their inputs written (which may pull nodes
+     only they reach, and so other delays) */
+  for (;;) {
+    int any = 0;
+    for (n = c->nodes; n; n = n->all) if (n->write_pending && n->done == c->quantum) { delay_finish(n); any = 1; }
+    if (!any) break;
+  }
   c->quantum++;
   return c->dest->out[0].buf;
 }
@@ -1766,10 +2026,10 @@ static int render_offline(struct ctx * c, long long until)
 }
 
 /* ---- decodeAudioData (1.1.8): a file's bytes decoded by mediad's own
-   decoders (media.c), resampled to the context's rate with a windowed
-   sinc (16 taps a side, a Blackman window, cut off below the lower of
-   the two Nyquist frequencies). The decoders give 16-bit stereo: a mono
-   file is one channel again, more than two are down-mixed to two ---- */
+   decoders (media.c), every channel as floats (their tap: not the
+   stereo 16-bit the players take), resampled to the context's rate with
+   a windowed sinc (16 taps a side, a Blackman window, cut off below the
+   lower of the two Nyquist frequencies) ---- */
 
 #define SINC_HALF 16
 
@@ -1794,54 +2054,88 @@ static void resample(const float * in, long n, double from, float * out, long m,
   }
 }
 
+/* the most an AudioBuffer decodeAudioData makes may hold (its samples,
+   at the context's rate): larger, EncodingError (WPT's
+   decodeAudioData-oversized-resample: no truncation) */
+#define DECODE_MAX ((double)(256 << 20))
+
+/* the decoded frames, each channel apart; ratio: the context's rate over
+   the file's */
+struct taken {
+  float * ch[WA_MAXCH];
+  int nch;
+  long n, cap;
+  double ratio;
+  int failed;                           /* 1: out of memory, 2: too large */
+};
+
+static void take(void * arg, const float * f, int frames, int channels)
+{
+  struct taken * t = arg;
+  long k;
+  int c;
+  if (t->failed || frames <= 0) return;
+  if (!t->nch) t->nch = channels < WA_MAXCH ? channels : WA_MAXCH;
+  if ((double)(t->n + frames) * t->ratio * t->nch * sizeof (float) > DECODE_MAX) { t->failed = 2; return; }
+  if (t->n + frames > t->cap) {
+    long ncap = t->cap ? 2 * t->cap : 65536;
+    while (ncap < t->n + frames) ncap *= 2;
+    for (c = 0; c < t->nch; c++) {
+      float * x = realloc(t->ch[c], (size_t)ncap * sizeof (float));
+      if (!x) { t->failed = 1; return; }
+      t->ch[c] = x;
+    }
+    t->cap = ncap;
+  }
+  /* (a chained stream's later part with other channels: those there are) */
+  for (c = 0; c < t->nch; c++)
+    for (k = 0; k < frames; k++) t->ch[c][t->n + k] = c < channels ? f[(size_t)k * channels + c] : 0;
+  t->n += frames;
+}
+
 static struct pcm * decode(const char * bytes, size_t len, double rate, const char ** err)
 {
   struct source src;
   struct media * m = calloc(1, sizeof *m);
-  float * ch[2] = { NULL, NULL };
-  long n = 0, cap = 0, k;
-  int r, nch = 0, c;
+  struct taken t;
+  int r, c;
   struct pcm * p = NULL;
   *err = "the data is not audio mediad decodes";
   if (!m) { *err = "out of memory"; return NULL; }
   memset(&src, 0, sizeof src);
+  memset(&t, 0, sizeof t);
   if (source_feed(&src, bytes, len) < 0) { *err = "the data is too large"; free(m); return NULL; }
   src.ended = 1;
   m->src = &src;
+  m->tap = take;
+  m->tap_arg = &t;
   if (media_open(m, "") != MEDIA_OK) goto done;
-  nch = m->channels == 1 ? 1 : 2;
+  t.ratio = rate / m->rate;
+  /* (a length the file states, too large: refused before decoding) */
+  if (m->duration > 0 && (double)m->duration * t.ratio * m->channels * sizeof (float) > DECODE_MAX) {
+    *err = "the audio is too long to decode";
+    goto done;
+  }
   for (;;) {
     int frames;
     r = media_decode(m);
     if (r == MEDIA_ERROR) goto done;
+    if (t.failed) { *err = t.failed == 2 ? "the audio is too long to decode" : "out of memory"; goto done; }
     frames = m->pcm_len - m->pcm_at;
-    if (n + frames > cap) {
-      long ncap = cap ? 2 * cap : 65536;
-      while (ncap < n + frames) ncap *= 2;
-      for (c = 0; c < nch; c++) {
-        float * x = realloc(ch[c], (size_t)ncap * sizeof (float));
-        if (!x) { *err = "out of memory"; goto done; }
-        ch[c] = x;
-      }
-      cap = ncap;
-    }
-    for (k = 0; k < frames; k++)
-      for (c = 0; c < nch; c++) ch[c][n + k] = m->pcm[2 * (m->pcm_at + k) + c] / 32768.0f;
-    n += frames;
-    m->pcm_at = m->pcm_len;
+    m->pcm_at = m->pcm_len = 0;                 /* (the stereo: not wanted) */
     if (r == MEDIA_END || (r == MEDIA_MORE && frames == 0)) break;
   }
-  if (n == 0) { *err = "no audio in the data"; goto done; }
+  if (t.n == 0) { *err = "no audio in the data"; goto done; }
   {
-    long out = (long)ceil(n * rate / m->rate);
-    if (!(p = pcm_new(nch, out, rate))) { *err = "out of memory"; goto done; }
-    for (c = 0; c < nch; c++) {
-      if (rate == m->rate) memcpy(p->ch[c], ch[c], (size_t)n * sizeof (float));
-      else resample(ch[c], n, m->rate, p->ch[c], out, rate);
+    long out = (long)ceil(t.n * rate / m->rate);
+    if (!(p = pcm_new(t.nch, out, rate))) { *err = "out of memory"; goto done; }
+    for (c = 0; c < t.nch; c++) {
+      if (rate == m->rate) memcpy(p->ch[c], t.ch[c], (size_t)t.n * sizeof (float));
+      else resample(t.ch[c], t.n, m->rate, p->ch[c], out, rate);
     }
   }
 done:
-  for (c = 0; c < 2; c++) free(ch[c]);
+  for (c = 0; c < WA_MAXCH; c++) free(t.ch[c]);
   media_close(m);
   source_free(&src);
   free(m);
@@ -2022,8 +2316,20 @@ int wa_call(int owner, int group, const char * op, const struct wa_args * a, str
       case 13: n->cone_in = v; break;
       case 14: n->cone_out = v; break;
       case 15: n->cone_gain = v; break;
+      case 16: n->conv_normalize = v != 0; break;
+      case 17:                                     /* oversample: 1, 2, 4 */
+        n->oversample = v == 4 ? 4 : v == 2 ? 2 : 1;
+        free(n->os_past); n->os_past = NULL; n->os_ch = 0; n->os_at = 0;
+        break;
       case 7: {                                    /* buffer: its samples acquired */
         struct buffer * b = (struct buffer *)obj_find((int)v, O_BUF, owner);
+        if (n->kind == K_CONVOLVER) {              /* (its spectra made now: 1.19) */
+          struct conv * cv = NULL;
+          if (b && !(cv = conv_new(b->pcm, n->conv_normalize ? conv_scale(b->pcm) : 1))) return fail(o, "webaudio: out of memory");
+          conv_free(n->conv);
+          n->conv = cv;
+          break;
+        }
         pcm_drop(n->pcm);
         n->pcm = b ? b->pcm : NULL;
         if (n->pcm) n->pcm->refs++;
@@ -2163,8 +2469,18 @@ int wa_call(int owner, int group, const char * op, const struct wa_args * a, str
     NEED(4);
     {
       PARAM(p, 0, 1);
-      double t = a->n[2], v = timeline(p, t);
+      double t = a->n[2], v;
       int i, j = 0, hold = a->n[3] != 0, ramp = -1, held = -1;
+      /* (holding: a curve that starts at t has no time left, gone; the
+         value held a float, as an AudioParam's are) */
+      if (hold)
+        for (i = j = 0; i < p->nev; i++) {
+          if (p->ev[i].type == EV_CURVE && p->ev[i].time >= t) { ev_free(&p->ev[i]); continue; }
+          p->ev[j++] = p->ev[i];
+        }
+      if (hold) p->nev = j;
+      j = 0;
+      v = hold ? (float)timeline(p, t) : timeline(p, t);
       if (hold) {
         for (i = 0; i < p->nev; i++) {
           if (p->ev[i].time > t && ramp < 0 && (p->ev[i].type == EV_LINEAR || p->ev[i].type == EV_EXP)) ramp = i;

@@ -1503,8 +1503,11 @@ const near = (a, b, e) => Math.abs(a - b) < (e || 1e-6);
     r.decode = db.numberOfChannels === 1 && db.length === 16000 && db.sampleRate === 16000 && near(db.getChannelData(0)[40], 16000 / 32768 * Math.sin(2 * Math.PI * 100 * 40 / 16000), 0.01);
     // a game's sounds, on the card (lane g records it: 1100 and 1500 Hz):
     // an effect decoded, played twice, then a beep
+    // (suspended when made, running once its statechange comes: 1.2.1)
     const ac = new AudioContext();
-    r.running = ac.state === "running";
+    const made = ac.state;
+    if (made === "suspended") await new Promise(res => { ac.onstatechange = res; setTimeout(res, 2000); });
+    r.running = made === "suspended" && ac.state === "running";
     const m = 11025, fw = new DataView(new ArrayBuffer(44 + 2 * m)), fs = (o, t) => { for (let i = 0; i < t.length; i++) fw.setUint8(o + i, t.charCodeAt(i)); };
     fs(0, "RIFF"); fw.setUint32(4, 36 + 2 * m, true); fs(8, "WAVEfmt "); fw.setUint32(16, 16, true); fw.setUint16(20, 1, true);
     fw.setUint16(22, 1, true); fw.setUint32(24, 22050, true); fw.setUint32(28, 44100, true); fw.setUint16(32, 2, true); fw.setUint16(34, 16, true);

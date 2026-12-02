@@ -50,7 +50,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o decoders.o
 HEADERS = media.h webaudio.h
 
-all: mediad obj/mediatool
+all: mediad obj/mediatool obj/watest
 
 # the libraries' objects, in obj/ for MyNOS and host/ for mediatool
 # ($(1): the directory, $(2): the compiler)
@@ -90,5 +90,11 @@ obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a 
 mediatool: host/mediatool.o $(addprefix host/,$(MEDIA_OBJ)) host/libdecoders.a
 	cc $^ -o $@ -lm
 
+# webaudio.c's graphs checked (watest.c): MyNOS's (lane g), the host's
+obj/watest: obj/watest.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/watest.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
+watest: host/watest.o host/webaudio.o $(addprefix host/,$(MEDIA_OBJ)) host/libdecoders.a
+	cc $^ -o $@ -lm -lpthread
+
 clean:
-	rm -rf obj host mediad mediatool
+	rm -rf obj host mediad mediatool watest

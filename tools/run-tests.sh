@@ -1481,7 +1481,7 @@ w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
             "tests/fat/run-a880$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
         rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -1547,8 +1547,9 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     # second of each media file through mediad (tests/media: MP3 500 Hz,
     # Vorbis 560, Opus 620, FLAC 740, AAC 800, Opus in WebM 1000; windows
     # of 0.1 s, their zero crossings); and a page's Web Audio (ariadne
-    # --check-media: an effect at 1100 Hz twice, a beep at 1500 Hz)
-    python3 - "$wav" <<'PY' && sound_ok=yes
+    # --check-media: an effect at 1100 Hz twice, a beep at 1500 Hz; not on
+    # the i386, which has no Ariadne)
+    python3 - "$wav" "${ARCH:-i386}" <<'PY' && sound_ok=yes
 import sys, struct
 # (read by hand: QEMU, stopped, leaves the RIFF and data sizes at 0,
 # which Python 3.14's wave refuses)
@@ -1566,7 +1567,8 @@ low = sum(1 for f in hz if 430 <= f <= 450); mid = sum(1 for f in hz if 870 <= f
 ring = sum(1 for f in hz if 650 <= f <= 670); high = sum(1 for f in hz if 1300 <= f <= 1340)
 # (within 3%: QEMU's recording of an emulated card wanders by about 2%
 # under TCG, soundd's own tone too; the tones stay apart)
-media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in (500, 560, 620, 740, 800, 1000, 1100, 1500)}
+tones = (500, 560, 620, 740, 800, 1000) + ((1100, 1500) if sys.argv[2] != "i386" else ())
+media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in tones}
 missing = [f0 for f0, n in media.items() if n < 3]
 if missing: print("sound: no %s Hz in the recording" % missing, file=sys.stderr)
 sys.exit(0 if low >= 3 and mid >= 2 and ring >= 2 and high >= 2 and not missing else 1)
@@ -1856,7 +1858,7 @@ s7_packages() {
     fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/watest; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2202,15 +2204,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect_media "webm opus 48000 Hz 2 ch, duration 24384, decoded 24000" 1000
     # a live stream (A3): an Ogg chain played through its three links
     expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
+    # Web Audio's engine (A4): its graphs checked in MyNOS (watest)
+    expect "watest: all 6 checks passed"
     if [ -n "$pc" ]; then                            # no sound card on virt
     expect "soundd: Sound Blaster 16 (DSP 4.05)"
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
     expect "ringtest: 19200 frames through a shared ring, played"
+    played="WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad)"
+    [ "${ARCH:-i386}" = i386 ] || played="$played, and a page's Web Audio"
     if [ -n "$sound_ok" ]; then
-        echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), and a page's Web Audio, as the card played them"
+        echo "ok    sound: $played, as the card played them"
     else
-        echo "FAIL  sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), and a page's Web Audio, as the card played them"; fail=1
+        echo "FAIL  sound: $played, as the card played them"; fail=1
     fi
     else expect "soundd: no Sound Blaster at 0x220: no sound"; fi
     if [ -n "$httpd_private" ]; then

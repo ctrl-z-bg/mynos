@@ -58,6 +58,7 @@ services/image/picture
 system/mediad
 services/media/mediad
 services/media/mediatool
+services/media/watest
 services/media/obj/
 services/media/host/
 system/jsd

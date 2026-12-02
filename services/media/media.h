@@ -140,6 +140,10 @@ struct media {
   /* decoded frames, stereo, 16-bit; those before pcm_at taken */
   short pcm[MEDIA_PCM_FRAMES * 2];
   int pcm_len, pcm_at;
+  /* decodeAudioData's (webaudio.c): every channel's frames as floats,
+     in WAV's order (Web Audio's), besides the stereo in pcm: NULL */
+  void (*tap)(void * arg, const float * f, int frames, int channels);
+  void * tap_arg;
   int skip;                    /* frames still to drop (Opus's pre-skip) */
   int skip0;                   /* the skip at the start: the frames before
                                   the media's time 0 (the readers' timeline

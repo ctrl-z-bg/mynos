@@ -35,7 +35,7 @@ let source = {js|
 
   const MODES = ["max", "clamped-max", "explicit"], INTERPS = ["speakers", "discrete"];
   const OSC = ["sine", "square", "sawtooth", "triangle", "custom"];
-  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16 };
+  const K = { dest: 0, gain: 1, bufsrc: 2, osc: 3, constant: 4, stereo: 5, delay: 6, merger: 7, splitter: 8, biquad: 9, shaper: 10, iir: 11, analyser: 12, compressor: 13, panner: 14, mediasrc: 16, convolver: 17 };
   const BQ = ["lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"];
 
   // ---- events
@@ -115,14 +115,20 @@ let source = {js|
     return b;
   };
   // the contents acquired (1.4.3): the arrays the script has, sent; they
-  // are its no longer (detached), read again if it asks
+  // are no longer the buffer's (getChannelData reads it again). Not
+  // detached: as the engines do, and WPT's analyser-output expects
   const acquire = b => {
     const s = st(b);
+    // (an array of its detached: its contents not acquired, silence
+    // instead: 1.4.3's "return false")
+    if (s.data.some(d => d && d.buffer.detached === true)) {
+      s.data = s.data.map(d => d && d.buffer.detached === true ? undefined : d);
+      return A("buffer.new", [s.nch, s.len, s.rate])[0][0];
+    }
     for (let ch = 0; ch < s.nch; ch++) {
       const d = s.data[ch];
       if (!d) continue;
       A("buffer.write", [s.id, ch, 0], [d]);
-      try { if (typeof d.buffer.transfer === "function") d.buffer.transfer(); } catch (e) {}
       s.data[ch] = undefined;
     }
     return s.id;
@@ -141,7 +147,9 @@ let source = {js|
     set value(v) {
       const s = st(this);
       v = fl(v, "value");
-      s.current = v;
+      // ([[current value]] in its nominal range, as WPT's nominal-range
+      // reads it back)
+      s.current = Math.min(Math.max(Math.fround(v), s.min), s.max);
       A("param.base", [st(s.node).id, s.index, v]);
       if (s.events.length) this.setValueAtTime(v, st(s.node).ctx.currentTime);
     }
@@ -190,7 +198,9 @@ let source = {js|
       t = num(t, "cancelTime");
       if (t < 0) throw new RangeError("cancelTime must not be negative");
       const s = st(this);
-      s.events = s.events.filter(e => e.time <= t);
+      // (a curve starting at t gone; one going at t cut there)
+      s.events = s.events.filter(e => e.time < t || (e.time === t && e.type !== EV.curve));
+      for (const e of s.events) if (e.type === EV.curve && e.time + e.dur > t) e.dur = t - e.time;
       A("param.cancel", [st(s.node).id, s.index, t, 1]);
       return this;
     }
@@ -214,13 +224,15 @@ let source = {js|
   };
   const makeParam = (node, index, def, min, max, rate, fixedRate) => {
     const p = Object.create(AudioParam.prototype);
+    // (its values floats: 1.6)
+    def = Math.fround(def); min = Math.fround(min); max = Math.fround(max);
     S.set(p, { node, index, def, min, max, rate, fixedRate, current: def, events: [] });
     return p;
   };
   const initParam = (p, v) => {
     if (v === undefined) return;
     v = fl(v, "an AudioParam's value");
-    st(p).current = v;
+    st(p).current = Math.fround(v);
     A("param.base", [st(st(p).node).id, st(p).index, v]);
   };
 
@@ -605,7 +617,7 @@ let source = {js|
       s.frequency = makeParam(this, 0, 350, 0, nyq, "a-rate");
       s.detune = makeParam(this, 1, 0, -153600, 153600, "a-rate");
       s.Q = makeParam(this, 2, 1, -FLT_MAX, FLT_MAX, "a-rate");
-      s.gain = makeParam(this, 3, 0, -FLT_MAX, Math.fround(40 * Math.log10(FLT_MAX)), "a-rate");
+      s.gain = makeParam(this, 3, 0, -FLT_MAX, Math.fround(40 * Math.fround(Math.log10(FLT_MAX))), "a-rate");
       if (options.type !== undefined) {
         const t = String(options.type);
         if (!BQ.includes(t)) throw new TypeError("no BiquadFilterType " + t);
@@ -700,7 +712,7 @@ let source = {js|
       if (options.oversample !== undefined) {
         const v = String(options.oversample);
         if (!OVERSAMPLE.includes(v)) throw new TypeError("no OverSampleType " + v);
-        s.oversample = v;
+        this.oversample = v;
       }
     }
     get curve() { return st(this).curve; }
@@ -714,7 +726,45 @@ let source = {js|
       A("node.curve", [s.id], [Float32Array.from(c)]);
     }
     get oversample() { return st(this).oversample; }
-    set oversample(v) { v = String(v); if (OVERSAMPLE.includes(v)) st(this).oversample = v; }
+    set oversample(v) {
+      v = String(v);
+      if (!OVERSAMPLE.includes(v)) return;
+      const s = st(this);
+      s.oversample = v;
+      A("node.set", [s.id, 17, v === "4x" ? 4 : v === "2x" ? 2 : 1]);
+    }
+  }
+
+  // ConvolverNode (1.19): its response's spectra made in mediad when it
+  // is set (normalized then, if asked: 1.19.3), the samples acquired
+  class ConvolverNode extends AudioNode {
+    constructor(ctx, options) {
+      super();
+      needCtx(ctx);
+      options = dict(options, "options");
+      const io = {
+        mode: "clamped-max",
+        checkCount: v => { if (v > 2) throw DE("a ConvolverNode has at most 2 channels", "NotSupportedError"); },
+        checkMode: v => { if (v === "max") throw DE("a ConvolverNode's mode is not max", "NotSupportedError"); },
+      };
+      const s = makeNode(this, ctx, K.convolver, 0, io, options);
+      s.buffer = null;
+      s.normalize = !options.disableNormalization;
+      if (!s.normalize) A("node.set", [s.id, 16, 0]);
+      if (options.buffer !== undefined && options.buffer !== null) this.buffer = options.buffer;
+    }
+    get buffer() { return st(this).buffer; }
+    set buffer(b) {
+      const s = st(this);
+      if (b === null) { s.buffer = null; A("node.set", [s.id, 7, -1]); return; }
+      if (!(b instanceof AudioBuffer)) throw new TypeError("not an AudioBuffer");
+      if (![1, 2, 4].includes(b.numberOfChannels)) throw DE("a response of 1, 2 or 4 channels", "NotSupportedError");
+      if (b.sampleRate !== st(s.ctx).rate) throw DE("a response at the context's sample rate", "NotSupportedError");
+      A("node.set", [s.id, 7, acquire(b)]);
+      s.buffer = b;
+    }
+    get normalize() { return st(this).normalize; }
+    set normalize(v) { const s = st(this); s.normalize = !!v; A("node.set", [s.id, 16, s.normalize ? 1 : 0]); }
   }
 
   // IIRFilterNode (1.21)
@@ -752,8 +802,9 @@ let source = {js|
     get upX() { return st(this).p[6]; }
     get upY() { return st(this).p[7]; }
     get upZ() { return st(this).p[8]; }
-    setPosition(x, y, z) { const p = st(this).p; p[0].value = x; p[1].value = y; p[2].value = z; }
+    setPosition(x, y, z) { x = fl(x, "x"); y = fl(y, "y"); z = fl(z, "z"); const p = st(this).p; p[0].value = x; p[1].value = y; p[2].value = z; }
     setOrientation(x, y, z, ux, uy, uz) {
+      x = fl(x, "x"); y = fl(y, "y"); z = fl(z, "z"); ux = fl(ux, "xUp"); uy = fl(uy, "yUp"); uz = fl(uz, "zUp");
       const p = st(this).p;
       p[3].value = x; p[4].value = y; p[5].value = z; p[6].value = ux; p[7].value = uy; p[8].value = uz;
     }
@@ -811,8 +862,9 @@ let source = {js|
     set coneOuterAngle(v) { v = num(v, "coneOuterAngle"); st(this).cout = v; A("node.set", [st(this).id, 14, v]); }
     get coneOuterGain() { return st(this).cgain; }
     set coneOuterGain(v) { v = num(v, "coneOuterGain"); if (v < 0 || v > 1) throw DE("coneOuterGain is from 0 to 1", "InvalidStateError"); st(this).cgain = v; A("node.set", [st(this).id, 15, v]); }
-    setPosition(x, y, z) { const p = st(this).p; p[0].value = x; p[1].value = y; p[2].value = z; }
-    setOrientation(x, y, z) { const p = st(this).p; p[3].value = x; p[4].value = y; p[5].value = z; }
+    // (its arguments converted first, all: one out of range changes none)
+    setPosition(x, y, z) { x = fl(x, "x"); y = fl(y, "y"); z = fl(z, "z"); const p = st(this).p; p[0].value = x; p[1].value = y; p[2].value = z; }
+    setOrientation(x, y, z) { x = fl(x, "x"); y = fl(y, "y"); z = fl(z, "z"); const p = st(this).p; p[3].value = x; p[4].value = y; p[5].value = z; }
   }
 
   // DynamicsCompressorNode (1.20): its params k-rate, fixed
@@ -866,6 +918,7 @@ let source = {js|
     get sampleRate() { return st(this).rate; }
     get currentTime() { const s = st(this); if (!s.offline && s.state === "running") poll(this); return s.frame / s.rate; }
     get state() { return st(this).state; }
+    get renderQuantumSize() { return st(this).quantum; }
     get onstatechange() { return st(this).onstatechange || null; }
     set onstatechange(f) { st(this).onstatechange = typeof f === "function" ? f : null; }  // (dispatch calls it)
     createBuffer(nch, len, rate) { return makeBuffer(new AudioBuffer(key), ulong(nch), ulong(len), fl(rate, "sampleRate")); }
@@ -881,12 +934,15 @@ let source = {js|
     createIIRFilter(feedforward, feedback) { return new IIRFilterNode(this, { feedforward, feedback }); }
     createPanner() { return new PannerNode(this); }
     createDynamicsCompressor() { return new DynamicsCompressorNode(this); }
+    createConvolver() { return new ConvolverNode(this); }
     // (1.1.8): the bytes to mediad (the ArrayBuffer detached), decoded and
     // resampled there; the buffer's handle back
     decodeAudioData(data, ok, bad) {
       const rate = st(this).rate;
-      if (!(data instanceof ArrayBuffer)) return Promise.reject(new TypeError("not an ArrayBuffer"));
-      if (data.detached === true) return Promise.reject(DE("the ArrayBuffer is detached", "DataCloneError"));
+      const refuse = e => { if (typeof bad === "function") task(() => bad(e)); return Promise.reject(e); };
+      if (!fullyActive()) return Promise.reject(DE("the document is not fully active", "InvalidStateError"));
+      if (!isArrayBuffer(data)) return Promise.reject(new TypeError("not an ArrayBuffer"));
+      if (data.detached === true) return refuse(DE("the ArrayBuffer is detached", "DataCloneError"));
       const bytes = new Uint8Array(data).slice();
       try { if (typeof data.transfer === "function") data.transfer(); } catch (e) {}
       return new Promise((resolve, reject) => task(() => {
@@ -912,7 +968,7 @@ let source = {js|
   }
   const makeContext = (c, rate, nch, length) => {
     const r = A("ctx.new", [rate, nch, length])[0];
-    const s = { id: r[0], rate, nch, length, frame: 0, state: "suspended", offline: length > 0, nodes: new Map(), sources: new Map() };
+    const s = { id: r[0], rate, nch, length, frame: 0, quantum: 128, state: "suspended", offline: length > 0, nodes: new Map(), sources: new Map() };
     S.set(c, s);
     const d = Reflect.construct(g.EventTarget, [], AudioDestinationNode);
     S.set(d, { ctx: c, id: r[1], kind: K.dest, nin: 1, nout: 1, count: nch, mode: "explicit", interp: "speakers", conns: new Set(), max: length > 0 ? nch : 2,
@@ -961,12 +1017,13 @@ let source = {js|
   class OfflineAudioContext extends BaseAudioContext {
     constructor(a, b, c) {
       super();
-      let nch, len, rate;
+      let nch, len, rate, hint;
       if (typeof a === "object" && a !== null) {
         if (a.length === undefined) throw new TypeError("length is required");
         if (a.sampleRate === undefined) throw new TypeError("sampleRate is required");
         nch = a.numberOfChannels === undefined ? 1 : ulong(a.numberOfChannels);
         len = ulong(a.length); rate = fl(a.sampleRate, "sampleRate");
+        hint = a.renderSizeHint;
       }
       else {
         if (arguments.length < 3) throw new TypeError("OfflineAudioContext(numberOfChannels, length, sampleRate)");
@@ -975,7 +1032,9 @@ let source = {js|
       if (nch < 1 || nch > 32) throw DE("1 to 32 channels", "NotSupportedError");
       if (len < 1) throw DE("a length of at least 1", "NotSupportedError");
       if (rate < 3000 || rate > 768000) throw DE("a sample rate of 3000 to 768000 Hz", "NotSupportedError");
+      const quantum = renderSize(hint, rate);
       const s = makeContext(this, rate, nch, len);
+      s.quantum = quantum;
       s.suspends = new Map();               // frame -> its promise's resolve
     }
     get length() { return st(this).length; }
@@ -993,7 +1052,8 @@ let source = {js|
     }
     suspend(t) {
       const s = st(this);
-      t = num(t, "suspendTime");
+      try { t = num(t, "suspendTime"); } catch (e) { return Promise.reject(e); }
+      if (s.state === "closed") return Promise.reject(DE("closed", "InvalidStateError"));
       if (t < 0) return Promise.reject(DE("a negative suspend time", "InvalidStateError"));
       const frame = Math.ceil(t * s.rate / 128) * 128;     // (rounded up to a quantum)
       if (frame >= s.length) return Promise.reject(DE("a suspend time past the end", "InvalidStateError"));
@@ -1020,11 +1080,15 @@ let source = {js|
     s.rendered = true;
     told(c, r.slice(2));
     if (r[1]) {                              // the end: its buffer
+      // (the promise resolved, then statechange and complete: 1.3.4)
       const b = bufferOf(r[1]);
-      setState(c, "closed");
+      s.state = "closed";
       task(() => {
         s.resolveRender(b);
-        c.dispatchEvent(new OfflineAudioCompletionEvent("complete", { renderedBuffer: b }));
+        task(() => {
+          fire(c, "statechange");
+          c.dispatchEvent(new OfflineAudioCompletionEvent("complete", { renderedBuffer: b }));
+        });
       });
       return;
     }
@@ -1047,38 +1111,112 @@ let source = {js|
         const h = String(options.latencyHint);
         if (!["balanced", "interactive", "playback"].includes(h)) throw new TypeError("no AudioContextLatencyCategory " + h);
       }
+      const quantum = renderSize(options.renderSizeHint, options.sampleRate === undefined ? 48000 : rate);
+      if (!fullyActive()) throw DE("the document is not fully active", "InvalidStateError");
       const s = makeContext(this, rate, 2, 0);
-      // it runs at once if the page may play sound (the user has used it,
-      // or asked for autoplay): else once resume() is called after that
-      if (allowed()) { A("ctx.resume", [s.id]); s.state = "running"; task(() => fire(this, "statechange")); }
+      s.quantum = quantum;
+      // it runs if the page may play sound (the user has used it, or asked
+      // for autoplay): rendering starts now, its state "running" in a task
+      // (1.2.1: the control message sent); else once resume() is called
+      if (allowed()) {
+        A("ctx.resume", [s.id]);
+        s.starting = true;
+        task(() => { if (s.starting) { s.starting = false; setState(this, "running"); } });
+      }
     }
-    get baseLatency() { return 128 / st(this).rate; }
+    get baseLatency() { return st(this).quantum / st(this).rate; }
     get outputLatency() { return 0.5; }
+    get playbackStats() { const s = st(this); return s.stats || (s.stats = makeStats(this)); }
     resume() {
       const s = st(this);
+      if (!fullyActive()) return Promise.reject(DE("the document is not fully active", "InvalidStateError"));
       if (s.state === "closed") return Promise.reject(DE("closed", "InvalidStateError"));
       if (!allowed()) return new Promise(() => {});      // (once the user acts: the HTML's rule)
+      s.starting = false;
       A("ctx.resume", [s.id]);
-      setState(this, "running");
-      return Promise.resolve();
+      return new Promise(resolve => task(() => { if (s.state !== "closed") setState(this, "running"); resolve(); }));
     }
     suspend() {
       const s = st(this);
+      if (!fullyActive()) return Promise.reject(DE("the document is not fully active", "InvalidStateError"));
       if (s.state === "closed") return Promise.reject(DE("closed", "InvalidStateError"));
+      s.starting = false;
       A("ctx.suspend", [s.id]);
-      setState(this, "suspended");
-      return Promise.resolve();
+      return new Promise(resolve => task(() => { if (s.state !== "closed") setState(this, "suspended"); resolve(); }));
     }
     close() {
       const s = st(this);
+      if (!fullyActive()) return Promise.reject(DE("the document is not fully active", "InvalidStateError"));
       if (s.state === "closed") return Promise.reject(DE("closed", "InvalidStateError"));
+      s.starting = false;
       A("ctx.close", [s.id]);
-      setState(this, "closed");
-      return Promise.resolve();
+      return new Promise(resolve => task(() => { setState(this, "closed"); resolve(); }));
     }
     createMediaElementSource(el) { return new MediaElementAudioSourceNode(this, { mediaElement: el }); }
     getOutputTimestamp() { const t = this.currentTime; return { contextTime: t, performanceTime: g.performance ? g.performance.now() : 0 }; }
   }
+  // renderSizeHint (1.2.2): "default" 128, "hardware" the device's (128
+  // here), a number from 1 to 6 seconds' frames. Honored as 128: the
+  // engine renders 128-frame quanta (mynos-gyzz.14 to vary)
+  const renderSize = (h, rate) => {
+    if (h === undefined || h === "default" || h === "hardware") return 128;
+    if (typeof h === "string") throw new TypeError("no AudioContextRenderSizeCategory " + h);
+    const n = Number(h);
+    if (!Number.isFinite(n)) throw new TypeError("renderSizeHint is not finite");
+    const v = n >>> 0;                    // (unsigned long: -1 wraps)
+    if (v < 1 || v > Math.floor(6 * rate)) throw DE("a renderSizeHint from 1 to 6 seconds' frames", "NotSupportedError");
+    return 128;
+  };
+  // AudioPlaybackStats: the time played; no underruns counted (soundd's
+  // ring is rendered ahead); the latencies the context's. Its values the
+  // same within a task (run-to-completion): taken once, kept until the
+  // microtasks run
+  const makeStats = c => {
+    let snap = null, reset = null;
+    const take = () => {
+      if (snap) return snap;
+      const s = st(c);
+      const total = s.state === "closed" ? (s.lastTotal || 0) : c.currentTime;
+      s.lastTotal = total;
+      const lat = c.baseLatency + c.outputLatency;
+      snap = { totalDuration: total, underrunDuration: 0, underrunEvents: 0,
+               minimumLatency: total > 0 ? lat : 0, maximumLatency: total > 0 ? lat : 0, averageLatency: total > 0 ? lat : 0 };
+      g.queueMicrotask(() => { snap = null; });
+      return snap;
+    };
+    const o = Object.create(AudioPlaybackStats.prototype);
+    S.set(o, { take });
+    return o;
+  };
+  class AudioPlaybackStats {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get totalDuration() { return st(this).take().totalDuration; }
+    get underrunDuration() { return st(this).take().underrunDuration; }
+    get underrunEvents() { return st(this).take().underrunEvents; }
+    get minimumLatency() { return st(this).take().minimumLatency; }
+    get maximumLatency() { return st(this).take().maximumLatency; }
+    get averageLatency() { return st(this).take().averageLatency; }
+    resetLatency() { st(this).take(); }
+    toJSON() { const t = st(this).take(); return Object.assign({}, t); }
+  }
+  // the relevant global's document fully active (HTML): a frame's, while
+  // its iframe element is in its parent's document, and so up
+  // an ArrayBuffer of any realm (a frame's script may pass its parent's)
+  const abLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+  const isArrayBuffer = x => { try { abLength.call(x); return true; } catch (e) { return false; } };
+  const fullyActive = () => {
+    try {
+      let w = g;
+      for (let i = 0; i < 32; i++) {
+        const fe = w.frameElement;
+        if (fe === null || fe === undefined) return true;
+        if (!fe.isConnected) return false;
+        w = w.parent;
+        if (!w || w === g) return true;
+      }
+    } catch (e) {}
+    return true;
+  };
   let autoplay = null;
   const allowed = () => {
     try { if (g.navigator.userActivation.hasBeenActive) return true; } catch (e) {}
@@ -1090,8 +1228,16 @@ let source = {js|
     AudioParam, AudioNode, AudioDestinationNode, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode,
     PeriodicWave, ConstantSourceNode, GainNode, DelayNode, StereoPannerNode, ChannelMergerNode, ChannelSplitterNode,
     BiquadFilterNode, AnalyserNode, WaveShaperNode, IIRFilterNode, AudioListener, PannerNode,
-    DynamicsCompressorNode, MediaElementAudioSourceNode };
-  for (const [n, c] of Object.entries(ifaces))
+    DynamicsCompressorNode, MediaElementAudioSourceNode, AudioPlaybackStats, ConvolverNode };
+  for (const [n, c] of Object.entries(ifaces)) {
     Object.defineProperty(g, n, { value: c, writable: true, configurable: true, enumerable: false });
+    // (WebIDL: attributes and operations enumerable on the prototype)
+    for (const k of Object.getOwnPropertyNames(c.prototype)) {
+      if (k === "constructor") continue;
+      const d = Object.getOwnPropertyDescriptor(c.prototype, k);
+      d.enumerable = true;
+      Object.defineProperty(c.prototype, k, d);
+    }
+  }
 })();
 |js}

@@ -7649,9 +7649,13 @@ let source = {js|
       portsById.delete(portId(p));
       p.__closed = true;
     }
+    const buffers = (list || []).filter(b => b instanceof ArrayBuffer);
+    for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let json;
     try { json = JSON.stringify({ d: data === undefined ? null : data, p: ports }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    // (its transferred ArrayBuffers are the sender's no longer: detached)
+    for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     return json;
   }
   // a message from another context: its data, and its ports (made here)
@@ -7788,9 +7792,17 @@ let source = {js|
   g.WebSocket = WebSocket;
   // structuredClone (the HTML Standard's): plain values, objects, arrays,
   // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
-  // cycles kept; functions and DOM nodes refused (DataCloneError)
-  g.structuredClone = function (value) {
-    const seen = new Map();
+  // cycles kept; functions and DOM nodes refused (DataCloneError). Its
+  // transfer's ArrayBuffers move to the copy (the originals detached)
+  g.structuredClone = function (value, options) {
+    const seen = new Map(), moved = new Set();
+    const list = options !== undefined && options !== null && options.transfer !== undefined ? [...options.transfer] : [];
+    for (const t of list) {
+      if (!(t instanceof ArrayBuffer)) continue;
+      if (moved.has(t)) throw new g.DOMException("structuredClone: an ArrayBuffer transferred twice", "DataCloneError");
+      if (t.detached === true) throw new g.DOMException("structuredClone: a detached ArrayBuffer", "DataCloneError");
+      moved.add(t);
+    }
     const clone = v => {
       if (v === null || typeof v !== "object") {
         if (typeof v === "function" || typeof v === "symbol") throw new g.DOMException("structuredClone: " + typeof v + " cannot be cloned", "DataCloneError");
@@ -7801,7 +7813,11 @@ let source = {js|
       if (v instanceof Date) r = new Date(v.getTime());
       else if (v instanceof RegExp) r = new RegExp(v.source, v.flags);
       else if (v instanceof ArrayBuffer) r = v.slice(0);
-      else if (ArrayBuffer.isView(v)) r = new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      else if (ArrayBuffer.isView(v)) {
+        const b = v.buffer, off = v.byteOffset, n = v instanceof DataView ? v.byteLength : v.length;
+        if (moved.has(b)) { const nb = clone(b); r = { view: v, b: nb, off, n }; seen.set(v, r); return r; }
+        r = new v.constructor(b.slice(off, off + v.byteLength));
+      }
       else if (v instanceof Map) { r = new Map(); seen.set(v, r); for (const [k, x] of v) r.set(clone(k), clone(x)); return r; }
       else if (v instanceof Set) { r = new Set(); seen.set(v, r); for (const x of v) r.add(clone(x)); return r; }
       else if (v instanceof Blob) { r = v.slice(0, v.size, v.type); }
@@ -7820,7 +7836,36 @@ let source = {js|
       seen.set(v, r);
       return r;
     };
-    return clone(value);
+    if (moved.size === 0) return clone(value);
+    // (the moved ArrayBuffers stand in as placeholders, then move, the
+    // views over them made on their new buffers)
+    const holders = new Map();
+    for (const b of moved) holders.set(b, { moved: b });
+    for (const [b, h] of holders) seen.set(b, h);
+    const out = clone(value);
+    const now = new Map();
+    for (const [b, h] of holders) now.set(h, typeof b.transfer === "function" ? b.transfer() : b.slice(0));
+    const fix = new Map();
+    const resolve = x => {
+      if (x === null || typeof x !== "object") return x;
+      if (now.has(x)) return now.get(x);
+      if (x.view !== undefined && x.b !== undefined && now.has(x.b)) {
+        if (!fix.has(x)) fix.set(x, new x.view.constructor(now.get(x.b), x.off, x.n));
+        return fix.get(x);
+      }
+      return x;
+    };
+    const walk = (x, done) => {
+      if (x === null || typeof x !== "object" || done.has(x)) return;
+      done.add(x);
+      if (x instanceof Map) { for (const [k, y] of [...x]) { x.delete(k); x.set(resolve(k), resolve(y)); walk(resolve(y), done); } return; }
+      if (x instanceof Set) { for (const y of [...x]) { if (resolve(y) !== y) { x.delete(y); x.add(resolve(y)); } walk(resolve(y), done); } return; }
+      if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return;
+      for (const k of Object.keys(x)) { x[k] = resolve(x[k]); walk(x[k], done); }
+    };
+    const top = resolve(out);
+    walk(top, new Set());
+    return top;
   };
   // requestIdleCallback: soon, its deadline generous (Ariadne's timers
   // run between frames anyway)

@@ -411,41 +411,54 @@ The first nodes:
   windowed sinc), an `OfflineAudioContext`'s rendering is one; a
   channel's samples go to the script only when it reads them
   (`getChannelData`), and back when a source acquires the contents (the
-  arrays then detached, as the specification allows). A game's sounds
-  never leave mediad.
+  arrays then no longer the buffer's, not detached: as the engines do,
+  and as WPT expects). A game's sounds never leave mediad.
+  `decodeAudioData` keeps every channel of the file (the decoders' floats,
+  before the players' stereo mix), and refuses what would be over 256 MB
+  of samples.
 - **The engine** (`services/media/webaudio.c`, no input or output: a
   host program drives it) pulls the graph from the destination once a
   quantum; AudioParams' timelines as 1.6.3 has them, frame times
   computed as `frame / rate`; the channels' mixing of 6; cycles found
   again when the connections change (Tarjan's), muted without a
-  DelayNode, a DelayNode in one clamped to a quantum. Nodes: gain,
+  DelayNode, a DelayNode in one clamped to a quantum (it reads first,
+  its input written once the quantum is rendered). Nodes: gain,
   buffer source (the specification's playback algorithm, sub-sample
   starts), oscillator (band-limited tables, a third of an octave each),
   constant source, stereo panner, delay, channel merger and splitter,
   biquad (the specification's coefficients and limits), analyser,
-  wave shaper (oversampling not yet), IIR filter, panner (equal power;
-  HRTF the same for now) with its listener, dynamics compressor,
-  media element source.
+  wave shaper (oversampled 2x and 4x by windowed-sinc filters, 24 frames
+  of latency), IIR filter, panner (equal power; HRTF the same for now)
+  with its listener, dynamics compressor, media element source, and the
+  convolver (uniformly partitioned FFT convolution, a quantum a
+  partition; 1, 2 or 4 response channels). A host program checks the
+  engine (`watest`, lane g on each architecture).
 - **Realtime contexts** render ahead into a soundd ring of a tenth of a
   second (without a card, a clock), in mediad's player thread; an
   `AudioContext` runs at once when the page may play sound (the user
-  has used it, or `ARIADNE_AUTOPLAY`), else from `resume()` after that.
+  has used it, or `ARIADNE_AUTOPLAY`; its state "running" from a task
+  after, 1.2.1), else from `resume()` after that.
 - **A media element's sound into the graph**: its mediad session, routed
   by its owner (Ariadne, media/1's `route`), writes into the node's feed
   (half a second) instead of soundd's ring; the node takes it at the
   context's rate; the element's time is what the graph took.
-- **WPT** `webaudio` (but AudioWorklet, ScriptProcessor, MediaStream and
-  Convolver): 3524 of 3670 subtests, 224 tests (2026-12-02, on one
-  processor). Lane g hears a page's game sounds on the card (`ariadne
-  --check-media`: an effect decoded, a beep).
+- **WPT** `webaudio` (but AudioWorklet, ScriptProcessor and MediaStream):
+  4132 of 4216 subtests, 227 tests (2026-12-02, four processors). Lane
+  g hears a page's game sounds on the card (`ariadne --check-media`: an
+  effect decoded, a beep). What fails: tests that need
+  `ScriptProcessorNode` or `MediaStream`; render quanta of other sizes
+  (`renderSizeHint`, an offline context rendered in chunks:
+  mynos-gyzz.14); HRTF; exact-equality checks of k-rate inputs and of
+  far panner distances (float rounding of another order).
 
 **Later or never:**
 
 - `AudioWorklet`, which runs JavaScript in the audio thread: QuickJS
   cannot meet its deadlines;
 - `ScriptProcessorNode`, which is deprecated;
-- `PannerNode`'s HRTF spatialization, and `ConvolverNode` with long
-  impulse responses.
+- `PannerNode`'s HRTF spatialization; long convolver responses cost a
+  multiply-add per partition and bin each quantum (non-uniform
+  partitions would be cheaper).
 
 ### 9. H.264 and AAC: in (the owner's, 2026-12-02)
 
