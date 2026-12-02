@@ -92,6 +92,20 @@ let () =
         | None -> None) (List.filter (( <> ) "") (String.split_on_char ' ' k))
     | None -> [] in
   let held = ref [] in
+  (* PNGS="F1 F2 …" with PNG=out_%d.png: a picture at each of those frames,
+     in one run (a comparison's many points without starting again) *)
+  let pngs = match Sys.getenv_opt "PNGS" with
+    | Some l -> List.filter_map int_of_string_opt (String.split_on_char ' ' l)
+    | None -> [] in
+  let snap f =
+    match Sys.getenv_opt "PNG" with
+    | Some pat when pat <> "" ->
+      let px = Msx.screen m in
+      let width = if Array.length px = 576 * 228 then 576 else 288 in
+      let name = Printf.sprintf (Scanf.format_from_string pat "%d") f in
+      Out_channel.with_open_bin name (fun oc ->
+          output_string oc (Png.to_string ~width ~height:(Array.length px / width) px))
+    | _ -> () in
   for f = 1 to frames + offset do
     List.iter (fun (at, k) ->
         if at + offset = f then begin
@@ -150,11 +164,12 @@ let () =
        for k = a to b do Printf.printf " %02X" (Msx.peek m Emu_proto.Cpu k) done;
        print_newline ()
      | _ -> ());
-    Buffer.add_string dbg (Msx.debug_output m)
+    Buffer.add_string dbg (Msx.debug_output m);
+    if List.mem (f - offset) pngs then snap (f - offset)
   done;
   (* PNG=file: the last frame's picture *)
   (match Sys.getenv_opt "PNG" with
-   | Some f when f <> "" ->
+   | Some f when f <> "" && pngs = [] ->
      let px = Msx.screen m in
      let width = if Array.length px = 576 * 228 then 576 else 288 in
      Out_channel.with_open_bin f (fun oc ->

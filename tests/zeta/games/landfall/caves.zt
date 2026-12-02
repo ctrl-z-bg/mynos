@@ -11,9 +11,9 @@ palette caves_p = pal "caves/caves.pal"
 palette black_p = pal "black.pal"
 const FADE_IN: rom u8[] = fade(black_p, caves_p, 8)       # msxdsl's fade_to: from the 2nd
 const FADE_OUT: rom u8[] = fade(caves_p, black_p, 8)
-tiles cave_t = png "caves/tiles.png" palette caves_p names csv "caves/tiles.csv" flags csv "caves/tiles.csv" count 197 at 0 bank 12                # (the scroller keeps its own copy: view.tiles())
+tiles cave_t = png "caves/tiles.png" palette caves_p names csv "caves/tiles.csv" flags csv "caves/tiles.csv" count 197 at 0 bank auto                # (the scroller keeps its own copy: view.tiles())
 map level = csv "caves/level.csv" tiles cave_t
-object view = Scroller hardware(level, rows 23, top 1, show_rows 13, bank 5)
+object view = Scroller hardware(level, rows 23, top 1, show_rows 13, bank auto)
 
 sprite pilot_s = png "caves/sprites/pilot.png" size 16 layers 2 mirror palette caves_p shared group caves
 sprite bolt_s = png "caves/sprites/shot.png" size 16 palette caves_p shared group caves

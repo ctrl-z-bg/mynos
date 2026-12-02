@@ -1271,7 +1271,8 @@ let build (g : game) =
      calls in each text) *)
   let proc_banks = Hashtbl.create 64 in
   List.iter (fun (q : proc) -> Hashtbl.replace proc_banks q.plabel q.pbank) reachable;
-  let const_tables = Hashtbl.fold (fun n (b, _) acc -> if b > 0 then ("t_" ^ n, b) :: acc else acc) Syntax.const_banks [] in
+  let const_tables = Hashtbl.fold (fun n (b, _) acc -> if b > 0 then ("t_" ^ n, b) :: acc else acc) Syntax.const_banks []
+                     @ !Check.tile_tables in
   let banked_labels = List.filter_map (fun (p : proc) -> if p.pbank > 0 then Some (p.plabel, p.pbank) else None) reachable in
   List.iter (fun (p : proc) ->
       let irq = Hashtbl.mem irq_world p.pname in
@@ -1640,6 +1641,34 @@ let build (g : game) =
           end) |> String.concat "\n" in
   let code = rewrite 0 code in
   let bank_texts = Hashtbl.fold (fun b buf acc -> (b, rewrite b (Buffer.contents buf)) :: acc) bank_code [] in
+  (* the tables a bank's whole text names (its procs, the runtime's
+     routines and data placed there, their equ): bank auto's measuring
+     build keeps them with it; the final build checks they are its own *)
+  if const_tables <> [] then
+    List.iter (fun (b, text) ->
+        let named = ref [] in
+        let n = String.length text in
+        let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+        let i = ref 0 in
+        while !i < n do
+          if is_id text.[!i] && (!i = 0 || not (is_id text.[!i - 1])) then begin
+            let j = ref !i in
+            while !j < n && is_id text.[!j] do incr j done;
+            let w = String.sub text !i (!j - !i) in
+            (* a definition (w: at a line's start) is not a reference *)
+            let defn = (!i = 0 || text.[!i - 1] = '\n') && !j < n && text.[!j] = ':' in
+            (match List.assoc_opt w const_tables with
+             | Some tb when not defn ->
+               if !Check.auto_top > 0 then (if not (List.mem tb !named) then named := tb :: !named)
+               else if tb <> b then
+                 fail "bank %d's code or data names the table %s of bank %d (a table is read in its own bank)" b
+                   (String.sub w 2 (String.length w - 2)) tb
+             | _ -> ());
+            i := !j
+          end else incr i
+        done;
+        if !named <> [] then Check.auto_refs := (b, Printf.sprintf "bank%d" b, !named, [], false) :: !Check.auto_refs)
+      bank_texts;
   if code_banks then begin
     (* the trampolines; the ROM's tables and strings in page 1, seen
        from every bank *)
@@ -1956,7 +1985,8 @@ let build (g : game) =
   let report = Buffer.contents report in
   (* the 128K's code banks follow the image: each 16 KB, cut out *)
   let rom, zx_banks =
-    if zx () && code_banks then begin
+    if zx () && code_banks && !Check.auto_top > 0 then o.Zasm.bytes, []    (* bank auto's measuring build: its labels only *)
+    else if zx () && code_banks then begin
       let main = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - 0x8000 in
       let bs = List.sort Stdlib.compare (Hashtbl.fold (fun b _ acc -> b :: acc) bank_code []) in
       String.sub o.Zasm.bytes 0 main,

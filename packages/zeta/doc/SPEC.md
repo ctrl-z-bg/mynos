@@ -893,9 +893,16 @@ The full signatures are in the annex.
   call from the code the updates reach, run every frame, weighs 16) and
   each block put where the room is most. A bank with a 256-byte
   alignment (a scroller's data) keeps 255 bytes spare. `ZETA_AUTO=1`
-  prints the placement. LANDFALL is all `bank auto` but for its objects
-  and tiles (80 trampolines, 79 by hand). Not yet: the 128K, objects and
-  `tiles` (mynos-3rsx.27).
+  prints the placement. A call into a scroller's runtime counts as a call
+  into its bank. Built 2026-12-02 (mynos-3rsx.27): `bank auto` on the
+  library's objects (Aim, BitmapWorld, BitmapScroll, BitmapHud, HudLayer:
+  the procs and tables they make; a Scroller: its map, flags and routines
+  as one block) and on `tiles` (their tables with the code that loads
+  them). LANDFALL names no bank at all (75 trampolines). On the 128K the
+  code's blocks go in banks 1, 3, 4, 6, 7 at 0xC000 (up to 0xFDFD), its
+  tables and tiles stay in the program; on the 48K `bank auto` is the
+  program's memory (tests/zeta/games/bankauto.zt on the MSX2 and both
+  Spectrums). Not yet: the audio bank.
 - **A table of bank N read from elsewhere** is an error (built
   2026-12-01): `P (f.zt:12) reads the table T of bank 4 from bank 6`.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;

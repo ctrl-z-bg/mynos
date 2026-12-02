@@ -4,7 +4,7 @@
 # goes where its caller is. The tables read right from any of them.
 # frames: 200
 # expect log: auto 60 21 1
-game "BankAuto" for msx2 megarom 128
+game "BankAuto" for msx2, zx128, zx48 megarom 128
 
 const SQ: rom u8[] = [i * i for i in 0..8] bank auto
 const HOME: rom u8[] = [1, 2, 3, 4, 5, 6] bank auto

@@ -14,9 +14,9 @@ palette night_p = pal "run/night.pal"
 # the night (msxdsl's fade_through: 8 steps to the twilight, 8 to night)
 const FALL1: rom u8[] = fade(dusk_p, twilight_p, 8)
 const FALL2: rom u8[] = fade(twilight_p, night_p, 8)
-tiles run_t = png "run/tiles.png" palette dusk_p flags csv "run/tiles.csv" count 207 at 0 bank 4
+tiles run_t = png "run/tiles.png" palette dusk_p flags csv "run/tiles.csv" count 207 at 0 bank auto
 var road_buf: u8[32]
-object road = Scroller hardware(make_row, tiles run_t, length LENGTH, buf road_buf, rows 22, top 0, bottom 2, show_rows 8, bank 4)
+object road = Scroller hardware(make_row, tiles run_t, length LENGTH, buf road_buf, rows 22, top 0, bottom 2, show_rows 8, bank auto)
 
 sprite rover_s = png "run/sprites/rover.png" size 16 layers 2 overlap palette dusk_p shared group run     # up, then the spin
 sprite hauler_s = png "run/sprites/hauler.png" size 16 palette dusk_p shared group run
@@ -406,7 +406,7 @@ actor Wreckage slot 25 bank auto:
 
 # ---------------------------------------------------------------- the course logic
 proc wg_at(t: u16) -> u8 bank auto:
-    # the course's tables live with make_row (bank 4): read from elsewhere
+    # the course's tables live with make_row (the road's bank): read from elsewhere
     return WG[t]
 
 proc rover_x0(t: u16) -> u8 bank auto:

@@ -3359,3 +3359,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the swap's 50.4 kT, no frame lasting two any more); `bank N` on a
   scroller is the MSX MegaROM's and ignored on the Spectrum, so one source
   builds for both (scrollbank.zt). Zeta suite 154 ok.
+- **2026-12-02** — Zeta's bank auto on the library's objects (Aim,
+  BitmapWorld, BitmapScroll, BitmapHud, HudLayer, Scroller) and on tiles;
+  on the 128K (code in banks 1, 3, 4, 6, 7) and the 48K (the program's
+  memory) too (mynos-3rsx.27). Each bank's whole text is now scanned for
+  the tables it names. LANDFALL names no bank, msxdsl's screens on every
+  check. The comparisons' run_rom takes PNGS (a picture at many frames
+  in one run). Left in mynos-3rsx.27: the audio bank.

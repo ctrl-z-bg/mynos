@@ -27,6 +27,15 @@ let ints_of no (e : expr) =
 
 let num no (e : expr) = { e with e = (match e.e with Int _ | Fix _ | Unop ("-", _) -> e.e | _ -> err no "a number") }
 
+(* an object's bank option as the text its generated procs and tables
+   take: "" (the home), " bank N", " bank auto" (the compiler's choice) *)
+let bank_text no opts =
+  match List.assoc_opt "bank" opts with
+  | Some (Some { e = Name "auto"; _ }) -> " bank auto"
+  | Some (Some e) -> Printf.sprintf " bank %d" (int_of no e)
+  | Some None -> err no "bank N or bank auto"
+  | None -> ""
+
 let fixe no (v : float) = { e = Fix v; at = no }
 
 (* 50 and 60 Hz (SPEC §C13, LIBRARY D58): the vocabulary's numbers are
@@ -1294,7 +1303,7 @@ proc @change_room(rx: u8, ry: u8):
       (replace "$FOFF" (if fo = None then "0" else "32")
          (replace "$FIN" (match fi_t with Some f -> f | None -> p ^ "fin")
             (replace "$FIOFF" (if fi_t = None then "0" else "32") (tpl t)))) in
-  let bank = num "bank" 0 in
+  let bk = bank_text line opts in
   pr "%s" (tpl {|proc @room_step() -> bool:
     if @phase == 0: return false
     if @phase == @LEAVING:
@@ -1353,14 +1362,14 @@ proc @change_room(rx: u8, ry: u8):
       List.concat_map (fun (r, g, bl) -> [ string_of_int ((mix r k lsl 4) lor mix bl k); string_of_int (mix g k) ]) rgb))) in
   pr "const %sfout: rom u8[] = [%s]\nconst %sfin: rom u8[] = [%s]\n" p (table false) p (table true);
   (* bank N: the rooms' map and the world's procs in MegaROM bank N *)
-  if bank = 0 then Buffer.contents b
+  if bk = "" then Buffer.contents b
   else
     String.split_on_char '\n' (Buffer.contents b)
     |> List.map (fun l ->
         let n = String.length l in
         if String.starts_with ~prefix:"proc " l && n > 0 && l.[n - 1] = ':' then
-          String.sub l 0 (n - 1) ^ Printf.sprintf " bank %d:" bank
-        else if String.starts_with ~prefix:("const " ^ p ^ "map:") l then l ^ Printf.sprintf " bank %d" bank
+          String.sub l 0 (n - 1) ^ bk ^ ":"
+        else if String.starts_with ~prefix:("const " ^ p ^ "map:") l then l ^ bk
         else l)
     |> String.concat "\n"
 
@@ -1876,7 +1885,7 @@ let bitmap_scroll_text line n opts =
   let rows = match str "map" with Some f -> f | None -> err line "BitmapWorld scroll(map \"f.csv\")" in
   let img = match get "cells" with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld scroll(cells IMG)" in
   let page = num "page" 1 and bottom = num "bottom" 0 and hud_y = num "hud_y" 212 and hud_page = num "hud_page" 0 in
-  let lines = num "lines" 212 and bank = num "bank" 0 in
+  let lines = num "lines" 212 in
   if bottom = 0 then err line "BitmapWorld scroll: a strip under the view (bottom n) for now";
   if bottom mod 8 <> 0 || bottom < 8 || bottom > 40 then err line "BitmapWorld scroll: bottom %d: 8..40, a multiple of 8" bottom;
   let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
@@ -1926,7 +1935,7 @@ let bitmap_scroll_text line n opts =
   let pr fmt = Printf.bprintf b fmt in
   let p = "__" ^ n ^ "_" in
   let ints l = String.concat ", " (List.map string_of_int l) in
-  let bk = if bank > 0 then Printf.sprintf " bank %d" bank else "" in
+  let bk = bank_text line opts in
   pr "const %smap: rom u8[] = [%s]%s\n" p (ints data) bk;
   pr "const %sflg: rom u8[] = [%s]%s\n" p (ints flags) bk;
   List.iter (fun (nm, c) -> pr "const %s%s = %d\n" p nm c) names;
@@ -2041,7 +2050,7 @@ let aim_text line n opts =
   let get k = List.assoc_opt k opts in
   List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell"; "bank" ]) then err line "Aim(dirs N, speeds [v, …], cell C, bank B): not %s" k) opts;
   (* bank B: the table and the procs in MegaROM bank B (its users' bank) *)
-  let bank = match get "bank" with Some (Some e) -> Printf.sprintf " bank %d" (int_of line e) | _ -> "" in
+  let bank = bank_text line opts in
   let dirs = match get "dirs" with Some (Some e) -> int_of line e | Some None -> err line "dirs N" | None -> 32 in
   let cell = match get "cell" with Some (Some e) -> int_of line e | Some None -> err line "cell C" | None -> 16 in
   let speeds = match get "speeds" with

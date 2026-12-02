@@ -2479,3 +2479,41 @@ mean switching that window to and fro while drawing on the hidden screen.
 
 **Lesson.** One routine with its step as a parameter served both
 directions; the axis was only a question of the stride.
+
+## 2026-12-02 — Zeta: bank auto on objects, tiles and the Spectrum; LANDFALL names no bank
+
+**Done (mynos-3rsx.27, the first two parts).**
+- `bank auto` on the library's objects:
+  - Aim, BitmapWorld, BitmapScroll, BitmapHud and HudLayer get it on the
+    procs and tables they make;
+  - a Scroller gets it as one block (its map, its flags and the
+    runtime's routines placed with them);
+  - `tiles` get it on their tables.
+- On the 128K the code's blocks go in banks 1, 3, 4, 6 and 7 at 0xC000;
+  tables and tiles stay in the program, since only the MSX's MegaROM
+  holds banked tables. On the 48K `bank auto` is the program's memory,
+  without an error.
+- LANDFALL names no bank at all: 75 trampolines, its scenarios and every
+  comparison with msxdsl as before.
+
+**Symptom.** With its objects and tiles in `bank auto`, LANDFALL still
+passed its scenarios, which read logs. But Run's screens were wrong from
+the first frame compared: about 90,000 pixels.
+
+**Cause.** The road's tiles (run_t) had gone to bank 13 and the road to
+bank 9. The road's data names them through `zwb_tile_pat equ t_run_t_pat`.
+Neither the measuring build nor the check of a table's bank looked
+beyond the procs' text, so neither saw that reference.
+
+**Fix.** Both now scan each bank's whole text: procs, the runtime's
+routines and data placed there, and their `equ` lines.
+- In the measuring build a table that a bank names joins that bank's
+  group.
+- In the final build a bank that names another bank's table is an error.
+
+The road and its tiles are now together in bank 7.
+
+**Lesson.** A check on part of a text is a check on part of the program:
+the references hide in the runtime's data as well as in the code. And
+the scenarios' logs do not see a garbled screen; only the picture
+comparison did.

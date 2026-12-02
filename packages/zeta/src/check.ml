@@ -673,6 +673,8 @@ let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
+(* a tiles' tables in a bank (read by code of that bank, as a const's) *)
+let tile_tables : (string * int) list ref = ref []
 let reserved_banks : int list ref = ref []             (* the banks the program names: no images there *)
 let group_banks : (string * int) list ref = ref []     (* a sprite group's bank (MegaROM) *)
 let bank_fill : (int * int) list ref = ref []
@@ -3219,7 +3221,8 @@ let hw_split (s : scroller) =
 
 (* bank N on a proc, an actor or a scene: a bank of the machine built *)
 let check_bank line what b =
-  if !build_target = "zx128" then begin
+  if b >= auto_base && b < !auto_top then ()          (* bank auto's measuring build *)
+  else if !build_target = "zx128" then begin
     (* the 128K: banks 1, 3, 4, 6 and 7 at 0xC000 (5 and 2 are fixed, 0 the home's) *)
     if not (List.mem b [ 1; 3; 4; 6; 7 ]) then err line "%s bank %d: the 128K's banks 1, 3, 4, 6, 7" what b
   end
@@ -3466,7 +3469,17 @@ let world_bodies (w : world_info) =
 let auto_place (decls : Syntax.decl list) : Syntax.decl list =
   auto_groups := []; auto_top := 0; auto_refs := []; auto_aligned := [];
   let is_auto (e : Syntax.expr option) = match e with Some { e = Name "auto"; _ } -> true | _ -> false in
+  let scroller cls = String.starts_with ~prefix:"Scroller" cls in
+  (* a scroller's bank is the MSX's MegaROM's: on the Spectrum, auto as N,
+     the map stays in the program *)
+  let decls = if not (String.starts_with ~prefix:"zx" !build_target) then decls
+    else List.map (fun (d : Syntax.decl) -> match d.d with
+        | Object (n, cls, m, opts) when scroller cls && is_auto (Option.join (List.assoc_opt "bank" opts)) ->
+          { d with d = Object (n, cls, m, List.remove_assoc "bank" opts) }
+        | _ -> d) decls in
   let nodes = List.concat_map (fun (d : Syntax.decl) -> match d.d with
+      | Object (n, cls, _, opts) when scroller cls && is_auto (Option.join (List.assoc_opt "bank" opts)) -> [ "o:" ^ n ]
+      | Tiles (n, _, _, opts) when is_auto (Option.join (List.assoc_opt "bank" opts)) -> [ "x:" ^ n ]
       | Proc p when p.bank = Some (-1) -> [ "p:" ^ p.name ]
       | Actor a when is_auto (Option.join (List.assoc_opt "bank" a.aopts)) -> [ "a:" ^ a.aname ]
       | Scene sd when is_auto (Option.join (List.assoc_opt "bank" sd.sopts)) -> [ "s:" ^ sd.scname ]
@@ -3475,17 +3488,19 @@ let auto_place (decls : Syntax.decl list) : Syntax.decl list =
   let nodes = List.sort_uniq compare nodes in
   if nodes = [] then decls
   else begin
-    if String.starts_with ~prefix:"zx" !build_target then err 0 "bank auto: the MSX's MegaROM only (not yet the 128K)";
     let bank_of n =
+      if !build_target = "zx48" then 0 else       (* the 48K has no banks: the program's memory *)
+      (* the 128K's banks hold code: its tables and tiles stay in the program *)
+      if !build_target = "zx128" && (String.starts_with ~prefix:"t:" n || String.starts_with ~prefix:"x:" n) then 0 else
       match !auto_assign with
       | Some tbl -> (match Hashtbl.find_opt tbl n with Some b -> b | None -> err 0 "bank auto: %s was not placed" n)
       | None ->
         let rec idx i = function x :: r -> if x = n then i else idx (i + 1) r | [] -> 0 in
         auto_base + idx 0 nodes in
-    if !auto_assign = None then begin
+    if !auto_assign = None && !build_target <> "zx48" then begin
       auto_top := auto_base + List.length nodes;
       if !auto_top > 255 then err 0 "bank auto: %d things, too many" (List.length nodes);
-      auto_groups := List.map (fun n -> n, bank_of n) nodes
+      auto_groups := List.filter (fun (_, b) -> b >= auto_base) (List.map (fun n -> n, bank_of n) nodes)
     end;
     let opt_bank b opts = let opts = List.remove_assoc "bank" opts in
       if b = 0 then opts else opts @ [ "bank", Some { Syntax.e = Int b; at = 0 } ] in
@@ -3498,16 +3513,25 @@ let auto_place (decls : Syntax.decl list) : Syntax.decl list =
           { d with d = Actor { a with aopts = opt_bank (bank_of ("a:" ^ a.aname)) a.aopts } }
         | Scene sd when is_auto (Option.join (List.assoc_opt "bank" sd.sopts)) ->
           { d with d = Scene { sd with sopts = opt_bank (bank_of ("s:" ^ sd.scname)) sd.sopts } }
+        | Object (n, cls, m, opts) when scroller cls && is_auto (Option.join (List.assoc_opt "bank" opts)) ->
+          { d with d = Object (n, cls, m, opt_bank (bank_of ("o:" ^ n)) opts) }
+        | Tiles (n, k, f, opts) when is_auto (Option.join (List.assoc_opt "bank" opts)) ->
+          { d with d = Tiles (n, k, f, opt_bank (bank_of ("x:" ^ n)) opts) }
         | _ -> d) decls
   end
 
 (* after the measuring build (its symbols, Gen's auto_refs): the groups,
    their pins, their banks *)
 let auto_pack (symbols : (string * int) list) =
-  let nb = !megarom / 16 in
+  (* the banks: the MSX's MegaROM's from 2, 16 KB at 0x8000; the 128K's
+     1, 3, 4, 6, 7 at 0xC000, up to the IM2 table at 0xFDFD *)
+  let zx = !build_target = "zx128" in
+  let nb = if zx then 8 else !megarom / 16 in
   if nb = 0 then err 0 "bank auto: a MegaROM's (game … megarom N)";
+  let banks = if zx then [ 1; 3; 4; 6; 7 ] else List.init (max 0 (nb - 2)) (fun i -> i + 2) in
+  let base = if zx then 0xC000 else 0x8000 and cap = if zx then 0xFDFD - 0xC000 else 0x4000 in
   let virt b = b >= auto_base && b < !auto_top in
-  let used b = match List.assoc_opt (Printf.sprintf "bank%d_end" b) symbols with Some a -> a - 0x8000 | None -> 0 in
+  let used b = match List.assoc_opt (Printf.sprintf "bank%d_end" b) symbols with Some a -> a - base | None -> 0 in
   let key_of = Hashtbl.create 32 in
   List.iter (fun (n, v) -> Hashtbl.replace key_of v n) !auto_groups;
   let name v = let n = Hashtbl.find key_of v in String.sub n 2 (String.length n - 2) in
@@ -3545,7 +3569,7 @@ let auto_pack (symbols : (string * int) list) =
   let members g = List.filter (fun v -> find v = g) vbanks in
   let size g = List.fold_left (fun a v -> a + used v) 0 (members g) in
   let gname g = String.concat ", " (List.map name (members g)) in
-  let free = Array.init nb (fun b -> if b < 2 then 0 else 0x4000 - used b - (if List.mem b !auto_aligned then 255 else 0)) in
+  let free = Array.init nb (fun b -> if not (List.mem b banks) then 0 else cap - used b - (if List.mem b !auto_aligned then 255 else 0)) in
   let tbl = Hashtbl.create 16 in
   let place g b =
     if b > 0 then begin
@@ -3572,7 +3596,7 @@ let auto_pack (symbols : (string * int) list) =
   let free_groups = List.filter (fun g -> not (Hashtbl.mem gpin g)) groups
                     |> List.map (fun g -> g, size g)
                     |> List.stable_sort (fun (a, x) (b, y) -> if x <> y then compare y x else compare a b) in
-  List.iter (fun (g, sz) -> if sz > 0x4000 then err 0 "bank auto: %s together are %d bytes, more than a bank" (gname g) sz) free_groups;
+  List.iter (fun (g, sz) -> if sz > cap then err 0 "bank auto: %s together are %d bytes, more than a bank" (gname g) sz) free_groups;
   (* the clusters: the free groups, and banks 2.. (what they hold); the
      two that call each other most joined while they fit a bank, a bank
      taking the groups that call into it; then each cluster left in the
@@ -3585,7 +3609,7 @@ let auto_pack (symbols : (string * int) list) =
     if virt v then (let g = find v in match Hashtbl.find_opt ids g with
         | Some i -> Some i
         | None -> (match Hashtbl.find_opt gpin g with Some b when b >= 2 -> Some (n_g + b) | _ -> None))
-    else if v >= 2 && v < nb then Some (n_g + v) else None in
+    else if List.mem v banks then Some (n_g + v) else None in
   let nn = n_g + nb in
   let w = Array.make_matrix nn nn 0 in
   List.iter (fun (x, y, from, _) ->
@@ -3593,14 +3617,14 @@ let auto_pack (symbols : (string * int) list) =
       match node_of x, node_of y with
       | Some a, Some b when a <> b -> w.(a).(b) <- w.(a).(b) + k; w.(b).(a) <- w.(b).(a) + k
       | _ -> ()) !edges;
-  let csize = Array.init nn (fun k -> if k < n_g then snd (List.nth free_groups k) else let b = k - n_g in if b >= 2 then 0x4000 - free.(b) else 0x4000) in
-  let alive = Array.init nn (fun k -> k < n_g || k - n_g >= 2) in
+  let csize = Array.init nn (fun k -> if k < n_g then snd (List.nth free_groups k) else let b = k - n_g in if List.mem b banks then cap - free.(b) else cap) in
+  let alive = Array.init nn (fun k -> k < n_g || List.mem (k - n_g) banks) in
   let owner = Array.init nn (fun k -> k) in   (* a merged node: the one it went into *)
   let rec merge () =
     let best = ref None in
     for a = 0 to nn - 1 do
       for b = a + 1 to nn - 1 do
-        if alive.(a) && alive.(b) && w.(a).(b) > 0 && not (a >= n_g && b >= n_g) && csize.(a) + csize.(b) <= 0x4000 then
+        if alive.(a) && alive.(b) && w.(a).(b) > 0 && not (a >= n_g && b >= n_g) && csize.(a) + csize.(b) <= cap then
           match !best with
           | Some (_, _, k) when k >= w.(a).(b) -> ()
           | _ -> best := Some (a, b, w.(a).(b))
@@ -3628,9 +3652,8 @@ let auto_pack (symbols : (string * int) list) =
               |> List.stable_sort (fun a b -> compare csize.(b) csize.(a)) in
   List.iter (fun k ->
       let best = ref (-1) in
-      for b = 2 to nb - 1 do
-        if free.(b) >= csize.(k) && (!best < 0 || free.(b) > free.(!best)) then best := b
-      done;
+      List.iter (fun b ->
+          if free.(b) >= csize.(k) && (!best < 0 || free.(b) > free.(!best)) then best := b) banks;
       if !best < 0 then err 0 "bank auto: no bank with %d bytes free for %s (megarom %d)" csize.(k)
           (String.concat ", " (List.filter_map (fun (i, (g, _)) -> if root i = k then Some (gname g) else None)
                                  (List.mapi (fun i x -> i, x) free_groups))) !megarom;
@@ -3648,9 +3671,8 @@ let auto_pack (symbols : (string * int) list) =
     List.iter (fun (g, sz) ->
         let cur = Hashtbl.find tbl (Hashtbl.find key_of g) in
         let best = ref cur in
-        for b = 2 to nb - 1 do
-          if b <> cur && free.(b) >= sz && weight g b > weight g !best then best := b
-        done;
+        List.iter (fun b ->
+            if b <> cur && free.(b) >= sz && weight g b > weight g !best then best := b) banks;
         if !best <> cur then begin
           free.(cur) <- free.(cur) + sz; free.(!best) <- free.(!best) - sz;
           List.iter (fun v -> Hashtbl.replace tbl (Hashtbl.find key_of v) !best) (members g);
@@ -3680,7 +3702,7 @@ let check (decls : Syntax.decl list) : game =
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; banked := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; banked := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -4201,7 +4223,8 @@ let check (decls : Syntax.decl list) : game =
                                                      rom = List.map (fun b -> VInt b) l }) line in
         rom "pat" ts.ts_pat; rom "col" ts.ts_col; rom "map" (List.map (fun i -> base + i) ts.ts_map);
         (match tbank with
-         | Some b -> List.iter (fun nm -> banked := (b, Printf.sprintf "t_%s_%s" n nm) :: !banked) [ "pat"; "col"; "map" ]
+         | Some b -> List.iter (fun nm -> let l = Printf.sprintf "t_%s_%s" n nm in
+                                  banked := (b, l) :: !banked; tile_tables := (l, b) :: !tile_tables) [ "pat"; "col"; "map" ]
          | None -> ());
         tilesets := (n, ts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
