@@ -83,6 +83,10 @@ let entries text =
                               compression = (match member "compression" a with
                                   | Null -> "none" | c -> to_string_value c) }
            | _ -> None)
+        (* (bytecode that needs a wider int than this MyNOS's: left out,
+           as a native package with no archive here; Ariadne's, 64) *)
+        | Null | String "bytecode" when (match member "word_size" p with
+            | Null -> false | w -> to_int w > Sys.word_size) -> None
         | Null | String "bytecode" ->
           Some { base with archive = s "archive"; size = member "size" p |> to_int;
                            hash = s "blake2b-256" }

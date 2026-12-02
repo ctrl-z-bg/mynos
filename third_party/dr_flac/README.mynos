@@ -1,0 +1,7 @@
+dr_flac 0.13.4 (https://github.com/mackron/dr_libs, tag flac-0.13.4,
+commit 806ee9ada8ca9827b22f76827f739c290f37ba48): dr_flac.h, unchanged,
+and the repository's LICENSE. David Reid's, in the public domain or under
+MIT-0, at the user's choice. MyNOS's media service, mediad
+(services/media), decodes FLAC with it, in FLAC files and in Ogg
+(doc/decisions/media.md, choice 2); services/media/decoders.c holds its
+code (DR_FLAC_IMPLEMENTATION, without stdio).

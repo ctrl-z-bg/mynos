@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 ---
 
@@ -548,7 +548,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
 | — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
-| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close (mynos-3fk9); no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
+| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
@@ -3270,11 +3270,53 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the top bar says `IPC` when this machine's services are called from
   elsewhere; `ipcd` started by hand for now; rules beyond `safe` (fs/1's
   `open` for reading) built into the bridge. Phase 1 (mynos-3vfk.2) next.
+- **2026-12-01** — Typed IPC between machines, phase 1 (mynos-3vfk.2):
+  `ipcd` and `ipc` in the package nettools (1.2, not published). A
+  machine exports chosen services (`/disk/ipc/exports`, full or
+  read-only: the requests marked safe, fs/1's open for reading); another
+  imports them as proxy names (`pi400/fatfs`) and its programs call them
+  unchanged, over one SSH connection per machine (a channel forwarded by
+  sshd to the other's ipcd, which takes links from 127.0.0.1 only). The
+  registry's names: 63 bytes (were 20). display/1's `remote_calls` (case
+  25): IPC in the top bar while another machine calls. Checked by lane
+  b's `sec_ipc` (`tests/ipc`: a machine importing its own fatfs through
+  its sshd) and by hand with two QEMU, one of them stopped. Manual 9.10,
+  10.2; `doc/decisions/remote-ipc.md`, "Phase 1, as built". Next: 1b,
+  finding machines by broadcast (mynos-3vfk.5).
 - **2026-12-01** — Boot to Shell (tests/zeta/games/mynos, mynos-3rsx.28):
   a platform game about MyNOS in Zeta, one source for MSX1, MSX2, ZX 48K
   and 128K, written to learn Zeta from (a file a topic, every construct
   commented, a README). Fixed on the way: a screen's `enter:` was
   ignored. Five forms LIBRARY documents and zt refuses: mynos-3rsx.29.
+- **2026-12-02** — Typed IPC between machines, phase 1b (mynos-3vfk.5):
+  machines found by themselves and paired. An ipcd that exports announces
+  its machine on the local network (a signed UDP broadcast: its name and
+  sshd's host key); `ipc peers` lists it as new; `ipc trust NAME` on both
+  machines shows a code made from the two keys and, on yes, writes each
+  key into the other's `/disk/ipc/peers`. sshd's new user `ipc` (those
+  keys only; no shell, no files, only a channel to ipcd); an optional
+  group (`/disk/ipc/group`, an HMAC). Tests: `tests/nettools/disctest.ml`
+  on the host, lane h's `sec_ipc_pair` (two MyNOS on one QEMU segment;
+  `tools/run-qemu.sh` NETDEV and MAC, `tools/net-peer.py dhcp`). Manual
+  9.10. Next: phase 2, windows of another machine (mynos-3vfk.3).
+- **2026-12-02** — Typed IPC between machines, phase 2 (mynos-3vfk.3):
+  a program's windows on another machine's screen. `MYNOS_DISPLAY`
+  (X11's DISPLAY) names the display, `pi400/display` through ipcd; such
+  a window's pixels go by value: display/1's `attach_copy`, `put`,
+  `resize_copy` (26-28), and `Display.damage` sends only the 16 x 16
+  tiles that changed. The bridge carries them unchanged (not translated
+  in ipcd as first planned: it would have needed a runtime primitive that
+  packages built for 1.0.1 cannot use). Export mode `windows` for display
+  (no viewers, no session). ipcd closes a remote program's windows when
+  it ends or its machine goes. Lane h's `sec_ipc_pair` checks it
+  (`tests/ipc/wintest.ml`). Manual 9.10, appendix E.
+- **2026-12-02** — Guides, `doc/guides/` (the owner's decision): one
+  result each, step by step, pointing to the manual for the details. The
+  first: `remote-ipc.md`, using one MyNOS from another (names, exports,
+  pairing with the code, a Pi's files from the PC, the PC's mines on the
+  Pi's screen, two MyNOS in QEMU on one segment), with two screenshots
+  made from the same two-machine setup as lane h's `sec_ipc_pair`, which
+  runs its steps (mynos-3vfk.6). Manual 9.10 points to it.
 - **2026-12-02** — Zeta's code faster on the hot paths (mynos-3rsx.30,
   found by mynos-3rsx.22): comparisons with 0 test the flags, constants
   folded before the code is made, constant indices as constant
@@ -3283,6 +3325,26 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (msxdsl's 21.9); the frame it lost after the control room's switch is
   back, and the terminal and both switches are msxdsl's to the pixel.
   run_rom's PROFASM profiles a MegaROM's banks apart. Zeta suite 151 ok.
+- **2026-12-02** — `main` moved up to `next` (the owner's decision; a
+  fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
+  commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in
+  `main`. The suites before the move: the remote IPC checks (ipctest,
+  ipcpair, ipcwin) ok on i386, x86_64 and AArch64; gui and files failed
+  only under the load of all lanes at once and pass when their lane runs
+  alone; on i386 the ariadne checks fail (ariadne is 64-bit only, but
+  the i386 suite expects it installed).
+- **2026-12-02** — Two small fixes to remote IPC: display/1's summary
+  names the windows copied from another machine as well as the shared
+  ones; `ipcd`'s first run says it made this machine's key (also sshd's
+  host key) instead of a line from `sshd`. Lanes b, d and h ok (i386).
+- **2026-12-02** — A half close (mynos-3fk9): net/1's `shutdown` (case
+  16, lwIP's `altcp_shutdown`), `Net.Shutdown`, and `shutdown(SHUT_WR)`
+  in libmynos's sockets (a write after it: `EPIPE`). sshd passes the
+  client's EOF of a forwarded channel (`ssh -W`, `-L`) to the server
+  (nothing on an older netd). netd gives the pcb back to lwIP once both
+  sides have ended (JOURNAL). Lane e's checks (`net_test.ml`,
+  `sockets.c`) ok on i386, x86_64 and AArch64. Manual 14.2, 19.1,
+  appendix E.
 - **2026-12-02** — LANDFALL in Zeta checked beyond the recorded runs
   (mynos-3rsx.22, closed): Base's terminal and switches (pokes and held
   keys) and Run's beacon and ending (the lives and the night's clock held,

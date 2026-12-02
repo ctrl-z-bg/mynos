@@ -102,9 +102,16 @@ machine:
 The bridges need an encrypted, authenticated connection. It is a separate
 choice, so that it can change without the rest:
 
-1. **SSH, first.** A subsystem of nettools' sshd, `mynos-ipc` (as `sftp`
-   is): the login and the cipher are SSH's (Ed25519 keys, ChaCha20-
-   Poly1305), the client side is nettools' ssh. Measured on 2026-12-01:
+1. **SSH, first.** The importing `ipcd` logs in to the other machine's
+   sshd and opens a forwarded channel (ssh -L's direct-tcpip) to the
+   other's `ipcd`, which listens on TCP 7419 and takes links from
+   127.0.0.1 only: the login and the cipher are SSH's (Ed25519 keys,
+   ChaCha20-Poly1305). Phase 1 chose this over a subsystem of sshd
+   (`mynos-ipc`, as `sftp` is), first proposed: sshd did not change (its
+   forwarding to this machine is allowed without `-F`), and `ipcd` always
+   speaks its frames over a TCP stream, as it will over WireGuard. So
+   `ipcd` is part of the package nettools, which has SSH's client.
+   Measured on 2026-12-01:
    sshd ciphers at about 1 MB/s in bytecode, ten times that native on
    AArch64: enough for calls, not for moving large files (scp is there
    for those).
@@ -145,9 +152,11 @@ them are **trusted** is decided by their keys, never by the broadcast.
    group ignore it, and nobody without the secret joins. A classroom does
    not see the next one's machines.
 
-`/disk/ipc/peers` holds lines `NAME KEY [ADDRESS [PORT]]`: an address
-written by hand reaches a machine the broadcast does not (another network,
-QEMU's user network); the key is checked as `known_hosts` does.
+`/disk/ipc/peers` holds lines `NAME ADDRESS [SSHPORT [USER]]` in phase
+1, the key being in SSH's `known_hosts`; phase 1b makes them `NAME KEY
+[ADDRESS [PORT]]`: an address written by hand reaches a machine the
+broadcast does not (another network, QEMU's user network); the key is
+checked as `known_hosts` does.
 
 The registry's names are 20 characters at most (`MAXNAMELEN`):
 `mynoshelper/display` fits, `classroom-pi-12/fatfs` does not. Phase 1
@@ -201,3 +210,109 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
 4. **Rules beyond `safe` are built into the bridge**, for the protocols
    that need them (fs/1 first: `open` with the read flag only);
    `/disk/ipc/exports` says only `full` or `read-only`, for now.
+
+## Phase 1, as built (2026-12-01, mynos-3vfk.2)
+
+- `ipcd` and `ipc` in the package nettools (1.2): `packages/nettools/ipcd.ml`,
+  `ipc_main.ml`; `Ssh_client.open_forward`, the client side of a
+  forwarded channel. The registry's names: 63 bytes.
+- Files: `/disk/ipc/exports` (`SERVICE full|read-only`), `/disk/ipc/peers`
+  (`NAME ADDRESS [SSHPORT [USER]]`: phase 1b adds the key), and
+  `/disk/ipc/imports` (`MACHINE SERVICE`, imported at the start). The
+  login: `/disk/ssh/id_ed25519`; the other's key must already be in
+  `/disk/ssh/known_hosts` (ipcd asks nobody: an `ssh` once does it).
+- The frames: a length, a kind (hello, open, message, close, refused,
+  list, listed), a channel, the payload. The importing side opens a
+  channel at a program's first message, one per program's channel; the
+  exporting side checks each request (read-only, display/1's attach and
+  resize) and connects to the service at the first one that passes.
+  Each channel has a thread on each side that waits on it, so calls that
+  wait (`next_event`, `Recv`) do not hold the others back, and nothing
+  assumes a reply follows each message.
+- The top bar's IPC: display/1's `remote_calls` (case 25); ipcd says on
+  while another machine has a channel open here or called in the last
+  5 s, and again every 10 s (a session started later); displayd forgets
+  an ipcd that ended.
+- Tests: `tools/run-tests.sh`'s lane b, `sec_ipc`: one MyNOS importing
+  its own fatfs and tmpfs as `self/...` through its sshd (the keys made
+  in MyNOS as the manual's 9.10 says: ssh-keygen, authorized_keys, one
+  ssh answered yes); `tests/ipc/ipctest.ml` describes, lists,
+  reads (12 bytes, then 100 000 in pieces), is refused an open for
+  writing and a remove (`read_only`) and a service not exported
+  (`not_found`). By hand, two QEMU (B reaching A through the host's
+  forwarding): the same checks, `ipc list a`, and A stopped: B's next
+  call fails with `a: ...` (`ipctest.byte a down`). Not tested yet: a
+  call that waits (display/1's `next_event`) across the bridge, and llmd
+  exported.
+
+## Phase 1b, as built (2026-12-02, mynos-3vfk.5)
+
+- `packages/nettools/ipc_disc.ml`: the datagrams (UDP 7419: magic, kind
+  here or pair, name, SSH port, key, group; the Ed25519 signature; the
+  group's HMAC-SHA-256), the code (six digits of SHA-256 of the two keys
+  in order), the lines of `/disk/ipc/peers`. No I/O but files, so that
+  the host runs it: `tests/nettools/disctest.ml` (19 checks: forged
+  signature, changed name, groups, the code both ways, peers' lines).
+- **The machine's identity is sshd's host key**, for both roles: it is
+  announced, and the importing ipcd logs in with it. ipcd makes it if
+  sshd has not.
+- **Trust does not give a shell.** A key trusted for IPC is not put into
+  `authorized_keys`: sshd has a user `ipc`, whom only the keys of
+  `/disk/ipc/peers` may log in as, which has no shell, no command, no
+  sftp, and may forward a channel only to 127.0.0.1:7419. sshd starts
+  for a machine that only exports (`/disk/ipc/exports`), with nobody in
+  `passwd` or `authorized_keys`.
+- **Pairing is two halves on each side.** `ipc trust NAME` asks the
+  other machine to pair (a datagram to it: so a machine that exports
+  nothing, and is never announced, is heard by the one it pairs with),
+  shows the code, and, on yes, writes the other's key and address into
+  peers. The other machine prints `NAME (ADDRESS) asks to pair`; until it
+  trusts this one too, this one's calls are refused, with that said.
+  Peers' lines: `NAME ssh-ed25519 KEY [ADDRESS [SSHPORT]]`; phase 1's
+  `NAME ADDRESS [SSHPORT [USER]]` still work, by hand.
+- `ipc peers`: the trusted machines (address, connected) and those heard
+  in the last minute, new or asking to pair. A name heard from two keys
+  is refused by `ipc trust` until one is renamed.
+- Tests: lane h's `sec_ipc_pair`, two MyNOS on one segment (QEMU's
+  `-netdev socket,mcast`, `tools/run-qemu.sh`'s NETDEV and MAC; their
+  addresses from `tools/net-peer.py dhcp`, a DHCP server on the segment):
+  A heard, B refused until A trusts it, the same code on both, tests/ipc
+  through the user `ipc`. Not tested in MyNOS: a group (the host's tests
+  check its HMAC), two machines of one name.
+
+## Phase 2, as built (2026-12-02, mynos-3vfk.3)
+
+- **Not in the bridge, as first written.** The importing ipcd was to
+  map the program's shared pixels and send what a damage names. OCaml's
+  `Mynos.recv` copies a message, shared ones too: a mapping needs a new
+  runtime primitive, and a package built with one does not start on
+  MyNOS 1.0.1 (packages link against `tools/primitives-1.0.txt`).
+  nettools would have needed a new system. So the translation is in
+  `Display` and displayd, and the bridge carries it unchanged:
+  - display/1 got `attach_copy` (26: the window's pixels kept by
+    displayd, white), `put` (27: rectangles of 32-bit pixels), and
+    `resize_copy` (28);
+  - `Display.connect` takes the display's name from `MYNOS_DISPLAY`
+    (X11's DISPLAY); a window of a display other than "display" is
+    attached by copy, and `damage` compares the window's 16 x 16 tiles
+    with a shadow of what it sent, and puts the runs of tiles that
+    changed (one call: a list of rectangles).
+  Any program that draws through `Display` works remotely, unchanged.
+- **The mode `windows`** for `display` (decision 4: rules in the bridge):
+  info, create, damage, next_event, destroy, set_title, move, resizable,
+  sizes, raw_keys, fullscreen, pointer, attach_copy, put, resize_copy;
+  not the viewers (screen_open, frame, inject_*: the screen read and
+  driven), not the session (start, stop). `full` allows them.
+- **Windows closed when their program ends.** displayd's windows are the
+  exporting ipcd's (its process calls), so displayd's own cleaning (a
+  dead owner) never comes. The importing ipcd remembers the window of
+  each display/1 create it carries, with the program (the channel's
+  peer), and destroys it on the other machine when that program has
+  ended (every 2 s); the exporting ipcd destroys the windows of a link
+  that ended (the other machine gone).
+- Tests: lane h's `sec_ipc_pair` goes on with `tests/ipc/wintest.ml`: B
+  refused A's screen as a viewer, B's red window seen on A, A's key
+  reaching B's program, B's green square (a damage of 40 x 40) seen, the
+  window gone when B's program ended.
+- Not done: the pointer's shape, the clipboard, and speed: a full
+  640 x 480 change is 1.2 MB, about a second over SSH in bytecode.

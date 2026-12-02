@@ -1,0 +1,10 @@
+libvorbis 1.3.7 (https://github.com/xiph/vorbis, tag v1.3.7, commit
+0657aee69dec8508a0011f47f3b69d7538e9d262): lib/'s sources and headers and
+include/vorbis/codec.h, unchanged; not vorbisenc.c and vorbisfile.c (the
+encoder's settings, and files read through libvorbis's own Ogg reader),
+nor the encoder's tables (lib/modes, lib/books), the tools (psytune.c,
+barkmel.c, tone.c), the build files, examples and tests. Xiph.Org's,
+under a BSD licence (COPYING); its authors in AUTHORS. MyNOS's media
+service, mediad (services/media), decodes Vorbis with it, in Ogg and in
+WebM: it takes packets, as each container gives them
+(doc/decisions/media.md, choice 2).

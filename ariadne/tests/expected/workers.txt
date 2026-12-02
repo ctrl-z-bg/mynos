@@ -1,0 +1,11 @@
+title: Workers
+# Workers
+a worker from a blob: (no answer yet)
+its scope: (not told yet)
+a timer in it: (not yet)
+importScripts: (not yet)
+a worker from a data: URL: (no answer yet)
+a missing script: (no error event yet)
+terminate: (not tried yet)
+fetch of a blob: URL: (not yet)
+a port given to a worker: (no answer yet)

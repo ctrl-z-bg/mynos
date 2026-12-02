@@ -2074,3 +2074,96 @@ virtual time does not wait for a WebSocket) showed the session.
   socket already sends to and receives from the broadcast address.
 - **Lesson.** Discovery and trust are two separate steps; mixing them is
   where such protocols go wrong.
+
+## 2026-12-01 — Remote IPC, phase 1: a bridge that needs no new SSH server code (mynos-3vfk.2)
+
+- **Plan.** The decision proposed a subsystem of sshd, `mynos-ipc`, as
+  sftp is. Reading nettools showed two things: sshd already forwards
+  channels to this machine's own ports without `-F` (direct-tcpip,
+  written for vncd), and nettools' ssh client opened session channels
+  only.
+- **Choice.** `ipcd` listens on TCP 7419 and takes connections from
+  127.0.0.1 only; the importing `ipcd` logs in to the other's sshd and
+  opens a forwarded channel to that port (`Ssh_client.open_forward`, 10
+  lines over a shared `open_channel`). sshd did not change, and ipcd
+  always speaks its frames over a byte stream, as it will over WireGuard.
+  The price: ipcd lives in nettools, the package with SSH's client.
+- **The bridge.** Frames: length, kind, channel, payload. One thread per
+  forwarded channel on each side waits on it, so a call that waits holds
+  no other back, and nothing assumes one reply per message (display/1's
+  attach sends two). Read-only is checked on the exporting side, from
+  the service's own description: `safe` requests pass, describe passes,
+  and fs/1's `open` with flags 0, the one rule `safe` cannot express.
+- **Found while testing.** The first version connected to the exported
+  service at the channel's open; a channel whose only request was then
+  refused made fatfs print `fs/1: recv: broken` (a client that connected
+  and left without a word). The service is now connected at the first
+  request that passes.
+- **The registry.** Names were 20 bytes since 2002 (`MAXNAMELEN`);
+  `classroom-pi-12/fatfs` needs more: 63. The list's entry (`name[24]`)
+  grew with it, so the runtime's stub keeps its 128 entries off the
+  thread's stack (9 KB).
+- **Tested.** One machine importing itself through its own sshd (lane b,
+  32 s), and two QEMU by hand, one reaching the other through the host,
+  then the other stopped: the waiting program's error names the machine.
+- **Lesson.** Reuse the piece that is already proven (the forwarding,
+  tested against OpenSSH) before writing a new protocol inside SSH.
+
+## 2026-12-02 — Pairing machines without giving them a shell; a lazy value forced by two threads (mynos-3vfk.5)
+
+- **Trust and SSH.** The obvious way to let a paired machine in was to
+  add its key to `/disk/ssh/authorized_keys`. That would have given it a
+  shell and the files: trusting a machine to read `fatfs` read-only
+  would have given it everything. sshd got a user of its own instead,
+  `ipc`, checked against `/disk/ipc/peers` only and limited to a channel
+  forwarded to ipcd's port; `start` and the sftp subsystem refuse it.
+- **One key per machine.** The importing side needs a key to log in, the
+  exporting side a key to announce; both are sshd's host key, so the
+  code compares exactly the keys that the SSH connection will check.
+- **Symptom.** In the first two-machine try, both ipcds printed `udp:
+  CamlinternalLazy.Undefined` and no machine was heard. **Cause.** The
+  UDP socket was a `lazy` forced by the listening thread and the
+  announcing thread at once; OCaml 5 raises `Undefined` when a lazy value
+  is forced while another thread is forcing it. **Fix.** main opens the
+  socket before starting the threads. **Lesson.** A `lazy` shared by
+  threads is not a lock: force it before they start.
+- **Testing a broadcast in QEMU.** Each MyNOS on QEMU's user network is
+  alone; `-netdev socket,mcast` puts several on one segment, without
+  DHCP. `tools/net-peer.py dhcp` answers on the segment (Ethernet frames
+  in multicast datagrams: it parses the DISCOVER and REQUEST and sends
+  OFFER and ACK, 10.0.9.10 onwards), and `tools/run-qemu.sh` got NETDEV
+  and MAC.
+- **Again: pkill -f matched its own shell** (exit 144) while stopping
+  the DHCP helper; `pgrep -f '^python3 tools/net-peer.py'`, anchored at
+  the command's start, does not.
+
+## 2026-12-02 — Remote windows: the translation moved out of the bridge (mynos-3vfk.3)
+
+- **Plan.** The decision had the importing ipcd keep the program's
+  window pixels (shared with it as with displayd) and send what each
+  damage names.
+- **Found.** `Mynos.recv` in OCaml copies every message into a string,
+  a shared one too: ipcd would hold a snapshot, not the live pixels. A
+  mapping needs a new runtime primitive, and pkg-build links packages
+  against MyNOS 1.0.1's primitives (`tools/primitives-1.0.txt`): nettools
+  would no longer start on 1.0.1.
+- **Choice.** The pixels go by value, decided where they are drawn:
+  `Display` knows its display's name (`MYNOS_DISPLAY`); for one that is
+  not "display" it attaches by copy (displayd keeps the pixels: its
+  window copy, which it had already, is the only buffer) and `damage`
+  compares the window's 16 x 16 tiles with a shadow, sending the runs
+  that changed in one `put`. Bigarray's structural comparison of two row
+  slices is C's, so the comparison costs little even in bytecode. ipcd
+  carries `put` as any request.
+- **A cost found on the way.** displayd's windows belong to the process
+  that called: through the bridge, the exporting ipcd. displayd's own
+  cleaning (a dead owner) never comes for them, so ipcd does it: the
+  importing side remembers each create's window with the program that
+  asked, and destroys it there when the program ends; the exporting side
+  destroys a lost link's windows.
+- **Security.** Exporting `display` full gives the screen's viewers too
+  (read it, type into any window). The mode `windows` lets through only
+  a program's own windows and their events.
+- **Tested.** Lane h: B refused as a viewer; B's window seen on A, A's
+  key received by B, a 40 x 40 change seen, the window gone with its
+  program. All passed the first time.

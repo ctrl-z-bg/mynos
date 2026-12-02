@@ -1,0 +1,1620 @@
+(* The DOM's operations for JavaScript (M6; doc/decisions/browser.md, rule
+   2): a page's scripts run in jsd, and reach the nodes through integer
+   handles (a node's id), an operation and string arguments at a time
+   (dom/1's call (op, args) -> strings, which Ariadne serves). The API
+   scripts see (document, Element, querySelector...) is JavaScript over
+   these operations: Js_prelude. No input or output here: the host tests
+   it. An error is [Failure], its message the script's exception. *)
+
+(* what scripts learn of the layout (the browser's: a layout of the page
+   as it is now) *)
+type geometry = {
+  box : Dom.node -> (int * int * int * int * int array) option;
+      (* the border box on the page, and the borders' widths (top, right,
+         bottom, left); None: no box (display: none) *)
+  viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
+  page_height : unit -> int;                        (* the page's height (a layout) *)
+  scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
+  offset_parent : Dom.node -> Dom.node option;
+  computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
+  scroll_to : int -> int -> unit;                   (* window.scrollTo *)
+  element_at : int -> int -> Dom.node option;       (* the element at a point of the viewport (elementFromPoint) *)
+  caret_at : int -> int -> (Dom.node * int) option; (* the text position at a point of the viewport: a text node, a byte of its data *)
+  caret_rect : Dom.node -> int -> (int * int * int) option;   (* a text position's caret: x, y (the viewport's), height *)
+  media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
+}
+
+let no_geometry = {
+  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
+  computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
+  element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
+}
+
+type t = {
+  doc : Dom.node;
+  mutable geometry : geometry;
+  mutable version : int;                           (* one more at each change: a layout's freshness *)
+  cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
+  fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
+  fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
+  mutable spawn : (unit -> unit) -> unit;              (* work in a thread of its own (Scripts'); here, at once *)
+  mutable gone : bool;                                 (* its page closed (left): a call waiting gives up *)
+  mutable sleep : float -> unit;                       (* a pause, for a call that waits (Scripts': Thread.delay) *)
+  prefetch : string -> unit;                       (* a script's src: fetched ahead, from now *)
+  mutable prefetch_module : string -> unit;        (* a module's import: fetched ahead (a CORS request), from now *)
+  mutable caret : (Dom.node * int) option;          (* the caret in an editing host (a node, a byte of its data): the window draws it *)
+  mutable caret_range : int option;                 (* ... or the live range it is (Nodes.ranges): where the DOM's changes move it *)
+  mutable sel_segments : (Dom.node * int * int) list;   (* a selection in an editing host: its texts' selected bytes (the window's highlight) *)
+  mutable clipboard_read : unit -> string;          (* the system's clipboard (the window's: Clipboard.get), for copy/paste events *)
+  mutable clipboard_write : string -> unit;
+  ready : string -> bool;                          (* ... and its answer in *)
+  nodes : (int, Dom.node) Hashtbl.t;        (* the handles given out *)
+  mutable runtime_nodes : (int, Dom.node) Hashtbl.t;
+  mutable downloads_asked : (string * string * string option) list;   (* a script's hyperlink downloads: URL, name, a blob's bytes *)   (* every session's of its runtime (a same-origin frame's realm: its parent's) *)
+  mutable changed : bool;                    (* the tree, an attribute or a text changed *)
+  mutable image_state : Dom.node -> string list;
+  mutable image_pixels : Dom.node -> string list;
+  mutable decode_picture : string -> string list;      (* a picture's bytes decoded (createImageBitmap of a Blob): as image_pixels *)      (* an img's pixels for a canvas (the window's): width, height, RGBA bytes *)
+  canvases : (int, int * int * string * int) Hashtbl.t;   (* canvases' bitmaps as last drawn, by node id: width, height, RGBA, generation (canvas_lock) *)
+  mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
+  images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
+  mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
+  mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
+  mutable activation : float;                (* the user's last click (a time): what lets a page open a tab *)
+  clock : unit -> float;
+  mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
+  mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
+  mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
+  mutable websocket : string -> string list -> string list;   (* WebSockets' operations (Websocket.call) *)
+  mutable media : string -> string list -> string list;       (* media elements' resources (Media_element.call) *)
+  mutable media_end : unit -> unit;                            (* the page gone: its media end *)
+  mutable frame_realm : Dom.node -> string list;
+  mutable frame_window : Dom.node -> string list;
+  mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
+  mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
+  mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
+  (* what the scripts changed since the last cascade: elements whose
+     subtrees need their style again (all: dirt_all) *)
+  dirt : (int, Dom.node) Hashtbl.t;
+  check : (int, Dom.node) Hashtbl.t;
+  attr_changes : (int, Dom.node * (string * string option) list) Hashtbl.t;   (* attributes changed: their old values *)                   (* elements whose own style to compute again (their subtrees kept if it is the same) *)
+  mutable dirt_all : bool;
+  (* the scripts' layout while the page loads took the dirt (Scripts):
+     the window's styles, when it takes the page, are made again *)
+  mutable loading_restyled : bool;
+  (* an iframe's window: its context, if a realm of this one's runtime *)
+  (* an iframe's about:blank document made now, for its realm: its session, URL, size *)
+  mutable set_realm_cx : string -> string -> unit;     (* that session's context (jsd's __realm) *)
+  mutable prelude : unit -> string list;               (* the prelude's texts, for a realm to run *)
+  mutable ever_active : bool;                          (* the user has clicked in it (navigator.userActivation) *)
+  mutable storage : string list -> string list;        (* localStorage: the origin's, kept by Ariadne *)
+  mutable submit_request : (Dom.node * Dom.node option * Forms.request) option;   (* a form sent: where (the scripts' submission algorithm made the request) *)
+  (* form.submit() (no submit event) or requestSubmit() (one): the form, the submitter *)
+  mutable outbox : (string * string * string) list;
+  (* messages posted to other frames, the last first: to ("parent", "top",
+     "frame:" ^ an iframe's handle), the data (JSON), the target origin *)
+}
+
+(* each document's Content-Security-Policy headers (its response's; CSP
+   3), by document: the prelude enforces them *)
+let doc_csp : (int, string list) Hashtbl.t = Hashtbl.create 8
+let doc_csp_lock = Mutex.create ()
+let set_doc_csp (doc : Dom.node) l =
+  Mutex.protect doc_csp_lock (fun () ->
+      if Hashtbl.length doc_csp > 64 then Hashtbl.reset doc_csp;
+      if l <> [] then Hashtbl.replace doc_csp doc.Dom.id l)
+
+let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
+    ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+            navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
+            start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
+            ever_active = false; storage = (fun _ -> []); submit_request = None;
+            websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
+            media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+  Hashtbl.replace t.nodes doc.Dom.id doc;
+  t
+
+(* every handle given out in a runtime's sessions: a same-origin frame's
+   realm and its parent's share their objects, so a node one hands out may
+   come back through the other (the table goes with the sessions: one for
+   every session ever would keep every page) *)
+let all_lock = Mutex.create ()
+
+let handle t (n : Dom.node) =
+  Hashtbl.replace t.nodes n.id n;
+  Mutex.protect all_lock (fun () -> Hashtbl.replace t.runtime_nodes n.id n);
+  string_of_int n.id
+
+let node t s =
+  match int_of_string_opt s with
+  | None -> failwith ("no node " ^ s)
+  | Some i ->
+    match Hashtbl.find_opt t.nodes i with
+    | Some n -> n
+    | None ->
+      match Mutex.protect all_lock (fun () -> Hashtbl.find_opt t.runtime_nodes i) with
+      | Some n -> Hashtbl.replace t.nodes i n; n
+      | None -> failwith ("no node " ^ s)
+
+let fail fmt = Printf.ksprintf failwith fmt
+
+(* canvases' bitmaps (t.canvases), read by the window as it paints: one
+   lock for all, and one more generation at each bitmap drawn *)
+let canvas_lock = Mutex.create ()
+let canvas_gen = ref 0
+
+(* media elements' native controls, as the window draws them: each
+   element's state (by its node's id: paused, current time, duration in
+   seconds, nan unknown; muted), told by the prelude as it changes;
+   [media_gen] one more each time (canvas_lock) *)
+type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
+let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
+let media_gen = ref 0
+
+(* an element's script animations, as the prelude lists them: each its
+   delay, end delay, fill, iteration start, iterations, duration (ms),
+   direction, easing, start (the epoch's ms, or ""), rate, held time (ms,
+   or ""), its keyframes' count, then each keyframe's offset, easing,
+   declarations' count and (property, value) pairs *)
+let script_anims_of args =
+  let f s = match float_of_string_opt s with Some v -> v | None -> 0. in
+  let opt s = if s = "" then None else float_of_string_opt s in
+  let easing e = match Style.timing_of (Css.parse_values e) with Some fn -> fn | None -> Fun.id in
+  let rec frames k l acc = if k = 0 then (List.rev acc, l) else match l with
+      | off :: fe :: nd :: rest ->
+        let nd = int_of_string nd in
+        let rec pairs i l acc = if i = 0 then (List.rev acc, l) else match l with
+            | p :: v :: rest -> pairs (i - 1) rest ((p, v) :: acc) | _ -> (List.rev acc, []) in
+        let ps, rest = pairs nd rest [] in
+        let text = String.concat "; " (List.map (fun (p, v) -> p ^ ": " ^ v) ps) in
+        let decls = Style.valid_decls (Css.parse_declarations text) in
+        let decls = if fe = "" || fe = "linear" then decls
+          else decls @ [ { Css.name = "animation-timing-function"; value = Css.parse_values fe; important = false } ] in
+        frames (k - 1) rest (([ f off ], decls) :: acc)
+      | _ -> (List.rev acc, []) in
+  let rec go l acc = match l with
+    | delay :: end_delay :: fill :: iter_start :: iters :: dur :: dir :: ease :: start :: rate :: hold :: nf :: rest ->
+      let fr, rest = frames (int_of_string nf) rest [] in
+      let a = { Style.sa_frames = fr; sa_delay = f delay; sa_end_delay = f end_delay; sa_fill = fill;
+                sa_iter_start = f iter_start; sa_iters = f iters; sa_dur = f dur; sa_dir = dir; sa_easing = easing ease;
+                sa_start = opt start; sa_rate = f rate; sa_hold = opt hold } in
+      go rest (a :: acc)
+    | _ -> List.rev acc in
+  go args []
+
+(* bytes as a reply's text: each a code point 0-255 (the prelude's
+   bytesOfWire) *)
+let wire_of_bytes s =
+  let b = Buffer.create (String.length s * 2) in
+  String.iter (fun c -> Encoding.add_utf8 b (Char.code c)) s;
+  Buffer.contents b
+
+(* a canvas's text (the HTML Standard's text preparation, its drawing):
+   the font its font attribute names, its run's advance, the font's
+   ascent and descent, and (with [mask]) the run's ink, as one mask: its
+   left and top from the start of the text on its baseline, its size,
+   its bytes (0: none, 255: full) *)
+let canvas_text t family weight italic size s mask =
+  let st = Style.initial () in
+  st.font_family <- family;
+  st.font_weight <- Option.value (int_of_string_opt weight) ~default:400;
+  st.italic <- italic = "1";
+  st.font_size <- Float.max 1. (Option.value (float_of_string_opt size) ~default:10.);
+  st.scope <- t.doc.Dom.id;
+  let f = Fonts.font_for st in
+  let _, w = Fonts.glyph_run f s in
+  let head = [ Printf.sprintf "%.3f" w; string_of_int f.size; string_of_int f.ascent; string_of_int f.descent ] in
+  if mask <> "1" then head
+  else
+    let gl = Fonts.glyphs f s in
+    match gl with
+    | [] -> head @ [ "0"; "0"; "0"; "0"; "" ]
+    | _ ->
+      let x0 = List.fold_left (fun a (x, _, _) -> min a x) max_int gl
+      and y0 = List.fold_left (fun a (_, y, _) -> min a y) max_int gl
+      and x1 = List.fold_left (fun a (x, _, (b : Ttf.bitmap)) -> max a (x + b.width)) min_int gl
+      and y1 = List.fold_left (fun a (_, y, (b : Ttf.bitmap)) -> max a (y + b.height)) min_int gl in
+      let mw = x1 - x0 and mh = y1 - y0 in
+      let ink = Bytes.make (mw * mh) '\000' in
+      List.iter (fun (x, y, (b : Ttf.bitmap)) ->
+          for j = 0 to b.height - 1 do
+            for i = 0 to b.width - 1 do
+              let v = 255 - Char.code b.grey.[j * b.width + i] in
+              let k = (y - y0 + j) * mw + (x - x0 + i) in
+              if v > Char.code (Bytes.get ink k) then Bytes.set ink k (Char.chr v)
+            done
+          done) gl;
+      head @ [ string_of_int x0; string_of_int y0; string_of_int mw; string_of_int mh; wire_of_bytes (Bytes.to_string ink) ]
+
+(* ---- serializing (innerHTML, outerHTML; the HTML Standard's 13.3) ---- *)
+
+let void_elements = [ "area"; "base"; "br"; "col"; "embed"; "hr"; "img"; "input"; "link"; "meta";
+                      "source"; "track"; "wbr"; "basefont"; "bgsound"; "frame"; "keygen"; "param" ]
+let raw_text = [ "style"; "script"; "xmp"; "iframe"; "noembed"; "noframes"; "plaintext" ]
+
+let escape ~attr s =
+  let b = Buffer.create (String.length s) in
+  String.iter (fun c -> match c with
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' when not attr -> Buffer.add_string b "&lt;"
+      | '>' when not attr -> Buffer.add_string b "&gt;"
+      | '"' when attr -> Buffer.add_string b "&quot;"
+      | c -> Buffer.add_char b c) s;
+  (* a no-break space *)
+  let s = Buffer.contents b in
+  let b = Buffer.create (String.length s) in
+  let n = String.length s in
+  let i = ref 0 in
+  while !i < n do
+    if !i + 1 < n && s.[!i] = '\xc2' && s.[!i + 1] = '\xa0' then (Buffer.add_string b "&nbsp;"; i := !i + 2)
+    else (Buffer.add_char b s.[!i]; incr i)
+  done;
+  Buffer.contents b
+
+(* a node's children as HTML (a loop: Dom.walk) *)
+let rec inner_html (root : Dom.node) =
+  match root.kind, root.content with
+  | Element _, Some c -> inner_html c
+  | _ ->
+  let b = Buffer.create 1024 in
+  let raw = ref 0 in
+  Dom.walk root
+    ~enter:(fun n ->
+        if n == root then true
+        else match n.kind with
+          | Element { name; attrs; _ } ->
+            Buffer.add_char b '<'; Buffer.add_string b name;
+            List.iter (fun (a : Dom.attr) ->
+                Printf.bprintf b " %s=\"%s\"" a.name (escape ~attr:true a.value)) attrs;
+            Buffer.add_char b '>';
+            if List.mem name raw_text then incr raw;
+            (* a template: its contents (a recursion as deep as templates nest) *)
+            (match n.content with Some c -> Buffer.add_string b (inner_html c) | None -> ());
+            not (List.mem name void_elements)
+          | Text { data } ->
+            let parent_raw = match n.parent with
+              | Some p -> List.mem (Dom.name p) raw_text && Dom.ns p = Some Dom.Html | None -> false in
+            Buffer.add_string b (if parent_raw then data else escape ~attr:false data); false
+          | Comment { data } -> Printf.bprintf b "<!--%s-->" data; false
+          | Pi { target; data } -> Printf.bprintf b "<?%s %s>" target data; false
+          | Doctype { name; _ } -> Printf.bprintf b "<!DOCTYPE %s>" name; false
+          | Document _ | Fragment -> true)
+    ~leave:(fun n ->
+        if n != root then
+          match n.kind with
+          | Element { name; _ } when not (List.mem name void_elements) ->
+            if List.mem name raw_text then decr raw;
+            Printf.bprintf b "</%s>" name
+          | _ -> ());
+  Buffer.contents b
+
+let outer_html (n : Dom.node) =
+  match n.kind with
+  | Element { name; attrs; _ } ->
+    let b = Buffer.create 256 in
+    Buffer.add_char b '<'; Buffer.add_string b name;
+    List.iter (fun (a : Dom.attr) -> Printf.bprintf b " %s=\"%s\"" a.name (escape ~attr:true a.value)) attrs;
+    Buffer.add_char b '>';
+    if not (List.mem name void_elements) then begin
+      Buffer.add_string b (inner_html n);
+      Printf.bprintf b "</%s>" name
+    end;
+    Buffer.contents b
+  | Text { data } -> escape ~attr:false data
+  | Comment { data } -> "<!--" ^ data ^ "-->"
+  | _ -> inner_html n
+
+(* ---- queries ---- *)
+
+(* a selector list parsed once, kept by its text: pages ask the same again
+   and again (YouTube's Polymer, a list of every element it registered, up
+   to 34 KB, 10-15 ms to parse, hundreds of times: mynos-9d65). Parsed
+   selectors are not changed after, so the calls' threads share them; at
+   most [selectors_kept] (the oldest go when full: a list that grows is a
+   new text each time) *)
+let selectors_kept = 256
+let parsed_selectors : (string, Selector.complex list) Hashtbl.t = Hashtbl.create 64
+let parsed_order = Queue.create ()
+let parsed_lock = Mutex.create ()
+let selectors s =
+  match Mutex.protect parsed_lock (fun () -> Hashtbl.find_opt parsed_selectors s) with
+  | Some l -> l
+  | None ->
+    match Selector.parse_list (Css.parse_values s) with
+    | Some l ->
+      Mutex.protect parsed_lock (fun () ->
+          if not (Hashtbl.mem parsed_selectors s) then begin
+            if Hashtbl.length parsed_selectors >= selectors_kept then
+              Hashtbl.remove parsed_selectors (Queue.pop parsed_order);
+            Hashtbl.replace parsed_selectors s l;
+            Queue.push s parsed_order
+          end);
+      l
+    | None -> fail "SyntaxError: '%s' is not a valid selector" s
+
+(* the elements under [root] (not it) that match, in document order; the
+   first only, with [first] *)
+let query ?(first = false) root sels =
+  let out = ref [] and found = ref false in
+  Dom.walk root ~leave:ignore ~enter:(fun n ->
+      if !found then false
+      else begin
+        if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then begin
+          out := n :: !out;
+          if first then found := true
+        end;
+        true
+      end);
+  List.rev !out
+
+(* the shadow-including descendant elements of root that match, in
+   shadow-including tree order (DOM 4.2.2: a host's shadow tree just after
+   the host, before its children) *)
+let query_deep root sels =
+  let out = ref [] in
+  let rec go r = Dom.walk r ~leave:ignore ~enter:(fun n ->
+      if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then out := n :: !out;
+      (match n.shadow with Some s -> go s | None -> ());
+      true) in
+  go root;
+  List.rev !out
+
+(* ARIADNE_DEBUG: a query slower than 2 ms told ([slow_query_log]): its
+   selector, its root and where that root's tree hangs, the nodes under
+   it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
+let debug_queries = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let slow_query_log : (string -> unit) ref = ref prerr_endline
+let describe_root (n : Dom.node) =
+  let rec top (n : Dom.node) = match n.parent with Some p -> top p | None -> n in
+  let where = match (top n).kind with
+    | Document _ -> "in a document"
+    | Fragment when Nodes.is_shadow_root (top n) -> "in a shadow tree"
+    | Fragment -> "in a fragment (a template's contents, or not inserted)"
+    | _ -> "not in a document" in
+  Printf.sprintf "%s %s" (Nodes.node_name n) where
+(* [parse ()] the selectors, [run sels] the walk: each timed apart, with
+   the collector's work meanwhile (a slow query: its own work, the
+   collector's, or other threads' turns?) *)
+let timed_query clock op (root : Dom.node) sel parse run =
+  if not debug_queries then run (parse ())
+  else begin
+    let g0 = Gc.quick_stat () in
+    let c0 = Sys.time () in
+    let t0 = clock () in
+    let sels = parse () in
+    let t1 = clock () in
+    let r = run sels in
+    let t2 = clock () in
+    let g1 = Gc.quick_stat () in
+    (* Ariadne's processor time meanwhile, all its threads': near [ms], its
+       other threads were working (the runtime lock); far below, it was
+       waiting on something else *)
+    let cpu = (Sys.time () -. c0) *. 1000. in
+    let ms = (t2 -. t0) *. 1000. in
+    if ms > 2. then begin
+      let k = ref 0 in
+      Dom.walk root ~leave:ignore ~enter:(fun _ -> incr k; true);
+      !slow_query_log (Printf.sprintf
+                         "slow %s %S: %.1f ms (parse %.1f, walk %.1f; Ariadne's processor time %.0f); root %s; \
+                          %d nodes under it, %d matched; \
+                          gc: %d minor, %d major collections, %.0f kwords allocated, heap %d kwords"
+                         op sel ms ((t1 -. t0) *. 1000.) ((t2 -. t1) *. 1000.) cpu (describe_root root) (!k - 1)
+                         (List.length r) (g1.minor_collections - g0.minor_collections)
+                         (g1.major_collections - g0.major_collections)
+                         ((g1.minor_words -. g0.minor_words) /. 1000.) (g1.heap_words / 1000))
+    end;
+    r
+  end
+
+let is_element (n : Dom.node) = match n.kind with Element _ -> true | _ -> false
+
+let node_type = Nodes.node_type
+let node_name = Nodes.node_name
+
+(* the type as the script is told it: an element's, with its namespace
+   (1: HTML's, 1s: SVG's, 1m: MathML's, 1n: another or none), so that it
+   makes its object of the right interface at once *)
+let type_tag (n : Dom.node) = match n.kind with
+  (* an HTML element whose local name is not in lower case (createElementNS's):
+     its interface HTMLUnknownElement, which its nodeName cannot tell *)
+  | Element { ns = Dom.Html; name; _ } when name <> String.lowercase_ascii name -> "1u"
+  | Element { ns = Dom.Html; _ } -> "1"
+  | Element { ns = Dom.Svg; _ } -> "1s"
+  | Element { ns = Dom.Mathml; _ } -> "1m"
+  | Element _ -> "1n"
+  | Fragment when Nodes.is_shadow_root n -> "11s"
+  | _ -> string_of_int (node_type n)
+
+(* replace all (the DOM's, its mutation record too): [n]'s children, the
+   fragment's or the node's now *)
+let replace_children t (n : Dom.node) (node : Dom.node option) =
+  Nodes.replace_all node n;
+  t.changed <- true; t.version <- t.version + 1
+
+(* a document's html, head, body elements (the HTML Standard's: the
+   document element, if an html; its first head, body child) *)
+let html_element_of (d : Dom.node) =
+  match Nodes.document_element d with Some e when Dom.is_html e "html" -> Some e | _ -> None
+let child_of d name = Option.bind (html_element_of d) (fun h ->
+    List.find_opt (fun c -> List.exists (fun n -> Dom.is_html c n) name) (Dom.children h))
+let body_of d = child_of d [ "body"; "frameset" ]
+let head_of d = child_of d [ "head" ]
+let html_element t = html_element_of t.doc
+let body t = body_of t.doc
+let head t = head_of t.doc
+
+(* the XML Name production, as far as a byte test goes: what
+   createProcessingInstruction's target must be *)
+let xml_name s =
+  let start c = Nodes.ascii_alpha c || c = '_' || c = ':' || Char.code c >= 0x80 in
+  s <> "" && start s.[0]
+  && String.for_all (fun c -> start c || Nodes.ascii_digit c || c = '-' || c = '.') s
+
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  go 0
+
+(* ---- CSSOM's rule tree: a sheet's rules as JSON for the script ---- *)
+
+let json_string s =
+  let b = Buffer.create (String.length s + 2) in
+  Buffer.add_char b '"';
+  String.iter (fun c -> match c with
+      | '"' -> Buffer.add_string b "\\\""
+      | '\\' -> Buffer.add_string b "\\\\"
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\r' -> Buffer.add_string b "\\r"
+      | '\t' -> Buffer.add_string b "\\t"
+      | c when Char.code c < 0x20 -> Printf.bprintf b "\\u%04x" (Char.code c)
+      | c -> Buffer.add_char b c) s;
+  Buffer.add_char b '"';
+  Buffer.contents b
+
+(* a prelude's text: its tokens, whitespace one space *)
+let prelude_text cvs =
+  let s = Css.to_string (Css.trim cvs) in
+  let b = Buffer.create (String.length s) in
+  String.iteri (fun i c ->
+      if Css.is_ws c then (if i > 0 && not (Css.is_ws s.[i - 1]) then Buffer.add_char b ' ')
+      else Buffer.add_char b c) s;
+  String.trim (Buffer.contents b)
+
+let rec sheet_json (rules : Css.rule list) =
+  let decls ?(check = true) (ds : Css.decl list) =
+    "[" ^ String.concat "," (List.filter_map (fun (d : Css.decl) ->
+        if check && not (Cssgrammar.valid d.name d.value) then None
+        else Some (Printf.sprintf "[%s,%s,%b]" (json_string d.name) (json_string (Cssgrammar.serialize d.value)) d.important)) ds) ^ "]" in
+  let obj fields = "{" ^ String.concat "," (List.map (fun (k, v) -> json_string k ^ ":" ^ v) fields) ^ "}" in
+  "[" ^ String.concat "," (List.filter_map (fun (r : Css.rule) ->
+      match r with
+      | Css.Style { prelude; decls = ds } ->
+        Some (obj [ ("t", json_string "style"); ("sel", json_string (prelude_text prelude)); ("decls", decls ds) ])
+      | Css.At { name; prelude; block } ->
+        let name = String.lowercase_ascii name in
+        let cond = json_string (prelude_text prelude) in
+        let inner () = match block with Some b -> sheet_json (Css.block_rules b) | None -> "[]" in
+        let block_decls ?check () = match block with Some b -> decls ?check (Css.declarations b) | None -> "[]" in
+        match name with
+        | "media" | "supports" | "container" | "scope" | "document" | "-moz-document" | "starting-style" ->
+          Some (obj [ ("t", json_string name); ("cond", cond); ("rules", inner ()) ])
+        | "layer" when block <> None -> Some (obj [ ("t", json_string "layer"); ("cond", cond); ("rules", inner ()) ])
+        | "layer" -> Some (obj [ ("t", json_string "layer-stmt"); ("cond", cond) ])
+        | "import" -> Some (obj [ ("t", json_string "import"); ("cond", cond) ])
+        | "namespace" -> Some (obj [ ("t", json_string "namespace"); ("cond", cond) ])
+        | "font-face" | "page" | "property" | "counter-style" | "font-palette-values" | "view-transition" ->
+          Some (obj [ ("t", json_string name); ("cond", cond); ("decls", block_decls ~check:false ()) ])
+        | "keyframes" | "-webkit-keyframes" ->
+          let frames = match block with
+            | Some b -> "[" ^ String.concat "," (List.filter_map (function
+                | Css.Style { prelude; decls = ds } ->
+                  Some (obj [ ("t", json_string "keyframe"); ("sel", json_string (prelude_text prelude)); ("decls", decls ds) ])
+                | _ -> None) (Css.block_rules b)) ^ "]"
+            | None -> "[]" in
+          Some (obj [ ("t", json_string "keyframes"); ("cond", cond); ("rules", frames) ])
+        | _ -> None) rules) ^ "]"
+
+(* ---- TextDecoder's decoders (the Encoding Standard's): their state kept
+   between a stream's chunks ---- *)
+
+type text_decoder = { d : Encoding.decoder; enc : Encoding.t; ignore_bom : bool; mutable bom_seen : bool }
+
+let text_decoders : (int, text_decoder) Hashtbl.t = Hashtbl.create 4
+let text_decoder_next = ref 0
+
+(* a string of code points 0-255 (the script's bytes, as jsd sends them, in
+   UTF-8) back to its bytes *)
+let bytes_of s =
+  let b = Buffer.create (String.length s) in
+  let n = String.length s and i = ref 0 in
+  while !i < n do
+    let c = Char.code s.[!i] in
+    if c < 0x80 then (Buffer.add_char b s.[!i]; incr i)
+    else if c land 0xE0 = 0xC0 && !i + 1 < n then
+      (Buffer.add_char b (Char.chr (((c land 0x1F) lsl 6) lor (Char.code s.[!i + 1] land 0x3F) land 255)); i := !i + 2)
+    else incr i
+  done;
+  Buffer.contents b
+
+(* a script element's type a classic script's (JavaScript) *)
+let is_js s =
+  match String.lowercase_ascii (String.trim (Option.value (Dom.attr s "type") ~default:"")) with
+  | "" | "text/javascript" | "application/javascript" | "application/ecmascript" | "text/ecmascript"
+  | "application/x-javascript" | "text/jscript" -> true
+  | _ -> false
+
+(* ---- the operations ---- *)
+
+(* nodes are answered as (handle, type, name) triples: the script makes
+   its object of the right class without asking again *)
+(* a request's times, by URL (Loader's, set by Scripts: Loader comes
+   after this module): seconds since it began and since it ended, status,
+   sizes, type; [] if none *)
+let resource_timing : (string -> string list) ref = ref (fun _ -> [])
+
+(* a text node's data; UTF-16 offsets (the DOM's) and UTF-8 bytes (the
+   layout's) of it *)
+let text_data (n : Dom.node) = match n.kind with Dom.Text { data; _ } -> data | _ -> ""
+let utf16_of_byte s b =
+  let b = max 0 (min b (String.length s)) in
+  let u = ref 0 and i = ref 0 in
+  while !i < b do
+    let c = Char.code s.[!i] in
+    let l = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4 in
+    u := !u + (if l = 4 then 2 else 1); i := !i + l
+  done;
+  !u
+let byte_of_utf16 s u =
+  let n = String.length s in
+  let k = ref 0 and i = ref 0 in
+  while !i < n && !k < u do
+    let c = Char.code s.[!i] in
+    let l = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4 in
+    k := !k + (if l = 4 then 2 else 1); i := !i + l
+  done;
+  min !i n
+
+let call_ t op (args : string list) : string list =
+  let h n = [ handle t n; type_tag n; node_name n ] in
+  let opt = function Some n -> h n | None -> [] in
+  let many l = List.concat_map h l in
+  let changed () = t.changed <- true; t.version <- t.version + 1 in
+  (* document.write's nested parse: up to the insertion point (or, closed,
+     to the end); a script's end tag: its turn (the writer runs it, unless
+     an outer script runs: then it waits for it, the parse paused) *)
+  let rec doc_continue ?limited (p : Treebuilder.p) =
+    (* a script-created parser's input closed (document.close): to its end *)
+    let limited = match limited with Some l -> l | None -> not (p.script_created && Tokenizer.is_closed p.tok) in
+    if limited then Tokenizer.limit_to_insertion p.tok;
+    let r = Fun.protect ~finally:(fun () -> if limited then Tokenizer.unlimit p.tok) (fun () -> Treebuilder.pump p) in
+    changed ();
+    match r with
+    | Treebuilder.Script_end sc when is_js sc ->
+      Treebuilder.save_insertion p;
+      Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+      p.nesting <- p.nesting + 1;
+      let src = match Dom.attr sc "src" with Some v -> String.trim v <> "" | None -> false in
+      if not src then "run" :: h sc
+      else if Dom.attr sc "async" <> None || Dom.attr sc "defer" <> None then "later" :: h sc
+      else begin
+        (* the pending parsing-blocking script: it waits for the outer
+           script (nested), or for its fetch (the writer is told: "block") *)
+        p.pending_script <- Some sc;
+        p.nesting <- p.nesting - 1;
+        Treebuilder.restore_insertion p;
+        if p.nesting > 0 then [ "done" ] else "block" :: h sc
+      end
+    | Treebuilder.Script_end _ | Treebuilder.Yielded -> doc_continue ~limited p
+    | Treebuilder.Finished ->
+      Hashtbl.filter_map_inplace (fun _ q -> if q == p then None else Some q) Treebuilder.active;
+      [ "done"; "1" ]
+    | Treebuilder.Suspended -> [ "done" ] in
+  (* a mutation record: its type, target, added and removed nodes (counted),
+     siblings, attribute's name, namespace, old value ("0": null, "1...") *)
+  let records l =
+    let o = function Some x -> "1" ^ x | None -> "0" in
+    List.concat_map (fun (r : Nodes.record) ->
+        [ r.mtype ] @ h r.target
+        @ (string_of_int (List.length r.added) :: many r.added)
+        @ (string_of_int (List.length r.removed) :: many r.removed)
+        @ (match r.prev with Some n -> h n | None -> [ ""; ""; "" ])
+        @ (match r.next with Some n -> h n | None -> [ ""; ""; "" ])
+        @ [ o r.aname; o r.ans; o r.old ]) l in
+  match op, args with
+  | "document", [] -> h t.doc
+  | "documentElement", [ d ] -> opt (Nodes.document_element (node t d))
+  | "body", [ d ] -> opt (body_of (node t d))
+  | "head", [ d ] -> opt (head_of (node t d))
+  (* the tree's version: one more at each change (the prelude's caches) *)
+  | "domVersion", [] -> [ string_of_int t.version ]
+  | "byId", [ root; id ] ->
+    let root = node t root in
+    if id = "" then []
+    else opt (Dom.find (fun n -> n != root && is_element n && Dom.attr n "id" = Some id) root)
+  | "byTagName", [ root; q ] ->
+    (* the Standard's "list of elements with qualified name": HTML
+       elements in an HTML document by its lower case *)
+    let root = node t root in
+    let html = match Dom.node_document root with Some d -> Dom.is_html_document d | None -> true in
+    let lq = String.lowercase_ascii q in
+    let out = ref [] in
+    Dom.walk root ~leave:ignore ~enter:(fun n ->
+        (match n.kind with
+         | Element { ns; _ } when n != root ->
+           let qn = Nodes.qualified_name n in
+           if (html && ns = Dom.Html && qn = lq) || ((not html || ns <> Dom.Html) && qn = q) then out := n :: !out
+         | _ -> ());
+        true);
+    many (List.rev !out)
+  | "byTagNameNS", [ root; ns; local ] ->
+    (* "*": any; "" the null namespace *)
+    let root = node t root in
+    let out = ref [] in
+    Dom.walk root ~leave:ignore ~enter:(fun n ->
+        (match n.kind with
+         | Element { ns = ens; name; _ } when n != root ->
+           let ns_ok = ns = "*" || Dom.ns_uri ens = (if ns = "" then None else Some ns) in
+           if ns_ok && (local = "*" || name = local) then out := n :: !out
+         | _ -> ());
+        true);
+    many (List.rev !out)
+  | "getAttrNode", [ n; q ] ->
+    (match Nodes.find_attr (node t n) q with
+     | Some a -> [ Option.value (Dom.attr_ns_uri a.ans) ~default:""; Option.value (Dom.attr_prefix a) ~default:""; Dom.attr_local a ]
+     | None -> [])
+  | "content", [ n ] -> opt (node t n).content
+  (* ---- character data, by UTF-16 offsets (the ranges in it follow) ---- *)
+  | "replaceData", [ n; offset; count; data ] ->
+    Nodes.replace_data (node t n) (int_of_string offset) (int_of_string count) data; changed (); []
+  | "setData", [ n; data ] ->
+    let n = node t n in Nodes.replace_data n 0 (Nodes.length n) data; changed (); []
+  | "splitText", [ n; offset ] -> let r = Nodes.split_text (node t n) (int_of_string offset) in changed (); h r
+  (* ---- live ranges (§5): by number ---- *)
+  | "rangeNew", [ d ] -> [ string_of_int (Nodes.range_new (node t d)) ]
+  | "rangeGet", [ id ] ->
+    let r = Nodes.range (int_of_string id) in
+    h r.sc @ [ string_of_int r.so ] @ h r.ec @ [ string_of_int r.eo ]
+  | "rangeSet", [ id; which; n; offset ] ->
+    let off = match int_of_string_opt offset with Some o when o >= 0 -> o | _ -> max_int in
+    Nodes.set_boundary (Nodes.range (int_of_string id)) ~start:(which = "start") (node t n) off; []
+  | "rangeSetRel", [ id; which; n ] ->
+    (* setStartBefore, setStartAfter, setEndBefore, setEndAfter *)
+    let n = node t n and r = Nodes.range (int_of_string id) in
+    let p = Nodes.parent_of n and i = Nodes.index n in
+    (match which with
+     | "startBefore" -> Nodes.set_boundary r ~start:true p i
+     | "startAfter" -> Nodes.set_boundary r ~start:true p (i + 1)
+     | "endBefore" -> Nodes.set_boundary r ~start:false p i
+     | _ -> Nodes.set_boundary r ~start:false p (i + 1));
+    []
+  | "rangeCollapse", [ id; to_start ] ->
+    let r = Nodes.range (int_of_string id) in
+    if to_start = "1" then (r.ec <- r.sc; r.eo <- r.so) else (r.sc <- r.ec; r.so <- r.eo); []
+  | "rangeSelect", [ id; n ] -> Nodes.select_node (Nodes.range (int_of_string id)) (node t n); []
+  | "rangeSelectContents", [ id; n ] -> Nodes.select_contents (Nodes.range (int_of_string id)) (node t n); []
+  | "rangeCompare", [ id; how; other ] ->
+    let a = Nodes.range (int_of_string id) and b = Nodes.range (int_of_string other) in
+    if Nodes.root a.sc != Nodes.root b.sc then raise (Nodes.Dom_error ("WrongDocumentError", "ranges in different trees"));
+    let this_pt, other_pt = match how with
+      | "0" -> ((a.sc, a.so), (b.sc, b.so)) | "1" -> ((a.ec, a.eo), (b.sc, b.so))
+      | "2" -> ((a.ec, a.eo), (b.ec, b.eo)) | _ -> ((a.sc, a.so), (b.ec, b.eo)) in
+    [ string_of_int (Nodes.bp_position this_pt other_pt) ]
+  | "rangeComparePoint", [ id; n; offset ] ->
+    let off = match int_of_string_opt offset with Some o when o >= 0 -> o | _ -> max_int in
+    [ string_of_int (Nodes.compare_point (Nodes.range (int_of_string id)) (node t n) off) ]
+  | "rangeIntersects", [ id; n ] -> [ (if Nodes.intersects (Nodes.range (int_of_string id)) (node t n) then "1" else "0") ]
+  | "rangeCommon", [ id ] -> h (Nodes.common_ancestor (Nodes.range (int_of_string id)))
+  | "rangeExtract", [ id ] -> let f = Nodes.contents ~keep:false (Nodes.range (int_of_string id)) in changed (); h f
+  | "rangeClone", [ id ] -> h (Nodes.contents ~keep:true (Nodes.range (int_of_string id)))
+  | "rangeDelete", [ id ] -> Nodes.delete_contents (Nodes.range (int_of_string id)); changed (); []
+  | "rangeInsert", [ id; n ] -> Nodes.insert_node (Nodes.range (int_of_string id)) (node t n); changed (); []
+  | "rangeSurround", [ id; n ] -> Nodes.surround (Nodes.range (int_of_string id)) (node t n); changed (); []
+  | "rangeText", [ id ] -> [ Nodes.range_text (Nodes.range (int_of_string id)) ]
+  | "rangeCopy", [ id ] ->
+    let r = Nodes.range (int_of_string id) in
+    let d = Option.value (Dom.node_document r.sc) ~default:r.sc in
+    let c = Nodes.range_new d in
+    let rc = Nodes.range c in
+    rc.sc <- r.sc; rc.so <- r.so; rc.ec <- r.ec; rc.eo <- r.eo;
+    [ string_of_int c ]
+  (* ---- shadow trees: "1" true *)
+  | "attachShadow", [ e; mode; df; sa; cl; se ] ->
+    (* a change: the host's light children no longer drawn unless slotted *)
+    let r = h (Nodes.attach_shadow (node t e) ~mode ~delegates_focus:(df = "1") ~slot_assignment:sa ~clonable:(cl = "1")
+                 ~serializable:(se = "1")) in
+    changed (); r
+  | "shadowRootOf", [ e ] -> opt (node t e).shadow
+  (* ---- the window's named properties (the HTML Standard's §7.2.2.3):
+     ids, and embed's, form's, img's, object's names ---- *)
+  (* the HTML Standard's named access on the Window object: the target
+     names of the document's child navigables first (its iframes' and
+     frames' names: Ariadne's target names, as a link's target finds
+     them), then the names of embed, form, img, object, then ids *)
+  | "namedProps", [ d ] ->
+    let seen = Hashtbl.create 64 and out = ref [] in
+    let add v = if v <> "" && not (Hashtbl.mem seen v) then (Hashtbl.replace seen v (); out := v :: !out) in
+    Dom.iter (fun n ->
+        if is_element n && Dom.ns n = Some Dom.Html && List.mem (Dom.name n) [ "iframe"; "frame" ] then
+          Option.iter add (Dom.attr n "name")) (node t d);
+    Dom.iter (fun n ->
+        if is_element n then begin
+          (match Dom.ns n, Dom.attr n "name" with
+           | Some Dom.Html, Some v when List.mem (Dom.name n) [ "embed"; "form"; "img"; "object" ] -> add v
+           | _ -> ());
+          Option.iter add (Dom.attr n "id")
+        end) (node t d);
+    List.rev !out
+  (* a named property that is a child navigable's target name: its
+     iframe (or frame), the first in tree order; its window is the
+     property's value (the prelude's contentWindow) *)
+  | "namedFrame", [ d; name ] ->
+    (match Dom.find (fun n -> is_element n && Dom.ns n = Some Dom.Html
+                             && List.mem (Dom.name n) [ "iframe"; "frame" ] && Dom.attr n "name" = Some name) (node t d) with
+     | Some n -> h n
+     | None -> [])
+  | "namedGet", [ d; name ] ->
+    let out = ref [] in
+    Dom.iter (fun n ->
+        if is_element n
+        && (Dom.attr n "id" = Some name
+            || (Dom.ns n = Some Dom.Html && List.mem (Dom.name n) [ "embed"; "form"; "img"; "object" ]
+                && Dom.attr n "name" = Some name)) then out := n :: !out) (node t d);
+    many (List.rev !out)
+  (* ---- custom elements' state ---- *)
+  | "setIs", [ n; v ] -> Hashtbl.replace Nodes.is_values (node t n).id v; []
+  | "isValue", [ n ] -> (match Hashtbl.find_opt Nodes.is_values (node t n).id with Some v -> [ v ] | None -> [])
+  | "ceDefined", [ n ] -> Hashtbl.replace Nodes.ce_custom (node t n).id (); changed (); []
+  | "ceDefined", [ n; fa ] ->
+    let n = node t n in
+    Hashtbl.replace Nodes.ce_custom n.id ();
+    if fa = "1" then Hashtbl.replace Nodes.face n.id ();
+    changed (); []
+  | "shadowInfo", [ r ] ->
+    (match Nodes.shadow_info (node t r) with
+     | Some i -> [ i.mode; (if i.delegates_focus then "1" else ""); i.slot_assignment; (if i.clonable then "1" else "");
+                   (if i.serializable then "1" else "") ]
+     | None -> [])
+  | "shadowHost", [ r ] -> opt (node t r).host
+  | "assignedSlot", [ n ] -> opt (Nodes.find_slot ~open_only:true (node t n))
+  | "assignedSlotAny", [ n ] -> opt (Nodes.find_slot (node t n))
+  | "assignedNodes", [ s; flatten ] ->
+    let s = node t s in
+    many (if flatten = "1" then Nodes.flattened s else Nodes.find_slottables s)
+  | "slotAssign", s :: nodes ->
+    (* assign(): these nodes now this slot's, taken from any other's *)
+    let s = node t s and nodes = List.map (node t) nodes in
+    let keys = Hashtbl.fold (fun k _ acc -> k :: acc) Nodes.manual [] in
+    List.iter (fun k ->
+        let l = Hashtbl.find Nodes.manual k in
+        Hashtbl.replace Nodes.manual k (List.filter (fun x -> not (List.exists (fun y -> y == x) nodes)) l)) keys;
+    Hashtbl.replace Nodes.manual s.id nodes; changed (); []
+  | "replaceAll", [ p; c ] ->
+    let p = node t p and c = node t c in
+    Nodes.ensure_pre_insert_validity c p None [];
+    Nodes.replace_all (Some c) p; changed (); []
+  | "parseDocument", [ text; ctype ] ->
+    (* DOMParser: HTML's parser, or XML's (not well-formed: a parsererror document) *)
+    if ctype = "text/html" then h (Html.parse text)
+    else h (try Xml.parse ~ctype text with Xml.Error (line, m) -> Xml.error_document ~ctype (line, m))
+  (* ---- documents, nodes made (the DOM Standard's §4.5, §4.5.1) ---- *)
+  | "newDocument", [ ctype ] -> h (Dom.document ~ctype ())
+  | "docInfo", [ d ] ->
+    let d = node t d in
+    [ Dom.content_type d;
+      (match d.kind with Document { quirks = Dom.Quirks; _ } -> "BackCompat" | _ -> "CSS1Compat") ]
+  | "setQuirks", [ d; q ] ->
+    Dom.set_quirks (node t d) (match q with "quirks" -> Dom.Quirks | "limited" -> Dom.Limited_quirks | _ -> Dom.No_quirks); []
+  | "create", [ d; name ] -> h (Nodes.create_element_simple (node t d) name)
+  | "createNS", [ d; ns; qname ] -> h (Nodes.create_element_ns (node t d) (Some ns) qname)
+  | "createText", [ d; s ] -> h (Nodes.made (node t d) (Dom.text s))
+  | "createCdata", [ d; s ] -> h (Nodes.made (node t d) (Dom.cdata s))
+  | "createComment", [ d; s ] -> h (Nodes.made (node t d) (Dom.comment s))
+  | "createFragment", [ d ] -> h (Nodes.made (node t d) (Dom.fragment ()))
+  | "createPi", [ d; target; data ] ->
+    if not (xml_name target) then raise (Nodes.Dom_error ("InvalidCharacterError", "'" ^ target ^ "' is not a name"));
+    if contains data "?>" then raise (Nodes.Dom_error ("InvalidCharacterError", "the data has ?>"));
+    h (Nodes.made (node t d) (Dom.pi target data))
+  | "createDoctype", [ d; name; public_id; system_id ] ->
+    if not (Nodes.valid_doctype_name name) then
+      raise (Nodes.Dom_error ("InvalidCharacterError", "'" ^ name ^ "' is not a valid doctype name"));
+    h (Nodes.made (node t d) (Dom.doctype ~public_id ~system_id name))
+  | "doctypeInfo", [ n ] ->
+    (match (node t n).kind with
+     | Doctype { name; public_id; system_id } -> [ name; public_id; system_id ]
+     | _ -> [])
+  | "ownerDocument", [ n ] ->
+    let n = node t n in
+    (match n.kind with
+     | Document _ -> []
+     | _ -> h (Option.value (Dom.node_document n) ~default:t.doc))
+  | "elementNs", [ n ] ->
+    (match (node t n).kind with
+     | Element { name; ns; prefix; _ } ->
+       [ (match Dom.ns_uri ns with Some u -> "1" ^ u | None -> "0"); prefix; name ]
+     | _ -> [])
+  | "adopt", [ d; n ] -> Nodes.adopt (node t n) (node t d); changed (); []
+  | "clone", [ n; deep ] -> h (Nodes.clone ~deep:(deep = "1") (node t n))
+  | "import", [ d; n; deep ] -> h (Nodes.clone ~doc:(node t d) ~deep:(deep = "1") (node t n))
+  | "isEqual", [ a; b ] -> [ (if Nodes.equals (node t a) (node t b) then "1" else "0") ]
+  | "position", [ a; b ] -> [ string_of_int (Nodes.position (node t a) (node t b)) ]
+  | "lookupNs", [ n; prefix ] ->
+    (* prefix: "0" null, "1..." a string *)
+    let prefix = if prefix = "0" then None else Some (String.sub prefix 1 (String.length prefix - 1)) in
+    (match Nodes.locate_namespace (node t n) prefix with Some u -> [ u ] | None -> [])
+  | "lookupPrefix", [ n; ns ] -> (match Nodes.lookup_prefix (node t n) ns with Some p -> [ p ] | None -> [])
+  | "replaceChild", [ p; nw; old ] ->
+    let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
+  | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
+  | "query", [ root; sel ] ->
+    let r = node t root in
+    many (timed_query t.clock "query" r sel (fun () -> selectors sel) (fun l -> query ~first:true r l))
+  | "queryAll", [ root; sel ] ->
+    let r = node t root in
+    many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
+  (* (the shadow-including descendants that match, in shadow-including
+     tree order: the custom element upgrades') *)
+  | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (selectors sel))
+  | "byTag", [ root; tag ] ->
+    let tag = String.lowercase_ascii tag in
+    many (query (node t root) (selectors (if tag = "*" then "*" else tag)))
+  | "byClass", [ root; cls ] ->
+    let names = List.filter (fun c -> c <> "") (String.split_on_char ' ' cls) in
+    let out = ref [] in
+    Dom.walk (node t root) ~leave:ignore ~enter:(fun n ->
+        if is_element n && n != node t root && List.for_all (fun c -> List.mem c (Dom.classes n)) names then
+          out := n :: !out;
+        true);
+    many (List.rev !out)
+  | "matches", [ n; sel ] -> [ if Selector.any (selectors sel) (node t n) then "1" else "0" ]
+  | "closest", [ n; sel ] ->
+    let sels = selectors sel in
+    let rec up (x : Dom.node) =
+      if is_element x && Selector.any sels x then Some x
+      else match x.parent with Some p -> up p | None -> None in
+    opt (up (node t n))
+  | "info", [ n ] -> let n = node t n in [ string_of_int (node_type n); node_name n ]
+  | "parent", [ n ] -> opt (node t n).parent
+  | "children", [ n ] -> many (Dom.children (node t n))
+  | "elements", [ n ] -> many (List.filter is_element (Dom.children (node t n)))
+  | "next", [ n ] -> opt (node t n).next
+  | "prev", [ n ] -> opt (node t n).prev
+  (* ---- attributes (§4.9): ns "" is null ---- *)
+  | "getAttr", [ n; k ] -> (match Nodes.find_attr (node t n) k with Some a -> [ a.value ] | None -> [])
+  | "getAttrNS", [ n; ns; local ] ->
+    (match Nodes.find_attr_ns (node t n) (Some ns) local with Some a -> [ a.value ] | None -> [])
+  | "setAttr", [ n; k; v ] ->
+    let e = node t n in
+    (* (set to the value it has: no change the cascade or the layout can
+       see, though the DOM's records it; an animation's script that sets
+       its element's style each frame, unchanged, laid the page out again
+       each time: madebyigor.com) *)
+    let same = Dom.attr e k = Some v in
+    Nodes.set_attribute e k v;
+    if not same then changed ();
+    (* an img's source: fetched even out of the document (the HTML
+       Standard's "update the image data") *)
+    let k = String.lowercase_ascii k in
+    if (k = "src" || k = "srcset") && Dom.is_html e "img" then Hashtbl.replace t.images_watched e.id e;
+    []
+  | "imageState", [ n ] -> t.image_state (node t n)
+  | "imagePixels", [ n ] -> t.image_pixels (node t n)
+  | "decodePicture", [ data ] -> t.decode_picture (bytes_of data)
+  (* an origin the user set as potentially trustworthy (Secure Contexts
+     lets a user agent be told so): ARIADNE_TRUSTWORTHY, origins
+     separated by commas *)
+  | "csp", [] -> Mutex.protect doc_csp_lock (fun () -> Option.value (Hashtbl.find_opt doc_csp t.doc.Dom.id) ~default:[])
+  (* WebSockets: the window's connections (Websocket's, set by Scripts) *)
+  | ("wsOpen" | "wsSend" | "wsClose" | "wsPoll" | "wsDrop") as op, args -> t.websocket op args
+  | "mediaShow", [ n; paused; time; duration; muted ] ->
+    let e = node t n in
+    let f s = Option.value (float_of_string_opt s) ~default:Float.nan in
+    Mutex.protect canvas_lock (fun () ->
+        Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
+        incr media_gen);
+    []
+  (* media elements' resources (Media_element's, set by Scripts) *)
+  | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
+    | "mediaDrop" | "mediaHold" | "mediaAutoplay") as op, args -> t.media op args
+  | "trustworthy", [ origin ] ->
+    (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
+     | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
+     | _ -> [])
+  (* a CSS colour (a canvas's styles): red, green, blue, alpha (0-255) *)
+  | "cssColor", [ c ] ->
+    (match Style.color ~current:0 (Css.parse_values c) with
+     | Some v -> List.map string_of_int [ (v lsr 16) land 255; (v lsr 8) land 255; v land 255; (v lsr 24) land 255 ]
+     | None -> [])
+  | "canvasText", [ family; weight; italic; size; s; mask ] -> canvas_text t family weight italic size s mask
+  (* Web Animations: an element's script animations, all of them, in
+     their composite order (the prelude's encoding: animSet's) *)
+  (* a CSS animation's and transition's state, for their Web Animations
+     objects: "A", name, index, start, paused at ("": running; the epoch's
+     ms), duration, delay (ms), iterations, direction, fill, timing,
+     cancelled; "T", property, start (its delay's end), duration (ms) *)
+  | "cssAnims", [ n ] ->
+    let e = node t n in
+    let rec doc_of (x : Dom.node) = match x.kind, x.parent, x.host with
+      | Dom.Document _, _, _ -> x.id
+      | _, Some p, _ -> doc_of p
+      | _, None, Some h -> doc_of h
+      | _ -> x.id in
+    let doc_id = doc_of e in
+    let ms f = Printf.sprintf "%.3f" (f *. 1000.) in
+    Mutex.protect Style.anim_lock (fun () ->
+        let starts = Option.value (Hashtbl.find_opt Style.anim_starts e.id) ~default:[] in
+        let info = Option.value (Hashtbl.find_opt Style.anim_info e.id) ~default:[] in
+        let anims = List.concat_map (fun (name, i, start, paused) ->
+            match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+            | None -> []
+            | Some (_, _, dur, delay, iters, dir, fill, timing) ->
+              let cancelled = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with Some h -> h.h_cancelled | None -> false in
+              (* its keyframes: each offset, declarations' count, (property, value) pairs *)
+              let frames = match Hashtbl.find_opt Style.doc_keyframes doc_id with
+                | Some kt -> Option.value (Hashtbl.find_opt kt name) ~default:[]
+                | None -> [] in
+              let frames = List.concat_map (fun (offs, ds) -> List.map (fun o -> (o, ds)) offs) frames in
+              let frames = List.stable_sort (fun (a, _) (b, _) -> compare a b) frames in
+              [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
+                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (if cancelled then "1" else "0");
+                string_of_int (List.length frames) ]
+              @ List.concat_map (fun (o, (ds : Css.decl list)) ->
+                  Printf.sprintf "%g" o :: string_of_int (List.length ds)
+                  :: List.concat_map (fun (d : Css.decl) -> [ d.name; String.trim (Css.to_string d.value) ]) ds) frames)
+            starts in
+        let trans = List.concat_map (fun (prop, _, _, start, dur, _) -> [ "T"; prop; ms start; ms dur ])
+            (Option.value (Hashtbl.find_opt Style.trans_running e.id) ~default:[]) in
+        trans @ anims)
+  (* the elements of a subtree with CSS animations or transitions, in tree order *)
+  | "cssAnimated", [ n ] ->
+    let root = node t n in
+    let ids = Mutex.protect Style.anim_lock (fun () ->
+        let h = Hashtbl.create 8 in
+        Hashtbl.iter (fun id _ -> Hashtbl.replace h id ()) Style.anim_starts;
+        Hashtbl.iter (fun id _ -> Hashtbl.replace h id ()) Style.trans_running;
+        h) in
+    if Hashtbl.length ids = 0 then []
+    else begin
+      let out = ref [] in
+      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out) root;
+      List.rev !out
+    end
+  (* a script's hold on a CSS animation: pause, play, cancel, or a new
+     start ("seek", the epoch's ms; a paused one's paused time kept) *)
+  | "cssAnimCtl", [ n; name; i; what; arg ] ->
+    let e = node t n and i = int_of_string i in
+    Mutex.protect Style.anim_lock (fun () ->
+        let h = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with
+          | Some h -> h
+          | None when i < 0 -> { Style.h_paused = None; h_cancelled = false }
+          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (e.id, name, i) h; h in
+        (match what with
+         | "pause" -> h.h_paused <- Some true
+         | "play" -> h.h_paused <- Some false; h.h_cancelled <- false
+         | "cancel" -> h.h_cancelled <- true
+         | "seek" when i < 0 ->
+           (* (a transition's: its property for the name) *)
+           let st = float_of_string arg /. 1000. in
+           (match Hashtbl.find_opt Style.trans_running e.id with
+            | Some l -> Hashtbl.replace Style.trans_running e.id
+                          (List.map (fun ((p, f, tv, _, d, tf) as x) -> if p = name then (p, f, tv, st, d, tf) else x) l)
+            | None -> ())
+         | "seek" ->
+           let st = float_of_string arg /. 1000. in
+           (match Hashtbl.find_opt Style.anim_starts e.id with
+            | Some l -> Hashtbl.replace Style.anim_starts e.id
+                          (List.map (fun ((nm, j, _, p) as x) -> if nm = name && j = i then (nm, j, st, p) else x) l)
+            | None -> ())
+         | _ -> ()));
+    changed (); []
+  | "animSet", n :: rest ->
+    let e = node t n in
+    let anims = script_anims_of rest in
+    Mutex.protect Style.anim_lock (fun () ->
+        if anims = [] then Hashtbl.remove Style.script_anims e.id else Hashtbl.replace Style.script_anims e.id anims;
+        Style.script_n := Hashtbl.length Style.script_anims);
+    changed (); []
+  (* a canvas's bitmap as its scripts drew it (RGBA, not premultiplied):
+     the window draws it (none: 0 by 0) *)
+  | "canvasPixels", [ n; w; h; data ] ->
+    let n = node t n and w = int_of_string w and h = int_of_string h in
+    let d = bytes_of data in
+    if w <= 0 || h <= 0 || String.length d <> w * h * 4 then
+      Mutex.protect canvas_lock (fun () -> Hashtbl.remove t.canvases n.id; incr canvas_gen)
+    else begin
+      (* (kept as RGBA: the window converts it, in C, as it scales it) *)
+      Mutex.protect canvas_lock (fun () ->
+          incr canvas_gen; Hashtbl.replace t.canvases n.id (w, h, d, !canvas_gen))
+    end;
+    []
+  | "setAttrNS", [ n; ns; k; v ] -> Nodes.set_attribute_ns (node t n) (Some ns) k v; changed (); []
+  | "removeAttr", [ n; k ] -> Nodes.remove_attribute (node t n) k; changed (); []
+  | "removeAttrNS", [ n; ns; local ] -> Nodes.remove_attribute_ns (node t n) (Some ns) local; changed (); []
+  | "attrNames", [ n ] -> List.map (fun (a : Dom.attr) -> a.name) (Dom.attrs (node t n))
+  | "attrList", [ n ] ->
+    (* each: its namespace ("" none), prefix ("" none), local name, value *)
+    List.concat_map (fun (a : Dom.attr) ->
+        [ Option.value (Dom.attr_ns_uri a.ans) ~default:""; Option.value (Dom.attr_prefix a) ~default:"";
+          Dom.attr_local a; a.value ]) (Dom.attrs (node t n))
+  | "text", [ n ] ->
+    let n = node t n in
+    (match n.kind with
+     | Text { data } | Comment { data } | Pi { data; _ } -> [ data ]
+     | Document _ | Doctype _ -> []
+     | _ -> [ Dom.text_content n ])
+  | "setText", [ n; s ] ->
+    let n = node t n in
+    (match n.kind with
+     | Text _ -> Nodes.set_data n s; changed ()
+     | Comment _ | Pi _ -> Nodes.set_data n s
+     | Document _ | Doctype _ -> ()
+     | _ ->
+       let txt = if s = "" then None else Some (Nodes.made (Option.value (Dom.node_document n) ~default:t.doc) (Dom.text s)) in
+       replace_children t n txt);
+    []
+  | "html", [ n ] -> [ inner_html (node t n) ]
+  | "outerHtml", [ n ] -> [ outer_html (node t n) ]
+  | "setHtml", [ n; s ] ->
+    let n = node t n in
+    (* a shadow root's: parsed in its host's context *)
+    let context = if Nodes.is_shadow_root n then Option.value n.host ~default:n else n in
+    let frag = Html.parse_fragment ~context s in
+    (* a template's: into its contents *)
+    replace_children t (Option.value n.content ~default:n) (Some frag); []
+  | "insertHtml", [ n; where; s ] ->
+    (* insertAdjacentHTML *)
+    let n = node t n in
+    let context = match where with "beforebegin" | "afterend" -> Option.value n.parent ~default:n | _ -> n in
+    let frag = Html.parse_fragment ~context s in
+    (* (the nodes it brings: their subtrees styled, as an insertion's) *)
+    List.iter (fun (c : Dom.node) -> match c.kind with
+        | Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ()) (Dom.children frag);
+    let put p c = ignore (Nodes.insert frag p c) in
+    (match String.lowercase_ascii where with
+     | "beforebegin" -> Option.iter (fun p -> put p (Some n)) n.parent
+     | "afterbegin" -> put n n.first_child
+     | "beforeend" -> put n None
+     | "afterend" -> Option.iter (fun p -> put p n.next) n.parent
+     | w -> fail "SyntaxError: '%s' is not a position" w);
+    changed (); []
+  | "insert", [ p; c; before ] ->
+    let before = if before = "" then None else Some (node t before) in
+    ignore (Nodes.pre_insert (node t c) (node t p) before);
+    changed (); []
+  | "remove", [ n ] -> Nodes.remove (node t n); changed (); []
+  (* ---- mutation observers (§4.3): options as flags (c a d s A D: childList,
+     attributes, characterData, subtree, attributeOldValue,
+     characterDataOldValue; x: shadow-including, the custom element
+     reactions' own), the filter's names joined by spaces ("-": none) ---- *)
+  | "moNew", [] -> [ string_of_int (Nodes.mo_new ()) ]
+  | "moObserve", [ ob; n; flags; filter ] ->
+    let has c = String.contains flags c in
+    let options = { Nodes.child_list = has 'c'; attributes = has 'a'; character_data = has 'd'; subtree = has 's';
+                    attribute_old_value = has 'A'; character_data_old_value = has 'D'; shadow_including = has 'x';
+                    attribute_filter = (if filter = "-" then None
+                                        else Some (List.filter (( <> ) "") (String.split_on_char ' ' filter))) } in
+    Nodes.mo_observe (int_of_string ob) (node t n) options; []
+  | "moDisconnect", [ ob ] -> Nodes.mo_disconnect (int_of_string ob); []
+  | "moTake", [ ob ] -> records (Nodes.mo_take (int_of_string ob))
+  | "moNotify", obs ->
+    (* each observer's records, after its id and their count *)
+    List.concat_map (fun ob ->
+        let r = Nodes.mo_notify (int_of_string ob) in
+        if r = [] then [] else ob :: string_of_int (List.length r) :: records r) obs
+  | "value", [ n ] -> [ Forms.value (node t n) ]
+  | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
+  | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
+  | "selected", [ o ] -> [ if Nodes.selectedness (node t o) then "1" else "0" ]
+  (* ---- document.write, open, close (the HTML Standard's 8.4): the text
+     at the parser's insertion point, parsed up to it; a script it wrote
+     returned to the writer to run ("run": now; "later": as a script put
+     in by a script), then "docResume"; "done"; "open": no insertion
+     point, the document to be opened first ---- *)
+  | "docWrite", [ d; text ] ->
+    let d = node t d in
+    (match Hashtbl.find_opt Treebuilder.active d.id with
+     | Some p when Tokenizer.insertion p.tok <> None ->
+       Tokenizer.insert p.tok text;
+       changed ();
+       if p.pending_script <> None then [ "done" ] else doc_continue p
+     | Some _ -> [ "done" ]
+     | None -> if t.ignore_writes > 0 then [ "done" ] else [ "open" ])
+  | "docResume", [ d ] ->
+    (match Hashtbl.find_opt Treebuilder.active (node t d).id with
+     | Some p ->
+       p.nesting <- p.nesting - 1;
+       Treebuilder.restore_insertion p;
+       changed ();
+       (match p.pending_script with
+        | Some _ when p.nesting > 0 -> [ "done" ]
+        | Some sc ->
+          (* the pending parsing-blocking script, its turn now *)
+          p.pending_script <- None;
+          Treebuilder.save_insertion p;
+          Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+          p.nesting <- p.nesting + 1;
+          "run" :: h sc
+        | None -> doc_continue p)
+     | None -> [ "done" ])
+  | "ignoreWrites", [ k ] -> t.ignore_writes <- max 0 (t.ignore_writes + int_of_string k); []
+  (* a blocked parser's pending script, fetched: its turn *)
+  | "docUnblock", [ d ] ->
+    (match Hashtbl.find_opt Treebuilder.active (node t d).id with
+     | Some p when p.nesting = 0 ->
+       (match p.pending_script with
+        | Some sc ->
+          p.pending_script <- None;
+          Treebuilder.save_insertion p;
+          Tokenizer.set_insertion p.tok (Some (Tokenizer.pos p.tok));
+          p.nesting <- p.nesting + 1;
+          "run" :: h sc
+        | None -> doc_continue p)
+     | _ -> [ "done" ])
+  (* the form owner (the HTML Standard's), the form's listed elements, its
+     names (name, then the element; listed ones', then imgs') *)
+  | "formOwner", [ n ] -> opt (Forms.form_of (node t n))
+  | "formElements", [ f ] -> many (Forms.listed_elements (node t f))
+  | "formNames", [ f ] ->
+    let f = node t f in
+    let names (e : Dom.node) =
+      List.concat_map (fun k -> match Dom.attr e k with Some v when v <> "" -> v :: h e | _ -> []) [ "id"; "name" ] in
+    List.concat_map names (Forms.listed_elements f) @ [ "" ] @ List.concat_map names (Forms.form_imgs f)
+  | "docParsing", [ d ] -> [ (if Hashtbl.mem Treebuilder.active (node t d).id then "1" else "0") ]
+  | "docCanOpen", [ d ] ->
+    (match Hashtbl.find_opt Treebuilder.active (node t d).id with
+     | Some p when p.nesting > 0 -> [ "0" ]
+     | _ -> [ "1" ])
+  | "docOpen", [ d ] ->
+    let d = node t d in
+    (match Hashtbl.find_opt Treebuilder.active d.id with
+     | Some p when p.nesting > 0 -> []
+     | active ->
+       (* the active parser aborted; the document emptied; a parser of the
+          script's, its input open *)
+       Option.iter (fun (p : Treebuilder.p) -> p.stopped <- true; p.aborted <- true) active;
+       Nodes.replace_all None d;
+       Dom.set_quirks d Dom.No_quirks;
+       Hashtbl.replace Treebuilder.active d.id (Treebuilder.script_created d);
+       changed (); [])
+  | "docClose", [ d ] ->
+    let d = node t d in
+    (match Hashtbl.find_opt Treebuilder.active d.id with
+     | Some p when p.script_created ->
+       Tokenizer.close_input p.tok;
+       changed ();
+       if p.pending_script <> None then [ "done" ] else doc_continue p
+     | _ -> [ "done" ])
+  (* a document's focused element (a script's focus steps): "" none *)
+  | "setFocus", [ d; n ] ->
+    let d = node t d in
+    if n = "" then (Hashtbl.remove Nodes.focused d.id; t.focus_request <- Some None)
+    else (let n = node t n in Hashtbl.replace Nodes.focused d.id n; t.focus_request <- Some (Some n));
+    changed (); []
+  | "setSelected", [ o; v ] -> Forms.set_selected (node t o) (v = "1"); changed (); []
+  | "formReset", [ f ] -> List.iter Forms.reset_control (Forms.controls (node t f)); changed (); []
+  | "setChecked", [ n; v ] ->
+    let n = node t n in
+    if v = "1" && Forms.kind n = Forms.Radio then (Forms.toggle n) else Forms.set_checked n (v = "1"); []
+  | "title", [ d ] ->
+    (match Dom.find (fun n -> Dom.is_html n "title") (node t d) with
+     | Some n -> [ String.trim (Text.collapse (Dom.text_content n)) ] | None -> [ "" ])
+  | "setTitle", [ d; s ] ->
+    let d = node t d in
+    (match Dom.find (fun n -> Dom.is_html n "title") d with
+     | Some n -> replace_children t n (Some (Nodes.made d (Dom.text s)))
+     | None ->
+       Option.iter (fun hd ->
+           let ti = Nodes.create_element d Dom.Html "title" in
+           Dom.append ti (Nodes.made d (Dom.text s)); Dom.append hd ti) (head_of d));
+    []
+  (* ---- CSSOM: declarations validated by the grammar, serialized ---- *)
+  | "cssParseDecls", [ text ] ->
+    (* a declaration block's text: each valid declaration's name, value, priority ("1": important) *)
+    List.concat_map (fun (d : Css.decl) ->
+        if Cssgrammar.valid d.name d.value then [ d.name; Cssgrammar.serialize d.value; (if d.important then "1" else "") ]
+        else []) (Css.parse_declarations text)
+  | "cssParseValue", [ prop; text ] ->
+    let v = Css.parse_values text in
+    if Cssgrammar.valid prop v then [ Cssgrammar.serialize v ] else []
+  | "cssParseSheet", [ text ] -> [ sheet_json (Css.parse_stylesheet text) ]
+  | "cssParseRule", [ text ] ->
+    (* insertRule's: one rule, nothing else *)
+    (match Css.parse_stylesheet text with
+     | [ r ] -> [ sheet_json [ r ] ]
+     | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
+  | "setSheetText", [ n; was; now ] ->
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); changed (); []
+  | "clearSheetText", [ n ] ->
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); changed (); []
+  (* a popover shown or hidden (the prelude's showPopover, hidePopover):
+     the state :popover-open matches *)
+  | "popoverOpen", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.popover_open e.id () else Hashtbl.remove Nodes.popover_open e.id;
+    changed (); []
+  (* a dialog shown modal or closed (the prelude's showModal, close):
+     the state :modal matches *)
+  | "dialogModal", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
+    changed (); []
+  | "setAdopted", d :: texts ->
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
+  | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
+  | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
+  | "cssSupports", [ prop; value ] ->
+    [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]
+  | "decoderNew", [ label; fatal; ignore_bom ] ->
+    (match Encoding.of_label label with
+     | None | Some Encoding.Replacement -> []
+     | Some enc ->
+       incr text_decoder_next;
+       Hashtbl.replace text_decoders !text_decoder_next
+         { d = Encoding.decoder ~fatal:(fatal = "1") enc; enc; ignore_bom = ignore_bom = "1"; bom_seen = false };
+       [ string_of_int !text_decoder_next; String.lowercase_ascii (Encoding.name enc) ])
+  | "decode", [ id; bytes; stream ] ->
+    (match Hashtbl.find_opt text_decoders (int_of_string id) with
+     | None -> fail "TypeError: no such decoder"
+     | Some td ->
+       let b = Buffer.create 64 in
+       (match Encoding.run td.d ~flush:(stream <> "1") b (bytes_of bytes) with
+        | () -> ()
+        | exception Encoding.Fatal ->
+          Hashtbl.replace text_decoders (int_of_string id)
+            { td with d = Encoding.decoder ~fatal:true td.enc; bom_seen = false };
+          fail "TypeError: the data is not valid %s" (Encoding.name td.enc));
+       let out = Buffer.contents b in
+       (* the byte order mark: the first decoded U+FEFF, once (UTF-8, UTF-16) *)
+       let out =
+         if td.bom_seen || td.ignore_bom || out = ""
+            || not (List.mem td.enc [ Encoding.Utf8; Encoding.Utf16le; Encoding.Utf16be ]) then out
+         else (td.bom_seen <- true;
+               if String.length out >= 3 && String.sub out 0 3 = "\xEF\xBB\xBF" then String.sub out 3 (String.length out - 3) else out) in
+       if out <> "" then td.bom_seen <- true;
+       (* a stream's end: a fresh decoder for the next *)
+       if stream <> "1" then
+         Hashtbl.replace text_decoders (int_of_string id) { td with d = Encoding.decoder ~fatal:td.d.fatal td.enc; bom_seen = false };
+       [ out ])
+  | "cssProperties", [] ->
+    (* each property: its name, its CSSOM attributes' names (space-separated) *)
+    List.concat_map (fun (n, _, _, _, names) -> [ n; String.concat " " names ]) Css_data.properties
+  (* a request waited for (a synchronous XMLHttpRequest, a module): in a
+     thread, waited for in slices; given up if the page is left meanwhile
+     (jsd waits with it: no page's scripts would run) *)
+  | "fetch", args ->
+    let cell = ref None in
+    t.spawn (fun () -> cell := Some (try Ok (t.fetch args) with e -> Error e));
+    let rec wait () = match !cell with
+      | Some (Ok r) -> r
+      | Some (Error e) -> raise e
+      | None -> if t.gone then failwith "no such page" else (t.sleep 0.02; wait ()) in
+    wait ()
+  (* a request in a thread of its own (the page's scripts go on): its
+     number; then its answer, once in ([] until then; "!" and the error) *)
+  | "fetchStart", args ->
+    let id = Hashtbl.length t.fetches + 1 + Random.int 1_000_000 in
+    let cell = ref None in
+    Hashtbl.replace t.fetches id cell;
+    t.spawn (fun () ->
+        let r = try t.fetch args with Failure m -> [ "!"; m ] | e -> [ "!"; Printexc.to_string e ] in
+        cell := Some r);
+    [ string_of_int id ]
+  | "fetchPoll", [ id ] ->
+    (match Hashtbl.find_opt t.fetches (int_of_string id) with
+     | Some { contents = Some r } -> Hashtbl.remove t.fetches (int_of_string id); r
+     | Some _ -> []
+     | None -> [ "!"; "no such request" ])
+  | "box", [ n ] ->
+    (match t.geometry.box (node t n) with
+     | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
+     | None -> [])
+  | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
+  | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
+  | "setScroll", [ n; x; y ] ->
+    t.set_scroll (node t n) (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
+  | "viewport", [] ->
+    let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
+  | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
+  | "computed", [ n; prop ] -> [ t.geometry.computed (node t n) (String.lowercase_ascii prop) ]
+  | "scrollTo", [ x; y ] ->
+    t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
+  | "resourceTiming", [ url ] -> !resource_timing url
+  | "navigate", [ url; replace ] -> t.navigation <- Some (url, replace = "1"); []
+  (* the HTML Standard's "download the hyperlink": a URL, or a blob's bytes *)
+  | "download", [ url; name ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, None) ]; []
+  | "saveDownload", [ url; name; data ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, Some (bytes_of data)) ]; []
+  (* a tab opened: only within 5 s of the user's click, which it uses up
+     (the HTML Standard's transient activation: popups' blocker) *)
+  | "open", [ url ] ->
+    if t.clock () -. t.activation < 5. then (t.activation <- neg_infinity; t.opened <- url :: t.opened; [ "1" ])
+    else [ "0" ]
+  | "postMessage", [ target; data; origin ] ->
+    if List.length t.outbox < 200 then t.outbox <- (target, data, origin) :: t.outbox; []
+  | "prefetch", [ url ] -> t.prefetch url; []
+  | "prefetchModule", [ url ] -> t.prefetch_module url; []
+  | "worker", [ url; code ] -> [ t.start_worker url code ]
+  | "workerEnd", [ id ] -> t.end_worker id; []
+  | "portClaim", [ gid ] -> t.claim_port gid; []
+  | "frameRealm", [ n ] -> t.frame_realm (node t n)
+  | "frameWindow", [ n ] -> t.frame_window (node t n)
+  | "node", [ n ] -> h (node t n)
+  | "frameRealmCx", [ sid; id ] -> t.set_realm_cx sid id; []
+  | "preludeSource", [] -> t.prelude ()
+  (* carets: a point's text position (CSSOM View's caretPositionFromPoint,
+     a click in an editing host), a position's caret box; the DOM's offsets
+     are UTF-16 code units, the layout's bytes *)
+  | "caretAt", [ x; y ] ->
+    (match t.geometry.caret_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0) with
+     | Some (n, b) -> h n @ [ string_of_int (utf16_of_byte (text_data n) b) ]
+     | None -> [])
+  | "caretRect", [ n; off ] ->
+    let n = node t n in
+    let o = Option.value (int_of_string_opt off) ~default:0 in
+    let b = match n.kind with Dom.Text _ -> byte_of_utf16 (text_data n) o | _ -> 0 in
+    (match t.geometry.caret_rect n b with Some (x, y, hh) -> [ string_of_int x; string_of_int y; string_of_int hh ] | None -> [])
+  (* a selection to highlight in an editing host: (text node, start, end)
+     triples, UTF-16 offsets; none: cleared *)
+  | "selection", segs ->
+    let rec go = function
+      | n :: a :: b :: rest ->
+        (match node t n with
+         | n ->
+           let d = text_data n in
+           (n, byte_of_utf16 d (Option.value (int_of_string_opt a) ~default:0), byte_of_utf16 d (Option.value (int_of_string_opt b) ~default:0)) :: go rest
+         | exception _ -> go rest)
+      | _ -> [] in
+    t.sel_segments <- go segs; []
+  (* the system's clipboard, for the Clipboard API's events (the user's
+     copy, cut, paste) and navigator.clipboard *)
+  | "clipboardRead", [] -> [ t.clipboard_read () ]
+  | "clipboardWrite", [ s ] -> t.clipboard_write s; []
+  (* the caret to draw (none: ""), as the selection is in an editing host *)
+  | "caret", [] -> t.caret <- None; t.caret_range <- None; []
+  (* the caret: a collapsed live range (the selection's), drawn where it is *)
+  | "caretRange", [ id ] -> t.caret <- None; t.caret_range <- int_of_string_opt id; []
+  | "caret", [ n; off ] ->
+    let n = node t n in
+    let o = Option.value (int_of_string_opt off) ~default:0 in
+    t.caret_range <- None;
+    t.caret <- Some (n, (match n.kind with Dom.Text _ -> byte_of_utf16 (text_data n) o | _ -> 0)); []
+  | "elementAt", [ x; y ] ->
+    opt (t.geometry.element_at (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0))
+  | "matchMedia", [ q ] -> [ (if t.geometry.media q then "1" else "0") ]
+  | "activation", [] ->
+    [ (if t.ever_active then "1" else "0"); (if t.clock () -. t.activation < 5. then "1" else "0") ]
+  | "storage", args -> t.storage args
+  (* the HTML Standard's form submission, its navigation (the prelude did
+     the rest): GET to the URL made, or POST of the body (bytes, as the
+     wire's code points) *)
+  | "submitNav", [ f; submitter; meth; url; ctype; body ] ->
+    let req = if meth = "post" then Forms.Post (url, (ctype, bytes_of body)) else Forms.Get url in
+    t.submit_request <- Some (node t f, (if submitter = "" then None else Some (node t submitter)), req); []
+  | "formSubmittable", [ f ] -> many (Forms.submittable_elements (node t f))
+  | "ready", [ url ] -> [ (if t.ready url then "1" else "0") ]
+  | "cookie", [] -> [ (fst t.cookies) () ]
+  | "setCookie", [ c ] -> (snd t.cookies) c; []
+  | op, args -> fail "no DOM operation %s/%d" op (List.length args)
+
+(* what changed, for the cascade: an element's subtree and its later
+   siblings' (their sibling selectors, :nth-child, :empty); anything else
+   (form states, focus, shadow trees, sheets): all *)
+let dirty t (n : Dom.node) =
+  match n.kind with
+  | Dom.Element _ ->
+    Hashtbl.replace t.dirt n.id n;
+    let rec after (x : Dom.node option) = match x with
+      | Some x -> Hashtbl.replace t.dirt x.id x; after x.next
+      | None -> () in
+    after n.next
+  | _ -> t.dirt_all <- true
+
+(* a parent whose children changed: its style and its children's again
+   (:empty, :nth-child, :last-child...), their subtrees kept if the same *)
+let recheck_children t (p : Dom.node) =
+  match p.kind with
+  | Dom.Element _ ->
+    Hashtbl.replace t.check p.id p;
+    List.iter (fun (c : Dom.node) -> match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
+      (Dom.children p)
+  | Dom.Document _ | Dom.Fragment -> ()
+  | _ -> t.dirt_all <- true
+
+(* (ARIADNE_DEBUG) the operation that last made it all, for the trace *)
+let all_by = ref ""
+
+let mark_dirt ?old t op args =
+  let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
+  let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
+  (* a node in no document (connected to none): nothing rendered changed
+     (the DOM Standard's "connected"); an insertion may have taken a node
+     out of the document, though: those always count *)
+  let rec connected (n : Dom.node) = match n.kind, n.parent with
+    | Dom.Document _, _ -> true
+    | _, Some p -> connected p
+    | _, None -> (match n.host with Some h -> connected h | None -> false) in
+  let detached = match op, arg 0 with
+    | ("insert" | "replaceChild" | "replaceAll"), _ -> false
+    | _, Some n -> not (connected n)
+    | _, None -> false in
+  let was_all = t.dirt_all in
+  if not detached then begin
+  (match op, args with
+  (* the style attribute: its element's subtree (no selector reads it) *)
+  | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
+    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+  (* a script's animations: its element's subtree, as its style attribute *)
+  | ("animSet" | "cssAnimCtl"), _ ->
+    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+  (* an attribute: the cascade asks the rules what it changes *)
+  | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: name :: _ when old <> None ->
+    (match arg 0 with
+     | Some n when elem n ->
+       let prev = match Hashtbl.find_opt t.attr_changes n.id with Some (_, l) -> l | None -> [] in
+       (* the first old value counts (it is what the last cascade saw) *)
+       if not (List.mem_assoc name prev) then
+         Hashtbl.replace t.attr_changes n.id (n, (name, Option.get old) :: prev)
+     | _ -> t.dirt_all <- true)
+  | ("setAttr" | "setAttrNS" | "removeAttr" | "removeAttrNS" | "toggleAttr" | "setAttrNode" | "removeAttrNode"
+    | "setAttrValue"), _ ->
+    (match arg 0 with Some n -> dirty t n | None -> t.dirt_all <- true)
+  (* a child in or out: the parent and its children rechecked; a node
+     moved in, its subtree again *)
+  | ("insert" | "replaceChild"), _ ->
+    (match arg 0, arg 1 with
+     | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
+     | Some p, None -> recheck_children t p
+     | _ -> t.dirt_all <- true)
+  | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
+    (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
+  (* insertAdjacentHTML: its new nodes marked by the operation; the parent
+     they went in, and its children, rechecked *)
+  | "insertHtml", [ _; where; _ ] ->
+    (match arg 0 with
+     | Some n ->
+       (match String.lowercase_ascii where, n.parent with
+        | ("beforebegin" | "afterend"), Some p -> recheck_children t p
+        | ("beforebegin" | "afterend"), None -> ()
+        | _ -> recheck_children t n)
+     | None -> t.dirt_all <- true)
+  (* a custom element defined: :defined matches it now, its subtree and its
+     later siblings (descendant and sibling combinators) again, not all (a
+     page defining hundreds restyled all at each: YouTube, mynos-ea9s;
+     :has() makes a cascade of all by itself) *)
+  | "ceDefined", _ ->
+    (match arg 0 with Some n -> dirty t n | None -> t.dirt_all <- true)
+  (* a shadow root attached: the host's subtree again *)
+  | "attachShadow", _ ->
+    (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
+  | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+  | _ -> t.dirt_all <- true);
+  if t.dirt_all && not was_all then all_by := op
+  end
+
+(* the cascade's: the elements to restyle (None: all), now forgotten *)
+(* changes not yet taken (take_dirt): the tree is not as last restyled *)
+let has_dirt t = t.dirt_all || Hashtbl.length t.dirt > 0 || Hashtbl.length t.check > 0 || Hashtbl.length t.attr_changes > 0
+
+let take_dirt t =
+  let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
+  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
+  r
+
+(* the operations that changed trees since the trace last asked *)
+let changes_by_op : (string, int) Hashtbl.t = Hashtbl.create 16
+let changes_lock = Mutex.create ()
+let take_changes () =
+  Mutex.protect changes_lock (fun () ->
+      let l = List.sort (fun (_, a) (_, b) -> compare b a) (List.of_seq (Hashtbl.to_seq changes_by_op)) in
+      Hashtbl.reset changes_by_op;
+      String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %d" k v) l))
+
+(* the DOM Standard's exceptions, as the script will throw them *)
+let call_measured t op args =
+  (* an input's type changed by an attribute change: its type change steps *)
+  let input = match op, args with
+    | ("setAttr" | "setAttrNS" | "removeAttr" | "removeAttrNS" | "toggleAttr" | "setAttrNode" | "removeAttrNode" | "setAttrValue"), n :: _ ->
+      (match node t n with
+       | e when Dom.is_html e "input" -> Some (e, Forms.type_of e, Forms.value_mode e, Forms.value e)
+       | _ -> None
+       | exception _ -> None)
+    | _ -> None in
+  try
+    (* a form attribute set or removed: the parser's form association dropped *)
+    (match op, args with
+     | ("setAttr" | "removeAttr" | "toggleAttr"), n :: "form" :: _ ->
+       (match node t n with e -> Hashtbl.remove Nodes.parser_form e.id | exception _ -> ())
+     | _ -> ());
+    let v0 = t.version in
+    (* an attribute's value before (the cascade's invalidation) *)
+    let old_attr = match op, args with
+      | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
+        (match node t n with e -> Some (Dom.attr e (String.lowercase_ascii name)) | exception _ -> None)
+      | _ -> None in
+    let key = match op, args with
+      | "setAttr", [ n; k; v ] ->
+        (match node t n with
+         | e -> Printf.sprintf "setAttr %s.%s%s" (node_name e) k (if Dom.attr e k = Some v then " (same)" else "")
+         | exception _ -> op)
+      | "removeChild", [ _; c ] -> (match node t c with e -> "removeChild " ^ node_name e | exception _ -> op)
+      | _ -> op in
+    let r = call_ t op args in
+    if t.version <> v0 then mark_dirt ?old:old_attr t op args;
+    (* (the operations that changed the tree, counted: the trace's) *)
+    if t.version <> v0 then
+      Mutex.protect changes_lock (fun () ->
+          Hashtbl.replace changes_by_op key (1 + Option.value (Hashtbl.find_opt changes_by_op key) ~default:0));
+    Option.iter (fun (e, ty, old_mode, old_value) ->
+        if Forms.type_of e <> ty then Forms.type_changed e ~old_mode ~old_value) input;
+    r
+  with Nodes.Dom_error (name, m) -> failwith ("DOMException:" ^ name ^ ":" ^ m)
+
+(* the calls a page's scripts make, by operation: how many, how long
+   (ARIADNE_DEBUG: a slow script's trace says where its time went) *)
+let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
+let op_lock = Mutex.create ()
+(* ARIADNE_SLOW_CALLS=MS: a call slower than MS ms told ([slow_call_log]),
+   with each thread's processor time meanwhile, the most first: in this
+   program of threads, which one worked while the call waited (mynos-9d65).
+   [thread_times] reads them (the kernel's: tid, name, ms); a hook, the core
+   being built on the host too. Lighter than ARIADNE_DEBUG: two readings a
+   call, nothing else *)
+let slow_calls_ms =
+  match Sys.getenv_opt "ARIADNE_SLOW_CALLS" with
+  | Some s -> Option.value (float_of_string_opt s) ~default:100.
+  | None -> -1.
+let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
+let slow_call_log : (string -> unit) ref = ref prerr_endline
+let call_timed t op args =
+  let s0 = !thread_times () and t0 = t.clock () in
+  Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
+      let ms = (t.clock () -. t0) *. 1000. in
+      if ms >= slow_calls_ms then begin
+        let before tid = match List.find_opt (fun (t', _, _) -> t' = tid) s0 with Some (_, _, c) -> c | None -> 0 in
+        let d = List.filter_map (fun (tid, name, c) ->
+            let d = c - before tid in if d > 0 then Some (d, name, tid) else None) (!thread_times ()) in
+        let d = List.sort (fun (a, _, _) (b, _, _) -> compare b a) d in
+        let arg = match args with _ :: a :: _ -> " " ^ (if String.length a > 60 then String.sub a 0 60 ^ "..." else a) | _ -> "" in
+        !slow_call_log (Printf.sprintf "slow call %s%s: %.0f ms; threads' processor time meanwhile: %s" op arg ms
+                          (if d = [] then "none"
+                           else String.concat ", " (List.map (fun (d, n, tid) ->
+                               Printf.sprintf "%s (%d) %d ms" (if n = "" then "?" else n) tid d)
+                               (List.filteri (fun i _ -> i < 6) d))))
+      end)
+
+let call t op args =
+  if not profiling then (if slow_calls_ms >= 0. then call_timed t op args else call_measured t op args)
+  else begin
+    let t0 = t.clock () and c0 = Sys.time () in
+    Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
+        let d = t.clock () -. t0 in
+        (* one over 50 ms, with Ariadne's processor time meanwhile (its
+           threads' work, or a wait on something else: mynos-9d65) *)
+        if d > 0.05 then
+          !slow_query_log (Printf.sprintf "slow call %s: %.0f ms; Ariadne's processor time %.0f ms"
+                             op (d *. 1000.) ((Sys.time () -. c0) *. 1000.));
+        Mutex.protect op_lock (fun () ->
+            let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
+            Hashtbl.replace op_times op (n + 1, s +. d)))
+  end
+(* the counts since the last call, the costliest first *)
+let take_op_times () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq op_times) in
+      Hashtbl.reset op_times;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+
+
+(* the caret to draw now: a live range's start (if collapsed), or the one
+   told *)
+let caret_now t =
+  match t.caret_range with
+  | Some id ->
+    (match Nodes.range id with
+     | r when r.Nodes.sc == r.ec && r.so = r.eo ->
+       Some (r.sc, (match r.sc.Dom.kind with Dom.Text _ -> byte_of_utf16 (text_data r.sc) r.so | _ -> 0))
+     | _ -> None
+     | exception _ -> None)
+  | None -> t.caret

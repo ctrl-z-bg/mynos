@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<title>Platform APIs</title>
+<h1>Platform APIs</h1>
+<p>Each line: a check of a standard API, done by this page's script.</p>
+<ol id="out"></ol>
+<div id="tree"><p id="p1">one <b id="b1">two</b></p><p id="p2">three</p></div>
+<form id="f"><input id="req" name="q" required><input id="em" type="email" value="not-an-email"><input id="num" type="number" min="1" max="5" value="9"></form>
+<table id="t"><tbody><tr><td>a</td></tr></tbody></table>
+<script>
+const out = document.getElementById("out");
+const check = (name, f) => {
+  let ok, why = "";
+  try { ok = f(); } catch (e) { ok = false; why = " (" + e + ")"; }
+  const li = document.createElement("li");
+  li.textContent = (ok === true ? "pass: " : "FAIL: ") + name + (ok !== true && ok !== false ? " (" + ok + ")" : "") + why;
+  out.appendChild(li);
+};
+const $ = id => document.getElementById(id);
+check("compareDocumentPosition: b1 follows p1's start, p2 follows p1",
+  () => ($("p1").compareDocumentPosition($("b1")) & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0
+     && ($("p1").compareDocumentPosition($("p2")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+check("getRootNode is the document", () => $("b1").getRootNode() === document);
+check("TreeWalker: the elements of #tree in order", () => {
+  const w = document.createTreeWalker($("tree"), NodeFilter.SHOW_ELEMENT), ids = [];
+  while (w.nextNode()) ids.push(w.currentNode.id);
+  return ids.join(",") === "p1,b1,p2" || ids.join(",");
+});
+check("events: capture down, then bubbling up", () => {
+  const seen = [];
+  $("tree").addEventListener("ping", () => seen.push("capture tree"), true);
+  $("tree").addEventListener("ping", () => seen.push("bubble tree"));
+  $("b1").addEventListener("ping", e => seen.push("target " + e.eventPhase));
+  $("b1").dispatchEvent(new Event("ping", { bubbles: true }));
+  return seen.join(", ") === "capture tree, target 2, bubble tree" || seen.join(", ");
+});
+check("an event from a script is not trusted", () => { const e = new Event("x"); $("p2").dispatchEvent(e); return e.isTrusted === false; });
+check("DOMMatrix: rotate(90deg) maps (1, 0) to (0, 1)", () => {
+  const p = new DOMMatrix("rotate(90deg)").transformPoint(new DOMPoint(1, 0));
+  return Math.abs(p.x) < 1e-9 && Math.abs(p.y - 1) < 1e-9;
+});
+check("Request: its method, its body", () => { const r = new Request("https://example.com/x", { method: "post", body: "a=1" }); return r.method === "POST" && r.url.endsWith("/x"); });
+check("validity: required and empty", () => $("req").validity.valueMissing && !$("req").checkValidity());
+check("validity: a bad email, a number past its max", () => $("em").validity.typeMismatch && $("num").validity.rangeOverflow);
+check("tables: insertRow, insertCell, rowIndex", () => { const r = $("t").insertRow(); r.insertCell().textContent = "b"; return $("t").rows.length === 2 && r.rowIndex === 1; });
+check("localStorage keeps an item", () => { localStorage.setItem("api-test", "kept"); return localStorage.getItem("api-test") === "kept" && localStorage["api-test"] === "kept"; });
+check("matchMedia: the viewport is at least 100px wide", () => matchMedia("(min-width: 100px)").matches === true);
+check("screen and the window: numbers", () => typeof screen.width === "number" && screen.colorDepth === 24 && window.length === 0);
+check("document: URL, compatMode, characterSet", () => document.URL === location.href && document.compatMode === "CSS1Compat" && document.characterSet === "UTF-8");
+check("NodeList and HTMLCollection", () => document.querySelectorAll("p") instanceof NodeList && document.body.children instanceof HTMLCollection);
+check("Range: the text of a node's contents", () => { const r = document.createRange(); r.selectNodeContents($("p2")); return r.toString() === "three"; });
+check("CSS.escape", () => CSS.escape("1a b") === "\\31 a\\ b");
+const box = document.createElement("div");
+document.body.appendChild(box);
+check("style: an invalid value is not set, a valid one is", () => {
+  box.style.setProperty("width", "12 apples");
+  box.style.width = "40px";
+  return box.style.width === "40px" && box.style.getPropertyValue("width") === "40px";
+});
+check("style: cssText, colors serialized", () => {
+  box.style.cssText = "color: #ff0000; margin-top: 2px !important; bogus: 1";
+  return box.style.cssText === "color: rgb(255, 0, 0); margin-top: 2px !important;" && box.style.length === 2;
+});
+const sheet = document.createElement("style");
+sheet.textContent = ".cssom-probe { width: 10px }";
+document.head.appendChild(sheet);
+check("styleSheets, insertRule: the cascade sees it", () => {
+  const s = sheet.sheet;
+  s.insertRule(".cssom-probe { width: 33px }", 1);
+  box.className = "cssom-probe";
+  box.style.cssText = "";
+  return document.styleSheets.length >= 1 && s.cssRules.length === 2
+    && s.cssRules[1].selectorText === ".cssom-probe" && getComputedStyle(box).width === "33px";
+});
+check("a constructed sheet, adopted", () => {
+  const c = new CSSStyleSheet();
+  c.replaceSync(".cssom-probe { width: 44px }");
+  document.adoptedStyleSheets = [c];
+  return getComputedStyle(box).width === "44px";
+});
+check("CSS.supports: the grammar's answer", () =>
+  CSS.supports("color", "red") && !CSS.supports("color", "nope") && CSS.supports("(margin: 0 auto)") && !CSS.supports("(margin: x)"));
+const early = document.createElement("x-probe");
+document.body.appendChild(early);
+const seenCE = [];
+class XProbe extends HTMLElement {
+  static get observedAttributes() { return ["mode"]; }
+  constructor() { super(); this.made = true; }
+  connectedCallback() { seenCE.push("connected"); }
+  disconnectedCallback() { seenCE.push("disconnected"); }
+  attributeChangedCallback(n, o, v) { seenCE.push(n + ":" + o + ">" + v); }
+}
+customElements.define("x-probe", XProbe);
+check("custom elements: an element in the page upgraded, then its reactions", () => {
+  const upgraded = early instanceof XProbe && early.made === true;
+  early.setAttribute("mode", "on");
+  early.remove();
+  return upgraded && seenCE.join(",") === "connected,mode:null>on,disconnected" || seenCE.join(",");
+});
+check("custom elements: createElement constructs a defined one", () => {
+  const e = document.createElement("x-probe");
+  return e instanceof XProbe && e.made && customElements.get("x-probe") === XProbe && customElements.getName(XProbe) === "x-probe";
+});
+const sh = document.createElement("div");
+sh.innerHTML = "<b>light</b>";
+document.body.appendChild(sh);
+const sr = sh.attachShadow({ mode: "open" });
+sr.innerHTML = "<i id='inner'>shadow</i><slot></slot>";
+check("shadow DOM: attachShadow, the slot's assigned nodes", () =>
+  sh.shadowRoot === sr && sr.host === sh && sr.querySelector("slot").assignedNodes()[0] === sh.firstChild
+  && sh.firstChild.assignedSlot === sr.querySelector("slot"));
+check("shadow DOM: an event retargeted to the host outside its tree", () => {
+  let outside = null, inside = null;
+  const f = e => { outside = e.target; };
+  document.addEventListener("ping2", f);
+  sr.addEventListener("ping2", e => { inside = e.target; });
+  sr.getElementById("inner").dispatchEvent(new Event("ping2", { bubbles: true, composed: true }));
+  document.removeEventListener("ping2", f);
+  return inside === sr.getElementById("inner") && outside === sh;
+});
+check("shadow DOM: getRootNode composed, closed roots hidden", () => {
+  const inner = sr.getElementById("inner");
+  const c = document.createElement("span"); c.attachShadow({ mode: "closed" });
+  return inner.getRootNode() === sr && inner.getRootNode({ composed: true }) === document && c.shadowRoot === null;
+});
+const fm = document.createElement("form");
+fm.innerHTML = "<input name=a value=one><input type=checkbox name=c><select name=s><option>x<option selected>y</select>";
+document.body.appendChild(fm);
+check("forms: value and checkedness apart from the attributes; reset", () => {
+  const [a, c, sel] = [fm.elements[0], fm.elements[1], fm.querySelector("select")];
+  a.value = "two"; c.checked = true; sel.selectedIndex = 0;
+  const mid = a.getAttribute("value") === "one" && a.defaultValue === "one" && a.value === "two" && c.defaultChecked === false
+    && sel.value === "x";
+  fm.reset();
+  return mid && a.value === "one" && c.checked === false && sel.value === "y" && sel.selectedIndex === 1;
+});
+check("focus: focus(), activeElement, :focus, the events", () => {
+  const a = fm.elements[0], seen = [];
+  a.addEventListener("focus", () => seen.push("focus"));
+  fm.elements[1].addEventListener("blur", () => seen.push("blur"));
+  fm.elements[1].focus(); a.focus();
+  const ok = document.activeElement === a && a.matches(":focus") && fm.matches(":focus-within") && seen.join() === "blur,focus";
+  a.blur();
+  return ok && document.activeElement === document.body;
+});
+const fr = document.createElement("iframe");
+fr.style.cssText = "width: 300px; height: 40px";
+document.body.appendChild(fr);
+check("a fresh iframe: its own JSON works", () => fr.contentWindow.JSON.parse('{"a":1}').a === 1);
+check("its realm is its own (another Array), its parent this window", () =>
+  fr.contentWindow.Array !== Array && fr.contentWindow.parent === window && fr.contentWindow.frameElement === fr);
+check("the page writes into its document", () => {
+  fr.contentDocument.body.innerHTML = "<p style='margin:4px'>written by the parent page</p>";
+  return fr.contentDocument.body.textContent === "written by the parent page";
+});
+const bc1 = new BroadcastChannel("api"), bc2 = new BroadcastChannel("api");
+bc2.onmessage = e => check("BroadcastChannel: one channel hears another", () => e.data === "hello");
+bc1.postMessage("hello");
+</script>
+<p id="w1">before</p><script id="ws">window.__cs = document.currentScript; document.write("<b id='written'>w</b><script>document.write('<i id=nested>n<\/i>')<\/script>");</script><p id="w2">after</p>
+<script>
+check("document.write: at the insertion point, a written script's writes too; currentScript", () => {
+  const ids = [];
+  for (let n = $("w1"); n; n = n.nextElementSibling) ids.push(n.id || n.localName);
+  return (ids.join(",") === "w1,ws,written,script,nested,w2" || ids.join(",")) && window.__cs === $("ws");
+});
+</script>
+<script>window.__lateSeen = !!document.getElementById("late");</script>
+<p id="late">late</p>
+<script>check("the parser: a script sees only what the parser reached", () => window.__lateSeen === false && !!$("late"));</script>
+<script type="importmap">{"imports": {"lib": "data:text/javascript,export const x = 42;"}}</script>
+<script type="module">import { x } from "lib"; window.__modX = x; window.__modMeta = import.meta.url === document.baseURI;</script>
+<script nomodule>window.__nomoduleRan = true;</script>
+<script>
+document.addEventListener("DOMContentLoaded", () =>
+  check("modules: an import map, an import, import.meta; nomodule not run", () =>
+    window.__modX === 42 && window.__modMeta === true && window.__nomoduleRan === undefined || [window.__modX, window.__modMeta, window.__nomoduleRan].join()));
+</script>

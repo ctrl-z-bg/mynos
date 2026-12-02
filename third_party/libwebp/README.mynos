@@ -1,0 +1,10 @@
+libwebp 1.4.0 (https://github.com/webmproject/libwebp, tag v1.4.0, commit
+845d5476a866141ba35ac133f856fa62f0b7445f), its decoder only: the sources
+of makefile.unix's DEC_OBJS, DSP_DEC_OBJS and UTILS_DEC_OBJS, with the
+headers of src/dec, src/dsp, src/utils and src/webp and the two of src/enc
+the decoder's lossless.h includes, unchanged (not the
+encoder, mux, demux, sharpyuv, examples and build files). The WebM
+project's (Google's), under a BSD licence (COPYING) with its patent grant
+(PATENTS); its authors in AUTHORS. MyNOS's picture service, imaged
+(services/image), decodes WebP with it (lossy and lossless, with alpha;
+an animation's frames are not read: that needs demux).

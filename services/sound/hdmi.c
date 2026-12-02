@@ -36,8 +36,8 @@
  * rate (60, 59.94...) when close. The MAI's own clock is 108 MHz
  * divided to fs (MAI_SMP).
  *
- * The mixer's 22050 Hz becomes 44100 (HDMI's sinks need 32, 44.1 or 48
- * kHz), each frame doubled with a midpoint before it.
+ * The mixer's 44100 Hz goes out as it is (HDMI's sinks need 32, 44.1 or
+ * 48 kHz).
  *
  * Only a Pi 4's (BCM2711): elsewhere mapPhysical refuses its addresses,
  * and hdmi_open says 0 (soundd then tries its Sound Blaster). On a Pi 4
@@ -115,7 +115,7 @@
 #define TI_SRC_INC   (1u << 8)
 #define TI_PERMAP(n) ((unsigned)(n) << 16)
 
-#define SUBFRAMES (HDMI_FRAMES * 2 * 2)   /* a buffer: 44.1 kHz frames, 2 channels */
+#define SUBFRAMES (HDMI_FRAMES * 2)       /* a buffer: 44.1 kHz frames, 2 channels */
 
 static volatile unsigned int * hdmi, * hd, * dma;
 static unsigned int hd_off, frame_off;    /* this HDMI's MAI registers, frame counter */
@@ -124,7 +124,6 @@ static struct cb * cbs;                   /* two control blocks, then the buffer
 static unsigned int * bufs[2];
 static unsigned int cb_bus[2];
 static unsigned int status_bit[192];      /* the channel status, a block's 192 frames */
-static int last_l, last_r;                /* the frame before a buffer's first */
 
 #define R(base, off) (*(volatile unsigned int *)((volatile char *)(base) + (off)))
 
@@ -237,16 +236,10 @@ void hdmi_put(int h, const short * pcm)
   unsigned int * out = bufs[h];
   int i, f = 0;
   for (i = 0; i < HDMI_FRAMES; i++) {
-    int l = pcm[2 * i], r = pcm[2 * i + 1];
-    out[0] = subframe((last_l + l) / 2, f);
-    out[1] = subframe((last_r + r) / 2, f);
+    out[0] = subframe(pcm[2 * i], f);
+    out[1] = subframe(pcm[2 * i + 1], f);
     f = (f + 1) % 192;
-    out[2] = subframe(l, f);
-    out[3] = subframe(r, f);
-    f = (f + 1) % 192;
-    out += 4;
-    last_l = l;
-    last_r = r;
+    out += 2;
   }
   cache_clean(bufs[h], SUBFRAMES * 4);
 }
@@ -314,7 +307,7 @@ int hdmi_open(char * what, int len)
   bufs[0] = (unsigned int *)(cbs + 2);
   bufs[1] = bufs[0] + SUBFRAMES;
   for (i = 0; i < 192; i++) status_bit[i] = i < 40 && (cs[i / 8] >> (i % 8) & 1);
-  last_l = last_r = 0;
+
   for (i = 0; i < 2; i++) {
     cb_bus[i] = (unsigned int)((phys + i * 32) | 0xC0000000UL);
     cbs[i].ti = TI_PERMAP(dreq) | TI_SRC_INC | TI_DEST_DREQ | TI_WAIT_RESP;

@@ -22,6 +22,8 @@
 #   tests/console/echo.byte          reads lines from the console
 #   tests/keys/keys.byte             a window that logs keys and releases
 #   tests/viewer/viewer.byte         display/1's viewers, checked from inside
+#   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
+#   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
 #   tests/cpu/par.byte               the same work in N domains (SMP measurements)
 #   tests/smp/kcount, smpwork.byte   the kernel's counters around bench's measures
@@ -36,16 +38,20 @@
 #   tests/fpu/fpu                    the FPU state of each thread
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
+#   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
 #                                    (tmp/packages: index-2.json, native/;
 #                                    its URL through two of net-peer.py's
 #                                    redirects, as GitHub's assets answer)
 #   tests/libs/ramdisk.dsk           Str, Num and the calls they need, on tmpfs
+#   tests/ariadne/ramdisk.dsk        Ariadne's core: the test pages, URLs, a deep tree
 #   tests/ramdisk/ramdisk.dsk        RAM disk image for memrofs
 #   fetch/fetch.byte                 HTTP and HTTPS from the command line
+#   ariadne/ariadne.byte             Ariadne, the browser (doc/decisions/browser.md): the package ariadne
 #   log/log.byte                     the kernel's log
-#   play/play.byte                   sound: WAV files, tones (soundd)
+#   play/play.byte                   sound: media files, tones (mediad, soundd)
+#   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
@@ -69,6 +75,7 @@ make -C tests/bench
 make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
+make -C tests/sound
 make -C tests/stress
 make -C tests/pkgnative
 make -C mynos-lib/ocaml
@@ -85,6 +92,10 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o viewer.byte viewer.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o ipctest.byte ipctest.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o wintest.byte wintest.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o ticks.byte ticks.ml)
 (cd tests/cpu && ocamlc -use-prims ../../mynos-runtime/primitives -I +unix \
@@ -122,6 +133,11 @@ make -C llm
 make -C agent
 make -C services/display
 make -C services/sound
+make -C services/image
+make -C services/media
+make -C services/comp
+make -C services/font
+make -C services/js
 make -C services/sd
 make -C services/usb
 make -C services/wifi
@@ -129,6 +145,12 @@ make -C gui
 make -C graphics
 make -C tests/net
 make -C shell
+# (Ariadne: 64-bit only, for now: its colours and hashes need more than
+# the 31 bits of an OCaml int on the i386; mynos-67if)
+if [ "$(ocamlc -config-var word_size)" = 64 ]; then
+make -C ariadne
+make -C tests/ariadne
+fi
 make -C pkg
 make -C system
 tools/build-examples.sh

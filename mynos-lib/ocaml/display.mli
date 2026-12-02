@@ -64,13 +64,26 @@ type _ request =
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
   | Fullscreen : int * bool -> unit request
+  | Pointer : int * int -> unit request   (** [(window, shape)]: 0 arrow, 1 hand, 2 text *)
+  | Remote_calls : bool -> unit request
+      (** this machine's services called from another (ipcd): IPC in the
+          top bar while on and the caller runs *)
+  | Attach_copy : int -> unit request
+      (** pixels displayd keeps, for a program of another machine *)
+  | Put : int * ((int * int) * (int * int) * string) list -> unit request
+      (** an attach_copy window's rectangles: ((x, y), (w, h), 32-bit pixels) *)
+  | Resize_copy : int * int * int -> unit request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
 type t
 
 val connect : unit -> t
-(** Waits up to 5 s for the service. *)
+(** Waits up to 5 s for the service: "display", or the name in the
+    environment's MYNOS_DISPLAY, another machine's display imported by
+    ipcd ([MYNOS_DISPLAY=pi400/display]: the windows open on the Pi's
+    screen; their pixels go by value, the tiles that changed at each
+    {!damage}). *)
 
 val call : t -> 'a request -> 'a
 
@@ -105,6 +118,11 @@ val raw_keys : window -> bool -> unit
 (** [raw_keys w true]: {!Scan} events too, for every key pressed, repeated
     and released (an emulator's keyboard); its {!Key} and {!Key_up} come as
     before. *)
+type pointer = Arrow | Hand | Text
+
+val set_pointer : window -> pointer -> unit
+(** The pointer's shape over the window's content (a hand over a link, an
+    I-beam over text); the arrow elsewhere. *)
 
 val fullscreen : window -> bool -> unit
 (** [fullscreen w true]: the window has the whole screen, without the

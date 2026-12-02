@@ -52,6 +52,16 @@ system/displayd
 services/display/displayd
 system/soundd
 services/sound/soundd
+system/imaged
+services/image/imaged
+services/image/picture
+system/mediad
+services/media/mediad
+services/media/mediatool
+services/media/obj/
+services/media/host/
+system/jsd
+services/js/jsd
 system/vblkd
 services/virtio/vblkd
 services/sd/sdhcid
@@ -86,6 +96,18 @@ llm.env
 # the build's version (tools/version.sh, written by tools/build-all.sh)
 /VERSION
 
+
+# Ariadne: generated OCaml (the test pages, their expected texts, the named
+# character references) and the test runner's copy of Json
+ariadne/pages.ml
+ariadne/expected.ml
+ariadne/expected_layout.ml
+ariadne/entities_data.ml
+ariadne/encoding_data.ml
+ariadne/brotli_data.ml
+ariadne/tests/json.ml
+ariadne/tests/json.mli
+
 tests/emu/zxspectrum.byte
 tests/emu/emutest.byte
 tests/emu/emu.img
@@ -94,6 +116,9 @@ tests/z80/_*/
 tests/emu/camlboy.byte
 tests/emu/emutest_gb.byte
 tests/emu/_*/
+
+# Python caches (ariadne/coverage)
+__pycache__/
 tests/emu/msx.byte
 tests/emu/emutest_msx.byte
 tests/msx/_*/

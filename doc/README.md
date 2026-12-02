@@ -14,6 +14,10 @@
 - **`manual/`**: the MyNOS Reference Manual, one Markdown file per
   chapter and appendix, readable as it is (its `README.md` is the table
   of contents); `manual/examples/` holds the programs it shows.
+- **`guides/`**: guides to one result each, step by step (using one
+  MyNOS from another...), with what is needed, how to check it worked,
+  what to do when not; they point to the manual for the details. Their
+  steps are, where they can be, what a section of the test suite runs.
 - **`book/`**: the sources that typeset the manual as a printed book
   (pandoc, a Lua filter, LuaLaTeX): the preface and the back cover,
   which only the book has, the layout and the printer's format

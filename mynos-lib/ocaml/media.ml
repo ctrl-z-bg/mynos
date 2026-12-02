@@ -1,0 +1,208 @@
+(* Media over typed IPC: see media.mli. The service is mediad
+   (services/media/mediad.c), which follows the case numbers below. *)
+
+type _ request =
+  | Can_play : string -> string request
+  | Open : string -> int request
+  | Feed : int * string -> unit request
+  | End : int -> unit request
+  | Info : int -> ((int * string * string) * (int * int * int)) request
+  | Play : int -> unit request
+  | Pause : int -> unit request
+  | Volume : int * int -> int request
+  | Status : int -> (int * int * string) request
+  | Wait : int -> (int * int * string) request
+  | Close : int -> unit request
+  | Seek : int * int -> int request
+
+let session_f = Wire.(field "session" int)
+let feed_args = Wire.(pair session_f (field "bytes" string))
+let info_codec =
+  Wire.(pair (triple (field "ready" int) (field "container" string) (field "codec" string))
+          (triple (field "rate" int) (field "channels" int) (field "duration" int)))
+let volume_args = Wire.(pair session_f (field "level" int))
+let seek_args = Wire.(pair session_f (field "time" int))
+let status_codec = Wire.(triple (field "state" int) (field "time" int) (field "error" string))
+
+module Protocol = struct
+  let id = "media/1"
+  let summary =
+    "Media (mediad, in C): MP3, Vorbis, Opus, FLAC, AAC and WAV, in Ogg, WebM, MP4 or their \
+     own files, decoded and played through soundd, for Ariadne and any program."
+  let requests = Ipc.[
+      request ~safe:true 0 "can_play"
+        "Whether a MIME type plays, with its codecs parameter: \"probably\", \"maybe\" or \"\" \
+         (canPlayType's answer)."
+        Wire.(field "type" string) Wire.string;
+      request 1 "open"
+        "A session for one media: its MIME type, or \"\" for mediad to sniff it from its bytes. \
+         Its number."
+        Wire.(field "hint" string) Wire.int;
+      request 2 "feed" "The media's next bytes, in order (64 MB at most)." feed_args Wire.unit;
+      request 3 "end" "All the media's bytes have been fed." session_f Wire.unit;
+      request 4 "info"
+        "The media's format once its headers are read (ready 1): its container, codec, rate, \
+         channels and duration in ms (-1 unknown)."
+        session_f info_codec;
+      request 5 "play" "The media plays (from where it paused)." session_f Wire.unit;
+      request 6 "pause" "The media pauses." session_f Wire.unit;
+      request 7 "volume" "The media's volume, 0 to 100 (-1: unchanged): the one in use."
+        volume_args Wire.int;
+      request 8 "status"
+        "The session's state (0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed, 5 \
+         seeking), the time played in ms (the card's), and the error that failed it."
+        session_f status_codec;
+      request 9 "wait" "Waits until the media has ended or failed: status then."
+        session_f status_codec;
+      request 10 "close" "The session ends, its sound at once." session_f Wire.unit;
+      request 11 "seek"
+        "The media goes to a time in ms (clamped to its duration), its sound queued dropped; \
+         playing or paused as before, an ended media paused. The byte offset to feed from next: \
+         the end of the bytes fed, or a place past or before them (fetched with a Range request), \
+         the bytes held dropped. Until the bytes that say the place have come, status says 5 \
+         (seeking)."
+        seek_args Wire.int ]
+  type 'a r = 'a request
+  type 'a request = 'a r
+  type packed = Request : 'a request -> packed
+
+  let write_request (type a) w (r : a request) =
+    let case n = Wire.write w Wire.int n in
+    match r with
+    | Can_play t -> case 0; Wire.write w Wire.string t
+    | Open h -> case 1; Wire.write w Wire.string h
+    | Feed (s, b) -> case 2; Wire.write w feed_args (s, b)
+    | End s -> case 3; Wire.write w session_f s
+    | Info s -> case 4; Wire.write w session_f s
+    | Play s -> case 5; Wire.write w session_f s
+    | Pause s -> case 6; Wire.write w session_f s
+    | Volume (s, v) -> case 7; Wire.write w volume_args (s, v)
+    | Status s -> case 8; Wire.write w session_f s
+    | Wait s -> case 9; Wire.write w session_f s
+    | Close s -> case 10; Wire.write w session_f s
+    | Seek (s, t) -> case 11; Wire.write w seek_args (s, t)
+
+  let read_request r =
+    match Wire.read r Wire.int with
+    | 0 -> Request (Can_play (Wire.read r Wire.string))
+    | 1 -> Request (Open (Wire.read r Wire.string))
+    | 2 -> let s, b = Wire.read r feed_args in Request (Feed (s, b))
+    | 3 -> Request (End (Wire.read r session_f))
+    | 4 -> Request (Info (Wire.read r session_f))
+    | 5 -> Request (Play (Wire.read r session_f))
+    | 6 -> Request (Pause (Wire.read r session_f))
+    | 7 -> let s, v = Wire.read r volume_args in Request (Volume (s, v))
+    | 8 -> Request (Status (Wire.read r session_f))
+    | 9 -> Request (Wait (Wire.read r session_f))
+    | 10 -> Request (Close (Wire.read r session_f))
+    | 11 -> let s, t = Wire.read r seek_args in Request (Seek (s, t))
+    | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
+
+  let reply : type a. a request -> a Wire.t = function
+    | Can_play _ -> Wire.string
+    | Open _ -> Wire.int
+    | Feed _ -> Wire.unit
+    | End _ -> Wire.unit
+    | Info _ -> info_codec
+    | Play _ -> Wire.unit
+    | Pause _ -> Wire.unit
+    | Volume _ -> Wire.int
+    | Status _ -> status_codec
+    | Wait _ -> status_codec
+    | Close _ -> Wire.unit
+    | Seek _ -> Wire.int
+end
+
+module I = Ipc.Make (Protocol)
+
+type t = I.client
+
+let connect () = I.connect "media"
+let call = I.call
+
+let get = function Some m -> m | None -> connect ()
+
+let can_play ?media t = call (get media) (Can_play t)
+
+let types = [
+  ".mp3", "audio/mpeg"; ".ogg", "audio/ogg"; ".oga", "audio/ogg"; ".opus", "audio/ogg";
+  ".flac", "audio/flac"; ".m4a", "audio/mp4"; ".mp4", "video/mp4"; ".aac", "audio/aac";
+  ".webm", "video/webm"; ".weba", "audio/webm"; ".mka", "audio/x-matroska";
+  ".mkv", "video/x-matroska"; ".wav", "audio/wav" ]
+
+let type_of_name name =
+  match String.rindex_opt name '.' with
+  | None -> ""
+  | Some i ->
+    let ext = String.lowercase_ascii (String.sub name i (String.length name - i)) in
+    Option.value (List.assoc_opt ext types) ~default:""
+
+type session = { media : t; id : int }
+
+let open_session ?media ?(hint = "") () =
+  let m = get media in
+  { media = m; id = call m (Open hint) }
+
+let feed s b = call s.media (Feed (s.id, b))
+let end_of_data s = call s.media (End s.id)
+
+type info = {
+  container : string;
+  codec : string;
+  rate : int;
+  channels : int;
+  duration : float option;
+}
+
+let info s =
+  match call s.media (Info s.id) with
+  | (0, _, _), _ -> None
+  | (_, container, codec), (rate, channels, d) ->
+    Some { container; codec; rate; channels;
+           duration = if d < 0 then None else Some (float d /. 1000.) }
+
+let play s = call s.media (Play s.id)
+let pause s = call s.media (Pause s.id)
+let volume s level = call s.media (Volume (s.id, level))
+
+type state = Idle | Playing | Paused | Ended | Failed of string | Seeking
+
+let state_of (st, ms, err) =
+  (match st with
+   | 1 -> Playing | 2 -> Paused | 3 -> Ended | 4 -> Failed err | 5 -> Seeking | _ -> Idle),
+  float ms /. 1000.
+
+let status s = state_of (call s.media (Status s.id))
+let wait s = state_of (call s.media (Wait s.id))
+let close s = call s.media (Close s.id)
+let seek s t = call s.media (Seek (s.id, int_of_float (Float.round (t *. 1000.))))
+
+(* a piece of the file a request: what mediad's feed copies at a time *)
+let piece = 65536
+
+let play_file ?media ?(start = 0.) path =
+  In_channel.with_open_bin path (fun ic ->
+      let s = open_session ?media ~hint:(type_of_name path) () in
+      let fail m = (try close s with _ -> ()); failwith m in
+      let buf = Bytes.create piece in
+      let rec feed_all started =
+        let n = In_channel.input ic buf 0 piece in
+        if n = 0 then end_of_data s
+        else begin
+          feed s (Bytes.sub_string buf 0 n);
+          (* it plays once the first piece is in, from start (the bytes
+             fed from where mediad says); the rest follows *)
+          if not started then begin
+            if start > 0. then begin
+              let off = seek s start in
+              if Int64.of_int off <> In_channel.pos ic then In_channel.seek ic (Int64.of_int off)
+            end;
+            play s
+          end;
+          feed_all true
+        end in
+      (try feed_all false with Ipc.Remote_error (_, m) -> fail m);
+      match wait s with
+      | Ended, _ -> close s
+      | Failed m, _ -> fail m
+      | _ -> fail "the media stopped")

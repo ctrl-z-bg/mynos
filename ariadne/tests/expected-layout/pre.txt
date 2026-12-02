@@ -1,0 +1,23 @@
+text 8,50 serif-bold 32 #000000 Pre
+text 8,93 mono 16 #000000 let rec fact n =
+text 8,111 mono 16 #000000   if n = 0 then 1
+text 8,129 mono 16 #000000   else n * fact (n - 1)   (* <- recursion *)
+text 8,164 serif 16 #000000 A
+text 24,164 serif 16 #000000 comment
+text 88,164 serif 16 #000000 is
+text 103,164 serif 16 #000000 not
+text 127,164 serif 16 #000000 shown,
+text 177,164 serif 16 #000000 nor
+text 202,164 serif 16 #000000 .
+text 8,182 serif 16 #000000 No
+text 32,182 serif 16 #000000 script:
+text 76,182 serif 16 #000000 shown,
+text 126,182 serif 16 #000000 since
+text 163,182 serif 16 #000000 Ariadne
+text 219,182 serif 16 #000000 has
+text 244,182 serif 16 #000000 no
+text 264,182 serif 16 #000000 JavaScript
+text 335,182 serif 16 #000000 yet.
+text 8,200 serif 16 #000000 The
+text 37,200 serif 16 #000000 end.
+height 211

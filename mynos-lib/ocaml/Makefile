@@ -96,6 +96,12 @@ gfx.cmi: gfx.mli
 gfx.cmo: gfx.ml gfx.cmi
 	$(OCAMLC) -c gfx.ml
 
+picture.cmi: picture.mli gfx.cmi
+	$(OCAMLC) -c picture.mli
+
+picture.cmo: picture.ml picture.cmi
+	$(OCAMLC) -c picture.ml
+
 display.cmi: display.mli gfx.cmi ipc.cmi
 	$(OCAMLC) -c display.mli
 
@@ -119,6 +125,36 @@ sound.cmi: sound.mli ipc.cmi
 
 sound.cmo: sound.ml sound.cmi
 	$(OCAMLC) -c sound.ml
+
+media.cmi: media.mli ipc.cmi
+	$(OCAMLC) -c media.mli
+
+media.cmo: media.ml media.cmi
+	$(OCAMLC) -c media.ml
+
+images.cmi: images.mli ipc.cmi gfx.cmi
+	$(OCAMLC) -c images.mli
+
+images.cmo: images.ml images.cmi
+	$(OCAMLC) -c images.ml
+
+comp.cmi: comp.mli ipc.cmi
+	$(OCAMLC) -c comp.mli
+
+comp.cmo: comp.ml comp.cmi
+	$(OCAMLC) -c comp.ml
+
+fontd.cmi: fontd.mli ipc.cmi
+	$(OCAMLC) -c fontd.mli
+
+fontd.cmo: fontd.ml fontd.cmi
+	$(OCAMLC) -c fontd.ml
+
+js.cmi: js.mli ipc.cmi
+	$(OCAMLC) -c js.mli
+
+js.cmo: js.ml js.cmi
+	$(OCAMLC) -c js.ml
 
 textarea.cmi: textarea.mli gui.cmi
 	$(OCAMLC) -c textarea.mli
@@ -162,7 +198,7 @@ tracer.cmi: tracer.mli
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo pager.cmo
+MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

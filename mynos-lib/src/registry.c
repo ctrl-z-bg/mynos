@@ -108,7 +108,7 @@ int mynos_registryList(mynos_reg_entry_t * buf, int max) {
   if ((ret = registry_call(&w, &r, &msg)) < 0) return ret;
   n = wire_get_int(&r);
   for (i = 0; i < n && !r.error; i++) {
-    char name[64];
+    char name[MAXNAMELEN + 1];
     wire_get_cstring(&r, name, sizeof name);
     long long port = wire_get_int(&r), owner = wire_get_int(&r);
     if (r.error || i >= max) continue;

@@ -1,0 +1,991 @@
+(* ipcd: typed IPC between machines (doc/decisions/remote-ipc.md).
+
+     ipcd [-p PORT] [-s SSHPORT] [-v]
+
+   One bridge on each machine, an ordinary service.
+
+   Exporting. /disk/ipc/exports names the services other machines may
+   call, one a line: "fatfs read-only", "llmd full" ("#" a comment).
+   Nothing else is reachable. ipcd listens on TCP PORT (7419) for links
+   from 127.0.0.1 only: the other machine comes through this machine's
+   sshd, which forwards a channel to it (ssh -L's direct-tcpip), so the
+   login and the cipher are SSH's. A read-only service lets through only
+   the requests its description marks safe, describe, and fs/1's open
+   for reading. display/1's attach and resize (a window's pixels, shared
+   memory) never cross: phase 2.
+
+   Finding machines (ipc_disc.ml). An ipcd that exports something
+   announces itself on the local network every 10 s: a UDP broadcast with
+   its name (/disk/ipc/name, else mynos-XXXX), its SSH port and its key
+   (sshd's host key, the machine's identity), signed. `ipc peers` lists
+   the machines heard as new until `ipc trust NAME` (on both machines,
+   comparing the code both show) writes their keys in /disk/ipc/peers.
+   /disk/ipc/group ("NAME SECRET") keeps to the machines of one group.
+
+   Importing. /disk/ipc/peers names the other machines, one a line:
+   "pi400 ssh-ed25519 KEY [ADDRESS [SSHPORT]]" (written by ipc trust; the
+   address, if not there, the one it is heard at), or "pi400 ADDRESS
+   [SSHPORT [USER]]" (phase 1's, by hand). `ipc import pi400 fatfs`
+   registers the proxy name "pi400/fatfs" here; a program that connects
+   to it is a program of that machine's fatfs: each of its messages goes
+   over one SSH connection per machine, the replies come back. With a
+   key, ipcd logs in as the user "ipc" with this machine's key, which the
+   other's sshd accepts only if its peers trust it, and only to reach
+   its ipcd; the other's key is the one in peers. A line without a key
+   logs in with /disk/ssh/id_ed25519 and checks /disk/ssh/known_hosts
+   (ssh to it once first). If the connection drops, a waiting caller gets
+   an error naming the machine; the request may or may not have been done
+   (never sent twice).
+
+   The `ipc` command talks to ipcd through the local service "ipc"
+   (protocol ipc/1, below). *)
+
+let dir = Ipc_disc.dir
+let exports_file = Filename.concat dir "exports"
+let peers_file = Ipc_disc.peers_file
+let imports_file = Filename.concat dir "imports"
+let name_file = Filename.concat dir "name"
+let default_port = Ipc_disc.port
+let version = "mynos-ipc/1"
+
+let verbose = ref false
+let log m = if !verbose then prerr_endline ("ipcd: " ^ m)
+let warn m = prerr_endline ("ipcd: " ^ m)
+
+let locked m f = Mutex.lock m; Fun.protect ~finally:(fun () -> Mutex.unlock m) f
+
+(* ---------------------------------------------------------------- files *)
+
+(* full: every request; read-only: those that change nothing (and fs/1's
+   open for reading); windows (display/1 only): a program's own windows,
+   their events, not the screen's viewers nor the session *)
+type mode = Full | Read_only | Windows
+
+let mode_name = function Full -> "full" | Read_only -> "read-only" | Windows -> "windows"
+
+let window_requests =
+  [ "info"; "create"; "damage"; "next_event"; "destroy"; "set_title"; "move";
+    "resizable"; "sizes"; "raw_keys"; "fullscreen"; "pointer";
+    "attach_copy"; "put"; "resize_copy" ]
+
+(* the lines of a file, without comments, split into words *)
+let lines f =
+  match In_channel.with_open_bin f In_channel.input_all with
+  | text ->
+    String.split_on_char '\n' text
+    |> List.map (fun l -> match String.index_opt l '#' with
+        | Some i -> String.sub l 0 i | None -> l)
+    |> List.map (fun l -> String.split_on_char ' ' (String.trim l)
+                          |> List.filter (( <> ) ""))
+    |> List.filter (( <> ) [])
+  | exception Sys_error _ -> []
+
+(* read on every request: a change to the file counts at once *)
+let exports () =
+  List.filter_map (function
+      | [ s ] -> Some (s, Read_only)
+      | [ s; "full" ] -> Some (s, Full)
+      | [ s; "read-only" ] -> Some (s, Read_only)
+      | [ s; "windows" ] -> Some (s, Windows)
+      | l -> warn (exports_file ^ ": not understood: " ^ String.concat " " l); None)
+    (lines exports_file)
+
+let peers () =
+  let ok, bad = Ipc_disc.peers () in
+  List.iter (fun l -> warn (peers_file ^ ": not understood: " ^ String.trim l)) bad;
+  ok
+
+(* ---------------------------------------------------------------- finding machines *)
+
+let message_of = function
+  | Mynos.Error (f, c) -> f ^ ": " ^ Mynos.error_name c
+  | Ipc.Remote_error (_, m) | Failure m | Sys_error m -> m
+  | e -> Printexc.to_string e
+
+(* this machine: its key (sshd's host key, made if there is none) and name *)
+let me = lazy (
+  let key = Sshd.host_key ~say:(fun _ ->
+      warn ("made this machine's key, " ^ Sshd.host_key_file ^ " (sshd's host key too)")) () in
+  let name = match lines name_file with
+    | (n :: _) :: _ when Ipc_disc.valid_name n -> n
+    | _ ->
+      let h = Sha2.sha256 key.Ssh_keys.pub in
+      Printf.sprintf "mynos-%02x%02x" (Char.code h.[0]) (Char.code h.[1]) in
+  key, name)
+
+let my_key () = fst (Lazy.force me)
+let my_name () = snd (Lazy.force me)
+
+(* the machines heard (announcements and pairings asked), by key *)
+type heard = {
+  h_name : string;
+  h_addr : string;
+  h_ssh : int;
+  h_pub : string;
+  mutable h_time : float;
+  mutable h_pair : bool;               (* it asked to pair *)
+}
+
+let heard : (string, heard) Hashtbl.t = Hashtbl.create 8
+let heard_lock = Mutex.create ()
+let forget_after = 60.0
+
+let heard_now () =
+  let now = Unix.gettimeofday () in
+  locked heard_lock (fun () ->
+      Hashtbl.fold (fun _ h acc ->
+          if now -. h.h_time < forget_after || h.h_pair then h :: acc else acc) heard [])
+
+let trusted pub = List.exists (fun p -> p.Ipc_disc.key = Some pub) (peers ())
+
+(* the UDP socket, opened by main before the threads that use it *)
+let udp = ref (-1)
+let sshd_port = ref 22                 (* announced: where this machine's sshd listens *)
+
+let send_datagram kind addr =
+  let key = my_key () in
+  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub } in
+  let data = Ipc_disc.encode ~group:(Ipc_disc.group ()) ~seed:key.Ssh_keys.seed d in
+  ignore (Net_io.call (Net.Send_to (!udp, addr, default_port, data)))
+
+(* the datagrams of the network, until ipcd ends *)
+let hear () =
+  let n = Net.connect () in
+  let sock = !udp in
+  while true do
+    match Net.call n (Net.Recv_from (sock, 4096)) with
+    | addr, _, data ->
+      (match Ipc_disc.decode ~group:(Ipc_disc.group ()) data with
+       | Error why -> log (Printf.sprintf "a datagram from %s: %s" addr why)
+       | Ok d when d.pub = (my_key ()).Ssh_keys.pub -> ()
+       | Ok d ->
+         let now = Unix.gettimeofday () in
+         let asked = locked heard_lock (fun () ->
+             let pair = d.kind = Ipc_disc.Pair in
+             match Hashtbl.find_opt heard d.pub with
+             | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port ->
+               let first = pair && not h.h_pair in
+               h.h_time <- now; h.h_pair <- h.h_pair || pair; first
+             | old ->
+               let was = match old with Some h -> h.h_pair | None -> false in
+               Hashtbl.replace heard d.pub
+                 { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub;
+                   h_time = now; h_pair = was || pair };
+               pair && not was) in
+         if asked && not (trusted d.pub) then
+           warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name))
+    | exception e -> warn ("udp: " ^ message_of e); Thread.delay 1.0
+  done
+
+(* the announcements: while something is exported, every 10 s *)
+let announce () =
+  while true do
+    (if exports () <> [] then
+       try send_datagram Ipc_disc.Here "255.255.255.255"
+       with e -> log ("announce: " ^ message_of e));
+    Thread.delay 10.0
+  done
+
+(* the machine heard under this name, not trusted yet *)
+let candidate name =
+  match List.filter (fun h -> h.h_name = name) (heard_now ()) with
+  | [] -> failwith (Printf.sprintf "not_found: no machine called %s heard (does its ipcd run, \
+                                    on this network%s?)" name
+                      (match Ipc_disc.group () with Some (g, _) -> ", in the group " ^ g | None -> ""))
+  | l ->
+    match List.filter (fun h -> not (trusted h.h_pub)) l with
+    | [ h ] -> h
+    | [] -> failwith (name ^ " is trusted already")
+    | _ -> failwith (Printf.sprintf "invalid: %d machines call themselves %s: rename one \
+                                     (/disk/ipc/name)" (List.length l) name)
+
+(* ipc trust, first half: the other machine asked to pair with this one
+   (so that it hears this one even if this one exports nothing); the code
+   and the other's fingerprint, to show *)
+let trust name =
+  let h = candidate name in
+  send_datagram Ipc_disc.Pair h.h_addr;
+  Ipc_disc.code (my_key ()).Ssh_keys.pub h.h_pub, Ssh_keys.fingerprint h.h_pub
+
+(* ipc trust, second half, once the user saw the same code on both:
+   the other's key in /disk/ipc/peers *)
+let accept name =
+  let h = candidate name in
+  let lines = Ipc_disc.read_lines peers_file in
+  let others = List.filter (fun l ->
+      match Ipc_disc.peer_of_line l with
+      | Some p when p.Ipc_disc.pname = name ->
+        if p.key <> None then
+          failwith (Printf.sprintf "exists: %s is in %s with another key: take its line out first"
+                      name peers_file);
+        false                          (* phase 1's line, without a key: replaced *)
+      | _ -> String.trim l <> "") lines in
+  let line = Ipc_disc.peer_line
+      { Ipc_disc.pname = name; key = Some h.h_pub; host = Some h.h_addr;
+        ssh_port = (if h.h_ssh = 22 then None else Some h.h_ssh); user = None } in
+  if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
+  Net_io.write_file ~perm:0o644 peers_file (String.concat "\n" (others @ [ line ]) ^ "\n");
+  locked heard_lock (fun () -> h.h_pair <- false);
+  log ("trusted " ^ name)
+
+(* ---------------------------------------------------------------- the link
+
+   One connection per pair of machines carries frames: a length (4
+   bytes, big-endian, of what follows), a kind (1 byte), a channel (4
+   bytes), the payload. The importing side numbers the channels. *)
+
+let k_hello = 0      (* the version: each side's first frame *)
+let k_open = 1       (* a channel to a service: its name *)
+let k_msg = 2        (* a message on a channel, either way *)
+let k_close = 3      (* a channel freed, either way *)
+let k_refused = 4    (* exporter: the channel's service cannot be called: why *)
+let k_list = 5       (* importer: what do you export? *)
+let k_listed = 6     (* exporter: the answer, as [listing] *)
+
+let max_frame = 64 * 1024 * 1024
+
+let u32 n = String.init 4 (fun i -> Char.chr ((n lsr (8 * (3 - i))) land 255))
+let get_u32 s o =
+  (Char.code s.[o] lsl 24) lor (Char.code s.[o + 1] lsl 16)
+  lor (Char.code s.[o + 2] lsl 8) lor Char.code s.[o + 3]
+
+type link = {
+  peer : string;                       (* the other machine, for messages *)
+  write : string -> unit;              (* raises when the link is gone *)
+  wlock : Mutex.t;
+  shut : unit -> unit;
+}
+
+let send_frame l kind chan payload =
+  let f = String.concat "" [ u32 (5 + String.length payload);
+                             String.make 1 (Char.chr kind); u32 chan; payload ] in
+  locked l.wlock (fun () -> l.write f)
+
+(* a function to feed the link's bytes to, in any pieces: [handle kind
+   chan payload] for each whole frame. Raises Failure on a bad frame. *)
+let frames handle =
+  let buf = Buffer.create 4096 and need = ref 4 in
+  fun data ->
+    Buffer.add_string buf data;
+    if Buffer.length buf >= !need then begin
+      let s = Buffer.contents buf in
+      let len = String.length s in
+      let rec go o =
+        if len - o < 4 then (need := 4; o)
+        else
+          let n = get_u32 s o in
+          if n < 5 || n > max_frame then failwith "a malformed frame"
+          else if len - o - 4 < n then (need := 4 + n; o)
+          else begin
+            handle (Char.code s.[o + 4]) (get_u32 s (o + 5)) (String.sub s (o + 9) (n - 5));
+            go (o + 4 + n)
+          end in
+      let o = go 0 in
+      Buffer.clear buf;
+      Buffer.add_substring buf s o (len - o)
+    end
+
+(* the reply a caller reads as an error (Ipc's: Error message) *)
+let error_reply m = Wire.to_string (Wire.result Wire.unit Wire.string) (Error m)
+
+let message = function
+  | Ipc.Remote_error (_, m) -> m
+  | Mynos.Error (f, c) -> f ^ ": " ^ Mynos.error_name c
+  | Failure m | Sys_error m -> m
+  | Ssh_client.Failed m -> m
+  | Ssh_transport.Disconnected m -> "disconnected: " ^ m
+  | e -> Printexc.to_string e
+
+(* what a machine exports, with each service's summary *)
+let listing = Wire.(list (triple string string string))
+
+(* ---------------------------------------------------------------- exporting *)
+
+(* display/1's create, and its reply's window, and destroy: the windows
+   another machine's program opened here are closed when it ends, or
+   when its machine goes (phase 2) *)
+let is_create msg =
+  match
+    let r = Wire.reader msg in
+    let id = Wire.read r Wire.string in
+    id, Wire.read r Wire.int
+  with
+  | "display/1", 1 -> true
+  | _ -> false
+  | exception _ -> false
+
+let created reply =
+  match Wire.of_string (Wire.result Wire.int Wire.string) reply with
+  | Ok w -> Some w
+  | Error _ -> None
+  | exception _ -> None
+
+let destroy_message wid =
+  let w = Wire.writer () in
+  Wire.write w Wire.string "display/1";
+  Wire.write w Wire.int 5;                       (* destroy *)
+  Wire.write w Wire.int wid;
+  Wire.contents w
+
+type exported = {
+  mutable ch : int;                    (* our channel to the service: -1 until
+                                          the first request that passes *)
+  service : string;
+  mode : mode;
+  rules : Ipc.description option;      (* read-only, windows: what may pass *)
+  mutable drop : bool;                 (* the next message: refused pixels *)
+  mutable closed : bool;
+  mutable creating : bool;             (* a display/1 create sent, its reply awaited *)
+}
+
+(* why a request may not pass, or None *)
+let refusal e msg =
+  let r = Wire.reader msg in
+  match Wire.read r Wire.string with
+  | exception Wire.Error _ -> Some "invalid: a malformed request"
+  | "describe" when Wire.at_end r -> None
+  | id ->
+    match Wire.read r Wire.int with
+    | exception Wire.Error _ -> Some "invalid: a malformed request"
+    | case ->
+      if id = "display/1" && (case = 2 || case = 11) then
+        Some "invalid: a window's pixels (shared memory) do not cross machines yet"
+      else match e.rules with
+        | None -> None
+        | Some d ->
+          let changes name =
+            Some (Printf.sprintf "read_only: %s is exported read-only; %s changes things"
+                    e.service name) in
+          if id <> d.Ipc.protocol then
+            Some (Printf.sprintf "invalid: %s speaks %s" e.service d.Ipc.protocol)
+          else match List.find_opt (fun (q : Ipc.request_doc) -> q.case = case) d.requests with
+            | None -> Some "invalid: no such request"
+            | Some q when e.mode = Windows ->
+              if id = "display/1" && List.mem q.name window_requests then None
+              else Some (Printf.sprintf "denied: %s is exported for windows only; not %s"
+                           e.service q.name)
+            | Some q when q.safe -> None
+            | Some _ when id = "fs/1" && case = 0 ->
+              (* open: for reading only *)
+              (match Wire.read r Wire.(pair string int) with
+               | _, 0 -> None
+               | _ -> changes "open for writing"
+               | exception Wire.Error _ -> Some "invalid: a malformed request")
+            | Some q -> changes q.name
+
+let described = Hashtbl.create 8
+let described_lock = Mutex.create ()
+
+(* a read-only service's description, asked once *)
+let description service =
+  match locked described_lock (fun () -> Hashtbl.find_opt described service) with
+  | Some d -> d
+  | None ->
+    let d = Ipc.describe ~timeout:5.0 service in
+    locked described_lock (fun () -> Hashtbl.replace described service d);
+    d
+
+let open_export service =
+  match List.assoc_opt service (exports ()) with
+  | None -> Error ("not_found: " ^ service ^ " is not exported")
+  | Some mode ->
+    match
+      let rules = if mode = Full then None else Some (description service) in
+      ignore (Mynos.lookup service);
+      rules
+    with
+    | rules -> Ok { ch = -1; service; mode; rules; drop = false; closed = false; creating = false }
+    | exception e -> Error (Printf.sprintf "not_found: %s: %s" service (message e))
+
+let summary service =
+  match Ipc.describe ~timeout:2.0 service with
+  | d -> d.Ipc.summary
+  | exception _ -> ""
+
+(* IPC in the top bar (display/1's remote_calls) while another machine
+   has a channel open here, or called in the last 5 s *)
+let activity = Mutex.create ()
+let open_chans = ref 0
+let last_call = ref 0.0
+let opened n = locked activity (fun () -> open_chans := max 0 (!open_chans + n))
+let touch () = locked activity (fun () -> last_call := Unix.gettimeofday ())
+
+let indicator () =
+  let shown = ref false and since = ref 0 in
+  while true do
+    Thread.delay 1.0;
+    let want = locked activity (fun () ->
+        !open_chans > 0 || Unix.gettimeofday () -. !last_call < 5.0) in
+    incr since;
+    (* said again every 10 s: a session started later, or displayd again *)
+    if want <> !shown || (want && !since >= 10) then begin
+      since := 0;
+      match Mynos.lookup "display" with
+      | _ -> (try Display.call (Display.connect ()) (Display.Remote_calls want); shown := want
+              with _ -> ())
+      | exception Mynos.Error _ -> shown := false
+    end
+  done
+
+(* the services' replies to the link, until the channel ends *)
+let pump l chans lock windows id e =
+  let rec go () =
+    match Mynos.recv e.ch with
+    | m ->
+      if e.creating then begin
+        e.creating <- false;
+        match created m with
+        | Some w -> locked lock (fun () -> windows := w :: !windows)
+        | None -> ()
+      end;
+      send_frame l k_msg id m; go ()
+    | exception _ -> () in
+  (try go () with _ -> ());
+  let ours = locked lock (fun () ->
+      let was = e.closed in
+      e.closed <- true;
+      Hashtbl.remove chans id;
+      not was) in
+  if ours then begin
+    opened (-1);
+    (try send_frame l k_close id "" with _ -> ());
+    (try Mynos.free_channel e.ch with Mynos.Error _ -> ())
+  end
+
+(* a link from another machine (through sshd): its frames until it ends *)
+let serve_link (io : Ssh_transport.io) =
+  let l = { peer = "a link"; write = io.write; wlock = Mutex.create (); shut = io.close } in
+  let chans = Hashtbl.create 16 and lock = Mutex.create () in
+  let windows = ref [] in              (* display/1's windows opened through the link *)
+  let find id = locked lock (fun () -> Hashtbl.find_opt chans id) in
+  let handle kind id payload =
+    if kind = k_hello then begin
+      if payload <> version then failwith ("another version: " ^ payload)
+    end else if kind = k_open then begin
+      match open_export payload with
+      | Error why -> log why; send_frame l k_refused id why
+      | Ok e ->
+        log ("open " ^ payload);
+        opened 1; touch ();
+        locked lock (fun () -> Hashtbl.replace chans id e)
+    end else if kind = k_msg then begin
+      match find id with
+      | None -> ()
+      | Some e when e.drop -> e.drop <- false
+      | Some e ->
+        touch ();
+        match refusal e payload with
+        | None ->
+          (* the service's channel made at the first request that passes
+             (a service connected and left without a word may complain) *)
+          if e.ch < 0 then begin
+            match Mynos.connect (Mynos.lookup e.service) with
+            | ch -> e.ch <- ch; ignore (Thread.create (fun () -> pump l chans lock windows id e) ())
+            | exception ex ->
+              send_frame l k_msg id (error_reply ("not_found: " ^ e.service ^ ": " ^ message ex))
+          end;
+          if e.ch >= 0 then begin
+            if is_create payload then e.creating <- true;
+            (try Mynos.send e.ch payload with Mynos.Error _ -> ())
+          end
+        | Some why ->
+          log (e.service ^ ": refused: " ^ why);
+          (* attach and resize are followed by the pixels: dropped *)
+          if String.length why > 8 && String.sub why 0 8 = "invalid:"
+             && (try let r = Wire.reader payload in
+                   Wire.read r Wire.string = "display/1"
+                 with _ -> false) then e.drop <- true;
+          send_frame l k_msg id (error_reply why)
+    end else if kind = k_close then begin
+      match locked lock (fun () ->
+          match Hashtbl.find_opt chans id with
+          | Some e when not e.closed -> e.closed <- true; Hashtbl.remove chans id; Some e
+          | _ -> None) with
+      | Some e ->
+        opened (-1);
+        if e.ch >= 0 then (try Mynos.free_channel e.ch with Mynos.Error _ -> ())
+      | None -> ()
+    end else if kind = k_list then
+      send_frame l k_listed id
+        (Wire.to_string listing
+           (List.map (fun (s, m) -> s, mode_name m, summary s) (exports ())))
+  in
+  let feed = frames handle in
+  (try
+     send_frame l k_hello 0 version;
+     let rec go () = match io.read () with "" -> () | d -> feed d; go () in
+     go ()
+   with e -> log ("link: " ^ message e));
+  io.close ();
+  let left = locked lock (fun () ->
+      let l = Hashtbl.fold (fun _ e acc -> e :: acc) chans [] in
+      List.iter (fun e -> e.closed <- true) l;
+      Hashtbl.reset chans; l) in
+  opened (- List.length left);
+  List.iter (fun e -> if e.ch >= 0 then try Mynos.free_channel e.ch with Mynos.Error _ -> ()) left;
+  (* the other machine gone: its programs' windows here closed *)
+  List.iter (fun wid ->
+      try
+        let ch = Mynos.connect (Mynos.lookup "display") in
+        Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
+          (fun () -> Mynos.send ch (destroy_message wid); ignore (Mynos.recv ~timeout:2.0 ch))
+      with _ -> ()) (locked lock (fun () -> !windows))
+
+(* links from 127.0.0.1 (sshd's forwarded channels) only *)
+let listen port =
+  let ls = Net_io.call (Net.Listen port) in
+  let accept = Net.connect () in
+  let rec loop () =
+    (match Net.call accept (Net.Accept ls) with
+     | sock, addr, _ ->
+       if addr <> "127.0.0.1" then begin
+         log ("refused a link from " ^ addr);
+         (try Net_io.call (Net.Close sock) with _ -> ())
+       end else
+         ignore (Thread.create (fun () -> serve_link (Net_io.io sock)) ())
+     | exception e -> warn ("accept: " ^ message e); Thread.delay 1.0);
+    loop () in
+  loop ()
+
+(* ---------------------------------------------------------------- importing *)
+
+type client = {
+  pc : int;                            (* the local program's channel *)
+  pid : int;                           (* the program *)
+  service : string;                    (* the other machine's *)
+  mutable creating : bool;             (* a display/1 create sent, its reply awaited *)
+  mutable opened : bool;
+  mutable refused : string option;     (* every later request: this error *)
+  mutable closed : bool;
+  mutable waiting : int;               (* requests sent, replies not yet back *)
+}
+
+type conn = {
+  link : link;
+  clients : (int, client) Hashtbl.t;
+  lists : (int, string option ref) Hashtbl.t;     (* k_list answers *)
+  mutable up : bool;
+}
+
+let conns : (string, conn) Hashtbl.t = Hashtbl.create 4
+let lock = Mutex.create ()             (* conns, every conn's tables, ids *)
+let connecting = Mutex.create ()       (* one login at a time *)
+let next_id = ref 1
+let fresh () = locked lock (fun () -> let n = !next_id in incr next_id; n)
+
+let known_file = Filename.concat Net_io.ssh_dir "known_hosts"
+let id_file = Filename.concat Net_io.ssh_dir "id_ed25519"
+
+(* the link gone: every caller waiting hears it, every later request too *)
+let down machine c why =
+  let waiting = locked lock (fun () ->
+      if not c.up then []
+      else begin
+        c.up <- false;
+        (match Hashtbl.find_opt conns machine with
+         | Some c' when c' == c -> Hashtbl.remove conns machine
+         | _ -> ());
+        Hashtbl.fold (fun _ cl acc ->
+            cl.refused <- Some why;
+            if cl.waiting > 0 then (cl.waiting <- 0; cl :: acc) else acc) c.clients []
+      end) in
+  warn why;
+  List.iter (fun cl -> try Mynos.send cl.pc (error_reply why) with Mynos.Error _ -> ()) waiting;
+  c.link.shut ()
+
+(* the windows this machine's programs opened on other machines: (the
+   program, the machine, the service, the window); closed there when the
+   program ends (reaper) *)
+let remote_windows : (int * string * string * int) list ref = ref []
+
+let remember_window pid machine service w =
+  if pid > 0 then
+    locked lock (fun () -> remote_windows := (pid, machine, service, w) :: !remote_windows)
+
+let handle_import machine c kind id payload =
+  if kind = k_hello then begin
+    if payload <> version then failwith ("another version: " ^ payload)
+  end else if kind = k_msg then begin
+    match locked lock (fun () ->
+        match Hashtbl.find_opt c.clients id with
+        | Some cl when not cl.closed -> cl.waiting <- max 0 (cl.waiting - 1); Some cl
+        | _ -> None) with
+    | Some cl ->
+      if cl.creating then begin
+        cl.creating <- false;
+        match created payload with
+        | Some w -> remember_window cl.pid machine cl.service w
+        | None -> ()
+      end;
+      (try Mynos.send cl.pc payload with Mynos.Error _ -> ())
+    | None -> ()
+  end else if kind = k_close then begin
+    match locked lock (fun () ->
+        match Hashtbl.find_opt c.clients id with
+        | Some cl when not cl.closed -> cl.closed <- true; Hashtbl.remove c.clients id; Some cl
+        | _ -> None) with
+    | Some cl -> (try Mynos.free_channel cl.pc with Mynos.Error _ -> ())
+    | None -> ()
+  end else if kind = k_refused then begin
+    let why = machine ^ ": " ^ payload in
+    match locked lock (fun () ->
+        match Hashtbl.find_opt c.clients id with
+        | Some cl ->
+          cl.refused <- Some why;
+          let w = cl.waiting in cl.waiting <- 0; if w > 0 then Some cl else None
+        | None -> None) with
+    | Some cl -> (try Mynos.send cl.pc (error_reply why) with Mynos.Error _ -> ())
+    | None -> ()
+  end else if kind = k_listed then
+    locked lock (fun () ->
+        match Hashtbl.find_opt c.lists id with
+        | Some r -> r := Some payload
+        | None -> ())
+
+(* the SSH connection to a machine, and the channel to its ipcd *)
+let connect_machine machine =
+  let p = match List.find_opt (fun p -> p.Ipc_disc.pname = machine) (peers ()) with
+    | Some p -> p
+    | None -> failwith (Printf.sprintf "%s is not in %s" machine peers_file) in
+  (* with a key (ipc trust): as "ipc", with this machine's key, to the
+     address in peers or the one it is heard at; without (phase 1's
+     lines): as the user, with id_ed25519, the host in known_hosts *)
+  let host, ssh_port, user, keys, check =
+    match p.key with
+    | Some pub ->
+      let h = List.find_opt (fun h -> h.h_pub = pub) (heard_now ()) in
+      let host = match p.host, h with
+        | Some a, _ -> a
+        | None, Some h -> h.h_addr
+        | None, None -> failwith (Printf.sprintf "%s has no address in %s and is not heard"
+                                    machine peers_file) in
+      let port = match p.ssh_port, h with
+        | Some n, _ -> n | None, Some h -> h.h_ssh | None, None -> 22 in
+      host, port, Sshd.ipc_user, [ my_key () ], (fun k -> k = pub)
+    | None ->
+      let host = Option.get p.host and port = Option.value p.ssh_port ~default:22 in
+      let keys = if Sys.file_exists id_file then
+          (match Ssh_keys.of_file (Net_io.read_file id_file) with Ok k -> [ k ] | Error _ -> [])
+        else [] in
+      if keys = [] then failwith ("no key: make one with ssh-keygen (" ^ id_file ^ ")");
+      let user = match p.user with
+        | Some u -> u | None -> Option.value (Sys.getenv_opt "USER") ~default:"root" in
+      host, port, user, keys, (fun k -> List.mem k (Ssh_keys.known known_file host port)) in
+  let unknown = ref false in
+  let sock = Net_io.connect host ssh_port in
+  let io = Net_io.io sock in
+  let check pub = check pub || (unknown := true; false) in
+  match
+    let tr = Ssh_transport.create ~check_host:check Ssh_transport.Client io in
+    Ssh_client.authenticate tr ~user
+      { keys; password = (fun () -> None); banner = ignore };
+    Ssh_client.open_forward tr ~host:"127.0.0.1" ~port:default_port
+  with
+  | s -> s, io
+  | exception e ->
+    io.close ();
+    if !unknown then
+      failwith (if p.key <> None then
+                  Printf.sprintf "the machine at %s is not the %s this one trusts (another key)"
+                    host machine
+                else Printf.sprintf "%s's key is not known: ssh to %s once first" machine host)
+    else match e with
+      | Ssh_client.Failed m when p.key <> None
+                                 && (m = "no password"
+                                     || String.starts_with ~prefix:"permission denied" m) ->
+        failwith (Printf.sprintf "%s does not trust this machine yet: ipc trust %s there"
+                    machine (my_name ()))
+      | e -> raise e
+
+let conn_of machine =
+  match locked lock (fun () -> Hashtbl.find_opt conns machine) with
+  | Some c -> c
+  | None ->
+    locked connecting (fun () ->
+        match locked lock (fun () -> Hashtbl.find_opt conns machine) with
+        | Some c -> c
+        | None ->
+          log ("connecting to " ^ machine);
+          let s, io = connect_machine machine in
+          let link = {
+            peer = machine;
+            write = (fun d -> if not (Ssh_client.send_input s d) then
+                        raise (Ssh_transport.Disconnected "the channel closed"));
+            wlock = Mutex.create ();
+            shut = io.close } in
+          let c = { link; clients = Hashtbl.create 16; lists = Hashtbl.create 2; up = true } in
+          send_frame link k_hello 0 version;
+          let feed = frames (handle_import machine c) in
+          ignore (Thread.create (fun () ->
+              let why = match Ssh_client.run s ~output:feed ~errors:ignore with
+                | _ -> "the connection ended"
+                | exception e -> message e in
+              down machine c (machine ^ ": " ^ why)) ());
+          locked lock (fun () -> Hashtbl.replace conns machine c);
+          log ("connected to " ^ machine);
+          c)
+
+(* one program's channel to a proxy name *)
+let serve_client machine service pc =
+  let id = fresh () in
+  let pid = try Mynos.channel_peer pc with Mynos.Error _ -> -1 in
+  let cl = { pc; pid; service; creating = false; opened = false; refused = None; closed = false;
+             waiting = 0 } in
+  let conn = ref None in
+  let fail why = try Mynos.send pc (error_reply why) with Mynos.Error _ -> () in
+  let rec loop () =
+    match Mynos.recv pc with
+    | exception Mynos.Error _ -> ()                 (* the program freed its end *)
+    | msg ->
+      (match cl.refused with
+       | Some why -> fail why
+       | None ->
+         match match !conn with Some c -> c | None -> conn_of machine with
+         | exception e -> fail (machine ^ ": " ^ message e)
+         | c ->
+           conn := Some c;
+           let sent =
+             try
+               if not cl.opened then begin
+                 locked lock (fun () -> Hashtbl.replace c.clients id cl);
+                 cl.opened <- true;
+                 send_frame c.link k_open id service
+               end;
+               locked lock (fun () -> cl.waiting <- cl.waiting + 1);
+               if is_create msg then cl.creating <- true;
+               send_frame c.link k_msg id msg; None
+             with e -> Some (machine ^ ": " ^ message e) in
+           match sent with
+           | None -> ()
+           | Some why -> down machine c why);
+      if not cl.closed then loop () in
+  loop ();
+  let tell = locked lock (fun () ->
+      let was = cl.closed in
+      cl.closed <- true;
+      (match !conn with Some c -> Hashtbl.remove c.clients id | None -> ());
+      not was && cl.opened) in
+  (match !conn with
+   | Some c when tell && c.up -> (try send_frame c.link k_close id "" with _ -> ())
+   | _ -> ());
+  (try Mynos.free_channel pc with Mynos.Error _ -> ())
+
+let imports : (string * (string * string)) list ref = ref []   (* proxy, (machine, service) *)
+
+let proxy_name machine service = machine ^ "/" ^ service
+
+let import machine service =
+  let name = proxy_name machine service in
+  if String.contains machine '/' || String.contains machine ' ' || machine = "" then
+    failwith "invalid: a machine's name has no / or spaces";
+  if not (List.exists (fun p -> p.Ipc_disc.pname = machine) (peers ())) then
+    failwith (Printf.sprintf "not_found: %s is not in %s" machine peers_file);
+  if List.mem_assoc name (locked lock (fun () -> !imports)) then name
+  else begin
+    let port = try Mynos.register name
+      with Mynos.Error _ -> failwith ("exists: the name " ^ name ^ " is taken") in
+    locked lock (fun () -> imports := (name, (machine, service)) :: !imports);
+    ignore (Thread.create (fun () ->
+        while true do
+          match Mynos.listen port with
+          | pc -> ignore (Thread.create (fun () -> serve_client machine service pc) ())
+          | exception e -> warn (name ^ ": " ^ message e); Thread.delay 1.0
+        done) ());
+    log ("imported " ^ name);
+    name
+  end
+
+(* the windows of programs that ended, closed on their machines *)
+let reaper () =
+  while true do
+    Thread.delay 2.0;
+    let dead = locked lock (fun () ->
+        let alive (pid, _, _, _) =
+          match Mynos.process_info pid with Some i -> i.Mynos.alive | None -> false in
+        let d, a = List.partition (fun w -> not (alive w)) !remote_windows in
+        remote_windows := a; d) in
+    List.iter (fun (_, machine, service, wid) ->
+        match locked lock (fun () -> Hashtbl.find_opt conns machine) with
+        | None -> ()                   (* no connection: its windows went with it *)
+        | Some c ->
+          let id = fresh () in
+          (try
+             send_frame c.link k_open id service;
+             send_frame c.link k_msg id (destroy_message wid);
+             ignore (Thread.create (fun () ->
+                 Thread.delay 2.0;
+                 try send_frame c.link k_close id "" with _ -> ()) ())
+           with _ -> ());
+          log (Printf.sprintf "closed window %d on %s: its program ended" wid machine)) dead
+  done
+
+(* what a machine exports *)
+let list machine =
+  let c = conn_of machine in
+  let id = fresh () and r = ref None in
+  locked lock (fun () -> Hashtbl.replace c.lists id r);
+  Fun.protect ~finally:(fun () -> locked lock (fun () -> Hashtbl.remove c.lists id))
+    (fun () ->
+       send_frame c.link k_list id "";
+       let rec wait n =
+         match locked lock (fun () -> !r) with
+         | Some p -> Wire.of_string listing p
+         | None ->
+           if n = 0 || not c.up then failwith (machine ^ ": no answer")
+           else (Thread.delay 0.05; wait (n - 1)) in
+       wait 400)
+
+(* ---------------------------------------------------------------- ipc/1 *)
+
+type _ request =
+  | Peers : (string * string * int * string) list request
+  | Exports : (string * string) list request
+  | Import : string * string -> string request
+  | List : string -> (string * string * string) list request
+  | Imports : (string * string * string) list request
+  | Me : (string * string) request
+  | Trust : string -> (string * string) request
+  | Accept : string -> unit request
+
+module Protocol = struct
+  let id = "ipc/1"
+  let summary =
+    "The bridge between machines (ipcd): the other machines, what this one \
+     exports, the proxy names of another's services (MACHINE/SERVICE)."
+  let peers_r = Wire.(list (pair (pair (field "name" string) (field "address" string))
+                              (pair (field "port" int) (field "state" string))))
+  let exports_r = Wire.(list (pair (field "service" string) (field "mode" string)))
+  let import_a = Wire.(pair (field "machine" string) (field "service" string))
+  let list_r = Wire.(list (triple (field "service" string) (field "mode" string)
+                             (field "summary" string)))
+  let imports_r = Wire.(list (triple (field "name" string) (field "machine" string)
+                                (field "service" string)))
+  let requests = Ipc.[
+      request ~safe:true 0 "peers" "The machines trusted (/disk/ipc/peers) and heard on \
+                                    the network: name, address, SSH port, state (trusted, \
+                                    connected, new, asks to pair)." Wire.unit peers_r;
+      request ~safe:true 1 "exports" "What this machine exports (/disk/ipc/exports): \
+                                      service and mode (full, read-only)." Wire.unit exports_r;
+      request 2 "import" "Register the proxy name MACHINE/SERVICE here for a service \
+                          of another machine: its name." import_a Wire.string;
+      request ~safe:true 3 "list" "What another machine exports: service, mode, summary."
+        Wire.(field "machine" string) list_r;
+      request ~safe:true 4 "imports" "The proxy names registered here." Wire.unit imports_r;
+      request ~safe:true 5 "me" "This machine: its name and its key's fingerprint." Wire.unit
+        Wire.(pair (field "name" string) (field "fingerprint" string));
+      request 6 "trust" "Pairing with a machine heard, first half: it is asked to pair; the \
+                         code both machines show, and its key's fingerprint."
+        Wire.(field "machine" string) Wire.(pair (field "code" string) (field "fingerprint" string));
+      request 7 "accept" "Pairing, second half, once the code was the same on both: the \
+                          machine's key into /disk/ipc/peers." Wire.(field "machine" string) Wire.unit ]
+  type 'a r = 'a request
+  type 'a request = 'a r
+  type packed = Request : 'a request -> packed
+
+  let peers_c = Wire.(conv (List.map (fun (a, b, c, d) -> ((a, b), (c, d))))
+                        (List.map (fun ((a, b), (c, d)) -> (a, b, c, d))) peers_r)
+
+  let write_request (type a) w (r : a request) =
+    let case n = Wire.write w Wire.int n in
+    match r with
+    | Peers -> case 0
+    | Exports -> case 1
+    | Import (m, s) -> case 2; Wire.write w import_a (m, s)
+    | List m -> case 3; Wire.write w Wire.string m
+    | Imports -> case 4
+    | Me -> case 5
+    | Trust m -> case 6; Wire.write w Wire.string m
+    | Accept m -> case 7; Wire.write w Wire.string m
+
+  let read_request r =
+    match Wire.read r Wire.int with
+    | 0 -> Request Peers
+    | 1 -> Request Exports
+    | 2 -> let m, s = Wire.read r import_a in Request (Import (m, s))
+    | 3 -> Request (List (Wire.read r Wire.string))
+    | 4 -> Request Imports
+    | 5 -> Request Me
+    | 6 -> Request (Trust (Wire.read r Wire.string))
+    | 7 -> Request (Accept (Wire.read r Wire.string))
+    | n -> raise (Wire.Error (Printf.sprintf "ipc: unknown request %d" n))
+
+  let reply : type a. a request -> a Wire.t = function
+    | Peers -> peers_c
+    | Exports -> exports_r
+    | Import _ -> Wire.string
+    | List _ -> list_r
+    | Imports -> imports_r
+    | Me -> Wire.(pair string string)
+    | Trust _ -> Wire.(pair string string)
+    | Accept _ -> Wire.unit
+end
+
+module I = Ipc.Make (Protocol)
+
+let handle : I.handler = { handle = fun (type a) _caller (r : a request) : a ->
+    match r with
+    | Peers ->
+      let hs = heard_now () in
+      let known = List.map (fun (p : Ipc_disc.peer) ->
+          let h = match p.key with
+            | Some k -> List.find_opt (fun h -> h.h_pub = k) hs | None -> None in
+          let addr = match p.host, h with
+            | Some a, _ -> a | None, Some h -> h.h_addr | None, None -> "-" in
+          let port = match p.ssh_port, h with
+            | Some n, _ -> n | None, Some h -> h.h_ssh | None, None -> 22 in
+          let up = locked lock (fun () -> Hashtbl.mem conns p.pname) in
+          p.pname, addr, port,
+          (if p.key = None then "by hand" else "trusted") ^ (if up then ", connected" else ""))
+          (peers ()) in
+      let others = List.filter_map (fun h ->
+          if trusted h.h_pub then None
+          else Some (h.h_name, h.h_addr, h.h_ssh, if h.h_pair then "asks to pair" else "new")) hs in
+      known @ others
+    | Me -> my_name (), Ssh_keys.fingerprint (my_key ()).Ssh_keys.pub
+    | Trust m -> trust m
+    | Accept m -> accept m
+    | Exports -> List.map (fun (s, m) -> s, mode_name m) (exports ())
+    | Import (m, s) -> import m s
+    | List m -> list m
+    | Imports ->
+      List.rev_map (fun (n, (m, s)) -> n, m, s) (locked lock (fun () -> !imports)) }
+
+let main args =
+  let port = ref default_port in
+  let rec opts = function
+    | [] -> ()
+    | "-p" :: p :: rest -> (match int_of_string_opt p with
+        | Some n -> port := n; opts rest
+        | None -> prerr_endline "ipcd: bad port"; exit 2)
+    | "-s" :: p :: rest -> (match int_of_string_opt p with
+        | Some n -> sshd_port := n; opts rest
+        | None -> prerr_endline "ipcd: bad port"; exit 2)
+    | "-v" :: rest -> verbose := true; opts rest
+    | _ -> prerr_endline "usage: ipcd [-p PORT] [-s SSHPORT] [-v]"; exit 2 in
+  opts args;
+  (match Mynos.lookup "ipc" with
+   | _ -> prerr_endline "ipcd: already running (the name ipc is taken)"; exit 1
+   | exception Mynos.Error _ -> ());
+  (* the IPC sign goes to this machine's display, whatever the shell
+     that started ipcd said (MYNOS_DISPLAY: Display.connect) *)
+  Unix.putenv "MYNOS_DISPLAY" "";
+  ignore (Thread.create indicator ());
+  ignore (Thread.create reaper ());
+  log (Printf.sprintf "this machine: %s, key %s" (my_name ())
+         (Ssh_keys.fingerprint (my_key ()).Ssh_keys.pub));
+  (match Net_io.call (Net.Udp_bind default_port) with
+   | s ->
+     udp := s;
+     ignore (Thread.create (fun () -> try hear () with e -> warn ("udp: " ^ message e)) ());
+     ignore (Thread.create announce ())
+   | exception e -> warn (Printf.sprintf "UDP port %d: %s: machines are not found by \
+                                         themselves" default_port (message e)));
+  ignore (Thread.create (fun () ->
+      try listen !port
+      with e -> warn (Printf.sprintf "port %d: %s" !port (message e))) ());
+  (* the imports kept across restarts: "MACHINE SERVICE" lines *)
+  List.iter (function
+      | [ m; s ] -> (try ignore (import m s) with e -> warn (message e))
+      | l -> warn (imports_file ^ ": not understood: " ^ String.concat " " l))
+    (lines imports_file);
+  I.serve_sessions ~spawn:(fun f -> ignore (Thread.create f ())) "ipc" handle

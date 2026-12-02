@@ -1,0 +1,10 @@
+FAAD2 2.11.4 (https://github.com/knik0/faad2, tag 2.11.4, commit
+e8e76f0a44db45aed773a3f62fe35a63c867a738): libfaad/ and
+include/neaacdec.h, unchanged (not the command line decoder, the fuzzers,
+the documentation and build files). Under the GNU GPL, version 2 or later
+(COPYING), compatible with MyNOS's licence; its authors in AUTHORS. Built
+as its CMakeLists.txt builds libfaad (float, with dynamic range control)
+by services/media/Makefile; MyNOS's media service, mediad, decodes AAC
+with it (LC, HE-AAC v1 and v2), in MP4, WebM and ADTS files
+(doc/decisions/media.md, choice 9). AAC is still covered by patents in
+some countries: MEDIA_PATENTED=0 builds mediad without it.

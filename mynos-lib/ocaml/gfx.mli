@@ -53,6 +53,10 @@ val with_clip : int -> int -> int -> int -> (unit -> 'a) -> 'a
 val clip : unit -> (int * int * int * int) option
 (** The clip in force: [(x, y, w, h)]. *)
 
+val without_clip : (unit -> 'a) -> 'a
+(** [without_clip f]: [f ()] with no clip in force (drawing on a surface of
+    one's own while a clip for another is set); the clips restored after. *)
+
 val get : t -> int -> int -> int
 (** The pixel's colour; -1 outside. *)
 
@@ -86,3 +90,14 @@ val draw_mask : ?opacity:int -> t -> int -> int -> mask -> int -> unit
     taking [colour] as much as it has ink, times [opacity] (0-255, 255 by
     default); within the clip. *)
 
+
+(** {2 Pictures}
+
+    Colour pictures with transparency, as the picture service decodes them
+    ({!Images}). *)
+
+type image = { image_width : int; image_height : int; bgra : string }
+(** [bgra]: 4 bytes a pixel, row by row: blue, green, red, alpha (255:
+    opaque; not premultiplied). *)
+
+(** Drawn by {!Picture.draw}. *)

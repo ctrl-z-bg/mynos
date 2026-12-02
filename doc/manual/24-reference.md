@@ -842,6 +842,8 @@ val move : window -> int -> int -> unit
 val resize : window -> int -> int -> window
 val set_resizable : window -> int -> int -> unit
 val fullscreen : window -> bool -> unit
+type pointer = Arrow | Hand | Text
+val set_pointer : window -> pointer -> unit
 val destroy : window -> unit
 type changes = { active : bool; width : int; height : int;
                  rects : (int * int * int * int) list }
@@ -865,6 +867,8 @@ positive downwards. `fullscreen w true` gives the window the whole
 screen, without the desktop, the top bar or its frame, the keys and the
 mouse to it, and a `Resize` to the screen's size follows (MyNOS BASIC's
 full-screen start); `false` gives its place back; one window at a time.
+`set_pointer w Hand` sets the pointer's shape over the window's
+content (a hand over a link, an I-beam over text); the arrow elsewhere.
 `Start`, `Start_at`, `Sizes`, `Stop` and
 `Wait_session` drive the graphical session (the `gui` command).
 `screen_open` makes a viewer of the whole screen (`screenshot`, a VNC
@@ -1288,7 +1292,7 @@ int mynos_registryList(mynos_reg_entry_t * buf, int max);
 
 **DESCRIPTION** — Requests of registry/1 to the registry at port 0:
 register a name (a new port, the caller's), look one up, list the names
-of live processes. Names are at most 20 characters (`MAXNAMELEN`).
+of live processes. Names are at most 63 characters (`MAXNAMELEN`; 20 until 2026-12).
 Calls 11 and 12 (`mynos_serviceRegister`, `mynos_clientRegister`)
 reach the kernel's name table of 2002, which no program uses.
 

@@ -1,0 +1,3083 @@
+(* The cascade and computed values (CSS Cascade 4, CSS Values 4, the HTML
+   Standard's rendering section for the browser's own style sheet).
+
+   Style sheets are flattened to rules with the media conditions they sit
+   in, so a new window width only re-evaluates the conditions. Rules are
+   indexed by their rightmost compound's id, class or tag (Selector.key):
+   an element is matched only against the rules that could apply to it.
+   Lengths are resolved to pixels here, except percentages, which layout
+   resolves against the containing block. *)
+
+open Css
+
+(* ---- computed values ---- *)
+
+type length = Auto | Len of float * float          (* px + percent of the reference *)
+
+type display =
+  | None_ | Contents | Block | Inline | Inline_block | List_item
+  | Table | Table_row | Table_cell | Table_group | Table_caption | Table_column
+  | Flex | Inline_flex | Grid | Inline_grid
+
+type position = Static | Relative | Absolute | Fixed | Sticky
+type align = Left | Right | Center | Justify
+type white_space = Normal | Pre | Nowrap | Pre_wrap | Pre_line
+type transform = No_transform | Upper | Lower | Capitalize
+
+(* CSS Transforms' functions, in 2D (a 3D one: its plane's part, seen
+   without perspective); lengths resolved by layout (a percentage of the
+   box); angles in radians *)
+type tf =
+  | Tf_translate of length * length
+  | Tf_scale of float * float
+  | Tf_rotate of float
+  | Tf_skew of float * float
+  | Tf_matrix of float * float * float * float * float * float
+type line_height = Lh_normal | Lh_px of float | Lh_factor of float
+
+(* a picture painted in a box: background-image's, or mask-image's (its
+   alpha, in the background's colour) *)
+(* a gradient: its direction (degrees, as CSS: 180 is to the bottom) and
+   its stops: a colour (0xAARRGGBB) and where (along the gradient: a
+   length or percentage; None: spread between its neighbours); conic and
+   radial ones as one colour, their stops' average *)
+type gradient = { angle : float; stops : (int * length option) list }
+
+(* SVG's paint: fill, stroke *)
+type paint = Paint_none | Paint_color of int | Paint_current
+
+type layer_size = Size_auto | Cover | Contain | Size of length * length   (* Auto: from the ratio *)
+type layer = {
+  mutable image : string option;    (* its URL (resolved against its sheet's, if it had one) *)
+  mutable rep_x : bool;
+  mutable rep_y : bool;
+  mutable pos_x : length;           (* a percentage: of the box less the picture *)
+  mutable pos_y : length;
+  mutable size : layer_size;
+  mutable gradient : gradient option;   (* a gradient instead of an image *)
+}
+
+let new_layer () = { image = None; rep_x = true; rep_y = true; pos_x = Len (0., 0.); pos_y = Len (0., 0.);
+                     size = Size_auto; gradient = None }
+let copy_layer l = { l with image = l.image }
+
+(* custom properties by name: an element's are its parent's with its own
+   declarations' added (a map: inherited shared, each declaration and each
+   var() lookup O(log n); a list was O(n), quadratic on pages declaring
+   thousands at the root: YouTube, mynos-ea9s) *)
+module Smap = Map.Make (String)
+
+type t = {
+  mutable display : display;
+  mutable position : position;
+  mutable float_ : string;
+  mutable color : int;                (* 0xRRGGBB *)
+  mutable background : int;           (* 0xAARRGGBB; alpha 0: transparent *)
+  mutable font_size : float;
+  mutable font_weight : int;
+  mutable italic : bool;
+  mutable font_family : string;
+  mutable line_height : line_height;
+  mutable text_align : align;
+  (* the HTML Standard's alignment of descendants (center, align=...;
+     Chrome's text-align: -webkit-center...): block children that do not
+     fill the line, their margins not auto, go to that side *)
+  mutable legacy_align : align option;
+  mutable text_indent : length;
+  mutable white_space : white_space;
+  mutable underline : bool;
+  mutable line_through : bool;
+  mutable overline : bool;
+  mutable transform : transform;
+  mutable margin : length array;      (* top right bottom left *)
+  mutable padding : length array;
+  mutable border_width : float array;
+  mutable border_style : bool array;  (* a visible style (not none or hidden) *)
+  mutable border_color : int array;   (* -1: currentcolor *)
+  mutable width : length;
+  mutable height : length;
+  mutable width_kw : string;          (* width: fit-content ("fit"), min-content ("min"), max-content ("max"), else "" (width Auto then) *)
+  mutable height_kw : string;         (* height's, likewise *)
+  mutable min_width : length;
+  mutable max_width : length;         (* Auto: none *)
+  mutable min_height : length;
+  mutable max_height : length;
+  mutable border_box : bool;
+  mutable visible : bool;
+  mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
+  mutable list_style : string;
+  mutable custom : cv list Smap.t;
+  mutable extra : (string * cv list) list;   (* the properties not modelled here: their values (CSSOM's computed values) *)
+  (* M5: floats, positioning, overflow *)
+  mutable clear : string;
+  mutable inset : length array;       (* top right bottom left; Auto when not given *)
+  mutable overflow_clip : bool;       (* hidden or clip: the content is clipped *)
+  mutable overflow_bfc : bool;        (* anything but visible: a new formatting context *)
+  mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
+  mutable scroll_y : bool;            (* ... down *)
+  mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
+  mutable vertical_align : string;
+  (* flexbox *)
+  mutable flex_direction : string;
+  mutable flex_wrap : bool;
+  mutable justify : string;           (* justify-content *)
+  mutable align_items : string;
+  mutable align_self : string;
+  mutable flex_grow : float;
+  mutable flex_shrink : float;
+  mutable flex_basis : length;        (* Auto: from width, else the content *)
+  mutable basis_content : bool;       (* flex-basis: content (max-content too) *)
+  mutable basis_kw : string;          (* flex-basis: min-content ("min"), fit-content ("fit"), else "" *)
+  mutable scope : int;                (* its document's (the node's id): its @font-face fonts *)
+  mutable wrap_reverse : bool;        (* flex-wrap: wrap-reverse *)
+  mutable align_content : string;
+  mutable order : int;
+  mutable row_gap : length;
+  mutable column_gap : length;
+  (* grid *)
+  mutable grid_columns : cv list;
+  mutable grid_rows : cv list;
+  mutable grid_areas : string list list;
+  mutable grid_row_start : cv list;    (* each a grid line: [] or auto, <integer> <ident>?, span ..., <ident> *)
+  mutable grid_row_end : cv list;
+  mutable grid_col_start : cv list;
+  mutable grid_col_end : cv list;
+  mutable grid_auto_rows : cv list;    (* the implicit grid's track sizes *)
+  mutable grid_auto_columns : cv list;
+  mutable grid_flow_column : bool;     (* grid-auto-flow: column (else row) *)
+  mutable grid_dense : bool;           (* ... dense *)
+  mutable justify_items : string;
+  mutable justify_self : string;
+  (* tables *)
+  mutable border_spacing : float;
+  mutable border_collapse : bool;
+  mutable masked : bool;              (* a mask-image: the background is painted through it (mask) *)
+  mutable bg : layer;                 (* background-image and the rest *)
+  mutable tfm : tf list;                     (* transform's functions *)
+  mutable tf_translate : tf option;          (* the translate, rotate and scale properties *)
+  mutable tf_rotate : tf option;
+  mutable tf_scale : tf option;
+  mutable torigin : length * length;         (* transform-origin (in the border box) *)
+  mutable radii : (length * length) array option;
+      (* border-radius: the corners' (horizontal, vertical) radii, top
+         left, top right, bottom right, bottom left; None: all square.
+         (Replaced whole, never changed in place: styles share it) *)
+  mutable border_image : gradient option;    (* border-image's source, when a gradient *)
+  mutable fill : paint;                      (* SVG: inherited, black at first *)
+  mutable stroke : paint;                    (* SVG: inherited, none at first *)
+  mutable stroke_width : length;             (* SVG: inherited, 1 at first *)
+  mutable svg_set : int;                     (* set on the element itself (not inherited): fill 1,
+                                                stroke 2, stroke-width 4, color 8 *)
+  mutable border_fill : bool;                (* border-image's fill: its middle painted too *)
+  mutable border_outset : length array;      (* border-image-outset: top, right, bottom, left *)
+  mutable mask : layer;               (* mask-image and the rest *)
+  mutable transparent : bool;         (* opacity: 0 here or on an ancestor: nothing painted *)
+  mutable own_opacity : float;        (* its opacity property (not inherited), 0 to 1 *)
+  mutable aspect : float;             (* aspect-ratio: width / height; 0: auto *)
+  mutable aspect_auto : bool;         (* "auto <ratio>": a picture's own ratio first *)
+  (* CSS Animations: the animation-* lists, matched by index (animation-name's
+     length; the others repeated as needed) *)
+  mutable z_index : int option;       (* z-index: None for auto *)
+  mutable a_names : string list;      (* [] : none *)
+  mutable a_durs : float list;        (* seconds *)
+  mutable a_delays : float list;
+  mutable a_iters : float list;       (* infinity: infinite *)
+  mutable a_dirs : string list;       (* normal, reverse, alternate, alternate-reverse *)
+  mutable a_fills : string list;      (* none, forwards, backwards, both *)
+  mutable a_timings : cv list list;   (* each a timing function's value *)
+  mutable a_paused : bool list;
+  (* CSS Transitions: the transition-* lists, by transition-property's *)
+  mutable t_props : string list;      (* "all", or property names; [] none *)
+  mutable t_durs : float list;
+  mutable t_delays : float list;
+  mutable t_timings : cv list list;
+  mutable opacity : float;            (* what it is painted with: its own times its ancestors' *)
+  mutable content : cv list option;   (* a ::before's or ::after's content *)
+  mutable caption_bottom : bool;      (* caption-side: bottom *)
+}
+
+let initial () = {
+  display = Inline; position = Static; float_ = "none"; color = 0x000000; background = 0;
+  font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
+  line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
+  underline = false; line_through = false; overline = false; transform = No_transform;
+  margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
+  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1);
+  width = Auto; height = Auto; min_width = Auto; max_width = Auto;
+  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
+  list_style = "disc"; custom = Smap.empty;
+  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
+  clipped = false; vertical_align = "baseline";
+  flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
+  align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
+  basis_content = false; basis_kw = ""; width_kw = ""; height_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
+  row_gap = Len (0., 0.); column_gap = Len (0., 0.);
+  grid_columns = []; grid_rows = []; grid_areas = []; grid_row_start = []; grid_row_end = []; grid_col_start = []; grid_col_end = [];
+  grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
+  justify_items = "normal"; justify_self = "auto";
+  border_spacing = 0.; border_collapse = false; masked = false; transparent = false; own_opacity = 1.; opacity = 1.; aspect = 0.; aspect_auto = false;
+  z_index = None; a_names = []; a_durs = [ 0. ]; a_delays = [ 0. ]; a_iters = [ 1. ]; a_dirs = [ "normal" ]; a_fills = [ "none" ];
+  a_timings = [ [ Tok (Ident "ease") ] ]; a_paused = [ false ];
+  t_props = [ "all" ]; t_durs = [ 0. ]; t_delays = [ 0. ]; t_timings = [ [ Tok (Ident "ease") ] ];
+  content = None; caption_bottom = false; bg = new_layer (); mask = new_layer (); tfm = [];
+  tf_translate = None; tf_rotate = None; tf_scale = None; torigin = (Len (0., 50.), Len (0., 50.)); radii = None;
+  fill = Paint_color 0xFF000000; stroke = Paint_none; stroke_width = Len (1., 0.); svg_set = 0;
+  border_image = None; border_fill = false; border_outset = Array.make 4 (Len (0., 0.)); extra = [] }
+
+(* each property's initial value and whether it inherits (webref's) *)
+let prop_info = lazy (
+  let t = Hashtbl.create 1024 in
+  (* (a shorthand's: none, "see individual properties") *)
+  List.iter (fun (n, _, init, inh, _) ->
+      let l = String.lowercase_ascii init in
+      let init = if String.starts_with ~prefix:"see " l || String.starts_with ~prefix:"not defined" l
+                    || String.starts_with ~prefix:"depends on" l then "" else init in
+      Hashtbl.replace t n (init, inh)) Css_data.properties;
+  t)
+let prop_inherited n = match Hashtbl.find_opt (Lazy.force prop_info) n with Some (_, i) -> i | None -> false
+
+(* a child's start: the inherited properties from its parent, the others initial *)
+let inherit_from p =
+  let s = initial () in
+  if p.extra <> [] then s.extra <- List.filter (fun (n, _) -> prop_inherited n) p.extra;
+  s.color <- p.color; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
+  s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
+  s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
+  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
+  s.custom <- p.custom; s.scope <- p.scope;
+  s.border_spacing <- p.border_spacing;
+  s.border_collapse <- p.border_collapse;
+  s.transparent <- p.transparent;
+  s.opacity <- p.opacity;
+  s.caption_bottom <- p.caption_bottom;
+  s.fill <- p.fill; s.stroke <- p.stroke; s.stroke_width <- p.stroke_width;
+  (* text decorations are drawn through descendants: inherited here *)
+  s.underline <- p.underline; s.line_through <- p.line_through; s.overline <- p.overline;
+  s
+
+let copy s = { s with margin = Array.copy s.margin; padding = Array.copy s.padding;
+                      border_width = Array.copy s.border_width; border_style = Array.copy s.border_style;
+                      border_color = Array.copy s.border_color }
+
+(* the border's used width: 0 without a visible style *)
+let border s i = if s.border_style.(i) then s.border_width.(i) else 0.
+
+(* ---- the context values are resolved in ---- *)
+
+type ctx = {
+  vw : float; vh : float;           (* the viewport *)
+  root_fs : float;                  (* the root element's font size, for rem *)
+  fs : float;                       (* the element's font size, for em *)
+  parent_fs : float;
+}
+
+(* ---- colours ---- *)
+
+let named_colors = [
+  "aliceblue", 0xF0F8FF; "antiquewhite", 0xFAEBD7; "aqua", 0x00FFFF; "aquamarine", 0x7FFFD4;
+  "azure", 0xF0FFFF; "beige", 0xF5F5DC; "bisque", 0xFFE4C4; "black", 0x000000;
+  "blanchedalmond", 0xFFEBCD; "blue", 0x0000FF; "blueviolet", 0x8A2BE2; "brown", 0xA52A2A;
+  "burlywood", 0xDEB887; "cadetblue", 0x5F9EA0; "chartreuse", 0x7FFF00; "chocolate", 0xD2691E;
+  "coral", 0xFF7F50; "cornflowerblue", 0x6495ED; "cornsilk", 0xFFF8DC; "crimson", 0xDC143C;
+  "cyan", 0x00FFFF; "darkblue", 0x00008B; "darkcyan", 0x008B8B; "darkgoldenrod", 0xB8860B;
+  "darkgray", 0xA9A9A9; "darkgreen", 0x006400; "darkgrey", 0xA9A9A9; "darkkhaki", 0xBDB76B;
+  "darkmagenta", 0x8B008B; "darkolivegreen", 0x556B2F; "darkorange", 0xFF8C00;
+  "darkorchid", 0x9932CC; "darkred", 0x8B0000; "darksalmon", 0xE9967A; "darkseagreen", 0x8FBC8F;
+  "darkslateblue", 0x483D8B; "darkslategray", 0x2F4F4F; "darkslategrey", 0x2F4F4F;
+  "darkturquoise", 0x00CED1; "darkviolet", 0x9400D3; "deeppink", 0xFF1493; "deepskyblue", 0x00BFFF;
+  "dimgray", 0x696969; "dimgrey", 0x696969; "dodgerblue", 0x1E90FF; "firebrick", 0xB22222;
+  "floralwhite", 0xFFFAF0; "forestgreen", 0x228B22; "fuchsia", 0xFF00FF; "gainsboro", 0xDCDCDC;
+  "ghostwhite", 0xF8F8FF; "gold", 0xFFD700; "goldenrod", 0xDAA520; "gray", 0x808080;
+  "green", 0x008000; "greenyellow", 0xADFF2F; "grey", 0x808080; "honeydew", 0xF0FFF0;
+  "hotpink", 0xFF69B4; "indianred", 0xCD5C5C; "indigo", 0x4B0082; "ivory", 0xFFFFF0;
+  "khaki", 0xF0E68C; "lavender", 0xE6E6FA; "lavenderblush", 0xFFF0F5; "lawngreen", 0x7CFC00;
+  "lemonchiffon", 0xFFFACD; "lightblue", 0xADD8E6; "lightcoral", 0xF08080; "lightcyan", 0xE0FFFF;
+  "lightgoldenrodyellow", 0xFAFAD2; "lightgray", 0xD3D3D3; "lightgreen", 0x90EE90;
+  "lightgrey", 0xD3D3D3; "lightpink", 0xFFB6C1; "lightsalmon", 0xFFA07A; "lightseagreen", 0x20B2AA;
+  "lightskyblue", 0x87CEFA; "lightslategray", 0x778899; "lightslategrey", 0x778899;
+  "lightsteelblue", 0xB0C4DE; "lightyellow", 0xFFFFE0; "lime", 0x00FF00; "limegreen", 0x32CD32;
+  "linen", 0xFAF0E6; "magenta", 0xFF00FF; "maroon", 0x800000; "mediumaquamarine", 0x66CDAA;
+  "mediumblue", 0x0000CD; "mediumorchid", 0xBA55D3; "mediumpurple", 0x9370DB;
+  "mediumseagreen", 0x3CB371; "mediumslateblue", 0x7B68EE; "mediumspringgreen", 0x00FA9A;
+  "mediumturquoise", 0x48D1CC; "mediumvioletred", 0xC71585; "midnightblue", 0x191970;
+  "mintcream", 0xF5FFFA; "mistyrose", 0xFFE4E1; "moccasin", 0xFFE4B5; "navajowhite", 0xFFDEAD;
+  "navy", 0x000080; "oldlace", 0xFDF5E6; "olive", 0x808000; "olivedrab", 0x6B8E23;
+  "orange", 0xFFA500; "orangered", 0xFF4500; "orchid", 0xDA70D6; "palegoldenrod", 0xEEE8AA;
+  "palegreen", 0x98FB98; "paleturquoise", 0xAFEEEE; "palevioletred", 0xDB7093;
+  "papayawhip", 0xFFEFD5; "peachpuff", 0xFFDAB9; "peru", 0xCD853F; "pink", 0xFFC0CB;
+  "plum", 0xDDA0DD; "powderblue", 0xB0E0E6; "purple", 0x800080; "rebeccapurple", 0x663399;
+  "red", 0xFF0000; "rosybrown", 0xBC8F8F; "royalblue", 0x4169E1; "saddlebrown", 0x8B4513;
+  "salmon", 0xFA8072; "sandybrown", 0xF4A460; "seagreen", 0x2E8B57; "seashell", 0xFFF5EE;
+  "sienna", 0xA0522D; "silver", 0xC0C0C0; "skyblue", 0x87CEEB; "slateblue", 0x6A5ACD;
+  "slategray", 0x708090; "slategrey", 0x708090; "snow", 0xFFFAFA; "springgreen", 0x00FF7F;
+  "steelblue", 0x4682B4; "tan", 0xD2B48C; "teal", 0x008080; "thistle", 0xD8BFD8;
+  "tomato", 0xFF6347; "turquoise", 0x40E0D0; "violet", 0xEE82EE; "wheat", 0xF5DEB3;
+  "white", 0xFFFFFF; "whitesmoke", 0xF5F5F5; "yellow", 0xFFFF00; "yellowgreen", 0x9ACD32;
+  (* system colours, as a light theme draws them *)
+  "canvas", 0xFFFFFF; "canvastext", 0x000000; "linktext", 0x0000EE; "visitedtext", 0x551A8B;
+  "activetext", 0xFF0000; "buttonface", 0xEFEFEF; "buttontext", 0x000000;
+  "buttonborder", 0x767676; "field", 0xFFFFFF; "fieldtext", 0x000000; "graytext", 0x808080;
+  "highlight", 0x3399FF; "highlighttext", 0xFFFFFF; "mark", 0xFFFF00; "marktext", 0x000000 ]
+
+let opaque rgb = 0xFF000000 lor rgb
+let clamp lo hi v = if v < lo then lo else if v > hi then hi else v
+
+(* the numbers of rgb() and hsl(), with commas or not, and "/ alpha" *)
+let numbers args =
+  List.filter_map (function
+      | Tok (Number (v, _)) -> Some (`N v) | Tok (Percentage v) -> Some (`P v)
+      | Tok (Dimension (v, "deg")) -> Some (`N v)
+      | Tok (Dimension (v, "turn")) -> Some (`N (v *. 360.))
+      | Tok (Ident "none") -> Some (`N 0.)
+      | _ -> None) args
+
+let hsl_to_rgb h s l =
+  let h = Float.rem (Float.rem h 360. +. 360.) 360. /. 360. and s = s /. 100. and l = l /. 100. in
+  let q = if l < 0.5 then l *. (1. +. s) else l +. s -. l *. s in
+  let p = 2. *. l -. q in
+  let hue t = let t = if t < 0. then t +. 1. else if t > 1. then t -. 1. else t in
+    if t < 1. /. 6. then p +. (q -. p) *. 6. *. t
+    else if t < 0.5 then q
+    else if t < 2. /. 3. then p +. (q -. p) *. (2. /. 3. -. t) *. 6.
+    else p in
+  let c v = clamp 0 255 (int_of_float (Float.round (v *. 255.))) in
+  (c (hue (h +. 1. /. 3.)) lsl 16) lor (c (hue h) lsl 8) lor c (hue (h -. 1. /. 3.))
+
+(* a colour, as 0xAARRGGBB; [current] for currentcolor *)
+let rec color ~current (v : cv list) : int option =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident name) ] ->
+    (match String.lowercase_ascii name with
+     | "transparent" -> Some 0
+     | "currentcolor" -> Some (opaque current)
+     | n -> Option.map opaque (List.assoc_opt n named_colors))
+  | [ Tok (Hash (h, _)) ] ->
+    let hex s = int_of_string_opt ("0x" ^ s) in
+    let d i = String.make 2 h.[i] in
+    (match String.length h with
+     | 3 -> Option.map opaque (hex (d 0 ^ d 1 ^ d 2))
+     | 4 -> (match hex (d 0 ^ d 1 ^ d 2), hex (d 3) with
+         | Some rgb, Some a -> Some ((a lsl 24) lor rgb) | _ -> None)
+     | 6 -> Option.map opaque (hex h)
+     | 8 -> (match hex (String.sub h 0 6), hex (String.sub h 6 2) with
+         | Some rgb, Some a -> Some ((a lsl 24) lor rgb) | _ -> None)
+     | _ -> None)
+  | [ Func (("rgb" | "rgba"), args) ] ->
+    let ch = function `N v -> clamp 0 255 (int_of_float (Float.round v))
+                    | `P p -> clamp 0 255 (int_of_float (Float.round (p *. 2.55))) in
+    let alpha = function `N a -> clamp 0 255 (int_of_float (Float.round (a *. 255.)))
+                       | `P p -> clamp 0 255 (int_of_float (Float.round (p *. 2.55))) in
+    (match numbers args with
+     | [ r; g; b ] -> Some (opaque ((ch r lsl 16) lor (ch g lsl 8) lor ch b))
+     | [ r; g; b; a ] -> Some ((alpha a lsl 24) lor (ch r lsl 16) lor (ch g lsl 8) lor ch b)
+     | _ -> None)
+  | [ Func (("hsl" | "hsla"), args) ] ->
+    let v = function `N v | `P v -> v in
+    (match numbers args with
+     | [ h; s; l ] -> Some (opaque (hsl_to_rgb (v h) (v s) (v l)))
+     | [ h; s; l; a ] ->
+       let a = match a with `N a -> a | `P p -> p /. 100. in
+       Some ((clamp 0 255 (int_of_float (a *. 255.)) lsl 24) lor hsl_to_rgb (v h) (v s) (v l))
+     | _ -> None)
+  | [ Func ("light-dark", args) ] ->
+    (* a light theme: the first *)
+    let rec first acc = function
+      | Tok Comma :: _ -> List.rev acc | c :: r -> first (c :: acc) r | [] -> List.rev acc in
+    color ~current (first [] args)
+  | _ -> None
+
+(* ---- lengths, with calc() ---- *)
+
+(* a linear form: px + pct% ; or a plain number *)
+type num = Px of float * float | Num of float
+
+let rec length_value ctx (v : cv) : num option =
+  match v with
+  | Tok (Dimension (x, unit)) ->
+    let px = match unit with
+      | "px" -> Some x | "em" -> Some (x *. ctx.fs) | "rem" -> Some (x *. ctx.root_fs)
+      | "ex" | "ch" | "ic" | "cap" -> Some (x *. ctx.fs *. 0.5) | "lh" -> Some (x *. ctx.fs *. 1.2)
+      | "rlh" -> Some (x *. ctx.root_fs *. 1.2)
+      | "vw" | "svw" | "lvw" | "dvw" -> Some (x *. ctx.vw /. 100.)
+      | "vh" | "svh" | "lvh" | "dvh" -> Some (x *. ctx.vh /. 100.)
+      | "vmin" -> Some (x *. Float.min ctx.vw ctx.vh /. 100.)
+      | "vmax" -> Some (x *. Float.max ctx.vw ctx.vh /. 100.)
+      | "pt" -> Some (x *. 4. /. 3.) | "pc" -> Some (x *. 16.) | "in" -> Some (x *. 96.)
+      | "cm" -> Some (x *. 96. /. 2.54) | "mm" -> Some (x *. 96. /. 25.4) | "q" -> Some (x *. 96. /. 101.6)
+      | _ -> None in
+    Option.map (fun p -> Px (p, 0.)) px
+  | Tok (Percentage p) -> Some (Px (0., p))
+  | Tok (Number (x, _)) -> Some (Num x)
+  | Func ("calc", args) -> calc ctx args
+  | Css.Block ('(', args) -> calc ctx args
+  | Func (("min" | "max" as f), args) ->
+    let parts = split_commas args in
+    let vals = List.filter_map (calc ctx) parts in
+    if List.length vals <> List.length parts || vals = [] then None
+    else if List.for_all (function Px (_, 0.) -> true | Num _ -> true | _ -> false) vals then
+      let v = List.map (function Px (p, _) -> p | Num n -> n) vals in
+      let pick = if f = "min" then List.fold_left Float.min Float.infinity v
+        else List.fold_left Float.max Float.neg_infinity v in
+      Some (Px (pick, 0.))
+    else Some (List.hd vals)
+  | Func ("clamp", args) ->
+    (match List.map (calc ctx) (split_commas args) with
+     | [ Some (Px (lo, 0.)); Some (Px (v, 0.)); Some (Px (hi, 0.)) ] -> Some (Px (Float.max lo (Float.min v hi), 0.))
+     | [ _; Some v; _ ] -> Some v
+     | _ -> None)
+  | _ -> None
+
+and split_commas args =
+  let rec go acc cur = function
+    | [] -> List.rev (List.rev cur :: acc)
+    | Tok Comma :: r -> go (List.rev cur :: acc) [] r
+    | c :: r -> go acc (c :: cur) r in
+  go [] [] args
+
+(* + - * / with the usual precedence; the operands lengths or numbers *)
+and calc ctx (args : cv list) : num option =
+  let toks = List.filter (fun c -> c <> Tok Whitespace) args in
+  let mul a b = match a, b with
+    | Px (p, q), Num n | Num n, Px (p, q) -> Some (Px (p *. n, q *. n))
+    | Num a, Num b -> Some (Num (a *. b)) | _ -> None in
+  let div a b = match a, b with
+    | Px (p, q), Num n when n <> 0. -> Some (Px (p /. n, q /. n))
+    | Num a, Num b when b <> 0. -> Some (Num (a /. b)) | _ -> None in
+  let add a b sign = match a, b with
+    | Px (p, q), Px (r, s) -> Some (Px (p +. sign *. r, q +. sign *. s))
+    | Num a, Num b -> Some (Num (a +. sign *. b))
+    | Px (p, q), Num 0. | Num 0., Px (p, q) -> Some (Px (p, q))
+    | _ -> None in
+  (* a product: operand (op operand)* *)
+  let rec product = function
+    | x :: rest ->
+      (match length_value ctx x with
+       | None -> (None, [])
+       | Some v ->
+         let rec more v = function
+           | Tok (Delim "*") :: y :: r -> (match Option.bind (length_value ctx y) (mul v) with
+               | Some v -> more v r | None -> (None, []))
+           | Tok (Delim "/") :: y :: r -> (match Option.bind (length_value ctx y) (div v) with
+               | Some v -> more v r | None -> (None, []))
+           | r -> (Some v, r) in
+         more v rest)
+    | [] -> (None, []) in
+  let rec sum acc = function
+    | [] -> acc
+    | Tok (Delim "+") :: r -> (match product r with
+        | Some v, r -> (match Option.bind acc (fun a -> add a v 1.) with Some s -> sum (Some s) r | None -> None)
+        | None, _ -> None)
+    | Tok (Delim "-") :: r -> (match product r with
+        | Some v, r -> (match Option.bind acc (fun a -> add a v (-1.)) with Some s -> sum (Some s) r | None -> None)
+        | None, _ -> None)
+    | Tok (Number (x, _)) :: r when x < 0. && acc <> None ->
+      (* "a -2px" written without a space after the sign: a sum too *)
+      sum acc (Tok (Delim "-") :: Tok (Number (-. x, true)) :: r)
+    | Tok (Dimension (x, u)) :: r when x < 0. && acc <> None ->
+      sum acc (Tok (Delim "-") :: Tok (Dimension (-. x, u)) :: r)
+    | _ -> None in
+  match product toks with
+  | Some v, rest -> sum (Some v) rest
+  | None, _ -> None
+
+(* a size's intrinsic keyword (CSS Sizing 3), which length makes Auto:
+   "fit", "min", "max", else "" *)
+let size_keyword (v : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident ("fit-content" | "-moz-fit-content" | "-webkit-fit-content")) ] -> "fit"
+  | [ Tok (Ident ("min-content" | "-moz-min-content" | "-webkit-min-content")) ] -> "min"
+  | [ Tok (Ident ("max-content" | "-moz-max-content" | "-webkit-max-content")) ] -> "max"
+  | _ -> ""
+
+let length ctx (v : cv list) : length option =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident "auto") ] | [ Tok (Ident "none") ] -> Some Auto
+  | [ Tok (Ident ("fit-content" | "max-content" | "min-content" | "stretch" | "-webkit-fill-available"
+                 | "-moz-fit-content" | "-webkit-fit-content" | "-moz-max-content" | "-webkit-max-content"
+                 | "-moz-min-content" | "-webkit-min-content")) ] -> Some Auto
+  (* (0%: a percentage still, its zero negative: it equals 0 everywhere,
+     but a percentage of an indefinite size is not resolved; Float.sign_bit) *)
+  | [ Tok (Percentage z) ] when z = 0. -> Some (Len (0., -0.))
+  | [ x ] -> (match length_value ctx x with
+      | Some (Px (p, q)) -> Some (Len (p, q))
+      | Some (Num 0.) -> Some (Len (0., 0.))
+      | _ -> None)
+  | _ -> None
+
+(* ---- var() ---- *)
+
+(* var(--name, fallback) replaced by the custom property's value; [None]
+   when a reference has no value and no fallback (the declaration is then
+   invalid at computed-value time: as if unset). A custom property that
+   refers to itself, directly or not (Wikipedia's [--x: var(--x, 1rem)]),
+   or whose value cannot be substituted, has no value: the fallback holds
+   (CSS Variables, 2.3: dependency cycles) *)
+let rec substitute ?(seen = []) custom depth (v : cv list) : cv list option =
+  if depth > 16 then None
+  else
+    let failed = ref false in
+    let rec go = function
+      | Func ("var", args) ->
+        let name, fallback = match Css.trim args with
+          | Tok (Ident n) :: rest ->
+            let rec after_comma = function
+              | Tok Comma :: r -> Some r | Tok Whitespace :: r -> after_comma r | _ -> None in
+            (n, after_comma rest)
+          | _ -> ("", None) in
+        let value =
+          if List.mem name seen then None
+          else Option.bind (Smap.find_opt name custom)
+              (substitute ~seen:(name :: seen) custom (depth + 1)) in
+        (match value with
+         | Some v -> v
+         | None -> (match fallback with
+             | Some f -> (match substitute ~seen custom (depth + 1) f with Some v -> v | None -> failed := true; [])
+             | None -> failed := true; []))
+      | Func (f, args) -> [ Func (f, List.concat_map go args) ]
+      | Css.Block (c, inner) -> [ Css.Block (c, List.concat_map go inner) ]
+      | t -> [ t ] in
+    let out = List.concat_map go v in
+    if !failed then None else Some out
+
+let rec has_var = function
+  | [] -> false
+  | Func ("var", _) :: _ -> true
+  | (Func (_, a) | Css.Block (_, a)) :: r -> has_var a || has_var r
+  | _ :: r -> has_var r
+
+(* ---- applying a declaration ---- *)
+
+let idents v = List.filter_map (function Tok (Ident i) -> Some (String.lowercase_ascii i) | _ -> None) v
+let ident v = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident i) ] -> Some (String.lowercase_ascii i) | _ -> None
+
+(* the space-separated parts of a value (top level) *)
+let parts v =
+  let rec go acc cur = function
+    | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
+    | Tok Whitespace :: r -> go (if cur = [] then acc else List.rev cur :: acc) [] r
+    | c :: r -> go acc (c :: cur) r in
+  go [] [] v
+
+(* ---- grid values ---- *)
+let trim v =
+  let rec drop = function Tok Whitespace :: r -> drop r | l -> l in
+  List.rev (drop (List.rev (drop v)))
+(* a value's parts between top-level slashes *)
+let slashes v =
+  let rec go acc cur = function
+    | [] -> List.rev (List.rev cur :: acc)
+    | Tok (Delim "/") :: r -> go (List.rev cur :: acc) [] r
+    | c :: r -> go acc (c :: cur) r in
+  List.map trim (go [] [] v)
+(* none: no tracks *)
+let none_empty v = match ident v with Some "none" -> [] | _ -> trim v
+(* a grid line that is a name alone (grid-row's end then the same name) *)
+let line_name p = match List.filter (fun c -> c <> Tok Whitespace) p with
+  | [ Tok (Ident i) ] -> not (List.mem (String.lowercase_ascii i) [ "auto"; "span" ])
+  | _ -> false
+let areas_of v = List.filter_map (function
+    | Tok (String row) -> Some (List.filter (fun x -> x <> "") (String.split_on_char ' ' row))
+    | _ -> None) v
+(* grid-template: none, rows / columns, or areas' strings each with its
+   row's size (auto if none) and names, / columns *)
+let grid_template s v =
+  match ident v with
+  | Some "none" -> s.grid_rows <- []; s.grid_columns <- []; s.grid_areas <- []
+  | _ ->
+    let ps = slashes v in
+    let a = Option.value (List.nth_opt ps 0) ~default:[] and b = Option.value (List.nth_opt ps 1) ~default:[] in
+    if List.exists (function Tok (String _) -> true | _ -> false) a then begin
+      s.grid_areas <- areas_of a;
+      (* the rows: each string's size, else auto; the names kept *)
+      let rec rows acc = function
+        | [] -> List.rev acc
+        | Tok (String _) :: r ->
+          let rec size = function
+            | Tok Whitespace :: r -> size r
+            | (Tok (Dimension _ | Percentage _ | Number _ | Ident _) | Func _) as t :: r -> Some (t, r)
+            | _ -> None in
+          (match size r with
+           | Some (t, r') -> rows (t :: Tok Whitespace :: acc) r'
+           | None -> rows (Tok (Ident "auto") :: Tok Whitespace :: acc) r)
+        | (Css.Block ('[', _) as blk) :: r -> rows (Tok Whitespace :: blk :: acc) r
+        | _ :: r -> rows acc r in
+      s.grid_rows <- trim (rows [] a);
+      s.grid_columns <- none_empty b
+    end else begin
+      s.grid_areas <- []; s.grid_rows <- none_empty a; s.grid_columns <- none_empty b
+    end
+
+(* 1 to 4 values for top, right, bottom, left *)
+let four = function
+  | [ a ] -> Some [| a; a; a; a |]
+  | [ a; b ] -> Some [| a; b; a; b |]
+  | [ a; b; c ] -> Some [| a; b; c; b |]
+  | [ a; b; c; d ] -> Some [| a; b; c; d |]
+  | _ -> None
+
+let display_of = function
+  | "none" -> Some None_ | "contents" -> Some Contents | "block" | "flow-root" | "flow" -> Some Block
+  | "inline" -> Some Inline | "inline-block" -> Some Inline_block | "list-item" -> Some List_item
+  | "table" | "inline-table" -> Some Table | "table-row" -> Some Table_row | "table-cell" -> Some Table_cell
+  | "table-row-group" | "table-header-group" | "table-footer-group" -> Some Table_group
+  | "table-caption" -> Some Table_caption | "table-column" | "table-column-group" -> Some Table_column
+  | "flex" | "-webkit-box" | "-webkit-flex" | "-ms-flexbox" -> Some Flex
+  | "inline-flex" | "-webkit-inline-flex" -> Some Inline_flex
+  | "grid" | "-ms-grid" -> Some Grid | "inline-grid" -> Some Inline_grid
+  | "ruby" | "ruby-base" | "ruby-text" -> Some Inline
+  | _ -> None
+
+let font_size_of ctx v =
+  match ident v with
+  | Some "xx-small" -> Some 9. | Some "x-small" -> Some 10. | Some "small" -> Some 13.
+  | Some "medium" -> Some 16. | Some "large" -> Some 18. | Some "x-large" -> Some 24.
+  | Some "xx-large" -> Some 32. | Some "xxx-large" -> Some 48.
+  | Some "smaller" -> Some (ctx.parent_fs /. 1.2) | Some "larger" -> Some (ctx.parent_fs *. 1.2)
+  | _ ->
+    (* em and % of the parent's size *)
+    let ctx' = { ctx with fs = ctx.parent_fs } in
+    match length ctx' v with
+    | Some (Len (px, pct)) -> Some (px +. pct *. ctx.parent_fs /. 100.)
+    | _ -> None
+
+let weight_of = function
+  | "normal" -> Some 400 | "bold" -> Some 700 | "bolder" -> Some 700 | "lighter" -> Some 300
+  | _ -> None
+
+let apply_font_shorthand ctx s v =
+  (* [style] [variant] [weight] size[/line-height] family *)
+  let rec go = function
+    | Tok (Ident i) :: r when List.mem (String.lowercase_ascii i) [ "italic"; "oblique" ] -> s.italic <- true; go r
+    | Tok (Ident i) :: r when List.mem (String.lowercase_ascii i) [ "normal"; "small-caps" ] -> go r
+    | Tok (Ident i) :: r when weight_of (String.lowercase_ascii i) <> None ->
+      s.font_weight <- Option.get (weight_of (String.lowercase_ascii i)); go r
+    | Tok (Number (w, true)) :: r when w >= 100. && w <= 1000. -> s.font_weight <- int_of_float w; go r
+    | Tok Whitespace :: r -> go r
+    | r -> r in
+  (* the shorthand resets what it does not give *)
+  s.italic <- false; s.font_weight <- 400; s.line_height <- Lh_normal;
+  let rest = go v in
+  let skip_ws = List.filter (fun c -> c <> Tok Whitespace) in
+  match rest with
+  | size :: r ->
+    (match font_size_of ctx [ size ] with
+     | Some fs -> s.font_size <- fs;
+       let r = match r with Tok Whitespace :: r -> r | r -> r in
+       let family =
+         match r with
+         | Tok (Delim "/") :: r ->
+           (match skip_ws (List.filteri (fun i _ -> i < 2) r) |> List.hd |> fun lh -> lh with
+            | Tok (Number (f, _)) -> s.line_height <- Lh_factor f
+            | Tok (Ident "normal") -> s.line_height <- Lh_normal
+            | x -> (match length { ctx with fs } [ x ] with
+                | Some (Len (px, pct)) -> s.line_height <- Lh_px (px +. pct *. fs /. 100.)
+                | _ -> ())
+            | exception _ -> ());
+           (* past the line height *)
+           let rec drop = function Tok Whitespace :: r -> drop r | _ :: r -> r | [] -> [] in
+           drop r
+         | r -> r in
+       let fam = String.trim (Css.to_string family) in
+       if fam <> "" then s.font_family <- fam
+     | None -> ())
+  | [] -> ()
+
+let set_border_width ctx s i v =
+  match ident v with
+  | Some "thin" -> s.border_width.(i) <- 1.
+  | Some "medium" -> s.border_width.(i) <- 3.
+  | Some "thick" -> s.border_width.(i) <- 5.
+  | _ -> (match length ctx v with Some (Len (px, _)) -> s.border_width.(i) <- Float.max 0. px | _ -> ())
+
+let set_border_style s i v =
+  match ident v with
+  | Some st -> s.border_style.(i) <- st <> "none" && st <> "hidden"
+  | None -> ()
+
+let set_border_color s i v =
+  match color ~current:s.color v with Some c -> s.border_color.(i) <- c | None -> ()
+
+(* a border shorthand: its parts in any order *)
+let border_shorthand ctx s sides v =
+  List.iter (fun p ->
+      match p with
+      | [ Tok (Ident st) ] when List.mem (String.lowercase_ascii st)
+            [ "none"; "hidden"; "solid"; "dashed"; "dotted"; "double"; "groove"; "ridge"; "inset"; "outset" ] ->
+        List.iter (fun i -> set_border_style s i p) sides
+      | [ Tok (Ident w) ] when List.mem (String.lowercase_ascii w) [ "thin"; "medium"; "thick" ] ->
+        List.iter (fun i -> set_border_width ctx s i p) sides
+      | _ ->
+        (match length ctx p with
+         | Some (Len _) -> List.iter (fun i -> set_border_width ctx s i p) sides
+         | _ -> List.iter (fun i -> set_border_color s i p) sides)) (parts v)
+
+let side_index = function "top" -> 0 | "right" -> 1 | "bottom" -> 2 | "left" -> 3 | _ -> -1
+
+(* ---- backgrounds and masks ---- *)
+
+(* the first layer of a value (layers are separated by commas) *)
+let first_layer (v : cv list) =
+  let rec go acc = function
+    | Tok Comma :: _ | [] -> List.rev acc
+    | c :: r -> go (c :: acc) r in
+  go [] v
+
+let url_of (c : cv) = match c with
+  | Tok (Url u) | Func ("url", [ Tok (String u) ]) -> Some u
+  | Func ("url", args) -> (match Css.trim args with [ Tok (String u) ] -> Some u | _ -> None)
+  | _ -> None
+
+let gradient_of ~current (c : cv) =
+  match c with
+  | Func (("linear-gradient" | "-webkit-linear-gradient" | "repeating-linear-gradient" | "conic-gradient"
+          | "radial-gradient" | "repeating-radial-gradient" | "repeating-conic-gradient" as f), args) ->
+    let parts = split_commas args in
+    let words p = List.filter_map (function Tok (Ident i) -> Some (String.lowercase_ascii i) | _ -> None) p in
+    let direction p =
+      match words p, List.filter (fun c -> c <> Tok Whitespace) p with
+      | "to" :: ws, _ ->
+        let has w = List.mem w ws in
+        Some (match has "top", has "bottom", has "left", has "right" with
+            | true, _, true, _ -> 315. | true, _, _, true -> 45. | _, true, true, _ -> 225. | _, true, _, true -> 135.
+            | true, _, _, _ -> 0. | _, true, _, _ -> 180. | _, _, true, _ -> 270. | _, _, _, true -> 90.
+            | _ -> 180.)
+      | _, [ Tok (Dimension (a, u)) ] ->
+        (match String.lowercase_ascii u with
+         | "deg" -> Some a | "turn" -> Some (a *. 360.) | "rad" -> Some (a *. 180. /. Float.pi)
+         | "grad" -> Some (a *. 0.9) | _ -> None)
+      | _ -> None in
+    let angle, stop_parts = match parts with
+      | first :: rest when f <> "conic-gradient" && f <> "radial-gradient" ->
+        (match direction first with Some a -> (a, rest) | None -> (180., parts))
+      | first :: rest when (match words first with ("from" | "at" | "circle" | "ellipse" | "closest-side"
+                                                   | "farthest-corner" | "closest-corner" | "farthest-side") :: _ -> true
+                                                  | _ -> false) -> (180., rest)
+      | _ -> (180., parts) in
+    (* each stop: its colour, and its positions (two: a stop twice) *)
+    let ctx = { vw = 0.; vh = 0.; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+    let stops = List.concat_map (fun p ->
+        match List.filter (fun c -> c <> Tok Whitespace) p with
+        | c :: pos ->
+          (match color ~current [ c ] with
+           | Some col ->
+             (match List.filter_map (fun x -> match length ctx [ x ] with Some (Len _ as l) -> Some l | _ -> None) pos with
+              | [] -> [ (col, None) ]
+              | [ a ] -> [ (col, Some a) ]
+              | a :: b :: _ -> [ (col, Some a); (col, Some b) ])
+           | None -> [])
+        | [] -> []) stop_parts in
+    (match stops with
+     | [] -> None
+     | _ when f = "conic-gradient" || f = "radial-gradient" || f = "repeating-radial-gradient"
+              || f = "repeating-conic-gradient" ->
+       let n = List.length stops in
+       let avg sh = List.fold_left (fun a (c, _) -> a + ((c lsr sh) land 255)) 0 stops / n in
+       Some { angle = 180.; stops = [ ((avg 24 lsl 24) lor (avg 16 lsl 16) lor (avg 8 lsl 8) lor avg 0, None) ] }
+     | _ -> Some { angle; stops })
+  | _ -> None
+
+let layer_image ?(current = 0) (l : layer) v =
+  l.gradient <- None;
+  match List.filter (fun c -> c <> Tok Whitespace) (first_layer v) with
+  | [ c ] ->
+    (match url_of c with
+     | Some u -> l.image <- Some u
+     | None -> l.image <- None; l.gradient <- gradient_of ~current c)
+  | _ -> l.image <- None
+
+let layer_repeat (l : layer) words =
+  match words with
+  | [ "repeat-x" ] -> l.rep_x <- true; l.rep_y <- false
+  | [ "repeat-y" ] -> l.rep_x <- false; l.rep_y <- true
+  | [ w ] -> let r = w <> "no-repeat" in l.rep_x <- r; l.rep_y <- r
+  | [ a; b ] -> l.rep_x <- a <> "no-repeat"; l.rep_y <- b <> "no-repeat"
+  | _ -> ()
+
+let is_repeat w = List.mem w [ "repeat"; "no-repeat"; "repeat-x"; "repeat-y"; "space"; "round" ]
+
+(* a position's parts (one or two: keywords, lengths, percentages) *)
+let layer_position ctx (l : layer) (ps : cv list list) =
+  let kw = function
+    | [ Tok (Ident i) ] -> Some (String.lowercase_ascii i) | _ -> None in
+  let pct p = Len (0., p) in
+  let horiz = function "left" -> Some (pct 0.) | "center" -> Some (pct 50.) | "right" -> Some (pct 100.) | _ -> None in
+  let vert = function "top" -> Some (pct 0.) | "center" -> Some (pct 50.) | "bottom" -> Some (pct 100.) | _ -> None in
+  let len p = match length ctx p with Some (Len _ as l) -> Some l | _ -> None in
+  match ps with
+  | [ a ] ->
+    (match kw a with
+     | Some ("top" | "bottom" as k) -> l.pos_x <- pct 50.; Option.iter (fun y -> l.pos_y <- y) (vert k)
+     | Some k -> Option.iter (fun x -> l.pos_x <- x) (horiz k); l.pos_y <- pct 50.
+     | None -> Option.iter (fun x -> l.pos_x <- x; l.pos_y <- pct 50.) (len a))
+  | a :: b :: _ ->
+    let a, b = match kw a, kw b with
+      | Some ("top" | "bottom"), _ | _, Some ("left" | "right") -> (b, a)
+      | _ -> (a, b) in
+    (match kw a with Some k -> Option.iter (fun x -> l.pos_x <- x) (horiz k)
+                   | None -> Option.iter (fun x -> l.pos_x <- x) (len a));
+    (match kw b with Some k -> Option.iter (fun y -> l.pos_y <- y) (vert k)
+                   | None -> Option.iter (fun y -> l.pos_y <- y) (len b))
+  | [] -> ()
+
+let layer_size ctx (l : layer) (ps : cv list list) =
+  match ps with
+  | [ [ Tok (Ident i) ] ] when String.lowercase_ascii i = "cover" -> l.size <- Cover
+  | [ [ Tok (Ident i) ] ] when String.lowercase_ascii i = "contain" -> l.size <- Contain
+  | [ a ] -> (match length ctx a with Some Auto -> l.size <- Size_auto | Some w -> l.size <- Size (w, Auto) | None -> ())
+  | [ a; b ] -> (match length ctx a, length ctx b with
+      | Some Auto, Some Auto -> l.size <- Size_auto
+      | Some w, Some h -> l.size <- Size (w, h) | _ -> ())
+  | _ -> ()
+
+(* background's or mask's shorthand: picture, repeat, position [/ size] *)
+let layer_shorthand ctx (l : layer) v =
+  let v = first_layer v in
+  let rec split acc = function
+    | Tok (Delim "/") :: r -> (List.rev acc, r)
+    | c :: r -> split (c :: acc) r
+    | [] -> (List.rev acc, []) in
+  let before, after = split [] v in
+  let ps = parts before in
+  l.image <- List.find_map (function [ c ] -> url_of c | _ -> None) ps;
+  l.gradient <- List.find_map (function [ c ] -> gradient_of ~current:0 c | _ -> None) ps;
+  let words = List.filter_map (function [ Tok (Ident i) ] -> Some (String.lowercase_ascii i) | _ -> None) ps in
+  layer_repeat l (List.filter is_repeat words);
+  let position = List.filter (fun p ->
+      match p with
+      | [ Tok (Ident i) ] -> List.mem (String.lowercase_ascii i) [ "left"; "right"; "top"; "bottom"; "center" ]
+      | [ Tok (Percentage _) ] | [ Tok (Dimension _) ] | [ Tok (Number _) ] -> true
+      | [ Func ("calc", _) ] -> true
+      | _ -> false) ps in
+  layer_position ctx l position;
+  if after <> [] then layer_size ctx l (parts after)
+
+(* ---- CSS Animations' values ---- *)
+
+(* a <time> in seconds (a unitless 0 is not one) *)
+let anim_time (v : cv list) = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Dimension (x, "s")) ] -> Some x
+  | [ Tok (Dimension (x, "ms")) ] -> Some (x /. 1000.)
+  | _ -> None
+
+let anim_iter (v : cv list) = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident k) ] when String.lowercase_ascii k = "infinite" -> Some infinity
+  | [ Tok (Number (n, _)) ] when n >= 0. -> Some n
+  | _ -> None
+
+let anim_kw kws (v : cv list) = match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident k) ] when List.mem (String.lowercase_ascii k) kws -> Some (String.lowercase_ascii k)
+  | _ -> None
+
+(* a comma's list of one kind of value (None: one is not) *)
+let anim_list f (v : cv list) =
+  let parts = List.map (fun p -> f (List.filter (fun c -> c <> Tok Whitespace) p)) (split_commas v) in
+  if parts <> [] && List.for_all Option.is_some parts then Some (List.filter_map Fun.id parts) else None
+
+(* CSS Easing Functions 1: a cubic Bézier's y for an x (x1, x2 within 0
+   and 1), its t found by Newton's method, else by halving *)
+let cubic_bezier x1 y1 x2 y2 x =
+  let bez a b t = 3. *. a *. t *. (1. -. t) *. (1. -. t) +. 3. *. b *. t *. t *. (1. -. t) +. t *. t *. t in
+  let dbez a b t = 3. *. a *. (1. -. t) *. (1. -. t) +. 6. *. (b -. a) *. t *. (1. -. t) +. 3. *. (1. -. b) *. t *. t in
+  if x <= 0. then (if x1 > 0. then y1 /. x1 *. x else if y1 = 0. && x2 > 0. then y2 /. x2 *. x else 0.)
+  else if x >= 1. then
+    (if x2 < 1. then 1. +. (y2 -. 1.) /. (x2 -. 1.) *. (x -. 1.) else if y2 = 1. && x1 < 1. then 1. +. (y1 -. 1.) /. (x1 -. 1.) *. (x -. 1.) else 1.)
+  else begin
+    let t = ref x and found = ref false in
+    for _ = 1 to 8 do
+      if not !found then begin
+        let e = bez x1 x2 !t -. x in
+        if Float.abs e < 1e-7 then found := true
+        else let d = dbez x1 x2 !t in if Float.abs d < 1e-6 then () else t := !t -. e /. d
+      end
+    done;
+    if not !found || !t < 0. || !t > 1. then begin
+      let lo = ref 0. and hi = ref 1. in
+      t := x;
+      for _ = 1 to 40 do
+        let v = bez x1 x2 !t in
+        if v < x then lo := !t else hi := !t;
+        t := (!lo +. !hi) /. 2.
+      done
+    end;
+    bez y1 y2 !t
+  end
+
+(* the step function steps(n, position) *)
+let steps n pos x =
+  let n' = float n in
+  let step = Float.floor (x *. n') in
+  let step = if pos = "jump-start" || pos = "start" || pos = "jump-both" then step +. 1. else step in
+  let jumps = match pos with "jump-both" -> n' +. 1. | "jump-none" -> n' -. 1. | _ -> n' in
+  let step = if x >= 0. && step < 0. then 0. else step in
+  let step = if x <= 1. && step > jumps then jumps else step in
+  if jumps <= 0. then 0. else step /. jumps
+
+(* a timing function's value (CSS Easing Functions 1), as a function *)
+let timing_of (v : cv list) : (float -> float) option =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident k) ] ->
+    (match String.lowercase_ascii k with
+     | "linear" -> Some Fun.id
+     | "ease" -> Some (cubic_bezier 0.25 0.1 0.25 1.)
+     | "ease-in" -> Some (cubic_bezier 0.42 0. 1. 1.)
+     | "ease-out" -> Some (cubic_bezier 0. 0. 0.58 1.)
+     | "ease-in-out" -> Some (cubic_bezier 0.42 0. 0.58 1.)
+     | "step-start" -> Some (steps 1 "start")
+     | "step-end" -> Some (steps 1 "end")
+     | _ -> None)
+  | [ Func ("cubic-bezier", args) ] ->
+    (match List.map (List.filter (fun c -> c <> Tok Whitespace)) (split_commas args) with
+     | [ [ Tok (Number (x1, _)) ]; [ Tok (Number (y1, _)) ]; [ Tok (Number (x2, _)) ]; [ Tok (Number (y2, _)) ] ]
+       when x1 >= 0. && x1 <= 1. && x2 >= 0. && x2 <= 1. -> Some (cubic_bezier x1 y1 x2 y2)
+     | _ -> None)
+  | [ Func ("steps", args) ] ->
+    (match List.map (List.filter (fun c -> c <> Tok Whitespace)) (split_commas args) with
+     | [ [ Tok (Number (n, true)) ] ] when n >= 1. -> Some (steps (int_of_float n) "end")
+     | [ [ Tok (Number (n, true)) ]; [ Tok (Ident p) ] ] ->
+       let p = String.lowercase_ascii p in
+       if List.mem p [ "start"; "end"; "jump-start"; "jump-end"; "jump-both" ] && n >= 1.
+          || (p = "jump-none" && n >= 2.) then Some (steps (int_of_float n) p) else None
+     | _ -> None)
+  | _ -> None
+
+(* a colour's channels, its alpha 0 to 255 (0xAARRGGBB, an alpha byte of
+   0 an opaque colour's, 0 transparent) *)
+let rgba_of c =
+  let a = if c = 0 then 0 else (let a = c lsr 24 in if a = 0 then 255 else a) in
+  (float ((c lsr 16) land 255), float ((c lsr 8) land 255), float (c land 255), float a)
+
+let color_cv (r, g, b, a) =
+  let n x = Tok (Number (Float.round x, true)) in
+  if a >= 254.5 then Func ("rgb", [ n r; Tok Comma; n g; Tok Comma; n b ])
+  else Func ("rgba", [ n r; Tok Comma; n g; Tok Comma; n b; Tok Comma; Tok (Number (a /. 255., false)) ])
+
+(* two values of a property, [t] of the way from [a] to [b] (CSS Values
+   4's interpolation, token by token: numbers, lengths of one unit (a 0
+   any), percentages, colours, functions of one name; None: not
+   interpolable, a discrete step) *)
+let rec interpolate (a : cv list) (b : cv list) t : cv list option =
+  let lerp x y = x +. (y -. x) *. t in
+  let solid l = List.filter (fun c -> c <> Tok Whitespace) l in
+  let as_color l = match solid l with
+    | [ Tok (Hash _) ] | [ Func (("rgb" | "rgba" | "hsl" | "hsla"), _) ] | [ Tok (Ident _) ] -> color ~current:0 l
+    | _ -> None in
+  let mix ca cb =
+    let r1, g1, b1, a1 = rgba_of ca and r2, g2, b2, a2 = rgba_of cb in
+    (* (premultiplied by their alpha) *)
+    let a = lerp a1 a2 in
+    let ch x1 x2 = if a <= 0. then 0. else (lerp (x1 *. a1) (x2 *. a2)) /. a in
+    color_cv (ch r1 r2, ch g1 g2, ch b1 b2, a) in
+  (* (CSS Transforms: none against a list of functions: their identities) *)
+  let identity = function
+    | Func (f, args) ->
+      let f' = String.lowercase_ascii f in
+      let one_ = String.starts_with ~prefix:"scale" f' in
+      if f' = "matrix" then Func (f, [ Tok (Number (1., false)); Tok Comma; Tok (Number (0., false)); Tok Comma; Tok (Number (0., false));
+                                       Tok Comma; Tok (Number (1., false)); Tok Comma; Tok (Number (0., false)); Tok Comma; Tok (Number (0., false)) ])
+      else Func (f, List.map (function
+          | Tok (Number _ | Percentage _) when one_ -> Tok (Number (1., false))
+          | Tok (Number _) -> Tok (Number (0., false))
+          | Tok (Dimension (_, u)) -> Tok (Dimension (0., u))
+          | Tok (Percentage _) -> Tok (Percentage 0.)
+          | c -> c) args)
+    | c -> c in
+  let is_none l = match solid l with [ Tok (Ident i) ] -> String.lowercase_ascii i = "none" | _ -> false in
+  let funcs l = let l = solid l in l <> [] && List.for_all (function Func _ -> true | _ -> false) l in
+  let a = if is_none a && funcs b then List.map identity b else a
+  and b = if is_none b && funcs a then List.map identity a else b in
+  match as_color a, as_color b with
+  | Some ca, Some cb -> Some [ mix ca cb ]
+  | _ ->
+    let sa = solid a and sb = solid b in
+    if List.length sa <> List.length sb then None
+    else
+      let one x y = match x, y with
+        | _ when x = y -> Some x
+        | Tok (Number (p, _)), Tok (Number (q, _)) -> Some (Tok (Number (lerp p q, false)))
+        | Tok (Dimension (p, u)), Tok (Dimension (q, u')) when u = u' -> Some (Tok (Dimension (lerp p q, u)))
+        | Tok (Number (0., _)), Tok (Dimension (q, u)) -> Some (Tok (Dimension (lerp 0. q, u)))
+        | Tok (Dimension (p, u)), Tok (Number (0., _)) -> Some (Tok (Dimension (lerp p 0., u)))
+        | Tok (Percentage p), Tok (Percentage q) -> Some (Tok (Percentage (lerp p q)))
+        | Func (f, xa), Func (g, ya) when f = g -> Option.map (fun r -> Func (f, r)) (interpolate xa ya t)
+        | _ -> (match as_color [ x ], as_color [ y ] with Some ca, Some cb -> Some (mix ca cb) | _ -> None) in
+      let rec go = function
+        | [], [] -> Some []
+        | x :: xs, y :: ys -> (match one x y with Some z -> Option.map (fun r -> z :: r) (go (xs, ys)) | None -> None)
+        | _ -> None in
+      (* (the result in [a]'s shape: its white space kept between tokens) *)
+      Option.map (fun r ->
+          let r = ref r in
+          List.map (fun c -> if c = Tok Whitespace then c else match !r with z :: rest -> r := rest; z | [] -> c) a)
+        (go (sa, sb))
+
+(* a length that is nothing: 0, 0% *)
+let is_zero = function Len (a, b) -> a = 0. && b = 0. | _ -> false
+
+(* a property's initial value (CSS), as declared, for an animation's
+   missing keyframe: the properties animations move most; None for the
+   others (their last keyframe holds) *)
+let initial_value = function
+  | "transform" | "-webkit-transform" | "translate" | "rotate" | "scale" | "filter" | "box-shadow" | "clip-path" ->
+    Some [ Tok (Ident "none") ]
+  | "opacity" | "fill-opacity" | "stroke-opacity" -> Some [ Tok (Number (1., false)) ]
+  | "background-color" -> Some [ Tok (Ident "transparent") ]
+  | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right"
+  | "padding-bottom" | "padding-left" | "stroke-dashoffset" | "letter-spacing" | "word-spacing" ->
+    Some [ Tok (Number (0., false)) ]
+  | _ -> None
+
+(* CSS Transforms' values: an angle (radians; a bare 0 too), a number (a
+   percentage: its hundredth) *)
+let tf_angle = function
+  | Tok (Dimension (a, u)) ->
+    (match String.lowercase_ascii u with
+     | "deg" -> Some (a *. Float.pi /. 180.) | "rad" -> Some a | "grad" -> Some (a *. Float.pi /. 200.)
+     | "turn" -> Some (a *. 2. *. Float.pi) | _ -> None)
+  | Tok (Number (0., _)) -> Some 0.
+  | _ -> None
+let tf_number = function
+  | Tok (Number (n, _)) -> Some n
+  | Tok (Percentage p) -> Some (p /. 100.)
+  | _ -> None
+
+(* transform's list: each function to its 2D form; None if one is invalid *)
+let transform_list ctx (v : cv list) =
+  let solid l = List.filter (fun c -> c <> Tok Whitespace) l in
+  let args a = List.map solid (split_commas a) in
+  let len a = length ctx a in
+  let one = function
+    | Func (f, a) ->
+      let a = args a in
+      let nums = List.map (function [ c ] -> tf_number c | _ -> None) a in
+      let angs = List.map (function [ c ] -> tf_angle c | _ -> None) a in
+      let all l = if List.for_all Option.is_some l then Some (List.map Option.get l) else None in
+      (match String.lowercase_ascii f, a with
+       | ("translate" | "translate3d"), x :: rest ->
+         (match len x, (match rest with y :: _ -> len y | [] -> Some (Len (0., 0.))) with
+          | Some x, Some y -> Some (Tf_translate (x, y)) | _ -> None)
+       | "translatex", [ x ] -> Option.map (fun x -> Tf_translate (x, Len (0., 0.))) (len x)
+       | "translatey", [ y ] -> Option.map (fun y -> Tf_translate (Len (0., 0.), y)) (len y)
+       | "translatez", [ _ ] -> Some (Tf_translate (Len (0., 0.), Len (0., 0.)))
+       | "scale", _ -> (match all nums with Some [ x ] -> Some (Tf_scale (x, x)) | Some [ x; y ] -> Some (Tf_scale (x, y)) | _ -> None)
+       | "scale3d", _ -> (match all nums with Some [ x; y; _ ] -> Some (Tf_scale (x, y)) | _ -> None)
+       | "scalex", _ -> (match all nums with Some [ x ] -> Some (Tf_scale (x, 1.)) | _ -> None)
+       | "scaley", _ -> (match all nums with Some [ y ] -> Some (Tf_scale (1., y)) | _ -> None)
+       | "scalez", _ -> (match all nums with Some [ _ ] -> Some (Tf_scale (1., 1.)) | _ -> None)
+       | ("rotate" | "rotatez"), _ -> (match all angs with Some [ r ] -> Some (Tf_rotate r) | _ -> None)
+       (* (about x or y: the plane's shadow, without perspective) *)
+       | "rotatex", _ -> (match all angs with Some [ r ] -> Some (Tf_scale (1., Float.cos r)) | _ -> None)
+       | "rotatey", _ -> (match all angs with Some [ r ] -> Some (Tf_scale (Float.cos r, 1.)) | _ -> None)
+       | "rotate3d", [ [ x ]; [ y ]; [ z ]; [ r ] ] ->
+         (match tf_number x, tf_number y, tf_number z, tf_angle r with
+          | Some 0., Some 0., Some z, Some r when z <> 0. -> Some (Tf_rotate (if z < 0. then -. r else r))
+          | Some x, Some 0., Some 0., Some r when x <> 0. -> Some (Tf_scale (1., Float.cos r))
+          | Some 0., Some y, Some 0., Some r when y <> 0. -> Some (Tf_scale (Float.cos r, 1.))
+          | Some _, Some _, Some _, Some _ -> Some (Tf_scale (1., 1.))
+          | _ -> None)
+       | "skew", _ -> (match all angs with Some [ x ] -> Some (Tf_skew (x, 0.)) | Some [ x; y ] -> Some (Tf_skew (x, y)) | _ -> None)
+       | "skewx", _ -> (match all angs with Some [ x ] -> Some (Tf_skew (x, 0.)) | _ -> None)
+       | "skewy", _ -> (match all angs with Some [ y ] -> Some (Tf_skew (0., y)) | _ -> None)
+       | "matrix", _ ->
+         (match all (List.map (function [ Tok (Number (n, _)) ] -> Some n | _ -> None) a) with
+          | Some [ a; b; c; d; e; f ] -> Some (Tf_matrix (a, b, c, d, e, f)) | _ -> None)
+       | "matrix3d", _ ->
+         (match all (List.map (function [ Tok (Number (n, _)) ] -> Some n | _ -> None) a) with
+          | Some [ a; b; _; _; c; d; _; _; _; _; _; _; e; f; _; _ ] -> Some (Tf_matrix (a, b, c, d, e, f))
+          | _ -> None)
+       | "perspective", [ _ ] -> Some (Tf_scale (1., 1.))
+       | _ -> None)
+    | _ -> None in
+  let fs = solid v in
+  if fs = [] then None
+  else
+    let l = List.map one fs in
+    if List.for_all Option.is_some l then Some (List.map Option.get l) else None
+
+(* transform-origin: x and y (keywords, lengths, percentages; a z ignored) *)
+let transform_origin ctx (v : cv list) =
+  let kw = function
+    | Tok (Ident i) -> (match String.lowercase_ascii i with
+        | "left" -> Some (`X, 0.) | "right" -> Some (`X, 100.) | "top" -> Some (`Y, 0.) | "bottom" -> Some (`Y, 100.)
+        | "center" -> Some (`C, 50.) | _ -> None)
+    | _ -> None in
+  let pct p = Len (0., p) in
+  match parts v with
+  | [] -> None
+  | [ [ c ] ] ->
+    (match kw c with
+     | Some (`Y, p) -> Some (pct 50., pct p)
+     | Some (_, p) -> Some (pct p, pct 50.)
+     | None -> Option.map (fun l -> (l, pct 50.)) (length ctx [ c ]))
+  | a :: b :: _ ->
+    let one p = match p with [ c ] -> (match kw c with Some (k, x) -> Some (k, pct x) | None -> Option.map (fun l -> (`L, l)) (length ctx p)) | _ -> None in
+    (match one a, one b with
+     | Some (ka, la), Some (kb, lb) ->
+       (* (a vertical keyword first, or a horizontal one second: swapped) *)
+       if ka = `Y || kb = `X then Some (lb, la) else Some (la, lb)
+     | _ -> None)
+  | _ -> None
+
+let rec apply ctx (s : t) (parent : t) name (v : cv list) =
+  let len f = match length ctx v with Some l -> f l | None -> () in
+  (* (a longhand's value kept as it is, for getComputedStyle: the
+     properties not modelled are answered from it) *)
+  (match Hashtbl.find_opt (Lazy.force prop_info) name with
+   | Some (init, inh) when init <> "" ->
+     (* (CSS-wide keywords resolved, a length in pixels: computed values) *)
+     (match List.filter (fun c -> c <> Tok Whitespace) v with
+      | [ Tok (Ident k) ] when (match String.lowercase_ascii k with "inherit" | "initial" | "unset" | "revert" | "revert-layer" -> true | _ -> false) ->
+        let k = String.lowercase_ascii k in
+        let from_parent = k = "inherit" || (k <> "initial" && inh) in
+        s.extra <- List.remove_assoc name s.extra;
+        (match from_parent, List.assoc_opt name parent.extra with
+         | true, Some pv -> s.extra <- (name, pv) :: s.extra
+         | _ -> ())
+      | [ Tok (Dimension (_, u)) ] as v1 when String.lowercase_ascii u <> "px" ->
+        let v = match length ctx v1 with
+          | Some (Len (px, pc)) when pc = 0. -> [ Tok (Dimension (px, "px")) ]
+          | _ -> v in
+        s.extra <- (name, v) :: List.remove_assoc name s.extra
+      | _ -> s.extra <- (name, v) :: List.remove_assoc name s.extra)
+   | _ -> ());
+  match name with
+  | "display" ->
+    (* flow-root: a block with a formatting context of its own *)
+    if List.mem "flow-root" (idents v) then s.overflow_bfc <- true;
+    (match idents v with
+     | [ d ] -> Option.iter (fun d -> s.display <- d) (display_of d)
+     | [ "block"; "flow-root" ] | [ "block"; "flow" ] -> s.display <- Block
+     | [ "inline"; "flow-root" ] -> s.display <- Inline_block
+     | [ "block"; "flex" ] -> s.display <- Flex | [ "inline"; "flex" ] -> s.display <- Inline_flex
+     | [ "block"; "grid" ] -> s.display <- Grid | [ "inline"; "grid" ] -> s.display <- Inline_grid
+     | [ "list-item"; "block" ] | [ "block"; "list-item" ] -> s.display <- List_item
+     | _ -> ())
+  | "position" ->
+    (match ident v with
+     | Some "static" -> s.position <- Static | Some "relative" -> s.position <- Relative
+     | Some "absolute" -> s.position <- Absolute | Some "fixed" -> s.position <- Fixed
+     | Some "sticky" | Some "-webkit-sticky" -> s.position <- Sticky | _ -> ())
+  | "float" -> Option.iter (fun f -> s.float_ <- f) (ident v)
+  | "color" ->
+    Option.iter (fun c -> if c lsr 24 <> 0 then (s.color <- c land 0xFFFFFF; s.svg_set <- s.svg_set lor 8))
+      (color ~current:parent.color v)
+  | "fill" | "stroke" ->
+    let p = match ident v with
+      | Some "none" -> Some Paint_none
+      | Some "currentcolor" -> Some Paint_current
+      | _ -> Option.map (fun c -> Paint_color c) (color ~current:s.color v) in
+    (match p, name with
+     | Some p, "fill" -> s.fill <- p; s.svg_set <- s.svg_set lor 1
+     | Some p, _ -> s.stroke <- p; s.svg_set <- s.svg_set lor 2
+     | None, _ -> ())
+  | "stroke-width" ->
+    (match v with
+     | [ Tok (Number (n, _)) ] -> s.stroke_width <- Len (n, 0.); s.svg_set <- s.svg_set lor 4
+     | _ -> Option.iter (fun l -> s.stroke_width <- l; s.svg_set <- s.svg_set lor 4) (length ctx v))
+  | "background-color" -> Option.iter (fun c -> s.background <- c) (color ~current:s.color v)
+  | "background" ->
+    s.background <- 0;
+    List.iter (fun p -> match color ~current:s.color p with Some c -> s.background <- c | None -> ()) (parts v);
+    s.bg <- new_layer ();
+    layer_shorthand ctx s.bg v
+  | "background-image" -> layer_image ~current:s.color s.bg v
+  | "border-image" | "-webkit-border-image" | "border-image-source" ->
+    (* the gradient (a full-width band's trick); the outset after the second / *)
+    let v' = List.filter (fun c -> c <> Tok Whitespace) v in
+    s.border_image <- (match v' with c :: _ -> gradient_of ~current:s.color c | [] -> None);
+    if name <> "border-image-source" then s.border_fill <- List.mem "fill" (idents v);
+    if name <> "border-image-source" then begin
+      let rec after_slashes n = function
+        | Tok (Delim "/") :: r -> if n = 1 then r else after_slashes (n - 1) r
+        | _ :: r -> after_slashes n r
+        | [] -> [] in
+      let outset = after_slashes 2 v in
+      let ls = List.filter_map (fun p -> length ctx p) (parts outset) in
+      let a = Array.make 4 (Len (0., 0.)) in
+      (match ls with
+       | [ x ] -> Array.fill a 0 4 x
+       | [ y; x ] -> a.(0) <- y; a.(2) <- y; a.(1) <- x; a.(3) <- x
+       | [ t; x; b ] -> a.(0) <- t; a.(1) <- x; a.(3) <- x; a.(2) <- b
+       | t :: r :: b :: l :: _ -> a.(0) <- t; a.(1) <- r; a.(2) <- b; a.(3) <- l
+       | [] -> ());
+      s.border_outset <- a
+    end
+  | "border-image-slice" -> s.border_fill <- List.mem "fill" (idents v)
+  | "border-image-outset" ->
+    let ls = List.filter_map (fun p -> length ctx p) (parts v) in
+    let a = Array.make 4 (Len (0., 0.)) in
+    (match ls with
+     | [ x ] -> Array.fill a 0 4 x
+     | [ y; x ] -> a.(0) <- y; a.(2) <- y; a.(1) <- x; a.(3) <- x
+     | [ t; x; b ] -> a.(0) <- t; a.(1) <- x; a.(3) <- x; a.(2) <- b
+     | t :: r :: b :: l :: _ -> a.(0) <- t; a.(1) <- r; a.(2) <- b; a.(3) <- l
+     | [] -> ());
+    s.border_outset <- a
+  | "background-repeat" -> layer_repeat s.bg (idents (first_layer v))
+  | "background-position" -> layer_position ctx s.bg (parts (first_layer v))
+  | "background-size" -> layer_size ctx s.bg (parts (first_layer v))
+  | "mask-repeat" | "-webkit-mask-repeat" -> layer_repeat s.mask (idents (first_layer v))
+  | "mask-position" | "-webkit-mask-position" -> layer_position ctx s.mask (parts (first_layer v))
+  | "mask-size" | "-webkit-mask-size" -> layer_size ctx s.mask (parts (first_layer v))
+  | "font-size" -> Option.iter (fun fs -> s.font_size <- fs) (font_size_of ctx v)
+  | "font-weight" ->
+    (* (bolder, lighter: from the parent's, CSS Fonts 4's table) *)
+    let p = parent.font_weight in
+    (match v with
+     | [ Tok (Number (w, _)) ] -> s.font_weight <- int_of_float w
+     | _ when ident v = Some "bolder" -> s.font_weight <- (if p < 350 then 400 else if p < 550 then 700 else if p < 900 then 900 else p)
+     | _ when ident v = Some "lighter" -> s.font_weight <- (if p < 100 then p else if p < 550 then 100 else if p < 750 then 400 else 700)
+     | _ -> Option.iter (fun w -> s.font_weight <- w) (Option.bind (ident v) weight_of))
+  | "font-style" ->
+    (match ident v with
+     | Some ("italic" | "oblique") -> s.italic <- true | Some "normal" -> s.italic <- false | _ -> ())
+  | "font-family" -> s.font_family <- Css.to_string v
+  | "font" -> apply_font_shorthand ctx s v
+  | "line-height" ->
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Ident "normal") ] -> s.line_height <- Lh_normal
+     | [ Tok (Number (f, _)) ] -> s.line_height <- Lh_factor f
+     | _ -> (match length ctx v with
+         | Some (Len (px, pct)) -> s.line_height <- Lh_px (px +. pct *. s.font_size /. 100.)
+         | _ -> ()))
+  | "text-align" ->
+    (match ident v with
+     | Some ("left" | "start") -> s.text_align <- Left; s.legacy_align <- None
+     | Some ("right" | "end") -> s.text_align <- Right; s.legacy_align <- None
+     | Some "center" -> s.text_align <- Center; s.legacy_align <- None
+     | Some "justify" -> s.text_align <- Justify; s.legacy_align <- None
+     | Some ("-webkit-left" | "-moz-left") -> s.text_align <- Left; s.legacy_align <- Some Left
+     | Some ("-webkit-right" | "-moz-right") -> s.text_align <- Right; s.legacy_align <- Some Right
+     | Some ("-webkit-center" | "-moz-center") -> s.text_align <- Center; s.legacy_align <- Some Center
+     | _ -> ())
+  | "text-indent" -> len (fun l -> s.text_indent <- l)
+  | "white-space" | "white-space-collapse" ->
+    (match idents v with
+     | [ "normal" ] -> s.white_space <- Normal | [ "pre" ] -> s.white_space <- Pre
+     | [ "nowrap" ] -> s.white_space <- Nowrap | [ "pre-wrap" ] | [ "break-spaces" ] -> s.white_space <- Pre_wrap
+     | [ "pre-line" ] -> s.white_space <- Pre_line
+     | [ "preserve" ] -> s.white_space <- Pre_wrap | [ "collapse" ] -> s.white_space <- Normal
+     | _ -> ())
+  | "text-wrap" | "text-wrap-mode" ->
+    (match ident v with
+     | Some "nowrap" -> if s.white_space = Normal then s.white_space <- Nowrap
+     | Some "wrap" -> if s.white_space = Nowrap then s.white_space <- Normal
+     | _ -> ())
+  | "text-decoration" | "text-decoration-line" ->
+    let ids = idents v in
+    if List.mem "none" ids then (s.underline <- false; s.line_through <- false; s.overline <- false)
+    else begin
+      if List.mem "underline" ids then s.underline <- true;
+      if List.mem "line-through" ids then s.line_through <- true;
+      if List.mem "overline" ids then s.overline <- true
+    end
+  | "text-transform" ->
+    (match ident v with
+     | Some "uppercase" -> s.transform <- Upper | Some "lowercase" -> s.transform <- Lower
+     | Some "capitalize" -> s.transform <- Capitalize | Some "none" -> s.transform <- No_transform
+     | _ -> ())
+  | "margin" | "padding" ->
+    (match four (List.map (fun p -> length ctx p) (parts v)) with
+     | Some ls when Array.for_all Option.is_some ls ->
+       let ls = Array.map Option.get ls in
+       if name = "margin" then s.margin <- ls else s.padding <- Array.map (function Auto -> Len (0., 0.) | l -> l) ls
+     | _ -> ())
+  | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" ->
+    len (fun l -> s.margin.(side_index (String.sub name 7 (String.length name - 7))) <- l)
+  | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" ->
+    len (fun l -> s.padding.(side_index (String.sub name 8 (String.length name - 8))) <- l)
+  | "margin-block" | "margin-inline" | "padding-block" | "padding-inline" ->
+    let is_margin = String.starts_with ~prefix:"margin" name in
+    let sides = if String.ends_with ~suffix:"block" name then (0, 2) else (3, 1) in
+    (match List.map (length ctx) (parts v) with
+     | [ Some a ] -> apply_pair s is_margin sides a a
+     | [ Some a; Some b ] -> apply_pair s is_margin sides a b
+     | _ -> ())
+  | "margin-block-start" -> len (fun l -> s.margin.(0) <- l)
+  | "margin-block-end" -> len (fun l -> s.margin.(2) <- l)
+  | "margin-inline-start" -> len (fun l -> s.margin.(3) <- l)
+  | "margin-inline-end" -> len (fun l -> s.margin.(1) <- l)
+  | "padding-block-start" -> len (fun l -> s.padding.(0) <- l)
+  | "padding-block-end" -> len (fun l -> s.padding.(2) <- l)
+  | "padding-inline-start" -> len (fun l -> s.padding.(3) <- l)
+  | "padding-inline-end" -> len (fun l -> s.padding.(1) <- l)
+  | "border" -> border_shorthand ctx s [ 0; 1; 2; 3 ] v
+  | "border-top" | "border-right" | "border-bottom" | "border-left" ->
+    border_shorthand ctx s [ side_index (String.sub name 7 (String.length name - 7)) ] v
+  | "border-block" -> border_shorthand ctx s [ 0; 2 ] v
+  | "border-inline" -> border_shorthand ctx s [ 1; 3 ] v
+  | "border-block-start" -> border_shorthand ctx s [ 0 ] v
+  | "border-block-end" -> border_shorthand ctx s [ 2 ] v
+  | "border-inline-start" -> border_shorthand ctx s [ 3 ] v
+  | "border-inline-end" -> border_shorthand ctx s [ 1 ] v
+  | "border-width" | "border-style" | "border-color" ->
+    (match four (parts v) with
+     | Some ps ->
+       Array.iteri (fun i p ->
+           match name with
+           | "border-width" -> set_border_width ctx s i p
+           | "border-style" -> set_border_style s i p
+           | _ -> set_border_color s i p) ps
+     | None -> ())
+  | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" ->
+    set_border_width ctx s (side_index (List.nth (String.split_on_char '-' name) 1)) v
+  | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" ->
+    set_border_style s (side_index (List.nth (String.split_on_char '-' name) 1)) v
+  | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" ->
+    set_border_color s (side_index (List.nth (String.split_on_char '-' name) 1)) v
+  | "width" -> len (fun l -> s.width <- l; s.width_kw <- size_keyword v)
+  | "height" -> len (fun l -> s.height <- l; s.height_kw <- size_keyword v)
+  | "min-width" -> len (fun l -> s.min_width <- l)
+  | "max-width" -> len (fun l -> s.max_width <- l)
+  | "min-height" -> len (fun l -> s.min_height <- l)
+  | "max-height" -> len (fun l -> s.max_height <- l)
+  | "inline-size" -> apply ctx s parent "width" v
+  | "block-size" -> apply ctx s parent "height" v
+  | "max-inline-size" -> apply ctx s parent "max-width" v
+  | "min-inline-size" -> apply ctx s parent "min-width" v
+  | "box-sizing" ->
+    (match ident v with Some "border-box" -> s.border_box <- true | Some "content-box" -> s.border_box <- false | _ -> ())
+  | "visibility" ->
+    (match ident v with
+     | Some "visible" -> s.visible <- true | Some ("hidden" | "collapse") -> s.visible <- false | _ -> ())
+  (* (CSS UI 4; SVG's values all but none hit as auto does here) *)
+  | "pointer-events" ->
+    (match ident v with Some "none" -> s.pointer_events <- false | Some _ -> s.pointer_events <- true | None -> ())
+  | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
+  | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
+  | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
+  | "inset" ->
+    (match four (List.map (length ctx) (parts v)) with
+     | Some ls when Array.for_all Option.is_some ls -> s.inset <- Array.map Option.get ls
+     | _ -> ())
+  | "overflow" | "overflow-x" | "overflow-y" ->
+    (* (CSS Overflow 3: hidden and clip clip; auto and scroll clip and
+       scroll, a scroll container; overflow's two values: x, then y) *)
+    let ids = idents v in
+    let scrolls i = List.mem i [ "auto"; "scroll"; "overlay" ] and clips i = List.mem i [ "hidden"; "clip" ] in
+    let xv, yv = match name, ids with
+      | "overflow", [ a ] -> (Some a, Some a)
+      | "overflow", [ a; b ] -> (Some a, Some b)
+      | "overflow-x", [ a ] -> (Some a, None)
+      | "overflow-y", [ a ] -> (None, Some a)
+      | _ -> (None, None) in
+    Option.iter (fun a -> s.scroll_x <- scrolls a) xv;
+    Option.iter (fun a -> s.scroll_y <- scrolls a) yv;
+    if List.exists (fun i -> clips i || scrolls i) ids then (s.overflow_clip <- true; s.overflow_bfc <- true)
+    else if ids = [ "visible" ] && name = "overflow" then (s.overflow_clip <- false; s.overflow_bfc <- false)
+  | "clip" ->
+    (match v with
+     | [ Func ("rect", _) ] -> s.clipped <- true
+     | _ -> if ident v = Some "auto" then s.clipped <- false)
+  | "clip-path" ->
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Func ("inset", [ Tok (Percentage p) ]) ] when p >= 50. -> s.clipped <- true
+     | [ Func ("inset", _) ] -> ()
+     | _ -> if ident v = Some "none" then s.clipped <- false)
+  | "vertical-align" ->
+    (match ident v with Some a -> s.vertical_align <- a | None -> ())
+  | "flex-direction" -> Option.iter (fun d -> s.flex_direction <- d) (ident v)
+  | "flex-wrap" -> Option.iter (fun w -> s.flex_wrap <- w <> "nowrap"; s.wrap_reverse <- w = "wrap-reverse") (ident v)
+  | "flex-flow" ->
+    List.iter (fun i ->
+        if List.mem i [ "row"; "row-reverse"; "column"; "column-reverse" ] then s.flex_direction <- i
+        else if List.mem i [ "wrap"; "wrap-reverse" ] then (s.flex_wrap <- true; s.wrap_reverse <- i = "wrap-reverse")
+        else if i = "nowrap" then (s.flex_wrap <- false; s.wrap_reverse <- false)) (idents v)
+  | "justify-content" ->
+    (match List.rev (idents v) with i :: _ -> s.justify <- i | [] -> ())
+  | "align-items" ->
+    (match List.rev (idents v) with i :: _ -> s.align_items <- i | [] -> ())
+  | "align-self" ->
+    (match List.rev (idents v) with i :: _ -> s.align_self <- i | [] -> ())
+  | "place-items" ->
+    (match List.map idents (parts v) with
+     | [ a ] -> (match List.rev a with i :: _ -> s.align_items <- i; s.justify_items <- i | [] -> ())
+     | a :: j :: _ ->
+       (match List.rev a with i :: _ -> s.align_items <- i | [] -> ());
+       (match List.rev j with i :: _ -> s.justify_items <- i | [] -> ())
+     | [] -> ())
+  | "place-self" ->
+    (match List.map idents (parts v) with
+     | [ a ] -> (match List.rev a with i :: _ -> s.align_self <- i; s.justify_self <- i | [] -> ())
+     | a :: j :: _ ->
+       (match List.rev a with i :: _ -> s.align_self <- i | [] -> ());
+       (match List.rev j with i :: _ -> s.justify_self <- i | [] -> ())
+     | [] -> ())
+  | "justify-items" ->
+    (match List.rev (idents v) with i :: _ -> s.justify_items <- (if i = "legacy" then "normal" else i) | [] -> ())
+  | "justify-self" ->
+    (match List.rev (idents v) with i :: _ -> s.justify_self <- i | [] -> ())
+  | "place-content" ->
+    (match idents v with
+     | [ a ] -> s.justify <- a; s.align_content <- a | [ a; j ] -> s.align_content <- a; s.justify <- j | _ -> ())
+  | "align-content" ->
+    (match List.rev (idents v) with i :: _ -> s.align_content <- i | [] -> ())
+  | "flex-grow" -> (match v with [ Tok (Number (g, _)) ] -> s.flex_grow <- g | _ -> ())
+  | "flex-shrink" -> (match v with [ Tok (Number (g, _)) ] -> s.flex_shrink <- g | _ -> ())
+  | "flex-basis" ->
+    (match ident v with
+     | Some "auto" -> s.flex_basis <- Auto; s.basis_content <- false; s.basis_kw <- ""
+     | Some ("content" | "max-content") -> s.flex_basis <- Auto; s.basis_content <- true; s.basis_kw <- ""
+     | Some "min-content" -> s.flex_basis <- Auto; s.basis_content <- true; s.basis_kw <- "min"
+     | Some "fit-content" -> s.flex_basis <- Auto; s.basis_content <- true; s.basis_kw <- "fit"
+     | _ -> len (fun l -> s.flex_basis <- l; s.basis_content <- false; s.basis_kw <- ""))
+  | "flex" ->
+    s.basis_content <- false;
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Ident n) ] when String.lowercase_ascii n = "none" ->
+       s.flex_grow <- 0.; s.flex_shrink <- 0.; s.flex_basis <- Auto
+     | [ Tok (Ident n) ] when String.lowercase_ascii n = "auto" ->
+       s.flex_grow <- 1.; s.flex_shrink <- 1.; s.flex_basis <- Auto
+     | [ Tok (Ident n) ] when String.lowercase_ascii n = "initial" ->
+       s.flex_grow <- 0.; s.flex_shrink <- 1.; s.flex_basis <- Auto
+     | parts ->
+       let nums = List.filter_map (function Tok (Number (g, _)) -> Some g | _ -> None) parts in
+       let basis = List.find_map (fun c -> match c with
+           | Tok (Number _) -> None
+           | c -> length ctx [ c ]) parts in
+       (match nums with
+        | g :: rest -> s.flex_grow <- g; s.flex_shrink <- (match rest with sh :: _ -> sh | [] -> 1.);
+          s.flex_basis <- (match basis with Some b -> b | None -> Len (0., -0.))   (* 0% *)
+        | [] -> (match basis with Some b -> s.flex_grow <- 1.; s.flex_shrink <- 1.; s.flex_basis <- b | None -> ())))
+  | "order" -> (match v with [ Tok (Number (o, _)) ] -> s.order <- int_of_float o | _ -> ())
+  | "gap" | "grid-gap" ->
+    (match List.map (length ctx) (parts v) with
+     | [ Some a ] -> s.row_gap <- a; s.column_gap <- a
+     | [ Some a; Some b ] -> s.row_gap <- a; s.column_gap <- b
+     | _ -> ())
+  | "row-gap" | "grid-row-gap" -> len (fun l -> s.row_gap <- l)
+  | "column-gap" | "grid-column-gap" -> len (fun l -> s.column_gap <- l)
+  | "grid-template-columns" -> s.grid_columns <- none_empty v
+  | "grid-template-rows" -> s.grid_rows <- none_empty v
+  | "grid-template-areas" -> s.grid_areas <- areas_of v
+  | "grid-template" -> grid_template s v
+  | "grid" ->
+    (* the explicit grid's (grid-template's), or an implicit one's flow *)
+    let flowed p = List.exists (function Tok (Ident i) -> String.lowercase_ascii i = "auto-flow" | _ -> false) p in
+    let rest p = trim (List.filter (function Tok (Ident i) -> not (List.mem (String.lowercase_ascii i) [ "auto-flow"; "dense" ]) | _ -> true) p) in
+    let dense p = List.mem "dense" (idents p) in
+    s.grid_auto_rows <- []; s.grid_auto_columns <- []; s.grid_flow_column <- false; s.grid_dense <- false;
+    (match slashes v with
+     | [ a; b ] when flowed a ->
+       s.grid_dense <- dense a; s.grid_auto_rows <- rest a; s.grid_columns <- none_empty b; s.grid_rows <- []; s.grid_areas <- []
+     | [ a; b ] when flowed b ->
+       s.grid_flow_column <- true; s.grid_dense <- dense b; s.grid_auto_columns <- rest b;
+       s.grid_rows <- none_empty a; s.grid_columns <- []; s.grid_areas <- []
+     | _ -> grid_template s v)
+  | "grid-auto-flow" ->
+    let i = idents v in
+    s.grid_flow_column <- List.mem "column" i; s.grid_dense <- List.mem "dense" i
+  | "grid-auto-rows" -> s.grid_auto_rows <- v
+  | "grid-auto-columns" -> s.grid_auto_columns <- v
+  | "grid-area" ->
+    (* row-start / column-start / row-end / column-end: an omitted one is
+       its counterpart's name, if that is a name; else auto *)
+    let ps = slashes v in
+    let nth i = List.nth_opt ps i in
+    let or_name o other = match o with Some p -> p | None -> if line_name other then other else [] in
+    let a = Option.value (nth 0) ~default:[] in
+    let b = or_name (nth 1) a in
+    s.grid_row_start <- a; s.grid_col_start <- b;
+    s.grid_row_end <- or_name (nth 2) a; s.grid_col_end <- or_name (nth 3) b
+  | "grid-column" | "grid-row" ->
+    let ps = slashes v in
+    let a = Option.value (List.nth_opt ps 0) ~default:[] in
+    let b = match List.nth_opt ps 1 with Some p -> p | None -> if line_name a then a else [] in
+    if name = "grid-row" then (s.grid_row_start <- a; s.grid_row_end <- b)
+    else (s.grid_col_start <- a; s.grid_col_end <- b)
+  | "grid-column-start" -> s.grid_col_start <- trim v
+  | "grid-column-end" -> s.grid_col_end <- trim v
+  | "grid-row-start" -> s.grid_row_start <- trim v
+  | "grid-row-end" -> s.grid_row_end <- trim v
+  | "content" -> s.content <- Some v
+  | "caption-side" -> Option.iter (fun c -> s.caption_bottom <- c = "bottom") (ident v)
+  | "z-index" ->
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Ident k) ] when String.lowercase_ascii k = "auto" -> s.z_index <- None
+     | [ Tok (Number (z, true)) ] -> s.z_index <- Some (int_of_float z)
+     | _ -> ())
+  | "aspect-ratio" ->
+    (* (CSS Sizing 4: auto || <ratio>, a ratio a number or "a / b"; a
+       degenerate one (a zero) as auto) *)
+    let toks = List.filter (fun c -> c <> Tok Whitespace) v in
+    let auto_kw = List.mem (Tok (Ident "auto")) toks in
+    let rest = List.filter (fun c -> c <> Tok (Ident "auto")) toks in
+    let ratio = match rest with
+      | [ Tok (Number (a, _)) ] -> Some (a, 1.)
+      | [ Tok (Number (a, _)); Tok (Delim "/"); Tok (Number (b, _)) ] -> Some (a, b)
+      | [] -> None
+      | _ -> Some (-1., 1.) in
+    (match ratio with
+     | Some (a, b) when a > 0. && b > 0. -> s.aspect <- a /. b; s.aspect_auto <- auto_kw
+     | Some (a, _) when a < 0. -> ()   (* (invalid: ignored) *)
+     | Some _ -> s.aspect <- 0.; s.aspect_auto <- false
+     | None -> if auto_kw then (s.aspect <- 0.; s.aspect_auto <- false))
+  | "opacity" ->
+    (* (CSS Color 4: a number or a percentage, clamped to 0..1) *)
+    let set a = s.own_opacity <- Float.min 1. (Float.max 0. a); if a <= 0.01 then s.transparent <- true in
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Number (a, _)) ] -> set a
+     | [ Tok (Percentage a) ] -> set (a /. 100.)
+     | _ -> ())
+  | "transform" | "-webkit-transform" | "-ms-transform" ->
+    (* CSS Transforms: the functions, in order (an invalid one: the
+       declaration ignored) *)
+    if ident v = Some "none" then s.tfm <- []
+    else Option.iter (fun l -> s.tfm <- l) (transform_list ctx v)
+  | "border-radius" | "-webkit-border-radius" | "-moz-border-radius" ->
+    (* CSS Backgrounds 3: one to four horizontal radii, then after a /
+       one to four vertical ones (else the same), as margin's four *)
+    let toks = List.filter (fun c -> c <> Tok Whitespace) v in
+    let rec cut acc = function
+      | Tok (Delim "/") :: r -> (List.rev acc, Some r)
+      | c :: r -> cut (c :: acc) r
+      | [] -> (List.rev acc, None) in
+    let hs, vs = cut [] toks in
+    let four l = match List.map (fun c -> length ctx [ c ]) l with
+      | [ Some a ] -> Some [| a; a; a; a |]
+      | [ Some a; Some b ] -> Some [| a; b; a; b |]
+      | [ Some a; Some b; Some c ] -> Some [| a; b; c; b |]
+      | [ Some a; Some b; Some c; Some d ] -> Some [| a; b; c; d |]
+      | _ -> None in
+    (match four hs, (match vs with Some vs -> four vs | None -> four hs) with
+     | Some h, Some vv ->
+       let r = Array.init 4 (fun i -> (h.(i), vv.(i))) in
+       s.radii <- (if Array.for_all (fun (a, b) -> is_zero a || is_zero b) r then None else Some r)
+     | _ -> ())
+  | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" ->
+    let i = match name with
+      | "border-top-left-radius" -> 0 | "border-top-right-radius" -> 1 | "border-bottom-right-radius" -> 2 | _ -> 3 in
+    (match List.map (fun c -> length ctx [ c ]) (List.filter (fun c -> c <> Tok Whitespace) v) with
+     | [ Some a ] | [ Some a; Some _ ] as l ->
+       let b = match l with [ _; Some b ] -> b | _ -> a in
+       let r = match s.radii with Some r -> Array.copy r | None -> Array.make 4 (Len (0., 0.), Len (0., 0.)) in
+       r.(i) <- (a, b);
+       s.radii <- (if Array.for_all (fun (a, b) -> is_zero a || is_zero b) r then None else Some r)
+     | _ -> ())
+  | "transform-origin" | "-webkit-transform-origin" ->
+    Option.iter (fun o -> s.torigin <- o) (transform_origin ctx v)
+  | "translate" ->
+    if ident v = Some "none" then s.tf_translate <- None
+    else (match List.map (fun p -> length ctx p) (parts v) with
+        | [ Some x ] -> s.tf_translate <- Some (Tf_translate (x, Len (0., 0.)))
+        | Some x :: Some y :: _ -> s.tf_translate <- Some (Tf_translate (x, y))
+        | _ -> ())
+  | "rotate" ->
+    (* an angle, about z; an axis (x, y, z, or a vector) and an angle *)
+    if ident v = Some "none" then s.tf_rotate <- None
+    else begin
+      let ps = parts v in
+      let ang = List.find_map (fun p -> match p with [ c ] -> tf_angle c | _ -> None) ps in
+      let axis = List.filter_map (fun p -> match p with [ Tok (Ident a) ] -> Some (String.lowercase_ascii a) | _ -> None) ps in
+      let nums = List.filter_map (fun p -> match p with [ Tok (Number (n, _)) ] -> Some n | _ -> None) ps in
+      match ang with
+      | Some a ->
+        s.tf_rotate <- Some (match axis, nums with
+            | [ "x" ], _ -> Tf_scale (1., Float.cos a)
+            | [ "y" ], _ -> Tf_scale (Float.cos a, 1.)
+            | [], [ x; y; z ] ->
+              if x = 0. && y = 0. then Tf_rotate (if z < 0. then -. a else a)
+              else if y = 0. && z = 0. then Tf_scale (1., Float.cos a)
+              else if x = 0. && z = 0. then Tf_scale (Float.cos a, 1.)
+              else Tf_scale (1., 1.)
+            | _ -> Tf_rotate a)
+      | None -> ()
+    end
+  | "scale" ->
+    if ident v = Some "none" then s.tf_scale <- None
+    else (match List.map (fun p -> match p with [ c ] -> tf_number c | _ -> None) (parts v) with
+        | [ Some x ] -> s.tf_scale <- Some (Tf_scale (x, x))
+        | Some x :: Some y :: _ -> s.tf_scale <- Some (Tf_scale (x, y))
+        | _ -> ())
+  | "mask-image" | "-webkit-mask-image" ->
+    s.masked <- ident v <> Some "none";
+    layer_image s.mask v
+  | "mask" | "-webkit-mask" ->
+    s.masked <- ident v <> Some "none";
+    s.mask <- new_layer ();
+    layer_shorthand ctx s.mask v
+  | "border-collapse" -> Option.iter (fun c -> s.border_collapse <- c = "collapse") (ident v)
+  | "border-spacing" ->
+    (match List.map (length ctx) (parts v) with
+     | Some (Len (p, _)) :: _ -> s.border_spacing <- p | _ -> ())
+  | "list-style" ->
+    List.iter (fun i -> if not (List.mem i [ "inside"; "outside" ]) then s.list_style <- i) (idents v)
+  (* CSS Animations 3's properties (and their -webkit- names) *)
+  | "animation-name" | "-webkit-animation-name" ->
+    s.a_names <- List.filter_map (fun part -> match List.filter (fun c -> c <> Tok Whitespace) part with
+        | [ Tok (Ident n) ] when String.lowercase_ascii n = "none" -> Some ""
+        | [ Tok (Ident n) ] | [ Tok (String n) ] -> Some n
+        | _ -> None) (split_commas v);
+    if List.for_all (( = ) "") s.a_names then s.a_names <- []
+  | "animation-duration" | "-webkit-animation-duration" ->
+    Option.iter (fun l -> s.a_durs <- l) (anim_list anim_time v)
+  | "animation-delay" | "-webkit-animation-delay" ->
+    Option.iter (fun l -> s.a_delays <- l) (anim_list anim_time v)
+  | "animation-iteration-count" | "-webkit-animation-iteration-count" ->
+    Option.iter (fun l -> s.a_iters <- l) (anim_list anim_iter v)
+  | "animation-direction" | "-webkit-animation-direction" ->
+    Option.iter (fun l -> s.a_dirs <- l) (anim_list (anim_kw [ "normal"; "reverse"; "alternate"; "alternate-reverse" ]) v)
+  | "animation-fill-mode" | "-webkit-animation-fill-mode" ->
+    Option.iter (fun l -> s.a_fills <- l) (anim_list (anim_kw [ "none"; "forwards"; "backwards"; "both" ]) v)
+  | "animation-play-state" | "-webkit-animation-play-state" ->
+    Option.iter (fun l -> s.a_paused <- List.map (( = ) "paused") l) (anim_list (anim_kw [ "running"; "paused" ]) v)
+  | "animation-timing-function" | "-webkit-animation-timing-function" ->
+    Option.iter (fun l -> s.a_timings <- l) (anim_list (fun c -> if timing_of c <> None then Some c else None) v)
+  (* CSS Transitions 1's properties *)
+  | "transition-property" | "-webkit-transition-property" ->
+    (match List.map (fun p -> List.filter (fun c -> c <> Tok Whitespace) p) (split_commas v) with
+     | [ [ Tok (Ident k) ] ] when String.lowercase_ascii k = "none" -> s.t_props <- []
+     | parts ->
+       let names = List.filter_map (function [ Tok (Ident k) ] -> Some (String.lowercase_ascii k) | _ -> None) parts in
+       if List.length names = List.length parts then s.t_props <- names)
+  | "transition-duration" | "-webkit-transition-duration" ->
+    Option.iter (fun l -> s.t_durs <- l) (anim_list anim_time v)
+  | "transition-delay" | "-webkit-transition-delay" ->
+    Option.iter (fun l -> s.t_delays <- l) (anim_list anim_time v)
+  | "transition-timing-function" | "-webkit-transition-timing-function" ->
+    Option.iter (fun l -> s.t_timings <- l) (anim_list (fun c -> if timing_of c <> None then Some c else None) v)
+  | "transition" | "-webkit-transition" ->
+    (* each: a property (or all, none), a duration, a timing, a delay *)
+    let one toks =
+      let prop = ref None and dur = ref None and delay = ref None and timing = ref None and ok = ref true in
+      List.iter (fun c ->
+          match anim_time [ c ], c with
+          | Some t, _ when !dur = None -> dur := Some t
+          | Some t, _ when !delay = None -> delay := Some t
+          | None, _ when timing_of [ c ] <> None && !timing = None -> timing := Some [ c ]
+          | None, Tok (Ident k) when !prop = None -> prop := Some (String.lowercase_ascii k)
+          | _ -> ok := false) toks;
+      if !ok then Some (Option.value !prop ~default:"all", Option.value !dur ~default:0., Option.value !delay ~default:0.,
+                        Option.value !timing ~default:[ Tok (Ident "ease") ]) else None in
+    let all = List.map (fun p -> one (List.filter (fun c -> c <> Tok Whitespace) p)) (split_commas v) in
+    if all <> [] && List.for_all Option.is_some all then begin
+      let all = List.filter_map Fun.id all in
+      let props = List.map (fun (p, _, _, _) -> p) all in
+      s.t_props <- (if props = [ "none" ] then [] else props);
+      s.t_durs <- List.map (fun (_, d, _, _) -> d) all;
+      s.t_delays <- List.map (fun (_, _, d, _) -> d) all;
+      s.t_timings <- List.map (fun (_, _, _, t) -> t) all
+    end
+  | "animation" | "-webkit-animation" ->
+    (* the shorthand: each animation's parts in any order, its first time
+       the duration, its second the delay; what is left, the name *)
+    let parts = List.map (fun part -> List.filter (fun c -> c <> Tok Whitespace) part) (split_commas v) in
+    let one toks =
+      let dur = ref None and delay = ref None and iter = ref None and dir = ref None and fill = ref None
+      and timing = ref None and paused = ref None and name = ref None and ok = ref true in
+      List.iter (fun c ->
+          match anim_time [ c ], c with
+          | Some t, _ when !dur = None -> dur := Some t
+          | Some t, _ when !delay = None -> delay := Some t
+          | Some _, _ -> ok := false
+          | None, Tok (Ident k) ->
+            let k' = String.lowercase_ascii k in
+            if timing_of [ c ] <> None && !timing = None then timing := Some [ c ]
+            else if List.mem k' [ "normal"; "reverse"; "alternate"; "alternate-reverse" ] && !dir = None then dir := Some k'
+            else if List.mem k' [ "forwards"; "backwards"; "both" ] && !fill = None then fill := Some k'
+            else if List.mem k' [ "running"; "paused" ] && !paused = None then paused := Some (k' = "paused")
+            else if k' = "infinite" && !iter = None then iter := Some infinity
+            else if k' = "none" && !name = None then name := Some ""
+            else if !name = None then name := Some k
+            else if !fill = None && k' = "none" then fill := Some "none"
+            else ok := false
+          | None, Tok (String k) when !name = None -> name := Some k
+          | None, Tok (Number (n, _)) when !iter = None && n >= 0. -> iter := Some n
+          | None, Func ((("cubic-bezier" | "steps") as _f), _) when !timing = None -> timing := Some [ c ]
+          | _ -> ok := false) toks;
+      if not !ok then None
+      else Some (Option.value !name ~default:"", Option.value !dur ~default:0., Option.value !delay ~default:0.,
+                 Option.value !iter ~default:1., Option.value !dir ~default:"normal",
+                 Option.value !fill ~default:"none", Option.value !timing ~default:[ Tok (Ident "ease") ],
+                 Option.value !paused ~default:false) in
+    let all = List.map one parts in
+    if List.for_all Option.is_some all then begin
+      let all = List.filter_map Fun.id all in
+      s.a_names <- List.map (fun (n, _, _, _, _, _, _, _) -> n) all;
+      if List.for_all (( = ) "") s.a_names then s.a_names <- [];
+      s.a_durs <- List.map (fun (_, d, _, _, _, _, _, _) -> d) all;
+      s.a_delays <- List.map (fun (_, _, d, _, _, _, _, _) -> d) all;
+      s.a_iters <- List.map (fun (_, _, _, i, _, _, _, _) -> i) all;
+      s.a_dirs <- List.map (fun (_, _, _, _, d, _, _, _) -> d) all;
+      s.a_fills <- List.map (fun (_, _, _, _, _, f, _, _) -> f) all;
+      s.a_timings <- List.map (fun (_, _, _, _, _, _, t, _) -> t) all;
+      s.a_paused <- List.map (fun (_, _, _, _, _, _, _, p) -> p) all
+    end
+  | _ -> ()
+
+and apply_pair s is_margin (a_side, b_side) a b =
+  let arr = if is_margin then s.margin else s.padding in
+  let fix = if is_margin then Fun.id else (function Auto -> Len (0., 0.) | l -> l) in
+  arr.(a_side) <- fix a; arr.(b_side) <- fix b
+
+(* the properties Ariadne applies (apply's), for @supports: a declaration
+   is supported if the grammar takes it and Ariadne does something with it *)
+let applied = [
+  "align-content"; "align-items"; "align-self"; "background"; "background-color"; "background-image"; "background-position";
+  "background-repeat"; "background-size"; "block-size"; "border"; "border-block"; "border-block-end";
+  "border-block-start"; "border-bottom"; "border-bottom-color"; "border-bottom-style"; "border-bottom-width";
+  "border-collapse"; "border-color"; "border-image"; "border-image-outset"; "border-image-slice";
+  "border-image-source"; "border-inline"; "border-inline-end"; "border-inline-start"; "border-left";
+  "border-left-color"; "border-left-style"; "border-left-width"; "border-right"; "border-right-color";
+  "border-right-style"; "border-right-width"; "border-spacing"; "border-style"; "border-top"; "border-top-color";
+  "border-top-style"; "border-top-width"; "border-width"; "bottom"; "box-sizing"; "caption-side"; "clear"; "clip";
+  "clip-path"; "color"; "column-gap"; "content"; "display"; "fill"; "flex"; "flex-basis"; "flex-direction";
+  "flex-flow"; "flex-grow"; "flex-shrink"; "flex-wrap"; "float"; "font"; "font-family"; "font-size"; "font-style";
+  "font-weight"; "gap"; "height"; "inline-size"; "inset"; "justify-content"; "left"; "line-height"; "list-style";
+  "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
+  "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
+  "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
+  "min-height"; "min-inline-size"; "min-width"; "opacity"; "aspect-ratio"; "z-index";
+  "animation"; "animation-name"; "animation-duration"; "animation-delay"; "animation-iteration-count";
+  "animation-direction"; "animation-fill-mode"; "animation-play-state"; "animation-timing-function";
+  "transition"; "transition-property"; "transition-duration"; "transition-delay"; "transition-timing-function"; "order"; "overflow"; "overflow-x"; "overflow-y";
+  "padding"; "padding-block"; "padding-block-end"; "padding-block-start"; "padding-bottom"; "padding-inline";
+  "padding-inline-end"; "padding-inline-start"; "padding-left"; "padding-right"; "padding-top"; "place-content"; "place-self"; "justify-items"; "justify-self"; "grid"; "grid-template"; "grid-template-columns"; "grid-template-rows"; "grid-template-areas"; "grid-auto-flow"; "grid-auto-rows"; "grid-auto-columns"; "grid-area"; "grid-row"; "grid-column"; "grid-row-start"; "grid-row-end"; "grid-column-start"; "grid-column-end"; "grid-gap"; "grid-row-gap"; "grid-column-gap";
+  "place-items"; "position"; "right"; "row-gap"; "stroke"; "stroke-width"; "text-align"; "text-decoration";
+  "text-decoration-line"; "text-indent"; "text-transform"; "text-wrap"; "text-wrap-mode"; "top"; "transform";
+  "translate"; "rotate"; "scale"; "transform-origin"; "border-radius"; "border-top-left-radius";
+  "border-top-right-radius"; "border-bottom-right-radius"; "border-bottom-left-radius"; "vertical-align"; "visibility"; "pointer-events"; "white-space"; "white-space-collapse"; "width" ]
+let known = applied
+
+(* ---- media queries ---- *)
+
+let media_feature ~width ~height (inner : cv list) =
+  let ctx = { vw = float width; vh = float height; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+  let px v = match length ctx [ v ] with Some (Len (p, _)) -> Some p | _ -> None in
+  let toks = List.filter (fun c -> c <> Tok Whitespace) inner in
+  let value_of name = match name with
+    | "width" -> Some (float width) | "height" -> Some (float height)
+    | "aspect-ratio" -> Some (float width /. float (max 1 height))
+    | "resolution" -> Some 1. | _ -> None in
+  let cmp op a b = match op with
+    | "<" -> a < b | "<=" -> a <= b | ">" -> a > b | ">=" -> a >= b | _ -> a = b in
+  match toks with
+  | [ Tok (Ident f) ] ->
+    (match String.lowercase_ascii f with
+     | "color" | "hover" | "any-hover" | "pointer" | "any-pointer" | "grid" -> f <> "grid"
+     | _ -> false)
+  | Tok (Ident f) :: Tok Colon :: v ->
+    let f = String.lowercase_ascii f in
+    let id = match v with [ Tok (Ident i) ] -> Some (String.lowercase_ascii i) | _ -> None in
+    let num () = match v with [ x ] -> px x | _ -> None in
+    (match f with
+     | "min-width" -> (match num () with Some p -> float width >= p | None -> false)
+     | "max-width" -> (match num () with Some p -> float width <= p | None -> false)
+     | "width" -> (match num () with Some p -> float width = p | None -> false)
+     | "min-height" -> (match num () with Some p -> float height >= p | None -> false)
+     | "max-height" -> (match num () with Some p -> float height <= p | None -> false)
+     | "orientation" -> id = Some (if width >= height then "landscape" else "portrait")
+     | "prefers-color-scheme" -> id = Some "light"
+     | "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-contrast"
+     | "forced-colors" | "inverted-colors" -> id = Some "no-preference" || id = Some "none"
+     | "hover" | "any-hover" -> id = Some "hover"
+     | "pointer" | "any-pointer" -> id = Some "fine"
+     | "scripting" -> id = Some "none"
+     | "display-mode" -> id = Some "browser"
+     | "min-resolution" | "-webkit-min-device-pixel-ratio" | "min--moz-device-pixel-ratio" ->
+       (match v with
+        | [ Tok (Dimension (r, ("dppx" | "x"))) ] -> r <= 1.
+        | [ Tok (Dimension (r, "dpi")) ] -> r <= 96.
+        | [ Tok (Number (r, _)) ] -> r <= 1.
+        | _ -> false)
+     | "max-resolution" | "-webkit-max-device-pixel-ratio" -> true
+     | "update" -> id = Some "fast"
+     | "color-gamut" -> id = Some "srgb"
+     | _ -> false)
+  (* ranges: (width >= 600px), (400px < width <= 800px) *)
+  | [ Tok (Ident f); Tok (Delim d1); Tok (Delim "="); x ] ->
+    (match value_of (String.lowercase_ascii f), px x with Some a, Some b -> cmp (d1 ^ "=") a b | _ -> false)
+  | [ Tok (Ident f); Tok (Delim d1); x ] ->
+    (match value_of (String.lowercase_ascii f), px x with Some a, Some b -> cmp d1 a b | _ -> false)
+  | [ x; Tok (Delim d1); Tok (Delim "="); Tok (Ident f) ] ->
+    (match value_of (String.lowercase_ascii f), px x with Some a, Some b -> cmp (d1 ^ "=") b a | _ -> false)
+  | [ x; Tok (Delim d1); Tok (Ident f) ] ->
+    (match value_of (String.lowercase_ascii f), px x with Some a, Some b -> cmp d1 b a | _ -> false)
+  | x :: Tok (Delim d1) :: rest ->
+    (* a < width < b, with or without "=" *)
+    let op1, rest = match rest with Tok (Delim "=") :: r -> (d1 ^ "=", r) | r -> (d1, r) in
+    (match rest with
+     | Tok (Ident f) :: Tok (Delim d2) :: rest2 ->
+       let op2, rest2 = match rest2 with Tok (Delim "=") :: r -> (d2 ^ "=", r) | r -> (d2, r) in
+       (match rest2, value_of (String.lowercase_ascii f), px x with
+        | [ y ], Some a, Some lo -> (match px y with Some hi -> cmp op1 lo a && cmp op2 a hi | None -> false)
+        | _ -> false)
+     | _ -> false)
+  | _ -> false
+
+(* a media query list: true if one of its queries holds *)
+let media_ok ~width ~height (cvs : cv list) =
+  let queries = split_commas cvs in
+  cvs = [] || List.exists (fun q ->
+      let toks = List.filter (fun c -> c <> Tok Whitespace) q in
+      let negate, toks = match toks with
+        | Tok (Ident n) :: r when String.lowercase_ascii n = "not" -> (true, r)
+        | Tok (Ident o) :: r when String.lowercase_ascii o = "only" -> (false, r)
+        | t -> (false, t) in
+      let rec conds = function
+        | [] -> true
+        | Tok (Ident a) :: r when String.lowercase_ascii a = "and" -> conds r
+        | Tok (Ident o) :: _ when String.lowercase_ascii o = "or" -> true
+        | Tok (Ident t) :: r ->
+          (match String.lowercase_ascii t with
+           | "all" | "screen" -> conds r
+           | "not" -> (match r with Css.Block ('(', inner) :: r2 -> not (media_feature ~width ~height inner) && conds r2 | _ -> false)
+           | _ -> false)
+        | Css.Block ('(', inner) :: r ->
+          (* a nested condition, or a feature *)
+          let nested = List.exists (function Css.Block ('(', _) -> true | _ -> false) inner in
+          (if nested then conds (List.filter (fun c -> c <> Tok Whitespace) inner)
+           else media_feature ~width ~height inner) && conds r
+        | _ -> false in
+      let r = conds toks in
+      if negate then not r else r) queries
+
+(* @supports: a declaration Ariadne knows, a selector it parses *)
+let rec supports (cvs : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) cvs with
+  | Tok (Ident n) :: r when String.lowercase_ascii n = "not" -> not (supports r)
+  | [ Css.Block ('(', inner) ] -> supports_one inner
+  | Css.Block ('(', inner) :: Tok (Ident op) :: rest ->
+    let a = supports_one inner and b = supports rest in
+    if String.lowercase_ascii op = "or" then a || b else a && b
+  | [ Func ("selector", args) ] -> Selector.parse_list args <> None
+  | _ -> false
+
+and supports_one inner =
+  match Css.trim inner with
+  | Tok (Ident p) :: _ when List.exists (function Tok Colon -> true | _ -> false) inner ->
+    let p = String.lowercase_ascii p in
+    List.mem (Cssgrammar.unaliased p) known
+    && (match Css.declaration inner with
+        | Some d -> Cssgrammar.valid d.name d.value && (match p with
+            | "display" -> List.for_all (fun i -> display_of i <> None
+                                                  && not (List.mem i [ "grid"; "inline-grid"; "flex"; "inline-flex" ])) (idents d.value)
+            | _ -> true)
+        | None -> false)
+  | l -> supports l
+
+(* ---- style sheets ---- *)
+
+type origin = User_agent | Author
+
+type rule = {
+  sel : Selector.complex;
+  anc : string list;            (* the ancestor filter's keys (Selector.ancestor_keys) *)
+  spec : int;
+  order : int;
+  decls : decl list;
+  media : cv list list;         (* the conditions it sits in: all must hold *)
+  origin : origin;
+  pseudo : string option;       (* "before", "after": a pseudo-element's rule *)
+}
+
+(* an @font-face rule (CSS Fonts): its family, its sources (an absolute
+   URL and its format hint), its weights, its style *)
+type font_face = { ff_family : string; ff_src : (string * string option) list; ff_wmin : int; ff_wmax : int;
+                   ff_italic : bool }
+
+(* an @keyframes rule: its keyframes, each its offsets (0 to 1) and its
+   declarations *)
+type keyframes = (float list * decl list) list
+
+type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
+               keyframes : (string * keyframes) list }
+
+let counter = ref 0
+
+(* url()s made absolute: against the sheet's own URL (a data: URL, or a
+   fragment, as they are) *)
+let rec resolve_urls base (decls : decl list) =
+  let res u = if u = "" || u.[0] = '#' || (String.length u > 5 && String.lowercase_ascii (String.sub u 0 5) = "data:")
+    then u else Url.resolve base u in
+  let rec go (c : cv) = match c with
+    | Tok (Url u) -> Tok (Url (res u))
+    | Func ("url", args) -> Func ("url", List.map (function Tok (String u) -> Tok (String (res u)) | a -> a) args)
+    | Func (f, args) -> Func (f, List.map go args)
+    | Css.Block (ch, inner) -> Css.Block (ch, List.map go inner)
+    | t -> t in
+  List.map (fun (d : decl) -> if has_url d.value then { d with value = List.map go d.value } else d) decls
+
+and has_url = function
+  | [] -> false
+  | (Tok (Url _) | Func ("url", _)) :: _ -> true
+  | (Func (_, a) | Css.Block (_, a)) :: r -> has_url a || has_url r
+  | _ :: r -> has_url r
+
+(* the declarations the grammar takes (CSS Syntax: an invalid one is
+   dropped as the sheet is parsed, so that it does not override another) *)
+let valid_decls (decls : decl list) = List.filter (fun (d : decl) -> Cssgrammar.valid d.name d.value) decls
+
+(* an @font-face rule's descriptors: font-family, src (url() and
+   format(); local() not), font-weight (one or a range), font-style *)
+and font_face ?base (decls : decl list) =
+  (* a descriptor given twice: the last (the older src first, the newer
+     after it, as pages write for older browsers) *)
+  let get n = List.fold_left (fun acc (d : decl) -> if d.name = n then Some d.value else acc) None decls in
+  let family = match get "font-family" with
+    | Some v ->
+      (match List.filter (fun c -> c <> Tok Whitespace) v with
+       | [ Tok (String s) ] -> Some s
+       | parts when parts <> [] && List.for_all (function Tok (Ident _) -> true | _ -> false) parts ->
+         Some (String.concat " " (List.filter_map (function Tok (Ident i) -> Some i | _ -> None) parts))
+       | _ -> None)
+    | None -> None in
+  let res u = match base with
+    | Some b when not (String.length u > 5 && String.lowercase_ascii (String.sub u 0 5) = "data:") -> Url.resolve b u
+    | _ -> u in
+  let src = match get "src" with
+    | Some v ->
+      (* the sources, comma-separated: url(...) format(...)? *)
+      let rec split acc cur = function
+        | [] -> List.rev (List.rev cur :: acc)
+        | Tok Comma :: r -> split (List.rev cur :: acc) [] r
+        | c :: r -> split acc (c :: cur) r in
+      List.filter_map (fun part ->
+          let url = List.find_map (function
+              | Tok (Url u) -> Some u
+              | Func ("url", args) -> List.find_map (function Tok (String u) -> Some u | _ -> None) args
+              | _ -> None) part in
+          let format = List.find_map (function
+              | Func ("format", args) ->
+                List.find_map (function Tok (String f) | Tok (Ident f) -> Some (String.lowercase_ascii f) | _ -> None) args
+              | _ -> None) part in
+          Option.map (fun u -> (res u, format)) url) (split [] [] v)
+    | None -> [] in
+  let weight w = match w with
+    | Tok (Ident "normal") -> Some 400 | Tok (Ident "bold") -> Some 700
+    | Tok (Number (n, _)) -> Some (int_of_float n)
+    | _ -> None in
+  let wmin, wmax = match get "font-weight" with
+    | Some v ->
+      (match List.filter_map weight (List.filter (fun c -> c <> Tok Whitespace) v) with
+       | [ a ] -> (a, a) | [ a; b ] -> (min a b, max a b) | _ -> (400, 400))
+    | None -> (400, 400) in
+  let italic = match get "font-style" with
+    | Some v -> List.exists (function Tok (Ident ("italic" | "oblique")) -> true | _ -> false) v
+    | None -> false in
+  match family, src with
+  | Some f, _ :: _ -> Some { ff_family = String.lowercase_ascii f; ff_src = src; ff_wmin = wmin; ff_wmax = wmax; ff_italic = italic }
+  | _ -> None
+
+let flatten ~origin ?base ?(media = []) rules_in =
+  let out = ref [] and imports = ref [] and faces = ref [] and keyframes = ref [] in
+  let rec go media = function
+    | [] -> ()
+    | Css.Style { prelude; decls } :: rest ->
+      (* the author's checked; the browser's own sheet may use its own values *)
+      let decls = if origin = Author then valid_decls decls else decls in
+      let decls = match base with Some b -> resolve_urls b decls | None -> decls in
+      (match Selector.parse_list prelude with
+       | Some sels ->
+         List.iter (fun sel ->
+             let pseudo = Selector.pseudo_element sel in
+             if pseudo = None || pseudo = Some "before" || pseudo = Some "after" then begin
+               incr counter;
+               out := { sel; anc = Selector.ancestor_keys sel; spec = Selector.specificity sel;
+                        order = !counter; decls; media; origin; pseudo } :: !out
+             end) sels
+       | None -> ());
+      go media rest
+    | Css.At { name = "media"; prelude; block = Some b } :: rest ->
+      go (prelude :: media) (Css.block_rules b); go media rest
+    | Css.At { name = "supports"; prelude; block = Some b } :: rest ->
+      if supports prelude then go media (Css.block_rules b);
+      go media rest
+    | Css.At { name = ("layer" | "scope" | "document" | "-moz-document"); block = Some b; _ } :: rest ->
+      go media (Css.block_rules b); go media rest
+    | Css.At { name = ("keyframes" | "-webkit-keyframes"); prelude; block = Some b } :: rest ->
+      (* (CSS Animations 3: its name an identifier or a string; a keyframe
+         selector from, to, or percentages, a comma's list; !important
+         declarations within one ignored) *)
+      let name = match List.filter (fun c -> c <> Tok Whitespace) prelude with
+        | [ Tok (Ident n) ] | [ Tok (String n) ] -> Some n | _ -> None in
+      Option.iter (fun name ->
+          let frames = List.filter_map (function
+              | Css.Style { prelude; decls } ->
+                let offs = List.filter_map (fun part ->
+                    match List.filter (fun c -> c <> Tok Whitespace) part with
+                    | [ Tok (Ident k) ] when String.lowercase_ascii k = "from" -> Some 0.
+                    | [ Tok (Ident k) ] when String.lowercase_ascii k = "to" -> Some 1.
+                    | [ Tok (Percentage p) ] when p >= 0. && p <= 100. -> Some (p /. 100.)
+                    | _ -> None) (split_commas prelude) in
+                let decls = List.filter (fun (d : decl) -> not d.important) decls in
+                let decls = match base with Some b -> resolve_urls b decls | None -> decls in
+                if offs = [] then None else Some (offs, decls)
+              | _ -> None) (Css.block_rules b) in
+          keyframes := (name, frames) :: !keyframes) name;
+      go media rest
+    | Css.At { name = "font-face"; block = Some b; _ } :: rest ->
+      Option.iter (fun f -> faces := f :: !faces) (font_face ?base (Css.declarations b));
+      go media rest
+    | Css.At { name = "import"; prelude; block = None } :: rest ->
+      (match prelude with
+       | (Tok (Url u) | Tok (String u) | Func ("url", [ Tok (String u) ])) :: q ->
+         imports := (u, Css.trim q) :: !imports
+       | _ -> ());
+      go media rest
+    | _ :: rest -> go media rest in
+  go media rules_in;
+  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
+
+let parse_sheet ?(origin = Author) ?base ?media text =
+  let media = match media with
+    | Some m when String.trim m <> "" -> [ Css.parse_values m ]
+    | _ -> [] in
+  flatten ~origin ?base ~media (Css.parse_stylesheet text)
+
+(* the browser's own style sheet (the HTML Standard's rendering section,
+   15.3), for a screen *)
+let ua_text = {|
+html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header,
+hr, legend, listing, main, p, plaintext, pre, search, xmp, details, summary, article, aside,
+h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, fieldset,
+optgroup, frameset, frame, address { display: block }
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,
+style, template, title, [hidden]:not([hidden=until-found i]), input[type=hidden i],
+dialog:not([open]), embed[hidden] { display: none }
+[popover]:not(:popover-open):not(dialog[open]) { display: none }
+audio:not([controls]) { display: none !important }
+dialog:popover-open { display: block }
+dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto;
+  border: solid; padding: 1em; background-color: Canvas; color: CanvasText }
+dialog:modal { position: fixed; overflow: auto; top: 0; bottom: 0; max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em); z-index: 2147483647 }
+slot { display: contents }
+[popover] { position: fixed; width: fit-content; height: fit-content; margin: auto; border: solid;
+  padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas }
+:popover-open { z-index: 2147483647 }
+li { display: list-item }
+table { display: table } caption { display: table-caption }
+colgroup, col { display: table-column }
+thead, tbody, tfoot { display: table-row-group } tr { display: table-row }
+td, th { display: table-cell }
+ruby { display: ruby } rt { display: ruby-text }
+html { color: canvastext }
+body { margin: 8px }
+p, blockquote, figure, listing, plaintext, pre, xmp, dl, menu, ol, ul { margin-top: 1em; margin-bottom: 1em }
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+dd { margin-left: 40px }
+dir, dl dl, ol dl, ul dl, menu dl, dl ol, dl ul, dl menu, ol ol, ol ul, ol menu, ul ol, ul ul,
+ul menu, menu ol, menu ul, menu menu { margin-top: 0; margin-bottom: 0 }
+ol, ul, menu, dir { padding-left: 40px }
+ol { list-style-type: decimal }
+ul ul, ol ul, menu ul { list-style-type: circle }
+ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
+h1 { margin: 0.67em 0; font-size: 2em; font-weight: bold }
+h2 { margin: 0.83em 0; font-size: 1.5em; font-weight: bold }
+h3 { margin: 1em 0; font-size: 1.17em; font-weight: bold }
+h4 { margin: 1.33em 0; font-size: 1em; font-weight: bold }
+h5 { margin: 1.67em 0; font-size: 0.83em; font-weight: bold }
+h6 { margin: 2.33em 0; font-size: 0.67em; font-weight: bold }
+hr { margin: 0.5em auto; border: 1px inset gray; color: gray }
+fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove threedface }
+legend { padding: 0 2px }
+address, cite, dfn, em, i, var { font-style: italic }
+b, strong, th { font-weight: bold }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
+textarea { white-space: pre-wrap }
+small { font-size: smaller } big { font-size: larger }
+sub, sup { font-size: smaller }
+u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
+mark { background: yellow; color: black }
+center { text-align: -webkit-center }
+th { text-align: center }
+td, th { padding: 1px }
+table { border-spacing: 2px; box-sizing: border-box }
+thead, tbody, tfoot, tr { vertical-align: middle }
+td, th { vertical-align: inherit }
+sub { vertical-align: sub } sup { vertical-align: super }
+input, button, select, textarea { display: inline-block }
+iframe { border: 2px inset #767676 }
+input, button, select, textarea { overflow: hidden }
+input, button, select, textarea { font: 13.3333px sans-serif; color: fieldtext; letter-spacing: normal }
+input, select, textarea { background-color: field }
+textarea { font-family: monospace }
+button, input[type=submit i], input[type=reset i], input[type=button i], select { background-color: buttonface }
+button { border: 2px outset buttonborder; padding: 1px 6px; text-align: center; color: buttontext }
+input[disabled], button[disabled], select[disabled], textarea[disabled] { color: graytext }
+caption { text-align: center }
+a:link, a:visited { color: linktext; text-decoration: underline }
+abbr[title], acronym[title] { text-decoration: underline }
+nobr { white-space: nowrap }
+summary { display: list-item }
+details > :not(summary) { display: none }
+details[open] > :not(summary) { display: block }
+noscript { display: block }
+q::before { content: open-quote }
+br { display: inline }
+|}
+
+let ua_sheet = lazy (parse_sheet ~origin:User_agent ua_text)
+
+(* quirks mode (no doctype, an old one): tables do not inherit these
+   (the rendering section, 15.3.7) *)
+(* the HTML Standard's rendering (15.3.1), a document with scripting:
+   noscript not rendered *)
+let ua_scripting = lazy (parse_sheet ~origin:User_agent {|noscript { display: none !important }|})
+
+let ua_quirks = lazy (parse_sheet ~origin:User_agent {|
+table { font-weight: initial; font-style: initial; font-size: initial; line-height: initial;
+        white-space: initial; text-align: initial }
+|})
+
+(* the HTML attributes that act as CSS (the rendering section's
+   "presentational hints"): author origin, specificity 0, before the rest *)
+let hints (n : Dom.node) =
+  let a = Dom.attr n in
+  let d name value = { name; value = Css.parse_values value; important = false } in
+  let dim name v =
+    let v = String.trim v in
+    if v = "" then []
+    else if String.ends_with ~suffix:"%" v then [ d name v ]
+    else match float_of_string_opt v with
+      | Some f -> [ d name (Printf.sprintf "%gpx" f) ]
+      | None -> [] in
+  let name = Dom.name n in
+  List.concat [
+    (* SVG's presentation attributes (below every author rule) *)
+    (if Dom.ns n = Some Dom.Svg then
+       List.filter_map (fun k -> Option.map (fun v -> d k v) (a k)) [ "fill"; "stroke"; "stroke-width"; "color" ]
+     else []);
+    (match a "bgcolor" with Some c -> [ d "background-color" c ] | None -> []);
+    (match name, a "color" with "font", Some c -> [ d "color" c ] | _ -> []);
+    (match name, a "text" with "body", Some c -> [ d "color" c ] | _ -> []);
+    (match name, a "size" with
+     | "font", Some sz ->
+       let base = match int_of_string_opt (String.trim sz) with
+         | Some k when String.length (String.trim sz) > 0 && (sz.[0] = '+' || sz.[0] = '-') -> 3 + k
+         | Some k -> k | None -> 3 in
+       let px = [| 10; 13; 16; 18; 24; 32; 48 |].(max 1 (min 7 base) - 1) in
+       [ d "font-size" (string_of_int px ^ "px") ]
+     | _ -> []);
+    (match a "align" with
+     | Some al when List.mem name [ "p"; "div"; "h1"; "h2"; "h3"; "h4"; "h5"; "h6"; "td"; "th"; "tr";
+                                    "tbody"; "thead"; "tfoot"; "caption" ] ->
+       (match String.lowercase_ascii al with
+        | "center" | "middle" -> [ d "text-align" "-webkit-center" ]
+        | "left" | "right" -> [ d "text-align" ("-webkit-" ^ String.lowercase_ascii al) ]
+        | "justify" -> [ d "text-align" "justify" ]
+        | _ -> [])
+     | Some al when name = "table" && String.lowercase_ascii al = "center" ->
+       [ d "margin-left" "auto"; d "margin-right" "auto" ]
+     | _ -> []);
+    (if List.mem name [ "img"; "table"; "td"; "th"; "col"; "iframe"; "video"; "canvas"; "embed"; "object"; "hr" ]
+     then (match a "width" with Some w -> dim "width" w | None -> [])
+          @ (match a "height" with Some h when name <> "td" && name <> "th" -> dim "height" h | _ -> [])
+     else []);
+    (match name, a "border" with
+     | "table", Some b ->
+       let w = Option.value (int_of_string_opt (String.trim b)) ~default:1 in
+       if w > 0 then [ d "border" (Printf.sprintf "%dpx outset gray" w) ] else []
+     | _ -> []);
+    (match name, a "cellpadding" with
+     | "table", Some _ -> []
+     | _ -> []);
+    (match name, a "nowrap" with ("td" | "th"), Some _ -> [ d "white-space" "nowrap" ] | _ -> []);
+  ]
+
+(* ---- the cascade ---- *)
+
+type index = {
+  by_id : (string, rule list) Hashtbl.t;
+  by_class : (string, rule list) Hashtbl.t;
+  by_tag : (string, rule list) Hashtbl.t;
+  mutable any : rule list;
+}
+
+(* the elements' rules, or (with [~pseudo:true]) the pseudo-elements' *)
+(* [into]: an index to add the sheets' rules to (a copy of another's) *)
+let build_index ?(pseudo = false) ?into ~width ~height sheets =
+  let ix = match into with
+    | Some ix -> ix
+    | None -> { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] } in
+  let add tbl k r = Hashtbl.replace tbl k (r :: Option.value (Hashtbl.find_opt tbl k) ~default:[]) in
+  List.iter (fun sh ->
+      List.iter (fun r ->
+          if (r.pseudo <> None) = pseudo && List.for_all (media_ok ~width ~height) r.media then
+            match Selector.key r.sel with
+            | Selector.K_id i -> add ix.by_id i r
+            | Selector.K_class c -> add ix.by_class c r
+            | Selector.K_tag t -> add ix.by_tag t r
+            | Selector.K_any -> ix.any <- r :: ix.any) sh.rules) sheets;
+  ix
+
+type styles = {
+  table : (int, t) Hashtbl.t;
+  pseudos : (int * string, t * string) Hashtbl.t;    (* an element's ::before, ::after: style, text *)
+  root : t;
+}
+
+let get st (n : Dom.node) = Hashtbl.find_opt st.table n.id
+
+(* an element's ::before or ::after, if it has one: its style and its text *)
+let pseudo st (n : Dom.node) which = Hashtbl.find_opt st.pseudos (n.id, which)
+
+let classes = Dom.classes
+
+(* the ancestor filter: how many of the current element's ancestors have
+   each tag, class and id; a rule whose ancestor keys are not all there
+   cannot match, and is not tried *)
+type filter = (string, int) Hashtbl.t
+
+let filter_keys n =
+  Dom.name n :: (match Dom.attr n "id" with Some i -> [ "#" ^ i ] | None -> [])
+  @ List.map (fun c -> "." ^ c) (classes n)
+
+let filter_add (f : filter) n d =
+  List.iter (fun k ->
+      let v = Option.value (Hashtbl.find_opt f k) ~default:0 + d in
+      if v = 0 then Hashtbl.remove f k else Hashtbl.replace f k v) (filter_keys n)
+
+let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
+(* selector tests in the last cascades (the profile's, mynos-ea9s) *)
+let p_tests = ref 0
+
+(* the declarations that apply to an element, from the lowest priority to
+   the highest: the browser's, the hints, the author's, the style
+   attribute; then the important ones *)
+let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
+  let candidates = ref [] in
+  let take l = List.iter (fun r ->
+      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && (incr p_tests; Selector.matches r.sel n) then
+        candidates := r :: !candidates) l in
+  take ix.any;
+  (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
+  List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
+  take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
+  (* one rule matched through two keys counts once *)
+  let matched = List.sort_uniq (fun a b -> compare (a.origin = Author, a.spec, a.order) (b.origin = Author, b.spec, b.order))
+      !candidates in
+  let ua = List.filter (fun r -> r.origin = User_agent) matched
+  and author = List.filter (fun r -> r.origin = Author) matched in
+  let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
+  let normal ds = List.filter (fun d -> not d.important) ds
+  and important ds = List.filter (fun d -> d.important) ds in
+  let all_of rules = List.concat_map (fun r -> r.decls) rules in
+  normal (all_of ua) @ (if pseudo = None then hints n else []) @ normal (all_of author) @ normal inline
+  @ important (all_of author) @ important inline @ important (all_of ua)
+
+(* a ::before's or ::after's content, as text: strings, attr(), quotes;
+   None for none, normal, or nothing to show *)
+let content_text (n : Dom.node) (v : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident ("none" | "normal")) ] -> None
+  | parts ->
+    (* (after a /: its alternative text, for accessibility, not shown:
+       CSS Generated Content 3, 2) *)
+    let rec shown = function [] -> [] | Tok (Delim "/") :: _ -> [] | c :: r -> c :: shown r in
+    let parts = shown parts in
+    let b = Buffer.create 16 in
+    List.iter (function
+        | Tok (String s) -> Buffer.add_string b s
+        | Func ("attr", args) ->
+          (match Css.trim args with
+           | Tok (Ident a) :: _ -> Buffer.add_string b (Option.value (Dom.attr n (String.lowercase_ascii a)) ~default:"")
+           | _ -> ())
+        | Tok (Ident "open-quote") -> Buffer.add_string b "\xe2\x80\x9c"
+        | Tok (Ident "close-quote") -> Buffer.add_string b "\xe2\x80\x9d"
+        | _ -> ()) parts;
+    (* (an empty string is content too: an empty box, a clearfix's;
+       CSS 2 12.2: only none and normal make no box) *)
+    Some (Buffer.contents b)
+
+(* each document's @font-face rules, as its last cascade had them (Fonts
+   reads them: a style's scope is its document's) *)
+let faces_lock = Mutex.create ()
+let faces_by_scope : (int, font_face list) Hashtbl.t = Hashtbl.create 8
+(* one more each time a document's faces change (the fonts' choices
+   remembered until then) *)
+let faces_gen = ref 0
+let faces_of scope = Mutex.protect faces_lock (fun () -> Option.value (Hashtbl.find_opt faces_by_scope scope) ~default:[])
+
+(* the last cascade's: styles kept, styles computed (the trace's) *)
+let last_counts = ref (0, 0)
+(* the last cascade's costs, by part (ARIADNE_SLOW_CALLS' log: mynos-ea9s) *)
+let last_profile = ref ""
+(* its clock (the core has no Unix: Scripts gives it the wall clock) *)
+let prof_clock : (unit -> float) ref = ref Sys.time
+(* the per-element parts timed (matching, values) only when asked *)
+let profiling = ref false
+
+(* the sheets' rule indexes (elements', pseudo-elements'), kept for the
+   next cascade with the same sheets at the same size (a script's change
+   leaves them as they are) *)
+(* a feature's: where the rules read it, and the subjects of those that
+   read it before a combinator (None: any element) *)
+type feature = { mutable where : int; mutable targets : (string, unit) Hashtbl.t option }
+
+let index_memo : (sheet list * int * int * index * index * (string, feature) Hashtbl.t) list ref = ref []
+let index_lock = Mutex.create ()
+(* (a copy to add to: the lists are shared, the tables and features not) *)
+let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
+                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any }
+let copy_features feats =
+  let c = Hashtbl.create (Hashtbl.length feats) in
+  Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
+  c
+let indexes ~width ~height sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect index_lock (fun () ->
+      List.find_opt (fun (s, w, h, _, _, _) -> w = width && h = height && same s sheets) !index_memo) with
+  | Some (_, _, _, ix, pix, feats) -> (ix, pix, feats)
+  | None ->
+    (* the indexes of fewer sheets, all of them among these (a page that
+       added a sheet: YouTube's <style>s, 22,000 rules indexed again at each
+       one, 100-200 ms, mynos-ea9s): copied, the other sheets' rules added.
+       A rule's place in the cascade is its own (origin, specificity,
+       order), not its place in the index's lists *)
+    let base = Mutex.protect index_lock (fun () ->
+        List.fold_left (fun best ((s, w, h, _, _, _) as e) ->
+            if w = width && h = height && List.for_all (fun x -> List.memq x sheets) s then
+              match best with
+              | Some (bs, _, _, _, _, _) when List.length bs >= List.length s -> best
+              | _ -> Some e
+            else best) None !index_memo) in
+    let ix, pix, feats, todo = match base with
+      | Some (s, _, _, ix, pix, feats) ->
+        (copy_index ix, copy_index pix, copy_features feats, List.filter (fun x -> not (List.memq x s)) sheets)
+      | None ->
+        ({ by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
+         { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
+         Hashtbl.create 1024, sheets) in
+    let ix = build_index ~into:ix ~width ~height todo and pix = build_index ~pseudo:true ~into:pix ~width ~height todo in
+    (* the features the rules read, and where (Selector.features) *)
+    List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
+        let subj = Selector.subject_keys r.sel in
+        Selector.features r.sel (fun k w ->
+            let f = match Hashtbl.find_opt feats k with
+              | Some f -> f
+              | None -> let f = { where = 0; targets = Some (Hashtbl.create 4) } in Hashtbl.replace feats k f; f in
+            f.where <- f.where lor w;
+            if w land 6 <> 0 then
+              match f.targets, subj with
+              | Some t, Some s -> Hashtbl.replace t s ()
+              | Some _, None -> f.targets <- None
+              | None, _ -> ()))
+        sh.rules) todo;
+    Mutex.protect index_lock (fun () ->
+        index_memo := (sheets, width, height, ix, pix, feats) :: List.filteri (fun i _ -> i < 7) !index_memo);
+    (ix, pix, feats)
+
+(* [prev]: the styles of the last cascade, with the same sheets and
+   viewport, and the elements whose subtrees changed since (theirs computed
+   again; the others' kept) *)
+(* ---- CSS Animations: the running ones ---- *)
+
+(* the time animations run by (seconds; the window sets the clock) *)
+let clock : (unit -> float) ref = ref (fun () -> 0.)
+let anim_lock = Mutex.create ()
+(* each element's animations: name, index, start time, paused at *)
+let anim_starts : (int, (string * int * float * float option) list) Hashtbl.t = Hashtbl.create 16
+(* each animation's last phase (-1 before, its iteration, max_int after) *)
+let anim_phases : (int * string * int, int) Hashtbl.t = Hashtbl.create 16
+(* the elements whose animations run now, by document: restyled each frame *)
+let animating : (int, (int, Dom.node) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+(* events to fire: the element, animationstart / iteration / end, the
+   animation's name, its elapsed time *)
+let anim_events : (Dom.node * string * string * float) Queue.t = Queue.create ()
+(* how many elements have animation or transition state: none, the
+   cascade passes every element by without a lock *)
+let anim_state_n = ref 0
+
+(* CSS Transitions: each element's cascaded values last seen (of the
+   properties it transitions), and its running transitions: property,
+   from, to, start, duration, timing *)
+let trans_seen : (int, (string * cv list) list) Hashtbl.t = Hashtbl.create 16
+let trans_running : (int, (string * cv list * cv list * float * float * (float -> float)) list) Hashtbl.t = Hashtbl.create 16
+
+(* Web Animations: the animations scripts made (element.animate, new
+   Animation), each element's in their composite order: keyframes (as
+   @keyframes', a keyframe's easing an animation-timing-function), the
+   timing (milliseconds), and the time each is at: a start (the epoch's
+   milliseconds) and a rate, or a time held (paused, finished, set) *)
+type script_anim = {
+  sa_frames : keyframes; sa_delay : float; sa_end_delay : float; sa_fill : string; sa_iter_start : float;
+  sa_iters : float; sa_dur : float; sa_dir : string; sa_easing : float -> float;
+  sa_start : float option; sa_rate : float; sa_hold : float option;
+}
+let script_anims : (int, script_anim list) Hashtbl.t = Hashtbl.create 8
+(* Web Animations on CSS animations (a CSSAnimation's play, pause, cancel):
+   by element, name, index; and each element's CSS animations' timing as
+   last cascaded (name, index, duration, delay, iterations, direction,
+   fill, timing function: seconds), for getAnimations *)
+type css_hold = { mutable h_paused : bool option; mutable h_cancelled : bool }
+let css_holds : (int * string * int, css_hold) Hashtbl.t = Hashtbl.create 8
+let anim_info : (int, (string * int * float * float * float * string * string * string) list) Hashtbl.t = Hashtbl.create 16
+(* each document's @keyframes as its last cascade had them (getKeyframes) *)
+let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+let script_n = ref 0
+
+(* an animation's place in its effect (Web Animations 1, 4.8-4.11): its
+   transformed progress at local time [t] (ms), None when not in effect;
+   and whether it is still before its end (time will change it) *)
+let effect_progress a t =
+  let ad = if a.sa_dur = 0. || a.sa_iters = 0. then 0. else a.sa_dur *. a.sa_iters in
+  let end_t = Float.max 0. (a.sa_delay +. ad +. a.sa_end_delay) in
+  let before_b = Float.max 0. (Float.min a.sa_delay end_t) and after_b = Float.max 0. (Float.min (a.sa_delay +. ad) end_t) in
+  let phase = if t < before_b || (a.sa_rate < 0. && t = before_b) then `Before
+    else if t > after_b || (a.sa_rate >= 0. && t = after_b) then `After else `Active in
+  let fills_b = a.sa_fill = "backwards" || a.sa_fill = "both" and fills_f = a.sa_fill = "forwards" || a.sa_fill = "both" in
+  let active = match phase with
+    | `Before -> if fills_b then Some (Float.max 0. (t -. a.sa_delay)) else None
+    | `Active -> Some (t -. a.sa_delay)
+    | `After -> if fills_f then Some (Float.max 0. (Float.min (t -. a.sa_delay) ad)) else None in
+  let live = phase <> `After in
+  match active with
+  | None -> (None, live)
+  | Some at ->
+    let overall = (if a.sa_dur = 0. then (if phase = `Before then 0. else a.sa_iters) else at /. a.sa_dur) +. a.sa_iter_start in
+    let simple = if Float.is_integer overall || overall = infinity then (if overall = infinity then Float.rem a.sa_iter_start 1. else 0.)
+      else Float.rem overall 1. in
+    let simple = if simple = 0. && phase <> `Before && at = ad && a.sa_iters <> 0. && overall <> 0. then 1. else simple in
+    let iter = if phase = `After && a.sa_iters = infinity then infinity
+      else if simple = 1. then Float.floor overall -. 1. else Float.floor overall in
+    let odd = iter <> infinity && Float.rem iter 2. = 1. in
+    let directed = match a.sa_dir with
+      | "reverse" -> 1. -. simple
+      | "alternate" -> if odd then 1. -. simple else simple
+      | "alternate-reverse" -> if odd then simple else 1. -. simple
+      | _ -> simple in
+    (Some (a.sa_easing directed), live)
+
+let running_animations (doc : Dom.node) =
+  Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t -> Hashtbl.fold (fun _ n acc -> n :: acc) t []
+      | None -> [])
+
+let take_anim_events () =
+  Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
+
+(* the sheets scripts changed through CSSOM: by their element, the text it
+   had (a <style>'s; for a <link>, its href) and the sheet's text now; it
+   holds while the element's own text is the same (the CSSOM: a new text,
+   a new sheet). A disabled sheet's text: "" *)
+let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
+(* a document's or a shadow root's adopted style sheets (constructed ones),
+   their texts, in order, by its id *)
+let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
+let overrides_lock = Mutex.create ()
+let shadow_adopted (r : Dom.node) = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted r.id) ~default:[])
+
+let compute ?prev ~width ~height sheets (doc : Dom.node) =
+  (let faces = List.concat_map (fun (s : sheet) -> s.faces) sheets in
+   Mutex.protect faces_lock (fun () ->
+       let before = Option.value (Hashtbl.find_opt faces_by_scope doc.id) ~default:[] in
+       if faces <> before then incr faces_gen;
+       if faces = [] then Hashtbl.remove faces_by_scope doc.id else Hashtbl.replace faces_by_scope doc.id faces));
+  let quirks = match doc.kind with Document { quirks = Dom.Quirks; _ } -> true | _ -> false in
+  let sheets = Lazy.force ua_sheet :: (if quirks then [ Lazy.force ua_quirks ] else [])
+               @ (if Hashtbl.mem Dom.scripted doc.id then [ Lazy.force ua_scripting ] else []) @ sheets in
+  let p_t0 = !prof_clock () in
+  let ix, pix, feats = indexes ~width ~height sheets in
+  let p_index = !prof_clock () -. p_t0 in
+  let p_scope_n = ref 0 and p_scope_t = ref 0. and p_extras_n = ref 0 and p_extras_t = ref 0. in
+  p_tests := 0;
+  let p_match = ref 0. and p_cascade = ref 0. and p_decls = ref 0 in
+  let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
+                   || Hashtbl.length pix.by_tag > 0 in
+  let table = Hashtbl.create 4096 and pseudos = Hashtbl.create 256 in
+  (* a restyle of parts: not with :has() (the whole then) *)
+  (* with :has(): a change's ancestors (and their earlier siblings) may
+     match otherwise: theirs computed again too, their subtrees kept if
+     their style is the same *)
+  let has = prev <> None && List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
+  let recheck : (int, unit) Hashtbl.t = Hashtbl.create 64 in
+  (* subtrees where elements of some keys (class, id, type) are rechecked *)
+  let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
+  let active = ref [] in
+  (match prev with
+   | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id _ -> Hashtbl.replace recheck id ()) checks
+   | None -> ());
+  (* attributes changed: as the rules read them (the invalidation sets):
+     the element's own style, its subtree, its later siblings', or none *)
+  let prev = match prev with
+    | Some (ps, (roots : (int, Dom.node) Hashtbl.t), checks, (changes : (int, Dom.node * (string * string option) list) Hashtbl.t)) ->
+      let roots = Hashtbl.copy roots in
+      Hashtbl.iter (fun _ ((e : Dom.node), l) ->
+          List.iter (fun (name, old) ->
+              let now = Dom.attr e name in
+              let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
+              let keys = match name with
+                | "class" ->
+                  let a = tokens old and b = tokens now in
+                  List.map (fun c -> "c:" ^ c) (List.filter (fun c -> not (List.mem c b)) a @ List.filter (fun c -> not (List.mem c a)) b)
+                | "id" -> List.filter_map (Option.map (fun i -> "i:" ^ i)) [ old; now ]
+                | n -> [ "a:" ^ n ] in
+              List.iter (fun k ->
+                  match Hashtbl.find_opt feats k with
+                  | None -> ()
+                  | Some f ->
+                    if f.where land 1 <> 0 then Hashtbl.replace recheck e.id ();
+                    (* its subtree, later siblings': those the rules' subjects
+                       may be (all, if a subject may be any element) *)
+                    let target (x : Dom.node) =
+                      match f.targets with
+                      | None -> Hashtbl.replace roots x.id x
+                      | Some t ->
+                        let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
+                        Hashtbl.replace targeted x.id (t :: cur) in
+                    if f.where land 2 <> 0 then target e;
+                    if f.where land 4 <> 0 then begin
+                      let rec after (x : Dom.node option) = match x with
+                        | Some x -> target x; Hashtbl.replace recheck x.id (); after x.next
+                        | None -> () in
+                      after e.next
+                    end) keys) l) changes;
+      Some (ps, roots, checks)
+    | None -> None in
+  (match prev with
+   | Some (_, (roots : (int, Dom.node) Hashtbl.t), _) when has ->
+     let rec up (n : Dom.node) =
+       let p = match n.parent with Some p -> Some p | None -> n.host in
+       match p with
+       | Some p when not (Hashtbl.mem recheck p.id) ->
+         Hashtbl.replace recheck p.id ();
+         let rec before (x : Dom.node option) = match x with
+           | Some x -> Hashtbl.replace recheck x.id (); before x.prev
+           | None -> () in
+         before p.prev;
+         up p
+       | _ -> () in
+     Hashtbl.iter (fun _ n ->
+         let rec before (x : Dom.node option) = match x with
+           | Some x -> Hashtbl.replace recheck x.id (); before x.prev
+           | None -> () in
+         before n.Dom.prev;
+         up n) roots
+   | _ -> ());
+  match prev with
+  | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
+    (* changes no rule reads (a script's data- attribute...): the styles
+       as they were, without a walk of the tree *)
+    last_counts := (Hashtbl.length ps.table, 0);
+    ps
+  | _ ->
+  let same_style (a : t) (b : t) = try a = b with _ -> false in
+  let dirty_depth = ref 0 and marks = ref [] and kept_n = ref 0 and computed_n = ref 0 in
+  let root_style = initial () in
+  root_style.scope <- doc.id;
+  (* the sheets' @keyframes, by name (a later one wins) *)
+  let keyframes = Hashtbl.create 8 in
+  List.iter (fun (sh : sheet) -> List.iter (fun (n, k) -> Hashtbl.replace keyframes n k) sh.keyframes) sheets;
+  Mutex.protect anim_lock (fun () -> if Hashtbl.length keyframes > 0 || Hashtbl.mem doc_keyframes doc.id then Hashtbl.replace doc_keyframes doc.id keyframes);
+  let running = Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t -> t
+      | None -> let t = Hashtbl.create 8 in Hashtbl.replace animating doc.id t; t) in
+  let root_fs = ref 16. in
+  (* the parents' styles, as the walk goes down *)
+  let stack = ref [ root_style ] in
+  let filter : filter = Hashtbl.create 256 in
+  (* a style from its parent's and the declarations that apply *)
+  let rec cascade ?node ~is_root parent decls =
+      let s = inherit_from parent in
+      let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
+                   parent_fs = parent.font_size } in
+      (* custom properties first, then font-size, then the rest *)
+      List.iter (fun d ->
+          if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
+            s.custom <- Smap.add d.name d.value s.custom) decls;
+      let value d =
+        if has_var d.value then substitute s.custom 0 d.value else Some d.value in
+      let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
+        | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
+            | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
+        | _ -> None in
+      let reset d k =
+        (* inherit: the parent's value; initial, unset: a fresh style's *)
+        let src = match k with "inherit" -> parent | _ -> initial () in
+        let src = match k with
+          | ("unset" | "revert" | "revert-layer") ->
+            (* an inherited property takes its parent's value *)
+            if List.mem d.name [ "color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
+                                 "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
+                                 "text-transform" ] then parent else src
+          | _ -> src in
+        match d.name with
+        | "display" -> s.display <- src.display
+        | "color" -> s.color <- src.color
+        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg
+        | "background-color" -> s.background <- src.background
+        | "background-image" | "background-repeat" | "background-position" | "background-size" ->
+          s.bg <- copy_layer src.bg
+        | "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" ->
+          s.masked <- src.masked; s.mask <- copy_layer src.mask
+        | "font-size" -> s.font_size <- src.font_size
+        | "font-weight" -> s.font_weight <- src.font_weight
+        | "font-style" -> s.italic <- src.italic
+        | "line-height" -> s.line_height <- src.line_height
+        | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
+        | "white-space" -> s.white_space <- src.white_space
+        | "visibility" -> s.visible <- src.visible
+        | "pointer-events" -> s.pointer_events <- src.pointer_events
+        | "text-decoration" | "text-decoration-line" ->
+          s.underline <- src.underline; s.line_through <- src.line_through
+        | "margin" -> s.margin <- Array.copy src.margin
+        | "padding" -> s.padding <- Array.copy src.padding
+        | "width" -> s.width <- src.width; s.width_kw <- src.width_kw
+        | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
+        | "max-width" -> s.max_width <- src.max_width
+        | "position" -> s.position <- src.position
+        | "vertical-align" -> s.vertical_align <- src.vertical_align
+        | "float" -> s.float_ <- src.float_
+        | "opacity" -> s.own_opacity <- src.own_opacity
+        | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
+        | "z-index" -> s.z_index <- src.z_index
+        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.overflow_bfc <- src.overflow_bfc;
+          s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y
+        | _ -> () in
+      List.iter (fun d ->
+          if d.name = "font-size" || d.name = "font" then
+            match keyword d.value with
+            | Some k -> reset d k
+            | None -> Option.iter (fun v -> apply ctx0 s parent d.name v) (value d)) decls;
+      let ctx = { ctx0 with fs = s.font_size } in
+      if is_root then root_fs := s.font_size;
+      List.iter (fun d ->
+          if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
+            match keyword d.value with
+            | Some k -> reset d k
+            | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+      (* its animations' values, over its declarations (not !important ones) *)
+      (match node with
+       | Some n -> animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls
+       | None -> ());
+      (* the opacity it is painted with: its own, within its ancestors' *)
+      s.opacity <- s.opacity *. s.own_opacity;
+      s
+  (* CSS Animations 3: an element's animations at the clock's time *)
+  and animate (n : Dom.node) s parent ctx decls =
+    if s.a_names = [] then begin
+      if !anim_state_n > 0 then
+        Mutex.protect anim_lock (fun () ->
+            if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
+            Hashtbl.remove anim_info n.id;
+            if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+            Hashtbl.remove running n.id;
+            anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
+    end
+    else begin
+      let now = !clock () in
+      let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+      let prev = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[]) in
+      (* (a name kept at its index keeps its start; a paused one its time) *)
+      let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (n.id, name, i)) in
+      let starts = List.mapi (fun i name ->
+          let paused = match hold i name with
+            | Some { h_paused = Some p; _ } -> p
+            | _ -> nth s.a_paused i false in
+          match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
+          | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
+          | Some (_, _, start, None) when paused -> (name, i, start, Some now)
+          | Some (_, _, start, at) -> (name, i, start, at)
+          | None -> (name, i, now, if paused then Some now else None)) s.a_names in
+      Mutex.protect anim_lock (fun () ->
+          Hashtbl.replace anim_starts n.id starts; incr anim_state_n;
+          Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
+              (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
+               nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
+      let any_running = ref false in
+      List.iter (fun (name, i, start, paused_at) ->
+          match Hashtbl.find_opt keyframes name with
+          | None -> ()
+          | Some _ when (match hold i name with Some h -> h.h_cancelled | None -> false) -> ()
+          | Some frames ->
+            let dur = Float.max 0. (nth s.a_durs i 0.) and delay = nth s.a_delays i 0.
+            and iters = Float.max 0. (nth s.a_iters i 1.) and dir = nth s.a_dirs i "normal"
+            and fill = nth s.a_fills i "none"
+            and timing = Option.value (timing_of (nth s.a_timings i [ Tok (Ident "ease") ])) ~default:Fun.id in
+            let t_now = match paused_at with Some at -> at | None -> now in
+            let elapsed = t_now -. start -. delay in
+            let active = dur *. iters in
+            (* the phase, the iteration, the progress within it *)
+            let phase, idx, local =
+              if elapsed < 0. then (-1, 0., 0.)
+              else if iters = infinity && dur > 0. || elapsed < active then
+                let idx = Float.floor (elapsed /. dur) in (int_of_float idx, idx, (elapsed -. idx *. dur) /. dur)
+              else if iters = 0. then (max_int, 0., 0.)
+              else
+                let f = Float.rem iters 1. in
+                if f = 0. then (max_int, iters -. 1., 1.) else (max_int, Float.floor iters, f) in
+            let reverse = match dir with
+              | "reverse" -> true
+              | "alternate" -> Float.rem idx 2. = 1.
+              | "alternate-reverse" -> Float.rem idx 2. = 0.
+              | _ -> false in
+            let p = if reverse then 1. -. local else local in
+            (* its events: the phase it was in last *)
+            let key = (n.id, name, i) in
+            Mutex.protect anim_lock (fun () ->
+                let was = Option.value (Hashtbl.find_opt anim_phases key) ~default:(-1) in
+                if was <> phase then begin
+                  Hashtbl.replace anim_phases key phase;
+                  let ev typ t = Queue.push (n, typ, name, t) anim_events in
+                  if was = -1 && phase >= 0 then ev "animationstart" (Float.max 0. (-. delay));
+                  if phase >= 0 && phase <> max_int && was >= 0 && phase > was then
+                    ev "animationiteration" (float phase *. dur);
+                  if phase = max_int then ev "animationend" active
+                end);
+            let applies = match phase with
+              | -1 -> fill = "backwards" || fill = "both"
+              | x when x = max_int -> fill = "forwards" || fill = "both"
+              | _ -> any_running := true; true in
+            if applies then apply_frames n s parent ctx decls frames p timing) starts;
+      Mutex.protect anim_lock (fun () ->
+          if !any_running then Hashtbl.replace running n.id n else Hashtbl.remove running n.id)
+    end
+  (* Web Animations: the scripts' animations, over CSS's (their composite
+     order), each at its time now; one whose time moves keeps its element
+     restyled each frame *)
+  and script_animate (n : Dom.node) s parent ctx decls =
+    if !script_n > 0 then
+      match Mutex.protect anim_lock (fun () -> Hashtbl.find_opt script_anims n.id) with
+      | None -> ()
+      | Some l ->
+        let now = !clock () *. 1000. in
+        let moving = ref false in
+        List.iter (fun a ->
+            let t = match a.sa_hold, a.sa_start with
+              | Some h, _ -> Some h
+              | None, Some st -> Some ((now -. st) *. a.sa_rate)
+              | None, None -> None in
+            match t with
+            | None -> ()
+            | Some t ->
+              let p, live = effect_progress a t in
+              if a.sa_hold = None && a.sa_rate <> 0. && live then moving := true;
+              Option.iter (fun p -> apply_frames n s parent ctx decls a.sa_frames p Fun.id) p) l;
+        Mutex.protect anim_lock (fun () ->
+            if !moving then Hashtbl.replace running n.id n
+            else if not (Hashtbl.mem anim_starts n.id) && not (Hashtbl.mem trans_running n.id) then Hashtbl.remove running n.id)
+  (* CSS Transitions 1: a transitioned property whose cascaded value
+     changed since the last style starts a transition, from where it was
+     (a running one's current value) to the new value; running ones give
+     their value at the clock's time; transitionend queued when done *)
+  and transition (n : Dom.node) s parent ctx decls =
+    (* (no transition here, and no state anywhere: nothing to do) *)
+    let none = s.t_props = [] || (List.for_all (fun d -> d <= 0.) s.t_durs && List.for_all (fun d -> d <= 0.) s.t_delays) in
+    if not none then transition_ n s parent ctx decls
+    else if !anim_state_n > 0 then
+      (* (none now: what it had, dropped) *)
+      Mutex.protect anim_lock (fun () ->
+          if Hashtbl.mem trans_seen n.id || Hashtbl.mem trans_running n.id then begin
+            Hashtbl.remove trans_seen n.id; Hashtbl.remove trans_running n.id;
+            if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id;
+            anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running
+          end)
+  and transition_ (n : Dom.node) s parent ctx decls =
+    let now = !clock () in
+    let seen = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_seen n.id) ~default:[]) in
+    let running0 = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_running n.id) ~default:[]) in
+    let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+    let declared prop = List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls in
+    (* each transitioned property: its duration, delay, timing (the last
+       in transition-property naming it, all counting for any) *)
+    let spec_for prop =
+      let found = ref None in
+      List.iteri (fun i p -> if p = prop || p = "all" then found := Some i) s.t_props;
+      Option.bind !found (fun i ->
+          let dur = nth s.t_durs i 0. and delay = nth s.t_delays i 0. in
+          if dur +. Float.max 0. delay <= 0. then None
+          else Some (dur, delay, Option.value (timing_of (nth s.t_timings i [ Tok (Ident "ease") ])) ~default:Fun.id)) in
+    let anim_like p = String.length p > 9 && (String.sub p 0 9 = "animation" || String.sub p 0 10 = "transition") in
+    let props = List.sort_uniq compare
+        (List.filter_map (fun (d : decl) -> if anim_like d.name || String.length d.name > 2 && String.sub d.name 0 2 = "--" then None else Some d.name) decls
+         @ List.map fst seen) in
+    let value_at (_, from, to_, start, dur, timing) =
+      let p = if dur <= 0. then 1. else Float.max 0. (Float.min 1. ((now -. start) /. dur)) in
+      let e = timing p in
+      match interpolate from to_ e with Some v -> v | None -> if e < 0.5 then from else to_ in
+    let seen' = ref [] and running' = ref [] in
+    List.iter (fun prop ->
+        match spec_for prop, declared prop with
+        | None, v ->
+          (* (not transitioned: remembered only while it is) *)
+          ignore v
+        | Some (dur, delay, timing), Some v ->
+          seen' := (prop, v) :: !seen';
+          let current = List.find_opt (fun (p, _, _, _, _, _) -> p = prop) running0 in
+          (match List.assoc_opt prop seen with
+           | Some old when old <> v ->
+             (* a change: from where it shows now *)
+             let from = match current with Some r -> value_at r | None -> old in
+             running' := (prop, from, v, now +. delay, dur, timing) :: !running'
+           | _ -> Option.iter (fun r -> running' := r :: !running') current)
+        | Some _, None -> ()) props;
+    (* the running ones: their values now; those done, told *)
+    let still = List.filter (fun ((prop, _, to_, start, dur, _) as r) ->
+        if now >= start +. dur then begin
+          Mutex.protect anim_lock (fun () -> Queue.push (n, "transitionend", prop, dur) anim_events);
+          ignore to_; false
+        end else begin
+          (* (in its delay: the old value) *)
+          let v = if now < start then (let (_, f, _, _, _, _) = r in f) else value_at r in
+          let v = if has_var v then substitute s.custom 0 v else Some v in
+          Option.iter (fun v -> apply ctx s parent prop v) v;
+          true
+        end) !running' in
+    Mutex.protect anim_lock (fun () ->
+        if !seen' = [] then Hashtbl.remove trans_seen n.id else Hashtbl.replace trans_seen n.id !seen';
+        if still = [] then Hashtbl.remove trans_running n.id else Hashtbl.replace trans_running n.id still;
+        anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running;
+        if still <> [] then Hashtbl.replace running n.id n
+        else if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id)
+  (* the keyframes' values at progress [p]: each property between the
+     keyframes around it (the element's own value where 0% or 100% has
+     none), eased by the earlier keyframe's timing function, else the
+     animation's *)
+  and apply_frames (_ : Dom.node) s parent ctx decls frames p timing =
+    let anim_prop name = String.length name > 9 && String.sub name 0 9 = "animation" in
+    let props = List.sort_uniq compare
+        (List.concat_map (fun (_, ds) -> List.filter_map (fun (d : decl) ->
+             if anim_prop d.name then None else Some d.name) ds) frames) in
+    List.iter (fun prop ->
+        (* (an !important declaration wins over animations) *)
+        if not (List.exists (fun (d : decl) -> d.name = prop && d.important) decls) then begin
+          (* (CSS Animations: a missing 0% or 100% keyframe is the
+             property's underlying value: the element's own declaration,
+             else its initial value, for the properties animated most) *)
+          let own = match List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls with
+            | Some v -> Some v
+            | None -> initial_value prop in
+          let points = List.concat_map (fun (offs, ds) ->
+              match List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None ds with
+              | Some v ->
+                let tf = List.fold_left (fun acc (d : decl) ->
+                    if d.name = "animation-timing-function" then timing_of d.value else acc) None ds in
+                List.map (fun o -> (o, v, tf)) offs
+              | None -> []) frames in
+          let points = List.stable_sort (fun (a, _, _) (b, _, _) -> compare a b) points in
+          let points = match own with
+            | Some v ->
+              (if List.exists (fun (o, _, _) -> o = 0.) points then [] else [ (0., v, None) ]) @ points
+              @ (if List.exists (fun (o, _, _) -> o = 1.) points then [] else [ (1., v, None) ])
+            | None -> points in
+          let value = match points with
+            | [] -> None
+            | [ (_, v, _) ] -> Some v
+            | (o0, v0, _) :: _ when p <= o0 -> Some v0
+            | _ ->
+              let rec seg = function
+                | (oa, va, tfa) :: ((ob, vb, _) :: _ as rest) ->
+                  if p <= ob || rest = [] then
+                    let t = if ob = oa then 1. else (p -. oa) /. (ob -. oa) in
+                    let e = (match tfa with Some f -> f | None -> timing) t in
+                    Some (match interpolate va vb e with Some v -> v | None -> if e < 0.5 then va else vb)
+                  else seg rest
+                | [ (_, v, _) ] -> Some v
+                | [] -> None in
+              seg points in
+          Option.iter (fun v ->
+              let v = if has_var v then substitute s.custom 0 v else Some v in
+              Option.iter (fun v -> apply ctx s parent prop v) v) value
+        end) props in
+  (* shadow trees (CSS Scoping): an element in one is matched against its
+     tree's own sheets (its <style>s, and the browser's), not the document's *)
+  let scoped = Nodes.any_shadow () in
+  let scope_of = Hashtbl.create 64 and scope_ix = Hashtbl.create 4 in
+  let rec tree_root (n : Dom.node) =
+    match Hashtbl.find_opt scope_of n.id with
+    | Some r -> r
+    | None ->
+      let r = match n.parent with Some p -> tree_root p | None -> n in
+      Hashtbl.replace scope_of n.id r; r in
+  let index_for (n : Dom.node) =
+    if not scoped then ix
+    else
+      let r = tree_root n in
+      if not (Nodes.is_shadow_root r) then ix
+      else match Hashtbl.find_opt scope_ix r.id with
+        | Some x -> x
+        | None ->
+          let t0 = !prof_clock () in
+          let own = ref [] in
+          Dom.iter (fun e -> if Dom.is_html e "style" then own := parse_sheet (Dom.text_content e) :: !own) r;
+          (* (its adopted sheets after its own: CSSOM's DocumentOrShadowRoot) *)
+          let adopted = List.map parse_sheet (shadow_adopted r) in
+          let x = build_index ~width ~height (Lazy.force ua_sheet :: List.rev !own @ adopted) in
+          incr p_scope_n; p_scope_t := !p_scope_t +. (!prof_clock () -. t0);
+          Hashtbl.replace scope_ix r.id x; x in
+  (* CSS Scoping's :host, :host(...) and ::slotted(...): a shadow tree's
+     rules for its host and for the elements assigned to its slots (their
+     declarations before the outer tree's: for normal ones, the outer wins) *)
+  let extras = Hashtbl.create 4 in
+  let extras_for (r : Dom.node) =
+    match Hashtbl.find_opt extras r.id with
+    | Some x -> x
+    | None ->
+      let t0 = !prof_clock () in
+      let host = ref [] and slotted = ref [] in
+      let split cvs =
+        let rec go cur acc = function
+          | [] -> List.rev (List.rev cur :: acc)
+          | Tok Comma :: rest -> go [] (List.rev cur :: acc) rest
+          | c :: rest -> go (c :: cur) acc rest in
+        List.map Css.trim (go [] [] cvs) in
+      let texts = ref [] in
+      Dom.iter (fun e -> if Dom.is_html e "style" then texts := Dom.text_content e :: !texts) r;
+      List.iter (fun text ->
+            List.iter (function
+                | Css.Style { prelude; decls } ->
+                  let decls = valid_decls decls in
+                  List.iter (fun sel ->
+                      match List.rev (List.filter (fun c -> c <> Tok Whitespace) sel) with
+                      | [ Tok (Ident h); Tok Colon ] when String.lowercase_ascii h = "host" -> host := (None, decls) :: !host
+                      | [ Func ("host", args); Tok Colon ] -> host := (Some args, decls) :: !host
+                      | Func ("slotted", args) :: Tok Colon :: Tok Colon :: before ->
+                        slotted := (List.rev before, args, decls) :: !slotted
+                      | _ -> ()) (split prelude)
+                | _ -> ()) (Css.parse_stylesheet text)) (List.rev !texts @ shadow_adopted r);
+      let x = (List.rev !host, List.rev !slotted) in
+      incr p_extras_n; p_extras_t := !p_extras_t +. (!prof_clock () -. t0);
+      Hashtbl.replace extras r.id x; x in
+  let matches args (n : Dom.node) = match Selector.parse_list args with Some sels -> Selector.any sels n | None -> false in
+  let scoped_decls (n : Dom.node) =
+    if not scoped then []
+    else
+      (* its own shadow tree's :host rules *)
+      let host_decls = match n.shadow with
+        | Some r -> List.concat_map (fun (args, d) -> match args with
+            | None -> d | Some a -> if matches a n then d else []) (fst (extras_for r))
+        | None -> [] in
+      (* its slot's tree's ::slotted rules *)
+      let slotted_decls = match n.parent with
+        | Some { shadow = Some r; _ } ->
+          (match Nodes.find_slot n with
+           | Some slot ->
+             List.concat_map (fun (before, args, d) ->
+                 if matches args n && (before = [] || matches before slot) then d else []) (snd (extras_for r))
+           | None -> [])
+        | _ -> [] in
+      host_decls @ slotted_decls in
+  let enter (n : Dom.node) =
+    match n.kind with
+    | Element _ ->
+      let is_dirty = match prev with Some (_, roots, _) -> Hashtbl.mem roots n.id | None -> false in
+      (* a targeted subtree: its elements of the rules' subjects' keys *)
+      let tg = Option.value (Hashtbl.find_opt targeted n.id) ~default:[] in
+      active := (tg <> [], tg) :: !active;
+      let all_targets = List.concat_map snd !active in
+      let is_target = all_targets <> [] && (
+          let keys = ("t:" ^ String.lowercase_ascii (match n.kind with Element { name; _ } -> name | _ -> ""))
+                     :: (match Dom.attr n "id" with Some i -> [ "i:" ^ i ] | None -> [])
+                     @ List.map (fun c -> "c:" ^ c) (List.filter (fun c -> c <> "") (String.split_on_char ' ' (Option.value (Dom.attr n "class") ~default:""))) in
+          List.exists (fun t -> List.exists (fun k -> Hashtbl.mem t k) keys) all_targets) in
+      (* an element :has() may restyle (or a change's targets): its own style again, compared *)
+      let is_dirty =
+        is_dirty
+        || (!dirty_depth = 0 && (is_target || Hashtbl.mem recheck n.id)
+            && (match prev with
+                | Some ((ps : styles), _, _) ->
+                  (match Hashtbl.find_opt ps.table n.id with
+                   | Some old ->
+                     let parent = List.hd !stack in
+                     let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+                     let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
+                     not (same_style old (cascade ~is_root parent decls))
+                   | None -> true)
+                | None -> false)) in
+      marks := is_dirty :: !marks;
+      if is_dirty then incr dirty_depth;
+      let kept = match prev with
+        | Some ((ps : styles), _, _) when !dirty_depth = 0 -> Hashtbl.find_opt ps.table n.id
+        | _ -> None in
+      begin match kept with
+      | Some s ->
+        (* not changed: its style, its pseudo-elements' as they were *)
+        incr kept_n;
+        Hashtbl.replace table n.id s;
+        (match prev with
+         | Some (ps, _, _) ->
+           List.iter (fun w -> Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w)))
+             [ "before"; "after" ]
+         | None -> ());
+        (match n.parent with Some { kind = Document _; _ } -> root_fs := s.font_size | _ -> ());
+        stack := s :: !stack;
+        filter_add filter n 1;
+        s.display <> None_
+      | None ->
+      incr computed_n;
+      let parent = List.hd !stack in
+      let prof = !profiling in
+      let q0 = if prof then !prof_clock () else 0. in
+      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+      let q1 = if prof then !prof_clock () else 0. in
+      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
+      let s = cascade ~node:n ~is_root parent decls in
+      if prof then begin
+        let q2 = !prof_clock () in
+        p_match := !p_match +. (q1 -. q0); p_cascade := !p_cascade +. (q2 -. q1);
+        p_decls := !p_decls + List.length decls
+      end;
+      Hashtbl.replace table n.id s;
+      (* its ::before and ::after *)
+      if has_pseudo && s.display <> None_ then
+        List.iter (fun which ->
+            match declarations_for ~filter ~pseudo:which pix n with
+            | [] -> ()
+            | pdecls ->
+              let ps = cascade ~is_root:false s pdecls in
+              match Option.bind ps.content (content_text n) with
+              | Some text when ps.display <> None_ -> Hashtbl.replace pseudos (n.id, which) (ps, text)
+              | _ -> ()) [ "before"; "after" ];
+      stack := s :: !stack;
+      filter_add filter n 1;
+      s.display <> None_
+      end
+    | Document _ | Fragment -> true
+    | _ -> false in
+  let leave (n : Dom.node) =
+    match n.kind with
+    | Element _ ->
+      stack := List.tl !stack; filter_add filter n (-1);
+      (match !active with _ :: rest -> active := rest | [] -> ());
+      (match !marks with m :: rest -> marks := rest; if m then decr dirty_depth | [] -> ())
+    | _ -> () in
+  (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
+  Nodes.flat_walk ~enter ~leave doc;
+  last_counts := (!kept_n, !computed_n);
+  let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in
+  last_profile := Printf.sprintf "indexes %.0f ms; shadow trees' indexes %d, %.0f ms; their :host/::slotted %d, %.0f ms; \
+                                  %d rules, %d for any element; %d selector tests; matching %.0f ms, \
+                                  values %.0f ms (%d declarations); all %.0f ms"
+      (p_index *. 1000.) !p_scope_n (!p_scope_t *. 1000.) !p_extras_n (!p_extras_t *. 1000.)
+      rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
+      ((!prof_clock () -. p_t0) *. 1000.);
+  { table; pseudos; root = root_style }
+
+(* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
+
+type source =
+  | Inline_sheet of string * string option   (* a <style>'s text, media *)
+  | Linked of string * string option         (* a <link>'s href, media *)
+  | Linked_text of string * string option * string
+  (* a <link>'s sheet as a script changed it (CSSOM): href, media, its text *)
+
+
+(* a link's sheet source, if it is a stylesheet link (as [sources] has it) *)
+let sources_of_link (n : Dom.node) =
+  match Dom.attr n "rel", Dom.attr n "href" with
+  | Some rel, Some href ->
+    let rels = String.split_on_char ' ' (String.lowercase_ascii rel) in
+    if List.mem "stylesheet" rels && not (List.mem "alternate" rels) && Dom.attr n "disabled" = None then
+      let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
+      [ (match over with
+          | Some (was, now) when was = href -> Linked_text (href, Dom.attr n "media", now)
+          | _ -> Linked (href, Dom.attr n "media")) ]
+    else []
+  | _ -> []
+
+let sources (doc : Dom.node) =
+  let out = ref [] in
+  let over n = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
+  Dom.iter (fun n ->
+      if Dom.is_html n "style" then
+        let t = Dom.text_content n in
+        out := Inline_sheet ((match over n with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media") :: !out
+      else if Dom.is_html n "link" then out := List.rev_append (sources_of_link n) !out) doc;
+  let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
+  List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra

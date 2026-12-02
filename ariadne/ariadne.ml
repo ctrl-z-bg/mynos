@@ -1,0 +1,3440 @@
+(* Ariadne, MyNOS's new browser (doc/decisions/browser.md, BROWSER-TODO.md).
+
+     ariadne [URL]                  a window (the start page without a URL)
+     ariadne --dump URL             the page as text, and its links
+     ariadne --layout URL [WIDTH]   the page's display list, laid out WIDTH wide
+     ariadne --time URL             the time of each stage
+     ariadne --check-images         imaged checked (tools/run-tests.sh)
+     ariadne --check-js             jsd checked (tools/run-tests.sh)
+     ariadne --check-media          media elements checked (tools/run-tests.sh)
+
+   A page is loaded (Loader), decoded (Encoding), parsed by the HTML
+   Standard's parser (Html, into Dom); its style sheets are fetched and
+   parsed (Css, Selector), the cascade gives each element its style
+   (Style), and layout (Layout) turns them into a display list, which the
+   window paints. *)
+
+let usage () =
+  prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL";
+  exit 2
+
+(* ---- pictures ---- *)
+
+(* a picture of a page: its bytes, its own size (from imaged), and its
+   pixels at the sizes it is drawn at (the last two) *)
+type pic = { data : string; nw : int; nh : int; mutable scaled : ((int * int) * Gfx.image) list;
+             mutable asked : (int * int) list }
+
+(* the pictures, by URL (None: not a picture, or not fetched); one lock
+   for them all, the window's thread and the workers' *)
+let pics_lock = Mutex.create ()
+(* one more each time a picture arrives or is scaled (pics_lock): the
+   window's kept painting is then stale *)
+let pics_gen = ref 0
+
+(* ---- a page and its style sheets ---- *)
+
+(* a page's style sheets are those its document holds now (CSSOM's
+   document.styleSheets): its <style>s, each parsed once per text, and its
+   <link rel=stylesheet>s, fetched once; those a script adds are fetched in a
+   thread of their own and apply when they arrive (they do not hold the page
+   back, as in browsers) *)
+type sheet_cache = {
+  sheet_base : string;
+  parsed : (string, Style.sheet list) Hashtbl.t;   (* a source's sheets (with its imports), under sheets_lock *)
+  fetching : (string, unit) Hashtbl.t;             (* links being fetched (sheets_lock) *)
+  mutable arrived : bool;                          (* a link's sheet arrived: style again (sheets_lock) *)
+}
+let sheets_lock = Mutex.create ()
+
+(* an img's request (the HTML Standard's "current request"): the URL it
+   asked for, and whether its load or error event has been sent *)
+type img_req = { inode : Dom.node; iurl : string; mutable isettled : bool }
+(* a stylesheet link's: its sheet's key in the page's cache (source_key),
+   its URL; None: its text given (CSSOM), loaded *)
+type link_req = { lnode : Dom.node; lkey : string option; lurl : string; mutable lsettled : bool }
+
+type loaded = {
+  response : Loader.response;
+  doc : Dom.node;
+  base : string;                       (* what its links are resolved against *)
+  mutable sheets : Style.sheet list;   (* as its document is now (css) *)
+  css : sheet_cache;
+  mutable title : string;
+  mutable laid : (int * Layout.page) option;      (* for a width *)
+  mutable last : Layout.page option;              (* the last laid out: painted while scripts have the tree *)
+  mutable styled : (int * Style.styles) option;   (* for a width *)
+  pics : (string, pic option) Hashtbl.t;          (* under pics_lock *)
+  started : (string, unit) Hashtbl.t;             (* fetches begun (pics_lock) *)
+  ended : (string, unit) Hashtbl.t;               (* fetches over, a picture or not (pics_lock) *)
+  imgs : (int, img_req) Hashtbl.t;                (* its imgs' requests, by element (the window's thread) *)
+  lazy_imgs : (int, Dom.node * string) Hashtbl.t; (* loading=lazy imgs not yet near the viewport: their URLs *)
+  mutable lazy_index : (Layout.page * Layout.index) option;   (* the last layout's index, for them *)
+  mutable load_waits : string;
+  mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
+  anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
+  mutable anim_last : float;                      (* when they were last *)
+  el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
+  scrolled : (int, unit) Hashtbl.t;               (* ... changed since the last layout *)
+  mutable scroll_gen : int;                       (* one more at each change of them *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
+  links : (int, link_req) Hashtbl.t;              (* its sheet links', by element (the window's thread) *)
+  mutable links_version : int;
+  reported : (string, unit) Hashtbl.t;            (* resources its scripts have a timing entry of (css's) *)
+  mutable imgs_version : int;                     (* its tree's version when its imgs were last looked at *)
+  hurried : (string, unit) Hashtbl.t;             (* fetches asked for first: on screen (pics_lock) *)
+  mutable sized : int;                            (* pictures whose size arrived (pics_lock) *)
+  mutable laid_sized : int;                       (* ... when laid out *)
+  mutable times : (string * float) list;  (* the stages' times, in ms *)
+  mutable console : string;            (* what the page's scripts printed, their errors *)
+  mutable session : Scripts.session option;  (* its scripts, kept while it is shown *)
+  mutable js : Scripts.session option;       (* ... from the moment they start (its frames' realms are of it) *)
+  mutable frames_version : int;              (* its tree's version when its iframes were last looked for *)
+  mutable frames_scanned : bool;
+  mutable load_sent : bool;                  (* a frame's page: its iframe's load event fired *)
+  mutable window_loaded : bool;              (* its window's load event fired (its frames loaded) *)
+  mutable scripts_done : bool;         (* its scripts have run (shown before, as browsers do) *)
+  mutable attached : bool;             (* ... and the window has their session *)
+  mutable closed : bool;
+  frames : (int, frame) Hashtbl.t;     (* its iframes' documents, by element (the window's thread) *)
+  mutable t_relayout : float;          (* when laid out again for pictures' sizes *)
+  mutable t_changed : float;           (* ... for its scripts' changes *)
+  mutable font_gen : int;              (* the web fonts it was laid out with *)
+  mutable lh : int;                    (* the view height [laid] and [styled] are for (vh) *)
+  mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
+  (* restyles since the last layout (restyle_at, a script's style read
+     among them): whether any, the nodes they changed (None: all), whether
+     each changed nothing a layout reads *)
+  mutable restyled_since : bool;
+  mutable changed_since : (int, unit) Hashtbl.t option;
+  mutable unchanged_since : bool;
+  mutable relaying : bool;             (* a layout being made in the background *)
+  lcache : Layout.cache;               (* its measurements, kept from one layout to the next *)
+  progress : Loader.progress;          (* its requests (its frames' too): asked, answered *)
+  mutable settled : bool;              (* loaded: its window's load fired, nothing it asked for pending (or stopped) *)
+}
+
+(* an iframe's browsing context: the page it holds, loaded in a thread of
+   its own; navigated by its links and scripts *)
+and frame = {
+  mutable asked : source;              (* what its attributes say: a change loads it again *)
+  mutable current : source;            (* what it shows (navigated since) *)
+  fbase : string;                      (* its parent's base: a srcdoc's *)
+  mutable gen : int;                   (* its loads: only the last one's page is kept *)
+  mutable child : loaded option;       (* under frames_lock *)
+  mutable started : bool;              (* its scripts' timers and its pictures started *)
+  mutable fscroll : int;
+  mutable fw : int; mutable fh : int;  (* its size, as last drawn *)
+  fpage : loaded;                      (* the page whose iframe it is *)
+  felement : Dom.node;                 (* the iframe *)
+}
+and source = Src of string | Srcdoc of string | Blank | Post of string * (string * string)   (* a form's POST: url, its content type and body *)
+
+let frames_lock = Mutex.create ()
+
+let now = Unix.gettimeofday
+
+(* ARIADNE_DEBUG: what takes time (the page's stages, the pictures, slow
+   frames), in the kernel log, in ms since the start *)
+let debug = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let t_start = now ()
+(* a message's data: URLs, as their type and size (an inline svg's are long) *)
+let short_data m =
+  let b = Buffer.create (String.length m) and n = String.length m in
+  let rec go i =
+    if i >= n then ()
+    else if i + 5 <= n && String.sub m i 5 = "data:" then begin
+      (* the URL runs to a space, or to ": " (the trace's own) *)
+      let rec stop j = if j >= n || m.[j] = ' ' || (m.[j] = ':' && j + 1 < n && m.[j + 1] = ' ') then j else stop (j + 1) in
+      let j = stop i in
+      if j - i <= 80 then Buffer.add_string b (String.sub m i (j - i))
+      else begin
+        let mime = match String.index_from_opt m i ';', String.index_from_opt m i ',' with
+          | Some k, Some c when k < c -> String.sub m i (k - i)
+          | _, Some c when c < j -> String.sub m i (c - i)
+          | _ -> "data:" in
+        Buffer.add_string b (Printf.sprintf "%s (%d bytes)" mime (j - i))
+      end;
+      go j
+    end else (Buffer.add_char b m.[i]; go (i + 1)) in
+  go 0;
+  Buffer.contents b
+
+let trace fmt = Printf.ksprintf (fun m ->
+    if debug then begin
+      let m = short_data m in
+      (* the kernel's log keeps lines of 190 bytes or so: longer ones in parts *)
+      let t = (now () -. t_start) *. 1000. and part = 150 in
+      let rec go i =
+        if i < String.length m then begin
+          Mynos.log (Printf.sprintf "ariadne %6.0f: %s%s\n" t (if i = 0 then "" else "... ")
+                       (String.sub m i (min part (String.length m - i))));
+          go (i + part)
+        end in
+      if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
+    end) fmt
+
+(* the page's slow queries (ARIADNE_DEBUG) in the same log *)
+let () = Dom_api.slow_query_log := (fun m -> trace "%s" m)
+
+(* a style sheet's text, fetched ([get]: the page's fetches begun ahead) *)
+(* the sheets' texts, by URL (a <link>'s CSSOM sheet is made from it) *)
+let css_texts : (string, string) Hashtbl.t = Hashtbl.create 32
+
+let fetch_css ?(get = fun u -> Loader.load ~dest:Loader.Style u) url =
+  match get url with
+  | r when Loader.ok r ->
+    let t = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body) in
+    Mutex.protect sheets_lock (fun () -> Hashtbl.replace css_texts url t);
+    Some t
+  | _ -> None
+
+(* a sheet, after the sheets it imports (three levels at most): those
+   fetched together, used in their order *)
+let rec with_imports ?get ~base ~depth ?media text =
+  let sh = Style.parse_sheet ~base ?media text in
+  let imported =
+    if depth >= 3 then []
+    else
+      let fetching = List.map (fun (u, mq) ->
+          let url = Url.resolve base u in
+          (url, mq, Loader.ahead (fun () -> fetch_css ?get url))) sh.imports in
+      List.concat_map (fun (url, mq, a) ->
+          let media = match mq with [] -> media | q -> Some (Css.to_string q) in
+          match Loader.await a with
+          | Some t -> with_imports ?get ~base:url ~depth:(depth + 1) ?media t
+          | None -> []) fetching in
+  imported @ [ sh ]
+
+let source_key = function
+  | Style.Inline_sheet (t, m) -> "s" ^ Option.value m ~default:"" ^ "\000" ^ t
+  | Style.Linked (h, m) -> "l" ^ Option.value m ~default:"" ^ "\000" ^ h
+  | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ t
+
+(* a linked sheet fetched in the background (a link a script added), once *)
+let start_sheet ?get c k href media =
+  let u = Url.resolve c.sheet_base href in
+  let start = Mutex.protect sheets_lock (fun () ->
+      if Hashtbl.mem c.fetching k || Hashtbl.mem c.parsed k then false else (Hashtbl.replace c.fetching k (); true)) in
+  if start then
+    ignore (Thread.create (fun () -> Loader.name_thread "sheet";
+        trace "sheet %s: added by a script, fetching" u;
+        let s = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
+        trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ())
+
+(* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
+   own, when it loads), else in the background *)
+let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
+  List.concat_map (fun src ->
+      let k = source_key src in
+      match Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) with
+      | Some s -> s
+      | None ->
+        let store s = Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s) in
+        match src with
+        | Style.Inline_sheet (t, media) ->
+          let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
+        | Style.Linked_text (href, media, t) ->
+          let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s
+        | Style.Linked (href, media) ->
+          let u = Url.resolve c.sheet_base href in
+          let fetched () = match fetch_css ?get u with Some t -> with_imports ?get ~base:u ~depth:0 ?media t | None -> [] in
+          if wait || wait_for u then (let s = fetched () in store s; s)
+          else (start_sheet ?get c k href media; []))
+    (Style.sources doc)
+
+(* realm_frame, defined below (it loads a page itself) *)
+let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+(* an img's state for the page's scripts (image_state, below) *)
+let image_state_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [ "1"; "0"; "0" ])
+let image_pixels_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [])
+let decode_picture_ref : (string -> string list) ref = ref (fun _ -> [])
+let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
+let frame_window_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
+(* the scripts the keys go to: those of the page or frame the focus is in,
+   as the user's presses and the scripts' focus() moved it (an editor in a
+   frame: CryptPad's pad, two frames deep) *)
+let key_session : Scripts.session option ref = ref None
+(* a page's session given the window's answers (its pictures' state, its
+   scrolls, its frames' realms and windows, its sheets' texts): a loaded
+   page's (load's on_session), and a frame realm's made at a script's ask
+   (whose own iframes, CKEditor's editing frame, need them too) *)
+let hook_session l (ss : Scripts.session) =
+  ss.Scripts.dom.image_state <- image_state_ref.contents l;
+  ss.Scripts.dom.image_pixels <- image_pixels_ref.contents l;
+  ss.Scripts.dom.decode_picture <- !decode_picture_ref;
+  ss.Scripts.dom.set_scroll <- set_scroll_ref.contents l;
+  ss.Scripts.fresh <- (fun () -> 1_000_000 * l.scroll_gen);
+  ss.Scripts.dom.frame_realm <- realm_frame_ref.contents l ss;
+  ss.Scripts.dom.frame_window <- frame_window_ref.contents l ss;
+  ss.Scripts.dom.sheet_text <- (fun n ->
+      match Dom.attr n "href" with
+      | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
+      | None -> None);
+  ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
+  ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ())
+
+(* the preload scanner (as browsers' speculative parsers): a document's
+   text read ahead by its tokens alone, for what it will fetch: its <base>,
+   its sheets, its scripts' srcs (a script's, a style's text skipped) *)
+let preload_scan text =
+  let tok = Tokenizer.create text in
+  let base = ref None and urls = ref [] in
+  let rec go k =
+    if k > 0 then
+      match Tokenizer.next tok with
+      | Tokenizer.Eof -> ()
+      | Tokenizer.Start_tag { name; attrs; self_closing } ->
+        let a n = List.assoc_opt n attrs in
+        (match name with
+         | "base" -> if !base = None then base := a "href"
+         | "link" ->
+           (match a "rel", a "href" with
+            | Some rel, Some h when List.mem "stylesheet" (String.split_on_char ' ' (String.lowercase_ascii rel))
+                                    && not (List.mem "alternate" (String.split_on_char ' ' (String.lowercase_ascii rel))) ->
+              urls := `Sheet h :: !urls
+            | _ -> ())
+         | "script" ->
+           (match a "src", String.lowercase_ascii (String.trim (Option.value (a "type") ~default:"")) with
+            | Some src, ("" | "text/javascript" | "application/javascript" | "application/ecmascript" | "text/ecmascript"
+                        | "application/x-javascript" | "text/jscript") when String.trim src <> "" && a "nomodule" = None ->
+              urls := `Script (String.trim src) :: !urls
+            | _ -> ());
+           if not self_closing then Tokenizer.set_state tok Tokenizer.Script_data
+         | "style" | "xmp" | "iframe" | "noembed" | "noframes" -> Tokenizer.set_state tok Tokenizer.Rawtext
+         | "title" | "textarea" -> Tokenizer.set_state tok Tokenizer.Rcdata
+         | "plaintext" -> Tokenizer.set_state tok Tokenizer.Plaintext
+         | _ -> ());
+        go (k - 1)
+      | _ -> go (k - 1) in
+  go 200_000;
+  (!base, List.rev !urls)
+
+let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
+  let t0 = now () in
+  (* [html]: a document given (an iframe's srcdoc, about:blank) *)
+  let response = match html with
+    | Some body -> { Loader.url; status = "200 OK"; content_type = "text/html; charset=utf-8"; body; headers = [] }
+    | None ->
+      let dest = if framed = Some true then Loader.Iframe else Loader.Document in
+      Loader.counted progress (fun () -> Loader.load ?post ?on_download ~dest ?referrer ?user (Url.of_typed url)) in
+  let t1 = now () in
+  let text, _ = Loader.document response in
+  let t2 = now () in
+  (* an XHTML page: the XML parser's (a page that is not well-formed: its
+     error, as browsers show it); else the HTML parser's, run by the
+     scripts (Scripts.run: it returns to them at each script's end tag) *)
+  let parser = ref None in
+  let doc =
+    let ct = String.lowercase_ascii (List.hd (String.split_on_char ';' response.content_type)) |> String.trim in
+    if ct = "application/xhtml+xml" then
+      (try Xml.parse ~ctype:ct text with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
+    else if ct = "text/xml" || ct = "application/xml" || ct = "image/svg+xml" || String.ends_with ~suffix:"+xml" ct then
+      (* an XML document: its tree (the HTML Standard's XML parser), from its text *)
+      let raw = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type response.content_type) response.body) in
+      (try Xml.parse ~ctype:ct raw with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
+    else (let p = Treebuilder.start ~scripting:Scripts.enabled text in parser := Some p; p.doc) in
+  let parser = !parser in
+  (* its Content Security Policy headers (CSP 3), for its scripts' realm *)
+  Dom_api.set_doc_csp doc (List.filter_map (fun (k, v) -> if k = "content-security-policy" then Some v else None) response.headers);
+  let scanned_base, scanned = match parser with Some _ -> preload_scan text | None -> (None, []) in
+  let t3 = now () in
+  let doc_base = Option.value base_url ~default:response.url in
+  let base = match parser with
+    | Some _ -> (match scanned_base with Some h -> Url.resolve doc_base h | None -> doc_base)
+    | None ->
+      match Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "href" <> None) doc with
+      | Some b -> Url.resolve doc_base (Option.get (Dom.attr b "href"))
+      | None -> doc_base in
+  (* fetched ahead, all at once (as browsers' preload scanners): the
+     sheets, the scripts' srcs; each used in document order *)
+  let ahead = Hashtbl.create 16 in
+  (* (the page's subresources: their referrer the page) *)
+  let page_url = response.Loader.url in
+  let start ~dest u = if not (Hashtbl.mem ahead u) then
+      Hashtbl.replace ahead u (Loader.ahead (Loader.counted_later progress (fun () -> Loader.load ~dest ~referrer:page_url u))) in
+  (match parser with
+   | Some _ ->
+     List.iter (function
+         | `Sheet h -> start ~dest:Loader.Style (Url.resolve base h)
+         | `Script h -> if Scripts.enabled then start ~dest:Loader.Script (Url.resolve base h)) scanned
+   | None ->
+     List.iter (function Style.Linked (h, _) -> start ~dest:Loader.Style (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
+  let parser_sheets = Hashtbl.create 8 in
+  (match parser with
+   | Some _ -> List.iter (function `Sheet h -> Hashtbl.replace parser_sheets (Url.resolve base h) () | `Script _ -> ()) scanned
+   | None -> ());
+  let get u = match Hashtbl.find_opt ahead u with
+    | Some a -> Hashtbl.remove ahead u; Loader.await a
+    | None -> Loader.counted progress (fun () -> Loader.load ~dest:Loader.Style ~referrer:page_url u) in
+  let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false } in
+  (* the sheets: the document's so far (all of it, unless its parse waits
+     for its scripts: then the head's, when it is shown) *)
+  let sheets = if parser = None then current_sheets ~wait:true ~get css doc else [] in
+  let t4 = now () in
+  let ms a b = (b -. a) *. 1000. in
+  let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
+    | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
+  let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
+            frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
+            closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
+  (* [early]: the page given to the window now, parsed and styled, before
+     its scripts (browsers show what they have while scripts load and
+     run); they then run with the tree held, a script at a time *)
+  let shown = ref false in
+  let show () =
+    if not !shown then begin
+      if parser <> None then l.sheets <- current_sheets ~wait:true ~get css doc;
+      shown := true;
+      match early with
+      | Some f -> f l; trace "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ()))
+      | None -> ()
+    end in
+  (* once shown, the window reads the tree too: a script runs holding it *)
+  let around g = if !shown && early <> None then Mutex.protect Scripts.dom_lock g else g () in
+  (* the page's scripts (Scripts: jsd) *)
+  let fetch_script u =
+    match get u with
+    | r when Loader.ok r -> Some (snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type r.content_type) r.body))
+    | _ -> None in
+  (* its frames' about:blank realms, from its first script on *)
+  let on_session ss =
+    l.js <- Some ss;
+    (* (fresh: its own layout, while loading, made again when an element
+       scrolled) *)
+    hook_session l ss in
+  (* the parse, once the page is shown: laid out again as it grows (at
+     most every half second) *)
+  let t_parsed = ref 0. in
+  let parsed () =
+    if !shown && early <> None && now () -. !t_parsed > 0.5 then begin
+      t_parsed := now ();
+      around (fun () -> l.laid <- None; l.styled <- None; l.title <- title_of ())
+    end in
+  let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
+  (* [committed]: the navigation commits (its answer is a document, parsed
+     so far), before the page's scripts *)
+  Option.iter (fun f -> f ()) committed;
+  (* the document's URL: the response's, with the request's fragment
+     (Fetch: a response's URL has none; the HTML Standard's navigation
+     keeps the one asked for): an iframe's location.hash, CryptPad's *)
+  let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
+    | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
+    | _ -> response.url in
+  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:878 ~height:600
+      ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
+      (* (the parser's own sheets, the preload scanner's, waited for: the
+         HTML Standard's script-blocking style sheets, a script seeing the
+         styles of the sheets before it; those scripts add, not) *)
+      ~sheets:(fun () -> current_sheets ~wait_for:(fun u -> Hashtbl.mem parser_sheets u) ~get css doc) doc in
+  show ();   (* no scripts: shown now *)
+  let t5 = now () in
+  (* the sheets the rest of the document has (fetched ahead; not waited
+     for with the tree held) *)
+  let rest_sheets = if parser <> None then Some (current_sheets ~wait:true ~get css doc) else None in
+  (* what the scripts made: style and layout again; their session for the
+     window (closed at once if the page is gone meanwhile) *)
+  around (fun () ->
+      l.console <- (match scripts with Some (r, _) -> r.Scripts.console | None -> "");
+      l.session <- Option.map snd scripts;
+
+      l.title <- title_of ();
+      Option.iter (fun sh -> l.sheets <- sh) rest_sheets;
+      l.times <- l.times @ [ "scripts", ms t4 t5 ];
+      if scripts <> None then (l.laid <- None; l.styled <- None);
+      l.scripts_done <- true;
+      if l.closed then Option.iter Scripts.close l.session);
+  (* memory (ARIADNE_DEBUG): its own heap, the system's free pages, the
+     pages jsd and Ariadne have faulted in since they started (a running
+     total: pages given back are still counted) *)
+  if debug then begin
+    let free = try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1 in
+    let taken name = try
+        match List.find_map (fun (n, _, o) -> if n = name then Some o else None) (Mynos.registered ()) with
+        | Some pid -> fst (Mynos.faults pid) * 4 / 1024
+        | None -> -1
+      with _ -> -1 in
+    let mine = try fst (Mynos.faults (Unix.getpid ())) * 4 / 1024 with _ -> -1 in
+    trace "page %s: heap %d MB, free %d MB; faulted in since started (a running total, not held): jsd %d MB, ariadne %d MB" url
+      ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576) free (taken "js") mine
+  end;
+  trace "page %s: load %.0f, decode %.0f, parse %.0f, css %.0f ms (%d sheets), scripts %.0f ms" url
+    (ms t0 t1) (ms t1 t2) (ms t2 t3) (ms t3 t4) (List.length sheets) (ms t4 t5);
+  l
+
+(* a picture's URL: a data: URL as it is (an inline svg's), else resolved *)
+let resolve_pic l src = if String.starts_with ~prefix:"data:" src then src else Url.resolve l.base src
+
+(* a picture's own size, if it has arrived *)
+let pic_size l src =
+  let u = resolve_pic l src in
+  Mutex.protect pics_lock (fun () -> match Hashtbl.find_opt l.pics u with
+      | Some (Some p) -> Some (p.nw, p.nh) | _ -> None)
+
+(* attributes no layout reads (once no style changed with them) *)
+let layout_free name =
+  let pre p = String.length name > String.length p && String.sub name 0 (String.length p) = p in
+  pre "data-" || pre "aria-" || List.mem name [ "title"; "class"; "id"; "role"; "tabindex"; "href"; "target"; "rel" ]
+
+(* another view height: styled and laid out again (vh's lengths) *)
+let view_height l height =
+  if l.lh <> height then begin
+    if l.lh <> 0 then (l.laid <- None; l.styled <- None);
+    l.lh <- height
+  end
+
+(* the page's styles as its document is now (its scripts' changes: their
+   parts restyled, the rest kept), without a layout: what a script's
+   offsetParent or getComputedStyle needs; what changed kept for the
+   next layout *)
+(* CSS animations running on a page: their elements restyled (and the
+   page laid out again) some 20 times a second *)
+let anim_tick l ~top ~view_h =
+  match Style.running_animations l.doc with
+  | [] -> ()
+  | ns when now () -. l.anim_last >= 0.05 ->
+    l.anim_last <- now ();
+    (* (those within a screen of the view, as browsers do: the others when
+       it comes near; one not laid out yet, too) *)
+    let idx = match l.last with
+      | None -> None
+      | Some p ->
+        (match l.lazy_index with
+         | Some (q, idx) when q == p -> Some idx
+         | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
+    let shown (n : Dom.node) = match Option.bind idx (fun i -> Layout.element_box i n) with
+      | Some r -> r.ry + r.rh >= top - view_h && r.ry <= top + 2 * view_h
+      | None -> true in
+    let ns = List.filter shown ns in
+    List.iter (fun (n : Dom.node) -> Hashtbl.replace l.anim_dirt n.id n) ns;
+    if ns <> [] then (l.restyle <- true; l.laid <- None)
+  | _ -> ()
+
+let restyle_at l ~width ~height =
+  view_height l height;
+  let changed = ref None and unchanged = ref false in
+  match l.styled with
+  | Some (w, s) when w = width && not l.restyle -> s
+  | before ->
+        let styles = begin
+        (* the sheets as the document is now: scripts may have added some *)
+        let ts0 = now () in
+        let sheets = current_sheets l.css l.doc in
+        if debug then trace "cascade: the sheets in %.0f ms" ((now () -. ts0) *. 1000.);
+        let same = List.length sheets = List.length l.sheets && List.for_all2 ( == ) sheets l.sheets in
+        let dirt = match l.session with Some s -> Dom_api.take_dirt s.Scripts.dom | None -> None in
+        (* (the elements whose animations run: restyled, as the scripts'
+           changes are; a page without scripts, they alone) *)
+        let dirt =
+          if Hashtbl.length l.anim_dirt = 0 then dirt
+          else begin
+            let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.anim_dirt in
+            let d = match dirt with
+              | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
+              | None when l.session = None ->
+                let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
+              | None -> None in
+            Hashtbl.reset l.anim_dirt; d
+          end in
+        (* (the scripts' changes, even when the styles were dropped for
+           another reason, a sheet arrived) *)
+        (* (the parser's insertions: the layout sees them, each node's
+           shape kept from the last) *)
+        (match dirt with
+         | Some (roots, checks, changes) ->
+           let c = Hashtbl.create 64 in
+           List.iter (fun t -> Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) t) [ roots; checks ];
+           Hashtbl.iter (fun id _ -> Hashtbl.replace c id ()) changes;
+           changed := Some c
+         | _ -> ());
+        let only_free = match dirt with
+          | Some (roots, checks, changes) ->
+            Hashtbl.length roots = 0 && Hashtbl.length checks = 0
+            && Hashtbl.fold (fun _ (_, l) ok -> ok && List.for_all (fun (n, _) -> layout_free n) l) changes true
+          | None -> false in
+        (* the scripts' changes alone: their parts restyled, the rest kept *)
+        let prev = match before, dirt with
+          | Some (w, ps), Some (roots, checks, changes) when w = width && same && l.restyle -> Some (ps, roots, checks, changes)
+          | _ -> None in
+        if debug && prev = None && before <> None then
+          trace "cascade: all of it (%s)" (String.concat ", " (List.filter_map (fun (c, w) -> if c then Some w else None)
+            [ (match before with Some (w, _) -> w <> width | None -> true), "another width"; not same, "other sheets";
+              dirt = None, "a change of all (" ^ !Dom_api.all_by ^ ")"; not l.restyle, "not the scripts'" ]));
+        if debug && prev <> None then trace "cascade: %d elements' subtrees" (match dirt with Some (r, _, _) -> Hashtbl.length r | None -> 0);
+        l.restyle <- false;
+        l.sheets <- sheets;
+        let tc0 = now () in
+        let s = Style.compute ?prev ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
+        if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed)" ((now () -. tc0) *. 1000.)
+            (fst !Style.last_counts) (snd !Style.last_counts);
+        s end in
+        (* kept for the next layout *)
+        if not l.restyled_since then begin
+          l.restyled_since <- true; l.changed_since <- !changed; l.unchanged_since <- !unchanged
+        end else begin
+          l.unchanged_since <- l.unchanged_since && !unchanged;
+          l.changed_since <- (match l.changed_since, !changed with
+              | Some a, Some b -> Hashtbl.iter (fun k () -> Hashtbl.replace a k ()) b; Some a
+              | _ -> None)
+        end;
+        styles
+
+let rec layout_at l ~width ~height =
+  view_height l height;
+  match l.laid with
+  | Some (w, p) when w = width -> p
+  | _ ->
+    (* the scripts changed the tree since the last cascade (the window's
+       restyle waits up to a second): restyled now, incrementally, so that
+       the layout's kept measures and boxes know what changed *)
+    (match l.session with
+     | Some s when Dom_api.has_dirt s.Scripts.dom -> l.restyle <- true
+     | _ -> ());
+    let t0 = now () in
+    let styles = restyle_at l ~width ~height in
+    (* the scripts' changes restyled nothing, and touched no attribute a
+       layout reads, nor the tree: the last layout stands; the nodes they
+       changed (None: anything may have) *)
+    let restyled = ref l.restyled_since in
+    let changed = ref (if l.restyled_since then l.changed_since else None) in
+    let unchanged = ref (l.restyled_since && l.unchanged_since) in
+    l.restyled_since <- false; l.changed_since <- None; l.unchanged_since <- true;
+    let t1 = now () in
+    match !unchanged, l.last with
+    | true, Some p ->
+      if debug then trace "laid out: the last layout stands (changed by: %s)" (Dom_api.take_changes ());
+      l.laid <- Some (width, p); p
+    | _ ->
+    l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
+    (* the styles kept (pictures' sizes arrived, say): nothing the scripts
+       changed (the cache looks at the pictures itself) *)
+    if not !restyled && !changed = None then changed := Some (Hashtbl.create 1);
+    (* scroll containers scrolled: changed, for the kept measures and boxes *)
+    (match !changed with
+     | Some c -> Hashtbl.iter (fun id () -> Hashtbl.replace c id ()) l.scrolled
+     | None -> ());
+    Hashtbl.reset l.scrolled;
+    let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
+    let cpu0 = Sys.time () in
+    let p = Layout.layout ~cache:l.lcache ?changed:!changed ~scroll_of ~image:(pic_size l) ~width ~height styles l.doc in
+    let cpu = Sys.time () -. cpu0 in
+    let real, dry, meas = Layout.take_stats () in
+    let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
+    Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;
+    if debug then begin
+      let w = Layout.why_not in
+      trace "replay: %d not self-contained, %d changed, %d new, %d laid out otherwise; dirty: %s" w.(0) w.(1) w.(2) w.(3)
+        (Layout.take_dirty_why ());
+      Array.fill w 0 4 0
+    end;
+    trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures, %d replayed, %d sizes kept; changed by: %s)" width
+      ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas replayed dry_replayed (if debug then Dom_api.take_changes () else "");
+    if debug then begin
+      let prof = Layout.take_profile () in
+      if now () -. t1 > 1.0 then
+        trace "slow layout: %.0f ms, the process's CPU %.0f ms meanwhile; %s" ((now () -. t1) *. 1000.) (cpu *. 1000.) prof
+    end;
+    l.laid <- Some (width, p);
+    l.last <- Some p;
+    l.relaid <- true;
+    p
+
+(* a new layout made in a thread of its own (the tree held), the window
+   drawing and scrolling the last one meanwhile (as browsers do: scrolling
+   never waits for layout) *)
+and relayout_behind l ~width ~height =
+  if not l.relaying then begin
+    l.relaying <- true;
+    ignore (Thread.create (fun () -> Loader.name_thread "relayout";
+        Mutex.lock Scripts.dom_lock;
+        Fun.protect ~finally:(fun () -> Mutex.unlock Scripts.dom_lock; l.relaying <- false) (fun () ->
+            if not l.closed then ignore (layout_at l ~width ~height))) ())
+  end
+
+(* the pictures' work, in threads of their own: fetching a page's
+   pictures and asking imaged their size, then their pixels at the sizes
+   they are drawn at *)
+type job = Fetch of loaded * string | Scale of pic * int * int
+
+let jobs : job Queue.t = Queue.create ()
+let urgent : job Queue.t = Queue.create ()     (* pixels for the screen: first *)
+let jobs_ready = Condition.create ()
+let workers = ref false
+
+let max_pics = 300
+
+(* pictures fetched, across pages (Back, the same icons on the next page):
+   by URL, the oldest dropped past [cache_budget] bytes of their data
+   (under pics_lock) *)
+let cache : (string, pic) Hashtbl.t = Hashtbl.create 64
+let cache_order : string Queue.t = Queue.create ()
+let cache_bytes = ref 0
+let cache_budget = 24 * 1024 * 1024
+
+let cache_add url p =
+  if not (Hashtbl.mem cache url) then begin
+    Hashtbl.replace cache url p; Queue.push url cache_order;
+    cache_bytes := !cache_bytes + String.length p.data;
+    while !cache_bytes > cache_budget && not (Queue.is_empty cache_order) do
+      let u = Queue.pop cache_order in
+      (match Hashtbl.find_opt cache u with
+       | Some q -> cache_bytes := !cache_bytes - String.length q.data; Hashtbl.remove cache u
+       | None -> ())
+    done
+  end
+
+(* a page's picture met (under pics_lock): from the cache, or to fetch
+   (true) *)
+let register l u =
+  if Hashtbl.mem l.pics u then false
+  else match Hashtbl.find_opt cache u with
+    | Some p -> Hashtbl.replace l.pics u (Some p); Hashtbl.replace l.started u (); Hashtbl.replace l.ended u ();
+      l.sized <- l.sized + 1; false
+    | None -> Hashtbl.replace l.pics u None; Loader.ask l.progress; true
+
+
+let worker () =
+  let images = lazy (try Some (Images.connect ()) with e -> trace "no imaged: %s" (Printexc.to_string e); None) in
+  let rec loop () =
+    let job = Mutex.protect pics_lock (fun () ->
+        while Queue.is_empty jobs && Queue.is_empty urgent do Condition.wait jobs_ready pics_lock done;
+        if Queue.is_empty urgent then Queue.pop jobs else Queue.pop urgent) in
+    (match job, Lazy.force images with
+     | Fetch (l, url), Some images
+       when (not l.closed) && Mutex.protect pics_lock (fun () ->
+           (* once: a picture on screen is asked for first, then met again in order *)
+           if Hashtbl.mem l.started url then false else (Hashtbl.replace l.started url (); true)) ->
+       let p =
+         try
+           trace "fetch %s" url;
+           let r = Loader.load ~dest:Loader.Image ~referrer:l.response.url url in
+           trace "fetched %s: %s, %d bytes" url r.Loader.status (String.length r.body);
+           if Loader.ok r then
+             let nw, nh = Images.size ~images r.body in
+             trace "size %s: %d x %d" url nw nh;
+             Some { data = r.body; nw; nh; scaled = []; asked = [] }
+           else None
+         with e -> trace "failed %s: %s" url (Printexc.to_string e); None in
+       Loader.got l.progress;
+       Mutex.protect pics_lock (fun () ->
+           Hashtbl.replace l.pics url p; Hashtbl.replace l.ended url (); incr pics_gen;
+           match p with Some p -> l.sized <- l.sized + 1; cache_add url p | None -> ())
+     | Scale (p, w, h), Some images ->
+       let t0 = now () in
+       (match Images.decode ~images ~width:w ~height:h p.data with
+        | d ->
+          trace "decoded %dx%d (from %dx%d, %d bytes) in %.0f ms" w h p.nw p.nh (String.length p.data)
+            ((now () -. t0) *. 1000.);
+          Mutex.protect pics_lock (fun () ->
+            p.scaled <- ((w, h), d.image) :: (match p.scaled with x :: _ -> [ x ] | [] -> []); incr pics_gen)
+        | exception e -> trace "decode failed: %s" (Printexc.to_string e))
+     | Fetch _, Some _ -> ()
+     (* no imaged: no pictures (their fetches over, failed) *)
+     | Fetch (l, url), None ->
+       Mutex.protect pics_lock (fun () ->
+           if not (Hashtbl.mem l.ended url) then (Hashtbl.replace l.ended url (); Loader.got l.progress))
+     | _, None -> ());
+    loop () in
+  loop ()
+
+let enqueue ?(first = false) job =
+  Mutex.protect pics_lock (fun () ->
+      Queue.push job (match job with Scale _ -> urgent | Fetch _ -> if first then urgent else jobs);
+      Condition.signal jobs_ready);
+  if not !workers then begin
+    workers := true;
+    trace "workers start";
+    for _ = 1 to 3 do Loader.spawn "images" worker done
+  end
+
+(* the page's width, for the srcset candidate the layout will pick *)
+let fetch_width = ref 878
+and fetch_height = ref 600
+
+(* a page's pictures, fetched: those of its img elements, in order *)
+let fetch_pictures l =
+  let n = ref 0 in
+  Dom.walk ~leave:ignore l.doc ~enter:(fun node ->
+      (if Dom.is_html node "img" && !n < max_pics then
+         match Layout.img_source ~vw:!fetch_width ~vh:!fetch_height node with
+         | Some src ->
+           let u = resolve_pic l src in
+           let fresh = Mutex.protect pics_lock (fun () -> register l u) in
+           if fresh then (incr n; enqueue (Fetch (l, u)))
+         | _ -> ());
+      true)
+
+(* a background picture's own size, if it has arrived; met for the first
+   time (on screen), fetched before the others *)
+let pic_natural l src =
+  let u = resolve_pic l src in
+  let fetch = ref false in
+  let r = Mutex.protect pics_lock (fun () ->
+      match Hashtbl.find_opt l.pics u with
+      | Some (Some p) -> Some (p.nw, p.nh)
+      | Some None -> None
+      | None ->
+        if Hashtbl.length l.pics < max_pics && register l u then begin
+          Hashtbl.replace l.hurried u (); fetch := true
+        end;
+        (match Hashtbl.find_opt l.pics u with Some (Some p) -> Some (p.nw, p.nh) | _ -> None)) in
+  if !fetch then enqueue ~first:true (Fetch (l, u));
+  r
+
+(* a picture's pixels at w x h: drawn now if there, asked for if not *)
+(* a canvas's bitmap (src "canvas:" and its node's id), as its scripts
+   last drew it, at the size it is shown (nearest pixels): kept, by node,
+   until it is drawn again *)
+let canvas_shown : (int, int * int * int * Gfx.image) Hashtbl.t = Hashtbl.create 4
+(* a picture (RGBA or BGRA) at another size, the nearest pixel of each, red
+   and blue exchanged if asked: this tree's runtime's (gfx_stubs.c) *)
+external scale_image : string -> int -> int -> int -> int -> bool -> string
+  = "caml_gfx_scale_image_byte" "caml_gfx_scale_image"
+let canvas_image l id w h =
+  match l.js with
+  | None -> None
+  | Some s ->
+    match Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt s.Scripts.dom.canvases id) with
+    | None -> None
+    | Some (cw, ch, rgba, gen) ->
+      match Hashtbl.find_opt canvas_shown id with
+      | Some (g, sw, sh, img) when g = gen && sw = w && sh = h -> Some img
+      | _ when w <= 0 || h <= 0 -> None
+      | _ ->
+        (* (RGBA to BGRA and the box's size, in C: rule 1) *)
+        let img = { Gfx.image_width = w; image_height = h; bgra = scale_image rgba cw ch w h true } in
+        if Hashtbl.length canvas_shown > 64 then Hashtbl.reset canvas_shown;
+        Hashtbl.replace canvas_shown id (gen, w, h, img);
+        Some img
+
+let pic_image l src w h =
+  if String.starts_with ~prefix:"canvas:" src then
+    canvas_image l (int_of_string (String.sub src 7 (String.length src - 7))) w h
+  else
+  let u = resolve_pic l src in
+  let ask = ref None and first = ref false in
+  let r = Mutex.protect pics_lock (fun () ->
+      match Hashtbl.find_opt l.pics u with
+      | Some (Some p) ->
+        (match List.assoc_opt (w, h) p.scaled with
+         | Some _ as i -> i
+         | None ->
+           if not (List.mem (w, h) p.asked) then begin
+             p.asked <- (w, h) :: (match p.asked with x :: _ -> [ x ] | [] -> []);
+             ask := Some p
+           end;
+           None)
+      | Some None ->
+        (* on screen and not fetched yet: before the others *)
+        if not (Hashtbl.mem l.started u) && not (Hashtbl.mem l.hurried u) then begin
+          Hashtbl.replace l.hurried u (); first := true
+        end;
+        None
+      | None ->
+        (* not met before (an inline svg's): fetched first *)
+        if Hashtbl.length l.pics < max_pics && register l u then begin
+          Hashtbl.replace l.hurried u (); first := true
+        end;
+        None) in
+  (match !ask with Some p -> enqueue (Scale (p, w, h)) | None -> ());
+  if !first then enqueue ~first:true (Fetch (l, u));
+  r
+
+(* ---- --dump, --layout, --time ---- *)
+
+let dump url =
+  let response = Loader.load (Url.of_typed url) in
+  let page = Text.of_dom (Html.parse (fst (Loader.document response))) in
+  print_string (Text.to_text page);
+  if page.links <> [] then begin
+    print_string "links:\n";
+    List.iteri (fun i h -> Printf.printf "%d. %s\n" (i + 1) (Url.resolve response.url h)) page.links
+  end
+
+let layout_dump url width =
+  let l = load url in
+  print_string (Layout.dump (layout_at l ~width ~height:600))
+
+let time url =
+  let l = load url in
+  let t0 = now () in
+  let styles = Style.compute ~width:880 ~height:600 l.sheets l.doc in
+  let t1 = now () in
+  let p = Layout.layout ~width:880 ~height:600 styles l.doc in
+  let t2 = now () in
+  Printf.printf "ariadne: %s (%s)\n" l.response.url l.response.status;
+  let rules = List.fold_left (fun a (s : Style.sheet) -> a + List.length s.rules) 0 l.sheets in
+  List.iter (fun (stage, ms) ->
+      let detail = match stage with
+        | "load" -> Printf.sprintf "%d bytes" (String.length l.response.body)
+        | "parse" -> Printf.sprintf "%d nodes" (Dom.count l.doc)
+        | "css" -> Printf.sprintf "%d sheets, %d rules (fetched and parsed)" (List.length l.sheets) rules
+        | _ -> "" in
+      Printf.printf "  %-8s %6.0f ms  %s\n" stage ms detail) l.times;
+  Printf.printf "  %-8s %6.0f ms\n" "cascade" ((t1 -. t0) *. 1000.);
+  Printf.printf "  %-8s %6.0f ms  %d items, %d links, %d px high\n" "layout" ((t2 -. t1) *. 1000.)
+    (Array.length p.items) (Array.length p.links) p.height;
+  let total = List.fold_left (fun a (_, ms) -> a +. ms) 0. l.times +. (t2 -. t0) *. 1000. in
+  Printf.printf "  %-8s %6.0f ms\n" "total" total
+
+(* ---- the window ---- *)
+
+type st = {
+  mutable shown : loaded;
+  mutable address : string;
+  mutable loading : (string * int) option;          (* a load running: its number *)
+  mutable back : (string * int) list;                (* url, scroll *)
+  mutable forward : (string * int) list;
+  mutable want_scroll : int option;
+  mutable arrival_scroll : int option;
+  mutable fetching : Loader.progress;                (* the page coming's requests (the bar before it is shown) *)               (* the scroll of the page coming: given when it is shown (the page shown stays put meanwhile) *)
+  mutable hover : string option;
+  mutable focus : (Dom.node * int) option;           (* a text control with the keys: its caret (a byte) *)
+  mutable popup : (Dom.node * int * int * int * Fonts.font) option;
+                                                     (* a select's options shown: x, y, w on the page *)
+  mutable scroll : int;                              (* a tab not shown: where it was scrolled *)
+  mutable hscroll : int;                             (* the page scrolled sideways (wider than the view) *)
+  mutable sel : ((int * int) * (int * int)) option;  (* text selected: from, to (page coordinates, as dragged) *)
+}
+
+(* Chrome's accent for chosen check boxes and radio buttons *)
+let accent = 0x1A73E8
+let radio_ring = lazy { Gfx.mask_width = 13; mask_height = 13; grey = Forms.circle_mask 13 ~ring:true }
+let radio_dot = lazy { Gfx.mask_width = 13; mask_height = 13; grey = Forms.circle_mask 13 ~ring:false }
+
+(* text in a font, its baseline at y *)
+let draw_string g x y s color (font : Fonts.font) =
+  match font.ttf with
+  | Some _ ->
+    List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
+        Gfx.draw_mask g (x + dx) (y + dy) { Gfx.mask_width = b.width; mask_height = b.height; grey = b.grey } color)
+      (Fonts.glyphs font s)
+  | None -> ignore (Gfx.text g x (y - font.ascent) s color)
+
+(* ---- an audio's native controls: play or pause, the time and the
+   duration, the bar of its time (a click seeks there), mute; from its
+   state as the prelude tells it (Dom_api.media_shown) ---- *)
+let media_time t =
+  if Float.is_nan t || t = Float.infinity || t < 0. then "--:--"
+  else let s = int_of_float t in
+    if s >= 3600 then Printf.sprintf "%d:%02d:%02d" (s / 3600) (s / 60 mod 60) (s mod 60)
+    else Printf.sprintf "%d:%02d" (s / 60) (s mod 60)
+
+let media_state (node : Dom.node) =
+  Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt Dom_api.media_shown node.Dom.id)
+  |> Option.value ~default:{ Dom_api.m_paused = true; m_time = 0.; m_duration = Float.nan; m_muted = false }
+
+(* its parts' places, in its box: the button (0 to h), the time's text,
+   the bar, the mute button (w - h to w) *)
+let media_parts ~w ~h (font : Fonts.font) =
+  let text_w = Fonts.width font "00:00 / 00:00" + 8 in
+  let bar_x = h + text_w and bar_w = max 0 (w - 2 * h - text_w - 4) in
+  (bar_x, bar_w)
+
+let draw_media_controls g sx sy w h (font : Fonts.font) color node =
+  let m = media_state node in
+  let cy = sy + h / 2 in
+  (* play: a triangle; pause: two bars *)
+  let bx = sx + h / 2 - 5 in
+  if m.m_paused then
+    for i = 0 to 9 do Gfx.fill g (bx + i) (cy - (10 - i) / 2) 1 (10 - i) color done
+  else (Gfx.fill g bx (cy - 6) 3 12 color; Gfx.fill g (bx + 6) (cy - 6) 3 12 color);
+  let txt = media_time m.m_time ^ " / " ^ media_time m.m_duration in
+  draw_string g (sx + h) (sy + (h + font.ascent - font.descent) / 2) txt color font;
+  let bar_x, bar_w = media_parts ~w ~h font in
+  if bar_w > 0 then begin
+    Gfx.fill g (sx + bar_x) (cy - 2) bar_w 4 0xC8CCD0;
+    if Float.is_finite m.m_duration && m.m_duration > 0. then begin
+      let done_w = int_of_float (float bar_w *. Float.min 1. (Float.max 0. (m.m_time /. m.m_duration))) in
+      Gfx.fill g (sx + bar_x) (cy - 2) done_w 4 accent;
+      Gfx.fill g (sx + bar_x + done_w - 2) (cy - 5) 5 10 accent
+    end
+  end;
+  (* mute: a speaker, struck through when muted *)
+  let mx = sx + w - h + h / 2 - 6 in
+  Gfx.fill g mx (cy - 3) 3 6 color;
+  for i = 0 to 4 do Gfx.fill g (mx + 3 + i) (cy - 3 - i) 1 (6 + 2 * i) color done;
+  if m.m_muted then Gfx.line g (mx - 2) (cy + 7) (mx + 11) (cy - 7) 0xC5221F
+  else (Gfx.fill g (mx + 10) (cy - 2) 1 4 color; Gfx.fill g (mx + 12) (cy - 4) 1 8 color)
+
+(* UTF-8: the start of the character before, or after, byte i *)
+let prev_char s i =
+  let i = ref (i - 1) in
+  while !i > 0 && Char.code s.[!i] land 0xC0 = 0x80 do decr i done;
+  max 0 !i
+
+let next_char s i =
+  let n = String.length s in
+  let i = ref (i + 1) in
+  while !i < n && Char.code s.[!i] land 0xC0 = 0x80 do incr i done;
+  min n !i
+
+(* what a control shows before byte c of its value (a password's dots) *)
+let shown_prefix node c =
+  let v = Forms.value node in
+  let before = String.sub v 0 (min c (String.length v)) in
+  match Forms.kind node with
+  | Forms.Field { password = true } -> String.concat "" (List.init (Forms.utf8_length before) (fun _ -> "\xe2\x80\xa2"))
+  | _ -> before
+
+(* ---- iframes ---- *)
+
+(* a page gone: its scripts closed, and its frames' (their loads under way
+   dropped) *)
+let rec close_page l =
+  l.closed <- true;
+  Option.iter Scripts.close l.session;
+  (* its nodes forgotten by the DOM's tables: under the tree's lock (the
+     scripts' threads may be in them), in a thread of its own (the window
+     may hold the lock as it closes the page) *)
+  let doc = l.doc in
+  Loader.spawn "forget page" (fun () -> Mutex.protect Scripts.dom_lock (fun () -> Nodes.forget doc));
+  let kids = Mutex.protect frames_lock (fun () ->
+      Hashtbl.fold (fun _ f acc -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c :: acc) l.frames []) in
+  List.iter (Option.iter close_page) kids
+
+(* a page's scripts stopped (it is being left), and its frames': its
+   document kept, drawn as it is *)
+let rec stop_scripts l =
+  (* (closed: its pictures not fetched any more either, as an unloaded
+     document's fetches end) *)
+  l.closed <- true;
+  Option.iter Scripts.close l.session;
+  let kids = Mutex.protect frames_lock (fun () -> Hashtbl.fold (fun _ f acc -> f.child :: acc) l.frames []) in
+  List.iter (Option.iter stop_scripts) kids
+
+(* what an iframe's attributes ask for: srcdoc first, then src *)
+let frame_source l (node : Dom.node) =
+  match Dom.attr node "srcdoc" with
+  | Some h -> Srcdoc h
+  | None ->
+    match Dom.attr node "src" with
+    | Some s when String.trim s <> "" && String.trim s <> "about:blank" -> Src (Url.resolve l.base (String.trim s))
+    | _ -> Blank
+
+(* the frame's current source loaded, in a thread of its own; the page it
+   showed closed *)
+let start_frame f =
+  let old = Mutex.protect frames_lock (fun () ->
+      f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
+  Option.iter close_page old;
+  f.started <- false; f.fscroll <- 0;
+  let gen = f.gen and src = f.current in
+  ignore (Thread.create (fun () -> Loader.name_thread "frame";
+      (* shown once parsed and styled, before its scripts *)
+      let early c =
+        let keep = Mutex.protect frames_lock (fun () ->
+            if f.gen = gen then (f.child <- Some c; true) else false) in
+        if not keep then c.closed <- true in
+      let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
+      let c = match src with
+        | Src u -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
+        | Srcdoc h -> load ~framed:true ?parent ~early ~html:h ~base_url:f.fbase "about:srcdoc"
+        | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank"
+        | Post (u, body) -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
+      if c.closed then Option.iter Scripts.close c.session) ())
+
+(* a page's origin, serialized: its URL's ("https://host[:port]") for
+   http(s); a srcdoc's or about:blank's, its parent's (its base); else
+   opaque, "null" (the HTML Standard's) *)
+let origin_of l =
+  let u = if l.response.url = "about:srcdoc" || l.response.url = "about:blank" then l.base else l.response.url in
+  match Url.scheme_of u with
+  | Some ("http" | "https") -> fst (Url.split u)
+  | _ -> "null"
+
+(* messages between a page and a frame of it (each a context of its own):
+   the page's to the frame, the frame's to the page ("parent") or to the
+   top; each delivered only where its target origin allows *)
+(* an origin as the HTML Standard serializes it: a URL's scheme, host and
+   port, the scheme's default port left out ("https://a.org:443" is
+   "https://a.org") *)
+let serialized_origin u =
+  let o = fst (Url.split (String.trim u)) in
+  let drop suffix = if String.ends_with ~suffix o then String.sub o 0 (String.length o - String.length suffix) else o in
+  match Url.scheme_of o with
+  | Some "https" -> drop ":443"
+  | Some "http" -> drop ":80"
+  | _ -> o
+
+let route_messages ~top l (node : Dom.node) c =
+  let allowed target_origin receiver =
+    let ok = target_origin = "*" || target_origin = "/" || serialized_origin target_origin = origin_of receiver in
+    if not ok then trace "message dropped: for %s, the receiver is %s" target_origin (origin_of receiver);
+    ok in
+  match l.session, c.session with
+  | Some ps, Some cs ->
+    let h = Dom_api.handle ps.Scripts.dom node in
+    let down, rest = List.partition (fun (t, _, _) -> t = "frame:" ^ h) ps.dom.outbox in
+    ps.dom.outbox <- rest;
+    List.iter (fun (_, data, o) ->
+        if allowed o c then begin
+          trace "message to the frame %s: %s" c.response.url data;
+          Scripts.message cs ~data ~origin:(origin_of l) ~source:"parent"
+        end) (List.rev down);
+    let up, rest = List.partition (fun (t, _, _) -> t = "parent" || t = "top") cs.dom.outbox in
+    cs.dom.outbox <- rest;
+    List.iter (fun (t, data, o) ->
+        let receiver = if t = "top" then top else l in
+        let source = if receiver == l then "frame:" ^ h else "none" in
+        match receiver.session with
+        | Some rs when allowed o receiver ->
+          trace "message from the frame %s: %s" c.response.url data;
+          Scripts.message rs ~data ~origin:(origin_of c) ~source
+        | _ -> ()) (List.rev up)
+  | _ -> ()
+
+(* an iframe with no document asked for (no src, no srcdoc): its initial
+   about:blank document, made at once when its parent's script reaches
+   into it (contentWindow), its realm in the parent's runtime, so the two
+   share their objects as same-origin frames do. The realm's session, URL
+   and size for the script; nothing for another frame *)
+(* the page whose document holds a node: [l]'s, or a frame's of it, at any
+   depth (an iframe a page's script put in its same-origin frame's
+   document: CKEditor's editing frame in CryptPad's sandbox) *)
+let rec owner_page l (d : Dom.node) =
+  if l.doc == d then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> owner_page c d)) l.frames None
+let page_of_node l (n : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  Option.value (owner_page l (root n)) ~default:l
+
+let realm_frame l (ps : Scripts.session) (node : Dom.node) =
+  let l0 = l in
+  let l = page_of_node l node in
+  if debug then trace "frameRealm: iframe %d, in %s (asked by %s), source %s" node.Dom.id l.response.url l0.response.url
+      (match frame_source l node with Blank -> "blank" | Srcdoc _ -> "srcdoc" | Src u -> u | _ -> "other");
+  match frame_source l node with
+  | Blank ->
+    let f = match Hashtbl.find_opt l.frames node.Dom.id with
+      | Some f -> f
+      | None ->
+        let f = { asked = Blank; current = Blank; fbase = l.base; gen = 0; child = None; started = false;
+                  fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
+        Hashtbl.replace l.frames node.Dom.id f; f in
+    let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
+    Option.iter close_page old;
+    let c = load ~framed:true ~html:"" ~base_url:l.base "about:blank" in
+    let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
+    c.session <- Some s; c.js <- Some s;
+    hook_session c s;
+    Mutex.protect frames_lock (fun () -> f.child <- Some c);
+    f.started <- false;
+    [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
+  | _ -> []
+
+let () = realm_frame_ref := realm_frame
+
+(* an iframe's window, for its parent's script: the context of its page,
+   if a realm of the parent's runtime (a same-origin page's); else nothing
+   (the script then has a proxy, which carries postMessage) *)
+let frame_window l (ps : Scripts.session) (node : Dom.node) =
+  let l = page_of_node l node in
+  if debug then trace "frameWindow: iframe %d, in %s, known %b" node.Dom.id l.response.url (Hashtbl.mem l.frames node.Dom.id);
+  match Hashtbl.find_opt l.frames node.Dom.id with
+  | None -> []
+  | Some f ->
+    match Mutex.protect frames_lock (fun () -> f.child) with
+    | Some { js = Some s; _ } when (not s.Scripts.closed) && s.realm_of >= 0 && s.cx.Js.id >= 0 ->
+      [ "ctx"; string_of_int s.cx.Js.id ]
+    | Some ({ js = None; scripts_done = true; _ } as c) when origin_of c = ps.Scripts.origin && ps.origin <> "null" ->
+      (* a same-origin page with no scripts: its realm made now, in the
+         parent's runtime (the parent's script runs the prelude in it) *)
+      let s = Scripts.realm_session ~parent:ps ~url:c.response.url ~width:f.fw ~height:f.fh c.doc in
+      c.session <- Some s; c.js <- Some s;
+      hook_session c s;
+      [ "new"; string_of_int s.Scripts.sid; c.response.url; string_of_int f.fw; string_of_int f.fh ]
+    | _ -> []
+
+let () = frame_window_ref := frame_window
+
+(* an iframe's frame (the tree held): made, and loaded, when first met;
+   loaded again when its attributes ask for something else *)
+let frame_of l (node : Dom.node) =
+  let asked = frame_source l node in
+  match Hashtbl.find_opt l.frames node.Dom.id with
+  | Some f ->
+    if f.asked <> asked then (f.asked <- asked; f.current <- asked; start_frame f);
+    f
+  | None ->
+    let f = { asked; current = asked; fbase = l.base; gen = 0; child = None; started = false;
+              fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
+    Hashtbl.replace l.frames node.Dom.id f;
+    start_frame f;
+    f
+
+(* the frame of a page (or of its frames') named [name] (its iframe's name
+   attribute): a target's navigable (the HTML Standard's rules for
+   choosing a navigable, among the tab's frames) *)
+let rec frame_named l name =
+  Hashtbl.fold (fun _ f acc ->
+      match acc with
+      | Some _ -> acc
+      | None ->
+        if Dom.attr f.felement "name" = Some name then Some f
+        else match Mutex.protect frames_lock (fun () -> f.child) with
+          | Some c -> frame_named c name
+          | None -> None) l.frames None
+
+(* a form's target: its submitter's formtarget, its own target, else the
+   base element's *)
+let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
+  let t = match Option.bind submitter (fun b -> Dom.attr b "formtarget"), Dom.attr form "target" with
+    | Some t, _ | None, Some t -> Some t
+    | None, None -> Option.bind (Dom.find (fun n -> Dom.is_html n "base" && Dom.attr n "target" <> None) doc) (fun b -> Dom.attr b "target") in
+  String.trim (Option.value t ~default:"")
+
+(* an element's width in the page's last layout (sizes=auto) *)
+let laid_width l (n : Dom.node) =
+  match l.lazy_index with
+  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box idx n)
+  | None -> None
+
+(* the HTML Standard's images: each img with a src (or srcset) fetches
+   its picture whether it is drawn or not, in the document or not (one a
+   script made: Dom_api's images_watched); once it is in, or failed, its
+   load or error event; an img given another source asks again. Those of
+   the document delay its window's load event (true: none waits). Past
+   max_pics a page's pictures are not fetched, nor waited for. The tree
+   held *)
+let rec in_document l (n : Dom.node) = n == l.doc || (match n.parent with Some p -> in_document l p | None -> false)
+
+let images_tick l =
+  match l.session with
+  | None -> true
+  | Some s ->
+    (* an img's picture asked for *)
+    let request (node : Dom.node) url =
+      Hashtbl.remove l.lazy_imgs node.id;
+      (* (enqueue takes pics_lock itself: after it) *)
+      let fresh = ref false in
+      let fetched = url = "" || Mutex.protect pics_lock (fun () ->
+          if Hashtbl.mem l.pics url then true
+          else if Hashtbl.length l.pics >= max_pics then false
+          else (fresh := register l url; true)) in
+      if !fresh then enqueue (Fetch (l, url));
+      if fetched then Hashtbl.replace l.imgs node.id { inode = node; iurl = url; isettled = false }
+      else Hashtbl.remove l.imgs node.id in
+    (* the HTML Standard's lazy loading: a loading=lazy img in the document
+       (scripts on), its picture asked for once its box comes within a
+       margin of the viewport (1250 px, as Chrome's); one not rendered,
+       never. Not waited for by the load event *)
+    let is_lazy (node : Dom.node) =
+      (match Dom.attr node "loading" with Some v -> String.lowercase_ascii v = "lazy" | None -> false)
+      && in_document l node in
+    (* (from the last layout the window made, and the scroll it gave: never
+       a layout here, which the window's frame would wait for) *)
+    let index () = match l.last with
+      | None -> None
+      | Some p ->
+        (match l.lazy_index with
+         | Some (q, idx) when q == p -> Some idx
+         | _ -> let idx = Layout.index p in l.lazy_index <- Some (p, idx); Some idx) in
+    let near (node : Dom.node) =
+      match Option.bind (index ()) (fun idx -> Layout.element_box idx node) with
+      | None -> false
+      | Some r ->
+        let x = r.rx and y = r.ry and w = r.rw and h = r.rh in
+        let sx, sy = s.scroll and vw, vh = s.view in
+        let m = 1250 in
+        y + h >= sy - m && y <= sy + vh + m && x + w >= sx - m && x <= sx + vw + m in
+    if s.Scripts.dom.version <> l.imgs_version then begin
+      l.imgs_version <- s.dom.version;
+      let seen = Hashtbl.create 16 in
+      let consider (node : Dom.node) =
+        if Dom.is_html node "img" && not (Hashtbl.mem seen node.id) then begin
+          Hashtbl.replace seen node.id ();
+          let url = match Layout.img_source ~vw:!fetch_width ~vh:!fetch_height ?width:(laid_width l node) node with Some src -> resolve_pic l src | None -> "" in
+          match Hashtbl.find_opt l.imgs node.id with
+          | Some r when r.iurl = url -> ()
+          | _ when Dom.attr node "src" = None && Dom.attr node "srcset" = None ->
+            Hashtbl.remove l.imgs node.id; Hashtbl.remove l.lazy_imgs node.id
+          | _ when url <> "" && is_lazy node -> Hashtbl.replace l.lazy_imgs node.id (node, url)
+          | _ -> request node url
+        end in
+      Dom.iter consider l.doc;
+      Hashtbl.iter (fun _ n -> consider n) s.dom.images_watched;
+      (* imgs gone (from the tree, unwatched): forgotten *)
+      let gone = Hashtbl.fold (fun id _ acc -> if Hashtbl.mem seen id then acc else id :: acc) l.imgs [] in
+      List.iter (Hashtbl.remove l.imgs) gone;
+      let gone = Hashtbl.fold (fun id _ acc -> if Hashtbl.mem seen id then acc else id :: acc) l.lazy_imgs [] in
+      List.iter (Hashtbl.remove l.lazy_imgs) gone
+    end;
+    (* lazy ones come near (a scroll, a layout) *)
+    if Hashtbl.length l.lazy_imgs > 0 then begin
+      let come = Hashtbl.fold (fun _ (n, u) acc -> if near n then (n, u) :: acc else acc) l.lazy_imgs [] in
+      List.iter (fun (n, u) -> request n u) come
+    end;
+    let settled = ref [] and waiting = ref false in
+    Hashtbl.iter (fun _ r ->
+        if not r.isettled then begin
+          let over, ok = if r.iurl = "" then (true, false) else Mutex.protect pics_lock (fun () ->
+              (Hashtbl.mem l.ended r.iurl, match Hashtbl.find_opt l.pics r.iurl with Some (Some _) -> true | _ -> false)) in
+          if over then (r.isettled <- true; settled := (r.inode, ok) :: !settled)
+          else if in_document l r.inode then waiting := true
+        end) l.imgs;
+    (* a watched img settled: no longer watched (asked again if its src changes) *)
+    List.iter (fun ((n : Dom.node), _) -> Hashtbl.remove s.dom.images_watched n.id) !settled;
+    (let l' = List.rev !settled in if l' <> [] then Scripts.post s (fun () -> Scripts.loads_done s l'));
+    (* Resource Timing's "css" entries: the pictures no img asked for
+       (backgrounds), the page's web fonts, once fetched *)
+    let mine = Hashtbl.create 16 in
+    Hashtbl.iter (fun _ r -> Hashtbl.replace mine r.iurl ()) l.imgs;
+    let css = Mutex.protect pics_lock (fun () ->
+        Hashtbl.fold (fun u () acc ->
+            if Hashtbl.mem l.reported u || Hashtbl.mem mine u then acc else u :: acc) l.ended []) in
+    let fonts = List.concat_map (fun (sh : Style.sheet) ->
+        List.concat_map (fun (f : Style.font_face) -> List.map fst f.ff_src) sh.faces) l.sheets
+                |> List.filter (fun u -> not (Hashtbl.mem l.reported u) && Loader.timing u <> None) in
+    let css = List.sort_uniq compare (css @ fonts) in
+    List.iter (fun u -> Hashtbl.replace l.reported u ()) css;
+    Hashtbl.iter (fun u () -> Hashtbl.replace l.reported u ()) mine;
+    let css = List.filter (fun u -> not (String.starts_with ~prefix:"data:" u)) css in
+    if css <> [] then Scripts.post s (fun () -> Scripts.css_loads s css);
+    not !waiting
+
+(* the HTML Standard's stylesheet links: once a link's sheet (and its
+   imports) is in, its load event; not fetched (a network error, an error
+   status), its error event; a link given another href asks again. Those
+   being fetched delay the window's load event (true: none waits) *)
+let links_tick l =
+  match l.session with
+  | None -> true
+  | Some s ->
+    if s.Scripts.dom.version <> l.links_version then begin
+      l.links_version <- s.dom.version;
+      let seen = Hashtbl.create 8 in
+      Dom.iter (fun (n : Dom.node) ->
+          if Dom.is_html n "link" then
+            let src = List.find_opt (fun _ -> true) (Style.sources_of_link n) in
+            match src with
+            | None -> ()
+            | Some src ->
+              Hashtbl.replace seen n.id ();
+              let key, url = match src with
+                | Style.Linked (h, _) -> (Some (source_key src), Url.resolve l.css.sheet_base h)
+                | Style.Linked_text (h, _, _) -> (None, Url.resolve l.css.sheet_base h)
+                | Style.Inline_sheet _ -> (None, "") in
+              match Hashtbl.find_opt l.links n.id with
+              | Some r when r.lkey = key && r.lurl = url -> ()
+              | _ -> Hashtbl.replace l.links n.id { lnode = n; lkey = key; lurl = url; lsettled = false }) l.doc;
+      let gone = Hashtbl.fold (fun id _ acc -> if Hashtbl.mem seen id then acc else id :: acc) l.links [] in
+      List.iter (Hashtbl.remove l.links) gone
+    end;
+    let settled = ref [] and waiting = ref false in
+    Hashtbl.iter (fun _ r ->
+        if not r.lsettled then
+          match r.lkey with
+          | None -> r.lsettled <- true; settled := (r.lnode, true) :: !settled
+          | Some k ->
+            let over, fetching, ok = Mutex.protect sheets_lock (fun () ->
+                (Hashtbl.mem l.css.parsed k, Hashtbl.mem l.css.fetching k, Hashtbl.mem css_texts r.lurl)) in
+            if over then (r.lsettled <- true; settled := (r.lnode, ok) :: !settled)
+            else begin
+              (* (fetched whether or not the page is drawn: a frame kept
+                 hidden till its sheets are in, CryptPad's) *)
+              if not fetching then
+                (match Style.sources_of_link r.lnode with
+                 | Style.Linked (h, media) :: _ -> start_sheet l.css k h media
+                 | _ -> ());
+              waiting := true
+            end) l.links;
+    (let l' = List.rev !settled in if l' <> [] then Scripts.post s (fun () -> Scripts.loads_done s l'));
+    not !waiting
+
+(* an img's state as its scripts see it: complete, its natural size *)
+(* (a same-origin frame's scripts share its parent's: the page whose
+   document the img is in, a frame's; one out of any, [l]) *)
+let rec page_with l (d : Dom.node) =
+  if l.doc == d then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> page_with c d)) l.frames None
+
+let image_state l (n : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let l = Option.value (page_with l (root n)) ~default:l in
+  match Layout.img_choice ~vw:!fetch_width ~vh:!fetch_height ?width:(laid_width l n) n with
+  | None -> [ "1"; "0"; "0"; "" ]   (* no source: complete, broken *)
+  | Some (src, density) ->
+    let u = resolve_pic l src in
+    (* a picture of no size of its own (an SVG without width, height):
+       the default object size, 300 x 150; else its own, over the
+       candidate's density *)
+    let sized (p : pic) =
+      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else Layout.density_corrected density (p.nw, p.nh) in
+      [ "1"; string_of_int w; string_of_int h; u ] in
+    Mutex.protect pics_lock (fun () ->
+        match Hashtbl.find_opt l.pics u with
+        | Some (Some p) -> sized p
+        | _ when Hashtbl.mem l.ended u -> [ "1"; "0"; "0"; u ]
+        | _ -> match Hashtbl.find_opt cache u with Some p -> sized p | None -> [ "0"; "0"; "0"; u ])
+
+(* a page shown (the window's, or a frame's): its scripts' layout is the
+   window's, at the size it is shown; their timers; its pictures *)
+let attach l ~width ~height =
+  l.attached <- true;
+  (match l.session with
+   | Some s ->
+     (* the scripts' layout while loading took their changes (Dom_api's
+        dirt): the window's styles, made before, may not have seen them:
+        made again (mynos-ea9s) *)
+     if s.Scripts.dom.loading_restyled then begin
+       s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
+     end;
+     let seen = ref s.Scripts.dom.version in
+     (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
+     s.styles <- Some (fun () ->
+         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
+         restyle_at l ~width:(width ()) ~height:(height ()));
+     (* the pictures arrived since (fonts: refresh): a script's layout is
+        made again with them (its window's waits up to a second) *)
+     s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized) + 1_000_000 * l.scroll_gen);
+     s.layout <- (fun () ->
+         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
+         if Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized then l.laid <- None;
+         let page = layout_at l ~width:(width ()) ~height:(height ()) in
+         (page, match l.styled with
+           | Some (_, st) -> st
+           | None -> Style.compute ~width:(width ()) ~height:(height ()) l.sheets l.doc));
+     Scripts.start s
+   | None -> ())
+
+let () = image_state_ref := image_state
+
+(* ariadne --check-media: media elements, from MyNOS (tools/run-tests.sh):
+   an <audio> of a WAV the page makes (2 s, a data: URL), muted (allowed
+   to play), its events in order, its metadata, a seek, its end; mediad
+   plays it on the card, or silently without one *)
+let media_check_page = {|<!doctype html><title>media</title><script>
+const le = (v, n) => { let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode((v >>> (8 * i)) & 255); return s; };
+const n = 16000;
+let b = "RIFF" + le(36 + n, 4) + "WAVEfmt " + le(16, 4) + le(1, 2) + le(1, 2) + le(8000, 4) + le(8000, 4) + le(1, 2) + le(8, 2) + "data" + le(n, 4);
+for (let i = 0; i < n; i++) b += String.fromCharCode(128 + Math.round(60 * Math.sin(2 * Math.PI * 440 * i / 8000)));
+const log = [], a = new Audio();
+const types = [a.canPlayType("audio/mpeg"), a.canPlayType("audio/ogg; codecs=opus"), a.canPlayType("video/x-nothing")];
+for (const t of ["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing",
+                 "pause", "seeking", "seeked", "ended", "error", "emptied", "abort", "waiting"])
+  a.addEventListener(t, () => log.push(t));
+let duration = null, seekedAt = null;
+a.addEventListener("loadedmetadata", () => { duration = a.duration; });
+a.addEventListener("seeked", () => { seekedAt = a.currentTime; });
+a.addEventListener("playing", () => setTimeout(() => { a.currentTime = 1.5; }, 300), { once: true });
+a.addEventListener("ended", () => {
+  document.title = "done " + JSON.stringify({ types, log, duration, seeked: Math.abs(seekedAt - 1.5) < 0.25, time: a.currentTime, ended: a.ended, paused: a.paused,
+    seekable: a.seekable.length ? a.seekable.end(0) : -1, error: a.error && a.error.message });
+});
+a.addEventListener("error", () => { document.title = "done " + JSON.stringify({ log, error: a.error.code + " " + a.error.message }); });
+a.muted = true;
+a.src = "data:audio/wav;base64," + btoa(b);
+a.play().then(() => log.push("resolved"), e => log.push("rejected " + e.name));
+</script>|}
+
+let check_media () =
+  let l = load ~html:media_check_page "http://media.check/" in
+  attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
+  let title () = match l.session with
+    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+        match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
+    | None -> "" in
+  let rec wait i = let t = title () in
+    if String.starts_with ~prefix:"done " t || i = 0 then t else (Thread.delay 0.1; wait (i - 1)) in
+  let t = wait 300 in
+  let expected = {|done {"types":["maybe","probably",""],"log":["play","waiting","loadstart","durationchange","loadedmetadata","loadeddata","canplay","playing","resolved","canplaythrough","seeking","seeked","pause","ended"],"duration":2,"seeked":true,"time":2,"ended":true,"paused":true,"seekable":2,"error":null}|} in
+  let ok = t = expected in
+  Printf.printf "ariadne: media: %-40s %s\n" "an <audio>: events, seek, end" (if ok then "ok" else "FAIL");
+  if not ok then Printf.printf "ariadne: media: %s\n" t;
+  print_endline (if ok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
+  (match l.session with Some s -> Scripts.close s | None -> ());
+  exit (if ok then 0 else 1)
+
+(* an img's pixels for a canvas's drawImage (createPattern): at its own
+   size, from a picture decoded at that size or decoded now (a
+   connection to imaged of their own); width, height, RGBA bytes (as
+   Dom_api.wire_of_bytes); [] if not in (or too large: 16 M pixels) *)
+let canvas_images = lazy (try Some (Images.connect ()) with _ -> None)
+let canvas_images_lock = Mutex.create ()
+(* a picture's pixels for a script: width, height, RGBA (Dom_api.wire_of_bytes) *)
+let wire_pixels (i : Gfx.image) =
+  let w = i.image_width and h = i.image_height in
+  let b = Buffer.create (w * h * 6) in
+  let d = i.Gfx.bgra in
+  for k = 0 to w * h - 1 do
+    Encoding.add_utf8 b (Char.code d.[4 * k + 2]); Encoding.add_utf8 b (Char.code d.[4 * k + 1]);
+    Encoding.add_utf8 b (Char.code d.[4 * k]); Encoding.add_utf8 b (Char.code d.[4 * k + 3])
+  done;
+  [ string_of_int w; string_of_int h; Buffer.contents b ]
+(* a picture's bytes (a Blob's), decoded at its own size *)
+let decode_picture data =
+  Mutex.protect canvas_images_lock (fun () ->
+      match Lazy.force canvas_images with
+      | None -> []
+      | Some images ->
+        try
+          let w, h = Images.size ~images data in
+          if w <= 0 || h <= 0 || w * h > 16_000_000 then []
+          else wire_pixels (Images.decode ~images ~width:w ~height:h data).image
+        with _ -> [])
+let image_pixels l (n : Dom.node) =
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let l = Option.value (page_with l (root n)) ~default:l in
+  match Layout.img_choice ~vw:!fetch_width ~vh:!fetch_height ?width:(laid_width l n) n with
+  | None -> []
+  | Some (src, _) ->
+    let u = resolve_pic l src in
+    let p = Mutex.protect pics_lock (fun () ->
+        match Hashtbl.find_opt l.pics u with
+        | Some (Some p) -> Some p
+        | _ -> Hashtbl.find_opt cache u) in
+    match p with
+    | None -> []
+    | Some p ->
+      let w, h = if p.nw <= 0 && p.nh <= 0 then (300, 150) else (p.nw, p.nh) in
+      if w <= 0 || h <= 0 || w * h > 16_000_000 then []
+      else
+        let img = match Mutex.protect pics_lock (fun () -> List.assoc_opt (w, h) p.scaled) with
+          | Some i -> Some i
+          | None ->
+            Mutex.protect canvas_images_lock (fun () ->
+                match Lazy.force canvas_images with
+                | Some images -> (try Some (Images.decode ~images ~width:w ~height:h p.data).image with _ -> None)
+                | None -> None) in
+        match img with
+        | None -> []
+        | Some i -> wire_pixels i
+let () = image_pixels_ref := image_pixels; decode_picture_ref := decode_picture
+(* CSS animations run by the time of day *)
+let () = Style.clock := Unix.gettimeofday
+
+(* a scroll container's offsets set (a script's, the wheel's): clamped to
+   its scrollable overflow as last laid out; a new layout then (true: they
+   changed) *)
+let set_scroll l (n : Dom.node) x y =
+  (* (the window's last layout; while loading, the scripts' own) *)
+  let page = match l.last, l.js with
+    | Some p, _ -> Some p
+    | None, Some s -> (try let p, _, _ = Scripts.laid_out s in Some p with _ -> None)
+    | None, None -> None in
+  match Option.bind page (fun p -> List.assoc_opt n.Dom.id p.Layout.scrollers) with
+  | None -> false
+  | Some sc ->
+    let x = if sc.sxs then max 0 (min x (sc.sext_w - sc.spw)) else 0
+    and y = if sc.sys then max 0 (min y (sc.sext_h - sc.sph)) else 0 in
+    let was = Option.value (Hashtbl.find_opt l.el_scroll n.id) ~default:(0, 0) in
+    if (x, y) = was then false
+    else begin
+      Hashtbl.replace l.el_scroll n.id (x, y);
+      Hashtbl.replace l.scrolled n.id ();
+      l.scroll_gen <- l.scroll_gen + 1;
+      l.laid <- None;
+      true
+    end
+let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
+
+(* the HTML Standard's iframes: each connected one loads once it is in the
+   document (not when drawn); a frame's page, once loaded, runs (its
+   timers) and its iframe's load event fires in the parent's page; an
+   iframe taken out, its page closed. The tree held *)
+(* the page whose document is [doc]: this one or one of its frames' (at
+   any depth) *)
+let rec page_of_doc l (doc : Dom.node) =
+  if l.doc == doc then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> page_of_doc c doc)) l.frames None
+
+let rec frames_tick ?top l =
+  let top = Option.value top ~default:l in
+  let v = match l.session with Some s -> s.Scripts.dom.version | None -> 0 in
+  if v <> l.frames_version || not l.frames_scanned then begin
+    l.frames_version <- v; l.frames_scanned <- true;
+    let seen = Hashtbl.create 4 in
+    Dom.iter (fun n -> if Dom.is_html n "iframe" then (Hashtbl.replace seen n.Dom.id (); ignore (frame_of l n))) l.doc;
+    let gone = Hashtbl.fold (fun id f acc -> if Hashtbl.mem seen id then acc else (id, f) :: acc) l.frames [] in
+    List.iter (fun (id, f) ->
+        Hashtbl.remove l.frames id;
+        Option.iter close_page (Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c)))
+      gone
+  end;
+  let all_loaded = ref true in
+  Hashtbl.iter (fun _ f ->
+      match Mutex.protect frames_lock (fun () -> f.child) with
+      | Some c ->
+        (* (a script's focus() in the frame: the keys go there; a blur
+           leaves them) *)
+        (match c.session with
+         | Some cs ->
+           (match cs.Scripts.dom.focus_request with
+            | Some (Some n) -> cs.dom.focus_request <- None; key_session := Some cs;
+              if debug then trace "focus in a frame (%s): %s, the keys go there" c.response.url (Dom.name n)
+            | Some None -> cs.dom.focus_request <- None
+            | None -> ())
+         | None -> ());
+        if c.scripts_done && not c.attached then attach c ~width:(fun () -> f.fw) ~height:(fun () -> f.fh);
+        (* its CSS animations and transitions, run as the page's are (each
+           document's animations update at its window's rendering: the
+           HTML Standard's "update the rendering", for every document of
+           the event loop) *)
+        if c.attached then anim_tick c ~top:f.fscroll ~view_h:(max 1 f.fh);
+        frames_tick ~top c;
+        (* (messages between the page and the frame: whether the frame is
+           drawn or not: display none, off the view, no size) *)
+        route_messages ~top l f.felement c;
+        (* its window's load first, then its iframe's, in the parent's page *)
+        if c.window_loaded && not c.load_sent then begin
+          c.load_sent <- true;
+          Option.iter (fun ps -> ignore (Scripts.event ps f.felement "load")) l.session
+        end;
+        if not c.load_sent then all_loaded := false
+      | None -> all_loaded := false) l.frames;
+  (* a new layout: the scripts' IntersectionObservers look again (the
+     Standard's "update the rendering"; by the page's thread) *)
+  if l.relaid then begin
+    l.relaid <- false;
+    Option.iter (fun s -> Scripts.post s (fun () -> Scripts.relaid s)) l.session
+  end;
+  (* the window's load, once its frames have loaded, and its pictures *)
+  (* (a failure there logged: the browser stays) *)
+  let guarded name f = try f l with e -> trace "%s: %s" name (Printexc.to_string e); true in
+  (* (links' sheets fetched and their events fired while the page still
+     parses too: a sheet a script adds loads whatever the parser does) *)
+  let links_in = guarded "links" links_tick in
+  let pictures_in = l.scripts_done && guarded "images" images_tick && links_in in
+  (* (ARIADNE_DEBUG: what the window's load waits for, when that changes) *)
+  if debug && l.scripts_done && not l.window_loaded then begin
+    let frames_waiting = Hashtbl.fold (fun _ f acc -> match Mutex.protect frames_lock (fun () -> f.child) with
+        | Some c when c.load_sent -> acc | Some c -> c.response.url :: acc | None -> "(not loaded)" :: acc) l.frames [] in
+    let pics = Hashtbl.fold (fun _ r acc -> if r.isettled || not (in_document l r.inode) then acc else r.iurl :: acc) l.imgs [] in
+    let links = Hashtbl.fold (fun _ r acc -> if r.lsettled then acc else r.lurl :: acc) l.links [] in
+    let why = Printf.sprintf "%d frames (%s), %d pictures (%s), %d sheets (%s)"
+        (List.length frames_waiting) (String.concat " " frames_waiting) (List.length pics)
+        (String.concat " " (List.filteri (fun i _ -> i < 3) pics)) (List.length links) (String.concat " " links) in
+    if why <> l.load_waits then (l.load_waits <- why; trace "page %s: its load waits for %s" l.response.url why)
+  end;
+  if l.scripts_done && not l.window_loaded && !all_loaded && pictures_in then begin
+    l.window_loaded <- true;
+    (* (by its thread: after its elements' load events, the window not waiting) *)
+    Option.iter (fun s -> Scripts.post s (fun () -> Scripts.window_load s)) l.session
+  end
+
+(* a shown page, each frame: laid out again when pictures' sizes it waited
+   for arrived (at most every second), when a sheet a script asked for
+   arrived, when its scripts changed it (at most every second: scripts
+   that keep changing it, ads...) *)
+(* web fonts (@font-face): fetched when a page's text first asks for them;
+   each arrival a generation more: the pages laid out again *)
+let fonts_gen = ref 0
+(* web fonts read and drawn by fontd (doc/decisions/fontd.md), where it
+   runs: a font it refuses or fails on is not read here either (that is
+   what the service is for); without fontd, Ariadne's own reader *)
+let fontd_client = ref None
+let () =
+  Fonts.web_face := (fun data ->
+      let client = match !fontd_client with
+        | Some c -> Some c
+        | None -> (match Fontd.connect () with c -> fontd_client := Some c; Some c | exception _ -> None) in
+      match client with
+      | None -> None
+      | Some fontd ->
+        match Fontd.load ~fontd data with
+        | f ->
+          let advance g = if g >= 0 && g < Array.length f.Fontd.advances then f.advances.(g) else 0 in
+          (* a fontd started again has forgotten the face: loaded once more *)
+          let face = ref f in
+          let raster g size =
+            let draw () = match Fontd.glyphs ~fontd !face ~size [ g ] with
+              | [ b ] -> { Ttf.left = b.Fontd.left; top = b.top; width = b.width; height = b.height; grey = b.grey }
+              | _ -> Ttf.empty in
+            (* (fontd gone mid-call, or restarted: the face loaded again; failing again, nothing drawn) *)
+            try draw () with Ipc.Remote_error _ | Mynos.Error _ ->
+              (try face := Fontd.load ~fontd data; draw () with Ipc.Remote_error _ | Mynos.Error _ -> Ttf.empty) in
+          trace "fontd: a face of %d glyphs" f.glyphs;
+          Some (Some (Ttf.of_remote ~upem:f.upem ~ascent:f.ascent ~descent:f.descent ~line_gap:f.line_gap
+                        ~glyphs:f.glyphs ~cmap:(Fontd.glyph_index f) ~kerning:f.kerning ~advance ~raster))
+        | exception e -> trace "fontd: refused a font: %s" (Printexc.to_string e); Some None)
+
+let fetch_fonts () =
+  List.iter (fun url ->
+      ignore (Thread.create (fun () -> Loader.name_thread "fonts";
+          let r = Loader.load ~dest:Loader.Font url in
+          trace "font %s: %s, %d bytes" url r.Loader.status (String.length r.body);
+          let t0 = now () in
+          Fonts.fetched url (if Loader.ok r then r.body else "");
+          trace "font %s: decoded in %.0f ms" url ((now () -. t0) *. 1000.)) ())) (Fonts.take_wanted ());
+  if Fonts.took_arrival () then incr fonts_gen
+
+let refresh l ~locked =
+  if l.font_gen <> !fonts_gen then begin
+    (* (laid out again; the cache sees which elements' font changed) *)
+    l.font_gen <- !fonts_gen; l.laid <- None;
+    Option.iter (fun s -> s.Scripts.laid <- None) l.session
+  end;
+  (match l.laid with
+   | Some (_, p) when p.unsized <> [] && now () -. l.t_relayout > 1.
+                      && Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized ->
+     l.t_relayout <- now (); l.laid <- None
+   | _ -> ());
+  if locked && Mutex.protect sheets_lock (fun () -> let a = l.css.arrived in l.css.arrived <- false; a)
+  then (l.laid <- None; l.styled <- None);
+  match l.session with
+  | Some s when locked && s.Scripts.dom.changed && now () -. l.t_changed >= 1. ->
+    ignore (Scripts.changed s);
+    l.t_changed <- now ();
+    l.laid <- None; l.restyle <- true
+  | _ -> ()
+
+let offset = ref 0          (* how far the page is scrolled, as last drawn *)
+(* the pointer as the page's events: the buttons, the place and whether it
+   was over the page in the last frame; whether the last press's events
+   were prevented (then no focus change, no text selection) *)
+let last_buttons = ref 0 and last_pointer = ref (-1, -1) and pointer_inside = ref false
+let press_prevented = ref false
+let held_click : ((int * int) * (int * int) * int) option ref = ref None
+
+let input_queue : [ `Move of int * int * int | `Down of int * int * int * int * int | `Up of int * int * int * int * int
+                  | `Key of string | `KeyUp of string ] list ref = ref []
+let push_input e = if List.length !input_queue < 400 then input_queue := !input_queue @ [ e ]
+
+(* a mask that covers all of a w x h box (a translucent fill: drawn with
+   its alpha as the opacity); the last few kept *)
+let full_masks : ((int * int) * Gfx.mask) list ref = ref []
+let full_mask w h =
+  match List.assoc_opt (w, h) !full_masks with
+  | Some m -> m
+  | None ->
+    (* (all ink: Gfx's masks have 0 the ink, 255 the paper) *)
+    let m = { Gfx.mask_width = w; mask_height = h; grey = String.make (w * h) '\000' } in
+    full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
+    m
+
+(* the page as last painted: its pixels in the window's page box, and what
+   they were painted from (the layout, the scroll, the box, the pictures,
+   the fonts, the tree's version, its frames'): the same again, copied
+   instead of painted (an idle page's frames, ten a second, cost a copy;
+   the window's thread, which the DOM service shares the runtime with,
+   free for the scripts' calls) *)
+let page_painted : (Gfx.t * Obj.t list) option ref = ref None
+
+(* text selected on the page shown: from and to in reading order (page
+   coordinates), what painting and copying read; a word is in it if it is
+   on a line between them, on the first line from the first point on, on
+   the last up to the second *)
+let selection : ((int * int) * (int * int)) option ref = ref None
+let in_selection ((ax, ay), (bx, by)) ~x ~w ~top ~bot =
+  let on y = y >= top && y < bot in
+  if on ay && on by then x + w > ax && x < bx
+  else if on ay then x + w > ax
+  else if on by then x < bx
+  else top >= ay && bot <= by
+let ordered (a, b) =
+  let (ax, ay), (bx, by) = a, b in
+  if ay < by || (ay = by && ax <= bx) then (a, b) else (b, a)
+(* the words selected, as text: by line (their baselines), a space between
+   words, a line break between lines *)
+let selected_text (page : Layout.page) sel =
+  let words = Array.fold_left (fun acc it -> match it with
+      | Layout.Text { x; y; s; font; _ } ->
+        let w = Fonts.width font s in
+        if in_selection sel ~x ~w ~top:(y - font.Fonts.ascent) ~bot:(y + font.Fonts.descent) then (y, x, s) :: acc else acc
+      | _ -> acc) [] page.Layout.items in
+  let words = List.sort compare words in
+  let b = Buffer.create 256 in
+  ignore (List.fold_left (fun last (y, _, s) ->
+      (match last with
+       | Some ly when abs (y - ly) <= 3 -> Buffer.add_char b ' '
+       | Some _ -> Buffer.add_char b '\n'
+       | None -> ());
+      Buffer.add_string b s; Some y) None words);
+  Buffer.contents b
+
+(* the page's width: its widest box's right edge (the last layout's,
+   remembered with it) *)
+let wide_of : (Layout.page * int) option ref = ref None
+let page_wide l =
+  match l.last with
+  | None -> 0
+  | Some p ->
+    (match !wide_of with
+     | Some (q, w) when q == p -> w
+     | _ ->
+       (* (CSS Overflow 3: the root's overflow, else body's if the root's
+          is visible, is the viewport's: hidden or clip sideways, no
+          sideways scroll) *)
+       let clipped = match l.styled, Nodes.document_element l.doc with
+         | Some (_, styles), Some root ->
+           let of_ (n : Dom.node) = Style.get styles n in
+           let viewport = match of_ root with
+             | Some st when st.Style.overflow_clip -> Some st
+             | _ -> Option.bind (List.find_opt (fun c -> Dom.is_html c "body") (Dom.children root)) of_ in
+           (match viewport with Some st -> st.Style.overflow_clip && not st.scroll_x | None -> false)
+         | _ -> false in
+       let w = if clipped then 0 else Array.fold_left (fun m (h : Layout.hit) -> max m (h.hx + h.hw)) 0 p.Layout.hits in
+       wide_of := Some (p, w); w)
+let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
+let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
+(* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
+   them, told every 10 s) *)
+let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
+(* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
+let frame_marks : (string * float) list ref = ref []
+let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
+
+(* a layout whose replayed boxes differ from the whole one (ARIADNE_LAYOUT_CHECK) *)
+let () = Layout.on_check_fail := fun m -> Mynos.log (Printf.sprintf "ariadne: layout check failed: %s\n" m)
+
+let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
+    | Some v -> (match String.rindex_opt v ':' with
+        | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
+                      (float_of_string_opt (String.sub v (i + 1) (String.length v - i - 1)))
+        | None -> None)
+    | None -> None)
+
+(* ARIADNE_EVAL=path:seconds (a debugging aid, as ARIADNE_DUMP): the
+   script in path run in the shown page that long after the start, what
+   it prints and its value in the trace (ARIADNE_DEBUG) *)
+let eval_at = ref (match Sys.getenv_opt "ARIADNE_EVAL" with
+    | Some v -> (match String.rindex_opt v ':' with
+        | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
+                      (float_of_string_opt (String.sub v (i + 1) (String.length v - i - 1)))
+        | None -> None)
+    | None -> None)
+
+(* the hyperlink a click activates (the HTML Standard's: the click
+   event's target, or its nearest ancestor in the flat tree, an a or area
+   element with an href): not the box drawn last there, so a link under
+   another element (an overlay, a dialog) is not followed through it *)
+let rec anchor_of (n : Dom.node) =
+  if (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None then Some n
+  else match Nodes.find_slot n with
+    | Some s -> anchor_of s
+    | None ->
+      match n.parent with
+      | Some p when Nodes.is_shadow_root p -> (match p.host with Some h -> anchor_of h | None -> None)
+      | Some p -> anchor_of p
+      | None -> None
+
+(* a javascript: link followed: its script run by the page (its
+   Location's navigation: the HTML Standard's javascript: URL); a page
+   without scripts has no realm to run it in: nothing happens there *)
+let run_javascript_url s url =
+  ignore (Scripts.eval s ~name:"javascript: URL" (Printf.sprintf "window.location.href = %s" (Scripts.js_string url)));
+  Scripts.refresh_pending s                    (* (its task: a timer) *)
+
+let window first =
+  let lock = Mutex.create () in
+  (* pages loaded, each for the tab that asked (its load's number) *)
+  let arrived : (int * loaded) list ref = ref [] in
+  let loads = ref 0 in
+  (* the page's width in the window's first size (900, as below): the
+     first page is laid out once, at the width it is shown *)
+  let page_width = ref (900 - 8 - 14) in
+  let page_height = ref (640 - 28 - 44 - 24) in    (* the view's (vh), as last drawn *)
+  let new_tab () = { shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None } in
+  (* the tabs, in their order; the one shown *)
+  let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
+  let st0 = new_tab () in
+  st0.address <- first;
+  let tabs = ref [ st0 ] and cur = ref st0 in
+  let start ?post ?referrer ?user ?(tab = !cur) url =
+    let st = tab in
+    incr loads;
+    let n = !loads in
+    st.loading <- Some (url, n);
+    st.address <- url;
+    let progress = Loader.new_progress () in
+    st.fetching <- progress;
+    let width = !page_width and height = !page_height in
+    let on_download _ = Mutex.protect lock (fun () -> became_downloads := n :: !became_downloads) in
+    ignore (Thread.create (fun () -> Loader.name_thread "page load";
+        (* given to the window once parsed and styled (laid out here, for
+           the width the window has now), before its scripts; an answer
+           that is a download: saved, the page shown staying *)
+        try
+          ignore (load ?post ~progress ~on_download ?referrer ?user url
+                    ~committed:(fun () ->
+                        (* the navigation commits (the HTML Standard: the
+                           old document unloaded): the page it leaves runs
+                           no more scripts, its frames' neither (it stays
+                           shown until this one is) *)
+                        if (match st.loading with Some (_, m) -> m = n | None -> false) then begin
+                          trace "navigation to %s: the scripts of %s stopped" url st.shown.response.url;
+                          stop_scripts st.shown
+                        end)
+                    ~early:(fun l ->
+              ignore (layout_at l ~width ~height);
+              Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))
+        with Loader.Downloaded _ -> ()) ()) in
+  (* a hyperlink downloaded (its download attribute): bytes in hand (a
+     blob's), a data: URL's, or fetched *)
+  let download_link url name data =
+    ignore (Thread.create (fun () -> Loader.name_thread "download";
+        match data, Url.scheme_of url with
+        | Some d, _ -> ignore (Loader.save_download ~url ~name:(Loader.name_for ~url ~suggested:(Some name) ~cd:None) d)
+        | None, Some "data" ->
+          let r = Loader.load url in
+          ignore (Loader.save_download ~url ~name:(Loader.name_for ~url ~suggested:(Some name) ~cd:None) r.Loader.body)
+        | None, _ ->
+          (try ignore (Loader.load ~download:(if String.trim name = "" then None else Some name) url)
+           with Loader.Downloaded _ -> ())) ()) in
+  (* [referrer]: the page it was asked from (a link, a form, a script);
+     [user]: the user's (an address typed, a click) *)
+  let go ?post ?referrer ?user ?(tab = !cur) url =
+    let st = tab in
+    st.back <- (st.shown.response.url, (if st == !cur then !offset else st.scroll)) :: st.back;
+    st.forward <- [];
+    st.arrival_scroll <- Some 0;
+    st.focus <- None; st.popup <- None;
+    start ?post ?referrer ?user ~tab url in
+  (* a tab: opened (after the one shown, and shown), shown, closed (the
+     last one closed: a fresh one) *)
+  let show t = if t != !cur then (!cur.scroll <- !offset; cur := t; t.want_scroll <- Some t.scroll) in
+  let open_tab ?(shown = true) url =
+    let t = new_tab () in
+    let rec after = function
+      | x :: r when x == !cur -> x :: t :: r
+      | x :: r -> x :: after r
+      | [] -> [ t ] in
+    tabs := after !tabs;
+    if url <> "about:start" then go ~tab:t url;
+    if shown then show t;
+    t in
+  (* a navigation to a target (the HTML Standard's rules for choosing a
+     navigable), from the tab's page or from a frame: "" or _self that
+     page's, _top or _parent the tab's, _blank a new tab, a name the tab's
+     frame of that name (none: a new tab) *)
+  let navigate_to ?(tab = !cur) ?frame target nav =
+    let go_frame f =
+      f.current <- (match nav with `Get u -> Src u | `Post (u, b) -> Post (u, b));
+      start_frame f in
+    let referrer = match frame with Some f -> f.fpage.response.url | None -> tab.shown.response.url in
+    let go_tab () = match nav with
+      | `Get u -> go ~referrer ~user:true ~tab u | `Post (u, b) -> go ~referrer ~user:true ~tab ~post:b u in
+    let url = match nav with `Get u | `Post (u, _) -> u in
+    match String.lowercase_ascii target with
+    | "" | "_self" -> (match frame with Some f -> go_frame f | None -> go_tab ())
+    | "_top" | "_parent" -> go_tab ()
+    | "_blank" -> ignore (open_tab url)
+    | _ -> (match frame_named tab.shown target with Some f -> go_frame f | None -> ignore (open_tab url)) in
+  let nav_of = function Forms.Get u -> `Get u | Forms.Post (u, b) -> `Post (u, b) in
+  let close_tab t =
+    let rec others prev = function
+      | x :: r when x == t -> (List.rev prev, r)
+      | x :: r -> others (x :: prev) r
+      | [] -> (List.rev prev, []) in
+    let before, after = others [] !tabs in
+    close_page t.shown;
+    t.loading <- None;
+    tabs := before @ after;
+    if !tabs = [] then tabs := [ new_tab () ];
+    if t == !cur then begin
+      (* the one after it, else the one before *)
+      cur := (match after, List.rev before with x :: _, _ -> x | [], x :: _ -> x | [], [] -> List.hd !tabs);
+      !cur.want_scroll <- Some !cur.scroll
+    end in
+  (* a form sent: by a button, or by Enter in a field (with the form's
+     first submit button) *)
+  (* an event for the page's scripts: whether its default action stays *)
+  let event ?at node typ =
+    match !cur.shown.session with Some s -> Scripts.event ?at s node typ | None -> true in
+  let submit ?submitter node =
+    let st = !cur in
+    match st.shown.session, Forms.form_of node with
+    | Some s, Some _ ->
+      (* the page's scripts: the HTML Standard's submission (its events, its
+         entry list, its encodings); Enter in a field: implicit submission *)
+      (match submitter with
+       | Some b -> Scripts.submit_form s b
+       | None -> Scripts.implicit_submit s node)
+    | None, Some form ->
+      let submitter = match submitter with Some s -> Some s | None -> Forms.default_button form in
+      navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form))
+    | _, None -> () in
+  let view_h = ref 600 in
+  let held_keys = ref [] and held_released = ref [] in
+  (* the frames drawn: their visible box, and their page's origin on the
+     screen (the innermost first) *)
+  let frames_drawn : (int * int * int * int * frame * loaded * Layout.page * int * int) list ref = ref [] in
+  if first <> "about:start" then go first;
+  (* a frame that fails (a service gone mid-call, a bug) logged and
+     skipped: the browser and its tabs stay *)
+  let guarded f ui st = try f ui st with
+    | Gui.Quit -> raise Gui.Quit
+    | e -> Mynos.log (Printf.sprintf "ariadne: a frame failed: %s\n" (Printexc.to_string e)); st in
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~resizable:(400, 300) 900 640 st0 @@ guarded (fun ui _ ->
+      (* the page's tree, unless its scripts have it now: then the page as
+         last laid out, and nothing done to the tree this frame *)
+      let locked = Mutex.try_lock Scripts.dom_lock in
+      Fun.protect ~finally:(fun () -> if locked then Mutex.unlock Scripts.dom_lock) (fun () ->
+      let t_frame = now () in
+      if debug then frame_marks := [ ("start", Unix.gettimeofday ()) ];
+      (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
+         written to path that long after the start (a page as its timers
+         left it, which --layout does not wait for) *)
+      (match !eval_at with
+       | Some (path, at) when t_frame >= at ->
+         eval_at := None;
+         (match !cur.shown.session, In_channel.with_open_bin path In_channel.input_all with
+          | Some s, code ->
+            Option.iter (fun r -> trace "ARIADNE_EVAL: %s" r.Js.value) (Scripts.eval s ~name:"ARIADNE_EVAL" code);
+            Scripts.refresh_pending s
+          | None, _ -> trace "ARIADNE_EVAL: the page has no scripts"
+          | exception Sys_error m -> trace "ARIADNE_EVAL: %s" m)
+       | _ -> ());
+      (match !dump_at with
+       | Some (path, at) when t_frame >= at ->
+         dump_at := None;
+         (match !cur.shown.last with
+          | Some p ->
+            (* and where the page's widths go past its own: the elements
+               wider than the page whose parent is not (what makes it
+               overflow), named, with their box *)
+            let idx = Layout.index p in
+            let name (n : Dom.node) =
+              let a k = match Dom.attr n k with Some v -> Printf.sprintf " %s=%S" k (if String.length v > 80 then String.sub v 0 80 else v) | None -> "" in
+              Dom.name n ^ a "id" ^ a "class" ^ a "width" ^ a "style" in
+            let l_styles = Option.map snd !cur.shown.styled in
+            let over = Buffer.create 256 in
+            let pw = !page_width in
+            let seen = ref 0 in
+            Dom.walk ~leave:ignore !cur.shown.doc ~enter:(fun n ->
+                (match Layout.element_box idx n with
+                 | Some _ when (incr seen; false) -> ()
+                 | Some r when r.rx + r.rw > pw + 1 ->
+                   let parent_over = match n.parent with
+                     | Some ({ kind = Dom.Element _; _ } as p) ->
+                       (match Layout.element_box idx p with Some pr -> pr.rx + pr.rw > pw + 1 | None -> false)
+                     | _ -> false in
+                   if not parent_over then begin
+                     let len (l : Style.length) = match l with
+                       | Style.Auto -> "auto" | Style.Len (p, 0.) -> Printf.sprintf "%gpx" p
+                       | Style.Len (p, q) -> Printf.sprintf "%gpx+%g%%" p q in
+                     let css = match Option.bind l_styles (fun st -> Style.get st n) with
+                       | Some st -> Printf.sprintf " (width %s, min %s, max %s, display %s)" (len st.width) (len st.min_width)
+                                      (len st.max_width) (Scripts.display_name st.display)
+                       | None -> "" in
+                     Printf.bprintf over "# wider than the page: %s at %d,%d %dx%d%s\n" (name n) r.rx r.ry r.rw r.rh css
+                   end
+                 | _ -> ());
+                true);
+            Printf.bprintf over "# page %d wide, %d elements with a box\n" pw !seen;
+            (* then the tree: each element, its display and its box (none
+               shown inside a display: none), shadow trees too *)
+            let tree = Buffer.create 4096 in
+            let short (n : Dom.node) =
+              let a k = match Dom.attr n k with
+                | Some v -> Printf.sprintf " %s=%S" k (if String.length v > 60 then String.sub v 0 60 else v) | None -> "" in
+              Dom.name n ^ a "id" ^ a "class" ^ a "hidden" ^ a "style" in
+            (* (frames: their pages, by iframe, at any depth: outlined under
+               their iframe, with their own styles and boxes, which are the
+               frame's own coordinates) *)
+            let frame_pages = Hashtbl.create 8 in
+            let rec gather (pg : loaded) =
+              Hashtbl.iter (fun id f -> match Mutex.protect frames_lock (fun () -> f.child) with
+                  | Some c -> Hashtbl.replace frame_pages id c; gather c
+                  | None -> ()) pg.frames in
+            gather !cur.shown;
+            let rec outline ?(idx = idx) ?(l_styles = l_styles) root depth0 =
+              let depth = ref depth0 in
+              Dom.walk root
+                ~leave:(fun _ -> decr depth)
+                ~enter:(fun n ->
+                    incr depth;
+                    match n.kind with
+                    | Dom.Element _ when Buffer.length tree < 600_000 ->
+                      let sto = Option.bind l_styles (fun st -> Style.get st n) in
+                      let disp = match sto with Some st -> Scripts.display_name st.display | None -> "-" in
+                      let more = match sto with
+                        | Some st ->
+                          (match st.position with Style.Absolute -> " absolute" | Style.Fixed -> " fixed" | Style.Relative -> " relative"
+                                                | Style.Sticky -> " sticky" | Style.Static -> "")
+                          ^ (if st.clipped then " clipped" else "") ^ (if st.opacity < 1. then Printf.sprintf " opacity %g" st.opacity else "")
+                          ^ (if st.overflow_clip || st.scroll_x || st.scroll_y then
+                               Printf.sprintf " overflow%s%s" (if st.scroll_x then " scroll-x" else "") (if st.scroll_y then " scroll-y" else (if st.overflow_clip then " clip" else "")) else "")
+                        | None -> "" in
+                      let box = match Layout.element_box idx n with
+                        | Some r -> Printf.sprintf "%d,%d %dx%d" r.rx r.ry r.rw r.rh | None -> "no box" in
+                      Printf.bprintf tree "%s%s [%s%s] %s\n" (String.make (2 * (!depth - 1)) ' ') (short n) disp more box;
+                      (match n.shadow with
+                       | Some r when disp <> "none" ->
+                         Printf.bprintf tree "%s#shadow-root\n" (String.make (2 * !depth) ' ');
+                         outline ~idx ~l_styles r (!depth + 1)
+                       | _ -> ());
+                      (match Hashtbl.find_opt frame_pages n.Dom.id with
+                       | Some c when disp <> "none" ->
+                         Printf.bprintf tree "%s#frame %s\n" (String.make (2 * !depth) ' ') c.response.url;
+                         (match c.last with
+                          | Some cp -> outline ~idx:(Layout.index cp) ~l_styles:(Option.map snd c.styled) c.doc (!depth + 1)
+                          | None -> Printf.bprintf tree "%s(not laid out)\n" (String.make (2 * (!depth + 1)) ' '))
+                       | _ -> ());
+                      disp <> "none"
+                    | Dom.Element _ -> false
+                    | _ -> true) in
+            outline !cur.shown.doc 0;
+            (try Out_channel.with_open_bin path (fun oc -> Buffer.output_buffer oc over; output_string oc (Layout.dump p);
+                                                  output_string oc "# the tree\n"; Buffer.output_buffer oc tree)
+             with Sys_error m -> trace "dump: %s" m);
+            (* and its canvases' bitmaps: path-canvas-ID.ppm, over white *)
+            (match !cur.shown.session with
+             | Some s ->
+               let all = Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.fold (fun id v acc -> (id, v) :: acc) s.Scripts.dom.canvases []) in
+               List.iter (fun (id, (w, h, bgra, _)) ->
+                   if w > 0 && h > 0 && String.length bgra >= w * h * 4 then
+                     try Out_channel.with_open_bin (Printf.sprintf "%s-canvas-%d.ppm" path id) (fun oc ->
+                         Printf.fprintf oc "P6\n%d %d\n255\n" w h;
+                         let row = Bytes.create (w * 3) in
+                         for y = 0 to h - 1 do
+                           for x = 0 to w - 1 do
+                             let o = 4 * (y * w + x) in
+                             let a = Char.code bgra.[o + 3] in
+                             let mix c = (c * a + 255 * (255 - a)) / 255 in
+                             Bytes.set row (3 * x) (Char.chr (mix (Char.code bgra.[o])));
+                             Bytes.set row (3 * x + 1) (Char.chr (mix (Char.code bgra.[o + 1])));
+                             Bytes.set row (3 * x + 2) (Char.chr (mix (Char.code bgra.[o + 2])))
+                           done;
+                           output_bytes oc row
+                         done);
+                       trace "dump: canvas %d (%s), %dx%d" id
+                         (match Dom.find (fun (n : Dom.node) -> n.id = id) !cur.shown.doc with
+                          | Some n -> Option.value (Dom.attr n "class") ~default:"" | None -> "not in the document") w h
+                     with Sys_error m -> trace "dump: %s" m) all
+             | None -> ())
+          | None -> ())
+       | _ -> ());
+      let g = ui.Gui.g and width = Gui.width ui and height = Gui.height ui in
+      (* a page arrived: shown, if it is the one asked for last *)
+      (* navigations that became downloads: over (the page shown stays) *)
+      (let became = Mutex.protect lock (fun () -> let b = !became_downloads in became_downloads := []; b) in
+       List.iter (fun t -> match t.loading with
+           | Some (_, m) when List.mem m became ->
+             t.loading <- None; t.arrival_scroll <- None;
+             if not (t == !cur && ui.Gui.field = 1) then t.address <- t.shown.response.url
+           | _ -> ()) !tabs);
+      (* pages arrived: each shown in the tab that asked for it last (one
+         no tab waits for any more: closed) *)
+      if locked then
+        List.iter (fun (n, l) ->
+            match List.find_opt (fun t -> match t.loading with Some (_, m) -> m = n | None -> false) !tabs with
+            | Some t ->
+              let asked = match t.loading with Some (u, _) -> u | None -> l.response.url in
+              (* an address the user is typing stays (a page arriving
+                 meanwhile, a redirect, does not overwrite it) *)
+              let typing = t == !cur && ui.Gui.field = 1
+                           && fst (Url.strip_fragment t.address) <> fst (Url.strip_fragment t.shown.response.url) in
+              close_page t.shown;
+              t.shown <- l; t.loading <- None; t.hscroll <- 0; t.sel <- None;
+              fetch_pictures l;
+              if not typing then
+                t.address <- l.response.url ^ (match snd (Url.strip_fragment asked) with
+                    | Some f -> "#" ^ f | None -> "");
+              (* the scroll the navigation asked for, now (the top) *)
+              t.want_scroll <- Some (Option.value t.arrival_scroll ~default:0);
+              t.arrival_scroll <- None
+            | None -> close_page l)
+          (List.rev (Mutex.protect lock (fun () -> let a = !arrived in arrived := []; a)));
+      (* pages whose scripts have run since they were shown: the window's
+         their session *)
+      if locked then
+        List.iter (fun t -> if t.shown.scripts_done && not t.shown.attached then
+                      attach t.shown ~width:(fun () -> !page_width) ~height:(fun () -> !view_h)) !tabs;
+      (* the tabs: a strip of their titles, each closed by its x; + opens
+         one; Ctrl-T opens one (its address to type), Ctrl-W closes this *)
+      let strip_h = 28 in
+      Gfx.fill g 0 0 width strip_h 0x10263A;
+      let n = List.length !tabs in
+      let tab_w = max 60 (min 220 ((width - 44) / max 1 n)) in
+      List.iteri (fun i t ->
+          let tx = 4 + i * tab_w in
+          if tx + tab_w <= width - 36 then begin
+            let shown = t == !cur in
+            Gfx.fill g tx 4 (tab_w - 2) (strip_h - 4) (if shown then 0x1B3A57 else 0x22405C);
+            let title = match t.loading with
+              | Some (u, _) -> "loading " ^ u
+              | None -> if t.shown.title <> "" then t.shown.title else if t.address <> "" then t.address else "New tab" in
+            ignore (Gfx.text ~max:(max 1 ((tab_w - 30) / Gfx.char_w)) g (tx + 8) 9 title
+                      (if shown then 0xFFFFFF else 0xB8C7D6));
+            let cx = tx + tab_w - 20 in
+            let over_x = Gui.hovered ui cx 6 16 18 in
+            ignore (Gfx.text g (cx + 4) 9 "x" (if over_x then 0xFFFFFF else 0x8FA3B8));
+            if ui.Gui.clicked then begin
+              let px, py = ui.Gui.press in
+              if px >= cx && px < cx + 16 && py >= 4 && py < strip_h then close_tab t
+              else if px >= tx && px < tx + tab_w - 2 && py >= 4 && py < strip_h then show t
+            end
+          end) !tabs;
+      let plus_x = min (4 + n * tab_w + 4) (width - 32) in
+      if Gui.button ~h:20 ui plus_x 4 26 "+" then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
+      if List.mem "\020" ui.Gui.keys then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
+      if List.mem "\023" ui.Gui.keys then close_tab !cur;
+      let st = !cur in
+      (* the bar: Back, Forward, Reload or Stop, the address, Go *)
+      Gfx.fill g 0 strip_h width 40 0x1B3A57;
+      let back = Gui.button ui 6 (strip_h + 7) 34 "<" and fwd = Gui.button ui 44 (strip_h + 7) 34 ">" in
+      (* loading (the page coming, or the one shown until it settles): a
+         spinner in the button, which stops it *)
+      let page_settles l =
+        if not l.settled && l.window_loaded then begin
+          let got, asked = Loader.counts l.progress in
+          if got >= asked then (l.settled <- true; trace "page %s: settled (%d of %d requests)" l.response.url got asked)
+        end in
+      if st.loading = None then page_settles st.shown;
+      let busy = st.loading <> None || not st.shown.settled in
+      let reload = Gui.button ui 82 (strip_h + 7) 70 (if busy then "" else "Reload") in
+      if busy then begin
+        (* eight dots in a ring, the lit one going round; "Stop" beside *)
+        let cx = 82 + 18 and cy = strip_h + 7 + 12 in
+        let lit = int_of_float (now () *. 10.) mod 8 in
+        for i = 0 to 7 do
+          let a = float_of_int i *. Float.pi /. 4. in
+          let x = cx + int_of_float (Float.round (5. *. cos a)) and y = cy + int_of_float (Float.round (5. *. sin a)) in
+          let age = (lit - i + 8) mod 8 in
+          Gfx.fill g (x - 1) (y - 1) 3 3 (Gfx.mix 0xFFFFFF 0x3A7DB8 (float_of_int age /. 8.))
+        done;
+        ignore (Gfx.text ~bold:true g (82 + 32) (strip_h + 7 + (26 - Gfx.char_h) / 2) "Stop" 0xFFFFFF)
+      end;
+      let field_w = width - 158 - 64 in
+      st.address <- Gui.text_field ~select_on_focus:true ui 1 158 (strip_h + 9) field_w st.address;
+      let enter = ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys in
+      let gob = Gui.button ui (width - 58) (strip_h + 7) 52 "Go" in
+      if (enter || gob) && String.trim st.address <> "" then begin
+        ui.Gui.field <- 0; go ~user:true (Url.of_typed st.address)
+      end;
+      if back then (match st.back with
+          | (u, off) :: rest ->
+            st.forward <- (st.shown.response.url, !offset) :: st.forward; st.back <- rest;
+            st.arrival_scroll <- Some off; start u
+          | [] -> ());
+      if fwd then (match st.forward with
+          | (u, off) :: rest ->
+            st.back <- (st.shown.response.url, !offset) :: st.back; st.forward <- rest;
+            st.arrival_scroll <- Some off; start u
+          | [] -> ());
+      if reload then begin
+        if st.loading <> None then (st.loading <- None; st.arrival_scroll <- None; st.address <- st.shown.response.url)
+        else if busy then begin
+          (* the page shown stops loading: its pictures not fetched yet are
+             not (those already asked for may still come) *)
+          let l = st.shown in
+          l.settled <- true;
+          Mutex.protect pics_lock (fun () ->
+              let keep q = let k = Queue.create () in
+                Queue.iter (function Fetch (l', _) when l' == l -> () | j -> Queue.push j k) q;
+                Queue.clear q; Queue.transfer k q in
+              keep jobs; keep urgent)
+        end
+        else (st.arrival_scroll <- Some !offset; start st.shown.response.url)
+      end;
+      (* the page, laid out for the width it has *)
+      let box_x = 4 and box_y = strip_h + 44 and box_h = height - strip_h - 44 - 24 in
+      (* the page wider than the view (a site's fixed desktop width): its
+         sideways scroll, kept within it; the page drawn from page_x *)
+      let page_w = page_wide st.shown in
+      let view_w = !page_width in
+      let max_h = max 0 (page_w - view_w) in
+      st.hscroll <- max 0 (min max_h st.hscroll);
+      let page_x = box_x - st.hscroll in
+      let box_w = width - 8 in
+      page_width := box_w - 14;
+      fetch_width := !page_width;
+      fetch_height := box_h;
+      fetch_fonts ();
+      mark "before anim";
+      anim_tick st.shown ~top:!offset ~view_h:box_h;
+      mark "anim";
+      refresh st.shown ~locked;
+      mark "refresh";
+      (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
+      if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
+      mark "frames_tick";
+      view_h := box_h; page_height := box_h;
+      let page =
+        let l = st.shown in
+        match l.laid, l.last with
+        | Some (w, p), _ when w = !page_width && locked -> p
+        | _, Some last when locked -> relayout_behind l ~width:!page_width ~height:box_h; last
+        | _ ->
+        if locked then layout_at st.shown ~width:!page_width ~height:box_h
+        else match st.shown.last with
+          | Some p -> p
+          | None -> Layout.layout ~width:!page_width ~height:box_h (Style.compute ~width:1 ~height:1 [] (Dom.document ()))
+                      (Dom.document ()) in
+      (match st.want_scroll with
+       | Some s ->
+         let s = match snd (Url.strip_fragment st.address) with
+           | Some f when s = 0 -> (match List.assoc_opt f page.anchors with Some y -> y | None -> s)
+           | _ -> s in
+         Gui.scroll_to ui 2 s; st.want_scroll <- None
+       | None -> ());
+      (* (its fixed boxes where the viewport, as scrolled, shows them) *)
+      let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
+      mark "layout";
+      (* the frames drawn last frame: the one under the pointer (the
+         innermost); the link there in its page *)
+      let frame_at mx my =
+        List.find_opt (fun (x0, y0, x1, y1, _, _, _, _, _) -> mx >= x0 && mx < x1 && my >= y0 && my < y1) !frames_drawn in
+      (* the pointer as the page's events (Pointer Events, UI Events): what
+         it did, queued each frame in order (a move, a button pressed or let
+         go: the toolkit's bits 1 main, 2 secondary, 4 middle, as the
+         DOM's buttons; button 0, 2, 1), given to the page in a frame that
+         has the tree (the scripts busy meanwhile: none lost, as browsers
+         queue them; moves in a row with the same buttons one); the wheel
+         before it scrolls (none if prevented); over a frame or a popup,
+         not the page's *)
+      (let mx = ui.Gui.mx and my = ui.Gui.my and b = ui.Gui.buttons and b0 = !last_buttons in
+       let push = push_input in
+       let move_to x y bs = if (x, y) <> !last_pointer then (push (`Move (x, y, bs)); last_pointer := (x, y)) in
+       if b <> b0 then
+         List.iter (fun (bit, button) ->
+             if b land bit <> 0 && b0 land bit = 0 then begin
+               let px, py = if bit = 1 then ui.Gui.press else (mx, my) in
+               move_to px py b0;
+               push (`Down (px, py, button, b0 lor bit, max 1 ui.Gui.clicks))
+             end else if b land bit = 0 && b0 land bit <> 0 then begin
+               move_to mx my b0;
+               push (`Up (mx, my, button, b0 land (lnot bit), max 1 ui.Gui.clicks))
+             end) [ (1, 0); (2, 2); (4, 1) ];
+       move_to mx my b;
+       last_buttons := b);
+      (* the keys as the page's events first (keydown, keypress at its
+         focused element, keyup): one it prevented is not typed, nor
+         scrolls. A page with scripts: the keys in the input queue, in
+         order with the pointer's events, given to its scripts (or a
+         frame's: the focus's) when the frame has the tree; what they did
+         not prevent typed then. A page without: typed, as they come *)
+      if ui.Gui.field = 1 then st.focus <- None;
+      let page_keys = ui.Gui.field <> 1 && st.popup = None && (st.shown.session <> None || st.focus <> None) in
+      let queued_keys = page_keys && st.shown.session <> None in
+      if queued_keys then begin
+        List.iter (fun k -> push_input (`Key k)) (!held_keys @ ui.Gui.keys);
+        List.iter (fun k -> push_input (`KeyUp k)) (!held_released @ ui.Gui.released);
+        held_keys := []; held_released := []; ui.Gui.keys <- []
+      end;
+      let typed_now = ref [] in
+      (match (if locked && st.popup = None then st.shown.session else None) with
+       | Some s ->
+         let in_box x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
+         let inside x y = in_box x y && frame_at x y = None in
+         let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y + !offset) else None in
+         (* where a point's events go: the page's scripts, or a frame's
+            (its page's element there, its viewport's coordinates: a
+            consent dialog in an iframe listens for mousedown, w3schools') *)
+         let route x y =
+           if inside x y then Some (s, target x y, x - box_x, y - box_y)
+           else if not (in_box x y) then None
+           else match frame_at x y with
+             | Some (_, _, _, _, f, c, cp, cox, coy) ->
+               (match c.session with
+                | Some fs -> Some (fs, Layout.element_at () cp ~x:(x - cox) ~y:(y - coy), x - cox, y - coy - f.fscroll)
+                | None -> None)
+             | None -> None in
+         (* (the keys' scripts: the page's or frame's the focus is in) *)
+         let rec holds l ks = (match l.session with Some x -> x == ks | None -> false)
+             || Hashtbl.fold (fun _ f acc -> acc || match Mutex.protect frames_lock (fun () -> f.child) with
+                 | Some c -> holds c ks | None -> false) l.frames false in
+         let key_scripts () = match !key_session with
+           | Some ks when not ks.Scripts.closed && ks != s && holds st.shown ks -> ks
+           | _ -> s in
+         (* (moves in a row with the same buttons: the last) *)
+         let rec coalesce = function
+           | `Move (_, _, bs) :: (`Move (_, _, bs') :: _ as rest) when bs = bs' -> coalesce rest
+           | e :: rest -> e :: coalesce rest
+           | [] -> [] in
+         (* (in order, up to a press and release that make a click: its
+            click is made below, before what came after it, which waits
+            for the next frame) *)
+         let rec split acc = function
+           | (`Up (_, _, 0, _, _) as e) :: rest when rest <> [] && (ui.Gui.clicked || !held_click <> None) -> (List.rev (e :: acc), rest)
+           | e :: rest -> split (e :: acc) rest
+           | [] -> (List.rev acc, []) in
+         let now_q, later = split [] (coalesce !input_queue) in
+         input_queue := later;
+         List.iter (function
+             | `Key k ->
+               let ks = key_scripts () in
+               if debug then trace "key %S to the scripts of %s (session %d)" k ks.Scripts.origin ks.Scripts.sid;
+               if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ]
+             | `KeyUp k -> ignore (Scripts.key (key_scripts ()) ~kind:"up" k ~repeat:false)
+             | `Move (x, y, bs) ->
+               let ins = inside x y in
+               (match route x y with
+                | Some (rs, t, cx, cy) ->
+                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                | None -> ());
+               (* (out of the page now: its last move there, at no element) *)
+               if !pointer_inside && not ins then
+                 ignore (Scripts.pointer s ~kind:"move" None ~x:(x - box_x) ~y:(y - box_y) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
+               pointer_inside := ins
+             | `Down (x, y, button, bs, detail) ->
+               (match route x y with
+                | Some (rs, t, cx, cy) ->
+                  if debug then trace "press at %d,%d%s: %s" cx cy (if rs == s then "" else " (a frame)") (match t with
+                      | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
+                                  ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
+                      | None -> "nothing");
+                  let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
+                  (* (the keys follow the focus: a press whose mousedown was
+                     canceled moves neither, an editor's toolbar button) *)
+                  if not p then key_session := Some rs;
+                  (* (the focus moves at the press, as its default action) *)
+                  if button = 0 then (press_prevented := p; if not p then Scripts.focus_to rs t)
+                | None -> if button = 0 then press_prevented := false)
+             | `Up (x, y, button, bs, detail) ->
+               (match route x y with
+                | Some (rs, t, cx, cy) ->
+                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"")
+                | None ->
+                  if !pointer_inside then
+                    ignore (Scripts.pointer s ~kind:"up" None ~x:(x - box_x) ~y:(y - box_y) ~button ~buttons:bs ~detail ~mods:"")))
+           now_q;
+         let mx = ui.Gui.mx and my = ui.Gui.my in
+         (* (the wheel's event: to the page's or the frame's scripts under
+            the pointer; prevented, nothing scrolls) *)
+         if ui.Gui.wheel <> 0 then
+           (match route mx my with
+            | Some (rs, t, cx, cy) ->
+              if Scripts.wheel rs t ~x:cx ~y:cy ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
+            | None -> ())
+       | None -> if st.shown.session = None || st.popup <> None then input_queue := []);
+      let typed =
+        if queued_keys then (ui.Gui.keys <- !typed_now; !typed_now)
+        else if not page_keys then (held_keys := []; held_released := []; ui.Gui.keys)
+        else if not locked then begin
+          held_keys := List.filteri (fun i _ -> i < 200) (!held_keys @ ui.Gui.keys);
+          ui.Gui.keys <- [];
+          []
+        end else begin
+          let keys = !held_keys @ ui.Gui.keys in
+          held_keys := []; held_released := [];
+          ui.Gui.keys <- keys;
+          keys
+        end in
+      (match (if locked then st.focus else None) with
+       | Some (node, caret) ->
+         let v = ref (Forms.value node) in
+         let c = ref (min caret (String.length !v)) in
+         (* each edit as the user's (Input Events 2): beforeinput, which
+            may cancel it; the value changed; input. A handler that set
+            the value itself: its value kept, the caret at its end *)
+         let edit input_type data f =
+           let session = !cur.shown.session in
+           let ask before = match session with
+             | Some s -> Scripts.input_event s node ~before ~input_type ~data | None -> true in
+           let reread () = let now = Forms.value node in
+             if now <> !v then (v := now; c := String.length now) in
+           if ask true then begin
+             reread ();
+             f ();
+             Forms.set_value node !v;
+             ignore (ask false);
+             reread ()
+           end else reread () in
+         let insert t = edit (if t = "\n" then "insertLineBreak" else "insertText") (if t = "\n" then None else Some t)
+             (fun () -> v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t) in
+         List.iter (fun k ->
+             match k with
+             | "\r" | "\n" -> (match Forms.kind node with Forms.Area -> insert "\n" | _ -> submit node)
+             | "\127" | "\b" -> if !c > 0 then edit "deleteContentBackward" None (fun () ->
+                 let p = prev_char !v !c in
+                 v := String.sub !v 0 p ^ String.sub !v !c (String.length !v - !c); c := p)
+             | "\027[3~" -> if !c < String.length !v then edit "deleteContentForward" None (fun () ->
+                 let nx = next_char !v !c in
+                 v := String.sub !v 0 !c ^ String.sub !v nx (String.length !v - nx))
+             | "\027[D" -> c := prev_char !v !c
+             | "\027[C" -> c := next_char !v !c
+             | "\027[H" | "\027[1~" | "\001" -> c := 0
+             | "\027[F" | "\027[4~" | "\005" -> c := String.length !v
+             | "\027" -> st.focus <- None
+             | k when String.length k > 0 && k.[0] <> '\027' && Char.code k.[0] >= 32 -> insert k
+             | _ -> ()) typed;
+         (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
+       | None -> ());
+      if ui.Gui.field <> 1 && st.focus = None then
+        List.iter (fun k ->
+            let by d = Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
+            match k with
+            | "\027[6~" | " " -> by (box_h - 40)
+            | "\027[5~" -> by (-(box_h - 40))
+            | "\027[B" -> by 48
+            | "\027[A" -> by (-48)
+            | "\027[H" | "\027[1~" -> Gui.scroll_to ui 2 0
+            | "\027[F" | "\027[4~" -> Gui.scroll_to_end ui 2
+            (* Ctrl-A: all the page's text selected *)
+            | "\001" -> st.sel <- Some ((0, 0), (max_int / 2, page.height + 1))
+            (* Ctrl-C: the selected text, to the clipboard *)
+            | "\003" -> (match st.sel with
+                | Some sel -> (let t = selected_text page (ordered sel) in if t <> "" then Clipboard.set t)
+                | None -> ())
+            (* sideways: the arrows, a page wider than the view *)
+            | "\027[C" -> st.hscroll <- min max_h (st.hscroll + 48)
+            | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
+            | _ -> ()) ui.Gui.keys;
+      let link_in (cp : Layout.page) x y =
+        Array.fold_left (fun found (k : Layout.link) ->
+            if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
+      (* the wheel over a scroll container in a frame's page (the innermost
+         that can move that way): it scrolls, before the frame's page *)
+      (if ui.Gui.wheel <> 0 then
+         match frame_at ui.Gui.mx ui.Gui.my with
+         | Some (_, _, _, _, _, c, cp, cox, coy) ->
+           let px = ui.Gui.mx - cox and py = ui.Gui.my - coy in
+           let d = ui.Gui.wheel * 48 in
+           let under = List.filter (fun (_, (sc : Layout.scroller)) ->
+               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) cp.Layout.scrollers in
+           (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
+            | (_, sc) :: _ ->
+              if set_scroll c sc.snode sc.sleft (sc.stop + d) then begin
+                ui.Gui.wheel <- 0;
+                Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
+              end
+            | [] -> ())
+         | None -> ());
+      (* the wheel over a frame whose page is taller: that page scrolls;
+         one at its end that way, or scrolling="no" (an ad's), leaves it
+         to the page (as browsers chain scrolls) *)
+      (if ui.Gui.wheel <> 0 then
+         match frame_at ui.Gui.mx ui.Gui.my with
+         | Some (_, _, _, _, f, _, cp, _, _)
+           when cp.height > f.fh
+                && (match Dom.attr f.felement "scrolling" with
+                    | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
+           let target = max 0 (min (cp.height - f.fh) (f.fscroll + ui.Gui.wheel * 48)) in
+           if target <> f.fscroll then (f.fscroll <- target; ui.Gui.wheel <- 0)
+         | _ -> ());
+      (* the wheel over a scroll container (overflow auto, scroll): the
+         innermost that can move that way scrolls; else the page (chained) *)
+      (if ui.Gui.wheel <> 0 then
+         match st.shown.last with
+         | Some lp ->
+           let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y + !offset in
+           let d = ui.Gui.wheel * 48 in
+           let under = List.filter (fun (_, (sc : Layout.scroller)) ->
+               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) lp.Layout.scrollers in
+           (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
+            | (_, sc) :: _ ->
+              if set_scroll st.shown sc.snode sc.sleft (sc.stop + d) then begin
+                ui.Gui.wheel <- 0;
+                Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
+              end
+            | [] -> ())
+         | None -> ());
+      let top_ref = ref box_y in
+      let t_paint = now () and drawn = ref 0 in
+      (* a page's items, its origin on the screen at (ox, oy), drawn where
+         they are within the band vy0..vy1; an iframe's document drawn in
+         its box (a page of its own: paint_frame) *)
+      let rec paint_items ?target ?items l (page : Layout.page) ~ox ~oy ~vy0 ~vy1 ~depth =
+      (* (on another surface: a transformed group's, drawn first as laid out) *)
+      let g = Option.value target ~default:g in
+      Array.iter (fun (it : Layout.item) ->
+          match it with
+          | Group { m; items; gx; gy; gw; gh; clip; round; _ } ->
+            paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth
+          | Round { x; y; w; h; r; hole; color; sides; clip } ->
+            incr drawn;
+            paint_round g ~ox ~oy ~vy0 ~vy1 { Layout.rx = x; ry = y; rw = w; rh = h; rr = r } hole color sides clip
+          | Frame { x; y; w; h; node; clip } ->
+            let clip = Option.map (fun (a, b, c, d) -> (ox + a, oy + b, ox + c, oy + d)) clip in
+            paint_frame l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
+          | Fill { x; y; w; h; color } ->
+            let yy = oy + y in
+            if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then begin
+              incr drawn;
+              let a = (color lsr 24) land 255 in
+              if a = 0 || a = 255 then Gfx.fill g (ox + x) yy w h (color land 0xFFFFFF)
+              else begin
+                (* translucent: blended, over what it covers on the screen *)
+                let x0 = max (ox + x) 0 and x1 = min (ox + x + w) g.Gfx.width
+                and y0 = max yy (max vy0 0) and y1 = min (yy + h) (min vy1 g.Gfx.height) in
+                if x1 > x0 && y1 > y0 then
+                  Gfx.draw_mask ~opacity:a g x0 y0 (full_mask (x1 - x0) (y1 - y0)) (color land 0xFFFFFF)
+              end
+            end
+          | Text { x; y; s; color; font } ->
+            (* y is the baseline: each glyph's mask, from the fonts *)
+            let yy = oy + y in
+            if yy + font.descent > vy0 && yy - font.ascent < vy1 then begin
+              incr drawn;
+              (* (selected: on a highlight) *)
+              (match !selection with
+               | Some sel when depth = 0 ->
+                 let w = Fonts.width font s in
+                 if in_selection sel ~x ~w ~top:(y - font.ascent) ~bot:(y + font.descent) then
+                   Gfx.fill g (ox + x) (yy - font.ascent) (w + Fonts.width font " ") (font.ascent + font.descent) 0xB3D7FF
+               | _ -> ());
+              (* (a translucent one's alpha in its top byte: opacity) *)
+              let a = (color lsr 24) land 255 and color = color land 0xFFFFFF in
+              let opacity = if a = 0 then 255 else a in
+              match font.ttf with
+              | Some _ ->
+                List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
+                    Gfx.draw_mask ~opacity g (ox + x + dx) (yy + dy)
+                      { Gfx.mask_width = b.width; mask_height = b.height; grey = b.grey } color)
+                  (Fonts.glyphs font s)
+              | None -> ignore (Gfx.text g (ox + x) (yy - font.ascent) s color)
+            end
+          | Image { x; y; w; h; src; clip; op } ->
+            let yy = oy + y in
+            if yy + h > vy0 && yy < vy1 && op > 0 then
+              (match pic_image l src w h with
+              | Some img ->
+                (match clip with
+                 | Some (x0, y0, x1, y1) ->
+                   (* (within its own box: a clip open on a side is
+                      max_int wide, too wide to add to) *)
+                   let x0 = max x0 x and y0 = max y0 y and x1 = min x1 (x + w) and y1 = min y1 (y + h) in
+                   if x1 > x0 && y1 > y0 then
+                     Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0)
+                       (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
+                 | None -> Picture.draw ~opacity:op g (ox + x) yy img)
+              | None -> ())
+          | Control { x; y; w; h; node; font; color; paint } ->
+            let sx = ox + x and sy = oy + y in
+            if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
+              incr drawn;
+              draw_media_controls g sx sy w h font color node
+            end else
+            if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 then begin
+              incr drawn;
+              let sh = Forms.shown node in
+              (match Forms.kind node, sh.mark with
+               | Forms.Check, `Check ->
+                 Gfx.fill g sx sy w h accent;
+                 for t = 0 to 1 do
+                   Gfx.line g (sx + 3) (sy + 6 + t) (sx + 5) (sy + 8 + t) 0xFFFFFF;
+                   Gfx.line g (sx + 5) (sy + 8 + t) (sx + 9) (sy + 3 + t) 0xFFFFFF
+                 done
+               | Forms.Radio, mark ->
+                 let on = mark = `Dot in
+                 Gfx.draw_mask g sx sy (Lazy.force radio_ring) (if on then accent else 0x767676);
+                 if on then Gfx.draw_mask g sx sy (Lazy.force radio_dot) accent
+               | Forms.Select, _ ->
+                 let rx = sx + w - 13 and cy = sy + h / 2 - 2 in
+                 for i = 0 to 3 do Gfx.fill g (rx + i) (cy + i) (7 - 2 * i) 1 color done
+               | _ -> ());
+              let caret = match st.focus with Some (n, c) when n == node -> Some c | _ -> None in
+              if sh.text <> "" || caret <> None then
+                Gfx.with_clip (sx + 1) (sy + 1) (w - (if Forms.kind node = Forms.Select then 16 else 2)) (h - 2) (fun () ->
+                    let colour = if sh.placeholder then 0x757575 else color in
+                    match Forms.kind node with
+                    | Forms.Area ->
+                      (* lines from the top; the caret at its line's place *)
+                      let lines = String.split_on_char '\n' sh.text in
+                      List.iteri (fun i l ->
+                          draw_string g (sx + 4) (sy + 2 + font.ascent + i * font.line) l colour font) lines;
+                      (match caret with
+                       | Some c ->
+                         let before = shown_prefix node c in
+                         let row = List.length (String.split_on_char '\n' before) - 1 in
+                         let col = match String.rindex_opt before '\n' with
+                           | Some i -> String.sub before (i + 1) (String.length before - i - 1) | None -> before in
+                         Gfx.fill g (sx + 4 + Fonts.width font col) (sy + 2 + row * font.line) 1
+                           (font.ascent + font.descent) color
+                       | None -> ())
+                    | _ ->
+                      let base = sy + (h + font.ascent - font.descent) / 2 in
+                      let tw = Fonts.width font sh.text in
+                      let caret_px = match caret with
+                        | Some c when not sh.placeholder -> Fonts.width font (shown_prefix node c)
+                        | _ -> 0 in
+                      (* the text moved left, to keep the caret in sight *)
+                      let shift = max 0 (caret_px - (w - 10)) in
+                      let tx = if sh.centred then sx + (w - tw) / 2 else sx + 4 - shift in
+                      draw_string g tx base sh.text colour font;
+                      if caret <> None then
+                        Gfx.fill g (sx + 4 - shift + caret_px) (base - font.ascent) 1
+                          (font.ascent + font.descent) color)
+            end
+          | Gradient { x; y; w; h; g = gr; clip; op } ->
+            let yy = oy + y in
+            if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then begin
+              incr drawn;
+              let cx0, cy0, cx1, cy1 = Option.value clip ~default:(min_int, min_int, max_int, max_int) in
+              List.iter (fun (bx, by, bw, bh, c) ->
+                  let x0 = max bx cx0 and y0 = max by cy0 in
+                  let x1 = min (bx + bw) cx1 and y1 = min (by + bh) cy1 in
+                  if x1 > x0 && y1 > y0 && c lsr 24 <> 0 then begin
+                    (* a stop's alpha times the box's opacity *)
+                    let a = ((c lsr 24) land 255) * op / 255 in
+                    if a >= 255 then Gfx.fill g (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) (c land 0xFFFFFF)
+                    else if a > 0 then begin
+                      let sx0 = max (ox + x0) 0 and sx1 = min (ox + x1) g.Gfx.width
+                      and sy0 = max (oy + y0) (max vy0 0) and sy1 = min (oy + y1) (min vy1 g.Gfx.height) in
+                      if sx1 > sx0 && sy1 > sy0 then
+                        Gfx.draw_mask ~opacity:a g sx0 sy0 (full_mask (sx1 - sx0) (sy1 - sy0)) (c land 0xFFFFFF)
+                    end
+                  end)
+                (Layout.bands ~x ~y ~w ~h gr)
+            end
+          | Bg { x; y; w; h; layer; tint; clip; op } ->
+            let yy = oy + y in
+            (match layer.image with
+             | Some src when yy + h > vy0 && yy < vy1 && w > 0 && h > 0 ->
+               (match pic_natural l src with
+                | Some natural ->
+                  (* the box, within its clip *)
+                  let x0, y0, x1, y1 = match clip with
+                    | Some (a, b, c, d) -> (max a x, max b y, min c (x + w), min d (y + h))
+                    | None -> (x, y, x + w, y + h) in
+                  if x1 > x0 && y1 > y0 then
+                    Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) (fun () ->
+                        List.iter (fun (tx, ty, tw, th) ->
+                            if oy + ty + th > vy0 && oy + ty < vy1 then
+                              match pic_image l src tw th with
+                              | Some img -> Picture.draw ~opacity:op ?tint g (ox + tx) (oy + ty) img
+                              | None -> ())
+                          (Layout.tiles ~x ~y ~w ~h layer ~natural))
+                | None -> ())
+             | _ -> ())) (Option.value items ~default:page.items)
+      (* a transformed element (CSS Transforms): its items drawn as laid
+         out on two surfaces of their own, over black and over white (what
+         the view needs of them: the destination's box taken back through
+         the transform), which give each pixel's colour and coverage; then
+         each pixel of the destination sampled back through the transform
+         (bilinear), blended over what is there *)
+      and paint_group l page ~dst m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth =
+        let sm = [| m.(0); m.(1); m.(2); m.(3); m.(4) +. float ox; m.(5) +. float oy |] in
+        match Layout.mat_invert sm with
+        | None -> ()
+        | Some inv ->
+          let bx, by, bw, bh = Layout.map_rect sm gx gy gw gh in
+          let x0 = ref (max bx 0) and y0 = ref (max by (max vy0 0))
+          and x1 = ref (min (bx + bw) dst.Gfx.width) and y1 = ref (min (by + bh) (min vy1 dst.Gfx.height)) in
+          let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
+          Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
+          Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
+          let x0 = !x0 and y0 = !y0 and x1 = !x1 and y1 = !y1 in
+          let resample = resample_group l page ~dst ~inv ~items ~gx ~gy ~gw ~gh ~round ~depth in
+          if x1 > x0 && y1 > y0 then begin
+            let whole = Float.is_integer m.(4) && Float.is_integer m.(5) && m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. in
+            match round with
+            | Some rr when whole ->
+              (* cut to a rounded box, untransformed: its inside drawn
+                 straight on the page, its corners' rectangles resampled *)
+              let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
+              let a = rr.Layout.rr and ci v = int_of_float (Float.ceil v) in
+              let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7)) in
+              let sx = rr.rx + tx and sy = rr.ry + ty in
+              let within (rx, ry, rw, rh) f =
+                let ax = max rx x0 and ay = max ry y0 and bx' = min (rx + rw) x1 and by' = min (ry + rh) y1 in
+                if bx' > ax && by' > ay then f ax ay bx' by' in
+              List.iter (fun rect -> within rect (fun ax ay bx' by' ->
+                  Gfx.with_clip ax ay (bx' - ax) (by' - ay) (fun () ->
+                      paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:ay ~vy1:by' ~depth:(depth + 1))))
+                [ (sx + ci a.(0), sy, rr.rw - ci a.(0) - ci a.(2), top);
+                  (sx, sy + top, rr.rw, rr.rh - top - bot);
+                  (sx + ci a.(6), sy + rr.rh - bot, rr.rw - ci a.(6) - ci a.(4), bot) ];
+              List.iter (fun rect -> within rect resample)
+                [ (sx, sy, ci a.(0), top); (sx + rr.rw - ci a.(2), sy, ci a.(2), top);
+                  (sx, sy + rr.rh - bot, ci a.(6), bot); (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot) ]
+            | None when whole ->
+              (* a move by whole pixels (translate(), an identity
+                 matrix: a scroll-driven page's wrapper, madebyigor.com's,
+                 945 x 11288): its items drawn straight on the page, cut
+                 to the group's visible part; resampled, each frame took
+                 400 ms *)
+              let tx = ox + int_of_float m.(4) and ty = oy + int_of_float m.(5) in
+              Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                  paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+            | _ -> resample x0 y0 x1 y1
+          end
+      (* a group's destination rectangle x0, y0 .. x1, y1 drawn: its
+         items on two surfaces of their own, then each pixel sampled back
+         through the transform; cut to its rounded box, if any *)
+      and resample_group l page ~dst ~inv ~items ~gx ~gy ~gw ~gh ~round ~depth x0 y0 x1 y1 =
+        let x0 = ref x0 and y0 = ref y0 and x1 = ref x1 and y1 = ref y1 in
+        begin
+            (* the source wanted, a pixel around it for the filter *)
+            let sx, sy, sw, sh = Layout.map_rect inv !x0 !y0 (!x1 - !x0) (!y1 - !y0) in
+            let sx0 = max gx (sx - 1) and sy0 = max gy (sy - 1)
+            and sx1 = min (gx + gw) (sx + sw + 1) and sy1 = min (gy + gh) (sy + sh + 1) in
+            let w = sx1 - sx0 and h = sy1 - sy0 in
+            if w > 0 && h > 0 && w * h <= 8_000_000 then begin
+              let black = Gfx.create w h and white = Gfx.create w h in
+              Gfx.without_clip (fun () ->
+                  Gfx.fill black 0 0 w h 0; Gfx.fill white 0 0 w h 0xFFFFFF;
+                  paint_items ~target:black ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1);
+                  paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+              let bp = black.Gfx.pixels and wp = white.Gfx.pixels and dp = dst.Gfx.pixels and dw = dst.Gfx.width in
+              let px a i = Int32.to_int (Bigarray.Array1.unsafe_get a i) land 0xFFFFFF in
+              (* (the surface's pixels: u, v from the destination's x, y) *)
+              let ua = inv.(0) and uc = inv.(2) and ue = inv.(4) -. float sx0 -. 0.5
+              and vb = inv.(1) and vd = inv.(3) and vf = inv.(5) -. float sy0 -. 0.5 in
+              (* sums over a pixel's four neighbours (weights of 65536 in
+                 all): black's r, g, b, white's r, g, b; outside the
+                 surface, nothing there (black over black, white over white) *)
+              let acc = Array.make 6 0 in
+              let add cx cy k =
+                if k > 0 then begin
+                  let b, wh = if cx >= 0 && cx < w && cy >= 0 && cy < h then
+                      let i = cy * w + cx in (px bp i, px wp i) else (0, 0xFFFFFF) in
+                  Array.unsafe_set acc 0 (Array.unsafe_get acc 0 + k * (b lsr 16));
+                  Array.unsafe_set acc 1 (Array.unsafe_get acc 1 + k * ((b lsr 8) land 255));
+                  Array.unsafe_set acc 2 (Array.unsafe_get acc 2 + k * (b land 255));
+                  Array.unsafe_set acc 3 (Array.unsafe_get acc 3 + k * (wh lsr 16));
+                  Array.unsafe_set acc 4 (Array.unsafe_get acc 4 + k * ((wh lsr 8) land 255));
+                  Array.unsafe_set acc 5 (Array.unsafe_get acc 5 + k * (wh land 255))
+                end in
+              for y = !y0 to !y1 - 1 do
+                let fy = float y +. 0.5 in
+                for x = !x0 to !x1 - 1 do
+                  let fx = float x +. 0.5 in
+                  let u = ua *. fx +. uc *. fy +. ue and v = vb *. fx +. vd *. fy +. vf in
+                  let iu = int_of_float (Float.floor u) and iv = int_of_float (Float.floor v) in
+                  if iu >= -1 && iu < w && iv >= -1 && iv < h then begin
+                    let wu = int_of_float ((u -. float iu) *. 256.) and wv = int_of_float ((v -. float iv) *. 256.) in
+                    Array.fill acc 0 6 0;
+                    add iu iv ((256 - wu) * (256 - wv)); add (iu + 1) iv (wu * (256 - wv));
+                    add iu (iv + 1) ((256 - wu) * wv); add (iu + 1) (iv + 1) (wu * wv);
+                    let br = acc.(0) lsr 16 and bg = acc.(1) lsr 16 and bb = acc.(2) lsr 16 in
+                    (* coverage: what white lets through less than black *)
+                    let a = 255 - ((acc.(3) lsr 16 - br) + (acc.(4) lsr 16 - bg) + (acc.(5) lsr 16 - bb)) / 3 in
+                    (* (cut to the rounded box: its coverage there) *)
+                    let k = match round with
+                      | Some rr -> int_of_float (256. *. Layout.rr_cover rr (u +. float sx0 +. 0.5) (v +. float sy0 +. 0.5))
+                      | None -> 256 in
+                    let br = br * k lsr 8 and bg = bg * k lsr 8 and bb = bb * k lsr 8 and a = a * k lsr 8 in
+                    if a > 0 then begin
+                      let di = y * dw + x in
+                      let d = px dp di and na = 255 - min 255 a in
+                      (* (over black: the colour already times its coverage) *)
+                      let r = min 255 (br + (d lsr 16) * na / 255)
+                      and gg = min 255 (bg + ((d lsr 8) land 255) * na / 255)
+                      and b = min 255 (bb + (d land 255) * na / 255) in
+                      Bigarray.Array1.unsafe_set dp di (Int32.of_int ((r lsl 16) lor (gg lsl 8) lor b))
+                    end
+                  end
+                done
+              done
+            end
+        end
+      (* a rounded box (border-radius), filled or a ring: its straight
+         parts filled, its corners' rectangles pixel by pixel, by how much
+         of each the shape covers (the outer less the hole) *)
+      and paint_round g ~ox ~oy ~vy0 ~vy1 (rr : Layout.rrect) hole color sides clip =
+        (* a colour's alpha (0 in its top byte: opaque) and rgb; a side's *)
+        let alpha_of c = if c < 0 then 0 else let a = (c lsr 24) land 255 in if a = 0 then 255 else a in
+        let side i = match sides with Some a -> a.(i) | None -> color in
+        let x0 = ref (max (ox + rr.rx) 0) and y0 = ref (max (oy + rr.ry) (max vy0 0))
+        and x1 = ref (min (ox + rr.rx + rr.rw) g.Gfx.width) and y1 = ref (min (oy + rr.ry + rr.rh) (min vy1 g.Gfx.height)) in
+        let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
+        Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
+        Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
+        let x0 = !x0 and y0 = !y0 and x1 = !x1 and y1 = !y1 in
+        if x1 > x0 && y1 > y0 then begin
+          let fill ?(c = color) ax ay bx' by' =
+            let ax = max ax x0 and ay = max ay y0 and bx' = min bx' x1 and by' = min by' y1 in
+            let alpha = alpha_of c and rgb = c land 0xFFFFFF in
+            if bx' > ax && by' > ay && alpha > 0 then
+              if alpha >= 255 then Gfx.fill g ax ay (bx' - ax) (by' - ay) rgb
+              else Gfx.draw_mask ~opacity:alpha g ax ay (full_mask (bx' - ax) (by' - ay)) rgb in
+          let a = rr.rr and ci v = int_of_float (Float.ceil v) in
+          let sx = ox + rr.rx and sy = oy + rr.ry in
+          let top = max (ci a.(1)) (ci a.(3)) and bot = max (ci a.(5)) (ci a.(7)) in
+          (* the straight parts: three bands, less the hole's rectangle *)
+          let hole_s = Option.map (fun (h : Layout.rrect) -> (ox + h.rx, oy + h.ry, ox + h.rx + h.rw, oy + h.ry + h.rh)) hole in
+          let solid (ax, ay, bx', by') =
+            match hole_s with
+            | Some (hx0, hy0, hx1, hy1) when hx1 > hx0 && hy1 > hy0 ->
+              fill ~c:(side 0) ax ay bx' (min by' hy0);                          (* above it: the top *)
+              fill ~c:(side 2) ax (max ay hy1) bx' by';                          (* below: the bottom *)
+              fill ~c:(side 3) ax (max ay hy0) (min bx' hx0) (min by' hy1);      (* beside it *)
+              fill ~c:(side 1) (max ax hx1) (max ay hy0) bx' (min by' hy1)
+            | _ -> fill ax ay bx' by' in
+          solid (sx + ci a.(0), sy, sx + rr.rw - ci a.(2), sy + top);
+          solid (sx, sy + top, sx + rr.rw, sy + rr.rh - bot);
+          solid (sx + ci a.(6), sy + rr.rh - bot, sx + rr.rw - ci a.(4), sy + rr.rh);
+          (* the corners *)
+          let page_rr = { rr with rx = sx; ry = sy } in
+          let page_hole = Option.map (fun (h : Layout.rrect) -> { h with rx = ox + h.rx; ry = oy + h.ry }) hole in
+          let dp = g.Gfx.pixels and dw = g.Gfx.width in
+          (* a corner's pixel's side (a ring's): split on the line from
+             the outer corner to the hole's (the border widths') *)
+          let bt, br_, bb, bl = match page_hole with
+            | Some h -> (float (h.ry - sy), float (sx + rr.rw - h.rx - h.rw), float (sy + rr.rh - h.ry - h.rh), float (h.rx - sx))
+            | None -> (0., 0., 0., 0.) in
+          let side_at q fx fy =
+            let px = fx -. float sx and py = fy -. float sy in
+            let qx = float sx +. float rr.rw -. fx and qy = float sy +. float rr.rh -. fy in
+            match q with
+            | 0 -> if py *. bl < px *. bt then 0 else 3     (* top left: top or left *)
+            | 1 -> if py *. br_ < qx *. bt then 0 else 1    (* top right *)
+            | 2 -> if qy *. br_ < qx *. bb then 2 else 1    (* bottom right *)
+            | _ -> if qy *. bl < px *. bb then 2 else 3 in  (* bottom left *)
+          let corner (q, (cx, cy, cw, ch)) =
+            for y = max cy y0 to min (cy + ch) y1 - 1 do
+              for x = max cx x0 to min (cx + cw) x1 - 1 do
+                let fx = float x +. 0.5 and fy = float y +. 0.5 in
+                let c = Layout.rr_cover page_rr fx fy
+                        -. (match page_hole with Some h -> Layout.rr_cover h fx fy | None -> 0.) in
+                let col = if sides = None then color else side (side_at q fx fy) in
+                let alpha = alpha_of col and rgb = col land 0xFFFFFF in
+                let k = int_of_float (c *. float alpha) in
+                if k > 0 then begin
+                  let i = y * dw + x in
+                  let d = Int32.to_int (Bigarray.Array1.unsafe_get dp i) land 0xFFFFFF in
+                  let mix s d = (s * k + d * (255 - k)) / 255 in
+                  let r = mix (rgb lsr 16) (d lsr 16) and gg = mix ((rgb lsr 8) land 255) ((d lsr 8) land 255)
+                  and b = mix (rgb land 255) (d land 255) in
+                  Bigarray.Array1.unsafe_set dp i (Int32.of_int ((r lsl 16) lor (gg lsl 8) lor b))
+                end
+              done
+            done in
+          List.iter corner [ (0, (sx, sy, ci a.(0), top)); (1, (sx + rr.rw - ci a.(2), sy, ci a.(2), top));
+                             (3, (sx, sy + rr.rh - bot, ci a.(6), bot)); (2, (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot)) ]
+        end
+      and paint_frame l node ~sx ~sy ~w ~h ~clip ~vy0 ~vy1 ~depth =
+        let x0, y0, x1, y1 = match clip with
+          | Some (a, b, c, d) -> (max sx a, max sy b, min (sx + w) c, min (sy + h) d)
+          | None -> (sx, sy, sx + w, sy + h) in
+        let y0 = max y0 vy0 and y1 = min y1 vy1 in
+        (* made, or loaded again, only with the tree held *)
+        let f = if locked then Some (frame_of l node) else Hashtbl.find_opt l.frames node.Dom.id in
+        match f with
+        | Some f when depth < 4 ->
+          f.fw <- w; f.fh <- h;
+          (match Mutex.protect frames_lock (fun () -> f.child) with
+           | Some c ->
+             if locked && not f.started then (f.started <- true; fetch_pictures c);
+             refresh c ~locked;
+             if locked then route_messages ~top:st.shown l node c;
+             (match c.session with
+              | Some s when locked && s.Scripts.dom.navigation <> None ->
+                (* its scripts navigated: the frame goes there *)
+                let u, _ = Option.get s.dom.navigation in
+                s.dom.navigation <- None;
+                f.current <- Src u; start_frame f
+              | Some ({ Scripts.dom = { submit_request = Some (form, submitter, req); _ }; _ } as s) when locked ->
+                (* a form of the frame's sent: to its target, else the frame *)
+                s.dom.submit_request <- None;
+                navigate_to ~frame:f (form_target ?submitter form c.doc) (nav_of req)
+              | _ ->
+                let cp = if locked then Some (layout_at c ~width:w ~height:h) else c.last in
+                match cp with
+                | Some cp when x1 > x0 && y1 > y0 ->
+                  f.fscroll <- max 0 (min f.fscroll (cp.height - h));
+                  (match c.session with
+                   | Some s when locked -> s.Scripts.view <- (w, h); Scripts.scrolled_to s (0, f.fscroll)
+                   | _ -> ());
+                  let cox = sx and coy = sy - f.fscroll in
+                  let cp = Layout.scrolled cp ~sx:0 ~sy:f.fscroll in
+                  frames_drawn := (x0, y0, x1, y1, f, c, cp, cox, coy) :: !frames_drawn;
+                  Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                      Option.iter (Gfx.fill g x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
+                      paint_items c cp ~ox:cox ~oy:coy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+                | _ -> ())
+           | None -> ())
+        | _ -> () in
+      let to_keep = ref None in
+      selection := Option.map ordered st.sel;
+      Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
+          top_ref := top;
+          offset := box_y - top;
+          let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
+          let l = st.shown in
+          let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in
+          let frames = Hashtbl.fold (fun _ f acc ->
+              let c = Mutex.protect frames_lock (fun () -> f.child) in
+              Obj.repr (Option.map (fun c -> c.last) c) :: Obj.repr f.fscroll :: Obj.repr f.fw :: Obj.repr f.fh
+              :: Obj.repr (match c with Some c -> version c | None -> -1) :: acc) l.frames [] in
+          let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
+                    :: Obj.repr !selection
+                    :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
+                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> (!Dom_api.canvas_gen, !Dom_api.media_gen)))
+                    :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
+          (* (a focused field's caret, and frames' lives while the tree is
+             held, need the painting) *)
+          let keepable = st.focus = None && st.popup = None && not (locked && Hashtbl.length l.frames > 0) && not no_paint_cache in
+          (match !page_painted with
+           | Some (buf, k) when keepable && same_key k key ->
+             incr frames_kept;
+             Gfx.blit buf 0 0 g box_x box_y box_w box_h
+           | _ ->
+             incr frames_painted;
+             frames_drawn := [];
+             mark "before paint";
+             paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+             mark "paint";
+             (* kept once Gui.scroll has returned: its clip (the window's
+                coordinates) would cut the copy (the buffer's) *)
+             to_keep := Some key);
+          (* the caret of the editing host the keys go to (its page's or
+             frame's layout's box for the selection's position), over the
+             page, cut to the page's or the frame's box *)
+          (let ks = match !key_session with
+             | Some ks when not ks.Scripts.closed -> Some ks
+             | _ -> l.session in
+           match ks with
+           | Some ks when ks.Scripts.dom.caret <> None || ks.Scripts.dom.caret_range <> None || ks.Scripts.dom.sel_segments <> [] ->
+             let place =
+               if (match l.session with Some x -> x == ks | None -> false) then
+                 Some (page, page_x, top, box_x, box_y, box_x + box_w, box_y + box_h)
+               else List.find_map (fun (x0, y0, x1, y1, _, c, cp, cox, coy) ->
+                   match c.session with Some x when x == ks -> Some (cp, cox, coy, x0, y0, x1, y1) | _ -> None) !frames_drawn in
+             (match place with
+              | Some (pg, ox, oy, x0, y0, x1, y1) ->
+                (* (a selection: its highlight, translucent, over the text) *)
+                List.iter (fun (tn, s0, e0) ->
+                    List.iter (fun (hx, hy, hw, hh) ->
+                        let ax = max x0 (ox + hx) and ay = max y0 (oy + hy)
+                        and bx = min x1 (ox + hx + hw) and by = min y1 (oy + hy + hh) in
+                        if bx > ax && by > ay then
+                          Gfx.draw_mask ~opacity:90 g ax ay (full_mask (bx - ax) (by - ay)) 0x3390FF)
+                      (Layout.text_spans pg tn s0 e0)) ks.Scripts.dom.sel_segments;
+                (match Dom_api.caret_now ks.Scripts.dom with
+                 | Some (n, b) ->
+                   (match Layout.caret_rect pg n b with
+                    | Some (cx, cy, ch) ->
+                      let sx = ox + cx and sy = oy + cy in
+                      if sx >= x0 && sx < x1 && sy + ch > y0 && sy < y1 then begin
+                        let ya = max sy y0 and yb = min (sy + ch) y1 in
+                        Gfx.fill g sx ya 1 (yb - ya) 0x000000
+                      end
+                    | None -> ())
+                 | None -> ())
+              | None -> ())
+           | _ -> ());
+          (* a select's options, over the page *)
+          (match st.popup with
+           | Some (sel, px, py, pw, font) ->
+             let opts = Forms.options sel in
+             let rowh = font.line + 4 in
+             let ow = List.fold_left (fun m o -> max m (Fonts.width font (Forms.option_label o) + 16)) pw opts in
+             let sx = page_x + px and sy = top + py in
+             Gfx.fill g sx sy ow (rowh * List.length opts + 2) 0xFFFFFF;
+             Gfx.rect g sx sy ow (rowh * List.length opts + 2) 0x767676;
+             let chosen = Forms.selected sel in
+             List.iteri (fun i o ->
+                 let ry = sy + 1 + i * rowh in
+                 let over = ui.Gui.mx >= sx && ui.Gui.mx < sx + ow && ui.Gui.my >= ry && ui.Gui.my < ry + rowh in
+                 if over then Gfx.fill g (sx + 1) ry (ow - 2) rowh 0x1A73E8
+                 else if (match chosen with Some c -> c == o | None -> false) then Gfx.fill g (sx + 1) ry (ow - 2) rowh 0xE8EEF7;
+                 draw_string g (sx + 8) (ry + 2 + font.ascent) (Forms.option_label o) (if over then 0xFFFFFF else 0x202122) font)
+               opts
+           | None -> ());
+          page.height);
+      (match !to_keep with
+       | Some key ->
+         let buf = match !page_painted with
+           | Some (b, _) when b.Gfx.width = box_w && b.Gfx.height = box_h -> b
+           | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
+         Gfx.blit g box_x box_y buf 0 0 box_w box_h;
+         page_painted := Some (buf, key)
+       | None -> ());
+      (* the sideways bar, at the view's foot: dragged, the page follows *)
+      if max_h > 0 then begin
+        let bar_x = box_x + 1 and bar_y = box_y + box_h - 9 and bar_w = view_w and bar_h = 8 in
+        let thumb = max 24 (bar_w * view_w / max 1 page_w) in
+        let room = max 1 (bar_w - thumb) in
+        let px, py = ui.Gui.press in
+        if ui.Gui.buttons land 1 <> 0 && px >= bar_x && px < bar_x + bar_w && py >= bar_y && py < bar_y + bar_h then
+          st.hscroll <- max 0 (min max_h ((ui.Gui.mx - bar_x - thumb / 2) * max_h / room));
+        let tx = bar_x + (room * st.hscroll / max_h) in
+        Gfx.fill g bar_x bar_y bar_w bar_h 0xEDF1F4;
+        Gfx.fill g tx (bar_y + 2) thumb (bar_h - 4) 0xA9B4BE
+      end;
+      (* a link under the pointer: shown below; a click follows it *)
+      let link_at mx my =
+        if my < box_y || my >= box_y + box_h then None
+        else
+          let px = mx - page_x and py = my - !top_ref in
+          Array.fold_left (fun found (l : Layout.link) ->
+              if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l.href else found)
+            None page.links in
+      (* the form control under the pointer: the last box there *)
+      let control_at mx my =
+        if my < box_y || my >= box_y + box_h then None
+        else
+          let px = mx - page_x and py = my - !top_ref in
+          Array.fold_left (fun found (it : Layout.item) ->
+              match it with
+              | Control { x; y; w; h; node; font; _ } when px >= x && px < x + w && py >= y && py < y + h ->
+                Some (node, x, y, w, h, font)
+              | _ -> found) None page.items in
+      (* the open select's option under the pointer *)
+      let popup_at mx my =
+        match st.popup with
+        | Some (sel, px, py, pw, font) ->
+          let opts = Forms.options sel in
+          let rowh = font.line + 4 in
+          let ow = List.fold_left (fun m o -> max m (Fonts.width font (Forms.option_label o) + 16)) pw opts in
+          let sx = page_x + px and sy = !top_ref + py + 1 in
+          if mx >= sx && mx < sx + ow && my >= sy && my < sy + rowh * List.length opts then
+            List.nth_opt opts ((my - sy) / rowh)
+          else None
+        | None -> None in
+      st.hover <- Option.map (Url.resolve st.shown.base) (link_at ui.Gui.mx ui.Gui.my);
+      (match frame_at ui.Gui.mx ui.Gui.my with
+       | Some (_, _, _, _, _, c, cp, cox, coy) ->
+         st.hover <- Option.map (fun (k : Layout.link) -> Url.resolve c.base k.href)
+             (link_in cp (ui.Gui.mx - cox) (ui.Gui.my - coy))
+       | None -> ());
+      if st.hover <> None then ui.Gui.pointer <- Display.Hand;
+      (match control_at ui.Gui.mx ui.Gui.my with
+       | Some (node, _, _, _, _, _) when st.popup = None ->
+         (match Forms.kind node with
+          | Forms.Field _ | Forms.Area -> ui.Gui.pointer <- Display.Text
+          | _ -> ())
+       | _ -> ());
+      if List.mem "\027" ui.Gui.keys then st.popup <- None;
+      (* a click: an event for the scripts at what is under it (the
+         innermost element with a box there: Layout.element_at); its
+         default action unless they prevent it *)
+      (* a click while the scripts have the tree: kept, and made in the
+         frame that has it (its press, its release, its count), after the
+         pointer's queued events; none lost (w3schools' consent dialog,
+         whose page and frame keep their scripts busy, lost most) *)
+      let replayed = ref None in
+      if ui.Gui.clicked && not locked && st.popup = None then begin
+        held_click := Some (ui.Gui.press, (ui.Gui.mx, ui.Gui.my), ui.Gui.clicks);
+        ui.Gui.clicked <- false
+      end else if locked && not ui.Gui.clicked then
+        (match !held_click with
+         | Some (p, (rx, ry), n) ->
+           held_click := None;
+           replayed := Some (ui.Gui.press, ui.Gui.mx, ui.Gui.my, ui.Gui.clicks);
+           ui.Gui.clicked <- true; ui.Gui.press <- p; ui.Gui.mx <- rx; ui.Gui.my <- ry; ui.Gui.clicks <- n
+         | None -> ());
+      (* a click in a frame: its scripts' event, its link (the frame goes
+         there; the window, for _top, _parent, _blank) *)
+      let frame_clicked =
+        ui.Gui.clicked && st.popup = None && (let px, py = ui.Gui.press in frame_at px py <> None) in
+      (if frame_clicked && locked then
+         let px, py = ui.Gui.press in
+         match frame_at px py with
+         | Some (_, _, _, _, f, c, cp, cox, coy) ->
+           st.focus <- None;
+           let x = px - cox and y = py - coy in
+           let allowed = match c.session with
+             | Some s -> (match Layout.element_at () cp ~x ~y with
+                 | Some n ->
+                   let ok = Scripts.event ~at:(x, y - f.fscroll) s n "click" in
+                   if debug then trace "click in a frame at %d,%d: %s%s" x y (Dom.name n)
+                       (match Dom.attr n "class" with Some c -> "." ^ c | None -> "");
+                   (* its default action: a submit button's activation (the
+                      HTML Standard's), its form submitted by the frame's
+                      scripts (the submit event first: a consent dialog's
+                      Decline and Accept, w3schools') *)
+                   (if ok then
+                      let rec button (n : Dom.node) = match Forms.kind n with
+                        | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
+                        | _ -> (match n.parent with Some p -> button p | None -> None) in
+                      match button n with
+                      | Some b when Forms.form_of b <> None -> Scripts.submit_form s b
+                      | _ -> ());
+                   ok
+                 | None -> if debug then trace "click in a frame at %d,%d: nothing" x y; true)
+             | None -> if debug then trace "click in a frame: no scripts"; true in
+           let anchor x y = Option.bind (Layout.element_at () cp ~x ~y) anchor_of in
+           (match anchor x y, anchor (ui.Gui.mx - cox) (ui.Gui.my - coy) with
+            | Some a, Some a2 when allowed && a == a2 ->
+              let url = Url.resolve c.base (Option.value (Dom.attr a "href") ~default:"") in
+              let target = match Dom.attr a "target" with Some t -> String.trim t | None -> "" in
+              (match Url.scheme_of url, c.session with
+               | Some "javascript", Some s -> run_javascript_url s url
+               | Some ("mailto" | "javascript" | "tel"), _ -> ()
+               | _ -> navigate_to ~frame:f target (`Get url))
+            | _ -> ())
+         | None -> ());
+      (* selecting text: a drag on the page from where it was pressed (more
+         than 4 px: not a click); a click elsewhere drops the selection *)
+      let px0, py0 = ui.Gui.press in
+      let in_page x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
+      let dragged = abs (ui.Gui.mx - px0) + abs (ui.Gui.my - py0) > 4 in
+      if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None
+         && control_at px0 py0 = None && not !press_prevented then
+        st.sel <- Some ((px0 - page_x, py0 - !top_ref), (ui.Gui.mx - page_x, ui.Gui.my - !top_ref));
+      if ui.Gui.clicked && not dragged && in_page px0 py0 then st.sel <- None;
+      let page_clicked = ui.Gui.clicked && not frame_clicked && not (dragged && st.sel <> None) in
+      let click_target mx my =
+        if my < box_y || my >= box_y + box_h then None
+        else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
+      (* the click's activation target (the DOM Standard's: its nearest
+         inclusive ancestor with an activation behavior) when that is a
+         submit button: its form submitted once the click is not canceled,
+         drawn or not (an invisible input over a styled label, Amazon's
+         Continue) *)
+      let activation_submit = ref None in
+      let allowed =
+        if page_clicked && locked && st.popup = None && st.shown.session <> None then
+          let px, py = ui.Gui.press in
+          let target = click_target px py in
+          (* (the focus moved at the press: the pointer's events) the
+             click, and a second's dblclick *)
+          match target with
+          | Some n ->
+            let ok = event ~at:(px - box_x, py - box_y) n "click" in
+            if debug && not ok then trace "click at %d,%d: canceled by the page's scripts" px py;
+            if ui.Gui.clicks = 2 then ignore (event ~at:(px - box_x, py - box_y) n "dblclick");
+            (if ok then
+               let rec activation (n : Dom.node) =
+                 match Forms.kind n with
+                 | Forms.Button { submit = true; _ } -> if Forms.disabled n then None else Some n
+                 | Forms.Not_control when not (Dom.is_html n "label" || Dom.is_html n "summary"
+                                               || ((Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None)) ->
+                   (match n.parent with Some p -> activation p | None -> None)
+                 | _ -> None in
+               match activation n with
+               | Some b when Forms.form_of b <> None -> activation_submit := Some b
+               | _ -> ());
+            ok
+          | None -> true
+        else true in
+      let control_clicked =
+        page_clicked && locked && (st.popup <> None
+                           || (let px, py = ui.Gui.press in control_at px py <> None)) in
+      (if control_clicked && allowed then begin
+         let px, py = ui.Gui.press in
+         match st.popup with
+         | Some (sel, _, _, _, _) ->
+           (match popup_at px py with Some o -> Forms.select sel o; ignore (event sel "change") | None -> ());
+           st.popup <- None
+         | None ->
+           match control_at px py, control_at ui.Gui.mx ui.Gui.my with
+           (* an audio's controls: the part clicked, the element's own
+              steps (its play(), pause(), muted, currentTime) *)
+           | Some (node, x, _, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && Dom.is_html node "audio" ->
+             let rx = px - (page_x + x) in
+             let bar_x, bar_w = media_parts ~w ~h font in
+             let action, frac =
+               if rx < h then ("toggle", 0.)
+               else if rx >= w - h then ("mute", 0.)
+               else if bar_w > 0 && rx >= bar_x - 4 && rx < bar_x + bar_w + 4 then
+                 ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
+               else ("", 0.) in
+             (match st.shown.session with
+              | Some s when action <> "" ->
+                let h = Dom_api.handle s.Scripts.dom node in
+                ignore (Scripts.eval s ~name:"controls" (Printf.sprintf "__mediaControl(%s, %S, %g)" (Scripts.js_string h) action frac))
+              | _ -> ());
+             st.focus <- None
+           | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
+             (match Forms.kind node with
+              | Forms.Field _ | Forms.Area ->
+                (* the caret at the click, along the first line *)
+                let v = Forms.value node in
+                let target = px - (page_x + x + 4) in
+                let rec find c = if c >= String.length v then c
+                  else if Fonts.width font (shown_prefix node (next_char v c)) > target then c
+                  else find (next_char v c) in
+                st.focus <- Some (node, if Forms.kind node = Forms.Area then String.length v else find 0);
+                ui.Gui.field <- -1
+              | Forms.Check | Forms.Radio -> Forms.toggle node; ignore (event node "change"); st.focus <- None
+              | Forms.Button { submit = true; _ } -> st.focus <- None; submit ~submitter:node node
+              | Forms.Select -> st.focus <- None; st.popup <- Some (node, x, y + h, w, font)
+              | _ -> ())
+           | _ -> ()
+       end
+       else if page_clicked && st.shown.session = None then st.focus <- None);
+      (* (a submit button not drawn as a control, or not where the press
+         was: its activation here; one drawn and clicked was submitted
+         above) *)
+      (match !activation_submit with
+       | Some b ->
+         let px, py = ui.Gui.press in
+         let drawn = control_clicked && (match control_at px py with Some (c, _, _, _, _, _) -> c == b | None -> false) in
+         if not drawn then begin
+           if debug then trace "click: the activation of %s, its form submitted" (Dom.name b);
+           st.focus <- None; submit ~submitter:b b
+         end
+       | None -> ());
+      (if page_clicked && not control_clicked && allowed then
+         let px, py = ui.Gui.press in
+         let anchor x y = Option.bind (click_target x y) anchor_of in
+         match anchor px py, anchor ui.Gui.mx ui.Gui.my with
+         | Some a, Some a2 when a == a2 ->
+           let h = Option.value (Dom.attr a "href") ~default:"" in
+           let named = match Dom.attr a "target" with Some t -> String.trim t | None -> "" in
+           let target = Url.resolve st.shown.base h in
+           let here, _ = Url.strip_fragment st.shown.response.url in
+           (match Url.strip_fragment target with
+            | t, Some f when t = here ->
+              st.address <- target;
+              (match List.assoc_opt f page.anchors with
+               | Some y -> Gui.scroll_to ui 2 y | None -> ())
+            | _ ->
+              (* a download attribute: the hyperlink downloaded (same
+                 origin, data: and blob: URLs; another origin's followed) *)
+              let origin u = match Url.scheme_of u with
+                | Some ("http" | "https") -> (match Http.parse_url u with tls, h, port, _ -> Some (tls, h, port) | exception _ -> None)
+                | _ -> None in
+              let download = match Dom.attr a "download" with
+                | Some name ->
+                  (match Url.scheme_of target with
+                   | Some "blob" ->
+                     (match st.shown.session with
+                      | Some s ->
+                        ignore (Scripts.eval s ~name:"download"
+                                  (Printf.sprintf "__downloadHyperlink(%s, %s)" (Scripts.js_string target) (Scripts.js_string name)));
+                        true
+                      | None -> false)
+                   | Some "data" -> download_link target name None; true
+                   | _ when origin target <> None && origin target = origin st.shown.response.url ->
+                     download_link target name None; true
+                   | _ -> false)
+                | None -> false in
+              if not download then
+              match Url.scheme_of target, st.shown.session with
+              | Some "javascript", Some s -> run_javascript_url s target
+              | Some ("mailto" | "javascript" | "tel"), _ -> ()
+              | _ -> navigate_to named (`Get target))
+         | Some a, a2 ->
+           if debug then trace "link %s not followed: the release at %d,%d is over %s" (Option.value (Dom.attr a "href") ~default:"")
+               ui.Gui.mx ui.Gui.my (match a2 with Some a2 -> Option.value (Dom.attr a2 "href") ~default:"" | None -> "no link")
+         | _ -> ());
+      (* (the pointer where it is now, after a replayed click) *)
+      (match !replayed with
+       | Some (p, x, y, n) -> ui.Gui.press <- p; ui.Gui.mx <- x; ui.Gui.my <- y; ui.Gui.clicks <- n
+       | None -> ());
+      let t_painted = now () in
+      (* the scripts: the viewport as it is now (their observers, scroll
+         events), and a scroll they asked for *)
+      (* a script asked to go elsewhere (location.href = ..., assign,
+         replace, reload): once its run is over, as browsers do *)
+      if locked then
+        List.iter (fun t ->
+            match t.shown.session with
+            | Some s ->
+              (match s.Scripts.dom.downloads_asked with
+               | [] -> ()
+               | l -> s.dom.downloads_asked <- []; List.iter (fun (u, name, data) -> download_link u name data) l);
+              (match s.Scripts.dom.navigation with
+               | Some (url, replace) ->
+                 s.dom.navigation <- None;
+                 let referrer = t.shown.response.url in
+                 if replace then (t.arrival_scroll <- Some 0; t.focus <- None; t.popup <- None; start ~referrer ~tab:t url)
+                 else go ~referrer ~tab:t url
+               | None -> ());
+              (* a script's focus(): the keys go to the text control it focused *)
+              (match s.dom.focus_request with
+               | Some req ->
+                 s.dom.focus_request <- None;
+                 if t == st && req <> None then key_session := Some s;
+                 if t == st then
+                   (match req with
+                    | Some n when (match Forms.kind n with Forms.Field _ | Forms.Area -> true | _ -> false) ->
+                      if (match t.focus with Some (f, _) -> f != n | None -> true) then
+                        t.focus <- Some (n, String.length (Forms.value n))
+                    | Some _ | None -> t.focus <- None)
+               | None -> ());
+              (* form.submit() (no submit event), requestSubmit() (one, which
+                 may cancel it): the form sent, as a click on its button *)
+              (match s.dom.submit_request with
+               | Some (form, submitter, req) ->
+                 s.dom.submit_request <- None;
+                 navigate_to ~tab:t (form_target ?submitter form t.shown.doc) (nav_of req)
+               | None -> ());
+              (* window.open: a tab (only after the user's click: the
+                 popups' blocker) *)
+              let opened = List.rev s.dom.opened in
+              s.dom.opened <- [];
+              List.iter (fun u -> ignore (open_tab u)) opened
+            | None -> ()) !tabs;
+      (match st.shown.session with
+       | Some s when locked ->
+         s.Scripts.view <- (!page_width, box_h);
+         Scripts.scrolled_to s (st.hscroll, !offset);
+         (* the CSS animations' events met by the restyles since: each to
+            its document's page (the page's own, or a frame's) *)
+         List.iter (fun ((n : Dom.node), typ, name, t) ->
+             let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+             let d = root n in
+             if d == st.shown.doc then Scripts.animation_event s n typ name t
+             else match page_of_doc st.shown d with
+               | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
+               | _ -> ()) (Style.take_anim_events ());
+         (match s.want_scroll with
+          | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
+          | None -> ())
+       | _ -> ());
+      (* the status line *)
+      Gfx.fill g 0 (height - 22) width 22 0xE8EDF2;
+      let status = match st.loading, st.hover with
+        | Some (u, _), _ -> "loading " ^ u ^ "..."
+        | None, Some h -> h
+        | None, None ->
+          (if st.shown.title <> "" then st.shown.title ^ "  \xc2\xb7  " else "") ^ st.shown.response.status
+          ^ (if not locked then "  \xc2\xb7  scripts running..." else "") in
+      (* a download: under way (its progress), or done in the last 10 s *)
+      let dl = Mutex.protect Loader.downloads_lock (fun () ->
+          List.find_opt (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads
+          |> Option.map (fun (d : Loader.download) -> (d, d.d_got, d.d_done, d.d_error))) in
+      let mb b = Printf.sprintf "%.1f MB" (float b /. 1048576.) in
+      let dl_text = match dl with
+        | Some (d, got, false, _) ->
+          "Downloading " ^ d.Loader.d_name ^ ": " ^ mb got ^ (match d.d_total with Some t -> " of " ^ mb t | None -> "")
+        | Some (d, got, true, None) -> "Saved " ^ d.Loader.d_path ^ " (" ^ mb got ^ ")"
+        | Some (d, _, true, Some e) -> "Download of " ^ d.Loader.d_name ^ " failed: " ^ e
+        | None -> "" in
+      (* the download on the right, the rest on the left *)
+      let cols = (width - 16) / Gfx.char_w in
+      let dl_cols = min (cols / 2) (Gfx.cells dl_text) in
+      ignore (Gfx.text ~max:(if dl_text = "" then cols else cols - dl_cols - 2) g 8 (height - 19) status Gui.muted);
+      if dl_text <> "" then
+        ignore (Gfx.text ~max:dl_cols g (width - 8 - dl_cols * Gfx.char_w) (height - 19) dl_text 0x1F6F3F);
+      (match dl with
+       | Some (d, got, false, _) when not busy ->
+         (match d.Loader.d_total with
+          | Some t when t > 0 ->
+            Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
+            Gfx.fill g 0 (height - 22) (width * min got t / t) 3 0x3A9D5B
+          | _ -> ())
+       | _ -> ());
+      (* the progress bar: the requests answered over those asked for (it
+         goes back when the page asks for more) *)
+      if busy then begin
+        let got, asked = Loader.counts (if st.loading <> None then st.fetching else st.shown.progress) in
+        let w = if asked = 0 then 0 else width * min got asked / asked in
+        Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
+        Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
+      end;
+      frames_time := !frames_time +. (now () -. t_frame);
+      mark "end";
+      if debug && now () -. t_frame > 0.15 then begin
+        let l = List.rev !frame_marks in
+        let rec steps = function
+          | (_, t0) :: ((n, t1) :: _ as rest) -> Printf.sprintf "%s %.0f" n ((t1 -. t0) *. 1000.) :: steps rest
+          | _ -> [] in
+        trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
+      end;
+      if debug && now () -. !frames_told >= 10. then begin
+        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s" !frames_painted !frames_kept
+          (!frames_time *. 1000.) (now () -. !frames_told);
+        frames_painted := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
+      end;
+      if now () -. t_frame > 0.05 then
+        trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"
+          ((now () -. t_frame) *. 1000.) ((t_paint -. t_frame) *. 1000.) ((t_painted -. t_paint) *. 1000.)
+          !drawn (Array.length page.items);
+      st))
+
+(* the window's end by an exception: told in the system's log (where a
+   window's program has no terminal to read), with where it was raised *)
+let windowed f =
+  Printexc.record_backtrace true;
+  try f () with e ->
+    let bt = Printexc.get_backtrace () in
+    Mynos.log (Printf.sprintf "ariadne: ended by %s\n%s" (Printexc.to_string e) bt);
+    prerr_endline ("ariadne: " ^ Printexc.to_string e);
+    exit 2
+
+let () =
+  Loader.name_thread "ariadne";
+  match List.tl (Array.to_list Sys.argv) with
+  | [ "--dump"; url ] -> dump url
+  | [ "--layout"; url ] -> layout_dump url 800
+  | [ "--layout"; url; w ] -> layout_dump url (Option.value (int_of_string_opt w) ~default:800)
+  | [ "--time"; url ] -> time url
+  | [ "--check-images" ] -> Check_images.run ()
+  | [ "--check-js" ] -> Check_js.run ()
+  | [ "--check-media" ] -> check_media ()
+  | [ url ] when url <> "" && url.[0] <> '-' -> windowed (fun () -> window (Url.of_typed url))
+  | [] -> windowed (fun () -> window "about:start")
+  | _ -> usage ()

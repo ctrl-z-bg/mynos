@@ -5,6 +5,7 @@ type response = {
   reason : string;
   headers : (string * string) list;
   body : string;
+  truncated : bool;
 }
 
 exception Error of string
@@ -42,11 +43,13 @@ let find_sub s sub from =
     else go (i + 1) in
   go from
 
-(* "1a;ext\r\n" chunks, up to the "0" one *)
-let unchunk s =
+(* "1a;ext\r\n" chunks, up to the "0" one ([partial]: the whole chunks
+   of a cut answer) *)
+let unchunk ?(partial = false) s =
   let b = Buffer.create (String.length s) in
   let rec go pos =
     match find_sub s "\r\n" pos with
+    | None when partial -> Buffer.contents b
     | None -> error "HTTP: a chunk's size is missing"
     | Some eol ->
       let line = String.sub s pos (eol - pos) in
@@ -56,9 +59,14 @@ let unchunk s =
       | None -> error "HTTP: bad chunk size %S" line
       | Some 0 -> Buffer.contents b
       | Some n ->
-        if eol + 2 + n > String.length s then error "HTTP: a chunk is cut";
-        Buffer.add_string b (String.sub s (eol + 2) n);
-        go (eol + 2 + n + 2) in
+        if eol + 2 + n <= String.length s then begin
+          Buffer.add_string b (String.sub s (eol + 2) n);
+          go (eol + 2 + n + 2)
+        end else if partial then begin
+          (* the cut chunk: what came of it *)
+          Buffer.add_string b (String.sub s (eol + 2) (String.length s - eol - 2));
+          Buffer.contents b
+        end else error "HTTP: a chunk is cut" in
   go 0
 
 let split_head s =
@@ -84,20 +92,20 @@ let parse_head head =
         | None -> None) lines in
     status, reason, headers
 
-let parse_response s =
+let parse_response ?(truncated = false) s =
   match split_head s with
   | None -> error "HTTP: the answer has no end of headers"
   | Some (head, rest) ->
     let status, reason, headers = parse_head head in
     let body =
       match List.assoc_opt "transfer-encoding" headers, List.assoc_opt "content-length" headers with
-      | Some te, _ when lower te = "chunked" -> unchunk rest
+      | Some te, _ when lower te = "chunked" -> unchunk ~partial:truncated rest
       | _, Some cl ->
         (match int_of_string_opt (String.trim cl) with
          | Some n when n <= String.length rest -> String.sub rest 0 n
          | _ -> rest)
       | _ -> rest in
-    { status; reason; headers; body }
+    { status; reason; headers; body; truncated }
 
 let header name r = List.assoc_opt (lower name) r.headers
 
@@ -136,7 +144,66 @@ let body_end s =
          | None -> Some `Close)
       | _ -> Some `Close
 
-let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) url =
+(* connections kept open after an answer whose end was known, for the
+   next request to the same server. Per server at most [per_server]
+   connections (6: what browsers open for HTTP/1.1), opened at once if
+   asked at once (netd carries them together: their handshakes overlap):
+   a request without a free connection opens one if it may, else waits
+   for one. A program's threads share them; netd closes those of a
+   program that has ended *)
+type key = bool * string * int
+type kept = { kn : Net.t; ks : int; key : key }
+type server = { mutable count : int }   (* open (or opening) connections *)
+
+let pool : kept list ref = ref []         (* idle, the most recent first *)
+let servers : (key, server) Hashtbl.t = Hashtbl.create 8
+let pool_lock = Mutex.create ()
+let changed = Condition.create ()
+let max_kept = 16
+let per_server = 6
+
+let server key = match Hashtbl.find_opt servers key with
+  | Some sv -> sv
+  | None -> let sv = { count = 0 } in Hashtbl.replace servers key sv; sv
+
+(* a connection gone (under pool_lock) *)
+let gone key = let sv = server key in sv.count <- max 0 (sv.count - 1); Condition.broadcast changed
+
+let close_kept k =
+  (try Net.call k.kn (Net.Close k.ks) with _ -> ());
+  Mutex.protect pool_lock (fun () -> gone k.key)
+
+(* an idle connection to the server, or the right to open one *)
+let acquire key =
+  Mutex.protect pool_lock (fun () ->
+      let rec loop () =
+        match List.partition (fun k -> k.key = key) !pool with
+        | k :: others, rest -> pool := others @ rest; `Idle k
+        | [], _ ->
+          let sv = server key in
+          if sv.count < per_server then (sv.count <- sv.count + 1; `Open)
+          else (Condition.wait changed pool_lock; loop ()) in
+      loop ())
+
+let opened key ~ok =
+  Mutex.protect pool_lock (fun () ->
+      let sv = server key in
+      if not ok then sv.count <- max 0 (sv.count - 1);
+      Condition.broadcast changed)
+
+let give_back k =
+  let dropped = Mutex.protect pool_lock (fun () ->
+      let l = k :: !pool in
+      let drop = if List.length l > max_kept then List.filteri (fun i _ -> i >= max_kept) l else [] in
+      pool := List.filteri (fun i _ -> i < max_kept) l;
+      Condition.broadcast changed;
+      drop) in
+  List.iter close_kept dropped
+
+(* a reused connection the server had closed: tried again on a new one *)
+exception Stale
+
+let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) ?max_body ?stream url =
   let tls, host, port, path = parse_url url in
   let meth = match meth, body with
     | Some m, _ -> m | None, Some _ -> "POST" | None, None -> "GET" in
@@ -147,49 +214,161 @@ let request_once ?net ?meth ?(headers = []) ?body ?(timeout = 30000) url =
                  else Printf.sprintf "%s:%d" host port) in
   if not (has "host") then Printf.bprintf b "Host: %s\r\n" default;
   if not (has "user-agent") then Buffer.add_string b "User-Agent: MyNOS\r\n";
-  if not (has "connection") then Buffer.add_string b "Connection: close\r\n";
   (match body with
    | Some d when not (has "content-length") ->
      Printf.bprintf b "Content-Length: %d\r\n" (String.length d)
+   (* (the Fetch Standard's: a POST or PUT with no body says it has none) *)
+   | None when (meth = "POST" || meth = "PUT") && not (has "content-length") ->
+     Buffer.add_string b "Content-Length: 0\r\n"
    | _ -> ());
   List.iter (fun (k, v) -> Printf.bprintf b "%s: %s\r\n" k v) headers;
   Buffer.add_string b "\r\n";
   Option.iter (Buffer.add_string b) body;
-  let n = match net with Some n -> n | None -> Net.connect () in
-  let call r = try Net.call n r with Ipc.Remote_error (_, m) -> raise (Error m) in
-  let s =
-    if tls then call (Net.Connect_tls (host, port))
-    else call (Net.Connect (call (Net.Resolve host), port)) in
-  Fun.protect ~finally:(fun () -> try Net.call n (Net.Close s) with _ -> ())
-    (fun () ->
-       call (Net.Set_timeout (s, timeout));
-       ignore (call (Net.Send (s, Buffer.contents b)));
-       let answer = Buffer.create 4096 in
-       (* the body's end, worked out once the head is in: not the whole
-          answer parsed again after every piece (quadratic on large ones) *)
-       let ending = ref None in
-       let rec read () =
-         match call (Net.Recv (s, 16384)) with
-         | "" -> ()
-         | data ->
-           Buffer.add_string answer data;
-           if !ending = None then ending := body_end (Buffer.contents answer);
-           let n = Buffer.length answer in
-           let finished = match !ending with
-             | None | Some `Close -> false
-             | Some (`Length total) -> n >= total
-             | Some `Chunked ->
-               n >= 5 && Buffer.sub answer (n - 5) 5 = "0\r\n\r\n"
-               && complete (Buffer.contents answer) in
-           if not finished then read () in
-       read ();
-       parse_response (Buffer.contents answer))
+  let asked_close = List.exists (fun (k, v) -> lower k = "connection" && lower (String.trim v) = "close") headers in
+  let key = (tls, host, port) in
+  (* a new connection, its place among the server's already taken *)
+  let fresh () =
+    match
+      let n = match net with Some n -> n | None -> Net.connect () in
+      let call r = try Net.call n r with Ipc.Remote_error (_, m) -> raise (Error m) in
+      let s =
+        if tls then call (Net.Connect_tls (host, port))
+        else call (Net.Connect (call (Net.Resolve host), port)) in
+      { kn = n; ks = s; key }
+    with
+    | k -> opened key ~ok:true; k
+    | exception e -> opened key ~ok:false; raise e in
+  (* one exchange on a connection: the answer, and whether the connection
+     may serve again *)
+  let exchange k ~reused =
+    let call r = try Net.call k.kn r with Ipc.Remote_error (_, m) -> raise (Error m) in
+    let answer = Buffer.create 4096 in
+    let recv () =
+      match call (Net.Recv (k.ks, 16384)) with
+      | "" when reused && Buffer.length answer = 0 -> raise Stale
+      | d -> d
+      | exception Error _ when reused && Buffer.length answer = 0 -> raise Stale in
+    (match call (Net.Set_timeout (k.ks, timeout)); call (Net.Send (k.ks, Buffer.contents b)) with
+     | _ -> ()
+     | exception Error _ when reused -> raise Stale);
+    (* the body's end, worked out once the head is in: not the whole
+       answer parsed again after every piece (quadratic on large ones) *)
+    let ending = ref None in
+    let cut = ref false in
+    (* a body streamed ([stream]'s writer, once the head is in): Content-
+       Length's bytes, chunks decoded as they come, or all to the close *)
+    let streaming = ref None and decided = ref (stream = None) in
+    let left = ref (-1) and chunked = ref false and cbuf = Buffer.create 64 and cstate = ref `Size and fed_all = ref false in
+    let feed w data =
+      if !chunked then begin
+        Buffer.add_string cbuf data;
+        let s = Buffer.contents cbuf in
+        let pos = ref 0 and stop = ref false in
+        while not !stop && not !fed_all do
+          match !cstate with
+          | `Size ->
+            (match find_sub s "\r\n" !pos with
+             | None -> stop := true
+             | Some eol ->
+               let line = String.sub s !pos (eol - !pos) in
+               let line = match String.index_opt line ';' with Some i -> String.sub line 0 i | None -> line in
+               (match int_of_string_opt ("0x" ^ String.trim line) with
+                | Some 0 -> fed_all := true
+                | Some k -> cstate := `Data k; pos := eol + 2
+                | None -> error "HTTP: bad chunk size %S" line))
+          | `Data k ->
+            let avail = String.length s - !pos in
+            if avail = 0 then stop := true
+            else begin
+              let t = min k avail in
+              w (String.sub s !pos t); pos := !pos + t;
+              cstate := if t = k then `Crlf else `Data (k - t)
+            end
+          | `Crlf -> if String.length s - !pos >= 2 then (pos := !pos + 2; cstate := `Size) else stop := true
+        done;
+        let rest = String.sub s !pos (String.length s - !pos) in
+        Buffer.clear cbuf; Buffer.add_string cbuf rest
+      end else if !left >= 0 then begin
+        let t = min !left (String.length data) in
+        if t > 0 then w (String.sub data 0 t);
+        left := !left - t;
+        if !left = 0 then fed_all := true
+      end else w data in
+    let rec read () =
+      match recv () with
+      | "" -> ()
+      | data when !streaming <> None ->
+        feed (Option.get !streaming) data;
+        if not !fed_all then read ()
+      | data ->
+        Buffer.add_string answer data;
+        if !ending = None then
+          ending := (match body_end (Buffer.contents answer) with
+              | Some (`Length _ | `Chunked | `Close) as e ->
+                (* no body: a HEAD, 204, 304 *)
+                let s = Buffer.contents answer in
+                (match split_head s with
+                 | Some (head, _) ->
+                   (match parse_head head with
+                    | st, _, _ when meth = "HEAD" || st = 204 || st = 304 ->
+                      Some (`Length (String.length head + 4))
+                    | _ -> e
+                    | exception Error _ -> e)
+                 | None -> e)
+              | None -> None);
+        (* the head in: streamed, if [stream] takes the body *)
+        if not !decided && !ending <> None then begin
+          decided := true;
+          match split_head (Buffer.contents answer), stream with
+          | Some (head, rest), Some f ->
+            (match parse_head head with
+             | st, _, hs ->
+               (match f st hs with
+                | Some w ->
+                  streaming := Some w;
+                  (match !ending with
+                   | Some (`Length total) -> left := total - String.length head - 4
+                   | Some `Chunked -> chunked := true
+                   | _ -> ());
+                  Buffer.clear answer; Buffer.add_string answer (head ^ "\r\n\r\n");
+                  if !left = 0 then fed_all := true else feed w rest
+                | None -> ())
+             | exception Error _ -> ())
+          | _ -> ()
+        end;
+        if !streaming <> None then (if not !fed_all then read ())
+        else begin
+          let n = Buffer.length answer in
+          let finished = match !ending with
+            | None | Some `Close -> false
+            | Some (`Length total) -> n >= total
+            | Some `Chunked ->
+              n >= 5 && Buffer.sub answer (n - 5) 5 = "0\r\n\r\n"
+              && complete (Buffer.contents answer) in
+          (* past [max_body]: no more read (the connection not kept) *)
+          let over = match max_body with Some m -> n > m | None -> false in
+          if over then cut := true
+          else if not finished then read ()
+        end in
+    read ();
+    let streamed = !streaming <> None in
+    let r = parse_response ~truncated:(!cut || streamed) (Buffer.contents answer) in
+    (* a streamed body: cut if it ended before its end *)
+    let r = if streamed then { r with truncated = not !fed_all && (!left > 0 || !chunked) } else r in
+    let again = (match !ending with Some (`Length _ | `Chunked) -> true | _ -> false)
+                && not !cut && not streamed && not asked_close
+                && (match header "connection" r with Some c -> lower (String.trim c) <> "close" | None -> true) in
+    (r, again) in
+  let run k ~reused =
+    match exchange k ~reused with
+    | r, again -> if again then give_back k else close_kept k; r
+    | exception e -> close_kept k; raise e in
+  let rec go () =
+    match acquire key with
+    | `Idle k -> (try run k ~reused:true with Stale -> go ())
+    | `Open -> run (fresh ()) ~reused:false in
+  go ()
 
-(* {1 Redirects} *)
-
-(* the URL a Location names, from the one that answered: absolute,
-   scheme-relative (//host/path), from the host's root (/path), or
-   relative to the answering path's directory *)
 let resolve url location =
   let l = String.trim location in
   let has p = String.length l >= String.length p
@@ -214,9 +393,12 @@ let credential (k, _) =
 
 let host_of url = let _, h, p, _ = parse_url url in (lower h, p)
 
-let request ?net ?meth ?(headers = []) ?body ?timeout ?(redirects = 5) url =
+(* redirects (301, 302, 303, 307, 308) followed, at most [redirects] (0:
+   the redirect is the answer; a browser follows them itself, by the
+   Fetch Standard's steps: Ariadne) *)
+let request ?net ?meth ?(headers = []) ?body ?timeout ?max_body ?stream ?(redirects = 5) url =
   let rec go url meth headers body left =
-    let r = request_once ?net ?meth ?body ~headers ?timeout url in
+    let r = request_once ?net ?meth ?body ~headers ?timeout ?max_body ?stream url in
     match r.status, header "location" r with
     | (301 | 302 | 303 | 307 | 308), Some loc when left > 0 ->
       let next = resolve url loc in
@@ -236,7 +418,7 @@ let request ?net ?meth ?(headers = []) ?body ?timeout ?(redirects = 5) url =
         if host_of next = host_of url then headers
         else List.filter (fun h -> not (credential h)) headers in
       go next meth headers body (left - 1)
-    | (301 | 302 | 303 | 307 | 308), Some _ -> error "%s: too many redirects" url
+    | (301 | 302 | 303 | 307 | 308), Some _ when redirects > 0 -> error "%s: too many redirects" url
     | _ -> r in
   go url meth headers body redirects
 

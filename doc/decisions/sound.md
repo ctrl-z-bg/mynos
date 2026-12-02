@@ -88,8 +88,9 @@ Linux's vc4 driver and Circle's HDMI sound device):
   DREQ, from two buffers whose control blocks point at each other. No
   interrupt: a thread looks every 10 ms which buffer the DMA plays and
   fills the other (43.5 ms each, ten IEC 958 blocks).
-- 44100 Hz out (HDMI's sinks take 32, 44.1 or 48 kHz): the mixer stays
-  at 22050, each frame doubled with a midpoint before it.
+- 44100 Hz out (HDMI's sinks take 32, 44.1 or 48 kHz): the mixer's own
+  rate since media.md's choice 5 (until then 22050, each frame doubled
+  with a midpoint before it).
 - The sink rebuilds the audio clock from the TMDS clock: N (6272) and
   CTS = pixel clock × N / (128 × 44100). The firmware chose the mode and
   does not say its pixel clock: it is the frame's size (the HDMI block's
@@ -108,3 +109,30 @@ The Game Boy's sound in camlboy (CAMLBOY does not emulate it); a shared
 buffer instead of copied samples; recording (the SB16 can). A Pi 3's HDMI
 (other addresses, its clocks read from the PLL) and the Pi 4's analogue
 jack (PWM); 48 kHz.
+
+### 7. 44100 Hz, a stream's rate, its position (media.md, 2026-12-02)
+
+For music and for media (`media.md`, choice 5): the card plays 44100 Hz
+(the SB16's DSP 4.xx, and HDMI without doubling), in halves of 8 KB (46
+ms, as before). A stream has its own rate: `open` keeps 22050 Hz, what
+every program sent until then, and `open_at` takes 8000 to 96000; the
+mix resamples each stream to the card's by linear interpolation (a
+stream above 44100 Hz loses what the card cannot play, without a
+filter). A stream has its own volume (`stream_volume`), and `position`
+says how many of its frames the card has played: those mixed before the
+half it plays now, and of that half's as many as the time since it
+began, so within a few milliseconds. A player's pictures follow it.
+
+A stream's samples can also come through a ring shared with its program
+(`open_shared`, `mynos_sound.h`): a shared message of a 64-byte header
+(the program's count of frames written, soundd's of frames taken, each
+read with acquire and written with release) and the frames. The mix
+reads the ring where soundd's own queue would be; `wait` answers once the
+ring holds no more than asked. No request and no copy per write: what
+mediad (media.md) and SDL's audio need.
+
+A stream can be paused (`pause`, 2026-12-02, for mediad): it is not
+mixed and its position stays, so what its ring holds is heard when it
+plays again, not after the pause. mediad also opens a stream paused and
+lets it play once its ring holds a quarter of a second.
+

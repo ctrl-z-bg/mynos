@@ -14,6 +14,8 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `sntp [SERVER]` | an NTP server's time, and how far off MyNOS's clock is |
 | `whois NAME` | who holds a domain (IANA, then the registry it names) |
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
+| `ipcd [-p PORT] [-s SSHPORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH; it finds them on the local network |
+| `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
 
 The agent gets the tool `dns_lookup` (dig).
 
@@ -78,10 +80,11 @@ ssh -W 127.0.0.1:80 alice@MYNOS           stdin and stdout to MyNOS's port 80
 ```
 
 The forwarding goes to MyNOS itself only (`127.0.0.1`, `localhost`);
-`sshd -F` lets it go anywhere MyNOS reaches. MyNOS's sockets have no
-half close: when the other side ends its input (`ssh -W` at the end of a
-file), the connection stays open until one of the two closes it. The
-other direction (`ssh -R`) is not there yet.
+`sshd -F` lets it go anywhere MyNOS reaches. When the other side ends
+its input (`ssh -W` at the end of a file), the server gets the end and
+may still answer (a half close; on a MyNOS older than 2026-12-02 the
+connection stays open until one of the two closes it). The other
+direction (`ssh -R`) is not there yet.
 
 ### From the host, with QEMU
 
@@ -141,6 +144,53 @@ scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
 
 A remote path is from the user's home folder unless it starts with `/`.
 SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
+
+## Services of another MyNOS: ipcd
+
+Every MyNOS service speaks a typed protocol; `ipcd` carries its messages
+to another MyNOS, so that `pi400/fatfs`, here, is the Pi 400's files
+(doc/decisions/remote-ipc.md in MyNOS's sources; the manual's 9.10).
+
+On the machine that offers: `/disk/ipc/exports`, one service a line,
+`full` or `read-only` (only the requests that change nothing, and fs/1's
+open for reading); `sshd &` and `ipcd &`. Nothing else is reachable.
+
+Finding and trusting: an ipcd that exports announces its machine on the
+local network (a UDP broadcast, port 7419: its name, `/disk/ipc/name`,
+and its key, sshd's host key, signed). On the other machine, `ipcd &`
+and `ipc peers` list it as new; `ipc trust NAME`, on both machines,
+shows a code made from the two keys: if it is the same, each key goes
+into the other's `/disk/ipc/peers`. sshd lets those keys log in as the
+user `ipc`, only to reach ipcd (no shell, no files). `/disk/ipc/group`
+(`NAME SECRET`) keeps to one group's machines (an HMAC on each
+announcement).
+
+Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is
+now in this machine's registry, and a program connecting to it is served
+by the other's fatfs. `/disk/ipc/imports` (lines `MACHINE SERVICE`)
+imports at ipcd's start. A machine the broadcast does not reach goes
+into `/disk/ipc/peers` by hand, `NAME ADDRESS [SSHPORT [USER]]`, logged
+in to with `/disk/ssh/id_ed25519` as an SSH user, its key in
+`/disk/ssh/known_hosts`.
+
+How: the importing ipcd logs in to the other's sshd (with
+`/disk/ssh/id_ed25519`, the other's key checked in
+`/disk/ssh/known_hosts`) and opens a forwarded channel (ssh -L's) to
+the other's ipcd, on 127.0.0.1:7419, which takes links from 127.0.0.1
+only. One connection per machine carries numbered channels: open, a
+message, close, refused. Calls are at most once: if the connection
+drops, a waiting caller gets an error naming the machine, and the
+request is not sent again. While another machine calls, the top bar
+says IPC.
+
+Windows on another machine's screen: that machine exports `display
+windows` (its own windows and their events only: no viewer of the
+screen, no session started or stopped); here, `ipc import NAME display`
+and a program started with `MYNOS_DISPLAY=NAME/display`. Its window's
+pixels go by value (`Display` sends the 16 x 16 tiles that changed at
+each damage; displayd keeps them: display/1's attach_copy and put).
+ipcd closes the windows of a program that ended, or of a machine whose
+connection went.
 
 ## Speed
 

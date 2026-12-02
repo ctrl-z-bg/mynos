@@ -24,6 +24,11 @@
                                  answers 302 to /PATH, and /redirect2/PATH
                                  302 to /redirect/PATH, as GitHub's
                                  release assets answer with a redirect
+  net-peer.py dhcp GROUP PORT    a DHCP server on QEMU's segment
+                                 -netdev socket,mcast=GROUP:PORT (Ethernet
+                                 frames in UDP datagrams to a multicast
+                                 group): 10.0.9.10, .11... to each MAC, in
+                                 10.0.9.0/24, no router (until killed)
 """
 import json
 import socket
@@ -350,6 +355,66 @@ def files(port, root):
     http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
 
 
+def dhcp(group, port):
+    import struct
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((group, port))
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                 socket.inet_aton(group) + socket.inet_aton("127.0.0.1"))
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("127.0.0.1"))
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+    me_mac = bytes.fromhex("525400000001")
+    me_ip = socket.inet_aton("10.0.9.1")
+    given = {}
+
+    def csum(b):
+        if len(b) % 2:
+            b += b"\0"
+        t = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+        while t >> 16:
+            t = (t & 0xFFFF) + (t >> 16)
+        return ~t & 0xFFFF
+
+    while True:
+        f, _ = s.recvfrom(2048)
+        # Ethernet, IPv4, UDP to port 67, BOOTREQUEST with option 53
+        if len(f) < 14 + 20 + 8 + 240 or f[12:14] != b"\x08\x00" or f[23] != 17:
+            continue
+        ihl = (f[14] & 15) * 4
+        u = 14 + ihl
+        if struct.unpack("!H", f[u + 2:u + 4])[0] != 67:
+            continue
+        d = f[u + 8:]
+        if d[0] != 1 or d[236:240] != b"\x63\x82\x53\x63":
+            continue
+        xid, chaddr = d[4:8], d[28:34]
+        opts, i, kind = d[240:], 0, None
+        while i < len(opts) and opts[i] != 255:
+            if opts[i] == 0:
+                i += 1
+                continue
+            if opts[i] == 53:
+                kind = opts[i + 2]
+            i += 2 + opts[i + 1]
+        if kind not in (1, 3):              # DISCOVER, REQUEST
+            continue
+        if chaddr not in given:
+            given[chaddr] = socket.inet_aton("10.0.9.%d" % (10 + len(given)))
+        yours = given[chaddr]
+        options = (bytes([53, 1, 2 if kind == 1 else 5]) + bytes([54, 4]) + me_ip
+                   + bytes([51, 4]) + struct.pack("!I", 86400)
+                   + bytes([1, 4]) + socket.inet_aton("255.255.255.0") + b"\xff")
+        reply = (bytes([2, 1, 6, 0]) + xid + b"\0\0\x80\0" + b"\0" * 4 + yours + me_ip
+                 + b"\0" * 4 + chaddr + b"\0" * 10 + b"\0" * 192 + b"\x63\x82\x53\x63" + options)
+        udp = struct.pack("!HHHH", 67, 68, 8 + len(reply), 0) + reply
+        ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
+                         me_ip, b"\xff" * 4)
+        ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+        s.sendto(b"\xff" * 6 + me_mac + b"\x08\x00" + ip + udp, (group, port))
+        print("dhcp: %s is %s" % (chaddr.hex(":"), socket.inet_ntoa(yours)), flush=True)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "echo":
         echo(int(sys.argv[2]))
@@ -359,6 +424,8 @@ if __name__ == "__main__":
         llm(int(sys.argv[2]))
     elif sys.argv[1] == "files":
         files(int(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1] == "dhcp":
+        dhcp(sys.argv[2], int(sys.argv[3]))
     elif sys.argv[1] == "https":
         https(int(sys.argv[2]), sys.argv[3], sys.argv[4])
     else:
