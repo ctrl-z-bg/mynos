@@ -45,6 +45,10 @@ type _ request =
   | Own_pointer : int -> ((int * int) * string list) request
   | Fullscreen : int * bool -> unit request
   | Pointer : int * int -> unit request
+  | Remote_calls : bool -> unit request
+  | Attach_copy : int -> unit request
+  | Put : int * ((int * int) * (int * int) * string) list -> unit request
+  | Resize_copy : int * int * int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -54,6 +58,9 @@ let event_args = Wire.(pair window_f (field "timeout_ms" int))
 let title_args = Wire.(pair window_f (field "title" string))
 let move_args = Wire.(triple window_f (field "x" int) (field "y" int))
 let resize_args = Wire.(triple window_f (field "width" int) (field "height" int))
+let put_args = Wire.(pair window_f
+                       (field "tiles" (list (triple (pair (field "x" int) (field "y" int))
+                                               size_codec (field "pixels" string)))))
 let resizable_args = Wire.(triple window_f (field "min_width" int) (field "min_height" int))
 
 let event_codec =
@@ -91,8 +98,8 @@ let inject_pointer_args =
 module Protocol = struct
   let id = "display/1"
   let summary =
-    "The display (displayd, in C): the graphical session, windows whose \
-     pixels are shared with it, their events."
+    "The display (displayd, in C): the graphical session, windows (their \
+     pixels shared with it, or copied, from another machine), their events."
   let requests = Ipc.[
       request ~safe:true 0 "info" "The screen's size, in pixels." Wire.unit size_codec;
       request 1 "create" "A window, of this size (its content): its number. It shows once attached."
@@ -177,7 +184,22 @@ module Protocol = struct
       request 24 "pointer"
         "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a \
          text I-beam."
-        Wire.(pair (field "window" int) (field "shape" int)) Wire.unit ]
+        Wire.(pair (field "window" int) (field "shape" int)) Wire.unit;
+      request 25 "remote_calls"
+        "This machine's services are being called from another machine (on), or no longer: \
+         the top bar says IPC while it is on and the caller (ipcd) runs."
+        Wire.(field "on" bool) Wire.unit;
+      request 26 "attach_copy"
+        "Give a window pixels that displayd keeps, white, instead of shared ones: for a \
+         program of another machine (no shared memory), which sends them with put."
+        window_f Wire.unit;
+      request 27 "put"
+        "Rectangles of an attach_copy window's pixels: width x height 32-bit little-endian \
+         pixels, 0xRRGGBB, row after row; shown at once."
+        put_args Wire.unit;
+      request 28 "resize_copy"
+        "An attach_copy window's new size: its pixels white again, to put."
+        resize_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -210,6 +232,10 @@ module Protocol = struct
     | Own_pointer v -> case 22; Wire.write w viewer_f v
     | Fullscreen (i, b) -> case 23; Wire.write w fullscreen_args (i, b)
     | Pointer (wid, k) -> case 24; Wire.write w Wire.(pair (field "window" int) (field "shape" int)) (wid, k)
+    | Remote_calls b -> case 25; Wire.write w Wire.(field "on" bool) b
+    | Attach_copy i -> case 26; Wire.write w window_f i
+    | Put (i, l) -> case 27; Wire.write w put_args (i, l)
+    | Resize_copy (i, x, y) -> case 28; Wire.write w resize_args (i, x, y)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -240,6 +266,10 @@ module Protocol = struct
     | 22 -> Request (Own_pointer (Wire.read r viewer_f))
     | 23 -> let i, b = Wire.read r fullscreen_args in Request (Fullscreen (i, b))
     | 24 -> let w, k = Wire.read r Wire.(pair (field "window" int) (field "shape" int)) in Request (Pointer (w, k))
+    | 25 -> Request (Remote_calls (Wire.read r Wire.(field "on" bool)))
+    | 26 -> Request (Attach_copy (Wire.read r window_f))
+    | 27 -> let i, l = Wire.read r put_args in Request (Put (i, l))
+    | 28 -> let i, x, y = Wire.read r resize_args in Request (Resize_copy (i, x, y))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -268,15 +298,27 @@ module Protocol = struct
     | Own_pointer _ -> Wire.(pair size_codec (field "rows" (list string)))
     | Fullscreen _ -> Wire.unit
     | Pointer _ -> Wire.unit
+    | Remote_calls _ -> Wire.unit
+    | Attach_copy _ -> Wire.unit
+    | Put _ -> Wire.unit
+    | Resize_copy _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
 
 type t = I.client
 
+(* the display: "display", or MYNOS_DISPLAY's name, another machine's
+   display through ipcd (pi400/display: doc/decisions/remote-ipc.md) *)
+let name () =
+  match Sys.getenv_opt "MYNOS_DISPLAY" with
+  | Some n when n <> "" -> n
+  | _ -> "display"
+
 let connect () =
+  let name = name () in
   let rec go tries =
-    match I.connect "display" with
+    match I.connect name with
     | c -> c
     | exception Mynos.Error _ when tries > 0 -> Mynos.sleep 0.1; go (tries - 1) in
   go 50
@@ -285,12 +327,28 @@ let call = I.call
 
 type window = { display : t; id : int; pixels : Gfx.t }
 
+(* A window of another machine's display (its name not "display": a
+   proxy of ipcd's) cannot share its pixels: displayd keeps them
+   (attach_copy), and [damage] sends the 16 x 16 tiles that differ from
+   what it sent before, kept here, by window *)
+let shadows : (int, Gfx.t) Hashtbl.t = Hashtbl.create 4
+let shadows_lock = Mutex.create ()
+let shadow id = Mutex.protect shadows_lock (fun () -> Hashtbl.find_opt shadows id)
+let set_shadow id s = Mutex.protect shadows_lock (fun () ->
+    match s with Some g -> Hashtbl.replace shadows id g | None -> Hashtbl.remove shadows id)
+let remote d = I.service d <> "display"
+
 let window ?display ?(title = "") w h =
   let d = match display with Some d -> d | None -> connect () in
   let id = call d (Create (title, w, h)) in
   let pixels = Gfx.create w h in
+  if remote d then begin
+    call d (Attach_copy id);
+    set_shadow id (Some (Gfx.create w h));
+    { display = d; id; pixels }
+  end else
   (* attach: the request, then the pixels, shared, on the same connection *)
-  let ch = Mynos.connect (Mynos.lookup "display") in
+  let ch = Mynos.connect (Mynos.lookup (I.service d)) in
   let answer =
     Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
       (fun () ->
@@ -300,10 +358,53 @@ let window ?display ?(title = "") w h =
   I.read_reply answer (Attach id);
   { display = d; id; pixels }
 
+let tile = 16
+
+(* a remote window's rectangle: the runs of tiles that changed since
+   [s], sent with put, and copied into [s] *)
+let put_changes win s x y w h =
+  let p = win.pixels in
+  let pw = p.Gfx.width and ph = p.Gfx.height in
+  let x0 = max 0 x and y0 = max 0 y and x1 = min pw (x + w) and y1 = min ph (y + h) in
+  let module A = Bigarray.Array1 in
+  let row_of g r a b = A.sub g.Gfx.pixels (r * pw + a) (b - a) in
+  let out = ref [] in
+  let emit a ra b rb =
+    let rw = b - a and rh = rb - ra in
+    let bytes = Bytes.create (rw * rh * 4) in
+    for r = 0 to rh - 1 do
+      let base = (ra + r) * pw + a in
+      for c = 0 to rw - 1 do
+        Bytes.set_int32_le bytes ((r * rw + c) * 4) (A.unsafe_get p.Gfx.pixels (base + c))
+      done;
+      A.blit (row_of p (ra + r) a b) (row_of s (ra + r) a b)
+    done;
+    out := ((a, ra), (rw, rh), Bytes.unsafe_to_string bytes) :: !out in
+  let ty = ref (y0 / tile * tile) in
+  while !ty < y1 do
+    let ra = max !ty y0 and rb = min (!ty + tile) y1 in
+    let run = ref (-1) in
+    let tx = ref (x0 / tile * tile) in
+    while !tx < x1 do
+      let a = max !tx x0 and b = min (!tx + tile) x1 in
+      let rec differs r = r < rb && (row_of p r a b <> row_of s r a b || differs (r + 1)) in
+      if differs ra then (if !run < 0 then run := a)
+      else if !run >= 0 then (emit !run ra a rb; run := -1);
+      tx := !tx + tile
+    done;
+    if !run >= 0 then emit !run ra x1 rb;
+    ty := !ty + tile
+  done;
+  if !out <> [] then call win.display (Put (win.id, List.rev !out))
+
 let damage ?(x = 0) ?(y = 0) ?w ?h win =
   let w = Option.value w ~default:win.pixels.Gfx.width
   and h = Option.value h ~default:win.pixels.Gfx.height in
-  call win.display (Damage (win.id, x, y, w, h))
+  match shadow win.id with
+  | Some s when s.Gfx.width = win.pixels.Gfx.width && s.Gfx.height = win.pixels.Gfx.height ->
+    put_changes win s x y w h
+  | Some _ -> ()                       (* a window of an old size: resized since *)
+  | None -> call win.display (Damage (win.id, x, y, w, h))
 
 let next_event ?(timeout = 0.) win =
   call win.display (Next_event (win.id, int_of_float (timeout *. 1000.)))
@@ -317,8 +418,13 @@ let move win x y = call win.display (Move (win.id, x, y))
    [window]'s attach *)
 let resize win w h =
   let pixels = Gfx.create w h in
+  if shadow win.id <> None then begin
+    call win.display (Resize_copy (win.id, w, h));
+    set_shadow win.id (Some (Gfx.create w h));
+    { win with pixels }
+  end else
   let req = Resize_to (win.id, w, h) in
-  let ch = Mynos.connect (Mynos.lookup "display") in
+  let ch = Mynos.connect (Mynos.lookup (I.service win.display)) in
   let answer =
     Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
       (fun () ->
@@ -336,7 +442,9 @@ type pointer = Arrow | Hand | Text
 
 let set_pointer win p =
   call win.display (Pointer (win.id, match p with Arrow -> 0 | Hand -> 1 | Text -> 2))
-let destroy win = try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()
+let destroy win =
+  set_shadow win.id None;
+  try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()
 
 (* the screen as composed, read (and driven) by a program: vncd, a
    screenshot *)

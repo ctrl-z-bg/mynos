@@ -349,6 +349,18 @@ let query ?(first = false) root sels =
       end);
   List.rev !out
 
+(* the shadow-including descendant elements of root that match, in
+   shadow-including tree order (DOM 4.2.2: a host's shadow tree just after
+   the host, before its children) *)
+let query_deep root sels =
+  let out = ref [] in
+  let rec go r = Dom.walk r ~leave:ignore ~enter:(fun n ->
+      if n != root && (match n.kind with Element _ -> true | _ -> false) && Selector.any sels n then out := n :: !out;
+      (match n.shadow with Some s -> go s | None -> ());
+      true) in
+  go root;
+  List.rev !out
+
 (* ARIADNE_DEBUG: a query slower than 2 ms told ([slow_query_log]): its
    selector, its root and where that root's tree hangs, the nodes under
    it, the matches (mynos-9d65: YouTube's selector lists took 20-46 ms) *)
@@ -841,6 +853,9 @@ let call_ t op (args : string list) : string list =
   | "queryAll", [ root; sel ] ->
     let r = node t root in
     many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
+  (* (the shadow-including descendants that match, in shadow-including
+     tree order: the custom element upgrades') *)
+  | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (selectors sel))
   | "byTag", [ root; tag ] ->
     let tag = String.lowercase_ascii tag in
     many (query (node t root) (selectors (if tag = "*" then "*" else tag)))
@@ -1070,12 +1085,13 @@ let call_ t op (args : string list) : string list =
   | "remove", [ n ] -> Nodes.remove (node t n); changed (); []
   (* ---- mutation observers (§4.3): options as flags (c a d s A D: childList,
      attributes, characterData, subtree, attributeOldValue,
-     characterDataOldValue), the filter's names joined by spaces ("-": none) ---- *)
+     characterDataOldValue; x: shadow-including, the custom element
+     reactions' own), the filter's names joined by spaces ("-": none) ---- *)
   | "moNew", [] -> [ string_of_int (Nodes.mo_new ()) ]
   | "moObserve", [ ob; n; flags; filter ] ->
     let has c = String.contains flags c in
     let options = { Nodes.child_list = has 'c'; attributes = has 'a'; character_data = has 'd'; subtree = has 's';
-                    attribute_old_value = has 'A'; character_data_old_value = has 'D';
+                    attribute_old_value = has 'A'; character_data_old_value = has 'D'; shadow_including = has 'x';
                     attribute_filter = (if filter = "-" then None
                                         else Some (List.filter (( <> ) "") (String.split_on_char ' ' filter))) } in
     Nodes.mo_observe (int_of_string ob) (node t n) options; []
@@ -1216,6 +1232,12 @@ let call_ t op (args : string list) : string list =
   | "popoverOpen", [ n; v ] ->
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.popover_open e.id () else Hashtbl.remove Nodes.popover_open e.id;
+    changed (); []
+  (* a dialog shown modal or closed (the prelude's showModal, close):
+     the state :modal matches *)
+  | "dialogModal", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
     changed (); []
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []

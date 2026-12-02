@@ -421,7 +421,131 @@ lets it go anywhere MyNOS reaches.
 | `whois NAME` | who holds a domain |
 | `portscan HOST [PORTS]` | which TCP ports answer: `portscan 10.0.2.2 1-1024` |
 
-## 9.10 When something does not work
+## 9.10 Services of another machine — `ipcd`, `ipc` (package nettools)
+
+Every MyNOS service speaks a typed protocol (chapter 16). (A guide, step
+by step: `doc/guides/remote-ipc.md`.) `ipcd` carries
+those messages to another MyNOS, so that a program here calls a service
+there as if it were local: `pi400/fatfs` is the files of the Pi 400, read
+from the PC. The connection is SSH's (9.9): its keys say who may come in,
+and its cipher protects what goes.
+
+**On the machine that offers.** Say what others may call, one service a
+line, `full` or `read-only`, and give the machine a name; then start
+`sshd` and `ipcd`:
+
+```
+mynos:/$ mkdir /disk/ipc
+mynos:/$ echo fatfs read-only > /disk/ipc/exports
+mynos:/$ echo pi400 > /disk/ipc/name
+mynos:/$ sshd &
+mynos:/$ ipcd &
+```
+
+Nothing else is reachable (the modes: `full`, `read-only`, and
+`windows` for `display`, below). A `read-only` service lets through only the
+requests its description marks safe (they change nothing): from `fatfs`,
+reading files and directories; opening for writing, removing, renaming
+are refused with `read_only`. While it exports something, `ipcd`
+announces the machine on the local network every ten seconds: its name
+and its key (sshd's, `/disk/ssh/ssh_host_ed25519_key`), signed.
+
+**Finding it, and trusting it.** On the other machine, start `ipcd` and
+look:
+
+```
+mynos:/$ echo pc > /disk/ipc/name
+mynos:/$ ipcd &
+mynos:/$ ipc peers
+this machine: pc (SHA256:3j+19v80...)
+pi400                192.168.1.40:22       new
+```
+
+A machine heard is *new*: nothing of it can be called yet. Anybody can
+announce a name; what counts is the key. `ipc trust` pairs the two
+machines, as Bluetooth does, with a code made from both keys:
+
+```
+mynos:/$ ipc trust pi400
+pi400: key SHA256:0E8YylUA...
+code: 845 438
+On pi400, ipc trust pc must show the same code.
+The same (yes/no)? yes
+pi400 trusted (/disk/ipc/peers)
+```
+
+`ipcd` on the Pi says `pc (192.168.1.41) asks to pair: here, ipc trust
+pc`. There, `ipc trust pc` shows the same code; answer yes if it is.
+If the codes differ, answer no: another machine is in the middle. Until
+the Pi trusts the PC, the PC's calls are refused (`pi400 does not trust
+this machine yet`). Each machine's key is now in the other's
+`/disk/ipc/peers`. The machines log in to each other's `sshd` as the
+user `ipc`, which that file's keys only may use, and only to reach
+`ipcd`: no shell, no files.
+
+Then:
+
+```
+mynos:/$ ipc list pi400
+fatfs                read-only  Files: open, read, write, list and change ...
+mynos:/$ ipc import pi400 fatfs
+pi400/fatfs
+```
+
+`pi400/fatfs` is now a name of this machine's registry. A program that
+connects to it is served by the Pi's `fatfs`: in the toplevel,
+`Fs.call (Fs.connect "pi400/fatfs") (Fs.List "")` lists the Pi's disk;
+the service explorer and the agent see it as any service.
+`/disk/ipc/imports`, lines `MACHINE SERVICE`, imports at `ipcd`'s start.
+`ipc peers`, `ipc exports` and `ipc imports` show the rest.
+
+**Windows on another machine's screen.** A program can open its
+windows on another MyNOS: that machine exports its display for windows,
+and the program is started with the display's proxy name in
+`MYNOS_DISPLAY`, as X11's DISPLAY:
+
+```
+(on the Pi, which shows)       echo display windows >> /disk/ipc/exports
+(on the PC, which runs)        ipc import pi400 display
+                               export MYNOS_DISPLAY=pi400/display
+                               mines
+```
+
+The game's window (the package mines) opens on the Pi's screen; the Pi's keys and mouse
+reach the program on the PC. The pixels cannot be shared across machines
+as they are on one: they go by value, only the 16 x 16 squares that
+changed since the last `damage`, so a window that changes little is
+quick and a film is not. `windows` lets the other machine open and
+drive its own windows, nothing else: it cannot read the screen nor type
+into other windows (`full` would allow that, as vncd does). When the
+program ends, or its machine goes, its windows close.
+
+While another machine calls this one's services, the top bar says
+**IPC**, as it says SHARED or REMOTE when the screen is watched (10.16).
+If the connection drops, a program waiting for an answer gets an error
+that names the machine (`pi400: disconnected: ...`): its request may or
+may not have been done, and is never sent twice.
+
+**A group.** On a network of many machines (a classroom),
+`/disk/ipc/group`, `NAME SECRET` (`aula-3 tre-gatti-blu`), keeps to the
+machines with the same line: the others' announcements are ignored, and
+nobody without the secret is heard.
+
+**By hand.** The broadcast reaches the local network only. A machine
+elsewhere goes into `/disk/ipc/peers` by hand, as `NAME ADDRESS [SSHPORT
+[USER]]`: `ipcd` then logs in as that user with `/disk/ssh/id_ed25519`
+(`ssh-keygen`; its public line in the other's `authorized_keys`), and
+checks the other's key in `/disk/ssh/known_hosts` (log in once with
+`ssh` first).
+
+In QEMU, each MyNOS is alone on its user network, where no broadcast
+reaches another: `doc/guides/remote-ipc.md` puts two on one segment, and
+goes through all of this step by step. Or, by hand, through your
+computer: on the one that offers, QEMU's monitor `hostfwd_add n0
+tcp:127.0.0.1:2222-:22`; on the other, `/disk/ipc/peers` says `a
+10.0.2.2 2222`.
+
+## 9.11 When something does not work
 
 | You see | What it means |
 |---|---|
@@ -435,6 +559,13 @@ lets it go anywhere MyNOS reaches.
 | `pkg: NAME: no such package` | the index does not have it: `pkg list` shows what it has, `pkg update` reads it again |
 | `pkg: ...: its BLAKE2b hash is not the index's` | the archive is not the one the index describes: nothing was installed; try again later, or `pkg update` |
 | `sshd: nobody may log in` | neither `/disk/ssh/passwd` nor `/disk/ssh/authorized_keys` has a line (9.9) |
-| `ssh: 127.0.0.1 port 22: timeout` | MyNOS does not reach itself at `127.0.0.1` yet: use its address, `10.0.2.15` |
 | `WARNING: THE HOST KEY HAS CHANGED` | the server is not the one `ssh` met before: someone may be in the middle; if the server was installed again, take its line out of `/disk/ssh/known_hosts` |
 | `ssh: permission denied (publickey,password)` | the server took neither the key nor the password |
+| `ipc: ipcd is not running` | start it: `ipcd &` (9.10) |
+| `ipc: pi400's key is not known: ssh to ... once first` | `ipcd` does not ask whether to trust a machine: `ssh` to it once, and answer yes |
+| `ipc: not_found: no machine called pi400 heard` | its `ipcd` does not run, exports nothing, is on another network or in another group (9.10) |
+| `pi400: pi400 does not trust this machine yet` | on pi400, `ipc trust` this machine's name (9.10) |
+| `pi400: the machine at ... is not the pi400 this one trusts` | another key answers at that address: another machine, or the Pi was installed again (take its line out of `/disk/ipc/peers` and pair again) |
+| `ipc: no key: make one with ssh-keygen` | a machine written by hand: `ipcd` logs in with `/disk/ssh/id_ed25519` |
+| `not_found: fatfs is not exported` | the other machine's `/disk/ipc/exports` does not name the service |
+| `read_only: fatfs is exported read-only; ...` | the other machine lets the service be read only |

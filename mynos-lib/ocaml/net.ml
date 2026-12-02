@@ -26,6 +26,7 @@ type _ request =
   | Recv_from : int * int -> (string * int * string) request
   | Poll : (int * int) list * int -> int list request
   | Interface : (string * int) request
+  | Shutdown : int -> unit request
 
 let config_codec =
   Wire.(conv
@@ -106,7 +107,11 @@ module Protocol = struct
       request ~safe:true 15 "interface"
         "The card netd drives (ne2k, virtio, genet or wifi) and whether its \
          link is up (1)."
-        Wire.unit Wire.(pair (field "card" string) (field "link" int)) ]
+        Wire.unit Wire.(pair (field "card" string) (field "link" int));
+      request 16 "shutdown"
+        "Send no more on a TCP socket: the peer gets the end after the data \
+         already sent; recv goes on until its end. Not on TLS."
+        socket Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -131,6 +136,7 @@ module Protocol = struct
     | Recv_from (s, n) -> case 13; int s; int n
     | Poll (l, t) -> case 14; Wire.write w poll_args (l, t)
     | Interface -> case 15
+    | Shutdown s -> case 16; int s
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -153,6 +159,7 @@ module Protocol = struct
     | 13 -> let s = int () in Request (Recv_from (s, int ()))
     | 14 -> let l, t = Wire.read r poll_args in Request (Poll (l, t))
     | 15 -> Request Interface
+    | 16 -> Request (Shutdown (int ()))
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -172,6 +179,7 @@ module Protocol = struct
     | Set_timeout _ -> Wire.unit
     | Poll _ -> Wire.(list int)
     | Interface -> Wire.(pair string int)
+    | Shutdown _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

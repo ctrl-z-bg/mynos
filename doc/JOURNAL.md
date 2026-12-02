@@ -4001,3 +4001,43 @@ one's flag: start_session now waits for the old thread first.
 before the last write to the console let another program run into it.
 The console's mode is the whole state, sent whole, so the last writer
 wins.
+
+## 2026-12-02 — A half close in netd: whose pcb is it after the FIN?
+
+**Symptom.** None yet: a design question met while adding net/1's
+`shutdown` (mynos-3fk9), for `shutdown(SHUT_WR)` in libmynos and for
+sshd, which could not pass an `ssh -W` client's EOF to the server.
+
+**Diagnosis.** lwIP has the call (`altcp_shutdown(pcb, 0, 1)`: a FIN
+after the data queued, the state FIN_WAIT_1). What happens next
+depends on who ends second. If the peer had ended first (CLOSE_WAIT),
+our FIN makes LAST_ACK, and at the last ACK lwIP calls the error
+callback with ERR_CLSD and frees the pcb: netd's `on_err` already
+forgets it. If the peer ends second, its FIN takes the pcb to
+TIME_WAIT (`tcp_in.c`), where lwIP frees it two MSL later by itself
+(`tcp_slowtmr`), calling no callback: netd would keep a pointer to
+freed memory, and a later `close` would use it.
+
+**Cause.** lwIP's raw API assumes that a pcb in TIME_WAIT belongs to
+nobody: the application closed it before. With a half close the
+application has not.
+
+**Fix.** `shutdown` is always `altcp_shutdown`, even when the peer had
+ended: `altcp_close` in CLOSE_WAIT sends a reset instead of the FIN
+when data is still unread, and the peer could lose what we sent last.
+Once both sides have ended, netd gives the pcb back: callbacks
+cleared, `altcp_close` (harmless in LAST_ACK, FIN_WAIT, CLOSING or
+TIME_WAIT: the FIN is already sent, the reset is only for ESTABLISHED
+and CLOSE_WAIT), and `s->pcb = NULL`; the socket stays, with its
+unread data and its end. This is done by the main loop
+(`socket_timeouts`, every 100 ms at most), not in `on_recv`, inside
+lwIP's input path (and, on TLS, inside altcp_tls's own callback). If
+the last ACK of LAST_ACK comes first, `on_err`'s ERR_CLSD is not
+recorded as a failure. A `send` after the shutdown fails, `sending shut down`
+(`EPIPE` in C). Not on TLS sockets: the end would go without TLS's
+close_notify. Checked by lane e: the host's echo server answers a
+line without a newline only at our end (`net_test.ml`, `sockets.c`).
+
+**Lesson.** In lwIP's raw API, the question for every new state is
+who frees the pcb and who is told: TIME_WAIT is the one state that
+frees silently.

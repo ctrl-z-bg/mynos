@@ -633,7 +633,19 @@ static int net_open = 0, net_refresh = 0;
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
 #define REM_X (NET_X - REM_W)
-#define TABS_END (REM_X - 8)
+/* the processes that say this machine's services are being called from
+   another machine (ipcd: doc/decisions/remote-ipc.md): IPC in the bar */
+#define MAXIPC 4
+static int ipc_pids[MAXIPC];
+static int ipc_shown(void)
+{
+  int k;
+  for (k = 0; k < MAXIPC; k++) if (ipc_pids[k] > 0) return 1;
+  return 0;
+}
+#define IPC_W (ipc_shown() ? 40 : 0)       /* IPC, left of SHARED / REMOTE */
+#define IPC_X (REM_X - IPC_W)
+#define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
@@ -830,6 +842,10 @@ static void draw_desktop(void)
     int v = viewers_open();
     fill(REM_X + 2, 3, REM_X + REM_W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
     text(REM_X + 8, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+  }
+  if (ipc_shown()) {                   /* services called from another machine */
+    fill(IPC_X + 2, 3, IPC_X + IPC_W - 4, TOP - 4, 0x2F7F4F);
+    text(IPC_X + 8, 4, "IPC", 3, 0xFFFFFF, 1);
   }
 }
 
@@ -1128,6 +1144,11 @@ static void compose(int x0, int y0, int x1, int y1)
       int v = viewers_open();
       fill(W - 76, 3, W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
       text(W - 70, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+    }
+    if (ipc_shown()) {
+      int right = viewers_open() ? W - 78 : W - 4;
+      fill(right - 36, 3, right, TOP - 4, 0x2F7F4F);
+      text(right - 30, 4, "IPC", 3, 0xFFFFFF, 1);
     }
   } else {
   draw_desktop();
@@ -2241,6 +2262,12 @@ static void * timer_thread(void * arg)
 	info = mynos_processInfo(views[i].owner);
 	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) viewer_close(&views[i]);
       }
+      for (i = 0; i < MAXIPC; i++) {              /* an ipcd that ended: no IPC */
+	int info;
+	if (ipc_pids[i] <= 0) continue;
+	info = mynos_processInfo(ipc_pids[i]);
+	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) { ipc_pids[i] = 0; compose(0, 0, W, H); }
+      }
       compose(W - 8 * 8 - 12, 0, W, TOP);          /* the clock */
       /* the volume, every five seconds: soundd may have come, gone, or
          been changed by another program */
@@ -2337,6 +2364,17 @@ static const wire_request_doc requests[] = {
     "size (or its old one), to answer with resize. One window at a time." },
   { 0, "pointer", "(window:I,shape:I)", "U",
     "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam." },
+  { 0, "remote_calls", "on:B", "U",
+    "This machine's services are being called from another machine (on), or no longer: "
+    "the top bar says IPC while it is on and the caller (ipcd) runs." },
+  { 0, "attach_copy", "window:I", "U",
+    "Give a window pixels that displayd keeps, white, instead of shared ones: for a "
+    "program of another machine (no shared memory), which sends them with put." },
+  { 0, "put", "(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)", "U",
+    "Rectangles of an attach_copy window's pixels: width x height 32-bit little-endian "
+    "pixels, 0xRRGGBB, row after row; shown at once." },
+  { 0, "resize_copy", "(window:I,width:I,height:I)", "U",
+    "An attach_copy window's new size: its pixels white again, to put." },
 };
 
 static void describe(int ch)
@@ -2344,8 +2382,8 @@ static void describe(int ch)
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
-    "The display (displayd, in C): the graphical session, windows whose pixels are "
-    "shared with it, their events.",
+    "The display (displayd, in C): the graphical session, windows (their pixels "
+    "shared with it, or copied, from another machine), their events.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -2745,6 +2783,96 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     reply_unit(ch);
     compose(0, 0, W, H);
+    break;
+  }
+  case 25: {                                       /* remote_calls */
+    int on = wire_get_bool(&r), k, had = -1, free_k = -1;
+    END();
+    for (k = 0; k < MAXIPC; k++) {
+      if (ipc_pids[k] == caller) had = k;
+      else if (ipc_pids[k] <= 0 && free_k < 0) free_k = k;
+    }
+    if (on && had < 0) {
+      if (free_k < 0) { reply_error(ch, "too many callers"); return; }
+      ipc_pids[free_k] = caller;
+    } else if (!on && had >= 0) ipc_pids[had] = 0;
+    reply_unit(ch);
+    compose(0, 0, W, H);
+    break;
+  }
+  case 26: {                                       /* attach_copy */
+    int wid = wire_get_int(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    free(w->copy);
+    if (!(w->copy = malloc((size_t)w->w * w->h * 4))) { reply_error(ch, "out of memory"); return; }
+    memset(w->copy, 0xFF, (size_t)w->w * w->h * 4);
+    if (w->msg) mynos_freeMsg(&w->msg);
+    w->pix = NULL;
+    w->shown = 1;
+    BAR_CHANGED();
+    reply_unit(ch);
+    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    compose_window(w);
+    break;
+  }
+  case 27: {                                       /* put */
+    int wid = wire_get_int(&r), k, nt = (int)wire_get_int(&r);
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
+    if (!(w = find(wid))) { reply_error(ch, "no such window"); return; }
+    if (w->owner != caller) { reply_error(ch, "not your window"); return; }
+    if (w->pix || !w->copy) { reply_error(ch, "put: not an attach_copy window"); return; }
+    for (k = 0; k < nt && !r.error; k++) {
+      int tx = wire_get_int(&r), ty = wire_get_int(&r);
+      int tw = wire_get_int(&r), th = wire_get_int(&r), row;
+      unsigned int n;
+      const unsigned char * px = (const unsigned char *)wire_get_string(&r, &n);
+      if (r.error) break;
+      if (tx < 0 || ty < 0 || tw <= 0 || th <= 0 || tx + tw > w->w || ty + th > w->h
+          || n != (unsigned)(tw * th * 4)) {
+        reply_error(ch, "put: a rectangle outside the window, or not its size");
+        return;
+      }
+      for (row = 0; row < th; row++)
+        memcpy(w->copy + (ty + row) * w->w + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
+      if (tx < x0) x0 = tx;
+      if (ty < y0) y0 = ty;
+      if (tx + tw > x1) x1 = tx + tw;
+      if (ty + th > y1) y1 = ty + th;
+    }
+    END();
+    reply_unit(ch);
+    if (x1 > x0) compose(w->x + x0, w->y + y0, w->x + x1, w->y + y1);
+    break;
+  }
+  case 28: {                                       /* resize_copy */
+    int wid = wire_get_int(&r), ww = wire_get_int(&r), hh = wire_get_int(&r);
+    int ox, oy, ow, oh, full;
+    unsigned int * c;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (w->pix) { reply_error(ch, "resize_copy: not an attach_copy window"); return; }
+    full = fullscreen >= 0 && w == &win[fullscreen];
+    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+      reply_error(ch, "bad size"); return;
+    }
+    if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
+    memset(c, 0xFF, (size_t)ww * hh * 4);
+    free(w->copy);
+    w->copy = c;
+    ox = w->x; oy = w->y; ow = w->w; oh = w->h;
+    w->w = ww; w->h = hh;
+    if (full) { w->x = 0; w->y = 0; }
+    else {
+      if (w->x + ww > W - 1) w->x = W - 1 - ww;
+      if (w->y + hh > H - 1) w->y = H - 1 - hh;
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
+    reply_unit(ch);
+    compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+    compose_window(w);
+    BAR_CHANGED();
     break;
   }
   case 10: {                                       /* move */

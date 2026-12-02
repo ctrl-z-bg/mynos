@@ -247,7 +247,8 @@ with `allocPortP`). Protocol **registry/1**
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
 
 Errors start with `not_found`, `exists` or `invalid`; names are at most
-20 bytes (`MAXNAMELEN`, unchanged since 2002).
+63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
+of remote IPC, `classroom-pi-12/fatfs`).
 
 - *The registry makes the port.* On `register` it allocates a port,
   gives it to the caller (`changePortOwner`) and records the caller, as
@@ -525,6 +526,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
 | 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
+| 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -628,6 +630,10 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 | 23 | `fullscreen` | `(window:I,on:B)` | `U`: the window has the whole screen (no desktop, top bar or frame; keys and mouse to it), then a `resize` event; one at a time |
 | 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam |
+| 25 | `remote_calls` | `on:B` | `U`: this machine's services are called from another (ipcd): IPC in the top bar while on and the caller runs |
+| 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
+| 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
+| 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's

@@ -1292,7 +1292,7 @@ int mynos_registryList(mynos_reg_entry_t * buf, int max);
 
 **DESCRIPTION** — Requests of registry/1 to the registry at port 0:
 register a name (a new port, the caller's), look one up, list the names
-of live processes. Names are at most 20 characters (`MAXNAMELEN`).
+of live processes. Names are at most 63 characters (`MAXNAMELEN`; 20 until 2026-12).
 Calls 11 and 12 (`mynos_serviceRegister`, `mynos_clientRegister`)
 reach the kernel's name table of 2002, which no program uses.
 

@@ -68,10 +68,12 @@ type session = {
 
 (* a session: a shell (command None) or a command, with a terminal of
    [pty] (its type, columns, rows) or none *)
-let open_session ?subsystem tr ~pty ~command =
+(* channel 0, of this kind (and the open's own fields): open once the
+   server confirms it *)
+let open_channel tr kind fields =
   let send = Ssh_transport.send tr in
   let ch = C.create tr 0 in
-  send (byte C.channel_open ^ str "session" ^ u32 0 ^ u32 C.our_window ^ u32 C.our_max);
+  send (byte C.channel_open ^ str kind ^ u32 0 ^ u32 C.our_window ^ u32 C.our_max ^ fields);
   let rec opened () =
     let p = Ssh_transport.recv tr in
     let r = reader ~pos:1 p in
@@ -85,10 +87,15 @@ let open_session ?subsystem tr ~pty ~command =
     | 92 ->
       let _ = get_u32 r in
       let _code = get_u32 r in
-      raise (Failed ("the server refused the session: " ^ get_str r))
+      raise (Failed ("the server refused the " ^ kind ^ ": " ^ get_str r))
     | 80 -> let _ = get_str r in if get_bool r then send (byte C.request_failure); opened ()
     | _ -> opened () in
   opened ();
+  ch
+
+let open_session ?subsystem tr ~pty ~command =
+  let send = Ssh_transport.send tr in
+  let ch = open_channel tr "session" "" in
   let request kind rest = send (byte C.request ^ u32 ch.peer ^ str kind ^ bool true ^ rest) in
   let rec replied what =
     let p = Ssh_transport.recv tr in
@@ -110,6 +117,14 @@ let open_session ?subsystem tr ~pty ~command =
    | Some n, _ -> request "subsystem" (str n); replied ("the subsystem " ^ n)
    | None, None -> request "shell" ""
    | None, Some c -> request "exec" (str c));
+  { ch; exit = None }
+
+(* a forwarded channel (OpenSSH's ssh -L, -W): the server connects to
+   [host]:[port] from its side; the connection's bytes are the channel's
+   data, read with [run] *)
+let open_forward tr ~host ~port =
+  let ch = open_channel tr "direct-tcpip"
+      (str host ^ u32 port ^ str "127.0.0.1" ^ u32 0) in
   { ch; exit = None }
 
 let send_input s d = C.send_data s.ch d

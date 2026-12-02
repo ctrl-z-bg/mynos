@@ -1795,6 +1795,16 @@ let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
         | None -> None)
     | None -> None)
 
+(* ARIADNE_EVAL=path:seconds (a debugging aid, as ARIADNE_DUMP): the
+   script in path run in the shown page that long after the start, what
+   it prints and its value in the trace (ARIADNE_DEBUG) *)
+let eval_at = ref (match Sys.getenv_opt "ARIADNE_EVAL" with
+    | Some v -> (match String.rindex_opt v ':' with
+        | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
+                      (float_of_string_opt (String.sub v (i + 1) (String.length v - i - 1)))
+        | None -> None)
+    | None -> None)
+
 (* the hyperlink a click activates (the HTML Standard's: the click
    event's target, or its nearest ancestor in the flat tree, an a or area
    element with an href): not the box drawn last there, so a link under
@@ -1967,6 +1977,16 @@ let window first =
       (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
          written to path that long after the start (a page as its timers
          left it, which --layout does not wait for) *)
+      (match !eval_at with
+       | Some (path, at) when t_frame >= at ->
+         eval_at := None;
+         (match !cur.shown.session, In_channel.with_open_bin path In_channel.input_all with
+          | Some s, code ->
+            Option.iter (fun r -> trace "ARIADNE_EVAL: %s" r.Js.value) (Scripts.eval s ~name:"ARIADNE_EVAL" code);
+            Scripts.refresh_pending s
+          | None, _ -> trace "ARIADNE_EVAL: the page has no scripts"
+          | exception Sys_error m -> trace "ARIADNE_EVAL: %s" m)
+       | _ -> ());
       (match !dump_at with
        | Some (path, at) when t_frame >= at ->
          dump_at := None;
@@ -2251,6 +2271,8 @@ let window first =
            | _ -> s in
          Gui.scroll_to ui 2 s; st.want_scroll <- None
        | None -> ());
+      (* (its fixed boxes where the viewport, as scrolled, shows them) *)
+      let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
       mark "layout";
       (* the frames drawn last frame: the one under the pointer (the
          innermost); the link there in its page *)
@@ -2396,16 +2418,33 @@ let window first =
        | Some (node, caret) ->
          let v = ref (Forms.value node) in
          let c = ref (min caret (String.length !v)) in
-         let insert t = v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t in
+         (* each edit as the user's (Input Events 2): beforeinput, which
+            may cancel it; the value changed; input. A handler that set
+            the value itself: its value kept, the caret at its end *)
+         let edit input_type data f =
+           let session = !cur.shown.session in
+           let ask before = match session with
+             | Some s -> Scripts.input_event s node ~before ~input_type ~data | None -> true in
+           let reread () = let now = Forms.value node in
+             if now <> !v then (v := now; c := String.length now) in
+           if ask true then begin
+             reread ();
+             f ();
+             Forms.set_value node !v;
+             ignore (ask false);
+             reread ()
+           end else reread () in
+         let insert t = edit (if t = "\n" then "insertLineBreak" else "insertText") (if t = "\n" then None else Some t)
+             (fun () -> v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t) in
          List.iter (fun k ->
              match k with
              | "\r" | "\n" -> (match Forms.kind node with Forms.Area -> insert "\n" | _ -> submit node)
-             | "\127" | "\b" -> if !c > 0 then begin
+             | "\127" | "\b" -> if !c > 0 then edit "deleteContentBackward" None (fun () ->
                  let p = prev_char !v !c in
-                 v := String.sub !v 0 p ^ String.sub !v !c (String.length !v - !c); c := p end
-             | "\027[3~" -> if !c < String.length !v then begin
+                 v := String.sub !v 0 p ^ String.sub !v !c (String.length !v - !c); c := p)
+             | "\027[3~" -> if !c < String.length !v then edit "deleteContentForward" None (fun () ->
                  let nx = next_char !v !c in
-                 v := String.sub !v 0 !c ^ String.sub !v nx (String.length !v - nx) end
+                 v := String.sub !v 0 !c ^ String.sub !v nx (String.length !v - nx))
              | "\027[D" -> c := prev_char !v !c
              | "\027[C" -> c := next_char !v !c
              | "\027[H" | "\027[1~" | "\001" -> c := 0
@@ -2413,7 +2452,6 @@ let window first =
              | "\027" -> st.focus <- None
              | k when String.length k > 0 && k.[0] <> '\027' && Char.code k.[0] >= 32 -> insert k
              | _ -> ()) typed;
-         if !v <> Forms.value node then (Forms.set_value node !v; ignore (event node "input"));
          (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
        | None -> ());
       if ui.Gui.field <> 1 && st.focus = None then
@@ -2497,7 +2535,7 @@ let window first =
       let g = Option.value target ~default:g in
       Array.iter (fun (it : Layout.item) ->
           match it with
-          | Group { m; items; gx; gy; gw; gh; clip; round } ->
+          | Group { m; items; gx; gy; gw; gh; clip; round; _ } ->
             paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth
           | Round { x; y; w; h; r; hole; color; sides; clip } ->
             incr drawn;
@@ -2886,6 +2924,7 @@ let window first =
                    | Some s when locked -> s.Scripts.view <- (w, h); Scripts.scrolled_to s (0, f.fscroll)
                    | _ -> ());
                   let cox = sx and coy = sy - f.fscroll in
+                  let cp = Layout.scrolled cp ~sx:0 ~sy:f.fscroll in
                   frames_drawn := (x0, y0, x1, y1, f, c, cp, cox, coy) :: !frames_drawn;
                   Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
                       Option.iter (Gfx.fill g x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
@@ -2898,6 +2937,7 @@ let window first =
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
           offset := box_y - top;
+          let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
           let l = st.shown in
           let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in
           let frames = Hashtbl.fold (fun _ f acc ->
@@ -3116,6 +3156,12 @@ let window first =
       let click_target mx my =
         if my < box_y || my >= box_y + box_h then None
         else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
+      (* the click's activation target (the DOM Standard's: its nearest
+         inclusive ancestor with an activation behavior) when that is a
+         submit button: its form submitted once the click is not canceled,
+         drawn or not (an invisible input over a styled label, Amazon's
+         Continue) *)
+      let activation_submit = ref None in
       let allowed =
         if page_clicked && locked && st.popup = None && st.shown.session <> None then
           let px, py = ui.Gui.press in
@@ -3127,6 +3173,17 @@ let window first =
             let ok = event ~at:(px - box_x, py - box_y) n "click" in
             if debug && not ok then trace "click at %d,%d: canceled by the page's scripts" px py;
             if ui.Gui.clicks = 2 then ignore (event ~at:(px - box_x, py - box_y) n "dblclick");
+            (if ok then
+               let rec activation (n : Dom.node) =
+                 match Forms.kind n with
+                 | Forms.Button { submit = true; _ } -> if Forms.disabled n then None else Some n
+                 | Forms.Not_control when not (Dom.is_html n "label" || Dom.is_html n "summary"
+                                               || ((Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None)) ->
+                   (match n.parent with Some p -> activation p | None -> None)
+                 | _ -> None in
+               match activation n with
+               | Some b when Forms.form_of b <> None -> activation_submit := Some b
+               | _ -> ());
             ok
           | None -> true
         else true in
@@ -3174,6 +3231,18 @@ let window first =
            | _ -> ()
        end
        else if page_clicked && st.shown.session = None then st.focus <- None);
+      (* (a submit button not drawn as a control, or not where the press
+         was: its activation here; one drawn and clicked was submitted
+         above) *)
+      (match !activation_submit with
+       | Some b ->
+         let px, py = ui.Gui.press in
+         let drawn = control_clicked && (match control_at px py with Some (c, _, _, _, _, _) -> c == b | None -> false) in
+         if not drawn then begin
+           if debug then trace "click: the activation of %s, its form submitted" (Dom.name b);
+           st.focus <- None; submit ~submitter:b b
+         end
+       | None -> ());
       (if page_clicked && not control_clicked && allowed then
          let px, py = ui.Gui.press in
          let anchor x y = Option.bind (click_target x y) anchor_of in

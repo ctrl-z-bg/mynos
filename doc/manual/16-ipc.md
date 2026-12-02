@@ -122,7 +122,7 @@ The kernel knows ports by number; names are kept by the **registry**
 speaks registry/1 (appendix E.5). `libmynos` talks to it for you:
 
 - `register name` asks for a **new port**, owned by the caller, under
-  `name` (at most 20 characters). A name belongs to its process while it
+  `name` (at most 63 characters). A name belongs to its process while it
   runs; registering one that is taken fails (`MYNOS_ERR_INVALID` in C,
   `Mynos.Error ("registry_register", -3)` in OCaml).
 - `lookup name` gives the port of a name, or fails the same way.
@@ -403,4 +403,4 @@ this once, for every protocol (chapter 17).
 - There is no call that waits on several channels at once: use a thread
   or a domain for each wait (chapter 15).
 - A long message reveals the rest of its first and last page (16.3).
-- Registry names are at most 20 characters.
+- Registry names are at most 63 characters.
