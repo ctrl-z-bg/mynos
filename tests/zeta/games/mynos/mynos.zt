@@ -1,0 +1,143 @@
+# mynos.zt: Boot to Shell, a platform game about MyNOS written in Zeta.
+#
+# The machine has booted, but its shell did not start. You are a camel
+# (MyNOS is written in OCaml, whose mascot is a camel): carry the boot up
+# from the bootloader, through the kernel, the IPC bus, the packages and
+# the services, to the shell's prompt. Gather the packages (.tar), take
+# root's key (it opens the shell's door) and keep away from the kernel
+# panics on the floor, the bugs, the segfaults and the garbage collector.
+# Cursors or a joystick move, SPACE jumps, UP and DOWN climb a ladder.
+#
+# One source, four machines: the same files build the MSX1 and MSX2
+# cartridges and the ZX Spectrum 48K and 128K snapshots.
+#
+#     zt build mynos.zt --target msx1     (or msx2, zx48, zx128)
+#
+# A game is a folder. This file has the `game` line: it is the root. The
+# other .zt files beside it are part of the game, each about one thing:
+#
+#     mynos.zt   the game: its rules, the HUD, the screens and the scenes
+#     art.zt     the pictures: tiles, sprites, the logo
+#     sound.zt   the music and the sound effects
+#     level.zt   the world (six rooms) and the actors that live in it
+#
+# Everything is text: the art is drawn with characters (tiles.txt and the
+# sprites' .txt files), the rooms too (level.txt), the music is MML. No
+# tool outside Zeta is needed. README.md walks through the game.
+#
+# The lines below that start with `# frames:`, `# keys:`... are not for
+# the game: they are the scenarios of the test suite (tests/zeta/run.sh),
+# which runs the game in an emulator and reads its screen.
+#
+# Space at the title, then right: the camel jumps the first panic (and
+# lands on a platform, taking a package), walks off it, jumps the second
+# panic and walks into the kernel.
+# on: msx
+# frames: 640
+# keys: 300:SPACE
+# input: 470:RIGHT 485:RIGHT+SPACE 490:RIGHT 576:RIGHT+SPACE 581:RIGHT
+# expect screen: 000050    01   0
+# expect screen: RING 0: THE KERNEL
+# scenario: title
+# The boot's log on the title (every machine).
+# frames: 420
+# expect screen: BOOT TO SHELL
+# expect screen: [FAIL] SHELL: NOT FOUND
+# scenario: panic
+# One life left (a poke), the camel walks into the first kernel panic:
+# the panic over the room.
+# on: msx
+# frames: 520
+# keys: 300:SPACE
+# poke: 400:g_lives:1
+# input: 420:RIGHT
+# expect screen: KERNEL PANIC
+# scenario: zx
+# The Spectrum's own frames (50 a second): the first room and the HUD.
+# on: zx
+# frames: 400
+# keys: 250:SPACE
+# expect screen: 000000    00   0
+# expect screen: THE BOOTLOADER
+# scenario: zx panic
+# on: zx
+# frames: 460
+# keys: 250:SPACE
+# poke: 300:g_lives:1
+# input: 330:RIGHT
+# expect screen: KERNEL PANIC
+
+# The game line: the title and the machines it is built for (SPEC A1).
+game "Boot to Shell" for msx1, msx2, zx48, zx128
+
+# ---------------------------------------------------------------- the rules
+# `rules` declares the values every game has (LIBRARY L20): `score` (kept
+# as decimal digits, 6 here), `lives` (3; at 0 the game goes to the
+# scene Panic) and counters. They live for a game: `new game` resets them.
+# The tiles of level.zt add to them (a package: score + 50, packages + 1).
+rules:
+    score digits 6
+    lives 3 out Panic
+    counter packages
+    counter keys
+
+# The HUD (LIBRARY L18): row 0 of the screen, above the world (level.zt
+# leaves it two rows: `top 2`). Each entry is drawn again only when its
+# value changes. `tile T.name` puts one of the art's tiles there.
+#
+#   000150   [box]03   [key]1            [camel][camel][camel]
+hud top:
+    score at 0
+    tile tiles.package at 9; packages at 10 digits 2 zeros
+    tile tiles.key at 14; keys at 15 digits 1
+    lives at 26 icon tiles.camel max 5
+
+# ---------------------------------------------------------------- the screens
+# A `screen` is a scene without logic (LIBRARY L19): its lines draw text
+# and tiles once, `after N:` runs N frames after it began, `on fire:` at
+# the jump button, `blink` makes a text come and go. The first scene in
+# the file is the first one the game runs.
+
+# The title: the logo (art.zt), then the boot's log, a line at a time.
+screen Title music title_m:
+    enter:
+        draw_logo()
+    text center 8, "BOOT TO SHELL"
+    after 20: text 3, 11, "[ OK ] KERNEL"
+    after 45: text 3, 12, "[ OK ] DISPLAYD"
+    after 70: text 3, 13, "[ OK ] SOUNDD, LLMD, HTTPD"
+    after 95: text 3, 14, "[ OK ] PACKAGES"
+    after 130: text 3, 15, "[FAIL] SHELL: NOT FOUND"
+    after 170: text center 18, "CARRY THE BOOT UP TO THE SHELL"
+    blink center 21, "PRESS SPACE" every 30
+    on fire: new game; go Play
+
+# The game itself: a `scene` with the world. `level.start` shows the first
+# room and puts the camel in it; from then on the world and its actors
+# run by themselves (the camel's controller changes room at the edges).
+scene Play music play_m:
+    enter: level.start
+
+# The game over (`lives 3 out Panic` above). `keep`: the last room stays
+# on the screen, still, under the message.
+screen Panic keep:
+    text center 10, "                  "
+    text center 11, "   KERNEL PANIC   "
+    text center 12, "  NOT SYNCING...  "
+    text center 13, "                  "
+    after 240: go Title
+    on fire: go Title
+
+# The prompt reached (level.zt, the tile '$'): the shell is up. `number`
+# shows a value of the game, here the packages gathered.
+screen Shell music shell_m:
+    text center 4, "BOOT COMPLETE"
+    text 3, 8, "MYNOS IS UP: THE SHELL RUNS."
+    text 3, 11, "PACKAGES INSTALLED"
+    number 23, 11, packages digits 2
+    text 3, 13, "ROOT KEY"
+    text 23, 13, "YES"
+    text 3, 17, "$"
+    blink 5, 17, "_" every 16
+    after 600: go Title
+    on fire: go Title

@@ -1,0 +1,38 @@
+# sound.zt: Boot to Shell's music and sound effects (a file of mynos.zt).
+#
+# The MSX and the Spectrum 128K have the same sound chip (the AY-3-8910:
+# three tone channels and a noise); the 48K has only a beeper (SPEC B3).
+
+# ---------------------------------------------------------------- music
+# A song is MML, one string a channel (a: and b: here). T is the tempo,
+# V the volume, O the octave (> up, < down), L the default length (8: an
+# eighth); a note is a letter, # makes it sharp, a number after it is its
+# length, R is a rest, [ ... ]2 plays what is inside twice.
+# A song repeats until another starts; `once` plays it once.
+
+# The title: a slow arpeggio in A minor, the boot waiting.
+song title_m = mml a: "T104 V12 O4 L8 [A>C<AE A>C<AE]2 [GBGD GBGD]2 [FAFC FAFC]2 [EG#BG# EG#BG#]2" \
+                   b: "V10 O2 L1 A A G G F F E E"
+
+# The game: a brisker tune in C, a bar of eighths, then quarters.
+song play_m = mml a: "T150 V12 O4 L8 [CEG>C<GECE FA>C<AFAFA GB>D<BGBGB >C4<G4E4C4]2" \
+                  b: "V10 O2 L4 [CGCG F>C<F>C< G>D<G>D< CGC2]2"
+
+# The shell reached: a short fanfare, once.
+song shell_m = mml a: "T132 V13 O4 L8 GAB>C4<B>C4 D4C<BA4B4 >C2.R4" \
+                   b: "V11 O3 L4 CGCG GDGD C2.R4" once
+
+# The 48K cannot play songs: this line says so, and its builds play none.
+music none on zx48
+
+# ---------------------------------------------------------------- effects
+# An effect is a list of steps, one a frame: the volume (0..15) and the
+# tone's period (lower is higher); `noise` makes it a noise (the period is
+# then the noise's). The music gives an effect its quietest channel while
+# it plays. On the 48K each effect becomes a beep by itself, the same
+# pitches on the beeper.
+sfx jump_s = tone volume [13, 12, 10, 8, 6, 3] period [200, 170, 150, 130, 120, 110]           # rising
+sfx pick_s = tone volume [14, 14, 12, 10, 8, 4] period [80, 80, 60, 60, 50, 50]                 # a package
+sfx key_s = tone volume [14, 14, 14, 14, 12, 10, 8, 6, 4] period [100, 100, 80, 80, 60, 60, 50, 50, 50]
+sfx door_s = tone volume [15, 14, 13, 12, 10, 8, 6, 4] period [25, 28, 31, 28, 25, 28, 31, 28] noise
+sfx hurt_s = tone volume [15, 14, 13, 11, 9, 7, 5, 3] period [12, 20, 12, 20, 12, 20, 12, 20] noise

@@ -3283,3 +3283,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   its sshd) and by hand with two QEMU, one of them stopped. Manual 9.10,
   10.2; `doc/decisions/remote-ipc.md`, "Phase 1, as built". Next: 1b,
   finding machines by broadcast (mynos-3vfk.5).
+- **2026-12-01** — Boot to Shell (tests/zeta/games/mynos, mynos-3rsx.28):
+  a platform game about MyNOS in Zeta, one source for MSX1, MSX2, ZX 48K
+  and 128K, written to learn Zeta from (a file a topic, every construct
+  commented, a README). Fixed on the way: a screen's `enter:` was
+  ignored. Five forms LIBRARY documents and zt refuses: mynos-3rsx.29.
