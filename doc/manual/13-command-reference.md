@@ -962,7 +962,7 @@ appendix H, H.9.
 
 **Purpose** Plays sound: media files and tones.
 
-**Syntax** `play FILE` · `play -t HZ [MS]` · `play -v [LEVEL]`
+**Syntax** `play [-s SEC] FILE` · `play -t HZ [MS]` · `play -v [LEVEL]`
 
 **Type** Program (`/play.byte`).
 
@@ -972,7 +972,7 @@ WebM (Opus or Vorbis), AAC (ADTS) and WAV files (PCM, IEEE float, A-law,
 mu-law). The media service, `mediad`, reads the file's format from its
 name and its first bytes, decodes it and plays it through `soundd`,
 resampled to the card's 44100 Hz stereo; more than two channels are
-mixed down to two. `-t` plays a tone of `HZ` for `MS` milliseconds
+mixed down to two. `-s` starts `SEC` seconds in. `-t` plays a tone of `HZ` for `MS` milliseconds
 (200); `-v` sets the volume (0 to 100) or prints it. Several programs may
 play at once: `soundd` mixes them. On a Raspberry Pi 4 or 400 the sound
 is the HDMI screen's (appendix E.15). Without a sound card (`--no-sound`,
@@ -986,6 +986,7 @@ it says so and ends with status 1; a file it cannot play, with
 mynos:/$ play -t 440 500
 mynos:/$ play /disk/hello.wav
 mynos:/$ play /disk/song.mp3
+mynos:/$ play -s 90 /disk/song.mp3
 mynos:/$ play /disk/notes.txt
 play: /disk/notes.txt: not a media type mediad plays
 mynos:/$ play -v 50

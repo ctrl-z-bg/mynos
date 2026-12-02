@@ -15,7 +15,13 @@
  * piece at a time as a stream's arrive, with the MIME type its extension
  * says:
  *
- *   mediatool FILE [OUT.wav [PIECE]]
+ *   mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]
+ *
+ * With SEEK_MS, once AFTER_MS of the media have been decoded (0: at the
+ * start), a seek to SEEK_MS (media_seek, as mediad's seek): the WAV holds
+ * what follows it, and the place of its first frame is printed. A seek
+ * past the bytes fed restarts the feeding where it says, as a client's
+ * Range request would.
  *
  * prints the format, codec, rate, channels, duration, the frames decoded
  * and the tone heard (the left channel's zero crossings: the test files
@@ -68,10 +74,11 @@ int main(int argc, char ** argv)
   unsigned char * file;
   long size, fed = 0, piece = argc > 3 ? atol(argv[3]) : 4096;
   unsigned int bytes = 0;
-  long long crossings = 0;
-  int r, last = 0;
+  long long crossings = 0, seek_ms = argc > 4 ? atoll(argv[4]) : -1, after_ms = argc > 5 ? atoll(argv[5]) : 0;
+  long long first = -1;
+  int r, last = 0, seeking = seek_ms >= 0;
   if (argc < 2 || piece < 1) {
-    fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE]]\n");
+    fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]\n");
     return 2;
   }
   if (!(in = fopen(argv[1], "rb"))) { perror(argv[1]); return 1; }
@@ -89,9 +96,27 @@ int main(int argc, char ** argv)
   }
   for (;;) {
     r = m.opened ? MEDIA_OK : media_open(&m, hint(argv[1]));
+    if (r == MEDIA_OK && seeking && m.opened && m.decoded >= after_ms * m.rate / 1000) seeking = 2;
+    if (r == MEDIA_OK && seeking == 2) {     /* (asked: again until done) */
+      size_t need;
+      r = media_seek(&m, seek_ms * m.rate / 1000, 1, &need);
+      if (r == MEDIA_OK) {
+        seeking = 0;
+        if (need != (size_t)-1) {
+          printf("seek: fed from byte %zu\n", need);
+          fed = (long)need;
+        }
+      }
+      else if (r == MEDIA_ERROR) break;
+    }
     if (r == MEDIA_OK) {
       if (m.pcm_len - m.pcm_at >= MEDIA_PCM_FRAMES / 2) r = MEDIA_OK;
       else r = media_decode(&m);
+      if (seek_ms >= 0 && seeking) m.pcm_at = m.pcm_len;   /* before the seek: not kept */
+      if (m.pcm_len > m.pcm_at && first < 0 && seek_ms >= 0) {
+        first = m.decoded - (m.pcm_len - m.pcm_at);
+        printf("seek: to %lld, from frame %lld\n", seek_ms * m.rate / 1000, first);
+      }
       if (m.pcm_len > m.pcm_at) {
         long long i;
         if (out) fwrite(m.pcm + 2 * m.pcm_at, 4, (size_t)(m.pcm_len - m.pcm_at), out);

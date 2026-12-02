@@ -34,10 +34,12 @@
 #define ID_CODECID       0x86
 #define ID_CODECPRIVATE  0x63A2
 #define ID_ENCODINGS     0x6D80
+#define ID_CODECDELAY    0x56AA
 #define ID_AUDIO         0xE1
 #define ID_FREQUENCY     0xB5
 #define ID_CHANNELS      0x9F
 #define ID_CLUSTER       0x1F43B675
+#define ID_TIMESTAMP     0xE7
 #define ID_SIMPLEBLOCK   0xA3
 #define ID_BLOCKGROUP    0xA0
 #define ID_BLOCK         0xA1
@@ -57,6 +59,11 @@ struct mkv {
   size_t lace_at[LACES], lace_len[LACES];
   int laces, lace;
   long long discard;           /* ns to drop at its end (Opus's padding) */
+  size_t first_cluster;        /* where the first Cluster is (0: not yet) */
+  unsigned long long cluster_ts;/* the Cluster's time, in ticks */
+  long long block_ts;          /* the block's */
+  unsigned long long delay;    /* the track's CodecDelay, ns: the time
+                                  its blocks' timestamps count before 0 */
 };
 
 /* a vint at b (n bytes there): its value (the marker kept for an ID),
@@ -135,6 +142,7 @@ static int info_child(struct media * m, void * u, unsigned long long id, const u
 
 struct entry {
   int number, type, rate, channels, encoded;
+  unsigned long long delay;    /* CodecDelay, ns */
   char codec[32];
   const unsigned char * priv;
   unsigned long long priv_len;
@@ -161,6 +169,7 @@ static int entry_child(struct media * m, void * u, unsigned long long id, const 
   }
   else if (id == ID_CODECPRIVATE) { e->priv = b; e->priv_len = n; }
   else if (id == ID_ENCODINGS) e->encoded = 1;
+  else if (id == ID_CODECDELAY && n <= 8) e->delay = uint_of(b, n);
   else if (id == ID_AUDIO) return children(m, e, b, n, audio_child);
   return MEDIA_OK;
 }
@@ -185,6 +194,7 @@ static int tracks_child(struct media * m, void * u, unsigned long long id, const
   if (codec_open(m, &k->c, kind, e.priv, (size_t)e.priv_len, e.rate, e.channels) != MEDIA_OK) return MEDIA_ERROR;
   k->track = e.number;
   k->kind = kind;
+  k->delay = e.delay;
   return MEDIA_OK;
 }
 
@@ -198,6 +208,7 @@ static int block(struct media * m, struct mkv * k, size_t off, unsigned long lon
   if (vint(b, (size_t)n, 0, &track, &a) <= 0 || n < (unsigned long long)a + 3) return media_fail(m, "a Matroska block cut short");
   k->laces = k->lace = 0;
   if ((int)track != k->track) return MEDIA_OK;
+  k->block_ts = (long long)k->cluster_ts + (short)(b[a] << 8 | b[a + 1]);
   lacing = (b[a + 2] >> 1) & 3;
   at = (size_t)a + 3;
   if (lacing == 0) {
@@ -266,16 +277,19 @@ static int step(struct media * m, struct mkv * k)
   int r = head(m, k->at, &id, &size, &data);
   if (r == 0) return m->src->ended && source_avail(m->src, k->at) < 12 ? MEDIA_END : MEDIA_MORE;
   if (r < 0) return media_fail(m, "not a Matroska element");
+  if (id == ID_CLUSTER && !k->first_cluster) k->first_cluster = k->at;
   if (id == ID_SEGMENT || id == ID_CLUSTER) { k->at = data; return MEDIA_OK; }
   if (size == UNKNOWN) return media_fail(m, "a Matroska element of unknown size that mediad cannot skip");
   if (size > MEDIA_MAX_BYTES) return media_fail(m, "a Matroska element too large");
-  if (id == ID_INFO || id == ID_TRACKS || id == ID_SIMPLEBLOCK || id == ID_BLOCKGROUP || id == ID_EBML) {
+  if (id == ID_INFO || id == ID_TRACKS || id == ID_SIMPLEBLOCK || id == ID_BLOCKGROUP || id == ID_EBML ||
+      id == ID_TIMESTAMP) {
     if (!(b = source_at(m->src, data, (size_t)size))) return m->src->ended ? MEDIA_END : MEDIA_MORE;
-    if (id == ID_INFO) r = children(m, k, b, size, info_child);
+    r = MEDIA_OK;
+    if (id == ID_TIMESTAMP) { if (size >= 1 && size <= 8) k->cluster_ts = uint_of(b, size); }
+    else if (id == ID_INFO) r = children(m, k, b, size, info_child);
     else if (id == ID_TRACKS) r = children(m, k, b, size, tracks_child);
     else if (id == ID_SIMPLEBLOCK) r = k->track ? block(m, k, data, size) : MEDIA_OK;
     else if (id == ID_BLOCKGROUP) { k->discard = 0; r = k->track ? children(m, k, b, size, group_child) : MEDIA_OK; }
-    else r = MEDIA_OK;
     if (r != MEDIA_OK) return r;
   }
   k->at = data + (size_t)size;
@@ -308,6 +322,81 @@ static int mkv_open(struct media * m)
   return MEDIA_OK;
 }
 
+static long long ticks_frames(const struct media * m, const struct mkv * k, long long t)
+{
+  return (long long)((double)t * (double)k->timescale * m->rate / 1e9 + 0.5);
+}
+
+/* the frames the blocks' timestamps count before the timeline's 0: the
+   track's CodecDelay (Opus's pre-skip, Vorbis's, AAC's priming) if it
+   says, else the pre-skip; FAAD2's lag if more. (Timestamps are in
+   ticks, a millisecond as muxers write them: a seek is that exact) */
+static long long lead(const struct media * m, const struct mkv * k)
+{
+  long long d = k->delay ? (long long)((double)k->delay * m->rate / 1e9 + 0.5) : m->skip0;
+  return d > k->c.lag ? d : k->c.lag;
+}
+
+/* a Cluster's time, from its Timestamp (its first child, as muxers write
+   it): 1, 0 (not here yet), -1 (none) */
+static int cluster_time(struct media * m, size_t data, unsigned long long * ts)
+{
+  unsigned long long id, size;
+  size_t at;
+  const unsigned char * b;
+  int r = head(m, data, &id, &size, &at);
+  if (r <= 0) return r;
+  if (id != ID_TIMESTAMP || size < 1 || size > 8) return -1;
+  if (!(b = source_at(m->src, at, (size_t)size))) return 0;
+  *ts = uint_of(b, size);
+  return 1;
+}
+
+/* the Clusters held, from the first: the last that starts before the
+   frame, less a pre-roll, is read from; once the bytes past the frame
+   have come */
+static int mkv_seek(struct media * m, long long frame, size_t * need)
+{
+  struct mkv * k = m->st;
+  size_t at = k->first_cluster ? k->first_cluster : k->at, found = (size_t)-1;
+  /* the pre-roll: Opus's 80 ms; for the others a block or two, which a
+     decoder reset primes itself with (Vorbis, FAAD2: none out) */
+  long long roll = (k->kind == CODEC_OPUS ? 80 : 100) * (long long)m->rate / 1000;
+  int past = 0;
+  (void)need;
+  for (;;) {
+    unsigned long long id, size, ts = 0;
+    size_t data;
+    int r = head(m, at, &id, &size, &data);
+    if (r <= 0) break;
+    if (id == ID_CLUSTER) {
+      if ((r = cluster_time(m, data, &ts)) == 0) break;
+      if (r > 0 && ticks_frames(m, k, (long long)ts) - lead(m, k) > frame - roll) {
+        if (found == (size_t)-1) found = at;  /* the first: from it */
+        past = 1;
+        break;
+      }
+      found = at;
+    }
+    else if (id == ID_SEGMENT) { at = data; continue; }
+    if (size == UNKNOWN) {                      /* a live Cluster: its children */
+      size_t c = data;
+      unsigned long long cid, csize;
+      size_t cdata;
+      while (head(m, c, &cid, &csize, &cdata) == 1 && cid != ID_CLUSTER && csize != UNKNOWN) c = cdata + (size_t)csize;
+      if (c == data) break;
+      at = c;
+    }
+    else at = data + (size_t)size;
+  }
+  if (!past && !m->src->ended) return MEDIA_MORE;
+  if (found == (size_t)-1) return MEDIA_OK;     /* no Cluster: nothing to play */
+  k->at = found;
+  k->laces = k->lace = 0;
+  if (k->c.reset) k->c.reset(&k->c);
+  return MEDIA_OK;
+}
+
 static int mkv_decode(struct media * m)
 {
   struct mkv * k = m->st;
@@ -316,6 +405,9 @@ static int mkv_decode(struct media * m)
     if ((r = step(m, k)) != MEDIA_OK) return r;
   }
   before = m->pcm_len;
+  /* (a seek's blocks: each where its time says, as a decoder reset gives
+     none for its first) */
+  if (k->lace == 0 && m->target >= 0) media_at(m, ticks_frames(m, k, k->block_ts) - lead(m, k));
   r = k->c.decode(m, &k->c, source_at(m->src, k->lace_at[k->lace], k->lace_len[k->lace]), k->lace_len[k->lace]);
   if (++k->lace == k->laces && k->discard > 0) {
     /* the block's last frames are padding (DiscardPadding) */
@@ -336,4 +428,4 @@ static void mkv_close(struct media * m)
   free(k);
 }
 
-const struct format format_mkv = { "webm", mkv_open, mkv_decode, mkv_close };
+const struct format format_mkv = { "webm", mkv_open, mkv_decode, mkv_close, mkv_seek };

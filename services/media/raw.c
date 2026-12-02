@@ -58,6 +58,7 @@ static int skip_id3(struct media * m, size_t * off)
 
 struct wav {
   size_t at, end;              /* the data's bytes left: [at, end) */
+  size_t start;                /* the data's first */
   int tag, bits, align;
   float buf[1024 * 8];
 };
@@ -89,7 +90,7 @@ static int wav_open(struct media * m)
     }
     else if (!memcmp(b, "data", 4)) {
       if (!w->tag) return media_fail(m, "a WAVE file whose data comes before its fmt");
-      w->at = off + 8;
+      w->at = w->start = off + 8;
       /* a stream's size may be unknown (0 or all ones): to the end */
       w->end = size == 0 || size == 0xFFFFFFFF ? (size_t)-1 : w->at + size;
       break;
@@ -159,12 +160,30 @@ static int wav_decode(struct media * m)
   return MEDIA_OK;
 }
 
+/* a place's bytes: past or before those held (and not past the end):
+   the client fetches from it */
+static int needs(const struct media * m, size_t off)
+{
+  return off < m->src->base || (off > m->src->base + m->src->len && !m->src->ended);
+}
+
+static int wav_seek(struct media * m, long long frame, size_t * need)
+{
+  struct wav * w = m->st;
+  size_t off = w->start + (size_t)frame * (size_t)w->align;
+  if (w->end != (size_t)-1 && off > w->end) off = w->end;
+  w->at = off;
+  if (needs(m, off)) *need = off;
+  media_at(m, frame);
+  return MEDIA_OK;
+}
+
 static void wav_close(struct media * m)
 {
   free(m->st);
 }
 
-const struct format format_wav = { "wav", wav_open, wav_decode, wav_close };
+const struct format format_wav = { "wav", wav_open, wav_decode, wav_close, wav_seek };
 
 /* ---- MP3 ---- */
 
@@ -176,6 +195,16 @@ struct mp3 {
   mp3dec_t dec;
   size_t at;
   int found;
+  size_t first;                /* the first frame of sound (after Xing's) */
+  long long index;             /* the frame at `at`: its number */
+  int samples;                 /* a frame's */
+  unsigned char toc[100];      /* Xing's table of contents (toc_bytes: the
+                                  file's bytes it counts), for a seek past
+                                  the bytes held; an Info header's bytes
+                                  and frames (cbr) say it exactly */
+  unsigned long long toc_bytes;
+  long long frames_total;      /* the Xing or Info header's count */
+  int cbr;                     /* an Info header: a constant bitrate */
   short pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
 };
 
@@ -217,8 +246,11 @@ static int mp3_open(struct media * m)
     unsigned int flags = be32(b + at + 4), frames = 0;
     size_t p = at + 8;
     long long delay = 0, padding = 0;
-    if ((flags & 1) && n >= p + 4) { frames = be32(b + p); p += 4; }
-    if (flags & 2) p += 4;
+    s->cbr = !memcmp(b + at, "Info", 4);
+    if ((flags & 1) && n >= p + 4) { frames = be32(b + p); p += 4; s->frames_total = frames; }
+    if ((flags & 2) && n >= p + 4) { s->toc_bytes = be32(b + p); p += 4; }
+    if ((flags & 4) && n >= p + 100) memcpy(s->toc, b + p, 100);
+    else s->toc_bytes = 0;
     if (flags & 4) p += 100;
     if (flags & 8) p += 4;
     /* LAME's tag; FFmpeg's encoders write the same, named Lavf or Lavc */
@@ -236,6 +268,8 @@ static int mp3_open(struct media * m)
     }
     s->at += n;                                 /* a header, not sound */
   }
+  s->first = s->at;
+  s->samples = samples;
   m->codec = "mp3";
   return MEDIA_OK;
 }
@@ -249,10 +283,63 @@ static int mp3_decode(struct media * m)
   if (avail < MP3_AHEAD && !m->src->ended) return MEDIA_MORE;
   if (avail == 0) return MEDIA_END;
   if (avail > 1 << 20) avail = 1 << 20;
+  /* (a seek's frames: each where its number says, as minimp3 gives none
+     for the first ones, their bit reservoir gone) */
+  media_at(m, s->index * s->samples - m->skip0);
   frames = mp3dec_decode_frame(&s->dec, source_at(m->src, s->at, avail), (int)avail, s->pcm, &info);
   if (info.frame_bytes == 0) return m->src->ended ? MEDIA_END : MEDIA_MORE;
   s->at += (size_t)info.frame_bytes;
+  s->index++;
   if (frames > 0) media_emit_s16(m, s->pcm, frames, info.channels, ORDER_WAV);
+  return MEDIA_OK;
+}
+
+/* frames decoded before a seek's (their bit reservoir) */
+#define MP3_PRIME 3
+/* a place past the bytes held but this near: waited for, not fetched */
+#define NEAR (256 << 10)
+
+static void mp3_place(struct mp3 * s, size_t at, long long index)
+{
+  s->at = at;
+  s->index = index;
+  mp3dec_init(&s->dec);
+}
+
+/* exact through the bytes held (the frames' headers counted from the
+   first); past them, estimated (Xing's table of contents, else the first
+   frame's size: a constant bitrate) and fetched from there */
+static int mp3_seek(struct media * m, long long frame, size_t * need)
+{
+  struct mp3 * s = m->st;
+  long long k = (frame + m->skip0) / s->samples - MP3_PRIME, i = 0;
+  size_t at = s->first, held = m->src->base + m->src->len, est;
+  const unsigned char * b;
+  if (k < 0) k = 0;
+  if (at >= m->src->base) {
+    while (i < k && (b = source_at(m->src, at, 4)) != NULL) {
+      size_t n = media_mp3_frame(b, 4);
+      if (n) { at += n; i++; }
+      else at++;                                /* not a frame: past it */
+    }
+    if (i == k || m->src->ended) { mp3_place(s, at, i); return MEDIA_OK; }
+  }
+  if (s->cbr && s->toc_bytes && s->frames_total > 0)    /* the bytes a frame, on average */
+    est = s->first + (size_t)((double)k * (double)s->toc_bytes / (double)s->frames_total);
+  else if (s->toc_bytes && m->duration > 0) {
+    double pct = 100.0 * (double)(k * s->samples) / (double)m->duration, a, z;
+    int j = pct < 0 ? 0 : pct > 99 ? 99 : (int)pct;
+    a = s->toc[j];
+    z = j < 99 ? s->toc[j + 1] : 256;
+    est = s->first + (size_t)((a + (z - a) * (pct - j)) * (double)s->toc_bytes / 256.0);
+  }
+  else if ((b = source_at(m->src, s->first, 4)) != NULL && media_mp3_frame(b, 4))
+    est = s->first + (size_t)k * media_mp3_frame(b, 4);
+  else return MEDIA_MORE;
+  if (est >= m->src->base && est <= held) { mp3_place(s, est, k); return MEDIA_OK; }
+  if (est > held && est - held < NEAR && s->first >= m->src->base) return MEDIA_MORE;
+  mp3_place(s, est, k);
+  *need = est;
   return MEDIA_OK;
 }
 
@@ -261,7 +348,7 @@ static void mp3_close(struct media * m)
   free(m->st);
 }
 
-const struct format format_mp3 = { "mp3", mp3_open, mp3_decode, mp3_close };
+const struct format format_mp3 = { "mp3", mp3_open, mp3_decode, mp3_close, mp3_seek };
 
 /* ---- ADTS AAC ---- */
 
@@ -269,6 +356,8 @@ const struct format format_mp3 = { "mp3", mp3_open, mp3_decode, mp3_close };
 struct adts {
   NeAACDecHandle h;
   size_t at;
+  size_t first;                /* the first frame */
+  long long pos;               /* the frame at `at`: its first sample's place */
 };
 
 /* an ADTS frame's bytes, from its header, or 0 */
@@ -276,6 +365,17 @@ static size_t adts_frame(const unsigned char * b)
 {
   if (b[0] != 0xFF || (b[1] & 0xF6) != 0xF0) return 0;
   return (size_t)(b[3] & 3) << 11 | b[4] << 3 | b[5] >> 5;
+}
+
+/* an ADTS frame's frames at the rate played (its raw blocks of 1024 at
+   its own rate: SBR's doubles) */
+static long long adts_samples(const struct media * m, const unsigned char * b)
+{
+  static const int rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
+  int idx = (b[2] >> 2) & 15;
+  long long n = 1024LL * ((b[6] & 3) + 1);
+  if (idx < 13 && m->rate > rates[idx]) n = n * m->rate / rates[idx];
+  return n;
 }
 
 static int adts_open(struct media * m)
@@ -292,6 +392,7 @@ static int adts_open(struct media * m)
     if (!s) return media_fail(m, "mediad: out of memory");
   }
   if (skip_id3(m, &s->at) == MEDIA_MORE) return MEDIA_MORE;
+  s->first = s->at;
   if (!(b = source_at(m->src, s->at, 7))) return m->src->ended ? media_fail(m, "no ADTS frame") : MEDIA_MORE;
   if (!(n = adts_frame(b)) || n < 7) return media_fail(m, "not an ADTS stream");
   if (!(b = source_at(m->src, s->at, n))) return m->src->ended ? media_fail(m, "an ADTS frame cut short") : MEDIA_MORE;
@@ -323,12 +424,39 @@ static int adts_decode(struct media * m)
     return MEDIA_OK;
   }
   if (!(b = source_at(m->src, s->at, n))) return m->src->ended ? MEDIA_END : MEDIA_MORE;
+  media_at(m, s->pos - adts_samples(m, b));     /* (FAAD2 keeps the first frame back) */
   pcm = NeAACDecDecode(s->h, &info, (unsigned char *)b, (unsigned long)n);
   s->at += n;
+  s->pos += adts_samples(m, b);
   if (!info.error && pcm && info.samples && info.channels) {
     if (m->decoded == 0 && info.samplerate) m->rate = (int)info.samplerate;
     media_emit_s16(m, pcm, (int)(info.samples / info.channels), info.channels, ORDER_WAV);
   }
+  return MEDIA_OK;
+}
+
+/* through the bytes held: the frames' headers counted from the first;
+   past them, once they have come (no index says where) */
+static int adts_seek(struct media * m, long long frame, size_t * need)
+{
+  struct adts * s = m->st;
+  size_t at = s->first, n;
+  long long pos = 0;
+  const unsigned char * b;
+  (void)need;
+  /* two frames before: FAAD2 keeps the first back, the second overlaps */
+  while ((b = source_at(m->src, at, 7)) != NULL) {
+    long long len;
+    if (!(n = adts_frame(b)) || n < 7) { at++; continue; }
+    len = adts_samples(m, b);
+    if (pos + 3 * len > frame) break;
+    pos += len;
+    at += n;
+  }
+  if (!b && !m->src->ended) return MEDIA_MORE;
+  s->at = at;
+  s->pos = pos;
+  NeAACDecPostSeekReset(s->h, 0);
   return MEDIA_OK;
 }
 
@@ -343,9 +471,10 @@ static void adts_close(struct media * m)
 static int adts_open(struct media * m) { return media_fail(m, "AAC is left out of this mediad (MEDIA_PATENTED=0)"); }
 static int adts_decode(struct media * m) { (void)m; return MEDIA_END; }
 static void adts_close(struct media * m) { (void)m; }
+#define adts_seek NULL
 #endif
 
-const struct format format_adts = { "adts", adts_open, adts_decode, adts_close };
+const struct format format_adts = { "adts", adts_open, adts_decode, adts_close, adts_seek };
 
 /* ---- FLAC (native, or in Ogg) ---- */
 
@@ -416,6 +545,18 @@ static int flac_decode(struct media * m)
   return MEDIA_OK;
 }
 
+/* dr_flac's own seek (its seek table, else its search), which reads
+   anywhere in the file: once all of it has come */
+static int flac_seek_to(struct media * m, long long frame, size_t * need)
+{
+  struct flac * f = m->st;
+  (void)need;
+  if (!m->src->ended) return MEDIA_MORE;
+  if (!drflac_seek_to_pcm_frame(f->d, (drflac_uint64)frame)) return media_fail(m, "a FLAC seek dr_flac could not do");
+  media_at(m, frame);
+  return MEDIA_OK;
+}
+
 static void flac_close(struct media * m)
 {
   struct flac * f = m->st;
@@ -424,4 +565,4 @@ static void flac_close(struct media * m)
   free(f);
 }
 
-const struct format format_flac = { "flac", flac_open, flac_decode, flac_close };
+const struct format format_flac = { "flac", flac_open, flac_decode, flac_close, flac_seek_to };

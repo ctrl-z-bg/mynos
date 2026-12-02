@@ -35,7 +35,27 @@ struct ogg {
   int headers;                 /* header packets read */
   size_t at;                   /* bytes given to libogg */
   int lengthed;                /* the last granule looked for */
+  /* a seek: the decoder primed with a page's packets, their frames
+     dropped; the next page's say where they are (the primed page's
+     granule) */
+  int seeking;
+  long long prev_gran;
 };
+
+/* a page's header at b: its stream, its granule position (-1: no packet
+   ends in it) */
+static int serial_of(const unsigned char * b)
+{
+  return (int)((unsigned int)b[14] | b[15] << 8 | b[16] << 16 | (unsigned int)b[17] << 24);
+}
+
+static long long granule_of(const unsigned char * b)
+{
+  long long g = 0;
+  int i;
+  for (i = 7; i >= 0; i--) g = g << 8 | b[6 + i];
+  return g;
+}
 
 /* more bytes for libogg: 1, or 0 (none yet) */
 static int feed(struct media * m, struct ogg * g)
@@ -178,8 +198,59 @@ static int ogg_decode(struct media * m)
     if (ogg_stream_eos(&g->os)) return MEDIA_END;
     r = page(m, g, &og);
     if (r != MEDIA_OK) return r;
+    if (g->seeking && ogg_page_serialno(&og) == g->serial) {
+      if (g->prev_gran >= 0) {
+        media_at(m, g->prev_gran - (g->kind == CODEC_OPUS ? g->c.preskip : 0));
+        g->seeking = 0;
+      }
+      else if (ogg_page_granulepos(&og) >= 0) g->prev_gran = ogg_page_granulepos(&og);
+    }
     page_in(m, g, &og);
   }
+}
+
+/* the pages held, from the start: the last of the stream that ends
+   before the frame (Opus: its pre-roll too, RFC 7845 4.6) primes the
+   decoder; none, the first page of sound. Once the bytes past the
+   frame have come */
+static int ogg_seek(struct media * m, long long frame, size_t * need)
+{
+  struct ogg * g = m->st;
+  long long pre = g->kind == CODEC_OPUS ? g->c.preskip : 0;
+  long long want = frame + pre, roll = g->kind == CODEC_OPUS ? 3840 : 0;
+  size_t len = source_avail(m->src, 0), at = 0, found = (size_t)-1, data = (size_t)-1;
+  const unsigned char * b = source_at(m->src, 0, len);
+  int past = 0;
+  (void)need;
+  while (b && at + 27 <= len) {
+    size_t n;
+    int segs, i;
+    long long gran;
+    if (memcmp(b + at, "OggS", 4)) { at++; continue; }
+    segs = b[at + 26];
+    if (at + 27 + (size_t)segs > len) break;
+    for (n = 27 + (size_t)segs, i = 0; i < segs; i++) n += b[at + 27 + i];
+    if (at + n > len) break;
+    if (serial_of(b + at) == g->serial && (gran = granule_of(b + at)) != 0) {
+      if (data == (size_t)-1) data = at;        /* the first page of sound */
+      if (gran > want) { past = 1; break; }
+      if (gran > 0 && gran <= want - roll) found = at;
+    }
+    at += n;
+  }
+  if (!past && !m->src->ended) return MEDIA_MORE;
+  if (data == (size_t)-1) return m->src->ended ? MEDIA_OK : MEDIA_MORE;
+  ogg_sync_reset(&g->oy);
+  ogg_stream_reset(&g->os);
+  if (g->c.reset) g->c.reset(&g->c);
+  g->prev_gran = -1;
+  if (found != (size_t)-1) { g->at = found; g->seeking = 1; }
+  else {                                        /* from the first: as at the start */
+    g->at = data;
+    g->seeking = 0;
+    media_at(m, -pre);
+  }
+  return MEDIA_OK;
 }
 
 static void ogg_close(struct media * m)
@@ -192,4 +263,4 @@ static void ogg_close(struct media * m)
   free(g);
 }
 
-const struct format format_ogg = { "ogg", ogg_open, ogg_decode, ogg_close };
+const struct format format_ogg = { "ogg", ogg_open, ogg_decode, ogg_close, ogg_seek };
