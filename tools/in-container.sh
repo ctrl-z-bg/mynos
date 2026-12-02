@@ -23,6 +23,13 @@ if [ -n "${MYNOS_TEST_CONTAINER:-}" ]; then
     cd "$root" && exec "$@"
 fi
 
+# a machine without podman that only runs the tests (an AArch64 host that
+# runs the AArch64 lanes under KVM: the build tree copied there): the
+# tools the suite asks the dev container for (mtools) are its own
+if ! command -v podman >/dev/null 2>&1 && [ "$name" = dev ] && [ $# -gt 0 ]; then
+    cd "$root" && exec "$@"
+fi
+
 # the image's architecture: dev-x86_64 is amd64, the others i386
 case $name in *x86_64*|*aarch64*|test|dosbox) platform=linux/amd64 ;; *) platform=linux/386 ;; esac
 

@@ -179,6 +179,41 @@ drops the frames before the target:
 `mediatool FILE OUT PIECE SEEK_MS [AFTER_MS]` checks this against a full
 decode.
 
+**Ariadne's `<audio>`, as built in A2:** each media element's resource is
+a mediad session and a thread of Ariadne's that fetches its bytes
+(`Loader.stream`: a `Range` request, `bytes=0-` at first, from mediad's
+offset after a seek; a server that answers 200 is read from its start)
+and feeds them (`ariadne/media_element.ml`). The element itself is the
+prelude's: the HTML Standard's load and resource selection algorithms
+(`src`, else `source` children in order, their `type` asked of
+`canPlayType`), the resource fetch (its ready states and events,
+`progress`, `stalled`, `suspend`), `play()` and `pause()` with their
+promises, seeking, the end and `loop`, `volume` and `muted`, `buffered`,
+`played`, `seekable`. `preload=none` fetches nothing until it plays;
+`preload=metadata` holds the fetch once the headers are read. Autoplay
+(the `autoplay` attribute, `play()` before the user has used the page)
+is allowed when muted, after the user's first click, or with
+`ARIADNE_AUTOPLAY` set (WPT runs). A `playbackRate` other than 1 throws
+`NotSupportedError`, as the Standard allows: mediad plays at the media's
+own speed. Without a sound card mediad plays on a clock, so a page's
+media still advance, end and fire their events. `ariadne --check-media`
+(lane g) checks an `<audio>`'s events, a seek and its end.
+
+The session opens once the response's head is in: its `Content-Type`
+is the supplied MIME type that mediad's sniffing falls back to (the MIME
+Sniffing Standard's rules for audio and video: an `isom` MP4 has no
+signature), a file's name says it for `file:`, a `source`'s `type` when
+neither does. An element selecting a resource delays the window's `load`
+(its delaying-the-load-event flag: until `loadeddata`, a failure, a
+suspend, or a wait for a `source`); `source` children are walked with the
+Standard's pointer, which moves with the children inserted and removed
+around it; an element removed from its document pauses at the next stable
+state; a URL's `#t=` (Media Fragments) sets where it starts. The prelude's
+timers are each a task: the microtask checkpoint runs after each one.
+WPT's media-elements and the-audio-element (but text tracks): 472 of
+670 subtests (2026-12-02); text tracks, `loading=lazy`, `playbackRate`,
+`moveBefore`, MediaSource and video are their own work.
+
 **Limits:**
 
 - a session's memory, its buffered bytes and its decoded frames are each

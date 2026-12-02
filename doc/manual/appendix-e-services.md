@@ -765,7 +765,9 @@ header, MP4's edit list, Ogg's last granule position and WebM's
 `DiscardPadding` say where the sound starts and ends. A player thread
 tops up each playing session's ring every 20 ms; a ring starts once it
 holds a quarter of a second. The time is the card's: `soundd`'s
-`position`. A session is its creator's and goes when that process ends;
+`position`. Without a card (no `soundd`, or one that refuses a stream)
+a session plays silently on a clock, its time and its end as with one,
+as browsers play without a sound device. A session is its creator's and goes when that process ends;
 a media that is not one, or a damaged one, fails its session and nothing
 else. `services/media/mediatool` is the same decoding as a host command,
 for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):

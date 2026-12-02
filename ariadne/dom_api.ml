@@ -66,6 +66,8 @@ type t = {
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
   mutable claim_port : string -> unit;                 (* a MessagePort (a global id) now lives here *)
   mutable websocket : string -> string list -> string list;   (* WebSockets' operations (Websocket.call) *)
+  mutable media : string -> string list -> string list;       (* media elements' resources (Media_element.call) *)
+  mutable media_end : unit -> unit;                            (* the page gone: its media end *)
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
@@ -109,6 +111,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
+            media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
@@ -141,6 +144,14 @@ let fail fmt = Printf.ksprintf failwith fmt
    lock for all, and one more generation at each bitmap drawn *)
 let canvas_lock = Mutex.create ()
 let canvas_gen = ref 0
+
+(* media elements' native controls, as the window draws them: each
+   element's state (by its node's id: paused, current time, duration in
+   seconds, nan unknown; muted), told by the prelude as it changes;
+   [media_gen] one more each time (canvas_lock) *)
+type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
+let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
+let media_gen = ref 0
 
 (* an element's script animations, as the prelude lists them: each its
    delay, end delay, fill, iteration start, iterations, duration (ms),
@@ -896,6 +907,16 @@ let call_ t op (args : string list) : string list =
   | "csp", [] -> Mutex.protect doc_csp_lock (fun () -> Option.value (Hashtbl.find_opt doc_csp t.doc.Dom.id) ~default:[])
   (* WebSockets: the window's connections (Websocket's, set by Scripts) *)
   | ("wsOpen" | "wsSend" | "wsClose" | "wsPoll" | "wsDrop") as op, args -> t.websocket op args
+  | "mediaShow", [ n; paused; time; duration; muted ] ->
+    let e = node t n in
+    let f s = Option.value (float_of_string_opt s) ~default:Float.nan in
+    Mutex.protect canvas_lock (fun () ->
+        Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
+        incr media_gen);
+    []
+  (* media elements' resources (Media_element's, set by Scripts) *)
+  | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
+    | "mediaDrop" | "mediaHold" | "mediaAutoplay") as op, args -> t.media op args
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
@@ -1211,6 +1232,12 @@ let call_ t op (args : string list) : string list =
   | "popoverOpen", [ n; v ] ->
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.popover_open e.id () else Hashtbl.remove Nodes.popover_open e.id;
+    changed (); []
+  (* a dialog shown modal or closed (the prelude's showModal, close):
+     the state :modal matches *)
+  | "dialogModal", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
     changed (); []
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []

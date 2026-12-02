@@ -3,7 +3,7 @@
    Referer (Referrer Policy's default), Fetch Metadata's Sec-Fetch-*. *)
 
 (* what a request is for (its destination) *)
-type dest = Document | Iframe | Image | Style | Script | Font | Empty
+type dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
 
 (* the language asked for: navigator.language's *)
 let accept_language = "en"
@@ -50,11 +50,12 @@ let fetch_headers ~dest ?referrer ?(user = false) ?mode url =
     | Document | Iframe -> "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     | Image -> "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
     | Style -> "text/css,*/*;q=0.1"
-    | Script | Font | Empty -> "*/*" in
+    | Script | Font | Audio | Video | Empty -> "*/*" in
   let navigating = dest = Document || dest = Iframe in
   let mode = match mode with
     | Some m -> m
-    | None -> (match dest with Document | Iframe -> "navigate" | Font | Empty -> "cors" | Image | Style | Script -> "no-cors") in
+    | None -> (match dest with Document | Iframe -> "navigate" | Font | Empty -> "cors"
+               | Image | Style | Script | Audio | Video -> "no-cors") in
   let site = match referrer with
     | None -> "none"
     | Some r when origin_of r = origin_of url -> "same-origin"
@@ -62,7 +63,7 @@ let fetch_headers ~dest ?referrer ?(user = false) ?mode url =
     | Some _ -> "cross-site" in
   let dest_name = match dest with
     | Document -> "document" | Iframe -> "iframe" | Image -> "image" | Style -> "style" | Script -> "script"
-    | Font -> "font" | Empty -> "empty" in
+    | Font -> "font" | Audio -> "audio" | Video -> "video" | Empty -> "empty" in
   [ "Accept", accept; "Accept-Language", accept_language ]
   @ (match referer ~referrer url with Some r -> [ "Referer", r ] | None -> [])
   @ (if Url.scheme_of url = Some "https" then

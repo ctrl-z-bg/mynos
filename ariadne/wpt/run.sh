@@ -32,7 +32,10 @@ if command -v mcopy >/dev/null 2>&1 && [ -f "$WPT/fonts/Ahem.ttf" ]; then
   mmd -i "$OUT/disk.img" ::/fonts 2>/dev/null || true
   mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/fonts/Ahem.ttf
 fi
-trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; pkill -P $SERVER 2>/dev/null; kill $SERVER 2>/dev/null || true; [ -n "${KEEP_DISK:-}" ] || rm -f "$OUT/disk.img"' EXIT
+# (the server and its children, wptserve's stash manager, at once: the
+# manager's end can end this script too, so it comes last)
+trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; [ -n "${KEEP_DISK:-}" ] || rm -f "$OUT/disk.img"; kill $SERVER $(pgrep -P $SERVER) 2>/dev/null || true' EXIT
+trap 'exit 130' INT TERM   # (a stopped run cleans up too)
 # Ariadne, a package (packages/ariadne): this build's, where pkg install
 # ariadne would put it
 mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true

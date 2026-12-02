@@ -33,6 +33,7 @@ let source = {js|
   let observing = false, notifyQueued = false;   // MutationObserver's (below)
   let customConstruct = null, ceAfter = null, ceAttrBefore = null, ceAttrAfter = null;   // custom elements' (below)
   let slotCheck = null;                           // shadow trees' slotchange (below)
+  let mediaHook = null, mediaWrapped = null, mediaScan = null;   // media elements' (below)
   // the tree's clock: one more at each change a script makes (a same-origin
   // frame's realm shares its parent's): live collections' caches are kept
   // against it
@@ -94,6 +95,7 @@ let source = {js|
     if (selBefore === false && selApplies(typed)) typed.__sel = { s: 0, e: 0, d: "none" };
     if (changes && ceAfter) ceAfter();
     if (changes && slotCheck) slotCheck();
+    if (changes && mediaHook) mediaHook(op, a);
     return r;
   };
   // (one object a node, for all the realms of a runtime: a same-origin
@@ -178,6 +180,7 @@ let source = {js|
     internal = true;
     try { o = make(h, type, name, ns); } finally { internal = false; }
     objects.set(h, o);
+    if (type === 1 && mediaWrapped && (name === "AUDIO" || name === "VIDEO" || name === "audio" || name === "video")) mediaWrapped(o);
     return o;
   }
   function make(h, type, name, ns) {
@@ -1286,6 +1289,7 @@ let source = {js|
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     g.__refreshNames();
+    if (mediaScan) mediaScan(null);
     if (g.__readyState === "loading") g.__readyState = "interactive";
   };
   g.__beginScript = function (h) {
@@ -1294,6 +1298,9 @@ let source = {js|
     clock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
+    // (media elements the parser put in: their resource selection, whose
+    // stable state is this checkpoint)
+    if (mediaScan) mediaScan(null);
     const s = one(D("node", h));
     s.__started = true;
     g.__currentScript = s;
@@ -1831,6 +1838,9 @@ let source = {js|
       const t0 = Date.now();
       try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
+      // (each callback a task: the microtask checkpoint after it, before
+      // the next one, as HTML's event loop has it)
+      if (typeof g.__microtaskCheckpoint === "function") g.__microtaskCheckpoint();
       const spent = Date.now() - t0;
       if (spent > 0) {
         now += spent; advanced += spent;
@@ -5120,17 +5130,29 @@ let source = {js|
   const makeVideoTrackList = listInterface("VideoTrackList", { getTrackById() { return null; } });
   const media = iface("HTMLMediaElement", [], [["src", "u"], ["autoplay", "b"], ["loop", "b"], ["controls", "b"],
     ["defaultMuted", "b", "muted"], ["preload", "s"], co]);
-  // (the HTML Standard's media element, as a user agent that plays no
-  // media: canPlayType "", play() rejected (NotSupportedError), its
-  // resource selection failed (MediaError 4) when it has a source)
+  // ---- media elements: the HTML Standard's (4.8.11). The resource is
+  // Ariadne's (Media_element: a mediad session that decodes and plays it,
+  // its bytes fetched in a thread of their own); its states, its events
+  // and its algorithms are here: load, resource selection (a src, else
+  // source children, in order), the resource fetch (metadata, ready
+  // states, progress, the end of the bytes), play() and pause(), seeking,
+  // ending (or looping), volume. Its events are the native resource's,
+  // polled (100 ms while it plays, loads or seeks)
   class TimeRanges {
     constructor() { throw new TypeError("Illegal constructor"); }
-    get length() { return 0; }
-    start(i) { throw new g.DOMException("TimeRanges: no range " + i, "IndexSizeError"); }
-    end(i) { throw new g.DOMException("TimeRanges: no range " + i, "IndexSizeError"); }
+    get length() { return this.__r.length; }
+    start(i) { if (!(i >= 0 && i < this.__r.length)) throw new g.DOMException("TimeRanges: no range " + i, "IndexSizeError"); return this.__r[i >>> 0][0]; }
+    end(i) { if (!(i >= 0 && i < this.__r.length)) throw new g.DOMException("TimeRanges: no range " + i, "IndexSizeError"); return this.__r[i >>> 0][1]; }
   }
   g.TimeRanges = TimeRanges;
-  const noRanges = () => Object.create(TimeRanges.prototype);
+  // (normalized: in order, apart, none empty)
+  const timeRanges = (list) => {
+    const r = Object.create(TimeRanges.prototype);
+    const l = list.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]), out = [];
+    for (const [a, b] of l) { const last = out[out.length - 1]; if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+    Object.defineProperty(r, "__r", { value: out });
+    return r;
+  };
   class MediaError {
     constructor() { throw new TypeError("Illegal constructor"); }
     get code() { return this.__code; } get message() { return this.__message; }
@@ -5138,43 +5160,606 @@ let source = {js|
   Object.entries({ MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 }).forEach(([k, v]) => {
     Object.defineProperty(MediaError, k, { value: v, enumerable: true }); Object.defineProperty(MediaError.prototype, k, { value: v, enumerable: true }); });
   g.MediaError = MediaError;
-  const hasSource = el => el.hasAttribute("src") || !!el.querySelector("source");
+  const newMediaError = (code, message) => { const e = Object.create(MediaError.prototype); e.__code = code; e.__message = message || ""; return e; };
   Object.entries({ NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0,
                    HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 }).forEach(([k, v]) => {
     Object.defineProperty(media, k, { value: v, enumerable: true }); Object.defineProperty(media.prototype, k, { value: v, enumerable: true }); });
+  const isMediaElement = el => el && el.nodeType === 1 && el.namespaceURI === XHTML_NS && (el.localName === "audio" || el.localName === "video");
+  // an element's state (the Standard's attributes and flags)
+  const mediaOf = (el) => el.__media || (Object.defineProperty(el, "__media", { value: {
+    network: 0, ready: 0, paused: true, seeking: false, error: null, src: "", duration: NaN,
+    time: 0, official: 0, defaultStart: 0, rate: 1, defaultRate: 1, volume: 1, muted: null, pitch: true,
+    autoplayOk: true, promises: [], tasks: new Set(), gen: 0, res: null, timer: 0, ended: false,
+    played: [], playFrom: null, total: -1, fed: 0, fedFrom: 0, fromTime: 0, loaded: false, lastProgress: 0,
+    lastBytes: 0, lastProgressBytes: 0, stalled: false, lastUpdate: 0, seekGen: 0, waitNone: null, srcSeen: false,
+    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false }, configurable: true }), el.__media);
+  const mfire = (el, type) => { el.dispatchEvent(new Event(type)); mediaShow(el); };
+  // its state, for its native controls (the window draws them)
+  const mediaShow = (el) => {
+    if (!el.hasAttribute("controls")) return;
+    const s = mediaOf(el);
+    try { D("mediaShow", el.__h, s.paused ? "1" : "0", String(s.ready === 0 ? s.defaultStart : s.official), String(s.duration),
+            mediaMuted(el) ? "1" : "0"); } catch (e) {}
+  };
+  // a click on its controls (the window's): its own steps, as the user's
+  g.__mediaControl = function (h, action, frac) {
+    const el = one(D("node", h));
+    if (!isMediaElement(el)) return;
+    if (action === "toggle") { if (el.paused) el.play().catch(() => {}); else el.pause(); }
+    else if (action === "mute") el.muted = !el.muted;
+    else if (action === "seek" && isFinite(el.duration)) el.currentTime = frac * el.duration;
+    mediaShow(el);
+  };
+  // a media element task (its own task source: load() drops those queued)
+  // (a task that settles play promises: [settle] does only that, for
+  // load(), which settles them at once and drops the task; else [f] does)
+  let mediaQueued = 0;
+  const mediaTask = (el, f, promises, settle) => {
+    const s = mediaOf(el), t = { f, promises, settle: settle || f, done: false };
+    s.tasks.add(t);
+    mediaQueued++;
+    g.setTimeout(() => { mediaQueued--; if (t.done) return; t.done = true; s.tasks.delete(t); f(); }, 0);
+  };
+  // the delaying-the-load-event flag: the window's load waits for the
+  // elements selecting a resource (until loadeddata, a failure, a suspend,
+  // or a wait for a source); it comes after their tasks queued so far
+  const mediaDelaying = new Set();
+  let mediaLoadWanted = false;
+  const mediaDelay = (el, on) => {
+    if (on) { mediaDelaying.add(el); return; }
+    if (!mediaDelaying.delete(el) || mediaDelaying.size > 0 || !mediaLoadWanted) return;
+    g.setTimeout(() => { if (mediaDelaying.size === 0 && mediaLoadWanted) { mediaLoadWanted = false; g.__windowLoad(); } }, 0);
+  };
+  // (the load event a task too: after the media tasks queued before it,
+  // once: those queued later, by a playing element's polls, come after it)
+  let mediaLoadQueued = false;
+  g.__mediaHoldsLoad = () => {
+    if (mediaDelaying.size > 0) return (mediaLoadWanted = true);
+    if (mediaQueued > 0 && !mediaLoadQueued) {
+      mediaLoadQueued = true;
+      g.setTimeout(() => g.__windowLoad(), 0);
+      return true;
+    }
+    return false;
+  };
+  const takePlayPromises = (s) => { const p = s.promises; s.promises = []; return p; };
+  const msettle = (list, err) => { for (const p of list) err ? p.reject(err) : p.resolve(undefined); };
+  const resolvePlayPromises = (el, list) => mediaTask(el, () => msettle(list), list);
+  const rejectPlayPromises = (el, list, err) => mediaTask(el, () => msettle(list, err), list);
+  const playAborted = () => new g.DOMException("The play() request was interrupted.", "AbortError");
+  const MR = (op, ...a) => D(op, ...a);
+  // allowed to play: muted, or the user has used the page (sticky
+  // activation), or a user who asked for autoplay (ARIADNE_AUTOPLAY)
+  let mediaAutoplayOk = null;
+  const mediaAllowed = (el) => {
+    const s = mediaOf(el);
+    if (mediaMuted(el) || s.volume === 0) return true;
+    try { if (D("activation")[0] === "1") return true; } catch (e) {}
+    if (mediaAutoplayOk === null) { try { mediaAutoplayOk = D("mediaAutoplay")[0] === "1"; } catch (e) { mediaAutoplayOk = false; } }
+    return mediaAutoplayOk;
+  };
+  const mediaMuted = (el) => { const m = mediaOf(el).muted; return m === null ? el.hasAttribute("muted") : m; };
+  const mediaApplyVolume = (el) => {
+    const s = mediaOf(el);
+    if (s.res !== null) MR("mediaVolume", s.res, String(mediaMuted(el) ? 0 : Math.round(s.volume * 100)));
+  };
+  // the fetch ended (or never began): the resource dropped
+  // the elements with a resource (a removal looks at them)
+  const mediaWithRes = new Map();
+  // Media Fragments URI's temporal dimension, its start: t=10, t=npt:10,
+  // t=1:02:03.5, t=10,20 (0: none)
+  const mediaFragmentStart = (url) => {
+    const h = String(url || "").split("#")[1];
+    if (!h) return 0;
+    for (const part of h.split("&")) {
+      let m;
+      try { m = /^t=(?:npt:)?([^,]*)/.exec(decodeURIComponent(part)); } catch (e) { continue; }
+      if (!m) continue;
+      const v = m[1].split(":").map(Number);
+      if (v.length > 3 || v.some(x => !isFinite(x) || x < 0)) return 0;
+      return v.reduce((a, x) => a * 60 + x, 0);
+    }
+    return 0;
+  };
+  const mediaDropRes = (s) => {
+    if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
+    if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
+  };
+  const mediaMarches = (el, s) => {
+    // (the played ranges: from where it started playing to now)
+    if (s.playFrom !== null) s.played.push([s.playFrom, s.time]), s.playFrom = s.paused ? null : s.time;
+  };
+  // ---- the load algorithm
+  const mediaLoad = (el) => {
+    const s = mediaOf(el);
+    s.gen++; s.waitNone = null; s.waitSource = null;
+    // the queued tasks: their play promises settled now, the rest dropped
+    for (const t of s.tasks) { t.done = true; if (t.promises && t.promises.length) t.settle(); }
+    s.tasks.clear();
+    if (s.network === 2 || s.network === 1) mediaTask(el, () => mfire(el, "abort"));
+    if (s.network !== 0) {
+      mediaTask(el, () => mfire(el, "emptied"));
+      mediaDropRes(s);
+      s.ready = 0;
+      if (!s.paused) { s.paused = true; rejectPlayPromises(el, takePlayPromises(s), playAborted()); }
+      s.seeking = false;
+      const was = s.official;
+      s.time = 0; s.official = 0; s.ended = false; s.played = []; s.playFrom = null;
+      if (was !== 0) mediaTask(el, () => mfire(el, "timeupdate"));
+      s.duration = NaN;
+    }
+    s.rate = s.defaultRate;
+    s.error = null;
+    s.autoplayOk = true;
+    s.loaded = false; s.total = -1; s.fed = 0; s.fedFrom = 0; s.fromTime = 0;
+    mediaSelect(el);
+  };
+  // ---- the resource selection algorithm
+  const mediaSelect = (el) => {
+    const s = mediaOf(el), gen = s.gen;
+    s.network = 3;
+    mediaDelay(el, true);
+    // (awaiting a stable state)
+    Promise.resolve().then(() => {
+      if (s.gen !== gen) return;
+      let mode = null, candidate = null;
+      if (el.hasAttributeNS(null, "src")) mode = "attribute";
+      else {
+        for (let c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 1 && c.localName === "source" && c.namespaceURI === XHTML_NS) { candidate = c; break; }
+        if (candidate) mode = "children";
+      }
+      if (mode === null) { s.network = 0; mediaDelay(el, false); return; }
+      s.mode = mode;
+      s.network = 2;
+      mediaTask(el, () => mfire(el, "loadstart"));
+      if (mode === "attribute") {
+        const v = el.getAttributeNS(null, "src");
+        let url = null;
+        if (v !== "") { try { url = new URL(v, el.ownerDocument.baseURI).href; } catch (e) {} }
+        if (url === null) { mediaSrcFailure(el, "no URL to load"); return; }
+        s.src = url;
+        mediaFetch(el, url, "", why => { if (s.gen === gen) mediaSrcFailure(el, "the media could not be loaded or played" + (why ? ": " + why : "")); });
+        return;
+      }
+      s.pointer = { before: null, after: el.firstChild };
+      mediaSources(el, gen);
+    });
+  };
+  // children: each source in turn, from the pointer
+  // the pointer: between two of the element's children (null: the start,
+  // the end), moving with the nodes around it; the node after it, now
+  // (the node before gone: the one that was after it)
+  const mediaAfterPointer = (el, p) => {
+    if (p.before === null) return el.firstChild;
+    if (p.before.parentNode === el) return p.before.nextSibling;
+    return p.after && p.after.parentNode === el ? p.after : null;
+  };
+  // the next source from the pointer (null: the end), the pointer past it
+  const mediaNextCandidate = (el, s) => {
+    for (let n = mediaAfterPointer(el, s.pointer); n; n = n.nextSibling) {
+      s.pointer = { before: n, after: n.nextSibling };
+      if (n.nodeType === 1 && n.localName === "source" && n.namespaceURI === XHTML_NS) return n;
+    }
+    return null;
+  };
+  const mediaSources = (el, gen) => {
+    const s = mediaOf(el);
+    for (;;) {
+      if (s.gen !== gen) return;
+      const c = mediaNextCandidate(el, s);
+      if (!c) {
+        // none left: waiting for a node after the pointer
+        s.network = 3;
+        s.waitSource = gen;
+        mediaDelay(el, false);
+        return;
+      }
+      // (failed with elements: an error at the candidate, unless it has
+      // left the element meanwhile)
+      const failed = () => { if (c.parentNode === el) mediaTask(el, () => mfire(c, "error")); };
+      const v = c.getAttributeNS(null, "src");
+      if (v === null || v === "") { failed(); continue; }
+      let url = null;
+      try { url = new URL(v, el.ownerDocument.baseURI).href; } catch (e) {}
+      if (url === null) { failed(); continue; }
+      const type = c.getAttribute("type");
+      if (type !== null && el.canPlayType(type) === "") { failed(); continue; }
+      const mq = c.getAttribute("media");
+      if (mq !== null && mq.trim() !== "" && g.matchMedia) { try { if (!g.matchMedia(mq).matches) { failed(); continue; } } catch (e) {} }
+      s.src = url;
+      s.network = 2;
+      mediaFetch(el, url, type || "", () => {
+        // this one failed: the next
+        if (s.gen !== gen) return;
+        mediaDropRes(s);
+        failed();
+        mediaSources(el, gen);
+      });
+      return;
+    }
+  };
+  // a source put in: a selection waiting for one goes on, an empty element begins one
+  const mediaSourceIn = (el) => {
+    const s = mediaOf(el);
+    if (s.waitSource !== null && s.waitSource === s.gen) {
+      // a node after the pointer now: the next candidate looked for
+      if (mediaAfterPointer(el, s.pointer) !== null) {
+        s.waitSource = null; s.network = 2;
+        mediaDelay(el, true);
+        mediaSources(el, s.gen);
+      }
+    } else if (s.network === 0 && !el.hasAttributeNS(null, "src")) {
+      for (let c = el.firstChild; c; c = c.nextSibling)
+        if (c.nodeType === 1 && c.localName === "source" && c.namespaceURI === XHTML_NS) { mediaSelect(el); break; }
+    }
+  };
+  // the dedicated media source failure steps: their state at once, their
+  // event and the play promises' rejection in a task (as browsers do, and
+  // as whatwg/html#11155 proposes the Standard say; WPT's error-sequence)
+  const mediaSrcFailure = (el, message) => {
+    const s = mediaOf(el);
+    mediaDropRes(s);
+    s.error = newMediaError(4, message);
+    s.network = 3;
+    const p = takePlayPromises(s), err = () => new g.DOMException("The element has no supported sources.", "NotSupportedError");
+    mediaTask(el, () => {
+      mfire(el, "error");
+      msettle(p, err());
+      mediaDelay(el, false);
+    }, p, () => msettle(p, err()));
+  };
+  // ---- the resource fetch algorithm (Media_element's resource)
+  const mediaPreload = (el) => {
+    const v = (el.getAttribute("preload") || "").toLowerCase();
+    return v === "none" ? "none" : v === "metadata" ? "metadata" : el.hasAttribute("preload") ? "auto" : "metadata";
+  };
+  const mediaFetch = (el, url, hint, fail) => {
+    const s = mediaOf(el), gen = s.gen;
+    // preload=none: suspended until it is played or seeks
+    if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null) {
+      s.network = 1;
+      mediaTask(el, () => mfire(el, "suspend"));
+      mediaDelay(el, false);
+      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail); };
+      return;
+    }
+    s.waitNone = null;
+    let cred = "1";
+    const co = el.getAttribute("crossorigin");
+    try { if (co !== null && co.toLowerCase() !== "use-credentials" && new URL(url).origin !== g.location.origin) cred = "0"; } catch (e) {}
+    const r = MR("mediaOpen", url, hint, cred, el.localName === "video" ? "1" : "0");
+    if (r[0] === "") { fail(r[1]); return; }
+    s.res = r[0]; s.fail = fail;
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
+    s.lastBytes = Date.now(); s.stalled = false;
+    mediaApplyVolume(el);
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaPolling(el);
+  };
+  // the readiness: metadata, then the data for now and ahead (mediad
+  // decodes as it plays: once its headers are read, it has all three)
+  const mediaReady = (el, s, to) => {
+    const was = s.ready;
+    if (to === was) return;
+    s.ready = to;
+    if (was === 0 && to >= 1) {
+      mediaTask(el, () => mfire(el, "durationchange"));
+      mediaTask(el, () => mfire(el, "loadedmetadata"));
+    }
+    if (was < 2 && to >= 2) mediaTask(el, () => { mfire(el, "loadeddata"); mediaDelay(el, false); });
+    if (was < 3 && to >= 3) {
+      mediaTask(el, () => mfire(el, "canplay"));
+      if (!s.paused) mediaPlaying(el);
+    }
+    if (to === 4) {
+      mediaTask(el, () => mfire(el, "canplaythrough"));
+      // autoplay (after canplaythrough, as the standard has it)
+      if (s.paused && s.autoplayOk && el.hasAttribute("autoplay") && mediaAllowed(el)) {
+        s.paused = false; s.autoplayOk = false; s.everPlayed = true;
+        s.playFrom = s.time;
+        if (s.res !== null) MR("mediaPlay", s.res);
+        mediaTask(el, () => mfire(el, "play"));
+        mediaPlaying(el);
+      }
+    }
+  };
+  // "notify about playing": playing, its promises resolved
+  const mediaPlaying = (el) => {
+    const s = mediaOf(el), p = takePlayPromises(s);
+    mediaTask(el, () => { mfire(el, "playing"); msettle(p); }, p, () => msettle(p));
+  };
+  // the resource's events and status
+  const mediaPolling = (el) => {
+    const s = mediaOf(el);
+    if (s.timer || s.res === null) return;
+    const gen = s.gen;
+    s.timer = g.setTimeout(() => {
+      s.timer = 0;
+      if (s.gen !== gen || s.res === null) return;
+      let r;
+      try { r = MR("mediaPoll", s.res); } catch (e) { r = ["status", "4", "0", String(e && e.message)]; }
+      mediaPolled(el, s, r);
+      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2)) mediaPolling(el);
+    }, s.paused && !s.seeking ? 250 : 100);
+  };
+  const mediaPolled = (el, s, r) => {
+    const now = Date.now();
+    for (let i = 0; i < r.length;) {
+      const k = r[i];
+      if (k === "total") { s.total = +r[i + 1]; i += 2; }
+      else if (k === "from") {
+        s.fedFrom = s.fed = +r[i + 1]; i += 2;
+        s.fromTime = s.total > 0 && isFinite(s.duration) ? s.duration * s.fedFrom / s.total : 0;
+      }
+      else if (k === "bytes") { s.fed = +r[i + 1]; s.lastBytes = now; s.stalled = false; i += 2; }
+      else if (k === "meta") {
+        const ms = +r[i + 1]; i += 6;
+        if (s.ready === 0) {
+          s.duration = ms < 0 ? Infinity : ms / 1000;
+          mediaReady(el, s, 1);
+          if (s.defaultStart > 0) { const t = s.defaultStart; s.defaultStart = 0; mediaSeekTo(el, t); }
+          else {
+            // a start time the URL says (a temporal media fragment, #t=)
+            const t = mediaFragmentStart(s.src);
+            if (t > 0) mediaSeekTo(el, Math.min(t, isFinite(s.duration) ? s.duration : t));
+          }
+          mediaReady(el, s, 4);
+          // preload=metadata: no more bytes until it plays
+          if (s.paused && mediaPreload(el) === "metadata" && !el.hasAttribute("autoplay")) mediaHolding(el, s, true);
+        }
+      } else if (k === "duration") {
+        // (learned later: an Ogg's, from its last page)
+        const d = +r[i + 1] / 1000; i += 2;
+        if (s.ready > 0 && d !== s.duration) { s.duration = d; mediaTask(el, () => mfire(el, "durationchange")); }
+      } else if (k === "loaded") {
+        i += 1; s.loaded = true;
+        // (progress while it loads; then idle, and suspend)
+        mediaTask(el, () => { mfire(el, "progress"); if (s.network === 2) s.network = 1; mfire(el, "suspend"); });
+      } else if (k === "neterror") {
+        i += 2;
+        if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(r[i - 1]); return; }
+        // after its metadata: MEDIA_ERR_NETWORK
+        mediaDropRes(s);
+        s.error = newMediaError(2, r[i - 1]);
+        s.network = 1;
+        mediaTask(el, () => { mfire(el, "error"); mediaDelay(el, false); });
+        return;
+      } else if (k === "status") {
+        const st = +r[i + 1], t = +r[i + 2] / 1000, err = r[i + 3]; i += 4;
+        if (st === 4) {
+          if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(err); return; }
+          // corrupted (or not playable after all): MEDIA_ERR_DECODE
+          mediaDropRes(s);
+          s.error = newMediaError(3, err);
+          s.network = 1;
+          mediaTask(el, () => { mfire(el, "error"); mediaDelay(el, false); });
+          return;
+        }
+        if (s.seeking && st !== 5) mediaSeekDone(el, s);
+        if (!s.seeking && s.ready > 0 && (st === 1 || st === 3)) s.time = s.official = Math.min(t, isFinite(s.duration) ? s.duration : t);
+        if (st === 3 && !s.seeking && !s.ended && s.ready > 0) mediaEnded(el, s);
+      } else i++;
+    }
+    // progress (every 350 ms or so while bytes come), stalled (none for 3 s)
+    if (s.network === 2 && s.fed !== s.lastProgressBytes && now - s.lastProgress >= 350) {
+      s.lastProgress = now; s.lastProgressBytes = s.fed;
+      mediaTask(el, () => mfire(el, "progress"));
+    }
+    if (s.network === 2 && !s.held && !s.stalled && now - s.lastBytes > 3000) { s.stalled = true; mediaTask(el, () => mfire(el, "stalled")); }
+    // timeupdate while it plays (every 250 ms)
+    if (!s.paused && !s.seeking && now - s.lastUpdate >= 250) { s.lastUpdate = now; mediaTask(el, () => mfire(el, "timeupdate")); }
+    // taken out of the document: paused
+    if (s.connected && !el.isConnected) {
+      s.connected = false;
+      Promise.resolve().then(() => { if (!el.isConnected) mediaInternalPause(el); });
+    } else if (el.isConnected) s.connected = true;
+  };
+  // preload=metadata's suspension (its bytes again once it plays or seeks)
+  const mediaHolding = (el, s, on) => {
+    if (s.held === on || s.res === null || s.loaded) return;
+    s.held = on;
+    MR("mediaHold", s.res, on ? "1" : "0");
+    if (on) { s.network = 1; mediaTask(el, () => mfire(el, "suspend")); mediaDelay(el, false); }
+    else s.network = 2;
+  };
+  // reached the end, forwards
+  const mediaEnded = (el, s) => {
+    if (el.hasAttribute("loop")) { mediaSeekTo(el, 0); if (!s.paused && s.res !== null) MR("mediaPlay", s.res); return; }
+    s.ended = true;
+    mediaMarches(el, s);
+    mediaTask(el, () => {
+      mfire(el, "timeupdate");
+      if (!s.paused) {
+        s.paused = true; s.playFrom = null;
+        mfire(el, "pause");
+        msettle(takePlayPromises(s), playAborted());
+      }
+      mfire(el, "ended");
+    });
+  };
+  // ---- seeking
+  const mediaSeekTo = (el, t, approximate) => {
+    const s = mediaOf(el);
+    if (s.ready === 0) return;
+    s.seekGen++;
+    s.seeking = true;
+    if (isFinite(s.duration) && t > s.duration) t = s.duration;
+    if (t < 0) t = 0;
+    // (no seekable range: a stream of unknown length)
+    if (!isFinite(s.duration) || s.res === null) { s.seeking = false; return; }
+    mediaMarches(el, s);
+    mediaTask(el, () => mfire(el, "seeking"));
+    s.time = t; s.official = t; s.ended = false;
+    if (!s.paused) s.playFrom = t;
+    if (s.waitNone) s.waitNone();
+    mediaHolding(el, s, false);
+    MR("mediaSeek", s.res, String(Math.round(t * 1000)));
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaPolling(el);
+  };
+  const mediaSeekDone = (el, s) => {
+    const gen = s.seekGen;
+    Promise.resolve().then(() => {
+      if (s.seekGen !== gen || !s.seeking) return;
+      s.seeking = false;
+      mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "seeked"); });
+    });
+  };
+  // ---- play and pause
+  const mediaInternalPlay = (el) => {
+    const s = mediaOf(el);
+    if (s.network === 0) mediaSelect(el);
+    if (s.ended || (isFinite(s.duration) && s.official >= s.duration && s.ready > 0)) { s.ended = false; mediaSeekTo(el, 0); }
+    if (s.paused) {
+      s.paused = false; s.everPlayed = true;
+      s.playFrom = s.time;
+      mediaTask(el, () => mfire(el, "play"));
+      if (s.ready <= 2) mediaTask(el, () => mfire(el, "waiting"));
+      else mediaPlaying(el);
+    } else if (s.ready >= 3) resolvePlayPromises(el, takePlayPromises(s));
+    s.autoplayOk = false;
+    if (s.waitNone) s.waitNone();
+    if (s.res !== null) { mediaHolding(el, s, false); MR("mediaPlay", s.res); mediaPolling(el); }
+  };
+  const mediaInternalPause = (el) => {
+    const s = mediaOf(el);
+    s.autoplayOk = false;
+    if (!s.paused) {
+      s.paused = true;
+      mediaMarches(el, s); s.playFrom = null;
+      const p = takePlayPromises(s);
+      mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "pause"); msettle(p, playAborted()); }, p, () => msettle(p, playAborted()));
+      s.official = s.time;
+      if (s.res !== null) MR("mediaPause", s.res);
+    }
+  };
   Object.assign(media.prototype, {
-    play() { return Promise.reject(new g.DOMException("The element has no supported sources.", "NotSupportedError")); },
-    pause() {}, load() {}, canPlayType() { return ""; }, fastSeek() {}, getStartDate() { return new Date(NaN); },
+    load() { mediaLoad(this); },
+    canPlayType(type) { return D("mediaCanPlay", String(type))[0] || ""; },
+    play() {
+      const el = this, s = mediaOf(el);
+      if (!mediaAllowed(el)) return Promise.reject(new g.DOMException("play() is not allowed: the user has not used the page yet.", "NotAllowedError"));
+      if (s.error && s.error.code === 4) return Promise.reject(new g.DOMException("The element has no supported sources.", "NotSupportedError"));
+      let resolve, reject;
+      const p = new Promise((a, b) => { resolve = a; reject = b; });
+      s.promises.push({ resolve, reject });
+      mediaInternalPlay(el);
+      return p;
+    },
+    pause() {
+      const s = mediaOf(this);
+      if (s.network === 0) mediaSelect(this);
+      mediaInternalPause(this);
+    },
+    fastSeek(t) { mediaSeekTo(this, Number(t), true); },
+    getStartDate() { return new Date(NaN); },
     addTextTrack() { throw new g.DOMException("addTextTrack: no text tracks here", "NotSupportedError"); } });
-  const mediaState = (el) => el.__media || (el.__media = { time: 0, rate: 1, defaultRate: 1, volume: 1, muted: null, pitch: true });
   Object.defineProperties(media.prototype, {
-    paused: { configurable: true, enumerable: true, get() { return true; } },
-    ended: { configurable: true, enumerable: true, get() { return false; } },
-    seeking: { configurable: true, enumerable: true, get() { return false; } },
-    error: { configurable: true, enumerable: true, get() {
-      if (!hasSource(this)) return null;
-      const e = Object.create(MediaError.prototype); e.__code = 4; e.__message = "no media is played here"; return e; } },
-    currentSrc: { configurable: true, enumerable: true, get() { return this.src || ""; } },
-    networkState: { configurable: true, enumerable: true, get() { return hasSource(this) ? 3 : 0; } },
-    readyState: { configurable: true, enumerable: true, get() { return 0; } },
-    buffered: { configurable: true, enumerable: true, get() { return noRanges(); } },
-    played: { configurable: true, enumerable: true, get() { return noRanges(); } },
-    seekable: { configurable: true, enumerable: true, get() { return noRanges(); } },
-    duration: { configurable: true, enumerable: true, get() { return NaN; } },
-    currentTime: { configurable: true, enumerable: true, get() { return mediaState(this).time; }, set(v) { mediaState(this).time = Number(v) || 0; } },
-    playbackRate: { configurable: true, enumerable: true, get() { return mediaState(this).rate; }, set(v) { mediaState(this).rate = Number(v); } },
-    defaultPlaybackRate: { configurable: true, enumerable: true, get() { return mediaState(this).defaultRate; }, set(v) { mediaState(this).defaultRate = Number(v); } },
-    preservesPitch: { configurable: true, enumerable: true, get() { return mediaState(this).pitch; }, set(v) { mediaState(this).pitch = !!v; } },
-    volume: { configurable: true, enumerable: true, get() { return mediaState(this).volume; }, set(v) {
-      v = Number(v); if (!(v >= 0 && v <= 1)) throw new g.DOMException("volume: out of 0 to 1", "IndexSizeError"); mediaState(this).volume = v; } },
-    muted: { configurable: true, enumerable: true, get() { const m = mediaState(this).muted; return m === null ? this.hasAttribute("muted") : m; },
-             set(v) { mediaState(this).muted = !!v; } },
+    paused: { configurable: true, enumerable: true, get() { return mediaOf(this).paused; } },
+    // (ended playback: at its end, forwards, not looping)
+    ended: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return s.ready > 0 && !this.hasAttribute("loop") && (s.ended || (isFinite(s.duration) && s.official >= s.duration)); } },
+    seeking: { configurable: true, enumerable: true, get() { return mediaOf(this).seeking; } },
+    error: { configurable: true, enumerable: true, get() { return mediaOf(this).error; } },
+    currentSrc: { configurable: true, enumerable: true, get() { return mediaOf(this).src; } },
+    networkState: { configurable: true, enumerable: true, get() { return mediaOf(this).network; } },
+    readyState: { configurable: true, enumerable: true, get() { return mediaOf(this).ready; } },
+    buffered: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      if (s.ready === 0) return timeRanges([]);
+      if (s.loaded && s.fedFrom === 0) return timeRanges([[0, s.duration]]);
+      if (!(s.total > 0 && isFinite(s.duration))) return timeRanges([]);
+      return timeRanges([[s.fromTime, Math.min(s.duration, s.duration * s.fed / s.total)]]); } },
+    played: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this), l = s.played.slice();
+      if (s.playFrom !== null) l.push([s.playFrom, s.time]);
+      return timeRanges(l); } },
+    seekable: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return timeRanges(s.ready > 0 && isFinite(s.duration) ? [[0, s.duration]] : []); } },
+    duration: { configurable: true, enumerable: true, get() { return mediaOf(this).duration; } },
+    currentTime: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this); return s.ready === 0 ? s.defaultStart : s.official; },
+      set(v) {
+        v = Number(v);
+        if (!isFinite(v)) throw new TypeError("currentTime: not a finite number");
+        const s = mediaOf(this);
+        if (s.ready === 0) s.defaultStart = v; else { s.official = v; mediaSeekTo(this, v); }
+      } },
+    playbackRate: { configurable: true, enumerable: true, get() { return mediaOf(this).rate; }, set(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("playbackRate: not a finite number");
+      // (mediad plays at the media's own speed)
+      if (v !== 1 && v !== mediaOf(this).rate) throw new g.DOMException("playbackRate: only 1 is played here", "NotSupportedError");
+      if (mediaOf(this).rate !== v) { mediaOf(this).rate = v; mediaTask(this, () => mfire(this, "ratechange")); } } },
+    defaultPlaybackRate: { configurable: true, enumerable: true, get() { return mediaOf(this).defaultRate; }, set(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("defaultPlaybackRate: not a finite number");
+      if (mediaOf(this).defaultRate !== v) { mediaOf(this).defaultRate = v; mediaTask(this, () => mfire(this, "ratechange")); } } },
+    preservesPitch: { configurable: true, enumerable: true, get() { return mediaOf(this).pitch; }, set(v) { mediaOf(this).pitch = !!v; } },
+    volume: { configurable: true, enumerable: true, get() { return mediaOf(this).volume; }, set(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("volume: not a finite number");
+      if (!(v >= 0 && v <= 1)) throw new g.DOMException("volume: out of 0 to 1", "IndexSizeError");
+      const s = mediaOf(this);
+      if (s.volume !== v) { s.volume = v; mediaApplyVolume(this); mediaTask(this, () => mfire(this, "volumechange")); } } },
+    muted: { configurable: true, enumerable: true, get() { return mediaMuted(this); },
+             set(v) {
+               v = !!v;
+               const s = mediaOf(this);
+               if (mediaMuted(this) !== v) {
+                 s.muted = v; mediaApplyVolume(this); mediaTask(this, () => mfire(this, "volumechange"));
+                 if (!v && !s.paused && !mediaAllowed(this)) mediaInternalPause(this);
+               } else s.muted = v;
+             } },
     crossOrigin: { configurable: true, enumerable: true, get() {
       const v = this.getAttribute("crossorigin"); return v === null ? null : v.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous"; },
       set(v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", v); } },
     textTracks: { configurable: true, enumerable: true, get() { return makeTextTrackList([]); } },
     audioTracks: { configurable: true, enumerable: true, get() { return makeAudioTrackList([]); } },
     videoTracks: { configurable: true, enumerable: true, get() { return makeVideoTrackList([]); } } });
+  // a src set (a script's, the parser's: once the element has its object),
+  // a source put in: the algorithms above
+  mediaHook = (op, a) => {
+    if (attrOps.has(op)) {
+      const el = objects.get(a[0]);
+      if (!isMediaElement(el)) return;
+      const ns = op.endsWith("NS") ? a[1] : "", name = String(op.endsWith("NS") ? a[2] : a[1]).toLowerCase();
+      if ((op === "setAttr" || op === "setAttrNS") && ns === "" && name === "src") { mediaOf(el).srcSeen = true; mediaLoad(el); }
+      return;
+    }
+    // removed from a document: at the stable state, still out of it, paused
+    if (mediaWithRes.size && (op === "remove" || op === "removeChild" || op === "replaceChild" || op === "replaceAll"
+                              || op === "setHtml" || op === "insertHtml" || op === "insert")) {
+      for (const [s, el] of mediaWithRes)
+        if (s.connected && !el.isConnected) {
+          s.connected = false;
+          Promise.resolve().then(() => { if (!el.isConnected) mediaInternalPause(el); });
+        }
+    }
+    if (op === "insert" || op === "replaceChild" || op === "replaceAll" || op === "setHtml" || op === "insertHtml") {
+      const p = objects.get(a[0]);
+      if (isMediaElement(p)) mediaSourceIn(p);
+      if (op === "setHtml" || op === "insertHtml") mediaScan(p && p.nodeType === 1 ? p : null);
+    }
+  };
+  // media elements made without a script's src (the parser's, innerHTML's):
+  // their src, else their sources
+  mediaWrapped = (el) => {
+    if (!isMediaElement(el)) return;
+    const s = mediaOf(el);
+    if (!s.srcSeen && el.hasAttributeNS(null, "src")) { s.srcSeen = true; mediaLoad(el); }
+  };
+  mediaScan = (root) => {
+    const r = root || g.document;
+    if (!r || !r.__h) return;
+    for (const el of nodesOf(D("queryAll", r.__h, "audio, video"))) {
+      mediaWrapped(el);
+      const s = mediaOf(el);
+      if (s.network === 0 && !el.hasAttributeNS(null, "src")) mediaSourceIn(el);
+    }
+  };
   iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
@@ -6936,9 +7521,7 @@ let source = {js|
   iface("HTMLLIElement", ["LI"], [["value", "n"]]);
   iface("HTMLDetailsElement", ["DETAILS"], [["open", "b"], ["name", "s"]]);
   iface("HTMLDialogElement", ["DIALOG"], [["open", "b"]]);
-  Object.assign(ifaces.HTMLDialogElement.prototype, {
-    show() { this.open = true; }, showModal() { this.open = true; },
-    close(v) { if (this.open) { this.open = false; if (v !== undefined) this.returnValue = String(v); this.dispatchEvent(new Event("close")); } } });
+  // (its methods: with the focus's and the popovers', below)
   iface("HTMLTemplateElement", ["TEMPLATE"]);
   formOwner(iface("HTMLObjectElement", ["OBJECT"], [["data", "u"], ["type", "s"], ["name", "s"], ["width", "s"], ["height", "s"]]));
   iface("HTMLEmbedElement", ["EMBED"], [["src", "u"], ["type", "s"], ["width", "s"], ["height", "s"]]);
@@ -8107,6 +8690,8 @@ let source = {js|
   };
   g.Option.prototype = option.prototype;
   g.Audio = function Audio(src) {
+    // (a legacy factory function: a constructor only, as WebIDL has it)
+    if (new.target === undefined) throw new TypeError("Audio: call it with new");
     const a = g.document.createElement("audio");
     a.setAttribute("preload", "auto");
     if (src !== undefined) a.setAttribute("src", String(src));
@@ -11774,6 +12359,11 @@ let source = {js|
     return v === "" || v === "auto" ? "auto" : v === "hint" ? "hint" : "manual";
   };
   const openPopovers = [];   // in the order shown
+  // (an event the browser fires: trusted)
+  const uaEvent = ev => { ev.__byUser = true; return ev; };
+  // the order close watchers were made in (popovers', dialogs'): Escape's
+  // close request goes to the newest
+  let closeWatcherSeq = 0;
   // (one taken out of its document is hidden, no events: the HTML
   // Standard's removing steps)
   const prunePopovers = () => {
@@ -11787,7 +12377,7 @@ let source = {js|
     if (el.__toggleQueued) { el.__toggleQueued.newState = newState; el.__toggleQueued.source = source || null; return; }
     const t = { oldState, newState, source: source || null };
     el.__toggleQueued = t;
-    g.setTimeout(() => { el.__toggleQueued = null; el.dispatchEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState, source: t.source })); }, 0);
+    g.setTimeout(() => { el.__toggleQueued = null; el.dispatchEvent(uaEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState, source: t.source }))); }, 0);
   };
   const checkPopover = (el, expectShowing) => {
     const kind = popoverState(el);
@@ -11804,7 +12394,7 @@ let source = {js|
       for (const p of openPopovers.slice(openPopovers.indexOf(el) + 1).reverse())
         if (popoverState(p) !== "manual") hidePopover(p, fireEvents);
     }
-    if (fireEvents) el.dispatchEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed", source: el.__hideSource || null }));
+    if (fireEvents) el.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed", source: el.__hideSource || null })));
     const i = openPopovers.indexOf(el);
     if (i < 0) return;
     openPopovers.splice(i, 1);
@@ -11816,7 +12406,7 @@ let source = {js|
   }
   function showPopover(el, invoker) {
     if (!checkPopover(el, true)) return;
-    if (!el.dispatchEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open", source: invoker || null }))) return;
+    if (!el.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open", source: invoker || null })))) return;
     if (!checkPopover(el, true)) return;
     if (popoverState(el) !== "manual") {
       // the other auto popovers close, but those it is inside (or opened
@@ -11825,6 +12415,7 @@ let source = {js|
       for (const p of openPopovers.slice().reverse()) if (popoverState(p) !== "manual" && !keep(p)) hidePopover(p, true);
     }
     openPopovers.push(el);
+    el.__cwSeq = ++closeWatcherSeq;
     el.__invoker = invoker || null;
     D("popoverOpen", el.__h, "1");
     queueToggle(el, "closed", "open", invoker);
@@ -11874,10 +12465,169 @@ let source = {js|
       hidePopover(p, true);
     }
   };
-  g.__popoverEscape = () => {
-    const last = [...openPopovers].reverse().find(p => popoverState(p) !== "manual");
-    if (last) { hidePopover(last, true); return true; }
+  const escapablePopover = () => { prunePopovers(); return [...openPopovers].reverse().find(p => popoverState(p) !== "manual") || null; };
+  // ---- the dialog element (the HTML Standard's 4.11.4): show(),
+  // showModal(), close(), requestClose(), closedBy; their beforetoggle and
+  // toggle events; the dialog focusing steps (its autofocus element, else
+  // its focus delegate, else itself); the focus given back on close; close
+  // in a task; close watchers: Escape (a keydown not canceled) a close
+  // request to the newest open dialog or popover, closedby="none" ignoring
+  // it; closedby="any": a press and release outside the topmost one
+  // closes it (light dismiss). The top layer is approximated (:modal:
+  // fixed, the UA sheet's highest z-index); the rest of the document is
+  // not made inert ----
+  const openDialogs = [];    // shown with show() or showModal(), in that order
+  const dialogToggle = (d, oldState, newState) => {
+    if (d.__dialogToggle) { d.__dialogToggle.newState = newState; return; }
+    const t = { oldState, newState };
+    d.__dialogToggle = t;
+    g.setTimeout(() => { d.__dialogToggle = null; d.dispatchEvent(uaEvent(new ToggleEvent("toggle", { oldState: t.oldState, newState: t.newState }))); }, 0);
+  };
+  // the focus delegate (focusTrigger "other"): its autofocus delegate, else
+  // its first focusable descendant (a shadow host's: its own delegate)
+  const focusDelegateOf = el => {
+    const where = el.__shadow ? (el.__shadow.delegatesFocus ? el.__shadow : null) : el;
+    if (!where) return null;
+    for (const c of where.querySelectorAll("[autofocus]")) {
+      if (focusable(c)) return c;
+      const dd = c.__shadow ? focusDelegateOf(c) : null;
+      if (dd) return dd;
+    }
+    for (const c of where.querySelectorAll("*")) {
+      if (focusable(c)) return c;
+      if (c.__shadow) { const dd = focusDelegateOf(c); if (dd) return dd; }
+    }
+    return null;
+  };
+  // (control: the dialog itself when it has autofocus, else its focus
+  // delegate, else the dialog; not when it is not in a document)
+  const dialogFocusingSteps = d => {
+    if (!d.isConnected) return;
+    const control = (d.hasAttribute("autofocus") ? d : null) || focusDelegateOf(d) || d;
+    if (control.ownerDocument) focusUpdate(control.ownerDocument, control);
+  };
+  const setModal = (d, on) => {
+    d.__modal = on;
+    try { D("dialogModal", d.__h, on ? "1" : "0"); } catch (e) {}
+  };
+  // its computed closed-by state: the closedby attribute's keyword, else
+  // (auto) closerequest for a modal dialog, none for another
+  const closedByState = d => {
+    const v = (d.getAttribute("closedby") || "").toLowerCase();
+    if (v === "any" || v === "closerequest" || v === "none") return v;
+    return d.__modal ? "closerequest" : "none";
+  };
+  const pruneDialogs = () => {
+    for (let i = openDialogs.length - 1; i >= 0; i--) {
+      const d = openDialogs[i];
+      if (!d.hasAttribute("open")) { openDialogs.splice(i, 1); if (d.__modal) setModal(d, false); }
+    }
+  };
+  const showDialog = (d, modal) => {
+    if (d.hasAttribute("open")) {
+      if (!!d.__modal === modal) return;
+      throw new g.DOMException("the dialog is open already", "InvalidStateError");
+    }
+    if (modal && !d.isConnected) throw new g.DOMException("showModal: the dialog is not in a document", "InvalidStateError");
+    if (modal && d.hasAttribute("popover") && isShowing(d)) throw new g.DOMException("showModal: the dialog is a popover showing", "InvalidStateError");
+    if (!d.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { cancelable: true, oldState: "closed", newState: "open" })))) return;
+    if (d.hasAttribute("open") || (modal && (!d.isConnected || (d.hasAttribute("popover") && isShowing(d))))) return;
+    dialogToggle(d, "closed", "open");
+    d.setAttribute("open", "");
+    if (modal) setModal(d, true);
+    pruneDialogs();
+    const i = openDialogs.indexOf(d);
+    if (i >= 0) openDialogs.splice(i, 1);
+    openDialogs.push(d);
+    d.__cwSeq = ++closeWatcherSeq;
+    const doc = d.ownerDocument;
+    d.__previouslyFocused = doc && doc.__focused && doc.__focused.isConnected ? doc.__focused : null;
+    dialogFocusingSteps(d);
+  };
+  // (b a shadow-including inclusive descendant of a)
+  const shadowIncludingContains = (a, b) => {
+    for (let n = b; n; n = n.parentNode || (n.nodeType === 11 && n.host ? n.host : null)) if (n === a) return true;
     return false;
+  };
+  const closeDialog = (d, result) => {
+    if (!d.hasAttribute("open")) return;
+    d.dispatchEvent(uaEvent(new ToggleEvent("beforetoggle", { oldState: "open", newState: "closed" })));
+    if (!d.hasAttribute("open")) return;
+    dialogToggle(d, "open", "closed");
+    d.removeAttribute("open");
+    const wasModal = !!d.__modal;
+    setModal(d, false);
+    const i = openDialogs.indexOf(d);
+    if (i >= 0) openDialogs.splice(i, 1);
+    if (result !== null && result !== undefined) d.__returnValue = String(result);
+    const doc = d.ownerDocument;
+    const f = doc && doc.__focused;
+    const inside = !!f && shadowIncludingContains(d, f);
+    const prev = d.__previouslyFocused;
+    d.__previouslyFocused = null;
+    if (prev && (wasModal || inside)) focusUpdate(doc, prev);
+    // (else the focus fixup: what is focused in it, no longer rendered,
+    // loses the focus)
+    if (doc && doc.__focused && shadowIncludingContains(d, doc.__focused)) focusUpdate(doc, null);
+    g.setTimeout(() => d.dispatchEvent(uaEvent(new Event("close"))), 0);
+  };
+  // a request to close it (its close watcher's): cancel (cancelable),
+  // then closed unless canceled; not while its cancel event is being
+  // dispatched; not out of its document
+  const requestCloseDialog = (d, result) => {
+    if (!d.hasAttribute("open") || !d.isConnected || d.__cancelRunning) return;
+    d.__cancelRunning = true;
+    let go;
+    try { go = d.dispatchEvent(uaEvent(new Event("cancel", { cancelable: true }))); }
+    finally { d.__cancelRunning = false; }
+    if (go) closeDialog(d, result);
+  };
+  Object.assign(ifaces.HTMLDialogElement.prototype, {
+    show() { showDialog(this, false); },
+    showModal() { showDialog(this, true); },
+    close(result) { closeDialog(this, result === undefined ? null : result); },
+    requestClose(result) { requestCloseDialog(this, result === undefined ? null : result); },
+  });
+  Object.defineProperty(ifaces.HTMLDialogElement.prototype, "returnValue", { configurable: true, enumerable: true,
+    get() { return this.__returnValue === undefined ? "" : this.__returnValue; }, set(v) { this.__returnValue = String(v); } });
+  Object.defineProperty(ifaces.HTMLDialogElement.prototype, "closedBy", { configurable: true, enumerable: true,
+    get() { return closedByState(this); }, set(v) { this.setAttribute("closedby", String(v)); } });
+  // a close request (Escape, its keydown not canceled): to the newest
+  // close watcher, an open dialog's (not closedby="none") or an auto
+  // popover's
+  g.__closeRequest = () => {
+    pruneDialogs();
+    let dlg = null;
+    for (let i = openDialogs.length - 1; i >= 0; i--) {
+      const d = openDialogs[i];
+      if (d.isConnected && closedByState(d) !== "none") { dlg = d; break; }
+    }
+    const pop = escapablePopover();
+    if (pop && (!dlg || (pop.__cwSeq || 0) > (dlg.__cwSeq || 0))) { hidePopover(pop, true); return true; }
+    if (dlg) { requestCloseDialog(dlg, null); return true; }
+    return false;
+  };
+  // light dismiss (closedby="any"): the dialog a press, then its release,
+  // fall in (the nearest open one around the target, the point in its
+  // box); both the same and not the topmost: the topmost is asked to close
+  const clickedDialog = (target, x, y) => {
+    for (let n = target; n; n = n.parentNode || (n.nodeType === 11 && n.host ? n.host : null)) {
+      if (n.nodeType === 1 && n.localName === "dialog" && n.hasAttribute("open")) {
+        const r = n.getBoundingClientRect();
+        return x >= r.left && x < r.right && y >= r.top && y < r.bottom ? n : null;
+      }
+    }
+    return null;
+  };
+  g.__dialogLightDismiss = (kind, target, x, y) => {
+    pruneDialogs();
+    if (!openDialogs.length) return;
+    const d = clickedDialog(target, x, y);
+    if (kind === "down") { g.document.__dialogDown = d; return; }
+    if (g.document.__dialogDown !== d) return;
+    const top = openDialogs[openDialogs.length - 1];
+    if (d === top || closedByState(top) !== "any") return;
+    requestCloseDialog(top, null);
   };
   g.__event = function (h, type, name, what, x, y) {
     g.__refreshNames();
@@ -11906,6 +12656,18 @@ let source = {js|
       if (b) popoverTargetActivation(b);
     }
     return ok;
+  };
+  // the user's edit of a text control (Input Events 2, UI Events): before
+  // it, beforeinput (cancelable: canceled, no edit), after it, input; each
+  // with its inputType and data (null for a deletion or a line break)
+  g.__inputEvent = function (h, type, name, before, inputType, data) {
+    g.__refreshNames();
+    const n = wrap(h, type, name);
+    if (!before) n.__userEdited = true;
+    const ev = new InputEvent(before ? "beforeinput" : "input",
+                              { bubbles: true, cancelable: before, composed: true, view: g, inputType, data });
+    ev.__byUser = true;
+    return n.dispatchEvent(ev);
   };
   // ---- editing (the HTML Standard's contenteditable and designMode,
   // Input Events 2): the user's keys in an editing host, after a keydown
@@ -12314,6 +13076,7 @@ let source = {js|
     const hit = h ? wrap(h, type, name) : null;
     // (a press: open auto popovers it is not inside close, the light dismiss)
     if (kind === "down" && g.__popoverLightDismiss) g.__popoverLightDismiss(hit);
+    if ((kind === "down" || kind === "up") && g.__dialogLightDismiss) g.__dialogLightDismiss(kind, hit, x, y);
 
     const m = String(mods || "");
     const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
@@ -12392,15 +13155,19 @@ let source = {js|
   g.__key = function (kind, key, code, keyCode, mods, repeat) {
     g.__refreshNames();
     const d = g.document;
-    const target = (d.activeElement && d.activeElement !== d.body ? d.activeElement : null) || d.body || d.documentElement;
+    // (the focused element itself, in its shadow tree: the event's
+    // retargeting shows its host outside)
+    const f = d.__focused && d.__focused.isConnected ? d.__focused : null;
+    const target = f || (d.activeElement && d.activeElement !== d.body ? d.activeElement : null) || d.body || d.documentElement;
     if (!target) return "0";
     const m = String(mods || "");
     const init = { bubbles: true, cancelable: true, composed: true, view: g, key, code, keyCode, which: keyCode, repeat: !!repeat,
                    shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") };
     if (kind === "up") return userDispatch(target, new KeyboardEvent("keyup", init)) ? "0" : "1";
     let ok = userDispatch(target, new KeyboardEvent("keydown", init));
-    // (Escape: the last open auto popover closes, its close request)
-    if (key === "Escape" && g.__popoverEscape && g.__popoverEscape()) return "1";
+    // (Escape, its keydown not canceled: a close request, to the newest
+    // open dialog or popover)
+    if (ok && key === "Escape" && g.__closeRequest && g.__closeRequest()) return "1";
     if (ok && ([...key].length === 1 || key === "Enter") && !init.ctrlKey && !init.altKey && !init.metaKey) {
       const cc = key === "Enter" ? 13 : key.codePointAt(0);
       ok = userDispatch(target, new KeyboardEvent("keypress", { ...init, keyCode: cc, charCode: cc, which: cc }));
@@ -12518,6 +13285,8 @@ let source = {js|
   let windowLoaded = false;
   g.__windowLoad = function () {
     if (windowLoaded) return;
+    // (media elements selecting a resource: once they are done)
+    if (g.__mediaHoldsLoad && g.__mediaHoldsLoad()) return;
     windowLoaded = true;
     navMarks.domComplete = perfNow();
     g.__readyState = "complete";

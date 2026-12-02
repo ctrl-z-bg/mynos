@@ -344,6 +344,7 @@ type session = {
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
+  mutable laid_scrolled : (Layout.page * Layout.index) option;   (* ... scrolled ({!Layout.scrolled}), its index *)
   mutable scroll : int * int;              (* the window's: x, y *)
   mutable view : int * int;                (* the viewport's width, height *)
   mutable want_scroll : (int * int) option;   (* asked by a script (scrollTo) *)
@@ -376,6 +377,17 @@ let laid_out s =
     s.laid <- Some (s.dom.version, page, idx, styles);
     s.laid_fresh <- fresh; s.laid_ins <- ins;
     (page, idx, styles)
+
+(* ... as the viewport shows it, scrolled: its fixed boxes where they are
+   seen (CSS 2 §9.6.1) *)
+let laid_out s =
+  let page, idx, styles = laid_out s in
+  let sx, sy = s.scroll in
+  let q = Layout.scrolled page ~sx ~sy in
+  if q == page then (page, idx, styles)
+  else match s.laid_scrolled with
+    | Some (q', idx') when q' == q -> (q, idx', styles)
+    | _ -> let idx' = Layout.index q in s.laid_scrolled <- Some (q, idx'); (q, idx', styles)
 
 (* the styles as the tree is now, without a layout if the window can give
    them (a script's style reads among its writes: no layout each time) *)
@@ -587,7 +599,8 @@ let geometry_of s : Dom_api.geometry =
             | None, None -> "0px")
          (* (sticky, absolute, fixed: auto stays auto) *)
          | _ -> (match used i with Some v -> px v | None -> "auto"))
-      | "z-index" -> "auto"
+      (* (as specified: an integer or auto, CSS 2 9.9.1) *)
+      | "z-index" -> (match st.z_index with Some z -> string_of_int z | None -> "auto")
       (* flexbox's (CSS Flexible Box Layout, Box Alignment): as specified *)
       | "flex-direction" -> st.flex_direction
       | "flex-wrap" -> if st.wrap_reverse then "wrap-reverse" else if st.flex_wrap then "wrap" else "nowrap"
@@ -894,6 +907,18 @@ let event ?(at = (0, 0)) s (n : Dom.node) typ =
   refresh_group s;
   allowed
 
+(* the user's edit of a text control: its beforeinput ([before]: whether
+   the page let it be made) or its input event *)
+let input_event s (n : Dom.node) ~before ~input_type ~data =
+  let allowed =
+    match eval s ~name:(if before then "beforeinput" else "input")
+            (Printf.sprintf "__inputEvent(%S, %S, %S, %b, %S, %s)" (Dom_api.handle s.dom n) (Dom_api.type_tag n)
+               (Dom_api.node_name n) before input_type (match data with Some d -> js_string d | None -> "null")) with
+    | Some r when r.ok -> r.value <> "false"
+    | _ -> true in
+  refresh_group s;
+  allowed
+
 (* the user's pointer, wheel and keys as the page's events (the prelude's
    __pointer, __wheel, __key): whether the page prevented the default
    action. A press and a key are user activation (the HTML Standard's
@@ -1099,6 +1124,7 @@ let rec close s =
        thread of its own (jsd serves one call at a time: it may be busy
        with this very context's run, which the caller must not wait for) *)
     s.dom.gone <- true;
+    s.dom.media_end ();
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
     if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
   end
@@ -1130,6 +1156,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   let t = Dom_api.create ~cookies:parent.dom.cookies ~fetch:(fetch_for ~ah ~page:url ~log:parent.log)
       ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
   t.websocket <- Websocket.call ~origin:(origin url);
+  Media_element.wire t ~page:url;
   t.prefetch_module <- prefetch_module_for ah ~page:url;
   (* a realm of its parent's runtime: their handles shared *)
   t.runtime_nodes <- parent.dom.runtime_nodes;
@@ -1139,7 +1166,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     let styles = Style.compute ~width ~height [] doc in
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
-  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None;
+  let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None;
             scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; realm_of = parent.cx.Js.id; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
   t.geometry <- geometry_of s;
@@ -1177,12 +1204,13 @@ let rec spawn_worker owner url code =
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
         t.websocket <- Websocket.call ~origin:(origin url);
+        Media_element.wire t ~page:url;
         t.prefetch_module <- prefetch_module_for ah ~page:url;
         let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
+                  laid = None; laid_scrolled = None; scroll = (0, 0); view = (0, 0); want_scroll = None; shown = true; closed = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; realm_of = -1; posted = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -1252,6 +1280,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       let t = Dom_api.create ~cookies:((fun () -> cookies_get url), cookies_set url) ~fetch:(fetch_for ~ah ~page:url ~log)
           ~prefetch:(prefetch_for ah ~page:url) ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday doc in
       t.websocket <- Websocket.call ~origin:(origin url);
+      Media_element.wire t ~page:url;
       t.prefetch_module <- prefetch_module_for ah ~page:url;
       Websocket.log := log;
       let sid = Mutex.protect lock (fun () -> incr next_sid; Hashtbl.replace sessions !next_sid t;
@@ -1340,7 +1369,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
                                     (match changed with Some c -> Printf.sprintf "%d nodes changed" (Hashtbl.length c) | None -> "all")
                                     ((Unix.gettimeofday () -. l0) *. 1000.));
         (page, styles) in
-      let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None;
+      let s = { cx; dom = t; sid; pending = 0; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
                 scroll = (0, 0); view = (width, height); want_scroll = None; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; realm_of; posted = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in

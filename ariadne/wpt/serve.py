@@ -220,7 +220,9 @@ class H(http.server.BaseHTTPRequestHandler):
         ctype = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                  ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
                  ".gif": "image/gif", ".jpg": "image/jpeg", ".txt": "text/plain", ".xml": "application/xml",
-                 ".xhtml": "application/xhtml+xml"}.get(ext, "application/octet-stream")
+                 ".xhtml": "application/xhtml+xml", ".mp3": "audio/mpeg", ".oga": "audio/ogg", ".ogg": "audio/ogg",
+                 ".opus": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac", ".m4a": "audio/mp4", ".mp4": "video/mp4",
+                 ".webm": "video/webm", ".vtt": "text/vtt"}.get(ext, "application/octet-stream")
         extra = []
         if os.path.exists(fs + ".headers"):
             for line in open(fs + ".headers"):
@@ -231,7 +233,20 @@ class H(http.server.BaseHTTPRequestHandler):
         # .sub. files: the server's substitutions (one host, one port here)
         if ".sub." in os.path.basename(fs):
             data = substitute(data, self.headers.get("Host") or "localhost", self.path)
-        self.send(200, inject(data, ctype.lower()), ctype, extra)
+        # a Range of bytes (RFC 9110 14), as wptserve answers one: 206 and
+        # Content-Range; past the end, 416
+        rng = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", self.headers.get("Range") or "")
+        if rng and (rng.group(1) or rng.group(2)) and ".sub." not in os.path.basename(fs):
+            n = len(data)
+            if rng.group(1):
+                a = int(rng.group(1)); b = min(int(rng.group(2)), n - 1) if rng.group(2) else n - 1
+            else:
+                a = max(0, n - int(rng.group(2))); b = n - 1
+            if a >= n or a > b:
+                return self.send(416, b"", ctype, extra + [("Content-Range", "bytes */%d" % n)])
+            return self.send(206, data[a:b + 1], ctype, extra + [("Content-Range", "bytes %d-%d/%d" % (a, b, n)), ("Accept-Ranges", "bytes")])
+        media = ext in (".mp3", ".oga", ".ogg", ".wav", ".webm", ".mp4", ".m4a", ".flac", ".opus")
+        self.send(200, inject(data, ctype.lower()), ctype, extra + ([("Accept-Ranges", "bytes")] if media else []))
 
 def substitute(data, host_header, req_path):
     """wptserve's "sub" pipe, as far as one port and HTTP serve it: the
