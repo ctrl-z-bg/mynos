@@ -96,6 +96,11 @@ static inline void arch_flush_page(unsigned long laddr) {
 static inline void arch_flush_page_local(unsigned long laddr) {
   arch_flush_page(laddr);
 }
+/* a page of another address space: one processor, which holds none of it
+   (a switch of CR3 flushed it) */
+static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) {
+  (void)space; (void)laddr;
+}
 
 /* the kernel's own writes respect read-only pages (CR0.WP): a system call
    writing into a copy-on-write page copies it first (mynos-bvz) */

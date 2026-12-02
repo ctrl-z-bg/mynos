@@ -119,6 +119,12 @@ static inline void arch_flush_page(unsigned long laddr) {
   __asm__ volatile ("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
                     : : "r"(laddr >> 12) : "memory");
 }
+/* a page of another address space (the pager changing a process's
+   entries): tlbi vaae1is reaches every processor and every ASID */
+static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) {
+  (void)space;
+  arch_flush_page(laddr);
+}
 static inline void arch_flush_page_local(unsigned long laddr) {
   __asm__ volatile ("dsb nshst; tlbi vaae1, %0; dsb nsh; isb"
                     : : "r"(laddr >> 12) : "memory");

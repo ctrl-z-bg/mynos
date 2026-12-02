@@ -480,15 +480,29 @@ static void __cowManager(pte_t * pte, vaddr_t addr) {
     pte_set(pte, (*pte & ~PF_COW) | PF_READWRITE);
     INVALIDATE_THE_CACHE(addr);
   } else { // else...
+    /* the copy, from the old frame: read-only for every processor, it
+       does not change meanwhile */
     paddr_t paddr = __mem_copyPageToCOWSpace(addr);
+    paddr_t old = PTE_FRAME(*pte);
+    pte_t flags = PTE_FLAGS(*pte);
 
-    /* unset the faulting page, the new page was already set by
-       __SET_PAGE_TABLE_ENTRY_AND_ALLOC */
-    pmem_unset(PTE_FRAME(*pte) >> 12);
-
-    /* bind the linear page to the new physical one */
-    pte_set(pte, ((paddr | PTE_FLAGS(*pte)) & ~PF_COW) | PF_READWRITE);
+    /* break before make (Linux's copy-on-write since "mm: fix a race
+       condition under SMC + COW", 2006): the entry cleared and every
+       processor's translation of it flushed, then the new one set. Set
+       first and flushed after, processors raced in between: one without
+       a translation walked to the new frame and wrote there while one
+       still holding the old read-only translation read the old frame,
+       stale by then; musl's malloc in that thread acted on its slots'
+       state from before, and the heap was corrupted (mynos-m1hr: at once
+       on four processors of a Ryzen 5800X; tests/smp/heap). A processor
+       touching the page meanwhile faults, waits for the big lock, and
+       finds the new entry */
+    pte_set(pte, 0);
     INVALIDATE_THE_CACHE(addr);
+    pmem_unset(old >> 12);
+    pte_set(pte, ((paddr | flags) & ~PF_COW) | PF_READWRITE);
+    /* (it was not present: no other processor holds it) */
+    arch_flush_page_local(addr);
   }
 }
 

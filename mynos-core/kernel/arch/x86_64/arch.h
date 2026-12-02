@@ -83,9 +83,15 @@ static inline void arch_clear(unsigned int * m) {
    others' that may hold it (smp.c) */
 extern unsigned int ncpus;
 void smp_tlb_shootdown(unsigned long laddr);
+void smp_tlb_shootdown_space(unsigned long cr3, unsigned long laddr);
 static inline void arch_flush_page(unsigned long laddr) {
   __asm__ volatile ("invlpg (%0)" : : "r"(laddr) : "memory");
   if (ncpus > 1) smp_tlb_shootdown(laddr);
+}
+/* a page of another address space [space] (a process's, changed by the
+   pager): the processors running it flush it; this one holds none of it */
+static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) {
+  if (ncpus > 1) smp_tlb_shootdown_space(space, laddr);
 }
 /* an entry that was not present: no processor holds it, this one's TLB
    may hold that it was not */

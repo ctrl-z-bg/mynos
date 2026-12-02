@@ -250,10 +250,17 @@ static pte_t * givenPage(pid_t pid, vaddr_t addr) {
   return e;
 }
 
+/* the processors running pid's threads forget their translation of addr
+   (SMP: the pager changed pid's entry, and pid may be running on another
+   processor, its old entry cached there: writes past an eviction lost,
+   or past a copy without the dirty bit, mynos-m1hr) */
+static void flushIn(pid_t pid, vaddr_t addr) {
+  arch_flush_page_in(THREAD_SPACE(proc(pid)->tss), addr);
+}
+
 /* whether a page is there, used since the last query, written since the
-   last copy: bits 0, 1, 2; its use forgotten (the clock's second chance).
-   The process is not running now (one processor: the pager is), so no
-   stale translation of it is cached. */
+   last copy: bits 0, 1, 2; its use forgotten (the clock's second chance),
+   and the processors running pid told (their next use sets it again) */
 static int pagerQuery(pid_t pid, vaddr_t addr) {
   pte_t * e;
   int r;
@@ -262,6 +269,7 @@ static int pagerQuery(pid_t pid, vaddr_t addr) {
   if (e == NULL) return 0;
   r = 1 | ((*e & PF_ACCESSED) ? 2 : 0) | ((*e & PF_DIRTY) ? 4 : 0);
   pte_mark_old(e);
+  flushIn(pid, addr);
   return r;
 }
 
@@ -289,6 +297,9 @@ static int pagerEvict(pid_t pid, vaddr_t addr, vaddr_t dst, uint32_t tokenw) {
   if ((e = givenPage(pid, addr)) == NULL) return MYNOS_ERR_INVALID;
   frame = PTE_FRAME(*e) >> 12;
   pte_set(e, (token << 12) | PF_PAGER | PF_USER | ((tokenw & 1) ? PF_READWRITE : 0));
+  /* (no processor writes the frame through pid's old entry any more,
+     before the frame is the pager's) */
+  flushIn(pid, addr);
   /* (pid's own entry is read again through the window: mine is ours) */
   pmem_unset(PTE_FRAME(*mine) >> 12);
   pte_set(mine, (frame << 12) | PF_PRESENT | PF_USER | PF_READWRITE);
@@ -306,6 +317,9 @@ static int pagerCopy(pid_t pid, vaddr_t addr, vaddr_t dst) {
   if ((mine = pagerOwnPage(dst)) == NULL) return MYNOS_ERR_INVALID;
   if ((e = givenPage(pid, addr)) == NULL) return MYNOS_ERR_INVALID;
   pte_mark_clean(e);
+  /* (a write from now on sets the dirty bit again: no processor writes
+     through an entry cached dirty; the writes before are in the copy) */
+  flushIn(pid, addr);
   from = __mem_mapFrame(PTE_FRAME(*e) >> 12, &saved);
   kmemcpy((void *)dst, from, PAGE_SIZE);
   __mem_unmapFrame(saved);
