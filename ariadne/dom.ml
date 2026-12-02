@@ -45,6 +45,14 @@ let text data = make (Text { data; cdata = false })
 let cdata data = make (Text { data; cdata = true })
 let comment data = make (Comment { data })
 let pi target data = make (Pi { target; data })
+let generated_box e which data =
+  let k = if which = "before" then 0 else 1 in
+  let node id kind parent = { id; kind; parent; first_child = None; last_child = None; prev = None; next = None;
+                              content = None; cls = None; owner = e.owner; host = None; shadow = None } in
+  let b = node (-(4 * e.id + k)) (Element { name = "::" ^ which; ns = Html; prefix = ""; attrs = [] }) (Some e) in
+  let t = node (-(4 * e.id + 2 + k)) (Text { data; cdata = false }) (Some b) in
+  b.first_child <- Some t; b.last_child <- Some t; b
+let rec originating n = if n.id >= 0 then n else match n.parent with Some p -> originating p | None -> n
 let doctype ?(public_id = "") ?(system_id = "") name =
   make (Doctype { name; public_id; system_id })
 let set_content t f = t.content <- Some f; f.host <- Some t

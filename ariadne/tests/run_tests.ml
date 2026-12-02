@@ -514,6 +514,43 @@ let svg () =
      && canvas "<style>html{background:red}body{background:#eef4fb}</style><p>x" = Some 0xff0000
      && canvas "<p>x" = None)
 
+(* clearance and generated boxes: elements' boxes, y and height *)
+let generated () =
+  let laid html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    (doc, Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let by_id doc id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+  let box html id =
+    let doc, page = laid html in
+    Option.map (fun (r : Layout.rect) -> (r.ry, r.rh)) (Layout.element_box (Layout.index page) (by_id doc id)) in
+  let base = "<style>body{margin:0;font:16px/20px serif}.f{float:left;width:100px;height:100px}</style>" in
+  check "clear: an empty box with clearance, its parent around it"
+    (box (base ^ "<div id=p><div class=f></div><div style='clear:both'></div></div>") "p" = Some (0, 100));
+  check "clear: a clearfix (an empty ::after, block, clearing)"
+    (box (base ^ "<style>#p::after{content:'';display:block;clear:both}</style><div id=p><div class=f></div></div>") "p"
+     = Some (0, 100));
+  check "clear: no clearance, an empty box's margins collapse through"
+    (box (base ^ "<div id=p><div style='clear:both;margin:10px 0'></div><div id=c>x</div></div>") "c" = Some (10, 20)
+     && box (base ^ "<div id=p style='border-top:1px solid'><div style='clear:both;margin:10px 0'></div><div id=c>x</div></div>") "c" = Some (11, 20));
+  check "::before: a block, its element's first box"
+    (box (base ^ "<style>#p::before{content:'a';display:block}</style><div id=p><div id=c>b</div></div>") "c" = Some (20, 20));
+  check "::after: absolutely positioned, out of the flow"
+    (box (base ^ "<style>#p::after{content:'x';position:absolute}</style><div id=p></div>") "p" = Some (0, 0));
+  check "::before: floating, beside the line"
+    (box (base ^ "<style>#p::before{content:'';float:left;width:50px;height:10px}</style><div id=p>x</div>") "p" = Some (0, 20));
+  check "a line: an absolutely positioned box and a float in it, one line"
+    (box (base ^ "<p id=p style='margin:0'>aaa <span style='position:absolute'>X</span> bbb <span style='float:right'>F</span> ccc</p>") "p"
+     = Some (0, 20));
+  check "content: its alternative text (after /) not shown"
+    (let doc, page = laid (base ^ "<style>#p::after{content:'a' / ' (alt)'}</style><div id=p></div>") in
+     ignore doc; not (String.exists (fun c -> c = '(') (Layout.dump page)));
+  let doc, page = laid (base ^ "<style>#p::before{content:'';display:block;height:40px}</style><div id=p>x</div>") in
+  check "::before: a hit on its box is on its element"
+    (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false)
+
 (* rule 3: a tree far deeper than any stack would allow a recursion *)
 let deep () =
   let depth = 5000 in
@@ -568,6 +605,7 @@ let () =
     xml ();
     cookies ();
     svg ();
+    generated ();
     deep ();
     pages ();
     layouts ();

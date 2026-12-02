@@ -1017,11 +1017,26 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
     not (st.display = None_ || st.clipped || positioned st || st.float_ <> "none"
          || Dom.is_html n "br" || (block_level st.display && depth < max_depth)
          || is_atomic n || (inline_box st.display && depth < max_depth) || st.display = Table_column) in
-  (* an element's ::before or ::after, as text in the line *)
+  (* an element's ::before or ::after (CSS Pseudo-Elements 4: a box of
+     its own display type, as if its first or last child): an inline one
+     as text in the line; a block, a float, a positioned or an atomic
+     inline one as that box (Dom.generated_box), laid out as any *)
   let generated (n : Dom.node) which =
     match Style.pseudo o.styles n which with
     | Some (ps, text) ->
-      add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), Some n, None))
+      let boxed = positioned ps || ps.float_ <> "none"
+                  || ((block_level ps.display || inline_box ps.display) && depth < max_depth) in
+      if not boxed then
+        add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), Some n, None))
+      else begin
+        let b = Dom.generated_box n which text in
+        Hashtbl.replace o.styles.Style.table b.id ps;
+        if positioned ps then add (P_abs (b, ps))
+        else if ps.float_ <> "none" then add (P_float (b, ps))
+        else if block_level ps.display then add (P_block (b, ps))
+        else add (P_atom { kind = Ibox { node = b; bw = 0; bh = 0; ml = 0; mr = 0 }; st = ps; font = Metrics.font ps;
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None })
+      end
     | None -> () in
   let enter (n : Dom.node) =
     if n == container then (generated n "before"; true)
@@ -2061,8 +2076,13 @@ and flow_ o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~c
   let prev_margin = ref 0 in
   let started = ref false in
   let esc_top = ref 0 in
-  let last_block = ref false in
+  let last_block = ref false and last_cleared = ref false in
   let pending = ref [] in
+  (* is a line begun: inline content pending? *)
+  let in_line () = List.exists (function
+      | P_atom _ | P_space _ -> true
+      | P_text (data, _, _, _, _, _, _) -> String.exists (fun c -> not (is_ws c)) data
+      | _ -> false) !pending in
   let flush_inline () =
     if !pending <> [] then begin
       let atoms = atoms_of (List.rev !pending) in
@@ -2083,7 +2103,10 @@ and flow_ o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~c
         let first = not !started && collapse_top in
         let collapsed = if first then 0 else collapse mt !prev_margin in
         let top0 = !cur_y + collapsed in
-        let top0 = if cst.clear <> "none" then max top0 (clear_y bfc cst.clear !cur_y) else top0 in
+        (* clearance (CSS 2 9.5.2): its border edge below the floats it
+           clears, when they reach lower than its place without *)
+        let cleared = cst.clear <> "none" && clear_y bfc cst.clear !cur_y > top0 in
+        let top0 = if cleared then clear_y bfc cst.clear !cur_y else top0 in
         (* a new formatting context goes beside the floats *)
         let cx, ccw =
           if own && bfc.floats <> [] then
@@ -2098,10 +2121,25 @@ and flow_ o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~c
             let d = collapse r.mt !prev_margin - collapsed in
             translate o m0 0 d; top0 + d
           end else top0 in
-        if first then esc_top := r.mt;
-        if r.h = 0 && not own then prev_margin := (if first then r.mb else collapse collapsed r.mb)
+        (* (the first ones' top margins, and an empty one's bottom margin,
+           adjoin the parent's top margin: all of them collapse out
+           through it, 8.3.1) *)
+        if first && not cleared then esc_top := collapse !esc_top r.mt;
+        (* an empty box's margins collapse through it (8.3.1), unless it
+           has clearance: then it is where clearance put it, and its
+           parent's height reaches it (10.6.3: its bottom margin does not
+           collapse with its parent's) *)
+        if r.h = 0 && not own && not cleared then
+          (if first then esc_top := collapse !esc_top r.mb
+           else prev_margin := collapse (collapse r.mt !prev_margin) r.mb)
         else begin cur_y := top + r.h; prev_margin := r.mb; started := true end;
-        last_block := true
+        last_block := true;
+        last_cleared := cleared
+      (* a float or an absolutely positioned box in a line: the line's
+         (inline_layout's atoms: the float placed from the line's top,
+         CSS 2 9.5.1; the other out of the flow, its static position
+         there, 10.3.7), the line going on *)
+      | (P_float _ | P_abs _) as p when in_line () -> pending := p :: !pending
       | P_float (child, cst) ->
         flush_inline ();
         place_one_float o ~bfc child cst ~x ~y:(!cur_y + !prev_margin) ~cw ~depth
@@ -2110,7 +2148,7 @@ and flow_ o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~c
         register_abs o child cst ~x ~y:(!cur_y + !prev_margin)
       | p -> pending := p :: !pending) ps;
   flush_inline ();
-  if collapse_bottom && !last_block then (!cur_y - y, !esc_top, !prev_margin)
+  if collapse_bottom && !last_block && not !last_cleared then (!cur_y - y, !esc_top, !prev_margin)
   else (!cur_y + !prev_margin - y, !esc_top, 0)
 
 and place_one_float o ~bfc child cst ~x ~y ~cw ~depth =
@@ -3898,11 +3936,12 @@ let element_at _idx page ~x ~y =
   let top a = Array.fold_left (fun best h ->
       if not (inside h) then best
       else match best with Some b when zcompare h.hz b.hz < 0 -> best | _ -> Some h) None a in
-  match top page.frags, top page.hits with
-  | Some f, Some h -> Some (if zcompare f.hz h.hz >= 0 then f.hnode else h.hnode)
-  | Some f, None -> Some f.hnode
-  | None, Some h -> Some h.hnode
-  | None, None -> None
+  (* (a ::before's or ::after's box: its element's) *)
+  Option.map Dom.originating (match top page.frags, top page.hits with
+    | Some f, Some h -> Some (if zcompare f.hz h.hz >= 0 then f.hnode else h.hnode)
+    | Some f, None -> Some f.hnode
+    | None, Some h -> Some h.hnode
+    | None, None -> None)
 
 (* ---- carets (the selection's ends in text: CSSOM View's
    caretPositionFromPoint, a click in an editing host, the caret drawn) ---- *)
