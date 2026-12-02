@@ -169,6 +169,13 @@ of the list `l`, in `v`; for a dictionary, its keys; for a text, its
 characters. The list is the one it was at the start: changing it in the
 loop does not change the loop.
 
+### FRAME
+
+`FRAME` — shows what was drawn since the last `FRAME`, all at once, and
+waits for the machine's next frame (50 a second); until the next one,
+what is drawn is not shown. `FRAME OFF` shows everything as it is drawn
+again, as the program's end, an error, Esc, `INPUT` and `Ready.` do.
+
 ### FUNCTION … END FUNCTION
 
 `FUNCTION NAME[(p, …)]` … `RETURN value` … `END FUNCTION` — a function
@@ -267,6 +274,13 @@ its voice's, started together; `""` adds nothing to its voice. `S`, `M`
 (envelopes), `X`, `Y` (noise) as well as the MSX's letters. Errors:
 `Bad music: … at n`, `PLAY takes 1 to 3 arguments`.
 
+### PALETTE
+
+`PALETTE n, r, g, b` — colour `n` (0 to 255) becomes red `r`, green
+`g`, blue `b` (0 to 255), at once on the whole screen. `PALETTE` alone,
+and `RUN`, give the machine's colours back. Errors: `Out of domain in
+PALETTE`.
+
 ### PRESET
 
 `PRESET x, y` — the dot back to the background's colour.
@@ -277,6 +291,14 @@ its voice's, started together; `""` adds nothing to its voice. `S`, `M`
 between items, `,` goes to the next column of 8; a `;` or `,` at the
 end keeps the cursor on the row. Numbers as chapter 3 says, texts as
 they are, lists and dictionaries as in a program.
+
+### PUT SPRITE
+
+`PUT SPRITE n, x, y, p [, colour]` — sprite `n` (0 to 31) shows pattern
+`p` with its top left corner at `x, y`, its `#` in `colour` (15 without
+one); off the screen, partly or wholly, is allowed. `PUT SPRITE n, OFF`
+takes it away. The lower number is above. See chapter 8. Errors: `No
+sprite 7 (SPRITE 7, ...)`, `Out of domain in PUT SPRITE`.
 
 ### PSET
 
@@ -344,6 +366,12 @@ running it.
 
 `SAVE "name"` — writes the program into `/disk/basic`.
 
+### SCREEN
+
+`SCREEN n` — 1: 256×192 dots, 16 colours, 32×24 characters (the start);
+2: 512×384, 256 colours, 64×48 characters. Clears the screen and takes
+the sprites away; the program goes on. `RUN` and `NEW` keep it.
+
 ### SEND
 
 `SEND t, value` — a copy of the value to task `t`'s mailbox (`PARENT`,
@@ -373,6 +401,13 @@ shared: name`, `No program to share`.
 ### SOUND
 
 `SOUND hz, ms` — a tone, after the music already playing.
+
+### SPRITE
+
+`SPRITE p, rows` — pattern `p` (0 to 63) from a list of up to 16 texts
+of up to 16 characters: `.` or a space clear, `#` the sprite's colour,
+`0` to `9` and `A` to `F` the colours 0 to 15. Errors: `A sprite: up to
+16 rows of up to 16 of . # 0-9 A-F`.
 
 ### SPAWN
 

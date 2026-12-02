@@ -196,6 +196,9 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
         | _ -> ())
     | [] -> () in
   let clock = ref 1000. in
+  (* a screen of the test's own: the drawing statements run as in the
+     window, POINT, XSIZE and HIT read it (no font: no text drawn) *)
+  let screen = Screen.create (Screen.parse_font "") (Screen.parse_palette "") in
   let host = {
     Interp.print;
     column = (fun () -> !column);
@@ -213,8 +216,10 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
     command = (fun k args ->
         match k, args with
         | "WAIT", [ Value.Num n ] -> clock := !clock +. Number.to_float n
-        | _ -> ());
-    point = (fun _ _ -> 0);
+        | _ -> ignore (Screen.command screen k args));
+    point = (fun x y ->
+        if x < 0 || y < 0 || x >= screen.Screen.width || y >= screen.Screen.height then -1
+        else Screen.pixel screen x y);
     inkey = (fun () -> "");
     timer = (fun () -> !clock);
     ask = (fun _system q _timeout ->
@@ -233,6 +238,7 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
     trace = system.trace;
     sleep;
     playing = (fun _ -> false);
+    query = Screen.query screen;
     link_wait = fake_link_wait sleep;
     link_to = fake_link_to sleep;
   } in
@@ -240,6 +246,8 @@ let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.
   Repl.set_host r host;
   (* going back, what the program writes again is not the test's *)
   r.Repl.quiet_back <- true;
+  r.Repl.at_run <- (fun () -> Screen.at_run screen);
+  r.Repl.snapshot <- (fun () -> Screen.snapshot screen);
   r.Repl.dir <- Filename.get_temp_dir_name ();
   (* SHARE: a directory of the tests' own, empty at each example *)
   (try Array.iter (fun f -> Sys.remove (Filename.concat share_root f)) (Sys.readdir share_root) with Sys_error _ -> ());
@@ -318,6 +326,7 @@ let quiet_host = {
   ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
   call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");
   describe = (fun _ -> ""); trace = (fun _ -> ""); sleep = ignore; playing = (fun _ -> false);
+  query = (fun _ _ -> Value.Null);
   link_wait = (fun _ _ -> raise (Value.Error "No network here"));
   link_to = (fun _ -> raise (Value.Error "No network here"));
 }

@@ -29,6 +29,8 @@ let keywords = [
   "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM"; "CLS";
   "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE"; "PAINT"; "SOUND";
   "PLAY"; "BEEP"; "WAIT";
+  (* the screen (phase 4) *)
+  "SCREEN"; "PALETTE"; "SPRITE"; "PUT"; "FRAME";
 ]
 
 let keyword_table = Hashtbl.create 97

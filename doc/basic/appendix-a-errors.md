@@ -7,6 +7,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 
 | Message | What happened |
 |---|---|
+| `A sprite: up to 16 rows of up to 16 of . # 0-9 A-F` | `SPRITE`'s list is not a pattern |
 | `A block cannot begin or end in a one-line IF` | a `FOR`, `WHILE` or `IF … THEN` block opened (or closed) in the statements of a one-line `IF` |
 | `Bad music: … at n` | `PLAY`'s music has a mistake at its n-th character |
 | `Break` | Esc, or `STOP`: not an error, but said the same way; `CONT` goes on |
@@ -35,6 +36,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `No line 100`, `No label again` | a jump to a line that is not there |
 | `No SUB name`, `No FUNCTION name` | a call to a procedure that is not there |
 | `No SUB or FUNCTION name` | `SPAWN` of a procedure that is not there |
+| `No sprite 7 (SPRITE 7, ...)` | `PUT SPRITE` of a pattern never made |
 | `No task 9` | `SEND` to a task that never was |
 | `Model limit reached (100 questions)`, `(200000 tokens)` | the session's model limits (`LIMIT`) |
 | `Network error: …` | the host was not found, the connection failed… |

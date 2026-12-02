@@ -951,3 +951,101 @@ Bad music: an octave from 1 to 8 at 3
 PLAY takes 1 to 3 arguments
 Out of domain in PLAY
 ```
+
+## The screen: SCREEN 2, PALETTE, sprites
+
+`SCREEN 2` has 256 colours and 64×48 characters; `SCREEN 1`, 16 and
+32×24.
+
+```basic
+SCREEN 2
+COLOR 200
+LOCATE 64, 48
+PSET 511, 383, 255
+PRINT POINT(511, 383); POINT(512, 0)
+SCREEN 1
+PRINT POINT(511, 383); XSIZE; YSIZE
+TRY
+  COLOR 200
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  LOCATE 64, 48
+CATCH
+  PRINT ERR$
+END TRY
+PALETTE 5, 255, 128, 0
+PALETTE
+TRY
+  PALETTE 256, 0, 0, 0
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  SCREEN 3
+CATCH
+  PRINT ERR$
+END TRY
+```
+```output
+255-1
+-1256192
+Out of domain in COLOR
+Out of domain in LOCATE
+Out of domain in PALETTE
+Out of domain in SCREEN
+```
+
+`POINT` sees the picture under the sprites; `CLS` leaves the sprites,
+`SCREEN` takes them away; a pattern of several colours.
+
+```basic
+PSET 10, 10, 4
+SPRITE 1, ["12", "#3"]
+PUT SPRITE 0, 10, 10, 1, 7
+PUT SPRITE 5, 11, 11, 1
+PRINT POINT(10, 10); HIT(0); HIT(5)
+CLS
+PRINT HIT(0)
+PUT SPRITE 5, OFF
+PRINT HIT(0)
+PUT SPRITE 5, 11, 11, 1
+SCREEN 1
+PRINT HIT(0); HIT(5)
+TRY
+  PUT SPRITE 0, 0, 0, 7
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  SPRITE 2, ["#x"]
+CATCH
+  PRINT ERR$
+END TRY
+TRY
+  PUT SPRITE 32, 0, 0, 1
+CATCH
+  PRINT ERR$
+END TRY
+```
+```output
+4[5][0]
+[5]
+[]
+[][]
+No sprite 7 (SPRITE 7, ...)
+A sprite: up to 16 rows of up to 16 of . # 0-9 A-F
+Out of domain in PUT SPRITE
+```
+
+`FRAME` and `FRAME OFF` are the window's: here they do nothing.
+
+```basic
+FRAME
+FRAME OFF
+PRINT "ok"
+```
+```output
+ok
+```

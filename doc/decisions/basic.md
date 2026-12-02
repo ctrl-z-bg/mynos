@@ -1809,7 +1809,6 @@ border twice as wide. The same font: twice as much text.
   colours that run. `PALETTE` alone gives the machine's colours back;
   `RUN` does too.
 
-<!-- test: not yet -->
 ```basic
 SCREEN 2
 PRINT XSIZE; " x "; YSIZE
@@ -1838,11 +1837,10 @@ touching it, for games:
 - `HIT(n)`: the list of the sprites whose pixels (not the clear ones)
   touch sprite n's, `[]` if none.
 
-<!-- test: not yet -->
 ```basic
 SPRITE 0, ["..##..", ".####.", "######", ".####.", "..##.."]
 PUT SPRITE 1, 100, 100, 0, 6
-PUT SPRITE 2, 104, 102, 0, 9
+PUT SPRITE 2, 102, 101, 0, 9
 PUT SPRITE 3, 200, 50, 0
 PRINT HIT(1); HIT(3)
 ```
@@ -1857,7 +1855,6 @@ machine (50 a second), so that a game's loop has its pace and nothing
 flickers. `FRAME OFF` shows everything as it is drawn again, and so do
 the program's end, an error, a `Break`, `INPUT` and `Ready.`.
 
-<!-- test: not yet -->
 ```basic
 SPRITE 0, ["#####", "#####", "#####"]
 FOR x = 0 TO XSIZE - 5
@@ -1870,6 +1867,18 @@ How: the screen's size becomes a value of the screen (`screen.ml`),
 as phase 1 meant; the pixels stay a byte each (a colour's number, up to
 255); the sprites and the palette are drawn when the window is, on the
 picture's copy at its scale, never in the picture's pixels.
+
+Made (2026-12-02), and settled while making it: `RUN` takes the sprites
+away too (with the colours, as `PALETTE` said), so that a run does not
+start with the last one's figures; `SCREEN` keeps the patterns, and
+takes away only the sprites shown. The machine's drawing statements
+moved from the window into `screen.ml` (`Screen.command`, `query`), so
+that the examples' tests have a screen of their own: `POINT`, `HIT`,
+`XSIZE` are tested as the window runs them. The cube's six steps are
+the terminals' (0, 95, 135, 175, 215, 255), the greys 8 to 238 by 10.
+`FRAME` paces with the window's own clock (50 a second), and the
+window draws nothing between two `FRAME`s; `INPUT`, `Ready.` and a
+question (Y/N) end it.
 
 ## The manual
 

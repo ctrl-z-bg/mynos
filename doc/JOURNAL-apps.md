@@ -2633,3 +2633,35 @@ otherwise count other statements when run again.
 
 **Lesson.** The chip existed and was tested by the MSX's games: BASIC's
 part was the bookkeeping of the queues, not the sound.
+
+## 2026-12-02 — BASIC's SCREEN 2, sprites, PALETTE, FRAME
+
+**What.** Phase 4's screen (mynos-pa14.8): `SCREEN 2` (512×384, 64×48
+characters, 256 colours), `PALETTE`, `XSIZE`/`YSIZE`, the MSX's sprites
+(`SPRITE`, `PUT SPRITE`, `HIT`), `FRAME`.
+
+**How.**
+- The screen's size became the screen's (fields instead of module
+  constants): `screen.ml` and 39 places of `window.ml`. The border is
+  an eighth of the picture each way, so SCREEN 1 at ×2 and SCREEN 2 at
+  ×1 fill the same 640×480 window.
+- The colours are an array of 256 (the palette file's 16, the
+  terminals' cube and greys); `PALETTE` changes it and marks the whole
+  picture to draw again.
+- Sprites are kept apart from the pixels: moving one marks the cells
+  under its old and new places; the window draws the cells, then the
+  sprites over its copy, the higher numbers first.
+- The drawing statements moved from the window into `screen.ml`, with
+  `query` for `XSIZE`, `YSIZE`, `HIT`: the examples' tests now have a
+  screen of their own (no font, no text drawn), so `POINT`, `HIT` and
+  the colours' limits are tested as in the window.
+- `FRAME` sets the window to draw only at the next `FRAME` (`show`
+  instead of `render` where a program runs), then sleeps to the next
+  50th of a second; reading a line or a Y/N answer turns it off.
+
+**Found by the tests.** The decision's own `HIT` example expected two
+sprites to touch that only overlapped by their clear corners: pixel
+by pixel they did not. The example moved (102, 101), the rule stayed.
+
+**Lesson.** Moving the statements out of the window was what made the
+screen testable: a test that cannot see the screen tests nothing of it.

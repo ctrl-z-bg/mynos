@@ -46,7 +46,7 @@ let console_host () =
     on_break = (fun _ -> ());
     command = (fun k args -> match k, args with
         | "WAIT", [ Value.Num n ] -> Interp.released (fun () -> Mynos.sleep (max 0. (Number.to_float n)))
-        | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY"), _ -> ()
+        | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY" | "FRAME" | "FRAME OFF"), _ -> ()
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");
@@ -58,6 +58,7 @@ let console_host () =
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
     sleep = Mynos.sleep;
     playing = (fun _ -> false);
+    query = (fun k _ -> raise (Value.Error (k ^ " needs the window")));
     link_wait = (fun _ _ -> raise (Value.Error "No network here"));
     link_to = (fun _ -> raise (Value.Error "No network here"));
   }
@@ -173,6 +174,7 @@ let window ?(full = false) file =
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
     sleep = Mynos.sleep;
     playing = Window.playing w;
+    query = Window.query w;
     link_wait = (fun _ _ -> raise (Value.Error "No network here"));
     link_to = (fun _ -> raise (Value.Error "No network here"));
   } |> Mynos_services.host_fields
@@ -180,6 +182,7 @@ let window ?(full = false) file =
   Repl.set_host r host;
   r.Repl.read <- (fun () -> Window.read_line w ~input:false);
   r.Repl.cls <- (fun () -> Screen.clear s);
+  r.Repl.at_run <- (fun () -> Screen.at_run s);
   r.Repl.snapshot <- (fun () -> Screen.snapshot s);
   r.Repl.edit <- Window.edit w;
   r.Repl.error_colour <- (fun on ->

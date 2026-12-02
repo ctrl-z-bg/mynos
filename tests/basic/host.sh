@@ -31,7 +31,7 @@ for f in $SOURCES; do cp "packages/basic/$f" "$out/src/"; done
 cp tests/basic/host_main.ml tests/basic/screen_test.ml "$out/src/"
 cd "$out/src"
 ocamlc -g -custom -I ../num -I +unix -o ../basic-test unix.cma nums.cma ../num/nat_stubs.o ../num/bng.o $mods host_main.ml
-ocamlc -g -o ../screen-test screen.cmo screen_test.ml
+ocamlc -g -custom -I ../num -o ../screen-test nums.cma ../num/nat_stubs.o ../num/bng.o number.cmo value.cmo screen.cmo screen_test.ml
 # the window's modules, type-checked against MyNOS's library when it is
 # there (tmp/basic-host/mynos-lib: its .cmi, copied from a built tree)
 if [ -d "$out/mynos-lib" ]; then

@@ -1,7 +1,8 @@
 (* MyNOS BASIC in a window (doc/decisions/basic.md, "The look"): the
-   screen (screen.ml) at an integer scale with its border, the cursor
-   that blinks, the screen editor of the C64 (move onto a line, change
-   it, Enter), Esc, and the machine's statements (CLS, COLOR, PSET...).
+   screen (screen.ml) at an integer scale with its border, the sprites
+   over it, the cursor that blinks, the screen editor of the C64 (move
+   onto a line, change it, Enter), Esc, and the machine's statements
+   (CLS, COLOR, PSET...: screen.ml's; WAIT, the sound, FRAME here).
 
    Keys at Ready.: the arrows move over the whole screen; a character
    is written over the one under the cursor; Backspace deletes the one
@@ -12,10 +13,11 @@
    Ctrl-L clears the screen; Enter gives the logical line under the
    cursor (all its rows) to BASIC. *)
 
-let border_x = 32
-let border_y = 24
-let full_w = Screen.width + 2 * border_x      (* 320 *)
-let full_h = Screen.height + 2 * border_y     (* 240 *)
+(* the picture and its border: SCREEN 1's 256x192 in 320x240, SCREEN 2's
+   512x384 in 640x480 (a border twice as wide) *)
+let full_w = 320
+let full_h = 240
+let border_of (s : Screen.t) = (s.Screen.width / 8, s.Screen.height / 8)
 
 type t = {
   mutable win : Display.window;
@@ -30,32 +32,40 @@ type t = {
   mutable insert : bool;                      (* Insert: the MSX's insert mode *)
   mutable full : bool;                        (* everything to draw again *)
   mutable sound : Sound_play.t option;
+  mutable framed : bool;                      (* FRAME: drawn only at the next FRAME *)
+  mutable last_frame : float;
 }
 
 exception Closed
 
-let colour w c = w.screen.Screen.palette.Screen.colours.(c land 15)
+let colour w c = w.screen.Screen.rgb.(c land 255)
 
 let layout w =
+  let s = w.screen in
+  let bx, by = border_of s in
+  let pw = s.Screen.width + 2 * bx and ph = s.Screen.height + 2 * by in
   let ww = w.win.Display.pixels.Gfx.width and wh = w.win.Display.pixels.Gfx.height in
-  let scale = max 1 (min (ww / full_w) (wh / full_h)) in
-  if scale <> w.scale || w.canvas.Gfx.width <> Screen.width * scale then begin
+  let scale = max 1 (min (ww / pw) (wh / ph)) in
+  if scale <> w.scale || w.canvas.Gfx.width <> s.Screen.width * scale
+     || w.canvas.Gfx.height <> s.Screen.height * scale then begin
     w.scale <- scale;
-    w.canvas <- Gfx.create (Screen.width * scale) (Screen.height * scale);
-    Screen.mark_all w.screen
+    w.canvas <- Gfx.create (s.Screen.width * scale) (s.Screen.height * scale);
+    Screen.mark_all s
   end;
-  w.ox <- (ww - Screen.width * scale) / 2;
-  w.oy <- (wh - Screen.height * scale) / 2;
+  s.Screen.mode_changed <- false;
+  w.ox <- (ww - s.Screen.width * scale) / 2;
+  w.oy <- (wh - s.Screen.height * scale) / 2;
   w.full <- true
 
 (* the cells that changed, from the screen's pixels to the canvas *)
 let draw_cells w =
   let s = w.screen and k = w.scale and g = w.canvas in
   if s.Screen.any_dirty then begin
-    for row = 0 to Screen.rows - 1 do
-      for col = 0 to Screen.cols - 1 do
-        if s.Screen.dirty.(row * Screen.cols + col) then begin
-          s.Screen.dirty.(row * Screen.cols + col) <- false;
+    let cols = s.Screen.cols in
+    for row = 0 to s.Screen.rows - 1 do
+      for col = 0 to cols - 1 do
+        if s.Screen.dirty.(row * cols + col) then begin
+          s.Screen.dirty.(row * cols + col) <- false;
           for y = row * 8 to row * 8 + 7 do
             (* runs of one colour, one fill each *)
             let x = ref (col * 8) in
@@ -72,12 +82,37 @@ let draw_cells w =
     s.Screen.any_dirty <- false
   end
 
+(* the sprites, over the canvas: the higher numbers first, so that the
+   lower are above *)
+let draw_sprites w =
+  let s = w.screen and k = w.scale and g = w.canvas in
+  for n = 31 downto 0 do
+    match s.Screen.sprites.(n) with
+    | None -> ()
+    | Some sp ->
+      match s.Screen.patterns.(sp.Screen.sp) with
+      | None -> ()
+      | Some p ->
+        for dy = 0 to p.Screen.ph - 1 do
+          for dx = 0 to p.Screen.pw - 1 do
+            let x = sp.Screen.sx + dx and y = sp.Screen.sy + dy in
+            if x >= 0 && y >= 0 && x < s.Screen.width && y < s.Screen.height then
+              match p.Screen.cells.(dy * p.Screen.pw + dx) with
+              | -1 -> ()
+              | c -> Gfx.fill g (x * k) (y * k) k k (colour w (if c = -2 then sp.Screen.scol else c))
+          done
+        done
+  done
+
 let blink () = int_of_float (Mynos.uptime () /. 0.4) mod 2 = 0
 
 let render w =
   let s = w.screen and k = w.scale in
+  if s.Screen.mode_changed then layout w;
+  if s.Screen.palette_changed then (s.Screen.palette_changed <- false; Screen.mark_all s; w.full <- true);
   let g = w.win.Display.pixels in
   draw_cells w;
+  draw_sprites w;
   if w.full || s.Screen.border_changed then begin
     Gfx.fill g 0 0 g.Gfx.width g.Gfx.height (colour w s.Screen.border);
     s.Screen.border_changed <- false;
@@ -85,7 +120,7 @@ let render w =
   end;
   Gfx.blit w.canvas 0 0 g w.ox w.oy w.canvas.Gfx.width w.canvas.Gfx.height;
   (* the cursor: its cell in reverse; in insert mode its lower half *)
-  if w.cursor_on && blink () && s.Screen.cx < Screen.cols then begin
+  if w.cursor_on && blink () && s.Screen.cx < s.Screen.cols then begin
     let x = w.ox + s.Screen.cx * 8 * k and y = w.oy + s.Screen.cy * 8 * k in
     let code = Screen.char_at s s.Screen.cx s.Screen.cy in
     let gl = Screen.glyph s code in
@@ -100,6 +135,9 @@ let render w =
   end;
   (try Display.damage w.win with Ipc.Remote_error _ | Mynos.Error _ -> ());
   w.last_render <- Mynos.uptime ()
+
+(* drawn now, unless FRAME holds the picture until the next FRAME *)
+let show w = if not w.framed then render w
 
 let resize w nw nh =
   match Display.resize w.win nw nh with
@@ -124,7 +162,7 @@ let poll w =
     | _ -> go ()
     | exception (Ipc.Remote_error _ | Mynos.Error _) -> raise Closed in
   go ();
-  if Mynos.uptime () -. w.last_render > 0.04 then render w;
+  if Mynos.uptime () -. w.last_render > 0.04 then show w;
   if !esc then stop_sound w;
   (* a task's Break or error, for the program; the program's stop, for a task *)
   !esc || Interp.tasks_wanted ()
@@ -142,7 +180,7 @@ let await w ~what ~timeout f =
       let r = try Ok (f ()) with e -> Error e in
       Mutex.protect lock (fun () -> result := Some r)) ());
   let s = w.screen in
-  let cx = min s.Screen.cx (Screen.cols - 1) and cy = s.Screen.cy in
+  let cx = min s.Screen.cx (s.Screen.cols - 1) and cy = s.Screen.cy in
   let under = Screen.char_at s cx cy in
   let restore () = Screen.draw_cell s cx cy under s.Screen.fg s.Screen.bg in
   let signs = [| 0x25D0; 0x25D3; 0x25D1; 0x25D2 |] in
@@ -158,7 +196,7 @@ let await w ~what ~timeout f =
       end;
       if poll w then (restore (); raise Interp.Interrupted);
       Screen.draw_cell s cx cy signs.(int_of_float (now /. 0.15) mod 4) s.Screen.fg s.Screen.bg;
-      render w;
+      show w;
       Interp.released (fun () -> Thread.delay 0.05);
       wait () in
   wait ()
@@ -166,6 +204,7 @@ let await w ~what ~timeout f =
 (* a question answered by a key: Y, N or A (Esc stops the program) *)
 let confirm w question =
   let s = w.screen in
+  w.framed <- false;
   Screen.print s question;
   w.cursor_on <- true;
   render w;
@@ -191,17 +230,17 @@ let s_of w = w.screen
 
 (* the characters of the logical line [a..b] *)
 let line_chars s a b =
-  Array.init ((b - a + 1) * Screen.cols) (fun i -> Screen.char_at s (i mod Screen.cols) (a + i / Screen.cols))
+  Array.init ((b - a + 1) * s.Screen.cols) (fun i -> Screen.char_at s (i mod s.Screen.cols) (a + i / s.Screen.cols))
 
 (* the logical line starting at [a] written again from [chars]; more rows
    linked below if it grew *)
 let write_line s a chars =
   let n = Array.length chars in
-  let rows_needed = max 1 ((n + Screen.cols - 1) / Screen.cols) in
+  let rows_needed = max 1 ((n + s.Screen.cols - 1) / s.Screen.cols) in
   let b = ref (Screen.line_end s a) in
   let a = ref a in
   while !b - !a + 1 < rows_needed do
-    if !b = Screen.rows - 1 then begin
+    if !b = s.Screen.rows - 1 then begin
       Screen.scroll_up s;
       s.Screen.cy <- s.Screen.cy - 1;
       decr a; decr b
@@ -211,8 +250,8 @@ let write_line s a chars =
     incr b
   done;
   for r = !a to !b do
-    for c = 0 to Screen.cols - 1 do
-      let i = (r - !a) * Screen.cols + c in
+    for c = 0 to s.Screen.cols - 1 do
+      let i = (r - !a) * s.Screen.cols + c in
       Screen.draw_cell s c r (if i < n then chars.(i) else 32) s.Screen.fg s.Screen.bg
     done
   done;
@@ -220,11 +259,11 @@ let write_line s a chars =
 
 let cursor_offset s =
   let a = Screen.line_start s s.Screen.cy in
-  (a, (s.Screen.cy - a) * Screen.cols + s.Screen.cx)
+  (a, (s.Screen.cy - a) * s.Screen.cols + s.Screen.cx)
 
 let set_cursor_offset s a off =
-  s.Screen.cy <- a + off / Screen.cols;
-  s.Screen.cx <- off mod Screen.cols
+  s.Screen.cy <- a + off / s.Screen.cols;
+  s.Screen.cx <- off mod s.Screen.cols
 
 (* insert mode: [c] at the cursor, the rest of the logical line pushed
    right (into a new row if it does not fit) *)
@@ -239,7 +278,7 @@ let insert_char s c =
   let a = write_line s a chars in
   let off = off + 1 in
   (* at a row's end the cursor waits there, as when overwriting *)
-  if off mod Screen.cols = 0 then (s.Screen.cy <- a + off / Screen.cols - 1; s.Screen.cx <- Screen.cols)
+  if off mod s.Screen.cols = 0 then (s.Screen.cy <- a + off / s.Screen.cols - 1; s.Screen.cx <- s.Screen.cols)
   else set_cursor_offset s a off
 
 let key_edit w k =
@@ -252,14 +291,14 @@ let key_edit w k =
   match k with
   | "\027[A" -> if cy > 0 then s.Screen.cy <- cy - 1
   | "\027[B" ->
-    if cy < Screen.rows - 1 then s.Screen.cy <- cy + 1
+    if cy < s.Screen.rows - 1 then s.Screen.cy <- cy + 1
     else (Screen.scroll_up s)
   | "\027[C" ->
-    if cx < Screen.cols - 1 then s.Screen.cx <- cx + 1
-    else if cy < Screen.rows - 1 then (s.Screen.cx <- 0; s.Screen.cy <- cy + 1)
+    if cx < s.Screen.cols - 1 then s.Screen.cx <- cx + 1
+    else if cy < s.Screen.rows - 1 then (s.Screen.cx <- 0; s.Screen.cy <- cy + 1)
   | "\027[D" ->
     if cx > 0 then s.Screen.cx <- cx - 1
-    else if cy > 0 then (s.Screen.cx <- Screen.cols - 1; s.Screen.cy <- cy - 1)
+    else if cy > 0 then (s.Screen.cx <- s.Screen.cols - 1; s.Screen.cy <- cy - 1)
   | "\027[H" -> s.Screen.cx <- 0; s.Screen.cy <- 0
   | "\027[F" ->
     (* after the last character of the line *)
@@ -297,9 +336,9 @@ let key_edit w k =
       i := !i + Uchar.utf_decode_length d;
       if c >= 32 && w.insert then insert_char s c
       else if c >= 32 then begin
-        if s.Screen.cx >= Screen.cols then begin
+        if s.Screen.cx >= s.Screen.cols then begin
           (* the line goes on in the next row *)
-          if s.Screen.cy = Screen.rows - 1 then (Screen.scroll_up s; s.Screen.cy <- s.Screen.cy - 1);
+          if s.Screen.cy = s.Screen.rows - 1 then (Screen.scroll_up s; s.Screen.cy <- s.Screen.cy - 1);
           if not s.Screen.linked.(s.Screen.cy + 1) then Screen.insert_row s (s.Screen.cy + 1);
           s.Screen.linked.(s.Screen.cy + 1) <- true;
           s.Screen.cx <- 0;
@@ -315,6 +354,8 @@ let key_edit w k =
    prompt ends. None: Esc in an INPUT *)
 let read_line w ~input =
   let s = s_of w in
+  (* INPUT and Ready. show everything as it is drawn *)
+  w.framed <- false;
   let from = (s.Screen.cy, s.Screen.cx) in
   (* the keys typed while the program ran come first *)
   let pending = Queue.create () in
@@ -329,7 +370,7 @@ let read_line w ~input =
       if input && fr >= a && fr <= b then begin
         (* from the prompt's end, in its logical line *)
         let t = Screen.line_text s a in
-        let skip = (fr - a) * Screen.cols + fc in
+        let skip = (fr - a) * s.Screen.cols + fc in
         let chars = Value.Utf8.length t in
         if skip >= chars then "" else Value.Utf8.sub t skip (chars - skip)
       end else Screen.line_text s a in
@@ -375,14 +416,14 @@ let edit w (r : Repl.t) =
       Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar c 0))) (Value.Utf8.chars l))) r.Repl.lines)) in
   if Array.length !lines = 0 then lines := [| [||] |];
   let cy = ref 0 and cx = ref 0 and top = ref 0 and left = ref 0 in
-  let view = Screen.rows - 2 in
+  let view = s.Screen.rows - 2 in
   let saved_fg = s.Screen.fg and saved_bg = s.Screen.bg in
   (* what each cell shows, so that only the changed ones are drawn
      again (a whole page is slow in bytecode) *)
-  let shown = Array.make (Screen.cols * Screen.rows) (-1) in
+  let shown = Array.make (s.Screen.cols * s.Screen.rows) (-1) in
   let cell c row code fg bg =
-    let k = row * Screen.cols + c in
-    let key = (code lsl 8) lor (fg lsl 4) lor bg in
+    let k = row * s.Screen.cols + c in
+    let key = (code lsl 16) lor (fg lsl 8) lor bg in
     if shown.(k) <> key then begin
       shown.(k) <- key;
       Screen.draw_cell s c row code fg bg
@@ -390,7 +431,7 @@ let edit w (r : Repl.t) =
   let bar row text =
     let codes = Array.of_list (List.map (fun c -> Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar c 0)))
                                  (Value.Utf8.chars text)) in
-    for c = 0 to Screen.cols - 1 do
+    for c = 0 to s.Screen.cols - 1 do
       cell c row (if c < Array.length codes then codes.(c) else 32) saved_bg saved_fg
     done in
   let draw () =
@@ -398,22 +439,22 @@ let edit w (r : Repl.t) =
     if !cy < !top then top := !cy;
     if !cy >= !top + view then top := !cy - view + 1;
     if !cx < !left then left := !cx;
-    if !cx >= !left + Screen.cols then left := !cx - Screen.cols + 1;
+    if !cx >= !left + s.Screen.cols then left := !cx - s.Screen.cols + 1;
     let name = match r.Repl.file with Some f -> Filename.basename f | None -> "(new)" in
     let where = Printf.sprintf "line %d" (!cy + 1) in
     let head = " EDIT " ^ name in
-    let pad = Screen.cols - Value.Utf8.length head - String.length where - 1 in
+    let pad = s.Screen.cols - Value.Utf8.length head - String.length where - 1 in
     bar 0 (head ^ String.make (max 1 pad) ' ' ^ where);
     for row = 0 to view - 1 do
       let i = !top + row in
-      for c = 0 to Screen.cols - 1 do
+      for c = 0 to s.Screen.cols - 1 do
         let code =
           if i < Array.length !lines && !left + c < Array.length !lines.(i) then !lines.(i).(!left + c) else 32 in
         cell c (row + 1) code saved_fg saved_bg
       done
     done;
-    bar (Screen.rows - 1) " Esc Ready.  F5 RUN";
-    Array.fill s.Screen.linked 0 Screen.rows false;
+    bar (s.Screen.rows - 1) " Esc Ready.  F5 RUN";
+    Array.fill s.Screen.linked 0 s.Screen.rows false;
     s.Screen.cx <- !cx - !left;
     s.Screen.cy <- !cy - !top + 1 in
   let line () = !lines.(!cy) in
@@ -529,12 +570,7 @@ let edit w (r : Repl.t) =
 (* {1 The machine's statements} *)
 
 let fail m = raise (Value.Error m)
-let num what v = match v with Value.Num n -> n | _ -> ignore what; Value.type_mismatch ()
-let int_of what v = Number.to_int_round (num what v)
-let colour_arg what v =
-  let c = Number.to_int what (num what v) in
-  if c < 0 || c > 15 then fail ("Out of domain in " ^ what);
-  c
+let num v = match v with Value.Num n -> n | _ -> Value.type_mismatch ()
 
 let command w k args =
   let s = w.screen in
@@ -544,41 +580,14 @@ let command w k args =
       fail (Printf.sprintf "%s takes %s" k
               (if lo = hi then Printf.sprintf "%d arguments" lo else Printf.sprintf "%d to %d arguments" lo hi)) in
   let arg i = List.nth args i in
-  let opt_colour i default = if List.length args > i then colour_arg k (arg i) else default in
-  match k with
-  | "CLS" -> arity 0 0; Screen.clear s
-  | "LOCATE" ->
-    arity 2 2;
-    let c = Number.to_int "Column" (num k (arg 0)) and r = Number.to_int "Row" (num k (arg 1)) in
-    if c < 1 || c > Screen.cols || r < 1 || r > Screen.rows then fail "Out of domain in LOCATE";
-    s.Screen.cx <- c - 1; s.Screen.cy <- r - 1
-  | "COLOR" ->
-    arity 1 2;
-    s.Screen.fg <- colour_arg k (arg 0);
-    if List.length args > 1 then s.Screen.bg <- colour_arg k (arg 1)
-  | "BORDER" -> arity 1 1; s.Screen.border <- colour_arg k (arg 0); s.Screen.border_changed <- true
-  | "PSET" -> arity 2 3; Screen.set_pixel s (int_of k (arg 0)) (int_of k (arg 1)) (opt_colour 2 s.Screen.fg)
-  | "PRESET" -> arity 2 2; Screen.set_pixel s (int_of k (arg 0)) (int_of k (arg 1)) s.Screen.bg
-  | "LINE" ->
-    arity 4 5;
-    Screen.line s (int_of k (arg 0)) (int_of k (arg 1)) (int_of k (arg 2)) (int_of k (arg 3)) (opt_colour 4 s.Screen.fg)
-  | "RECT" ->
-    arity 4 6;
-    let filled = List.length args > 5 && (match arg 5 with Value.Bool b -> b | v -> Interp.truth v) in
-    Screen.rect s (int_of k (arg 0)) (int_of k (arg 1)) (int_of k (arg 2)) (int_of k (arg 3))
-      (opt_colour 4 s.Screen.fg) filled
-  | "CIRCLE" ->
-    arity 3 4;
-    let r = int_of k (arg 2) in
-    if r < 0 then fail "Out of domain in CIRCLE";
-    Screen.circle s (int_of k (arg 0)) (int_of k (arg 1)) r (opt_colour 3 s.Screen.fg)
-  | "PAINT" -> arity 2 3; Screen.paint s (int_of k (arg 0)) (int_of k (arg 1)) (opt_colour 2 s.Screen.fg)
+  if Screen.command s k args then ()
+  else match k with
   | "WAIT" ->
     arity 1 1;
-    let t = Number.to_float (num k (arg 0)) in
+    let t = Number.to_float (num (arg 0)) in
     if t < 0. then fail "Out of domain in WAIT";
     let until = Mynos.uptime () +. t in
-    render w;
+    show w;
     while Mynos.uptime () < until do
       if poll w then raise Interp.Interrupted;
       Interp.released (fun () -> Mynos.sleep (min 0.02 (max 0. (until -. Mynos.uptime ()))))
@@ -591,7 +600,7 @@ let command w k args =
        | "BEEP" -> arity 0 0; Sound_play.tone p 880. 0.1
        | "SOUND" ->
          arity 2 2;
-         let hz = Number.to_float (num k (arg 0)) and ms = Number.to_float (num k (arg 1)) in
+         let hz = Number.to_float (num (arg 0)) and ms = Number.to_float (num (arg 1)) in
          if hz < 0. || ms < 0. then fail "Out of domain in SOUND";
          Sound_play.tone p hz (ms /. 1000.)
        | _ ->
@@ -600,12 +609,27 @@ let command w k args =
          (match Sound_play.play p strings with
           | Ok () -> ()
           | Error e -> fail e))
+  | "FRAME" ->
+    (* the picture shown at once, then the machine's next frame (50 a
+       second) waited for: a game's pace *)
+    w.framed <- true;
+    render w;
+    let next = w.last_frame +. 0.02 in
+    let now = Mynos.uptime () in
+    if next > now then Interp.released (fun () -> Mynos.sleep (next -. now));
+    w.last_frame <- Float.max next (Mynos.uptime () -. 0.02);
+    if poll w then raise Interp.Interrupted
+  | "FRAME OFF" -> w.framed <- false; render w
   | _ -> fail (k ^ " is not here yet")
+
+(* XSIZE, YSIZE, HIT *)
+let query w k args = Screen.query w.screen k args
 
 let playing w k = match w.sound with Some p -> Sound_play.playing p k | None -> false
 
 let point w x y =
-  if x < 0 || x >= Screen.width || y < 0 || y >= Screen.height then -1 else Screen.pixel w.screen x y
+  let s = w.screen in
+  if x < 0 || x >= s.Screen.width || y < 0 || y >= s.Screen.height then -1 else Screen.pixel s x y
 
 (* INKEY$: a key typed, as the old machines gave them: the arrows
    CHR$(28) to CHR$(31), Enter CHR$(13), Backspace CHR$(8) *)
@@ -652,7 +676,8 @@ let open_window ?(full = false) ~title font palette =
   if full then (try Display.fullscreen win true with Ipc.Remote_error _ | Mynos.Error _ -> ());
   let screen = Screen.create font palette in
   let w = { win; screen; canvas = Gfx.create 1 1; scale = 0; ox = 0; oy = 0; keys = Queue.create ();
-            last_render = 0.; cursor_on = false; insert = false; full = true; sound = Sound_play.create () } in
+            last_render = 0.; cursor_on = false; insert = false; full = true; sound = Sound_play.create ();
+            framed = false; last_frame = 0. } in
   layout w;
   w
 

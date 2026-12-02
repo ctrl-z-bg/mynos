@@ -3389,8 +3389,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-02** — MyNOS BASIC's sound on the AY-3-8910 (mynos-pa14.7):
   `PLAY a$, b$, c$` (three voices, started together), `PLAY(n)`,
   envelopes `S`/`M`, noise `X`/`Y`; `mml.ml` checks the music
-  everywhere. Chapter 9, the reference updated; host tests: 205
+  everywhere. Chapter 9, the reference updated; host tests: 209
   examples. Heard in QEMU: see below.
+- **2026-12-02** — MyNOS BASIC's screen (mynos-pa14.8): `SCREEN 2`
+  (512×384, 64×48 characters, 256 colours), `PALETTE`, `XSIZE`/`YSIZE`,
+  sprites (`SPRITE`, `PUT SPRITE`, `HIT`), `FRAME`; the drawing
+  statements now in `screen.ml`, so the examples' tests have a screen.
+  Chapter 8, the reference, appendices A and C updated; host tests: 220
+  examples, none left "not yet": phase 4's parts are all made.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

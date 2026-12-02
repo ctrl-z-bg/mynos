@@ -23,6 +23,7 @@ function says it is approximate (`~`).
 | `FIX(x)` | `x` without its decimals |
 | `FRAC$(x)` | `x` written as a fraction: `10/3` |
 | `HAS(d, k$)` | `TRUE` if the dictionary has the key |
+| `HIT(n)` | the list of the sprites whose dots touch sprite `n`'s, `[]` if none |
 | `HTTP$(url$ [, body$ [, headers]])` | a page's text (GET; POST with a body); not 2xx: an error |
 | `INKEY$` | the key typed since it was last asked, or `""` |
 | `INSTR(a$, w$ [, start])` | where `w$` is in `a$` (from 1), or 0 |
@@ -55,6 +56,7 @@ function says it is approximate (`~`).
 | `TIMER` | the seconds since MyNOS started, to the thousandth |
 | `UPPER$(a$)` | in capitals |
 | `VAL(a$)` | the number a text writes: `12`, `-0.5`, `1E3`, `&HFF`, `10/3` |
+| `XSIZE`, `YSIZE` | the screen's size in dots: 256 and 192, or 512 and 384 in `SCREEN 2` |
 
 A few of them at work:
 

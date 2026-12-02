@@ -17,9 +17,10 @@ let builtins = [
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
   "POINT"; "INKEY$"; "TIMER";
   "ASK$"; "HTTP$"; "CALL"; "ERR$"; "ERL";
-  "RECEIVE"; "PARENT"; "TASK"; "LINK";
+  "RECEIVE"; "PARENT"; "TASK"; "LINK"; "XSIZE"; "YSIZE"; "HIT";
 ]
-let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK"; "LINK" ]
+let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK"; "LINK";
+                    "XSIZE"; "YSIZE" ]
 
 let is_builtin s = List.mem s builtins
 
@@ -29,7 +30,7 @@ let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "
 
 (* the machine's statements: their arguments, expressions between commas *)
 let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";
-                 "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT";
+                 "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT"; "SCREEN"; "PALETTE"; "SPRITE";
                  (* the interpreter's own *)
                  "RAISE"; "LIMIT"; "CALL"; "SERVICES"; "DESCRIBE"; "SEND" ]
 
@@ -440,6 +441,17 @@ and keyword_statement st k =
   | "RANDOMIZE" -> if statement_end st then Randomize None else Randomize (Some (expr st))
   | "GOTO_" -> unexpected st
   | "SPAWN" -> Command ("SPAWN", [ spawn st ])
+  | "PUT" ->
+    if not (accept_kw st "SPRITE") then error "Syntax error: PUT SPRITE";
+    let n = expr st in
+    expect_sym st ",";
+    (match peek st with
+     | Some (Lexer.Name w) when String.uppercase_ascii w = "OFF" -> advance st; Command ("SPRITE OFF", [ n ])
+     | _ -> Command ("PUT SPRITE", n :: comma_exprs st))
+  | "FRAME" ->
+    (match peek st with
+     | Some (Lexer.Name w) when String.uppercase_ascii w = "OFF" -> advance st; Command ("FRAME OFF", [])
+     | _ -> Command ("FRAME", []))
   | k when List.mem k commands -> Command (k, comma_exprs st)
   | k when List.mem k ready_commands -> Ready_command (k, "")
   | k -> error ("Syntax error: " ^ k ^ " cannot start a statement")

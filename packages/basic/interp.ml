@@ -73,6 +73,7 @@ type host = {
   trace : bool -> string;               (* on: start; off: stop, and what was recorded *)
   sleep : float -> unit;                (* seconds: a wait for a message *)
   playing : int -> bool;                (* PLAY(n): voice n's music still playing (0: any) *)
+  query : string -> Value.t list -> Value.t;   (* the screen's functions: XSIZE, YSIZE, HIT *)
   link_wait : (unit -> unit) -> (string -> unit) -> link;
       (** [link_wait check waiting]: another machine's link, waited for
           on port 6502; [waiting] is told this machine's address, [check]
@@ -283,7 +284,8 @@ let is_text_name n = String.ends_with ~suffix:"$" n
 let arity = function
   | "PI" | "INKEY$" | "TIMER" | "ERR$" | "ERL" | "PARENT" | "TASK" -> (0, 0)
   | "RECEIVE" | "LINK" -> (0, 1)
-  | "PLAY" -> (1, 1)
+  | "PLAY" | "HIT" -> (1, 1)
+  | "XSIZE" | "YSIZE" -> (0, 0)
   | "SPAWN" -> (1, max_int)
   | "ASK$" -> (1, 2)
   | "HTTP$" -> (1, 3)
@@ -1052,6 +1054,7 @@ let locked (h : host) =
     point = (fun x y -> w (fun () -> h.point x y));
     inkey = (fun () -> w h.inkey);
     playing = (fun k -> w (fun () -> h.playing k));
+    query = (fun k a -> w (fun () -> h.query k a));
     ask = (fun s q t -> w (fun () -> h.ask s q t));
     http = (fun a b c d e -> w (fun () -> h.http a b c d e));
     request_safe = (fun s r -> w (fun () -> h.request_safe s r));
@@ -1423,6 +1426,8 @@ and builtin m f name args =
     receive m timeout
   | "SPAWN" -> let name = str (arg 0) in spawn m name (Array.init (n - 1) (fun i -> arg (i + 1)))
   | "LINK" -> link m (if n = 1 then Some (str (arg 0)) else None)
+  | "XSIZE" | "YSIZE" -> m.host.query name []
+  | "HIT" -> m.host.query name [ arg 0 ]
   | "PLAY" ->
     let k = int_arg "PLAY" (arg 0) in
     if k < 0 || k > 3 then fail "Out of domain in PLAY";
@@ -1686,7 +1691,7 @@ and caught_or_raise m p f at pc msg loc =
 and command m k vs =
   match k, vs with
   (* going back: no waiting, no sound, no recorder *)
-  | ("WAIT" | "SOUND" | "PLAY" | "BEEP" | "TRACE"), _ when going_back m -> ()
+  | ("WAIT" | "SOUND" | "PLAY" | "BEEP" | "TRACE" | "FRAME"), _ when going_back m -> ()
   (* the music checked here: a mistake is an error wherever it runs *)
   | "PLAY", vs ->
     let n = List.length vs in

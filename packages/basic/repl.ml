@@ -29,6 +29,7 @@ type t = {
   mutable address : unit -> string;     (* this machine's, for SHARE's address *)
   mutable mode : mode;
   mutable cls : unit -> unit;
+  mutable at_run : unit -> unit;        (* RUN: the machine's colours back, no sprites *)
   mutable edit : t -> unit;             (* EDIT: the window's editor *)
   mutable error_colour : bool -> unit;  (* errors in their colour: on, off *)
   mutable file : string option;         (* the program's file: LOAD's, SAVE's *)
@@ -422,6 +423,7 @@ let run_program ?(replay = false) ?(stop_at = max_int) ?back r =
      m.Interp.back <- journal; m.Interp.back_pos <- 0; m.Interp.back_to <- target
    | None ->
      r.cls ();
+     r.at_run ();
      r.start_screen <- r.snapshot ();
      r.start_seed <- Random.get_state ();
      m.Interp.back_to <- -1;
@@ -696,7 +698,7 @@ and again r f =
 let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
-            read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ());
+            read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
             share_dir = "/disk/web/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
             edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None;
             snapshot = (fun () -> fun () -> ()); quiet_back = false; start_screen = (fun () -> ());
