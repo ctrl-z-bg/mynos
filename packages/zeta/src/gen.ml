@@ -252,9 +252,30 @@ let rec has_call e =
 let is_pow2 n = n > 0 && n land (n - 1) = 0
 let log2 n = let rec go k m = if m = 1 then k else go (k + 1) (m lsr 1) in go 0 n
 
+(* the identities of the arithmetic and two constants' operation, done
+   before the code is made (x + 0, x * 1, 2 * 3: what a table's index or a
+   frame's number often is) *)
+let rec simp (e : ex) : ex =
+  match e.k with
+  | B (op, a, b) when is_int e.t ->
+    let a = simp a and b = simp b in
+    let mask n = n land (if wide e.t then 0xFFFF else 0xFF) in
+    (match op, a.k, b.k with
+     | ("+" | "-" | "|" | "^" | "<<" | ">>"), _, K 0 when a.t = e.t -> a
+     | ("+" | "|" | "^"), K 0, _ when b.t = e.t -> b
+     | "*", _, K 1 when a.t = e.t -> a
+     | "*", K 1, _ when b.t = e.t -> b
+     | ("+" | "-" | "*" | "&" | "|" | "^"), K x, K y when not (signed e.t) ->
+       let v = match op with
+         | "+" -> x + y | "-" -> x - y | "*" -> x * y | "&" -> x land y | "|" -> x lor y | _ -> x lxor y in
+       { e with k = K (mask v) }
+     | _ -> { e with k = B (op, a, b) })
+  | _ -> e
+
 let rec gen e = if wide e.t then gen16 e else gen8 e
 
 and gen8 e =
+  let e = simp e in
   match e.k with
   | K n -> if n land 0xFF = 0 then emit "xor a" else emit "ld a,%d" (n land 0xFF)
   | V s when !self_in_c = Some s.label -> emit "ld a,c"
@@ -291,6 +312,7 @@ and gen8 e =
   | KStr _ | Ticks -> fail "an 8-bit value expected"
 
 and gen16 e =
+  let e = simp e in
   match e.k with
   | K n -> emit "ld hl,%d" (n land 0xFFFF)
   | KStr l -> emit "ld hl,%s" l
@@ -368,6 +390,10 @@ and elem s = match s.sty with Arr (t, _) | Rom (t, _) -> t | t -> t
 (* HL = a column's element: the index in A, then its page *)
 and col_addr s i =
   let c = Option.get (column s) in
+  let i = simp i in
+  (match i.k with
+   | K n -> emit "ld hl,%d" (c + (n land 0xFF))
+   | _ ->
   (match i.k with
    | V v when !self_in_c = Some v.label && c land 0xFF = 0 -> emit "ld l,c"
    | V v when List.mem_assoc v.label !in_reg && c land 0xFF = 0 -> emit "ld l,%s" (List.assoc v.label !in_reg)
@@ -375,7 +401,7 @@ and col_addr s i =
      gen8 i;
      if c land 0xFF <> 0 then emit "add a,%d" (c land 0xFF);
      emit "ld l,a");
-  emit "ld h,%d" (c lsr 8)
+  emit "ld h,%d" (c lsr 8))
 
 (* HL = the element's address *)
 and addr_of s i =
@@ -539,6 +565,32 @@ and compare a b =
     emit "or a"; emit "sbc hl,de"
   end
 
+and zero_ok op a =
+  let s = signed a.t in
+  (is_int a.t || a.t = Fix || a.t = UFix) &&
+  (match op with
+   | "==" | "!=" -> true
+   | ">" | "<=" -> not s
+   | "<" | ">=" -> s
+   | _ -> false)
+
+(* a comparison with 0: the flags of a's sign and zero, no subtraction
+   (16 bits: ld a,h / or l; the sign: bit 7). Some (what to jump on for
+   true, for false) as lists of conditions, or None for the general way *)
+and zero_cmp op a =
+  let s = signed a.t in
+  let test_z () = if wide a.t then (gen16 a; emit "ld a,h"; emit "or l") else (gen8 a; emit "or a") in
+  let test_s () = if wide a.t then (gen16 a; emit "bit 7,h") else (gen8 a; emit "or a") in
+  let neg = if wide a.t then "nz" else "m" and pos = if wide a.t then "z" else "p" in
+  match op with
+  | "==" -> test_z (); Some (`Any [ "z" ], `Any [ "nz" ])
+  | "!=" -> test_z (); Some (`Any [ "nz" ], `Any [ "z" ])
+  | ">" when not s -> test_z (); Some (`Any [ "nz" ], `Any [ "z" ])
+  | "<=" when not s -> test_z (); Some (`Any [ "z" ], `Any [ "nz" ])
+  | "<" when s -> test_s (); Some (`Any [ neg ], `Any [ pos ])
+  | ">=" when s -> test_s (); Some (`Any [ pos ], `Any [ neg ])
+  | _ -> None
+
 (* jump to [f] when [e] is false *)
 and jf e f =
   match e.k with
@@ -546,6 +598,10 @@ and jf e f =
   | Not x -> jt x f
   | Log ("and", a, b) -> jf a f; jf b f
   | Log (_, a, b) -> let ok = fresh () in jt a ok; jf b f; label ok
+  | Cmp (op, a, { k = K 0; _ }) when zero_ok op a ->
+    (match zero_cmp op a with
+     | Some (_, `Any fs) -> List.iter (fun c -> jp_ c f) fs
+     | None -> ())
   | Cmp (op, a, b) ->
     compare a b;
     (match op with
@@ -565,6 +621,10 @@ and jt e l =
   | Not x -> jf x l
   | Log ("or", a, b) -> jt a l; jt b l
   | Log (_, a, b) -> let no = fresh () in jf a no; jt b l; label no
+  | Cmp (op, a, { k = K 0; _ }) when zero_ok op a ->
+    (match zero_cmp op a with
+     | Some (`Any ts, _) -> List.iter (fun c -> jp_ c l) ts
+     | None -> ())
   | Cmp (op, a, b) ->
     compare a b;
     (match op with
@@ -976,10 +1036,12 @@ and command = function
     gen8 pat; emit "push af";
     gen8 x; emit "push af";
     gen8 y; emit "dec a"; emit "cp 208"; emit "jr nz,%s" ok; emit "inc a"; label ok; emit "push af";
-    (match idx with
-     | Some i -> gen8 i; if base > 0 then emit "add a,%d" base
-     | None -> emit "ld a,%d" base);
-    emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de";
+    (match Option.map simp idx with
+     | Some { k = K n; _ } -> emit "ld hl,rv_sat+%d" (4 * ((n + base) land 0x1F))
+     | None -> emit "ld hl,rv_sat+%d" (4 * base)
+     | Some i ->
+       gen8 i; if base > 0 then emit "add a,%d" base;
+       emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de");
     emit "pop af"; emit "ld (hl),a"; emit "inc hl";
     emit "pop af"; emit "ld (hl),a"; emit "inc hl";
     emit "pop af"; emit "ld (hl),a"; emit "inc hl";
@@ -987,7 +1049,9 @@ and command = function
     if !target = "msx2" then (use "rt_spr2_vars"; emit "ld (rv_sdirty),sp")
   | SatHide n ->
     use "rt_sprites_flush";
-    gen8 n; emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de";
+    (match (simp n).k with
+     | K k -> emit "ld hl,rv_sat+%d" (4 * (k land 0x1F))
+     | _ -> gen8 n; emit "add a,a"; emit "add a,a"; emit "ld l,a"; emit "ld h,0"; emit "ld de,rv_sat"; emit "add hl,de");
     emit "ld (hl),SPR_HIDE";
     if !target = "msx2" then (use "rt_spr2_vars"; emit "ld (rv_sdirty),sp")
   | Draw (x, y, pat, col) ->
@@ -1083,6 +1147,11 @@ let render code =
       if store_load then peep (a :: rest)
       else if (ta = "push af" && tb = "pop af") || (ta = "push hl" && tb = "pop hl") then peep rest
       else if ta = "cp 0" then "    or a" :: peep (b :: rest)
+      (* and/or/xor set the flags as or a does (Z, S, C cleared): the or a
+         after one goes *)
+      else if tb = "or a" && ta <> "or a"
+              && (String.starts_with ~prefix:"and " ta || String.starts_with ~prefix:"or " ta
+                  || String.starts_with ~prefix:"xor " ta) then peep (a :: rest)
       else if (ta = "ld a,h" && tb = "ld h,a") || (ta = "ld a,l" && tb = "ld l,a") then peep (a :: rest)
       else a :: peep (b :: rest)
     | l -> l in

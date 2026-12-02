@@ -202,6 +202,41 @@ let () =
       if !hi < !lo || pc < fst syms.(0) then "(below)" else begin
         while !lo < !hi do let mid = (!lo + !hi + 1) / 2 in if fst syms.(mid) <= pc then lo := mid else hi := mid - 1 done;
         snd syms.(!lo) end in
+    (* PROFASM=FILE.asm (Zeta's --asm, with PROF its .sym): the MegaROM's
+       banked code told apart, page 2's bank read from rv_bank *)
+    let banked = match Sys.getenv_opt "PROFASM", prof with
+      | Some f, Some (syms, _) when f <> "" ->
+        let addr = Hashtbl.create 1024 in
+        Array.iter (fun (a, n) -> Hashtbl.replace addr n a) syms;
+        let tbl = Hashtbl.create 16 and cur = ref 0 in
+        In_channel.with_open_bin f In_channel.input_lines |> List.iter (fun l ->
+            if String.starts_with ~prefix:"; ---- bank " l || String.starts_with ~prefix:"; ==== bank " l then
+              (* Zeta's "; ---- bank N", msxdsl's "; ==== bank N (…)" *)
+              cur := (match String.split_on_char ' ' (String.sub l 12 (String.length l - 12)) with
+                  | n :: _ -> (try int_of_string n with _ -> 0) | [] -> 0)
+            else if !cur >= 2 && String.length l > 1 && l.[String.length l - 1] = ':' && l.[0] <> ' ' then begin
+              let n = String.sub l 0 (String.length l - 1) in
+              match Hashtbl.find_opt addr n with
+              | Some a -> Hashtbl.replace tbl !cur ((a, n) :: (try Hashtbl.find tbl !cur with Not_found -> []))
+              | None -> ()
+            end);
+        let tbl = Hashtbl.fold (fun b l acc -> (b, Array.of_list (List.sort compare l)) :: acc) tbl [] in
+        let rv = match List.find_opt (fun (_, n) -> n = "rv_bank") (Array.to_list syms) with
+          | Some (a, _) -> a | None -> 0 in
+        ignore rv;
+        Some tbl
+      | _ -> None in
+    let rv_bank = match Sys.getenv_opt "PROFASM", Option.bind (Sys.getenv_opt "PROF") (fun f ->
+        List.find_map (fun l -> try Scanf.sscanf l "rv_bank: EQU 0x%x" (fun a -> Some a) with _ -> None)
+          (In_channel.with_open_bin f In_channel.input_lines)) with
+      | Some _, Some a -> a | _ -> 0 in
+    let owner syms pc = match banked with
+      | Some tbl when pc >= 0x8000 && pc < 0xC000 && rv_bank > 0 ->
+        let b = Msx.peek m Emu_proto.Cpu rv_bank in
+        (match List.assoc_opt b tbl with
+         | Some a when Array.length a > 0 && pc >= fst a.(0) -> Printf.sprintf "%s@%d" (owner a pc) b
+         | _ -> owner syms pc)
+      | _ -> owner syms pc in
     let costs = List.init n (fun _ ->
         let last = ref (Msx.cycles m) and idle = ref 0 and halted = ref (Z80.halted z) and lpc = ref (-1) in
         ignore (Msx.run_checked m ~check:(fun pc ->

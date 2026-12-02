@@ -1,0 +1,8 @@
+........ GGGGGGG. CCCCCCCC Y....Y.. ...L.... ........ ........ RRRRRRR. ..P..... ........ CCCCCCC.
+........ GGGGGGG. C.C.C.C. YYYYYY.. ..LLL... .OOOOOO. .KK..... R.....R. .PPPP... ......OO CCCCCCC.
+........ GGGGGGG. ........ Y....Y.. ..L.L... .O.OO.O. K..K.... R.RRR.R. P.P..... .OO..OOO CCCCCCC.
+........ ........ ........ Y....Y.. .LL.LL.. .OOOOOO. K..KKKKK R.R.R.R. .PPP.... OOOOOOO. CCCCCCC.
+........ GGG.GGGG ........ Y....Y.. .LLLLL.. .O....O. .KK..K.K R.RRR.R. ..P.P... OOOOOO.. CCCCCCC.
+........ GGG.GGGG ........ YYYYYY.. LLL.LLL. .O.OO.O. ........ R.....R. PPPP.... .O.O.O.. CCCCCCC.
+........ GGG.GGGG ........ Y....Y.. LLLLLLL. .OOOOOO. ........ R....RR. ..P..PPP .O.O.O.. CCCCCCC.
+........ ........ ........ Y....Y.. ........ ........ ........ RRRRRRR. ........ ........ ........

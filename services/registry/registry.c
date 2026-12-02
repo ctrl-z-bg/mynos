@@ -192,7 +192,7 @@ static void serve(int channel) {
     } else {
       wire_get_cstring(&r, name, sizeof name);   /* a name too long: an error */
       if (r.error || (kind != REGISTRY_REGISTER && kind != REGISTRY_LOOKUP))
-        reply_error(channel, "invalid: a request of registry/1, a name of 20 bytes at most");
+        reply_error(channel, "invalid: a request of registry/1, a name of 63 bytes at most");
       else if (kind == REGISTRY_LOOKUP) {
         int port = registryLookUp(name);
         if (port < 0) reply_error(channel, "not_found: no such name");

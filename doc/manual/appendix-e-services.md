@@ -247,7 +247,8 @@ with `allocPortP`). Protocol **registry/1**
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
 
 Errors start with `not_found`, `exists` or `invalid`; names are at most
-20 bytes (`MAXNAMELEN`, unchanged since 2002).
+63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
+of remote IPC, `classroom-pi-12/fatfs`).
 
 - *The registry makes the port.* On `register` it allocates a port,
   gives it to the caller (`changePortOwner`) and records the caller, as
@@ -628,6 +629,10 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 | 23 | `fullscreen` | `(window:I,on:B)` | `U`: the window has the whole screen (no desktop, top bar or frame; keys and mouse to it), then a `resize` event; one at a time |
 | 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam |
+| 25 | `remote_calls` | `on:B` | `U`: this machine's services are called from another (ipcd): IPC in the top bar while on and the caller runs |
+| 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
+| 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
+| 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's

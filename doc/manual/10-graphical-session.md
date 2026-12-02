@@ -72,6 +72,11 @@ viewer (`screenshot`, a VNC server), the top bar shows SHARED, left of
 the network; REMOTE, in red, when that program may also type and move
 the pointer. It goes when the program ends.
 
+**Another machine calling this one.** While another MyNOS calls this
+machine's services through `ipcd` (9.10), the top bar shows IPC, in
+green, left of SHARED or REMOTE; it goes a few seconds after the last
+call.
+
 The pointer follows the mouse. In QEMU's window the mouse is not
 captured: it moves in and out of the window freely (QEMU's `vmmouse`).
 
