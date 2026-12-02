@@ -1398,6 +1398,10 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
   (* a parser's script run: started, the current script; an ext one's
      writes ignored (the ignore-destructive-writes counter), its load or
      error event *)
+  let has_media () =
+    let found = ref false in
+    Dom.iter (fun n -> if Dom.is_html n "audio" || Dom.is_html n "video" then found := true) doc;
+    !found in
   let still_active (p : Treebuilder.p) = match Hashtbl.find_opt Treebuilder.active doc.id with Some q -> q == p | None -> false in
   let aborted () = match parser with Some (p : Treebuilder.p) -> p.aborted | None -> false in
   let execute ((s : session), run_one) sc =
@@ -1481,6 +1485,9 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
          parsed (); drive () in
      drive ();
      if still_active p then Hashtbl.remove Treebuilder.active doc.id;
+     (* a page without scripts that has media elements: their steps (the
+        prelude's) need the session all the same, as their controls do *)
+     if !made = None && has_media () then ignore (setup ());
      (match !made with
       | Some ((_, run_one) as sess) ->
         run_one ~name:"parsed" "__parseEnded()";
@@ -1490,7 +1497,9 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
      let scripts = ref [] in
      Dom.iter (fun n -> if Dom.is_html n "script" && is_js n then scripts := n :: !scripts) doc;
      let scripts = List.rev !scripts in
-     if scripts <> [] then
+     if scripts = [] && has_media () then
+       (match setup () with Some (_, run_one) -> run_one ~name:"parsed" "__parseEnded()" | None -> ())
+     else if scripts <> [] then
        match setup () with
        | Some sess ->
       (* the HTML Standard's order: the parser's scripts as they come (async
