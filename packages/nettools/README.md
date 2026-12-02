@@ -14,8 +14,8 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `sntp [SERVER]` | an NTP server's time, and how far off MyNOS's clock is |
 | `whois NAME` | who holds a domain (IANA, then the registry it names) |
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
-| `ipcd [-p PORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH |
-| `ipc peers\|exports\|imports`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines, what is exported, what another machine exports, proxy names |
+| `ipcd [-p PORT] [-s SSHPORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH; it finds them on the local network |
+| `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
 
 The agent gets the tool `dns_lookup` (dig).
 
@@ -154,13 +154,23 @@ On the machine that offers: `/disk/ipc/exports`, one service a line,
 `full` or `read-only` (only the requests that change nothing, and fs/1's
 open for reading); `sshd &` and `ipcd &`. Nothing else is reachable.
 
-On the machine that uses: `/disk/ipc/peers`, lines `NAME ADDRESS
-[SSHPORT [USER]]`; a key (`ssh-keygen`; its public line in the other's
-`authorized_keys`); one `ssh` to the other, to remember its key. Then
-`ipcd &`, `ipc list NAME`, `ipc import NAME fatfs`: the name
-`NAME/fatfs` is now in this machine's registry, and a program connecting
-to it is served by the other's fatfs. `/disk/ipc/imports` (lines
-`MACHINE SERVICE`) imports at ipcd's start.
+Finding and trusting: an ipcd that exports announces its machine on the
+local network (a UDP broadcast, port 7419: its name, `/disk/ipc/name`,
+and its key, sshd's host key, signed). On the other machine, `ipcd &`
+and `ipc peers` list it as new; `ipc trust NAME`, on both machines,
+shows a code made from the two keys: if it is the same, each key goes
+into the other's `/disk/ipc/peers`. sshd lets those keys log in as the
+user `ipc`, only to reach ipcd (no shell, no files). `/disk/ipc/group`
+(`NAME SECRET`) keeps to one group's machines (an HMAC on each
+announcement).
+
+Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is
+now in this machine's registry, and a program connecting to it is served
+by the other's fatfs. `/disk/ipc/imports` (lines `MACHINE SERVICE`)
+imports at ipcd's start. A machine the broadcast does not reach goes
+into `/disk/ipc/peers` by hand, `NAME ADDRESS [SSHPORT [USER]]`, logged
+in to with `/disk/ssh/id_ed25519` as an SSH user, its key in
+`/disk/ssh/known_hosts`.
 
 How: the importing ipcd logs in to the other's sshd (with
 `/disk/ssh/id_ed25519`, the other's key checked in

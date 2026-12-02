@@ -3288,3 +3288,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and 128K, written to learn Zeta from (a file a topic, every construct
   commented, a README). Fixed on the way: a screen's `enter:` was
   ignored. Five forms LIBRARY documents and zt refuses: mynos-3rsx.29.
+- **2026-12-02** — Typed IPC between machines, phase 1b (mynos-3vfk.5):
+  machines found by themselves and paired. An ipcd that exports announces
+  its machine on the local network (a signed UDP broadcast: its name and
+  sshd's host key); `ipc peers` lists it as new; `ipc trust NAME` on both
+  machines shows a code made from the two keys and, on yes, writes each
+  key into the other's `/disk/ipc/peers`. sshd's new user `ipc` (those
+  keys only; no shell, no files, only a channel to ipcd); an optional
+  group (`/disk/ipc/group`, an HMAC). Tests: `tests/nettools/disctest.ml`
+  on the host, lane h's `sec_ipc_pair` (two MyNOS on one QEMU segment;
+  `tools/run-qemu.sh` NETDEV and MAC, `tools/net-peer.py dhcp`). Manual
+  9.10. Next: phase 2, windows of another machine (mynos-3vfk.3).

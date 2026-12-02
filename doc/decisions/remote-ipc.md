@@ -244,3 +244,38 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
   call fails with `a: ...` (`ipctest.byte a down`). Not tested yet: a
   call that waits (display/1's `next_event`) across the bridge, and llmd
   exported.
+
+## Phase 1b, as built (2026-12-02, mynos-3vfk.5)
+
+- `packages/nettools/ipc_disc.ml`: the datagrams (UDP 7419: magic, kind
+  here or pair, name, SSH port, key, group; the Ed25519 signature; the
+  group's HMAC-SHA-256), the code (six digits of SHA-256 of the two keys
+  in order), the lines of `/disk/ipc/peers`. No I/O but files, so that
+  the host runs it: `tests/nettools/disctest.ml` (19 checks: forged
+  signature, changed name, groups, the code both ways, peers' lines).
+- **The machine's identity is sshd's host key**, for both roles: it is
+  announced, and the importing ipcd logs in with it. ipcd makes it if
+  sshd has not.
+- **Trust does not give a shell.** A key trusted for IPC is not put into
+  `authorized_keys`: sshd has a user `ipc`, whom only the keys of
+  `/disk/ipc/peers` may log in as, which has no shell, no command, no
+  sftp, and may forward a channel only to 127.0.0.1:7419. sshd starts
+  for a machine that only exports (`/disk/ipc/exports`), with nobody in
+  `passwd` or `authorized_keys`.
+- **Pairing is two halves on each side.** `ipc trust NAME` asks the
+  other machine to pair (a datagram to it: so a machine that exports
+  nothing, and is never announced, is heard by the one it pairs with),
+  shows the code, and, on yes, writes the other's key and address into
+  peers. The other machine prints `NAME (ADDRESS) asks to pair`; until it
+  trusts this one too, this one's calls are refused, with that said.
+  Peers' lines: `NAME ssh-ed25519 KEY [ADDRESS [SSHPORT]]`; phase 1's
+  `NAME ADDRESS [SSHPORT [USER]]` still work, by hand.
+- `ipc peers`: the trusted machines (address, connected) and those heard
+  in the last minute, new or asking to pair. A name heard from two keys
+  is refused by `ipc trust` until one is renamed.
+- Tests: lane h's `sec_ipc_pair`, two MyNOS on one segment (QEMU's
+  `-netdev socket,mcast`, `tools/run-qemu.sh`'s NETDEV and MAC; their
+  addresses from `tools/net-peer.py dhcp`, a DHCP server on the segment):
+  A heard, B refused until A trusts it, the same code on both, tests/ipc
+  through the user `ipc`. Not tested in MyNOS: a group (the host's tests
+  check its HMAC), two machines of one name.

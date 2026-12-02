@@ -1,6 +1,6 @@
 (* ipcd: typed IPC between machines (doc/decisions/remote-ipc.md).
 
-     ipcd [-p PORT] [-v]
+     ipcd [-p PORT] [-s SSHPORT] [-v]
 
    One bridge on each machine, an ordinary service.
 
@@ -14,24 +14,38 @@
    for reading. display/1's attach and resize (a window's pixels, shared
    memory) never cross: phase 2.
 
+   Finding machines (ipc_disc.ml). An ipcd that exports something
+   announces itself on the local network every 10 s: a UDP broadcast with
+   its name (/disk/ipc/name, else mynos-XXXX), its SSH port and its key
+   (sshd's host key, the machine's identity), signed. `ipc peers` lists
+   the machines heard as new until `ipc trust NAME` (on both machines,
+   comparing the code both show) writes their keys in /disk/ipc/peers.
+   /disk/ipc/group ("NAME SECRET") keeps to the machines of one group.
+
    Importing. /disk/ipc/peers names the other machines, one a line:
-   "pi400 192.168.1.40 [SSHPORT [USER]]". `ipc import pi400 fatfs`
+   "pi400 ssh-ed25519 KEY [ADDRESS [SSHPORT]]" (written by ipc trust; the
+   address, if not there, the one it is heard at), or "pi400 ADDRESS
+   [SSHPORT [USER]]" (phase 1's, by hand). `ipc import pi400 fatfs`
    registers the proxy name "pi400/fatfs" here; a program that connects
    to it is a program of that machine's fatfs: each of its messages goes
-   over one SSH connection per machine (logged in with
-   /disk/ssh/id_ed25519, the machine's key checked in
-   /disk/ssh/known_hosts: ssh to it once first), the replies come back.
-   If the connection drops, a waiting caller gets an error naming the
-   machine; the request may or may not have been done (never sent twice).
+   over one SSH connection per machine, the replies come back. With a
+   key, ipcd logs in as the user "ipc" with this machine's key, which the
+   other's sshd accepts only if its peers trust it, and only to reach
+   its ipcd; the other's key is the one in peers. A line without a key
+   logs in with /disk/ssh/id_ed25519 and checks /disk/ssh/known_hosts
+   (ssh to it once first). If the connection drops, a waiting caller gets
+   an error naming the machine; the request may or may not have been done
+   (never sent twice).
 
    The `ipc` command talks to ipcd through the local service "ipc"
    (protocol ipc/1, below). *)
 
-let dir = "/disk/ipc"
+let dir = Ipc_disc.dir
 let exports_file = Filename.concat dir "exports"
-let peers_file = Filename.concat dir "peers"
+let peers_file = Ipc_disc.peers_file
 let imports_file = Filename.concat dir "imports"
-let default_port = 7419
+let name_file = Filename.concat dir "name"
+let default_port = Ipc_disc.port
 let version = "mynos-ipc/1"
 
 let verbose = ref false
@@ -67,18 +81,142 @@ let exports () =
       | l -> warn (exports_file ^ ": not understood: " ^ String.concat " " l); None)
     (lines exports_file)
 
-type peer = { name : string; host : string; ssh_port : int; user : string }
-
 let peers () =
-  let user () = Option.value (Sys.getenv_opt "USER") ~default:"root" in
-  List.filter_map (function
-      | [ name; host ] -> Some { name; host; ssh_port = 22; user = user () }
-      | [ name; host; p ] when int_of_string_opt p <> None ->
-        Some { name; host; ssh_port = int_of_string p; user = user () }
-      | [ name; host; p; u ] when int_of_string_opt p <> None ->
-        Some { name; host; ssh_port = int_of_string p; user = u }
-      | l -> warn (peers_file ^ ": not understood: " ^ String.concat " " l); None)
-    (lines peers_file)
+  let ok, bad = Ipc_disc.peers () in
+  List.iter (fun l -> warn (peers_file ^ ": not understood: " ^ String.trim l)) bad;
+  ok
+
+(* ---------------------------------------------------------------- finding machines *)
+
+let message_of = function
+  | Mynos.Error (f, c) -> f ^ ": " ^ Mynos.error_name c
+  | Ipc.Remote_error (_, m) | Failure m | Sys_error m -> m
+  | e -> Printexc.to_string e
+
+(* this machine: its key (sshd's host key, made if there is none) and name *)
+let me = lazy (
+  let key = Sshd.host_key () in
+  let name = match lines name_file with
+    | (n :: _) :: _ when Ipc_disc.valid_name n -> n
+    | _ ->
+      let h = Sha2.sha256 key.Ssh_keys.pub in
+      Printf.sprintf "mynos-%02x%02x" (Char.code h.[0]) (Char.code h.[1]) in
+  key, name)
+
+let my_key () = fst (Lazy.force me)
+let my_name () = snd (Lazy.force me)
+
+(* the machines heard (announcements and pairings asked), by key *)
+type heard = {
+  h_name : string;
+  h_addr : string;
+  h_ssh : int;
+  h_pub : string;
+  mutable h_time : float;
+  mutable h_pair : bool;               (* it asked to pair *)
+}
+
+let heard : (string, heard) Hashtbl.t = Hashtbl.create 8
+let heard_lock = Mutex.create ()
+let forget_after = 60.0
+
+let heard_now () =
+  let now = Unix.gettimeofday () in
+  locked heard_lock (fun () ->
+      Hashtbl.fold (fun _ h acc ->
+          if now -. h.h_time < forget_after || h.h_pair then h :: acc else acc) heard [])
+
+let trusted pub = List.exists (fun p -> p.Ipc_disc.key = Some pub) (peers ())
+
+(* the UDP socket, opened by main before the threads that use it *)
+let udp = ref (-1)
+let sshd_port = ref 22                 (* announced: where this machine's sshd listens *)
+
+let send_datagram kind addr =
+  let key = my_key () in
+  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub } in
+  let data = Ipc_disc.encode ~group:(Ipc_disc.group ()) ~seed:key.Ssh_keys.seed d in
+  ignore (Net_io.call (Net.Send_to (!udp, addr, default_port, data)))
+
+(* the datagrams of the network, until ipcd ends *)
+let hear () =
+  let n = Net.connect () in
+  let sock = !udp in
+  while true do
+    match Net.call n (Net.Recv_from (sock, 4096)) with
+    | addr, _, data ->
+      (match Ipc_disc.decode ~group:(Ipc_disc.group ()) data with
+       | Error why -> log (Printf.sprintf "a datagram from %s: %s" addr why)
+       | Ok d when d.pub = (my_key ()).Ssh_keys.pub -> ()
+       | Ok d ->
+         let now = Unix.gettimeofday () in
+         let asked = locked heard_lock (fun () ->
+             let pair = d.kind = Ipc_disc.Pair in
+             match Hashtbl.find_opt heard d.pub with
+             | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port ->
+               let first = pair && not h.h_pair in
+               h.h_time <- now; h.h_pair <- h.h_pair || pair; first
+             | old ->
+               let was = match old with Some h -> h.h_pair | None -> false in
+               Hashtbl.replace heard d.pub
+                 { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub;
+                   h_time = now; h_pair = was || pair };
+               pair && not was) in
+         if asked && not (trusted d.pub) then
+           warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name))
+    | exception e -> warn ("udp: " ^ message_of e); Thread.delay 1.0
+  done
+
+(* the announcements: while something is exported, every 10 s *)
+let announce () =
+  while true do
+    (if exports () <> [] then
+       try send_datagram Ipc_disc.Here "255.255.255.255"
+       with e -> log ("announce: " ^ message_of e));
+    Thread.delay 10.0
+  done
+
+(* the machine heard under this name, not trusted yet *)
+let candidate name =
+  match List.filter (fun h -> h.h_name = name) (heard_now ()) with
+  | [] -> failwith (Printf.sprintf "not_found: no machine called %s heard (does its ipcd run, \
+                                    on this network%s?)" name
+                      (match Ipc_disc.group () with Some (g, _) -> ", in the group " ^ g | None -> ""))
+  | l ->
+    match List.filter (fun h -> not (trusted h.h_pub)) l with
+    | [ h ] -> h
+    | [] -> failwith (name ^ " is trusted already")
+    | _ -> failwith (Printf.sprintf "invalid: %d machines call themselves %s: rename one \
+                                     (/disk/ipc/name)" (List.length l) name)
+
+(* ipc trust, first half: the other machine asked to pair with this one
+   (so that it hears this one even if this one exports nothing); the code
+   and the other's fingerprint, to show *)
+let trust name =
+  let h = candidate name in
+  send_datagram Ipc_disc.Pair h.h_addr;
+  Ipc_disc.code (my_key ()).Ssh_keys.pub h.h_pub, Ssh_keys.fingerprint h.h_pub
+
+(* ipc trust, second half, once the user saw the same code on both:
+   the other's key in /disk/ipc/peers *)
+let accept name =
+  let h = candidate name in
+  let lines = Ipc_disc.read_lines peers_file in
+  let others = List.filter (fun l ->
+      match Ipc_disc.peer_of_line l with
+      | Some p when p.Ipc_disc.pname = name ->
+        if p.key <> None then
+          failwith (Printf.sprintf "exists: %s is in %s with another key: take its line out first"
+                      name peers_file);
+        false                          (* phase 1's line, without a key: replaced *)
+      | _ -> String.trim l <> "") lines in
+  let line = Ipc_disc.peer_line
+      { Ipc_disc.pname = name; key = Some h.h_pub; host = Some h.h_addr;
+        ssh_port = (if h.h_ssh = 22 then None else Some h.h_ssh); user = None } in
+  if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
+  Net_io.write_file ~perm:0o644 peers_file (String.concat "\n" (others @ [ line ]) ^ "\n");
+  locked heard_lock (fun () -> h.h_pair <- false);
+  log ("trusted " ^ name)
 
 (* ---------------------------------------------------------------- the link
 
@@ -427,21 +565,40 @@ let handle_import machine c kind id payload =
 
 (* the SSH connection to a machine, and the channel to its ipcd *)
 let connect_machine machine =
-  let p = match List.find_opt (fun p -> p.name = machine) (peers ()) with
+  let p = match List.find_opt (fun p -> p.Ipc_disc.pname = machine) (peers ()) with
     | Some p -> p
     | None -> failwith (Printf.sprintf "%s is not in %s" machine peers_file) in
-  let keys = if Sys.file_exists id_file then
-      (match Ssh_keys.of_file (Net_io.read_file id_file) with Ok k -> [ k ] | Error _ -> [])
-    else [] in
-  if keys = [] then failwith ("no key: make one with ssh-keygen (" ^ id_file ^ ")");
+  (* with a key (ipc trust): as "ipc", with this machine's key, to the
+     address in peers or the one it is heard at; without (phase 1's
+     lines): as the user, with id_ed25519, the host in known_hosts *)
+  let host, ssh_port, user, keys, check =
+    match p.key with
+    | Some pub ->
+      let h = List.find_opt (fun h -> h.h_pub = pub) (heard_now ()) in
+      let host = match p.host, h with
+        | Some a, _ -> a
+        | None, Some h -> h.h_addr
+        | None, None -> failwith (Printf.sprintf "%s has no address in %s and is not heard"
+                                    machine peers_file) in
+      let port = match p.ssh_port, h with
+        | Some n, _ -> n | None, Some h -> h.h_ssh | None, None -> 22 in
+      host, port, Sshd.ipc_user, [ my_key () ], (fun k -> k = pub)
+    | None ->
+      let host = Option.get p.host and port = Option.value p.ssh_port ~default:22 in
+      let keys = if Sys.file_exists id_file then
+          (match Ssh_keys.of_file (Net_io.read_file id_file) with Ok k -> [ k ] | Error _ -> [])
+        else [] in
+      if keys = [] then failwith ("no key: make one with ssh-keygen (" ^ id_file ^ ")");
+      let user = match p.user with
+        | Some u -> u | None -> Option.value (Sys.getenv_opt "USER") ~default:"root" in
+      host, port, user, keys, (fun k -> List.mem k (Ssh_keys.known known_file host port)) in
   let unknown = ref false in
-  let sock = Net_io.connect p.host p.ssh_port in
+  let sock = Net_io.connect host ssh_port in
   let io = Net_io.io sock in
-  let check pub =
-    List.mem pub (Ssh_keys.known known_file p.host p.ssh_port) || (unknown := true; false) in
+  let check pub = check pub || (unknown := true; false) in
   match
     let tr = Ssh_transport.create ~check_host:check Ssh_transport.Client io in
-    Ssh_client.authenticate tr ~user:p.user
+    Ssh_client.authenticate tr ~user
       { keys; password = (fun () -> None); banner = ignore };
     Ssh_client.open_forward tr ~host:"127.0.0.1" ~port:default_port
   with
@@ -449,8 +606,17 @@ let connect_machine machine =
   | exception e ->
     io.close ();
     if !unknown then
-      failwith (Printf.sprintf "%s's key is not known: ssh to %s once first" machine p.host)
-    else raise e
+      failwith (if p.key <> None then
+                  Printf.sprintf "the machine at %s is not the %s this one trusts (another key)"
+                    host machine
+                else Printf.sprintf "%s's key is not known: ssh to %s once first" machine host)
+    else match e with
+      | Ssh_client.Failed m when p.key <> None
+                                 && (m = "no password"
+                                     || String.starts_with ~prefix:"permission denied" m) ->
+        failwith (Printf.sprintf "%s does not trust this machine yet: ipc trust %s there"
+                    machine (my_name ()))
+      | e -> raise e
 
 let conn_of machine =
   match locked lock (fun () -> Hashtbl.find_opt conns machine) with
@@ -530,7 +696,7 @@ let import machine service =
   let name = proxy_name machine service in
   if String.contains machine '/' || String.contains machine ' ' || machine = "" then
     failwith "invalid: a machine's name has no / or spaces";
-  if not (List.exists (fun p -> p.name = machine) (peers ())) then
+  if not (List.exists (fun p -> p.Ipc_disc.pname = machine) (peers ())) then
     failwith (Printf.sprintf "not_found: %s is not in %s" machine peers_file);
   if List.mem_assoc name (locked lock (fun () -> !imports)) then name
   else begin
@@ -566,19 +732,22 @@ let list machine =
 (* ---------------------------------------------------------------- ipc/1 *)
 
 type _ request =
-  | Peers : (string * string * int * bool) list request
+  | Peers : (string * string * int * string) list request
   | Exports : (string * string) list request
   | Import : string * string -> string request
   | List : string -> (string * string * string) list request
   | Imports : (string * string * string) list request
+  | Me : (string * string) request
+  | Trust : string -> (string * string) request
+  | Accept : string -> unit request
 
 module Protocol = struct
   let id = "ipc/1"
   let summary =
     "The bridge between machines (ipcd): the other machines, what this one \
      exports, the proxy names of another's services (MACHINE/SERVICE)."
-  let peers_r = Wire.(list (pair (pair (field "name" string) (field "host" string))
-                              (pair (field "port" int) (field "connected" bool))))
+  let peers_r = Wire.(list (pair (pair (field "name" string) (field "address" string))
+                              (pair (field "port" int) (field "state" string))))
   let exports_r = Wire.(list (pair (field "service" string) (field "mode" string)))
   let import_a = Wire.(pair (field "machine" string) (field "service" string))
   let list_r = Wire.(list (triple (field "service" string) (field "mode" string)
@@ -586,15 +755,23 @@ module Protocol = struct
   let imports_r = Wire.(list (triple (field "name" string) (field "machine" string)
                                 (field "service" string)))
   let requests = Ipc.[
-      request ~safe:true 0 "peers" "The machines of /disk/ipc/peers: name, address, \
-                                    SSH port, whether connected now." Wire.unit peers_r;
+      request ~safe:true 0 "peers" "The machines trusted (/disk/ipc/peers) and heard on \
+                                    the network: name, address, SSH port, state (trusted, \
+                                    connected, new, asks to pair)." Wire.unit peers_r;
       request ~safe:true 1 "exports" "What this machine exports (/disk/ipc/exports): \
                                       service and mode (full, read-only)." Wire.unit exports_r;
       request 2 "import" "Register the proxy name MACHINE/SERVICE here for a service \
                           of another machine: its name." import_a Wire.string;
       request ~safe:true 3 "list" "What another machine exports: service, mode, summary."
         Wire.(field "machine" string) list_r;
-      request ~safe:true 4 "imports" "The proxy names registered here." Wire.unit imports_r ]
+      request ~safe:true 4 "imports" "The proxy names registered here." Wire.unit imports_r;
+      request ~safe:true 5 "me" "This machine: its name and its key's fingerprint." Wire.unit
+        Wire.(pair (field "name" string) (field "fingerprint" string));
+      request 6 "trust" "Pairing with a machine heard, first half: it is asked to pair; the \
+                         code both machines show, and its key's fingerprint."
+        Wire.(field "machine" string) Wire.(pair (field "code" string) (field "fingerprint" string));
+      request 7 "accept" "Pairing, second half, once the code was the same on both: the \
+                          machine's key into /disk/ipc/peers." Wire.(field "machine" string) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -610,6 +787,9 @@ module Protocol = struct
     | Import (m, s) -> case 2; Wire.write w import_a (m, s)
     | List m -> case 3; Wire.write w Wire.string m
     | Imports -> case 4
+    | Me -> case 5
+    | Trust m -> case 6; Wire.write w Wire.string m
+    | Accept m -> case 7; Wire.write w Wire.string m
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -618,6 +798,9 @@ module Protocol = struct
     | 2 -> let m, s = Wire.read r import_a in Request (Import (m, s))
     | 3 -> Request (List (Wire.read r Wire.string))
     | 4 -> Request Imports
+    | 5 -> Request Me
+    | 6 -> Request (Trust (Wire.read r Wire.string))
+    | 7 -> Request (Accept (Wire.read r Wire.string))
     | n -> raise (Wire.Error (Printf.sprintf "ipc: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -626,6 +809,9 @@ module Protocol = struct
     | Import _ -> Wire.string
     | List _ -> list_r
     | Imports -> imports_r
+    | Me -> Wire.(pair string string)
+    | Trust _ -> Wire.(pair string string)
+    | Accept _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -633,9 +819,25 @@ module I = Ipc.Make (Protocol)
 let handle : I.handler = { handle = fun (type a) _caller (r : a request) : a ->
     match r with
     | Peers ->
-      List.map (fun p ->
-          p.name, p.host, p.ssh_port,
-          locked lock (fun () -> Hashtbl.mem conns p.name)) (peers ())
+      let hs = heard_now () in
+      let known = List.map (fun (p : Ipc_disc.peer) ->
+          let h = match p.key with
+            | Some k -> List.find_opt (fun h -> h.h_pub = k) hs | None -> None in
+          let addr = match p.host, h with
+            | Some a, _ -> a | None, Some h -> h.h_addr | None, None -> "-" in
+          let port = match p.ssh_port, h with
+            | Some n, _ -> n | None, Some h -> h.h_ssh | None, None -> 22 in
+          let up = locked lock (fun () -> Hashtbl.mem conns p.pname) in
+          p.pname, addr, port,
+          (if p.key = None then "by hand" else "trusted") ^ (if up then ", connected" else ""))
+          (peers ()) in
+      let others = List.filter_map (fun h ->
+          if trusted h.h_pub then None
+          else Some (h.h_name, h.h_addr, h.h_ssh, if h.h_pair then "asks to pair" else "new")) hs in
+      known @ others
+    | Me -> my_name (), Ssh_keys.fingerprint (my_key ()).Ssh_keys.pub
+    | Trust m -> trust m
+    | Accept m -> accept m
     | Exports -> List.map (fun (s, m) -> s, mode_name m) (exports ())
     | Import (m, s) -> import m s
     | List m -> list m
@@ -649,13 +851,25 @@ let main args =
     | "-p" :: p :: rest -> (match int_of_string_opt p with
         | Some n -> port := n; opts rest
         | None -> prerr_endline "ipcd: bad port"; exit 2)
+    | "-s" :: p :: rest -> (match int_of_string_opt p with
+        | Some n -> sshd_port := n; opts rest
+        | None -> prerr_endline "ipcd: bad port"; exit 2)
     | "-v" :: rest -> verbose := true; opts rest
-    | _ -> prerr_endline "usage: ipcd [-p PORT] [-v]"; exit 2 in
+    | _ -> prerr_endline "usage: ipcd [-p PORT] [-s SSHPORT] [-v]"; exit 2 in
   opts args;
   (match Mynos.lookup "ipc" with
    | _ -> prerr_endline "ipcd: already running (the name ipc is taken)"; exit 1
    | exception Mynos.Error _ -> ());
   ignore (Thread.create indicator ());
+  log (Printf.sprintf "this machine: %s, key %s" (my_name ())
+         (Ssh_keys.fingerprint (my_key ()).Ssh_keys.pub));
+  (match Net_io.call (Net.Udp_bind default_port) with
+   | s ->
+     udp := s;
+     ignore (Thread.create (fun () -> try hear () with e -> warn ("udp: " ^ message e)) ());
+     ignore (Thread.create announce ())
+   | exception e -> warn (Printf.sprintf "UDP port %d: %s: machines are not found by \
+                                         themselves" default_port (message e)));
   ignore (Thread.create (fun () ->
       try listen !port
       with e -> warn (Printf.sprintf "port %d: %s" !port (message e))) ());

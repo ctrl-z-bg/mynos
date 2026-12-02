@@ -1,6 +1,7 @@
 (* ipc: the bridge between machines, asked (ipcd must run).
 
-     ipc peers                      the machines of /disk/ipc/peers
+     ipc peers                      the machines trusted, and those heard
+     ipc trust MACHINE              pair with a machine heard (on both)
      ipc exports                    what this machine exports
      ipc list MACHINE               what another machine exports
      ipc import MACHINE SERVICE...  proxy names MACHINE/SERVICE here
@@ -11,7 +12,7 @@
 let die m = prerr_endline ("ipc: " ^ m); exit 1
 
 let usage () =
-  prerr_endline "usage: ipc peers | exports | list MACHINE | import MACHINE SERVICE... | imports";
+  prerr_endline "usage: ipc peers | trust MACHINE | exports | list MACHINE | import MACHINE SERVICE... | imports";
   exit 2
 
 let main args =
@@ -20,10 +21,22 @@ let main args =
   let call r = try Ipcd.I.call c r with e -> die (Ipcd.message e) in
   match args with
   | [ "peers" ] ->
+    let me, fp = call Ipcd.Me in
+    Printf.printf "this machine: %s (%s)\n" me fp;
     (match call Ipcd.Peers with
-     | [] -> print_endline ("no machines: write them in " ^ Ipcd.peers_file)
-     | l -> List.iter (fun (n, h, p, up) ->
-         Printf.printf "%-20s %s:%d%s\n" n h p (if up then "  connected" else "")) l)
+     | [] -> print_endline "no machines trusted or heard yet"
+     | l -> List.iter (fun (n, h, p, state) ->
+         Printf.printf "%-20s %-21s %s\n" n (if h = "-" then "-" else Printf.sprintf "%s:%d" h p) state) l)
+  | [ "trust"; m ] ->
+    let me, _ = call Ipcd.Me in
+    let code, fp = call (Ipcd.Trust m) in
+    Printf.printf "%s: key %s\ncode: %s\n" m fp code;
+    Printf.printf "On %s, ipc trust %s must show the same code.\nThe same (yes/no)? %!" m me;
+    (match In_channel.input_line stdin with
+     | Some a when String.lowercase_ascii (String.trim a) = "yes" ->
+       call (Ipcd.Accept m);
+       Printf.printf "%s trusted (%s)\n" m Ipcd.peers_file
+     | _ -> print_endline "not trusted")
   | [ "exports" ] ->
     (match call Ipcd.Exports with
      | [] -> print_endline ("nothing exported: write it in " ^ Ipcd.exports_file)

@@ -10,7 +10,9 @@
    Who may log in: /disk/ssh/passwd, lines "USER PASSWORD" (in clear, for
    now), and /disk/ssh/authorized_keys, OpenSSH's lines of public keys
    (ssh-ed25519), good for any user name: MyNOS has one user. The host
-   key, /disk/ssh/ssh_host_ed25519_key, is made the first time.
+   key, /disk/ssh/ssh_host_ed25519_key, is made the first time. The user
+   "ipc" is another MyNOS's ipcd: the keys of /disk/ipc/peers only, and
+   only a channel forwarded to this machine's ipcd (ipcd.ml).
 
    Local port forwarding (ssh -L, ssh -W): to this machine's servers only
    (127.0.0.1, localhost), unless -F (anywhere). MyNOS's sockets have no
@@ -242,7 +244,14 @@ let kill_tree pid =
       if q.parent = p then below q.p_pid else []) ps in
   List.iter (fun p -> try Mynos.kill p with Mynos.Error _ -> ()) (List.rev (below pid))
 
+(* The user "ipc" is another MyNOS's ipcd (doc/decisions/remote-ipc.md):
+   it logs in with a machine's key that /disk/ipc/peers trusts (`ipc
+   trust`), and may only forward a channel to this machine's ipcd: no
+   shell, no command, no files *)
+let ipc_user = "ipc"
+
 let start ~user ~pty ~command ~output ~errors:_ ~exited =
+  if user = ipc_user then failwith "the user ipc has no shell";
   let c = take_console () in
   Mutex.lock c.lock;
   c.pty <- pty <> None;
@@ -274,7 +283,7 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
 
 (* the "sftp" subsystem: SFTP over the files, from /disk (scp, sftp) *)
 let subsystem ~user name ~output ~exited =
-  if name <> "sftp" then None
+  if name <> "sftp" || user = ipc_user then None
   else begin
     if !verbose then log (user ^ ": sftp");
     let input, stop = Sftp.server ~home:"/disk" ~log ~reply:output in
@@ -282,8 +291,10 @@ let subsystem ~user name ~output ~exited =
   end
 
 (* a forwarded channel: a TCP connection through netd *)
-let forward ~user:_ ~host ~port =
-  if not (!forward_anywhere || Ssh_server.local host) then
+let forward ~user ~host ~port =
+  if user = ipc_user && not (Ssh_server.local host && port = Ipc_disc.port) then
+    Error (1, "the user ipc reaches ipcd only")
+  else if not (!forward_anywhere || Ssh_server.local host) then
     Error (1, "forwarding goes to this machine only (sshd -F: anywhere)")
   else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
     | sock ->
@@ -293,8 +304,10 @@ let forward ~user:_ ~host ~port =
 
 let backend = {
   Ssh_server.password = (fun ~user pw ->
-      List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
-  key = (fun ~user:_ pub -> List.mem pub (Ssh_keys.authorized keys_file));
+      user <> ipc_user && List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
+  key = (fun ~user pub ->
+      if user = ipc_user then List.mem pub (Ipc_disc.peer_keys ())
+      else List.mem pub (Ssh_keys.authorized keys_file));
   failed = (fun () -> Thread.delay 1.0);
   start;
   subsystem;
@@ -312,9 +325,13 @@ let main args =
     | _ -> prerr_endline "usage: sshd [-p PORT] [-F] [-v]"; exit 2 in
   opts args;
   let key = host_key () in
-  if passwords () = [] && Ssh_keys.authorized keys_file = [] then begin
+  (* (a machine that exports services: other MyNOS, once trusted) *)
+  let exports = Filename.concat Ipc_disc.dir "exports" in
+  if passwords () = [] && Ssh_keys.authorized keys_file = [] && Ipc_disc.peer_keys () = []
+     && not (Sys.file_exists exports) then begin
     prerr_endline ("sshd: nobody may log in: write " ^ passwd_file
-                   ^ " (lines \"USER PASSWORD\") or " ^ keys_file ^ " (public keys)");
+                   ^ " (lines \"USER PASSWORD\"), " ^ keys_file ^ " (public keys) or "
+                   ^ exports ^ " (services for other MyNOS)");
     exit 1
   end;
   (try Sys.chdir "/disk" with Sys_error _ -> ());

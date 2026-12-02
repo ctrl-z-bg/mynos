@@ -430,11 +430,13 @@ from the PC. The connection is SSH's (9.9): its keys say who may come in,
 and its cipher protects what goes.
 
 **On the machine that offers.** Say what others may call, one service a
-line, `full` or `read-only`; then start `sshd` and `ipcd`:
+line, `full` or `read-only`, and give the machine a name; then start
+`sshd` and `ipcd`:
 
 ```
 mynos:/$ mkdir /disk/ipc
 mynos:/$ echo fatfs read-only > /disk/ipc/exports
+mynos:/$ echo pi400 > /disk/ipc/name
 mynos:/$ sshd &
 mynos:/$ ipcd &
 ```
@@ -442,17 +444,46 @@ mynos:/$ ipcd &
 Nothing else is reachable. A `read-only` service lets through only the
 requests its description marks safe (they change nothing): from `fatfs`,
 reading files and directories; opening for writing, removing, renaming
-are refused with `read_only`. The other machine logs in as any SSH
-client does, so its key must be in `/disk/ssh/authorized_keys`.
+are refused with `read_only`. While it exports something, `ipcd`
+announces the machine on the local network every ten seconds: its name
+and its key (sshd's, `/disk/ssh/ssh_host_ed25519_key`), signed.
 
-**On the machine that uses.** Name the other machine in
-`/disk/ipc/peers`, `NAME ADDRESS [SSHPORT [USER]]`; make a key with
-`ssh-keygen` (its public line goes into the other's `authorized_keys`)
-and log in once with `ssh`, which remembers the other's key. Then:
+**Finding it, and trusting it.** On the other machine, start `ipcd` and
+look:
 
 ```
-mynos:/$ echo pi400 192.168.1.40 > /disk/ipc/peers
+mynos:/$ echo pc > /disk/ipc/name
 mynos:/$ ipcd &
+mynos:/$ ipc peers
+this machine: pc (SHA256:3j+19v80...)
+pi400                192.168.1.40:22       new
+```
+
+A machine heard is *new*: nothing of it can be called yet. Anybody can
+announce a name; what counts is the key. `ipc trust` pairs the two
+machines, as Bluetooth does, with a code made from both keys:
+
+```
+mynos:/$ ipc trust pi400
+pi400: key SHA256:0E8YylUA...
+code: 845 438
+On pi400, ipc trust pc must show the same code.
+The same (yes/no)? yes
+pi400 trusted (/disk/ipc/peers)
+```
+
+`ipcd` on the Pi says `pc (192.168.1.41) asks to pair: here, ipc trust
+pc`. There, `ipc trust pc` shows the same code; answer yes if it is.
+If the codes differ, answer no: another machine is in the middle. Until
+the Pi trusts the PC, the PC's calls are refused (`pi400 does not trust
+this machine yet`). Each machine's key is now in the other's
+`/disk/ipc/peers`. The machines log in to each other's `sshd` as the
+user `ipc`, which that file's keys only may use, and only to reach
+`ipcd`: no shell, no files.
+
+Then:
+
+```
 mynos:/$ ipc list pi400
 fatfs                read-only  Files: open, read, write, list and change ...
 mynos:/$ ipc import pi400 fatfs
@@ -474,9 +505,32 @@ may not have been done, and is never sent twice. A window's pixels do
 not cross machines yet: a program cannot open a window on another
 machine's screen (`invalid: a window's pixels ...`).
 
-In QEMU, two MyNOS reach each other through your computer: on the one
-that offers, QEMU's monitor `hostfwd_add n0 tcp:127.0.0.1:2222-:22`; on
-the other, `/disk/ipc/peers` says `a 10.0.2.2 2222`.
+**A group.** On a network of many machines (a classroom),
+`/disk/ipc/group`, `NAME SECRET` (`aula-3 tre-gatti-blu`), keeps to the
+machines with the same line: the others' announcements are ignored, and
+nobody without the secret is heard.
+
+**By hand.** The broadcast reaches the local network only. A machine
+elsewhere goes into `/disk/ipc/peers` by hand, as `NAME ADDRESS [SSHPORT
+[USER]]`: `ipcd` then logs in as that user with `/disk/ssh/id_ed25519`
+(`ssh-keygen`; its public line in the other's `authorized_keys`), and
+checks the other's key in `/disk/ssh/known_hosts` (log in once with
+`ssh` first).
+
+In QEMU, each MyNOS is alone on its user network, where no broadcast
+reaches another. Two of them on one segment:
+
+```
+you@computer:~/mynos$ python3 tools/net-peer.py dhcp 230.0.0.1 47630 &
+you@computer:~/mynos$ NET=1 NETDEV=socket,id=n0,mcast=230.0.0.1:47630,localaddr=127.0.0.1 \
+    MAC=52:54:00:00:00:a1 DISK=a.img tools/run-qemu.sh
+```
+
+and the same in another terminal with `MAC=52:54:00:00:00:a2
+DISK=b.img`: the helper gives them 10.0.9.10 and 10.0.9.11 (they have no
+Internet). Or, by hand, through your computer: on the one that offers,
+QEMU's monitor `hostfwd_add n0 tcp:127.0.0.1:2222-:22`; on the other,
+`/disk/ipc/peers` says `a 10.0.2.2 2222`.
 
 ## 9.11 When something does not work
 
@@ -496,6 +550,9 @@ the other, `/disk/ipc/peers` says `a 10.0.2.2 2222`.
 | `ssh: permission denied (publickey,password)` | the server took neither the key nor the password |
 | `ipc: ipcd is not running` | start it: `ipcd &` (9.10) |
 | `ipc: pi400's key is not known: ssh to ... once first` | `ipcd` does not ask whether to trust a machine: `ssh` to it once, and answer yes |
-| `ipc: no key: make one with ssh-keygen` | `ipcd` logs in with `/disk/ssh/id_ed25519` only |
+| `ipc: not_found: no machine called pi400 heard` | its `ipcd` does not run, exports nothing, is on another network or in another group (9.10) |
+| `pi400: pi400 does not trust this machine yet` | on pi400, `ipc trust` this machine's name (9.10) |
+| `pi400: the machine at ... is not the pi400 this one trusts` | another key answers at that address: another machine, or the Pi was installed again (take its line out of `/disk/ipc/peers` and pair again) |
+| `ipc: no key: make one with ssh-keygen` | a machine written by hand: `ipcd` logs in with `/disk/ssh/id_ed25519` |
 | `not_found: fatfs is not exported` | the other machine's `/disk/ipc/exports` does not name the service |
 | `read_only: fatfs is exported read-only; ...` | the other machine lets the service be read only |

@@ -2108,3 +2108,31 @@ virtual time does not wait for a WebSocket) showed the session.
   then the other stopped: the waiting program's error names the machine.
 - **Lesson.** Reuse the piece that is already proven (the forwarding,
   tested against OpenSSH) before writing a new protocol inside SSH.
+
+## 2026-12-02 — Pairing machines without giving them a shell; a lazy value forced by two threads (mynos-3vfk.5)
+
+- **Trust and SSH.** The obvious way to let a paired machine in was to
+  add its key to `/disk/ssh/authorized_keys`. That would have given it a
+  shell and the files: trusting a machine to read `fatfs` read-only
+  would have given it everything. sshd got a user of its own instead,
+  `ipc`, checked against `/disk/ipc/peers` only and limited to a channel
+  forwarded to ipcd's port; `start` and the sftp subsystem refuse it.
+- **One key per machine.** The importing side needs a key to log in, the
+  exporting side a key to announce; both are sshd's host key, so the
+  code compares exactly the keys that the SSH connection will check.
+- **Symptom.** In the first two-machine try, both ipcds printed `udp:
+  CamlinternalLazy.Undefined` and no machine was heard. **Cause.** The
+  UDP socket was a `lazy` forced by the listening thread and the
+  announcing thread at once; OCaml 5 raises `Undefined` when a lazy value
+  is forced while another thread is forcing it. **Fix.** main opens the
+  socket before starting the threads. **Lesson.** A `lazy` shared by
+  threads is not a lock: force it before they start.
+- **Testing a broadcast in QEMU.** Each MyNOS on QEMU's user network is
+  alone; `-netdev socket,mcast` puts several on one segment, without
+  DHCP. `tools/net-peer.py dhcp` answers on the segment (Ethernet frames
+  in multicast datagrams: it parses the DISCOVER and REQUEST and sends
+  OFFER and ACK, 10.0.9.10 onwards), and `tools/run-qemu.sh` got NETDEV
+  and MAC.
+- **Again: pkill -f matched its own shell** (exit 144) while stopping
+  the DHCP helper; `pgrep -f '^python3 tools/net-peer.py'`, anchored at
+  the command's start, does not.

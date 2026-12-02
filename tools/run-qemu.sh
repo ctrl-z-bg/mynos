@@ -39,6 +39,11 @@
 #   HTTP     with NET, a host port forwarded to MyNOS's port 80 (httpd)
 #   UDP      with NET, a UDP port of the host forwarded to the same port of
 #            MyNOS, from any address (GavML's network game: UDP=7145)
+#   NETDEV   with NET, QEMU's -netdev (id n0) in place of the user network:
+#            socket,id=n0,mcast=230.0.0.1:47630 puts several MyNOS on one
+#            segment, where a broadcast reaches (remote IPC's; their
+#            addresses: tools/net-peer.py dhcp)
+#   MAC      with NET, the card's MAC address (each MyNOS of a segment its own)
 #   VIRTIO   if set, DISK and NET are virtio devices (virtio-blk-pci,
 #            virtio-net-pci: vblkd and netd's virtio driver) instead of
 #            an IDE disk and an NE2000 (doc/decisions/virtio.md)
@@ -152,8 +157,8 @@ fi
 set -- ${cpu:+-cpu "${CPU:-$cpu}"} \
     ${KVM:+-accel kvm} ${smp:+-smp $smp} \
     ${DISK:+-drive file=$DISK,format=raw,if=$disk_if} ${DISK:+$disk_dev} \
-    ${NET:+-netdev user,id=n0${HTTP:+,hostfwd=tcp:127.0.0.1:$HTTP-:80}${UDP:+,hostfwd=udp::$UDP-:$UDP}} \
-    ${NET:+-device $net_dev} $audio \
+    ${NET:+-netdev ${NETDEV:-user,id=n0${HTTP:+,hostfwd=tcp:127.0.0.1:$HTTP-:80}${UDP:+,hostfwd=udp::$UDP-:$UDP}}} \
+    ${NET:+-device $net_dev${MAC:+,mac=$MAC}} $audio \
     ${USB:+-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1} \
     ${USB:+-device usb-kbd,bus=xhci.0,port=1.1 -device usb-mouse,bus=xhci.0,port=2} "$@"
 mem=${MEM:-32} archive=

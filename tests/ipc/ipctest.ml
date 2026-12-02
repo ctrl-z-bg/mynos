@@ -8,7 +8,8 @@
    The proxy describes itself as fs/1; a directory listed, a file read
    (small, then 100000 bytes in pieces); an open for writing, a remove
    refused as read_only; a service not exported refused as not_found
-   ("ipctest.byte MACHINE down": the machine stopped, an error naming it). One
+   ("ipctest.byte MACHINE down": the machine stopped, an error naming it;
+   "untrusted": it does not trust this one yet). One
    line per check, "ipctest: ok NAME" or "ipctest: FAIL NAME: WHY", then
    "ipctest: done N failed". *)
 
@@ -39,9 +40,21 @@ let down machine =
   Printf.printf "ipctest: done %d failed\n%!" !failed;
   exit 0
 
+(* ipctest.byte MACHINE untrusted: this machine trusts MACHINE, which does
+   not trust it yet (phase 1b): a call is refused, and says what to do.
+   One line, no "done" *)
+let untrusted machine =
+  let m = refused (fun () -> Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "")) in
+  let has p = let n = String.length p in
+    let rec go i = i + n <= String.length m && (String.sub m i n = p || go (i + 1)) in go 0 in
+  check "refused until trusted" (has "does not trust this machine yet")
+    (fun () -> if m = "" then "it answered" else m);
+  exit 0
+
 let () =
   let machine = Sys.argv.(1) in
   if Array.length Sys.argv > 2 && Sys.argv.(2) = "down" then down machine;
+  if Array.length Sys.argv > 2 && Sys.argv.(2) = "untrusted" then untrusted machine;
   let fatfs = machine ^ "/fatfs" and tmpfs = machine ^ "/tmpfs" in
   (match Ipc.describe ~timeout:30.0 fatfs with
    | d -> check "describe" (d.Ipc.protocol = "fs/1") (fun () -> d.Ipc.protocol)

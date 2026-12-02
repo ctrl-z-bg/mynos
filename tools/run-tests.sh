@@ -12,7 +12,8 @@
 #   e  the network, then the whole system driven by the keyboard, in four
 #      parts that boot at once: e the shell, the toplevel and the editors;
 #   f  the agent, services, httpd, stdio; g packages, sound and media;
-#      h Ctrl-C, fatfs coming back, the disk's reads, the serial terminal
+#      h Ctrl-C, fatfs coming back, the disk's reads, the serial terminal,
+#      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
@@ -1145,11 +1146,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     while [ $i -lt $((60 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'logged-in'; do
         sleep 1; i=$((i + 1))
     done
+    # (ssh, ending, may still read a key or two: what is typed next waits)
+    sleep $((3 * slow))
     tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipcd &\n'; sleep $((3 * slow))
-    # (ipcd may not be ready yet on a loaded machine: ipc says so, and
-    # is asked again)
+    # (ipcd may not be ready yet on a loaded machine, or its line lost:
+    # ipc says so, and both are typed again; a second ipcd ends at once)
     n=0
     while [ $n -lt 4 ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
+        [ $n -gt 0 ] && { tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipcd &\n'; sleep $((3 * slow)); }
         tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipc import self fatfs tmpfs\n'
         i=0
         while [ $i -lt $((15 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
@@ -1169,6 +1173,82 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
     rm -rf "$w" "$idisk"
+fi
+}
+
+sec_ipc_pair() {
+# typed IPC between machines: finding and pairing them (mynos-3vfk.5), two
+# boots at once (lane h) on one segment (QEMU's -netdev socket,mcast;
+# tools/net-peer.py dhcp gives their addresses), where a broadcast
+# reaches. A exports fatfs read-only and runs sshd; both run ipcd. B hears
+# A's announcement (ipc peers: new), pairs with it (ipc trust a, its
+# code), is refused while A does not trust it, then A pairs with B (the
+# same code) and tests/ipc's checks pass through sshd's user ipc. Lines
+# "ipcpair: ..."
+nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
+if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
+       && [ -f tests/fat/fat16.img ]; then
+    w=tests/fat/run-ipcpair
+    rm -rf "$w"; mkdir -p "$w/a" "$w/b" "$w/pkg"
+    tar -xf "$nt" -C "$w/pkg" ./nettools.byte
+    printf 'fatfs read-only\n' > "$w/a/exports"
+    printf 'a\n' > "$w/a/name"
+    printf 'hello, ipc!\n' > "$w/a/hello.txt"
+    python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
+        "$w/a/big.bin"
+    printf 'b\n' > "$w/b/name"
+    for m in a b; do
+        cp tests/fat/fat16.img "$w/$m.img"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte"
+    done
+    seg=230.0.0.1:47631
+    python3 tools/net-peer.py dhcp "${seg%:*}" "${seg#*:}" > "$tmp/dhcp-ipc" 2>&1 & dhcp_pid=$!
+    qpids=
+    for m in a b; do
+        : > "$tmp/logipc-$m"
+        NET=1 NETDEV="socket,id=n0,mcast=$seg,localaddr=127.0.0.1" MAC=52:54:00:00:00:$m$m \
+            DISK=$w/$m.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+            services/registry/registry services/fs/memrofs/memrofsd \
+            system/ramdisk.dsk \
+            -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc-$m" \
+               -monitor "unix:$tmp/mon-ipc-$m,server,nowait" &
+        qpids="$qpids $!"
+    done
+    # PATTERN in machine M's console (lines, without "\r"), within S seconds
+    seen() { tr -d '\r' < "$tmp/logipc-$1" | grep -aqE "$2"; }
+    upto() { i=0; while [ $i -lt $(($2 * slow)) ] && ! seen "$1" "$3"; do sleep 1; i=$((i + 1)); done; }
+    tk() { tools/type-keys.py "$tmp/mon-ipc-$1" "$2"; }
+    upto a 40 'mynos:/'; upto b 40 'mynos:/'
+    tk a '/disk/nettools.byte sshd &\n'; upto a 60 'sshd: listening'
+    tk a '/disk/nettools.byte ipcd &\n'; tk b '/disk/nettools.byte ipcd &\n'
+    # B hears A (an announcement every 10 s)
+    n=0
+    while [ $n -lt 8 ] && ! seen b '^a +[0-9.]+:22 +new$'; do
+        sleep $((5 * slow)); tk b '/disk/nettools.byte ipc peers\n'; sleep 2; n=$((n + 1))
+    done
+    seen b '^a +[0-9.]+:22 +new$' && echo "ipcpair: ok heard" >> "$part"
+    tk b '/disk/nettools.byte ipc trust a\n'; upto b 60 'The same \(yes/no\)'
+    tk b 'yes\n'; upto b 20 '^a trusted'
+    tk b '/disk/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
+    tk b '/disk/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
+    tk a '/disk/nettools.byte ipc trust b\n'; upto a 60 'The same \(yes/no\)'
+    tk a 'yes\n'; upto a 20 '^b trusted'
+    ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
+    cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
+    [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
+    tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    for m in a b; do
+        printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
+    done
+    for p in $qpids; do wait "$p" || true; done
+    kill "$dhcp_pid" 2>/dev/null || true
+    tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
+    grep -aq 'ipcpair: done' "$part" ||
+        for m in a b; do
+            tr -d '\r' < "$tmp/logipc-$m" | grep -av "$(printf '\033')\\[K" | tail -20 |
+                sed "s/^/ipcpair-log-$m: /" >> "$part"
+        done
+    rm -rf "$w"
 fi
 }
 
@@ -1817,7 +1897,7 @@ for lane in ${LANES:-$lanes_all}; do
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
-            h) timed sec_seventh_d ;;
+            h) timed sec_seventh_d; timed sec_ipc_pair ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -2175,6 +2255,10 @@ PY
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
     expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
+    expect "ipcpair: ok heard"                         # ipcd's announcement heard
+    expect "ipcpair: ok refused until trusted"         # before the other trusts this one
+    expect "ipcpair: ok the same code on both"         # ipc trust's code
+    expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"
