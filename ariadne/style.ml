@@ -93,6 +93,7 @@ type t = {
   mutable padding : length array;
   mutable border_width : float array;
   mutable border_style : bool array;  (* a visible style (not none or hidden) *)
+  mutable border_declared : bool;     (* the page's sheets or style attribute set its border (a form control: no native frame then) *)
   mutable border_color : int array;   (* -1: currentcolor *)
   mutable width : length;
   mutable height : length;
@@ -202,7 +203,7 @@ let initial () = {
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
-  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1);
+  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1); border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = Smap.empty;
@@ -1301,6 +1302,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "padding-block-end" -> len (fun l -> s.padding.(2) <- l)
   | "padding-inline-start" -> len (fun l -> s.padding.(3) <- l)
   | "padding-inline-end" -> len (fun l -> s.padding.(1) <- l)
+  | "-ariadne-border-declared" -> s.border_declared <- true
   | "border" -> border_shorthand ctx s [ 0; 1; 2; 3 ] v
   | "border-top" | "border-right" | "border-bottom" | "border-left" ->
     border_shorthand ctx s [ side_index (String.sub name 7 (String.length name - 7)) ] v
@@ -2275,8 +2277,18 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   let normal ds = List.filter (fun d -> not d.important) ds
   and important ds = List.filter (fun d -> d.important) ds in
   let all_of rules = List.concat_map (fun r -> r.decls) rules in
+  (* (the page styling the border: a form control's native look is then
+     dropped, as browsers do for an author-level border; told by a
+     declaration of Ariadne's own, the cascade's origins being merged
+     here) *)
+  let border_prop (d : Css.decl) =
+    String.starts_with ~prefix:"border" d.name && not (String.ends_with ~suffix:"-radius" d.name)
+    && not (String.starts_with ~prefix:"border-image" d.name)
+    && d.name <> "border-collapse" && d.name <> "border-spacing" in
+  let declared = if List.exists border_prop (all_of author) || List.exists border_prop inline
+    then [ { Css.name = "-ariadne-border-declared"; value = []; important = false } ] else [] in
   normal (all_of ua) @ (if pseudo = None then hints n else []) @ normal (all_of author) @ normal inline
-  @ important (all_of author) @ important inline @ important (all_of ua)
+  @ important (all_of author) @ important inline @ important (all_of ua) @ declared
 
 (* a ::before's or ::after's content, as text: strings, attr(), quotes;
    None for none, normal, or nothing to show *)

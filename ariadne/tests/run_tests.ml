@@ -589,6 +589,14 @@ let generated () =
   check "fixed: scrolled, where the viewport is"
     (at scrolled = Some 1550 && on scrolled 1560 && not (on scrolled 560)
      && Layout.scrolled scrolled ~sx:0 ~sy:0 |> at = Some 550);
+  (* a form control's native frame: unless the page styles its border
+     (border: none, Google's outlined fields; a border of its own drawn) *)
+  let fills html color = let _, page = laid (base ^ html) in
+    Array.fold_left (fun n it -> match it with Layout.Fill f when f.color = color -> n + 1 | _ -> n) 0 page.Layout.items in
+  check "form controls: the native frame, unless the page styles the border"
+    (fills "<input>" 0x767676 >= 4 && fills "<input style='border:none'>" 0x767676 = 0
+     && fills "<input style='border:2px solid red'>" 0xFF0000 >= 4 && fills "<input style='border:2px solid red'>" 0x767676 = 0
+     && fills "<input style='display:block;border:0'>" 0x767676 = 0 && fills "<input style='display:block'>" 0x767676 >= 4);
   (* positioned boxes with z-index auto, at the same level: painted in
      tree order (CSS 2.1 Appendix E), though an absolutely positioned one
      is laid out at its containing block's end: an earlier overlay under a

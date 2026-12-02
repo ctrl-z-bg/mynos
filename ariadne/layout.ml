@@ -785,7 +785,8 @@ type atom_kind =
   | Space
   | Break
   | Box of { w : int; h : int; label : string; frame : bool; img : string option; ctl : Dom.node option;
-             nested : (Dom.node * int) option }   (* an iframe, and its border's width *)
+             nested : (Dom.node * int) option;   (* an iframe, and its border's width *)
+             ins : int array }   (* its border and padding, top, right, bottom, left: w and h are its border box *)
   | Ibox of { node : Dom.node; bw : int; bh : int; ml : int; mr : int }   (* an inline-block *)
   | Float of Dom.node                                                    (* a float met in a line *)
   | Abs of Dom.node                                                      (* where its static position is *)
@@ -794,6 +795,8 @@ type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string 
               dy : int;   (* raised (negative) or lowered by vertical-align *)
               owner : Dom.node option;   (* the element it is of: a text's parent, an atomic element *)
               src : (Dom.node * int * int) option }   (* a word's or space's text node, and its bytes there *)
+
+let no_ins = [| 0; 0; 0; 0 |]
 
 (* how far a box reaches above the baseline: a form control's text sits on
    the line's baseline (the box reaching below it), any other box sits on
@@ -1038,6 +1041,37 @@ let density_corrected d (w, h) =
   else (int_of_float (float w /. d), int_of_float (float h /. d))
 
 (* a replaced or form element, as a box in the line *)
+(* a box's border, as CSS Backgrounds 3 draws it: each side its colour
+   (currentcolor, -1; transparent ones not drawn), a ring where the corners
+   are rounded *)
+let paint_border o (st : Style.t) ~bx ~y ~bw ~h ~radii =
+  let b i = int_of_float (border st i) in
+  if st.visible && not st.transparent && o.dry = 0 then begin
+    (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
+    let c i = if st.border_color.(i) < 0 then st.color else rgb st.border_color.(i) in
+    let shown i = b i > 0 && (st.border_color.(i) < 0 || visible_color st.border_color.(i)) in
+    (* (rounded: a ring, each side its colour) *)
+    let ring = match radii with
+      | Some r when List.exists shown [ 0; 1; 2; 3 ] ->
+        let bt = if shown 0 then b 0 else 0 and br = if shown 1 then b 1 else 0
+        and bb = if shown 2 then b 2 else 0 and bl = if shown 3 then b 3 else 0 in
+        let hole = { rx = bx + bl; ry = y + bt; rw = max 0 (bw - bl - br); rh = max 0 (h - bt - bb);
+                     rr = inner_radii r ~t:bt ~r:br ~b:bb ~l:bl } in
+        let first = c (List.find shown [ 0; 1; 2; 3 ]) in
+        let sides = Array.init 4 (fun i -> if shown i then c i else -1) in
+        let one = Array.for_all (fun x -> x = -1 || x = first) sides in
+        emit o (Round { x = bx; y; w = bw; h; r; hole = Some hole; color = first;
+                        sides = (if one then None else Some sides); clip = None });
+        true
+      | _ -> false in
+    if not ring then begin
+    if shown 0 then emit o (Fill { x = bx; y; w = bw; h = b 0; color = c 0 });
+    if shown 2 then emit o (Fill { x = bx; y = y + h - b 2; w = bw; h = b 2; color = c 2 });
+    if shown 3 then emit o (Fill { x = bx; y; w = b 3; h; color = c 3 });
+    if shown 1 then emit o (Fill { x = bx + bw - b 1; y; w = b 1; h; color = c 1 })
+    end
+  end
+
 let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
   let st = resolve_heights o st in
   let a = Dom.attr n in
@@ -1083,8 +1117,8 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     (* drawn (once its pixels arrive) when its size is known, given or its
        own; else, for now, a frame with the alt text *)
     let box w h =
-      if src <> None && (natural <> None || sized) then Box { w; h; label = ""; frame = false; img = src; ctl = None; nested = None }
-      else Box { w; h; label = alt; frame = true; img = None; ctl = None; nested = None } in
+      if src <> None && (natural <> None || sized) then Box { ins = no_ins; w; h; label = ""; frame = false; img = src; ctl = None; nested = None }
+      else Box { ins = no_ins; w; h; label = alt; frame = true; img = None; ctl = None; nested = None } in
     (match st.width, st.height, ratio with
      | Auto, Auto, None -> if alt = "" then None else Some (Word ("[" ^ alt ^ "]"))
      | w, Auto, Some r when not (is_auto w) ->
@@ -1107,12 +1141,13 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
        Some (box (clamp_w w) h))
   | "input" | "button" | "select" | "textarea" ->
     (* a form control: its box, the painter shows its state (Forms.shown) *)
-    let ctl w h = Some (Box { w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None }) in
+    (* (its native frame, unless the page styled its border) *)
+    let ctl w h = Some (Box { ins = no_ins; w; h; label = ""; frame = not st.border_declared; img = None; ctl = Some n; nested = None }) in
     let shown = (Forms.shown n).text in
     (match Forms.kind n with
      | Forms.Not_control -> None
      | Check -> ctl 13 13
-     | Radio -> Some (Box { w = 13; h = 13; label = ""; frame = false; img = None; ctl = Some n; nested = None })
+     | Radio -> Some (Box { ins = no_ins; w = 13; h = 13; label = ""; frame = false; img = None; ctl = Some n; nested = None })
      | Button _ ->
        let w, h = size (Metrics.width st shown + 16) (Metrics.line_height st + 4) in ctl w h
      | Select ->
@@ -1132,20 +1167,20 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     let b = int_of_float (Float.max (border st 3) (border st 0)) in
     let w, h = size 300 150 in
     let w, h = if st.border_box then (w, h) else (w + 2 * b, h + 2 * b) in
-    Some (Box { w; h; label = ""; frame = b > 0; img = None; ctl = None; nested = Some (n, b) })
+    Some (Box { ins = no_ins; w; h; label = ""; frame = b > 0; img = None; ctl = None; nested = Some (n, b) })
   | "canvas" ->
     (* its pixels are its scripts' (their bitmap, by its node: the
        window's); transparent until they draw *)
     let w, h = size 300 150 in
-    Some (Box { w; h; label = ""; frame = false; img = Some ("canvas:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
+    Some (Box { ins = no_ins; w; h; label = ""; frame = false; img = Some ("canvas:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
   (* an audio's native controls (the HTML Standard's rendering, 15.4.17:
      the user agent's): the window draws them *)
   | "audio" when a "controls" <> None ->
     let w, h = size 300 32 in
-    Some (Box { w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None })
+    Some (Box { ins = no_ins; w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None })
   | "video" | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
-    Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
+    Some (Box { ins = no_ins; w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
   | "svg" ->
     (* drawn by imaged, as a data: URL (Svg): its size from CSS, else its
        attributes, the other side from the viewBox's ratio; with a ratio
@@ -1169,12 +1204,27 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       | None, None, Some r -> (clamp_cw cw, int_of_float (Float.round (float (clamp_cw cw) *. r)))
       | None, None, None -> (300, 150) in
     if w <= 0 || h <= 0 || not st.visible then None
-    else Some (Box { w; h; label = ""; frame = false; ctl = None; nested = None;
+    else Some (Box { ins = no_ins; w; h; label = ""; frame = false; ctl = None; nested = None;
                      img = (if o.dry > 0 then Some "" else Some (Svg.data_url o.styles ~w ~h n)) })
   | _ -> None
 
 (* a picture laid out as a block (a flex or grid item, display: block):
    its content size, and its src once its size is known *)
+
+(* a replaced element in a line: its border box (CSS 2 10.3.2, 10.6.2):
+   its content's size and its border and padding, or, box-sizing:
+   border-box and a size given, that size; its border drawn round it (an
+   iframe's own, kept apart) *)
+let with_insets (st : Style.t) ~cw = function
+  | Box ({ nested = None; _ } as b) as k ->
+    let bdr i = int_of_float (border st i) and pad i = px st.padding.(i) ~of_:cw in
+    let ins = Array.init 4 (fun i -> bdr i + max 0 (pad i)) in
+    if Array.for_all (( = ) 0) ins then k
+    else
+      let w = if st.border_box && not (is_auto st.width) then max b.w (ins.(1) + ins.(3)) else b.w + ins.(1) + ins.(3)
+      and h = if st.border_box && not (is_auto st.height) then max b.h (ins.(0) + ins.(2)) else b.h + ins.(0) + ins.(2) in
+      Box { b with w; h; ins }
+  | k -> k
 let replaced o (n : Dom.node) (st : Style.t) ~cw =
   (* (a canvas, a video... too: positioned or a flex item, its bitmap as
      an inline one's; Excalidraw's canvases are absolute) *)
@@ -1249,7 +1299,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            end
            else if is_atomic n then begin
              (match atomic o n st ~cw with
-              | Some kind -> add (P_atom { kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
+              | Some kind -> add (P_atom { kind = with_insets st ~cw kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
                                            owner = Some n; src = None })
               | None -> ());
              false
@@ -1299,7 +1349,7 @@ let atoms_of pieces =
   let add a = out := a :: !out in
   List.iter (function
       | P_atom a -> add a; prev_space := (a.kind = Break)
-      | P_space (w, st) -> add { kind = Box { w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_space (w, st) -> add { kind = Box { ins = no_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
       | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
       | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
       | P_block _ -> ()
@@ -2251,7 +2301,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
                         paint = not button });
     (* its own frame, as a control in a line has (the native look), unless
        it has borders of its own *)
-    let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. in
+    let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. || st.border_declared in
     if not button && not bordered && Forms.kind n <> Forms.Radio && bw > 0 && h > 0 then begin
       let c = 0x767676 in
       emit o (Fill { x = bx; y; w = bw; h = 1; color = c });
@@ -2308,31 +2358,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      round_slot pic_slot
    | None -> ());
   (* a border-image draws the border instead *)
-  if st.visible && not st.transparent && o.dry = 0 && st.border_image = None then begin
-    (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
-    let c i = if st.border_color.(i) < 0 then st.color else rgb st.border_color.(i) in
-    let shown i = b i > 0 && (st.border_color.(i) < 0 || visible_color st.border_color.(i)) in
-    (* (rounded: a ring, each side its colour) *)
-    let ring = match radii with
-      | Some r when List.exists shown [ 0; 1; 2; 3 ] ->
-        let bt = if shown 0 then b 0 else 0 and br = if shown 1 then b 1 else 0
-        and bb = if shown 2 then b 2 else 0 and bl = if shown 3 then b 3 else 0 in
-        let hole = { rx = bx + bl; ry = y + bt; rw = max 0 (bw - bl - br); rh = max 0 (h - bt - bb);
-                     rr = inner_radii r ~t:bt ~r:br ~b:bb ~l:bl } in
-        let first = c (List.find shown [ 0; 1; 2; 3 ]) in
-        let sides = Array.init 4 (fun i -> if shown i then c i else -1) in
-        let one = Array.for_all (fun x -> x = -1 || x = first) sides in
-        emit o (Round { x = bx; y; w = bw; h; r; hole = Some hole; color = first;
-                        sides = (if one then None else Some sides); clip = None });
-        true
-      | _ -> false in
-    if not ring then begin
-    if shown 0 then emit o (Fill { x = bx; y; w = bw; h = b 0; color = c 0 });
-    if shown 2 then emit o (Fill { x = bx; y = y + h - b 2; w = bw; h = b 2; color = c 2 });
-    if shown 3 then emit o (Fill { x = bx; y; w = b 3; h; color = c 3 });
-    if shown 1 then emit o (Fill { x = bx + bw - b 1; y; w = b 1; h; color = c 1 })
-    end
-  end;
+  if st.border_image = None then paint_border o st ~bx ~y ~bw ~h ~radii;
   if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
     match list_marker n st with
     | Some mk ->
@@ -2574,9 +2600,14 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
             emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = rgb a.bg });
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
-           | Box { w = bw; h = bh; label; frame; img; ctl; nested } ->
-             let cx = ref (!cx + rdx) in
-             let by = max line_y (baseline - box_above a) + rdy in
+           | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
+             (* its border box (its background: a control's, below), its
+                border, then its content in its content box *)
+             let ox = !cx + rdx and oy = max line_y (baseline - box_above a) + rdy in
+             if nested = None then paint_border o st ~bx:ox ~y:oy ~bw ~h:bh ~radii:(radii_of st ~w:bw ~h:bh);
+             let cx = ref (ox + ins.(3)) in
+             let by = oy + ins.(0) in
+             let bw = max 0 (bw - ins.(1) - ins.(3)) and bh = max 0 (bh - ins.(0) - ins.(2)) in
              (match ctl with
               | Some _ when visible_color st.background && bw > 2 && bh > 2 && Forms.kind (Option.get ctl) <> Forms.Radio ->
                 emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })

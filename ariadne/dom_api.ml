@@ -1235,6 +1235,12 @@ let call_ t op (args : string list) : string list =
     changed (); []
   (* a dialog shown modal or closed (the prelude's showModal, close):
      the state :modal matches *)
+  (* a document's autofocus candidates, in order, those still in it *)
+  | "autofocusCandidates", [ d ] ->
+    let doc = node t d in
+    let rec connected (n : Dom.node) = match n.parent with Some p -> connected p | None -> n == doc in
+    many (List.rev (List.filter connected
+                      (Option.value (Hashtbl.find_opt Nodes.autofocus_candidates doc.id) ~default:[])))
   | "dialogModal", [ n; v ] ->
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
