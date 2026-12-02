@@ -1803,6 +1803,8 @@ let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
+(* of which the page's items drawn (the frames painted, not copied) *)
+let paint_time = ref 0.
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
 let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
@@ -2978,7 +2980,9 @@ let window first =
              incr frames_painted;
              frames_drawn := [];
              mark "before paint";
+             let tp0 = now () in
              paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+             paint_time := !paint_time +. (now () -. tp0);
              mark "paint";
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
@@ -3423,8 +3427,9 @@ let window first =
         trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
       end;
       if debug && now () -. !frames_told >= 10. then begin
-        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s" !frames_painted !frames_kept
-          (!frames_time *. 1000.) (now () -. !frames_told);
+        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms" !frames_painted !frames_kept
+          (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.);
+        paint_time := 0.;
         frames_painted := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
       end;
       if now () -. t_frame > 0.05 then
