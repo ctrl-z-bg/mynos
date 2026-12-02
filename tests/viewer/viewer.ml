@@ -4,7 +4,8 @@
    screen, frame has the window's pixels, a damage comes back as a
    rectangle, the top bar says REMOTE; keys and the pointer injected reach
    the window; on the whole screen (fullscreen), no top bar but REMOTE
-   still, the clicks to the window; a viewer without input may not inject. Then screenshot
+   still, the clicks to the window; the zoom (Ctrl-Alt-PgUp), its clicks,
+   the whole screen zoomed to fit; a viewer without input may not inject. Then screenshot
    (from the RAM disk) writes /disk/shot.png, and the session ends. Each
    check is a line "viewer: ok ..." or "viewer: FAIL ..." in the kernel's
    log, then "viewer: done N failed". *)
@@ -98,6 +99,50 @@ let () =
   let win = Display.resize full 200 100 in
   Gfx.fill win.Display.pixels 0 0 200 100 0xFF0000;
   Display.damage win;
+  (* the zoom (mynos-1jx1): Ctrl-Alt-PgUp makes each of the window's
+     pixels 2 x 2 on the screen, the program unaware (no resize); a click
+     there reaches it at its own coordinates, halved. The whole screen,
+     entered zoomed: no resize, the largest whole factor that fits, in
+     the middle, the clicks there at the window's coordinates. Then
+     Ctrl-Alt-PgDn: 1 x 1 again *)
+  let screen () = ignore (Display.changes ~timeout:1. v); Display.frame v 0 0 w h in
+  let first_red s =
+    let r = ref None in
+    for y = h - 1 downto 0 do for x = w - 1 downto 0 do
+        if px s w x y = 0xFF0000 then r := Some (x, y) done done;
+    !r in
+  let before = count (screen ()) w h 0xFF0000 in
+  Display.inject_keys v "\027[5;7~";
+  let s2 = screen () in
+  check "zoom: Ctrl-Alt-PgUp, the window's pixels 2 x 2"
+    (before >= 200 * 100 && before < 2 * 200 * 100 && count s2 w h 0xFF0000 >= 4 * 200 * 100);
+  check "zoom: the program is not told (no resize)"
+    (event_until ~tries:3 win (function Display.Resize _ -> true | _ -> false) = None);
+  (match first_red s2 with
+   | Some (zx, zy) ->
+     Display.inject_pointer v (zx + 2 * 30 + 1) (zy + 2 * 20 + 1) 1;
+     Display.inject_pointer v (zx + 2 * 30 + 1) (zy + 2 * 20 + 1) 0;
+     check "zoom: a click at the window's coordinates, halved"
+       (event_until win (function Display.Mouse { x = 30; y = 20; buttons = 1 } -> true | _ -> false) <> None)
+   | None -> check "zoom: a click at the window's coordinates, halved" false);
+  Display.fullscreen win true;
+  check "zoom, the whole screen: no resize"
+    (event_until ~tries:3 win (function Display.Resize _ -> true | _ -> false) = None);
+  let k = min (w / 200) (h / 100) in
+  let s3 = screen () in
+  check (Printf.sprintf "zoom, the whole screen: %d x %d, the largest that fits" k k)
+    (count s3 w h 0xFF0000 >= 200 * 100 * k * k);
+  let ox = (w - 200 * k) / 2 and oy = (h - 100 * k) / 2 in
+  Display.inject_pointer v (ox + k * 50 + 1) (oy + k * 40 + 1) 1;
+  Display.inject_pointer v (ox + k * 50 + 1) (oy + k * 40 + 1) 0;
+  check "zoom, the whole screen: a click at the window's coordinates"
+    (event_until win (function Display.Mouse { x = 50; y = 40; buttons = 1 } -> true | _ -> false) <> None);
+  Display.fullscreen win false;
+  check "zoom, the whole screen left: no resize"
+    (event_until ~tries:3 win (function Display.Resize _ -> true | _ -> false) = None);
+  Display.inject_keys v "\027[6;7~";
+  let n = count (screen ()) w h 0xFF0000 in
+  check "zoom: Ctrl-Alt-PgDn, 1 x 1 again" (n >= 200 * 100 && n < 2 * 200 * 100);
   let ro = Display.screen_open ~display:d () in
   check "a viewer without input may not inject"
     (match Display.inject_keys ro "x" with

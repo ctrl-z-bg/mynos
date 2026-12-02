@@ -3463,3 +3463,27 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 before; the guide's steps tried by hand on two QEMUs with
   nettools from GitHub. Windowed packages built before today ignore
   MYNOS_DISPLAY (mynos-tj30).
+- **2026-12-02** — `main` moved up to `next` again (b7e0e6b, the owner's
+  go): remote IPC's fixed addresses and nettools 1.3, the half close,
+  MyNOS BASIC's phase 4. Suites: every failure of the full run passed
+  in its lane alone, but i386's sound check (`no [500, 620] Hz`), which
+  fails on `main` without `next`'s changes too (mynos-basic saw it on
+  f38b25a), intermittently. The packages with windows rebuilt from it
+  and published (mynos-packages 09c6c11, mynos-tj30): 22, same versions,
+  sources unchanged, so that their Display reads MYNOS_DISPLAY; zeta
+  left out (Apps).
+- **2026-12-02** — A window's zoom (mynos-1jx1): each pixel 2 x 2 to
+  4 x 4 on the screen, from the title's button or Ctrl-Alt-Page Up/Down,
+  in displayd (no GPU, no change of protocol, every program, old
+  packages too); the whole screen entered zoomed shows the window by the
+  largest whole factor that fits. consoled sends Ctrl-Alt-Page Up/Down.
+  A row zoomed once and copied, a rectangle inside a window drawn from
+  that window up: GavML at 2x 12% of the processor for displayd (7% at
+  1x; over 20% before). tests/viewer checks it (lane c); lanes c, d and
+  i passed on i386, x86_64 and AArch64. Manual 10.4, appendix E.
+- **2026-12-02** — `main` moved up to `next` (5f19540, the owner's go):
+  displayd's zoom, BASIC's manual. Suites: i386 all passed (234); on
+  x86_64 and AArch64 the failures of the full run passed in their lanes
+  alone, but for the BASIC index check, which failed because the 64-bit
+  trees kept files no longer tracked (BASIC's renamed chapters):
+  build-x86_64.sh and build-aarch64.sh now take them away.

@@ -465,8 +465,11 @@ static void raw_key(unsigned int c)
 {
   const char * seq = NULL;
   char b;
-  if (c & CTRL_ALT) {
+  if (c & CTRL_ALT) {                 /* as xterm: the modifier 7 */
     if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
+    /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
+    if ((c & ~CTRL_ALT) == KEY_PGUP) queue_input("\033[5;7~", 6, 0);
+    if ((c & ~CTRL_ALT) == KEY_PGDN) queue_input("\033[6;7~", 6, 0);
     return;
   }
   if (c & SHIFTED) {                   /* as xterm: the modifier 2 */
@@ -766,7 +769,8 @@ static void scancode(unsigned int key)
   if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
 				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
     c |= SHIFTED;
-  else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) && c == KEY_END)
+  else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) &&
+           (c == KEY_END || c == KEY_PGUP || c == KEY_PGDN))
     c |= CTRL_ALT;
   /* a key let go: its release, if its press sent something */
   if (key & 0x80) {
