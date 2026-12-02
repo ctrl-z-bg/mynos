@@ -31,8 +31,10 @@
  * stop it (at once), a tone (a square wave, for beeps and games), the
  * volume; a stream's own volume, and its position: the frames of it
  * the card has played, the clock that a player's pictures follow. A
- * stream belongs to the process that opened it, and goes when that
- * process ends.
+ * stream's samples come in write requests, or (open_shared) through a
+ * ring shared with its program (mynos_sound.h): no request, no copy; the
+ * mix reads the ring where soundd's own would be. A stream belongs to
+ * the process that opened it, and goes when that process ends.
  *
  * Over HDMI the mix is the same, at 44100 Hz, in
  * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
@@ -50,6 +52,7 @@
 #include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
+#include <mynos_sound.h>
 #include "hdmi.h"
 
 #define SERVICE  "sound"
@@ -136,8 +139,12 @@ static void dma16_program(unsigned long phys, int bytes)
 struct stream {
   int used, id, owner, closing;
   int rate, vol;                   /* its frames a second; its volume, 0 to 100 */
-  short * q;                       /* stereo frames, a ring of a second (rate frames) */
-  int head, count;
+  short * q;                       /* stereo frames, a ring of cap frames: soundd's
+                                      own (a second), or the shared one's */
+  int cap, head, count;
+  mynos_msg_t * shm;               /* open_shared: the ring, shared (q points in it) */
+  struct mynos_sound_ring_header * hdr;
+  unsigned int wait_level;         /* a shared stream's wait: answered at or below */
   unsigned int frac, step;         /* the mix's place between q[head] and the next
                                       (1/65536 of a frame), and its step a card's frame */
   /* its frames taken by the mix: all, before the last mix, and before the
@@ -208,23 +215,43 @@ static void reply_int(int ch, int v)
   send_reply(ch, &w);
 }
 
+/* a shared stream: what its ring holds now (the program's counter read
+   with acquire, then its frames) */
+static unsigned int shared_held(struct stream * s)
+{
+  unsigned int written = __atomic_load_n(&s->hdr->written, __ATOMIC_ACQUIRE);
+  unsigned int held = written - s->hdr->read;
+  return held > (unsigned int)s->cap ? (unsigned int)s->cap : held;
+}
+
+/* frames a stream holds, not mixed yet */
+static unsigned int held(struct stream * s)
+{
+  return s->shm ? shared_held(s) : (unsigned int)s->count;
+}
+
 /* queue frames (bytes of stereo 16-bit samples): how many bytes fit */
 static unsigned int enqueue(struct stream * s, const char * data, unsigned int len)
 {
-  unsigned int frames = len / 4, room = s->rate - s->count, i;
+  unsigned int frames = len / 4, room = s->cap - s->count, i;
   if (frames > room) frames = room;
   for (i = 0; i < frames; i++) {
-    int at = (s->head + s->count + i) % s->rate;
+    int at = (s->head + s->count + i) % s->cap;
     memcpy(&s->q[2 * at], data + 4 * i, 4);
   }
   s->count += frames;
   return frames * 4;
 }
 
-/* a waiting write: more of it queued; answered once all is */
+/* a waiting write: more of it queued; answered once all is. A shared
+   stream's wait: answered once its ring holds no more than asked */
 static void feed(struct stream * s)
 {
   if (s->waiting < 0) return;
+  if (s->shm) {
+    if (shared_held(s) <= s->wait_level) { reply_unit(s->waiting); s->waiting = -1; }
+    return;
+  }
   s->rest_off += enqueue(s, s->rest + s->rest_off, s->rest_len - s->rest_off);
   if (s->rest_len - s->rest_off < 4) {
     free(s->rest);
@@ -240,7 +267,10 @@ static void drop(struct stream * s)
   if (s->closer >= 0) { reply_unit(s->closer); s->closer = -1; }
   free(s->rest);
   s->rest = NULL;
-  free(s->q);
+  if (s->shm) mynos_freeMsg(&s->shm);
+  else free(s->q);
+  s->shm = NULL;
+  s->hdr = NULL;
   s->q = NULL;
   s->used = 0;
 }
@@ -256,6 +286,10 @@ static int mix_into(short * out, int frames)
     if (!s->used) continue;
     s->taken0 = s->taken1;
     s->taken1 = s->taken;
+    if (s->shm) {                                  /* the ring, as the program left it */
+      s->count = (int)shared_held(s);
+      s->head = (int)(s->hdr->read % (unsigned int)s->cap);
+    }
   }
   for (f = 0; f < frames; f++) {
     int l = 0, r = 0;
@@ -266,7 +300,7 @@ static int mix_into(short * out, int frames)
       al = s->q[2 * s->head];
       ar = s->q[2 * s->head + 1];
       if (s->frac && s->count > 1) {
-        next = (s->head + 1) % s->rate;
+        next = (s->head + 1) % s->cap;
         bl = s->q[2 * next];
         br = s->q[2 * next + 1];
         al += (int)(((long long)(bl - al) * s->frac) >> 16);
@@ -277,7 +311,7 @@ static int mix_into(short * out, int frames)
       s->frac += s->step;
       while (s->frac >= 65536 && s->count > 0) {
         s->frac -= 65536;
-        s->head = (s->head + 1) % s->rate;
+        s->head = (s->head + 1) % s->cap;
         s->count--;
         s->taken++;
       }
@@ -300,13 +334,17 @@ static int mix_into(short * out, int frames)
     out[2 * f] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
     out[2 * f + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
   }
-  /* streams: their waiting writes go on; the closed and played go;
-     those of processes that ended go too (every second or so) */
+  /* streams: a shared ring's frames taken, for its program; their
+     waiting writes go on; the closed and played go; those of processes
+     that ended go too (every second or so) */
   for (i = 0; i < MAXSTREAM; i++) {
     struct stream * s = &streams[i];
     if (!s->used) continue;
+    if (s->shm)
+      __atomic_store_n(&s->hdr->read, s->hdr->read + (unsigned int)(s->taken - s->taken1),
+                       __ATOMIC_RELEASE);
     feed(s);
-    if (s->closing && s->count == 0 && s->waiting < 0) drop(s);
+    if (s->closing && held(s) == 0 && s->waiting < 0) drop(s);
     else if (blocks % 22 == 0 && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) drop(s);
   }
   blocks++;
@@ -434,6 +472,12 @@ static const wire_request_doc requests[] = {
     "The stream's frames that the card has played (the clock of what it plays), and "
     "those it holds, not played yet." },
   { 1, "output", "U", "(rate:I,channels:I)", "The card's rate and channels." },
+  { 0, "open_shared", "(rate:I,frames:I)", "I",
+    "A stream whose samples come through a ring shared with the program (mynos_sound.h): "
+    "the same connection then carries a shared message, a 64-byte header and that many "
+    "frames. Its number." },
+  { 0, "wait", "(stream:I,frames:I)", "U",
+    "A shared stream: waits until its ring holds that many frames or fewer." },
 };
 
 static void describe(int ch)
@@ -501,6 +545,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s = &streams[i];
     s->q = malloc((size_t)rate * 4);
     if (!s->q) { reply_error(ch, "out of memory"); return; }
+    s->cap = rate;
+    s->shm = NULL;
+    s->hdr = NULL;
     s->used = 1;
     s->id = next_id++;
     s->owner = caller;
@@ -523,6 +570,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     const char * data = wire_get_string(&r, &dlen);
     END();
     if (!(s = owned(ch, sid, caller))) return;
+    if (s->shm) { reply_error(ch, "a shared stream: its samples go through its ring"); return; }
     if (s->waiting >= 0 || s->closing) { reply_error(ch, "the stream is busy or closed"); return; }
     n = enqueue(s, data, dlen);
     if (dlen - n >= 4) {
@@ -545,8 +593,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(s = owned(ch, sid, caller))) return;
     if (kind == 4) { drop(s); reply_unit(ch); }
     else if (s->closer >= 0) reply_error(ch, "the stream is closing");
-    else if (s->count == 0 && s->waiting < 0) { drop(s); reply_unit(ch); }
-    else { s->closing = 1; s->closer = ch; }      /* answered when played */
+    else if (held(s) == 0 && s->waiting < 0) { drop(s); reply_unit(ch); }
+    else { s->closing = 1; s->closer = ch; play(); }  /* answered when played */
     break;
   }
   case 5: {                                        /* tone */
@@ -589,9 +637,67 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_writer_init(&o);
     wire_reply_ok(&o);
     wire_put_int(&o, (long long)played(s));
-    wire_put_int(&o, (long long)(s->taken - played(s)) + s->count +
+    wire_put_int(&o, (long long)(s->taken - played(s)) + held(s) +
                      (s->waiting >= 0 ? (s->rest_len - s->rest_off) / 4 : 0));
     send_reply(ch, &o);
+    break;
+  }
+  case 11: {                                       /* open_shared */
+    mynos_msg_t * m = NULL;
+    int rate = wire_get_int(&r), frames = wire_get_int(&r), sid;
+    unsigned int got;
+    END();
+    if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (frames < 256 || frames > 4 * rate) { reply_error(ch, "a ring of 256 frames to four seconds"); return; }
+    for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
+    if (i == MAXSTREAM) { reply_error(ch, "too many streams"); return; }
+    /* the ring: the next message, shared (the lock let go meanwhile: the
+       slot is taken first, so no other open takes it) */
+    s = &streams[i];
+    s->used = 1;
+    s->owner = caller;
+    s->id = sid = next_id++;
+    s->shm = NULL;
+    s->q = NULL;
+    s->waiting = s->closer = -1;
+    s->rest = NULL;
+    s->closing = 0;
+    s->count = 0;
+    s->taken = s->taken1 = s->taken0 = 0;
+    s->rate = rate;
+    s->cap = frames;
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    if ((int)got < 0 || !m || m->size < MYNOS_SOUND_RING_HEADER + (unsigned int)frames * 4 ||
+        !s->used || s->id != sid) {                /* (or its program ended meanwhile) */
+      if (m) mynos_freeMsg(&m);
+      if (s->used && s->id == sid) s->used = 0;
+      reply_error(ch, "open_shared: no ring of that size");
+      return;
+    }
+    s->shm = m;
+    s->hdr = (struct mynos_sound_ring_header *)m->start;
+    s->q = (short *)((char *)m->start + MYNOS_SOUND_RING_HEADER);
+    s->hdr->read = s->hdr->written;              /* from what it holds now: nothing */
+    s->head = 0;
+    s->vol = 100;
+    s->step = (unsigned int)(((unsigned long long)rate << 16) / RATE);
+    s->frac = 0;
+    reply_int(ch, s->id);
+    break;
+  }
+  case 12: {                                       /* wait */
+    int sid = wire_get_int(&r), level = wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (!s->shm) { reply_error(ch, "not a shared stream"); return; }
+    if (s->waiting >= 0) { reply_error(ch, "the stream is waiting already"); return; }
+    if (level < 0) level = 0;
+    if (shared_held(s) > 0) play();                /* its frames heard: the card goes on */
+    if (shared_held(s) <= (unsigned int)level) { reply_unit(ch); return; }
+    s->wait_level = (unsigned int)level;
+    s->waiting = ch;                               /* answered by the mix (feed) */
     break;
   }
   default:

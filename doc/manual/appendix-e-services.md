@@ -729,8 +729,14 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 8 | `stream_volume` | `(stream:I,level:I)` (0–100, -1 asks) | `I`: its own volume, before the mix's |
 | 9 | `position` | `stream:I` | `(played:I,queued:I)`: its frames the card has played (the clock a player follows), and those it holds |
 | 10 | `output` (safe) | `U` | `(rate:I,channels:I)`: the card's (44100, 2) |
+| 11 | `open_shared` | `(rate:I,frames:I)`, then a shared message: a 64-byte header and the ring's frames | `I`: a stream whose samples come through that ring |
+| 12 | `wait` | `(stream:I,frames:I)` | `U`, once a shared stream's ring holds that many frames or fewer |
 
-A stream is its creator's, and goes when that process ends. The pace of
+A stream is its creator's, and goes when that process ends. A C program
+can give a stream its samples through a ring it shares with `soundd`
+(`open_shared`; `mynos-lib/include/mynos_sound.h`, `mynos_sound_ring_*`
+in libmynos): it writes frames and moves its counter on, `soundd`'s mix
+takes them and moves its own; no request and no copy per write. The pace of
 the music is the card's: a program writes a second at a time and waits.
 `play` (chapter 13) plays WAV files and tones; module `Sound` opens a
 stream at a WAV file's rate and converts its format on the way.

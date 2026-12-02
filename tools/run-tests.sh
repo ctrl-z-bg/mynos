@@ -1295,7 +1295,7 @@ w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
             "tests/fat/run-a880$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
         rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -1357,7 +1357,8 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     kill $llm7_pid $files7_pid $peer7 2>/dev/null || true
     cat "$log7" >> "$part"
     # what the sound card played: half a second at 440 Hz, 0.4 s at 880 Hz,
-    # then 0.3 s at 1320 Hz (windows of 0.1 s, their zero crossings)
+    # 0.4 s at 660 Hz through a shared ring, then 0.3 s at 1320 Hz (windows
+    # of 0.1 s, their zero crossings)
     python3 - "$wav" <<'PY' && sound_ok=yes
 import sys, struct
 # (read by hand: QEMU, stopped, leaves the RIFF and data sizes at 0,
@@ -1373,8 +1374,8 @@ for i in range(0, len(s) - step, step):
     if max(abs(v) for v in seg) > 1000:
         hz.append(sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.1)
 low = sum(1 for f in hz if 430 <= f <= 450); mid = sum(1 for f in hz if 870 <= f <= 890)
-high = sum(1 for f in hz if 1300 <= f <= 1340)
-sys.exit(0 if low >= 3 and mid >= 2 and high >= 2 else 1)
+ring = sum(1 for f in hz if 650 <= f <= 670); high = sum(1 for f in hz if 1300 <= f <= 1340)
+sys.exit(0 if low >= 3 and mid >= 2 and ring >= 2 and high >= 2 else 1)
 PY
     if [ -f $img ]; then
         tools/in-container.sh dev mtype -i $img ::/.history \
@@ -1652,7 +1653,7 @@ s7_packages() {
     # then its checks of imaged, compd, fontd and jsd
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     waitfor "pkg: ariadne 0.1 installed" 120
-    shcmd 'ariadne --check-images; ariadne --check-js; play check; play /disk/a440.wav; play /disk/a880.wav; play -t 1320 300' 40
+    shcmd 'ariadne --check-images; ariadne --check-js; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300' 40
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -1961,10 +1962,11 @@ if [ -f system/ramdisk.dsk ]; then
     expect "soundd: Sound Blaster 16 (DSP 4.05)"
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
+    expect "ringtest: 19200 frames through a shared ring, played"
     if [ -n "$sound_ok" ]; then
-        echo "ok    sound: WAV files (11025 and 44100 Hz) and a tone, as the card played them"
+        echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz) and a tone, as the card played them"
     else
-        echo "FAIL  sound: WAV files (11025 and 44100 Hz) and a tone, as the card played them"; fail=1
+        echo "FAIL  sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz) and a tone, as the card played them"; fail=1
     fi
     else expect "soundd: no Sound Blaster at 0x220: no sound"; fi
     if [ -n "$httpd_private" ]; then

@@ -1,0 +1,168 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* sound.c: a C client of soundd's shared streams (mynos_sound.h) */
+
+#include <stdlib.h>
+#include <string.h>
+#include "../include/mynos.h"
+#include "../include/mynos_wire.h"
+#include "../include/mynos_registry.h"
+#include "../include/mynos_sound.h"
+
+#define PROTOCOL "sound/1"
+#define PAGE 4096
+
+static void start(wire_writer * w, int kind)
+{
+  wire_writer_init(w);
+  wire_put_cstring(w, PROTOCOL);
+  wire_put_int(w, kind);
+}
+
+/* a request on a channel of its own: the reply's reader (its message in
+   *msg, to free), or -1 (an error reply too) */
+static int call(int port, wire_writer * w, wire_reader * r, mynos_msg_t ** msg, int ch)
+{
+  int ret = -1, own = ch < 0;
+  if (w->error) { wire_writer_free(w); return -1; }
+  if (own) ch = mynos_connectToPort(port);
+  if (ch < 0) { wire_writer_free(w); return -1; }
+  if (mynos_send(ch, w->buf, w->len, 0) >= 0 && mynos_recv(ch, msg, 0, 0) >= 0) {
+    wire_reader_init(r, (*msg)->start, (*msg)->size);
+    if (wire_get_int(r) == 0) ret = 0;
+    else mynos_freeMsg(msg);
+  }
+  if (own) mynos_freeChannel(ch);
+  wire_writer_free(w);
+  return ret;
+}
+
+static int call_unit(int port, wire_writer * w)
+{
+  wire_reader r;
+  mynos_msg_t * msg;
+  if (call(port, w, &r, &msg, -1) < 0) return -1;
+  mynos_freeMsg(&msg);
+  return 0;
+}
+
+int mynos_sound_ring_open(mynos_sound_ring * r, int rate, unsigned int frames)
+{
+  wire_writer w;
+  wire_reader rd;
+  mynos_msg_t * msg;
+  int ch, ret = -1;
+  memset(r, 0, sizeof *r);
+  r->port = mynos_registryLookUp("sound");
+  if (r->port < 0) return -1;
+  r->size = (MYNOS_SOUND_RING_HEADER + frames * 4 + PAGE - 1) / PAGE * PAGE;
+  r->mem = aligned_alloc(PAGE, r->size);
+  if (!r->mem) return -1;
+  memset(r->mem, 0, r->size);
+  r->h = r->mem;
+  r->ring = (short *)((char *)r->mem + MYNOS_SOUND_RING_HEADER);
+  r->frames = r->h->frames = frames;
+  r->rate = r->h->rate = rate;
+  /* the request, then the ring, shared, on the same connection; the
+     reply after */
+  ch = mynos_connectToPort(r->port);
+  if (ch < 0) { free(r->mem); return -1; }
+  start(&w, 11);                                   /* open_shared */
+  wire_put_int(&w, rate);
+  wire_put_int(&w, frames);
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 &&
+      mynos_send(ch, r->mem, r->size, MYNOS_IPC_SHARED) >= 0 &&
+      mynos_recv(ch, &msg, 0, 0) >= 0) {
+    wire_reader_init(&rd, msg->start, msg->size);
+    if (wire_get_int(&rd) == 0) {
+      r->stream = (int)wire_get_int(&rd);
+      ret = rd.error ? -1 : 0;
+    }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(ch);
+  if (ret < 0) { free(r->mem); r->mem = NULL; }
+  return ret;
+}
+
+unsigned int mynos_sound_ring_held(mynos_sound_ring * r)
+{
+  unsigned int read = __atomic_load_n(&r->h->read, __ATOMIC_ACQUIRE);
+  unsigned int held = r->h->written - read;
+  return held > r->frames ? r->frames : held;
+}
+
+unsigned int mynos_sound_ring_write(mynos_sound_ring * r, const short * pcm, unsigned int n)
+{
+  unsigned int written = r->h->written, room = r->frames - mynos_sound_ring_held(r), i, at, run;
+  if (n > room) n = room;
+  /* in at most two runs: to the ring's end, then from its start */
+  for (i = 0; i < n; i += run) {
+    at = (written + i) % r->frames;
+    run = r->frames - at;
+    if (run > n - i) run = n - i;
+    memcpy(r->ring + 2 * at, pcm + 2 * i, (size_t)run * 4);
+  }
+  __atomic_store_n(&r->h->written, written + n, __ATOMIC_RELEASE);
+  return n;
+}
+
+int mynos_sound_ring_wait(mynos_sound_ring * r, unsigned int level)
+{
+  wire_writer w;
+  start(&w, 12);                                   /* wait */
+  wire_put_int(&w, r->stream);
+  wire_put_int(&w, level);
+  return call_unit(r->port, &w);
+}
+
+int mynos_sound_ring_position(mynos_sound_ring * r, long long * played, long long * queued)
+{
+  wire_writer w;
+  wire_reader rd;
+  mynos_msg_t * msg;
+  start(&w, 9);                                    /* position */
+  wire_put_int(&w, r->stream);
+  if (call(r->port, &w, &rd, &msg, -1) < 0) return -1;
+  *played = wire_get_int(&rd);
+  *queued = wire_get_int(&rd);
+  mynos_freeMsg(&msg);
+  return 0;
+}
+
+int mynos_sound_ring_volume(mynos_sound_ring * r, int level)
+{
+  wire_writer w;
+  wire_reader rd;
+  mynos_msg_t * msg;
+  int v;
+  start(&w, 8);                                    /* stream_volume */
+  wire_put_int(&w, r->stream);
+  wire_put_int(&w, level);
+  if (call(r->port, &w, &rd, &msg, -1) < 0) return -1;
+  v = (int)wire_get_int(&rd);
+  mynos_freeMsg(&msg);
+  return v;
+}
+
+int mynos_sound_ring_close(mynos_sound_ring * r, int drain)
+{
+  wire_writer w;
+  int ret;
+  start(&w, drain ? 3 : 4);                        /* close, stop */
+  wire_put_int(&w, r->stream);
+  ret = call_unit(r->port, &w);
+  free(r->mem);
+  r->mem = NULL;
+  return ret;
+}

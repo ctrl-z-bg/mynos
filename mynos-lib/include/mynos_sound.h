@@ -1,0 +1,76 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * mynos_sound.h: a C client of soundd (sound/1, services/sound): a
+ * stream whose samples go through a ring shared with soundd (open_shared,
+ * doc/decisions/media.md, choice 5), without a request per write.
+ *
+ * The ring is a shared message: a header of MYNOS_SOUND_RING_HEADER
+ * bytes, then the frames (stereo, 16-bit signed little-endian samples, at
+ * the stream's rate). The client writes frames at `written`, then moves
+ * `written` on; soundd reads them at `read`, then moves `read` on. Both
+ * count frames since the start, modulo 2^32; what the ring holds is
+ * written - read, never more than its frames. Each side reads the other's
+ * counter with acquire and writes its own with release.
+ *
+ *   mynos_sound_ring r;
+ *   if (mynos_sound_ring_open(&r, 48000, 48000 / 2) == 0) {
+ *     mynos_sound_ring_write(&r, frames, n);   (what fits)
+ *     mynos_sound_ring_wait(&r, 48000 / 4);    (until a quarter second is left)
+ *     ...
+ *     mynos_sound_ring_close(&r, 1);           (once played)
+ *   }
+ */
+
+#ifndef MYNOS_SOUND_H
+#define MYNOS_SOUND_H
+
+#define MYNOS_SOUND_RING_HEADER 64
+
+/* the header, at the shared message's start */
+struct mynos_sound_ring_header {
+  unsigned int written;          /* frames the client has put, mod 2^32 */
+  unsigned int frames;           /* the ring's size, in frames */
+  unsigned int rate;             /* the stream's rate */
+  unsigned int pad0[5];
+  unsigned int read;             /* frames soundd has taken, mod 2^32 */
+  unsigned int pad1[7];
+};
+
+typedef struct {
+  int port;                      /* soundd's */
+  int stream;                    /* its number in soundd */
+  void * mem;                    /* the shared message: header, then frames */
+  unsigned int size;             /* its bytes (whole pages) */
+  struct mynos_sound_ring_header * h;
+  short * ring;
+  unsigned int frames, rate;
+} mynos_sound_ring;
+
+/* a stream at rate (8000 to 96000) whose ring holds frames (256 to four
+   seconds' worth): 0, or -1 (no soundd, no memory, refused) */
+int mynos_sound_ring_open(mynos_sound_ring * r, int rate, unsigned int frames);
+/* frames the ring holds, not taken by soundd yet */
+unsigned int mynos_sound_ring_held(mynos_sound_ring * r);
+/* put up to n frames (n * 2 samples) in the ring: how many fit */
+unsigned int mynos_sound_ring_write(mynos_sound_ring * r, const short * pcm, unsigned int n);
+/* wait until the ring holds level frames or fewer (soundd answers at its
+   next block, 46 ms at most): 0, or -1 */
+int mynos_sound_ring_wait(mynos_sound_ring * r, unsigned int level);
+/* the stream's frames the card has played, and those not played yet */
+int mynos_sound_ring_position(mynos_sound_ring * r, long long * played, long long * queued);
+/* the stream's own volume, 0 to 100 (-1 asks): the one in use, or -1 */
+int mynos_sound_ring_volume(mynos_sound_ring * r, int level);
+/* the end: once what it holds has played (drain), or at once; frees r */
+int mynos_sound_ring_close(mynos_sound_ring * r, int drain);
+
+#endif

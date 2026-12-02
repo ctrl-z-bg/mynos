@@ -13,6 +13,8 @@ type _ request =
   | Stream_volume : int * int -> int request
   | Position : int -> (int * int) request
   | Output : (int * int) request
+  | Open_shared : int * int -> int request
+  | Wait : int * int -> unit request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -22,6 +24,8 @@ let level_f = Wire.(field "level" int)
 let rate_f = Wire.(field "rate" int)
 let stream_volume_args = Wire.(pair stream_f level_f)
 let position_codec = Wire.(pair (field "played" int) (field "queued" int))
+let open_shared_args = Wire.(pair rate_f (field "frames" int))
+let wait_args = Wire.(pair stream_f (field "frames" int))
 
 module Protocol = struct
   let id = "sound/1"
@@ -56,7 +60,14 @@ module Protocol = struct
         "The stream's frames that the card has played (the clock of what it plays), and \
          those it holds, not played yet."
         stream_f position_codec;
-      request ~safe:true 10 "output" "The card's rate and channels." Wire.unit info_codec ]
+      request ~safe:true 10 "output" "The card's rate and channels." Wire.unit info_codec;
+      request 11 "open_shared"
+        "A stream whose samples come through a ring shared with the program (mynos_sound.h): \
+         the same connection then carries a shared message, a 64-byte header and that many \
+         frames. Its number."
+        open_shared_args Wire.int;
+      request 12 "wait" "A shared stream: waits until its ring holds that many frames or fewer."
+        wait_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -75,6 +86,8 @@ module Protocol = struct
     | Stream_volume (s, v) -> case 8; Wire.write w stream_volume_args (s, v)
     | Position s -> case 9; Wire.write w stream_f s
     | Output -> case 10
+    | Open_shared (r, f) -> case 11; Wire.write w open_shared_args (r, f)
+    | Wait (s, f) -> case 12; Wire.write w wait_args (s, f)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -89,6 +102,8 @@ module Protocol = struct
     | 8 -> let s, v = Wire.read r stream_volume_args in Request (Stream_volume (s, v))
     | 9 -> Request (Position (Wire.read r stream_f))
     | 10 -> Request Output
+    | 11 -> let r, f = Wire.read r open_shared_args in Request (Open_shared (r, f))
+    | 12 -> let s, f = Wire.read r wait_args in Request (Wait (s, f))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -103,6 +118,8 @@ module Protocol = struct
     | Stream_volume _ -> Wire.int
     | Position _ -> position_codec
     | Output -> info_codec
+    | Open_shared _ -> Wire.int
+    | Wait _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

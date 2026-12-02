@@ -122,3 +122,12 @@ filter). A stream has its own volume (`stream_volume`), and `position`
 says how many of its frames the card has played: those mixed before the
 half it plays now, and of that half's as many as the time since it
 began, so within a few milliseconds. A player's pictures follow it.
+
+A stream's samples can also come through a ring shared with its program
+(`open_shared`, `mynos_sound.h`): a shared message of a 64-byte header
+(the program's count of frames written, soundd's of frames taken, each
+read with acquire and written with release) and the frames. The mix
+reads the ring where soundd's own queue would be; `wait` answers once the
+ring holds no more than asked. No request and no copy per write: what
+mediad (media.md) and SDL's audio need.
+

@@ -36,6 +36,7 @@
 #   tests/fpu/fpu                    the FPU state of each thread
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
+#   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
 #                                    (tmp/packages: index-2.json, native/;
@@ -71,6 +72,7 @@ make -C tests/bench
 make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
+make -C tests/sound
 make -C tests/stress
 make -C tests/pkgnative
 make -C mynos-lib/ocaml

@@ -27,6 +27,11 @@ type _ request =
   | Position : int -> (int * int) request
       (** a stream's frames played by the card, and those it still holds *)
   | Output : (int * int) request        (** the card's rate and channels *)
+  | Open_shared : int * int -> int request
+      (** [(rate, frames)]: a stream through a ring shared with soundd; the
+          ring follows as a shared message (C programs: mynos_sound.h) *)
+  | Wait : int * int -> unit request
+      (** [(stream, frames)]: a shared stream: until its ring holds no more *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
