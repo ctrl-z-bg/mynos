@@ -1,4 +1,4 @@
-# 12. Statements and commands
+# 13. Statements and commands
 
 In alphabetical order. In the forms, `[ ]` marks what may be left out,
 `…` what may be repeated; `n`, `x`, `c` are numbers (`c` a colour from 0
@@ -198,6 +198,13 @@ Errors: `GOSUB too deep (1000)`; the jumps' errors of `GOTO`.
 `GOTO target` — goes on from the line `target`. Checked before the
 program starts: `No line 100`, `No label again`, `GOTO into a FOR block`
 (or `WHILE`, `IF`), `GOTO into a SUB`, `GOTO out of a SUB`.
+
+### HELP — Ready.
+
+`HELP name` — writes what this reference says of a statement, a
+command or a function (`HELP PLAY` gives both the statement and
+`PLAY(n)`); `HELP` alone says how. The text is the manual's own, from
+the package (`/disk/pkg/basic/manual`). Errors: `No help for NAME`.
 
 ### IF
 

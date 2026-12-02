@@ -1,4 +1,4 @@
-# 14. Operators
+# 15. Operators
 
 From the one that binds tightest to the loosest:
 

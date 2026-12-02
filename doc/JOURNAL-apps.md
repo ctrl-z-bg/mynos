@@ -2737,3 +2737,29 @@ the index and the programs it lists.
 
 **Lesson.** The host's file system is not MyNOS's: a test that makes
 directories must be run where the program runs.
+
+## 2026-12-02 — BASIC's manual: keys in the tests, HELP, a game for two
+
+**What** (mynos-pa14.5, the owner's six points, 3, 4 and 6):
+- The examples' transcripts press keys: `⟨key q⟩`, `⟨key left⟩`, given
+  to `INKEY$` once what comes before them is written (as `⟨Esc⟩`); and
+  `RND` draws the same numbers in every run of the tests (a seed of the
+  tests'; `RANDOMIZE` alone still draws its own). Chapter 10's games
+  are tests now: the keys' codes, and a game of Catch.
+- `HELP NAME` at `Ready.` writes the reference's entries for a
+  statement or a function, read from the manual in the package (so the
+  two never differ), cut into words at the screen's width.
+- Chapter 12, "A game for two": Duel, two ships on two machines over
+  `LINK`, in lock-step (each frame: send my state, receive the other's,
+  both work out the same hits, mirrored), with sprites, `FRAME` and
+  `PLAY`; tested against `echo.test`, where the other ship is your
+  mirror and the game ends even. The reference moved to chapters 13 to
+  15.
+
+**Found.** A program block followed by prose and then its output is
+not tested with that output: the output must come right after it. The
+game's first draft passed as "compiled" only; a deliberately wrong line
+in its output showed it, and the prose moved before the program.
+
+**Lesson.** A passing test that cannot fail tests nothing: break it
+once on purpose.
