@@ -36,6 +36,14 @@ case ${ARCH:-i386} in
     aarch64) pc= disk_drv=vblkd slow=2 ;;    # (emulated: some waits doubled)
     *)       pc=yes disk_drv=ata slow=1 ;;
 esac
+# the sound card (run-qemu.sh's choice): virtio on AArch64, and on the
+# x86-64 with VIRTIO; the Sound Blaster 16 else
+vsound=
+case ${ARCH:-i386} in
+    aarch64) vsound=yes ;;
+    x86_64) [ -n "${VIRTIO:-}" ] && vsound=yes ;;
+esac
+[ -n "${SOUNDCARD:-}" ] && { vsound=; [ "$SOUNDCARD" = virtio ] && vsound=yes; }
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
@@ -1487,7 +1495,8 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
     tools/net-peer.py files $files_port tmp/packages & files7_pid=$!
-    # a Sound Blaster 16, recorded into a WAV file (mynos-7jn)
+    # the sound card (a Sound Blaster 16, or virtio's), recorded into a WAV
+    # file (mynos-7jn)
     NET=1 HTTP=$http_port DISK=$([ -f $img ] && echo $img) \
     SOUND="wav:$wav" MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2206,8 +2215,12 @@ if [ -f system/ramdisk.dsk ]; then
     expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
     # Web Audio's engine (A4): its graphs checked in MyNOS (watest)
     expect "watest: all 6 checks passed"
-    if [ -n "$pc" ]; then                            # no sound card on virt
-    expect "soundd: Sound Blaster 16 (DSP 4.05)"
+    if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
+    if [ -n "$vsound" ]; then
+        expect "soundd: virtio sound (stream 0 of"
+    else
+        expect "soundd: Sound Blaster 16 (DSP 4.05)"
+    fi
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
     expect "ringtest: 19200 frames through a shared ring, played"

@@ -32,8 +32,8 @@ let pause_args = Wire.(pair stream_f (field "paused" int))
 module Protocol = struct
   let id = "sound/1"
   let summary =
-    "Sound (soundd, in C): streams of samples mixed and played by a Sound Blaster 16, \
-     tones, the volume."
+    "Sound (soundd, in C): streams of samples mixed and played by a virtio sound card, \
+     a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume."
   let requests = Ipc.[
       request ~safe:true 0 "info"
         "A stream's from open: samples a second, and channels (16-bit signed samples, \

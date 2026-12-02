@@ -636,6 +636,20 @@ loading), then about 1 MB each ten minutes, Ariadne's heap 8 to 13 MB
 (mynos-6ujq). Its MP3 found that a Xing header's frame count stopped a
 live stream at the first file's length (a live stream has no end now).
 
+**A4** (2026-12-02): the Web Audio API in mediad (choice 8, "As built"):
+WPT `webaudio` 4132 of 4216 subtests; a page's game sounds heard on the
+card in lane g.
+
+**A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
+the first output stream that plays 44100 Hz, 16-bit stereo, four periods
+of 1024 frames (23 ms each) offered on its txq, each the card gives back
+mixed again; stopped after 20 s of silence (its periods kept), started
+with the next sound. soundd takes a virtio card if there is one, else
+HDMI or the Sound Blaster. `run-qemu.sh` adds `virtio-sound-pci` (output
+only) on AArch64 and, with `VIRTIO=1`, on the x86-64; the i386 keeps its
+Sound Blaster 16 (`SOUNDCARD=` chooses). Lane g hears every tone through
+it on AArch64's `virt` and the x86-64, as on the i386's SB16.
+
 ## Testing
 
 - **WPT in MyNOS** (`ariadne/wpt/run.sh`, with `VIRTIO=1`):
@@ -650,8 +664,8 @@ live stream at the first file's length (a live stream has no end now).
     on the host with ffmpeg and kept small (a second each) in
     `tests/media/`.
   - The check is that each file sounds right, not just that it plays.
-  - On every architecture, even one without a sound card (AArch64's
-    virt until A5), `mediatool` is built for MyNOS. It decodes each test
+  - On every architecture, even one without a sound card (a Raspberry
+    Pi under QEMU), `mediatool` is built for MyNOS. It decodes each test
     file with mediad's own code, and the test checks the exact frame
     count and the tone, within 1%. The float decoders round differently
     on each architecture, so the samples are not compared bit for bit.
