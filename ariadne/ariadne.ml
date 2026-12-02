@@ -269,6 +269,9 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
 (* an img's state for the page's scripts (image_state, below) *)
 let image_state_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [ "1"; "0"; "0" ])
+(* share_layout, defined below (the window's layout) *)
+let share_layout_ref : (loaded -> Scripts.session -> size:(unit -> int * int) -> before:(unit -> unit) -> unit) ref =
+  ref (fun _ _ ~size:_ ~before:_ -> ())
 let image_pixels_ref : (loaded -> Dom.node -> string list) ref = ref (fun _ _ -> [])
 let decode_picture_ref : (string -> string list) ref = ref (fun _ -> [])
 let set_scroll_ref : (loaded -> Dom.node -> int -> int -> unit) ref = ref (fun _ _ _ _ -> ())
@@ -407,12 +410,36 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
      its scripts (browsers show what they have while scripts load and
      run); they then run with the tree held, a script at a time *)
   let shown = ref false in
+  (* once shown (laid out by the window), one layout of the document, as
+     browsers have: its scripts' geometry reads while it loads are of the
+     window's layout, at the size it is shown at (not one of their own,
+     made again by the window: Amazon's results, twice 3.4 s); the
+     script-blocking sheets (the parser's) waited for and in it, the
+     parser's insertions seen (the styles of all made again, as the
+     scripts' own layout did) *)
+  let shared = ref false in
+  let share () =
+    match l.js, l.laid with
+    | Some ss, Some (w, _) when !shown && not !shared ->
+      shared := true;
+      let size = ref (w, l.lh) in
+      let ins_seen = ref (Atomic.get Treebuilder.document_insertions) in
+      Mutex.protect Scripts.dom_lock (fun () ->
+          !share_layout_ref l ss
+            ~size:(fun () -> (match l.laid with Some (w, _) -> size := (w, l.lh) | None -> ()); !size)
+            ~before:(fun () ->
+                let sh = current_sheets ~wait_for:(fun u -> Hashtbl.mem parser_sheets u) ~get css doc in
+                if not (List.length sh = List.length l.sheets && List.for_all2 ( == ) sh l.sheets) then
+                  (l.laid <- None; l.styled <- None);
+                let ins = Atomic.get Treebuilder.document_insertions in
+                if ins <> !ins_seen then (ins_seen := ins; l.laid <- None; l.styled <- None)))
+    | _ -> () in
   let show () =
     if not !shown then begin
       if parser <> None then l.sheets <- current_sheets ~wait:true ~get css doc;
       shown := true;
       match early with
-      | Some f -> f l; trace "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ()))
+      | Some f -> f l; trace "page %s: shown (its head's scripts run), at %.0f ms" url (ms t0 (now ())); share ()
       | None -> ()
     end in
   (* once shown, the window reads the tree too: a script runs holding it *)
@@ -427,7 +454,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
     l.js <- Some ss;
     (* (fresh: its own layout, while loading, made again when an element
        scrolled) *)
-    hook_session l ss in
+    hook_session l ss;
+    share () in
   (* the parse, once the page is shown: laid out again as it grows (at
      most every half second) *)
   let t_parsed = ref 0. in
@@ -1400,31 +1428,43 @@ let image_state l (n : Dom.node) =
 
 (* a page shown (the window's, or a frame's): its scripts' layout is the
    window's, at the size it is shown; their timers; its pictures *)
+(* the scripts' layout and styles: the window's, at [size] ([before]
+   each time: what makes it stale besides the scripts' changes) *)
+let share_layout l (s : Scripts.session) ~size ~before =
+  (* the scripts' own layout before took their changes (Dom_api's dirt):
+     the window's styles, made before, may not have seen them: made again
+     (mynos-ea9s) *)
+  if s.Scripts.dom.loading_restyled then begin
+    s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
+  end;
+  s.laid <- None; s.laid_scrolled <- None;
+  let seen = ref s.Scripts.dom.version in
+  (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
+  s.styles <- Some (fun () ->
+      before ();
+      if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
+      let width, height = size () in
+      restyle_at l ~width ~height);
+  (* the pictures arrived since (fonts: refresh): a script's layout is
+     made again with them (its window's waits up to a second) *)
+  s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized) + 1_000_000 * l.scroll_gen);
+  s.layout <- (fun () ->
+      before ();
+      if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
+      if Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized then l.laid <- None;
+      let width, height = size () in
+      let page = layout_at l ~width ~height in
+      (page, match l.styled with
+        | Some (_, st) -> st
+        | None -> Style.compute ~width ~height l.sheets l.doc))
+
+let () = share_layout_ref := share_layout
+
 let attach l ~width ~height =
   l.attached <- true;
   (match l.session with
    | Some s ->
-     (* the scripts' layout while loading took their changes (Dom_api's
-        dirt): the window's styles, made before, may not have seen them:
-        made again (mynos-ea9s) *)
-     if s.Scripts.dom.loading_restyled then begin
-       s.dom.loading_restyled <- false; l.styled <- None; l.laid <- None
-     end;
-     let seen = ref s.Scripts.dom.version in
-     (* the styles alone (offsetParent, most of getComputedStyle): no layout *)
-     s.styles <- Some (fun () ->
-         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
-         restyle_at l ~width:(width ()) ~height:(height ()));
-     (* the pictures arrived since (fonts: refresh): a script's layout is
-        made again with them (its window's waits up to a second) *)
-     s.fresh <- (fun () -> Mutex.protect pics_lock (fun () -> l.sized) + 1_000_000 * l.scroll_gen);
-     s.layout <- (fun () ->
-         if s.dom.version <> !seen then (seen := s.dom.version; l.laid <- None; l.restyle <- true);
-         if Mutex.protect pics_lock (fun () -> l.sized) <> l.laid_sized then l.laid <- None;
-         let page = layout_at l ~width:(width ()) ~height:(height ()) in
-         (page, match l.styled with
-           | Some (_, st) -> st
-           | None -> Style.compute ~width:(width ()) ~height:(height ()) l.sheets l.doc));
+     share_layout l s ~size:(fun () -> (width (), height ())) ~before:ignore;
      Scripts.start s
    | None -> ())
 
