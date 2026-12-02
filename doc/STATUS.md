@@ -3517,3 +3517,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `tools/toolchain-to-disk.sh`; `pkg optimize` there. Tried in QEMU:
   hello 36 times as fast as bytecode, bench's cpu 73 to 497
   (JOURNAL-next, doc/decisions/ocaml-native.md). Not in the suites.
+- **2026-12-02** — `main` moved up to `next` (the owner's go): the
+  x86-64 toolchain inside MyNOS. Suites: every failure of the full run
+  (gui, files, trace, sound, and on x86-64 the browser's checks, whose
+  `pkg` lost its first key under the load) passed in its lane alone.
