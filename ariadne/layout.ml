@@ -127,6 +127,7 @@ type tsrc = { tnode : Dom.node; tstart : int; tend : int; tshown : string; tfont
 type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
              hpe : bool;                 (* found by hit testing (pointer-events not none, visible) *)
              hz : (int * int) list;      (* its place in the painting order (the items' zkey) *)
+             ho : int list;              (* ... at the same level: tree order (the items' order key) *)
              htext : tsrc option;        (* a word's or space's: its text (carets) *)
              hstick : int;               (* inside a sticky box: its element (its innermost), else 0 *)
              hclip : (int * int * int * int) option }
@@ -184,7 +185,8 @@ type flex_static = { fcolumn : bool; freverse : bool; fwrap_rev : bool; fjustify
 type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int;
                  parea : (int option * int option * int option * int option) option;
                  pflex : flex_static option;
-                 pkeep : bool }   (* a grid container's descendant (not child): its own static position kept *)
+                 pkeep : bool;    (* a grid container's descendant (not child): its own static position kept *)
+                 pkey : int list }   (* its place in tree order: the order key of what was emitted before it *)
                  (* a grid container's child: its grid area's left, right, top, bottom (None: the padding edge) *)
 
 (* what [block] gives back *)
@@ -200,7 +202,7 @@ type result = {
 type recorded = {
   r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
   r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
-  r_items : item array; r_zkeys : (int * int) list array; r_links : link array; r_hits : hit array; r_frags : hit array;
+  r_items : item array; r_zkeys : (int * int) list array; r_okeys : (int * int list) array; r_links : link array; r_hits : hit array; r_frags : hit array;
   r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
   r_scrollers : (int * scroller) list;
   r_result : result;
@@ -224,6 +226,15 @@ type out = {
      positioned box it is in); each item's, beside it *)
   mutable zkey : (int * int) list;
   zkeys_ : (int * int) list Dynarray.t;
+  (* ... and, at the same level, tree order (CSS 2.1 Appendix E: positioned
+     boxes with z-index auto or 0, and the flow, in tree order): each item's
+     key (compared as lists, a shorter one first), the next one's prefix and
+     number; an absolutely positioned box, laid out at its containing block's
+     end, takes the place it has in the tree (pkey) *)
+  mutable oprefix : int list;
+  mutable oseq : int;
+  okeys_ : int list Dynarray.t;
+  item_keys : (int, int list) Hashtbl.t;              (* a flex or grid item's order key when it was laid out *)
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
   mutable scrollers_ : (int * scroller) list;
   measures : (int * int * int, int * int) Hashtbl.t;   (* element, width, cbh (-1: none) -> border box w, h *)
@@ -344,9 +355,22 @@ let clipped o it =
              | None -> (x0, y0, x1, y1) in
            Some (Round { r with clip = Some clip }) else None)
 
+(* the next item's order key; where the tree is now (an absolutely
+   positioned box's: after what was emitted before it, before what follows) *)
+let next_okey o = let k = o.oprefix @ [ o.oseq ] in o.oseq <- o.oseq + 1; k
+let here_key o = o.oprefix @ [ o.oseq - 1 ]
+
+(* tree order's keys compared: a shorter first where one is the other's start *)
+let rec compare_okeys a b = match a, b with
+  | [], [] -> 0 | [], _ -> -1 | _, [] -> 1
+  | x :: xs, y :: ys -> if x <> y then compare x y else compare_okeys xs ys
+
+let add_item o it zk =
+  Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ zk; Dynarray.add_last o.okeys_ (next_okey o)
+
 let emit o it =
   let it = with_op o it in
-  if o.dry = 0 then Option.iter (fun it -> Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ o.zkey) (clipped o it)
+  if o.dry = 0 then Option.iter (fun it -> add_item o it o.zkey) (clipped o it)
 
 (* (a slot kept for a box's background, set once its height is known: cut
    by the clip as emitted items are) *)
@@ -562,18 +586,20 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     let mat = tf_matrix (transforms st) ~bw ~bh in
     let ox = float (bx + px (fst st.torigin) ~of_:bw) and oy = float (by + px (snd st.torigin) ~of_:bh) in
     let full = mat_mul (mat_mul (mat_translate ox oy) mat) (mat_translate (-. ox) (-. oy)) in
-    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
-    Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
-    let items = Array.map snd subs in
+    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.okeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Dynarray.get o.okeys_ m.mi) subs in
+    Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
+    let items = Array.map (fun (_, _, it) -> it) subs in
     let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
         let x, y, w, h = item_box it in
         if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
         (max_int, max_int, min_int, min_int) items in
     Dynarray.truncate o.items_ m.mi;
     Dynarray.truncate o.zkeys_ m.mi;
+    Dynarray.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
       Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None });
-      Dynarray.add_last o.zkeys_ o.zkey
+      Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ o.zkey
     end;
     let remap get set len from =
       for i = from to len - 1 do set i (get i) done in
@@ -651,20 +677,22 @@ let rounded it rr =
 let round_group o m rr =
   let n = Dynarray.length o.items_ in
   if o.dry = 0 && m.mi < n then begin
-    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
-    Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
-    let key = fst subs.(0) in
-    let items = Array.map snd subs in
+    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.okeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Dynarray.get o.okeys_ m.mi) subs in
+    Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
+    let key = (fun (k, _, _) -> k) subs.(0) in
+    let items = Array.map (fun (_, _, it) -> it) subs in
     let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
         let x, y, w, h = item_box it in
         if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
         (max_int, max_int, min_int, min_int) items in
     Dynarray.truncate o.items_ m.mi;
     Dynarray.truncate o.zkeys_ m.mi;
+    Dynarray.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
       Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
                                           clip = None; round = Some rr; sticky = None });
-      Dynarray.add_last o.zkeys_ key
+      Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ key
     end
   end
 
@@ -676,19 +704,21 @@ let sticky_group o m (k : sticky) =
   let n = Dynarray.length o.items_ in
   if o.dry = 0 then begin
     if m.mi < n then begin
-      let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
-      Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
-      let items = Array.map snd subs in
+      let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.okeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Dynarray.get o.okeys_ m.mi) subs in
+      Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
+      let items = Array.map (fun (_, _, it) -> it) subs in
       let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
           let x, y, w, h = item_box it in
           if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
           (max_int, max_int, min_int, min_int) items in
       Dynarray.truncate o.items_ m.mi;
       Dynarray.truncate o.zkeys_ m.mi;
+    Dynarray.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
         Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
                                             clip = None; round = None; sticky = Some k });
-        Dynarray.add_last o.zkeys_ o.zkey
+        Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ o.zkey
       end
     end;
     for i = m.mh to Dynarray.length o.hits_ - 1 do
@@ -1600,7 +1630,7 @@ let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
 let fork_out o =
   { o with caller = Some o; measures = Hashtbl.create 64; intrinsics = Hashtbl.create 16; dry = o.dry + 1;
            items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create ();
-           frags_ = Dynarray.create (); zkeys_ = Dynarray.create (); recorded_ = Hashtbl.create 1 }
+           frags_ = Dynarray.create (); zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1 }
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
@@ -1760,9 +1790,10 @@ and resolve_atom o a ~cw =
   | _ -> a
 
 (* an absolutely positioned box, to lay out with its containing block *)
-and register_abs ?pflex o (n : Dom.node) (st : Style.t) ~x ~y =
+and register_abs ?pflex ?pkey o (n : Dom.node) (st : Style.t) ~x ~y =
   if o.dry = 0 then begin
-    let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex; pkeep = false } in
+    let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex; pkeep = false;
+              pkey = (match pkey with Some k -> k | None -> here_key o) } in
     match st.position, o.abs with
     | Fixed, l ->
       (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
@@ -1770,7 +1801,11 @@ and register_abs ?pflex o (n : Dom.node) (st : Style.t) ~x ~y =
     | _, [] -> ()
   end
 
-and layout_abs o cb p ~depth = timed "abs" (fun () -> layout_abs_ o cb p ~depth)
+and layout_abs o cb p ~depth = timed "abs" (fun () ->
+    let prefix = o.oprefix and seq = o.oseq in
+    o.oprefix <- p.pkey; o.oseq <- 0;
+    Fun.protect ~finally:(fun () -> o.oprefix <- prefix; o.oseq <- seq)
+      (fun () -> layout_abs_ o cb p ~depth))
 and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
   (* in a grid container: its grid area is its containing block *)
   let cbx, cby, cbw, cbh = match p.parea with
@@ -1925,6 +1960,9 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
   | Some res -> incr stats_dry_replayed; res
   | None ->
   let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ and cbh_in = o.cbh in
+  (* (its items' order keys, kept relative to where it began: the prefix
+     then, and the number, both of the next item's) *)
+  let oprefix0 = o.oprefix and oseq0 = o.oseq in
   let rec record res = timed "record" (fun () -> record_ res)
   and record_ res =
     let slice d from = Array.init (Dynarray.length d - from) (fun i -> Dynarray.get d (from + i)) in
@@ -1935,7 +1973,13 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
       take (List.length l - n0) l in
     Hashtbl.replace o.recorded_ n.id
       { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_cbh = cbh_in; r_legacy = legacy;
-        r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi; r_links = slice o.links_ m.ml;
+        r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi;
+        r_okeys = (let n0 = List.length oprefix0 in
+                   Array.map (fun k ->
+                       (* prefix0 @ [ seq ] @ rest: (seq - seq0, rest) *)
+                       let rec drop i l = if i = 0 then l else match l with _ :: r -> drop (i - 1) r | [] -> [] in
+                       match drop n0 k with s :: rest -> (s - oseq0, rest) | [] -> (0, []))
+                     (slice o.okeys_ m.mi)); r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
         r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
         r_result = res } in
@@ -1944,6 +1988,11 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     incr stats_replayed;
     Array.iter (Dynarray.add_last o.items_) r.r_items;
     Array.iter (Dynarray.add_last o.zkeys_) r.r_zkeys;
+    (let top = ref (-1) in
+     Array.iter (fun (d, rest) ->
+         if d > !top then top := d;
+         Dynarray.add_last o.okeys_ (o.oprefix @ (o.oseq + d) :: rest)) r.r_okeys;
+     o.oseq <- o.oseq + !top + 1);
     Array.iter (Dynarray.add_last o.links_) r.r_links;
     Array.iter (Dynarray.add_last o.hits_) r.r_hits;
     Array.iter (Dynarray.add_last o.frags_) r.r_frags;
@@ -1996,7 +2045,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | _ -> None in
   (match level with Some l when o.dry = 0 -> o.zkey <- z0 @ [ l ] | _ -> ());
   let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
-  let slot it = Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ bg_key in
+  let slot it = add_item o it bg_key in
   (if o.dry > 0 then incr stats_dry else incr stats_real);
   if profiling then prof_count n;
   (* a picture: a box of its size, drawn in its content box *)
@@ -2058,7 +2107,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let clip_out = o.clip in
   if transformed then o.clip <- None;
   let hit_slot = Dynarray.length o.hits_ in
-  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = None; hstick = 0 };
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext = None; hclip = None; hstick = 0 };
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
@@ -2212,7 +2261,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     end
   end;
   o.clip <- saved_clip;
-  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = o.clip; hstick = 0 };
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = (Dynarray.get o.hits_ hit_slot).ho; htext = None; hclip = o.clip; hstick = 0 };
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
@@ -2517,7 +2566,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
              | Some (tnode, tstart, tend), Space -> Some { tnode; tstart; tend; tshown = " "; tfont = f }
              | _ -> None in
-           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; htext; hclip = o.clip; hstick = 0 }
+           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext; hclip = o.clip; hstick = 0 }
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
@@ -2685,6 +2734,7 @@ and abs_children o (n : Dom.node) ~x ~y =
 
 (* an item laid out at (ix, iy), its border box bw wide (and bh high) *)
 and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
+  (match it with Item (nd, _) when o.dry = 0 -> Hashtbl.replace o.item_keys nd.Dom.id (here_key o) | _ -> ());
   match it with
   | Item (c, cst) ->
     ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
@@ -2985,11 +3035,26 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
   List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
         let a = match cst.align_self with "auto" -> st.align_items | a -> a in
-        register_abs o c cst ~x ~y
+        register_abs o c cst ~x ~y ?pkey:(abs_child_key o n c)
           ~pflex:{ fcolumn = column; freverse = reverse; fwrap_rev = st.wrap_reverse; fjustify = st.justify;
                    falign = a; fw = cw; fh = height }
       | _ -> ()) (Nodes.flat_children n);
   height
+
+(* a flex or grid container's absolutely positioned child, registered once
+   its items are laid out: its place in tree order, before the next of its
+   siblings laid out as an item (Google's sign-in: a white overlay, first,
+   painted over the card that follows it) *)
+and abs_child_key o (n : Dom.node) (c : Dom.node) =
+  let rec after = function
+    | [] -> None
+    | (x : Dom.node) :: rest when x == c ->
+      let rec first = function
+        | [] -> None
+        | (y : Dom.node) :: r -> (match Hashtbl.find_opt o.item_keys y.Dom.id with Some k -> Some k | None -> first r) in
+      first rest
+    | _ :: rest -> after rest in
+  after (Nodes.flat_children n)
 
 (* ---- grid: CSS Grid Layout's algorithm. The explicit grid (§7: track
    lists with their line names, auto repetitions, areas), placement (§8:
@@ -3605,9 +3670,10 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
   List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
       | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
         if st.position <> Static && cst.position = Absolute && o.dry = 0 then begin
-          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (area cst); pflex = None; pkeep = false } in
+          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (area cst); pflex = None; pkeep = false;
+                    pkey = (match abs_child_key o n c with Some k -> k | None -> here_key o) } in
           match o.abs with l :: _ -> l := p :: !l | [] -> ()
-        end else register_abs o c cst ~x ~y
+        end else register_abs o c cst ~x ~y ?pkey:(abs_child_key o n c)
       | _ -> ()) (Nodes.flat_children n);
   (if o.dry = 0 then
      let cnames, coff, rnames, roff = gnames in
@@ -3992,7 +4058,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
             vw = width; vh = height; dry = 0; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
-            zkey = []; zkeys_ = Dynarray.create () } in
+            zkey = []; zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 64 } in
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with
@@ -4049,10 +4115,11 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
     | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else compare_zkeys xs []
     | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else compare_zkeys [] ys
     | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else compare_zkeys xs ys in
-  let items = Dynarray.to_array o.items_ and zkeys = Dynarray.to_array o.zkeys_ in
+  let items = Dynarray.to_array o.items_ and zkeys = Dynarray.to_array o.zkeys_ and okeys = Dynarray.to_array o.okeys_ in
   let order = Array.init (Array.length items) Fun.id in
-  if not (Array.length zkeys <> Array.length items || not (Array.exists (fun k -> k <> []) zkeys)) then
-    Array.stable_sort (fun a b -> compare_zkeys zkeys.(a) zkeys.(b)) order;
+  if Array.length zkeys = Array.length items && Array.length okeys = Array.length items then
+    Array.stable_sort (fun a b -> let c = compare_zkeys zkeys.(a) zkeys.(b) in
+                        if c <> 0 then c else compare_okeys okeys.(a) okeys.(b)) order;
   let items = Array.map (fun i -> items.(i)) order in
   (* sticky boxes: their containing blocks' boxes, now that they are laid out *)
   let items =
@@ -4277,12 +4344,13 @@ let element_at _idx page ~x ~y =
                  && (match h.hclip with Some (x0, y0, x1, y1) -> x >= x0 && x < x1 && y >= y0 && y < y1 | None -> true) in
   (* the one painted last there (CSS 2.1 Appendix E: by stacking level,
      then in tree order): a later one at the same level over an earlier *)
+  let above h b = let c = zcompare h.hz b.hz in if c <> 0 then c > 0 else compare_okeys h.ho b.ho >= 0 in
   let top a = Array.fold_left (fun best h ->
       if not (inside h) then best
-      else match best with Some b when zcompare h.hz b.hz < 0 -> best | _ -> Some h) None a in
+      else match best with Some b when not (above h b) -> best | _ -> Some h) None a in
   (* (a ::before's or ::after's box: its element's) *)
   Option.map Dom.originating (match top page.frags, top page.hits with
-    | Some f, Some h -> Some (if zcompare f.hz h.hz >= 0 then f.hnode else h.hnode)
+    | Some f, Some h -> Some (if above f h then f.hnode else h.hnode)
     | Some f, None -> Some f.hnode
     | None, Some h -> Some h.hnode
     | None, None -> None)

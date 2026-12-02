@@ -589,6 +589,21 @@ let generated () =
   check "fixed: scrolled, where the viewport is"
     (at scrolled = Some 1550 && on scrolled 1560 && not (on scrolled 560)
      && Layout.scrolled scrolled ~sx:0 ~sy:0 |> at = Some 550);
+  (* positioned boxes with z-index auto, at the same level: painted in
+     tree order (CSS 2.1 Appendix E), though an absolutely positioned one
+     is laid out at its containing block's end: an earlier overlay under a
+     later card (Google's sign-in: its heading was hidden) *)
+  let under display =
+    let doc, page = laid (base ^ "<div style='position:relative;display:" ^ display ^ "'>"
+                          ^ "<div id=o style='position:absolute;inset:0;background:#fff'></div>"
+                          ^ "<div id=c style='position:relative'><h1 id=h>Sign in</h1></div></div>") in
+    let first p = let r = ref (-1) in Array.iteri (fun i it -> if !r < 0 && p it then r := i) page.Layout.items; !r in
+    let overlay = first (function Layout.Fill f -> f.color = 0xFFFFFF && f.w > 50 | _ -> false)
+    and text = first (function Layout.Text t -> t.s = "Sign" | _ -> false) in
+    overlay >= 0 && text > overlay
+    && (match Layout.element_at (Layout.index page) page ~x:10 ~y:40 with Some n -> n == by_id doc "h" | None -> false) in
+  check "positioned, z-index auto: an earlier absolute box painted under a later relative one"
+    (under "block" && under "flex" && under "grid");
   (* sticky (CSS Positioned Layout 3 §3.4): in flow, then held inside the
      viewport less its insets, as far as its containing block goes *)
   let doc, page = laid (base ^ "<div style='height:60px'>top</div><div id=h style='position:sticky;top:0;height:40px'>header</div>"
