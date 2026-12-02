@@ -3505,3 +3505,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   file. A disk made before keeps its 64 MB: `tools/grow-disk.sh` makes
   a larger one with the same files (manual 5.6). Room for /disk/ocaml
   on x86-64 (mynos-p47q).
+- **2026-12-02** — `main` moved up to `next` (024c634, the owner's go):
+  the clipboard through VNC, BASIC's Ctrl-V, the 256 MB disk; lanes c
+  and g passed on the three before. basic republished from it
+  (mynos-packages 2f75db1): Ctrl-V and chapter 1's full-screen
+  greeting (mynos-basic's).
