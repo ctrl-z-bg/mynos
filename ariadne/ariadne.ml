@@ -6,6 +6,7 @@
      ariadne --time URL             the time of each stage
      ariadne --check-images         imaged checked (tools/run-tests.sh)
      ariadne --check-js             jsd checked (tools/run-tests.sh)
+     ariadne --check-media          media elements checked (tools/run-tests.sh)
 
    A page is loaded (Loader), decoded (Encoding), parsed by the HTML
    Standard's parser (Html, into Dom); its style sheets are fetched and
@@ -1360,6 +1361,52 @@ let attach l ~width ~height =
    | None -> ())
 
 let () = image_state_ref := image_state
+
+(* ariadne --check-media: media elements, from MyNOS (tools/run-tests.sh):
+   an <audio> of a WAV the page makes (2 s, a data: URL), muted (allowed
+   to play), its events in order, its metadata, a seek, its end; mediad
+   plays it on the card, or silently without one *)
+let media_check_page = {|<!doctype html><title>media</title><script>
+const le = (v, n) => { let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode((v >>> (8 * i)) & 255); return s; };
+const n = 16000;
+let b = "RIFF" + le(36 + n, 4) + "WAVEfmt " + le(16, 4) + le(1, 2) + le(1, 2) + le(8000, 4) + le(8000, 4) + le(1, 2) + le(8, 2) + "data" + le(n, 4);
+for (let i = 0; i < n; i++) b += String.fromCharCode(128 + Math.round(60 * Math.sin(2 * Math.PI * 440 * i / 8000)));
+const log = [], a = new Audio();
+const types = [a.canPlayType("audio/mpeg"), a.canPlayType("audio/ogg; codecs=opus"), a.canPlayType("video/x-nothing")];
+for (const t of ["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing",
+                 "pause", "seeking", "seeked", "ended", "error", "emptied", "abort", "waiting"])
+  a.addEventListener(t, () => log.push(t));
+let duration = null, seekedAt = null;
+a.addEventListener("loadedmetadata", () => { duration = a.duration; });
+a.addEventListener("seeked", () => { seekedAt = a.currentTime; });
+a.addEventListener("playing", () => setTimeout(() => { a.currentTime = 1.5; }, 300), { once: true });
+a.addEventListener("ended", () => {
+  document.title = "done " + JSON.stringify({ types, log, duration, seeked: Math.abs(seekedAt - 1.5) < 0.25, time: a.currentTime, ended: a.ended, paused: a.paused,
+    seekable: a.seekable.length ? a.seekable.end(0) : -1, error: a.error && a.error.message });
+});
+a.addEventListener("error", () => { document.title = "done " + JSON.stringify({ log, error: a.error.code + " " + a.error.message }); });
+a.muted = true;
+a.src = "data:audio/wav;base64," + btoa(b);
+a.play().then(() => log.push("resolved"), e => log.push("rejected " + e.name));
+</script>|}
+
+let check_media () =
+  let l = load ~html:media_check_page "http://media.check/" in
+  attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
+  let title () = match l.session with
+    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+        match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
+    | None -> "" in
+  let rec wait i = let t = title () in
+    if String.starts_with ~prefix:"done " t || i = 0 then t else (Thread.delay 0.1; wait (i - 1)) in
+  let t = wait 300 in
+  let expected = {|done {"types":["maybe","probably",""],"log":["play","waiting","loadstart","durationchange","loadedmetadata","loadeddata","canplay","playing","resolved","canplaythrough","seeking","seeked","pause","ended"],"duration":2,"seeked":true,"time":2,"ended":true,"paused":true,"seekable":2,"error":null}|} in
+  let ok = t = expected in
+  Printf.printf "ariadne: media: %-40s %s\n" "an <audio>: events, seek, end" (if ok then "ok" else "FAIL");
+  if not ok then Printf.printf "ariadne: media: %s\n" t;
+  print_endline (if ok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
+  (match l.session with Some s -> Scripts.close s | None -> ());
+  exit (if ok then 0 else 1)
 
 (* an img's pixels for a canvas's drawImage (createPattern): at its own
    size, from a picture decoded at that size or decoded now (a
@@ -3251,6 +3298,7 @@ let () =
   | [ "--time"; url ] -> time url
   | [ "--check-images" ] -> Check_images.run ()
   | [ "--check-js" ] -> Check_js.run ()
+  | [ "--check-media" ] -> check_media ()
   | [ url ] when url <> "" && url.[0] <> '-' -> windowed (fun () -> window (Url.of_typed url))
   | [] -> windowed (fun () -> window "about:start")
   | _ -> usage ()

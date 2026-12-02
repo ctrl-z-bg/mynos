@@ -179,6 +179,26 @@ drops the frames before the target:
 `mediatool FILE OUT PIECE SEEK_MS [AFTER_MS]` checks this against a full
 decode.
 
+**Ariadne's `<audio>`, as built in A2:** each media element's resource is
+a mediad session and a thread of Ariadne's that fetches its bytes
+(`Loader.stream`: a `Range` request, `bytes=0-` at first, from mediad's
+offset after a seek; a server that answers 200 is read from its start)
+and feeds them (`ariadne/media_element.ml`). The element itself is the
+prelude's: the HTML Standard's load and resource selection algorithms
+(`src`, else `source` children in order, their `type` asked of
+`canPlayType`), the resource fetch (its ready states and events,
+`progress`, `stalled`, `suspend`), `play()` and `pause()` with their
+promises, seeking, the end and `loop`, `volume` and `muted`, `buffered`,
+`played`, `seekable`. `preload=none` fetches nothing until it plays;
+`preload=metadata` holds the fetch once the headers are read. Autoplay
+(the `autoplay` attribute, `play()` before the user has used the page)
+is allowed when muted, after the user's first click, or with
+`ARIADNE_AUTOPLAY` set (WPT runs). A `playbackRate` other than 1 throws
+`NotSupportedError`, as the Standard allows: mediad plays at the media's
+own speed. Without a sound card mediad plays on a clock, so a page's
+media still advance, end and fire their events. `ariadne --check-media`
+(lane g) checks an `<audio>`'s events, a seek and its end.
+
 **Limits:**
 
 - a session's memory, its buffered bytes and its decoded frames are each
