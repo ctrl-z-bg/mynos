@@ -933,7 +933,9 @@ packages, with their version when it is older than the index's;
 network. `optimize` compiles an installed package's programs to native
 code, here, from the sources it keeps in `/disk/pkg/NAME/src`, with
 MyNOS's own native compiler, `/disk/ocaml/bin/ocamlopt` (on a Raspberry
-Pi's card, unless it was made with `TOOLCHAIN=0`, appendix H): `PROG.opt` beside
+Pi's card, unless it was made with `TOOLCHAIN=0`; on x86-64, put on the
+disk by `tools/toolchain-to-disk.sh`; appendix H. Not on the i386):
+`PROG.opt` beside
 `PROG.byte` in `/disk/bin`, which `sh` prefers, and the commands'
 scripts name it; tens of seconds on a Pi 4, a program several times as
 fast. `optimize -u` (or `--undo`) goes back to the bytecode; an upgrade

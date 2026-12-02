@@ -270,7 +270,8 @@ let point_commands m prog =
 let optimize name =
   if installed name = None then fail "%s: not installed" name;
   if not (Sys.file_exists ocamlopt) then
-    fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1)" ocamlopt;
+    fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
+          on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
   let m = match manifest name with Some m -> m | None -> fail "%s: no package.json" name in
   if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;
