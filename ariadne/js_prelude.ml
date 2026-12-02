@@ -10890,7 +10890,7 @@ let source = {js|
       const sel = [...definitions.values()].map(d => d.localName).join(", ");
       const each = (n, f) => {
         if (n.nodeType === 1 && (n.__ceState !== undefined || definitions.has(n.localName) || n.__is)) f(n);
-        if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAll", n.__h, sel))) f(e);
+        if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAllDeep", n.__h, sel))) f(e);
       };
       // (the records in order, each element told of each change of its
       // connectedness once: a node put in a subtree that is put in the
@@ -10950,10 +10950,12 @@ let source = {js|
       } finally { defining = false; }
       definitions.set(name, def); byConstructor.set(ctor, def); byPrototype.set(ctor.prototype, def);
       // the reactions start: the document's insertions and removals watched
-      if (ceObserver === null) { ceObserver = D("moNew")[0]; D("moObserve", ceObserver, g.document.__h, "cs", "-"); ceAfter = ceAfterMutation; }
-      // the document's elements of this name: upgraded, in tree order
-      const candidates = ext === null ? nodesOf(D("queryAll", g.document.__h, localName))
-        : nodesOf(D("queryAll", g.document.__h, localName + "[is]")).filter(e => e.__is === name || e.getAttribute("is") === name);
+      // (in shadow trees too: "x", the insertion and removal steps' shadow-including descendants)
+      if (ceObserver === null) { ceObserver = D("moNew")[0]; D("moObserve", ceObserver, g.document.__h, "csx", "-"); ceAfter = ceAfterMutation; }
+      // the document's elements of this name, its shadow trees' too:
+      // upgraded, in shadow-including tree order
+      const candidates = ext === null ? nodesOf(D("queryAllDeep", g.document.__h, localName))
+        : nodesOf(D("queryAllDeep", g.document.__h, localName + "[is]")).filter(e => e.__is === name || e.getAttribute("is") === name);
       ceScope(() => { for (const e of candidates) { if (ext !== null) e.__is = name; upgradeElement(e, def); } });
       const w = whenDefinedMap.get(name);
       if (w) { whenDefinedMap.delete(name); w.resolve(ctor); }
@@ -10971,7 +10973,8 @@ let source = {js|
     }
     upgrade(root) {
       needNode(root, "upgrade");
-      const all = [root].concat(root.nodeType === 1 || root.nodeType === 11 || root.nodeType === 9 ? nodesOf(D("queryAll", root.__h, "*")) : []);
+      // (its shadow-including inclusive descendants, in shadow-including tree order)
+      const all = [root].concat(root.nodeType === 1 || root.nodeType === 11 || root.nodeType === 9 ? nodesOf(D("queryAllDeep", root.__h, "*")) : []);
       ceScope(() => { for (const e of all) if (e.nodeType === 1) tryUpgrade(e); });
     }
   }

@@ -1702,6 +1702,16 @@ let dump_at = ref (match Sys.getenv_opt "ARIADNE_DUMP" with
         | None -> None)
     | None -> None)
 
+(* ARIADNE_EVAL=path:seconds (a debugging aid, as ARIADNE_DUMP): the
+   script in path run in the shown page that long after the start, what
+   it prints and its value in the trace (ARIADNE_DEBUG) *)
+let eval_at = ref (match Sys.getenv_opt "ARIADNE_EVAL" with
+    | Some v -> (match String.rindex_opt v ':' with
+        | Some i -> Option.map (fun t -> (String.sub v 0 i, now () +. t))
+                      (float_of_string_opt (String.sub v (i + 1) (String.length v - i - 1)))
+        | None -> None)
+    | None -> None)
+
 (* the hyperlink a click activates (the HTML Standard's: the click
    event's target, or its nearest ancestor in the flat tree, an a or area
    element with an href): not the box drawn last there, so a link under
@@ -1874,6 +1884,16 @@ let window first =
       (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
          written to path that long after the start (a page as its timers
          left it, which --layout does not wait for) *)
+      (match !eval_at with
+       | Some (path, at) when t_frame >= at ->
+         eval_at := None;
+         (match !cur.shown.session, In_channel.with_open_bin path In_channel.input_all with
+          | Some s, code ->
+            Option.iter (fun r -> trace "ARIADNE_EVAL: %s" r.Js.value) (Scripts.eval s ~name:"ARIADNE_EVAL" code);
+            Scripts.refresh_pending s
+          | None, _ -> trace "ARIADNE_EVAL: the page has no scripts"
+          | exception Sys_error m -> trace "ARIADNE_EVAL: %s" m)
+       | _ -> ());
       (match !dump_at with
        | Some (path, at) when t_frame >= at ->
          dump_at := None;
