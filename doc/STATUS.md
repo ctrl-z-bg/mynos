@@ -3358,4 +3358,4 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   nettools' entry changed. Lanes e and h passed on i386, x86_64 and
   AArch64 before; the guide's steps tried by hand on two QEMUs with
   nettools from GitHub. Windowed packages built before today ignore
-  MYNOS_DISPLAY ().
+  MYNOS_DISPLAY (mynos-tj30).
