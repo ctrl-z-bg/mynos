@@ -166,6 +166,14 @@ if [ -f tests/smp/smp ]; then
         -- -display none -serial null -serial "file:$tmp/logp" || true
     cat "$tmp/logp" >> "$part"
 fi
+# malloc and IPC at once (mynos-m1hr): threads allocating, checking and
+# freeing blocks while others send long messages from heap buffers (their
+# pages lent copy-on-write), 15 s
+if [ -f tests/smp/heap ]; then
+    timeout "${WAIT:-40}" tools/run-qemu.sh "tests/smp/heap 15" \
+        -- -display none -serial null -serial "file:$tmp/logh" || true
+    cat "$tmp/logh" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -1988,6 +1996,9 @@ if [ -f tests/smp/smp ]; then
     expect "smp: all checks passed"
     case ${ARCH:-i386} in x86_64|aarch64) n=${SMP:-4} ;; *) n=1 ;; esac
     expect "smp: $n processors"                 # sched_getaffinity
+fi
+if [ -f tests/smp/heap ]; then
+    expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
 expect "abi: all checks passed"
 if [ -f tests/stress/ramdisk.dsk ]; then

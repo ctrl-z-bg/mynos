@@ -60,6 +60,8 @@ struct session {
   int state;
   int vol;                       /* 0 to 100 */
   int decoded_all;               /* the decoder is at the end */
+  int k;                         /* frames averaged into one: above 96000 Hz,
+                                    soundd's most, the media's rate / k */
   mynos_sound_ring ring;
   int ring_open;
   int silent;                    /* no card: the ring is a clock (below) */
@@ -84,6 +86,30 @@ static long long now_us(void)
   return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
+/* the rate the ring plays: the media's, or (above soundd's 96000 Hz: a
+   192 kHz Vorbis) a k-th of it, each k frames averaged into one (a box
+   filter, then the decimation). Its frames (played, written) are the
+   ring's; times are the media's: base + frames * k */
+static int ring_rate(const struct session * s) { return s->m.rate / (s->k > 0 ? s->k : 1); }
+static int kk(const struct session * s) { return s->k > 0 ? s->k : 1; }
+
+static void decimate(struct session * s)
+{
+  int k = kk(s), n, m, i, j;
+  short * p;
+  if (k == 1) return;
+  n = s->m.pcm_len - s->m.pcm_at;
+  m = n / k;                                       /* (a block's last n % k: dropped) */
+  p = s->m.pcm + 2 * s->m.pcm_at;
+  for (i = 0; i < m; i++) {
+    int l = 0, rr = 0;
+    for (j = 0; j < k; j++) { l += p[2 * (i * k + j)]; rr += p[2 * (i * k + j) + 1]; }
+    p[2 * i] = (short)(l / k);
+    p[2 * i + 1] = (short)(rr / k);
+  }
+  s->m.pcm_len = s->m.pcm_at + m;
+}
+
 /* ---- a session's ring: soundd's, or without a card (soundd not there,
    or refusing a stream) a clock: its frames count as played at the
    media's rate while it plays, half a second held at most; the media
@@ -93,7 +119,7 @@ static long long now_us(void)
 static long long clock_now_played(struct session * s)
 {
   long long p = s->clock_played;
-  if (s->clock_since >= 0) p += (now_us() - s->clock_since) * s->m.rate / 1000000;
+  if (s->clock_since >= 0) p += (now_us() - s->clock_since) * ring_rate(s) / 1000000;
   if (p > s->clock_written) {                      /* it ran dry: from now */
     s->clock_played = p = s->clock_written;
     if (s->clock_since >= 0) s->clock_since = now_us();
@@ -113,7 +139,7 @@ static unsigned int ring_write(struct session * s, const short * pcm, unsigned i
 {
   long long room;
   if (!s->silent) return mynos_sound_ring_write(&s->ring, pcm, n);
-  room = s->m.rate / 2 - (s->clock_written - clock_now_played(s));
+  room = ring_rate(s) / 2 - (s->clock_written - clock_now_played(s));
   if (room <= 0) return 0;
   if ((long long)n > room) n = (unsigned int)room;
   s->clock_written += n;
@@ -187,7 +213,7 @@ static long long time_ms(struct session * s)
   if (s->state == S_ENDED) return s->final_ms;
   if (s->seeking || s->base < 0 || s->m.rate <= 0) return s->seek_ms;
   if (!s->ring_open || ring_position(s, &played, &queued) < 0) played = 0;
-  return (s->base + played) * 1000 / s->m.rate;
+  return (s->base + played * kk(s)) * 1000 / s->m.rate;
 }
 
 static void reply_status(int ch, struct session * s)
@@ -213,7 +239,7 @@ static void close_ring(struct session * s)
 static void finish(struct session * s, int state)
 {
   if (state == S_ENDED) {
-    s->final_ms = s->m.rate > 0 ? ((s->base > 0 ? s->base : 0) + s->written) * 1000 / s->m.rate : 0;
+    s->final_ms = s->m.rate > 0 ? ((s->base > 0 ? s->base : 0) + s->written * kk(s)) * 1000 / s->m.rate : 0;
     /* the decoding's cost, against the time it plays (media.md, Testing) */
     mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
               s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
@@ -244,7 +270,7 @@ static void drop(struct session * s)
 static int open_ring(struct session * s)
 {
   static int told;
-  s->silent = mynos_sound_ring_open(&s->ring, s->m.rate, (unsigned int)(s->m.rate / 2)) < 0;
+  s->silent = mynos_sound_ring_open(&s->ring, ring_rate(s), (unsigned int)(ring_rate(s) / 2)) < 0;
   if (s->silent) {
     if (!told) { mynos_log("mediad: no sound card (soundd refused a stream): media play silently\n"); told = 1; }
     s->clock_played = s->clock_written = 0;
@@ -260,7 +286,7 @@ static int open_ring(struct session * s)
 static void prime(struct session * s)
 {
   if (s->primed || !s->ring_open || s->state != S_PLAYING) return;
-  if (!s->decoded_all && ring_held(s) < s->m.rate / 4) return;
+  if (!s->decoded_all && ring_held(s) < ring_rate(s) / 4) return;
   ring_pause(s, 0);
   s->primed = 1;
 }
@@ -273,8 +299,9 @@ static int open_now(struct session * s)
   r = media_open(&s->m, s->hint);
   if (r == MEDIA_ERROR) { finish(s, S_FAILED); return -1; }
   if (r != MEDIA_OK) return 0;
-  if (s->m.rate < 8000 || s->m.rate > 96000) {
-    s->m.error = "a rate soundd does not play (8000 to 96000 Hz)";
+  for (s->k = 1; s->m.rate / s->k > 96000; s->k++) ;
+  if (s->m.rate < 8000) {
+    s->m.error = "a rate soundd does not play (below 8000 Hz)";
     finish(s, S_FAILED);
     return -1;
   }
@@ -314,6 +341,7 @@ static void turn(struct session * s)
       if (s->decoded_all) break;
       t0 = now_us();
       r = media_decode(&s->m);
+      if (r != MEDIA_ERROR) decimate(s);
       s->decode_us += now_us() - t0;
       if (r == MEDIA_ERROR) { finish(s, S_FAILED); return; }
       if (r == MEDIA_END) s->decoded_all = 1;
@@ -326,7 +354,7 @@ static void turn(struct session * s)
     /* the rate is sure once frames are decoded (HE-AAC's may double) */
     if (!s->ring_open && open_ring(s) < 0) return;
     /* the place of the first frame after a seek, as the decoder says */
-    if (s->base < 0) s->base = s->m.decoded - (s->m.pcm_len - s->m.pcm_at);
+    if (s->base < 0) s->base = s->m.decoded - (long long)(s->m.pcm_len - s->m.pcm_at) * kk(s);
     put = ring_write(s, s->m.pcm + 2 * s->m.pcm_at, (unsigned int)pending);
     s->m.pcm_at += (int)put;
     s->written += put;

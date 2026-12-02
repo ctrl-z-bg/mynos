@@ -305,7 +305,9 @@ let rec next_element (n : Dom.node) =
   | Some p -> next_element p
   | None -> None
 
-let anchor : Dom.node option ref = ref None
+(* :has()'s element, while its relative selectors are tried: each
+   domain's own (a cascade's subtrees in several, Par) *)
+let anchor_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
 
 (* the position (1-based) among the element siblings that satisfy [p] *)
 let index ~from_end p (n : Dom.node) =
@@ -396,7 +398,7 @@ let rec simple_matches (n : Dom.node) s =
   | Never -> false
   (* (the host is matched only across its shadow tree's edge: match_at) *)
   | Host _ -> false
-  | Anchor -> (match !anchor with Some a -> a == n | None -> false)
+  | Anchor -> (match !(Domain.DLS.get anchor_key) with Some a -> a == n | None -> false)
   | Pseudo_element _ -> true
 
 and compound_matches n comp = List.for_all (simple_matches n) comp
@@ -440,6 +442,7 @@ and any l n = List.exists (fun c -> matches c n) l
 
 (* :has: an element related to [n] as each relative selector says *)
 and has rels n =
+  let anchor = Domain.DLS.get anchor_key in
   let saved = !anchor in
   anchor := Some n;
   let result = List.exists (fun (comb, (c : complex)) ->

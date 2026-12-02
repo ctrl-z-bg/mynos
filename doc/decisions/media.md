@@ -210,9 +210,16 @@ Standard's pointer, which moves with the children inserted and removed
 around it; an element removed from its document pauses at the next stable
 state; a URL's `#t=` (Media Fragments) sets where it starts. The prelude's
 timers are each a task: the microtask checkpoint runs after each one.
+A page without scripts that has media elements gets its session all the
+same (their steps are the prelude's): the episode pages of Hacker Public
+Radio have none.
 WPT's media-elements and the-audio-element (but text tracks): 472 of
 670 subtests (2026-12-02); text tracks, `loading=lazy`, `playbackRate`,
 `moveBefore`, MediaSource and video are their own work.
+
+A media above soundd's 96000 Hz (a 192 kHz Vorbis, as HPR's are) plays at
+a k-th of its rate: mediad averages each k frames into one; times stay
+the media's.
 
 **Limits:**
 
@@ -544,6 +551,11 @@ the speed they play, and an x86-64 at 5 to 10 times (mediad logs each
 media's decoding time). On the i386 that is enough, with a ring that
 starts once it holds a quarter of a second, but it leaves little margin,
 so V3's SIMD work may be needed for sound as well as for video.
+
+**A2** (2026-12-02): `<audio>` with its native controls (play, pause, the
+bar's seek, mute) on real pages: Hacker Public Radio's episode hpr4000
+plays its Ogg (`preload="none"`, two `source`s, a 302 to a mirror,
+Range requests for the seek), at 192 kHz.
 
 ## Testing
 

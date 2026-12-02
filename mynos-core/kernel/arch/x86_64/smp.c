@@ -98,11 +98,15 @@ static void lapic_eoi(void) { lapic_write(LAPIC_EOI, 0); }
 
 static volatile int big_lock;
 
+/* (the request taken, then the TLB flushed: a request made meanwhile,
+   for an entry changed after this flush began, stays set and is served
+   by the next one; cleared after, it was lost, and its requester went on
+   while this processor held the old entry: mynos-m1hr) */
 static void flush_tlb(struct cpu * c)
 {
   uint64_t cr3;
+  __atomic_store_n(&c->flush, 0, __ATOMIC_SEQ_CST);
   __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
-  c->flush = 0;
 }
 
 void kernel_enter(void)
@@ -155,12 +159,21 @@ void smp_leave_if_dead(void)
    a process's) flush theirs; the caller holds the big lock, and waits */
 void smp_tlb_shootdown(unsigned long laddr)
 {
-  struct cpu * me = arch_cpu();
   uint64_t cr3;
+  __asm__ volatile ("movq %%cr3, %0" : "=r"(cr3));
+  smp_tlb_shootdown_space(cr3, laddr);
+}
+
+/* ... a page of the address space [cr3], which may not be this
+   processor's: the processors running a thread of it flush theirs (the
+   pager changing a process's entries, mynos-m1hr); this one holds none of
+   another space (no PCID: a switch of CR3 flushes its TLB) */
+void smp_tlb_shootdown_space(unsigned long cr3, unsigned long laddr)
+{
+  struct cpu * me = arch_cpu();
   uint32_t i, asked = 0, kernel_half;
   uint64_t t0;
   if (!lapic) return;
-  __asm__ volatile ("movq %%cr3, %0" : "=r"(cr3));
   /* the kernel's half (below the processes', and the direct map) is in
      every address space */
   kernel_half = laddr < USER_AREA_START || laddr >= USER_SPACE_TOP;

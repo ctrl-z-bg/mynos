@@ -123,6 +123,10 @@ val insert_before : node -> node -> node option -> unit
 (** [insert_before parent child reference]: before [reference], a child of
     [parent]; at the end when [None]. *)
 
+(** told of a node taken out of its parent, before it is (the removing
+    steps the layout's state needs: Nodes) *)
+val on_remove : (node -> unit) ref
+
 val remove : node -> unit
 (** Out of its parent; its own children stay with it. *)
 

@@ -108,10 +108,15 @@ let set_owner_tree root d =
       match n.next with Some s -> down s | None -> (match n.parent with Some p -> up p | None -> ()) in
   down root
 
+(* told of a node taken out of its parent (its subtree with it): the HTML
+   Standard's removing steps that the layout's state needs (Nodes) *)
+let on_remove : (node -> unit) ref = ref (fun _ -> ())
+
 let remove n =
   (match n.parent with
    | None -> ()
    | Some p ->
+     !on_remove n;
      (match n.prev with Some s -> s.next <- n.next | None -> p.first_child <- n.next);
      (match n.next with Some s -> s.prev <- n.prev | None -> p.last_child <- n.prev));
   n.parent <- None; n.prev <- None; n.next <- None
