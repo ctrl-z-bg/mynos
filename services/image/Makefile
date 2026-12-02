@@ -1,4 +1,4 @@
-# imaged: the picture service (JPEG, PNG, GIF, BMP with stb_image, SVG with
+# imaged: the picture service (JPEG, PNG, GIF, BMP with stb_image, ICO and CUR, SVG with
 # NanoSVG, WebP with libwebp's decoder; doc/decisions/browser.md, M4), and picture, its decoding as a
 # command for the host's tools (built with the host's cc: make picture).
 # Built by tools/build-all.sh.
