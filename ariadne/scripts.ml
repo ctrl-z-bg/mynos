@@ -906,6 +906,15 @@ let input_eval s name js =
   refresh_group s;
   prevented
 
+(* an audio's native controls clicked: the element's own steps (the
+   prelude's __mediaControl: play(), pause(), muted, currentTime); a
+   timer they set (the play event's task, the polls) told, as a
+   handler's is *)
+let media_control s (n : Dom.node) action frac =
+  ignore (eval s ~name:"controls"
+            (Printf.sprintf "__mediaControl(%s, %S, %g)" (js_string (Dom_api.handle s.dom n)) action frac));
+  refresh_group s
+
 let target_args s (n : Dom.node option) = match n with
   | Some n -> Printf.sprintf "%S, %S, %S" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n)
   | None -> "\"\", \"\", \"\""

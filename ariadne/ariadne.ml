@@ -3153,9 +3153,7 @@ let window first =
                  ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
                else ("", 0.) in
              (match st.shown.session with
-              | Some s when action <> "" ->
-                let h = Dom_api.handle s.Scripts.dom node in
-                ignore (Scripts.eval s ~name:"controls" (Printf.sprintf "__mediaControl(%s, %S, %g)" (Scripts.js_string h) action frac))
+              | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
