@@ -5433,6 +5433,7 @@ let source = {js|
     mediaWithRes.set(s, el); s.connected = el.isConnected;
     s.lastBytes = Date.now(); s.stalled = false;
     mediaApplyVolume(el);
+    if (s.route) MR("mediaRoute", s.res, String(s.route));
     if (!s.paused) MR("mediaPlay", s.res);
     mediaPolling(el);
   };
@@ -5721,6 +5722,13 @@ let source = {js|
     videoTracks: { configurable: true, enumerable: true, get() { return makeVideoTrackList([]); } } });
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
+  // (for the Web Audio API's MediaElementAudioSourceNode: the element's
+  // sound into its node, mediad's, now and for each resource after)
+  g.__mediaRoute = (el, node) => {
+    const s = mediaOf(el);
+    s.route = node;
+    if (s.res !== null) MR("mediaRoute", s.res, String(node));
+  };
   mediaHook = (op, a) => {
     if (attrOps.has(op)) {
       const el = objects.get(a[0]);

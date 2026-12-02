@@ -16,6 +16,7 @@ type res = {
   hint : string;                         (* a source's type: no Content-Type *)
   mutable want_play : bool;              (* asked before the session: done then *)
   mutable want_volume : int option;
+  mutable want_route : int;              (* a MediaElementAudioSourceNode's (0: none) *)
   events : string list Queue.t;          (* for the prelude, in order *)
   mutable fed : int;                     (* the offset of the next byte fed *)
   mutable restart : int option;          (* a seek's jump: fetch from there *)
@@ -81,6 +82,7 @@ let open_session r ~url headers =
     Mutex.protect r.m (fun () ->
         r.session <- Some session;
         (try Option.iter (fun v -> ignore (Media.volume session v)) r.want_volume;
+           if r.want_route > 0 then Media.route session r.want_route;
            if r.want_play then Media.play session with _ -> ()))
 
 let accepts_ranges headers =
@@ -200,7 +202,7 @@ let call ~owner ~page op args =
      service: a network error, then) *)
   | "mediaOpen", [ url; hint; credentials; video ] ->
     let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint; want_play = false;
-              want_volume = None; events = Queue.create (); fed = 0;
+              want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
               restart = None; dropped = false; meta = false; lengthed = false; hold = false; owner } in
     let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
     let dest = if video = "1" then Loader.Video else Loader.Audio in
@@ -215,6 +217,12 @@ let call ~owner ~page op args =
   | "mediaVolume", [ id; level ] ->
     let v = int_of_string level in
     Option.iter (fun r -> with_session r (fun () -> r.want_volume <- Some v) (fun s -> ignore (Media.volume s v))) (find id); []
+  (* the element's sound into a page's Web Audio graph (its
+     MediaElementAudioSourceNode, mediad's node: the session's owner routes
+     it), now and for the session to come *)
+  | "mediaRoute", [ id; node ] ->
+    let n = int_of_string node in
+    Option.iter (fun r -> with_session r (fun () -> r.want_route <- n) (fun s -> r.want_route <- n; Media.route s n)) (find id); []
   (* a seek (ms): mediad's place; its bytes fetched from where it says *)
   | "mediaSeek", [ id; ms ] ->
     (match find id with

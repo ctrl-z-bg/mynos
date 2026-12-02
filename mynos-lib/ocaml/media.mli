@@ -27,6 +27,8 @@ type _ request =
       (** [(session, time in ms)]: the byte offset to feed from next *)
   | Live : int -> unit request
       (** a live stream: a window of its bytes held; no seek *)
+  | Route : int * int -> unit request
+      (** [(session, node)]: its sound into a Web Audio node (0: soundd) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -57,6 +59,11 @@ val feed : session -> string -> unit
 
 val end_of_data : session -> unit
 (** All its bytes have been fed. *)
+
+val route : session -> int -> unit
+(** [route s node]: the media's sound into the Web Audio graph, through
+    webaudio/1's MediaElementAudioSourceNode [node] (0: to soundd again).
+    The session's owner (Ariadne) routes it, for a page's script. *)
 
 val live : session -> unit
 (** The media is a live stream (internet radio: its length not known, no

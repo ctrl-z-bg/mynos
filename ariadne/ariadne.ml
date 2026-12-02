@@ -1436,6 +1436,54 @@ a.src = "data:audio/wav;base64," + btoa(b);
 a.play().then(() => log.push("resolved"), e => log.push("rejected " + e.name));
 </script>|}
 
+(* and the Web Audio API: an offline graph rendered by mediad (a sine, a
+   gain's ramp, a delay, a biquad, an analyser), a WAV the page makes
+   decoded and resampled; each value against the formula *)
+let webaudio_check_page = {|<!doctype html><title>webaudio</title><script>
+const near = (a, b, e) => Math.abs(a - b) < (e || 1e-6);
+(async () => {
+  const r = {};
+  try {
+    let c = new OfflineAudioContext(1, 4800, 48000);
+    const o = new OscillatorNode(c, { frequency: 440 }); o.connect(c.destination); o.start();
+    let x = (await c.startRendering()).getChannelData(0);
+    r.sine = near(x[100], Math.sin(2 * Math.PI * 440 * 100 / 48000));
+    c = new OfflineAudioContext(1, 48000, 48000);
+    const k = c.createConstantSource(), g = c.createGain();
+    g.gain.setValueAtTime(0, 0); g.gain.linearRampToValueAtTime(1, 1);
+    k.connect(g).connect(c.destination); k.start();
+    x = (await c.startRendering()).getChannelData(0);
+    r.ramp = near(x[24000], 0.5);
+    c = new OfflineAudioContext(1, 4800, 48000);
+    const d = new DelayNode(c, { delayTime: 0.01 }), k2 = c.createConstantSource();
+    k2.connect(d).connect(c.destination); k2.start();
+    x = (await c.startRendering()).getChannelData(0);
+    r.delay = near(x[470], 0) && near(x[490], 1);
+    c = new OfflineAudioContext(1, 256, 48000);
+    const bq = new BiquadFilterNode(c, { frequency: 1000 }), imp = c.createBuffer(1, 1, 48000);
+    imp.getChannelData(0)[0] = 1;
+    const s = c.createBufferSource(); s.buffer = imp; s.connect(bq).connect(c.destination); s.start();
+    x = (await c.startRendering()).getChannelData(0);
+    { const th = Math.PI / 24, al = Math.sin(th) / (2 * Math.pow(10, 1 / 20)); r.biquad = near(x[0], (1 - Math.cos(th)) / 2 / (1 + al)); }
+    c = new OfflineAudioContext(1, 8192, 48000);
+    const ao = new OscillatorNode(c, { frequency: 3000 }), an = new AnalyserNode(c, { fftSize: 1024 });
+    ao.connect(an); ao.start();
+    await c.startRendering();
+    const fd = new Float32Array(512); an.getFloatFrequencyData(fd);
+    let pk = 0; for (let i = 1; i < 512; i++) if (fd[i] > fd[pk]) pk = i;
+    r.analyser = pk === 64;
+    const n = 8000, w = new DataView(new ArrayBuffer(44 + 2 * n)), str = (o, t) => { for (let i = 0; i < t.length; i++) w.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); w.setUint32(4, 36 + 2 * n, true); str(8, "WAVEfmt "); w.setUint32(16, 16, true); w.setUint16(20, 1, true);
+    w.setUint16(22, 1, true); w.setUint32(24, 8000, true); w.setUint32(28, 16000, true); w.setUint16(32, 2, true); w.setUint16(34, 16, true);
+    str(36, "data"); w.setUint32(40, 2 * n, true);
+    for (let i = 0; i < n; i++) w.setInt16(44 + 2 * i, Math.round(16000 * Math.sin(2 * Math.PI * 100 * i / 8000)), true);
+    const db = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(w.buffer);
+    r.decode = db.numberOfChannels === 1 && db.length === 16000 && db.sampleRate === 16000 && near(db.getChannelData(0)[40], 16000 / 32768 * Math.sin(2 * Math.PI * 100 * 40 / 16000), 0.01);
+  } catch (e) { r.error = String(e); }
+  document.title = "done " + JSON.stringify(r);
+})();
+</script>|}
+
 let check_media () =
   let l = load ~html:media_check_page "http://media.check/" in
   attach l ~width:(fun () -> 800) ~height:(fun () -> 600);
@@ -1450,9 +1498,24 @@ let check_media () =
   let ok = t = expected in
   Printf.printf "ariadne: media: %-40s %s\n" "an <audio>: events, seek, end" (if ok then "ok" else "FAIL");
   if not ok then Printf.printf "ariadne: media: %s\n" t;
-  print_endline (if ok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
   (match l.session with Some s -> Scripts.close s | None -> ());
-  exit (if ok then 0 else 1)
+  (* the Web Audio API's offline graph *)
+  let w = load ~html:webaudio_check_page "http://webaudio.check/" in
+  attach w ~width:(fun () -> 800) ~height:(fun () -> 600);
+  let wtitle () = match w.session with
+    | Some s -> Mutex.protect Scripts.dom_lock (fun () ->
+        match Scripts.eval s ~name:"check" "document.title" with Some r when r.ok -> r.value | _ -> "")
+    | None -> "" in
+  let rec wwait i = let t = wtitle () in
+    if String.starts_with ~prefix:"done " t || i = 0 then t else (Thread.delay 0.1; wwait (i - 1)) in
+  let wt = wwait 300 in
+  let wexpected = {|done {"sine":true,"ramp":true,"delay":true,"biquad":true,"analyser":true,"decode":true}|} in
+  let wok = wt = wexpected in
+  Printf.printf "ariadne: media: %-40s %s\n" "Web Audio: an offline graph, a decode" (if wok then "ok" else "FAIL");
+  if not wok then Printf.printf "ariadne: media: %s\n" wt;
+  (match w.session with Some s -> Scripts.close s | None -> ());
+  print_endline (if ok && wok then "ariadne: media: all checks passed" else "ariadne: media: FAIL");
+  exit (if ok && wok then 0 else 1)
 
 (* an img's pixels for a canvas's drawImage (createPattern): at its own
    size, from a picture decoded at that size or decoded now (a

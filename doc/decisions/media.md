@@ -396,6 +396,45 @@ The first nodes:
   `setTargetAtTime`, `setValueCurveAtTime`;
 - `OfflineAudioContext`, the same graph rendered as fast as it can be.
 
+**As built in A4** (2026-12-02):
+
+- **The path:** jsd's native `__audio(op, numbers, blobs)` speaks
+  `webaudio/1` to mediad directly (one request, `call (op:S, group:I,
+  numbers:L<F>, blobs:L<S>) -> (numbers:L<F>, blobs:L<S>)`, as `dom/1`
+  is one), its blobs the bytes of typed arrays: samples never become
+  strings, nor pass through Ariadne. The group is jsd's context: its
+  objects are freed when the page goes. Errors are plain `Error`s
+  (QuickJS-ng's `InternalError` cannot be caught).
+- **The samples stay in mediad.** An `AudioBuffer` is a buffer of
+  mediad's, the script holding its handle: `decodeAudioData` sends the
+  file's bytes once (decoded by mediad's decoders, resampled with a
+  windowed sinc), an `OfflineAudioContext`'s rendering is one; a
+  channel's samples go to the script only when it reads them
+  (`getChannelData`), and back when a source acquires the contents (the
+  arrays then detached, as the specification allows). A game's sounds
+  never leave mediad.
+- **The engine** (`services/media/webaudio.c`, no input or output: a
+  host program drives it) pulls the graph from the destination once a
+  quantum; AudioParams' timelines as 1.6.3 has them, frame times
+  computed as `frame / rate`; the channels' mixing of 6; cycles found
+  again when the connections change (Tarjan's), muted without a
+  DelayNode, a DelayNode in one clamped to a quantum. Nodes: gain,
+  buffer source (the specification's playback algorithm, sub-sample
+  starts), oscillator (band-limited tables, a third of an octave each),
+  constant source, stereo panner, delay, channel merger and splitter,
+  biquad (the specification's coefficients and limits), analyser,
+  wave shaper (oversampling not yet), IIR filter, panner (equal power;
+  HRTF the same for now) with its listener, dynamics compressor,
+  media element source.
+- **Realtime contexts** render ahead into a soundd ring of a tenth of a
+  second (without a card, a clock), in mediad's player thread; an
+  `AudioContext` runs at once when the page may play sound (the user
+  has used it, or `ARIADNE_AUTOPLAY`), else from `resume()` after that.
+- **A media element's sound into the graph**: its mediad session, routed
+  by its owner (Ariadne, media/1's `route`), writes into the node's feed
+  (half a second) instead of soundd's ring; the node takes it at the
+  context's rate; the element's time is what the graph took.
+
 **Later or never:**
 
 - `AudioWorklet`, which runs JavaScript in the audio thread: QuickJS
