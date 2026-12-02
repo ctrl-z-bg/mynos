@@ -3275,3 +3275,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and 128K, written to learn Zeta from (a file a topic, every construct
   commented, a README). Fixed on the way: a screen's `enter:` was
   ignored. Five forms LIBRARY documents and zt refuses: mynos-3rsx.29.
+- **2026-12-02** — Zeta's code faster on the hot paths (mynos-3rsx.30,
+  found by mynos-3rsx.22): comparisons with 0 test the flags, constants
+  folded before the code is made, constant indices as constant
+  addresses, an `or a` after and/or/xor gone, BitmapWorld's flags_at and
+  span_v/span_h in assembly. LANDFALL's Base: 26.6 → 23.9 kT a frame
+  (msxdsl's 21.9); the frame it lost after the control room's switch is
+  back, and the terminal and both switches are msxdsl's to the pixel.
+  run_rom's PROFASM profiles a MegaROM's banks apart. Zeta suite 151 ok.
