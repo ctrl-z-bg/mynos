@@ -526,6 +526,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
 | 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
+| 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -764,7 +765,9 @@ header, MP4's edit list, Ogg's last granule position and WebM's
 `DiscardPadding` say where the sound starts and ends. A player thread
 tops up each playing session's ring every 20 ms; a ring starts once it
 holds a quarter of a second. The time is the card's: `soundd`'s
-`position`. A session is its creator's and goes when that process ends;
+`position`. Without a card (no `soundd`, or one that refuses a stream)
+a session plays silently on a clock, its time and its end as with one,
+as browsers play without a sound device. A session is its creator's and goes when that process ends;
 a media that is not one, or a damaged one, fails its session and nothing
 else. `services/media/mediatool` is the same decoding as a host command,
 for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):

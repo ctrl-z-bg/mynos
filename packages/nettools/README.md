@@ -80,10 +80,11 @@ ssh -W 127.0.0.1:80 alice@MYNOS           stdin and stdout to MyNOS's port 80
 ```
 
 The forwarding goes to MyNOS itself only (`127.0.0.1`, `localhost`);
-`sshd -F` lets it go anywhere MyNOS reaches. MyNOS's sockets have no
-half close: when the other side ends its input (`ssh -W` at the end of a
-file), the connection stays open until one of the two closes it. The
-other direction (`ssh -R`) is not there yet.
+`sshd -F` lets it go anywhere MyNOS reaches. When the other side ends
+its input (`ssh -W` at the end of a file), the server gets the end and
+may still answer (a half close; on a MyNOS older than 2026-12-02 the
+connection stays open until one of the two closes it). The other
+direction (`ssh -R`) is not there yet.
 
 ### From the host, with QEMU
 

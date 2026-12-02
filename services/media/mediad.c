@@ -62,6 +62,10 @@ struct session {
   int decoded_all;               /* the decoder is at the end */
   mynos_sound_ring ring;
   int ring_open;
+  int silent;                    /* no card: the ring is a clock (below) */
+  long long clock_played;        /* its frames played until clock_since */
+  long long clock_since;         /* when it went on (us), -1 paused */
+  long long clock_written;
   int primed;                    /* the ring has held enough to start */
   long long written;             /* frames given to the ring */
   long long base;                /* the media's frame at the ring's first (a
@@ -78,6 +82,55 @@ static long long now_us(void)
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+/* ---- a session's ring: soundd's, or without a card (soundd not there,
+   or refusing a stream) a clock: its frames count as played at the
+   media's rate while it plays, half a second held at most; the media
+   plays silently, its time and its end as with a card (as browsers play
+   without a sound device). Under the lock ---- */
+
+static long long clock_now_played(struct session * s)
+{
+  long long p = s->clock_played;
+  if (s->clock_since >= 0) p += (now_us() - s->clock_since) * s->m.rate / 1000000;
+  if (p > s->clock_written) {                      /* it ran dry: from now */
+    s->clock_played = p = s->clock_written;
+    if (s->clock_since >= 0) s->clock_since = now_us();
+  }
+  return p;
+}
+
+static int ring_position(struct session * s, long long * played, long long * queued)
+{
+  if (!s->silent) return mynos_sound_ring_position(&s->ring, played, queued);
+  *played = clock_now_played(s);
+  *queued = s->clock_written - *played;
+  return 0;
+}
+
+static unsigned int ring_write(struct session * s, const short * pcm, unsigned int n)
+{
+  long long room;
+  if (!s->silent) return mynos_sound_ring_write(&s->ring, pcm, n);
+  room = s->m.rate / 2 - (s->clock_written - clock_now_played(s));
+  if (room <= 0) return 0;
+  if ((long long)n > room) n = (unsigned int)room;
+  s->clock_written += n;
+  return n;
+}
+
+static long long ring_held(struct session * s)
+{
+  if (!s->silent) return mynos_sound_ring_held(&s->ring);
+  return s->clock_written - clock_now_played(s);
+}
+
+static void ring_pause(struct session * s, int on)
+{
+  if (!s->silent) { mynos_sound_ring_pause(&s->ring, on); return; }
+  if (on && s->clock_since >= 0) { s->clock_played = clock_now_played(s); s->clock_since = -1; }
+  else if (!on && s->clock_since < 0) s->clock_since = now_us();
 }
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -133,7 +186,7 @@ static long long time_ms(struct session * s)
   long long played, queued;
   if (s->state == S_ENDED) return s->final_ms;
   if (s->seeking || s->base < 0 || s->m.rate <= 0) return s->seek_ms;
-  if (!s->ring_open || mynos_sound_ring_position(&s->ring, &played, &queued) < 0) played = 0;
+  if (!s->ring_open || ring_position(s, &played, &queued) < 0) played = 0;
   return (s->base + played) * 1000 / s->m.rate;
 }
 
@@ -151,8 +204,9 @@ static void reply_status(int ch, struct session * s)
 
 static void close_ring(struct session * s)
 {
-  if (s->ring_open) mynos_sound_ring_close(&s->ring, 0);
+  if (s->ring_open && !s->silent) mynos_sound_ring_close(&s->ring, 0);
   s->ring_open = 0;
+  s->silent = 0;
 }
 
 /* the end of a session's playing: ended or failed; wait answered */
@@ -189,23 +243,25 @@ static void drop(struct session * s)
    while the decoder catches up */
 static int open_ring(struct session * s)
 {
-  if (mynos_sound_ring_open(&s->ring, s->m.rate, (unsigned int)(s->m.rate / 2)) < 0) {
-    s->m.error = "no sound: soundd refused a stream";
-    finish(s, S_FAILED);
-    return -1;
+  static int told;
+  s->silent = mynos_sound_ring_open(&s->ring, s->m.rate, (unsigned int)(s->m.rate / 2)) < 0;
+  if (s->silent) {
+    if (!told) { mynos_log("mediad: no sound card (soundd refused a stream): media play silently\n"); told = 1; }
+    s->clock_played = s->clock_written = 0;
+    s->clock_since = -1;
   }
   s->ring_open = 1;
   s->primed = 0;
-  mynos_sound_ring_pause(&s->ring, 1);
-  if (s->vol != 100) mynos_sound_ring_volume(&s->ring, s->vol);
+  ring_pause(s, 1);
+  if (s->vol != 100 && !s->silent) mynos_sound_ring_volume(&s->ring, s->vol);
   return 0;
 }
 
 static void prime(struct session * s)
 {
   if (s->primed || !s->ring_open || s->state != S_PLAYING) return;
-  if (!s->decoded_all && mynos_sound_ring_held(&s->ring) < s->ring.frames / 2) return;
-  mynos_sound_ring_pause(&s->ring, 0);
+  if (!s->decoded_all && ring_held(s) < s->m.rate / 4) return;
+  ring_pause(s, 0);
   s->primed = 1;
 }
 
@@ -271,7 +327,7 @@ static void turn(struct session * s)
     if (!s->ring_open && open_ring(s) < 0) return;
     /* the place of the first frame after a seek, as the decoder says */
     if (s->base < 0) s->base = s->m.decoded - (s->m.pcm_len - s->m.pcm_at);
-    put = mynos_sound_ring_write(&s->ring, s->m.pcm + 2 * s->m.pcm_at, (unsigned int)pending);
+    put = ring_write(s, s->m.pcm + 2 * s->m.pcm_at, (unsigned int)pending);
     s->m.pcm_at += (int)put;
     s->written += put;
     if ((int)put < pending) { prime(s); return; }   /* the ring is full */
@@ -280,7 +336,7 @@ static void turn(struct session * s)
   /* all decoded and given to the ring: ended once played */
   if (s->ring_open) {
     long long played, queued;
-    if (mynos_sound_ring_position(&s->ring, &played, &queued) < 0 || queued > 0) return;
+    if (ring_position(s, &played, &queued) < 0 || queued > 0) return;
   }
   finish(s, S_ENDED);
 }
@@ -476,7 +532,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (s->state == S_FAILED) { reply_error(ch, s->m.error ? s->m.error : "the media failed"); return; }
     if (s->state != S_ENDED) {
       int st = kind == 5 ? S_PLAYING : S_PAUSED;
-      if (s->ring_open && s->primed && st != s->state) mynos_sound_ring_pause(&s->ring, st == S_PAUSED);
+      if (s->ring_open && s->primed && st != s->state) ring_pause(s, st == S_PAUSED);
       s->state = st;
       pthread_cond_signal(&wake);
     }
@@ -489,7 +545,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (!(s = owned(ch, sid, caller))) return;
     if (v >= 0) {
       s->vol = v > 100 ? 100 : v;
-      if (s->ring_open) mynos_sound_ring_volume(&s->ring, s->vol);
+      if (s->ring_open && !s->silent) mynos_sound_ring_volume(&s->ring, s->vol);
     }
     reply_int(ch, s->vol);
     return;

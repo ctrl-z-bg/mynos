@@ -27,7 +27,7 @@ let host_key_file = Filename.concat Net_io.ssh_dir "ssh_host_ed25519_key"
 let passwd_file = Filename.concat Net_io.ssh_dir "passwd"
 let keys_file = Filename.concat Net_io.ssh_dir "authorized_keys"
 
-let host_key () =
+let host_key ?(say = log) () =
   if Sys.file_exists host_key_file then
     match Ssh_keys.of_file (Net_io.read_file host_key_file) with
     | Ok k -> k
@@ -37,7 +37,7 @@ let host_key () =
     let k = Ssh_keys.generate ~comment:"root@mynos" in
     Net_io.write_file host_key_file (Ssh_keys.to_file k);
     Net_io.write_file ~perm:0o644 (host_key_file ^ ".pub") (Ssh_keys.pub_line k ^ "\n");
-    log ("made the host key " ^ host_key_file);
+    say ("made the host key " ^ host_key_file);
     k
   end
 
@@ -299,7 +299,10 @@ let forward ~user ~host ~port =
   else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
     | sock ->
       let io = Net_io.io sock in
-      Ok { Ssh_server.read = io.read; write = io.write; write_eof = ignore; close = io.close }
+      (* the client's EOF: the end of what the server reads (net/1's
+         Shutdown; nothing on a netd older than 2026-12-02) *)
+      let write_eof () = try Net_io.call (Net.Shutdown sock) with _ -> () in
+      Ok { Ssh_server.read = io.read; write = io.write; write_eof; close = io.close }
     | exception e -> Error (2, Net_io.error e)
 
 let backend = {

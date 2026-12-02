@@ -2382,8 +2382,8 @@ static void describe(int ch)
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
-    "The display (displayd, in C): the graphical session, windows whose pixels are "
-    "shared with it, their events.",
+    "The display (displayd, in C): the graphical session, windows (their pixels "
+    "shared with it, or copied, from another machine), their events.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }

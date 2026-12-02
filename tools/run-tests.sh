@@ -1831,12 +1831,19 @@ s7_packages() {
     # file converted and played, a tone; the recording is checked below
     waitfor "Directions: north" 90; sleep 2
     # Ariadne, a package since 2026-11-29 (packages/ariadne): installed,
-    # then its checks of imaged, compd, fontd and jsd
+    # then its checks of imaged, compd, fontd, jsd and mediad; 64-bit
+    # MyNOS only (mynos-67if): on the i386 pkg leaves it out
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
-    waitfor "pkg: ariadne 0.1 installed" 120
+    if [ "${ARCH:-i386}" = i386 ]; then
+        waitfor "pkg: ariadne: no such package" 60
+        ariadne_checks=
+    else
+        waitfor "pkg: ariadne 0.1 installed" 120
+        ariadne_checks='ariadne --check-images; ariadne --check-js; ariadne --check-media; '
+    fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd 'ariadne --check-images; ariadne --check-js; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2147,11 +2154,16 @@ if [ -f system/ramdisk.dsk ]; then
     expect "1. file:/tmp/x.html"                      # links made absolute
     expect "[hi____] [ Go ]"                          # a form's fields
     expect "ccc  d"                                   # a table as a grid
+    if [ "${ARCH:-i386}" = i386 ]; then
+    expect "pkg: ariadne: no such package"             # Ariadne: 64-bit only, left out (mynos-67if)
+    else
     expect "pkg: ariadne 0.1 installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
     expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
     expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
     expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
+    expect "ariadne: media: all checks passed"         # <audio>: mediad, from Ariadne
+    fi
     # media (mynos-gyzz.2): mediad answers, and decodes each file to its
     # length and its tone, sound card or not (mediatool, the same code)
     expect "play: mediad describes media/1 as media.ml does"

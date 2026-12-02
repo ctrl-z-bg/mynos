@@ -96,6 +96,8 @@ type t = {
   mutable border_color : int array;   (* -1: currentcolor *)
   mutable width : length;
   mutable height : length;
+  mutable width_kw : string;          (* width: fit-content ("fit"), min-content ("min"), max-content ("max"), else "" (width Auto then) *)
+  mutable height_kw : string;         (* height's, likewise *)
   mutable min_width : length;
   mutable max_width : length;         (* Auto: none *)
   mutable min_height : length;
@@ -208,7 +210,7 @@ let initial () = {
   clipped = false; vertical_align = "baseline";
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
-  basis_content = false; basis_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
+  basis_content = false; basis_kw = ""; width_kw = ""; height_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
   row_gap = Len (0., 0.); column_gap = Len (0., 0.);
   grid_columns = []; grid_rows = []; grid_areas = []; grid_row_start = []; grid_row_end = []; grid_col_start = []; grid_col_end = [];
   grid_auto_rows = []; grid_auto_columns = []; grid_flow_column = false; grid_dense = false;
@@ -478,10 +480,21 @@ and calc ctx (args : cv list) : num option =
   | Some v, rest -> sum (Some v) rest
   | None, _ -> None
 
+(* a size's intrinsic keyword (CSS Sizing 3), which length makes Auto:
+   "fit", "min", "max", else "" *)
+let size_keyword (v : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident ("fit-content" | "-moz-fit-content" | "-webkit-fit-content")) ] -> "fit"
+  | [ Tok (Ident ("min-content" | "-moz-min-content" | "-webkit-min-content")) ] -> "min"
+  | [ Tok (Ident ("max-content" | "-moz-max-content" | "-webkit-max-content")) ] -> "max"
+  | _ -> ""
+
 let length ctx (v : cv list) : length option =
   match List.filter (fun c -> c <> Tok Whitespace) v with
   | [ Tok (Ident "auto") ] | [ Tok (Ident "none") ] -> Some Auto
-  | [ Tok (Ident ("fit-content" | "max-content" | "min-content" | "stretch" | "-webkit-fill-available")) ] -> Some Auto
+  | [ Tok (Ident ("fit-content" | "max-content" | "min-content" | "stretch" | "-webkit-fill-available"
+                 | "-moz-fit-content" | "-webkit-fit-content" | "-moz-max-content" | "-webkit-max-content"
+                 | "-moz-min-content" | "-webkit-min-content")) ] -> Some Auto
   (* (0%: a percentage still, its zero negative: it equals 0 everywhere,
      but a percentage of an indefinite size is not resolved; Float.sign_bit) *)
   | [ Tok (Percentage z) ] when z = 0. -> Some (Len (0., -0.))
@@ -1312,8 +1325,8 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
     set_border_style s (side_index (List.nth (String.split_on_char '-' name) 1)) v
   | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" ->
     set_border_color s (side_index (List.nth (String.split_on_char '-' name) 1)) v
-  | "width" -> len (fun l -> s.width <- l)
-  | "height" -> len (fun l -> s.height <- l)
+  | "width" -> len (fun l -> s.width <- l; s.width_kw <- size_keyword v)
+  | "height" -> len (fun l -> s.height <- l; s.height_kw <- size_keyword v)
   | "min-width" -> len (fun l -> s.min_width <- l)
   | "max-width" -> len (fun l -> s.max_width <- l)
   | "min-height" -> len (fun l -> s.min_height <- l)
@@ -2023,7 +2036,12 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 style, template, title, [hidden]:not([hidden=until-found i]), input[type=hidden i],
 dialog:not([open]), embed[hidden] { display: none }
 [popover]:not(:popover-open):not(dialog[open]) { display: none }
+audio:not([controls]) { display: none !important }
 dialog:popover-open { display: block }
+dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto;
+  border: solid; padding: 1em; background-color: Canvas; color: CanvasText }
+dialog:modal { position: fixed; overflow: auto; top: 0; bottom: 0; max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em); z-index: 2147483647 }
 slot { display: contents }
 [popover] { position: fixed; width: fit-content; height: fit-content; margin: auto; border: solid;
   padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas }
@@ -2600,8 +2618,8 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
           s.underline <- src.underline; s.line_through <- src.line_through
         | "margin" -> s.margin <- Array.copy src.margin
         | "padding" -> s.padding <- Array.copy src.padding
-        | "width" -> s.width <- src.width
-        | "height" -> s.height <- src.height
+        | "width" -> s.width <- src.width; s.width_kw <- src.width_kw
+        | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
         | "max-width" -> s.max_width <- src.max_width
         | "position" -> s.position <- src.position
         | "vertical-align" -> s.vertical_align <- src.vertical_align

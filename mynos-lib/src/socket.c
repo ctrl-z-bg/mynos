@@ -30,8 +30,10 @@
  * EAGAIN when the call would wait; its connect still waits for the
  * connection (and returns 0, never EINPROGRESS).
  *
- * Not here: a half close (net/1 has none: shutdown(SHUT_WR) fails);
- * options other than the timeouts (others are accepted and do nothing); a
+ * shutdown(SHUT_WR) is netd's Shutdown: the peer gets the end after the
+ * data sent, and reads go on until its own end (a half close).
+ *
+ * Not here: options other than the timeouts (others are accepted and do nothing); a
  * bind to one address (a socket listens on all). Sockets belong to the
  * process that made them: a child after fork cannot use its parent's.
  */
@@ -55,7 +57,8 @@
 #define NET "net/1"
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
        N_ACCEPT = 5, N_SEND = 6, N_RECV = 7, N_CLOSE = 8, N_TIMEOUT = 9,
-       N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14 };
+       N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14,
+       N_SHUTDOWN = 16 };
 
 /* netd's Poll flags */
 #define P_IN   1
@@ -74,6 +77,7 @@ struct msock {
   int port;                     /* bound to (0: none) */
   int listening;
   int rd_shut;                  /* shutdown(SHUT_RD): reads give 0 */
+  int wr_shut;                  /* shutdown(SHUT_WR): writes fail (EPIPE) */
   int has_peer;
   struct sockaddr_in peer;
   int timeout_ms;               /* SO_RCVTIMEO (0: none) */
@@ -102,6 +106,7 @@ static int net_errno(const char * m, unsigned int n)
     { "connection refused", ECONNREFUSED }, { "timeout", ETIMEDOUT },
     { "connection reset", ECONNRESET }, { "connection aborted", ECONNABORTED },
     { "connection closed", EPIPE }, { "socket closed", EPIPE },
+    { "sending shut down", EPIPE },
     { "not connected", ENOTCONN }, { "not a connected socket", ENOTCONN },
     { "no route to host", EHOSTUNREACH }, { "address in use", EADDRINUSE },
     { "out of memory", ENOMEM }, { "too many sockets", EMFILE },
@@ -433,6 +438,7 @@ static ssize_t tcp_send(struct msock * s, const char * buf, size_t len)
 {
   size_t done = 0;
   if (s->id < 0 || s->listening) { errno = ENOTCONN; return -1; }
+  if (s->wr_shut) { errno = EPIPE; return -1; }
   if (len == 0) return 0;
   while (done < len) {
     size_t n = len - done > MAXSEND ? MAXSEND : len - done;
@@ -727,10 +733,11 @@ static int s_fcntl(int fd, int cmd, long arg)
   }
 }
 
-/* no half close in net/1: SHUT_RD stops the reads here, SHUT_RDWR closes
-   the connection, SHUT_WR is refused */
+/* SHUT_RD stops the reads here; SHUT_WR is netd's Shutdown (the peer
+   gets the end, reads go on); SHUT_RDWR closes the connection */
 int shutdown(int fd, int how)
 {
+  wire_writer w;
   struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
   if (s->type == SOCK_STREAM && (s->id < 0 || s->listening)) {
@@ -744,7 +751,17 @@ int shutdown(int fd, int how)
     s->id = -1;
     s->rd_shut = 1;
     return 0;
-  case SHUT_WR: errno = EOPNOTSUPP; return -1;
+  case SHUT_WR:
+    if (s->type != SOCK_STREAM) { errno = ENOTCONN; return -1; }
+    if (s->wr_shut) return 0;
+    net_start(&w, N_SHUTDOWN);
+    wire_put_int(&w, s->id);
+    if (net_unit(&w) < 0) {
+      if (errno == EIO) errno = EOPNOTSUPP;     /* an older netd */
+      return -1;
+    }
+    s->wr_shut = 1;
+    return 0;
   default: errno = EINVAL; return -1;
   }
 }

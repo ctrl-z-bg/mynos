@@ -548,7 +548,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
 | — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 63 characters inside a service. |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
-| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no half close (mynos-3fk9); no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
+| — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
 | — | `services/ata/ata.ml` | The disk is polled (PIO: the driver copies every word anyway, and QEMU completes commands at once); IRQ 14 is free for it. |
 | — | `sh/sh.ml`, `mynos-lib/src/fileio.c` | Pipes run their commands one after the other (through a file), not concurrently. |
@@ -3415,3 +3415,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   only under the load of all lanes at once and pass when their lane runs
   alone; on i386 the ariadne checks fail (ariadne is 64-bit only, but
   the i386 suite expects it installed).
+- **2026-12-02** — Two small fixes to remote IPC: display/1's summary
+  names the windows copied from another machine as well as the shared
+  ones; `ipcd`'s first run says it made this machine's key (also sshd's
+  host key) instead of a line from `sshd`. Lanes b, d and h ok (i386).
+- **2026-12-02** — A half close (mynos-3fk9): net/1's `shutdown` (case
+  16, lwIP's `altcp_shutdown`), `Net.Shutdown`, and `shutdown(SHUT_WR)`
+  in libmynos's sockets (a write after it: `EPIPE`). sshd passes the
+  client's EOF of a forwarded channel (`ssh -W`, `-L`) to the server
+  (nothing on an older netd). netd gives the pcb back to lwIP once both
+  sides have ended (JOURNAL). Lane e's checks (`net_test.ml`,
+  `sockets.c`) ok on i386, x86_64 and AArch64. Manual 14.2, 19.1,
+  appendix E.

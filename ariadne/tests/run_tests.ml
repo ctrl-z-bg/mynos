@@ -547,9 +547,58 @@ let generated () =
   check "content: its alternative text (after /) not shown"
     (let doc, page = laid (base ^ "<style>#p::after{content:'a' / ' (alt)'}</style><div id=p></div>") in
      ignore doc; not (String.exists (fun c -> c = '(') (Layout.dump page)));
+  (* an absolutely positioned box between its insets: fit-content and
+     auto margins center it (CSS Sizing 3, CSS 2 10.3.7, 10.6.4: a dialog's,
+     a popover's UA style) *)
+  let centered = base ^ "<div id=p style='position:absolute;inset:0;width:fit-content;height:fit-content;margin:auto'>x</div>" in
+  check "absolute: fit-content and auto margins, centered"
+    (match box centered "p" with Some (y, h) -> h = 20 && y = 290 | None -> false);
+  check "absolute: auto width between insets, stretched"
+    (let doc, page = laid (base ^ "<div id=p style='position:absolute;left:10px;right:10px;top:0;height:10px'>x</div>") in
+     match Layout.element_box (Layout.index page) (by_id doc "p") with Some r -> r.rx = 10 && r.rw = 780 | None -> false);
   let doc, page = laid (base ^ "<style>#p::before{content:'';display:block;height:40px}</style><div id=p>x</div>") in
   check "::before: a hit on its box is on its element"
-    (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false)
+    (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false);
+  (* a flex item's z-index applies though it is not positioned (CSS
+     Flexbox 4.3): above a later positioned box with a lower one (Amazon's
+     navbar over its cover); not a flex item: z-index ignored *)
+  let over flex =
+    let doc, page = laid (base ^ "<div style='display:" ^ flex ^ "'><div id=i style='z-index:5;width:100px;height:50px'>x</div></div>"
+                          ^ "<div id=c style='position:absolute;top:0;left:0;width:800px;height:600px;z-index:4'></div>") in
+    match Layout.element_at (Layout.index page) page ~x:10 ~y:10 with
+    | Some n -> Some (Dom.attr n "id") | None -> None in
+  check "z-index: a flex item's, not positioned, stacks it"
+    (over "flex" = Some (Some "i") && over "grid" = Some (Some "i") && over "block" = Some (Some "c"));
+  (* a fixed box: its containing block the viewport (CSS 2 10.1), not the
+     page; scrolled, it stays where it is in the viewport (9.6.1), and it
+     does not lengthen the page *)
+  let doc, page = laid (base ^ "<div style='height:3000px'>long</div>"
+                        ^ "<div id=f style='position:fixed;left:0;right:0;bottom:0;height:50px'>cookies</div>") in
+  let f = by_id doc "f" in
+  let at p = match Layout.element_box (Layout.index p) f with Some r -> Some r.ry | None -> None in
+  let scrolled = Layout.scrolled page ~sx:0 ~sy:1000 in
+  let on p y = match Layout.element_at (Layout.index p) p ~x:10 ~y with Some n -> n == f | None -> false in
+  check "fixed: at the viewport's bottom, the page not longer"
+    (at page = Some 550 && page.Layout.height = 3000);
+  check "fixed: scrolled, where the viewport is"
+    (at scrolled = Some 1550 && on scrolled 1560 && not (on scrolled 560)
+     && Layout.scrolled scrolled ~sx:0 ~sy:0 |> at = Some 550);
+  (* sticky (CSS Positioned Layout 3 §3.4): in flow, then held inside the
+     viewport less its insets, as far as its containing block goes *)
+  let doc, page = laid (base ^ "<div style='height:60px'>top</div><div id=h style='position:sticky;top:0;height:40px'>header</div>"
+                        ^ "<div style='height:3000px'>long</div>"
+                        ^ "<div style='height:200px'><div id=k style='position:sticky;top:10px;height:40px'>in a box</div></div>"
+                        ^ "<div style='height:3000px'>long</div><div id=b style='position:sticky;bottom:0;height:50px'>cookies</div>") in
+  let y_of id p = match Layout.element_box (Layout.index p) (by_id doc id) with Some r -> r.ry | None -> -1 in
+  let s0 = Layout.scrolled page ~sx:0 ~sy:0 and s500 = Layout.scrolled page ~sx:0 ~sy:500 in
+  check "sticky: in flow until scrolled past, then at the top"
+    (y_of "h" s0 = 60 && y_of "h" s500 = 500 && page.Layout.height = 6350);
+  check "sticky: held within its containing block"
+    (y_of "k" (Layout.scrolled page ~sx:0 ~sy:3100) = 3110 && y_of "k" (Layout.scrolled page ~sx:0 ~sy:3300) = 3260
+     && y_of "k" s0 = 3100);
+  check "sticky: bottom 0, at the viewport's bottom till the page reaches it"
+    (y_of "b" s0 = 550 && y_of "b" s500 = 1050 && y_of "b" (Layout.scrolled page ~sx:0 ~sy:5750) = 6300
+     && (match Layout.element_at (Layout.index s0) s0 ~x:10 ~y:560 with Some n -> n == by_id doc "b" | None -> false))
 
 (* rule 3: a tree far deeper than any stack would allow a recursion *)
 let deep () =

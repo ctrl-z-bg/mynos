@@ -19,7 +19,7 @@ type response = {
 let user_agent = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1"
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
-type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Empty
+type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
 let fetch_headers = Request.fetch_headers
 let origin_of = Request.origin_of
 
@@ -569,6 +569,84 @@ let fetch ?(credentials = true) ?(dest = Empty) ?referrer ?mode ?cache ~meth ~he
     | None -> false in
   if (dest = Script || js) && a.a_status = 200 && save_dir <> None then save_script a.a_url a.a_body;
   a
+
+(* ---- a media resource's bytes, as they come (the HTML Standard's media
+   element fetch, 4.8.11.5: a request whose destination is audio or video,
+   from byte [from] with a Range header (bytes=0- at first: a 206 says the
+   server takes ranges, as browsers ask), its encoding identity as the
+   Fetch Standard asks of ranges). Redirects followed, cookies sent when
+   [credentials]. [head status headers range_ok total] once the head is
+   in: the status (206 or 200), whether the bytes are from [from] (a 200
+   to a range starts at 0), the resource's length if said; then [write]
+   each piece. A network error, or an answer that is not 200 or 206:
+   Failure. file: read from [from]; data: whole ---- *)
+exception Stream_error of string
+
+let stream ?(credentials = true) ?referrer ?mode ~dest ~from ~head ~write url =
+  let rec go url redirects =
+    match Url.scheme_of url with
+    | Some ("http" | "https") ->
+      let headers = [ "User-Agent", user_agent; "Accept-Encoding", "identity";
+                      "Range", Printf.sprintf "bytes=%d-" from ]
+                    @ fetch_headers ~dest ?referrer ?mode url
+                    @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
+      let redirect = ref None in
+      let r = try
+          Http.request ~redirects:0 ~headers ~timeout:20000 ~max_body:body_limit url
+            ~stream:(fun status hs ->
+                if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) hs;
+                match status, List.assoc_opt "location" hs with
+                | (301 | 302 | 303 | 307 | 308), Some loc -> redirect := Some loc; None
+                | (200 | 206), _ ->
+                  (* (206: from where Content-Range says, its length after
+                     the slash; 200: the whole, from 0) *)
+                  let total, start =
+                    if status = 206 then
+                      match List.assoc_opt "content-range" hs with
+                      | Some cr ->
+                        (match String.index_opt cr ' ', String.index_opt cr '-', String.index_opt cr '/' with
+                         | Some sp, Some dash, Some sl when sp < dash && dash < sl ->
+                           int_of_string_opt (String.trim (String.sub cr (sl + 1) (String.length cr - sl - 1))),
+                           Option.value (int_of_string_opt (String.trim (String.sub cr (sp + 1) (dash - sp - 1)))) ~default:(-1)
+                         | _ -> None, -1)
+                      | None -> None, -1
+                    else
+                      (match List.assoc_opt "content-length" hs with
+                       | Some l -> int_of_string_opt (String.trim l) | None -> None), 0 in
+                  if status = 206 && start <> from then raise (Stream_error "a range not the one asked");
+                  head status hs (start = from) total;
+                  Some write
+                | _ -> None)
+        with Http.Error m -> raise (Stream_error m) in
+      (match !redirect, r.Http.status with
+       | Some _, _ when redirects >= 20 -> raise (Stream_error "too many redirects")
+       | Some loc, _ -> go (Url.resolve url loc) (redirects + 1)
+       | None, (200 | 206) ->
+         if r.truncated then raise (Stream_error "the connection ended before the media did")
+       | None, st -> raise (Stream_error (Printf.sprintf "%d %s" st r.reason)))
+    | Some "file" ->
+      let path = String.sub url 5 (String.length url - 5) in
+      let path = if String.starts_with ~prefix:"//" path then String.sub path 2 (String.length path - 2) else path in
+      let path = percent_decode path in
+      (match In_channel.open_bin path with
+       | exception Sys_error m -> raise (Stream_error m)
+       | ic ->
+         Fun.protect ~finally:(fun () -> In_channel.close ic) (fun () ->
+             let len = Int64.to_int (In_channel.length ic) in
+             In_channel.seek ic (Int64.of_int from);
+             head 200 [] true (Some len);
+             let buf = Bytes.create 65536 in
+             let rec read () =
+               let n = In_channel.input ic buf 0 65536 in
+               if n > 0 then (write (Bytes.sub_string buf 0 n); read ()) in
+             read ()))
+    | _ ->
+      let r = load url in
+      if not (ok r) then raise (Stream_error r.status);
+      let n = String.length r.body in
+      head 200 [ "content-type", r.content_type ] true (Some n);
+      if from < n then write (String.sub r.body from (n - from)) in
+  go url 0
 
 (* ---- fetching ahead: a request begun in a thread of its own (a page's
    sheets and scripts all at once, as browsers' preload scanners; a
