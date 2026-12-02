@@ -909,6 +909,8 @@ let load_tiles_png line path opts =
 let load_tiles line kind path opts =
   if kind = "png" then load_tiles_png line path opts else begin
   if kind <> "txt" then err line "tiles = %s: txt or png" kind;
+  (* (LIBRARY L26: '.' is colour 1, the map is the identity: not read) *)
+  List.iter (fun k -> if List.mem_assoc k opts then err line "tiles = txt … %s: not yet (png tiles take dedupe)" k) [ "paper"; "dedupe"; "mirror" ];
   let rows = String.split_on_char '\n' (read_rel line path) in
   let frames = art_frames line rows in
   let names = match List.assoc_opt "names" opts with
@@ -2791,6 +2793,8 @@ and command sc line c args opts =
     let n = match v with VStr t -> String.length t | _ -> err line "text center y, \"a constant string\"" in
     command sc line "text" [ { e = Int ((32 - n) / 2); at = line }; y; s ] opts
   | "text", [ x; y; s ] ->
+    (* text … color C [on P]: LIBRARY L19's, not built *)
+    List.iter (fun (k, _) -> err line "text … %s: not yet" k) opts;
     let s = elab sc (Some Str) s in
     if s.t <> Str then err line "text x, y, a string (not a %s)" (show_ty s.t);
     Text (u8 x, u8 y, s)
@@ -2872,6 +2876,11 @@ let tile_line line (flags : int array) gflags n toks =
       let c = match c with Syntax.TName "if" :: c -> c | [] -> [] | _ -> err line "exit [if C]: STATEMENT" in
       Some (AExit (c, st))
     | Syntax.TName f :: r when List.mem_assoc f tile_flags -> set (List.assoc f tile_flags); go r
+    (* LIBRARY L17's other actions (switch, say, on touch/bump) and a
+       spawn outside a world's legend: not built (they would become the
+       game's flags, silently) *)
+    | Syntax.TName (("switch" | "say" | "on" | "spawn") as w) :: _ ->
+      err line "%s (a tile's action): not yet (pickup, key C, door, exit, hazard and the flags are)" w
     | Syntax.TName f :: r -> set (gbit f); go r
     | t :: _ -> err line "%s: a flag, or pickup, key C, door, exit" (Syntax.show t) in
   go toks
@@ -2918,7 +2927,8 @@ let load_world line (w : Syntax.world) =
       let empty = if List.mem "empty" ts.ts_names then tile_no "empty" else tile_base in
       let legend = List.map (fun (c, toks, l) ->
           match toks with
-          | Syntax.TName "spawn" :: Syntax.TName a :: _ -> (Char.chr c, `Spawn a, l)
+          | [ Syntax.TName "spawn"; Syntax.TName a ] -> (Char.chr c, `Spawn a, l)
+          | Syntax.TName "spawn" :: Syntax.TName _ :: _ -> err l "'%c': spawn A (fields …): not yet (spawn A is)" (Char.chr c)
           | Syntax.TName t :: rest ->
             let n = tile_no t in
             (match tile_line l flags gflags n rest with Some a -> actions := (n, a, l) :: !actions | None -> ());
@@ -4658,6 +4668,10 @@ let check (decls : Syntax.decl list) : game =
           p.body <- [ SIf (mk (Cmp ("==", pcx, mk (K 255) U8)) Bool, [ SReturn None ], []); SDispatch (pcx, ctx.s_k) ]
                     @ b @ [ SSetIx (pc, sv, mk (K 255) U8) ];
           typed := p :: !typed) info.ascripts) !actor_decls;
+  (* a scroller's auto steps from the scenes' update: a game of main
+     only never runs it (LIBRARY L4) *)
+  if !scenes = [] then
+    List.iter (fun (x : scroller) -> if x.s_auto <> None then err 0 "%s … auto d: in a game with scenes (main: only: not yet; call %s.step(d))" x.s_name x.s_name) !scrollers;
   (* the scenes: their enter and update, the dispatchers run calls *)
   if !scenes <> [] then begin
     let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in
@@ -4665,6 +4679,11 @@ let check (decls : Syntax.decl list) : game =
     List.iter (fun x ->
         let sd = x.sc_decl in
         let sline = 0 in
+        (* the header's options zt reads: music, bank (keep is the
+           parser's); the others LIBRARY describes are not built (a
+           screen's picture, palette, fade; a scene's world W) *)
+        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank" ]) then
+                      err 0 "%s %s … %s: not yet (music M and bank N are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
           | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; b

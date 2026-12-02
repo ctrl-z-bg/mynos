@@ -278,6 +278,15 @@ let expand_actor ctx (dline : int) (a : actor) =
       | Some (_, _, l) when not twin -> err l "%s …: a twinstick's (actor %s twinstick …)" k a.aname
       | _ -> ()) [ "move"; "aim"; "lock" ];
   (match line "fire" with Some (_, _, l) when not twin -> err l "fire … every: the twinstick's, for now" | _ -> ());
+  (* (LIBRARY L13, L15, L22: not built, and not read) *)
+  (match bounds_l with
+   | Some (_, _, l) when platformer || topdown -> err l "bounds on a %s: not yet (its world's tiles stop it)" (if platformer then "platformer" else "topdown")
+   | _ -> ());
+  if twin then List.iter (fun k -> if List.mem_assoc k a.aopts then err dline "%s twinstick … %s: not yet" a.aname k) [ "feet"; "blocking" ];
+  (* a controller's hurt takes a life: hp is a pool's (LIBRARY L21) *)
+  (match line "hp" with
+   | Some (_, _, l) when platformer || topdown || twin -> err l "hp on a controller's actor: not yet (its hurt takes a life)"
+   | _ -> ());
   let combat = List.exists (fun k -> line k <> None) [ "hp"; "score"; "die"; "strikes"; "life"; "on" ]
                || (line "hurt" <> None && not platformer && not twin && not topdown) in
   if not platformer && not topdown && not body && not twin && fired = None && bounds_l = None && moves = None && anims_l = None
@@ -305,6 +314,10 @@ let expand_actor ctx (dline : int) (a : actor) =
         let every = match opt_of a.aopts "every" with Some n -> int_of dline n | None -> 1 in
         [ "stand", (ints_of dline e, every) ]
       | None, None -> [] in
+    (* the controllers' looks have no hurt, dead states (LIBRARY L11) *)
+    if platformer || topdown || twin then
+      List.iter (fun st -> if List.mem_assoc st anims then
+                    err (match anims_l with Some (_, _, l) -> l | None -> dline) "anims … %s on a controller: not yet" st) [ "hurt"; "dead" ];
     let mirrored = match opt_of a.aopts "sprite" with
       | Some { e = Name s; _ } -> List.mem s ctx.mirrored | _ -> false in
     let declared n = List.exists (fun (f, _, _) -> f = n) a.fields in
@@ -369,7 +382,8 @@ let expand_actor ctx (dline : int) (a : actor) =
       if not (has_method "hurt") then begin
         let hw = match line "hurt" with
           | Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
-        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry" ]) then
+        (* (blink: the header's blink is the one read, LIBRARY L21) *)
+        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "respawn"; "entry" ]) then
                       err dline "hurt … %s: not yet" k) hw;
         let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
           | Some e, _ | None, Some e -> int_of dline e | None, None -> 90) in
@@ -756,7 +770,10 @@ let expand_actor ctx (dline : int) (a : actor) =
            | TName "patrol" :: rest ->
              (* moves patrol speed v: along its floor, turning at walls,
                 ledges and the screen's edge (flip says which way) *)
-             let ws = words l [] rest in
+             let ws = words l [ "fly" ] rest in
+             (* (turn walls, turn ledges, fly, axis y: not built; it always
+                turns at walls, ledges and the screen's edge) *)
+             List.iter (fun (k, _) -> if k <> "speed" then err l "moves patrol … %s: not yet (speed v is)" k) ws;
              const "P_PATROL" (fixe l (rv (match opt_of ws "speed" with Some e -> num_f l e | None -> 0.5)));
              "        if flip: vx = -P_PATROL\n        else: vx = P_PATROL\n        move_()\n"
              ^ "        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip\n"
@@ -2359,6 +2376,10 @@ let expand ?(target = "msx1") (decls : decl list) =
             let st = { toks = rest; no = l } in
             let x = int_of l (expr st) in
             let ws = words l [ "zeros" ] st.toks in
+            (* (LIBRARY L18's suffix, spaces, bar … of, tiles, while,
+               icon … empty: not built) *)
+            List.iter (fun (k, _) -> if not (List.mem k [ "zeros"; "digits"; "icon"; "max" ]) then
+                          err l "hud … %s at %d … %s: not yet (digits n, zeros, icon T.name max n are)" v x k) ws;
             Printf.bprintf vs "var %s: u16 = 0\n" shadow;
             Printf.bprintf reset "    %s = u16(%s) + 1\n" shadow v;
             Printf.bprintf step "    if u16(%s) != %s:\n        %s = u16(%s)\n" v shadow shadow v;

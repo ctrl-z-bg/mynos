@@ -12,6 +12,16 @@ and are collected in §L25; L26 and L27 are new in v0.3.*
 
 ## L0. Conventions
 
+**What zt builds** (checked form by form on 2026-12-02, mynos-3rsx.31).
+This library describes the design, ahead of the compiler:
+- **Not yet** marks a form zt does not build: zt refuses it with an
+  error (a few, such as a `respawn:` method of one's own, are accepted
+  and never called);
+- **zt today:** says what zt does where it differs from the design;
+- **Built so far:** says which part of a form is built.
+
+A form without a mark is built.
+
 ### Costs
 
 - **Unit:** Z80 T-states, `kT` = 1000 T. On MSX the M1 wait is included.
@@ -19,7 +29,8 @@ and are collected in §L25; L26 and L27 are new in v0.3.*
   objects on C-BIOS_MSX2), call and arguments included. **(s)** = an
   estimate of this annex, to be measured.
 - `zt build --report` prints per target the cost per frame of every
-  object, actor and behaviour declared, with these figures.
+  object, actor and behaviour declared, with these figures. **zt today:**
+  it prints the sizes only.
 
 | Machine | Clock | Frame | Notes |
 |---|---|---|---|
@@ -31,10 +42,10 @@ and are collected in §L25; L26 and L27 are new in v0.3.*
 ### Declaring an object
 
 ```
-object NAME = Type [variant](POS, name value, …) [bank N | bank auto]
-object NAME = Type [variant](…):        # with a block: legend, `on …:`
+object NAME = Type [variant](POS, name value, …) [bank N | bank auto]   # **zt today:** bank goes inside the (…)
+object NAME = Type [variant](…):        # with a block: legend, `on …:`. **Not yet**
     …
-world NAME = rooms SOURCE tiles T …:   # short form of World/BitmapWorld (D1)
+world NAME = rooms SOURCE tiles T …:   # short form of World/BitmapWorld (D1); with cells IMG: **Not yet**
 ```
 
 - **Arguments** by name, `name value` without `=` (§B5); a boolean is a
@@ -43,7 +54,7 @@ world NAME = rooms SOURCE tiles T …:   # short form of World/BitmapWorld (D1)
 - **Members:** `NAME.CONSTANT` (build and game), `NAME.field` (RAM,
   read-only unless *rw*), `NAME.method(…)`, `NAME.property` (build only:
   `level.spawns`). The interrupt halves (`vblank`, `split`, `present`) are
-  installed by the runtime in the scenes that use the object (D2).
+  installed by the runtime in the scenes that use the object (D2). `NAME.property`: **Not yet**.
 
 ### Assumed assets
 
@@ -51,7 +62,7 @@ The SPEC mentions maps (`blit x, y, MAP`, §B1) and cell sheets (§B5,
 §C4), but does not declare them. Here they are used like this (D7):
 
 ```
-map level = csv "level.csv" tiles sky_t [offset -1]     # or: txt "level.txt" (one character, one tile)
+map level = csv "level.csv" tiles sky_t [offset -1]     # or: txt "level.txt" (one character, one tile); offset: **Not yet**
 image terrain = png "terrain.png" cells (16, 16)       # MSX2: a sheet of cells in bitmap
 ```
 
@@ -59,19 +70,22 @@ image terrain = png "terrain.png" cells (16, 16)       # MSX2: a sheet of cells 
 
 - **The library's flags** are `flags Tile: solid, ladder, hazard, pickup,
   platform`, bits 0–4. The game adds at most three flags of its own with
-  `flags Tile += door, water` (D3).
+  `flags Tile += door, water` (D3). **Not yet:** the `flags Tile`
+  declarations. **zt today:** a legend's flag the library does not know is
+  the game's (bits 5..7, three at most).
 - **`'.'` and `' '`** without an entry in the legend are tile 0 of the
-  sheet, which is also `empty` (D60).
+  sheet, which is also `empty` (D60). **Not yet.**
 - **The legend's actions** (pickup, key, door, exit, switch, say: §L17)
   do not use flag bits. Each tile has an action index in a separate
-  256-byte table (D4).
+  256-byte table (D4). **zt today:** `key`, `door` and `exit` each take one
+  of the game's flag bits. `switch` and `say`: **Not yet**.
 
 | Flag | Who reads it | Effect |
 |---|---|---|
-| `solid` | controllers, `moves … walls`, `bounds` | blocks movement |
+| `solid` | controllers, `moves … walls`, `bounds` | blocks movement. **zt today:** `bounds` keeps to the arena or the screen, it does not read `solid` |
 | `ladder` | `platformer` | one climbs up and down; no gravity |
 | `platform` | `platformer`, `moves patrol` | solid only from above, when falling onto it |
-| `hazard` | the controllers with `hurt` | calls `hurt(1)` of the actor that touches it |
+| `hazard` | the controllers with `hurt` | calls `hurt(1)` of the actor that touches it. **Built so far:** for the world's hero only |
 | `pickup` | (kept for msxdsl) | the same as the `pickup` action without effects |
 
 ### An actor's world (D5)
@@ -81,7 +95,9 @@ Controllers, `moves patrol`, `bounce walls` and `bounds` query a world
 platformer on view …`), otherwise the game's only `world` or object with a
 legend; with more than one it is an error that asks for `on W`. An actor
 with several worlds has one copy of the controller per world (msxdsl's
-`static` methods, `Hero_move__view`).
+`static` methods, `Hero_move__view`). **zt today:** `bounds` does not query
+the world. `on W`: **Not yet** (zt has the actor option `world W`). Several
+worlds: **Not yet** (one world a game).
 
 ### The frame of `run`, in detail
 
@@ -89,15 +105,15 @@ These are steps 4 and 5 of §A8:
 
 | Step | Work, in this order |
 |---|---|
-| 4a | a pending respawn (§L21), with the screen off; upload of the pending room (`present`) or a step of the bitmap room change |
+| 4a | a pending respawn (§L21), with the screen off; upload of the pending room (`present`) or a step of the bitmap room change. **zt today:** the game calls `room_step()` itself |
 | 4b | automatic step of the scrollers (`auto`) and of the road |
-| 4c | `waves` on the rows that entered; squads in progress |
-| 4d | tile animations; `cycle`; `palette schedule` |
+| 4c | `waves` on the rows that entered; squads in progress. **Not yet.** |
+| 4d | tile animations; `cycle`; `palette schedule`. `cycle` and `palette schedule`: **Not yet** |
 | 4e | HUD: at most one changed entry (§L18), the letters of `say` |
 | 4f | the rules' timers (delayed `over`, §L20) |
-| 5a | for each actor, in order of declaration (§A1), for each live slot, not born in this frame, not at `OFF` and without `freeze` (which does not stop the `effect`s); for a `still` slot only state and animation: `life` count, behaviour (`update:`, or controller, `moves`, the scripts in order), `on step`, `on tile`, `emits`, `bounds`, `kill offscreen`. Right after the actor followed by `follow`, the view's step (§L4) |
+| 5a | for each actor, in order of declaration (§A1), for each live slot, not born in this frame, not at `OFF` and without `freeze` (which does not stop the `effect`s); for a `still` slot only state and animation: `life` count, behaviour (`update:`, or controller, `moves`, the scripts in order), `on step`, `on tile`, `emits`, `bounds`, `kill offscreen`. Right after the actor followed by `follow`, the view's step (§L4). `on tile`, `emits`, `kill offscreen`: **Not yet** |
 | 5a′ | `scrolls with view` conversion of all the slots; then the implicit drawing, in order of declaration (D54, D59) |
-| 5b | declared collisions, in order of declaration: `harms`, `strikes`, `stomps`, `deadly` (D36); with `every n` only the slots with (slot + frame) % n = 0; then the scene's `on A hits B`. Nothing with `freeze` |
+| 5b | declared collisions, in order of declaration: `harms`, `strikes`, `stomps`, `deadly` (D36); with `every n` only the slots with (slot + frame) % n = 0; then the scene's `on A hits B`. Nothing with `freeze`. `stomps`, `deadly`: **Not yet** |
 
 - **Slots born in the frame:** a slot born in this frame starts at the
   next frame (D6).
@@ -117,7 +133,7 @@ These are steps 4 and 5 of §A8:
 | `SoftSprites` | `actor … soft … over page P` on top of a `Canvas` | §L9 |
 | `palette.step/restart`, `PaletteFade` | `fade`, `palette schedule` (§B6, §C12) | §L23 |
 | `World(pools=, hero=)`, `spawn_from_room` | automatic from the legend | §L1 |
-| `actors.clear_all`, `actors.group` | `clear actors`, `clear actors of FILE` | — |
+| `actors.clear_all`, `actors.group` | `clear actors`, `clear actors of FILE`. **Not yet.** | — |
 | `@proc(line=…)`, `@proc(interrupt=True)` with `view.vblank()` | implicit (D2) | — |
 | `scenes.run` + `world.present()` | `run` | §A8 |
 | `Aim(…)` written by hand | generated by `fire … at` | §L23 |
@@ -138,7 +154,7 @@ world level = rooms "rooms.txt" tiles rooms_t top 1:
     'o': coin pickup score 10, coins + 1, sound coin_s
     'b': spawn Bat
     '@': spawn Hero
-    on room: if keys > 0: level.set_tile_at(…)
+    on room: if keys > 0: level.set_tile_at(…)   # set_tile_at: **Not yet**
 ```
 
 ### Sources
@@ -146,8 +162,8 @@ world level = rooms "rooms.txt" tiles rooms_t top 1:
 | Form | Contents |
 |---|---|
 | `rooms "f.txt"` | ASCII, one character per cell. The rooms of a row sit side by side, separated by a column of spaces; the rows are separated by an empty line |
-| `rooms csv "f.csv"` | Tiled's CSV export, one large map; width and height multiples of the room |
-| `rooms tiled "f.tmx"` | tile layer, object layer (type = name of the actor, properties = fields), tile properties (= flags and actions), `<animation>` |
+| `rooms csv "f.csv"` | Tiled's CSV export, one large map; width and height multiples of the room. **Not yet.** |
+| `rooms tiled "f.tmx"` | tile layer, object layer (type = name of the actor, properties = fields), tile properties (= flags and actions), `<animation>`. **Built so far:** the tile properties give the flags only |
 
 ### Arguments
 
@@ -155,29 +171,29 @@ world level = rooms "rooms.txt" tiles rooms_t top 1:
 |---|---|---|---|
 | `tiles T` | tiles | required | the sheet. The legend gives every character a name of T |
 | `top N` | 0..23 | 0 | HUD rows above the room |
-| `bottom N` | 0..23 | 0 | HUD rows below (D8) |
-| `cols N` | u8 | from the source | rooms per row of the grid |
-| `start (rx, ry)` | | the room of `'@'` | the first room of `level.start` |
-| `hero A` | actor | the singleton with a controller generated by `spawn` | who changes room and goes back to the entry |
-| `keep A, B` | actors | none | pools that the room change does not empty (D11) |
-| `remember none` | | pickups, keys, doors, switches are remembered | the state of the rooms from one change to the next |
-| `empty T` | tile | tile 0 (D60) | what takes the place of the pickups taken and the doors opened |
-| `compress rle \| none` | | `rle` | the rooms' data in ROM |
-| `animate T [t1, t2, …] every N` | | from Tiled | animation of a tile's patterns |
-| `bank N \| auto` | | auto if ≥ 256 B | MegaROM: the bank of the rooms' data |
+| `bottom N` | 0..23 | 0 | HUD rows below (D8). **Not yet.** |
+| `cols N` | u8 | from the source | rooms per row of the grid. **Not yet.** |
+| `start (rx, ry)` | | the room of `'@'` | the first room of `level.start`. **Not yet.** |
+| `hero A` | actor | the singleton with a controller generated by `spawn` | who changes room and goes back to the entry. **Not yet.** |
+| `keep A, B` | actors | none | pools that the room change does not empty (D11). **Not yet.** |
+| `remember none` | | pickups, keys, doors, switches are remembered | the state of the rooms from one change to the next. **Not yet.** |
+| `empty T` | tile | tile 0 (D60) | what takes the place of the pickups taken and the doors opened. **Not yet.** |
+| `compress rle \| none` | | `rle` | the rooms' data in ROM. **Not yet.** |
+| `animate T [t1, t2, …] every N` | | from Tiled | animation of a tile's patterns. **Not yet.** |
+| `bank N \| auto` | | auto if ≥ 256 B | MegaROM: the bank of the rooms' data. **Not yet.** |
 
 ### Legend
 
 | Line | Meaning |
 |---|---|
 | `'c': NAME [flag…] [action]` | the character `c` is the tile `NAME` of T, with those flags and that action (§L17) |
-| `'c': spawn A [(field v, …)]` | a slot of A is born there at every entry into the room; `empty` stays underneath. The hero is born from its `spawn` only with `start` and `enter`, never with `go_edge` (D61) |
-| `NAME: [flag…] [action]` | with `csv` and `tiled`: by tile name |
-| `on room: …` | runs at every change of room, after the decoding and the spawns and before the upload (D10). `set_tile_at` there writes only in RAM |
+| `'c': spawn A [(field v, …)]` | a slot of A is born there at every entry into the room; `empty` stays underneath. The hero is born from its `spawn` only with `start` and `enter`, never with `go_edge` (D61). The fields: **Not yet** |
+| `NAME: [flag…] [action]` | with `csv` and `tiled`: by tile name. With `csv`: **Not yet** |
+| `on room: …` | runs at every change of room, after the decoding and the spawns and before the upload (D10). `set_tile_at` there writes only in RAM. **Not yet** for `set_tile_at` |
 
 ### Properties at build time
 
-`level.nrooms`, `level.cols`, `level.rows`, `level.W` (32), `level.H`,
+**Not yet** (none of this subsection is built). `level.nrooms`, `level.cols`, `level.rows`, `level.W` (32), `level.H`,
 `level.spawns` (list of `(room, kind, x, y, props)`), `level.kinds`,
 `level.cell(room, cx, cy)` (the tile), `level.bytes` (ROM of the rooms).
 
@@ -190,21 +206,21 @@ world level = rooms "rooms.txt" tiles rooms_t top 1:
 | `level.go_edge(e)` | the room beyond edge `e`; the hero at the opposite edge; the pools as in `enter`. **Not yet** (mynos-3rsx.31) | 23.9–28.3 kT (m) |
 | `level.exit_edge(A) -> Edge` | `none/left/right/up/down`: the edge A is crossing. **Not yet** (mynos-3rsx.31; LANDFALL's base.zt writes its own) | 141–241 T (m) |
 | `level.go(dx, dy)` | the neighbouring room, without moving the hero. **Not yet** (mynos-3rsx.31) | as `go_edge` |
-| `level.leave` | pools and hero emptied, no sprites. It is implicit in a `go` towards a scene that does not use the world | ~1 kT (s) |
+| `level.leave` | pools and hero emptied, no sprites. It is implicit in a `go` towards a scene that does not use the world. **Not yet.** | ~1 kT (s) |
 | `level.forget` | the remembered pickups and doors go back to their place | ~0.2 kT per 100 remembered tiles (s) |
 | `level.flags_at(px, py) -> Tile` | flags of the tile under the pixel; 0 outside | 128 T (m) |
 | `level.span_v(px, y0, y1)`, `span_h(x0, x1, py)` | OR of the flags of a column or of a row | 762 T (3 rows), 670 T (m) |
 | `level.tile_at(px, py)` | the tile under the pixel | ~130 T (s) |
-| `level.set_tile_at(px, py, t)` | room buffer + screen (RAM only if the upload is pending) | ~300 T on MSX, ~400 T on ZX (s) |
-| `level.set_block(px, py, b)` | the 16×16 block becomes tiles 4b..4b+3 | ~1.2 kT (s) |
+| `level.set_tile_at(px, py, t)` | room buffer + screen (RAM only if the upload is pending). **Not yet.** | ~300 T on MSX, ~400 T on ZX (s) |
+| `level.set_block(px, py, b)` | the 16×16 block becomes tiles 4b..4b+3. **Not yet.** | ~1.2 kT (s) |
 | `level.clear_column(px, flag)` | the tiles of the column with `flag` become `empty` (doors), remembered | ~3 kT (s) |
-| fields | `rx`, `ry`, `cur` (u8), `entry_x`, `entry_y`, `pending` (bool), `edge` (the last one) | |
-| constants | `ROOM_TOP` (= 8·top), `ROOM_BOTTOM`, `NROOMS`, `NONE LEFT RIGHT UP DOWN` | |
+| fields | `rx`, `ry`, `cur` (u8), `entry_x`, `entry_y`, `pending` (bool), `edge` (the last one). `pending`, `edge`: **Not yet** | |
+| constants | `ROOM_TOP` (= 8·top), `ROOM_BOTTOM`, `NROOMS`, `NONE LEFT RIGHT UP DOWN`. **Not yet.** | |
 
 `exit_edge` (msxdsl): `right` going right with the box beyond x = 256 −
 w; `left` going left beyond 0 (x ≥ 248); `up` with the centre above
 `ROOM_TOP + 2`; `down` with the centre below `ROOM_BOTTOM`. Beyond the
-grid the edge is a wall (D9).
+grid the edge is a wall (D9). **Not yet:** zt loads a room out of range.
 
 ### Room change in two frames (msxdsl's semantics)
 
@@ -276,25 +292,25 @@ with `bottom 20`.
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `cells IMG` | required | sheet of 16×16 cells; the runtime loads it into `image_page` at `image_y` |
+| `cells IMG` | required | sheet of 16×16 cells; the runtime loads it into `image_page` at `image_y`. **Not yet:** the game loads the sheet |
 | `page P` | 0 | the first page shown |
-| `double` | yes | double buffer (pages P and P+1); the software sprites need it |
+| `double` | yes | double buffer (pages P and P+1); the software sprites need it. **Not yet.** |
 | `lines 212 \| 192` | 212 | |
 | `top N`, `bottom N` | 0 | HUD strips in pixels |
-| `image_page P`, `image_y Y` | 2, 0 | where the sheet is |
+| `image_page P`, `image_y Y` | 2, 0 | where the sheet is. **Not yet.** |
 | `fade N` | 8 | fade steps to black and back, generated from the scene's palette; `fade 0` is a hard cut |
 | `fade_out F`, `fade_in F` | | explicit fades (`fade F = A -> B in n`, §B6) |
 | `cells_per_frame (a, b)` | (12, 16) | cells drawn per frame at 60 / 50 Hz |
 | `mode 5 \| 8` | from the scene's screen | screen 5 or screen 8 |
-| `spawns csv "f.csv"` | | lines `room,kind,x,y[,fields]`, in addition to the legend's `spawn`s |
-| `hero`, `keep`, `start`, `remember`, `empty`, `bank` | | as in L1 |
+| `spawns csv "f.csv"` | | lines `room,kind,x,y[,fields]`, in addition to the legend's `spawn`s. **Built so far:** without the fields |
+| `hero`, `keep`, `start`, `remember`, `empty`, `bank` | | as in L1. **Not yet**, except `bank` |
 
-### Room change (non-blocking, msxdsl's `change_room` + `room_step`, called at step 4a)
+### Room change (non-blocking, msxdsl's `change_room` + `room_step`, called at step 4a; **zt today:** the game calls `room_step()`)
 
 | Phase (`ruins.phase`) | What happens | Actors | Cost (m) |
 |---|---|---|---|
-| `LEAVING` | one step of `fade_out` per frame | they move; the hero gets no input; exits off | 1.25 kT per frame |
-| `loaded` frame | screen off; the room in RAM; `on room` runs; the pools are reborn; the hero at the opposite edge | | 5.4 kT |
+| `LEAVING` | one step of `fade_out` per frame | they move; the hero gets no input; exits off. The hero's input off: **Not yet** | 1.25 kT per frame |
+| `loaded` frame | screen off; the room in RAM; `on room` runs; the pools are reborn; the hero at the opposite edge. **Not yet** for the hero | | 5.4 kT |
 | `DRAWING` | `cells_per_frame` cells per frame in the front page, then in the back one and in the `spare` | still, because the screen is off (D14) | 31.6–34.0 kT (12 cells at 60 Hz), 42.6–45.1 kT (16 at 50 Hz) |
 | `ENTERING` | screen on; one step of `fade_in` per frame | they move; the input comes back | 1.25 kT per frame |
 
@@ -305,19 +321,19 @@ does not drop frames (m).
 
 | Member | Effect |
 |---|---|
-| `start`, `enter`, `go_edge`, `exit_edge`, `leave`, `forget` | as in L1, with the non-blocking phase |
+| `start`, `enter`, `go_edge`, `exit_edge`, `leave`, `forget` | as in L1, with the non-blocking phase. **Not yet.** |
 | `change_room(rx, ry)` | starts a change towards any room |
 | `show_room(rx, ry)` | blocking: ~717 kT, 12 frames (m). Only in the `enter` of a scene |
 | `flags_at`, `tile_at`, `span_v`, `span_h` | as in L1, in screen coordinates |
-| `set_tile_at(px, py, t)`, `set_block` | RAM + both pages + `spare` if needed |
-| `refresh(px, py, w, h)` | redraws the cells under a rectangle |
-| `vram_y(py) -> u8` | the VRAM line of a line of the screen |
-| `blit`, `blit_t`, `fill`, `restore` | those of the `Canvas` (L9) |
-| fields | `phase`, `changing` (bool), `loaded`, `draw_pages` (rw), `spare`, `front`, `back`, `rx`, `ry`, `cur` |
+| `set_tile_at(px, py, t)`, `set_block` | RAM + both pages + `spare` if needed. `set_block`: **Not yet** |
+| `refresh(px, py, w, h)` | redraws the cells under a rectangle. **Not yet.** |
+| `vram_y(py) -> u8` | the VRAM line of a line of the screen. **Not yet.** |
+| `blit`, `blit_t`, `fill`, `restore` | those of the `Canvas` (L9). **Not yet.** |
+| fields | `phase`, `changing` (bool), `loaded`, `draw_pages` (rw), `spare`, `front`, `back`, `rx`, `ry`, `cur`. `changing`, `draw_pages`: **Not yet** (zt has `pages`) |
 | constants | `LEAVING`, `DRAWING`, `ENTERING`, `ROOM_TOP`, `ROOM_BOTTOM`, `ROWS` |
 
 **On MSX1 and ZX** it does not exist. The error proposes `world … tiles T`
-under `when not msx2:` (D15).
+under `when not msx2:` (D15). The error's proposal: **Not yet**.
 
 ## L3. `BitmapWorld scroll` (MSX2 only)
 
@@ -337,32 +353,32 @@ A vertically scrolling bitmap world. The page of 256 lines is a ring of
 16 rows of the map, R#23 = `world_y & 255`, and nothing is ever copied.
 
 ```
-object sky = BitmapWorld scroll(delta_map, cells cells_t, mode 8, bottom 24, auto -1):
+object sky = BitmapWorld scroll(delta_map, cells cells_t, mode 8, bottom 24, auto -1):   # **Not yet**
     reef: solid; gun: spawn Gunboat
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
-| POS | | a `map` of rows of 16 cells; row 0 is the top (the end of a vertical shooter) |
+| POS | | a `map` of rows of 16 cells; row 0 is the top (the end of a vertical shooter). **zt today:** `map "f.csv"`, a CSV file, not a `map` |
 | `cells IMG` | required | |
-| `page P` | 1 | the page that scrolls. It cannot hold the sprite tables (page 0, lines 232+): with `page 0` the runtime moves them |
-| `image_page`, `image_y` | 2 in screen 5, 0 in screen 8; 0 | |
-| `mode 5 \| 8` | from the scene | |
+| `page P` | 1 | the page that scrolls. It cannot hold the sprite tables (page 0, lines 232+): with `page 0` the runtime moves them. The move: **Not yet** |
+| `image_page`, `image_y` | 2 in screen 5, 0 in screen 8; 0 | **Not yet.** |
+| `mode 5 \| 8` | from the scene | **Not yet.** |
 | `top N`, `bottom N` | 0 | HUD strips (8..40, multiples of 8) above and below the view, with the split |
-| `hud_page P`, `hud_y Y` | the sheet's page, 212 | where the lines of the strips come from |
-| `auto d [every n]`, `follow A …` | | §L4 |
+| `hud_page P`, `hud_y Y` | the sheet's page, 212 | where the lines of the strips come from. **zt today:** the default `hud_page` is 0 |
+| `auto d [every n]`, `follow A …` | | §L4. `follow`: **Not yet** |
 | `bank N \| auto` | | the map and the methods |
 
 | Member | Effect | Cost (m) |
 |---|---|---|
-| `start` / `start(y)` | draws the view; `start` without an argument starts from `LASTPX` (the bottom of the map) | 0.85–0.88 MT |
-| `step(dy) -> u8` | dy = −1 goes up (default), +1 goes down; 1 = moved, 0 = at the end. Each pixel draws one cell of the row about to enter | 1.3 kT per frame, constant (HMMM: 2.2 kT of VDP, 4.2 kT in screen 8) |
-| `hide` / `hide(page)` | leaves the world (title): scroll and split stopped, R#23 = 0, page shown whole | |
-| `flags_at`, `tile_at`, `set_tile_at`, `refresh`, `vram_y` | in screen coordinates | |
-| `screen_y(wy) -> u8` | for the `scrolls with view` actors | ~150 T (s) |
+| `start` / `start(y)` | draws the view; `start` without an argument starts from `LASTPX` (the bottom of the map). **Not yet** (zt has `scroll_to(y)`) | 0.85–0.88 MT |
+| `step(dy) -> u8` | dy = −1 goes up (default), +1 goes down; 1 = moved, 0 = at the end. Each pixel draws one cell of the row about to enter. **zt today:** `dy` has no default | 1.3 kT per frame, constant (HMMM: 2.2 kT of VDP, 4.2 kT in screen 8) |
+| `hide` / `hide(page)` | leaves the world (title): scroll and split stopped, R#23 = 0, page shown whole. **Not yet.** | |
+| `flags_at`, `tile_at`, `set_tile_at`, `refresh`, `vram_y` | in screen coordinates. `set_tile_at`: **Not yet** | |
+| `screen_y(wy) -> u8` | for the `scrolls with view` actors. **Not yet.** | ~150 T (s) |
 | `vblank`, `split` | implicit (D2) | 0.33 kT; 1.8–1.9 kT per split |
-| fields | `world_y` (u16), `active` | |
-| constants | `LASTPX`, `SPLIT`, `ROOM_TOP`, `ROOM_BOTTOM`, `OFF`, `GONE` | |
+| fields | `world_y` (u16), `active`. `active`: **Not yet** | |
+| constants | `LASTPX`, `SPLIT`, `ROOM_TOP`, `ROOM_BOTTOM`, `OFF`, `GONE`. `SPLIT`, `ROOM_TOP`, `ROOM_BOTTOM`, `OFF`, `GONE`: **Not yet** | |
 
 ## L4. Scrollers: the common part
 
@@ -370,14 +386,14 @@ All the scrollers (L5–L7) and `Road` (L8) have these things in common.
 
 | What | Semantics |
 |---|---|
-| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones |
+| collision | with a legend (by tile name: only flags and `spawn`, D11) or `flags {T.rock: solid, …}`: `flags_at`, `span_v`, `span_h` in screen pixels, on the view of the **next** frame. In the frame in which `step` gives 1, the actors fixed to the ground move with the scenery and the tiles under them are already the new ones. **Not yet:** `spawn` in a scroller's legend, `flags {T.rock: solid, …}` |
 | progress | `progress() -> u16` (tiles travelled towards the end after `start`: upwards or to the right), `remaining()`, `at_end()`; a few tens of T (msxdsl-u9x) |
-| `start` / `start(pos)` | the first view (vertical: the bottom of the map; horizontal: column 0; with `checkpoints`, that of the first one); resets `progress` and brings the `waves` cursor to the first record in the direction of the `waves` (`down`: the first with `row` ≥ the top) |
-| `auto d [every n]` | `step(d)` at step 4b every n frames, until `at_end`; `view.stop`, `view.go` (D17) |
-| `follow A margin (m0, m1) [max n]` | the view keeps A's y (or x) between m0 and m1 pixels, at most n pixels per frame (default: one step; one row on the cell scrollers). It runs at step 5a right after A's behaviour, and moves A by the view's real step; the other actors are converted at 5a′ (D17, D59) |
-| `checkpoints TAB [kind K]` | the records of TAB (with `row`, `x`; of kind K) in row order, for `respawn checkpoint` (§L21): field `check` (u8, the last one passed) |
-| `poke(c, r, t)`, `blit(c, r, MAP)` | write into the table or ring shown, at row r of the map if it is inside; the map in ROM does not change, and when the row comes back in its own content returns. On MSX2 `Scroller hardware` goes through page 1 of VRAM. ~250 T per cell (s) |
-| `screen_y(wy) -> u8`, `screen_x` | actors in world coordinates: `OFF` (214) out of view, `GONE` (215) beyond one screen (§L22) |
+| `start` / `start(pos)` | the first view (vertical: the bottom of the map; horizontal: column 0; with `checkpoints`, that of the first one); resets `progress` and brings the `waves` cursor to the first record in the direction of the `waves` (`down`: the first with `row` ≥ the top). **zt today:** with `checkpoints` too, `start` shows the map's bottom. **Not yet:** `start(pos)` (`show(top)` instead), the `waves` cursor |
+| `auto d [every n]` | `step(d)` at step 4b every n frames, until `at_end`; `view.stop`, `view.go` (D17). **Built so far:** in a game with scenes; in a game without scenes **not yet** |
+| `follow A margin (m0, m1) [max n]` | the view keeps A's y (or x) between m0 and m1 pixels, at most n pixels per frame (default: one step; one row on the cell scrollers). It runs at step 5a right after A's behaviour, and moves A by the view's real step; the other actors are converted at 5a′ (D17, D59). On axis x **not yet** |
+| `checkpoints TAB [kind K]` | the records of TAB (with `row`, `x`; of kind K) in row order, for `respawn checkpoint` (§L21): field `check` (u8, the last one passed). **Built so far:** CP a list of `(row, x)` on the vertical scrollers; `kind K`, axis x and the link to `respawn checkpoint` **not yet** |
+| `poke(c, r, t)`, `blit(c, r, MAP)` | write into the table or ring shown, at row r of the map if it is inside; the map in ROM does not change, and when the row comes back in its own content returns. On MSX2 `Scroller hardware` goes through page 1 of VRAM. ~250 T per cell (s). **zt today:** `poke(c, y, t)` at row y of the view shown, on the MSX only, not on axis x nor `Scroller smooth`; `blit` **not yet** |
+| `screen_y(wy) -> u8`, `screen_x` | actors in world coordinates: `OFF` (214) out of view, `GONE` (215) beyond one screen (§L22). **Not yet** here: `screen_y` only on `Scroller hardware` (L7), `screen_x` nowhere |
 | `bank N \| auto` | map, flags and methods in bank N; `vblank`/`split` in bank 0; `auto`: only the map |
 
 ## L5. `Scroller cells` (all machines)
@@ -406,7 +422,7 @@ object cave = Scroller cells(cave_map, axis x, top 1, frames 8)  # horizontal
 | copy of the HUD at every swap | automatic | 2.4 kT (vertical); 3.0 kT per row (horizontal) |
 | `row_tile(x, y)`, `col_tile(x, y)`, `tile_at(px, py)` | the tile under a cell or a pixel of the view shown | |
 | `flags_at`, `span_v`, `span_h` | §L4 | horizontal ~230 T, 680 T, 630 T |
-| fields | `top` / `left`, `atop` / `ahead_x` (the view of the next frame), `phase_x`, `shift` (the pixels by which the scenery moves in the next frame), `world_y` / `world_x`, `front` | |
+| fields | `top` / `left`, `atop` / `ahead_x` (the view of the next frame), `phase_x`, `shift` (the pixels by which the scenery moves in the next frame), `world_y` / `world_x`, `front`. **Not yet:** `world_y`, `ahead_x`, `shift` on axis y. **zt today:** `phase_x` is always 0 | |
 
 **ZX (D18, corrected in v0.3: D62).** *zx128*: the screens of banks 5 and
 7 act as name tables; the one behind is filled `chunk` cells per frame,
@@ -414,7 +430,8 @@ swap with port 0x7FFD. A step of 23 rows is 736 cells (~6.6 KB, ~110 kT
 at ~150 T per cell, s): with the default `chunk 92` (~14 kT per frame) it
 completes in 8 frames, so the view moves by one row every 8 frames, ~1 px
 per frame. Faster means fewer `rows` or a larger `chunk`; `--report`
-warns when `follow … max` or `auto` ask for more than the step.
+warns when `follow … max` or `auto` ask for more than the step. **Not yet:**
+that warning.
 *zx48*: a single screen; the step redraws the view behind the beam,
 ~115 kT for 23 rows (s), a frame that lasts two; fewer `rows`, less cost
 (the "reduced window" of §B5). The sprites are drawn on the screen shown
@@ -469,8 +486,8 @@ MegaROM (the map, the flags and the routines that read them in bank N,
 through trampolines; hwbank.zt), the smooth maps (L6). On the Spectrum
 `bank N` is the MSX's MegaROM bank and is ignored: the map stays in the
 program's memory, as `megarom` is the MSX's only (2026-12-02,
-scrollbank.zt: one source for the MSX2 and both Spectrums). Not built
-yet: `bank auto` (mynos-3rsx.27). The 128K's second screen for the
+scrollbank.zt: one source for the MSX2 and both Spectrums). Built
+too: `bank auto` (mynos-3rsx.27). The 128K's second screen for the
 vertical view (2026-12-01): bank 7 at 0xC000 (the program under 0xC000,
 else one screen as before), the next view drawn on the hidden screen a
 few rows each frame of the step (its cells compared with that screen's
@@ -528,8 +545,7 @@ starts one (msxdsl calls a scroller from its scene's vblank). The frame interrup
 (`vblank`) is called before the game's `on vblank`, the split is
 installed on H.KEYI at `SPLIT` (R#19 = SPLIT − 2), and `wait frame`
 waits for the frame counter (a line interrupt wakes `halt` too). Not
-built: `ring A`, `show_rows`, `screen_y`/`world_line`, `auto`, `follow`,
-`bank`.
+built: `ring A`.
 
 Vertical scrolling to the pixel with R#23 (screen 4), on a ring of 32
 rows of the map in a name table of its own (`ring`, VRAM page 1) and a
@@ -544,21 +560,21 @@ object view = Scroller hardware(level, rows 22, top 1, bottom 1, auto -1)
 | POS | | `map` 32 wide and at least `rows + 1` high |
 | `rows N`, `top N`, `bottom N` | 23, 1, 0 | `top + rows + bottom = 24` |
 | `ring A` | 0x5800 (`SCREEN4.NAMES2`) | the ring's table, aligned to 1 KB, in VRAM page 1..3 |
-| `show_rows N` | 0 | `start` writes N rows per frame with a wait for the VBLANK (0 = all at once, ~35 kT, with the screen off) |
+| `show_rows N` | 0 | `start` writes N rows per frame with a wait for the VBLANK (0 = all at once, ~35 kT, with the screen off). **zt today:** `show(top)` writes them |
 | `auto`, `follow`, legend, `bank` | | §L4 |
 
 | Member | Effect | Cost (m) |
 |---|---|---|
 | `step(dy) -> u8` | −8..8 pixels; 0 = still (end of the map), 1 = moved, 2 = a new row at the top. It writes the row about to enter, never a visible one | 0.7 kT per frame, 2.3 kT when a row passes |
-| `start(top [, rows n])` | | ~35 kT at once |
+| `start(top [, rows n])` | **Not yet**: `show(top, n)` instead | ~35 kT at once |
 | `vblank` (implicit) | the HUD's table without scroll, sprites off in the HUD rows (R#8 SPD), R#19 armed for the first split | |
 | `split` (implicit, `line at view.SPLIT`) | R#2 on the ring, R#23 = scroll, sprites on, in the horizontal blanking | ~1.8 kT per split |
-| `screen_y(wy [, height 32]) -> u8`, `world_line(y) -> u16` | actors in world lines (msxdsl-e8g4) | ~150 T (s) |
-| `poke`, `blit` | §L4: they write into the ring (`vaddr`) | |
+| `screen_y(wy [, height 32]) -> u8`, `world_line(y) -> u16` | actors in world lines (msxdsl-e8g4). **Built so far:** without `height` | ~150 T (s) |
+| `poke`, `blit` | §L4: they write into the ring (`vaddr`). `blit` **not yet** | |
 | `vaddr(x, y)`, `refresh(y, n)`, `hide` | address in the ring; rewrites n rows; goes back to the three banks | |
-| `tile_at`, `row_tile`, `flags_at`, `span_v`, `span_h` | §L4 | |
-| fields | `world_y` (u16), `top`, `sub`, `vs` (the value of R#23) | |
-| constants | `SPLIT`, `PX0`, `LASTPX`, `ROWS`, `HEIGHT` (rows of the map), `OFF`, `GONE` | |
+| `tile_at`, `row_tile`, `flags_at`, `span_v`, `span_h` | §L4. `row_tile` **not yet** | |
+| fields | `world_y` (u16), `top`, `sub`, `vs` (the value of R#23). `vs` **not yet** | |
+| constants | `SPLIT`, `PX0`, `LASTPX`, `ROWS`, `HEIGHT` (rows of the map), `OFF`, `GONE`. **Not yet:** `SPLIT`, `PX0`, `LASTPX`, `HEIGHT` | |
 
 - **Split and re-arming of R#19** (msxdsl-43g): the interrupt arrives 5
   lines early (`SPLIT` = 8·top − 5), re-arms R#19 two lines above its own
@@ -586,7 +602,9 @@ VRAM. `road.tiles()` loads T's patterns and colours (one pattern bank;
 `Road(list of rows)`, a road on the cell scroller.
 
 A vertical scroller whose rows are generated when they enter the view, in
-a ring of 32 rows in RAM (1 KB): the Road Fighter road.
+a ring of 32 rows in RAM (1 KB): the Road Fighter road. `Road(…)` as written
+here: **not yet**. **zt today:** a road is `Scroller hardware(make_row, tiles T,
+length N, buf B, …)` (above).
 
 ```
 object road = Road(track, tiles road_t, top 1)                  # rows from the build
@@ -597,19 +615,20 @@ object road = Road(make_row, tiles road_t, length 4096)         # rows from a pr
 |---|---|---|
 | POS | | a build list of rows of 32 tiles, or a `proc make_row(y: u16)` that fills `road.buf` |
 | `tiles T` | required | the sheet (names for the legend) |
-| `patterns P`, `track K` | | msxdsl's form: ≤ 256 row types and one index per row of the map |
-| `length N` | len(track), or 65535 with a proc | rows of the map |
-| `rows`, `top`, `bottom`, `chunk`, `frames` | 23, 1, 0, —, 3 | as in L5 |
-| `show_rows N` | 4 with a proc, 0 with the rows | rows generated per frame in `start` |
-| `cells` | | on MSX2 forces the two tables instead of R#23 |
-| legend, `auto`, `bank` | | §L4 |
+| `patterns P`, `track K` | | msxdsl's form: ≤ 256 row types and one index per row of the map. **Not yet** |
+| `length N` | len(track), or 65535 with a proc | rows of the map. **zt today:** required, as is `buf B` (a `var B: u8[32]`) |
+| `rows`, `top`, `bottom`, `chunk`, `frames` | 23, 1, 0, —, 3 | as in L5. **Not yet:** `chunk`, `frames` |
+| `show_rows N` | 4 with a proc, 0 with the rows | rows generated per frame in `start`. **zt today:** default 0 |
+| `cells` | | on MSX2 forces the two tables instead of R#23. **Not yet** |
+| legend, `auto`, `bank` | | §L4. The legend **not yet**: the flags are `tiles T`'s |
 
 - **Rows from the build** (D19): the compiler derives the unique row types
   (≤ 256) and `track`: in ROM 32 bytes per row type and 1 per row of the
   map.
 - A step generates one row (`top − 1` going up, or `top + rows`);
   `road.fill(x, n, t)` writes into `road.buf` inside `make_row`. API of L5
-  (L7 on MSX2) plus `buf`, `fill`, `row_tile`.
+  (L7 on MSX2) plus `buf`, `fill`, `row_tile`. `road.buf` **not yet**: `make_row`
+  fills the game's own `var B` (`buf B`).
 - Costs (m): generation 2.9 kT, copy 8.3 kT (`frames 3`); showcase:
   median 17.8 kT, worst 31.7 kT.
 
@@ -653,21 +672,21 @@ actor Boss soft sprite boss_s over canvas             # §C12
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `page P` | 0 | the first page |
-| `pages 1 \| 2` | 2 | double buffer |
+| `page P` | 0 | the first page. On ZX **not yet** |
+| `pages 1 \| 2` | 2 | double buffer. On MSX2 **not yet**: always two pages |
 | `clean P` | none | a page with the clean background: `restore` and the `soft` sprites |
-| `lines 212 \| 192` | 212 | |
-| `mode 5 \| 6 \| 7 \| 8` | from the scene's screen | screens 6 and 7 are outside v0.2 (Part E) and remain an error |
+| `lines 212 \| 192` | 212 | On ZX **not yet** |
+| `mode 5 \| 6 \| 7 \| 8` | from the scene's screen | screens 6 and 7 are outside v0.2 (Part E) and remain an error. **Not yet** |
 
 | Member | Effect | Cost MSX2 (m) |
 |---|---|---|
 | `blit(IMG, i, x, y)` | cell i of a sheet (HMMM; x on a byte) | ~480 T of issuing; 2.2 kT of VDP per 16×16 |
 | `blit_t(IMG, i, x, y)` | transparent, colour 0 (LMMM TIMP) | 5.7 kT of VDP per 16×16 |
 | `fill(x, y, w, h, c)`, `clear(c)` | HMMV | 1.3 kT of VDP per 16×16 |
-| `restore(x, y, w, h)` | from the `clean` page | as `blit` |
+| `restore(x, y, w, h)` | from the `clean` page. **zt today:** `restore(x, y, w, h, page)`, from the page given | as `blit` |
 | `copy_page(p)` | the whole page | 438–564 kT |
 | `show` | shows the front page, draws in the back one | |
-| `present` | implicit at the end of step 7 if something was drawn in the frame (D21): queues the back page for the `vblank` | |
+| `present` | implicit at the end of step 7 if something was drawn in the frame (D21): queues the back page for the `vblank`. Implicit **not yet**: the game calls `present()` | |
 | `vblank` (implicit) | if the command engine is idle: R#2, front/back swap. Otherwise the change skips a frame, without tearing | R#2 ~1.6 kT after the interrupt |
 | `fade(F)` | plays a fade, one palette per frame (blocks steps + 1 frames) | 968 T per step |
 | fields | `front`, `back`, `posted` | |
@@ -713,7 +732,7 @@ object aim = Aim(dirs 32, speeds [1.25, 1.75], cell 16)
 **Built** (2026-11-29): `object A = Aim(dirs N, speeds [v, …], cell C)`,
 msxdsl's tables (its rounding, checked against msxdsl's values in
 tests/zeta/games/tilesaim.zt), `A.toward(x, y, tx, ty)`, `A.dir(dx, dy)`,
-`A.vx[d + k * N]`, `A.vy[…]`, `A.N`. Not yet shared with `fire … at`.
+`A.vx[d + k * N]`, `A.vy[…]`, `A.N`. Shared with `fire … at` too.
 
 ## L11. The common part
 
@@ -731,20 +750,24 @@ actor Hero platformer speed 1.5 jump -4.0 sprite hero_s:
   default, and the building blocks (`read`, `walk`, `move`, `act` = tile
   actions, `look` = state + drawing, …) run one step of it. The building
   blocks are names only after `control`: the fields `jet`, `look` do not
-  clash (D52).
+  clash (D52). **Built so far:** `walk_`, `move_`, `look_`, `hop_`,
+  `ladder_`, `climb_` and `control()`; not `read`, `act`.
 - **The boxes** (D57): `body (x, y, w, h)` is the one the controller and
   the `moves` move against the tiles and the `bounds`; `hitbox` the one
   for collisions between actors (`hits`, `harms`, `strikes`, `rides`).
   Each one, if missing, is the other; if both are missing, the sprite.
+  **zt today:** a missing `body` is the `hitbox`, not the reverse: with
+  only a `body`, the collisions use (0, 0, 16, 16).
   `width w` remains as a shorthand for `body (0, 0, w, the sprite's
-  height)`.
-- **`still while C`:** with C true, only `look` (D75).
+  height)`. **Not yet.**
+- **`still while C`:** with C true, only `look` (D75). **Not yet.**
 - **`fire A every N [on B] [dirs D | dir facing | dir up] [speed v] [from
   (dx, dy)] [sound S [priority p]]`** applies to all the controllers
   (§L23): holding button B (`fire`), one shot every N frames if there is a
   free slot. With `dir facing` the direction is the facing (`flip`) and
   `dx` changes sign when the actor looks left. The `platformer` does not
-  shoot on the ladder.
+  shoot on the ladder. **Built so far:** on the `twinstick` only, with
+  `dirs 8`; `on B`, `dir facing` and `dir up` are rejected.
 
 ### `anims`
 
@@ -756,35 +779,39 @@ anims STATE FRAME [every N] [by x|y [every N]] [facing K], …
 |---|---|
 | `stand 0` | one frame |
 | `walk [1, 0, 2, 0] every 6` | a sequence; the frame changes every 6 frames; it starts again when the state is re-entered |
-| `walk 1..=2 every 8` | ranges follow §A2: `1..2` is only `[1]`. The example of §C5 is to be read `1..=2` (D22) |
-| `climb 5..=6 by y` | the frame follows the position: one every 8 pixels (or `every N` pixels) of y |
-| `walk [0, 1] every 8 facing 4` | (topdown, twinstick) frame + 4·f with f = down 0, up 1, side 2. Left is the mirrored side if the sprite is `mirror`, otherwise f = 3 |
+| `walk 1..=2 every 8` | ranges follow §A2: `1..2` is only `[1]`. The example of §C5 is to be read `1..=2` (D22). **Not yet.** |
+| `climb 5..=6 by y` | the frame follows the position: one every 8 pixels (or `every N` pixels) of y. **Not yet.** |
+| `walk [0, 1] every 8 facing 4` | (topdown, twinstick) frame + 4·f with f = down 0, up 1, side 2. Left is the mirrored side if the sprite is `mirror`, otherwise f = 3. **Not yet.** |
 
 - **A state without an entry** takes its parent's: `run` → `walk`, `skid`
   → `walk`, `rise`/`fall` → `air`, `jet` → `air`, `hurt` → `stand`, `dead`
   → `hurt`. `hang` takes the **first frame** of `climb` (the `Anim([3])`
   of `rooms.py`). A state without a parent and without an entry uses
-  frame 0.
+  frame 0. **Not yet:** the states `run`, `skid`, `rise`, `fall`, `jet`,
+  and `hurt`, `dead` on a controller.
 - **Without a controller** `anims` is allowed: the states are `stand`,
-  `hurt` and `dead`.
+  `hurt` and `dead`. **Built so far:** on a pool that has `safe`, `knock`
+  or `dying`.
 - **Cost:** ~100–180 T per frame per slot (m: `play`).
 
 ### Common fields added
 
 `state` (u8), `anim_t` (u8), `flip` (bool), `safe` (u8), `knock_t` (u8),
-`dying` (u8), `hp` (u8, if `hp`).
+`dying` (u8), `hp` (u8, if `hp`). **Not yet:** `knock_t`, `dying`.
 
 ### Priority of the states, for all controllers
 
 `dead` (for `dying N` frames) > `hurt` > the controller's states (tables
-below) > `stand`.
+below) > `stand`. **Not yet:** `dead` and `hurt` on a controller.
 
 **The `hurt` state** (D63) follows only a hit that leaves the actor alive
 (with `hp` > 0 after the hit): it lasts `knock … for n` frames, or without
 `knock` `safe` frames. A hit that costs a life goes through `dead` (if
 `dying`) to the respawn, which resets the state: The Rooms does not show
 frame 0 after a hit, the moth of Caves shows `hurt` for its 6 frames of
-`safe`.
+`safe`. **zt today:** the `hurt` state lasts `safe` frames, also with
+`knock`; a controller's hurt ignores `hp`. **Not yet:** `knock` and
+`dying` on a controller.
 
 ## L12. `platformer`
 
@@ -798,38 +825,40 @@ frame 0 after a hit, the moth of Caves shows `hurt` for its 6 frames of
 | `gravity g` | px/frame² | 0.25 | |
 | `fall v` | px/frame | 4.0 | maximum falling speed (`max_fall`) |
 | `coyote n` | frames | 4 | one can still jump n frames after stepping off an edge |
-| `ladders` / `no ladders` | | yes, if the world has `ladder` tiles (D24) | |
+| `ladders` / `no ladders` | | yes, if the world has `ladder` tiles (D24) | **Not yet** (the ladders are always on). |
 | `climb v` | px/frame | 1.0 | speed on the ladders |
-| `jetpack fuel n thrust a cap v` | frames, px/frame², px/frame | 90, 0.3125, −0.75 | in the air, holding `jump`: vy −= a down to `cap`; uses 1 per frame; recharges on the ground or on the ladder |
-| `run v accel a friction f skid s` | px/frame, px/frame² | v = 2·speed, a = 0.0625, f = 0.0625, s = 0.125 | inertia (msxdsl's `Body.run`); `fire2` runs, and only if there is `run` |
-| `rides A, …` | | | the top of the hitbox of a slot of A is a `platform`; whoever lands on it (vy ≥ 0, feet within 6 px below the top) takes A's displacement of the frame, at step 6, before gravity. A must be declared earlier (otherwise a warning: the displacement is the previous frame's). ~150 T per slot of A (s) |
-| `body`, `width w` | px | from the `hitbox` | §L11 |
-| `jump sound S`, `jet sound S` | | | |
-| `edges room \| stop \| none` | | `room` if the world is made of rooms, otherwise `stop` | what it does at an edge |
+| `jetpack fuel n thrust a cap v` | frames, px/frame², px/frame | 90, 0.3125, −0.75 | in the air, holding `jump`: vy −= a down to `cap`; uses 1 per frame; recharges on the ground or on the ladder. **Not yet.** |
+| `run v accel a friction f skid s` | px/frame, px/frame² | v = 2·speed, a = 0.0625, f = 0.0625, s = 0.125 | inertia (msxdsl's `Body.run`); `fire2` runs, and only if there is `run`. **Not yet.** |
+| `rides A, …` | | | the top of the hitbox of a slot of A is a `platform`; whoever lands on it (vy ≥ 0, feet within 6 px below the top) takes A's displacement of the frame, at step 6, before gravity. A must be declared earlier (otherwise a warning: the displacement is the previous frame's). ~150 T per slot of A (s). **Not yet.** |
+| `body`, `width w` | px | from the `hitbox` | §L11. **Not yet:** `width w`. |
+| `jump sound S`, `jet sound S` | | | **Not yet:** `jet sound S`. |
+| `edges room \| stop \| none` | | `room` if the world is made of rooms, otherwise `stop` | what it does at an edge. **Not yet.** |
 
 - **Buttons** (D24): `move` for the direction; `jump` if `controls`
   declares it, otherwise `fire`; `fire2` to run if there is `run`,
   otherwise it is free (Caves's shot: `fire Bolt on fire2`).
+  **Not yet:** zt always jumps on `fire`, and `fire2` does not run.
 
 ### Fields added
 
 `x, y: ufix`, `vx, vy: fix`, `on_ground`, `on_ladder`, `blocked_left`,
 `blocked_right`, `jet` (bool), `coyote`, `fuel` (u8). In addition `cx`,
 `cy`, `bottom`, computed.
+**Not yet:** `jet`, `fuel`, `cx`, `cy`, `bottom`.
 
 ### `control`, step by step
 
 | # | Step | Building block | Cost (m, single slot) |
 |---|---|---|---|
-| 1 | input: `move`, `jump`, `fire2`; zero during `knock_t`, `dying` or a room change | `read` | ~60 T |
-| 2 | horizontal: vx = ±speed and `flip` (or `run`: accelerates up to `speed`/`run`, `skid` against the motion, `friction` without a direction) | `walk` / `run` | 105–158 T; `run` 540–840 T |
+| 1 | input: `move`, `jump`, `fire2`; zero during `knock_t`, `dying` or a room change. **Not yet:** the zeroing | `read` | ~60 T |
+| 2 | horizontal: vx = ±speed and `flip` (or `run`: accelerates up to `speed`/`run`, `skid` against the motion, `friction` without a direction). **Not yet:** `run`. | `walk` / `run` | 105–158 T; `run` 540–840 T |
 | 3 | ladders: up with a ladder at the centre, or down with a ladder under the feet, grabs (box centred on the column, vx = 0); on the ladder up/down climb at `climb`; a step sideways or the end of the ladder lets go | `ladder` | 457 T |
 | 4 | jump: `jump` pressed on the ground, on the ladder or within `coyote` → vy = jump, sound; rising with the button released → vy = max(vy, cut) | `hop` | 266 T |
-| 5 | jetpack: in the air, `jump` held, `fuel > 0` and (already `jet` or vy ≥ 0) → `jet`, vy −= thrust, vy ≥ cap, fuel −= 1; on the ground or on the ladder fuel = n | `jet` | ~150 T (s) |
-| 6 | movement: `rides`; gravity (not on the ladder), x with the leading column against `solid`, then y with the leading row: `solid`, and `platform` if falling from above. The row under the feet is tested even when still (`on_ground`); on the ladder the box is 8 px wide | `move` | 1.2–1.55 kT (singleton), ~2 kT (slot of a pool); 2.5–2.75 kT on a scroller |
+| 5 | jetpack: in the air, `jump` held, `fuel > 0` and (already `jet` or vy ≥ 0) → `jet`, vy −= thrust, vy ≥ cap, fuel −= 1; on the ground or on the ladder fuel = n. **Not yet.** | `jet` | ~150 T (s) |
+| 6 | movement: `rides`; gravity (not on the ladder), x with the leading column against `solid`, then y with the leading row: `solid`, and `platform` if falling from above. The row under the feet is tested even when still (`on_ground`); on the ladder the box is 8 px wide. **Not yet:** `rides`. | `move` | 1.2–1.55 kT (singleton), ~2 kT (slot of a pool); 2.5–2.75 kT on a scroller |
 | 7 | tiles: legend actions at the centre, `hazard` at the centre and at the feet, bumps (§L17) | `act` | ~300 T (s) |
-| 8 | edge: world of rooms → `exit_edge` → `go_edge` (L1); `stop` → x limited to [0, 256 − w] | `edge` | 141–241 T |
-| 9 | state: `dead` > `hurt` > `climb` (`hang` if still) > `jet` > `rise`/`fall` (`air`) > `skid` > `run` (\|vx\| > speed) > `walk` (vx ≠ 0) > `stand` | `look` | ~100 T |
+| 8 | edge: world of rooms → `exit_edge` → `go_edge` (L1); `stop` → x limited to [0, 256 − w]. **Not yet:** `stop`. | `edge` | 141–241 T |
+| 9 | state: `dead` > `hurt` > `climb` (`hang` if still) > `jet` > `rise`/`fall` (`air`) > `skid` > `run` (\|vx\| > speed) > `walk` (vx ≠ 0) > `stand`. **Not yet:** `dead`, `hurt`, `jet`, `rise`/`fall`, `skid`, `run`. | `look` | ~100 T |
 | 10 | `safe` −= 1; if `safe & blink` it does not draw; otherwise `draw` with `flip` | `look` | ~175 T plus the flush (m: 116 T per sprite on MSX1) |
 
 Total ~2.7–3.5 kT per frame for a hero on MSX1 (s, from the measured
@@ -844,8 +873,8 @@ the phase (`phase_x`, `phase_y`). A box off the screen is not tested.
 [blocking F]` on a `World` or a `BitmapWorld` (its `span_v`/`span_h`):
 `steer_(mx, my)`, `move_()` (x then y, each refused at the leading side
 of the feet box, or x past 240, y past 176, msxdsl's max_x and max_y: one
-slides along the walls; the room change is the game's, msxdsl's
-`exit_edge` written in it), `control()`,
+slides along the walls; the room change is built, done by the
+world's step), `control()`,
 `facing` (down 0, up 1, right 2, left 3), `blocked`, the anims `stand` and
 `walk`. Not built: `dirs 4`, `probe`, `bounds`, `edges`, `exit margin`,
 the knock (tests/zeta/games/topdown.zt).
@@ -857,7 +886,7 @@ the knock (tests/zeta/games/topdown.zt).
 | `speed v` | px/frame | 1.0 | diagonals not slowed down (msxdsl) |
 | `dirs 8 \| 4` | | 8 | with 4 the axis pressed last wins |
 | `feet (x, y, w, h)` | px | (2, 6, 12, 10) | the feet box: the lower part of a 16×16 |
-| `blocking F` | flags | `solid` | flags that stop |
+| `blocking F` | flags | `solid` | flags that stop. **Built so far:** `solid` or a number. |
 | `probe n` | px | 8 on `World`, 16 on `BitmapWorld` | maximum distance between two tested points of a side |
 | `bounds` | | the room (`ROOM_TOP..ROOM_BOTTOM`, x 0..240) or the `arena` | §L22 |
 | `edges room \| stop` | | `room` on worlds of rooms | |
@@ -866,7 +895,8 @@ the knock (tests/zeta/games/topdown.zt).
 ### Fields added
 
 `x, y: ufix`, `dx, dy: fix`, `facing` (`down 0, up 1, right 2, left 3`),
-`blocked` (bit 0 = x, bit 1 = y).
+`blocked` (bit 0 = x, bit 1 = y). **zt today:** the fields are `vx`, `vy`,
+not `dx`, `dy`.
 
 ### `control`
 
@@ -874,13 +904,15 @@ the knock (tests/zeta/games/topdown.zt).
 |---|---|---|
 | 1 | input `move` → dx, dy = ±speed (`steer`); `facing` = side if moving sideways, otherwise up/down; unchanged when still. During `knock_t` dx, dy are those of the hit | ~150 T (s) |
 | 2 | x += dx, refused if the leading side of the feet box would enter a `blocking` cell or leave the `bounds`; then y += dy with the new x: one slides along the walls | 0.33 kT still; 1.4–1.5 kT one axis; 2.5–2.7 kT diagonally (slot of a pool) |
-| 3 | tile actions: at the centre of the feet; bumps on the cell that refused the step | ~300 T (s) |
+| 3 | tile actions: at the centre of the feet; bumps on the cell that refused the step. **zt today:** at the centre of the hitbox; no bumps (doors never open) | ~300 T (s) |
 | 4 | edge: `exit_edge` within `exit margin` → `go_edge`; a hit never changes room (Ixtal's lesson) | ~150 T |
 | 5 | state `walk` (dx or dy ≠ 0) or `stand`, with `facing`; `safe`, `blink`, drawing | ~300 T |
 
 Ixtal: the hero costs a median of 1.28 kT (m).
 
 ## L14. `ship`
+
+**Not yet** (zt has no `ship` controller).
 
 | Parameter | Unit | Default | Meaning |
 |---|---|---|---|
@@ -907,7 +939,7 @@ Ixtal: the hero costs a median of 1.28 kT (m).
 | `fire Shot every N dirs D [speed v] [from …] [sound S]` | dirs 8, from (0, 0) | §L11; shoots in the aiming direction while the aim is not centred |
 | `lock button B` | `fire` | holding B the direction stays the one it had when it was pressed, the actor strafes and shoots in that direction (Robotron with one joystick). With an aiming stick, an aim off the centre wins; without aim and without B it does not shoot |
 | `bounds` | the `arena` | |
-| `feet`, `blocking` | as `topdown` | if there is a world |
+| `feet`, `blocking` | as `topdown` | if there is a world. **Not yet.** |
 
 The fields of `ship` plus `aim_dir` (0..D−1) and `locked`; states `walk`,
 `stand` with `facing` in 8 directions (`facing K`: frame + K·direction);
@@ -931,6 +963,8 @@ and four shots, 18.2 kT mean on the MSX1, 16.3 on the MSX2, 26.6 on the
 zx48 (the sprites in software).
 
 ## L16. `racer`
+
+**Not yet** (zt has no `racer` controller).
 
 The car stays at a fixed y of the screen and pushes the road.
 
@@ -968,27 +1002,28 @@ The car stays at a fixed y of the screen and pushes the road.
 
 | Mode | When | For |
 |---|---|---|
-| **touch** | the cell under the centre of the feet (`topdown`) or under the centre of the box (`platformer`) **changes** and is a tile with an action: an edge-triggered event, not a per-frame one | pickup, key, exit, say, non-solid switch |
-| **bump** | the movement was refused by a solid tile with an action, towards it | door, solid switch, say on a terminal |
+| **touch** | the cell under the centre of the feet (`topdown`) or under the centre of the box (`platformer`) **changes** and is a tile with an action: an edge-triggered event, not a per-frame one. **zt today:** every frame, as long as one stays (an `exit` runs every frame) | pickup, key, exit, say, non-solid switch |
+| **bump** | the movement was refused by a solid tile with an action, towards it. **Built so far:** `door` only, and only sideways | door, solid switch, say on a terminal |
 | **contact** | every frame, at the centre and at the feet (`platformer`) or at the centre of the feet (`topdown`), as long as one stays | `hazard` (with `safe` it does not repeat) |
 
 The actions are run by the hero's controller, at step 7 of the
 `platformer` or at step 3 of the `topdown` (D25). An actor without a
-controller does not trigger them. Cost: ~300 T per frame (s), plus the
+controller does not trigger them. **zt today:** the world's hero triggers
+them, controller or not. Cost: ~300 T per frame (s), plus the
 action.
 
 ### The actions
 
 | Form | Semantics |
 |---|---|
-| `pickup A, B, …` | the tile becomes `empty`, remembered per room; then the entries in order. `score N` means `score + N`, `sound S [priority P]` means `play S`, `COUNTER + N`, `say "…" [for N]`, or any statement |
+| `pickup A, B, …` | the tile becomes `empty`, remembered per room; then the entries in order. `score N` means `score + N`, `sound S [priority P]` means `play S`, `COUNTER + N`, `say "…" [for N]`, or any statement. **Not yet:** `say`. |
 | `key COUNTER [, …]` | a pickup that also does `COUNTER + 1` |
 | `door [opens with COUNTER] [sound S]` | solid. At the bump, if COUNTER > 0: COUNTER − 1 and it opens (the vertical run of `door` tiles of the column bumped becomes `empty`, remembered). Without `with` only the switches open it |
 | `exit [if C]: STMT` | at the touch, if C is true, runs STMT (`go Victory`, `done`) |
 | `hazard` | flag; at contact calls the hero's `hurt(1)`, with the tile as the origin of the hit (for the `knock`) |
-| `switch [opens doors [from "doors.csv"]] [becomes T] [sound S]` | at the touch or at the bump: becomes T (remembered) and opens the doors. Without `from` it opens those of the room; the CSV has lines `room,x,y,door_room,door_x,door_y` |
-| `say "text" [for N]`, `say lines "f.txt" [for N]` | at the touch or at the bump: `say` in the HUD (L18). With `lines`, the k-th tile of that type in the map (in reading order of the rooms) says line k (D26) |
-| `on touch: STMT`, `on bump: STMT` | the escape hatch: free statements, with the tile's `cell_x`, `cell_y` |
+| `switch [opens doors [from "doors.csv"]] [becomes T] [sound S]` | at the touch or at the bump: becomes T (remembered) and opens the doors. Without `from` it opens those of the room; the CSV has lines `room,x,y,door_room,door_x,door_y`. **Not yet.** |
+| `say "text" [for N]`, `say lines "f.txt" [for N]` | at the touch or at the bump: `say` in the HUD (L18). With `lines`, the k-th tile of that type in the map (in reading order of the rooms) says line k (D26). **Not yet.** |
+| `on touch: STMT`, `on bump: STMT` | the escape hatch: free statements, with the tile's `cell_x`, `cell_y`. **Not yet.** |
 | `on room: STMT` | §L1 |
 
 **Memory:** one bit per rememberable tile per room, like msxdsl's
@@ -1048,6 +1083,7 @@ hud top:                                   # or: top 2, bottom, bottom 2, at (x,
 A game `hud` belongs to every `scene` without a `hud` in its body, and
 stays (updated) in the `screen … keep`s. The texts use the `font` of the
 scene or of the game (§L26), otherwise the machine's.
+**Built so far:** a `hud` is drawn only with a `world`.
 
 ### Position
 
@@ -1055,35 +1091,38 @@ scene or of the game (§L26), otherwise the machine's.
 the cell (or the pixel, x even, on bitmaps) at the top left. The rows
 must be those that the world or the scroller leaves to the HUD, or it is
 an error that names them. In the entries `at c` is the column in the
-first row, `at (c, r)` row r.
+first row, `at (c, r)` row r. **Not yet:** `top n`, `bottom n` (with n),
+`at (x, y)`, the overlap error and `at (c, r)`.
 
 ### Entries
 
 | Entry | Draws | Options |
 |---|---|---|
-| `"TEXT" at c` | once, on entering the scene or the room | `color C` |
-| `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens) |
+| `"TEXT" at c` | once, on entering the scene or the room. **Not yet.** | `color C` |
+| `EXPR at c` | a number | `digits n` (`score`/`best`: those of `rules`; u8: 3; u16: 5); `zeros` / `spaces` (default `zeros` for all, as msxdsl's `Hud.score`; D27, revised); `suffix "0"`, drawn once (score in tens). **Built so far:** EXPR a plain variable. **zt today:** the default is 5 digits. **Not yet:** `spaces`, `suffix`. |
 | `tile T.n at c` | a tile, once | |
-| `EXPR at c icon T [max n] [empty T2]` | min(v, n) icons, then `empty` (default: blank) up to n (n = 5, as `Hud.lives`) | `lives at 26 icon T.heart max 5`; `lives - 1` allowed |
-| `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font |
-| `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | |
-| `say at c [per_frame n]` | the place of the messages | n = 4 |
+| `EXPR at c icon T [max n] [empty T2]` | min(v, n) icons, then `empty` (default: blank) up to n (n = 5, as `Hud.lives`) | `lives at 26 icon T.heart max 5`; `lives - 1` allowed. **Built so far:** EXPR a plain variable. **Not yet:** `empty`. |
+| `EXPR at c bar n of MAX [tiles A..=B \| tiles [t0, …, tk]]` | n cells filled in proportion; with `tiles` a cell has k levels (`[empty, full]`: 1) | default: 5 levels (0, 2, 4, 6, 8 px) added by the compiler to the HUD's font. **Not yet.** |
+| `… while COND` | the entry is drawn only with COND true; when it becomes false it is erased once | **Not yet.** |
+| `say at c [per_frame n]` | the place of the messages | n = 4. **Not yet.** |
 
 ### Semantics in a frame (step 4e)
 
 - **One entry at a time:** the HUD compares in turn the entries bound to
   an expression with the cached value and redraws **the first changed
   one**, one per frame (`budget n` entries per frame, default 1; D28). An
-  unchanged entry costs ~105 T (m, `Hud.score`).
+  unchanged entry costs ~105 T (m, `Hud.score`). **zt today:** every changed
+  entry is redrawn in the same frame. **Not yet:** `budget n`.
 - **`say "…" [for N]`** (statement) starts writing `per_frame` letters per
   frame, only those that differ from the cache. After N frames (360 if
   missing) it writes spaces. A new `say` replaces the one in progress.
   Cost: 1.08 kT for 4 letters, 72 T at rest (m). The text is cut at the
-  end of the row.
+  end of the row. **Not yet.**
 - **End of a `say`:** the entries the message covered are redrawn (one
-  per frame, like the others).
+  per frame, like the others). **Not yet.**
 - **Full redraw:** at every entry into the scene and every change of room
   the whole HUD is redrawn. In bitmap it is redrawn with the screen off.
+  **zt today:** only at the start.
 
 ### Costs of a redraw
 
@@ -1099,7 +1138,7 @@ Without a sheet the HUD uses the BIOS font (`text`); with `hud … glyphs
 IMG` (digits 0–9 and icons) it uses HMMM, at most `cells_per_frame` cells
 per frame (2). `pages 2` draws on the two pages of a double-buffered
 `Canvas` or `BitmapWorld`; under `BitmapWorld scroll` with a strip
-(`bottom 24`) the HUD is in `hud_page` at `hud_y`.
+(`bottom 24`) the HUD is in `hud_page` at `hud_y`. **Not yet:** `pages 2`.
 
 ## L19. `screen`
 
@@ -1107,29 +1146,31 @@ A scene without logic (§C4).
 
 | Header | Default | Effect |
 |---|---|---|
-| `picture "f.png"` | none | MSX2: bitmap16, or bitmap256 if the image has more than 16 colours. MSX1: screen 2 tiles (≤ 256 patterns per third). ZX: `.scr` or a PNG that respects the cells |
-| `music M`, `palette P`, `fade N` | | as for the scenes (§A8) |
+| `picture "f.png"` | none | MSX2: bitmap16, or bitmap256 if the image has more than 16 colours. MSX1: screen 2 tiles (≤ 256 patterns per third). ZX: `.scr` or a PNG that respects the cells. **Not yet.** |
+| `music M`, `palette P`, `fade N` | | as for the scenes (§A8). `palette P`, `fade N`: **Not yet.** |
 
 | Line | Semantics |
 |---|---|
-| `text [color C [on P]] x, y, s`; `text center y, s` | drawn in `enter`. `center` = (32 − len) // 2 on cells, rounded down (D65); the centre in pixels on bitmaps. Over a `picture` the background is transparent (m: 3.5–4.2 kT per letter) |
-| `number x, y, V digits n` | redrawn when V changes, like an entry of the HUD |
-| `blink x, y, s [every n]`; `blink center y, s [every n]` | n = 32: visible for n frames, hidden for n frames |
-| `tile`, `fill`, `blit` | drawn in `enter` |
+| `text [color C [on P]] x, y, s`; `text center y, s` | drawn in `enter`. `center` = (32 − len) // 2 on cells, rounded down (D65); the centre in pixels on bitmaps. Over a `picture` the background is transparent (m: 3.5–4.2 kT per letter). `color C [on P]`: **Not yet.** **zt today:** `center` counts cells on bitmaps too |
+| `number x, y, V digits n` | redrawn when V changes, like an entry of the HUD. **zt today:** drawn once, in `enter` |
+| `blink x, y, s [every n]`; `blink center y, s [every n]` | n = 32: visible for n frames, hidden for n frames. **zt today:** the default is 30 |
+| `tile`, `fill`, `blit` | drawn in `enter`. **zt today:** `blit` is not a screen line (`vdp.blit` is) |
 | `on BUTTON: STMT` | at the first `pressed` (after the hold-off of §A8) |
-| `on key K: STMT` | |
-| `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s) |
+| `on key K: STMT` | **Not yet.** |
+| `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s). `every` in a `screen`: **Not yet.** |
 | `enter: STMT` | after the lines drawn, with the screen off (built 2026-12-01: Boot to Shell's logo) |
 | `after N or BUTTON after M: STMT` | after N frames, or at the button if at least M frames have passed (built 2026-12-02: Boot to Shell's Panic) |
-| `demo` (as a statement) | §L23 |
+| `demo` (as a statement) | §L23. **Not yet.** |
 
 - **Every frame:** blink → numbers → `on` in order → `after` in order.
-  The first that runs a `go` closes the frame.
+  The first that runs a `go` closes the frame. **zt today:** they run in
+  the order written, and a `go` does not close the frame.
 - **The screen:** without a `picture` it is `screen tiles` with the font,
   clean, white on black with a black border (D65).
 - **`keep`** (D55): no `cls`, sprites off, the screen and HUD of before
   stay (The Rooms's GAME OVER). **`keep actors`**: the actors too, still
-  as with `freeze`, with the `effect`s alive (Robotron).
+  as with `freeze`, with the `effect`s alive (Robotron). `keep actors`:
+  **Not yet.**
 
 ## L20. `rules`, `flow`
 
@@ -1145,9 +1186,10 @@ A scene without logic (§C4).
 | `safe n blink b` | the values of `hurt` when the actor does not give them (90, 4). **Not yet** in `rules` (the actor's `safe`, `blink` are) | |
 
 `new game` resets `score`, `lives`, counters, `var … per game` and worlds
-(`forget`); it does not touch `best`. `over [fade N]` goes to the `out`
-scene. `on over:` in a scene runs when the lives reach 0, at once, before
-the `after k` wait (the GAME OVER written into Caves's ring). In
+(`forget`); it does not touch `best`. **zt today:** it resets what is
+`per game`, not the worlds. `over [fade N]` goes to the `out`
+scene. **Not yet.** `on over:` in a scene runs when the lives reach 0, at once, before
+the `after k` wait (the GAME OVER written into Caves's ring). **Not yet.** In
 comparisons (`if score > 10000`) the constant becomes BCD.
 
 ### `flow`
@@ -1156,7 +1198,7 @@ comparisons (`if score > 10000`) the constant becomes BCD.
 error, except for the closing of the ring: D32); in the last one before
 the closing it is a victory (`best` is updated). `skip key f5`: in every
 scene of the `flow` the key does `done`, in every build; `skip key f5
-debug` only with `--debug` (D33).
+debug` only with `--debug` (D33). **Not yet** (`flow`, `done`, `skip key`).
 
 ## L21. Combat (§C6)
 
@@ -1166,10 +1208,10 @@ debug` only with `--debug` (D33).
 |---|---|---|
 | `hp N` | hit points | `hp: u8 = N` (reset to N at every `spawn`) |
 | `score N` | points given when dying by `hurt` (not by `kill`, `life`, `offscreen`) | |
-| `die [effect E] [sound S [priority P]]` | dying by `hurt`: `score + N`, `spawn E` centred on the actor, `play S`, `kill`. The statement `die quiet` does the same without `score` (the grunt on the electrode) | |
+| `die [effect E] [sound S [priority P]]` | dying by `hurt`: `score + N`, `spawn E` centred on the actor, `play S`, `kill`. The statement `die quiet` does the same without `score` (the grunt on the electrode). **zt today:** E is spawned at the actor's x, y; `die quiet` is the method `die_quiet()` | |
 | `hurt [options]` | how it reacts to a hit (below) | `safe`, `knock_t`, `dying` |
-| `harms A, B [every n]` | touching A calls `A.hurt(1, self)` | |
-| `strikes A, B [damage n] [once] [every n]` | touching A calls `A.hurt(n, self)` (n = 1); with `once` the shot dies at the first hit (D34). `every n`: the slot tests one frame in n, (slot + frame) % n = 0: Robotron's shot that covers a target for two steps, with half the tests | |
+| `harms A, B [every n]` | touching A calls `A.hurt(1, self)`. `every n`: **Not yet.** | |
+| `strikes A, B [damage n] [once] [every n]` | touching A calls `A.hurt(n, self)` (n = 1); with `once` the shot dies at the first hit (D34). `every n`: the slot tests one frame in n, (slot + frame) % n = 0: Robotron's shot that covers a target for two steps, with half the tests. `damage n`: **Not yet** (the damage is 1) | |
 | `stomps A [bounce v]` | the Mario-style jump (msxdsl's `hits_from_above`: overlapping, vy > 0, depth ≤ 4 + vy): `A.hurt(1)`, vy = v (jump/2), and A does not hurt in that frame (D35) | |
 | `deadly` | the actor enters the `deadly` set: `hits deadly` in the methods; at step 5b every actor with a controller and `hurt` tests the set (D36, revised) | |
 
@@ -1182,19 +1224,20 @@ hurt [safe n] [blink b] [knock v for n] [respawn entry|here|start|checkpoint] [d
 | Option | Default | Semantics |
 |---|---|---|
 | `safe n` | from `rules`; 90 for the hero, 8 for an actor with `hp` > 1, 0 otherwise | after a hit, n frames without damage |
-| `blink b` | from `rules`, 4 | while `safe`, not drawn when `safe & b` ≠ 0 |
+| `blink b` | from `rules`, 4 | while `safe`, not drawn when `safe & b` ≠ 0. On a hero with a controller: **Not yet.** |
 | `knock v for n` | none | away from the origin of the hit: platformer vx = ±v, vy = −v/2; topdown dx/dy = ±v on the dominant axis; for n frames no input and no change of room (D37) |
 | `respawn` | `entry` for the hero of a world, `here` for the others | where it goes back when it loses a life: the entry of the room (`entry_x/y`), where it is, the `spawn` of the room, or the last checkpoint (below). In all cases vx, vy = 0, `on_ladder` false, state `stand`, `safe` re-armed |
 | `dying n` | 0 | `dead` state for n frames, still and without collisions, before respawn or `kill` |
 | `sound S` | | at every hit taken |
-| `out SCENE` | that of `rules` | |
+| `out SCENE` | that of `rules` | **Not yet.** |
 
 ### Semantics of `hurt(n, src)`, run at once
 
 `src` is who hits: a reference to a slot of any pool, with `x`, `y`,
 `vx`, `vy`, the box and `src.kind` (the pool); for `hazard` it is the
 tile's cell, without velocity; `none` for a call without an origin. In a
-`hurt:` written by hand `n` and `src` are implicit (D66).
+`hurt:` written by hand `n` and `src` are implicit (D66). **zt today:**
+`hurt()` takes no arguments, the damage is 1, `src` is `hit_x`, `hit_y`.
 
 1. If `safe > 0`, `dying > 0`, `still` or the actor is dead: nothing.
 2. `play S`; `safe = n`; the `knock` is armed with the origin `src`.
@@ -1203,19 +1246,24 @@ tile's cell, without velocity; `none` for a call without an origin. In a
    full again and respawn; the others give `score`, `effect`, sound,
    `kill`.
 
-Castle's "life as hearts" is `hp 3` on the hero (D38). Redefining `hurt:`,
+Castle's "life as hearts" is `hp 3` on the hero (D38). `hp` on a hero:
+**Not yet.** Redefining `hurt:`,
 `die:` or `respawn:` in the actor replaces these steps; `super.hurt(n,
-src)` calls the library's.
+src)` calls the library's. `super.hurt` and a redefined `respawn:`:
+**Not yet.**
 
 ### Respawn and checkpoints (D67)
 
 - **When:** once `dying` is over, `lose life`; if lives remain, the
   respawn (or the actor's `respawn:`) runs at step 4a of the next frame,
-  before any actor, with the screen off if it redraws.
+  before any actor, with the screen off if it redraws. **zt today:** the
+  respawn runs at the hit.
 - **`respawn checkpoint`** uses the `checkpoints` of the hero's scroller
   (§L4). The field `view.check` moves on to the next when the hero is on
   the ground, alive and not `still`, with the bottom of the `body` beyond
-  the row of the next checkpoint (in the direction of the `waves`). The
+  the row of the next checkpoint (in the direction of the `waves`).
+  **zt today:** it follows the actor's position only, without the ground
+  and `still` tests. The
   respawn: empties the non-`keep` pools (`scrolls with view keep` and the
   `effect`s stay), `view.start(t)` with t = row − `rows` // 2, limited to
   the map (for the first checkpoint, the start of the view); the hero at
@@ -1230,7 +1278,7 @@ src)` calls the library's.
 | `strikes A` (pool against pool) | N × M tests | same; to be limited with `max` |
 | `deadly` | every actor with a controller and `hurt` tests every `deadly` slot | same |
 | `… every n` | a slot's test in one frame in n | half with n = 2 |
-| `on A hits B: …` (scene) | for each overlapping pair, `a` and `b` are the slots | same |
+| `on A hits B: …` (scene) | for each overlapping pair, `a` and `b` are the slots. **Not yet.** | same |
 
 An actor killed at step 5b still shows this frame's sprite (D6).
 
@@ -1270,7 +1318,7 @@ every n` and without `life` it dies after the last frame (len · n); with
 with `life n` it dies after n frames; `rise every n` (or `fall`): y ∓= 1
 every n frames. A `spawn` into a full pool is discarded (D39); `die
 effect E` centres it on whoever dies (`x + (w − E.w)/2`, `y + (h −
-E.h)/2`). ~250 T per frame per slot (s). `freeze` does not stop the
+E.h)/2`). **zt today:** at its x, y. ~250 T per frame per slot (s). `freeze` does not stop the
 effects.
 
 ### Actors: `anim`, `cells`
@@ -1282,7 +1330,7 @@ effects.
   to the cell and erased (the world's tiles underneath) at `kill` and
   `clear`. It does not move, does not blink, does not use sprites: on the
   ZX it costs no software sprite. `recolor T` recolours it. ~1 kT at the
-  spawn (s).
+  spawn (s). **Not yet** (`cells T`, `recolor T`).
 
 ### `life n`, `kill offscreen`
 
@@ -1300,9 +1348,9 @@ per slot (a field, `grunt_delay`), where the table allows it.
 | Form | Semantics, every frame | Cost (s) |
 |---|---|---|
 | `moves straight vx a vy b` | x += vx; y += vy | ~150 T |
-| `moves patrol speed s [turn walls] [turn ledges] [fly] [axis y]` | a platform body without input: vx = ±s, gravity (unless `fly`), `move` on the world; `turn walls`: turn round if blocked; `turn ledges`: turn round if the floor ahead is missing (`at_ledge`); `flip` follows the direction. On a scroller it works in world rows and tests the tiles of the view where the actor is shown | ~2 kT per slot (m: `Body.move` of a pool) + ~300 T |
-| `moves wave vx a period p vy b period q [sine] [bounce walls [xy]]` | square wave (msxdsl's bat). A counter t starts from 0 at the spawn and grows by 1 before the test: vx = a if t & p = 0, otherwise −a; the same for vy with q. The first half-wave therefore has the sign written and lasts p − 1 frames, as in `rooms.py` (D42, revised). p and q powers of two (one bit), otherwise a comparison (+~50 T). `sine`: a·sin(2πt/2p) from a table. `bounce walls`: the `platformer`'s `move` (`solid`, and `platform` falling from above) without gravity; blocked in x, t ^= p; with `xy` also in y, t ^= q | ~300 T; with `walls` ~2 kT |
-| `moves chase A speed s [every E] [phase E0] [dirs D]` | every E frames (1 = always) one step towards A on each axis: s, but only if the distance on that axis exceeds s (no jitter). The first step after E0 frames from the spawn (default E). With `dirs D` along the `Aim` direction. After each step `on step:` | ~200 T in step frames, ~60 T in the others |
+| `moves patrol speed s [turn walls] [turn ledges] [fly] [axis y]` | a platform body without input: vx = ±s, gravity (unless `fly`), `move` on the world; `turn walls`: turn round if blocked; `turn ledges`: turn round if the floor ahead is missing (`at_ledge`); `flip` follows the direction. On a scroller it works in world rows and tests the tiles of the view where the actor is shown. **Built so far:** `moves patrol speed s`, which always turns at walls, ledges and the screen's edge; `turn walls`, `turn ledges`, `fly`, `axis y`: **Not yet.** | ~2 kT per slot (m: `Body.move` of a pool) + ~300 T |
+| `moves wave vx a period p vy b period q [sine] [bounce walls [xy]]` | square wave (msxdsl's bat). A counter t starts from 0 at the spawn and grows by 1 before the test: vx = a if t & p = 0, otherwise −a; the same for vy with q. The first half-wave therefore has the sign written and lasts p − 1 frames, as in `rooms.py` (D42, revised). p and q powers of two (one bit), otherwise a comparison (+~50 T). `sine`: a·sin(2πt/2p) from a table. `bounce walls`: the `platformer`'s `move` (`solid`, and `platform` falling from above) without gravity; blocked in x, t ^= p; with `xy` also in y, t ^= q. `sine`, `bounce walls xy` and periods that are not powers of two: **Not yet.** | ~300 T; with `walls` ~2 kT |
+| `moves chase A speed s [every E] [phase E0] [dirs D]` | every E frames (1 = always) one step towards A on each axis: s, but only if the distance on that axis exceeds s (no jitter). The first step after E0 frames from the spawn (default E). With `dirs D` along the `Aim` direction. After each step `on step:`. `phase E0`: **Not yet.** | ~200 T in step frames, ~60 T in the others |
 | `moves wander speed s [dirs 4 \| 8] turn every a..b [toward A [odds n]]` | every a..b frames (at random, each slot on its own) a new direction: at random among the `dirs` (8), or, once in n (2), towards A along the longer axis. With `bounds bounce` it bounces (Robotron's hulk and humans) | ~150 T; ~400 T at a turn |
 | `moves shuttle vx\|vy v for E` | v for E frames, then −v for E frames, and so on; E per slot, any value (Caves's lift) | ~150 T |
 | `moves fall [gravity g] [max v]` | vy += g (0.25) up to v (4.0), y += vy, without collisions of its own: `on tile` gives them | ~150 T |
@@ -1331,13 +1379,13 @@ per slot (a field, `grunt_delay`), where the table allows it.
   0..255).
 - **`bounds MODE [sprite]`** applies after the movement, on the `body`;
   with `sprite` on the sprite's rectangle (Robotron, which limits the
-  sprite's corner):
+  sprite's corner; **Not yet** on a `platformer` or a `topdown`):
 
 | Mode | Effect |
 |---|---|
 | `clamp` | x, y limited to [x0, x1 − w] × [y0, y1 − h] |
 | `bounce` | clamp, and the velocity component of that axis changes sign (vx/vy or dx/dy) |
-| `turn` | clamp; vx changes sign and `flip` is inverted (patrol) |
+| `turn` | clamp; vx changes sign and `flip` is inverted (patrol). **Not yet.** |
 | `kill` | `kill` when the box leaves |
 
 Cost: ~150 T (s).
@@ -1367,7 +1415,8 @@ method `act_()` (life, moves, bounds, strikes, harms in that order), so
 that an `update:` written by hand runs them and then draws its own
 frame; without `anims` the frame is the game's `look`. Not built: `on
 tile`, `moves shuttle`, `fall`, `path`, `chase … dirs`, `wander …
-sine`, `kill offscreen`, `scrolls with view`.
+sine`, `kill offscreen`, the `wy`, `OFF`, `GONE` and `keep` of `scrolls
+with view` (`scrolls with VIEW` is built).
 
 ### `scrolls with view [keep]`
 
@@ -1377,7 +1426,9 @@ screen row, is computed at step 5a′ with `view.screen_y(wy)`. `moves` and
 drawn, no collisions and no behaviour (neither `moves`, nor scripts, nor
 `emits`), as in `caves.py` (D59). `GONE`: `kill`, unless `keep` (Caves's
 lifts and card, which at GONE stay at `OFF`). It is born with `spawn A(x,
-wy …)` or from `waves … on tile`. ~150 T (s).
+wy …)` or from `waves … on tile`. ~150 T (s). **Built so far:** `scrolls
+with VIEW`: the live actors' `y` moves with the scenery at each step of
+the view. `wy`, `OFF`, `GONE` and `keep`: **Not yet.**
 
 ## L23. Firing, spawns, demo and the rest (§C9–§C13)
 
@@ -1392,8 +1443,8 @@ fire Shot from (x, y + 4) dir move speed 3
 |---|---|---|
 | `fire A from (x, y) at B speed v [dirs D]` | `spawn A` at (x, y) with vx, vy = `Aim(D, v)` towards the centre of B (D = 32) | ~570–680 T (m) + spawn ~300 T (s) |
 | `fire A from (x, y) dir S speed v` | direction of stick S; with S centred, the last direction (`facing`) | ~300 T (s) |
-| `fire A from (x, y) dir d speed v [dirs D]` | d is a number 0..D−1 or `up`, `down`, `left`, `right` | ~300 T |
-| `… sound S [priority p]`, `… if free` | | |
+| `fire A from (x, y) dir d speed v [dirs D]` | d is a number 0..D−1 or `up`, `down`, `left`, `right`. **Not yet.** | ~300 T |
+| `… sound S [priority p]`, `… if free` | `if free`: **Not yet.** | |
 
 One `Aim` for each pair (D, set of speeds), shared by all the `fire`s and
 by an `Aim` declared with the same `dirs` and speeds that contain them (a
@@ -1424,9 +1475,11 @@ region, at a distance of r at least (the larger difference), 8 attempts.
 Every E frames (per slot; the first after E0, default E) `spawn A` at the
 actor's position plus (dx, dy); with `scrolls with view` A is born at the
 same `wy`. At `OFF` it does not emit; with C false the count stops.
-Caves's dripper: `emits Drop every p * 8`. ~60 T per frame (s).
+Caves's dripper: `emits Drop every p * 8`. ~60 T per frame (s). **Not yet.**
 
 ### `waves`
+
+**Not yet:** zt does not build `waves`.
 
 ```
 waves WAVES on view rows [up | down]:     # or: on view cols, on road rows
@@ -1457,11 +1510,13 @@ waves WAVES on view rows [up | down]:     # or: on view cols, on road rows
 
 | Form | Semantics | Cost (s) |
 |---|---|---|
-| `place A count n random in R [away (x, y, r) \| away B r] [(field e, …)]` | n `spawn`s at random positions inside R, `arena` or a rectangle `(x0, y0)..(x1, y1)` (whole box), at a distance ≥ r by the maximum of the differences (\|dx\| ≥ r or \|dy\| ≥ r); 8 attempts per actor, then it is accepted. The fields are evaluated for each spawn (D47) | ~200 T per attempt |
-| `place each A random in R …`, `place s random in R …` | the same, but it moves the live slots of A (or slot s) instead of making new ones: Robotron's `scatter` after a death | same |
-| `spawns from W` | the spawns of W's current room. It is automatic at the entry; the statement is for a `main` written by hand | ~3.3 kT (m: `populate`) |
+| `place A count n random in R [away (x, y, r) \| away B r] [(field e, …)]` | n `spawn`s at random positions inside R, `arena` or a rectangle `(x0, y0)..(x1, y1)` (whole box), at a distance ≥ r by the maximum of the differences (\|dx\| ≥ r or \|dy\| ≥ r); 8 attempts per actor, then it is accepted. The fields are evaluated for each spawn (D47). `away B r`: **Not yet.** **zt today:** the fields work only after an `away (x, y, r)` | ~200 T per attempt |
+| `place each A random in R …`, `place s random in R …` | the same, but it moves the live slots of A (or slot s) instead of making new ones: Robotron's `scatter` after a death. `place s random in R`: **Not yet.** | same |
+| `spawns from W` | the spawns of W's current room. It is automatic at the entry; the statement is for a `main` written by hand. **Not yet.** | ~3.3 kT (m: `populate`) |
 
 ### `demo`
+
+**Not yet:** zt does not build `demo`.
 
 | Form | Semantics |
 |---|---|
@@ -1478,12 +1533,12 @@ The demo ends at the first real key press, at the end of the stream or at
 - **`palette schedule A -> B -> C over N steps s` (MSX2):** at step 4d,
   one fade step every N / (s · (k − 1)) frames, where k is the number of
   palettes. 968 T per step (m). `palette.at_end` tells when it has
-  finished.
+  finished. **Not yet.**
 - **`tick every 2 [on M]`:** steps 2–7 run one frame in two. The compiler
   halves the time constants (`wait`, `every`, `life`, `safe`, `after`),
   doubles the speeds (`speed`, `jump`, `vx`…) and quadruples the
   accelerations (`gravity`, `accel`, `thrust`…), so jumps and timings
-  stay the same (D49).
+  stay the same (D49). **Not yet.**
 - **`rate 60` / `rate native`:** §L27.
 
 ### `freeze`, scene timers, `banner`
@@ -1506,7 +1561,7 @@ The demo ends at the first real key press, at the end of the stream or at
   world's buffer and onto the screen (`World`), into the ring
   (`view.poke`) or with `text` on bitmaps; with `for N` a timer restores
   the cells from the world or from the map. HUD rows excluded. ~1 kT for
-  10 letters (s).
+  10 letters (s). **Not yet.**
 
 ---
 
@@ -1524,29 +1579,33 @@ alternative (§A10).
 | `vdp.status(n) -> u8` | S#n (MSX1: only 0) |
 | `vdp.write(a, v)`, `vdp.read(a) -> u8` | one byte of VRAM |
 | `vdp.fill(a, v, n)` | 31 T per byte (MSX2: 19 T) |
-| `vdp.copy(src, a [, offset o] [, n k] [, page p])` | ROM/RAM → VRAM, 29 T per byte (MSX2: 18 T) |
-| `vdp.copy3(src, a, …)` | the same in the three banks of screen 2 |
-| `vdp.blit(src, a, w, h [, stride s])` | a rectangle in a name or colour table, 37 T per byte |
+| `vdp.copy(src, a [, offset o] [, n k] [, page p])` | ROM/RAM → VRAM, 29 T per byte (MSX2: 18 T). **zt today:** `vdp.copy(T, a [, n [, from]])`, positional, from a ROM table. |
+| `vdp.copy3(src, a, …)` | the same in the three banks of screen 2. **Not yet.** |
+| `vdp.blit(src, a, w, h [, stride s])` | a rectangle in a name or colour table, 37 T per byte. **zt today:** into a name table, rows of 32 (no `stride`). |
 | `vdp.stream(a): put v; …` | one address, then one `out` per `put`; spacing ≥ 29 T (MSX2: 20 T) guaranteed |
 | `vdp.names(a)` | R#2; `text`, `tile`, HUD and world follow it |
 | `vdp.display on \| off` | R#1 BL (`hide`/`show`) |
 | `vdp.border(c)`, `vdp.color(fg, bg)` | |
 | `vdp.scroll_y = v`, `vdp.scroll_y` | R#23 (MSX2): acts from the pixel at which it arrives; R#19 moves with it |
-| `vdp.line_irq(n)`, `vdp.line_irq off` | R#19 + IE1 (MSX2) |
-| `vdp.page = p`, `vdp.draw_page = p` | page shown (R#2) and the commands' page (MSX2, bitmap) |
+| `vdp.line_irq(n)`, `vdp.line_irq off` | R#19 + IE1 (MSX2). **zt today:** `vdp.line_irq(on \| off)` only (IE1), no line number. |
+| `vdp.page = p`, `vdp.draw_page = p` | page shown (R#2) and the commands' page (MSX2, bitmap). **Not yet.** |
+| `vdp.display_page(n)` | page shown (R#2) (MSX2) (built) |
 | `vdp.vram_page(n)` | R#14 (MSX2) |
 | `vdp.sprite_tables(p)` | moves the sprite tables into page p (MSX2) |
-| `vdp.sprites on \| off` | R#8 SPD (MSX2) |
+| `vdp.sprites on \| off` | R#8 SPD (MSX2). **Not yet.** |
 | `vdp.hz(50 \| 60)` | R#9 (MSX2) |
 | `vdp.palette(P)`, `vdp.palette_color(i, r, g, b)` | 790 T; 72–100 T (MSX2) |
-| `vdp.cmd.fill(x, y, w, h, c [, page p])` | HMMV, ~410 T of issuing |
-| `vdp.cmd.copy(sx, sy, dx, dy, w, h [, from p] [, to q])`, `copy_t(…)` | HMMM / LMMM TIMP, ~480 T |
-| `vdp.cmd.line(x0, y0, x1, y1, c [, page p])` | ~915 T |
-| `vdp.cmd.pset(x, y, c)`, `vdp.cmd.point(x, y) -> u8` | ~410 T, ~700 T |
-| `vdp.cmd.move_y(sy, dy, h)`, `vdp.cmd.copy_page(src, dst [, lines n])` | YMMM, HMMM |
-| `vdp.cmd.put(t, x, y, w, h)`, `put_t(…)`, `get(arr, x, y, w, h)` | CPU ↔ VRAM, LMMC, LMCM |
+| `vdp.palette_table(T, off)` | the 32 bytes of ROM table T from offset off as the palette (MSX2) (built) |
+| `vdp.cmd.fill(x, y, w, h, c [, page p])` | HMMV, ~410 T of issuing. **zt today:** `vdp.cmd.fill(x, y, w, h, c, page)`, the page positional. |
+| `vdp.cmd.copy(sx, sy, dx, dy, w, h [, from p] [, to q])`, `copy_t(…)` | HMMM / LMMM TIMP, ~480 T. **zt today:** `vdp.cmd.copy(sx, sy, dx, dy, w, h, from, to)` and `copy_t(…)`, the pages positional. |
+| `vdp.cmd.line(x0, y0, x1, y1, c [, page p])` | ~915 T. **Not yet.** |
+| `vdp.cmd.pset(x, y, c)`, `vdp.cmd.point(x, y) -> u8` | ~410 T, ~700 T. **Not yet.** |
+| `vdp.cmd.move_y(sy, dy, h)`, `vdp.cmd.copy_page(src, dst [, lines n])` | YMMM, HMMM. **Not yet.** |
+| `vdp.cmd.put(t, x, y, w, h)`, `put_t(…)`, `get(arr, x, y, w, h)` | CPU ↔ VRAM, LMMC, LMCM. **Not yet.** |
 | `vdp.cmd.busy() -> bool`, `vdp.cmd.wait()` | ~150 T; S#2 CE |
-| constants | `vdp.NAMES`, `NAMES2`, `PATTERNS`, `COLORS`, `SPRITE_ATTRS`, `SPRITE_PATTERNS` of the scene's screen |
+| `vdp.putc(x, y, c, ink, paper, page)` | a glyph of the BIOS font at a pixel of a bitmap page, opaque (MSX2) (built) |
+| `vdp.print(x, y, "TEXT", ink [, page])` | the BIOS font's glyphs at a pixel of a bitmap page, the ink only (MSX2) (built) |
+| constants | `vdp.NAMES`, `NAMES2`, `PATTERNS`, `COLORS`, `SPRITE_ATTRS`, `SPRITE_PATTERNS` of the scene's screen. **zt today:** fixed values (screen 2's), no `NAMES2`. |
 
 **Built** (2026-11-29): `vdp.reg(n, v)`, `vdp.write(a, v)`, `vdp.read(a)`,
 `vdp.fill(a, v, n)`, `vdp.copy(T, a [, n])` and `vdp.blit(T, a, w, h)`
@@ -1557,9 +1616,14 @@ of 32), `vdp.show()`, `vdp.hide()` (for `vdp.display on | off`),
 `SPRITE_PATTERNS`; msxdsl's routines, the interrupts off around them. On
 the Spectrum each is an error. Not built: `status`, `stream`, `names`,
 `border` and `color` (Zeta's `border`, `color` are), `scroll_y`,
-`line_irq`, the pages, `sprite_tables`, `hz`, `palette(P)`, `vdp.cmd.*`.
+`line_irq(n)` (`line_irq(on|off)` is), the pages (`display_page(n)` is),
+`sprite_tables`, `hz`, `palette(P)`, `vdp.cmd.line`, `pset`, `point`,
+`move_y`, `copy_page`, `put`, `put_t`, `get` (`vdp.cmd.fill`, `copy`,
+`copy_t`, `wait`, `busy` are, on the MSX2, their pages positional).
 
 ## L24b. `ay` (MSX, ZX 128K)
+
+**Not yet** (none of `ay` is built).
 
 | Operation | Effect |
 |---|---|
@@ -1577,12 +1641,12 @@ On zx48 the error proposes `beep`. R14 and R15 on MSX belong to the input.
 
 | Operation | Effect |
 |---|---|
-| `ula.border(c)` | port 0xFE, bits 0–2; the beeper's bit stays as it is |
+| `ula.border(c)` | port 0xFE, bits 0–2; the beeper's bit stays as it is. **zt today:** the beeper and MIC bits written 0. |
 | `ula.attr(x, y, a)`, `ula.attr_at(x, y) -> u8` | an attribute (0x5800 + 32y + x) |
 | `ula.addr(x, py) -> u16` | bitmap address of column x and pixel line py |
 | `ula.cell(x, y, pat, a)` | 8 bytes + attribute, ~250 T (s) |
-| `ula.shadow on \| off` | 128K: shows the screen of bank 7 or of bank 5 (port 0x7FFD, bit 3) |
-| `ula.draw_to 5 \| 7` | 128K: the screen that `tile`, `text` and the sprites write to |
+| `ula.shadow on \| off` | 128K: shows the screen of bank 7 or of bank 5 (port 0x7FFD, bit 3). **zt today:** the call form `ula.shadow(on \| off)`. |
+| `ula.draw_to 5 \| 7` | 128K: the screen that `tile`, `text` and the sprites write to. **zt today:** the call form `ula.draw_to(5 \| 7)`. |
 | `ula.bank(n)` | 128K: bank n at 0xC000. It belongs to the compiler: an error inside code in a bank |
 | `ula.beep(hz, ms)` | beeper, blocking |
 | `ula.keys(row) -> u8` | a half-row of the keyboard (port 0xFE) |
@@ -1599,7 +1663,7 @@ paper [, bright [, flash]])` built too (2026-11-30), and on the 128K
 `ula.shadow(on|off)` and `ula.bank(n)` (in a game without a world or a
 scroller, which use bank 7 and the second screen themselves; with
 `ula.bank` the program must end under 0xC000; not with code banks, which
-write the same port; tests/zeta/games/ula128.zt), and `ula.draw_to 5|7`
+write the same port; tests/zeta/games/ula128.zt), and `ula.draw_to(5|7)`
 (2026-12-01): bank 7 kept at 0xC000 from the boot (the program under
 0xC000; not with code banks, `ula.bank`, a world or a scroller), the
 runtime's drawing routines moved to the screen chosen by zx_flip (their
@@ -1610,6 +1674,8 @@ bright + 128 * flash`. Of the other namespaces `vdp` is built (L24a,
 and `vdp.cmd` for the bitmap screens, L9); `ay` and `bios` are not.
 
 ## L24d. `bios` (MSX)
+
+**Not yet** (none of `bios` is built).
 
 | Operation | Effect |
 |---|---|
@@ -1633,14 +1699,14 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | `world W = rooms … tiles T` is `World`, `… cells IMG` is `BitmapWorld rooms`: a single keyword, the argument chooses the type. The scrollers remain `object`s | §B5 and §C11 use two forms; a single line for the common case |
-| D2 | `vblank`, `split`, `present` and `step` (with `auto`) of the objects are installed by the runtime in the scenes that use the object. `vblank:`/`line at` written by hand remain allowed and remove the implicit ones. A `line at` in a scene with a scroller that owns R#19 is an error | the example of §A8 writes them by hand; they are always the same two lines |
-| D3 | `flags Tile` belongs to the library (bits 0–4); the game adds 3 bits with `flags Tile += …` | msxdsl's flags (bits 5–7 free), G11 |
+| D1 | `world W = rooms … tiles T` is `World`, `… cells IMG` is `BitmapWorld rooms`: a single keyword, the argument chooses the type. The scrollers remain `object`s. **Not yet:** `… cells IMG`. | §B5 and §C11 use two forms; a single line for the common case |
+| D2 | `vblank`, `split`, `present` and `step` (with `auto`) of the objects are installed by the runtime in the scenes that use the object. `vblank:`/`line at` written by hand remain allowed and remove the implicit ones. A `line at` in a scene with a scroller that owns R#19 is an error. **Not yet:** `line at` written by hand. | the example of §A8 writes them by hand; they are always the same two lines |
+| D3 | `flags Tile` belongs to the library (bits 0–4); the game adds 3 bits with `flags Tile += …`. **Not yet:** `flags Tile += …`. | msxdsl's flags (bits 5–7 free), G11 |
 | D4 | the legend's actions are in a 256-byte table of action indices, not in the flag bits | six actions do not fit in three bits |
 | D5 | an actor's world is bound at build time (`on W`, or the only one); if there is more than one it is an error | no pointers in the game; it is like `static` in msxdsl |
 | D6 | a slot born in the frame starts at the next frame (one bit per slot); the declared collisions are at step 5b, after all the actors; whoever dies there still shows this frame's sprite | final positions and a deterministic order; it costs little |
 | D7 | the assets `map … = csv/txt` and `image … = png … cells (w, h)` are assumed | the SPEC uses them without declaring them |
-| D8 | `World` also has `bottom` | the cost is nil; a HUD at the bottom with the rooms |
+| D8 | `World` also has `bottom`. **Not yet.** | the cost is nil; a HUD at the bottom with the rooms |
 | D9 | beyond the grid the edge of a room is a wall | msxdsl does not say |
 | D10 | `on room:` merges msxdsl's `on_loaded` and the room-change hook: it runs after the decoding and the spawns, before the upload | two hooks that are almost the same |
 | D11 | the world's pools are the actors named by `spawn` (no `pools=`); at a change of room all the pools are emptied except the hero and `keep` (shots and effects too). A scroller's legend gives only flags and `spawn` | msxdsl emptied only the pools listed; a shot that stays in the new room is a bug |
@@ -1658,14 +1724,14 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 | D23 | the controller's box is the `hitbox`, or else the sprite; `width` changes the width | msxdsl had `w`/`h` separate from the hitbox (ambiguity of the rooms-castle report) (v0.3: `body` and `hitbox`, D57) |
 | D24 | `ladders` on by itself if the world has `ladder` tiles; the jump is `jump` if declared in `controls`, otherwise `fire`; running is `fire2` | §B4 gives `fire`/`fire2` by default |
 | D25 | the tile actions are edge-triggered (touch: the cell changes; bump: movement refused towards a solid tile); `hazard` is by contact, at the centre and at the feet | msxdsl tested the centre at every frame; a pickup must not repeat |
-| D26 | `say lines F`: the k-th tile of that type in the map says line k | LANDFALL Base's terminal |
+| D26 | `say lines F`: the k-th tile of that type in the map says line k. **Not yet.** | LANDFALL Base's terminal |
 | D27 | in the HUD the leading zeros are there for `score`/`best`; for the rest spaces | (v0.3: zeros for all, D78) |
-| D28 | the HUD redraws at most one changed entry per frame (in turn), `budget n` to raise it | §C3 "at most one entry per frame" |
+| D28 | the HUD redraws at most one changed entry per frame (in turn), `budget n` to raise it. **zt today:** an entry is redrawn when its value changes; no `budget`. | §C3 "at most one entry per frame" |
 | D29 | `score` is a packed BCD of `digits` digits, not `u16`/`u32` as in §C1; it is compared with converted constants | a digit is added and shown without divisions (msxdsl: 4.5–5.5 kT to show a u16) |
 | D30 | `best NAME [= V]`; it is updated at `over` and at a victory (`done` of the last scene of the `flow`) | §C1 "at the end of the game" (v0.3: when leaving the `out` scene, D74) |
 | D31 | `lives … out SCENE after k`: at zero lives one goes to the scene after k frames (0 by default) | the time to see the death |
-| D32 | in `flow` a repeated scene is an error, except for the closing of the ring | `done` must know where to go |
-| D33 | `skip key` is there in every build; `debug` limits it to `--debug` | §C2 says "debug", §B8 removes only `log`/`mark` |
+| D32 | in `flow` a repeated scene is an error, except for the closing of the ring. **Not yet** (no `flow`). | `done` must know where to go |
+| D33 | `skip key` is there in every build; `debug` limits it to `--debug`. **Not yet.** | §C2 says "debug", §B8 removes only `log`/`mark` |
 | D34 | `strikes A` leaves whoever hits alive (sword); `once` kills it at the first hit (shot). Repeated hits are stopped by the target's `safe` (8 frames by default with `hp` > 1) | §C6 does not say what happens to the shot |
 | D35 | `stomps A [bounce v]`, new | msxdsl's `hits_from_above`, asked for by the platform kit |
 | D36 | every actor with a controller and `hurt` tests `deadly` by itself | Robotron: declaring `deadly` on the robots is enough (v0.3: at step 5b) |
@@ -1674,20 +1740,20 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 | D39 | the `spawn` of an effect into a full pool is discarded; `max 4` by default | an effect is only there to be seen |
 | D40 | at the end of `life` there is `kill`, not `die` (no points, no effect) | a shot that goes out gives no points |
 | D41 | `kill offscreen` uses the carry of the sum of the coordinates | it costs a conditional jump |
-| D42 | `moves wave` is a square wave (the `t & 64` of msxdsl's bat), `sine` on request; `bounce walls` flips the phase | the tested behaviour of The Rooms (v0.3: counter and axes, D79) |
+| D42 | `moves wave` is a square wave (the `t & 64` of msxdsl's bat), `sine` on request; `bounce walls` flips the phase. **Not yet:** `sine`. | the tested behaviour of The Rooms (v0.3: counter and axes, D79) |
 | D43 | the `path`s are relative to the spawn (`absolute` for the screen) | the same path from several places |
 | D44 | with `scrolls with view` the movement acts on `wy` | an actor that is still stays on the ground |
 | D45 | the actor fired by `fire` takes `vx, vy` and `moves straight` if it has no `moves` | `actor Shot max 4 sprite shot_s life 40 kill offscreen` (§C7) works as it is |
-| D46 | `waves`: table sorted by row, 4 squads at once, `on tile` scans the row that enters | Sky Raid, LANDFALL |
+| D46 | `waves`: table sorted by row, 4 squads at once, `on tile` scans the row that enters. **Not yet.** | Sky Raid, LANDFALL |
 | D47 | `place … away`: distance as the maximum of the differences, 8 attempts, then it is accepted | cheap on the Z80; Robotron |
-| D48 | `demo`: `new game` + `seed` + the next scene in the `flow` with fake input; it ends at the first key, at the end of the stream or at `over`; it does not touch `best` | §C12 does not say what |
-| D49 | `tick every 2` halves the timings, doubles the speeds and quadruples the accelerations | §C13 "without rewriting the timings": the jumps stay the same too (v0.3: also 50/60 Hz, D58) |
-| D50 | signatures of `vdp`/`ay`/`ula`/`bios` as in L24a–d; `vdp.scroll_y`, `vdp.page`, `ula.shadow on/off` in the form of a property or a statement, as in §B7 | §B7 gives only the names |
+| D48 | `demo`: `new game` + `seed` + the next scene in the `flow` with fake input; it ends at the first key, at the end of the stream or at `over`; it does not touch `best`. **Not yet.** | §C12 does not say what |
+| D49 | `tick every 2` halves the timings, doubles the speeds and quadruples the accelerations. **Not yet.** | §C13 "without rewriting the timings": the jumps stay the same too (v0.3: also 50/60 Hz, D58) |
+| D50 | signatures of `vdp`/`ay`/`ula`/`bios` as in L24a–d; `vdp.scroll_y`, `vdp.page`, `ula.shadow on/off` in the form of a property or a statement, as in §B7. **Not yet:** the property and statement forms. | §B7 gives only the names |
 | D51 | the order of declaration between files: the root, then the others in alphabetical order, then the `use` folders; no `order` keyword | Robotron A1; one rule is enough, `--report` shows it |
 | D52 | the vocabulary's words are reserved only at the head of a declaration; the building blocks only after `control` | Caves: the fields `jet`, `look` |
 | D53 | enum members scoped to the enum, bare where the expected type is the enum | Caves: `Kind.card` and the singleton `card` |
 | D54 | the implicit drawing stays if `update:` does not contain `draw`; the `draw [options]` line gives its options; drawing is at 5a′ | Robotron G9, Caves (the Slab) |
-| D55 | `go` empties all the pools; `screen … keep` keeps the screen, `keep actors` the still actors too | Rooms G4 and Robotron G6 are a single construct |
+| D55 | `go` empties all the pools; `screen … keep` keeps the screen, `keep actors` the still actors too. **Not yet:** `keep actors`. | Rooms G4 and Robotron G6 are a single construct |
 | D56 | a game `hud` belongs to all the `scene`s without a `hud` of their own and stays in the `screen … keep`s; no `hud … in S` | Rooms and Robotron: the rule covers both |
 | D57 | `body` (movement) and `hitbox` (collisions), each by default the other, then the sprite; `width` is a shorthand | Caves (12×16 against 10×14) |
 | D58 | `rate 60` by default: on the ZX timings × 5/6, speeds × 6/5, accelerations × 36/25; MSX at 50 Hz not rescaled; `hz` for code written by hand | Rooms: the ZX ran at 5/6 |
@@ -1700,32 +1766,32 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 | D65 | `center` = (32 − len) // 2; white on black, black border | `rooms.py` (THE ROOMS at 11, PRESS SPACE at 10) |
 | D66 | `harms` and `strikes` pass `src`; in `hurt:` `n` and `src` are implicit | Robotron G10 (the hulk pushed back), Caves |
 | D67 | the respawn runs at 4a of the next frame, replaceable with `respawn:`; `respawn checkpoint` with the scroller's `checkpoints`; `safe` is re-armed | Caves (the screen off halfway through 5a) |
-| D68 | `cells T`: an actor made of tiles, without sprites | Robotron (the electrodes), ZX without software sprites |
-| D69 | in an actor: `moves`, scripts in order, `on step`, `on tile`, `emits`, `bounds`; all scripts advance by themselves | Robotron A14 |
+| D68 | `cells T`: an actor made of tiles, without sprites. **Not yet.** | Robotron (the electrodes), ZX without software sprites |
+| D69 | in an actor: `moves`, scripts in order, `on step`, `on tile`, `emits`, `bounds`; all scripts advance by themselves. **Not yet:** `emits`. | Robotron A14 |
 | D70 | the beep derived from `tone`: one step per frame, f = clock / (16 · period), `ms 3`, volume 0 silent, `noise` → `beep noise`; `period` in MSX units, rescaled on the 128K | Rooms G2: five `when zx48` lines fewer |
-| D71 | ZX sprites in order of y behind the beam, with the rows restored before drawing (§L27) | Rooms: the LIBRARY did not say how to avoid the flicker |
+| D71 | ZX sprites in order of y behind the beam, with the rows restored before drawing (§L27). **zt today:** all erased, then all drawn ORed (no sort, no mask). | Rooms: the LIBRARY did not say how to avoid the flicker |
 | D72 | `freeze`: actors still and without collisions, effects, scene scripts and `update` alive, timers stopped; the timers restart at `enter` and `thaw` | Robotron G5, G15 (the `round` script) |
 | D73 | a single hook, `on tile F`, for the shot that dies on the wall and the drop that lands; with `moves fall` it sets the actor down | Caves: `kill on solid`, `on land` |
 | D74 | `best` is updated when leaving the `out` scene | Robotron: "NEW HIGH SCORE" |
-| D75 | `still while C`: no behaviour and no collisions, only `look` | Caves: the airlock, without a rewritten `hurt:` |
-| D76 | `scene X world W`: `W.start` before `enter`, the hero is born from the world or from the first checkpoint | Rooms: `enter: level.start` in every game |
+| D75 | `still while C`: no behaviour and no collisions, only `look`. **Not yet.** | Caves: the airlock, without a rewritten `hurt:` |
+| D76 | `scene X world W`: `W.start` before `enter`, the hero is born from the world or from the first checkpoint. **Not yet.** | Rooms: `enter: level.start` in every game |
 | D77 | `sprites clash`, `reduce` allowed on all targets, without effect where they are not needed | Rooms, Robotron: fewer `when zx` lines |
-| D78 | in the HUD leading zeros for all numbers; `spaces` to remove them | msxdsl's `Hud.score` |
-| D79 | `moves wave`: t from 0, +1 before the test, first half-wave with the sign written; `bounce walls` = the platformer's `move`, phase only in x; `xy` for both | `rooms.py` (`t & 64`, `t ^= 64`) |
-| D80 | `moves wander … toward A odds n`, `moves chase … every E phase E0` with `on step` | Robotron: hulk, humans and grunts without `update` |
+| D78 | in the HUD leading zeros for all numbers; `spaces` to remove them. **Not yet:** `spaces`. | msxdsl's `Hud.score` |
+| D79 | `moves wave`: t from 0, +1 before the test, first half-wave with the sign written; `bounce walls` = the platformer's `move`, phase only in x; `xy` for both. **Not yet:** `xy`. | `rooms.py` (`t & 64`, `t ^= 64`) |
+| D80 | `moves wander … toward A odds n`, `moves chase … every E phase E0` with `on step`. **Not yet:** `phase E0`. | Robotron: hulk, humans and grunts without `update` |
 
 ## L26. Text assets, banks, colours, fonts (§B1–§B3)
 
 | Form | Semantics |
 |---|---|
 | `txt "f.txt"` (tiles, sprites) | one character per pixel; frames side by side, separated by a column of spaces, rows separated by an empty line (the rule of `rooms "f.txt"`, §L1). A frame smaller than the cell is completed with `.` |
-| `palette {c: colour, …}` (tiles) | the inks; `.` is the paper (black, or `paper C`) |
+| `palette {c: colour, …}` (tiles) | the inks; `.` is the paper (black, or `paper C`). **Not yet:** `paper C`. |
 | `color C` (sprites) | the only colour; `.` transparent |
-| `dedupe` | equal cells merged; `T.map` (`w`, `h`, cells) for `blit`; with `mirror` also the mirrored cells (not MSX2) |
-| `reduce` | the two most frequent colours per unit (row of 8 on MSX, cell on ZX); a warning with the number of cells changed |
-| `cycle T ink [c, …] every n` | at 4d: MSX1 rewrites T's colour table (~0.3 kT per tile), MSX2 a palette entry reserved for T (~100 T), ZX the attributes of the cells with T (a list built at the upload, ~30 T per cell) |
-| a bank (`sprites spr = png "d/*.png"`, `sfx fx = afb "f.afb"`) | the names of the files, or of the entries of the `afb` (or of `names "…"`), under the bank's name; the order is alphabetical, or the file's |
-| `font T [from N] [chars S]` | the glyphs are the tiles of T from N, in the order of S (default: space, 0–9, A–Z); a missing character is a build error that names it |
+| `dedupe` | equal cells merged; `T.map` (`w`, `h`, cells) for `blit`; with `mirror` also the mirrored cells (not MSX2). **Not yet:** `dedupe` on `txt` tiles; `mirror` on tiles. |
+| `reduce` | the two most frequent colours per unit (row of 8 on MSX, cell on ZX); a warning with the number of cells changed. **zt today:** on the ZX only, without the warning. |
+| `cycle T ink [c, …] every n` | at 4d: MSX1 rewrites T's colour table (~0.3 kT per tile), MSX2 a palette entry reserved for T (~100 T), ZX the attributes of the cells with T (a list built at the upload, ~30 T per cell). **Not yet.** |
+| a bank (`sprites spr = png "d/*.png"`, `sfx fx = afb "f.afb"`) | the names of the files, or of the entries of the `afb` (or of `names "…"`), under the bank's name; the order is alphabetical, or the file's. **Not yet:** `sprites spr = png "d/*.png"`. |
+| `font T [from N] [chars S]` | the glyphs are the tiles of T from N, in the order of S (default: space, 0–9, A–Z); a missing character is a build error that names it. **Not yet.** |
 
 **The derived beep** (D70): for each step (volume v, period p) of a
 `tone`, on the zx48 a square wave at 1,789,772.5 / (16 · p) Hz for `ms` ms
@@ -1745,10 +1811,14 @@ restored when a sprite reaches them, or at the end. Each pixel line the
 beam advances by 224 T (228 on the 128K): a sprite finished before the
 beam reaches it never flickers, a late one tears for one frame.
 `--report` estimates, by y, how many sprites keep ahead of the beam.
+**zt today:** all the sprites erased, then all drawn ORed (no sort, no
+mask). **Not yet:** the `--report` estimate.
 
 **Controls** (§B4): `cursors` = 5–8 (fire 0); `joy 1` = Kempston (port
 0x1F: bits 0–3, 4 `a`, 5 `b`); `joy 2` = Sinclair (6–0). Default: `move`
 = cursors, QAOP, Kempston; `fire` = space, `a`; `fire2` = M, `b`.
+**zt today:** `move` = cursors, QAOP; `fire` = space, 0; `fire2` = M; no
+Kempston.
 
 **50 and 60 Hz** (D58). With `rate 60` (default) on the ZX targets the
 compiler multiplies by 5/6 the vocabulary's time constants (those of
@@ -1773,7 +1843,7 @@ design for that phase, made once: the map is the same shaft cut into
 rooms of 22 rows. Build both and test both: the scenarios of the phase
 carry `# on:` (Part D).
 
-# What the compiler does today (MSX1)
+# What the compiler does today (MSX1, MSX2, zx48, zx128)
 
 Phase 3 (bd mynos-3rsx.4) built the part of this annex that The Rooms and
 Castle of Shadows use. Where the compiler departs from the text above, or
@@ -1794,9 +1864,10 @@ adds to it, it says so here.
 | Art (§B1, §B2) | `tiles = txt` (a palette), `tiles = png [bg C]`, `sprite = txt / png` with `layers 2`, `mirror [width W]`, `count` | msxdsl's conversions, byte for byte |
 | Screen | `fill x, y, w, h, t`, `tile x, y, t`, `ink FG on BG [third N]`, `text center y, "…"` | |
 | `when T: … else: …` | the declarations of the machine built (msx1) | |
-| `twinstick` (§L15), `arena`, `fire … every` | see their "Built" notes | Robotron's controls; `topdown`, `ship`, `racer` not yet |
+| `twinstick` (§L15), `arena`, `fire … every` | see their "Built" notes | Robotron's controls; `topdown` built; `ship`, `racer` not yet |
 | Robotron (msxrobotron) | tests/zeta/games/robotron.zt, the whole game for the MSX2 and the MSX1 | with the vocabulary (twinstick, effect, chase, wander, bounds, strikes, harms, score, die, fire at, place, freeze): 513 lines, 746 written by hand like the original; its title and its HUD are the original's to the letter |
 | Controls (SPEC §B4) | `controls:` with `stick` and `button` lines: `cursors`, `joy N [a \| b]`, `keys "UDLR"`, `key K`, `on M` | the game's own reading routine (Controls.asm); without the block, the runtime's defaults |
 
-Not built yet: the other controllers, `fire … every`, combat words
-(`strikes`, `hp`, `knock`), `say`, switches, scrollers, MSX2 and ZX.
+Not built yet: the other controllers, `say`, switches (`fire … every`,
+the combat words `strikes`, `hp`, `knock`, the scrollers, MSX2 and ZX
+are built).

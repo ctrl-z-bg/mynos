@@ -3086,3 +3086,59 @@ scenario: Robotron's "zx" on the 128K read MEN 02 at frame 600, not 03.
 It now reads it at 575 (both compilers, both Spectrums: MEN 03). A
 separate test checks hit's answers at the edges on the MSX2, 48K and
 128K (tmp/hitt).
+
+## 2026-12-02 — Zeta: the LIBRARY audited form by form (mynos-3rsx.31)
+
+**Symptom.** Doing mynos-3rsx.29, the five forms Boot to Shell had met
+turned out to be a sample. Other forms LIBRARY described were missing
+too: level.enter, go_edge, best, lose life.
+
+**Method.** Five agents each checked a part of LIBRARY.md against zt's
+sources: L0–L3, L4–L10, L11–L18, L19–L23, L24 to the end. Every gap was
+verified with a probe compiled by the current zt, in tmp/audit. Then
+five more agents marked their part from the reports: a bold **Not yet**,
+**zt today:** or **Built so far:** at the place the form is written. The
+parts were joined again and the tables checked (every row keeps its
+cells).
+
+**Diagnosis.** Of about 580 forms, about 320 are built and about 250 are
+not, or are built differently.
+- About a dozen "not built" marks were wrong; the forms are in fact
+  built: bank auto on scrollers, `vdp.cmd`, `topdown`, `fire … every`,
+  `scrolls with view`, `line_irq(on|off)`.
+- Four built members were undocumented: `vdp.display_page`,
+  `palette_table`, `putc`, `print`.
+- Whole subsystems are design only:
+  - the `ship` and `racer` controllers;
+  - `flow`, `waves`, `demo`, `banner`, `say`, `emits`;
+  - `ay.*` and `bios.*`;
+  - `font`, `cycle`, the palette schedule.
+- About twenty options were accepted and silently ignored. These are the
+  worst for a learner, because nothing says they did nothing.
+
+**Fix** (the owner's choice: honest, with errors, nothing new built).
+- LIBRARY carries 189 **Not yet**, 54 **zt today:** and 18 **Built so
+  far:** marks. L0 says what the marks mean.
+- zt now says "not yet" for the options it ignored:
+  - a scene's or screen's header options other than music and bank
+    (picture, palette, fade, world W);
+  - `text … color`;
+  - the hud's suffix, spaces, bar, while, icon empty;
+  - `moves patrol`'s turn, fly, axis;
+  - `bounds` on a platformer or topdown;
+  - a twinstick's feet and blocking;
+  - anims hurt/dead on a controller;
+  - `hurt … blink` and `hp` on a controller's actor;
+  - the legend's switch, say, on, spawn, and spawn with fields;
+  - txt tiles' paper, dedupe, mirror;
+  - a scroller's auto in a game without scenes.
+- Two test games had such options: topdown.zt (`scene Play world
+  level`) and Boot to Shell's bug (`moves patrol … turn walls turn
+  ledges`, which patrol does anyway). Both are gone.
+- Each missing subsystem has an issue: mynos-3rsx.32 to .45.
+
+**Lesson.** A library written before its compiler reads like a manual
+and is a plan. The cheapest guard is the compiler's: an option it does
+not read must be an error. An option accepted and ignored is a lie the
+documentation cannot correct. SPEC.md was not part of this audit and may
+hold the same kind of gaps.

@@ -3543,3 +3543,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   bugs, both fixed: `hit` compared modulo 2^16 where msxdsl's aabb wraps
   at 256 (a target across the top edge could not be hit); `go` left the
   emptied pools' fixed sprites on the screen.
+- **2026-12-02** — Zeta's LIBRARY audited form by form (mynos-3rsx.31):
+  about 320 of 580 forms built. LIBRARY now marks the rest **Not yet**
+  (189), **zt today:** (54) or **Built so far:** (18), and the wrong
+  marks are fixed. zt says "not yet" for the options it used to ignore.
+  The missing subsystems are mynos-3rsx.32 to .45.
