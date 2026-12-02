@@ -50,6 +50,7 @@
 #define S_PAUSED  2
 #define S_ENDED   3
 #define S_FAILED  4
+#define S_SEEKING 5              /* as status says it: a seek waits for bytes */
 
 struct session {
   int used, id, owner;
@@ -63,6 +64,10 @@ struct session {
   int ring_open;
   int primed;                    /* the ring has held enough to start */
   long long written;             /* frames given to the ring */
+  long long base;                /* the media's frame at the ring's first (a
+                                    seek's place), -1: from the next decoded */
+  int seeking;                   /* a seek waits for its bytes (or the headers) */
+  long long seek_ms;             /* its time */
   long long decode_us;           /* time spent decoding (the log's measure) */
   long long final_ms;            /* the time once ended */
   int waiter;                    /* wait's channel, or -1 */
@@ -121,14 +126,15 @@ static void reply_int(int ch, long long v)
 
 /* ---- sessions (under the lock) ---- */
 
-/* the time played, in ms */
+/* the time played, in ms: the ring's frames played, after the place of
+   its first (0, or a seek's) */
 static long long time_ms(struct session * s)
 {
   long long played, queued;
   if (s->state == S_ENDED) return s->final_ms;
-  if (!s->ring_open || s->m.rate <= 0) return 0;
-  if (mynos_sound_ring_position(&s->ring, &played, &queued) < 0) return 0;
-  return played * 1000 / s->m.rate;
+  if (s->seeking || s->base < 0 || s->m.rate <= 0) return s->seek_ms;
+  if (!s->ring_open || mynos_sound_ring_position(&s->ring, &played, &queued) < 0) played = 0;
+  return (s->base + played) * 1000 / s->m.rate;
 }
 
 static void reply_status(int ch, struct session * s)
@@ -137,7 +143,7 @@ static void reply_status(int ch, struct session * s)
   const char * e = s->state == S_FAILED && s->m.error ? s->m.error : "";
   wire_writer_init(&w);
   wire_reply_ok(&w);
-  wire_put_int(&w, s->state);
+  wire_put_int(&w, s->seeking && s->state != S_FAILED ? S_SEEKING : s->state);
   wire_put_int(&w, time_ms(s));
   wire_put_cstring(&w, e);
   send_reply(ch, &w);
@@ -153,7 +159,7 @@ static void close_ring(struct session * s)
 static void finish(struct session * s, int state)
 {
   if (state == S_ENDED) {
-    s->final_ms = s->m.rate > 0 ? s->written * 1000 / s->m.rate : 0;
+    s->final_ms = s->m.rate > 0 ? ((s->base > 0 ? s->base : 0) + s->written) * 1000 / s->m.rate : 0;
     /* the decoding's cost, against the time it plays (media.md, Testing) */
     mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
               s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
@@ -203,22 +209,45 @@ static void prime(struct session * s)
   s->primed = 1;
 }
 
-/* a session's turn: its headers read once its bytes say them; when it
-   plays, frames decoded into its ring until the ring is full; the end
-   once all is played */
+/* the headers read, if their bytes have come: 1, 0 (not yet), -1 (failed) */
+static int open_now(struct session * s)
+{
+  int r;
+  if (s->m.opened) return 1;
+  r = media_open(&s->m, s->hint);
+  if (r == MEDIA_ERROR) { finish(s, S_FAILED); return -1; }
+  if (r != MEDIA_OK) return 0;
+  if (s->m.rate < 8000 || s->m.rate > 96000) {
+    s->m.error = "a rate soundd does not play (8000 to 96000 Hz)";
+    finish(s, S_FAILED);
+    return -1;
+  }
+  return 1;
+}
+
+/* a seek, once the headers are read: the decoder moved. 0, or -1
+   (failed); s->seeking while its bytes are awaited. *need: the byte
+   offset to be fed from, (size_t)-1 the next as before; without `jump`
+   (the request answered already), the bytes as they come */
+static int seek_now(struct session * s, int jump, size_t * need)
+{
+  int r = media_seek(&s->m, s->seek_ms * s->m.rate / 1000, jump, need);
+  if (r == MEDIA_ERROR) { finish(s, S_FAILED); return -1; }
+  s->seeking = r == MEDIA_MORE;
+  return 0;
+}
+
+/* a session's turn: its headers read once its bytes say them; a seek
+   that waits, again; when it plays, frames decoded into its ring until
+   the ring is full; the end once all is played */
 static void turn(struct session * s)
 {
   int r;
   if (s->state == S_ENDED || s->state == S_FAILED) return;
-  if (!s->m.opened) {
-    r = media_open(&s->m, s->hint);
-    if (r == MEDIA_ERROR) { finish(s, S_FAILED); return; }
-    if (r != MEDIA_OK) return;
-    if (s->m.rate < 8000 || s->m.rate > 96000) {
-      s->m.error = "a rate soundd does not play (8000 to 96000 Hz)";
-      finish(s, S_FAILED);
-      return;
-    }
+  if (open_now(s) <= 0) return;
+  if (s->seeking) {                               /* (answered: no jump now) */
+    size_t need;
+    if (seek_now(s, 0, &need) < 0 || s->seeking) return;
   }
   if (s->state != S_PLAYING) return;
   for (;;) {
@@ -240,6 +269,8 @@ static void turn(struct session * s)
     }
     /* the rate is sure once frames are decoded (HE-AAC's may double) */
     if (!s->ring_open && open_ring(s) < 0) return;
+    /* the place of the first frame after a seek, as the decoder says */
+    if (s->base < 0) s->base = s->m.decoded - (s->m.pcm_len - s->m.pcm_at);
     put = mynos_sound_ring_write(&s->ring, s->m.pcm + 2 * s->m.pcm_at, (unsigned int)pending);
     s->m.pcm_at += (int)put;
     s->written += put;
@@ -311,11 +342,17 @@ static const wire_request_doc requests[] = {
   { 0, "volume", "(session:I,level:I)", "I",
     "The media's volume, 0 to 100 (-1: unchanged): the one in use." },
   { 0, "status", "session:I", "(state:I,time:I,error:S)",
-    "The session's state (0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed), the "
-    "time played in ms (the card's), and the error that failed it." },
+    "The session's state (0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed, 5 "
+    "seeking), the time played in ms (the card's), and the error that failed it." },
   { 0, "wait", "session:I", "(state:I,time:I,error:S)",
     "Waits until the media has ended or failed: status then." },
   { 0, "close", "session:I", "U", "The session ends, its sound at once." },
+  { 0, "seek", "(session:I,time:I)", "I",
+    "The media goes to a time in ms (clamped to its duration), its sound queued dropped; "
+    "playing or paused as before, an ended media paused. The byte offset to feed from next: "
+    "the end of the bytes fed, or a place past or before them (fetched with a Range request), "
+    "the bytes held dropped. Until the bytes that say the place have come, status says 5 "
+    "(seeking)." },
 };
 
 static void describe(int ch)
@@ -479,6 +516,29 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (!(s = owned(ch, sid, caller))) return;
     drop(s);
     reply_unit(ch);
+    return;
+  }
+  case 11: {                                       /* seek */
+    int sid = (int)wire_get_int(&r);
+    long long t = wire_get_int(&r);
+    size_t need = (size_t)-1;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->state == S_FAILED) { reply_error(ch, s->m.error ? s->m.error : "the media failed"); return; }
+    close_ring(s);                                 /* its sound dropped */
+    s->decoded_all = 0;
+    s->written = 0;
+    s->base = -1;
+    s->seek_ms = t < 0 ? 0 : t;
+    if (s->state == S_ENDED) s->state = S_PAUSED;
+    s->seeking = 1;
+    /* (the headers read now if they can be: a jump is told only here) */
+    if (open_now(s) < 0 || (s->m.opened && seek_now(s, 1, &need) < 0)) {
+      reply_error(ch, s->m.error ? s->m.error : "the seek failed");
+      return;
+    }
+    pthread_cond_signal(&wake);
+    reply_int(ch, need != (size_t)-1 ? (long long)need : (long long)(s->src.base + s->src.len));
     return;
   }
   default:

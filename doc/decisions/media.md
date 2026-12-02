@@ -157,7 +157,27 @@ above, and three more that playing showed were needed:
 - `wait session`: answers once the media has ended or failed (`play`
   waits with it).
 
-`seek` comes with A2 (seeking with `Range`), `frame` with V1.
+`frame` comes with V1.
+
+**Seeking, as built in A2:** `seek session time` answers the byte offset
+to feed from next. That is the end of the bytes fed so far when the
+place is in them or comes in order, otherwise the place itself: mediad
+drops what it holds and the client fetches from there with `Range`. A
+seek that waits for its bytes shows as state 5 (seeking) in `status`.
+Each format places the decoder before the target, resets its codec, and
+drops the frames before the target:
+
+- **Exact:** WAV, MP3 and ADTS (their frame headers counted), FLAC
+  (dr_flac's own seek), Ogg (a page primes the decoder and its granule
+  gives the place), MP4 (`stts` and the sample table).
+- **To the millisecond:** WebM, whose timestamps are milliseconds.
+- **Estimated:** an MP3 place past the bytes held (the Info header's
+  average frame, Xing's table, or the first frame's size).
+- **Not yet jumps:** FLAC waits for all its bytes, a fragmented MP4
+  decodes from its start, Ogg and WebM wait for their bytes in order.
+
+`mediatool FILE OUT PIECE SEEK_MS [AFTER_MS]` checks this against a full
+decode.
 
 **Limits:**
 

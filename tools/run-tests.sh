@@ -2058,6 +2058,7 @@ if [ -f system/ramdisk.dsk ]; then
     # length and its tone, sound card or not (mediatool, the same code)
     expect "play: mediad describes media/1 as media.ml does"
     expect "play: mediad answers canPlayType"
+    expect "play: mediad seeks"
     expect_media "mp3 mp3 44100 Hz 2 ch, duration 22050, decoded 22050" 500
     expect_media "ogg vorbis 44100 Hz 2 ch, duration 22050, decoded 22050" 560
     expect_media "ogg opus 48000 Hz 2 ch, duration 24000, decoded 24000" 620

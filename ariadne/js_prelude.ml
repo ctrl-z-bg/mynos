@@ -8290,14 +8290,14 @@ let source = {js|
     const host = r && typeof g.__editingHost === "function" ? g.__editingHost(r.commonAncestorContainer) || g.__editingHost(r.startContainer) : null;
     let key = "";
     if (r && host) {
-      if (r.collapsed) key = "c " + r.startContainer.__h + " " + r.startOffset;
+      if (r.collapsed) key = "c " + r.__id;
       else key = "s " + r.startContainer.__h + " " + r.startOffset + " " + r.endContainer.__h + " " + r.endOffset;
     }
     if (key === caretShown) return;
     caretShown = key;
     try {
       if (!key) { D("caret"); D("selection"); }
-      else if (r.collapsed) { D("selection"); D("caret", r.startContainer.__h, String(r.startOffset)); }
+      else if (r.collapsed) { D("selection"); D("caretRange", String(r.__id)); }
       else {
         D("caret");
         const segs = [];
@@ -10890,7 +10890,7 @@ let source = {js|
       const sel = [...definitions.values()].map(d => d.localName).join(", ");
       const each = (n, f) => {
         if (n.nodeType === 1 && (n.__ceState !== undefined || definitions.has(n.localName) || n.__is)) f(n);
-        if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAll", n.__h, sel))) f(e);
+        if (sel && (n.nodeType === 1 || n.nodeType === 11)) for (const e of nodesOf(D("queryAllDeep", n.__h, sel))) f(e);
       };
       // (the records in order, each element told of each change of its
       // connectedness once: a node put in a subtree that is put in the
@@ -10950,10 +10950,12 @@ let source = {js|
       } finally { defining = false; }
       definitions.set(name, def); byConstructor.set(ctor, def); byPrototype.set(ctor.prototype, def);
       // the reactions start: the document's insertions and removals watched
-      if (ceObserver === null) { ceObserver = D("moNew")[0]; D("moObserve", ceObserver, g.document.__h, "cs", "-"); ceAfter = ceAfterMutation; }
-      // the document's elements of this name: upgraded, in tree order
-      const candidates = ext === null ? nodesOf(D("queryAll", g.document.__h, localName))
-        : nodesOf(D("queryAll", g.document.__h, localName + "[is]")).filter(e => e.__is === name || e.getAttribute("is") === name);
+      // (in shadow trees too: "x", the insertion and removal steps' shadow-including descendants)
+      if (ceObserver === null) { ceObserver = D("moNew")[0]; D("moObserve", ceObserver, g.document.__h, "csx", "-"); ceAfter = ceAfterMutation; }
+      // the document's elements of this name, its shadow trees' too:
+      // upgraded, in shadow-including tree order
+      const candidates = ext === null ? nodesOf(D("queryAllDeep", g.document.__h, localName))
+        : nodesOf(D("queryAllDeep", g.document.__h, localName + "[is]")).filter(e => e.__is === name || e.getAttribute("is") === name);
       ceScope(() => { for (const e of candidates) { if (ext !== null) e.__is = name; upgradeElement(e, def); } });
       const w = whenDefinedMap.get(name);
       if (w) { whenDefinedMap.delete(name); w.resolve(ctor); }
@@ -10971,7 +10973,8 @@ let source = {js|
     }
     upgrade(root) {
       needNode(root, "upgrade");
-      const all = [root].concat(root.nodeType === 1 || root.nodeType === 11 || root.nodeType === 9 ? nodesOf(D("queryAll", root.__h, "*")) : []);
+      // (its shadow-including inclusive descendants, in shadow-including tree order)
+      const all = [root].concat(root.nodeType === 1 || root.nodeType === 11 || root.nodeType === 9 ? nodesOf(D("queryAllDeep", root.__h, "*")) : []);
       ceScope(() => { for (const e of all) if (e.nodeType === 1) tryUpgrade(e); });
     }
   }
@@ -11662,6 +11665,20 @@ let source = {js|
     let here = new URL(url);
     const navigate = (to, replace) => {
       const u = new URL(String(to), (g.document && g.document.baseURI) || here.href);
+      // a javascript: URL (the HTML Standard's): its script, percent-decoded,
+      // run in this page as a task; a string it gives, the page's new
+      // document; no navigation otherwise
+      if (u.protocol === "javascript:") {
+        let src = u.href.slice("javascript:".length);
+        try { src = decodeURIComponent(src); }
+        catch (e) { src = src.replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))); }
+        g.setTimeout(() => {
+          let r;
+          try { r = (0, g.eval)(src); } catch (e) { g.reportError(e); return; }
+          if (typeof r === "string" && g.document) { g.document.open(); g.document.write(r); g.document.close(); }
+        }, 0);
+        return;
+      }
       const same = u.href.split("#")[0] === here.href.split("#")[0];
       if (same && u.href.includes("#")) {
         const old = here.href;
@@ -12392,6 +12409,14 @@ let source = {js|
     if (ok && g.__editKey(target, key, m)) return "1";
     return ok ? "0" : "1";
   };
+  // (after each of the window's calls into the scripts that may move the
+  // selection, its caret told again: a range the page moved itself, or the
+  // text edited around it, CKEditor's paste; once editing was used)
+  for (const k of ["__runTimers", "__pointer", "__key", "__event", "__wheel"]) {
+    const f = g[k];
+    if (typeof f !== "function") continue;
+    g[k] = function (...a) { try { return f.apply(this, a); } finally { if (editingUsed) tellCaret(); } };
+  }
   // resources in (or not): their elements' load or error events (trusted,
   // not bubbling; imgs' pictures, links' sheets), [h, type, name, ok] each
   g.__loadsDone = function (list) {

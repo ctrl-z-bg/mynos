@@ -42,6 +42,11 @@ static void mp3_close(struct codec * c)
   free(c->st);
 }
 
+static void mp3_reset(struct codec * c)
+{
+  mp3dec_init(c->st);
+}
+
 /* ---- AAC ---- */
 
 #if MEDIA_PATENTED
@@ -53,10 +58,16 @@ static int aac_decode(struct media * m, struct codec * c, const unsigned char * 
   /* FAAD2 keeps the first frame's output back (decoder.c): a frame of the
      encoder's priming that the container's start (MP4's edit list) need
      not drop again */
-  if (c->packets++ == 0 && info.samples == 0) {
+  if (info.samples == 0) {
     int len = 1024 << (info.sbr ? 1 : 0);
-    m->skip = m->skip > len ? m->skip - len : 0;
+    if (c->packets == 0) {
+      m->skip = m->skip > len ? m->skip - len : 0;
+      c->lag = len;
+    }
+    /* after a seek's reset too: its frame is on the timeline */
+    if (m->target >= 0 && m->at_known) m->at += len;
   }
+  c->packets++;
   if (pcm && info.samples && info.channels) {
     /* HE-AAC's SBR may double the rate the configuration said */
     if (m->decoded == 0 && info.samplerate && (int)info.samplerate != m->rate)
@@ -64,6 +75,11 @@ static int aac_decode(struct media * m, struct codec * c, const unsigned char * 
     media_emit_s16(m, pcm, (int)(info.samples / info.channels), info.channels, ORDER_WAV);
   }
   return MEDIA_OK;
+}
+
+static void aac_reset(struct codec * c)
+{
+  NeAACDecPostSeekReset(c->st, 0);              /* (its first frame kept back again) */
 }
 
 static void aac_close(struct codec * c)
@@ -90,6 +106,8 @@ static int aac_open(struct media * m, struct codec * c, const unsigned char * as
   c->name = "aac";
   c->decode = aac_decode;
   c->close = aac_close;
+  c->lag = 1024;
+  c->reset = aac_reset;
   c->rate = (int)rate;
   c->channels = ch;
   return MEDIA_OK;
@@ -130,6 +148,12 @@ static int vorbis_decode(struct media * m, struct codec * c, const unsigned char
   return MEDIA_OK;
 }
 
+static void vorbis_reset(struct codec * c)
+{
+  struct vorbis * v = c->st;
+  if (v->ready) vorbis_synthesis_restart(&v->vd);
+}
+
 static void vorbis_close(struct codec * c)
 {
   struct vorbis * v = c->st;
@@ -157,6 +181,7 @@ int codec_vorbis_header(struct media * m, struct codec * c, const unsigned char 
     c->name = "vorbis";
     c->decode = vorbis_decode;
     c->close = vorbis_close;
+    c->reset = vorbis_reset;
   }
   memset(&op, 0, sizeof op);
   op.packet = (unsigned char *)p;
@@ -212,6 +237,11 @@ static int opus_decode_packet(struct media * m, struct codec * c, const unsigned
   return MEDIA_OK;                              /* a bad packet: skipped */
 }
 
+static void opus_reset(struct codec * c)
+{
+  opus_multistream_decoder_ctl(((struct opus *)c->st)->d, OPUS_RESET_STATE);
+}
+
 static void opus_close(struct codec * c)
 {
   struct opus * o = c->st;
@@ -250,6 +280,7 @@ static int opus_open(struct media * m, struct codec * c, const unsigned char * h
   c->name = "opus";
   c->decode = opus_decode_packet;
   c->close = opus_close;
+  c->reset = opus_reset;
   c->rate = 48000;
   c->channels = channels;
   c->preskip = h[10] | h[11] << 8;
@@ -273,6 +304,7 @@ int codec_open(struct media * m, struct codec * c, int which, const unsigned cha
     c->name = "mp3";
     c->decode = mp3_decode;
     c->close = mp3_close;
+    c->reset = mp3_reset;
     return MEDIA_OK;
   case CODEC_AAC:
 #if MEDIA_PATENTED

@@ -28,6 +28,7 @@ type simple =
   | Has of (combinator * complex) list
   | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
   | Popover_open
+  | Host of complex list option            (* :host, :host(S): the shadow host, as its tree's rules see it *)
   | Never                                  (* :hover, :focus...: no state yet *)
   | Anchor                                 (* :has's subject, while it is matched *)
   | Pseudo_element of string
@@ -149,13 +150,14 @@ and pseudo_class = function
   | "defined" -> Defined
   | "focus" -> Focus | "focus-within" -> Focus_within | "focus-visible" -> Focus_visible
   | "scope" -> Root
+  | "host" -> Host None
   | "hover" | "active" | "visited" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate"
   | "popover-open" -> Popover_open
   | "default" | "in-range" | "out-of-range" | "fullscreen" | "modal"
   | "playing" | "paused" | "open" | "closed" | "picture-in-picture" | "blank" | "current"
-  | "past" | "future" | "local-link" | "host" | "muted" | "seeking" | "buffering" | "stalled"
+  | "past" | "future" | "local-link" | "muted" | "seeking" | "buffering" | "stalled"
   | "volume-locked" -> Never
   (* the old single-colon pseudo-elements *)
   | "before" | "after" | "first-line" | "first-letter" as p -> Pseudo_element p
@@ -179,7 +181,8 @@ and pseudo_function f args =
   | "nth-of-type" | "nth-last-of-type" ->
     let a, b = parse_anb (Css.to_string args) in
     Nth_of_type (a, b, f = "nth-last-of-type")
-  | "lang" | "dir" | "host" | "host-context" | "state" -> Never
+  | "host" -> Host (Some (parse_complex_list args))
+  | "lang" | "dir" | "host-context" | "state" -> Never
   | _ -> raise Invalid
 
 (* :has's relative selectors: "> a", "+ b", "c" (a descendant) *)
@@ -385,24 +388,42 @@ let rec simple_matches (n : Dom.node) s =
                                                          && not (List.mem (String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"text"))
                                                                    [ "checkbox"; "radio"; "button"; "submit"; "reset"; "image"; "file"; "range"; "color" ])))
   | Never -> false
+  (* (the host is matched only across its shadow tree's edge: match_at) *)
+  | Host _ -> false
   | Anchor -> (match !anchor with Some a -> a == n | None -> false)
   | Pseudo_element _ -> true
 
 and compound_matches n comp = List.for_all (simple_matches n) comp
 
-(* compound i matches n, and so does everything left of it *)
-and match_at (c : complex) i (n : Dom.node) =
-  compound_matches n c.comps.(i)
+(* compound i matches n, and so does everything left of it. An element at
+   the top of a shadow tree has its host as parent (CSS Scoping), which is
+   featureless there: only :host and :host(S) match it (host) *)
+and match_at ?(host = false) (c : complex) i (n : Dom.node) =
+  (if host then c.comps.(i) <> [] && List.for_all (function
+       | Host None -> true
+       | Host (Some sels) -> any sels n
+       | _ -> false) c.comps.(i)
+   else compound_matches n c.comps.(i))
   && (i = 0
       || match c.combs.(i - 1) with
-      | Child -> (match element_parent n with Some p -> match_at c (i - 1) p | None -> false)
+      | Child -> (match parent_across n with Some (p, h) when not host -> match_at ~host:h c (i - 1) p | _ -> false)
       | Descendant ->
-        let rec up m = match element_parent m with Some p -> match_at c (i - 1) p || up p | None -> false in
-        up n
-      | Next -> (match prev_element n with Some s -> match_at c (i - 1) s | None -> false)
+        let rec up m = match parent_across m with
+          | Some (p, h) -> match_at ~host:h c (i - 1) p || (not h && up p)
+          | None -> false in
+        not host && up n
+      | Next -> (match prev_element n with Some s when not host -> match_at c (i - 1) s | _ -> false)
       | Subsequent ->
         let rec back m = match prev_element m with Some s -> match_at c (i - 1) s || back s | None -> false in
-        back n)
+        not host && back n)
+
+(* an element's parent for combinators: its parent element, or its shadow
+   tree's host (true) *)
+and parent_across (n : Dom.node) =
+  match n.parent with
+  | Some ({ kind = Element _; _ } as p) -> Some (p, false)
+  | Some p when Nodes.is_shadow_root p -> Option.map (fun h -> (h, true)) p.host
+  | _ -> None
 
 and matches (c : complex) n =
   match n.Dom.kind with

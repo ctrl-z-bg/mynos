@@ -23,6 +23,8 @@ type _ request =
   | Wait : int -> (int * int * string) request
       (** the status once ended or failed *)
   | Close : int -> unit request
+  | Seek : int * int -> int request
+      (** [(session, time in ms)]: the byte offset to feed from next *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -72,6 +74,7 @@ val volume : session -> int -> int
 (** [volume s level] (0 to 100; -1 asks): the one in use. *)
 
 type state = Idle | Playing | Paused | Ended | Failed of string
+  | Seeking  (** a seek waits for the bytes that say its place *)
 
 val status : session -> state * float
 (** Its state, and the time played (seconds: the card's clock). *)
@@ -82,7 +85,15 @@ val wait : session -> state * float
 val close : session -> unit
 (** The session ends, its sound at once. *)
 
-val play_file : ?media:t -> string -> unit
-(** Play a media file (its type from its name, else sniffed): its bytes
-    fed while it plays; returns when it has played; [Failure] with
+val seek : session -> float -> int
+(** [seek s t]: the media goes to [t] seconds (clamped to its duration),
+    its sound queued dropped, playing or paused as before (an ended media
+    paused). The byte offset to feed from next: the end of the bytes fed
+    so far, or another place (the bytes held dropped), whose bytes the
+    client fetches from there, with a [Range] request. *)
+
+val play_file : ?media:t -> ?start:float -> string -> unit
+(** Play a media file (its type from its name, else sniffed), from
+    [start] seconds (0): its bytes fed while it plays, from where mediad
+    says after the seek; returns when it has played; [Failure] with
     mediad's reason if it cannot. *)

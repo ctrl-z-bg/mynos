@@ -3,6 +3,7 @@
 
      play FILE            a media file: MP3, Ogg (Vorbis, Opus, FLAC), Opus,
                           FLAC, M4A and MP4 (AAC), WebM, WAV (mediad)
+     play -s SEC FILE     the same, from SEC seconds in
      play -t HZ [MS]      a tone (200 ms by default)
      play -v [LEVEL]      the volume (0 to 100), or what it is
      play check           compare mediad's and soundd's descriptions of
@@ -11,7 +12,7 @@
                           it (the tests) *)
 
 let usage () =
-  prerr_endline "usage: play FILE | play -t HZ [MS] | play -v [LEVEL]";
+  prerr_endline "usage: play [-s SEC] FILE | play -t HZ [MS] | play -v [LEVEL]";
   exit 2
 
 let sound () =
@@ -38,6 +39,28 @@ let () =
     if answers = [ "maybe"; "probably"; "probably"; "probably"; ""; "" ]
     then print_endline "play: mediad answers canPlayType"
     else (Printf.printf "play: mediad's canPlayType: %s\n" (String.concat "," answers); exit 1);
+    (* a seek (no card needed): two seconds of WAV (8000 Hz, 8-bit), the
+       first fed (past the 4096 bytes sniffing wants); 1.5 s is past it
+       (mediad says where to feed from: 44 + 12000), 0.5 s before what is
+       then held (44 + 4000) *)
+    let wav = Bytes.make 16044 '\x80' in
+    Bytes.blit_string "RIFF" 0 wav 0 4; Bytes.set_int32_le wav 4 16036l;
+    Bytes.blit_string "WAVEfmt " 0 wav 8 8; Bytes.set_int32_le wav 16 16l;
+    Bytes.set_uint16_le wav 20 1; Bytes.set_uint16_le wav 22 1; Bytes.set_int32_le wav 24 8000l;
+    Bytes.set_int32_le wav 28 8000l; Bytes.set_uint16_le wav 32 1; Bytes.set_uint16_le wav 34 8;
+    Bytes.blit_string "data" 0 wav 36 4; Bytes.set_int32_le wav 40 16000l;
+    let s = Media.open_session ~hint:"audio/wav" () in
+    Media.feed s (Bytes.sub_string wav 0 8044);
+    let past = Media.seek s 1.5 in
+    Media.feed s (Bytes.sub_string wav past (16044 - past));
+    Media.end_of_data s;
+    let st, t = Media.status s in
+    let before = Media.seek s 0.5 in
+    let _, t' = Media.status s in
+    Media.close s;
+    if past = 12044 && before = 4044 && st = Media.Idle && t = 1.5 && t' = 0.5
+    then print_endline "play: mediad seeks"
+    else (Printf.printf "play: mediad's seeks: %d, %d, %.3f, %.3f\n" past before t t'; exit 1);
     (* then soundd's, which needs a sound card (none on AArch64's virt) *)
     ignore (sound ());
     let d = Ipc.describe "sound" in
@@ -73,11 +96,14 @@ let () =
     Sound.tone ~sound:(sound ()) (int hz) (int ms); Mynos.sleep (float (int ms) /. 1000.)
   | [ "-v" ] -> Printf.printf "volume %d\n" (Sound.volume ~sound:(sound ()) (-1))
   | [ "-v"; v ] -> Printf.printf "volume %d\n" (Sound.volume ~sound:(sound ()) (int v))
-  | [ file ] when file <> "" && file.[0] <> '-' ->
+  | ([ file ] | [ "-s"; _; file ]) as args when file <> "" && file.[0] <> '-' ->
+    let start = match args with
+      | [ _; sec; _ ] -> (match float_of_string_opt sec with Some f when f >= 0. -> f | _ -> usage ())
+      | _ -> 0. in
     ignore (sound ());
     let media = try Media.connect () with Mynos.Error _ ->
       prerr_endline "play: no media service (mediad)"; exit 1 in
-    (match Media.play_file ~media file with
+    (match Media.play_file ~media ~start file with
      | () -> ()
      | exception (Failure m | Sys_error m) -> prerr_endline ("play: " ^ file ^ ": " ^ m); exit 1)
   | _ -> usage ()

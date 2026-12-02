@@ -40,9 +40,11 @@ struct mp4 {
   struct codec c;
   int fragmented;
   /* the sample table (a plain file) */
-  const unsigned char * stsz, * stz2, * stco, * stsc;
+  const unsigned char * stsz, * stz2, * stco, * stsc, * stts;
   int co64, stz2_bits;
-  unsigned int samples, fixed_size, chunks, stsc_n;
+  unsigned int samples, fixed_size, chunks, stsc_n, stts_n;
+  size_t frag_start;           /* the first fragment's place (a seek's
+                                  start, fragments having no index here) */
   unsigned int sample, chunk, in_chunk, chunk_samples, stsc_i;
   unsigned long long chunk_at;
   /* a fragment's samples */
@@ -223,6 +225,11 @@ static int trak(struct media * m, struct mp4 * f, const unsigned char * b, unsig
     f->stco = p + 8;
     f->co64 = 1;
   }
+  if ((p = child(stbl, sl, T('s','t','t','s'), &l)) && l >= 8) {
+    f->stts_n = u32(p + 4);
+    if ((l - 8) / 8 < f->stts_n) return media_fail(m, "an MP4 stts cut short"), -1;
+    f->stts = p + 8;
+  }
   if ((p = child(stbl, sl, T('s','t','s','c'), &l)) && l >= 8) {
     f->stsc_n = u32(p + 4);
     if ((l - 8) / 12 < f->stsc_n) return media_fail(m, "an MP4 stsc cut short"), -1;
@@ -399,12 +406,68 @@ static int mp4_open(struct media * m)
   m->channels = f->c.channels;
   m->codec = f->c.name;
   if (m->skip == 0) m->skip = f->c.preskip;
-  if (f->fragmented) f->at = data + (size_t)len;  /* the fragments follow */
+  if (f->fragmented) f->at = f->frag_start = data + (size_t)len;  /* the fragments follow */
   else {
     f->sample = f->in_chunk = f->chunk_samples = 0;
     f->chunk = (unsigned int)-1;
   }
   return MEDIA_OK;
+}
+
+/* the frames before the timeline's 0: the edit list's, or the decoder's
+   lag if more */
+static long long lead(const struct media * m, const struct mp4 * f)
+{
+  return m->skip0 > f->c.lag ? m->skip0 : f->c.lag;
+}
+
+/* sample i's bytes */
+static unsigned int sample_size(const struct mp4 * f, unsigned int i)
+{
+  if (f->fixed_size) return f->fixed_size;
+  if (f->stsz) return u32(f->stsz + 4 * i);
+  if (f->stz2_bits == 16) return u16(f->stz2 + 2 * i);
+  if (f->stz2_bits == 8) return f->stz2[i];
+  return (f->stz2[i / 2] >> (i & 1 ? 0 : 4)) & 0xF;
+}
+
+/* sample i's time, in the track's ticks (stts; without one, AAC's 1024
+   a sample) */
+static long long sample_time(const struct mp4 * f, unsigned int i)
+{
+  long long t = 0;
+  unsigned int e;
+  for (e = 0; e < f->stts_n; e++) {
+    unsigned int count = u32(f->stts + 8 * e), delta = u32(f->stts + 8 * e + 4);
+    if (i < count) return t + (long long)i * delta;
+    t += (long long)count * delta;
+    i -= count;
+  }
+  return t + (long long)i * 1024;
+}
+
+/* the sample table's walk put at sample i (its chunk, its place in it) */
+static void place(struct mp4 * f, unsigned int i)
+{
+  unsigned int e, first = 0;
+  for (e = 0; e < f->stsc_n; e++) {
+    unsigned int from = u32(f->stsc + 12 * e) - 1, per = u32(f->stsc + 12 * e + 4);
+    unsigned int to = e + 1 < f->stsc_n ? u32(f->stsc + 12 * (e + 1)) - 1 : f->chunks;
+    unsigned long long run = (unsigned long long)(to - from) * per;
+    if (per && i - first < run) {
+      unsigned int c = from + (i - first) / per, in = (i - first) % per, j;
+      f->chunk = c;
+      f->in_chunk = in;
+      f->chunk_samples = per;
+      f->stsc_i = e;
+      f->chunk_at = f->co64 ? u64(f->stco + 8 * c) : u32(f->stco + 4 * c);
+      for (j = i - in; j < i; j++) f->chunk_at += sample_size(f, j);
+      f->sample = i;
+      return;
+    }
+    first += (unsigned int)run;
+  }
+  f->sample = f->samples;                       /* past the end */
 }
 
 /* a plain file's next sample: its place, or 0 (none left) */
@@ -420,11 +483,7 @@ static int next_sample(struct mp4 * f, unsigned long long * at, unsigned int * s
     f->in_chunk = 0;
     if (f->chunk_samples == 0) continue;
   }
-  if (f->fixed_size) *size = f->fixed_size;
-  else if (f->stsz) *size = u32(f->stsz + 4 * f->sample);
-  else if (f->stz2_bits == 16) *size = u16(f->stz2 + 2 * f->sample);
-  else if (f->stz2_bits == 8) *size = f->stz2[f->sample];
-  else *size = (f->stz2[f->sample / 2] >> (f->sample & 1 ? 0 : 4)) & 0xF;
+  *size = sample_size(f, f->sample);
   *at = f->chunk_at;
   f->chunk_at += *size;
   f->in_chunk++;
@@ -448,6 +507,9 @@ static int mp4_decode(struct media * m)
       f->sample = s; f->chunk = c; f->in_chunk = i; f->chunk_samples = cs; f->stsc_i = si; f->chunk_at = ca;
       return MEDIA_MORE;
     }
+    /* (a seek's samples: each where its time says, as a decoder reset
+       gives none for its first) */
+    if (m->target >= 0 && f->scale) media_at(m, sample_time(f, s) * m->rate / f->scale - lead(m, f));
     return f->c.decode(m, &f->c, b, size);
   }
   while (f->frag_i >= f->frag_n) {              /* the next moof */
@@ -470,6 +532,39 @@ static int mp4_decode(struct media * m)
   return f->c.decode(m, &f->c, b, size);
 }
 
+/* a plain file: the sample before the frame (its pre-roll: Opus's 80
+   ms, two of AAC's, three of MP3's) from the sample table; its bytes
+   fetched if not held. Fragments: from the first, as at the start */
+static int mp4_seek(struct media * m, long long frame, size_t * need)
+{
+  struct mp4 * f = m->st;
+  if (f->c.reset) f->c.reset(&f->c);
+  if (f->fragmented) {
+    f->at = f->frag_start;
+    f->frag_n = f->frag_i = 0;
+    media_at(m, -lead(m, f));
+    return MEDIA_OK;
+  }
+  if (!f->scale) return media_fail(m, "an MP4 track without a timescale");
+  {
+    long long want = (frame + lead(m, f)) * f->scale / m->rate;
+    unsigned int lo = 0, hi = f->samples, s, back;
+    if (!strcmp(f->c.name, "opus")) want -= 3840LL * f->scale / 48000;
+    while (lo + 1 < hi) {                       /* the last sample at or before want */
+      unsigned int mid = lo + (hi - lo) / 2;
+      if (sample_time(f, mid) <= want) lo = mid; else hi = mid;
+    }
+    back = !strcmp(f->c.name, "mp3") ? 3 : !strcmp(f->c.name, "aac") ? 2 : 0;
+    s = lo > back ? lo - back : 0;
+    place(f, s);
+    if (f->sample < f->samples) {
+      size_t off = (size_t)f->chunk_at;
+      if (off < m->src->base || (off > m->src->base + m->src->len && !m->src->ended)) *need = off;
+    }
+  }
+  return MEDIA_OK;
+}
+
 static void mp4_close(struct media * m)
 {
   struct mp4 * f = m->st;
@@ -479,4 +574,4 @@ static void mp4_close(struct media * m)
   free(f);
 }
 
-const struct format format_mp4 = { "mp4", mp4_open, mp4_decode, mp4_close };
+const struct format format_mp4 = { "mp4", mp4_open, mp4_decode, mp4_close, mp4_seek };

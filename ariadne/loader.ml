@@ -344,18 +344,19 @@ let download_stream ~url ~forced ~(on_download : download -> unit) (cell : (down
     | exception Sys_error m -> end_download d ~error:m (); on_download d; None
   end else None
 
-(* ARIADNE_SAVE=dir (a debugging aid): each script fetched kept there,
-   dir/N.js, and its URL in dir/index.txt ("N URL") *)
+(* ARIADNE_SAVE=dir (a debugging aid): each document, style sheet and
+   script fetched kept there, dir/N.html, .css, .js, and its URL in
+   dir/index.txt ("N URL") *)
 let save_dir = Sys.getenv_opt "ARIADNE_SAVE"
 let saved = ref 0 and save_lock = Mutex.create ()
-let save_script url body = match save_dir with
+let save_script ?(ext = "js") url body = match save_dir with
   | Some dir ->
     Mutex.protect save_lock (fun () ->
         incr saved;
         (try
            let w f s = let oc = open_out_gen [ Open_wronly; Open_creat; Open_append; Open_binary ] 0o644 f in
              output_string oc s; close_out oc in
-           w (Printf.sprintf "%s/%d.js" dir !saved) body;
+           w (Printf.sprintf "%s/%d.%s" dir !saved ext) body;
            w (dir ^ "/index.txt") (Printf.sprintf "%d %s\n" !saved url)
          with _ -> ()))
   | _ -> ()
@@ -469,7 +470,10 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
 
 let load ?post ?download ?on_download ?(dest = Document) ?referrer ?user url =
   let r = load_ ?post ?download ?on_download ~dest ?referrer ?user url in
-  if dest = Script && save_dir <> None then save_script r.url r.body;
+  (match dest with
+   | (Script | Style | Document | Iframe) when save_dir <> None ->
+     save_script ~ext:(match dest with Script -> "js" | Style -> "css" | _ -> "html") r.url r.body
+   | _ -> ());
   r
 
 (* the response as HTML in UTF-8, and the encoding its bytes were in:

@@ -9,7 +9,7 @@
   (at your option) any later version.
 */
 
-/* Pictures decoded (picture.c): JPEG, PNG, GIF, BMP, SVG. */
+/* Pictures decoded (picture.c): JPEG, PNG, GIF, BMP, ICO and CUR, SVG, WebP. */
 
 #ifndef __PICTURE_H__
 #define __PICTURE_H__

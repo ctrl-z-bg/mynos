@@ -2,7 +2,8 @@
 # Hostile media for mediad's decoding (doc/decisions/media.md, Testing):
 # the files of tests/media cut short, bytes changed at random and bits
 # flipped, each decoded by mediatool, the same code as mediad's, fed in
-# pieces of random sizes. A crash, or a sanitizer's report, is a failure;
+# pieces of random sizes, half of them with a seek. A crash, or a
+# sanitizer's report, is a failure;
 # a decode error is not (the session fails, nothing else). Best with a
 # mediatool built with AddressSanitizer:
 #
@@ -38,8 +39,10 @@ with tempfile.TemporaryDirectory() as tmp:
         ext = f[f.rfind("."):]
         p = os.path.join(tmp, "fuzz" + ext)
         open(p, "wb").write(d)
-        r = subprocess.run([tool, p, os.devnull, str(random.choice([500, 4096, 100000]))],
-                           capture_output=True, timeout=60)
+        args = [tool, p, os.devnull, str(random.choice([500, 4096, 100000]))]
+        if random.randrange(2):                 # a seek, after some of it
+            args += [str(random.randrange(800)), str(random.choice([0, 0, 100, 300]))]
+        r = subprocess.run(args, capture_output=True, timeout=60)
         if r.returncode not in (0, 1) or b"ERROR" in r.stderr or b"runtime error" in r.stderr:
             bad += 1
             open("crash%d%s" % (bad, ext), "wb").write(d)

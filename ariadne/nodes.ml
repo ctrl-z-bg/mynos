@@ -186,6 +186,11 @@ let made (doc : Dom.node) n = Dom.set_owner n (Some doc); n
 type mo_options = {
   child_list : bool; attributes : bool; character_data : bool; subtree : bool;
   attribute_old_value : bool; character_data_old_value : bool; attribute_filter : string list option;
+  shadow_including : bool;
+  (* (not the Standard's: the custom element reactions' own observer, a
+     subtree observer of its shadow-including descendants too, from a
+     shadow root on to its host: the HTML Standard's insertion and removal
+     steps reach them, which observers do not) *)
 }
 
 (* a registered observer; a transient one (on a node removed from under a
@@ -212,17 +217,24 @@ let set_regs (n : Dom.node) l =
   if l = [] then (Hashtbl.remove registered n.id; Hashtbl.remove watched n.id)
   else (Hashtbl.replace registered n.id l; Hashtbl.replace watched n.id n)
 
+(* a shadow root's host (else None) *)
+let host_of_shadow (n : Dom.node) =
+  match n.kind, n.host with
+  | Fragment, Some h when (match h.shadow with Some r -> r == n | None -> false) -> Some h
+  | _ -> None
+
 (* queue a mutation record: for each observer interested, on the target's
    inclusive ancestors (the Standard's steps) *)
 let queue_record ?name ?ns ?old ?(added = []) ?(removed = []) ?prev ?next mtype (target : Dom.node) =
   Mutex.protect mo_lock (fun () ->
       if Hashtbl.length registered > 0 then begin
         let interested = ref [] in                     (* (observer, old value), in order *)
-        let rec up (n : Dom.node) =
+        let rec up ~crossed (n : Dom.node) =
           List.iter (fun r ->
               let o = r.options in
               let skip =
                 (n != target && not o.subtree)
+                || (crossed && not o.shadow_including)
                 || (mtype = "attributes" && not o.attributes)
                 || (mtype = "attributes"
                     && (match o.attribute_filter with
@@ -235,8 +247,11 @@ let queue_record ?name ?ns ?old ?(added = []) ?(removed = []) ?prev ?next mtype 
                 if (mtype = "attributes" && o.attribute_old_value) || (mtype = "characterData" && o.character_data_old_value) then
                   interested := List.map (fun (ob, v) -> if ob = r.observer then (ob, old) else (ob, v)) !interested
               end) (regs n);
-          match n.parent with Some p -> up p | None -> () in
-        up target;
+          match n.parent, host_of_shadow n with
+          | Some p, _ -> up ~crossed p
+          | None, Some h -> up ~crossed:true h
+          | None, None -> () in
+        up ~crossed:false target;
         List.iter (fun (ob, oldv) ->
             match Hashtbl.find_opt queues ob with
             | Some q ->
@@ -253,13 +268,16 @@ let tree_record ~added ~removed ~prev ~next target =
 let add_transients (node : Dom.node) (parent : Dom.node) =
   Mutex.protect mo_lock (fun () ->
       if Hashtbl.length registered > 0 then begin
-        let rec up (n : Dom.node) =
+        let rec up ~crossed (n : Dom.node) =
           List.iter (fun r ->
-              if r.options.subtree && r.source = None then
+              if r.options.subtree && r.source = None && (r.options.shadow_including || not crossed) then
                 set_regs node (regs node @ [ { observer = r.observer; options = r.options; source = Some (n, r.options) } ]))
             (regs n);
-          match n.parent with Some p -> up p | None -> () in
-        up parent
+          match n.parent, host_of_shadow n with
+          | Some p, _ -> up ~crossed p
+          | None, Some h -> up ~crossed:true h
+          | None, None -> () in
+        up ~crossed:false parent
       end)
 
 (* the observer's observe(): its options on the node (replacing its own

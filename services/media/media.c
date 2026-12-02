@@ -54,6 +54,13 @@ int source_feed(struct source * s, const void * p, size_t n)
   return 0;
 }
 
+void source_restart(struct source * s, size_t off)
+{
+  s->base = off;
+  s->len = 0;
+  s->ended = 0;
+}
+
 void source_free(struct source * s)
 {
   free(s->buf);
@@ -298,12 +305,27 @@ int media_room(const struct media * m)
   return MEDIA_PCM_FRAMES - m->pcm_len;
 }
 
-/* the frames to drop at the start (*frames less them: how many), and
-   those past the limit */
+/* the frames to drop at the start (*frames less them: how many), or
+   before a seek's target, and those past the limit */
 static int take_skip(struct media * m, int * frames)
 {
-  int drop = m->skip < *frames ? m->skip : *frames;
-  m->skip -= drop;
+  int drop;
+  if (m->target >= 0) {
+    if (!m->at_known) drop = *frames;           /* a decoder primed */
+    else {
+      long long d = m->target - m->at;
+      drop = d <= 0 ? 0 : d >= *frames ? *frames : (int)d;
+      if (drop < *frames) {                     /* there: the frames from it */
+        m->decoded = m->at + drop;
+        m->target = -1;
+      }
+      m->at += drop;
+    }
+  }
+  else {
+    drop = m->skip < *frames ? m->skip : *frames;
+    m->skip -= drop;
+  }
   *frames -= drop;
   if (m->limit >= 0 && m->decoded + *frames > m->limit)
     *frames = m->decoded >= m->limit ? 0 : (int)(m->limit - m->decoded);
@@ -372,10 +394,12 @@ int media_open(struct media * m, const char * hint)
     if (!m->fmt) return more ? MEDIA_MORE : media_fail(m, "not a media type mediad plays");
     m->duration = -1;
     m->limit = -1;
+    m->target = -1;
   }
   r = m->fmt->open(m);
   if (r == MEDIA_OK) {
     m->opened = 1;
+    m->skip0 = m->skip;
     if (m->rate < 1 || m->channels < 1) return media_fail(m, "a track without a rate or channels");
   }
   else if (r == MEDIA_MORE && m->src->ended) return media_fail(m, "the media ends in its headers");
@@ -397,6 +421,33 @@ int media_decode(struct media * m)
   }
   if (r == MEDIA_MORE && m->src->ended) r = MEDIA_END;   /* cut short: what there is */
   if (m->pcm_len > before && r != MEDIA_ERROR) return MEDIA_OK;
+  return r;
+}
+
+void media_at(struct media * m, long long at)
+{
+  if (m->target < 0) return;
+  m->at = at;
+  m->at_known = 1;
+}
+
+int media_seek(struct media * m, long long frame, int jump, size_t * need)
+{
+  int r;
+  *need = (size_t)-1;
+  if (!m->opened || !m->fmt->seek) return media_fail(m, "this media does not seek");
+  if (frame < 0) frame = 0;
+  if (m->duration >= 0 && frame > m->duration) frame = m->duration;
+  m->pcm_len = m->pcm_at = 0;
+  m->skip = 0;
+  m->target = frame;
+  m->at_known = 0;
+  m->decoded = frame;                           /* until the frames come */
+  r = m->fmt->seek(m, frame, need);
+  if (r == MEDIA_OK && *need != (size_t)-1) {
+    if (!jump) { *need = (size_t)-1; return MEDIA_MORE; }
+    source_restart(m->src, *need);
+  }
   return r;
 }
 

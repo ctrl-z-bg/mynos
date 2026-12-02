@@ -776,9 +776,20 @@ for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
 | 5 | `play` | `session:I` | `U` |
 | 6 | `pause` | `session:I` | `U` |
 | 7 | `volume` | `(session:I,level:I)` (0–100, -1 asks) | `I` |
-| 8 | `status` | `session:I` | `(state:I,time:I,error:S)`: 0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed; the time played in ms |
+| 8 | `status` | `session:I` | `(state:I,time:I,error:S)`: 0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed, 5 seeking (its bytes awaited); the time played in ms |
 | 9 | `wait` | `session:I` | the same, once ended or failed |
 | 10 | `close` | `session:I` | `U`: it ends, its sound at once |
+| 11 | `seek` | `(session:I,time:I)` (ms) | `I`: the byte offset to feed from next |
+
+A seek drops the sound queued and keeps the session playing or paused
+(an ended one paused). Its reply is the end of the bytes fed so far, or,
+when the place is past or before them, that place: the bytes held are
+dropped and the client fetches from there (a `Range` request). The place
+is exact in WAV, MP3, AAC (ADTS), FLAC, Ogg and MP4 files, to the
+millisecond in WebM, whose timestamps are milliseconds. In an MP3 file a
+place past the bytes fed is estimated from its Xing or Info header, or
+from its bitrate. A FLAC file seeks once all its bytes have come, a
+fragmented MP4 by decoding from its start.
 
 At the end of each media, `mediad` logs its decoding time against the
 time it plays. In QEMU without KVM, an i386 decodes MP3 at about 1.3

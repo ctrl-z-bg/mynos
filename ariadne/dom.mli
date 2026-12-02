@@ -62,6 +62,19 @@ val text : string -> node
 val cdata : string -> node
 val comment : string -> node
 val pi : string -> string -> node
+
+val generated_box : node -> string -> string -> node
+(** [generated_box e which text]: the box of [e]'s ::before or ::after
+    ([which]: "before", "after") whose content is [text], for laying it out
+    as any box (CSS Pseudo-Elements 4: they are boxes, of their own
+    display type, as if [e]'s first or last child): an element named
+    "::before" or "::after" whose parent is [e] (not among [e]'s children)
+    with one text child; its id and its text's are negative, made from
+    [e]'s, never a node's of the document *)
+
+val originating : node -> node
+(** a node, or for a {!generated_box} (or its text) the element it
+    belongs to (what a click on it is on) *)
 (** [pi target data]: a processing instruction *)
 val doctype : ?public_id:string -> ?system_id:string -> string -> node
 val set_content : node -> node -> unit

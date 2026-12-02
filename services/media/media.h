@@ -50,6 +50,9 @@ const unsigned char * source_at(const struct source * s, size_t off, size_t n);
 size_t source_avail(const struct source * s, size_t off);
 /* bytes appended: 0, or -1 (over MEDIA_MAX_BYTES, no memory) */
 int source_feed(struct source * s, const void * p, size_t n);
+/* the bytes held dropped: the next fed are those from off (a seek's, past
+   or before what is held: the client fetches from there, with Range) */
+void source_restart(struct source * s, size_t off);
 void source_free(struct source * s);
 
 /* channel orders of the decoders' output */
@@ -66,8 +69,15 @@ struct codec {
   void * st;
   int (*decode)(struct media * m, struct codec * c, const unsigned char * p, size_t n);
   void (*close)(struct codec * c);
+  /* its state forgotten, for a seek: the next packet decoded is not the
+     one after the last */
+  void (*reset)(struct codec * c);
   int rate, channels;
   int preskip;                 /* frames to drop at the start (Opus) */
+  int lag;                     /* frames the decoder keeps back at its
+                                  start (FAAD2's first): before the
+                                  timeline's 0 when the container says
+                                  fewer */
   long long packets;           /* decoded so far */
 };
 
@@ -93,6 +103,14 @@ struct format {
      MEDIA_ERROR */
   int (*decode)(struct media * m);
   void (*close)(struct media * m);
+  /* the decoding moved to frame `frame` of the media (media_seek, which
+     has set m->target): its reader placed before it, its codec reset, and
+     m->at set once the next frame's place is known (or at each packet,
+     while m->target waits). MEDIA_OK; MEDIA_MORE when the bytes that say
+     where have not arrived (called again after more); *need set to the
+     byte offset to be fed from when the place is past or before the bytes
+     held (the source restarted there by media_seek) */
+  int (*seek)(struct media * m, long long frame, size_t * need);
 };
 
 struct media {
@@ -111,6 +129,15 @@ struct media {
   short pcm[MEDIA_PCM_FRAMES * 2];
   int pcm_len, pcm_at;
   int skip;                    /* frames still to drop (Opus's pre-skip) */
+  int skip0;                   /* the skip at the start: the frames before
+                                  the media's time 0 (the readers' timeline
+                                  counts them) */
+  /* a seek: the frame decoding goes to (-1: none), and the timeline's
+     place of the next frame the decoder gives (at_known: once a reader
+     knows it). Frames before target are dropped; all while at is not
+     known (a decoder primed) */
+  long long target, at;
+  int at_known;
   const char * error;
   char errbuf[96];
 };
@@ -146,6 +173,17 @@ int media_open(struct media * m, const char * hint);
    fewer than MEDIA_PCM_FRAMES / 2 frames not taken: a packet always fits
    (the frames taken, before pcm_at, are dropped first) */
 int media_decode(struct media * m);
+/* the decoding moved to frame `frame` (clamped to the duration), its
+   frames not taken dropped: MEDIA_OK (*need: the byte offset the client
+   feeds from next, the source restarted there; or (size_t)-1, the bytes
+   as they come), MEDIA_MORE (the place is in bytes not yet fed: called
+   again once more are), MEDIA_ERROR (the format does not seek). Without
+   `jump` (no client to tell), the place is waited for in the bytes as
+   they come, never restarted from */
+int media_seek(struct media * m, long long frame, int jump, size_t * need);
+/* the timeline's place of the next frame of a packet, while a seek waits
+   for it (the readers, before each packet whose start they know) */
+void media_at(struct media * m, long long at);
 void media_close(struct media * m);
 
 #endif
