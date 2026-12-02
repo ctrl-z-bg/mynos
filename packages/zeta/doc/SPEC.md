@@ -502,7 +502,8 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:
   to the world's, without `for` they stay until the exit. It writes where
   the scene shows: the world's buffer, the scroller's ring, the bitmap.
 - **`go X [fade N]`** changes scene: X's `enter` runs at every entry, the
-  scene scripts restart. **`go` empties all the pools**, except towards a
+  scene scripts restart. **`go` empties all the pools** (their fixed
+  sprites hidden, as `kill` does), except towards a
   `screen … keep actors` (§C4) (D55).
 - **`line at E:`** is the scene's line interrupt (MSX2). The runtime arms
   R#19 for the scene shown; scenes without `line` turn it off.
@@ -1060,6 +1061,9 @@ actor Pilot platformer speed 1.25 jump -3.5 cut -1.0 jetpack sprite pilot_s hitb
 - **Two boxes:** `body` is the one the movement moves against the tiles
   and the `bounds`; `hitbox` the one for collisions between actors. Each
   one, if missing, is the other; if both are missing, the sprite (D57).
+  `hit`/`hits` compare the boxes modulo 256 on an axis whose positions
+  are bytes, as msxdsl's aabb: a box across the screen's edge (y 254, 12
+  high) also covers 0..9 (2026-12-02; wide positions: modulo 2^16).
 - **`anims`** maps the controller's states to frames; also allowed
   without a controller (`stand`, `hurt`, `dead`).
 - **Defaults of the `platformer`** (those of `rooms.py`): no short jump

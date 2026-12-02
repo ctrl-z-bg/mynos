@@ -1086,17 +1086,26 @@ let hit_proc a b =
     let fx t = List.assoc "x" t.afields and fy t = List.assoc "y" t.afields in
     (* the boxes overlap on x when ax0 < bx0 + pw and bx0 < ax0 + w: b's x
        in [ax0 - pw + 1 - px, ax0 + w - 1 - px], w + pw - 1 values; the
-       start computed once (lx, ly, modulo 2^16), then one subtraction and
-       one unsigned comparison an axis and a slot *)
-    let lx = fresh_sym name "lx" U16 and ly = fresh_sym name "ly" U16 in
-    let start pos o po pd = SSet (pos, mk (B ("-", add (u16 (o)) 0, mk (K ((po + pd - 1) land 0xFFFF)) U16)) U16) in
+       start computed once (lx, ly), then one subtraction and one unsigned
+       comparison an axis and a slot. Modulo 256 when both positions of
+       the axis are bytes (msxdsl's aabb, wrap-safe: a box across the
+       screen's edge, y 254 and 12 high, also covers 0..9; LANDFALL's
+       ground targets coming in at the top), else modulo 2^16 *)
     let ax = pixel (fx a) (mk (V self) U8) and ay = pixel (fy a) (mk (V self) U8) in
-    let inside s0 v n = lt (mk (B ("-", u16 v, mk (V s0) U16)) U16) (mk (K n) U16) in
-    let overlap = inside lx (pixel (fx b) (mk (V j) U8)) (w + pw - 1) &&& inside ly (pixel (fy b) (mk (V j) U8)) (h + ph - 1) in
+    let bx = pixel (fx b) (mk (V j) U8) and by = pixel (fy b) (mk (V j) U8) in
+    let ty pa pb n = if wide pa.t || wide pb.t || n > 255 then U16 else U8 in
+    let tx = ty ax bx (w + pw - 1) and tyy = ty ay by (h + ph - 1) in
+    let lx = fresh_sym name "lx" tx and ly = fresh_sym name "ly" tyy in
+    let conv t e = if t = U16 then u16 e else e in
+    let start pos t o po pd =
+      let m = if t = U16 then 0xFFFF else 0xFF in
+      SSet (pos, mk (B ("-", conv t o, mk (K ((po + pd - 1) land m)) t)) t) in
+    let inside s0 t v n = lt (mk (B ("-", conv t v, mk (V s0) t)) t) (mk (K n) t) in
+    let overlap = inside lx tx bx (w + pw - 1) &&& inside ly tyy by (h + ph - 1) in
     ignore lt; ignore add;
     let live = mk (Cmp ("!=", mk (Ix (b.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
     let live = if a.an = b.an then live &&& mk (Cmp ("!=", mk (V j) U8, mk (V self) U8)) Bool else live in
-    let body = [ start lx ax (pw - ox) px; start ly ay (ph - oy) py ]
+    let body = [ start lx tx ax (pw - ox) px; start ly tyy ay (ph - oy) py ]
                @ (if b.amax = 1 && a.an <> b.an then
                     (* a singleton: its one slot, without the loop *)
                     [ SSet (j, mk (K 0) U8); SIf (live &&& overlap, [ SReturn (Some (mk (K 0) I8)) ], []) ]
@@ -4761,12 +4770,22 @@ let check (decls : Syntax.decl list) : game =
           | Some p -> [ SIf (mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool, [ call p ], rest) ]
           | None -> rest) !scenes [] in
     let calls_of get = List.filter_map (fun x -> Option.map (fun p -> p.pname) (get x)) !scenes in
-    (* go empties the pools (SPEC §A8) *)
-    let clears = List.map (fun (_, a) ->
+    (* go empties the pools (SPEC §A8); an actor with fixed sprites (slot
+       N) gets its slots hidden too, as kill does (msxdsl's begin: each
+       group's clear() kills them): its last frame does not stay on the
+       next scene *)
+    let clears = List.concat_map (fun (_, a) ->
         let i = fresh_sym "zt_enter" ("clr_" ^ a.an) U8 in
         zenter.locals <- zenter.locals @ [ i ];
         SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-              [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])) !actors in
+              [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])
+        :: (match a.aslot with
+            | None -> []
+            | Some base ->
+              let layers = match a.asprite with
+                | Some n -> (match List.assoc_opt n !sheets with Some sh -> sh.layers * sh.quarters | None -> 1)
+                | None -> 1 in
+              List.init (layers * a.amax) (fun k -> SCmd (SatHide (mk (K (base + k)) U8))))) !actors in
     (* two scrollers: both off at a scene's enter, its show turns one on
        (msxdsl calls a scroller's vblank from its scene's) *)
     let offs = (if List.exists (fun s -> s.s_pfx <> "") !scrollers

@@ -3011,3 +3011,78 @@ errors. The audit of the whole LIBRARY is mynos-3rsx.31.
 that was planned, not the one that exists. Each "built" note has to be
 earned by a test, and every line without one is suspect, however
 confident its wording.
+
+## 2026-12-02 — LANDFALL's whole-game video, and what it found in Zeta: hit's wrap, go's sprites
+
+**The video.** LANDFALL as Zeta compiles it, played from the title to
+the ending and back to the title in a headless openMSX (C-BIOS MSX2,
+60 Hz), recorded by openMSX's `record` (AVI, then an MP4).
+- The tool, in tmp/video, is msxdsl's own (landfall/tools/record_game.py
+  and tests/game_run.py: game_full.txt, the lives held at 3, each
+  phase's sys_frame and seed set at its first update). It runs on Zeta's
+  ROM through a name table: a scene's update and enter are Zeta's page-1
+  trampolines tr_B_p_S_P, or the proc itself in the home.
+- The re-sync values come from msxdsl's ROM.
+
+**Symptom 1.** The first recording ended with 26,500 points, where
+msxdsl's ends with 26,200, and Zeta's Descent lasted 730 frames longer.
+The picture comparisons had matched Descent up to its 8740th frame in
+run_rom.
+
+**Diagnosis.** In openMSX, with the same keys and the same re-sync, the
+two ROMs agree on the seed, sys_frame, the ship's position and the
+world's scroll for 4000 updates. Their pools first differ at update
+3965:
+- in msxdsl a shot takes a ground target at x 240, y 254 (its hp 4 → 3,
+  the shot gone);
+- in Zeta the same shot flies on.
+
+**Cause.** Zeta's `hit` compared the boxes modulo 2^16. msxdsl's aabb
+does it modulo 256, "wrap-safe": a box at y 254, 12 high, also covers
+0..9, so a target coming in at the top of the screen can be hit there.
+run_rom's play never had a shot meet a target across that edge.
+
+**Fix.** An axis whose two positions are bytes (and whose span fits a
+byte) is compared modulo 256, as msxdsl does. Wide positions (a world
+wider than the screen) keep 16 bits. Descent's last small picture
+difference (frame 6430, 62 pixels) went with it. The whole game's trace
+(score, lives, phase) is now the same event for event, 26,200 at the
+end. What is left is time:
+- the boot reaches the title 12 frames later;
+- Caves' enter takes 6 frames more.
+
+The play after each is the same.
+
+**Symptom 2.** On the title after a game over, and on the second title
+of the video, sprites of the scene before stayed on the screen.
+
+**Cause.** `go` empties the pools by clearing their alive flags. An
+actor with fixed sprites (slot N) keeps its entries in the shadow SAT,
+so its last frame stayed. `kill` hides them; msxdsl's begin() kills
+each group (clear()).
+
+**Fix.** `go` hides the fixed slots of every pool it empties. The title
+after Descent's game over is msxdsl's, pixel for pixel.
+
+**Lessons.**
+- Comparisons in one emulator, on one path through the game, certify
+  that path only. The video ran another path, in another emulator, and
+  found two bugs the 45 picture points never met.
+- When a port is meant to be faithful, the reference's own comment
+  ("wrap-safe") is the spec. Zeta had a comment too, "modulo 2^16":
+  both were deliberate, only one was msxdsl's.
+- The comparisons now take 47 s, not 45 min. One run per ROM saves the
+  pictures at every point (run_rom PNGS), and run_rom is native,
+  ocamlopt in the dev-x86_64 container, 12 times the bytecode.
+
+**Afterwards: Robotron on the 128K.** The suite then failed one
+scenario: Robotron's "zx" on the 128K read MEN 02 at frame 600, not 03.
+- No collision gave a different answer. With the 8-bit compare enabled
+  for one hit proc at a time, none changed the play; any group of three
+  did. It was the code's speed.
+- With the 16-bit hit the hero is lost between frames 601 and 610 anyway:
+  the scenario read the HUD on a knife's edge.
+
+It now reads it at 575 (both compilers, both Spectrums: MEN 03). A
+separate test checks hit's answers at the edges on the MSX2, 48K and
+128K (tmp/hitt).

@@ -3538,3 +3538,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   uses two). LIBRARY marks "not yet" what zt does not build: `best`,
   `lose life`, the BCD score, `lives … max/after`, `level.enter`,
   `go_edge`, `exit_edge`, `go`; the full audit is mynos-3rsx.31.
+- **2026-12-02** — LANDFALL (Zeta) whole-game video in openMSX: the same
+  play as msxdsl's, event for event, 26,200 points. It found two Zeta
+  bugs, both fixed: `hit` compared modulo 2^16 where msxdsl's aabb wraps
+  at 256 (a target across the top edge could not be hit); `go` left the
+  emptied pools' fixed sprites on the screen.
