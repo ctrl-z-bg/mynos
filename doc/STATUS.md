@@ -3482,3 +3482,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   alone, but for the BASIC index check, which failed because the 64-bit
   trees kept files no longer tracked (BASIC's renamed chapters):
   build-x86_64.sh and build-aarch64.sh now take them away.
+- **2026-12-02** — The clipboard through VNC (mynos-c1xi): vncd joins
+  the client's clipboard and MyNOS's (clipboard/1) both ways; the page
+  /screen gives the computer's on Ctrl+V and takes MyNOS's (the
+  browser's clipboard API). Latin-1 to VNC clients, UTF-8 from the page.
+  rfbtest checks it (lane c, all three passed); the page by hand.
+  Manual 10.16.

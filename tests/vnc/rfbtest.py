@@ -119,6 +119,7 @@ bpp = 32
 fb = bytearray(w * h * 4)
 s.sendall(struct.pack(">BBHiii", 2, 0, 3, 0, -223, -239))   # raw, DesktopSize, Cursor
 cursor = []
+cut_texts = []
 
 def update(incremental, wait=10):
     """ask, then read one FramebufferUpdate into fb (its rectangles)"""
@@ -130,7 +131,12 @@ def update(incremental, wait=10):
         return None
     finally:
         s.settimeout(30)
-    assert t == 0, t
+    while t != 0:                                    # the others first
+        if t == 3:                                   # ServerCutText: MyNOS's clipboard
+            need(3); cut_texts.append(need(struct.unpack(">I", need(4))[0]))
+        elif t != 2:                                 # (2: the bell)
+            raise AssertionError(t)
+        t = need(1)[0]
     need(1)
     nr = struct.unpack(">H", need(2))[0]
     rects = []
@@ -202,6 +208,19 @@ check("keys: a pressed, through vncd", log_has("keys: down a,", 10))
 check("keys: a released", log_has("keys: up a,", 5))
 check("keys: Shift+B, B", log_has("keys: down B,", 5))
 check("pixels went on changing (updates)", screen_until(lambda: True, 3))
+# the clipboard (mynos-c1xi), in the Terminal (keys.byte ended with q):
+# the client's to MyNOS's (Latin-1 "é": 2 bytes of UTF-8 there), then
+# MyNOS's to the client (its "é" as Latin-1)
+time.sleep(1 * slow)
+latin = "from the host \xe9".encode("latin-1")
+s.sendall(struct.pack(">BBBBI", 6, 0, 0, 0, len(latin)) + latin)
+time.sleep(0.5)
+type_text("/disk/cliptest.byte get\n")
+check("clipboard: the client's in MyNOS's, Latin-1 as UTF-8",
+      log_has("cliptest: got from the host \u00e9 (16 bytes)", 15))
+type_text("/disk/cliptest.byte set to the client\n")
+check("clipboard: MyNOS's to the client, as Latin-1",
+      screen_until(lambda: b"to the client \xe9" in cut_texts, 10 * slow))
 # a 16-bit format, 5-6-5, little-endian: the top bar's colour, converted.
 # On a connection of its own (it takes the place of this one), the format
 # set before any request: an update asked for in the old format may come

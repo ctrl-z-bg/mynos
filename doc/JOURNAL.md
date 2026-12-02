@@ -4083,3 +4083,31 @@ pixels costs, which no zoom without a GPU avoids.
 already copied, should not be done in every client: the clients
 published yesterday benefit too. And the inner loop of a compositor is
 measured, not assumed: a division per pixel tripled its cost.
+
+## 2026-12-02 — vncd's clipboard: a message that must not come in the middle of another
+
+**Symptom.** None yet: found while adding the clipboard to vncd
+(mynos-c1xi). The client's clipboard (ClientCutText) had been read and
+dropped ("not yet"); MyNOS's had no way to the client.
+
+**Diagnosis.** MyNOS's clipboard (clipboard/1) tells no one when it
+changes, so vncd looks at it every second, from a thread of its own,
+and sends a ServerCutText when it changed. But the updater, in another
+thread, sent a FramebufferUpdate in pieces: its header, the cursor, then
+each rectangle, each piece its own `send` under the connection's lock.
+A ServerCutText sent between two pieces would have been read by the
+client as a rectangle's pixels.
+
+**Cause.** The lock made each `send` whole, not each message.
+
+**Fix.** A FramebufferUpdate is built whole, then sent at once (one
+`send`, the lock held for all of it): any message of another thread
+comes before it or after it. RFB's text is Latin-1: a client's text is
+taken as UTF-8 when it is valid UTF-8 (the page /screen sends UTF-8),
+else as Latin-1; MyNOS's goes to the client as Latin-1, `?` for the
+rest. What the client gave is not sent back. tests/vnc/rfbtest.py
+checks both ways (lane c), with tests/vnc/cliptest in a Terminal.
+
+**Lesson.** A lock around writes makes writes whole, not messages: a
+protocol's unit is the message, so the message is what the lock must
+cover.

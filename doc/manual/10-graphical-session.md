@@ -538,6 +538,18 @@ MyNOS itself, so from another computer go through SSH:
 `ssh -L 8080:127.0.0.1:80 alice@MYNOS`, then http://localhost:8080/screen.
 Click the screen to type into it.
 
+**Copy and paste with the other computer.** Through `vncd` the two
+clipboards are one: what the VNC client's computer copies is in MyNOS's
+clipboard (10.4: Ctrl-V in a field, a right click in a Terminal, `clip`),
+and what is copied in MyNOS reaches the client within a second. TigerVNC
+and Remmina do it by themselves. In the browser's page, Ctrl+V on the
+page gives the computer's clipboard to MyNOS and then presses Ctrl-V
+there (Cmd+V on a Mac: the clipboard only); what MyNOS copies goes to
+the computer's clipboard, or, if the browser wants a click first, at the
+next click on the page (the page says so). Text only. VNC carries
+Latin-1: letters outside it (Greek, emoji) reach a VNC client as `?`;
+the page sends all of Unicode to MyNOS.
+
 **On a Raspberry Pi.** The same as step 3, from another computer on the
 LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then
 `vncviewer 127.0.0.1`. (Not yet tried on a Pi.)
