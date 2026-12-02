@@ -145,6 +145,14 @@ let fail fmt = Printf.ksprintf failwith fmt
 let canvas_lock = Mutex.create ()
 let canvas_gen = ref 0
 
+(* media elements' native controls, as the window draws them: each
+   element's state (by its node's id: paused, current time, duration in
+   seconds, nan unknown; muted), told by the prelude as it changes;
+   [media_gen] one more each time (canvas_lock) *)
+type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
+let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
+let media_gen = ref 0
+
 (* an element's script animations, as the prelude lists them: each its
    delay, end delay, fill, iteration start, iterations, duration (ms),
    direction, easing, start (the epoch's ms, or ""), rate, held time (ms,
@@ -884,6 +892,13 @@ let call_ t op (args : string list) : string list =
   | "csp", [] -> Mutex.protect doc_csp_lock (fun () -> Option.value (Hashtbl.find_opt doc_csp t.doc.Dom.id) ~default:[])
   (* WebSockets: the window's connections (Websocket's, set by Scripts) *)
   | ("wsOpen" | "wsSend" | "wsClose" | "wsPoll" | "wsDrop") as op, args -> t.websocket op args
+  | "mediaShow", [ n; paused; time; duration; muted ] ->
+    let e = node t n in
+    let f s = Option.value (float_of_string_opt s) ~default:Float.nan in
+    Mutex.protect canvas_lock (fun () ->
+        Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
+        incr media_gen);
+    []
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
     | "mediaDrop" | "mediaHold" | "mediaAutoplay") as op, args -> t.media op args

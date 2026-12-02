@@ -2023,6 +2023,7 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 style, template, title, [hidden]:not([hidden=until-found i]), input[type=hidden i],
 dialog:not([open]), embed[hidden] { display: none }
 [popover]:not(:popover-open):not(dialog[open]) { display: none }
+audio:not([controls]) { display: none !important }
 dialog:popover-open { display: block }
 slot { display: contents }
 [popover] { position: fixed; width: fit-content; height: fit-content; margin: auto; border: solid;

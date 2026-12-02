@@ -1298,6 +1298,9 @@ let source = {js|
     clock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
+    // (media elements the parser put in: their resource selection, whose
+    // stable state is this checkpoint)
+    if (mediaScan) mediaScan(null);
     const s = one(D("node", h));
     s.__started = true;
     g.__currentScript = s;
@@ -1835,6 +1838,9 @@ let source = {js|
       const t0 = Date.now();
       try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
+      // (each callback a task: the microtask checkpoint after it, before
+      // the next one, as HTML's event loop has it)
+      if (typeof g.__microtaskCheckpoint === "function") g.__microtaskCheckpoint();
       const spent = Date.now() - t0;
       if (spent > 0) {
         now += spent; advanced += spent;
@@ -5167,12 +5173,54 @@ let source = {js|
     played: [], playFrom: null, total: -1, fed: 0, fedFrom: 0, fromTime: 0, loaded: false, lastProgress: 0,
     lastBytes: 0, lastProgressBytes: 0, stalled: false, lastUpdate: 0, seekGen: 0, waitNone: null, srcSeen: false,
     pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false }, configurable: true }), el.__media);
-  const mfire = (el, type) => el.dispatchEvent(new Event(type));
+  const mfire = (el, type) => { el.dispatchEvent(new Event(type)); mediaShow(el); };
+  // its state, for its native controls (the window draws them)
+  const mediaShow = (el) => {
+    if (!el.hasAttribute("controls")) return;
+    const s = mediaOf(el);
+    try { D("mediaShow", el.__h, s.paused ? "1" : "0", String(s.ready === 0 ? s.defaultStart : s.official), String(s.duration),
+            mediaMuted(el) ? "1" : "0"); } catch (e) {}
+  };
+  // a click on its controls (the window's): its own steps, as the user's
+  g.__mediaControl = function (h, action, frac) {
+    const el = one(D("node", h));
+    if (!isMediaElement(el)) return;
+    if (action === "toggle") { if (el.paused) el.play().catch(() => {}); else el.pause(); }
+    else if (action === "mute") el.muted = !el.muted;
+    else if (action === "seek" && isFinite(el.duration)) el.currentTime = frac * el.duration;
+    mediaShow(el);
+  };
   // a media element task (its own task source: load() drops those queued)
-  const mediaTask = (el, f, promises) => {
-    const s = mediaOf(el), t = { f, promises, done: false };
+  // (a task that settles play promises: [settle] does only that, for
+  // load(), which settles them at once and drops the task; else [f] does)
+  let mediaQueued = 0;
+  const mediaTask = (el, f, promises, settle) => {
+    const s = mediaOf(el), t = { f, promises, settle: settle || f, done: false };
     s.tasks.add(t);
-    g.setTimeout(() => { if (t.done) return; t.done = true; s.tasks.delete(t); f(); }, 0);
+    mediaQueued++;
+    g.setTimeout(() => { mediaQueued--; if (t.done) return; t.done = true; s.tasks.delete(t); f(); }, 0);
+  };
+  // the delaying-the-load-event flag: the window's load waits for the
+  // elements selecting a resource (until loadeddata, a failure, a suspend,
+  // or a wait for a source); it comes after their tasks queued so far
+  const mediaDelaying = new Set();
+  let mediaLoadWanted = false;
+  const mediaDelay = (el, on) => {
+    if (on) { mediaDelaying.add(el); return; }
+    if (!mediaDelaying.delete(el) || mediaDelaying.size > 0 || !mediaLoadWanted) return;
+    g.setTimeout(() => { if (mediaDelaying.size === 0 && mediaLoadWanted) { mediaLoadWanted = false; g.__windowLoad(); } }, 0);
+  };
+  // (the load event a task too: after the media tasks queued before it,
+  // once: those queued later, by a playing element's polls, come after it)
+  let mediaLoadQueued = false;
+  g.__mediaHoldsLoad = () => {
+    if (mediaDelaying.size > 0) return (mediaLoadWanted = true);
+    if (mediaQueued > 0 && !mediaLoadQueued) {
+      mediaLoadQueued = true;
+      g.setTimeout(() => g.__windowLoad(), 0);
+      return true;
+    }
+    return false;
   };
   const takePlayPromises = (s) => { const p = s.promises; s.promises = []; return p; };
   const msettle = (list, err) => { for (const p of list) err ? p.reject(err) : p.resolve(undefined); };
@@ -5196,8 +5244,25 @@ let source = {js|
     if (s.res !== null) MR("mediaVolume", s.res, String(mediaMuted(el) ? 0 : Math.round(s.volume * 100)));
   };
   // the fetch ended (or never began): the resource dropped
+  // the elements with a resource (a removal looks at them)
+  const mediaWithRes = new Map();
+  // Media Fragments URI's temporal dimension, its start: t=10, t=npt:10,
+  // t=1:02:03.5, t=10,20 (0: none)
+  const mediaFragmentStart = (url) => {
+    const h = String(url || "").split("#")[1];
+    if (!h) return 0;
+    for (const part of h.split("&")) {
+      let m;
+      try { m = /^t=(?:npt:)?([^,]*)/.exec(decodeURIComponent(part)); } catch (e) { continue; }
+      if (!m) continue;
+      const v = m[1].split(":").map(Number);
+      if (v.length > 3 || v.some(x => !isFinite(x) || x < 0)) return 0;
+      return v.reduce((a, x) => a * 60 + x, 0);
+    }
+    return 0;
+  };
   const mediaDropRes = (s) => {
-    if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; }
+    if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
   };
   const mediaMarches = (el, s) => {
@@ -5209,7 +5274,7 @@ let source = {js|
     const s = mediaOf(el);
     s.gen++; s.waitNone = null; s.waitSource = null;
     // the queued tasks: their play promises settled now, the rest dropped
-    for (const t of s.tasks) { t.done = true; if (t.promises) t.f(); }
+    for (const t of s.tasks) { t.done = true; if (t.promises && t.promises.length) t.settle(); }
     s.tasks.clear();
     if (s.network === 2 || s.network === 1) mediaTask(el, () => mfire(el, "abort"));
     if (s.network !== 0) {
@@ -5233,50 +5298,66 @@ let source = {js|
   const mediaSelect = (el) => {
     const s = mediaOf(el), gen = s.gen;
     s.network = 3;
+    mediaDelay(el, true);
     // (awaiting a stable state)
     Promise.resolve().then(() => {
       if (s.gen !== gen) return;
       let mode = null, candidate = null;
-      if (el.hasAttribute("src")) mode = "attribute";
+      if (el.hasAttributeNS(null, "src")) mode = "attribute";
       else {
         for (let c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 1 && c.localName === "source" && c.namespaceURI === XHTML_NS) { candidate = c; break; }
         if (candidate) mode = "children";
       }
-      if (mode === null) { s.network = 0; return; }
+      if (mode === null) { s.network = 0; mediaDelay(el, false); return; }
       s.mode = mode;
       s.network = 2;
       mediaTask(el, () => mfire(el, "loadstart"));
       if (mode === "attribute") {
-        const v = el.getAttribute("src");
+        const v = el.getAttributeNS(null, "src");
         let url = null;
         if (v !== "") { try { url = new URL(v, el.ownerDocument.baseURI).href; } catch (e) {} }
-        if (url === null) { mediaTask(el, () => { if (s.gen === gen) mediaSrcFailure(el, "no URL to load"); }); return; }
+        if (url === null) { mediaSrcFailure(el, "no URL to load"); return; }
         s.src = url;
-        mediaFetch(el, url, "", () => mediaTask(el, () => { if (s.gen === gen) mediaSrcFailure(el, "the media could not be loaded or played"); }));
+        mediaFetch(el, url, "", why => { if (s.gen === gen) mediaSrcFailure(el, "the media could not be loaded or played" + (why ? ": " + why : "")); });
         return;
       }
-      s.pointer = { after: null, node: candidate };
+      s.pointer = { before: null, after: el.firstChild };
       mediaSources(el, gen);
     });
   };
   // children: each source in turn, from the pointer
+  // the pointer: between two of the element's children (null: the start,
+  // the end), moving with the nodes around it; the node after it, now
+  // (the node before gone: the one that was after it)
+  const mediaAfterPointer = (el, p) => {
+    if (p.before === null) return el.firstChild;
+    if (p.before.parentNode === el) return p.before.nextSibling;
+    return p.after && p.after.parentNode === el ? p.after : null;
+  };
+  // the next source from the pointer (null: the end), the pointer past it
+  const mediaNextCandidate = (el, s) => {
+    for (let n = mediaAfterPointer(el, s.pointer); n; n = n.nextSibling) {
+      s.pointer = { before: n, after: n.nextSibling };
+      if (n.nodeType === 1 && n.localName === "source" && n.namespaceURI === XHTML_NS) return n;
+    }
+    return null;
+  };
   const mediaSources = (el, gen) => {
     const s = mediaOf(el);
     for (;;) {
       if (s.gen !== gen) return;
-      const c = s.pointer.node;
+      const c = mediaNextCandidate(el, s);
       if (!c) {
-        // none left: waiting for one put in after the last
+        // none left: waiting for a node after the pointer
         s.network = 3;
         s.waitSource = gen;
+        mediaDelay(el, false);
         return;
       }
-      // (the pointer moves on to the next source)
-      let next = null;
-      for (let n = c.nextSibling; n; n = n.nextSibling) if (n.nodeType === 1 && n.localName === "source" && n.namespaceURI === XHTML_NS) { next = n; break; }
-      s.pointer = { after: c, node: next };
-      const failed = () => { mediaTask(el, () => mfire(c, "error")); };
-      const v = c.getAttribute("src");
+      // (failed with elements: an error at the candidate, unless it has
+      // left the element meanwhile)
+      const failed = () => { if (c.parentNode === el) mediaTask(el, () => mfire(c, "error")); };
+      const v = c.getAttributeNS(null, "src");
       if (v === null || v === "") { failed(); continue; }
       let url = null;
       try { url = new URL(v, el.ownerDocument.baseURI).href; } catch (e) {}
@@ -5291,7 +5372,7 @@ let source = {js|
         // this one failed: the next
         if (s.gen !== gen) return;
         mediaDropRes(s);
-        mediaTask(el, () => mfire(c, "error"));
+        failed();
         mediaSources(el, gen);
       });
       return;
@@ -5301,27 +5382,31 @@ let source = {js|
   const mediaSourceIn = (el) => {
     const s = mediaOf(el);
     if (s.waitSource !== null && s.waitSource === s.gen) {
-      // a source after the pointer's place (the last tried)
-      let n = s.pointer.after ? s.pointer.after.nextSibling : el.firstChild;
-      for (; n; n = n.nextSibling) if (n.nodeType === 1 && n.localName === "source" && n.namespaceURI === XHTML_NS) break;
-      if (n && n.parentNode === el) {
-        s.waitSource = null; s.network = 2; s.pointer = { after: s.pointer.after, node: n };
+      // a node after the pointer now: the next candidate looked for
+      if (mediaAfterPointer(el, s.pointer) !== null) {
+        s.waitSource = null; s.network = 2;
+        mediaDelay(el, true);
         mediaSources(el, s.gen);
       }
-    } else if (s.network === 0 && !el.hasAttribute("src")) {
+    } else if (s.network === 0 && !el.hasAttributeNS(null, "src")) {
       for (let c = el.firstChild; c; c = c.nextSibling)
         if (c.nodeType === 1 && c.localName === "source" && c.namespaceURI === XHTML_NS) { mediaSelect(el); break; }
     }
   };
-  // the dedicated media source failure steps
+  // the dedicated media source failure steps: their state at once, their
+  // event and the play promises' rejection in a task (as browsers do, and
+  // as whatwg/html#11155 proposes the Standard say; WPT's error-sequence)
   const mediaSrcFailure = (el, message) => {
     const s = mediaOf(el);
     mediaDropRes(s);
     s.error = newMediaError(4, message);
     s.network = 3;
-    mfire(el, "error");
-    const p = takePlayPromises(s);
-    msettle(p, new g.DOMException("The element has no supported sources.", "NotSupportedError"));
+    const p = takePlayPromises(s), err = () => new g.DOMException("The element has no supported sources.", "NotSupportedError");
+    mediaTask(el, () => {
+      mfire(el, "error");
+      msettle(p, err());
+      mediaDelay(el, false);
+    }, p, () => msettle(p, err()));
   };
   // ---- the resource fetch algorithm (Media_element's resource)
   const mediaPreload = (el) => {
@@ -5334,7 +5419,8 @@ let source = {js|
     if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null) {
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
-      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; s.network = 2; mediaFetch(el, url, hint, fail); };
+      mediaDelay(el, false);
+      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail); };
       return;
     }
     s.waitNone = null;
@@ -5342,8 +5428,9 @@ let source = {js|
     const co = el.getAttribute("crossorigin");
     try { if (co !== null && co.toLowerCase() !== "use-credentials" && new URL(url).origin !== g.location.origin) cred = "0"; } catch (e) {}
     const r = MR("mediaOpen", url, hint, cred, el.localName === "video" ? "1" : "0");
-    if (r[0] === "") { fail(); return; }
+    if (r[0] === "") { fail(r[1]); return; }
     s.res = r[0]; s.fail = fail;
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
     s.lastBytes = Date.now(); s.stalled = false;
     mediaApplyVolume(el);
     if (!s.paused) MR("mediaPlay", s.res);
@@ -5359,13 +5446,14 @@ let source = {js|
       mediaTask(el, () => mfire(el, "durationchange"));
       mediaTask(el, () => mfire(el, "loadedmetadata"));
     }
-    if (was < 2 && to >= 2) mediaTask(el, () => mfire(el, "loadeddata"));
+    if (was < 2 && to >= 2) mediaTask(el, () => { mfire(el, "loadeddata"); mediaDelay(el, false); });
     if (was < 3 && to >= 3) {
       mediaTask(el, () => mfire(el, "canplay"));
       if (!s.paused) mediaPlaying(el);
     }
     if (to === 4) {
-      // autoplay
+      mediaTask(el, () => mfire(el, "canplaythrough"));
+      // autoplay (after canplaythrough, as the standard has it)
       if (s.paused && s.autoplayOk && el.hasAttribute("autoplay") && mediaAllowed(el)) {
         s.paused = false; s.autoplayOk = false; s.everPlayed = true;
         s.playFrom = s.time;
@@ -5373,13 +5461,12 @@ let source = {js|
         mediaTask(el, () => mfire(el, "play"));
         mediaPlaying(el);
       }
-      mediaTask(el, () => mfire(el, "canplaythrough"));
     }
   };
   // "notify about playing": playing, its promises resolved
   const mediaPlaying = (el) => {
     const s = mediaOf(el), p = takePlayPromises(s);
-    mediaTask(el, () => { mfire(el, "playing"); msettle(p); }, p);
+    mediaTask(el, () => { mfire(el, "playing"); msettle(p); }, p, () => msettle(p));
   };
   // the resource's events and status
   const mediaPolling = (el) => {
@@ -5411,32 +5498,41 @@ let source = {js|
           s.duration = ms < 0 ? Infinity : ms / 1000;
           mediaReady(el, s, 1);
           if (s.defaultStart > 0) { const t = s.defaultStart; s.defaultStart = 0; mediaSeekTo(el, t); }
+          else {
+            // a start time the URL says (a temporal media fragment, #t=)
+            const t = mediaFragmentStart(s.src);
+            if (t > 0) mediaSeekTo(el, Math.min(t, isFinite(s.duration) ? s.duration : t));
+          }
           mediaReady(el, s, 4);
           // preload=metadata: no more bytes until it plays
           if (s.paused && mediaPreload(el) === "metadata" && !el.hasAttribute("autoplay")) mediaHolding(el, s, true);
         }
+      } else if (k === "duration") {
+        // (learned later: an Ogg's, from its last page)
+        const d = +r[i + 1] / 1000; i += 2;
+        if (s.ready > 0 && d !== s.duration) { s.duration = d; mediaTask(el, () => mfire(el, "durationchange")); }
       } else if (k === "loaded") {
         i += 1; s.loaded = true;
-        s.network = 1;
-        mediaTask(el, () => { mfire(el, "progress"); mfire(el, "suspend"); });
+        // (progress while it loads; then idle, and suspend)
+        mediaTask(el, () => { mfire(el, "progress"); if (s.network === 2) s.network = 1; mfire(el, "suspend"); });
       } else if (k === "neterror") {
         i += 2;
-        if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(); return; }
+        if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(r[i - 1]); return; }
         // after its metadata: MEDIA_ERR_NETWORK
         mediaDropRes(s);
         s.error = newMediaError(2, r[i - 1]);
         s.network = 1;
-        mediaTask(el, () => mfire(el, "error"));
+        mediaTask(el, () => { mfire(el, "error"); mediaDelay(el, false); });
         return;
       } else if (k === "status") {
         const st = +r[i + 1], t = +r[i + 2] / 1000, err = r[i + 3]; i += 4;
         if (st === 4) {
-          if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(); return; }
+          if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(err); return; }
           // corrupted (or not playable after all): MEDIA_ERR_DECODE
           mediaDropRes(s);
           s.error = newMediaError(3, err);
           s.network = 1;
-          mediaTask(el, () => mfire(el, "error"));
+          mediaTask(el, () => { mfire(el, "error"); mediaDelay(el, false); });
           return;
         }
         if (s.seeking && st !== 5) mediaSeekDone(el, s);
@@ -5463,7 +5559,7 @@ let source = {js|
     if (s.held === on || s.res === null || s.loaded) return;
     s.held = on;
     MR("mediaHold", s.res, on ? "1" : "0");
-    if (on) { s.network = 1; mediaTask(el, () => mfire(el, "suspend")); }
+    if (on) { s.network = 1; mediaTask(el, () => mfire(el, "suspend")); mediaDelay(el, false); }
     else s.network = 2;
   };
   // reached the end, forwards
@@ -5532,7 +5628,7 @@ let source = {js|
       s.paused = true;
       mediaMarches(el, s); s.playFrom = null;
       const p = takePlayPromises(s);
-      mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "pause"); msettle(p, playAborted()); }, p);
+      mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "pause"); msettle(p, playAborted()); }, p, () => msettle(p, playAborted()));
       s.official = s.time;
       if (s.res !== null) MR("mediaPause", s.res);
     }
@@ -5633,6 +5729,15 @@ let source = {js|
       if ((op === "setAttr" || op === "setAttrNS") && ns === "" && name === "src") { mediaOf(el).srcSeen = true; mediaLoad(el); }
       return;
     }
+    // removed from a document: at the stable state, still out of it, paused
+    if (mediaWithRes.size && (op === "remove" || op === "removeChild" || op === "replaceChild" || op === "replaceAll"
+                              || op === "setHtml" || op === "insertHtml" || op === "insert")) {
+      for (const [s, el] of mediaWithRes)
+        if (s.connected && !el.isConnected) {
+          s.connected = false;
+          Promise.resolve().then(() => { if (!el.isConnected) mediaInternalPause(el); });
+        }
+    }
     if (op === "insert" || op === "replaceChild" || op === "replaceAll" || op === "setHtml" || op === "insertHtml") {
       const p = objects.get(a[0]);
       if (isMediaElement(p)) mediaSourceIn(p);
@@ -5644,7 +5749,7 @@ let source = {js|
   mediaWrapped = (el) => {
     if (!isMediaElement(el)) return;
     const s = mediaOf(el);
-    if (!s.srcSeen && el.hasAttribute("src")) { s.srcSeen = true; mediaLoad(el); }
+    if (!s.srcSeen && el.hasAttributeNS(null, "src")) { s.srcSeen = true; mediaLoad(el); }
   };
   mediaScan = (root) => {
     const r = root || g.document;
@@ -5652,7 +5757,7 @@ let source = {js|
     for (const el of nodesOf(D("queryAll", r.__h, "audio, video"))) {
       mediaWrapped(el);
       const s = mediaOf(el);
-      if (s.network === 0 && !el.hasAttribute("src")) mediaSourceIn(el);
+      if (s.network === 0 && !el.hasAttributeNS(null, "src")) mediaSourceIn(el);
     }
   };
   iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
@@ -8587,6 +8692,8 @@ let source = {js|
   };
   g.Option.prototype = option.prototype;
   g.Audio = function Audio(src) {
+    // (a legacy factory function: a constructor only, as WebIDL has it)
+    if (new.target === undefined) throw new TypeError("Audio: call it with new");
     const a = g.document.createElement("audio");
     a.setAttribute("preload", "auto");
     if (src !== undefined) a.setAttribute("src", String(src));
@@ -12995,6 +13102,8 @@ let source = {js|
   let windowLoaded = false;
   g.__windowLoad = function () {
     if (windowLoaded) return;
+    // (media elements selecting a resource: once they are done)
+    if (g.__mediaHoldsLoad && g.__mediaHoldsLoad()) return;
     windowLoaded = true;
     navMarks.domComplete = perfNow();
     g.__readyState = "complete";

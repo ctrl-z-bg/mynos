@@ -199,6 +199,21 @@ own speed. Without a sound card mediad plays on a clock, so a page's
 media still advance, end and fire their events. `ariadne --check-media`
 (lane g) checks an `<audio>`'s events, a seek and its end.
 
+The session opens once the response's head is in: its `Content-Type`
+is the supplied MIME type that mediad's sniffing falls back to (the MIME
+Sniffing Standard's rules for audio and video: an `isom` MP4 has no
+signature), a file's name says it for `file:`, a `source`'s `type` when
+neither does. An element selecting a resource delays the window's `load`
+(its delaying-the-load-event flag: until `loadeddata`, a failure, a
+suspend, or a wait for a `source`); `source` children are walked with the
+Standard's pointer, which moves with the children inserted and removed
+around it; an element removed from its document pauses at the next stable
+state; a URL's `#t=` (Media Fragments) sets where it starts. The prelude's
+timers are each a task: the microtask checkpoint runs after each one.
+WPT's media-elements and the-audio-element (but text tracks): 472 of
+670 subtests (2026-12-02); text tracks, `loading=lazy`, `playbackRate`,
+`moveBefore`, MediaSource and video are their own work.
+
 **Limits:**
 
 - a session's memory, its buffered bytes and its decoded frames are each

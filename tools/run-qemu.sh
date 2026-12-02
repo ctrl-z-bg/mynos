@@ -21,6 +21,8 @@
 #            UART (a caller's two -serial: the second, COM2's, is kept),
 #            RAM 128 MB to 1 GB; the host's qemu-system-aarch64, or the
 #            dev-aarch64 container's (no window from there)
+#   KVM      set: the host's processor runs the guest (-accel kvm); aarch64
+#            on an AArch64 host (a Raspberry Pi 4): -cpu host
 #   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
 #            or raspi4b, its Pi 4 (the same kernel8.img; 2 GB: its device
 #            tree names only the first, so ram=1024+1024 is on the kernel's
@@ -77,6 +79,8 @@ case ${ARCH:-i386} in
             kernel=${KERNEL:-$root/build/aarch64/kernel.elf}
             if [ "${MACHINE:-virt}" = raspi3b ] || [ "${MACHINE:-virt}" = raspi4b ]; then   # its own processors
                 cpu= smp= kernel=${KERNEL:-$root/build/aarch64/kernel8.img}
+            elif [ -n "${KVM:-}" ] && [ "$(uname -m)" = aarch64 ]; then
+                cpu=host   # KVM on an AArch64 host (a Raspberry Pi 4: its GICv2, virt's too)
             fi ;;
     *)      qemu=qemu-system-i386 cpu=qemu32,+rdrand,+rdseed smp=      # one processor
             kernel=${KERNEL:-$root/mynos-core/kernel/kernel.elf} ;;
@@ -104,12 +108,14 @@ case ${SOUND:-} in
 esac
 
 # AArch64 (QEMU virt, doc/decisions/aarch64.md): virtio devices only, no
-# sound card, no KVM (the host is a PC); one UART, COM2's part: of a
+# sound card, no KVM on a PC (on an AArch64 host, KVM=1: its own processor);
+# one UART, COM2's part: of a
 # caller's two -serial (COM1's, COM2's) the second is kept. A caller's
 # PC options go (-machine, -vga: the machine is virt), and the devices
 # virt always has here (keyboard, tablet, GPU) are not added twice
 if [ "${ARCH:-i386}" = aarch64 ]; then
-    VIRTIO=1 audio= KVM= rom=,romfile=     # (no network boot ROM: no firmware)
+    VIRTIO=1 audio= rom=,romfile=     # (no network boot ROM: no firmware)
+    [ "$(uname -m)" = aarch64 ] || KVM=
     case ${MACHINE:-virt} in raspi*) NET= ;; esac   # (a Pi's network: not yet)
     n=0
     for a; do [ "$a" = -serial ] && n=$((n + 1)); done

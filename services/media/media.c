@@ -257,6 +257,8 @@ const char * media_can_play(const char * type)
     q += 7;
     if (*q == '"') { q++; end = strchr(q, '"'); if (!end) return ""; }
     else end = q + strcspn(q, ";");
+    /* (codecs= naming none: as if it were not there) */
+    if (q == end) return "maybe";
     while (q < end) {
       size_t n = strcspn(q, ",\"");
       const char * c = q;

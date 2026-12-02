@@ -915,6 +915,52 @@ let draw_string g x y s color (font : Fonts.font) =
       (Fonts.glyphs font s)
   | None -> ignore (Gfx.text g x (y - font.ascent) s color)
 
+(* ---- an audio's native controls: play or pause, the time and the
+   duration, the bar of its time (a click seeks there), mute; from its
+   state as the prelude tells it (Dom_api.media_shown) ---- *)
+let media_time t =
+  if Float.is_nan t || t = Float.infinity || t < 0. then "--:--"
+  else let s = int_of_float t in
+    if s >= 3600 then Printf.sprintf "%d:%02d:%02d" (s / 3600) (s / 60 mod 60) (s mod 60)
+    else Printf.sprintf "%d:%02d" (s / 60) (s mod 60)
+
+let media_state (node : Dom.node) =
+  Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt Dom_api.media_shown node.Dom.id)
+  |> Option.value ~default:{ Dom_api.m_paused = true; m_time = 0.; m_duration = Float.nan; m_muted = false }
+
+(* its parts' places, in its box: the button (0 to h), the time's text,
+   the bar, the mute button (w - h to w) *)
+let media_parts ~w ~h (font : Fonts.font) =
+  let text_w = Fonts.width font "00:00 / 00:00" + 8 in
+  let bar_x = h + text_w and bar_w = max 0 (w - 2 * h - text_w - 4) in
+  (bar_x, bar_w)
+
+let draw_media_controls g sx sy w h (font : Fonts.font) color node =
+  let m = media_state node in
+  let cy = sy + h / 2 in
+  (* play: a triangle; pause: two bars *)
+  let bx = sx + h / 2 - 5 in
+  if m.m_paused then
+    for i = 0 to 9 do Gfx.fill g (bx + i) (cy - (10 - i) / 2) 1 (10 - i) color done
+  else (Gfx.fill g bx (cy - 6) 3 12 color; Gfx.fill g (bx + 6) (cy - 6) 3 12 color);
+  let txt = media_time m.m_time ^ " / " ^ media_time m.m_duration in
+  draw_string g (sx + h) (sy + (h + font.ascent - font.descent) / 2) txt color font;
+  let bar_x, bar_w = media_parts ~w ~h font in
+  if bar_w > 0 then begin
+    Gfx.fill g (sx + bar_x) (cy - 2) bar_w 4 0xC8CCD0;
+    if Float.is_finite m.m_duration && m.m_duration > 0. then begin
+      let done_w = int_of_float (float bar_w *. Float.min 1. (Float.max 0. (m.m_time /. m.m_duration))) in
+      Gfx.fill g (sx + bar_x) (cy - 2) done_w 4 accent;
+      Gfx.fill g (sx + bar_x + done_w - 2) (cy - 5) 5 10 accent
+    end
+  end;
+  (* mute: a speaker, struck through when muted *)
+  let mx = sx + w - h + h / 2 - 6 in
+  Gfx.fill g mx (cy - 3) 3 6 color;
+  for i = 0 to 4 do Gfx.fill g (mx + 3 + i) (cy - 3 - i) 1 (6 + 2 * i) color done;
+  if m.m_muted then Gfx.line g (mx - 2) (cy + 7) (mx + 11) (cy - 7) 0xC5221F
+  else (Gfx.fill g (mx + 10) (cy - 2) 1 4 color; Gfx.fill g (mx + 12) (cy - 4) 1 8 color)
+
 (* UTF-8: the start of the character before, or after, byte i *)
 let prev_char s i =
   let i = ref (i - 1) in
@@ -2513,6 +2559,10 @@ let window first =
               | None -> ())
           | Control { x; y; w; h; node; font; color; paint } ->
             let sx = ox + x and sy = oy + y in
+            if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
+              incr drawn;
+              draw_media_controls g sx sy w h font color node
+            end else
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 then begin
               incr drawn;
               let sh = Forms.shown node in
@@ -2857,7 +2907,7 @@ let window first =
           let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
                     :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
-                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.canvas_gen))
+                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> (!Dom_api.canvas_gen, !Dom_api.media_gen)))
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)
@@ -3091,6 +3141,23 @@ let window first =
            st.popup <- None
          | None ->
            match control_at px py, control_at ui.Gui.mx ui.Gui.my with
+           (* an audio's controls: the part clicked, the element's own
+              steps (its play(), pause(), muted, currentTime) *)
+           | Some (node, x, _, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && Dom.is_html node "audio" ->
+             let rx = px - (page_x + x) in
+             let bar_x, bar_w = media_parts ~w ~h font in
+             let action, frac =
+               if rx < h then ("toggle", 0.)
+               else if rx >= w - h then ("mute", 0.)
+               else if bar_w > 0 && rx >= bar_x - 4 && rx < bar_x + bar_w + 4 then
+                 ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
+               else ("", 0.) in
+             (match st.shown.session with
+              | Some s when action <> "" ->
+                let h = Dom_api.handle s.Scripts.dom node in
+                ignore (Scripts.eval s ~name:"controls" (Printf.sprintf "__mediaControl(%s, %S, %g)" (Scripts.js_string h) action frac))
+              | _ -> ());
+             st.focus <- None
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
              (match Forms.kind node with
               | Forms.Field _ | Forms.Area ->
