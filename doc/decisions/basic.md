@@ -1480,7 +1480,6 @@ changed, and `CONT` goes on, as in phase 2. Phase 4 adds:
   read, `ERR$` and `ERL`, the screen (text, pixels, colours, border),
   the random numbers (`RND` gives the same ones again).
 
-<!-- test: not yet -->
 ```session
 > 10 x = 1
 > 20 x = x * 2
@@ -1516,7 +1515,6 @@ Ready.
 program is then stopped as after Esc: look, change a variable, `STEP`
 or `CONT`.
 
-<!-- test: not yet -->
 ```session
 > 10 s = 0 : l = [1, 2, 3]
 > 20 FOR i = 1 TO 4
@@ -1534,13 +1532,13 @@ Ready.
 ```
 
 **What cannot be undone**, and is said: what has left the machine. A
-question to the model, a page fetched, a `CALL` to a service, a file
-saved, a sound played, a message sent (below). `STEP BACK` over such a
-statement goes back all the same, and writes what stays done:
+question to the model, a page fetched, a `CALL` to a service (and the
+sound already heard). `STEP BACK` over such a statement goes back all
+the same, and writes what stays done before where it now stands:
 
 ```
-In 10: a$ = HTTP$("https://example.com/")
 Not undone: the HTTP$ of 10
+In 10: a$ = HTTP$("https://example.com/")
 ```
 
 Going forward again, `ASK$` and `HTTP$` take their answer from the run's
@@ -1548,16 +1546,28 @@ record when the question is the same (as `REPLAY`, phase 3): no new
 request, the same answer. `CALL` and `INPUT` are made again; `TIMER`
 keeps the real time.
 
-**How far back:** the last 10 000 statements, and at most 16 MB of
-what they changed; past it, `No more steps back`. Changing the program
-(a line typed, `LOAD`, `NEW`) forgets them, as it forbids `CONT`.
+**How it goes back** (decided while making it, 2026-12-02: the first
+idea, keeping what each statement changes to undo it, cannot go back
+into a `FUNCTION` already returned, whose state was the interpreter's
+own stack). The machine runs the program again from its start, to the
+statement wanted, as fast as it can and without being seen: no waiting
+(`WAIT`), no sound. What came from outside the first time comes from the
+run's journal, in its order: the lines typed for `INPUT`, the keys of
+`INKEY$`, `TIMER`, the answers of `ASK$`, `HTTP$` and `CALL` (and their
+errors), the permissions given, the seeds of `RANDOMIZE`; and every stop
+at `Ready.` on the way, with what was typed there (`x = 5`) done again
+and the screen put back as it was left. So the variables, the
+procedures being called, the loops, the screen, are what they were.
 
-**What it costs.** To go back from where a program stopped, the machine
-keeps, while it runs, what each statement changes: the value a variable
-had (values are shared until changed, so keeping one is a pointer), and
-the cells and pixels the screen had. The aim: at most 10% slower on
-`tests/basic/measure.bas`. If it costs more, the record starts only in a
-session where `BREAK` or `STEP` was used, and the measure decides.
+- **How far back:** to the program's start. The journal costs nothing
+  while the program runs, but going back takes the time the program
+  took to get there (less its waiting); Esc stops it where it has got
+  to, as a `Break`.
+- **What forgets it:** changing the program (a line typed, `LOAD`,
+  `NEW`), as for `CONT`: `Can't go back: the program was changed`.
+- **When it cannot:** a program that would go another way the second
+  time (it read something the journal does not have):
+  `Cannot go back: the program went another way`.
 
 ### Tasks: SPAWN, SEND, RECEIVE
 
@@ -1627,10 +1637,9 @@ NULL
   task 0 ends; the tasks still running stop with it. Esc stops all of
   them, `CONT` goes on with all of them.
 - **At most 16 tasks** at once (`Too many tasks (16)`).
-- **The debugger:** `BREAK` stops every task; `STEP` and `STEP BACK`
-  act on task 0, and `STEP BACK` does not go back over a `SPAWN`, a
-  `SEND` or a `RECEIVE` (a message already seen by another task cannot
-  be taken back).
+- **The debugger:** `BREAK` stops every task; `STEP` acts on task 0.
+  `STEP BACK` does not go back in a run that started a task (or a
+  `LINK`): the order their messages came in cannot be had again.
 
 How: each task is an OCaml domain with its own machine state, sharing
 the program's code (read only). A message is copied whole (deep), since

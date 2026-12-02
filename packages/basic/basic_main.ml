@@ -154,6 +154,7 @@ let window ?(full = false) file =
   Repl.set_host r host;
   r.Repl.read <- (fun () -> Window.read_line w ~input:false);
   r.Repl.cls <- (fun () -> Screen.clear s);
+  r.Repl.snapshot <- (fun () -> Screen.snapshot s);
   r.Repl.edit <- Window.edit w;
   r.Repl.error_colour <- (fun on ->
       s.Screen.fg <- (if on then s.Screen.palette.Screen.errors else s.Screen.palette.Screen.text));

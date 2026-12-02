@@ -3300,4 +3300,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `SCREEN 2` (512×384, 64×48 characters, 256 colours, `PALETTE`,
   `XSIZE`/`YSIZE`), sprites as the MSX's (`SPRITE`, `PUT SPRITE`,
   `HIT`), `FRAME`. No code yet.
+- **2026-12-02** — MyNOS BASIC's debugger (mynos-pa14.4.1): `BREAK`,
+  `STEP [n]`, `STEP BACK [n]`. A run counts the statements it starts
+  (the compiler marks them, a statement's bytes kept for `In 40: PRINT
+  x`) and keeps a journal of what came from outside (INPUT, INKEY$,
+  TIMER, the answers of ASK$/HTTP$/CALL, permissions, seeds, the stops at
+  Ready. with what was typed there and the screen as left); going back
+  runs the program again to the statement wanted, from the journal. A
+  line typed at a stop in a procedure now sees its locals. Host tests:
+  183 examples (the debugger's in the decision, the tutorial, the
+  reference, tests/basic/language.md).
 

@@ -176,6 +176,8 @@ let run_example ?(model = true) ?(system = no_system) ~session (program : string
   } in
   let r = Repl.create host in
   Repl.set_host r host;
+  (* going back, what the program writes again is not the test's *)
+  r.Repl.quiet_back <- true;
   r.Repl.dir <- Filename.get_temp_dir_name ();
   if session then begin
     r.Repl.read <- (fun () ->

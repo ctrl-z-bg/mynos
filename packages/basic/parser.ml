@@ -24,7 +24,7 @@ let is_builtin s = List.mem s builtins
 
 (* only at Ready. *)
 let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM";
-                       "REPLAY"; "LISTING"; "EXPLAIN" ]
+                       "REPLAY"; "LISTING"; "EXPLAIN"; "BREAK" ]
 
 (* the machine's statements: their arguments, expressions between commas *)
 let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";
@@ -458,20 +458,25 @@ let line ~subs text_line s =
     let rest = match ls with
       | _ :: t :: _ -> String.sub s t.Lexer.start (String.length s - t.Lexer.start)
       | _ -> "" in
-    { text_line; number; label; stmts = [ Ready_command (k, String.trim rest) ] }
+    { text_line; number; label; stmts = [ Ready_command (k, String.trim rest) ];
+      spans = [ (0, String.length s) ] }
   | _ ->
-    let rec go acc =
-      if at_end st then List.rev acc
+    let where = Array.of_list toks in
+    let rec go acc spans =
+      if at_end st then (List.rev acc, List.rev spans)
       else match peek st with
-        | Some (Lexer.Comment _) -> advance st; go acc
-        | Some (Lexer.Sym ":") -> advance st; go acc
+        | Some (Lexer.Comment _) -> advance st; go acc spans
+        | Some (Lexer.Sym ":") -> advance st; go acc spans
         | _ ->
+          let first = st.pos in
           let s = statement st in
+          let span = (where.(first).Lexer.start, where.(max first (st.pos - 1)).Lexer.stop) in
           (match peek st with
            | None | Some (Lexer.Sym ":") | Some (Lexer.Comment _) -> ()
            | _ -> unexpected st);
-          go (s :: acc) in
-    { text_line; number; label; stmts = go [] }
+          go (s :: acc) (span :: spans) in
+    let stmts, spans = go [] [] in
+    { text_line; number; label; stmts; spans }
 
 (* the SUBs a program defines, from its text: a label cannot have one's
    name *)

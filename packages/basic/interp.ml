@@ -15,7 +15,14 @@
 
 open Ast
 
-type loc = { line : int; number : int option }
+type loc = {
+  line : int;                           (* in the text, from 1 *)
+  number : int option;                  (* its BASIC number *)
+  stmt : int;                           (* the statement's place in its line, from 0 *)
+  span : int * int;                     (* its bytes in the line's text: STEP shows them *)
+}
+
+let loc_at line number = { line; number; stmt = 0; span = (0, 0) }
 
 exception Basic_error of string * loc option
 exception End_program
@@ -119,6 +126,10 @@ and proc = {
   mutable locs : loc option array;
   mutable nloops : int;
   mutable tries : (int * int * int) array;   (* TRY's body (from, to), its CATCH *)
+  mutable starts : bool array;          (* the instructions that start a statement (a program's:
+                                           the debugger counts them; a line typed: none) *)
+  mutable local_names : (string, int) Hashtbl.t;   (* a procedure's locals: a line typed at a
+                                                      stop inside it sees them *)
 }
 
 type loop = {
@@ -142,6 +153,36 @@ type program = {
 }
 
 (* {1 The machine's state} *)
+
+(* The debugger (phase 4, "The debugger"). A run counts the statements it
+   starts; STEP stops after a number of them, BREAK before a line. To go
+   back, the program is run again from its start, to the statement
+   wanted, with what came from outside the first time taken from the
+   run's journal: lines typed, keys, the time, the answers of the model,
+   the network and the services, the permissions, the random seeds, and
+   the stops at Ready. (what was typed there, and the screen as it was
+   left). The OCaml stack of the procedures is rebuilt by running them,
+   so a step back into a FUNCTION already returned works as any other. *)
+
+type stop_kind = Stop_break | Stop_step | Stop_point
+
+type event =
+  | J_input of string option
+  | J_inkey of string * int             (* the same key (or none) n times *)
+  | J_timer of float * int
+  | J_answer of string * (string, string) result * string * loc option
+      (** an ASK$, HTTP$ or CALL: its key, its result, what it was, where *)
+  | J_interrupted                       (* Esc while waiting for one *)
+  | J_confirm of char
+  | J_seed of Random.State.t
+  | J_stop of stop_record
+
+and stop_record = {
+  at : int;                             (* the statements started then *)
+  inside : bool;                        (* Esc inside a statement (run again after it) *)
+  mutable lines : string list;          (* typed there, newest first *)
+  mutable restore : unit -> unit;       (* the screen as it was left *)
+}
 
 type t = {
   globals : (string, Value.t ref) Hashtbl.t;
@@ -169,6 +210,21 @@ type t = {
   mutable replay_pos : int;
   mutable tracing : bool;
   mutable granted : string list;        (* for the session: basic --allow ("*": all) *)
+  (* the debugger *)
+  mutable steps : int;                  (* statements started in this run *)
+  mutable stop_at : int;                (* STEP: stop when [steps] is this *)
+  breaks : (int, unit) Hashtbl.t;       (* BREAK: the text lines *)
+  mutable stopping : stop_kind;         (* why on_break is called *)
+  mutable stop_inside : bool;
+  mutable journal : event list;         (* newest first *)
+  mutable back : event array;           (* going back: the journal run again *)
+  mutable back_pos : int;
+  mutable back_to : int;                (* the statements to start; -1: not going back *)
+  mutable apply_stop : stop_record -> unit;   (* the Ready.'s, for a stop run again *)
+  mutable undone : (string * loc option) list;   (* gone back over, and not undone *)
+  mutable future : exchange list;       (* answers gone back over, for going forward again *)
+  mutable stmt_loc : loc option;        (* the statement running *)
+  mutable stop_ctx : (proc * frame) option;   (* where the stop is: its procedure's locals *)
 }
 
 and exchange = { key : string; shown : string; result : (string, string) result }
@@ -179,6 +235,9 @@ let create host = {
   questions = 0; tokens = 0; max_questions = 100; max_tokens = 200_000;
   allowed = []; all_hosts = false; all_calls = false;
   record = []; replay = None; replay_pos = 0; tracing = false; granted = [];
+  steps = 0; stop_at = max_int; breaks = Hashtbl.create 8; stopping = Stop_break; stop_inside = false;
+  journal = []; back = [||]; back_pos = 0; back_to = -1; apply_stop = (fun _ -> ());
+  undone = []; future = []; stmt_loc = None; stop_ctx = None;
 }
 
 let global m name =
@@ -229,6 +288,9 @@ type unit_state = {
   globals_of : (string, unit) Hashtbl.t;
   upatches : (int, instr) Hashtbl.t;    (* instructions whose targets came later *)
   mutable utries : (int * int * int) list;
+  mutable ustarts : int list;           (* where statements start *)
+  at_stop : bool;                       (* a line typed at a stop in a procedure: a name not
+                                           its local is the program's *)
 }
 
 type fixup = {
@@ -247,7 +309,7 @@ let emit u loc i = Queue.add (i, loc) u.code; u.pc <- u.pc + 1; u.pc - 1
 
 let new_proc name is_function = {
   pname = name; is_function; params = [||]; nlocals = 0; code = [||]; locs = [||]; nloops = 0;
-  tries = [||] }
+  tries = [||]; starts = [||]; local_names = Hashtbl.create 1 }
 
 (* the compiler of one program (or one line at Ready.) *)
 type compiler = {
@@ -265,6 +327,7 @@ let var_of c u name =
   if u.is_main || Hashtbl.mem u.globals_of name then Global (global c.m name)
   else match Hashtbl.find_opt u.names name with
     | Some i -> Local i
+    | None when u.at_stop -> Global (global c.m name)
     | None ->
       let i = u.proc.nlocals in
       Hashtbl.replace u.names name i;
@@ -539,12 +602,18 @@ let finish c u =
       incr i) u.code;
   u.proc.code <- code;
   u.proc.locs <- locs;
+  if not u.is_main then u.proc.local_names <- u.names;
+  u.proc.starts <- (if u.ustarts = [] then [||] else begin
+      let a = Array.make n false in
+      List.iter (fun i -> if i < n then a.(i) <- true) u.ustarts;
+      a
+    end);
   (* the innermost first: the smallest body *)
   u.proc.tries <- Array.of_list (List.sort (fun (a, b, _) (c, d, _) -> compare (b - a) (d - c)) u.utries)
 
 let new_unit proc is_main kind =
   { proc; is_main; kind; code = Queue.create (); pc = 0; blocks = []; names = Hashtbl.create 16;
-    globals_of = Hashtbl.create 4; upatches = Hashtbl.create 16; utries = [] }
+    globals_of = Hashtbl.create 4; upatches = Hashtbl.create 16; utries = []; ustarts = []; at_stop = false }
 
 let resolve c =
   List.iter (fun f ->
@@ -580,7 +649,7 @@ let compile m (lines : string list) : program =
   let subs = Parser.sub_names lines in
   let parsed =
     List.mapi (fun i s ->
-        let loc0 = Some { line = i + 1; number = None } in
+        let loc0 = Some (loc_at (i + 1) None) in
         match Parser.line ~subs:(Hashtbl.mem subs) (i + 1) s with
         | l -> l
         | exception Parser.Error msg ->
@@ -589,9 +658,17 @@ let compile m (lines : string list) : program =
             | { Lexer.tok = Lexer.Number n; _ } :: _ -> int_of_string_opt n
             | _ -> None
             | exception _ -> None in
-          cerror (match num with Some n -> Some { line = i + 1; number = Some n } | None -> loc0) msg
+          cerror (match num with Some n -> Some (loc_at (i + 1) (Some n)) | None -> loc0) msg
         | exception Number.Error msg -> cerror loc0 msg) lines in
-  let loc_of (l : Ast.line) = Some { line = l.text_line; number = l.number } in
+  let loc_of (l : Ast.line) = Some (loc_at l.text_line l.number) in
+  (* a statement's: where it is in its line; and whether the debugger
+     counts it (the ends of blocks only jump) *)
+  let stmt_loc (l : Ast.line) i =
+    Some { line = l.text_line; number = l.number; stmt = i;
+           span = (match List.nth_opt l.spans i with Some sp -> sp | None -> (0, 0)) } in
+  let counted = function
+    | Else | Elseif _ | End_if | End_while | Try | Catch | End_try | Global _ | Data _ -> false
+    | _ -> true in
   let c = { m; procs = Hashtbl.create 16; subs; fixups = []; targets = Hashtbl.create 64; data = [];
             ndata = 0; next_id = 0 } in
   (* the procedures first: their names, their parameters, their GLOBALs *)
@@ -648,7 +725,7 @@ let compile m (lines : string list) : program =
          if Hashtbl.mem c.targets lb then cerror loc ("Two labels " ^ lb);
          Hashtbl.replace c.targets lb (target u)
        | None -> ());
-      List.iter (fun s ->
+      List.iteri (fun i s ->
           match s with
           | Sub (n, _) | Function (n, _) -> current := Hashtbl.find units (String.lowercase_ascii n)
           | End_sub | End_function ->
@@ -658,7 +735,11 @@ let compile m (lines : string list) : program =
             current := main
           | Data items ->
             List.iter (fun it -> c.data <- (it, Option.get loc) :: c.data; c.ndata <- c.ndata + 1) items
-          | s -> stmt c !current loc s) l.stmts) parsed;
+          | s ->
+            let u = !current in
+            let before = u.pc in
+            stmt c u (stmt_loc l i) s;
+            if counted s && u.pc > before then u.ustarts <- before :: u.ustarts) l.stmts) parsed;
   check_closed main !last_loc;
   resolve c;
   finish c main;
@@ -666,7 +747,7 @@ let compile m (lines : string list) : program =
   { main = main.proc; procs = c.procs; data = Array.of_list (List.rev c.data) }
 
 (* a line typed at Ready.: its own unit, on the program's procedures *)
-let compile_line m (prog : program option) (s : string) : proc =
+let compile_line ?ctx m (prog : program option) (s : string) : proc =
   let procs = match prog with Some p -> p.procs | None -> Hashtbl.create 1 in
   let subs = Hashtbl.create 16 in
   Hashtbl.iter (fun n p -> if not p.is_function then Hashtbl.replace subs n ()) procs;
@@ -674,7 +755,10 @@ let compile_line m (prog : program option) (s : string) : proc =
     | Parser.Error msg -> cerror None msg
     | Number.Error msg -> cerror None msg in
   let c = { m; procs; subs; fixups = []; targets = Hashtbl.create 4; data = []; ndata = 0; next_id = 0 } in
-  let u = new_unit (new_proc "" false) true "" in
+  let u = match ctx with
+    | Some ((p : proc), _) when p.pname <> "" ->
+      { (new_unit (new_proc "" false) false "") with names = Hashtbl.copy p.local_names; at_stop = true }
+    | _ -> new_unit (new_proc "" false) true "" in
   (match l.label with Some lb -> Hashtbl.replace c.targets lb { t_unit = u; t_pc = 0; t_path = []; t_data = 0 } | None -> ());
   List.iter (fun s ->
       match s with
@@ -742,6 +826,147 @@ let make_dim sizes text =
       if n < 0 then failf "DIM of %d elements" n;
       Value.new_list (Array.init n (fun _ -> build rest)) in
   build sizes
+
+(* {2 The journal: what came from outside, for going back} *)
+
+let going_back m = m.back_to >= 0
+
+exception Cannot_go_back
+
+let diverged () = raise Cannot_go_back
+
+(* the next event: from the journal when going back, else [live]'s, kept *)
+let outside m live =
+  if going_back m && m.back_pos < Array.length m.back then begin
+    let e = m.back.(m.back_pos) in
+    m.back_pos <- m.back_pos + 1;
+    m.journal <- e :: m.journal;
+    e
+  end else begin
+    let e = live () in
+    m.journal <- e :: m.journal;
+    e
+  end
+
+let get_input m =
+  match outside m (fun () -> J_input (m.host.input ())) with J_input x -> x | _ -> diverged ()
+
+let get_confirm m q =
+  match outside m (fun () -> J_confirm (m.host.confirm q)) with J_confirm c -> c | _ -> diverged ()
+
+(* INKEY$ and TIMER, called in loops: the same value kept once, counted *)
+let get_inkey m =
+  if going_back m && m.back_pos < Array.length m.back then begin
+    match m.back.(m.back_pos) with
+    | J_inkey (k, n) ->
+      if n > 1 then m.back.(m.back_pos) <- J_inkey (k, n - 1) else m.back_pos <- m.back_pos + 1;
+      (match m.journal with
+       | J_inkey (k', c) :: rest when k' = k -> m.journal <- J_inkey (k, c + 1) :: rest
+       | j -> m.journal <- J_inkey (k, 1) :: j);
+      k
+    | _ -> diverged ()
+  end else begin
+    let k = m.host.inkey () in
+    (match m.journal with
+     | J_inkey (k', c) :: rest when k' = k -> m.journal <- J_inkey (k, c + 1) :: rest
+     | j -> m.journal <- J_inkey (k, 1) :: j);
+    k
+  end
+
+let get_timer m =
+  if going_back m && m.back_pos < Array.length m.back then begin
+    match m.back.(m.back_pos) with
+    | J_timer (t, n) ->
+      if n > 1 then m.back.(m.back_pos) <- J_timer (t, n - 1) else m.back_pos <- m.back_pos + 1;
+      (match m.journal with
+       | J_timer (t', c) :: rest when t' = t -> m.journal <- J_timer (t, c + 1) :: rest
+       | j -> m.journal <- J_timer (t, 1) :: j);
+      t
+    | _ -> diverged ()
+  end else begin
+    let t = m.host.timer () in
+    (match m.journal with
+     | J_timer (t', c) :: rest when t' = t -> m.journal <- J_timer (t, c + 1) :: rest
+     | j -> m.journal <- J_timer (t, 1) :: j);
+    t
+  end
+
+(* an answer from outside (ASK$, HTTP$, CALL): [live] asks, and raises
+   Value.Error with the message to show, or Interrupted *)
+let answer m key what live =
+  match outside m (fun () ->
+      match live () with
+      | a -> J_answer (key, Ok a, what, m.stmt_loc)
+      | exception Value.Error e -> J_answer (key, Error e, what, m.stmt_loc)
+      | exception Interrupted -> J_interrupted) with
+  | J_answer (k, res, _, _) when k = key -> (match res with Ok a -> a | Error e -> fail e)
+  | J_interrupted -> raise Interrupted
+  | _ -> diverged ()
+
+let randomize m =
+  if going_back m then
+    match outside m (fun () -> diverged ()) with
+    | J_seed st -> Random.set_state (Random.State.copy st)
+    | _ -> diverged ()
+  else begin
+    Random.self_init ();
+    m.journal <- J_seed (Random.get_state ()) :: m.journal
+  end
+
+(* a stop: at Ready., or, going back, the one the run had there *)
+let stop ?ctx m kind ~inside loc =
+  m.stop_ctx <- ctx;
+  if going_back m then begin
+    match (if m.back_pos < Array.length m.back then Some m.back.(m.back_pos) else None) with
+    | Some (J_stop s) when s.inside = inside && s.at = m.steps ->
+      m.back_pos <- m.back_pos + 1;
+      m.journal <- J_stop s :: m.journal;
+      m.apply_stop s
+    | _ -> diverged ()
+  end else begin
+    m.stopping <- kind;
+    m.stop_inside <- inside;
+    m.host.on_break loc
+  end
+
+(* going back, at a statement's start: the stops the run had here, then
+   whether this is the statement wanted (or Esc) *)
+let back_at_start ?ctx m loc =
+  let rec stops () =
+    if m.back_pos < Array.length m.back then
+      match m.back.(m.back_pos) with
+      | J_stop s when (not s.inside && s.at = m.steps) || (s.inside && (s.at = m.steps + 1 || s.at = m.steps)) ->
+        m.back_pos <- m.back_pos + 1;
+        m.journal <- J_stop s :: m.journal;
+        m.stop_ctx <- ctx;
+        m.apply_stop s;
+        (* Esc inside a statement: it was started once more than it ran *)
+        if s.inside then m.steps <- m.steps + 1;
+        stops ()
+      | _ -> () in
+  stops ();
+  if m.steps >= m.back_to || m.interrupt then begin
+    let rest = Array.sub m.back m.back_pos (Array.length m.back - m.back_pos) in
+    m.back_to <- -1;
+    m.back <- [||];
+    (* what was gone back over: not undone, said; the answers kept *)
+    let seen = Hashtbl.create 8 in
+    m.undone <- [];
+    m.future <- [];
+    Array.iter (function
+        | J_answer (key, res, what, where) ->
+          if not (Hashtbl.mem seen (what, where)) then begin
+            Hashtbl.replace seen (what, where) ();
+            m.undone <- (what, where) :: m.undone
+          end;
+          if what <> "CALL" then m.future <- { key; shown = ""; result = res } :: m.future
+        | _ -> ()) rest;
+    m.undone <- List.rev m.undone;
+    m.future <- List.rev m.future;
+    let esc = m.interrupt in
+    m.interrupt <- false;
+    stop ?ctx m (if esc then Stop_break else Stop_step) ~inside:false loc
+  end
 
 let rec eval m (f : frame) (e : cexpr) : Value.t =
   match e with
@@ -887,12 +1112,12 @@ and builtin m f name args =
     let x = Number.to_int_round (num (arg 0)) in
     let y = Number.to_int_round (num (arg 1)) in
     Value.Num (Number.of_int (m.host.point x y))
-  | "INKEY$" -> Value.Str (m.host.inkey ())
+  | "INKEY$" -> Value.Str (get_inkey m)
   | "ASK$" ->
     let q = str (arg 0) in
     let timeout = if n = 2 then Number.to_float (num (arg 1)) else 60. in
     if timeout <= 0. then fail "Out of domain in ASK$";
-    Value.Str (exchange m ("ASK " ^ q) q (fun () -> ask_model m q timeout))
+    Value.Str (answer m ("ASK " ^ q) "ASK$" (fun () -> exchange m ("ASK " ^ q) q (fun () -> ask_model m q timeout)))
   | "HTTP$" ->
     let url = str (arg 0) in
     let body = if n >= 2 then Some (str (arg 1)) else None in
@@ -909,7 +1134,7 @@ and builtin m f name args =
         | _ -> 0))
   | "TIMER" ->
     (* exact, to the millisecond: a difference of two prints as it is *)
-    Value.Num (Number.round_to (Number.exact (Number.of_float (m.host.timer ()))) 3)
+    Value.Num (Number.round_to (Number.exact (Number.of_float (get_timer m))) 3)
   | _ -> failf "No function %s" name
 
 (* {2 Assigning} *)
@@ -996,18 +1221,35 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
   let pc = ref start in
   let result = ref None in
   let running = ref true in
+  (* a program's statements are counted (the debugger), and Esc is heard
+     at their start; a line typed at Ready. hears it anywhere *)
+  let starts = p.starts in
+  let counted = Array.length starts = n in
   while !running && !pc < n do
-    (* Esc, between statements *)
     m.budget <- m.budget - 1;
     if m.budget <= 0 then begin
       m.budget <- 1000;
       if m.host.poll () then m.interrupt <- true
     end;
-    if m.interrupt then begin
-      m.interrupt <- false;
-      m.host.on_break locs.(!pc)
-    end;
     let at = !pc in
+    if counted then begin
+      if starts.(at) then begin
+        let loc = locs.(at) in
+        let ctx = (p, f) in
+        if going_back m then back_at_start ~ctx m loc
+        else if m.interrupt then (m.interrupt <- false; stop ~ctx m Stop_break ~inside:false loc)
+        else if m.steps = m.stop_at then stop ~ctx m Stop_step ~inside:false loc
+        else if Hashtbl.length m.breaks > 0
+             && (match loc with Some l -> l.stmt = 0 && Hashtbl.mem m.breaks l.line | None -> false)
+        then stop ~ctx m Stop_point ~inside:false loc;
+        m.steps <- m.steps + 1;
+        m.stmt_loc <- loc
+      end
+    end else if m.interrupt then begin
+      m.interrupt <- false;
+      m.stopping <- Stop_break; m.stop_inside <- false;
+      m.host.on_break locs.(at)
+    end;
     pc := at + 1;
     (try
        match code.(at) with
@@ -1105,12 +1347,12 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
        | IRead lvs -> Array.iter (fun lv -> read_data m f lv) lvs
        | IRestore d -> m.data_pos <- d
        | IEnd -> raise End_program
-       | IStop -> m.host.on_break locs.(at)
+       | IStop -> stop ~ctx:(p, f) m Stop_break ~inside:false locs.(at)
        | IDigits e ->
          let d = int_arg "DIGITS" (eval m f e) in
          if d < 0 || d > 1000 then fail "Out of domain in DIGITS";
          Number.digits := d
-       | IRandomize None -> Random.self_init ()
+       | IRandomize None -> randomize m
        | IRandomize (Some e) -> Random.init (Number.to_int_round (num (eval m f e)))
        | ICommand (k, args) ->
          let vs = Array.to_list (Array.map (eval m f) args) in
@@ -1121,7 +1363,8 @@ and exec m (p : proc) (f : frame) (start : int) : Value.t option =
      | Interrupted ->
        (* the operation dropped: CONT runs the statement again *)
        m.interrupt <- false;
-       m.host.on_break locs.(at);
+       if counted then stop ~ctx:(p, f) m Stop_break ~inside:true locs.(at)
+       else (m.stopping <- Stop_break; m.stop_inside <- true; m.stop_ctx <- None; m.host.on_break locs.(at));
        pc := at)
   done;
   !result
@@ -1150,6 +1393,8 @@ and caught_or_raise m p f at pc msg loc =
    machine's *)
 and command m k vs =
   match k, vs with
+  (* going back: no waiting, no sound, no recorder *)
+  | ("WAIT" | "SOUND" | "PLAY" | "BEEP" | "TRACE"), _ when going_back m -> ()
   | "RAISE", [ Value.Str s ] -> fail s
   | "RAISE", _ -> Value.type_mismatch ()
   | "LIMIT", [ q; t ] ->
@@ -1175,7 +1420,7 @@ and command m k vs =
 (* asked first, once a run: "Allow the program to ..." *)
 and permit m ~all ~set_all what words =
   if not (all () || List.mem what m.allowed || List.mem what m.granted || List.mem "*" m.granted) then
-    match m.host.confirm (Printf.sprintf "Allow the program to %s? (Y/N/A) " words) with
+    match get_confirm m (Printf.sprintf "Allow the program to %s? (Y/N/A) " words) with
     | 'Y' -> m.allowed <- what :: m.allowed
     | 'A' -> set_all ()
     | _ -> failf "Not allowed: %s" what
@@ -1191,7 +1436,12 @@ and exchange m key shown perform =
     m.replay_pos <- m.replay_pos + 1;
     (match e.result with Ok a -> a | Error msg -> fail msg)
   | None ->
-    match perform () with
+    (* gone back over: the same question has the same answer *)
+    let again = match m.future with
+      | e :: rest when e.key = key -> m.future <- rest; Some e.result
+      | _ :: _ -> m.future <- []; None
+      | [] -> None in
+    match (match again with Some (Ok a) -> a | Some (Error msg) -> fail msg | None -> perform ()) with
     | a -> m.record <- { key; shown; result = Ok a } :: m.record; a
     | exception Value.Error msg ->
       m.record <- { key; shown; result = Error msg } :: m.record;
@@ -1218,11 +1468,12 @@ and http m url body headers =
   let host = host_of url in
   permit m ~all:(fun () -> m.all_hosts) ~set_all:(fun () -> m.all_hosts <- true) host ("reach " ^ host);
   let key = "HTTP " ^ url ^ (match body with Some b -> "\000" ^ b | None -> "") in
-  exchange m key url (fun () ->
-      let meth = if body = None then "GET" else "POST" in
-      let status, reason, text = m.host.http meth url body headers 60. in
-      if status / 100 <> 2 then failf "HTTP %d %s" status reason;
-      text)
+  answer m key "HTTP$" (fun () ->
+      exchange m key url (fun () ->
+          let meth = if body = None then "GET" else "POST" in
+          let status, reason, text = m.host.http meth url body headers 60. in
+          if status / 100 <> 2 then failf "HTTP %d %s" status reason;
+          text))
 
 and call_service m vs =
   let svc, req, args = match vs with
@@ -1236,7 +1487,7 @@ and call_service m vs =
   let what = svc ^ "/" ^ req in
   if not (m.host.request_safe svc req) then
     permit m ~all:(fun () -> m.all_calls) ~set_all:(fun () -> m.all_calls <- true) what ("call " ^ what);
-  Value.of_json (m.host.call svc req json 60.)
+  Value.of_json (answer m ("CALL " ^ what ^ " " ^ json) "CALL" (fun () -> m.host.call svc req json 60.))
 
 and past v limit step =
   let s = Number.compare step Number.zero in
@@ -1255,7 +1506,7 @@ and input m f prompt lvs =
   let h = m.host in
   let rec ask () =
     h.print (match prompt with Some p -> p ^ "? " | None -> "? ");
-    match h.input () with
+    match get_input m with
     | None -> raise Interrupted
     | Some line ->
       let parts = if Array.length lvs = 1 then [ line ] else String.split_on_char ',' line in
@@ -1309,6 +1560,8 @@ let run m (lines : string list) =
   m.interrupt <- false;
   m.program <- None;
   Number.digits := 10;
+  m.steps <- 0;
+  m.stmt_loc <- None;
   let prog = compile m lines in
   m.program <- Some prog;
   install_check m;
@@ -1316,10 +1569,14 @@ let run m (lines : string list) =
   try ignore (exec m prog.main (new_frame prog.main) 0) with End_program -> ()
 
 (* a line typed at Ready. (the program's procedures are there to call) *)
-let run_line m (s : string) =
-  let p = compile_line m m.program s in
+let run_line ?ctx m (s : string) =
+  let p = compile_line ?ctx m m.program s in
   install_check m;
+  (* at a stop in a procedure: its locals, its frame's own *)
+  let f = match ctx with
+    | Some ((sp : proc), sf) when sp.pname <> "" -> { (new_frame p) with locals = sf.locals }
+    | _ -> new_frame p in
   let depth = m.depth in
   m.depth <- 0;
   Fun.protect ~finally:(fun () -> m.depth <- depth) (fun () ->
-      try ignore (exec m p (new_frame p) 0) with End_program -> ())
+      try ignore (exec m p f 0) with End_program -> ())

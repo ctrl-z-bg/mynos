@@ -11,6 +11,8 @@ typed at `Ready.`. The program's variables stay, to be looked at.
 | `Bad music: … at n` | `PLAY`'s music has a mistake at its n-th character |
 | `Break` | Esc, or `STOP`: not an error, but said the same way; `CONT` goes on |
 | `Can't continue` | `CONT` after an end, an error, or a change to the program |
+| `Can't go back: the program was changed` | `STEP BACK` after a line was typed into the program, or it was loaded |
+| `Cannot go back: the program went another way` | `STEP BACK` ran the program again, and it read something the machine had not kept |
 | `Cannot assign to NAME` | `NAME` is a procedure |
 | `Division by zero` | `/`, `\` or `MOD` by 0 |
 | `END IF without IF`, `NEXT without FOR`, `END WHILE without WHILE` | a block closed that was not open |
@@ -25,11 +27,14 @@ typed at `Ready.`. The program's variables stay, to be looked at.
 | `NAME takes 2 arguments` | a procedure called with another number of values |
 | `No file /disk/basic/x.bas` | `LOAD` or `RUN "x"` found nothing |
 | `No key "x"` | a dictionary without that key |
+| `No break point at 50` | `BREAK OFF 50` with no `BREAK 50` |
 | `No line 100`, `No label again` | a jump to a line that is not there |
 | `No SUB name`, `No FUNCTION name` | a call to a procedure that is not there |
 | `Model limit reached (100 questions)`, `(200000 tokens)` | the session's model limits (`LIMIT`) |
 | `Network error: …` | the host was not found, the connection failed… |
 | `No answer from the model (60 s)` (the network, a service) | nothing came in time |
+| `No more steps back` | `STEP BACK` past the program's start |
+| `No program to go back in` | `STEP BACK` with no program run since `NEW` or `LOAD` |
 | `No error to explain` | `EXPLAIN` with no error since the last `RUN` |
 | `No language model (llm.env)` | MyNOS has no model configured |
 | `No request x/y`, `No service x` | `CALL` or `DESCRIBE` of something not there |

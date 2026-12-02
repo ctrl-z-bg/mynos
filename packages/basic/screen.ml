@@ -146,6 +146,19 @@ let clear s =
   s.cx <- 0; s.cy <- 0;
   mark_all s
 
+(* the screen as it is now; the function puts it back (the debugger's
+   stops, run again) *)
+let snapshot s =
+  let pixels = Bytes.copy s.pixels and chars = Array.copy s.chars and linked = Array.copy s.linked in
+  let cx = s.cx and cy = s.cy and fg = s.fg and bg = s.bg and border = s.border in
+  fun () ->
+    Bytes.blit pixels 0 s.pixels 0 (Bytes.length pixels);
+    Array.blit chars 0 s.chars 0 (Array.length chars);
+    Array.blit linked 0 s.linked 0 (Array.length linked);
+    s.cx <- cx; s.cy <- cy; s.fg <- fg; s.bg <- bg;
+    if s.border <> border then (s.border <- border; s.border_changed <- true);
+    mark_all s
+
 (* everything up a row: the top one lost, a blank one at the bottom *)
 let scroll_up s =
   Bytes.blit s.pixels (8 * width) s.pixels 0 ((height - 8) * width);

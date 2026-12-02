@@ -2427,3 +2427,49 @@ MSX did.
 machine its owner types Italian on: the characters of the keyboard in
 use belong to the font's first draft.
 
+## 2026-12-02 — MyNOS BASIC's debugger: going back by running again
+
+**The plan, and why it changed.** The decision said: keep, while the
+program runs, what each statement changes, and undo it. Reading the
+interpreter to write it: a procedure's call is OCaml's own recursion
+(`exec` calls `exec`, and a `FUNCTION` is called from inside an
+expression's evaluation). Undoing a variable is easy; going back into a
+`FUNCTION` that has returned, half-way through the expression that
+called it, needs a stack that no longer exists.
+
+**The fix.** Go back by running again, as the record-and-replay
+debuggers do. A run counts the statements it starts (the compiler marks
+the first instruction of each, the ends of blocks left out); everything
+that came from outside goes into a journal, in order: INPUT's lines,
+INKEY$ and TIMER (runs of the same value kept once, counted: a loop
+polling the keys does not fill memory), the answers of ASK$, HTTP$ and
+CALL with their errors, Esc while waiting for one, the permissions,
+RANDOMIZE's seed, and each stop at Ready. (made at its start, so that
+what is typed there comes after it in the journal, as it is done
+again). STEP BACK n runs the program from the screen and the random
+generator its run found, taking every outside event from the journal,
+to the statement wanted; the OCaml stack is rebuilt by running. Costs:
+almost nothing while running; going back takes as long as getting there
+(no waiting, no sound).
+
+**Details worth remembering.**
+- Esc is now heard at a statement's start (or inside a long operation,
+  as before): a stop then has an exact place in the count. A line
+  typed at Ready. (no counted statements) hears it anywhere, as before.
+- Three kinds of stops for the journal: between statements, by `STOP`
+  (after its own start), inside a statement (Esc in a long operation:
+  the statement starts again, one more in the count).
+- A divergence is an OCaml exception of its own: as `Value.Error`, a
+  program's `TRY` would have caught it.
+- Testing found what phase 2 had: a line typed at a stop inside a `SUB`
+  did not see its locals (`n has no value`). Now its names are the
+  procedure's when they are its locals, the program's otherwise; it gets
+  its own loops, not the procedure's.
+- In the tests, what the program writes again while going back is not
+  written (the repl's `quiet_back`); in the window it is drawn, and the
+  stops' screens are put back.
+
+**Lesson.** A design written before reading the code is a guess about
+the code. "Undo each statement" assumed the interpreter kept its state
+in data; it keeps half of it in OCaml's stack.
+

@@ -316,3 +316,289 @@ S 1, 2
 ```output
 S takes 1 argument at line 3
 ```
+
+## The debugger
+
+`STEP` with no program stopped starts it, and stops before its first
+statement.
+
+```session
+> 10 PRINT "a"
+> 20 PRINT "b"
+> STEP
+In 10: PRINT "a"
+Ready.
+> STEP
+a
+In 20: PRINT "b"
+Ready.
+> CONT
+b
+Ready.
+```
+
+`STEP` goes into a `FUNCTION`; `STEP BACK` goes back into it after it
+has returned (the program is run again to there).
+
+```session
+> 10 FUNCTION SQ(n)
+> 20   RETURN n * n
+> 30 END FUNCTION
+> 40 x = SQ(3) + 1
+> 50 PRINT x
+> STEP
+In 40: x = SQ(3) + 1
+Ready.
+> STEP
+In 20: RETURN n * n
+Ready.
+> STEP
+In 50: PRINT x
+Ready.
+> PRINT x
+10
+Ready.
+> STEP BACK
+In 20: RETURN n * n
+Ready.
+> PRINT n
+3
+Ready.
+> CONT
+10
+Ready.
+```
+
+Statements on one line are stepped one by one; `STEP n` runs n.
+
+```session
+> 10 a = 1 : b = 2 : c = 3
+> 20 PRINT a + b + c
+> STEP
+In 10: a = 1
+Ready.
+> STEP 2
+In 10: c = 3
+Ready.
+> PRINT b
+2
+Ready.
+> STEP BACK
+In 10: b = 2
+Ready.
+> PRINT a
+1
+Ready.
+> STEP BACK
+In 10: a = 1
+Ready.
+> PRINT a
+a has no value
+Ready.
+> CONT
+6
+Ready.
+```
+
+Going back, `INPUT` takes the line typed the first time (and `RND`
+gives the same numbers: the generator is set as the run found it, and
+`RANDOMIZE`'s seed is in the journal). What was typed at a stop after
+the statement gone back to is gone with it.
+
+```session
+> 10 RANDOMIZE
+> 20 INPUT "Name"; n$
+> 30 r = RND(1000000)
+> 40 PRINT "Hello "; n$
+> 50 PRINT "end"
+> BREAK 50
+Ready.
+> RUN
+Name? ⟨type Ada⟩
+Hello Ada
+Break in 50
+Ready.
+> keep = r
+Ready.
+> STEP BACK
+In 40: PRINT "Hello "; n$
+Ready.
+> PRINT n$; " "; r > 0
+Ada TRUE
+Ready.
+> PRINT keep
+keep has no value
+Ready.
+```
+
+What a stop at `Ready.` changed is changed again when going back over
+it.
+
+```session
+> 10 x = 1
+> 20 x = x + 1
+> 30 x = x + 1
+> 40 PRINT x
+> BREAK 20
+Ready.
+> RUN
+Break in 20
+Ready.
+> x = 100
+Ready.
+> CONT
+102
+Ready.
+> STEP BACK
+In 40: PRINT x
+Ready.
+> PRINT x
+102
+Ready.
+```
+
+`ASK$` gone back over is said, not undone; going forward, the same
+question has the same answer, and is not asked again.
+
+```session
+> 10 a$ = ASK$("Hello")
+> 20 PRINT a$
+> 30 PRINT "end"
+> BREAK 30
+Ready.
+> RUN
+echo: Hello
+Break in 30
+Ready.
+> STEP BACK 2
+Not undone: the ASK$ of 10
+In 10: a$ = ASK$("Hello")
+Ready.
+> CONT
+echo: Hello
+Break in 30
+Ready.
+```
+
+After an error: `CONT` cannot, `STEP BACK` can, and the program then goes
+on as after a `Break`.
+
+```session
+> 10 d = 0
+> 20 PRINT 10 / d
+> 30 PRINT "after"
+> RUN
+Division by zero in 20
+Ready.
+> CONT
+Can't continue
+Ready.
+> STEP BACK
+In 10: d = 0
+Ready.
+> STEP
+In 20: PRINT 10 / d
+Ready.
+> d = 5
+Ready.
+> CONT
+2
+after
+Ready.
+```
+
+`BREAK` lists, `BREAK OFF` removes; a line that is not there is said.
+
+```session
+> 10 PRINT 1
+> 20 PRINT 2
+> BREAK 20
+Ready.
+> BREAK 10
+Ready.
+> BREAK
+Break points: 20, 10
+Ready.
+> BREAK OFF 20
+Ready.
+> BREAK 99
+No line 99
+Ready.
+> BREAK OFF
+Ready.
+> BREAK
+No break points
+Ready.
+```
+
+Nothing to go back in, and not before the start.
+
+```session
+> NEW
+Ready.
+> STEP BACK
+No program to go back in
+Ready.
+> 10 PRINT 1
+> STEP
+In 10: PRINT 1
+Ready.
+> STEP BACK
+No more steps back
+Ready.
+```
+
+A changed program cannot be gone back in.
+
+```session
+> 10 PRINT 1
+> 20 PRINT 2
+> BREAK 20
+Ready.
+> RUN
+1
+Break in 20
+Ready.
+> 30 PRINT 3
+> STEP BACK
+Can't go back: the program was changed
+Ready.
+```
+
+At a stop inside a procedure, a line typed sees its locals; a name that
+is not one of them is the program's. Going back over the stop does the
+lines again, in the procedure.
+
+```session
+> 10 SUB COUNT(n)
+> 20   t = n * 2
+> 30   PRINT t
+> 40 END SUB
+> 50 COUNT 4
+> 60 PRINT "done"
+> BREAK 30
+Ready.
+> RUN
+Break in 30
+Ready.
+> PRINT n; " "; t
+4 8
+Ready.
+> t = 100
+Ready.
+> g = 7
+Ready.
+> CONT
+100
+done
+Ready.
+> PRINT g
+7
+Ready.
+> STEP BACK 2
+In 30: PRINT t
+Ready.
+> PRINT t; " "; g
+100 7
+Ready.
+```

@@ -34,6 +34,14 @@ already playing. Silent without a sound card.
 
 `BORDER c` — the border's colour.
 
+### BREAK — Ready.
+
+`BREAK line` — the program stops each time it comes to that line (a
+number; its place, in a program without numbers; or a label), `Break in
+50`, as at Esc. `BREAK` alone lists the lines; `BREAK OFF line` forgets
+one, `BREAK OFF` all. They stay until `NEW` or `LOAD`, and are not
+saved. Errors: `No line 99`, `No break point at 99`.
+
 ### CALL
 
 `CALL service$, request$ [, arguments]` — calls a request of one of
@@ -63,10 +71,11 @@ background. Errors: `Out of domain in COLOR` outside 0 to 15.
 
 ### CONT — Ready.
 
-`CONT` — goes on with the program stopped by Esc or `STOP`, from where
-it was (an `INPUT` asks again; a long operation broken off is done
-again). Errors: `Can't continue` if the program ended, stopped on an
-error, or was changed.
+`CONT` — goes on with the program stopped by Esc, `STOP`, `BREAK` or
+`STEP`, from where it was (an `INPUT` asks again; a long operation
+broken off is done again). Errors: `Can't continue` if the program
+ended, stopped on an error, or was changed (after an error, `STEP BACK`
+can go back, and then `CONT` goes on).
 
 ### DATA
 
@@ -338,6 +347,25 @@ protocols.
 ### SOUND
 
 `SOUND hz, ms` — a tone, after the music already playing.
+
+### STEP — Ready.
+
+`STEP` — runs one statement of the stopped program, and stops before
+the next, writing it: `In 40: PRINT x` (`At line 4: …` without
+numbers). Into procedures too. `STEP n` runs n. With no program
+stopped, `STEP` starts it (as `RUN`) and stops before its first
+statement.
+
+`STEP BACK` — undoes the last statement run: the variables, the loops
+and the procedures being called, the `DATA` read, the screen, are as
+they were before it; `STEP BACK n` undoes n. It works after the program
+ended, or stopped on an error. The machine runs the program again from
+its start to there, with what came from outside the first time (the
+lines typed, the keys, the time, the answers of the model, the network
+and the services); what has left the machine is not undone, and said:
+`Not undone: the ASK$ of 10`. Errors: `No more steps back`, `No program
+to go back in`, `Can't go back: the program was changed`, `Cannot go
+back: the program went another way`.
 
 ### STOP
 
