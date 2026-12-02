@@ -1,6 +1,7 @@
 # mediad: the media service (doc/decisions/media.md): MP3 (minimp3), Vorbis
 # (libvorbis), Opus (libopus), FLAC (dr_flac), AAC (FAAD2), WAV; Ogg
-# (libogg), WebM and MP4 (its own readers). And mediatool, the same
+# (libogg), WebM and MP4 (its own readers); VP8 and VP9 video (libvpx,
+# V1). And mediatool, the same
 # decoding as a command: for the host's tools and tests (built with the
 # host's cc: make mediatool), and for MyNOS's tests (obj/mediatool, which
 # decodes on each architecture, sound card or not). Built by
@@ -18,7 +19,7 @@ MEDIA_PATENTED ?= 1
 CFLAGS = -Wall -O2 -I../../mynos-lib/include -DMEDIA_PATENTED=$(MEDIA_PATENTED)
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 INCLUDES = -I$(TP)/minimp3 -I$(TP)/dr_flac -Iconfig -I$(TP)/libogg/include -I$(TP)/libvorbis/include \
-	-I$(TP)/opus/include -I$(TP)/faad2/include
+	-I$(TP)/opus/include -I$(TP)/faad2/include -I$(TP)/libvpx -I$(TP)/libvpx/config
 
 # the libraries, unchanged, each built as its own build does, in plain C
 # (media.md, choice 2): libogg 1.3.6, libvorbis 1.3.7's decoder,
@@ -32,8 +33,11 @@ include $(TP)/opus/celt_sources.mk $(TP)/opus/silk_sources.mk $(TP)/opus/opus_so
 OPUS_SRC = $(addprefix $(TP)/opus/, $(CELT_SOURCES) $(SILK_SOURCES) $(SILK_SOURCES_FLOAT) \
 	$(OPUS_SOURCES) $(OPUS_SOURCES_FLOAT))
 FAAD_SRC = $(wildcard $(TP)/faad2/libfaad/*.c)
+# libvpx 1.17.0's VP8 and VP9 decoders, their plain C code (generic-gnu:
+# third_party/libvpx/sources.txt, its configure's list)
+VPX_SRC = $(addprefix $(TP)/libvpx/, $(shell cat $(TP)/libvpx/sources.txt))
 
-LIB_SRC = $(OGG_SRC) $(VORBIS_SRC) $(OPUS_SRC)
+LIB_SRC = $(OGG_SRC) $(VORBIS_SRC) $(OPUS_SRC) $(VPX_SRC)
 ifneq ($(MEDIA_PATENTED),0)
 LIB_SRC += $(FAAD_SRC)
 endif
@@ -43,6 +47,7 @@ OGG_FLAGS = -Iconfig -I$(TP)/libogg/include
 VORBIS_FLAGS = $(OGG_FLAGS) -I$(TP)/libvorbis/include -I$(TP)/libvorbis/lib
 OPUS_FLAGS = -DOPUS_BUILD -DUSE_ALLOCA -DHAVE_LRINTF -DHAVE_LRINT -I$(TP)/opus/include \
 	-I$(TP)/opus/celt -I$(TP)/opus/silk -I$(TP)/opus/silk/float
+VPX_FLAGS = -DNDEBUG -std=gnu11 -I$(TP)/libvpx -I$(TP)/libvpx/config
 FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRINGS_H=1 \
 	-DHAVE_SYS_STAT_H=1 -DHAVE_SYS_TYPES_H=1 -DPACKAGE_VERSION=\"2.11.4\" -DAPPLY_DRC \
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
@@ -67,6 +72,9 @@ $(1)/opus/%.o: $(TP)/opus/%.c
 $(1)/faad2/%.o: $(TP)/faad2/%.c
 	@mkdir -p $$(dir $$@)
 	$(2) $(LIBFLAGS) $(FAAD_FLAGS) -c $$< -o $$@
+$(1)/libvpx/%.o: $(TP)/libvpx/%.c
+	@mkdir -p $$(dir $$@)
+	$(2) $(LIBFLAGS) $(VPX_FLAGS) -c $$< -o $$@
 $(1)/libdecoders.a: $(patsubst $(TP)/%.c,$(1)/%.o,$(LIB_SRC))
 	rm -f $$@
 	$(AR) rcs $$@ $$^
