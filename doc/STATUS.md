@@ -3450,3 +3450,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and published (mynos-packages 09c6c11, mynos-tj30): 22, same versions,
   sources unchanged, so that their Display reads MYNOS_DISPLAY; zeta
   left out (Apps).
+- **2026-12-02** — A window's zoom (mynos-1jx1): each pixel 2 x 2 to
+  4 x 4 on the screen, from the title's button or Ctrl-Alt-Page Up/Down,
+  in displayd (no GPU, no change of protocol, every program, old
+  packages too); the whole screen entered zoomed shows the window by the
+  largest whole factor that fits. consoled sends Ctrl-Alt-Page Up/Down.
+  A row zoomed once and copied, a rectangle inside a window drawn from
+  that window up: GavML at 2x 12% of the processor for displayd (7% at
+  1x; over 20% before). tests/viewer checks it (lane c); lanes c, d and
+  i passed on i386, x86_64 and AArch64. Manual 10.4, appendix E.
