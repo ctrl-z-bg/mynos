@@ -90,9 +90,13 @@ ramdisk.dsk: $(FILES)
 	../services/fs/memrofs/tool/createDisk $(FILES) >/dev/null
 
 # the disk of the demo, mounted at /disk: made once, and kept (it holds
-# what you save); remove it to start again with an empty one
+# what you save); remove it to start again with an empty one, or make it
+# larger keeping what it holds (tools/grow-disk.sh). DISK_MB: its size,
+# 256 MB (the owner's, 2026-12-02: room for /disk/ocaml, the native
+# compiler, 35 MB), a sparse file: on the host only what is written
+DISK_MB = 256
 $(DISK):
-	mkfs.fat -C -F 32 -n MYNOS $@ 65536 >/dev/null
+	mkfs.fat -C -F 32 -n MYNOS $@ $$(($(DISK_MB) * 1024)) >/dev/null
 	printf 'This is the MyNOS disk: a FAT32 image, mounted at /disk.\n' > $@.readme
 	mcopy -i $@ $@.readme ::/README.TXT
 	rm -f $@.readme

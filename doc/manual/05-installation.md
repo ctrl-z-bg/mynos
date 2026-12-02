@@ -275,8 +275,9 @@ without modules it boots the same system. Appendix H describes it.
 
 ## 5.6 The disk image
 
-`system/disk.img` is MyNOS's hard disk: a file of 64 MB on your
-computer, holding a FAT32 file system with the label `MYNOS`. Inside
+`system/disk.img` is MyNOS's hard disk: a file of 256 MB on your
+computer (a sparse one: on the computer it takes only what is written
+in it), holding a FAT32 file system with the label `MYNOS`. Inside
 MyNOS it is `/disk` (chapter 7).
 
 - **It is made once.** The first `tools/build-all.sh` creates it, empty
@@ -289,6 +290,12 @@ MyNOS it is `/disk` (chapter 7).
 - **It is yours.** It is not part of the sources: git ignores it (`*.img`).
 - **To start again** with an empty disk, delete `system/disk.img` and run
   `tools/build-all.sh`: it makes a new one.
+- **To make it larger**, keeping what it holds (a disk made before
+  2026-12-02 is 64 MB): `tools/grow-disk.sh` (MyNOS stopped) makes a
+  256 MB one with the same files, and keeps the old one as
+  `system/disk.img.old`; `tools/grow-disk.sh system/disk.img 1024`
+  makes it 1 GB, `ARCH=x86_64 tools/grow-disk.sh` grows the x86-64
+  tree's.
 
 Because the image is an ordinary FAT file system, the host can read it
 with mtools while MyNOS is stopped:

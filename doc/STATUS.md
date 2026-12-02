@@ -3495,3 +3495,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   9ee1ec3, from 17fe9df, the owner's go): Ctrl-V pastes. Only its entry
   changed; its sources differ from the first publication (6c4ab9d) by
   that alone. `pkg upgrade` takes it (the same version built again).
+- **2026-12-02** — MyNOS's disk is 256 MB (mynos-5x1i, the owner's):
+  system/Makefile's DISK_MB, so the release's clean disk too; a sparse
+  file. A disk made before keeps its 64 MB: `tools/grow-disk.sh` makes
+  a larger one with the same files (manual 5.6). Room for /disk/ocaml
+  on x86-64 (mynos-p47q).
