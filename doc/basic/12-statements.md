@@ -34,6 +34,14 @@ already playing. Silent without a sound card.
 
 `BORDER c` — the border's colour.
 
+### BREAK — Ready.
+
+`BREAK line` — the program stops each time it comes to that line (a
+number; its place, in a program without numbers; or a label), `Break in
+50`, as at Esc. `BREAK` alone lists the lines; `BREAK OFF line` forgets
+one, `BREAK OFF` all. They stay until `NEW` or `LOAD`, and are not
+saved. Errors: `No line 99`, `No break point at 99`.
+
 ### CALL
 
 `CALL service$, request$ [, arguments]` — calls a request of one of
@@ -63,10 +71,11 @@ background. Errors: `Out of domain in COLOR` outside 0 to 15.
 
 ### CONT — Ready.
 
-`CONT` — goes on with the program stopped by Esc or `STOP`, from where
-it was (an `INPUT` asks again; a long operation broken off is done
-again). Errors: `Can't continue` if the program ended, stopped on an
-error, or was changed.
+`CONT` — goes on with the program stopped by Esc, `STOP`, `BREAK` or
+`STEP`, from where it was (an `INPUT` asks again; a long operation
+broken off is done again). Errors: `Can't continue` if the program
+ended, stopped on an error, or was changed (after an error, `STEP BACK`
+can go back, and then `CONT` goes on).
 
 ### DATA
 
@@ -108,7 +117,9 @@ PRINT a; b$; t
 
 ### DIR — Ready.
 
-`DIR` — the programs in `/disk/basic`.
+`DIR` — the programs in `/disk/basic`. `DIR "http://10.0.9.10"` — the
+programs another machine shares (`SHARE`): name, size, date,
+description.
 
 ### EDIT — Ready.
 
@@ -117,7 +128,7 @@ Esc back to `Ready.`, F5 or Ctrl-R runs.
 
 ### END
 
-`END` — ends the program. Also `END IF`, `END WHILE`, `END SUB`,
+`END` — ends the program (in a task, the task). Also `END IF`, `END WHILE`, `END SUB`,
 `END FUNCTION`, which close blocks.
 
 ### EXPLAIN — Ready.
@@ -157,6 +168,13 @@ on i`.
 of the list `l`, in `v`; for a dictionary, its keys; for a text, its
 characters. The list is the one it was at the start: changing it in the
 loop does not change the loop.
+
+### FRAME
+
+`FRAME` — shows what was drawn since the last `FRAME`, all at once, and
+waits for the machine's next frame (50 a second); until the next one,
+what is drawn is not shown. `FRAME OFF` shows everything as it is drawn
+again, as the program's end, an error, Esc, `INPUT` and `Ready.` do.
 
 ### FUNCTION … END FUNCTION
 
@@ -250,8 +268,18 @@ lists it. Errors: `No file /disk/basic/name.bas`.
 
 ### PLAY
 
-`PLAY music$` — plays music in the MSX's language (chapter 9), in the
-background. Errors: `Bad music: … at n`.
+`PLAY a$ [, b$ [, c$]]` — plays music in the MSX's language (chapter
+9), in the background, on the sound chip's three voices: each string
+its voice's, started together; `""` adds nothing to its voice. `S`, `M`
+(envelopes), `X`, `Y` (noise) as well as the MSX's letters. Errors:
+`Bad music: … at n`, `PLAY takes 1 to 3 arguments`.
+
+### PALETTE
+
+`PALETTE n, r, g, b` — colour `n` (0 to 255) becomes red `r`, green
+`g`, blue `b` (0 to 255), at once on the whole screen. `PALETTE` alone,
+and `RUN`, give the machine's colours back. Errors: `Out of domain in
+PALETTE`.
 
 ### PRESET
 
@@ -263,6 +291,14 @@ background. Errors: `Bad music: … at n`.
 between items, `,` goes to the next column of 8; a `;` or `,` at the
 end keeps the cursor on the row. Numbers as chapter 3 says, texts as
 they are, lists and dictionaries as in a program.
+
+### PUT SPRITE
+
+`PUT SPRITE n, x, y, p [, colour]` — sprite `n` (0 to 31) shows pattern
+`p` with its top left corner at `x, y`, its `#` in `colour` (15 without
+one); off the screen, partly or wholly, is allowed. `PUT SPRITE n, OFF`
+takes it away. The lower number is above. See chapter 8. Errors: `No
+sprite 7 (SPRITE 7, ...)`, `Out of domain in PUT SPRITE`.
 
 ### PSET
 
@@ -330,14 +366,81 @@ running it.
 
 `SAVE "name"` — writes the program into `/disk/basic`.
 
+### SCREEN
+
+`SCREEN n` — 1: 256×192 dots, 16 colours, 32×24 characters (the start);
+2: 512×384, 256 colours, 64×48 characters. Clears the screen and takes
+the sprites away; the program goes on. `RUN` and `NEW` keep it.
+
+### SEND
+
+`SEND t, value` — a copy of the value to task `t`'s mailbox (`PARENT`,
+`0` the program, or a number `SPAWN` gave). At most 1000 messages wait
+in a mailbox: past them `SEND` waits. To a task that has ended, the
+message is dropped. To a `LINK`, the value goes to the other machine.
+Errors: `No task 9`, `Link lost`.
+
 ### SERVICES
 
 `SERVICES` — writes the services running in MyNOS, with their
 protocols.
 
+### SHARE — Ready.
+
+`SHARE "name"` — publishes the program in memory on the network, as on
+a BBS, after asking (`Share name on the network? Anyone who reaches
+this machine can load it (Y/N)`): it is saved as
+`/disk/web/basic/name.bas`, which MyNOS's web server serves, with its
+first `REM` as its description, and the machine says where:
+`Shared as http://10.0.9.10/basic/name.bas`. `SHARE` alone lists what
+this machine shares; `SHARE OFF "name"` takes one back. From another
+machine, `DIR "http://10.0.9.10"` lists them, `LOAD
+"http://10.0.9.10/basic/name.bas"` loads one. Errors: `Not shared`, `Not
+shared: name`, `No program to share`.
+
 ### SOUND
 
 `SOUND hz, ms` — a tone, after the music already playing.
+
+### SPRITE
+
+`SPRITE p, rows` — pattern `p` (0 to 63) from a list of up to 16 texts
+of up to 16 characters: `.` or a space clear, `#` the sprite's colour,
+`0` to `9` and `A` to `F` the colours 0 to 15. Errors: `A sprite: up to
+16 rows of up to 16 of . # 0-9 A-F`.
+
+### SPAWN
+
+`t = SPAWN NAME(values)` — starts the `SUB` (or `FUNCTION`) `NAME` as a
+task, which runs at the same time as the program, and gives its
+number; `SPAWN NAME(values)` alone starts it too. The task gets copies
+of the values; its variables, its `GLOBAL`s too, are its own. Tasks
+talk with `SEND` and `RECEIVE`; only the program (task 0) reads the
+keys. An error a task does not catch stops the program; the program's
+end ends its tasks; Esc stops all of them, `CONT` goes on with all of
+them. See chapter 7. Errors: `Too many tasks (16)`, `No SUB or FUNCTION
+name`, `Only the program reads the keys`.
+
+### STEP — Ready.
+
+`STEP` — runs one statement of the stopped program, and stops before
+the next, writing it: `In 40: PRINT x` (`At line 4: …` without
+numbers). Into procedures too. `STEP n` runs n. With no program
+stopped, `STEP` starts it (as `RUN`) and stops before its first
+statement.
+
+`STEP BACK` — undoes the last statement run: the variables, the loops
+and the procedures being called, the `DATA` read, the screen, are as
+they were before it; `STEP BACK n` undoes n. It works after the program
+ended, or stopped on an error. The machine runs the program again from
+its start to there, with what came from outside the first time (the
+lines typed, the keys, the time, the answers of the model, the network
+and the services); what has left the machine is not undone, and said:
+`Not undone: the ASK$ of 10`. Errors: `No more steps back`, `No program
+to go back in`, `Can't go back: the program was changed`, `Cannot go
+back: the program went another way`, `Can't go back: the program
+started a task` (the order the tasks' messages came in cannot be had
+again).
 
 ### STOP
 
@@ -371,7 +474,8 @@ telling what and where. Esc is not caught. Errors: `TRY without CATCH`,
 
 ### WAIT
 
-`WAIT s` — waits `s` seconds; Esc stops it.
+`WAIT s` — waits `s` seconds; Esc stops it. In a task, it sleeps
+without looking at the keys.
 
 ### WHILE … END WHILE
 

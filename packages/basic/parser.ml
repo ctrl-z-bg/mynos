@@ -17,20 +17,22 @@ let builtins = [
   "CHR$"; "ASC"; "STRING$"; "HAS"; "KEYS"; "JSON"; "JSON$";
   "POINT"; "INKEY$"; "TIMER";
   "ASK$"; "HTTP$"; "CALL"; "ERR$"; "ERL";
+  "RECEIVE"; "PARENT"; "TASK"; "LINK"; "XSIZE"; "YSIZE"; "HIT";
 ]
-let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL" ]
+let no_brackets = [ "PI"; "RND"; "INKEY$"; "TIMER"; "ERR$"; "ERL"; "RECEIVE"; "PARENT"; "TASK"; "LINK";
+                    "XSIZE"; "YSIZE" ]
 
 let is_builtin s = List.mem s builtins
 
 (* only at Ready. *)
 let ready_commands = [ "RUN"; "CONT"; "LIST"; "NEW"; "CLEAR"; "EDIT"; "RENUM"; "SAVE"; "LOAD"; "DIR"; "SYSTEM";
-                       "REPLAY"; "LISTING"; "EXPLAIN" ]
+                       "REPLAY"; "LISTING"; "EXPLAIN"; "BREAK"; "SHARE" ]
 
 (* the machine's statements: their arguments, expressions between commas *)
 let commands = [ "CLS"; "LOCATE"; "COLOR"; "BORDER"; "PSET"; "PRESET"; "LINE"; "RECT"; "CIRCLE";
-                 "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT";
+                 "PAINT"; "SOUND"; "PLAY"; "BEEP"; "WAIT"; "SCREEN"; "PALETTE"; "SPRITE";
                  (* the interpreter's own *)
-                 "RAISE"; "LIMIT"; "CALL"; "SERVICES"; "DESCRIBE" ]
+                 "RAISE"; "LIMIT"; "CALL"; "SERVICES"; "DESCRIBE"; "SEND" ]
 
 let lower = String.lowercase_ascii
 
@@ -179,6 +181,10 @@ and primary st =
     advance st;
     expect_sym st "(";
     Builtin ("CALL", args st)
+  | Some (Lexer.Keyword "SPAWN") -> advance st; spawn st
+  | Some (Lexer.Keyword "PLAY") when (match peek2 st with Some (Lexer.Sym "(") -> true | _ -> false) ->
+    advance st; advance st;
+    Builtin ("PLAY", args st)
   | Some (Lexer.Sym "(") ->
     advance st;
     let e = expr st in
@@ -215,6 +221,15 @@ and primary st =
     else if List.mem u no_brackets then Builtin (u, [])
     else Var (lower n)
   | _ -> unexpected st
+
+(* SPAWN NAME(arguments), after SPAWN: the procedure's name first *)
+and spawn st =
+  match peek st with
+  | Some (Lexer.Name n) ->
+    advance st;
+    let a = if accept_sym st "(" then args st else [] in
+    Builtin ("SPAWN", Lit (Value.Str (lower n)) :: a)
+  | _ -> error ("Syntax error: SPAWN needs a SUB or FUNCTION, not " ^ describe (peek st))
 
 (* {1 Statements} *)
 
@@ -425,6 +440,18 @@ and keyword_statement st k =
   | "DIGITS" -> Digits (expr st)
   | "RANDOMIZE" -> if statement_end st then Randomize None else Randomize (Some (expr st))
   | "GOTO_" -> unexpected st
+  | "SPAWN" -> Command ("SPAWN", [ spawn st ])
+  | "PUT" ->
+    if not (accept_kw st "SPRITE") then error "Syntax error: PUT SPRITE";
+    let n = expr st in
+    expect_sym st ",";
+    (match peek st with
+     | Some (Lexer.Name w) when String.uppercase_ascii w = "OFF" -> advance st; Command ("SPRITE OFF", [ n ])
+     | _ -> Command ("PUT SPRITE", n :: comma_exprs st))
+  | "FRAME" ->
+    (match peek st with
+     | Some (Lexer.Name w) when String.uppercase_ascii w = "OFF" -> advance st; Command ("FRAME OFF", [])
+     | _ -> Command ("FRAME", []))
   | k when List.mem k commands -> Command (k, comma_exprs st)
   | k when List.mem k ready_commands -> Ready_command (k, "")
   | k -> error ("Syntax error: " ^ k ^ " cannot start a statement")
@@ -458,20 +485,25 @@ let line ~subs text_line s =
     let rest = match ls with
       | _ :: t :: _ -> String.sub s t.Lexer.start (String.length s - t.Lexer.start)
       | _ -> "" in
-    { text_line; number; label; stmts = [ Ready_command (k, String.trim rest) ] }
+    { text_line; number; label; stmts = [ Ready_command (k, String.trim rest) ];
+      spans = [ (0, String.length s) ] }
   | _ ->
-    let rec go acc =
-      if at_end st then List.rev acc
+    let where = Array.of_list toks in
+    let rec go acc spans =
+      if at_end st then (List.rev acc, List.rev spans)
       else match peek st with
-        | Some (Lexer.Comment _) -> advance st; go acc
-        | Some (Lexer.Sym ":") -> advance st; go acc
+        | Some (Lexer.Comment _) -> advance st; go acc spans
+        | Some (Lexer.Sym ":") -> advance st; go acc spans
         | _ ->
+          let first = st.pos in
           let s = statement st in
+          let span = (where.(first).Lexer.start, where.(max first (st.pos - 1)).Lexer.stop) in
           (match peek st with
            | None | Some (Lexer.Sym ":") | Some (Lexer.Comment _) -> ()
            | _ -> unexpected st);
-          go (s :: acc) in
-    { text_line; number; label; stmts = go [] }
+          go (s :: acc) (span :: spans) in
+    let stmts, spans = go [] [] in
+    { text_line; number; label; stmts; spans }
 
 (* the SUBs a program defines, from its text: a label cannot have one's
    name *)

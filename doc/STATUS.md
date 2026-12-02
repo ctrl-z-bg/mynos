@@ -3325,6 +3325,88 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (msxdsl's 21.9); the frame it lost after the control room's switch is
   back, and the terminal and both switches are msxdsl's to the pixel.
   run_rom's PROFASM profiles a MegaROM's banks apart. Zeta suite 151 ok.
+- **2026-12-02** — MyNOS BASIC, phase 4 decided (mynos-pa14.4,
+  `doc/decisions/basic.md`, "Phase 4"): messages as the one way to talk,
+  between tasks (`SPAWN` on OCaml's domains) and between two machines
+  (`LINK`, TCP 6502, for two Pi 400s), with `SEND`/`RECEIVE`; the
+  debugger with `BREAK`, `STEP`, `STEP BACK` (an undo record of 10 000
+  statements, what left the machine not undone and said); `SHARE`
+  publishes a program through httpd, as on a BBS, `DIR "http://…"`
+  lists another machine's. Order .4.1-.4.4; richer sound, another
+  `SCREEN`, an 8-bit mode out (mynos-pa14.7-.9). The examples are marked
+  `<!-- test: not yet -->` (counted, not run) until made. No code yet.
+- **2026-12-02** — MyNOS BASIC, two requests of the owner's: the font
+  has the Italian keyboard's letters and signs (`è é ì ò ù À È É Ì Ò Ù
+  ç ° £ § €`, 125 characters; they were drawn as `?`), and Insert at
+  `Ready.` is the MSX's insert mode (the cursor's lower half; typing
+  pushes the line right; Enter or an arrow ends it), no longer a space
+  opened. Tutorial chapter 1, appendix B and the decision updated.
+- **2026-12-02** — MyNOS BASIC: the MSX's sound added to phase 4 by the
+  owner (mynos-pa14.7, now 4.5; `doc/decisions/basic.md`, "Sound"):
+  `PLAY a$, b$, c$`, `PLAY(n)`, the envelopes `S` and `M`, noise `X` and
+  `Y` (ours), on packages/retro's AY-3-8910. No code yet.
+- **2026-12-02** — MyNOS BASIC: the screen added to phase 4 by the owner
+  (mynos-pa14.8, now 4.6; `doc/decisions/basic.md`, "The screen"):
+  `SCREEN 2` (512×384, 64×48 characters, 256 colours, `PALETTE`,
+  `XSIZE`/`YSIZE`), sprites as the MSX's (`SPRITE`, `PUT SPRITE`,
+  `HIT`), `FRAME`. No code yet.
+- **2026-12-02** — MyNOS BASIC's debugger (mynos-pa14.4.1): `BREAK`,
+  `STEP [n]`, `STEP BACK [n]`. A run counts the statements it starts
+  (the compiler marks them, a statement's bytes kept for `In 40: PRINT
+  x`) and keeps a journal of what came from outside (INPUT, INKEY$,
+  TIMER, the answers of ASK$/HTTP$/CALL, permissions, seeds, the stops at
+  Ready. with what was typed there and the screen as left); going back
+  runs the program again to the statement wanted, from the journal. A
+  line typed at a stop in a procedure now sees its locals. Host tests:
+  183 examples (the debugger's in the decision, the tutorial, the
+  reference, tests/basic/language.md).
+- **2026-12-02** — MyNOS BASIC's debugger tried in its window (QEMU,
+  i386): BREAK, STEP, STEP BACK, CONT as in the tests; a stop's screen is
+  now the one at its last `Ready.`, not after the line that left it
+  (mynos-pa14.4.1 closed). `LINK` is for any two MyNOS machines (the
+  owner): tried first on two QEMUs on one host. The suites on 9de92fe
+  (basic with main f2f45d4): i386 all ok but the 5 ariadne checks (64-bit
+  only), x86_64 237 ok, AArch64 247 ok. main not moved: phase 4 first
+  (the owner).
+- **2026-12-02** — MyNOS BASIC's tasks (mynos-pa14.4.2): `SPAWN`,
+  `SEND`, `RECEIVE`, `TASK`, `PARENT`, each task an OCaml domain with
+  its own machine (the program compiled again for it); the window's
+  host under one lock, let go while it waits; a task's Break or error
+  shown by the program with its number. Tutorial chapter 7, the
+  reference, the errors, the decision updated; host tests: 198 examples.
+- **2026-12-02** — MyNOS BASIC's `LINK` (mynos-pa14.4.3): `other =
+  LINK` waits on TCP 6502, `LINK("address")` reaches it; `SEND`/`RECEIVE`
+  as with tasks; numbers exact on the wire (JSON, fractions as `10/3`);
+  `Link lost` when the other ends. Any two MyNOS machines (the owner);
+  the examples' tests link two tasks through a network of their own.
+  Chapter 11, the reference, the errors updated; host tests: 203
+  examples. Tried in two QEMUs: see the next line.
+- **2026-12-02** — MyNOS BASIC's `SHARE` (mynos-pa14.4.4): `SHARE
+  "name"` publishes the program through httpd (`/disk/web/basic`,
+  `index.json`), `SHARE` lists, `SHARE OFF` takes back; `DIR
+  "http://host"` lists another machine's. Chapter 11, the reference, the
+  errors updated; host tests: 204 examples.
+- **2026-12-02** — MyNOS BASIC's sound on the AY-3-8910 (mynos-pa14.7):
+  `PLAY a$, b$, c$` (three voices, started together), `PLAY(n)`,
+  envelopes `S`/`M`, noise `X`/`Y`; `mml.ml` checks the music
+  everywhere. Chapter 9, the reference updated; host tests: 209
+  examples. Heard in QEMU: see below.
+- **2026-12-02** — MyNOS BASIC's screen (mynos-pa14.8): `SCREEN 2`
+  (512×384, 64×48 characters, 256 colours), `PALETTE`, `XSIZE`/`YSIZE`,
+  sprites (`SPRITE`, `PUT SPRITE`, `HIT`), `FRAME`; the drawing
+  statements now in `screen.ml`, so the examples' tests have a screen.
+  Chapter 8, the reference, appendices A and C updated; host tests: 220
+  examples, none left "not yet": phase 4's parts are all made.
+- **2026-12-02** — Phase 4 tried in QEMU: LINK between two QEMUs (one
+  segment, net-peer's DHCP), SHARE/DIR/LOAD from one to the other, the
+  chip's music recorded (in time with KVM; about three times too slow
+  without it: the chip in bytecode), SCREEN 2 and sprites in
+  screenshots. `basic -p` now flushes its output at each line.
+- **2026-12-02** — MyNOS BASIC's manual: the new chapters' examples
+  all tests with their output (the owner's request), as the old
+  manuals': drawings checked with `POINT` on the examples' screen (the
+  machine's font and palette), `LINK` with `echo.test`, `SHARE` in a
+  session; host tests: 224 examples.
 - **2026-12-02** — `main` moved up to `next` (the owner's decision; a
   fast-forward from 567e0fe): Alessandro's work since 2026-11-28 (159
   commits) and remote IPC, phases 1, 1b and 2 with its guide, are now in

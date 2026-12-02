@@ -19,9 +19,13 @@ val digits : int ref
 (** The decimals {!to_string} shows of a fraction that goes on (10:
     [DIGITS]). *)
 
-val check : (unit -> unit) ref
-(** Called in the long loops (powers, printing); it raises to stop
-    them (Esc). *)
+val set_check : (unit -> unit) -> unit
+(** What is called in the long loops (powers, printing), in this domain
+    (each task of a program has its own): it raises to stop them (Esc). *)
+
+val copy : t -> t
+(** A copy sharing nothing mutable with its number: for a message to
+    another task (an OCaml domain). *)
 
 val zero : t
 val one : t

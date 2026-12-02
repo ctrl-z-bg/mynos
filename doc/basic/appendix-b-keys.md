@@ -5,10 +5,10 @@
 | Key | |
 |---|---|
 | arrows | move the cursor over the whole screen |
-| a character | written over the one under the cursor |
+| a character | written over the one under the cursor; in insert mode, inserted there, the rest of the line moving right |
 | Backspace | deletes the character before the cursor; the rest of the line moves left |
 | Delete | deletes the character under the cursor |
-| Insert | opens a space under the cursor |
+| Insert | insert mode on or off, as on the MSX: the cursor the lower half of its square; Enter and the arrows turn it off |
 | Home | the top left corner |
 | End | after the last character of the line |
 | Ctrl-L | clears the screen |
@@ -44,7 +44,8 @@
 The font is MyNOS BASIC's own, 8 × 8 dots, its letters in 5 × 7 with a
 row below for the tails of g, j, p, q and y; the zero is slashed, so as
 not to be taken for an O. It has the ASCII characters (space to `~`),
-`à`, `…`, the blocks `▀ ▄ █ ▌ ▐ ░ ▒ ▓`, and the four quarters `◐ ◓ ◑ ◒`
+the letters and signs of the Italian keyboard (`à è é ì ò ù`,
+`À È É Ì Ò Ù`, `ç ° £ § €`), `…`, the blocks `▀ ▄ █ ▌ ▐ ░ ▒ ▓`, and the four quarters `◐ ◓ ◑ ◒`
 that turn while the machine waits. A character it does not have is
 drawn as `?`.
 
@@ -71,4 +72,7 @@ FOR c = 9600 TO 9619
   PRINT CHR$(c);
 NEXT
 PRINT
+```
+```output
+▀▁▂▃▄▅▆▇█▉▊▋▌▍▎▏▐░▒▓
 ```

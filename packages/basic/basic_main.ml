@@ -33,16 +33,22 @@ let console_host () =
   let column = ref 0 in
   let print s =
     print_string s;
-    String.iter (fun c -> if c = '\n' then column := 0 else if Char.code c land 0xC0 <> 0x80 then incr column) s in
+    String.iter (fun c -> if c = '\n' then column := 0 else if Char.code c land 0xC0 <> 0x80 then incr column) s;
+    (* a line at once: a program that waits (LINK, RECEIVE) has said why *)
+    if String.contains s '\n' then flush stdout in
   {
     Interp.print;
     column = (fun () -> !column);
-    input = (fun () -> flush stdout; match In_channel.input_line stdin with Some l -> column := 0; Some l | None -> None);
+    input = (fun () ->
+        flush stdout;
+        match Interp.released (fun () -> In_channel.input_line stdin) with
+        | Some l -> column := 0; Some l
+        | None -> None);
     poll = (fun () -> false);
     on_break = (fun _ -> ());
     command = (fun k args -> match k, args with
-        | "WAIT", [ Value.Num n ] -> Mynos.sleep (max 0. (Number.to_float n))
-        | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY"), _ -> ()
+        | "WAIT", [ Value.Num n ] -> Interp.released (fun () -> Mynos.sleep (max 0. (Number.to_float n)))
+        | ("CLS" | "COLOR" | "BORDER" | "LOCATE" | "WAIT" | "BEEP" | "SOUND" | "PLAY" | "FRAME" | "FRAME OFF"), _ -> ()
         | _ -> raise (Value.Error (k ^ " needs the window")));
     point = (fun _ _ -> -1);
     inkey = (fun () -> "");
@@ -52,6 +58,11 @@ let console_host () =
     (* no one to ask: what --allow named, nothing else *)
     confirm = (fun _ -> 'N');
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+    sleep = Mynos.sleep;
+    playing = (fun _ -> false);
+    query = (fun k _ -> raise (Value.Error (k ^ " needs the window")));
+    link_wait = (fun _ _ -> raise (Value.Error "No network here"));
+    link_to = (fun _ -> raise (Value.Error "No network here"));
   }
   |> Mynos_services.host_fields
 
@@ -92,6 +103,20 @@ let run_file file =
     exit (if ok then 0 else 1)
 
 (* {1 In the window} *)
+
+(* the date, "2026-12-02", from MyNOS's clock (days to a civil date:
+   H. Hinnant's algorithm) *)
+let today () =
+  let z = int_of_float (Mynos.time () /. 86400.) + 719468 in
+  let era = (if z >= 0 then z else z - 146096) / 146097 in
+  let doe = z - era * 146097 in
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 in
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100) in
+  let mp = (5 * doy + 2) / 153 in
+  let d = doy - (153 * mp + 2) / 5 + 1 in
+  let m = if mp < 10 then mp + 3 else mp - 9 in
+  let y = yoe + era * 400 + (if m <= 2 then 1 else 0) in
+  Printf.sprintf "%04d-%02d-%02d" y m d
 
 let free_mb () =
   try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> 0
@@ -149,14 +174,24 @@ let window ?(full = false) file =
     request_safe = (fun _ _ -> true); call = (fun _ _ _ _ -> "null");
     confirm = Window.confirm w;
     services = (fun () -> ""); describe = (fun _ -> ""); trace = (fun _ -> "");
+    sleep = Mynos.sleep;
+    playing = Window.playing w;
+    query = Window.query w;
+    link_wait = (fun _ _ -> raise (Value.Error "No network here"));
+    link_to = (fun _ -> raise (Value.Error "No network here"));
   } |> Mynos_services.host_fields
          ~aw:{ Mynos_services.await = (fun ~what ~timeout f -> Window.await w ~what ~timeout f) } in
   Repl.set_host r host;
   r.Repl.read <- (fun () -> Window.read_line w ~input:false);
   r.Repl.cls <- (fun () -> Screen.clear s);
+  r.Repl.at_run <- (fun () -> Screen.at_run s);
+  r.Repl.snapshot <- (fun () -> Screen.snapshot s);
   r.Repl.edit <- Window.edit w;
   r.Repl.error_colour <- (fun on ->
       s.Screen.fg <- (if on then s.Screen.palette.Screen.errors else s.Screen.palette.Screen.text));
+  r.Repl.today <- today;
+  r.Repl.address <- (fun () ->
+      try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "this machine");
   (try Sys.mkdir "/disk/basic" 0o755 with _ -> ());
   r.Repl.dir <- (if Sys.file_exists "/disk/basic" then "/disk/basic" else "/disk");
   boot ~full w;
@@ -224,7 +259,9 @@ let () =
   | [] -> window None
   | [ "-e"; line ] -> run_line line
   | [ "-p"; file ] -> run_file file
-  | "--test" :: files -> exit (Doctest.run ~system:Mynos_services.doctest_system files)
+  | "--test" :: files ->
+    exit (Doctest.run ~system:Mynos_services.doctest_system ~sleep:Mynos.sleep
+            ~font:(data_file "font.txt") ~palette:(data_file "palette.txt") files)
   | [ "--full" ] -> window ~full:true None
   | [ "--full"; file ] -> window ~full:true (Some file)
   | [ "--boot"; "on" ] -> boot_switch true

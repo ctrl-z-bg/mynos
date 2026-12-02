@@ -70,6 +70,9 @@ them: `tests/basic/`, in a lane of `tools/run-tests.sh`).
 - Examples that need a language model run with the fake provider of the
   network tests (`tools/net-peer.py llm`), which answers `echo: ` and the
   question.
+- `<!-- test: not yet -->` on the line before a block: the example of a
+  statement still to be made (phase 4); the tests count it (`N not yet
+  made`) and do not run it. The mark goes when the statement is made.
 
 ## Lines, numbers and labels
 
@@ -1064,10 +1067,14 @@ with each and a first font
   text's.
 - **The font:** thin strokes of one pixel (nearer the MSX than the
   C64), letters in 5×7 with a row below for descenders, the zero
-  slashed; `packages/basic/font.txt`, draft 2, 109 characters (ASCII,
-  `à`, `…`, the blocks, the four quarters of the waiting sign). The
-  rest of the characters MyNOS writes come with phase 2.
-- **The cursor:** a full block, blinking. While `ASK$` waits, the
+  slashed; `packages/basic/font.txt`, draft 2, 125 characters (ASCII,
+  the Italian keyboard's letters and signs, `à è é ì ò ù À È É Ì Ò Ù
+  ç ° £ § €`, added on 2026-12-02 at the owner's request: they were
+  drawn as `?`; `…`, the blocks, the four quarters of the waiting
+  sign). The capitals with an accent keep it in their top row, the
+  letter in the six below.
+- **The cursor:** a full block, blinking; its lower half in insert
+  mode. While `ASK$` waits, the
   waiting sign turns in its place.
 - **The first screen**, then nothing else before `Ready.`:
 
@@ -1125,8 +1132,11 @@ version.
 - **The screen editor:** the arrows move over the whole screen; a
   character is written over the one under the cursor (as on the C64);
   Backspace deletes the one before it and Delete the one under it, the
-  rest of the line moving left; Insert opens a space; Home goes to the
-  top left; Ctrl-L clears the screen; Enter gives the logical line
+  rest of the line moving left; Insert turns the insert mode on and off,
+  as on the MSX (the owner's request, 2026-12-02; it used to open a
+  space, as on the C64): what is typed pushes the rest of the line
+  right, into a new row if it does not fit, and Enter or an arrow ends
+  it; Home goes to the top left; Ctrl-L clears the screen; Enter gives the logical line
   under the cursor to BASIC. `INPUT` reads its line the same way, from
   the end of its prompt; Esc there is a Break.
 - **EDIT:** the whole page for programs without numbers: the file and
@@ -1426,6 +1436,455 @@ Esc always works:
 - waiting: 60 seconds for `ASK$`, `HTTP$` and `CALL`, and Esc at any
   moment.
 
+## Phase 4: the debugger, tasks, two machines, shared programs
+
+After the first public version (mynos-pa14.4). The owner decided on
+2026-12-02, as proposed: one way for two things to talk, **messages**,
+between the tasks of a program (`SPAWN`) and between two machines
+(`LINK`), with the same `SEND` and `RECEIVE`, and never shared memory
+(lists and dictionaries are already values: a message is a copy); the
+tasks on the processor's cores (OCaml's domains: in parallel on x86-64
+and AArch64, in turn on the i386); `SHARE` publishes a program for
+others to load over the network, as the BBSes did, and `LINK` is for
+playing in two, on any two MyNOS machines. The order: the debugger (mynos-pa14.4.1),
+the tasks (.4.2), `LINK` (.4.3), `SHARE` (.4.4), then the MSX's sound,
+three voices, envelopes and noise (mynos-pa14.7), and the screen,
+`SCREEN 2`, sprites and `FRAME` (mynos-pa14.8): both added by the owner
+the same day. Out of this phase, with its own bead: an 8-bit mode
+(mynos-pa14.9).
+
+The examples below were marked `<!-- test: not yet -->` (counted, not
+run) until their part was made. All of it was made on 2026-12-02: the
+marks are gone, and they run as the others; each part's "Made" notes
+say what was settled while making it. The manual (`doc/basic`) teaches
+each part with examples that are tests too: the tasks in chapter 7,
+the screen in chapter 8, the sound in chapter 9, `LINK` and `SHARE` in
+chapter 11 (where `echo.test`, a machine of the examples' own, sends
+back what it gets, and `example.test` serves what `SHARE` shared).
+
+### The debugger: BREAK, STEP, STEP BACK
+
+The debugger is the machine's own `Ready.`: a program stopped (Esc,
+`STOP`, a break point) waits there, its variables can be looked at and
+changed, and `CONT` goes on, as in phase 2. Phase 4 adds:
+
+- `BREAK 120` (or `BREAK name`, a label): the program stops before that
+  line, `Break in 120`, as if Esc had been pressed there. In a program
+  without numbers, the line is its place, as the messages count it.
+  `BREAK` alone lists the break points; `BREAK OFF 120` removes one,
+  `BREAK OFF` all. They stay with the program until `NEW` or `LOAD`, and
+  are not saved with it.
+- `STEP` runs one statement and stops before the next, writing it:
+  `In 40: PRINT x` (`At line 4: …` without numbers). Into procedures
+  too: the next statement may be the first of a `SUB`. `STEP n` runs n.
+  With no program stopped, `STEP` starts it, as `RUN`, and stops before
+  its first statement.
+- `STEP BACK` undoes the last statement run, and writes the statement
+  where the program now stands; `STEP BACK n` undoes n. Undone: the
+  variables, the loops and the calls waiting, the `GOSUB`s, the `DATA`
+  read, `ERR$` and `ERL`, the screen (text, pixels, colours, border),
+  the random numbers (`RND` gives the same ones again).
+
+```session
+> 10 x = 1
+> 20 x = x * 2
+> 30 x = x * 3
+> 40 PRINT x
+> BREAK 30
+Ready.
+> RUN
+Break in 30
+Ready.
+> PRINT x
+2
+Ready.
+> STEP
+In 40: PRINT x
+Ready.
+> PRINT x
+6
+Ready.
+> STEP BACK
+In 30: x = x * 3
+Ready.
+> PRINT x
+2
+Ready.
+> CONT
+6
+Ready.
+```
+
+**After an error.** `CONT` cannot go on (`Can't continue`, as now), but
+`STEP BACK` can: it goes back from the statement that failed, and the
+program is then stopped as after Esc: look, change a variable, `STEP`
+or `CONT`.
+
+```session
+> 10 s = 0 : l = [1, 2, 3]
+> 20 FOR i = 1 TO 4
+> 30   s = s + l[i]
+> 40 NEXT
+> RUN
+Index 4 out of 1 to 3 in 30
+Ready.
+> STEP BACK
+In 40: NEXT
+Ready.
+> PRINT i; " "; s
+3 6
+Ready.
+```
+
+**What cannot be undone**, and is said: what has left the machine. A
+question to the model, a page fetched, a `CALL` to a service (and the
+sound already heard). `STEP BACK` over such a statement goes back all
+the same, and writes what stays done before where it now stands:
+
+```
+Not undone: the HTTP$ of 10
+In 10: a$ = HTTP$("https://example.com/")
+```
+
+Going forward again, `ASK$` and `HTTP$` take their answer from the run's
+record when the question is the same (as `REPLAY`, phase 3): no new
+request, the same answer. `CALL` and `INPUT` are made again; `TIMER`
+keeps the real time.
+
+**How it goes back** (decided while making it, 2026-12-02: the first
+idea, keeping what each statement changes to undo it, cannot go back
+into a `FUNCTION` already returned, whose state was the interpreter's
+own stack). The machine runs the program again from its start, to the
+statement wanted, as fast as it can and without being seen: no waiting
+(`WAIT`), no sound. What came from outside the first time comes from the
+run's journal, in its order: the lines typed for `INPUT`, the keys of
+`INKEY$`, `TIMER`, the answers of `ASK$`, `HTTP$` and `CALL` (and their
+errors), the permissions given, the seeds of `RANDOMIZE`; and every stop
+at `Ready.` on the way, with what was typed there (`x = 5`) done again
+and the screen put back as it was left. So the variables, the
+procedures being called, the loops, the screen, are what they were.
+
+- **How far back:** to the program's start. The journal costs nothing
+  while the program runs, but going back takes the time the program
+  took to get there (less its waiting); Esc stops it where it has got
+  to, as a `Break`.
+- **What forgets it:** changing the program (a line typed, `LOAD`,
+  `NEW`), as for `CONT`: `Can't go back: the program was changed`.
+- **When it cannot:** a program that would go another way the second
+  time (it read something the journal does not have):
+  `Cannot go back: the program went another way`.
+
+### Tasks: SPAWN, SEND, RECEIVE
+
+`t = SPAWN NAME(arguments)` starts the procedure `NAME` as a task of
+its own, which runs at the same time as the program, and gives its
+number. A task has its own variables only: it gets copies of its
+arguments, and its `GLOBAL`s are its own (empty at its start), not the
+program's. Tasks talk only with messages:
+
+- `SEND t, value`: a copy of the value goes to task t's mailbox (at
+  most 1000 messages waiting: past them `SEND` waits). `PARENT` is the
+  task that started this one (the program is task 0), `TASK` this
+  task's number.
+- `RECEIVE` waits for the next message, from anyone, and gives it;
+  `RECEIVE(seconds)` waits at most that long and gives `NULL` if none
+  came (`RECEIVE(0)` only looks). Esc stops the wait. Whoever must know
+  the sender writes it in the message: `SEND PARENT, {"from": TASK, …}`.
+
+```basic
+SUB PART(first, last)
+  s = 0
+  FOR i = first TO last : s = s + i : NEXT
+  SEND PARENT, s
+END SUB
+FOR k = 0 TO 3
+  t = SPAWN PART(k * 250 + 1, k * 250 + 250)
+NEXT
+total = 0
+FOR k = 1 TO 4 : total = total + RECEIVE : NEXT
+PRINT total
+```
+```output
+500500
+```
+
+A message is a copy: what a task does to it is not seen by the sender.
+
+```basic
+SUB MORE(l)
+  APPEND l, 4
+  SEND PARENT, l
+END SUB
+a = [1, 2, 3]
+t = SPAWN MORE(a)
+PRINT RECEIVE
+PRINT a
+PRINT RECEIVE(0)
+```
+```output
+[1, 2, 3, 4]
+[1, 2, 3]
+NULL
+```
+
+- **The machine is one:** every task may `PRINT`, draw and `PLAY` on
+  the one screen and sound, a statement at a time (a `PRINT` is never
+  cut by another task's). The keys are the program's: `INPUT` and
+  `INKEY$` only in task 0 (`Only the program reads the keys`).
+- **The things of 2026** work in tasks: `ASK$`, `HTTP$`, `CALL`; the
+  permissions are asked once for the whole program, and the model's
+  limits count for the session, whoever asks.
+- **An error** in a task that its `TRY` does not catch stops the whole
+  program: `Index 5 out of 1 to 2 in 30 (task 2)`.
+- **The end:** a task ends with its procedure. The program ends when
+  task 0 ends; the tasks still running stop with it. Esc stops all of
+  them, `CONT` goes on with all of them.
+- **At most 16 tasks** at once (`Too many tasks (16)`).
+- **Made (2026-12-02), and settled while making it:** `SPAWN NAME(…)`
+  alone, without `t =`, starts it all the same; a `FUNCTION` may be a
+  task (its value is dropped); `END` in a task ends that task; a `SEND`
+  to a task that has ended is dropped, to one that never was is the
+  error `No task 9`; a program may `SEND TASK, …` to itself; `WAIT` in a
+  task sleeps without looking at the keys (they are the program's);
+  `PARENT` of the program is 0.
+- **The debugger:** `BREAK` stops every task; `STEP` acts on task 0.
+  `STEP BACK` does not go back in a run that started a task (or a
+  `LINK`): the order their messages came in cannot be had again.
+
+How: each task is an OCaml domain with a machine of its own, and the
+program compiled again for it (the compiled code holds its variables:
+compiled once, a task's `GLOBAL` would have been the program's; a
+program is compiled in a few milliseconds). A message is copied whole
+(deep), since the values' sharing until a change is not made for two
+domains. The machine's host (the screen, the window, the keys, the
+sound) is called one task at a time, under one lock, which the window
+lets go while it waits (for a key, the network, the time); a `PRINT`'s
+values are worked out first, then written at once. A task looks at the
+program's state every 1000 instructions and in its waits: when task 0
+stops at `Ready.` the others wait, when it ends they end. A task's
+Break or error goes to task 0, which shows it (`Break in 20 (task 1)`).
+On the i386 the domains run in turn on its one processor; on x86-64 and
+AArch64 on the cores, under MyNOS's one kernel lock
+(`doc/decisions/smp.md`): the computation in parallel, the system calls
+one at a time.
+
+### LINK: two machines
+
+`other = LINK` waits for another machine to link to this one, writing
+its address (`Waiting for a link on 192.168.1.20 (Esc stops)`);
+`other = LINK("192.168.1.20")` links to it. Then `other` is like a task:
+`SEND other, value` and `RECEIVE` carry messages between the two
+programs, with the same rules (copies, `NULL` on a timeout). Any two
+machines running MyNOS (two PCs, two Raspberry Pis, a PC and a Pi, two
+QEMUs on one host); the same program on each, a game for two:
+
+```basic
+INPUT "Address of the other (empty: wait)"; a$
+IF a$ = "" THEN other = LINK ELSE other = LINK(a$)
+x = 0
+WHILE TRUE
+  k$ = INKEY$
+  IF k$ = "a" THEN x = x - 1
+  IF k$ = "d" THEN x = x + 1
+  SEND other, x
+  m = RECEIVE(0)
+  IF m <> NULL THEN PRINT "the other is at "; m
+  WAIT 0.05
+END WHILE
+```
+
+- **The permission** as for `HTTP$`: `Allow the program to link with
+  192.168.1.20? (Y/N/A)`; waiting asks `Allow another machine to link
+  with this one? (Y/N)`, and says who linked: `Linked with 192.168.1.21`.
+- **The wire:** TCP, port 6502; each message one line, the value's text
+  with its numbers exact (a fraction stays a fraction). Only MyNOS BASIC
+  speaks it.
+- **A link lost** (the other ended, the network went): `SEND` and
+  `RECEIVE` to it give the error `Link lost`, which `TRY` catches.
+- **The tests:** first two QEMUs on one host (the owner's choice: the
+  easiest), each a MyNOS of its own; real machines last. The examples'
+  tests link two tasks of one program through a network of the tests'
+  own (as `HTTP$`'s `.test` hosts), where the machine waiting is
+  127.0.0.1.
+- **Made (2026-12-02):** `other` is a number, as a task's; the link's
+  lines are read by a domain of its own into the mailbox of the task
+  that made it, and a link ends with that task (the other side's
+  `RECEIVE` then gives `Link lost`). The wire is JSON with the numbers
+  as they are: an exact one as a fraction (`10/3`), an approximate one
+  after `~`. `basic -p` has `--allow links` (waiting) and `--allow
+  ADDRESS`. Errors: `Cannot link with 10.0.9.10` (no one waits there),
+  `Cannot wait for a link: …` (port 6502 taken), `Not allowed: a link`.
+  `STEP BACK` does not go back in a run that made a link.
+
+### SHARE: programs for others, as on a BBS
+
+`SHARE "invaders"` publishes the program in memory on the network: it is
+saved as `/disk/web/basic/invaders.bas`, which MyNOS's web server
+(`httpd`, started at boot) serves, and its line goes into
+`/disk/web/basic/index.json` (the name, the first `REM` as its
+description, the size, the date). It asks first: `Share invaders on the
+network? Anyone who reaches this machine can load it (Y/N)`.
+`SHARE` alone lists what this machine shares; `SHARE OFF "invaders"`
+takes one back.
+
+From another machine, `DIR "http://192.168.1.20"` lists the programs it
+shares, as a BBS's file list, and `LOAD` takes one (phase 3: the
+program is shown, not run, and `RUN` with an address asks first):
+
+```
+DIR "http://192.168.1.20"
+invaders    2 KB  2026-12-12  Space invaders, in 200 lines
+maze        1 KB  2026-12-10  A maze drawn with RND
+LOAD "http://192.168.1.20/basic/invaders.bas"
+```
+
+Only the program's text goes on the network, never the rest of the
+disk (httpd serves `/disk/web` only).
+
+Made (2026-12-02): `SHARE` says where it is, `Shared as
+http://10.0.9.10/basic/invaders.bas`; a name is of small letters,
+digits, `-` and `_`; `index.json` is a JSON list of `{"name",
+"description", "size", "date"}`; the date is MyNOS's clock's. In the
+examples' tests the `.test` hosts serve the shared programs, so that
+`SHARE`, `DIR "http://example.test"` and `LOAD` meet in one session.
+
+### Sound: the MSX's three voices, envelopes and noise
+
+The sound of phase 2 is one voice of square waves. The MSX had three,
+from its sound chip, the AY-3-8910, with envelopes and noise; phase 4
+gives them to `PLAY` (mynos-pa14.7), with the chip MyNOS already
+emulates for its MSX and Spectrum (`packages/retro/ay8910.ml`): the
+music written as the MSX's sounds as on the MSX.
+
+- `PLAY a$, b$, c$`: three voices, the chip's channels A, B and C,
+  started together; each string its own octave, length, tempo and
+  volume. Each voice has its own queue: a later `PLAY` adds to the
+  voices it gives a string to (`PLAY "", b$` to the second alone).
+  `PLAY a$` is phase 2's, on the first voice.
+- `PLAY(n)`: `TRUE` while voice n (1 to 3) still has music to play,
+  `PLAY(0)` while any has. A program waits for its music with
+  `WHILE PLAY(0) : WEND`.
+- **Envelopes, as the MSX's `PLAY`:** `S` and a number, the shape (0 to
+  15, the chip's: 0 a note that dies away, 8 one that repeats dying
+  away, 14 one that rises and falls...), and `M` and a number, its
+  length (1 to 65535, the chip's period). After `S`, the voice's notes
+  follow the envelope; `V` gives them back a fixed volume. One envelope
+  for the three voices, as the chip has one.
+- **Noise, ours** (the MSX's `PLAY` had none: its programs wrote the
+  chip's registers with `SOUND`): `X` and a number, what the voice
+  sounds, 0 its note (at the start), 1 its note and the noise, 2 the
+  noise alone; `Y` and a number, the noise's pitch, 0 to 31 (one for
+  the chip, as its noise generator is one).
+- `SOUND hz, ms` and `BEEP` as in phase 2, on the first voice.
+
+```basic
+PLAY "T150 O5 L8 E E R E R C E R G4", "T150 O3 L8 C C R C R C C R G4"
+WHILE PLAY(0) : WEND
+PLAY "X2 Y20 S0 M2000 C1"
+```
+
+The first `PLAY` is a melody and its bass; the last an explosion: the
+noise alone, dying away.
+
+### The screen: SCREEN 2, sprites, FRAME
+
+Added by the owner on 2026-12-02, as proposed (mynos-pa14.8): a second
+mode, sprites and frames, the last two in both modes. The look of
+phase 2 stays the machine's own: it starts in `SCREEN 1`.
+
+**`SCREEN 2`: 512×384, 64×48 characters, 256 colours.** Twice `SCREEN
+1` each way, so the picture keeps an integer scale everywhere (the
+window as it is, the whole screen of a Pi 400 at ×2 in 1080p), its
+border twice as wide. The same font: twice as much text.
+
+- `SCREEN n` (1 or 2) clears the screen, takes the sprites away and
+  changes the mode; the program goes on. `RUN` and `NEW` do not change
+  it; `SCREEN 1` at `Ready.` is the way back.
+- The same statements, the coordinates from 0 as in phase 2; `LOCATE`
+  up to 64 columns and 48 rows; `COLOR` and the drawing colours up to
+  255 (`SCREEN 1`: up to 15, as now).
+- `XSIZE` and `YSIZE`: the screen's size in pixels (256 and 192, or 512
+  and 384), so that a program can draw for both.
+- **The 256 colours:** 0 to 15 are phase 2's (a program for `SCREEN 1`
+  has its colours in `SCREEN 2`), 16 to 231 a cube of 6 × 6 × 6 (red,
+  green, blue in six steps each: 16 + 36 r + 6 g + b), 232 to 255 24
+  greys, as the terminals with 256 colours.
+- `PALETTE n, r, g, b` (0 to 255 each) changes colour n, in both modes,
+  at once on the whole screen (the MSX2's `COLOR=`): the old trick of
+  colours that run. `PALETTE` alone gives the machine's colours back;
+  `RUN` does too.
+
+```basic
+SCREEN 2
+PRINT XSIZE; " x "; YSIZE
+SCREEN 1
+PRINT XSIZE; " x "; YSIZE
+```
+```output
+512 x 384
+256 x 192
+```
+
+**Sprites, as the MSX's.** Figures that move over the picture without
+touching it, for games:
+
+- `SPRITE p, rows`: pattern p (0 to 63) from a list of up to 16 texts
+  of up to 16 characters: `.` or a space is clear, `#` the sprite's
+  colour, `0` to `9` and `A` to `F` the colours 0 to 15 (a figure of
+  several colours).
+- `PUT SPRITE n, x, y, p [, colour]`: sprite n (0 to 31) shows pattern
+  p with its top left corner at x, y (in pixels; partly or wholly off
+  the screen is allowed), `#` in that colour (15 if none). `PUT SPRITE
+  n, OFF` takes it away.
+- Sprites are above the picture and the text, the lower number above
+  the higher (as on the MSX); `POINT` sees the picture under them, and
+  `CLS` does not take them away (`SCREEN` does).
+- `HIT(n)`: the list of the sprites whose pixels (not the clear ones)
+  touch sprite n's, `[]` if none.
+
+```basic
+SPRITE 0, ["..##..", ".####.", "######", ".####.", "..##.."]
+PUT SPRITE 1, 100, 100, 0, 6
+PUT SPRITE 2, 102, 101, 0, 9
+PUT SPRITE 3, 200, 50, 0
+PRINT HIT(1); HIT(3)
+```
+```output
+[2][]
+```
+
+**`FRAME`: pictures drawn without being seen.** After a `FRAME`, what
+the program draws (text, graphics, sprites) is shown only at the next
+`FRAME`, all at once, and `FRAME` waits for the next frame of the
+machine (50 a second), so that a game's loop has its pace and nothing
+flickers. `FRAME OFF` shows everything as it is drawn again, and so do
+the program's end, an error, a `Break`, `INPUT` and `Ready.`.
+
+```basic
+SPRITE 0, ["#####", "#####", "#####"]
+FOR x = 0 TO XSIZE - 5
+  PUT SPRITE 0, x, 90, 0, 10
+  FRAME
+NEXT
+```
+
+How: the screen's size becomes a value of the screen (`screen.ml`),
+as phase 1 meant; the pixels stay a byte each (a colour's number, up to
+255); the sprites and the palette are drawn when the window is, on the
+picture's copy at its scale, never in the picture's pixels.
+
+Made (2026-12-02), and settled while making it: `RUN` takes the sprites
+away too (with the colours, as `PALETTE` said), so that a run does not
+start with the last one's figures; `SCREEN` keeps the patterns, and
+takes away only the sprites shown. The machine's drawing statements
+moved from the window into `screen.ml` (`Screen.command`, `query`), so
+that the examples' tests have a screen of their own: `POINT`, `HIT`,
+`XSIZE` are tested as the window runs them. The cube's six steps are
+the terminals' (0, 95, 135, 175, 215, 255), the greys 8 to 238 by 10.
+`FRAME` paces with the window's own clock (50 a second), and the
+window draws nothing between two `FRAME`s; `INPUT`, `Ready.` and a
+question (Y/N) end it.
+
 ## The manual
 
 The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
@@ -1445,7 +1904,11 @@ chapters when its statements work.
   only, above.
 - Another `SCREEN` (a higher resolution): the screen is described by its
   size, palette and font, never written into the code, so that one can
-  be added; not now.
+  be added. Phase 4 adds `SCREEN 2` (mynos-pa14.8, above).
+- The C64's timbres (other waves, ADSR, a filter) and sounds from WAV
+  files: not now (the sound of phase 4 is the MSX's).
+- An 8-bit mode, an emulated Z80 ("MyNOS 8bit", mynos-pa14.9): not in
+  phase 4.
 
 ## Decided by the owner (2026-12-01)
 

@@ -2415,3 +2415,325 @@ Base now costs 23.9 kT a frame, and the switch is msxdsl's again.
 **Lesson.** A port that matches the reference only while it has time to
 spare breaks on the heaviest frame. Compare the cost a frame, not only
 the pictures, and make the profiler see the banks.
+
+## 2026-12-02 — MyNOS BASIC, phase 4 decided: messages, a debugger that goes back
+
+**Decided by the owner, as proposed** (`doc/decisions/basic.md`, "Phase
+4"): the debugger first (`BREAK`, `STEP`, `STEP BACK`), then tasks
+(`SPAWN`, `SEND`, `RECEIVE`), `LINK` for two machines, `SHARE` for
+programs published on the network.
+
+**Choices worth remembering.**
+- One way to talk: messages. A task and a linked machine are the same
+  thing to a program (a number to `SEND` to, a mailbox to `RECEIVE`
+  from). Values were already copies, so a message is a copy and no
+  memory is shared; across domains the copy is deep, since the values'
+  "shared until changed" flag is not made for two domains.
+- `STEP BACK` keeps, while the program runs, what each statement
+  changes. Values shared until changed make keeping one a pointer; the
+  screen's cells and pixels are the costly part. The cost is measured on
+  `measure.bas` before deciding whether the record is always on.
+- What left the machine is not undone, and the machine says so; going
+  forward again, `ASK$` and `HTTP$` come from phase 3's record, as
+  `REPLAY`, so a step back never asks the model twice.
+- `SHARE` needs no new service: httpd already serves `/disk/web` and
+  `LOAD "http://…"` already shows a program before running it.
+- A decision written before its code keeps runnable examples: the mark
+  `<!-- test: not yet -->` makes the tests count them, not run them, so
+  the document can say what will be without breaking lane g.
+
+## 2026-12-02 — MyNOS BASIC: accented letters, and the MSX's Insert
+
+**Symptom.** The owner, typing Italian at `Ready.`: the accented
+letters "not taken".
+
+**Diagnosis.** The key's path was whole: displayd groups a UTF-8
+sequence into one key (`key_length`), the editor writes any code point
+from 32 up. The font was not: draft 2 had 109 characters, `à` the only
+accented one, and a character the font lacks is drawn as `?`.
+
+**Fix.** The Italian keyboard's letters and signs drawn in the same
+style: the small ones with the accent in the two rows above the
+x-height, as `à`; the capitals, which fill seven rows, with the accent
+in the top row and the letter in the six below.
+
+**The Insert key.** Asked by the owner on the same day: Insert opened a
+space (the C64); now it is the MSX's insert mode, a flag of the window,
+shown by the cursor's lower half; a character typed in it goes through
+the same `write_line` as the old Insert, so a line that grows takes a
+new row linked below. The arrows, Home, End and Enter end it, as the
+MSX did.
+
+**Lesson.** A font "with the ASCII characters" is not enough for a
+machine its owner types Italian on: the characters of the keyboard in
+use belong to the font's first draft.
+
+## 2026-12-02 — MyNOS BASIC's debugger: going back by running again
+
+**The plan, and why it changed.** The decision said: keep, while the
+program runs, what each statement changes, and undo it. Reading the
+interpreter to write it: a procedure's call is OCaml's own recursion
+(`exec` calls `exec`, and a `FUNCTION` is called from inside an
+expression's evaluation). Undoing a variable is easy; going back into a
+`FUNCTION` that has returned, half-way through the expression that
+called it, needs a stack that no longer exists.
+
+**The fix.** Go back by running again, as the record-and-replay
+debuggers do. A run counts the statements it starts (the compiler marks
+the first instruction of each, the ends of blocks left out); everything
+that came from outside goes into a journal, in order: INPUT's lines,
+INKEY$ and TIMER (runs of the same value kept once, counted: a loop
+polling the keys does not fill memory), the answers of ASK$, HTTP$ and
+CALL with their errors, Esc while waiting for one, the permissions,
+RANDOMIZE's seed, and each stop at Ready. (made at its start, so that
+what is typed there comes after it in the journal, as it is done
+again). STEP BACK n runs the program from the screen and the random
+generator its run found, taking every outside event from the journal,
+to the statement wanted; the OCaml stack is rebuilt by running. Costs:
+almost nothing while running; going back takes as long as getting there
+(no waiting, no sound).
+
+**Details worth remembering.**
+- Esc is now heard at a statement's start (or inside a long operation,
+  as before): a stop then has an exact place in the count. A line
+  typed at Ready. (no counted statements) hears it anywhere, as before.
+- Three kinds of stops for the journal: between statements, by `STOP`
+  (after its own start), inside a statement (Esc in a long operation:
+  the statement starts again, one more in the count).
+- A divergence is an OCaml exception of its own: as `Value.Error`, a
+  program's `TRY` would have caught it.
+- Testing found what phase 2 had: a line typed at a stop inside a `SUB`
+  did not see its locals (`n has no value`). Now its names are the
+  procedure's when they are its locals, the program's otherwise; it gets
+  its own loops, not the procedure's.
+- In the tests, what the program writes again while going back is not
+  written (the repl's `quiet_back`); in the window it is drawn, and the
+  stops' screens are put back.
+
+**Lesson.** A design written before reading the code is a guess about
+the code. "Undo each statement" assumed the interpreter kept its state
+in data; it keeps half of it in OCaml's stack.
+
+
+## 2026-12-02 — BASIC's debugger in its window: the screen a stop leaves
+
+**Symptom.** Tried by hand in QEMU (BREAK 20, RUN, STEP, STEP, STEP
+BACK 2): the place was right, but the screen put back showed `STEP`
+under `Break in 20` and none of what that STEP had printed, as if it
+had done nothing.
+
+**Cause.** A stop's screen was taken when the stop ended, after the
+line that ended it (the `STEP`) had been typed and echoed.
+
+**Fix.** The screen is taken at each `Ready.` of the stop, before a
+line is read: the last one is the screen before the line that left it,
+with what the lines typed there wrote.
+
+**Lesson.** The tests do not draw (they run with `quiet_back`): what
+going back looks like is seen only in the window.
+
+## 2026-12-02 — BASIC's tasks: SPAWN, SEND, RECEIVE on OCaml's domains
+
+**What.** Phase 4's tasks (mynos-pa14.4.2): `t = SPAWN NAME(…)` runs a
+procedure in a domain of its own; `SEND t, v` and `RECEIVE[(s)]` carry
+copies between them; `TASK`, `PARENT`.
+
+**Decisions taken while making it.**
+- *The program compiled again for each task.* The plan said "the
+  program's code shared, read only"; but the compiled code holds its
+  variables (`Global of Value.t ref`, the cell itself): shared, a task's
+  `GLOBAL` would have been the program's. Compiling again is a few
+  milliseconds, and leaves the interpreter as it was.
+- *One lock for the machine's host*, not a queue of requests to task 0:
+  the host (window, screen, keys, sound) is called by one task at a
+  time; the window lets the lock go where it waits (`next_event`, the
+  sleeps of `WAIT` and of the network's wait), so a task's `PRINT` shows
+  while the program waits for a key. A `PRINT`'s values are worked out
+  first and written at once: a FUNCTION in it that waits for a message
+  does not hold the screen.
+- *Stops go through task 0.* A task's Break (BREAK, STOP, Esc in its
+  wait) or error is put in the group; task 0 sees it when it looks
+  (every 1000 instructions, in its waits, in the window's `poll`) and
+  stops or fails with the task's place: `Break in 20 (task 1)`, `Index 5
+  out of 1 to 2 at line 2 (task 1)` (the place records its task). While
+  task 0 is at `Ready.` the others wait; when it ends, they end
+  (`Task_end`, then joined).
+- `Number.check` (Esc in a long operation) became the domain's own: a
+  global ref would have been the last task's.
+- The host has a `sleep` (a wait for a message sleeps 5 ms at a time):
+  OCaml's `Condition` has no timeout, and Esc must be heard.
+
+**Lesson.** The phrase "sharing the program's code (read only)" was true
+of the instructions and false of the variables they point to: what
+looks read-only must be checked for the references it holds.
+
+## 2026-12-02 — BASIC's LINK: another machine's program as a task
+
+**What.** Phase 4's `LINK` (mynos-pa14.4.3): `other = LINK` waits on
+TCP 6502, `other = LINK("10.0.9.10")` reaches it; then `SEND other, v`
+and `RECEIVE` as with tasks.
+
+**Decisions taken while making it.**
+- *A link is a task's number.* `SEND` looks in the group's links before
+  the mailboxes; a reader (a domain of its own, as `Recv` waits) turns
+  each line into a value in the mailbox of the task that made the link.
+  A link ends with that task, so that the other machine's `RECEIVE`
+  says `Link lost` (a marker in its mailbox) rather than waiting forever.
+- *The wire is JSON with exact numbers*: a fraction as `10/3` (JSON's
+  decimals would have lost 10/3), an approximate one after `~`; the
+  JSON reader of `Value` takes both with `~wire:true`.
+- *The network is the host's* (`link_wait`, `link_to`): MyNOS's `Net`
+  in the program, with `Accept` and `Recv` under a 200 ms timeout so
+  that Esc is heard and the program's end is seen; in the examples'
+  tests, two ends of a pipe in the process (the tests' 127.0.0.1), as
+  `HTTP$` has its `.test` hosts.
+- `LINK` asks: waiting, `Allow another machine to link with this one?
+  (Y/N)` (`--allow links` for `basic -p`); reaching, as `HTTP$` does for
+  a host.
+
+**Lesson.** A connection whose other end ended must become something the
+program sees: here, an error in its next `RECEIVE`, which `TRY` catches.
+
+## 2026-12-02 — BASIC's SHARE: programs for others, through httpd
+
+**What.** Phase 4's `SHARE` (mynos-pa14.4.4): `SHARE "name"` writes the
+program into `/disk/web/basic` (httpd, started at boot, serves it as
+`/basic`) and its entry into `index.json`; `SHARE`, `SHARE OFF`;
+`DIR "http://host"` reads another machine's index.
+
+**Details.** Nothing new on the network side: the web server was there,
+and `LOAD "http://…"` (phase 3) already shows a program without running
+it. The date comes from MyNOS's clock (`Mynos.time`, days turned into a
+civil date: Hinnant's algorithm, no Unix library in the package). In the
+tests, the fake `.test` hosts serve the shared directory: one session
+shares, lists, lists from "another machine" and loads.
+
+**Lesson.** The smallest part of phase 4 was the one whose pieces
+already existed: the work was the listing's format and the index.
+
+## 2026-12-02 — BASIC's sound on the MSX's chip: three voices, envelopes, noise
+
+**What.** Phase 4's sound (mynos-pa14.7): `PLAY a$, b$, c$` on the
+AY-3-8910 that MyNOS emulates for its MSX (`packages/retro/ay8910.ml`,
+now in BASIC's package too), `PLAY(n)`, `S`/`M` envelopes, `X`/`Y`
+noise.
+
+**How.** `mml.ml` reads the music into notes (pure: the interpreter
+checks a `PLAY`'s strings with it, so that a mistake is the same error in
+the window, in `basic -p` and in the tests); `sound_play.ml` keeps a
+queue per voice and runs the chip 5 ms at a time, writing a voice's
+registers when its note begins (the shape register written again at
+each note: the envelope starts again, as the MSX's `PLAY` does), and the
+mixer from the voices' `X`. Voices given music in one `PLAY` start
+together: the shorter queues get a rest first. `PLAY(n)` is answered
+from each voice's end time (uptime), kept when its music is queued: no
+need to ask the player thread. For the debugger, `PLAY(n)`'s answers
+are in the journal (as `TIMER`'s), since `WHILE PLAY(0) : WEND` would
+otherwise count other statements when run again.
+
+**Lesson.** The chip existed and was tested by the MSX's games: BASIC's
+part was the bookkeeping of the queues, not the sound.
+
+## 2026-12-02 — BASIC's SCREEN 2, sprites, PALETTE, FRAME
+
+**What.** Phase 4's screen (mynos-pa14.8): `SCREEN 2` (512×384, 64×48
+characters, 256 colours), `PALETTE`, `XSIZE`/`YSIZE`, the MSX's sprites
+(`SPRITE`, `PUT SPRITE`, `HIT`), `FRAME`.
+
+**How.**
+- The screen's size became the screen's (fields instead of module
+  constants): `screen.ml` and 39 places of `window.ml`. The border is
+  an eighth of the picture each way, so SCREEN 1 at ×2 and SCREEN 2 at
+  ×1 fill the same 640×480 window.
+- The colours are an array of 256 (the palette file's 16, the
+  terminals' cube and greys); `PALETTE` changes it and marks the whole
+  picture to draw again.
+- Sprites are kept apart from the pixels: moving one marks the cells
+  under its old and new places; the window draws the cells, then the
+  sprites over its copy, the higher numbers first.
+- The drawing statements moved from the window into `screen.ml`, with
+  `query` for `XSIZE`, `YSIZE`, `HIT`: the examples' tests now have a
+  screen of their own (no font, no text drawn), so `POINT`, `HIT` and
+  the colours' limits are tested as in the window.
+- `FRAME` sets the window to draw only at the next `FRAME` (`show`
+  instead of `render` where a program runs), then sleeps to the next
+  50th of a second; reading a line or a Y/N answer turns it off.
+
+**Found by the tests.** The decision's own `HIT` example expected two
+sprites to touch that only overlapped by their clear corners: pixel
+by pixel they did not. The example moved (102, 101), the rule stayed.
+
+**Lesson.** Moving the statements out of the window was what made the
+screen testable: a test that cannot see the screen tests nothing of it.
+
+## 2026-12-02 — Phase 4 tried in QEMU: two machines, the chip's sound, SCREEN 2
+
+**LINK between two QEMUs** (tmp/try-link.sh: QEMU's `-netdev
+socket,mcast`, `tools/net-peer.py dhcp`, no `-net user` on the segment):
+A waited on 10.0.9.11, B linked; a text, 10/3 and back 20/3 exact in a
+list; B ended, A's `RECEIVE` said `Link lost`. The first try showed
+nothing: `basic -p` wrote into stdout's buffer, flushed only at an
+`INPUT` or the end, and a program waiting in `LINK` had said nothing.
+The console's print now flushes at each end of line.
+
+**SHARE**: A shared `dice`, B's `DIR "http://10.0.9.11"` listed it
+(`dice 1 KB 2026-12-02 Two dice, for two`), `LOAD` took it, `RUN` ran it.
+
+**The sound, recorded** (`SOUND=wav:`; tmp/try-av.sh): the four parts
+in order, the envelope's notes a second apart and dying away, the
+noise's zero crossings at about 2900 a second. Without KVM (QEMU
+emulating the processor) the music came about three times too slow,
+with gaps: the chip in bytecode costs about a tenth of real time on
+this PC's processor (5 s of sound in 0.46 s), and emulated it does not
+keep up. With KVM it keeps time. To measure on a Pi 400 (mynos-pa14.2.5
+is the Pi's measure).
+
+**SCREEN 2**: the cube of 216 colours and the 24 greys, eight sprites
+of a pattern of colours, one moved with `FRAME` (no flicker), `HIT`.
+On a 1024×768 screen SCREEN 2 is at ×1 (the integer scale the decision
+chose; ×2 at 1080p).
+
+## 2026-12-02 — BASIC's manual: every new example a test with its output
+
+**What.** The owner asked for the documentation of phase 4 with
+examples that are tests, as the old manuals'. Every example of the
+manual now has its output, except the games that read keys (chapter
+10), the dice for two real machines (chapter 11) and the drawings'
+demonstration of `FRAME` alone.
+
+**How.**
+- The examples' screen took the machine's font and palette
+  (`Doctest.run ~font ~palette`): a drawing ends with `PRINT POINT(…)`,
+  and the numbers are the window's (the background 13, not 0).
+- `echo.test`, a machine of the examples' own that sends back what it
+  gets, lets chapter 11 show `LINK` as a reader would use it. Two tasks
+  linked to each other were a true test but a poor lesson, and their
+  two permission questions came in either order.
+- The sound examples wait for their music (`WHILE PLAY(0) : WEND`) and
+  say so: the same output in the window and in the tests.
+
+**Found by the tests.** Three of the new examples were wrong, not the
+interpreter: a colour's square looked for at the wrong place, `PALETTE`
+given approximate numbers (it takes whole ones: `INT`), and a count of
+frames off by one.
+
+**Lesson.** An example with its output is a claim the tests check; an
+example without one only shows that the program is BASIC.
+
+## 2026-12-02 — SHARE's examples inside MyNOS: no directory in /tmp
+
+**Symptom.** The suites on three architectures: inside MyNOS (lane g)
+the two `SHARE` sessions failed, `Cannot share:
+/tmp/basic-share-test/hello.bas: Invalid argument`; on the host they
+passed.
+
+**Cause.** The examples' share directory was a directory made in the
+temporary one; MyNOS's `/tmp` makes no directories (the `mkdir` failed
+quietly, the file's open then failed).
+
+**Fix.** The tests use their own directory where one can be made, the
+temporary directory itself otherwise, and at each example take away
+the index and the programs it lists.
+
+**Lesson.** The host's file system is not MyNOS's: a test that makes
+directories must be run where the program runs.

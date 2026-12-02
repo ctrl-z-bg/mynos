@@ -17,7 +17,11 @@ MyNOS (`basic --test`).
 
 The examples that need the model are tested with the fake provider of
 MyNOS's tests, which answers `echo: ` and the question; those of the
-network with a fake server for the hosts of `.test`.
+network with a fake server for the hosts of `.test` (`example.test`
+also serves what `SHARE` shared; `echo.test` is a machine that `LINK`
+reaches, and that sends back what it gets). The drawings are tested
+too: the examples have a screen of their own, and `POINT` reads it, so
+an example that draws ends by asking the screen what it has.
 
 ## Contents
 

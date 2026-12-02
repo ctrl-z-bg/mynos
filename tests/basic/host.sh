@@ -23,15 +23,15 @@ fi
 # the interpreter's modules, as the package compiles them (spec)
 . packages/basic/spec
 # all but the window's (they need MyNOS: checked apart, below)
-window_only='sound_play.ml window.ml mynos_services.ml basic_main.ml'
+window_only='../retro/ay8910.mli ../retro/ay8910.ml sound_play.ml window.ml mynos_services.ml basic_main.ml'
 mods=
 for f in $SOURCES; do case " $window_only " in *" $f "*) ;; *) mods="$mods $f" ;; esac; done
 rm -rf "$out/src"; mkdir -p "$out/src"
 for f in $SOURCES; do cp "packages/basic/$f" "$out/src/"; done
 cp tests/basic/host_main.ml tests/basic/screen_test.ml "$out/src/"
 cd "$out/src"
-ocamlc -g -custom -I ../num -o ../basic-test nums.cma ../num/nat_stubs.o ../num/bng.o $mods host_main.ml
-ocamlc -g -o ../screen-test screen.cmo screen_test.ml
+ocamlc -g -custom -I ../num -I +unix -o ../basic-test unix.cma nums.cma ../num/nat_stubs.o ../num/bng.o $mods host_main.ml
+ocamlc -g -custom -I ../num -o ../screen-test nums.cma ../num/nat_stubs.o ../num/bng.o number.cmo value.cmo screen.cmo screen_test.ml
 # the window's modules, type-checked against MyNOS's library when it is
 # there (tmp/basic-host/mynos-lib: its .cmi, copied from a built tree)
 if [ -d "$out/mynos-lib" ]; then
@@ -40,7 +40,7 @@ if [ -d "$out/mynos-lib" ]; then
      for m in $(ocamldep -sort *.mli); do
          ocamlc -c -I "$out/mynos-lib" -I +unix -I +threads -o "$out/mynos-lib/${m%.mli}.cmi" "$m" 2>/dev/null || true
      done)
-    ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods sound_play.ml window.ml mynos_services.ml basic_main.ml
+    ocamlc -c -I ../num -I "$out/mynos-lib" -I +threads $mods ay8910.mli ay8910.ml sound_play.ml window.ml mynos_services.ml basic_main.ml
 fi
 cd "$root"
 "$out/screen-test"

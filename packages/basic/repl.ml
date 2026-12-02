@@ -1,7 +1,8 @@
 (* MyNOS BASIC at Ready. (doc/decisions/basic.md, "Lines, numbers and
    labels", "RUN, CONT and the state", "Esc"): a line typed with a number
    goes into the program, one without runs at once; RUN, CONT, LIST, NEW,
-   CLEAR, RENUM, SAVE, LOAD, DIR.
+   CLEAR, RENUM, SAVE, LOAD, DIR; the debugger's BREAK, STEP, STEP BACK
+   (phase 4: interp.ml's journal; going back runs the program again).
 
    The same for the window and for the tests: what is typed comes from
    [read], what is written goes to the interpreter's host. *)
@@ -10,6 +11,7 @@ exception Abandon                       (* the stopped program given up *)
 exception Restart of string             (* given up for a command: RUN *)
 exception Quit                          (* no more input *)
 exception Line_stopped                  (* Esc in a line typed at Ready. *)
+exception Go_back of int                (* STEP BACK at a stop: the run given up, run again to there *)
 
 type mode = Interactive | Batch         (* Batch: a Break ends the program (tests, basic FILE) *)
 
@@ -22,12 +24,27 @@ type t = {
   mutable running : bool;               (* a program runs (not a line typed) *)
   mutable read : unit -> string option; (* a line typed at Ready. *)
   mutable dir : string;                 (* SAVE, LOAD and DIR's *)
+  mutable share_dir : string;           (* SHARE's: what httpd serves as /basic *)
+  mutable today : unit -> string;       (* "2026-12-02": SHARE's dates *)
+  mutable address : unit -> string;     (* this machine's, for SHARE's address *)
   mutable mode : mode;
   mutable cls : unit -> unit;
+  mutable at_run : unit -> unit;        (* RUN: the machine's colours back, no sprites *)
   mutable edit : t -> unit;             (* EDIT: the window's editor *)
   mutable error_colour : bool -> unit;  (* errors in their colour: on, off *)
   mutable file : string option;         (* the program's file: LOAD's, SAVE's *)
   mutable last_error : (string * Interp.loc option) option;   (* EXPLAIN's *)
+  (* the debugger *)
+  mutable snapshot : unit -> (unit -> unit);   (* the screen, to be put back *)
+  mutable quiet_back : bool;            (* going back, nothing written (the tests) *)
+  mutable start_screen : unit -> unit;  (* the screen as the run found it *)
+  mutable start_seed : Random.State.t;
+  mutable cur_stop : Interp.stop_record option;   (* the stop at Ready. now *)
+  mutable cur_ctx : (Interp.proc * Interp.frame) option;   (* its procedure: the locals a line sees *)
+  mutable stop_inside : bool;
+  mutable can_back : bool;              (* the last run, ended, can be gone back in *)
+  mutable ended_inside : bool;          (* on an error, inside its statement *)
+  mutable break_args : string list;     (* BREAK's, as typed *)
 }
 
 let print r s = r.m.Interp.host.Interp.print s
@@ -76,6 +93,24 @@ let set_program r lines =
   r.compiled <- false
 
 (* {1 Commands} *)
+
+(* "In 40: PRINT x", "At line 4: PRINT x" *)
+let statement_text r (loc : Interp.loc option) =
+  match loc with
+  | None -> ""
+  | Some l ->
+    let text = match List.nth_opt r.lines (l.Interp.line - 1) with Some t -> t | None -> "" in
+    let a, b = l.Interp.span in
+    let st = if b > a && b <= String.length text then String.sub text a (b - a) else String.trim text in
+    match l.Interp.number with
+    | Some n -> Printf.sprintf "In %d: %s" n st
+    | None -> Printf.sprintf "At line %d: %s" l.Interp.line st
+
+let place (loc : Interp.loc option) =
+  match loc with
+  | Some { Interp.number = Some n; _ } -> Printf.sprintf "of %d" n
+  | Some l -> Printf.sprintf "at line %d" l.Interp.line
+  | None -> "typed at Ready."
 
 let error r msg loc =
   if msg <> "Break" then r.last_error <- Some (msg, loc);
@@ -163,6 +198,110 @@ let dir r =
     if files = [] then say r "No programs"
     else List.iter (fun f -> print r (Filename.chop_suffix f ".bas"); print r "\n") files
 
+(* {1 SHARE: programs for others, as on a BBS (doc/decisions/basic.md, "SHARE")}
+
+   Shared, a program is a file of share_dir (/disk/web/basic, which
+   MyNOS's web server serves as /basic) and an entry of its index.json:
+   its name, its first REM, its size, its date. DIR "http://…" lists
+   another machine's. *)
+
+let index_file r = Filename.concat r.share_dir "index.json"
+
+let read_index r =
+  match In_channel.with_open_bin (index_file r) In_channel.input_all with
+  | exception Sys_error _ -> []
+  | text ->
+    match Value.of_json text with
+    | Value.List l -> Array.to_list (Value.list_items l)
+    | _ -> []
+    | exception Value.Error _ -> []
+
+let field e k = match e with
+  | Value.Dict d -> (match Value.dict_get d k with Some v -> v | None -> Value.Null)
+  | _ -> Value.Null
+
+let field_s e k = match field e k with Value.Str s -> s | _ -> ""
+
+let write_index r entries =
+  let text = Value.to_json (Value.new_list (Array.of_list entries)) in
+  Out_channel.with_open_bin (index_file r) (fun oc -> output_string oc text; output_char oc '\n')
+
+(* the listing of an index: name, size, date, description *)
+let list_index r entries =
+  if entries = [] then say r "No programs shared"
+  else
+    List.iter (fun e ->
+        let name = field_s e "name" in
+        let size = match field e "size" with Value.Num n -> Number.to_int_round n | _ -> 0 in
+        print r (Printf.sprintf "%-*s%3d KB  %s  %s\n" (max 10 (String.length name + 1)) name
+                   (max 1 ((size + 1023) / 1024)) (field_s e "date") (field_s e "description"))) entries
+
+(* the first REM: the program's description *)
+let description lines =
+  let rem l =
+    let l = String.trim l in
+    let i = ref 0 in
+    while !i < String.length l && Lexer.is_digit l.[!i] do incr i done;
+    let l = String.trim (String.sub l !i (String.length l - !i)) in
+    if String.length l >= 3 && String.uppercase_ascii (String.sub l 0 3) = "REM" then
+      Some (String.trim (String.sub l 3 (String.length l - 3)))
+    else if String.length l >= 1 && l.[0] = '\'' then Some (String.trim (String.sub l 1 (String.length l - 1)))
+    else None in
+  match List.find_map rem lines with Some d -> d | None -> ""
+
+let mkdirs dir =
+  let rec go d =
+    if not (Sys.file_exists d) then begin
+      go (Filename.dirname d);
+      (try Sys.mkdir d 0o755 with Sys_error _ -> ())
+    end in
+  go dir
+
+let share r arg =
+  let arg = String.trim arg in
+  let off = String.length arg >= 3 && String.uppercase_ascii (String.sub arg 0 3) = "OFF" in
+  if arg = "" then list_index r (read_index r)
+  else if off then begin
+    let name = String.lowercase_ascii (name_arg (String.sub arg 3 (String.length arg - 3))) in
+    let entries = read_index r in
+    if not (List.exists (fun e -> field_s e "name" = name) entries) then
+      raise (Value.Error ("Not shared: " ^ name));
+    (try Sys.remove (Filename.concat r.share_dir (name ^ ".bas")) with Sys_error _ -> ());
+    write_index r (List.filter (fun e -> field_s e "name" <> name) entries)
+  end else begin
+    let name = String.lowercase_ascii (name_arg arg) in
+    if name = "" || not (String.for_all (fun c -> Lexer.is_digit c || (c >= 'a' && c <= 'z') || c = '-' || c = '_') name) then
+      raise (Value.Error "A name of letters, digits, - and _");
+    if r.lines = [] then raise (Value.Error "No program to share");
+    (match r.m.Interp.host.Interp.confirm
+             (Printf.sprintf "Share %s on the network? Anyone who reaches this machine can load it (Y/N) " name) with
+     | 'Y' -> ()
+     | _ -> raise (Value.Error "Not shared"));
+    (try
+       mkdirs r.share_dir;
+       let text = String.concat "" (List.map (fun l -> l ^ "\n") r.lines) in
+       Out_channel.with_open_bin (Filename.concat r.share_dir (name ^ ".bas")) (fun oc -> output_string oc text);
+       let d = Value.new_dict () in
+       Value.dict_set d "name" (Value.Str name);
+       Value.dict_set d "description" (Value.Str (description r.lines));
+       Value.dict_set d "size" (Value.Num (Number.of_int (String.length text)));
+       Value.dict_set d "date" (Value.Str (r.today ()));
+       write_index r (List.filter (fun e -> field_s e "name" <> name) (read_index r) @ [ Value.Dict d ])
+     with Sys_error e -> raise (Value.Error ("Cannot share: " ^ e)));
+    say r (Printf.sprintf "Shared as http://%s/basic/%s.bas" (r.address ()) name)
+  end
+
+(* DIR "http://host": the programs another machine shares *)
+let dir_remote r url =
+  let url = if String.ends_with ~suffix:"/" url then String.sub url 0 (String.length url - 1) else url in
+  let m = r.m in
+  m.Interp.allowed <- []; m.Interp.all_hosts <- false;
+  let text = Interp.http m (url ^ "/basic/index.json") None [] in
+  match Value.of_json text with
+  | Value.List l -> list_index r (Array.to_list (Value.list_items l))
+  | _ -> raise (Value.Error "Not a list of programs")
+  | exception Value.Error _ -> raise (Value.Error "Not a list of programs")
+
 (* RENUM [start[, step]]: every line numbered, the jumps to numbers
    following them *)
 let renum r arg =
@@ -209,6 +348,61 @@ let renum r arg =
   r.changed <- true;
   r.compiled <- false
 
+(* {1 Break points} *)
+
+(* the text line BREAK's argument names: a line's number (its place in
+   a program without numbers), or a label *)
+let break_line r arg =
+  let a = String.trim arg in
+  let indexed = List.mapi (fun i l -> (i + 1, l)) r.lines in
+  match int_of_string_opt a with
+  | Some n ->
+    if List.exists (fun l -> line_number l <> None) r.lines then
+      List.find_map (fun (i, l) -> match line_number l with Some (k, _) when k = n -> Some i | _ -> None) indexed
+    else if n >= 1 && n <= List.length r.lines then Some n else None
+  | None ->
+    let want = String.lowercase_ascii a in
+    List.find_map (fun (i, l) ->
+        let rest = match line_number l with Some (_, rest) -> rest | None -> l in
+        match String.index_opt rest ':' with
+        | Some j when String.lowercase_ascii (String.trim (String.sub rest 0 j)) = want -> Some i
+        | _ -> None) indexed
+
+let set_breaks r =
+  Hashtbl.reset r.m.Interp.breaks;
+  List.iter (fun a -> match break_line r a with
+      | Some l -> Hashtbl.replace r.m.Interp.breaks l ()
+      | None -> ()) r.break_args
+
+let break_command r arg =
+  let a = String.trim arg in
+  let ua = String.uppercase_ascii a in
+  let same x y = String.uppercase_ascii (String.trim x) = String.uppercase_ascii (String.trim y) in
+  if a = "" then begin
+    if r.break_args = [] then say r "No break points"
+    else say r ("Break points: " ^ String.concat ", " r.break_args)
+  end else if ua = "OFF" then r.break_args <- []
+  else if String.starts_with ~prefix:"OFF " ua then begin
+    let x = String.trim (String.sub a 4 (String.length a - 4)) in
+    if not (List.exists (same x) r.break_args) then raise (Value.Error ("No break point at " ^ x));
+    r.break_args <- List.filter (fun y -> not (same x y)) r.break_args
+  end else begin
+    if break_line r a = None then raise (Value.Error ("No line " ^ a));
+    if not (List.exists (same a) r.break_args) then r.break_args <- r.break_args @ [ a ]
+  end;
+  set_breaks r
+
+(* STEP [n], STEP BACK [n] *)
+let step_arg arg =
+  let a = String.uppercase_ascii (String.trim arg) in
+  let count s =
+    let s = String.trim s in
+    if s = "" then 1 else match int_of_string_opt s with
+      | Some n when n >= 1 -> n
+      | _ -> raise (Value.Error "STEP n, STEP BACK n") in
+  if a = "BACK" || String.starts_with ~prefix:"BACK " a then `Back (count (String.sub a 4 (String.length a - 4)))
+  else `Step (count a)
+
 (* the procedures of the program, for a line typed *)
 let ensure_compiled r =
   if not r.compiled then begin
@@ -219,26 +413,72 @@ let ensure_compiled r =
 (* a run: what it may reach, asked again; [replay]: the last run's
    record gives the answers (REPLAY), else a new record (RUN). The
    recorder, still on at the end, is stopped and shows what it saw. *)
-let run_program ?(replay = false) r =
+let run_program ?(replay = false) ?(stop_at = max_int) ?back r =
   let m = r.m in
-  r.cls ();
+  (match back with
+   | Some (target, journal) ->
+     (* going back: from the same start, with what came from outside *)
+     r.start_screen ();
+     Random.set_state (Random.State.copy r.start_seed);
+     m.Interp.back <- journal; m.Interp.back_pos <- 0; m.Interp.back_to <- target
+   | None ->
+     r.cls ();
+     r.at_run ();
+     r.start_screen <- r.snapshot ();
+     r.start_seed <- Random.get_state ();
+     m.Interp.back_to <- -1;
+     m.Interp.future <- [];
+     if replay then (m.Interp.replay <- Some (Array.of_list (List.rev m.Interp.record)); m.Interp.replay_pos <- 0)
+     else (m.Interp.replay <- None; m.Interp.record <- []));
   r.changed <- false;
   r.compiled <- true;
   r.running <- true;
+  r.can_back <- false;
   r.last_error <- None;
   m.Interp.allowed <- []; m.Interp.all_hosts <- false; m.Interp.all_calls <- false;
   m.Interp.caught <- None;
-  if replay then (m.Interp.replay <- Some (Array.of_list (List.rev m.Interp.record)); m.Interp.replay_pos <- 0)
-  else (m.Interp.replay <- None; m.Interp.record <- []);
+  m.Interp.journal <- [];
+  m.Interp.undone <- [];
+  m.Interp.stop_at <- stop_at;
+  set_breaks r;
   Fun.protect
     ~finally:(fun () ->
         r.running <- false;
         m.Interp.replay <- None;
+        m.Interp.back_to <- -1;
+        m.Interp.back <- [||];
+        m.Interp.stop_at <- max_int;
+        r.can_back <- not r.changed;
         if m.Interp.tracing then begin
           m.Interp.tracing <- false;
           (try print r (m.Interp.host.Interp.trace false) with _ -> ())
         end)
-    (fun () -> Interp.run m r.lines)
+    (fun () ->
+       match Interp.run m r.lines with
+       | () -> r.ended_inside <- false
+       | exception (Interp.Basic_error _ as e) -> r.ended_inside <- true; raise e
+       | exception Interp.Cannot_go_back ->
+         r.can_back <- false;
+         raise (Value.Error "Cannot go back: the program went another way"))
+
+(* where STEP BACK n goes: the statements to start, from the program's
+   start *)
+let back_target r ~nested n =
+  let m = r.m in
+  if not nested && not r.can_back then raise (Value.Error "No program to go back in");
+  if r.changed then raise (Value.Error "Can't go back: the program was changed");
+  (* the order the tasks' messages came in cannot be had again *)
+  (match m.Interp.no_back with Some why -> raise (Value.Error ("Can't go back: " ^ why)) | None -> ());
+  let cur =
+    if nested then (if r.stop_inside then m.Interp.steps - 1 else m.Interp.steps)
+    else if r.can_back then (if r.ended_inside then m.Interp.steps - 1 else m.Interp.steps)
+    else raise (Value.Error "No program to go back in") in
+  let target = cur - n in
+  if target < 0 then raise (Value.Error "No more steps back");
+  target
+
+let go_back r target =
+  run_program ~back:(target, Array.of_list (List.rev r.m.Interp.journal)) r
 
 (* {1 The model at Ready.: LISTING and EXPLAIN} *)
 
@@ -328,12 +568,23 @@ let command r (s : string) =
         end;
         `Run
       | "CONT" -> `Cont
+      | "STEP" -> step_arg rest
+      | "BREAK" -> break_command r rest; `Done
       | "LIST" -> list r rest; `Done
       | "NEW" -> set_program r []; r.file <- None; r.m.Interp.record <- []; Hashtbl.reset r.m.Interp.globals; r.m.Interp.program <- None; `Done
-      | "CLEAR" -> Hashtbl.reset r.m.Interp.globals; r.compiled <- false; `Done
+      | "CLEAR" ->
+        Hashtbl.reset r.m.Interp.globals; r.compiled <- false;
+        (match r.cur_stop with Some st -> st.Interp.lines <- "CLEAR" :: st.Interp.lines | None -> ());
+        `Done
       | "LOAD" -> load r rest; `Done
       | "SAVE" -> save r rest; `Done
-      | "DIR" -> dir r; `Done
+      | "DIR" ->
+        let a = String.trim rest in
+        if a = "" then dir r
+        else if is_url (name_arg a) then dir_remote r (name_arg a)
+        else raise (Value.Error "DIR, or DIR \"http://address\"");
+        `Done
+      | "SHARE" -> share r rest; `Done
       | "RENUM" -> renum r rest; `Done
       | "EDIT" -> r.edit r; `Done
       | "SYSTEM" -> raise Quit
@@ -342,16 +593,21 @@ let command r (s : string) =
       | "EXPLAIN" -> explain r rest; `Done
       | _ ->
         ensure_compiled r;
+        (* typed at a stop: done again when going back over it *)
+        (match r.cur_stop with Some st -> st.Interp.lines <- s :: st.Interp.lines | None -> ());
         let running = r.running in
         r.running <- false;
-        Fun.protect ~finally:(fun () -> r.running <- running) (fun () -> Interp.run_line r.m s);
+        let ctx = if r.cur_stop <> None then r.cur_ctx else None in
+        Fun.protect ~finally:(fun () -> r.running <- running) (fun () -> Interp.run_line ?ctx r.m s);
         `Done
     end
 
-(* Ready.: lines until the input ends; nested in a Break, until CONT *)
-let rec ready_loop r ~nested =
+(* Ready.: lines until the input ends; nested in a Break, until CONT;
+   at_prompt before each line read *)
+let rec ready_loop ?(at_prompt = ignore) r ~nested =
   let continue = ref true in
   while !continue do
+    at_prompt ();
     match r.read () with
     | None -> raise Quit
     | Some s ->
@@ -364,6 +620,13 @@ let rec ready_loop r ~nested =
          | `Cont ->
            if nested && not r.changed then continue := false
            else (say r "Can't continue"; ready r)
+         | `Step n ->
+           if nested && not r.changed then (r.m.Interp.stop_at <- r.m.Interp.steps + n; continue := false)
+           else if nested then (say r "Can't continue"; ready r)
+           else (run_program ~stop_at:(n - 1) r; ready r)
+         | `Back n ->
+           let target = back_target r ~nested n in
+           if nested then raise (Go_back target) else (go_back r target; ready r)
        with
        | Line_stopped -> ready r
        | Interp.Basic_error (msg, loc) | Interp.Compile_error (msg, loc) -> error r msg loc; ready r
@@ -371,15 +634,40 @@ let rec ready_loop r ~nested =
        | Abandon when not nested -> ())
   done
 
-(* a Break: "Break in 20", and Ready. inside the program, until CONT *)
+(* a Break: "Break in 20", and Ready. inside the program, until CONT;
+   a STEP's stop: the statement that comes, "In 40: PRINT x" *)
 and on_break r loc =
-  error r "Break" loc;
+  let m = r.m in
+  (match m.Interp.stopping with
+   | Interp.Stop_step ->
+     List.iter (fun (what, where) -> say r (Printf.sprintf "Not undone: the %s %s" what (place where)))
+       m.Interp.undone;
+     m.Interp.undone <- [];
+     say r (statement_text r loc)
+   | Interp.Stop_break | Interp.Stop_point -> error r "Break" loc);
   if r.mode = Batch then raise Abandon;
   if not r.running || loc = None then raise Line_stopped;
   ready r;
+  (* the stop in the run's journal: what is typed here is done again,
+     and the screen put back, when going back over it: as it was at the
+     last Ready. of the stop, before the line that left it (a STEP left
+     on the screen without what it did would look as if it did nothing) *)
+  let st = { Interp.at = m.Interp.steps; inside = m.Interp.stop_inside; lines = []; restore = (fun () -> ()) } in
+  m.Interp.journal <- Interp.J_stop st :: m.Interp.journal;
+  let prev = r.cur_stop and prev_inside = r.stop_inside and prev_ctx = r.cur_ctx in
+  r.cur_stop <- Some st;
+  r.cur_ctx <- m.Interp.stop_ctx;
+  r.stop_inside <- m.Interp.stop_inside;
   r.stopped <- true;
   r.changed <- false;
-  Fun.protect ~finally:(fun () -> r.stopped <- false) (fun () -> ready_loop r ~nested:true)
+  m.Interp.stop_at <- max_int;
+  Fun.protect
+    ~finally:(fun () ->
+        r.stopped <- false;
+        r.cur_stop <- prev;
+        r.cur_ctx <- prev_ctx;
+        r.stop_inside <- prev_inside)
+    (fun () -> ready_loop r ~nested:true ~at_prompt:(fun () -> st.Interp.restore <- r.snapshot ()))
 
 (* the machine at Ready., until the input ends *)
 let rec main r =
@@ -387,25 +675,49 @@ let rec main r =
   | () -> ()
   | exception Quit -> ()
   | exception Restart cmd ->
-    (try
-       if cmd = "RUN" then (run_program r; ready r)
-       else if cmd = "REPLAY" then (run_program ~replay:true r; ready r)
-     with
-     | Interp.Basic_error (msg, loc) | Interp.Compile_error (msg, loc) -> error r msg loc; ready r
-     | Value.Error msg | Number.Error msg -> error r msg None; ready r
-     | Abandon -> ()
-     | Restart _ -> ());
-    main r
+    again r (fun () ->
+        if cmd = "RUN" then run_program r
+        else if cmd = "REPLAY" then run_program ~replay:true r)
+  | exception Go_back target -> again r (fun () -> go_back r target)
+
+(* a run that gave the stopped one up, then Ready. (it may give itself
+   up for another) *)
+and again r f =
+  match f () with
+  | () -> ready r; main r
+  | exception Quit -> ()
+  | exception (Interp.Basic_error (msg, loc) | Interp.Compile_error (msg, loc)) -> error r msg loc; ready r; main r
+  | exception (Value.Error msg | Number.Error msg) -> error r msg None; ready r; main r
+  | exception Abandon -> main r
+  | exception Restart cmd ->
+    again r (fun () ->
+        if cmd = "RUN" then run_program r
+        else if cmd = "REPLAY" then run_program ~replay:true r)
+  | exception Go_back target -> again r (fun () -> go_back r target)
 
 let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
-            read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ());
-            edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None } in
+            read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
+            share_dir = "/disk/web/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
+            edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None;
+            snapshot = (fun () -> fun () -> ()); quiet_back = false; start_screen = (fun () -> ());
+            start_seed = Random.get_state (); cur_stop = None; cur_ctx = None; stop_inside = false; can_back = false;
+            ended_inside = false; break_args = [] } in
+  (* a stop gone back over: what was typed there, done again, quietly *)
+  m.Interp.apply_stop <- (fun st ->
+      List.iter (fun l ->
+          if String.uppercase_ascii (String.trim l) = "CLEAR" then Hashtbl.reset m.Interp.globals
+          else try Interp.run_line ?ctx:m.Interp.stop_ctx m l with
+            | Interp.Cannot_go_back as e -> raise e
+            | _ -> ()) (List.rev st.Interp.lines);
+      st.Interp.restore ());
   r
 
 let set_host r host =
-  r.m.Interp.host <- { host with Interp.on_break = on_break r }
+  r.m.Interp.host <- { host with
+                       Interp.on_break = on_break r;
+                       print = (fun s -> if not (r.quiet_back && Interp.going_back r.m) then host.Interp.print s) }
 
 (* a program run as RUN runs it, without Ready.: the tests, basic FILE *)
 let batch r lines =

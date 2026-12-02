@@ -86,8 +86,10 @@ wherever that line is. So to correct a line you do not type it again:
 
 1. move the cursor onto it with the arrow keys;
 2. write over the wrong letters (what you type replaces what is under
-   the cursor), or use Backspace and Delete, and Insert to open a
-   space;
+   the cursor), or use Backspace and Delete; Insert puts the machine in
+   insert mode, as on the MSX: the cursor shrinks to the lower half of
+   its square, and what you type pushes the rest of the line right
+   (Insert again, Enter or an arrow ends it);
 3. press Enter, anywhere on the line.
 
 Try it: move up onto the `PRNT "HELLO"` line, put the cursor on the

@@ -96,6 +96,15 @@ let pages = [
   "/data.json", {|{"name": "MyNOS BASIC", "year": 2026, "tags": ["retro", "exact"], "parent": null}|};
 ]
 
+(* SHARE's directory in the tests: served by the .test hosts as /basic;
+   a directory of its own, or the temporary directory itself where one
+   cannot be made (MyNOS's /tmp) *)
+let share_root =
+  let tmp = Filename.get_temp_dir_name () in
+  let d = Filename.concat tmp "basic-share-test" in
+  (try Sys.mkdir d 0o755 with Sys_error _ -> ());
+  if Sys.file_exists d && Sys.is_directory d then d else tmp
+
 let fake_http _meth url _body _headers _timeout =
   let host = Interp.host_of url in
   if not (String.ends_with ~suffix:".test" host) then raise (Value.Error ("Network error: host not found"));
@@ -103,9 +112,81 @@ let fake_http _meth url _body _headers _timeout =
   let path = String.sub url i (String.length url - i) in
   match List.assoc_opt path pages with
   | Some body -> (200, "OK", body)
-  | None -> (404, "Not Found", "")
+  | None ->
+    let shared = "/basic/" in
+    let n = String.length shared in
+    if String.length path > n && String.sub path 0 n = shared && not (String.contains path '\\')
+       && not (String.length path > n + 1 && String.sub path n 2 = "..") then
+      match In_channel.with_open_bin (Filename.concat share_root (String.sub path n (String.length path - n)))
+              In_channel.input_all with
+      | body -> (200, "OK", body)
+      | exception Sys_error _ -> (404, "Not Found", "")
+    else (404, "Not Found", "")
 
-let run_example ?(model = true) ?(system = no_system) ~session (program : string list) (expected : event list) =
+(* LINK, for the tests: two ends of a pipe of lines, in this process;
+   the machine waiting is 127.0.0.1, and a link to any address reaches it *)
+let fake_waiting : (Interp.link -> unit) option ref = ref None
+let fake_lock = Mutex.create ()
+
+let fake_pair sleep =
+  let m = Mutex.create () and closed = ref false in
+  let ab = Queue.create () and ba = Queue.create () in
+  let side inq outq = {
+    Interp.peer = "127.0.0.1";
+    send_line = (fun s -> Mutex.protect m (fun () ->
+        if !closed then raise (Value.Error "Link lost");
+        Queue.add s outq));
+    recv_line = (fun t ->
+        let rec go w =
+          match Mutex.protect m (fun () ->
+              if not (Queue.is_empty inq) then `Line (Queue.pop inq)
+              else if !closed then `Gone else `Nothing) with
+          | `Line s -> Some s
+          | `Gone -> raise End_of_file
+          | `Nothing -> if w >= t then None else (sleep 0.005; go (w +. 0.005)) in
+        go 0.);
+    close = (fun () -> Mutex.protect m (fun () -> closed := true));
+  } in
+  (side ba ab, side ab ba)
+
+let fake_link_wait sleep check waiting =
+  let got = ref None in
+  Mutex.protect fake_lock (fun () -> fake_waiting := Some (fun l -> got := Some l));
+  waiting "127.0.0.1";
+  let rec go () =
+    match Mutex.protect fake_lock (fun () -> !got) with
+    | Some l -> l
+    | None -> check (); sleep 0.005; go () in
+  Fun.protect ~finally:(fun () -> Mutex.protect fake_lock (fun () -> fake_waiting := None)) go
+
+(* echo.test: a machine of the tests' own that sends back what it gets *)
+let echo sleep =
+  let mine, its = fake_pair sleep in
+  ignore (Domain.spawn (fun () ->
+      let rec go () =
+        match its.Interp.recv_line 0.05 with
+        | Some l -> its.Interp.send_line l; go ()
+        | None -> go ()
+        | exception _ -> () in
+      go ()));
+  { mine with Interp.peer = "echo.test" }
+
+let fake_link_to sleep addr =
+  if addr = "echo.test" then echo sleep else
+  Mutex.protect fake_lock (fun () ->
+      match !fake_waiting with
+      | Some give ->
+        let a, b = fake_pair sleep in
+        fake_waiting := None;
+        give b;
+        a
+      | None -> raise (Value.Error ("Cannot link with " ^ addr)))
+
+(* the machine's font and palette, for the tests' screen (the window's) *)
+let font_text = ref ""
+let palette_text = ref ""
+
+let run_example ?(model = true) ?(system = no_system) ?(sleep = fun _ -> Domain.cpu_relax ()) ~session (program : string list) (expected : event list) =
   let out = Buffer.create 256 in
   let column = ref 0 in
   let pending = ref expected in
@@ -138,6 +219,10 @@ let run_example ?(model = true) ?(system = no_system) ~session (program : string
         | _ -> ())
     | [] -> () in
   let clock = ref 1000. in
+  (* a screen of the test's own, the window's colours: the drawing
+     statements run as in the window, POINT, XSIZE and HIT read it (what
+     PRINT writes goes to the test's text, not to it) *)
+  let screen = Screen.create (Screen.parse_font !font_text) (Screen.parse_palette !palette_text) in
   let host = {
     Interp.print;
     column = (fun () -> !column);
@@ -155,8 +240,10 @@ let run_example ?(model = true) ?(system = no_system) ~session (program : string
     command = (fun k args ->
         match k, args with
         | "WAIT", [ Value.Num n ] -> clock := !clock +. Number.to_float n
-        | _ -> ());
-    point = (fun _ _ -> 0);
+        | _ -> ignore (Screen.command screen k args));
+    point = (fun x y ->
+        if x < 0 || y < 0 || x >= screen.Screen.width || y >= screen.Screen.height then -1
+        else Screen.pixel screen x y);
     inkey = (fun () -> "");
     timer = (fun () -> !clock);
     ask = (fun _system q _timeout ->
@@ -173,10 +260,25 @@ let run_example ?(model = true) ?(system = no_system) ~session (program : string
     services = system.services;
     describe = system.describe;
     trace = system.trace;
+    sleep;
+    playing = (fun _ -> false);
+    query = Screen.query screen;
+    link_wait = fake_link_wait sleep;
+    link_to = fake_link_to sleep;
   } in
   let r = Repl.create host in
   Repl.set_host r host;
+  (* going back, what the program writes again is not the test's *)
+  r.Repl.quiet_back <- true;
+  r.Repl.at_run <- (fun () -> Screen.at_run screen);
+  r.Repl.snapshot <- (fun () -> Screen.snapshot screen);
   r.Repl.dir <- Filename.get_temp_dir_name ();
+  (* SHARE: nothing shared at each example's start *)
+  r.Repl.share_dir <- share_root;
+  List.iter (fun e -> try Sys.remove (Filename.concat share_root (Repl.field_s e "name" ^ ".bas")) with Sys_error _ -> ())
+    (Repl.read_index r);
+  (try Sys.remove (Repl.index_file r) with Sys_error _ -> ());
+  r.Repl.address <- (fun () -> "example.test");
   if session then begin
     r.Repl.read <- (fun () ->
         match next_event () with
@@ -200,6 +302,7 @@ type example = {
   compile_only : bool;                  (* a program without output: it must be BASIC *)
   no_model : bool;                      (* <!-- test: no model --> before it *)
   mynos : bool;                         (* <!-- test: mynos -->: only inside MyNOS *)
+  not_yet : bool;                       (* <!-- test: not yet -->: a statement still to be made *)
 }
 
 let examples file =
@@ -220,20 +323,20 @@ let examples file =
     let l = String.trim a.(!i) in
     (* the marks of the line before the fence *)
     let mark w = !i > 0 && String.trim a.(!i - 1) = "<!-- test: " ^ w ^ " -->" in
-    let no_model = mark "no model" and mynos = mark "mynos" in
+    let no_model = mark "no model" and mynos = mark "mynos" and not_yet = mark "not yet" in
     if l = "```basic" then begin
       let prog, after = block !i in
       if after < n && String.trim a.(after) = "```output" then begin
         let output, after2 = block after in
-        out := { at = !i + 1; session = false; program = prog; output; compile_only = false; no_model; mynos } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output; compile_only = false; no_model; mynos; not_yet } :: !out;
         i := after2
       end else begin
-        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true; no_model; mynos } :: !out;
+        out := { at = !i + 1; session = false; program = prog; output = []; compile_only = true; no_model; mynos; not_yet } :: !out;
         i := after
       end
     end else if l = "```session" then begin
       let s, after = block !i in
-      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false; no_model; mynos } :: !out;
+      out := { at = !i + 1; session = true; program = []; output = s; compile_only = false; no_model; mynos; not_yet } :: !out;
       i := after
     end else incr i
   done;
@@ -248,10 +351,15 @@ let quiet_host = {
   timer = (fun () -> 0.);
   ask = (fun _ _ _ -> ("", 0)); http = fake_http; request_safe = (fun _ _ -> true);
   call = (fun _ _ _ _ -> "null"); confirm = (fun _ -> 'N'); services = (fun () -> "");
-  describe = (fun _ -> ""); trace = (fun _ -> "");
+  describe = (fun _ -> ""); trace = (fun _ -> ""); sleep = ignore; playing = (fun _ -> false);
+  query = (fun _ _ -> Value.Null);
+  link_wait = (fun _ _ -> raise (Value.Error "No network here"));
+  link_to = (fun _ -> raise (Value.Error "No network here"));
 }
 
-let run ?system args =
+let run ?system ?sleep ?(font = "") ?(palette = "") args =
+  font_text := font;
+  palette_text := palette;
   let inside = system <> None in
   (* a directory: its .md files, in order *)
   let files = List.concat_map (fun a ->
@@ -259,10 +367,11 @@ let run ?system args =
         List.map (Filename.concat a)
           (List.sort compare (List.filter (fun f -> Filename.check_suffix f ".md") (Array.to_list (Sys.readdir a))))
       else [ a ]) args in
-  let failed = ref 0 and passed = ref 0 and skipped = ref 0 in
+  let failed = ref 0 and passed = ref 0 and skipped = ref 0 and not_yet = ref 0 in
   List.iter (fun file ->
       List.iter (fun e ->
-          if later ~inside e then incr skipped
+          if e.not_yet then incr not_yet
+          else if later ~inside e then incr skipped
           else if e.compile_only then begin
             match Interp.compile (Interp.create quiet_host) e.program with
             | _ -> incr passed
@@ -271,7 +380,7 @@ let run ?system args =
               Printf.printf "FAIL %s:%d: %s\n" file e.at (Interp.error_text m loc)
           end else begin
             let events = List.concat_map (events_of_line ~session:e.session) e.output in
-            match run_example ~model:(not e.no_model) ?system ~session:e.session e.program events with
+            match run_example ~model:(not e.no_model) ?system ?sleep ~session:e.session e.program events with
             | true, _, _, [] -> incr passed
             | ok, got, want, _ ->
               incr failed;
@@ -281,5 +390,6 @@ let run ?system args =
               incr failed;
               Printf.printf "FAIL %s:%d: %s\n" file e.at (Printexc.to_string ex)
           end) (examples file)) files;
-  Printf.printf "basic examples: %d passed, %d failed, %d for later\n%!" !passed !failed !skipped;
+  Printf.printf "basic examples: %d passed, %d failed, %d for later%s\n%!" !passed !failed !skipped
+    (if !not_yet > 0 then Printf.sprintf ", %d not yet made" !not_yet else "");
   if !failed > 0 then 1 else 0
