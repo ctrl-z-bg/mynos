@@ -3521,3 +3521,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   x86-64 toolchain inside MyNOS. Suites: every failure of the full run
   (gui, files, trace, sound, and on x86-64 the browser's checks, whose
   `pkg` lost its first key under the load) passed in its lane alone.
+- **2026-12-02** — The Services window: its list of services scrolls
+  (the wheel, its bar); with many (a studio's, packages') it went over
+  the words below it (the owner's screenshot).
