@@ -11,7 +11,9 @@
    cell's lower half; a character typed pushes the rest of the line
    right; Enter and the arrows turn it off); Home goes to the top left,
    Ctrl-L clears the screen; Enter gives the logical line under the
-   cursor (all its rows) to BASIC. *)
+   cursor (all its rows) to BASIC; Ctrl-V types MyNOS's clipboard (what
+   another window, or the computer through VNC, copied): each of its
+   lines, then Enter, so that a listing pasted goes in line by line. *)
 
 (* the picture and its border: SCREEN 1's 256x192 in 320x240, SCREEN 2's
    512x384 in 640x480 (a border twice as wide) *)
@@ -281,6 +283,17 @@ let insert_char s c =
   if off mod s.Screen.cols = 0 then (s.Screen.cy <- a + off / s.Screen.cols - 1; s.Screen.cx <- s.Screen.cols)
   else set_cursor_offset s a off
 
+(* Ctrl-V: the clipboard as keys typed, each line's characters then
+   Enter ("\r"); tabs as spaces, CR LF as LF *)
+let paste_keys () =
+  let t = Clipboard.get () in
+  let t = String.concat "" (String.split_on_char '\r' t) in
+  let t = String.map (fun c -> if c = '\t' then ' ' else c) t in
+  let lines = String.split_on_char '\n' t in
+  let n = List.length lines in
+  List.concat (List.mapi (fun i l ->
+      (if l = "" then [] else [ l ]) @ (if i < n - 1 then [ "\r" ] else [])) lines)
+
 let key_edit w k =
   let s = s_of w in
   let cx = s.Screen.cx and cy = s.Screen.cy in
@@ -389,6 +402,11 @@ let read_line w ~input =
         | exception (Ipc.Remote_error _ | Mynos.Error _) -> raise Closed
       end in
     (match ev with
+     | Display.Key "\022" ->                       (* Ctrl-V: before what waits *)
+       let rest = Queue.create () in
+       Queue.transfer pending rest;
+       List.iter (fun k -> Queue.add k pending) (paste_keys ());
+       Queue.transfer rest pending
      | Display.Key ("\r" | "\n") -> enter ()
      | Display.Key "\027" -> if input then (result := None; fin := true)
      | Display.Key k -> key_edit w k
@@ -400,6 +418,11 @@ let read_line w ~input =
   w.cursor_on <- false;
   w.insert <- false;
   render w;
+  (* what is left of a paste: typed after this line, as keys typed ahead *)
+  let rest = Queue.create () in
+  Queue.transfer w.keys rest;
+  Queue.transfer pending w.keys;
+  Queue.transfer rest w.keys;
   !result
 
 (* {1 EDIT: the whole page}
@@ -494,11 +517,12 @@ let edit w (r : Repl.t) =
      | "\027[F" -> cx := Array.length (line ())
      | "\027[5~" -> cy := max 0 (!cy - view); clamp ()
      | "\027[6~" -> cy := min (Array.length !lines - 1) (!cy + view); clamp ()
-     | "\r" | "\n" ->
+     | "\r" | "\n" | "\000nl" ->
        let l = line () in
-       (* the new line keeps the indentation *)
+       (* the new line keeps the indentation (not a pasted one: it has its own) *)
        let indent = ref 0 in
-       while !indent < Array.length l && l.(!indent) = 32 && !indent < !cx do incr indent done;
+       if k <> "\000nl" then
+         while !indent < Array.length l && l.(!indent) = 32 && !indent < !cx do incr indent done;
        set_line (Array.sub l 0 !cx);
        insert_lines (!cy + 1) [| Array.append (Array.make !indent 32) (Array.sub l !cx (Array.length l - !cx)) |];
        incr cy; cx := !indent
@@ -542,6 +566,8 @@ let edit w (r : Repl.t) =
     | Display.Resize (nw, nh) -> resize w nw nh
     | Display.Key "\018" | Display.Scan 0x3F -> result := Some `Run      (* Ctrl-R, F5 *)
     | Display.Key "\027" -> result := Some `Ready
+    | Display.Key "\022" ->                         (* Ctrl-V: the clipboard *)
+      List.iter (fun k -> edit_key (if k = "\r" then "\000nl" else k)) (paste_keys ())
     | Display.Key k -> edit_key k
     | _ -> () in
   while !result = None do

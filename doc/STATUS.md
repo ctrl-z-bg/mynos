@@ -3488,3 +3488,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   browser's clipboard API). Latin-1 to VNC clients, UTF-8 from the page.
   rfbtest checks it (lane c, all three passed); the page by hand.
   Manual 10.16.
+- **2026-12-02** — MyNOS BASIC pastes: Ctrl-V at Ready. types the
+  clipboard line by line (a listing goes in), in EDIT inserts it
+  (JOURNAL-apps). BASIC's host tests passed (228); tried in QEMU.

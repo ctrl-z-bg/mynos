@@ -2785,3 +2785,25 @@ once on purpose.
 
 **Lesson.** An index written by hand is out of date at the next
 chapter; one made from the text, and checked, cannot be.
+
+## 2026-12-02 — MyNOS BASIC did not paste: Ctrl-V was a key like any other
+
+**Symptom.** The owner, through the browser's page /screen (the
+clipboard through VNC, mynos-c1xi): the computer's clipboard reached
+MyNOS's (a Terminal's right click pasted it), but BASIC's window took
+nothing.
+
+**Diagnosis.** BASIC's two editors (the screen editor of Ready. and
+INPUT, `read_line`; the page of EDIT) never asked the clipboard:
+Ctrl-V came as the key "\022", a control character neither editor
+handles.
+
+**Fix.** Ctrl-V types the clipboard (clipboard/1): at Ready. each of its
+lines then Enter, as the old machines' users typed listings in, the
+rest kept as keys typed ahead when a line is entered (a RUN pasted runs
+what came before it); in EDIT its lines inserted with their own
+indentation (Enter's, which keeps the line's, would double it). Tried
+in QEMU: two numbered lines and RUN pasted, the program ran. Appendix B.
+
+**Lesson.** A shared clipboard is only as shared as the programs that
+ask it: each editor needs its own Ctrl-V.

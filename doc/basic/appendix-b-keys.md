@@ -12,6 +12,7 @@
 | Home | the top left corner |
 | End | after the last character of the line |
 | Ctrl-L | clears the screen |
+| Ctrl-V | types MyNOS's clipboard (what another window copied, or the computer through VNC): each line, then Enter, so a listing pasted goes in line by line |
 | Enter | the line under the cursor (all its rows) to BASIC |
 | Esc | stops a program, or an `INPUT` |
 
@@ -26,6 +27,7 @@
 | Backspace | deletes before the cursor; at the start of a line, joins it to the one above |
 | Delete | deletes under the cursor; at the end of a line, joins the next to it |
 | Tab | two spaces |
+| Ctrl-V | inserts MyNOS's clipboard, its lines as they are (their own indentation) |
 | Esc | back to `Ready.`, with the program changed |
 | F5, Ctrl-R | runs the program |
 
