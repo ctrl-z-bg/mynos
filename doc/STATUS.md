@@ -3352,3 +3352,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   machine is heard at now (a new lease), not the one written at pairing
   (JOURNAL-next). The guide's QEMU section uses only `run-demo.sh` and
   `/disk/address`; lane h too, in place of `tools/net-peer.py dhcp`.
+- **2026-12-02** — Published to mynos-packages: nettools 1.2 (c0e6f01,
+  from 1db2493: ipcd and ipc, the half close in sshd), then 1.3
+  (dc15b80, from 7a7db47: the address a machine is heard at). Only
+  nettools' entry changed. Lanes e and h passed on i386, x86_64 and
+  AArch64 before; the guide's steps tried by hand on two QEMUs with
+  nettools from GitHub. Windowed packages built before today ignore
+  MYNOS_DISPLAY ().
