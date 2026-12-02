@@ -48,7 +48,8 @@
 #   fetch/fetch.byte                 HTTP and HTTPS from the command line
 #   ariadne/ariadne.byte             Ariadne, the browser (doc/decisions/browser.md): the package ariadne
 #   log/log.byte                     the kernel's log
-#   play/play.byte                   sound: WAV files, tones (soundd)
+#   play/play.byte                   sound: media files, tones (mediad, soundd)
+#   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
@@ -127,6 +128,7 @@ make -C agent
 make -C services/display
 make -C services/sound
 make -C services/image
+make -C services/media
 make -C services/comp
 make -C services/font
 make -C services/js

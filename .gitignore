@@ -55,6 +55,11 @@ services/sound/soundd
 system/imaged
 services/image/imaged
 services/image/picture
+system/mediad
+services/media/mediad
+services/media/mediatool
+services/media/obj/
+services/media/host/
 system/jsd
 services/js/jsd
 system/vblkd

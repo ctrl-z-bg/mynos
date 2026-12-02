@@ -126,6 +126,12 @@ sound.cmi: sound.mli ipc.cmi
 sound.cmo: sound.ml sound.cmi
 	$(OCAMLC) -c sound.ml
 
+media.cmi: media.mli ipc.cmi
+	$(OCAMLC) -c media.mli
+
+media.cmo: media.ml media.cmi
+	$(OCAMLC) -c media.ml
+
 images.cmi: images.mli ipc.cmi gfx.cmi
 	$(OCAMLC) -c images.mli
 
@@ -192,7 +198,7 @@ tracer.cmi: tracer.mli
 tracer.cmo: tracer.ml tracer.cmi
 	$(OCAMLC) -c tracer.ml
 
-MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
+MODULES = mynos.cmo machine.cmo thread_info.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo json.cmo http.cmo llm.cmo tools.cmo tracer.cmo agent.cmo voice.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo sound.cmo media.cmo images.cmo comp.cmo fontd.cmo js.cmo pager.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

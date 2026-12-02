@@ -83,7 +83,7 @@ naming its release and commit, as libwebp has.
 | Format | Library | Licence |
 |---|---|---|
 | MP3 | minimp3 | CC0 |
-| Vorbis | stb_vorbis (the stb family is already used by imaged) | public domain or MIT |
+| Vorbis | libvorbis, its decoder (Xiph's reference) | BSD-3 |
 | Opus | libopus | BSD-3 |
 | FLAC | dr_flac | public domain or MIT-0 |
 | WAV | mediad's own code (PCM, μ-law, A-law, IEEE float) | — |
@@ -105,6 +105,11 @@ Containers:
 
 Every one of these formats is royalty-free; MP3's patents expired in
 2017. H.264 and AAC are added by choice 9.
+
+**Vorbis: libvorbis, not stb_vorbis** (changed while building A1,
+2026-12-02). stb_vorbis reads Vorbis only inside Ogg; WebM and MP4 give
+mediad bare Vorbis packets, which libvorbis's decoder takes as they are,
+from any container. libvorbis is also the format's reference decoder.
 
 **Assembly code:**
 
@@ -139,6 +144,20 @@ Plus:
   answers `"probably"`, `"maybe"` or `""` from the type and its `codecs`
   parameter.
 - `describe`, as every service.
+
+**As built in A1** (`services/media/mediad.c`, appendix E.15): `open`,
+`feed`, `info`, `play`, `pause`, `volume`, `close` and `can_play` as
+above, and three more that playing showed were needed:
+
+- `end session`: all the bytes have been fed. Until then, a decoder
+  that runs out of bytes waits for more; after it, the media ends there.
+- `status session`: the state (not played yet, playing, paused, ended,
+  failed), the time played and the error, for `currentTime` and the
+  events.
+- `wait session`: answers once the media has ended or failed (`play`
+  waits with it).
+
+`seek` comes with A2 (seeking with `Range`), `frame` with V1.
 
 **Limits:**
 
@@ -462,6 +481,14 @@ exists, as of 2026-12-02:
 | V3 | SIMD code in the decoders where measurements ask for it | the targets of "Architectures" |
 | H0 | Hardware decoding: the investigation of choice 11 | its report, with each path's measurements |
 | later | `playbackRate`; the Media Session API; Clear Key; hardware decoders, as H0 decides | — |
+
+**Done:** A0 and A1 (2026-12-02). `run-tests.sh` (lane g) plays a file of
+each format in MyNOS and finds its tone in what the card played. Under
+QEMU without KVM, an i386 decodes MP3, Opus and AAC at 1.1 to 1.7 times
+the speed they play, and an x86-64 at 5 to 10 times (mediad logs each
+media's decoding time). On the i386 that is enough, with a ring that
+starts once it holds a quarter of a second, but it leaves little margin,
+so V3's SIMD work may be needed for sound as well as for video.
 
 ## Testing
 

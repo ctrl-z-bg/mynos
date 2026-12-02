@@ -960,31 +960,39 @@ appendix H, H.9.
 
 ### PLAY
 
-**Purpose** Plays sound: WAV files and tones.
+**Purpose** Plays sound: media files and tones.
 
-**Syntax** `play FILE.wav` · `play -t HZ [MS]` · `play -v [LEVEL]`
+**Syntax** `play FILE` · `play -t HZ [MS]` · `play -v [LEVEL]`
 
 **Type** Program (`/play.byte`).
 
-**Description** Plays a WAV file (PCM, 8 or 16 bits, mono or stereo, any
-rate from 8000 to 96000 Hz, resampled to the card's 44100 Hz stereo) and returns when it has
-played; `-t` plays a tone of `HZ` for `MS` milliseconds (200); `-v` sets
-the volume (0 to 100) or prints it. Several programs may play at once:
-`soundd` mixes them. On a Raspberry Pi 4 or 400 the sound is the HDMI
-screen's (appendix E.15). Without a sound card (`--no-sound`, a PC
-without a Sound Blaster 16, a Pi without a screen that takes sound) it
-says so and ends with status 1.
+**Description** Plays a media file and returns when it has played: MP3,
+Ogg (Vorbis, Opus or FLAC), Opus, FLAC, M4A and MP4 (AAC, MP3 or Opus),
+WebM (Opus or Vorbis), AAC (ADTS) and WAV files (PCM, IEEE float, A-law,
+mu-law). The media service, `mediad`, reads the file's format from its
+name and its first bytes, decodes it and plays it through `soundd`,
+resampled to the card's 44100 Hz stereo; more than two channels are
+mixed down to two. `-t` plays a tone of `HZ` for `MS` milliseconds
+(200); `-v` sets the volume (0 to 100) or prints it. Several programs may
+play at once: `soundd` mixes them. On a Raspberry Pi 4 or 400 the sound
+is the HDMI screen's (appendix E.15). Without a sound card (`--no-sound`,
+a PC without a Sound Blaster 16, a Pi without a screen that takes sound)
+it says so and ends with status 1; a file it cannot play, with
+`mediad`'s reason. Ctrl-C ends it, and its sound.
 
 **Example**
 
 ```
 mynos:/$ play -t 440 500
 mynos:/$ play /disk/hello.wav
+mynos:/$ play /disk/song.mp3
+mynos:/$ play /disk/notes.txt
+play: /disk/notes.txt: not a media type mediad plays
 mynos:/$ play -v 50
 volume 50
 ```
 
-**See also** appendix E, E.15.
+**See also** appendix E, E.15; `doc/decisions/media.md`.
 
 ---
 

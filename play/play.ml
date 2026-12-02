@@ -1,14 +1,17 @@
-(* play: sound from the command line (mynos-7jn), through soundd.
+(* play: sound from the command line (mynos-7jn), through mediad and
+   soundd.
 
-     play FILE.wav        a WAV file (PCM, 8 or 16 bits, mono or stereo)
+     play FILE            a media file: MP3, Ogg (Vorbis, Opus, FLAC), Opus,
+                          FLAC, M4A and MP4 (AAC), WebM, WAV (mediad)
      play -t HZ [MS]      a tone (200 ms by default)
      play -v [LEVEL]      the volume (0 to 100), or what it is
-     play check           compare soundd's description of its protocol
-                          with module Sound's, and follow a stream's
-                          position as the card plays it (the tests) *)
+     play check           compare soundd's and mediad's descriptions of
+                          their protocols with modules Sound's and Media's,
+                          and follow a stream's position as the card plays
+                          it (the tests) *)
 
 let usage () =
-  prerr_endline "usage: play FILE.wav | play -t HZ [MS] | play -v [LEVEL]";
+  prerr_endline "usage: play FILE | play -t HZ [MS] | play -v [LEVEL]";
   exit 2
 
 let sound () =
@@ -29,6 +32,18 @@ let () =
        && d.requests = Sound.Protocol.requests
     then print_endline "play: soundd describes sound/1 as sound.ml does"
     else (print_endline "play: soundd's description differs from sound.ml's"; exit 1);
+    let d = Ipc.describe "media" in
+    if d.Ipc.protocol = "media/1" && shape d.requests = shape Media.Protocol.requests
+       && d.requests = Media.Protocol.requests
+    then print_endline "play: mediad describes media/1 as media.ml does"
+    else (print_endline "play: mediad's description differs from media.ml's"; exit 1);
+    (* canPlayType's answers *)
+    let answers = List.map (fun t -> Media.can_play t)
+        [ "audio/mpeg"; "audio/ogg; codecs=opus"; "audio/webm; codecs=\"vorbis\"";
+          "audio/mp4; codecs=\"mp4a.40.2\""; "video/webm; codecs=\"vp9, opus\""; "audio/x-nothing" ] in
+    if answers = [ "maybe"; "probably"; "probably"; "probably"; ""; "" ]
+    then print_endline "play: mediad answers canPlayType"
+    else (Printf.printf "play: mediad's canPlayType: %s\n" (String.concat "," answers); exit 1);
     (* a fifth of a second at 48000 Hz, quiet: its position, read every
        20 ms, never goes back, and reaches all of it at the card's pace *)
     let n = 9600 in
@@ -58,7 +73,10 @@ let () =
   | [ "-v" ] -> Printf.printf "volume %d\n" (Sound.volume ~sound:(sound ()) (-1))
   | [ "-v"; v ] -> Printf.printf "volume %d\n" (Sound.volume ~sound:(sound ()) (int v))
   | [ file ] when file <> "" && file.[0] <> '-' ->
-    (match Sound.play_file ~sound:(sound ()) file with
+    ignore (sound ());
+    let media = try Media.connect () with Mynos.Error _ ->
+      prerr_endline "play: no media service (mediad)"; exit 1 in
+    (match Media.play_file ~media file with
      | () -> ()
-     | exception (Failure m | Sys_error m) -> prerr_endline ("play: " ^ m); exit 1)
+     | exception (Failure m | Sys_error m) -> prerr_endline ("play: " ^ file ^ ": " ^ m); exit 1)
   | _ -> usage ()

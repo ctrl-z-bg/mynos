@@ -731,6 +731,7 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 10 | `output` (safe) | `U` | `(rate:I,channels:I)`: the card's (44100, 2) |
 | 11 | `open_shared` | `(rate:I,frames:I)`, then a shared message: a 64-byte header and the ring's frames | `I`: a stream whose samples come through that ring |
 | 12 | `wait` | `(stream:I,frames:I)` | `U`, once a shared stream's ring holds that many frames or fewer |
+| 13 | `pause` | `(stream:I,paused:I)` | `U`: paused (1), it is not mixed and its position stays; 0 plays it again |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -738,8 +739,49 @@ can give a stream its samples through a ring it shares with `soundd`
 in libmynos): it writes frames and moves its counter on, `soundd`'s mix
 takes them and moves its own; no request and no copy per write. The pace of
 the music is the card's: a program writes a second at a time and waits.
-`play` (chapter 13) plays WAV files and tones; module `Sound` opens a
-stream at a WAV file's rate and converts its format on the way.
+`play` (chapter 13) plays tones with module `Sound`, and media files
+through `mediad`.
+
+**mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
+plays media (`doc/decisions/media.md`). A program opens a **session** for
+one media, feeds it the media's bytes in order (a file's, or a
+download's, as they arrive) and plays it; `mediad` finds the format, by
+the MIME Sniffing Standard's rules for audio and video, or from the MIME
+type the program gives, decodes it and writes the sound to a `soundd`
+stream of its own, through a shared ring. The program sends only the
+controls. The decoders are the reference libraries, unchanged, in plain
+C (`third_party/*/README.mynos`): minimp3 (MP3), libvorbis (Vorbis),
+libopus (Opus), dr_flac (FLAC), FAAD2 (AAC, left out by a build with
+`MEDIA_PATENTED=0`), and `mediad`'s own for WAV; the containers are
+libogg's Ogg and `mediad`'s own readers of WebM (Matroska) and MP4,
+plain and fragmented. The encoders' gaps are not played: MP3's LAME
+header, MP4's edit list, Ogg's last granule position and WebM's
+`DiscardPadding` say where the sound starts and ends. A player thread
+tops up each playing session's ring every 20 ms; a ring starts once it
+holds a quarter of a second. The time is the card's: `soundd`'s
+`position`. A session is its creator's and goes when that process ends;
+a media that is not one, or a damaged one, fails its session and nothing
+else. `services/media/mediatool` is the same decoding as a host command,
+for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
+
+| Case | Request | Arguments | Reply |
+|---|---|---|---|
+| 0 | `can_play` (safe) | `type:S` | `S`: `"probably"`, `"maybe"` or `""` (canPlayType's answer, from the type's `codecs` parameter) |
+| 1 | `open` | `hint:S` (a MIME type, `""` to sniff) | `I`: a session |
+| 2 | `feed` | `(session:I,bytes:S)` | `U`; 64 MB a media at most |
+| 3 | `end` | `session:I` | `U`: all the bytes are in |
+| 4 | `info` | `session:I` | `((ready:I,container:S,codec:S),(rate:I,channels:I,duration:I))`, once the headers are read; the duration in ms, -1 unknown |
+| 5 | `play` | `session:I` | `U` |
+| 6 | `pause` | `session:I` | `U` |
+| 7 | `volume` | `(session:I,level:I)` (0–100, -1 asks) | `I` |
+| 8 | `status` | `session:I` | `(state:I,time:I,error:S)`: 0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed; the time played in ms |
+| 9 | `wait` | `session:I` | the same, once ended or failed |
+| 10 | `close` | `session:I` | `U`: it ends, its sound at once |
+
+At the end of each media, `mediad` logs its decoding time against the
+time it plays. In QEMU without KVM, an i386 decodes MP3 at about 1.3
+times the speed it plays, AAC at about 1.1 and FLAC at 10; an x86-64
+decodes them at 5 to 20 times.
 
 ## E.16 pagerd: memory from the pager
 
