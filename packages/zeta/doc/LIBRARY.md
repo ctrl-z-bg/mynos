@@ -1112,7 +1112,7 @@ A scene without logic (§C4).
 | `on BUTTON: STMT` | at the first `pressed` (after the hold-off of §A8) |
 | `on key K: STMT` | |
 | `after N: STMT`, `every N [while C]: STMT` | the timers of §A8 (also in the `scene`s) |
-| `enter: STMT` | after the lines drawn, with the screen off |
+| `enter: STMT` | after the lines drawn, with the screen off (built 2026-12-01: Boot to Shell's logo) |
 | `after N or BUTTON after M: STMT` | after N frames, or at the button if at least M frames have passed |
 | `demo` (as a statement) | §L23 |
 
