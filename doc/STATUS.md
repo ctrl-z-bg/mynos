@@ -3285,3 +3285,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   lists another machine's. Order .4.1-.4.4; richer sound, another
   `SCREEN`, an 8-bit mode out (mynos-pa14.7-.9). The examples are marked
   `<!-- test: not yet -->` (counted, not run) until made. No code yet.
+- **2026-12-02** — MyNOS BASIC, two requests of the owner's: the font
+  has the Italian keyboard's letters and signs (`è é ì ò ù À È É Ì Ò Ù
+  ç ° £ § €`, 125 characters; they were drawn as `?`), and Insert at
+  `Ready.` is the MSX's insert mode (the cursor's lower half; typing
+  pushes the line right; Enter or an arrow ends it), no longer a space
+  opened. Tutorial chapter 1, appendix B and the decision updated.
+

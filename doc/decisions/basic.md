@@ -1067,10 +1067,14 @@ with each and a first font
   text's.
 - **The font:** thin strokes of one pixel (nearer the MSX than the
   C64), letters in 5×7 with a row below for descenders, the zero
-  slashed; `packages/basic/font.txt`, draft 2, 109 characters (ASCII,
-  `à`, `…`, the blocks, the four quarters of the waiting sign). The
-  rest of the characters MyNOS writes come with phase 2.
-- **The cursor:** a full block, blinking. While `ASK$` waits, the
+  slashed; `packages/basic/font.txt`, draft 2, 125 characters (ASCII,
+  the Italian keyboard's letters and signs, `à è é ì ò ù À È É Ì Ò Ù
+  ç ° £ § €`, added on 2026-12-02 at the owner's request: they were
+  drawn as `?`; `…`, the blocks, the four quarters of the waiting
+  sign). The capitals with an accent keep it in their top row, the
+  letter in the six below.
+- **The cursor:** a full block, blinking; its lower half in insert
+  mode. While `ASK$` waits, the
   waiting sign turns in its place.
 - **The first screen**, then nothing else before `Ready.`:
 
@@ -1128,8 +1132,11 @@ version.
 - **The screen editor:** the arrows move over the whole screen; a
   character is written over the one under the cursor (as on the C64);
   Backspace deletes the one before it and Delete the one under it, the
-  rest of the line moving left; Insert opens a space; Home goes to the
-  top left; Ctrl-L clears the screen; Enter gives the logical line
+  rest of the line moving left; Insert turns the insert mode on and off,
+  as on the MSX (the owner's request, 2026-12-02; it used to open a
+  space, as on the C64): what is typed pushes the rest of the line
+  right, into a new row if it does not fit, and Enter or an arrow ends
+  it; Home goes to the top left; Ctrl-L clears the screen; Enter gives the logical line
   under the cursor to BASIC. `INPUT` reads its line the same way, from
   the end of its prompt; Esc there is a Break.
 - **EDIT:** the whole page for programs without numbers: the file and

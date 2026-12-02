@@ -2401,3 +2401,29 @@ programs published on the network.
   `<!-- test: not yet -->` makes the tests count them, not run them, so
   the document can say what will be without breaking lane g.
 
+## 2026-12-02 — MyNOS BASIC: accented letters, and the MSX's Insert
+
+**Symptom.** The owner, typing Italian at `Ready.`: the accented
+letters "not taken".
+
+**Diagnosis.** The key's path was whole: displayd groups a UTF-8
+sequence into one key (`key_length`), the editor writes any code point
+from 32 up. The font was not: draft 2 had 109 characters, `à` the only
+accented one, and a character the font lacks is drawn as `?`.
+
+**Fix.** The Italian keyboard's letters and signs drawn in the same
+style: the small ones with the accent in the two rows above the
+x-height, as `à`; the capitals, which fill seven rows, with the accent
+in the top row and the letter in the six below.
+
+**The Insert key.** Asked by the owner on the same day: Insert opened a
+space (the C64); now it is the MSX's insert mode, a flag of the window,
+shown by the cursor's lower half; a character typed in it goes through
+the same `write_line` as the old Insert, so a line that grows takes a
+new row linked below. The arrows, Home, End and Enter end it, as the
+MSX did.
+
+**Lesson.** A font "with the ASCII characters" is not enough for a
+machine its owner types Italian on: the characters of the keyboard in
+use belong to the font's first draft.
+

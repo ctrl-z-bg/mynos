@@ -6,9 +6,11 @@
    Keys at Ready.: the arrows move over the whole screen; a character
    is written over the one under the cursor; Backspace deletes the one
    before it and Delete the one under it, the rest of the line moving
-   left; Insert opens a space; Home goes to the top left, Ctrl-L clears
-   the screen; Enter gives the logical line under the cursor (all its
-   rows) to BASIC. *)
+   left; Insert turns the MSX's insert mode on and off (the cursor its
+   cell's lower half; a character typed pushes the rest of the line
+   right; Enter and the arrows turn it off); Home goes to the top left,
+   Ctrl-L clears the screen; Enter gives the logical line under the
+   cursor (all its rows) to BASIC. *)
 
 let border_x = 32
 let border_y = 24
@@ -25,6 +27,7 @@ type t = {
   keys : string Queue.t;                      (* typed while a program runs: INKEY$ *)
   mutable last_render : float;
   mutable cursor_on : bool;                   (* the editor shows it *)
+  mutable insert : bool;                      (* Insert: the MSX's insert mode *)
   mutable full : bool;                        (* everything to draw again *)
   mutable sound : Sound_play.t option;
 }
@@ -81,13 +84,14 @@ let render w =
     w.full <- false
   end;
   Gfx.blit w.canvas 0 0 g w.ox w.oy w.canvas.Gfx.width w.canvas.Gfx.height;
-  (* the cursor: its cell in reverse *)
+  (* the cursor: its cell in reverse; in insert mode its lower half *)
   if w.cursor_on && blink () && s.Screen.cx < Screen.cols then begin
     let x = w.ox + s.Screen.cx * 8 * k and y = w.oy + s.Screen.cy * 8 * k in
     let code = Screen.char_at s s.Screen.cx s.Screen.cy in
     let gl = Screen.glyph s code in
-    Gfx.fill g x y (8 * k) (8 * k) (colour w s.Screen.fg);
-    for r = 0 to 7 do
+    let top = if w.insert then 4 else 0 in
+    Gfx.fill g x (y + top * k) (8 * k) ((8 - top) * k) (colour w s.Screen.fg);
+    for r = top to 7 do
       let bits = Char.code gl.[r] in
       for c = 0 to 7 do
         if bits land (0x80 lsr c) <> 0 then Gfx.fill g (x + c * k) (y + r * k) k k (colour w s.Screen.bg)
@@ -221,9 +225,29 @@ let set_cursor_offset s a off =
   s.Screen.cy <- a + off / Screen.cols;
   s.Screen.cx <- off mod Screen.cols
 
+(* insert mode: [c] at the cursor, the rest of the logical line pushed
+   right (into a new row if it does not fit) *)
+let insert_char s c =
+  let a, off = cursor_offset s in
+  let b = Screen.line_end s a in
+  let chars = line_chars s a b in
+  let chars = Array.concat [ Array.sub chars 0 off; [| c |]; Array.sub chars off (Array.length chars - off) ] in
+  let n = Array.length chars in
+  (* the line grows only if its end is not blank *)
+  let chars = if n - 1 > off && chars.(n - 1) = 32 then Array.sub chars 0 (n - 1) else chars in
+  let a = write_line s a chars in
+  let off = off + 1 in
+  (* at a row's end the cursor waits there, as when overwriting *)
+  if off mod Screen.cols = 0 then (s.Screen.cy <- a + off / Screen.cols - 1; s.Screen.cx <- Screen.cols)
+  else set_cursor_offset s a off
+
 let key_edit w k =
   let s = s_of w in
   let cx = s.Screen.cx and cy = s.Screen.cy in
+  (* the arrows, Home and End end the insert mode, as on the MSX *)
+  (match k with
+   | "\027[A" | "\027[B" | "\027[C" | "\027[D" | "\027[H" | "\027[F" -> w.insert <- false
+   | _ -> ());
   match k with
   | "\027[A" -> if cy > 0 then s.Screen.cy <- cy - 1
   | "\027[B" ->
@@ -261,16 +285,7 @@ let key_edit w k =
     let chars = Array.append (Array.sub chars 0 off) (Array.sub chars (off + 1) (Array.length chars - off - 1)) in
     let a = write_line s a (Array.append chars [| 32 |]) in
     set_cursor_offset s a off
-  | "\027[2~" ->
-    let a, off = cursor_offset s in
-    let b = Screen.line_end s a in
-    let chars = line_chars s a b in
-    (* a space opened; the line grows only if its end is not blank *)
-    let chars = Array.concat [ Array.sub chars 0 off; [| 32 |]; Array.sub chars off (Array.length chars - off) ] in
-    let n = Array.length chars in
-    let chars = if chars.(n - 1) = 32 then Array.sub chars 0 (n - 1) else chars in
-    let a = write_line s a chars in
-    set_cursor_offset s a off
+  | "\027[2~" -> w.insert <- not w.insert
   | k when String.length k > 0 && Char.code k.[0] >= 32 && k.[0] <> '\127' ->
     (* a character (or several, pasted), written over the cursor's *)
     let n = String.length k in
@@ -279,7 +294,8 @@ let key_edit w k =
       let d = String.get_utf_8_uchar k !i in
       let c = Uchar.to_int (Uchar.utf_decode_uchar d) in
       i := !i + Uchar.utf_decode_length d;
-      if c >= 32 then begin
+      if c >= 32 && w.insert then insert_char s c
+      else if c >= 32 then begin
         if s.Screen.cx >= Screen.cols then begin
           (* the line goes on in the next row *)
           if s.Screen.cy = Screen.rows - 1 then (Screen.scroll_up s; s.Screen.cy <- s.Screen.cy - 1);
@@ -340,6 +356,7 @@ let read_line w ~input =
     render w
   done;
   w.cursor_on <- false;
+  w.insert <- false;
   render w;
   !result
 
@@ -632,7 +649,7 @@ let open_window ?(full = false) ~title font palette =
   if full then (try Display.fullscreen win true with Ipc.Remote_error _ | Mynos.Error _ -> ());
   let screen = Screen.create font palette in
   let w = { win; screen; canvas = Gfx.create 1 1; scale = 0; ox = 0; oy = 0; keys = Queue.create ();
-            last_render = 0.; cursor_on = false; full = true; sound = Sound_play.create () } in
+            last_render = 0.; cursor_on = false; insert = false; full = true; sound = Sound_play.create () } in
   layout w;
   w
 
