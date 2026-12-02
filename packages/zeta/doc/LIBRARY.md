@@ -466,8 +466,11 @@ swap as the vertical's) and the cells on the MSX2 (both axes: the second
 name table at 0x3C00, over the sprite patterns past the first 128 of
 8x8; hscroll.zt and scroll.zt run on msx2), `bank N` on the MSX's
 MegaROM (the map, the flags and the routines that read them in bank N,
-through trampolines; hwbank.zt), the smooth maps (L6). Not built yet:
-`bank auto`, `bank` on the Spectrum. The 128K's second screen for the
+through trampolines; hwbank.zt), the smooth maps (L6). On the Spectrum
+`bank N` is the MSX's MegaROM bank and is ignored: the map stays in the
+program's memory, as `megarom` is the MSX's only (2026-12-02,
+scrollbank.zt: one source for the MSX2 and both Spectrums). Not built
+yet: `bank auto` (mynos-3rsx.27). The 128K's second screen for the
 vertical view (2026-12-01): bank 7 at 0xC000 (the program under 0xC000,
 else one screen as before), the next view drawn on the hidden screen a
 few rows each frame of the step (its cells compared with that screen's
@@ -475,7 +478,11 @@ own map), at the swap the rest, the sprites off, the rows outside the
 view copied across, the maps moved over and the screen shown at the next
 interrupt: tests/zeta/games/scroll.zt 26.5 kT a frame on average, the
 swap's at most 65.7 kT, inside the 128K's 69.9 (one screen: 13.5 kT, the
-swap's frame lasting two). Axis x keeps one screen.
+swap's frame lasting two). Axis x too (2026-12-02): the next view, a
+column on, drawn on the hidden screen a few rows each frame of the step
+(the map's rows ZSX_W apart), at the swap the rest: hscroll.zt 13.8 kT a
+frame, the swap's 50.4 kT (one screen: the swap's frame lasting two,
+69.9 kT).
 
 ## L6. `Scroller smooth` (MSX1, MSX2)
 

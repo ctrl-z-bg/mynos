@@ -1348,7 +1348,7 @@ let build (g : game) =
   let shadow = !target = "zx128" && world && !shadow_ok in
   (* the 128K's vertical scroller: its next view on the hidden screen
      (bank 7 at 0xC000, the program under it; else one screen) *)
-  let scroll2 = !target = "zx128" && scroll && not (List.mem_assoc "ZSX_W" g.equates) && !shadow_ok in
+  let scroll2 = !target = "zx128" && scroll && !shadow_ok in
   let scroll2 = scroll2 && not code_banks in
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";

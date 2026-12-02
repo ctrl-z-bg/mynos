@@ -3354,3 +3354,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   HudLayer.score converts in assembly, the generator drops a reload of A
   from a cell A holds. Zeta suite 151 ok. Left, minor: a one-line jitter
   at a screen split in a few single frames (Run, Caves).
+- **2026-12-02** — Zeta's Scroller cells (mynos-3rsx.18, closed): the
+  128K's second screen on axis x too (hscroll.zt: a fill frame 13.8 kT,
+  the swap's 50.4 kT, no frame lasting two any more); `bank N` on a
+  scroller is the MSX MegaROM's and ignored on the Spectrum, so one source
+  builds for both (scrollbank.zt). Zeta suite 154 ok.

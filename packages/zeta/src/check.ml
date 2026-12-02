@@ -3164,7 +3164,10 @@ let rec scroller_equates (s : scroller) =
     "ZS_NT1", (if !build_target = "msx2" then 0x3C00 else 0x1C00);
     (* the 128K's second screen: the rows drawn on the hidden screen each
        frame of a step (the frames: the MSX's chunks) *)
-    "ZS2_K", (let frames = (32 * s.s_rows + s.s_chunk - 1) / s.s_chunk in (s.s_rows + frames - 1) / frames) ]
+    "ZS2_K", (let frames = if s.s_x then (s.s_rows + s.s_rpf - 1) / s.s_rpf
+                else (32 * s.s_rows + s.s_chunk - 1) / s.s_chunk in (s.s_rows + frames - 1) / frames);
+    (* a row of the next view to the next one, in the map: down 32, along x a map's width *)
+    "ZS2_STRIDE", (if s.s_x then s.s_w else 32) ]
   @ (if s.s_hw then hw_equates s else [])
   @ (if s.s_x then [ "ZSX_W", s.s_w; "ZSX_SKIP", s.s_w - 32; "ZSX_LAST", s.s_w - 32; "ZSX_RPF", s.s_rpf;
                      "ZSX_ROWS", s.s_rows; "ZSX_OFS0", 32 * s.s_top; "ZSX_W1", s.s_w - 1; "ZSX_TOP8", 8 * s.s_top;
@@ -4512,7 +4515,10 @@ let check (decls : Syntax.decl list) : game =
                        s_bank = (match List.assoc_opt "bank" opts with
                            | Some (Some { Syntax.e = Name "auto"; _ }) -> err line "bank auto: not yet (bank N)"
                            | Some (Some _) when String.starts_with ~prefix:"zx" !build_target ->
-                             err line "%s … bank N on the Spectrum: not yet (its drawing routines, shared with the sprites' and their exx/af', cannot be split from the home's; on the MSX's MegaROM it is)" cls
+                             (* the MSX's MegaROM bank: on the Spectrum the map stays in the
+                                program's memory, as megarom N is the MSX's only (the 128K's
+                                window at 0xC000 is the second screen's) *)
+                             ignore cls; 0
                            | Some (Some e) -> let b = int_of line (eval [] e) in check_bank line ("object " ^ n) b; b
                            | Some None -> err line "bank N"
                            | None -> 0);

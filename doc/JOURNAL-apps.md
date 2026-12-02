@@ -2451,3 +2451,31 @@ last check.
 
 **Lesson.** The placement must see every call, including those into
 the runtime: a call it does not see is a trampoline it does not avoid.
+
+## 2026-12-02 — Zeta: the 128K's second screen along x; a scroller's bank on the Spectrum
+
+**Done (mynos-3rsx.18).**
+- The horizontal Scroller cells on the 128K now uses the second screen,
+  as the vertical one did since 2026-12-01. During a step the next view
+  is drawn on the hidden screen, a few rows a frame; the swap finishes it
+  and shows it. hscroll.zt costs 13.8 kT a fill frame and 50.4 kT for
+  the swap, inside the 128K's 69.9; on one screen the swap's frame took
+  two. The end picture is the 48K's, pixel for pixel.
+- `bank N` on a scroller is the MSX MegaROM's and is ignored on the
+  Spectrum, as `megarom` already was (the owner's choice), so a game
+  that banks its scroller on the MSX still builds for the Spectrum
+  (scrollbank.zt: the MSX2 and both Spectrums).
+
+**How.**
+- The vertical code took the next view's rows from the map 32 bytes
+  apart. zs2_rows now follows a pointer that moves ZS2_STRIDE a row:
+  32 for the vertical scroller, the map's width for the horizontal one.
+  A zsx2_begin points it at the next view's column.
+- zsx_step calls the same zs2_rows and zs2_swap as the vertical one.
+
+**Why not a real bank on the 128K.** The 128K pages one 16 KB window, at
+0xC000, and the second screen lives there (bank 7). A map in a bank would
+mean switching that window to and fro while drawing on the hidden screen.
+
+**Lesson.** One routine with its step as a parameter served both
+directions; the axis was only a question of the stride.
