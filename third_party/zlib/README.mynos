@@ -1,0 +1,7 @@
+zlib 1.3.1 (https://github.com/madler/zlib, tag v1.3.1; tarball sha256
+17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c), its
+compression and decompression sources only (not gz*'s file I/O, but for gzguts.h, which zutil.c includes; nor the
+contrib, examples and build files), unchanged. Jean-loup Gailly and Mark
+Adler's, under the zlib licence (LICENSE). MyNOS's compression service,
+compd (services/comp), and its font service, fontd (services/font: WOFF's
+tables), use it.

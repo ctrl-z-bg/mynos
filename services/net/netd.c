@@ -592,6 +592,76 @@ static void ping_timeouts(void) {
 
 /* ---------------------------------------------------------------- DNS */
 
+/* the hosts file, /disk/hosts: lines of an IPv4 address and its names
+   ("10.0.2.2 web-platform.test www.web-platform.test"; # a comment), the
+   names answered before DNS (lwIP's local host list). Read by a thread of
+   its own (every 2 s: a file system may take its time, or not be there),
+   its table taken by lwIP's thread when it changed */
+#define HOSTS_FILE "/disk/hosts"
+#define HOSTS_MAX 64
+struct host_entry { char name[DNS_LOCAL_HOSTLIST_MAX_NAMELEN + 1]; ip_addr_t addr; };
+static struct host_entry hosts_read[HOSTS_MAX];   /* the reader's, under hosts_lock */
+static int hosts_count, hosts_version, hosts_applied;
+static pthread_mutex_t hosts_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void * hosts_reader(void * arg) {
+  static char text[8192];
+  unsigned long last = 1;
+  (void)arg;
+  for (;;) {
+    FILE * f = fopen(HOSTS_FILE, "r");
+    size_t n = 0;
+    unsigned long sum = 5381;
+    if (f) { n = fread(text, 1, sizeof text - 1, f); fclose(f); }
+    text[n] = 0;
+    for (size_t i = 0; i < n; i++) sum = sum * 33 + (unsigned char)text[i];
+    if (!f) sum = 0;
+    if (sum != last) {
+      struct host_entry got[HOSTS_MAX];
+      int count = 0;
+      char * line, * save;
+      last = sum;
+      for (line = strtok_r(text, "\n", &save); line && count < HOSTS_MAX; line = strtok_r(NULL, "\n", &save)) {
+        char * hash = strchr(line, '#'), * word, * save2;
+        ip_addr_t addr;
+        if (hash) *hash = 0;
+        word = strtok_r(line, " \t\r", &save2);
+        if (!word || !ipaddr_aton(word, &addr)) continue;
+        while ((word = strtok_r(NULL, " \t\r", &save2)) != NULL && count < HOSTS_MAX)
+          if (strlen(word) <= DNS_LOCAL_HOSTLIST_MAX_NAMELEN) {
+            strcpy(got[count].name, word);
+            got[count].addr = addr;
+            count++;
+          }
+      }
+      pthread_mutex_lock(&hosts_lock);
+      memcpy(hosts_read, got, sizeof got[0] * count);
+      hosts_count = count;
+      hosts_version++;
+      pthread_mutex_unlock(&hosts_lock);
+    }
+    mynos_sleep(2000000);
+  }
+  return NULL;
+}
+
+/* lwIP's thread: the reader's latest table, if new (before each lookup) */
+static void load_hosts(void) {
+  static int started;
+  if (!started) {
+    pthread_t t;
+    started = 1;
+    pthread_create(&t, NULL, hosts_reader, NULL);
+  }
+  pthread_mutex_lock(&hosts_lock);
+  if (hosts_version != hosts_applied) {
+    hosts_applied = hosts_version;
+    dns_local_removehost(NULL, NULL);
+    for (int i = 0; i < hosts_count; i++) dns_local_addhost(hosts_read[i].name, &hosts_read[i].addr);
+  }
+  pthread_mutex_unlock(&hosts_lock);
+}
+
 static void on_resolved(const char * name, const ip_addr_t * addr, void * arg) {
   (void)name;
   if (addr == NULL) reply_error(IDX(arg), "host not found");
@@ -603,7 +673,9 @@ static void on_resolved(const char * name, const ip_addr_t * addr, void * arg) {
 
 static void do_resolve(int ch, const char * name) {
   ip_addr_t addr;
-  err_t e = dns_gethostbyname(name, &addr, on_resolved, ARG(ch));
+  err_t e;
+  load_hosts();
+  e = dns_gethostbyname(name, &addr, on_resolved, ARG(ch));
   if (e == ERR_OK) on_resolved(name, &addr, ARG(ch));
   else if (e != ERR_INPROGRESS) reply_error(ch, "cannot resolve");
 }
@@ -763,6 +835,7 @@ static void do_connect_tls(int ch, const char * host, long long port) {
   s->tls = 1;
   s->peer_port = (u16_t)port;
   strcpy(s->host, host);
+  load_hosts();
   e = dns_gethostbyname(host, &addr, on_tls_resolved, ARG(id));
   if (e == ERR_OK) tls_start(s, &addr);
   else if (e != ERR_INPROGRESS) { s->state = S_FREE; reply_error(ch, "cannot resolve"); }

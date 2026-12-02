@@ -1,0 +1,1055 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * jsd: the JavaScript service (registered as "js", protocol js/1, module
+ * Js on the OCaml side; doc/decisions/browser.md, M6), QuickJS-ng
+ * (third_party/quickjs-ng). A program makes a context (a page's), runs
+ * code in it, and gets the value or the exception, and what console
+ * printed. Each context is a runtime of its own: its memory limited, its
+ * stack limited, a run stopped after RUN_MS. In C, a process of its own:
+ * a page's scripts are untrusted, and a fault here does not take the
+ * browser down. The DOM comes next: handles to the browser's nodes.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/random.h>
+#include <mynos.h>
+#include <mynos_wire.h>
+#include "../../third_party/quickjs-ng/quickjs.h"
+#include "webcrypto.h"
+#include "jscache.h"
+
+#define SERVICE  "js"
+#define PROTOCOL "js/1"
+#define MAXCTX 256   /* contexts, all pages' (a page of ad iframes passes 32) */
+#define MEMORY (512 * 1024 * 1024)      /* a page's heap, at most (an SPA's passes 64 MB in QuickJS) */
+/* JavaScript's recursion: the service runs on a stack of its own, BIG
+   (QuickJS's interpreter takes about 1 KB of C stack a call: browsers
+   allow some 10000 calls), JavaScript given all but a megabyte of it;
+   without it, on the process's 1 MB stack (USER_STACK_NPAGES), 768 KB */
+#define BIG (16 * 1024 * 1024)
+static size_t stack_limit = 768 * 1024;
+#define RUN_MS 20000                     /* a run's script's time, then an exception */
+#define JOB_MS 5000                      /* each of its promise jobs' at least */
+#define RUN_CAP_MS 60000                 /* a run's whole, its jobs too (one page's
+                                            runaway would hold jsd's others) */
+#define CONSOLE_MAX (256 * 1024)         /* what console keeps of a run */
+
+/* a runtime's state, shared by its contexts (a page's, and its same-origin
+   frames' realms): the run's deadline, the context whose run it is */
+/* a run's reads of the page (dcache): a request's bytes, its reply's */
+struct dentry { char * key; unsigned int klen; char * val; unsigned int vlen; };
+#define DCACHE 2048                      /* entries (a power of 2); full: emptied */
+
+struct rtstate {
+  long deadline;                         /* ms, while running */
+  struct context * running;
+  int users;
+  struct dentry * dcache;                /* DCACHE entries, or NULL */
+  int dcache_n;
+};
+
+struct context {
+  int used, id, owner;
+  JSRuntime * rt;
+  struct rtstate * rs;
+  JSContext * cx;
+  char * out;                            /* console's text in this run */
+  size_t out_len, out_cap;
+  char dom[64];                          /* the DOM's service (the browser's), or "" */
+  int dom_svc;                           /* ... its entry in doms[] (-1: none) */
+  /* promises rejected with no handler yet (the HTML Standard's "about to
+     be notified rejected promises"): told after the run's jobs */
+  JSValue unhandled[32][2];              /* the promise, the reason */
+  int n_unhandled;
+};
+
+static struct context ctxs[MAXCTX];
+static int next_id = 1;
+
+static long now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+/* ---- a run's reads of the page, remembered until it writes: each call
+   is a round trip to the browser (Repubblica's timers make 17 000 a run,
+   6 000 of them getComputedStyle's, 9 000 body, documentElement,
+   ownerDocument), and within a run (its jobs too) the page changes only
+   by the run's own writes. Per runtime (a page and its same-origin
+   frames' realms: one's write empties it for all); emptied at each run's
+   start (the browser's changes, the user's, come between runs) and at any
+   call not in [reads]: only operations that answer from the tree, its
+   styles and its layout, with no effect ---- */
+static const char * const reads[] = {
+  "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
+  "computed", "box", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf", NULL
+};
+static int is_read(const char * op, size_t n)
+{
+  int i;
+  for (i = 0; reads[i]; i++) if (strlen(reads[i]) == n && !memcmp(reads[i], op, n)) return 1;
+  return 0;
+}
+static unsigned int dhash(const char * k, unsigned int n)
+{
+  unsigned int h = 2166136261u, i;
+  for (i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 16777619u;
+  return h;
+}
+static void dcache_clear(struct rtstate * rs)
+{
+  int i;
+  if (!rs->dcache || rs->dcache_n == 0) return;
+  for (i = 0; i < DCACHE; i++)
+    if (rs->dcache[i].key) { free(rs->dcache[i].key); free(rs->dcache[i].val); rs->dcache[i].key = NULL; }
+  rs->dcache_n = 0;
+}
+static struct dentry * dcache_find(struct rtstate * rs, const char * k, unsigned int n)
+{
+  unsigned int i, j;
+  if (!rs->dcache) return NULL;
+  for (j = 0, i = dhash(k, n) & (DCACHE - 1); j < DCACHE && rs->dcache[i].key; j++, i = (i + 1) & (DCACHE - 1))
+    if (rs->dcache[i].klen == n && !memcmp(rs->dcache[i].key, k, n)) return &rs->dcache[i];
+  return NULL;
+}
+static void dcache_add(struct rtstate * rs, const char * k, unsigned int n, const char * v, unsigned int vn)
+{
+  unsigned int i;
+  char * kc, * vc;
+  if (!rs->dcache && !(rs->dcache = calloc(DCACHE, sizeof *rs->dcache))) return;
+  if (rs->dcache_n >= DCACHE / 2) dcache_clear(rs);
+  kc = malloc(n); vc = malloc(vn ? vn : 1);
+  if (!kc || !vc) { free(kc); free(vc); return; }
+  memcpy(kc, k, n); memcpy(vc, v, vn);
+  for (i = dhash(k, n) & (DCACHE - 1); rs->dcache[i].key; i = (i + 1) & (DCACHE - 1)) ;
+  rs->dcache[i].key = kc; rs->dcache[i].klen = n; rs->dcache[i].val = vc; rs->dcache[i].vlen = vn;
+  rs->dcache_n++;
+}
+static long dom_cached;
+/* JSD_NO_DCACHE (set at build): no reads remembered (to compare) */
+#ifdef JSD_NO_DCACHE
+static const int dcache_on = 0;
+#else
+static const int dcache_on = 1;
+#endif
+
+/* a run's calls to the DOM's service: how many, the time waited for them,
+   that of the registry's lookups among it (a slow run logs them) */
+static long dom_calls, dom_lookups;
+static long long dom_us, lookup_us;
+/* the DOM's services (a browser's each: the contexts of its pages share
+   it): the port, looked up once (again if it no longer answers), and a
+   session on it (doc/decisions/typed-ipc.md, "Sessions"; mynos-85zk.4):
+   one channel for all the calls, kept while a context uses the service.
+   jsd runs its scripts on one thread, so the calls on a channel never
+   overlap. JSD_NO_SESSION (set at build): a channel per call, as before
+   (to compare) */
+#define DOM_PROTOCOL "dom/1"
+#define DOM_WAIT_MS 30000                /* a fetch through the DOM's service may take a while */
+#define MAXDOM 16
+struct domsvc {
+  char name[64];
+  int users;                             /* contexts with this DOM (0: a free entry) */
+  int port;                              /* -1: not looked up */
+  int ch;                                /* the session's channel, -1: none open */
+};
+static struct domsvc doms[MAXDOM];
+#ifdef JSD_NO_SESSION
+static const int session_on = 0;
+#else
+static const int session_on = 1;
+#endif
+
+/* the entry for a DOM's service, one more user: -1 if the table is full */
+static int dom_use(const char * name)
+{
+  int i, free_i = -1;
+  for (i = 0; i < MAXDOM; i++) {
+    if (doms[i].users > 0 && strcmp(doms[i].name, name) == 0) { doms[i].users++; return i; }
+    if (doms[i].users == 0 && free_i < 0) free_i = i;
+  }
+  if (free_i < 0) return -1;
+  snprintf(doms[free_i].name, sizeof doms[free_i].name, "%s", name);
+  doms[free_i].users = 1;
+  doms[free_i].port = -1;
+  doms[free_i].ch = -1;
+  return free_i;
+}
+
+static void dom_close(struct domsvc * d)
+{
+  if (d->ch >= 0) { mynos_freeChannel(d->ch); d->ch = -1; }
+}
+
+/* a context gone: its service's session closes with its last user (the
+   browser's session thread then ends) */
+static void dom_release(int i)
+{
+  if (i < 0 || i >= MAXDOM || doms[i].users == 0) return;
+  if (--doms[i].users == 0) { dom_close(&doms[i]); doms[i].name[0] = 0; }
+}
+
+/* a channel to the service: its port looked up if not yet, or again if it
+   no longer answers (the browser restarted its service); < 0 if none */
+static int dom_connect(struct domsvc * d)
+{
+  int ch = -1;
+  if (d->port >= 0) ch = mynos_connectToPort(d->port);
+  if (ch < 0) {
+    long long l0 = now_us();
+    d->port = mynos_registryLookUp(d->name);
+    lookup_us += now_us() - l0; dom_lookups++;
+    if (d->port < 0 || (ch = mynos_connectToPort(d->port)) < 0) { d->port = -1; return -1; }
+  }
+  return ch;
+}
+
+/* a request to the service and its reply (0), or < 0: the channel freed
+   then, so that a late reply is never read as the next call's. A request
+   is never sent twice: only one the kernel refused (the session's other
+   end already gone: not delivered) goes again, once, on a new channel */
+static int dom_exchange(struct domsvc * d, const char * buf, unsigned int len, mynos_msg_t ** msg)
+{
+  int r;
+  if (!session_on) {
+    int ch = dom_connect(d);
+    if (ch < 0) return -1;
+    mynos_send(ch, (void *)buf, len, 0);
+    r = mynos_recv(ch, msg, 0, DOM_WAIT_MS);
+    mynos_freeChannel(ch);
+    return r < 0 ? -2 : 0;
+  }
+  if (d->ch < 0 && (d->ch = dom_connect(d)) < 0) return -1;
+  r = mynos_send(d->ch, (void *)buf, len, 0);
+  if (r == MYNOS_ERR_BROKEN) {
+    dom_close(d);
+    if ((d->ch = dom_connect(d)) < 0) return -1;
+    r = mynos_send(d->ch, (void *)buf, len, 0);
+  }
+  if (r < 0) { dom_close(d); return -1; }
+  if (mynos_recv(d->ch, msg, 0, DOM_WAIT_MS) < 0) { dom_close(d); return -2; }
+  return 0;
+}
+
+/* ---- replies ---- */
+
+static void send_reply(int ch, wire_writer * w)
+{
+  if (w->error) {
+    wire_writer_free(w);
+    wire_writer_init(w);
+    wire_reply_error(w, "jsd: out of memory");
+  }
+  mynos_send(ch, w->buf, w->len, 0);
+  mynos_freeChannel(ch);
+  wire_writer_free(w);
+}
+
+static void reply_error(int ch, const char * m)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_error(&w, m);
+  send_reply(ch, &w);
+}
+
+static void reply_unit(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  send_reply(ch, &w);
+}
+
+/* ---- console ---- */
+
+static void out_add(struct context * c, const char * s, size_t n)
+{
+  if (c->out_len + n > CONSOLE_MAX) n = CONSOLE_MAX > c->out_len ? CONSOLE_MAX - c->out_len : 0;
+  if (n == 0) return;
+  if (c->out_len + n + 1 > c->out_cap) {
+    size_t cap = (c->out_len + n + 1) * 2;
+    char * b = realloc(c->out, cap);
+    if (!b) return;
+    c->out = b; c->out_cap = cap;
+  }
+  memcpy(c->out + c->out_len, s, n);
+  c->out_len += n;
+}
+
+/* console.log, .info, .warn, .error, .debug: the arguments as strings,
+   separated by spaces, a line each call (warn and error marked) */
+static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv, int magic)
+{
+  /* a realm's console: the running run's (its reply carries it) */
+  struct context * c = JS_GetContextOpaque(cx);
+  int i;
+  if (c->rs && c->rs->running) c = c->rs->running;
+  (void)this;
+  if (magic == 1) out_add(c, "warning: ", 9);
+  if (magic == 2) out_add(c, "error: ", 7);
+  for (i = 0; i < argc; i++) {
+    size_t n;
+    const char * s = JS_ToCStringLen(cx, &n, argv[i]);
+    if (i > 0) out_add(c, " ", 1);
+    if (s) { out_add(c, s, n); JS_FreeCString(cx, s); }
+    else { JS_FreeValue(cx, JS_GetException(cx)); out_add(c, "?", 1); }
+  }
+  out_add(c, "\n", 1);
+  return JS_UNDEFINED;
+}
+
+static int interrupt(JSContext * cx, void * opaque)
+{
+  struct rtstate * rs = opaque;
+  (void)cx;
+  return rs->deadline > 0 && now_ms() > rs->deadline;
+}
+
+/* a promise rejected without a handler, or one given a handler later */
+static void rejection(JSContext * cx, JSValueConst promise, JSValueConst reason, bool is_handled, void * opaque)
+{
+  struct context * c = JS_GetContextOpaque(cx);
+  (void)opaque;
+  int i;
+  if (!is_handled) {
+    if (c->n_unhandled < 32) {
+      c->unhandled[c->n_unhandled][0] = JS_DupValue(cx, promise);
+      c->unhandled[c->n_unhandled][1] = JS_DupValue(cx, reason);
+      c->n_unhandled++;
+    }
+    return;
+  }
+  for (i = 0; i < c->n_unhandled; i++)
+    if (JS_VALUE_GET_PTR(c->unhandled[i][0]) == JS_VALUE_GET_PTR(promise)) {
+      JS_FreeValue(cx, c->unhandled[i][0]);
+      JS_FreeValue(cx, c->unhandled[i][1]);
+      c->unhandled[i][0] = c->unhandled[c->n_unhandled - 1][0];
+      c->unhandled[i][1] = c->unhandled[c->n_unhandled - 1][1];
+      c->n_unhandled--;
+      return;
+    }
+}
+
+/* the rejections left unhandled: __unhandledRejection(promise, reason)
+   (the browser's: the unhandledrejection event), else the console */
+static void tell_rejections(struct context * c)
+{
+  JSValue global = JS_GetGlobalObject(c->cx);
+  JSValue hook = JS_GetPropertyStr(c->cx, global, "__unhandledRejection");
+  int i, n = c->n_unhandled;
+  c->n_unhandled = 0;
+  for (i = 0; i < n; i++) {
+    if (JS_IsFunction(c->cx, hook)) {
+      JSValue r = JS_Call(c->cx, hook, global, 2, c->unhandled[i]);
+      if (JS_IsException(r)) JS_FreeValue(c->cx, JS_GetException(c->cx));
+      JS_FreeValue(c->cx, r);
+    } else {
+      const char * m = JS_ToCString(c->cx, c->unhandled[i][1]);
+      out_add(c, "error: Uncaught (in promise) ", 29);
+      if (m) { out_add(c, m, strlen(m)); JS_FreeCString(c->cx, m); }
+      out_add(c, "\n", 1);
+    }
+    JS_FreeValue(c->cx, c->unhandled[i][0]);
+    JS_FreeValue(c->cx, c->unhandled[i][1]);
+  }
+  JS_FreeValue(c->cx, hook);
+  JS_FreeValue(c->cx, global);
+}
+
+/* __microtaskCheckpoint(): the jobs queued (promises' callbacks), run now:
+   HTML's microtask checkpoint, which "clean up after running script" does
+   once a callback has returned to an empty stack (an IndexedDB request's
+   listeners: their promises' callbacks while the transaction is active).
+   The caller says the stack is otherwise its own; not within itself */
+static int checkpointing;
+static JSValue microtask_checkpoint(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  struct context * c = JS_GetContextOpaque(cx);
+  JSContext * jc;
+  int k;
+  (void)this_val; (void)argc; (void)argv;
+  if (checkpointing) return JS_UNDEFINED;
+  checkpointing = 1;
+  while ((k = JS_ExecutePendingJob(JS_GetRuntime(cx), &jc)) != 0) {
+    if (k < 0) {
+      JSValue e = JS_GetException(jc);
+      const char * m = JS_ToCString(jc, e);
+      out_add(c, "error: (in a promise) ", 22);
+      if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
+      out_add(c, "\n", 1);
+      JS_FreeValue(jc, e);
+    }
+  }
+  checkpointing = 0;
+  return JS_UNDEFINED;
+}
+
+/* __random(n): n random bytes (at most 65536), the kernel's (getrandom),
+   as an ArrayBuffer: crypto.getRandomValues's source */
+static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  static unsigned char buf[65536];
+  int32_t n = 0;
+  size_t got = 0;
+  (void)this_val;
+  if (argc < 1 || JS_ToInt32(cx, &n, argv[0]) < 0) return JS_EXCEPTION;
+  if (n < 0 || n > (int32_t)sizeof buf) return JS_ThrowRangeError(cx, "__random: 0 to 65536 bytes");
+  while (got < (size_t)n) {
+    ssize_t r = getrandom(buf + got, (size_t)n - got, 0);
+    if (r <= 0) return JS_ThrowInternalError(cx, "__random: no randomness from the kernel");
+    got += (size_t)r;
+  }
+  return JS_NewArrayBufferCopy(cx, buf, (size_t)n);
+}
+
+/* __dom(op, ...args): the DOM's operation [op], at the browser's service
+   (protocol dom/1: one request, call (op:S, args:L<S>) -> L<S>); the
+   answer as an array of strings, an error thrown. The arguments are made
+   strings; the DOM's API over it is JavaScript (Ariadne's prelude) */
+
+static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, mynos_msg_t * msg);
+
+static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  struct context * c = JS_GetContextOpaque(cx);
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int i;
+  (void)this;
+  if (c->dom[0] == 0) return JS_ThrowReferenceError(cx, "no DOM in this context");
+  if (argc < 1) return JS_ThrowTypeError(cx, "__dom: no operation");
+  wire_writer_init(&w);
+  wire_put_cstring(&w, DOM_PROTOCOL);
+  wire_put_int(&w, 0);
+  for (i = 0; i < argc; i++) {
+    size_t n;
+    const char * s = JS_ToCStringLen(cx, &n, argv[i]);
+    if (!s) { wire_writer_free(&w); return JS_EXCEPTION; }
+    if (i == 1) wire_put_int(&w, argc - 1);          /* the arguments: a list */
+    wire_put_string(&w, s, (unsigned int)n);
+    JS_FreeCString(cx, s);
+  }
+  if (argc == 1) wire_put_int(&w, 0);
+  /* a read remembered in this run: answered from there; any other call
+     forgets them */
+  int read;
+  {
+    size_t n;
+    const char * op = JS_ToCStringLen(cx, &n, argv[0]);
+    read = dcache_on && op && is_read(op, n);
+    if (op) JS_FreeCString(cx, op);
+  }
+  if (!w.error) {
+    if (!read) dcache_clear(c->rs);
+    else {
+      struct dentry * e = dcache_find(c->rs, w.buf, w.len);
+      if (e) {
+        wire_writer_free(&w);
+        dom_cached++;
+        return dom_reply(cx, e->val, e->vlen, NULL);
+      }
+    }
+  }
+  /* the time waited for the browser does not count against the run's */
+  long t0 = now_ms();
+  long long u0 = now_us();
+  /* the service's session: the request, its reply */
+  if (w.error || c->dom_svc < 0) {
+    wire_writer_free(&w);
+    return JS_ThrowInternalError(cx, "the DOM's service is not there");
+  }
+  switch (dom_exchange(&doms[c->dom_svc], w.buf, w.len, &msg)) {
+  case 0: break;
+  case -1:
+    wire_writer_free(&w);
+    return JS_ThrowInternalError(cx, "the DOM's service is not there");
+  default:
+    wire_writer_free(&w);
+    return JS_ThrowInternalError(cx, "the DOM's service did not answer");
+  }
+  if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
+  dom_calls++; dom_us += now_us() - u0;
+  /* the page is gone (Ariadne closed its session: a navigation unloaded
+     it): its run ends at once (the interrupt handler's deadline passed),
+     whatever the script catches */
+  {
+    wire_reader q;
+    wire_reader_init(&q, msg->start, msg->size);
+    if (wire_get_int(&q) != 0) {
+      unsigned int n;
+      const char * m = wire_get_string(&q, &n);
+      if (!q.error && n == 12 && memcmp(m, "no such page", 12) == 0 && c->rs->deadline > 0) c->rs->deadline = 1;
+    }
+  }
+  if (read && !w.error) {
+    /* (the request's bytes: its key; the reply kept if not an error) */
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) dcache_add(c->rs, w.buf, w.len, msg->start, msg->size);
+  }
+  wire_writer_free(&w);
+  return dom_reply(cx, msg->start, msg->size, msg);
+}
+
+/* a DOM reply (its bytes; [msg], freed after, if it is a message): an
+   array of strings, or the error thrown */
+static JSValue dom_reply(JSContext * cx, const char * bytes, unsigned int size, mynos_msg_t * msg)
+{
+  wire_reader r;
+  wire_reader_init(&r, bytes, size);
+  if (wire_get_int(&r) != 0) {
+    unsigned int n;
+    const char * m = wire_get_string(&r, &n);
+    JSValue e = r.error ? JS_ThrowPlainError(cx, "the DOM's service failed")
+                        : JS_ThrowPlainError(cx, "%.*s", (int)n, m);
+    if (msg) mynos_freeMsg(&msg);
+    return e;
+  } else {
+    long long count = wire_get_int(&r), k;
+    JSValue arr = JS_NewArray(cx);
+    for (k = 0; k < count && !r.error; k++) {
+      unsigned int n;
+      const char * s = wire_get_string(&r, &n);
+      if (r.error) break;
+      JS_SetPropertyUint32(cx, arr, (uint32_t)k, JS_NewStringLen(cx, s, n));
+    }
+    if (msg) mynos_freeMsg(&msg);
+    return arr;
+  }
+}
+
+static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
+static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
+static JSValue caller_ctx(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
+
+/* ---- module scripts (the HTML Standard's): a specifier resolved and a
+   module fetched by the context's own JavaScript (Ariadne's prelude:
+   __resolveModule, its import maps and the URL Standard's parser;
+   __fetchModule, through the DOM's service); QuickJS links and runs them,
+   each module once a context (its module map) ---- */
+
+/* the global function [fn] of the context, called */
+static JSValue call_global(JSContext * cx, const char * fn, int argc, JSValueConst * argv)
+{
+  JSValue global = JS_GetGlobalObject(cx), f = JS_GetPropertyStr(cx, global, fn), r;
+  if (!JS_IsFunction(cx, f)) r = JS_ThrowReferenceError(cx, "%s is not defined", fn);
+  else r = JS_Call(cx, f, global, argc, argv);
+  JS_FreeValue(cx, f);
+  JS_FreeValue(cx, global);
+  return r;
+}
+
+static char * module_normalize(JSContext * cx, const char * base, const char * name, void * opaque)
+{
+  JSValue a[2], r;
+  const char * u;
+  char * out;
+  (void)opaque;
+  a[0] = JS_NewString(cx, name);
+  a[1] = JS_NewString(cx, base);
+  r = call_global(cx, "__resolveModule", 2, a);
+  JS_FreeValue(cx, a[0]);
+  JS_FreeValue(cx, a[1]);
+  if (JS_IsException(r)) return NULL;
+  u = JS_ToCString(cx, r);
+  JS_FreeValue(cx, r);
+  if (!u) return NULL;
+  out = js_strdup(cx, u);
+  JS_FreeCString(cx, u);
+  return out;
+}
+
+/* a module's code compiled (its name its URL; import.meta made by the
+   prelude's __importMeta): the module, or NULL (an exception) */
+static JSValue compile_module(JSContext * cx, const char * src, size_t len, const char * name, JSValueConst meta_url)
+{
+  char * buf = malloc(len + 1);
+  JSValue f, meta;
+  if (!buf) return JS_ThrowOutOfMemory(cx);
+  memcpy(buf, src, len);
+  buf[len] = 0;
+  f = JS_Eval(cx, buf, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+  free(buf);
+  if (JS_IsException(f)) return f;
+  meta = JS_GetImportMeta(cx, JS_VALUE_GET_PTR(f));
+  if (!JS_IsException(meta)) {
+    JSValue a[2];
+    a[0] = meta;
+    a[1] = JS_IsUndefined(meta_url) ? JS_NewString(cx, name) : JS_DupValue(cx, meta_url);
+    JS_FreeValue(cx, call_global(cx, "__importMeta", 2, a));
+    JS_FreeValue(cx, a[1]);
+  }
+  JS_FreeValue(cx, meta);
+  return f;
+}
+
+static JSModuleDef * module_load(JSContext * cx, const char * url, void * opaque)
+{
+  JSValue a, r, f;
+  const char * code;
+  size_t n;
+  JSModuleDef * m;
+  (void)opaque;
+  a = JS_NewString(cx, url);
+  r = call_global(cx, "__fetchModule", 1, &a);
+  JS_FreeValue(cx, a);
+  if (JS_IsException(r)) return NULL;
+  code = JS_ToCStringLen(cx, &n, r);
+  JS_FreeValue(cx, r);
+  if (!code) return NULL;
+  f = compile_module(cx, code, n, url, JS_UNDEFINED);
+  JS_FreeCString(cx, code);
+  if (JS_IsException(f)) return NULL;
+  m = JS_VALUE_GET_PTR(f);
+  JS_FreeValue(cx, f);
+  return m;
+}
+
+/* __runModule(code, name, url): a module script run (its imports fetched,
+   linked, then its body): its evaluation's promise */
+static JSValue run_module(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  const char * code, * name;
+  size_t n;
+  JSValue f;
+  (void)this;
+  if (argc < 3) return JS_ThrowTypeError(cx, "__runModule: code, name, url");
+  code = JS_ToCStringLen(cx, &n, argv[0]);
+  if (!code) return JS_EXCEPTION;
+  name = JS_ToCString(cx, argv[1]);
+  if (!name) { JS_FreeCString(cx, code); return JS_EXCEPTION; }
+  f = compile_module(cx, code, n, name, argv[2]);
+  JS_FreeCString(cx, code);
+  JS_FreeCString(cx, name);
+  if (JS_IsException(f)) return f;
+  return JS_EvalFunction(cx, f);
+}
+
+/* a context: a runtime of its own, or [share]'s (a realm of the same page:
+   its objects pass between them, as a same-origin frame's in a browser) */
+static int new_context(int owner, const char * dom, unsigned int dom_len, struct context * share)
+{
+  int i;
+  struct context * c;
+  JSValue global, console;
+  for (i = 0; i < MAXCTX && ctxs[i].used; i++) ;
+  if (i == MAXCTX) return -1;
+  c = &ctxs[i];
+  memset(c, 0, sizeof *c);
+  if (share) {
+    c->rt = share->rt;
+    c->rs = share->rs;
+  } else {
+    c->rt = JS_NewRuntime();
+    if (!c->rt) return -1;
+    c->rs = calloc(1, sizeof *c->rs);
+    if (!c->rs) { JS_FreeRuntime(c->rt); return -1; }
+    JS_SetMemoryLimit(c->rt, MEMORY);
+    JS_SetMaxStackSize(c->rt, stack_limit);
+    JS_SetInterruptHandler(c->rt, interrupt, c->rs);
+    JS_SetHostPromiseRejectionTracker(c->rt, rejection, NULL);
+    JS_SetModuleLoaderFunc(c->rt, module_normalize, module_load, NULL);
+  }
+  c->n_unhandled = 0;
+  c->cx = JS_NewContext(c->rt);
+  if (!c->cx) { if (!share) { JS_FreeRuntime(c->rt); free(c->rs); } return -1; }
+  c->rs->users++;
+  JS_SetContextOpaque(c->cx, c);
+  global = JS_GetGlobalObject(c->cx);
+  /* DOMException in every context: QuickJS-ng adds it only to a runtime's
+     first (JS_AddIntrinsicAToB adds it while its class is not registered,
+     and a class is the runtime's); this one makes the context's own */
+  {
+    JSValue de = JS_GetPropertyStr(c->cx, global, "DOMException");
+    if (JS_IsUndefined(de)) JS_AddIntrinsicDOMException(c->cx);
+    JS_FreeValue(c->cx, de);
+  }
+  console = JS_NewObject(c->cx);
+  JS_SetPropertyStr(c->cx, console, "log", JS_NewCFunctionMagic(c->cx, console_print, "log", 1, JS_CFUNC_generic_magic, 0));
+  JS_SetPropertyStr(c->cx, console, "info", JS_NewCFunctionMagic(c->cx, console_print, "info", 1, JS_CFUNC_generic_magic, 0));
+  JS_SetPropertyStr(c->cx, console, "debug", JS_NewCFunctionMagic(c->cx, console_print, "debug", 1, JS_CFUNC_generic_magic, 0));
+  JS_SetPropertyStr(c->cx, console, "warn", JS_NewCFunctionMagic(c->cx, console_print, "warn", 1, JS_CFUNC_generic_magic, 1));
+  JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
+  JS_SetPropertyStr(c->cx, global, "console", console);
+  JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
+  JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
+  JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
+  if (dom_len > 0 && dom_len < sizeof c->dom) {
+    memcpy(c->dom, dom, dom_len);
+    c->dom[dom_len] = 0;
+    JS_SetPropertyStr(c->cx, global, "__dom", JS_NewCFunction(c->cx, dom_call, "__dom", 1));
+    JS_SetPropertyStr(c->cx, global, "__realm", JS_NewCFunction(c->cx, new_realm, "__realm", 0));
+    JS_SetPropertyStr(c->cx, global, "__realmGlobal", JS_NewCFunction(c->cx, realm_global, "__realmGlobal", 1));
+    JS_SetPropertyStr(c->cx, global, "__callerCtx", JS_NewCFunction(c->cx, caller_ctx, "__callerCtx", 1));
+    JS_SetPropertyStr(c->cx, global, "__runModule", JS_NewCFunction(c->cx, run_module, "__runModule", 3));
+  }
+  /* its DOM's service, shared with the other contexts of that browser
+     (no entry left: __dom says the service is not there) */
+  c->dom_svc = c->dom[0] ? dom_use(c->dom) : -1;
+  c->used = 1;
+  c->id = next_id++;
+  JS_SetPropertyStr(c->cx, global, "__ctxId", JS_NewInt32(c->cx, c->id));
+  JS_FreeValue(c->cx, global);
+  c->owner = owner;
+  return i;
+}
+
+static void free_context(struct context * c)
+{
+  struct rtstate * rs = c->rs;
+  { int i; for (i = 0; i < c->n_unhandled; i++) { JS_FreeValue(c->cx, c->unhandled[i][0]); JS_FreeValue(c->cx, c->unhandled[i][1]); } }
+  c->n_unhandled = 0;
+  if (rs->running == c) rs->running = NULL;
+  if (c->dom[0]) dom_release(c->dom_svc);
+  JS_FreeContext(c->cx);
+  /* the runtime with its last context */
+  if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }
+  free(c->out);
+  memset(c, 0, sizeof *c);
+}
+
+/* __realmGlobal(id): the global object of context [id], if it is a realm
+   of this one's runtime (the same agent's: a same-origin frame's); else
+   undefined */
+static JSValue realm_global(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  struct context * me = JS_GetContextOpaque(cx);
+  int id, i;
+  (void)this;
+  if (argc < 1 || JS_ToInt32(cx, &id, argv[0])) return JS_UNDEFINED;
+  for (i = 0; i < MAXCTX; i++)
+    if (ctxs[i].used && ctxs[i].id == id && ctxs[i].rs == me->rs) return JS_GetGlobalObject(ctxs[i].cx);
+  return JS_UNDEFINED;
+}
+
+/* __callerCtx(n): the number of the context whose script called, n
+   JavaScript functions up (0: the function calling __callerCtx; 1: its
+   caller): the HTML Standard's incumbent global, for postMessage's
+   source and origin; -1 if none */
+static JSValue caller_ctx(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  int n = 1;
+  JSContext * realm;
+  struct context * c;
+  (void)this;
+  if (argc >= 1 && JS_ToInt32(cx, &n, argv[0])) return JS_EXCEPTION;
+  realm = JS_GetCallerRealm(cx, n);
+  c = realm ? JS_GetContextOpaque(realm) : NULL;
+  return JS_NewInt32(cx, c ? c->id : -1);
+}
+
+/* __realm(): a new context in this one's runtime (a same-origin frame's
+   global, for Ariadne): its global object, which has __ctxId, its number */
+static JSValue new_realm(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  struct context * parent = JS_GetContextOpaque(cx);
+  int i;
+  JSValue g;
+  (void)this; (void)argc; (void)argv;
+  i = new_context(parent->owner, parent->dom, (unsigned int)strlen(parent->dom), parent);
+  if (i < 0) return JS_ThrowInternalError(cx, "jsd: no more contexts");
+  g = JS_GetGlobalObject(ctxs[i].cx);
+  JS_SetPropertyStr(ctxs[i].cx, g, "__ctxId", JS_NewInt32(ctxs[i].cx, ctxs[i].id));
+  return g;
+}
+
+static struct context * owned(int ch, int id, int caller)
+{
+  int i;
+  for (i = 0; i < MAXCTX; i++)
+    if (ctxs[i].used && ctxs[i].id == id) {
+      if (ctxs[i].owner != caller) { reply_error(ch, "not your context"); return NULL; }
+      return &ctxs[i];
+    }
+  reply_error(ch, "no such context");
+  return NULL;
+}
+
+/* a value as text: a string as it is, else JSON if it has a form there,
+   else String(value) */
+static void put_value(wire_writer * w, JSContext * cx, JSValueConst v)
+{
+  size_t n;
+  const char * s;
+  JSValue j = JS_UNDEFINED;
+  if (JS_IsObject(v) && !JS_IsFunction(cx, v)) {
+    j = JS_JSONStringify(cx, v, JS_UNDEFINED, JS_UNDEFINED);
+    if (JS_IsException(j)) { JS_FreeValue(cx, JS_GetException(cx)); j = JS_UNDEFINED; }
+  }
+  s = JS_ToCStringLen(cx, &n, JS_IsString(j) ? j : v);
+  if (s) { wire_put_string(w, s, n); JS_FreeCString(cx, s); }
+  else { JS_FreeValue(cx, JS_GetException(cx)); wire_put_cstring(w, "?"); }
+  JS_FreeValue(cx, j);
+}
+
+/* an exception: its text, and its stack if it has one */
+static void put_exception(wire_writer * w, JSContext * cx, JSValueConst e)
+{
+  const char * s = JS_ToCString(cx, e);
+  JSValue stack = JS_IsObject(e) ? JS_GetPropertyStr(cx, e, "stack") : JS_UNDEFINED;
+  const char * st = JS_IsString(stack) ? JS_ToCString(cx, stack) : NULL;
+  char * b;
+  size_t n = (s ? strlen(s) : 1) + (st ? strlen(st) + 1 : 0) + 1;
+  b = malloc(n);
+  if (b) {
+    snprintf(b, n, "%s%s%s", s ? s : "?", st && *st ? "\n" : "", st ? st : "");
+    wire_put_cstring(w, b);
+    free(b);
+  } else wire_put_cstring(w, "?");
+  if (s) JS_FreeCString(cx, s);
+  if (st) JS_FreeCString(cx, st);
+  JS_FreeValue(cx, stack);
+}
+
+/* the contexts of programs that have ended: freed (checked at most once a
+   second, before a request) */
+static void owner_checks(void)
+{
+  static long last = 0;
+  int i, j;
+  if (now_ms() - last < 1000) return;
+  last = now_ms();
+  for (i = 0; i < MAXCTX; i++) {
+    int owner = ctxs[i].owner, info;
+    if (!ctxs[i].used) continue;
+    for (j = 0; j < i; j++)
+      if (ctxs[j].used && ctxs[j].owner == owner) break;
+    if (j < i) continue;
+    info = mynos_processInfo(owner);
+    if (info >= 0 && (info & MYNOS_PROC_ALIVE)) continue;
+    for (j = i; j < MAXCTX; j++)
+      if (ctxs[j].used && ctxs[j].owner == owner) free_context(&ctxs[j]);
+  }
+}
+
+/* ---- requests ---- */
+
+static const wire_request_doc requests[] = {
+  { 0, "create", "dom:S", "context:I",
+    "A JavaScript context of its own (a page's): its globals, console; its memory and run time limited. "
+    "dom: the service (dom/1) its __dom(op, ...args) calls, or \"\": none." },
+  { 0, "eval", "(context:I,code:S,name:S)", "(ok:B,value:S,console:S)",
+    "Run code (a script; name: its file, for the stack) in the context: whether it ended without an "
+    "exception, its value (or the exception, with the stack), and what console printed." },
+  { 0, "destroy", "context:I", "U", "Free a context." },
+  { 0, "realm", "context:I", "context:I",
+    "A context in another's runtime (a realm of the same agent: a same-origin frame's, for Ariadne): "
+    "their objects pass between them (__realmGlobal(id), in each). Its number." },
+};
+
+static void describe(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_description(&w, PROTOCOL,
+    "JavaScript (jsd, in C: QuickJS-ng): contexts of their own, code run in them, console; "
+    "for Ariadne and any program.",
+    requests, sizeof requests / sizeof requests[0]);
+  send_reply(ch, &w);
+}
+
+static void handle(int ch, int caller, const char * msg, unsigned int len)
+{
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  int kind;
+  struct context * c;
+
+  wire_reader_init(&r, msg, len);
+  id = wire_get_string(&r, &n);
+  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
+    describe(ch);
+    return;
+  }
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
+    reply_error(ch, "protocol: jsd speaks " PROTOCOL);
+    return;
+  }
+#define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
+  kind = wire_get_int(&r);
+  switch (kind) {
+  case 0: {                                        /* create */
+    int i;
+    unsigned int dlen;
+    const char * dom = wire_get_string(&r, &dlen);
+    wire_writer w;
+    END();
+    if ((i = new_context(caller, dom, dlen, NULL)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, ctxs[i].id);
+    send_reply(ch, &w);
+    break;
+  }
+  case 1: {                                        /* eval */
+    int cid = wire_get_int(&r);
+    unsigned int clen, nlen;
+    const char * code = wire_get_string(&r, &clen);
+    const char * name = wire_get_string(&r, &nlen);
+    char * src, fname[128];
+    JSValue v;
+    wire_writer w;
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    /* JS_Eval wants the source ended by a 0 */
+    src = malloc(clen + 1);
+    if (!src) { reply_error(ch, "jsd: out of memory"); return; }
+    memcpy(src, code, clen);
+    src[clen] = 0;
+    if (nlen >= sizeof fname) nlen = sizeof fname - 1;
+    memcpy(fname, name, nlen);
+    fname[nlen] = 0;
+    c->out_len = 0;
+    c->rs->deadline = now_ms() + RUN_MS;
+    c->rs->running = c;
+    long long run0 = now_us();
+    dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+    dcache_clear(c->rs);
+    /* (a big script's bytecode from the cache, or kept there) */
+    v = jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
+    /* then the jobs it queued: promises' callbacks, async functions (their
+       exceptions go to the console) */
+    {
+      JSContext * jc;
+      int k;
+      for (;;) {
+        /* (a long chain of jobs, a real app's start under QEMU: each its
+           time, the run as a whole bounded) */
+        long t = now_ms(), cap = run0 / 1000 + RUN_CAP_MS;
+        if (c->rs->deadline > 0 && c->rs->deadline < t + JOB_MS) c->rs->deadline = t + JOB_MS < cap ? t + JOB_MS : cap;
+        if ((k = JS_ExecutePendingJob(c->rt, &jc)) == 0) break;
+        if (k < 0) {
+          JSValue e = JS_GetException(jc);
+          const char * m = JS_ToCString(jc, e);
+          out_add(c, "error: (in a promise) ", 22);
+          if (m) { out_add(c, m, strlen(m)); JS_FreeCString(jc, m); }
+          out_add(c, "\n", 1);
+          JS_FreeValue(jc, e);
+        }
+      }
+      /* then the rejections no handler took, in this runtime's realms (their
+         event may queue jobs) */
+      {
+        int j, told = 0;
+        for (j = 0; j < MAXCTX; j++)
+          if (ctxs[j].used && ctxs[j].rs == c->rs && ctxs[j].n_unhandled > 0) { tell_rejections(&ctxs[j]); told = 1; }
+        if (told) {
+          while ((k = JS_ExecutePendingJob(c->rt, &jc)) > 0) ;
+          if (k < 0) JS_FreeValue(jc, JS_GetException(jc));
+        }
+      }
+    }
+    c->rs->deadline = 0;
+    c->rs->running = NULL;
+    {
+      long long run = now_us() - run0;
+      if (run > 1000000)
+        mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
+                  run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);
+    }
+    free(src);
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    if (JS_IsException(v)) {
+      JSValue e = JS_GetException(c->cx);
+      wire_put_bool(&w, 0);
+      put_exception(&w, c->cx, e);
+      JS_FreeValue(c->cx, e);
+    } else {
+      wire_put_bool(&w, 1);
+      put_value(&w, c->cx, v);
+    }
+    JS_FreeValue(c->cx, v);
+    wire_put_string(&w, c->out ? c->out : "", (unsigned int)c->out_len);
+    send_reply(ch, &w);
+    break;
+  }
+  case 3: {                                        /* realm */
+    int cid = wire_get_int(&r), i;
+    wire_writer w;
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    if ((i = new_context(caller, c->dom, (unsigned int)strlen(c->dom), c)) < 0) { reply_error(ch, "jsd: no more contexts"); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, ctxs[i].id);
+    send_reply(ch, &w);
+    break;
+  }
+  case 2: {                                        /* destroy */
+    int cid = wire_get_int(&r);
+    END();
+    if (!(c = owned(ch, cid, caller))) return;
+    free_context(c);
+    reply_unit(ch);
+    break;
+  }
+  default:
+    reply_error(ch, "unknown request");
+  }
+}
+
+/* the service: each caller's message handled in turn */
+static void * serve(void * arg)
+{
+  int port = (int)(long)arg;
+  for (;;) {
+    mynos_msg_t * m;
+    int caller;
+    int ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
+    caller = mynos_channelPeer(ch);
+    owner_checks();
+    handle(ch, caller, m->start, m->size);
+    mynos_freeMsg(&m);
+  }
+  return NULL;
+}
+
+int main(void)
+{
+  int port = mynos_registryRegister(SERVICE);
+  char * big;
+  if (port < 0) {
+    mynos_log("jsd: cannot register (%d)\n", port);
+    return 1;
+  }
+  mynos_log("jsd: QuickJS-ng %s, service %s\n", JS_GetVersion(), SERVICE);
+  /* (the runtimes are made by the service's thread: QuickJS takes their
+     stack's top there) */
+  big = malloc(BIG);
+  if (big) {
+    stack_limit = BIG - 1024 * 1024;
+    if (mynos_threadCreate(serve, (void *)(long)port, big + BIG, 0) >= 0)
+      for (;;) mynos_sleep(60UL * 1000 * 1000);
+    stack_limit = 768 * 1024;
+    free(big);
+  }
+  serve((void *)(long)port);
+  return 0;
+}

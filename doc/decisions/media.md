@@ -1,0 +1,560 @@
+# Decision: media, sound and video that play (mediad)
+
+- **Issues:** none yet
+- **Date:** 2026-12-02
+- **Status:** draft, for the owner to review. Nothing is built. Open
+  choices are marked **(open)**, each with a recommendation. Decided by
+  the owner (2026-12-02): H.264 and AAC are in (choice 9); hardware
+  decoding is to be investigated (choice 11).
+
+## Why
+
+Ariadne plays no media. `<audio>` and `<video>` get a box on the page,
+but the media element answers as the HTML Standard says a user agent
+that plays nothing must answer:
+
+- `canPlayType()` is `""` and `play()` rejects with `NotSupportedError`;
+- a source fails with `MediaError` 4.
+
+That is correct, but a large part of the web stops there:
+
+- podcasts and internet radio;
+- the sound effects and music of games, through `<audio>` and Web Audio;
+- video, from a page's own `<video src>` to the streaming players
+  (YouTube, Twitch, the HLS and DASH players).
+
+The rest of MyNOS cannot play them either. `play` and the module `Sound`
+read WAV files only, and the system has no decoder for any compressed
+audio or video format.
+
+## What there is
+
+- **soundd** (`sound.md`) is the sound server and driver, in C.
+  - Up to 8 streams, mixed at one fixed format: 22050 Hz, 16-bit stereo.
+    That is enough for tones and emulators, but too low for music.
+  - Each stream queues up to a second; a write waits while it is full,
+    so the card sets the pace.
+  - One volume for everything, and no request that tells a client how
+    much of its stream has been played.
+  - Cards: the Sound Blaster 16 on the PC; HDMI on a Pi 4 or 400. QEMU's
+    AArch64 `virt` machine has no sound.
+- **imaged and compd** are the pattern to follow:
+  - C that parses untrusted bytes runs in a service of its own, with the
+    reference libraries vendored unchanged;
+  - an OCaml client lives in mynos-lib;
+  - Ariadne uses the service and is not linked against it.
+- **Shared pixels**: a window's pixels are a message that stays shared
+  between the program and displayd (`display/1`'s `attach`). `Gfx.blit`
+  copies pixels in C.
+- **Ariadne's network**:
+  - its Loader fetches whole bodies;
+  - streamed bodies are not done yet (mynos-3a9g.28);
+  - it sends no `Range` requests.
+- **displayd** gives a window the whole screen (`display/1`'s
+  `fullscreen`, from `next`). That is what `requestFullscreen()` on a
+  video needs.
+
+## The choices proposed
+
+### 1. A service: mediad
+
+- **mediad**, a C service registered as `media`, with protocol
+  `media/1`, in `services/media/`.
+- **What it does:** it reads containers, decodes audio and video,
+  resamples sound, converts and scales pictures.
+- **Why one service:**
+  - media bytes come from servers, so their parsing is untrusted and
+    belongs in a process of its own (`browser.md`: "C only in services
+    for specific jobs");
+  - the work is per sample and per pixel, which bytecode does worst
+    (`browser.md`, rule 1).
+- **Who uses it:**
+  - Ariadne;
+  - `play`, which plays MP3, Ogg and FLAC files from the shell;
+  - later, a player app and any program that wants sound from files.
+- **When it runs:** started at boot (init.rc), after compd, so that the
+  other programs keep their pids.
+
+### 2. The decoders: reference libraries, unchanged
+
+Each library is vendored under `third_party/`, with a `README.mynos`
+naming its release and commit, as libwebp has.
+
+| Format | Library | Licence |
+|---|---|---|
+| MP3 | minimp3 | CC0 |
+| Vorbis | libvorbis, its decoder (Xiph's reference) | BSD-3 |
+| Opus | libopus | BSD-3 |
+| FLAC | dr_flac | public domain or MIT-0 |
+| WAV | mediad's own code (PCM, μ-law, A-law, IEEE float) | — |
+| VP8, VP9 | libvpx, its decoder only | BSD-3, with a patent grant |
+| AV1 | dav1d | BSD-2 |
+
+Containers:
+
+- **Ogg:** libogg (BSD-3).
+- **WebM and Matroska, MP4 (ISO BMFF, plain and fragmented):** readers
+  of mediad's own, in C. Only the parts that the formats above need:
+  - EBML elements, clusters and cues;
+  - `moov`, `moof`, `trak`, `stsd`, `sidx`.
+
+  Large libraries such as libavformat bring far more than this needs.
+- **MPEG-2 transport streams:** none. HLS players in JavaScript (hls.js)
+  convert TS to fragmented MP4 themselves before handing it to Media
+  Source Extensions.
+
+Every one of these formats is royalty-free; MP3's patents expired in
+2017. H.264 and AAC are added by choice 9.
+
+**Vorbis: libvorbis, not stb_vorbis** (changed while building A1,
+2026-12-02). stb_vorbis reads Vorbis only inside Ogg; WebM and MP4 give
+mediad bare Vorbis packets, which libvorbis's decoder takes as they are,
+from any container. libvorbis is also the format's reference decoder.
+
+**Assembly code:**
+
+- First, every library is built with its plain C code only:
+  - libvpx: `--target=generic-gnu`;
+  - dav1d: `-Denable_asm=false`.
+
+  That way it builds and behaves the same on i386, x86-64 and AArch64.
+- Each library's SIMD code (x86's SSE and AVX, AArch64's NEON) is added
+  later, one architecture at a time, when a measurement in MyNOS shows it
+  is needed.
+
+### 3. The protocol: media/1
+
+A **session** is one media resource:
+
+- `open hint`: the MIME type, or `""` for mediad to sniff it, following
+  the MIME Sniffing Standard's rules for audio and video.
+- `feed session bytes`: the resource's bytes, in order. A whole file, or
+  a piece as it arrives.
+- `info session`: the container, the tracks (codec, rate, channels,
+  picture size) and the duration, once known.
+- `seek session time`: mediad answers with the byte offset to continue
+  from. The client fetches from there with a `Range` request.
+- `play session`, `pause session`, `volume session v`.
+- `frame session`: the picture due now, as described in section 4.
+- `close session`.
+
+Plus:
+
+- `can_play type`: for `canPlayType()` and `isTypeSupported()`. It
+  answers `"probably"`, `"maybe"` or `""` from the type and its `codecs`
+  parameter.
+- `describe`, as every service.
+
+**As built in A1** (`services/media/mediad.c`, appendix E.15): `open`,
+`feed`, `info`, `play`, `pause`, `volume`, `close` and `can_play` as
+above, and three more that playing showed were needed:
+
+- `end session`: all the bytes have been fed. Until then, a decoder
+  that runs out of bytes waits for more; after it, the media ends there.
+- `status session`: the state (not played yet, playing, paused, ended,
+  failed), the time played and the error, for `currentTime` and the
+  events.
+- `wait session`: answers once the media has ended or failed (`play`
+  waits with it).
+
+`frame` comes with V1.
+
+**Seeking, as built in A2:** `seek session time` answers the byte offset
+to feed from next. That is the end of the bytes fed so far when the
+place is in them or comes in order, otherwise the place itself: mediad
+drops what it holds and the client fetches from there with `Range`. A
+seek that waits for its bytes shows as state 5 (seeking) in `status`.
+Each format places the decoder before the target, resets its codec, and
+drops the frames before the target:
+
+- **Exact:** WAV, MP3 and ADTS (their frame headers counted), FLAC
+  (dr_flac's own seek), Ogg (a page primes the decoder and its granule
+  gives the place), MP4 (`stts` and the sample table).
+- **To the millisecond:** WebM, whose timestamps are milliseconds.
+- **Estimated:** an MP3 place past the bytes held (the Info header's
+  average frame, Xing's table, or the first frame's size).
+- **Not yet jumps:** FLAC waits for all its bytes, a fragmented MP4
+  decodes from its start, Ogg and WebM wait for their bytes in order.
+
+`mediatool FILE OUT PIECE SEEK_MS [AFTER_MS]` checks this against a full
+decode.
+
+**Limits:**
+
+- a session's memory, its buffered bytes and its decoded frames are each
+  capped;
+- a stream that exceeds a cap fails that session, with a decode error,
+  and nothing else.
+
+### 4. The data's way
+
+- **Sound does not pass through the browser.** mediad opens a soundd
+  stream for each session that has sound and writes the decoded samples
+  to soundd itself. Ariadne sends only the controls: play, pause, seek
+  and volume.
+- **Pictures:**
+  - mediad decodes and converts YUV to RGB, scaled to the size of the
+    element's box (which Ariadne sends);
+  - the result goes into a ring of a few frames, in one message that
+    stays shared with Ariadne, as a window's pixels are with displayd;
+  - at each animation frame, Ariadne blits the frame that is due with
+    `Gfx.blit`, in C;
+  - no OCaml code touches a pixel.
+- **The clock:**
+  - with sound, the time is soundd's count of frames played (choice 5);
+  - without sound, the system clock;
+  - video frames follow it: one late by more than a frame is dropped;
+  - `currentTime`, `timeupdate` and `ended` come from the same clock.
+- **Bytes in:**
+  - Ariadne's Loader fetches the resource and feeds it to mediad;
+  - large files are fetched in pieces with `Range` requests (new in
+    `Http`), which also serve seeking;
+  - for internet radio, the bytes are fed as they arrive, which needs
+    streamed bodies (mynos-3a9g.28);
+  - with Media Source Extensions, the bytes come from JavaScript
+    (`appendBuffer`), through jsd and Ariadne (choice 7).
+
+### 5. soundd: real music rates, a clock, a card for virtual machines
+
+- **The card's rate is 44100 Hz.**
+  - The SB16 plays it (DSP 4.xx).
+  - HDMI takes it directly, so `hdmi.c` no longer doubles each sample.
+  - **(open)** 48000 Hz suits Opus and video better, but the SB16 cannot
+    play it. Recommendation: 44100 Hz on the SB16; 48000 Hz on the cards
+    that have it (virtio, HDMI).
+- **A stream has a rate.**
+  - `sound/1`'s `open` stays at 22050 Hz, so `zxspectrum`, the
+    emulators and `play` keep working unchanged.
+  - A new request opens a stream at any rate, and soundd resamples it to
+    the card's.
+- **Each stream gets its own volume**, as well as the mix's: a media
+  element's `volume` and `muted`.
+- **`position stream`** gives the number of frames of that stream that
+  the card has played. This is the clock that audio and video follow.
+- **Samples in a shared ring.** Each stream has a ring of samples shared
+  between the client and soundd, instead of a copy in every request:
+  176 KB a second at 44.1 kHz, more with several streams. Requests then
+  only say how far the ring is filled.
+- **virtio-sound**, a third card for soundd, through libmynos's virtio
+  transport (`virtio.md`):
+  - it gives sound to AArch64's `virt` and to x86-64 virtual machines;
+  - QEMU 8.2 and later have it as `virtio-sound-pci`;
+  - `run-qemu.sh`'s `VIRTIO=1` adds it, like the disk and the network
+    card.
+
+### 6. Ariadne: the media element as the HTML Standard says
+
+Built on mediad, in `js_prelude.ml` and Ariadne's OCaml.
+
+**What it gets:**
+
+- choosing a source, from `src` or from the `<source>` children in
+  order, with their `type`s;
+- `networkState`, `readyState`, `buffered`, `seekable`, `played`;
+- the events, in their order: `loadstart`, `durationchange`,
+  `loadedmetadata`, `loadeddata`, `canplay`, `canplaythrough`, `play`,
+  `playing`, `waiting`, `timeupdate`, `pause`, `seeking`, `seeked`,
+  `ended`, `volumechange`, `error`;
+- `currentTime` and `fastSeek()`, `duration`, `loop`, `volume`, `muted`,
+  `preload`;
+- `videoWidth` and `videoHeight`, as the video's natural size for
+  layout, with `object-fit` and `object-position`, and the `poster`
+  image.
+
+**Native controls** for the `controls` attribute, drawn by Ariadne:
+play and pause, a timeline, the time, volume, and full screen through
+displayd's `fullscreen`.
+
+**Autoplay (open).** The HTML Standard leaves the policy to the browser.
+Recommendation, as other browsers do:
+
+- an element plays without a user activation only if it is muted;
+- otherwise `play()` rejects with `NotAllowedError` until the page has
+  had a click or a key;
+- `navigator.getAutoplayPolicy()` says the same.
+
+**A hidden tab** keeps playing sound and stops drawing video.
+
+**Text tracks:**
+
+- WebVTT parsed in OCaml: it is text;
+- `<track>`, `TextTrack`, and cues drawn over the video.
+
+**`playbackRate`:** later, as resampling in mediad, without keeping the
+pitch.
+
+### 7. Media Source Extensions
+
+Streaming players (YouTube, Twitch, hls.js, dash.js) do not give the
+browser a URL to play. They fetch pieces of the stream themselves and
+append them to a `SourceBuffer`.
+
+**What is built:**
+
+- `MediaSource` and `SourceBuffer`, as the specification describes:
+  - `isTypeSupported()`, through `can_play`;
+  - `appendBuffer`;
+  - `remove`;
+  - `abort`;
+  - `timestampOffset`;
+  - `appendWindowStart` and `appendWindowEnd`;
+  - `buffered`;
+  - `endOfStream`.
+- The byte stream formats: WebM and fragmented MP4.
+- **Eviction:** a SourceBuffer's quota, with the coded frame eviction
+  algorithm, and `QuotaExceededError` past it.
+- `ManagedMediaSource`, later.
+
+**The bytes' way:** an `ArrayBuffer` goes from QuickJS to jsd's DOM IPC,
+then to Ariadne, then to mediad's `feed`:
+
+- a large message travels in pages, mapped, not copied (`compd.md`, "The
+  data's way");
+- the OCaml binding copies each message once, which is about 50 µs for
+  500 KB;
+- a stream's few MB a second cost little.
+
+**What it makes possible:** YouTube serves VP9 or AV1 video with Opus
+audio to a browser that announces those, so with choices 2 and 7 it is
+within reach.
+
+### 8. Web Audio, a subset
+
+Games and many sites play their sounds through an `AudioContext`.
+
+- **The audio graph is computed in mediad, in C.** QuickJS would have to
+  compute 44100 samples a second, which it cannot do reliably.
+- **JavaScript holds handles to the nodes** (`browser.md`, rule 2).
+  Creating a node, connecting it, and setting or scheduling an
+  `AudioParam` are messages to mediad.
+- **mediad renders the graph** in blocks of 128 frames, as the
+  specification defines them, into a soundd stream.
+
+The first nodes:
+
+- `AudioBufferSourceNode`, with `decodeAudioData` through mediad's
+  decoders;
+- `GainNode`, `StereoPannerNode`, `OscillatorNode`, `BiquadFilterNode`,
+  `DelayNode`, `DynamicsCompressorNode`;
+- `AnalyserNode`, for visualisers;
+- `MediaElementAudioSourceNode`;
+- `AudioParam`'s automation: `setValueAtTime`, the ramps,
+  `setTargetAtTime`, `setValueCurveAtTime`;
+- `OfflineAudioContext`, the same graph rendered as fast as it can be.
+
+**Later or never:**
+
+- `AudioWorklet`, which runs JavaScript in the audio thread: QuickJS
+  cannot meet its deadlines;
+- `ScriptProcessorNode`, which is deprecated;
+- `PannerNode`'s HRTF spatialization, and `ConvolverNode` with long
+  impulse responses.
+
+### 9. H.264 and AAC: in (the owner's, 2026-12-02)
+
+Much of the web serves only these: most HLS streams, many sites' MP4
+files, and some of YouTube's formats. The owner's choice: MyNOS plays
+them.
+
+| Format | Library | Licence |
+|---|---|---|
+| H.264 (AVC), Constrained Baseline, Main and High profiles | openh264, its decoder only | BSD-2 |
+| AAC (LC, HE-AAC v1 and v2) | FAAD2 | GPL-2.0-or-later, so compatible with MyNOS's licence |
+
+- **Not fdk-aac:** its licence is not a free-software licence, and is
+  not compatible with the GPL.
+- **Patents:** both formats are still covered by patents in some
+  countries. Cisco's patent licence for H.264 covers only Cisco's own
+  binaries, not builds from source. Building and distributing these
+  decoders may need patent licences, depending on the country. The
+  documentation says so, and the build has a switch that leaves the two
+  decoders out (`MEDIA_PATENTED=0`), for whoever needs an image without
+  them.
+- **Consequences:**
+  - `canPlayType()` and `isTypeSupported()` answer for `avc1.*` and
+    `mp4a.40.*` codec strings;
+  - the MP4 reader of choice 2 reads `avc1`/`avcC` and `mp4a`/`esds`;
+  - MPEG-2 transport streams still need no reader: hls.js converts them
+    to fragmented MP4.
+- **openh264's assembly code** (x86 and AArch64) follows the same rule
+  as the others' (choice 2): plain C first.
+- HEVC (H.265) is not in: few browsers play it on the web, and its
+  free decoders (libde265, LGPL) and patent pools are a decision of
+  their own. It matters for hardware decoding (choice 11).
+
+### 10. DRM: Clear Key only
+
+- Encrypted Media Extensions are a W3C standard, but the key systems
+  that streaming services use (Widevine, PlayReady, FairPlay) are closed
+  and licensed only to large browser vendors.
+- Netflix, Disney+, Spotify's web player and similar services can
+  therefore never play in Ariadne.
+- **What can be done** is the standard part:
+  - `requestMediaKeySystemAccess` rejects every key system except
+    `org.w3.clearkey`;
+  - Clear Key, which EME requires every implementation to support, is
+    AES-128 in CTR or CBCS mode on the samples, with keys that the page
+    gives;
+  - mediad decrypts with the AES of mbedTLS (`third_party/mbedtls`, as
+    netd uses it).
+- Clear Key is used mostly in tests (WPT's `encrypted-media`), seldom by
+  real sites. It comes last, if at all.
+
+### 11. Hardware decoding (to investigate, the owner's, 2026-12-02)
+
+Software decoding is the baseline everywhere (choices 2 and 9).
+Hardware decoding would take the work off the processors, above all
+for H.264 and HEVC at 720p and more, and on the Raspberry Pi. What
+exists, as of 2026-12-02:
+
+- **Virtual machines: virtio-media.**
+  - VIRTIO 1.4 defines a media device (device ID 48): V4L2's interface
+    carried over virtio. A decoder is V4L2's stateful memory-to-memory
+    decoder: the guest gives compressed buffers, the host gives
+    pictures.
+  - QEMU's side is `vhost-user-media` (Albert Esteve's series, June to
+    September 2026, pulled into the virtio maintainer's tree in
+    September 2026). The decoding is done by a vhost-user daemon on the
+    host, such as rust-vmm's `vhost-device-media`, which can use the
+    host's own decoders.
+  - The QEMU installed here (11.0.3) has neither virtio-media nor a
+    video device. Which QEMU release ships it, and which of the
+    daemon's back ends decode H.264 on the host's GPU, must be checked.
+  - The older proposal, virtio-video (its specification at v10 in
+    February 2026), is being overtaken by virtio-media.
+  - For MyNOS: a virtio driver like vblkd and netd, through libmynos's
+    virtio transport (`virtio.md`), speaking V4L2's structures as
+    virtio messages. One driver gives every codec that the host
+    decodes, on x86-64 and AArch64 alike.
+- **virtio-gpu.** Its video paths (virglrenderer's VA-API, Vulkan Video
+  through "native contexts") are experimental, tied to Mesa's drivers in
+  a Linux guest, and not in QEMU's releases. Not a path for MyNOS.
+- **Raspberry Pi 4 and 400 (BCM2711).**
+  - H.264: a hardware block that the VideoCore firmware drives. Linux
+    reaches it through VCHIQ and MMAL (the `bcm2835-codec` V4L2
+    driver), not through registers. MyNOS would need a VCHIQ driver;
+    Circle has one for its sound, which is a starting point.
+  - HEVC: a separate block ("rpivid"), a stateless decoder driven
+    through its registers. Linux's driver is under review (v5 in
+    February 2026); its source is the documentation. A stateless decoder
+    needs the stream parsed by the driver (slice headers, reference
+    lists), so it is more work than a stateful one.
+- **Raspberry Pi 5 (BCM2712).** Only the HEVC block: no H.264 hardware
+  at all. Its Cortex-A76 decodes 1080p H.264 in software (about 15% of
+  the processor at 1080p30, as reported for Linux).
+- **PCs without a virtual machine (Intel, AMD).** Their decoders are
+  part of the GPU (Intel's media engine, AMD's VCN), driven with the
+  GPU's command buffers and signed firmware. That means a GPU driver,
+  which MyNOS does not have. Out of reach, short of a GPU driver.
+
+**The shape, if it pays:**
+
+- a hardware decoder is a **driver**, a process like the others:
+  `vmediad` for virtio-media, later a Pi's;
+- it serves a small protocol, `decode/1` (a stream's parameters,
+  compressed buffers in, pictures out in a shared message);
+- mediad is its client. It uses a hardware decoder when one is
+  registered and can do the stream's codec and profile, and its own
+  software decoders otherwise, or when the hardware fails;
+- Ariadne sees no difference.
+
+**The investigation (milestone H0):**
+
+1. Measure the software decoders first (V1, with choice 9's), in MyNOS
+   under KVM and on a Pi 4: what resolution and frame rate each reaches,
+   at what share of the processors.
+2. virtio-media: a QEMU with `vhost-user-media`, `vhost-device-media`
+   on the host, and what it decodes; then a minimal MyNOS driver that
+   asks the device what it can do (V4L2's `QUERYCAP` and its formats).
+3. The Pi 4: whether VCHIQ and MMAL can be driven from MyNOS with the
+   firmware that MyNOS's Pi image already boots, for H.264.
+4. A short report with each path's cost and gain, for the owner to
+   choose from.
+
+## Architectures
+
+- **mediad and soundd** are C and build everywhere: i386, x86-64 and
+  AArch64.
+- **The i386** gets sound from files (`play`), but not Ariadne's media,
+  because Ariadne is 64-bit only for now (`browser.md`, rule 7).
+- **The decoders' plain C code** is the baseline on all three (choice 2).
+- **Targets to check by measurement, not promises:**
+  - MP3, Vorbis, Opus and FLAC in a small fraction of one processor;
+  - VP9 at 480p and 30 frames a second, under KVM on x86-64, with the
+    plain C code;
+  - AV1 at 360p.
+- mediad decodes video in its own threads (libvpx and dav1d have them),
+  on the processors that Ariadne does not use.
+
+## Milestones
+
+| | What | Done when |
+|---|---|---|
+| A0 | soundd: 44100 Hz, a stream's rate and volume, `position`, the shared ring | `play` plays a 44.1 kHz WAV file; the recording made with `SOUND=wav:FILE` has its frequencies |
+| A1 | mediad: MP3, Vorbis, Opus, FLAC, AAC, WAV; Ogg, WebM and MP4 audio; `play` uses it | `play song.mp3` (and .ogg, .opus, .flac, .m4a) in MyNOS, checked through the recording |
+| A2 | Ariadne: `<audio>`, `new Audio()`, the events, seeking with `Range`, native controls | WPT's `media-elements` tests that use audio; a podcast page plays |
+| A3 | Streamed bodies (mynos-3a9g.28); internet radio | an Icecast MP3 or Ogg stream plays for an hour, its memory flat |
+| A4 | Web Audio, the subset of choice 8 | WPT's `webaudio`, the nodes of choice 8; a game's sound effects |
+| A5 | virtio-sound | sound on AArch64's `virt` and with `VIRTIO=1` |
+| V1 | Video: VP8, VP9, AV1 and H.264 in WebM and MP4, frames in a shared ring, kept in step with the sound; full screen; WebVTT | WPT's `media-elements` tests with video; a WebM file plays in step with its sound |
+| V2 | Media Source Extensions | WPT's `media-source`; a YouTube video plays |
+| V3 | SIMD code in the decoders where measurements ask for it | the targets of "Architectures" |
+| H0 | Hardware decoding: the investigation of choice 11 | its report, with each path's measurements |
+| later | `playbackRate`; the Media Session API; Clear Key; hardware decoders, as H0 decides | — |
+
+**Done:** A0 and A1 (2026-12-02). `run-tests.sh` (lane g) plays a file of
+each format in MyNOS and finds its tone in what the card played. Under
+QEMU without KVM, an i386 decodes MP3, Opus and AAC at 1.1 to 1.7 times
+the speed they play, and an x86-64 at 5 to 10 times (mediad logs each
+media's decoding time). On the i386 that is enough, with a ring that
+starts once it holds a quarter of a second, but it leaves little margin,
+so V3's SIMD work may be needed for sound as well as for video.
+
+## Testing
+
+- **WPT in MyNOS** (`ariadne/wpt/run.sh`, with `VIRTIO=1`):
+  - `html/semantics/embedded-content/media-elements`;
+  - `webaudio`;
+  - `media-source`;
+  - `webvtt`;
+  - `encrypted-media`, for Clear Key.
+- **Sound as the card plays it:** `run-tests.sh` already records the
+  card with `SOUND=wav:FILE` and checks the recording's frequencies.
+  - The test files are tones of known frequencies in each format, made
+    on the host with ffmpeg and kept small (a second each) in
+    `tests/media/`.
+  - The check is that each file sounds right, not just that it plays.
+  - On every architecture, even one without a sound card (AArch64's
+    virt until A5), `mediatool` is built for MyNOS. It decodes each test
+    file with mediad's own code, and the test checks the exact frame
+    count and the tone, within 1%. The float decoders round differently
+    on each architecture, so the samples are not compared bit for bit.
+- **Pictures:**
+  - a test video whose frames are solid colours, numbered;
+  - screenshots taken at known times check the colour and its timing
+    against the sound.
+- **Hostile files:** fuzzed and truncated files for each container and
+  codec. mediad must fail the session and stay up.
+- **Speed:**
+  - each milestone measures decoding time and dropped frames in MyNOS
+    under KVM, with `VIRTIO=1`;
+  - `bench` gets a media measure.
+
+## Not now
+
+- WebRTC: `getUserMedia`, the camera and microphone, peer connections.
+- `MediaRecorder`, and recording from the microphone. soundd plays, it
+  does not record.
+- Picture-in-picture.
+- Surround sound: more than two channels are mixed down to stereo.
+
+## Open questions
+
+1. The card's rate: 44100 Hz everywhere, or 48000 Hz where the card has
+   it (choice 5).
+2. The autoplay policy (choice 6).
+3. Whether Web Audio's graph is rendered in mediad, as proposed, or in a
+   service of its own. One service keeps `MediaElementAudioSourceNode`
+   simple; two would keep a slow graph from delaying a video.
+4. The branch: soundd and mediad are system services, so their milestones
+   (A0, A1, A5) could go to `next`, and Ariadne's to `browser`.

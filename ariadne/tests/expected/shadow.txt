@@ -1,0 +1,4 @@
+title: Shadow trees
+# Shadow trees
+slotted into athe rest, in the default slot
+outside it: blue, the document's sheet's

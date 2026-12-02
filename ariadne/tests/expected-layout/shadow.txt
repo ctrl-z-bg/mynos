@@ -1,0 +1,34 @@
+text 8,50 serif-bold 32 #000000 Shadow
+text 125,50 serif-bold 32 #000000 trees
+text 10,112 serif 16 #ff0000 inside
+text 52,112 serif 16 #ff0000 the
+text 76,112 serif 16 #ff0000 shadow
+text 129,112 serif 16 #ff0000 tree:
+text 161,112 serif 16 #ff0000 red,
+text 189,112 serif 16 #ff0000 its
+text 208,112 serif 16 #ff0000 own
+text 240,112 serif 16 #ff0000 sheet's
+text 10,146 serif 16 #000000 [
+text 15,146 serif-bold 16 #ff00ff slotted
+text 64,146 serif-bold 16 #ff00ff into
+text 95,146 serif-bold 16 #ff00ff a
+text 103,146 serif 16 #000000 ]
+text 10,164 serif 16 #000000 (
+text 15,164 serif 16 #000000 the
+text 39,164 serif 16 #000000 rest,
+text 70,164 serif 16 #000000 in
+text 86,164 serif 16 #000000 the
+text 110,164 serif 16 #000000 default
+text 158,164 serif 16 #000000 slot
+text 181,164 serif 16 #000000 )
+fill 8,79 784x2 #00ff00
+fill 8,167 784x2 #00ff00
+fill 8,79 2x90 #00ff00
+fill 790,79 2x90 #00ff00
+text 8,200 serif 16 #0000ff outside
+text 58,200 serif 16 #0000ff it:
+text 75,200 serif 16 #0000ff blue,
+text 111,200 serif 16 #0000ff the
+text 135,200 serif 16 #0000ff document's
+text 211,200 serif 16 #0000ff sheet's
+height 219

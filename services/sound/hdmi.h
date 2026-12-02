@@ -2,9 +2,9 @@
 #ifndef SOUND_HDMI_H
 #define SOUND_HDMI_H
 
-/* the mixer's frames (22050 Hz, stereo) in a buffer: 43.5 ms, ten IEC
-   958 blocks once doubled to 44100 Hz */
-#define HDMI_FRAMES 960
+/* the mixer's frames (44100 Hz, stereo) in a buffer: 43.5 ms, ten IEC
+   958 blocks */
+#define HDMI_FRAMES 1920
 
 /* the HDMI's sound set up and started, playing silence: 1 (in what, a
    line on it); 0 not a Pi 4; -1 no HDMI with sound (a DVI screen, or

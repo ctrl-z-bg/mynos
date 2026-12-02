@@ -16,6 +16,8 @@ driver pagerd.byte
 driver netd
 driver displayd
 driver soundd
+start imaged
+start jsd
 start llmd.byte
 start httpd.byte
 start pkg.byte boot
@@ -28,3 +30,12 @@ driver sdhcid
 driver usbd
 # a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /disk/wifi)
 driver wifid
+# compression (compd: gzip, deflate, br for Ariadne and any program;
+# doc/decisions/compd.md): last, so that the other programs keep their pids
+start compd
+# fonts (fontd: web fonts read and drawn apart from the browser;
+# doc/decisions/fontd.md): last too; started again if a font stops it
+respawn fontd
+# media (mediad: MP3, Vorbis, Opus, FLAC, AAC, WAV for play and Ariadne;
+# doc/decisions/media.md): last, so that the other programs keep their pids
+start mediad

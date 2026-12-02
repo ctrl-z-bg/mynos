@@ -1,0 +1,6 @@
+minimp3 (https://github.com/lieff/minimp3, commit
+48e3a085f0e1a99446b34614e1e7f17f09dc2e82, its master: it has no
+releases): minimp3.h and minimp3_ex.h, unchanged. lieff's, under CC0
+(LICENSE). MyNOS's media service, mediad (services/media), decodes MP3
+with it, in MP3 files, MP4 and WebM (doc/decisions/media.md, choice 2);
+services/media/decoders.c holds its code (MINIMP3_IMPLEMENTATION).

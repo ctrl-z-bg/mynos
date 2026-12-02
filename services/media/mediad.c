@@ -1,0 +1,579 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * mediad: the media service (registered as "media", protocol media/1,
+ * module Media on the OCaml side; doc/decisions/media.md). A program
+ * opens a session for one media, feeds it the media's bytes as they come
+ * (a file's, or a download's), and plays it: mediad finds its format,
+ * decodes it (media.c and the reference decoders) and writes the sound to
+ * a soundd stream of its own, through a ring shared with soundd
+ * (mynos_sound.h). The program sends only the controls: play, pause,
+ * volume. The time is the card's: soundd's count of the frames played.
+ *
+ * In C, a process of its own: media bytes come from servers, untrusted,
+ * and decoding is per sample work (media.md, choice 1). A bad media fails
+ * its session and nothing else.
+ *
+ * Two threads: requests (main), and the player, which every 20 ms tops
+ * up the rings of the sessions that play, under one lock.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <pthread.h>
+#include <mynos.h>
+#include <mynos_wire.h>
+#include <mynos_registry.h>
+#include <mynos_sound.h>
+#include "media.h"
+
+#define SERVICE  "media"
+#define PROTOCOL "media/1"
+
+#define MAXSESSION 16
+#define TICK_MS 20               /* the player's pace while something plays */
+
+/* a session's state, as status says it */
+#define S_IDLE    0              /* not played yet */
+#define S_PLAYING 1
+#define S_PAUSED  2
+#define S_ENDED   3
+#define S_FAILED  4
+#define S_SEEKING 5              /* as status says it: a seek waits for bytes */
+
+struct session {
+  int used, id, owner;
+  char hint[64];
+  struct source src;
+  struct media m;
+  int state;
+  int vol;                       /* 0 to 100 */
+  int decoded_all;               /* the decoder is at the end */
+  mynos_sound_ring ring;
+  int ring_open;
+  int primed;                    /* the ring has held enough to start */
+  long long written;             /* frames given to the ring */
+  long long base;                /* the media's frame at the ring's first (a
+                                    seek's place), -1: from the next decoded */
+  int seeking;                   /* a seek waits for its bytes (or the headers) */
+  long long seek_ms;             /* its time */
+  long long decode_us;           /* time spent decoding (the log's measure) */
+  long long final_ms;            /* the time once ended */
+  int waiter;                    /* wait's channel, or -1 */
+};
+
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static struct session sessions[MAXSESSION];
+static int next_id = 1;
+
+/* ---- replies ---- */
+
+static void send_reply(int ch, wire_writer * w)
+{
+  if (w->error) {
+    wire_writer_free(w);
+    wire_writer_init(w);
+    wire_reply_error(w, "mediad: out of memory");
+  }
+  mynos_send(ch, w->buf, w->len, 0);
+  mynos_freeChannel(ch);
+  wire_writer_free(w);
+}
+
+static void reply_error(int ch, const char * m)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_error(&w, m);
+  send_reply(ch, &w);
+}
+
+static void reply_unit(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  send_reply(ch, &w);
+}
+
+static void reply_int(int ch, long long v)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, v);
+  send_reply(ch, &w);
+}
+
+/* ---- sessions (under the lock) ---- */
+
+/* the time played, in ms: the ring's frames played, after the place of
+   its first (0, or a seek's) */
+static long long time_ms(struct session * s)
+{
+  long long played, queued;
+  if (s->state == S_ENDED) return s->final_ms;
+  if (s->seeking || s->base < 0 || s->m.rate <= 0) return s->seek_ms;
+  if (!s->ring_open || mynos_sound_ring_position(&s->ring, &played, &queued) < 0) played = 0;
+  return (s->base + played) * 1000 / s->m.rate;
+}
+
+static void reply_status(int ch, struct session * s)
+{
+  wire_writer w;
+  const char * e = s->state == S_FAILED && s->m.error ? s->m.error : "";
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, s->seeking && s->state != S_FAILED ? S_SEEKING : s->state);
+  wire_put_int(&w, time_ms(s));
+  wire_put_cstring(&w, e);
+  send_reply(ch, &w);
+}
+
+static void close_ring(struct session * s)
+{
+  if (s->ring_open) mynos_sound_ring_close(&s->ring, 0);
+  s->ring_open = 0;
+}
+
+/* the end of a session's playing: ended or failed; wait answered */
+static void finish(struct session * s, int state)
+{
+  if (state == S_ENDED) {
+    s->final_ms = s->m.rate > 0 ? ((s->base > 0 ? s->base : 0) + s->written) * 1000 / s->m.rate : 0;
+    /* the decoding's cost, against the time it plays (media.md, Testing) */
+    mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
+              s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
+  }
+  close_ring(s);
+  s->state = state;
+  if (s->waiter >= 0) {
+    reply_status(s->waiter, s);
+    s->waiter = -1;
+  }
+}
+
+static void drop(struct session * s)
+{
+  if (s->waiter >= 0) {
+    s->m.error = "the session was closed";
+    finish(s, S_FAILED);
+  }
+  close_ring(s);
+  media_close(&s->m);
+  source_free(&s->src);
+  s->used = 0;
+}
+
+/* the ring: half a second at the media's rate; paused until it holds a
+   quarter of a second (primed), so that the sound starts without a gap
+   while the decoder catches up */
+static int open_ring(struct session * s)
+{
+  if (mynos_sound_ring_open(&s->ring, s->m.rate, (unsigned int)(s->m.rate / 2)) < 0) {
+    s->m.error = "no sound: soundd refused a stream";
+    finish(s, S_FAILED);
+    return -1;
+  }
+  s->ring_open = 1;
+  s->primed = 0;
+  mynos_sound_ring_pause(&s->ring, 1);
+  if (s->vol != 100) mynos_sound_ring_volume(&s->ring, s->vol);
+  return 0;
+}
+
+static void prime(struct session * s)
+{
+  if (s->primed || !s->ring_open || s->state != S_PLAYING) return;
+  if (!s->decoded_all && mynos_sound_ring_held(&s->ring) < s->ring.frames / 2) return;
+  mynos_sound_ring_pause(&s->ring, 0);
+  s->primed = 1;
+}
+
+/* the headers read, if their bytes have come: 1, 0 (not yet), -1 (failed) */
+static int open_now(struct session * s)
+{
+  int r;
+  if (s->m.opened) return 1;
+  r = media_open(&s->m, s->hint);
+  if (r == MEDIA_ERROR) { finish(s, S_FAILED); return -1; }
+  if (r != MEDIA_OK) return 0;
+  if (s->m.rate < 8000 || s->m.rate > 96000) {
+    s->m.error = "a rate soundd does not play (8000 to 96000 Hz)";
+    finish(s, S_FAILED);
+    return -1;
+  }
+  return 1;
+}
+
+/* a seek, once the headers are read: the decoder moved. 0, or -1
+   (failed); s->seeking while its bytes are awaited. *need: the byte
+   offset to be fed from, (size_t)-1 the next as before; without `jump`
+   (the request answered already), the bytes as they come */
+static int seek_now(struct session * s, int jump, size_t * need)
+{
+  int r = media_seek(&s->m, s->seek_ms * s->m.rate / 1000, jump, need);
+  if (r == MEDIA_ERROR) { finish(s, S_FAILED); return -1; }
+  s->seeking = r == MEDIA_MORE;
+  return 0;
+}
+
+/* a session's turn: its headers read once its bytes say them; a seek
+   that waits, again; when it plays, frames decoded into its ring until
+   the ring is full; the end once all is played */
+static void turn(struct session * s)
+{
+  int r;
+  if (s->state == S_ENDED || s->state == S_FAILED) return;
+  if (open_now(s) <= 0) return;
+  if (s->seeking) {                               /* (answered: no jump now) */
+    size_t need;
+    if (seek_now(s, 0, &need) < 0 || s->seeking) return;
+  }
+  if (s->state != S_PLAYING) return;
+  for (;;) {
+    int pending = s->m.pcm_len - s->m.pcm_at;
+    unsigned int put;
+    if (pending == 0) {
+      long long t0;
+      if (s->decoded_all) break;
+      t0 = now_us();
+      r = media_decode(&s->m);
+      s->decode_us += now_us() - t0;
+      if (r == MEDIA_ERROR) { finish(s, S_FAILED); return; }
+      if (r == MEDIA_END) s->decoded_all = 1;
+      pending = s->m.pcm_len - s->m.pcm_at;
+      if (pending == 0) {
+        if (r == MEDIA_MORE) { prime(s); return; }  /* the bytes have not come yet */
+        continue;
+      }
+    }
+    /* the rate is sure once frames are decoded (HE-AAC's may double) */
+    if (!s->ring_open && open_ring(s) < 0) return;
+    /* the place of the first frame after a seek, as the decoder says */
+    if (s->base < 0) s->base = s->m.decoded - (s->m.pcm_len - s->m.pcm_at);
+    put = mynos_sound_ring_write(&s->ring, s->m.pcm + 2 * s->m.pcm_at, (unsigned int)pending);
+    s->m.pcm_at += (int)put;
+    s->written += put;
+    if ((int)put < pending) { prime(s); return; }   /* the ring is full */
+  }
+  prime(s);
+  /* all decoded and given to the ring: ended once played */
+  if (s->ring_open) {
+    long long played, queued;
+    if (mynos_sound_ring_position(&s->ring, &played, &queued) < 0 || queued > 0) return;
+  }
+  finish(s, S_ENDED);
+}
+
+static long long now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void * player(void * arg)
+{
+  struct timespec until;
+  long long checked = 0;
+  (void)arg;
+  mynos_threadName("player");
+  pthread_mutex_lock(&lock);
+  for (;;) {
+    int i, busy = 0, check = now_ms() - checked >= 1000;
+    if (check) checked = now_ms();
+    for (i = 0; i < MAXSESSION; i++) {
+      struct session * s = &sessions[i];
+      if (!s->used) continue;
+      /* a session goes with its program (every second or so) */
+      if (check && !(mynos_processInfo(s->owner) & MYNOS_PROC_ALIVE)) {
+        drop(s);
+        continue;
+      }
+      turn(s);
+      if (s->state == S_PLAYING) busy = 1;
+    }
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (busy ? TICK_MS : 1000) * 1000000L;
+    while (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
+    pthread_cond_timedwait(&wake, &lock, &until);
+  }
+  return NULL;
+}
+
+/* ---- requests ---- */
+
+static const wire_request_doc requests[] = {
+  { 1, "can_play", "type:S", "S",
+    "Whether a MIME type plays, with its codecs parameter: \"probably\", \"maybe\" or \"\" "
+    "(canPlayType's answer)." },
+  { 0, "open", "hint:S", "I",
+    "A session for one media: its MIME type, or \"\" for mediad to sniff it from its bytes. "
+    "Its number." },
+  { 0, "feed", "(session:I,bytes:S)", "U",
+    "The media's next bytes, in order (64 MB at most)." },
+  { 0, "end", "session:I", "U", "All the media's bytes have been fed." },
+  { 0, "info", "session:I",
+    "((ready:I,container:S,codec:S),(rate:I,channels:I,duration:I))",
+    "The media's format once its headers are read (ready 1): its container, codec, rate, "
+    "channels and duration in ms (-1 unknown)." },
+  { 0, "play", "session:I", "U", "The media plays (from where it paused)." },
+  { 0, "pause", "session:I", "U", "The media pauses." },
+  { 0, "volume", "(session:I,level:I)", "I",
+    "The media's volume, 0 to 100 (-1: unchanged): the one in use." },
+  { 0, "status", "session:I", "(state:I,time:I,error:S)",
+    "The session's state (0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed, 5 "
+    "seeking), the time played in ms (the card's), and the error that failed it." },
+  { 0, "wait", "session:I", "(state:I,time:I,error:S)",
+    "Waits until the media has ended or failed: status then." },
+  { 0, "close", "session:I", "U", "The session ends, its sound at once." },
+  { 0, "seek", "(session:I,time:I)", "I",
+    "The media goes to a time in ms (clamped to its duration), its sound queued dropped; "
+    "playing or paused as before, an ended media paused. The byte offset to feed from next: "
+    "the end of the bytes fed, or a place past or before them (fetched with a Range request), "
+    "the bytes held dropped. Until the bytes that say the place have come, status says 5 "
+    "(seeking)." },
+};
+
+static void describe(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_description(&w, PROTOCOL,
+    "Media (mediad, in C): MP3, Vorbis, Opus, FLAC, AAC and WAV, in Ogg, WebM, MP4 or their "
+    "own files, decoded and played through soundd, for Ariadne and any program.",
+    requests, sizeof requests / sizeof requests[0]);
+  send_reply(ch, &w);
+}
+
+static struct session * owned(int ch, int id, int caller)
+{
+  int i;
+  for (i = 0; i < MAXSESSION; i++)
+    if (sessions[i].used && sessions[i].id == id) {
+      if (sessions[i].owner != caller) { reply_error(ch, "not your session"); return NULL; }
+      return &sessions[i];
+    }
+  reply_error(ch, "no such session");
+  return NULL;
+}
+
+#define END() do { if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; } } while (0)
+
+static void handle(int ch, const char * msg, unsigned int len, int caller)
+{
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  struct session * s;
+  int kind, i;
+
+  wire_reader_init(&r, msg, len);
+  id = wire_get_string(&r, &n);
+  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
+    describe(ch);
+    return;
+  }
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
+    reply_error(ch, "protocol: mediad speaks " PROTOCOL);
+    return;
+  }
+  kind = (int)wire_get_int(&r);
+  switch (kind) {
+  case 0: {                                        /* can_play */
+    char type[256];
+    const char * t = wire_get_string(&r, &n);
+    wire_writer w;
+    END();
+    if (n >= sizeof type) n = sizeof type - 1;
+    memcpy(type, t, n);
+    type[n] = 0;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_cstring(&w, media_can_play(type));
+    send_reply(ch, &w);
+    return;
+  }
+  case 1: {                                        /* open */
+    const char * h = wire_get_string(&r, &n);
+    END();
+    for (i = 0; i < MAXSESSION && sessions[i].used; i++) ;
+    if (i == MAXSESSION) { reply_error(ch, "too many sessions"); return; }
+    s = &sessions[i];
+    memset(s, 0, sizeof *s);
+    s->used = 1;
+    s->id = next_id++;
+    s->owner = caller;
+    if (n >= sizeof s->hint) n = sizeof s->hint - 1;
+    memcpy(s->hint, h, n);
+    s->m.src = &s->src;
+    s->vol = 100;
+    s->waiter = -1;
+    reply_int(ch, s->id);
+    return;
+  }
+  case 2: {                                        /* feed */
+    int sid = (int)wire_get_int(&r);
+    const char * b = wire_get_string(&r, &n);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->src.ended) { reply_error(ch, "the media's bytes have ended"); return; }
+    if (source_feed(&s->src, b, n) < 0) { reply_error(ch, "the media is too large (64 MB)"); return; }
+    pthread_cond_signal(&wake);
+    reply_unit(ch);
+    return;
+  }
+  case 3: {                                        /* end */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    s->src.ended = 1;
+    pthread_cond_signal(&wake);
+    reply_unit(ch);
+    return;
+  }
+  case 4: {                                        /* info */
+    int sid = (int)wire_get_int(&r);
+    wire_writer w;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, s->m.opened);
+    wire_put_cstring(&w, s->m.opened ? s->m.fmt->name : "");
+    wire_put_cstring(&w, s->m.opened && s->m.codec ? s->m.codec : "");
+    wire_put_int(&w, s->m.opened ? s->m.rate : 0);
+    wire_put_int(&w, s->m.opened ? s->m.channels : 0);
+    wire_put_int(&w, s->m.opened && s->m.duration >= 0 && s->m.rate > 0 ?
+                 s->m.duration * 1000 / s->m.rate : -1);
+    send_reply(ch, &w);
+    return;
+  }
+  case 5: case 6: {                                /* play, pause */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->state == S_FAILED) { reply_error(ch, s->m.error ? s->m.error : "the media failed"); return; }
+    if (s->state != S_ENDED) {
+      int st = kind == 5 ? S_PLAYING : S_PAUSED;
+      if (s->ring_open && s->primed && st != s->state) mynos_sound_ring_pause(&s->ring, st == S_PAUSED);
+      s->state = st;
+      pthread_cond_signal(&wake);
+    }
+    reply_unit(ch);
+    return;
+  }
+  case 7: {                                        /* volume */
+    int sid = (int)wire_get_int(&r), v = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (v >= 0) {
+      s->vol = v > 100 ? 100 : v;
+      if (s->ring_open) mynos_sound_ring_volume(&s->ring, s->vol);
+    }
+    reply_int(ch, s->vol);
+    return;
+  }
+  case 8: {                                        /* status */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    reply_status(ch, s);
+    return;
+  }
+  case 9: {                                        /* wait */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->state == S_ENDED || s->state == S_FAILED) { reply_status(ch, s); return; }
+    if (s->waiter >= 0) { reply_error(ch, "the session is waited for already"); return; }
+    s->waiter = ch;                                /* answered by finish */
+    return;
+  }
+  case 10: {                                       /* close */
+    int sid = (int)wire_get_int(&r);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    drop(s);
+    reply_unit(ch);
+    return;
+  }
+  case 11: {                                       /* seek */
+    int sid = (int)wire_get_int(&r);
+    long long t = wire_get_int(&r);
+    size_t need = (size_t)-1;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->state == S_FAILED) { reply_error(ch, s->m.error ? s->m.error : "the media failed"); return; }
+    close_ring(s);                                 /* its sound dropped */
+    s->decoded_all = 0;
+    s->written = 0;
+    s->base = -1;
+    s->seek_ms = t < 0 ? 0 : t;
+    if (s->state == S_ENDED) s->state = S_PAUSED;
+    s->seeking = 1;
+    /* (the headers read now if they can be: a jump is told only here) */
+    if (open_now(s) < 0 || (s->m.opened && seek_now(s, 1, &need) < 0)) {
+      reply_error(ch, s->m.error ? s->m.error : "the seek failed");
+      return;
+    }
+    pthread_cond_signal(&wake);
+    reply_int(ch, need != (size_t)-1 ? (long long)need : (long long)(s->src.base + s->src.len));
+    return;
+  }
+  default:
+    reply_error(ch, "unknown request");
+  }
+}
+
+int main(void)
+{
+  pthread_attr_t attr;
+  pthread_t t;
+  int port = mynos_registryRegister(SERVICE);
+  if (port < 0) {
+    mynos_log("mediad: cannot register (%d)\n", port);
+    return 1;
+  }
+  /* the decoders want more stack than a thread's default */
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 1 << 20);
+  if (pthread_create(&t, &attr, player, NULL)) {
+    mynos_log("mediad: no player thread\n");
+    return 1;
+  }
+  mynos_log("mediad: MP3, Vorbis, Opus, FLAC, %sWAV; Ogg, WebM, MP4; service %s\n",
+            MEDIA_PATENTED ? "AAC, " : "", SERVICE);
+  for (;;) {
+    mynos_msg_t * m;
+    int ch = mynos_listenPort(port), caller;
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
+    caller = mynos_channelPeer(ch);
+    pthread_mutex_lock(&lock);
+    handle(ch, m->start, m->size, caller);
+    pthread_mutex_unlock(&lock);
+    mynos_freeMsg(&m);
+  }
+  return 0;
+}

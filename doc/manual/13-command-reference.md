@@ -152,6 +152,56 @@ it. **See also** PACKAGES, PKG; chapter 10, 10.14.
 
 ---
 
+### ARIADNE
+
+**Purpose** The new web browser, in OCaml (in progress).
+
+**Syntax**
+
+```
+ariadne [URL]
+ariadne --dump URL
+ariadne --layout URL [WIDTH]
+ariadne --time URL
+```
+
+**Type** Program (`/ariadne.byte`); graphical, except with `--dump`,
+`--layout` and `--time`.
+
+**Description** Ariadne is MyNOS's new browser, being written in OCaml
+(`doc/decisions/browser.md`, `BROWSER-TODO.md`); the older `browser`
+package stays. It parses pages with the HTML Standard's parser, applies
+their CSS (style sheets, selectors, the cascade, `@media`, custom
+properties) and lays them out: blocks and lines, floats, positioning,
+flexbox, grid and tables, in the Liberation fonts (Sans, Serif, Mono,
+from the page's font-family); pictures show as their words or a frame
+(milestone M4), there is no JavaScript (M6).
+Without an option it opens a window: Back and Forward, Reload, an
+address field (Enter or Go loads), and the page, which scrolls (the
+wheel, Page Up, Page Down, the arrows, Home, End); a click follows a
+link, whose address the status line shows. `--dump` prints the page as
+text (`#` before headings, `-` before list items), then its links;
+`--layout` prints its display list (rectangles, words and links, laid out
+WIDTH pixels wide, 800 by default); `--time` prints how long each stage
+took (loading, decoding, parsing, style sheets, cascade, layout).
+Addresses: `http:`, `https:`, `file:` (a file, or a folder as a list),
+`about:start`, `about:tests` (the test pages built into Ariadne, as
+`about:test/NAME`). A typed `example.com` is `https://example.com`;
+`/disk/page.html` is a file.
+
+**Examples**
+
+```
+ariadne &
+ariadne en.wikipedia.org/wiki/Ariadne &
+ariadne --dump about:test/basic
+ariadne --time https://en.wikipedia.org/wiki/Ariadne
+```
+
+**See also** FETCH.
+
+---
+
 ### ASK
 
 **Purpose** Asks a language model for a command line, and runs it if you
@@ -910,31 +960,40 @@ appendix H, H.9.
 
 ### PLAY
 
-**Purpose** Plays sound: WAV files and tones.
+**Purpose** Plays sound: media files and tones.
 
-**Syntax** `play FILE.wav` · `play -t HZ [MS]` · `play -v [LEVEL]`
+**Syntax** `play [-s SEC] FILE` · `play -t HZ [MS]` · `play -v [LEVEL]`
 
 **Type** Program (`/play.byte`).
 
-**Description** Plays a WAV file (PCM, 8 or 16 bits, mono or stereo, any
-rate, converted to the card's 22050 Hz stereo) and returns when it has
-played; `-t` plays a tone of `HZ` for `MS` milliseconds (200); `-v` sets
-the volume (0 to 100) or prints it. Several programs may play at once:
-`soundd` mixes them. On a Raspberry Pi 4 or 400 the sound is the HDMI
-screen's (appendix E.15). Without a sound card (`--no-sound`, a PC
-without a Sound Blaster 16, a Pi without a screen that takes sound) it
-says so and ends with status 1.
+**Description** Plays a media file and returns when it has played: MP3,
+Ogg (Vorbis, Opus or FLAC), Opus, FLAC, M4A and MP4 (AAC, MP3 or Opus),
+WebM (Opus or Vorbis), AAC (ADTS) and WAV files (PCM, IEEE float, A-law,
+mu-law). The media service, `mediad`, reads the file's format from its
+name and its first bytes, decodes it and plays it through `soundd`,
+resampled to the card's 44100 Hz stereo; more than two channels are
+mixed down to two. `-s` starts `SEC` seconds in. `-t` plays a tone of `HZ` for `MS` milliseconds
+(200); `-v` sets the volume (0 to 100) or prints it. Several programs may
+play at once: `soundd` mixes them. On a Raspberry Pi 4 or 400 the sound
+is the HDMI screen's (appendix E.15). Without a sound card (`--no-sound`,
+a PC without a Sound Blaster 16, a Pi without a screen that takes sound)
+it says so and ends with status 1; a file it cannot play, with
+`mediad`'s reason. Ctrl-C ends it, and its sound.
 
 **Example**
 
 ```
 mynos:/$ play -t 440 500
 mynos:/$ play /disk/hello.wav
+mynos:/$ play /disk/song.mp3
+mynos:/$ play -s 90 /disk/song.mp3
+mynos:/$ play /disk/notes.txt
+play: /disk/notes.txt: not a media type mediad plays
 mynos:/$ play -v 50
 volume 50
 ```
 
-**See also** appendix E, E.15.
+**See also** appendix E, E.15; `doc/decisions/media.md`.
 
 ---
 

@@ -1,0 +1,613 @@
+(* Ariadne's core, checked: the test pages' text against the expected
+   dumps, URLs, a deep tree. The same program runs on the host (make -C
+   ariadne test) and in MyNOS, as init.byte of its own RAM disk
+   (tests/ariadne, a boot of tools/run-tests.sh).
+
+     run_tests              every check
+     run_tests --print NAME the dump of the test page NAME (to write its
+                            expected text: tests/expected/NAME.txt) *)
+
+let dump_of html = Text.to_text (Text.of_dom (Html.parse html))
+
+(* a page laid out 800 pixels wide, with its <style> sheets (no network) *)
+let layout_of html =
+  let doc = Html.parse html in
+  let sheets = List.concat_map (function
+      | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+      | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+  Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc)
+
+let failures = ref 0
+
+let check what ok =
+  Printf.printf "ariadne: %-52s %s\n%!" what (if ok then "ok" else "FAIL");
+  if not ok then incr failures
+
+(* the first line that differs, to say what went wrong *)
+let first_difference a b =
+  let la = String.split_on_char '\n' a and lb = String.split_on_char '\n' b in
+  let rec go i la lb = match la, lb with
+    | x :: ra, y :: rb -> if x = y then go (i + 1) ra rb else Some (i, x, y)
+    | x :: _, [] -> Some (i, x, "(nothing)")
+    | [], y :: _ -> Some (i, "(nothing)", y)
+    | [], [] -> None in
+  go 1 la lb
+
+let pages () =
+  List.iter (fun (name, html) ->
+      match List.assoc_opt name Expected.expected with
+      | None -> check ("page " ^ name ^ ": has an expected text") false
+      | Some want ->
+        let got = dump_of html in
+        check ("page " ^ name) (got = want);
+        match first_difference got want with
+        | Some (i, g, w) when got <> want ->
+          Printf.printf "ariadne:   line %d: got      %S\nariadne:   line %d: expected %S\n" i g i w
+        | _ -> ()) Pages.pages
+
+let layouts () =
+  List.iter (fun (name, html) ->
+      match List.assoc_opt name Expected_layout.expected_layout with
+      | None -> check ("layout " ^ name ^ ": has an expected display list") false
+      | Some want ->
+        let got = layout_of html in
+        check ("layout " ^ name) (got = want);
+        match first_difference got want with
+        | Some (i, g, w) when got <> want ->
+          Printf.printf "ariadne:   line %d: got      %S\nariadne:   line %d: expected %S\n" i g i w
+        | _ -> ()) Pages.pages
+
+let urls () =
+  let r = Url.resolve in
+  (* the HTTP cache (RFC 9111) *)
+  check "http cache: an IMF-fixdate" (Httpcache.http_date "Sun, 06 Nov 1994 08:49:37 GMT" = Some 784111777.);
+  check "http cache: an RFC 850 date" (Httpcache.http_date "Sunday, 06-Nov-94 08:49:37 GMT" = Some 784111777.);
+  check "http cache: an asctime date" (Httpcache.http_date "Sun Nov  6 08:49:37 1994" = Some 784111777.);
+  (let a h = { Httpcache.status = 200; reason = "OK"; headers = h; body = "x" } in
+   check "http cache: max-age" (Httpcache.lifetime (a [ "cache-control", "public, max-age=600" ]) = 600.);
+   check "http cache: the heuristic, a tenth" (Httpcache.lifetime (a [ "date", "Sun, 06 Nov 1994 08:49:37 GMT";
+     "last-modified", "Sun, 06 Nov 1994 06:49:37 GMT" ]) = 720.);
+   check "http cache: no-store not kept" (not (Httpcache.storable ~req:[] (a [ "cache-control", "no-store, max-age=60" ])));
+   let calls = ref 0 in
+   let call extra = incr calls;
+     if List.mem_assoc "If-None-Match" extra then { Httpcache.status = 304; reason = "Not Modified"; headers = [ "etag", "\"v1\"" ]; body = "" }
+     else a [ "cache-control", "max-age=10"; "etag", "\"v1\"" ] in
+   let t = ref 1000. in
+   let get () = Httpcache.request ~meth:"GET" ~url:"https://t.example/x.js" ~req:[] ~now:(fun () -> !t) ~call () in
+   let r1 = get () in let r2 = get () in
+   t := 2000.;
+   let r3 = get () in
+   check "http cache: fresh from the cache, then revalidated" (r1.body = "x" && r2.body = "x" && r3.body = "x" && r3.status = 200 && !calls = 2);
+   let before = !calls in
+   ignore (Httpcache.request ~meth:"GET" ~url:"https://t.example/x.js" ~req:[ "if-none-match", "\"v0\"" ] ~now:(fun () -> !t) ~call ());
+   check "http cache: a request's own conditional headers go to the network" (!calls = before + 1);
+   Httpcache.clear ());
+  check "url: a relative link" (r "https://a.org/x/y.html" "z.html" = "https://a.org/x/z.html");
+  check "url: dots" (r "https://a.org/x/y/" "../z" = "https://a.org/x/z");
+  check "url: an absolute path" (r "https://a.org/x/y" "/z?q=1" = "https://a.org/z?q=1");
+  check "url: a fragment" (r "https://a.org/x#old" "#new" = "https://a.org/x#new");
+  check "url: no scheme" (r "https://a.org/x" "//b.org/y" = "https://b.org/y");
+  check "url: a test page's link" (r "about:test/basic" "lists.html" = "about:test/lists.html");
+  check "url: what was typed" (Url.of_typed "example.com" = "https://example.com"
+                               && Url.of_typed "/disk/a.html" = "file:/disk/a.html")
+
+(* the bytes' encoding, found and decoded *)
+let encodings () =
+  let enc ?transport s = fst (Encoding.sniff ?transport s) in
+  check "encoding: a byte order mark" (enc "\xEF\xBB\xBFx" = Encoding.Utf8 && enc "\xFF\xFEx\000" = Encoding.Utf16le);
+  check "encoding: the HTTP header's charset" (enc ~transport:"ISO-8859-1" "caf\xC3\xA9" = Encoding.Windows_1252);
+  check "encoding: <meta charset>" (enc "<html><meta charset=\"latin1\">caf\xC3\xA9" = Encoding.Windows_1252);
+  check "encoding: <meta http-equiv>"
+    (enc "<meta http-equiv=Content-Type content='text/html; charset=windows-1252'>" = Encoding.Windows_1252);
+  check "encoding: a <meta> inside a comment is not read"
+    (enc "<!-- <meta charset=latin1> -->caf\xC3\xA9" = Encoding.Utf8);
+  check "encoding: valid UTF-8 guessed, else windows-1252"
+    (enc "caf\xC3\xA9" = Encoding.Utf8 && enc "caf\xE9" = Encoding.Windows_1252);
+  check "encoding: windows-1252 decoded" (snd (Encoding.to_utf8 "\x80 caf\xE9") = "\xE2\x82\xAC caf\xC3\xA9");
+  check "encoding: bad UTF-8 becomes U+FFFD"
+    (Encoding.decode Encoding.Utf8 "a\xC3(\xF0\x9F\x98" = "a\xEF\xBF\xBD(\xEF\xBF\xBD");
+  check "encoding: UTF-16 with a surrogate pair"
+    (Encoding.decode Encoding.Utf16le "A\000\x3D\xD8\x00\xDE" = "A\xF0\x9F\x98\x80");
+  let dec label bytes = Encoding.decode (Option.get (Encoding.of_label label)) bytes in
+  check "encoding: the Standard's legacy decoders (Japanese, Korean, Chinese, Cyrillic)"
+    (dec "shift_jis" "\x82\xa0" = "\xE3\x81\x82" && dec "euc-jp" "\xA4\xA2" = "\xE3\x81\x82"
+     && dec "iso-2022-jp" "\x1B$B\x24\x22\x1B(B" = "\xE3\x81\x82" && dec "euc-kr" "\xB0\xA1" = "\xEA\xB0\x80"
+     && dec "gbk" "\xC4\xE3" = "\xE4\xBD\xA0" && dec "gb18030" "\x81\x30\x81\x30" = "\xC2\x80"
+     && dec "big5" "\xA4\x40" = "\xE4\xB8\x80" && dec "big5" "\x88\x62" = "\xC3\x8A\xCC\x84"
+     && dec "windows-1251" "\xC0" = "\xD0\x90" && Encoding.of_label " Latin1 " = Some Encoding.Windows_1252);
+  check "encoding: errors replaced, or fatal"
+    (dec "shift_jis" "\x82" = "\xEF\xBF\xBD"
+     && (match Encoding.run (Encoding.decoder ~fatal:true Encoding.Euc_kr) ~flush:true (Buffer.create 4) "\xFF" with
+         | () -> false | exception Encoding.Fatal -> true))
+
+(* the fonts: values checked against fontTools *)
+let fonts () =
+  match Fonts.face "LiberationSans-Regular.ttf" with
+  | None -> check "fonts: LiberationSans-Regular.ttf found" false
+  | Some t ->
+    let gi c = Ttf.glyph_index t c in
+    check "ttf: cmap (A, e acute, alpha)" (gi 0x41 = 36 && gi 0xE9 = 171 && gi 0x3B1 = 867);
+    check "ttf: advances" (Ttf.advance t 36 = 1366 && Ttf.advance t 68 = 1139);
+    check "ttf: kerning (A V)" (Ttf.kern t 36 57 = -152);
+    check "ttf: a composite glyph has contours" (Ttf.contours t 171 <> []);
+    let b = Ttf.rasterize t 36 ~size:16 in
+    let inked = String.fold_left (fun k c -> if Char.code c < 128 then k + 1 else k) 0 b.grey in
+    check "ttf: A at 16 px is 11 x 12 (its top: 11.008 px), partly inked" (b.width = 11 && b.height = 12 && inked > 10 && inked < 100);
+    let f = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:16 in
+    check "fonts: AV at 16 px, kerned" (Fonts.width f "AV" = 20);
+    check "fonts: families" (Fonts.family_of "Arial, sans-serif" = Fonts.Sans
+                             && Fonts.family_of "'Linux Libertine','Georgia',serif" = Fonts.Serif
+                             && Fonts.family_of "monospace" = Fonts.Mono)
+
+(* an img's source: <picture>, src, srcset (M4) *)
+let sources () =
+  let first_img html =
+    Option.get (Dom.find (fun n -> Dom.is_html n "img") (Html.parse html)) in
+  let src ?vw html = Layout.img_source ?vw (first_img html) in
+  check "img: src" (src {|<img src="a.png" srcset="b.png 2x">|} = Some "a.png");
+  check "img: srcset by density" (src {|<img srcset="a.png 2x, b.png 1x, c.png 1.5x">|} = Some "b.png");
+  check "img: srcset by width" (src ~vw:500 {|<img srcset="s.jpg 320w, m.jpg 640w, l.jpg 1280w">|} = Some "m.jpg"
+                                && src ~vw:2000 {|<img srcset="s.jpg 320w, l.jpg 1280w">|} = Some "l.jpg");
+  check "img: picture: WebP (imaged decodes it)"
+    (src {|<picture><source srcset="a.webp" type="image/webp"><source srcset="a.jpg" type="image/jpeg"><img src="z.png"></picture>|}
+     = Some "a.webp");
+  check "img: picture: not AVIF"
+    (src {|<picture><source srcset="a.avif" type="image/avif"><source srcset="a.jpg" type="image/jpeg"><img src="z.png"></picture>|}
+     = Some "a.jpg");
+  (* opacity (CSS Color 4): an element's items drawn with it, nested ones
+     multiplied; a translucent background's alpha kept *)
+  (let d = layout_of {|<style>body{margin:0}#a{opacity:.5;background:#f00;height:20px}#b{opacity:.5}#b p{margin:0;opacity:50%;background:#00f;height:10px}#c{background:rgba(0,0,0,.05);height:5px}</style><div id=a>hi</div><div id=b><p></p></div><div id=c></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "opacity: a box and its text at half" (has "fill 0,0 800x20 #ff0000/80" && has "#000000/80 hi");
+   check "opacity: nested, multiplied (a quarter)" (has "#0000ff/40");
+   check "opacity: rgba()'s alpha kept for the painter" (has "#000000/0d"));
+  (* a cascade made anew gives equal styles (the layout keeps the boxes
+     whose style is equal: a script's added sheet must not make them all
+     new) *)
+  (let html = {|<style>:root{--c:#f00}body{font:16px/1.4 Georgia,serif}.f{display:flex;gap:4px;transform:translateX(2px)}
+     .g{display:grid;grid-template-columns:1fr 2fr;background:linear-gradient(red,blue)}
+     .p{color:var(--c);opacity:.5;aspect-ratio:2;box-shadow:0 0 2px #000;transition:all .2s}
+     @font-face{font-family:X;src:url(x.woff2) format("woff2")} .x{font-family:X,sans-serif}
+     a:hover{color:red} li::before{content:"*"}</style>
+     <div class=f><p class=p>a</p><span class=x>b</span></div><div class=g><ul><li>c</li></ul></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+       | _ -> []) (Style.sources doc) in
+   let a = Style.compute ~width:800 ~height:600 sheets doc and b = Style.compute ~width:800 ~height:600 sheets doc in
+   let bad = ref [] in
+   Dom.iter (fun n -> match Style.get a n, Style.get b n with
+       | Some x, Some y -> (match x = y with
+           | true -> ()
+           | false -> bad := Dom.name n :: !bad
+           | exception Invalid_argument m -> bad := (Dom.name n ^ " (" ^ m ^ ")") :: !bad)
+       | _ -> ()) doc;
+   if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
+   check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* a request's headers (the Fetch Standard, Referrer Policy, Fetch Metadata) *)
+  (let h ~dest ?referrer ?user u = Request.fetch_headers ~dest ?referrer ?user u in
+   let get k l = List.assoc_opt k l in
+   let nav = h ~dest:Request.Document ~user:true "https://www.example.org/a" in
+   check "request: a typed address: Sec-Fetch-Site none, -User, no Referer"
+     (get "Sec-Fetch-Site" nav = Some "none" && get "Sec-Fetch-User" nav = Some "?1" && get "Referer" nav = None
+      && get "Sec-Fetch-Mode" nav = Some "navigate" && get "Sec-Fetch-Dest" nav = Some "document");
+   let img = h ~dest:Request.Image ~referrer:"https://www.example.org/page?q=1#f" "https://www.example.org/i.png" in
+   check "request: a picture of the page's origin: the page's URL as Referer, same-origin"
+     (get "Referer" img = Some "https://www.example.org/page?q=1" && get "Sec-Fetch-Site" img = Some "same-origin"
+      && get "Sec-Fetch-Mode" img = Some "no-cors" && get "Accept" img = Some "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+   let cdn = h ~dest:Request.Style ~referrer:"https://www.example.org/page" "https://static.example.org/s.css" in
+   check "request: another origin of the site: the origin as Referer, same-site"
+     (get "Referer" cdn = Some "https://www.example.org/" && get "Sec-Fetch-Site" cdn = Some "same-site");
+   let uk = h ~dest:Request.Script ~referrer:"https://news.bbc.co.uk/" "https://static.co.uk/x.js" in
+   check "request: co.uk's sites apart: cross-site" (get "Sec-Fetch-Site" uk = Some "cross-site");
+   let down = h ~dest:Request.Image ~referrer:"https://a.example/" "http://b.example/i.png" in
+   check "request: https to http: no Referer, no Fetch Metadata"
+     (get "Referer" down = None && get "Sec-Fetch-Dest" down = None && get "Accept-Language" down = Some "en"));
+  (* CSS Animations 3 (the clock set by hand) *)
+  (let html = {|<style>@keyframes slide { from { margin-left: 0px; opacity: 0 } to { margin-left: 100px; opacity: 1 } }
+     @keyframes col { to { color: blue } }
+     #a { animation: slide 2s linear } #c { color: red; animation: col 1s linear }
+     #d { animation: slide 1s linear 1s both } #e { animation: slide 1s linear infinite alternate }
+     #f { animation-name: slide; animation-duration: 1s; animation-timing-function: steps(4, end) }</style>
+     <div id=a></div><p id=c>x</p><div id=d></div><div id=e></div><div id=f></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+   let ml st id = match Style.get st (el id) with Some s -> (match s.Style.margin.(3) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let op st id = match Style.get st (el id) with Some s -> s.Style.own_opacity | None -> -1. in
+   let col st id = match Style.get st (el id) with Some s -> s.Style.color land 0xFFFFFF | None -> -1 in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   let s0 = at 1000. in
+   check "animation: at its start, the from keyframe" (near (ml s0 "a") 0. && near (op s0 "a") 0.);
+   check "animation: a delay with fill both: the from values before it" (near (ml s0 "d") 0.);
+   let s1 = at 1001. in
+   check "animation: half way (linear): 50px, opacity .5" (near (ml s1 "a") 50. && near (op s1 "a") 0.5);
+   check "animation: a colour half way, red to blue (premultiplied)"
+     (let s = at 1000.5 in col s "c" = 0x800080 || col s "c" = 0x7F007F);
+   check "animation: alternate: the second iteration backwards" (let s = at 1001.25 in near (ml s "e") 75.);
+   check "animation: steps(4, end)" (let s = at 1000.6 in near (ml s "f") 50.);
+   let s3 = at 1003. in
+   check "animation: ended, fill none: its own values again" (near (ml s3 "a") 0. && near (op s3 "a") 1.);
+   check "animation: ended, fill both: the to values kept" (near (ml s3 "d") 100.);
+   check "animation: the ease curve (0.5 -> 0.802)"
+     (match Style.timing_of [ Css.Tok (Css.Ident "ease") ] with Some f -> Float.abs (f 0.5 -. 0.8024) < 0.001 | None -> false);
+   let evs = List.map (fun (_, t, nm, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   check "animation: its events (start, iteration, end)"
+     (List.mem "animationstart slide" evs && List.mem "animationend slide" evs && List.mem "animationiteration slide" evs));
+  (* CSS Transitions 1 (the clock set by hand) *)
+  (let html = {|<style>#t { margin-left: 0px; transition: margin-left 1s linear }
+     #t.moved { margin-left: 100px; padding-left: 40px }</style><div id=t></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "t") doc) in
+   let len f st = match Style.get st el with Some s -> (match f s with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let ml = len (fun s -> s.Style.margin.(3)) and pl = len (fun s -> s.Style.padding.(3)) in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (Style.take_anim_events ());
+   let s0 = at 1000. in
+   check "transition: none at first" (near (ml s0) 0.);
+   Nodes.set_attribute el "class" "moved";
+   let s1 = at 1000. in
+   check "transition: a change starts it (its start: the old value)" (near (ml s1) 0.);
+   let s2 = at 1000.5 in
+   check "transition: half way (linear)" (near (ml s2) 50.);
+   check "transition: a property not listed changes at once" (near (pl s2) 40.);
+   let s3 = at 1001.2 in
+   check "transition: done, the new value" (near (ml s3) 100.);
+   check "transition: transitionend"
+     (List.exists (fun (_, t, p, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+  (* z-index (CSS 2.1 Appendix E): the painting order *)
+  (let d = layout_of {|<style>body{margin:0} div{width:50px;height:50px}</style>
+     <div style="position:absolute;z-index:2;background:#ff0000"></div>
+     <div style="position:absolute;z-index:1;background:#00ff00"></div>
+     <div style="position:relative;z-index:-1;background:#0000ff"></div>
+     <div style="background:#888888"></div>|} in
+   let lines = String.split_on_char '\n' d in
+   let at c = let rec go i = function [] -> -1 | l :: r -> if String.length l > 0 &&
+       (let m = String.length c in let n = String.length l in
+        let rec has j = j + m <= n && (String.sub l j m = c || has (j + 1)) in has 0) then i else go (i + 1) r in go 0 lines in
+   let red = at "#ff0000" and green = at "#00ff00" and blue = at "#0000ff" and grey = at "#888888" in
+   check "z-index: a higher z-index painted later (above)" (red > green && green >= 0);
+   check "z-index: a negative one under the flow" (blue >= 0 && blue < grey));
+  (* CSS Transforms: translations moved; the rest one group, drawn
+     through its matrix (about the origin, the box's centre at first) *)
+  (let d = layout_of {|<style>body{margin:0} div{width:100px;height:40px}</style>
+     <div style="transform:translate(10px,5px);background:#ff0000"></div>
+     <div style="transform:rotate(90deg);background:#00ff00"></div>
+     <div style="transform:scale(2) translateX(5px);transform-origin:0 0;background:#0000ff"></div>
+     <div style="rotate:180deg;background:#888888"></div>
+     <div style="transform:rotate(bad);background:#123456"></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "transform: a translation moves the box" (has "fill 10,5 100x40 #ff0000");
+   check "transform: rotate(90deg) about the centre (a group)"
+     (has "group 0,40 100x40 matrix(6.12e-17,1,-1,6.12e-17,110,10)");
+   check "transform: scale then translate, origin 0 0" (has "group 0,80 100x40 matrix(2,0,0,2,10,-80)");
+   check "transform: the rotate property" (has "group 0,120 100x40 matrix(-1,1.22e-16,-1.22e-16,-1,100,280)");
+   check "transform: an invalid list ignored" (has "fill 0,160 100x40 #123456"));
+  (let ctx = { Style.vw = 800.; vh = 600.; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+   let tl s = Style.transform_list ctx (Css.parse_values s) in
+   check "transform: matrix3d's plane" (tl "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,0,1)" = Some [ Style.Tf_matrix (1., 0., 0., 1., 5., 6.) ]);
+   check "transform: an unknown function" (tl "spin(1deg)" = None));
+  (* border-radius (CSS Backgrounds 3) *)
+  (let d = layout_of {|<style>body{margin:0} div{width:100px;height:40px}</style>
+     <div style="border-radius:10px;background:#ff0000"></div>
+     <div style="border-radius:50%;background:#00ff00"></div>
+     <div style="border-radius:10px 20px / 5px;background:#0000ff"></div>
+     <div style="border:2px solid #123456;border-radius:8px;box-sizing:border-box"></div>
+     <div style="border-top-left-radius:30px 10px;background:#888888"></div>
+     <div style="border-radius:200px;background:#abcdef"></div>
+     <div style="border-radius:6px;overflow:hidden;background:#111111"><p style="margin:0">x</p></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "border-radius: one value" (has "round 0,0 100x40 r(10,10,10,10,10,10,10,10) #ff0000");
+   check "border-radius: a percentage, of each side" (has "round 0,40 100x40 r(50,20,50,20,50,20,50,20) #00ff00");
+   check "border-radius: horizontal / vertical" (has "round 0,80 100x40 r(10,5,20,5,10,5,20,5) #0000ff");
+   check "border-radius: a border's ring and its hole" (has "hole 2,122 96x36");
+   check "border-radius: a longhand's two radii" (has "round 0,160 100x40 r(30,10,0,0,0,0,0,0) #888888");
+   check "border-radius: too large, scaled down" (has "round 0,200 100x40 r(20,20,20,20,20,20,20,20) #abcdef");
+   check "border-radius: overflow hidden: a rounded group" (has "round 0,240 100x40"));
+  (* aspect-ratio (CSS Sizing 4) *)
+  (let d = layout_of {|<style>body{margin:0}</style><div style="width:320px;aspect-ratio:16/9;background:#0f0"></div><div style="height:50px;aspect-ratio:2;background:#00f;display:inline-block"></div><div style="width:100px;aspect-ratio:1;background:#f00">a lot of text that does not fit in the square box at all, so it grows taller than wide, many lines of it, more and more and more of them</div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "aspect-ratio: a height from the width" (has "fill 0,0 320x180 #00ff00");
+   check "aspect-ratio: a width from the height (an inline-block)" (has "100x50 #0000ff");
+   check "aspect-ratio: content makes it taller" (not (has "100x100 #ff0000")));
+  check "img: picture: a source whose media fails skipped, then src"
+    (src {|<picture><source srcset="w.png" media="(max-width: 600px)"><img src="z.png"></picture>|} = Some "z.png");
+  check "img: picture: a source whose media holds"
+    (src {|<picture><source srcset="w.png" media="(min-width: 800px)"><img src="z.png"></picture>|} = Some "w.png");
+  (* the HTML Standard's source selection: sizes, src as 1x, densities *)
+  let choice h = Layout.img_choice ~vw:1000 ~vh:800 (first_img h) in
+  check "img: srcset's widths over sizes (300px): 400w"
+    (choice {|<img src="s.png" srcset="a.png 200w, b.png 400w, c.png 800w" sizes="300px">|} = Some ("b.png", 400. /. 300.));
+  check "img: sizes' first holding condition"
+    (choice {|<img srcset="a.png 200w, b.png 600w, c.png 1000w" sizes="(max-width: 500px) 100px, (min-width: 900px) 50vw, 10px">|}
+     = Some ("b.png", 600. /. 500.));
+  check "img: no sizes: 100vw"
+    (choice {|<img srcset="a.png 200w, b.png 1000w, c.png 2000w">|} = Some ("b.png", 1.));
+  check "img: src the 1x candidate, among densities"
+    (choice {|<img src="s.png" srcset="d.png 2x">|} = Some ("s.png", 1.));
+  check "img: a 2x only: its pixels halved"
+    (choice {|<img srcset="d.png 2x">|} = Some ("d.png", 2.) && Layout.density_corrected 2. (400, 300) = (200, 150))
+
+(* forms: the state, what controls show, a submission (M5) *)
+let forms () =
+  let doc = Html.parse (List.assoc "forms" Pages.pages) in
+  let by_name n = Option.get (Dom.find (fun x -> Dom.attr x "name" = Some n) doc) in
+  let forms = let out = ref [] in
+    Dom.iter (fun x -> if Dom.is_html x "form" then out := x :: !out) doc; List.rev !out in
+  let f = List.hd forms in
+  check "forms: the controls of a form, one outside it"
+    (List.map (fun n -> Option.value (Dom.attr n "name") ~default:"-") (Forms.controls f)
+     = [ "name"; "q"; "pw"; "c"; "d"; "r"; "r"; "s"; "t"; "go"; "-"; "no"; "out" ]);
+  check "forms: what they show"
+    ((Forms.shown (by_name "pw")).text = "\xe2\x80\xa2\xe2\x80\xa2"
+     && (Forms.shown (by_name "q")).placeholder && (Forms.shown (by_name "q")).text = "Search..."
+     && (Forms.shown (by_name "s")).text = "second"
+     && (Forms.shown (by_name "c")).mark = `Check && (Forms.shown (by_name "d")).mark = `None);
+  let base = "about:test/forms" in
+  check "forms: GET, by a button"
+    (Forms.submit ~base ~submitter:(by_name "go") f
+     = Forms.Get "about:test/basic?name=Ada&q=&pw=ab&c=on&r=2&s=b&t=hello&h=x+y%26z&go=Send&out=1");
+  Forms.toggle (by_name "d");
+  Forms.toggle (Option.get (Dom.find (fun x -> Dom.attr x "value" = Some "1") doc));
+  Forms.set_value (by_name "name") "Grace Hopper";
+  Forms.select (by_name "s") (List.nth (Forms.options (by_name "s")) 2);
+  check "forms: changed, and by Enter (no button)"
+    (Forms.submit ~base f
+     = Forms.Get "about:test/basic?name=Grace+Hopper&q=&pw=ab&c=on&d=yes&r=1&s=third&t=hello&h=x+y%26z&out=1");
+  check "forms: POST, a button element's value"
+    (Forms.submit ~base:"https://a.org/x" ~submitter:(by_name "btn") (List.nth forms 1)
+     = Forms.Post ("https://a.org/post", ("application/x-www-form-urlencoded", "a=b&btn=v")))
+
+(* the DOM's operations for scripts (M6) *)
+let dom_api () =
+  let doc = Html.parse {|<div id="a" class="x y"><p>one</p><p class="x">two &amp; three</p></div>|} in
+  let t = Dom_api.create doc in
+  let call op args = Dom_api.call t op args in
+  let handles l = List.filteri (fun i _ -> i mod 3 = 0) l in
+  let d = List.hd (call "document" []) in
+  let a = call "byId" [ d; "a" ] in
+  check "dom api: a node, as handle, type, name" (List.length a = 3 && List.nth a 1 = "1" && List.nth a 2 = "DIV");
+  let a = List.hd a in
+  check "dom api: querySelectorAll" (List.length (handles (call "queryAll" [ a; "p" ])) = 2
+                                    && List.length (handles (call "byClass" [ d; "x" ])) = 2);
+  call "setAttr" [ a; "title"; "t" ] |> ignore;
+  check "dom api: attributes" (call "getAttr" [ a; "title" ] = [ "t" ] && call "getAttr" [ a; "nope" ] = []);
+  let li = List.hd (call "create" [ d; "li" ]) in
+  ignore (call "setText" [ li; "new <one>" ]);
+  ignore (call "insert" [ a; li; "" ]);
+  check "dom api: innerHTML, as the page now is"
+    (call "html" [ a ] = [ {|<p>one</p><p class="x">two &amp; three</p><li>new &lt;one&gt;</li>|} ] && t.changed);
+  ignore (call "setHtml" [ a; "<b>b</b>c" ]);
+  check "dom api: innerHTML set" (call "text" [ a ] = [ "bc" ] && List.length (handles (call "children" [ a ])) = 2);
+  check "dom api: a node into its own child is refused"
+    (match call "insert" [ List.hd (call "children" [ a ]); a; "" ] with _ -> false | exception Failure _ -> true);
+  check "dom api: a bad selector is an error"
+    (match call "query" [ a; "p[" ] with _ -> false | exception Failure m -> String.length m > 0);
+  (* the DOM Standard's core (Nodes) *)
+  let throws name f = match f () with _ -> false | exception Failure m -> m = "DOMException:" ^ name ^ ":" ^ (String.concat ":" (List.tl (List.tl (String.split_on_char ':' m)))) in
+  check "dom core: names validated (createElement, createElementNS)"
+    (throws "InvalidCharacterError" (fun () -> call "create" [ d; "1a" ])
+     && throws "NamespaceError" (fun () -> call "createNS" [ d; ""; "p:x" ])
+     && throws "NamespaceError" (fun () -> call "createNS" [ d; "urn:x"; "xmlns" ])
+     && List.nth (call "create" [ d; "A" ]) 2 = "A" && List.nth (call "create" [ d; "\xc3\xa9" ]) 1 = "1");
+  let x = List.hd (call "newDocument" [ "application/xml" ]) in
+  let e = List.hd (call "createNS" [ x; "urn:x"; "p:Foo" ]) in
+  check "dom core: an XML document's element: its case, namespace, prefix"
+    (call "elementNs" [ e ] = [ "1urn:x"; "p"; "Foo" ] && List.nth (call "create" [ x; "Bar" ]) 2 = "Bar"
+     && List.nth (call "create" [ x; "Bar" ]) 1 = "1n");
+  ignore (call "insert" [ x; e; "" ]);
+  check "dom core: a document has one element"
+    (throws "HierarchyRequestError" (fun () -> call "insert" [ x; List.hd (call "createNS" [ x; ""; "b" ]); "" ])
+     && throws "HierarchyRequestError" (fun () -> call "insert" [ x; List.hd (call "createText" [ x; "t" ]); "" ])
+     && throws "NotFoundError" (fun () -> call "removeChild" [ a; e ]));
+  check "dom core: namespaces looked up"
+    (call "lookupNs" [ e; "1p" ] = [ "urn:x" ] && call "lookupPrefix" [ e; "urn:x" ] = [ "p" ] && call "lookupNs" [ e; "0" ] = []);
+  ignore (call "setAttrNS" [ e; "urn:y"; "q:k"; "v" ]);
+  check "dom core: attributes by namespace"
+    (call "getAttrNS" [ e; "urn:y"; "k" ] = [ "v" ] && call "getAttr" [ e; "q:k" ] = [ "v" ]
+     && call "attrList" [ e ] = [ "urn:y"; "q"; "k"; "v" ]);
+  let c = List.hd (call "import" [ d; a; "1" ]) in
+  check "dom core: clone, equal, owner"
+    (call "isEqual" [ a; c ] = [ "1" ] && call "ownerDocument" [ c ] = call "document" [] && c <> a
+     && List.hd (call "ownerDocument" [ e ]) = x);
+  ignore (call "adopt" [ x; c ]);
+  check "dom core: adopted" (List.hd (call "ownerDocument" [ c ]) = x)
+
+(* the XML parser *)
+let xml () =
+  let doc = Xml.parse {|<?xml version="1.0"?>
+<!DOCTYPE r [ <!ENTITY e "an &#233;ntity"> ]>
+<r xmlns="urn:a" xmlns:p="urn:p"><p:k p:at="1" b="&lt;&e;">t&amp;x<![CDATA[<raw>]]></p:k><!--c--></r>|} in
+  let root = Option.get (Nodes.document_element doc) in
+  let k = List.hd (Dom.children root) in
+  check "xml: namespaces, prefixes"
+    (Dom.ns root = Some (Dom.Other_ns "urn:a") && Dom.ns k = Some (Dom.Other_ns "urn:p") && Nodes.qualified_name k = "p:k"
+     && Nodes.find_attr_ns k (Some "urn:p") "at" <> None && Nodes.find_attr_ns k None "b" <> None);
+  check "xml: references, entities, CDATA, comments"
+    (Dom.attr k "b" = Some "<an \xc3\xa9ntity"
+     && List.map (fun (n : Dom.node) -> match n.kind with Text { data; cdata } -> (data, cdata) | _ -> ("", false)) (Dom.children k)
+        = [ ("t&x", false); ("<raw>", true) ]
+     && List.length (Dom.children root) = 2);
+  let bad s = match Xml.parse s with _ -> false | exception Xml.Error _ -> true in
+  check "xml: not well-formed"
+    (bad "<a><b></a>" && bad "<a>&nope;</a>" && bad "<p:a/>" && bad "<a x='1' x='2'/>" && bad "<a/><b/>" && bad "<a>]]></a>");
+  let x = Xml.parse {|<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "x"><html xmlns="http://www.w3.org/1999/xhtml">&nbsp;</html>|} in
+  check "xml: XHTML's named references" (Dom.text_content x = "\xc2\xa0" && Dom.ns (Option.get (Nodes.document_element x)) = Some Dom.Html)
+
+(* cookies (RFC 6265) *)
+let cookies () =
+  check "cookies: dates"
+    (Cookies.parse_date "Sun, 06 Nov 1994 08:49:37 GMT" = Some 784111777.
+     && Cookies.parse_date "Sunday, 06-Nov-94 08:49:37 GMT" = Some 784111777.
+     && Cookies.parse_date "Sun Nov  6 08:49:37 1994" = Some 784111777.);
+  let now = 1_800_000_000. in
+  let j = Cookies.create () in
+  let set ?(host = "www.example.com") ?(path = "/a/b") ?(secure = true) h =
+    Cookies.set j ~now ~host ~path ~secure_origin:secure h in
+  let get ?script ?(host = "www.example.com") ?(path = "/a/b") ?(secure = true) () =
+    Cookies.header ?script j ~now ~host ~path ~secure in
+  set "a=1";
+  set "b=2; Domain=example.com; Path=/";
+  set "c=3; Secure; HttpOnly";
+  set "d=4; Max-Age=60";
+  check "cookies: sent back, host-only and the domain's"
+    (get () = Some "a=1; c=3; d=4; b=2" && get ~host:"news.example.com" ~path:"/" () = Some "b=2");
+  check "cookies: the path, secure, HttpOnly"
+    (get ~path:"/x" () = Some "b=2" && get ~secure:false () = Some "a=1; d=4; b=2"
+     && get ~script:true () = Some "a=1; d=4; b=2");
+  set "a=one";
+  set "d=gone; Max-Age=0";
+  check "cookies: replaced, and deleted" (get () = Some "a=one; c=3; b=2");
+  set "e=5; Domain=com";
+  set "f=6; Domain=other.org";
+  check "cookies: a domain too wide, or another's, refused" (get ~host:"x.com" ~path:"/" () = None
+                                                            && get ~host:"other.org" ~path:"/" () = None);
+  set "h=x\ny; Path=/";
+  set "i=x\001y; Path=/";
+  set "k=a\tb; Path=/";
+  check "cookies: control characters: refused, a tab kept"
+    (get ~host:"www.example.com" ~path:"/" () = Some "b=2; k=a\tb");
+  set "g=7; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/";
+  let back = Cookies.of_string (Cookies.to_string j ~now) in
+  check "cookies: saved, those that outlive the session"
+    (Cookies.header back ~now ~host:"www.example.com" ~path:"/" ~secure:true = Some "g=7")
+
+(* inline SVG: its painting from the cascade *)
+let svg () =
+  let html = {|<style>.hdr svg { fill: #5a5a5a } .red { color: #ff0000 } .x path { fill: #00ff00 }</style>
+<svg style="display:none"><symbol id="s" viewBox="0 0 10 10"><path d="M0 0h10v10z"/></symbol>
+<symbol id="r" viewBox="0 0 10 10"><circle r="4" stroke="currentColor" fill="none"/></symbol></svg>
+<p class="hdr"><svg id="a"><use href="#s"/></svg></p>
+<p class="red"><svg id="b"><use href="#r"/></svg></p>
+<svg id="c"><rect width="5" height="5"/></svg>
+<svg id="d" class="x"><path fill="#0000ff" d="M0 0h1v1z"/></svg>|} in
+  let doc = Html.parse html in
+  let sheets = List.concat_map (function
+      | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+  let styles = Style.compute ~width:800 ~height:600 sheets doc in
+  let text id = Svg.document styles ~w:10 ~h:10 (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc)) in
+  let has s sub = let n = String.length s and m = String.length sub in
+    let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in go 0 in
+  check "svg: a CSS rule's fill, through a symbol" (has (text "a") {|fill="#5a5a5a"|} && has (text "a") {|viewBox="0 0 10 10"|});
+  check "svg: currentColor through <use>: the use's colour" (has (text "b") {|stroke="#ff0000"|});
+  check "svg: black by default" (has (text "c") {|fill="#000000"|});
+  check "svg: CSS over a presentation attribute" (has (text "d") {|<path fill="#00ff00"|} && not (has (text "d") "0000ff"));
+  (* the canvas: the root's background, else the body's; none for a
+     document that sets neither (a frame's is transparent then) *)
+  let canvas html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    (Layout.layout ~width:400 ~height:100 (Style.compute ~width:400 ~height:100 sheets doc) doc).canvas in
+  check "canvas: the body's, the root's first, none"
+    (canvas "<style>body{background:#eef4fb}</style><p>x" = Some 0xeef4fb
+     && canvas "<style>html{background:red}body{background:#eef4fb}</style><p>x" = Some 0xff0000
+     && canvas "<p>x" = None)
+
+(* clearance and generated boxes: elements' boxes, y and height *)
+let generated () =
+  let laid html =
+    let doc = Html.parse html in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    (doc, Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let by_id doc id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+  let box html id =
+    let doc, page = laid html in
+    Option.map (fun (r : Layout.rect) -> (r.ry, r.rh)) (Layout.element_box (Layout.index page) (by_id doc id)) in
+  let base = "<style>body{margin:0;font:16px/20px serif}.f{float:left;width:100px;height:100px}</style>" in
+  check "clear: an empty box with clearance, its parent around it"
+    (box (base ^ "<div id=p><div class=f></div><div style='clear:both'></div></div>") "p" = Some (0, 100));
+  check "clear: a clearfix (an empty ::after, block, clearing)"
+    (box (base ^ "<style>#p::after{content:'';display:block;clear:both}</style><div id=p><div class=f></div></div>") "p"
+     = Some (0, 100));
+  check "clear: no clearance, an empty box's margins collapse through"
+    (box (base ^ "<div id=p><div style='clear:both;margin:10px 0'></div><div id=c>x</div></div>") "c" = Some (10, 20)
+     && box (base ^ "<div id=p style='border-top:1px solid'><div style='clear:both;margin:10px 0'></div><div id=c>x</div></div>") "c" = Some (11, 20));
+  check "::before: a block, its element's first box"
+    (box (base ^ "<style>#p::before{content:'a';display:block}</style><div id=p><div id=c>b</div></div>") "c" = Some (20, 20));
+  check "::after: absolutely positioned, out of the flow"
+    (box (base ^ "<style>#p::after{content:'x';position:absolute}</style><div id=p></div>") "p" = Some (0, 0));
+  check "::before: floating, beside the line"
+    (box (base ^ "<style>#p::before{content:'';float:left;width:50px;height:10px}</style><div id=p>x</div>") "p" = Some (0, 20));
+  check "a line: an absolutely positioned box and a float in it, one line"
+    (box (base ^ "<p id=p style='margin:0'>aaa <span style='position:absolute'>X</span> bbb <span style='float:right'>F</span> ccc</p>") "p"
+     = Some (0, 20));
+  check "content: its alternative text (after /) not shown"
+    (let doc, page = laid (base ^ "<style>#p::after{content:'a' / ' (alt)'}</style><div id=p></div>") in
+     ignore doc; not (String.exists (fun c -> c = '(') (Layout.dump page)));
+  let doc, page = laid (base ^ "<style>#p::before{content:'';display:block;height:40px}</style><div id=p>x</div>") in
+  check "::before: a hit on its box is on its element"
+    (match Layout.element_at (Layout.index page) page ~x:5 ~y:5 with Some n -> n == by_id doc "p" | None -> false)
+
+(* rule 3: a tree far deeper than any stack would allow a recursion *)
+let deep () =
+  let depth = 5000 in
+  let html = String.concat "" (List.init depth (fun _ -> "<div>")) ^ "deep" in
+  let doc = Html.parse html in
+  check (Printf.sprintf "dom: %d nested elements, walked in a loop" depth)
+    (Dom.count doc = depth + 5 && Dom.text_content doc = "deep")   (* the document, html, head, body, the text *);
+  check "text: the deep tree's text" ((Text.of_dom doc).blocks = Text.[ { kind = Paragraph; text = "deep" } ])
+
+let dom () =
+  let p = Dom.element "p" and a = Dom.text "a" and b = Dom.text "b" and c = Dom.text "c" in
+  Dom.append p a; Dom.append p c; Dom.insert_before p b (Some c);
+  check "dom: insert before" (Dom.text_content p = "abc");
+  Dom.remove b;
+  check "dom: remove" (Dom.text_content p = "ac" && b.Dom.parent = None);
+  Dom.append p a;
+  check "dom: append moves a node" (Dom.text_content p = "ca" && List.length (Dom.children p) = 2)
+
+let () =
+  match List.tl (Array.to_list Sys.argv) with
+  | [ "--print-layout"; name ] ->
+    (match List.assoc_opt name Pages.pages with
+     | Some html -> print_string (layout_of html)
+     | None -> prerr_endline ("no test page " ^ name); exit 2)
+  (* a page from a file, its linked sheets read from beside it (a
+     developer's look at the layout: WPT's tests on the host) *)
+  | [ "--layout-file"; path ] ->
+    let read f = In_channel.with_open_bin f In_channel.input_all in
+    let html = read path in
+    let doc = Html.parse html in
+    let root = try Sys.getenv "WPT_ROOT" with Not_found -> Filename.dirname path in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked (h, media) ->
+          let f = if String.length h > 0 && h.[0] = '/' then Filename.concat root h else Filename.concat (Filename.dirname path) h in
+          (try [ Style.parse_sheet ?media (read f) ] with Sys_error _ -> [])
+        | Style.Linked_text _ -> []) (Style.sources doc) in
+    print_string (Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc));
+    List.iter (fun u -> Printf.printf "web font wanted: %s\n" u) (Fonts.take_wanted ())
+  | [ "--print"; name ] ->
+    (match List.assoc_opt name Pages.pages with
+     | Some html -> print_string (dump_of html)
+     | None -> prerr_endline ("no test page " ^ name); exit 2)
+  | _ ->
+    dom ();
+    urls ();
+    encodings ();
+    fonts ();
+    sources ();
+    forms ();
+    dom_api ();
+    xml ();
+    cookies ();
+    svg ();
+    generated ();
+    deep ();
+    pages ();
+    layouts ();
+    if !failures = 0 then print_endline "ariadne: all checks passed"
+    else (Printf.printf "ariadne: FAIL (%d)\n%!" !failures; exit 1)

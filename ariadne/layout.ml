@@ -1,0 +1,4033 @@
+(* Layout: CSS's visual formatting model, as far as M5 goes.
+
+   - Block boxes: widths (auto, lengths, shrink-to-fit), auto margins,
+     borders, padding, heights; margins collapsing between siblings and
+     through a parent's top and bottom.
+   - Inline formatting: lines broken at spaces, white-space, text-align,
+     text-indent, line-height, vertical-align (sub, super, middle),
+     inline-blocks as boxes in the line.
+   - Floats (left, right) in their block formatting context: lines and
+     new formatting contexts are shortened beside them; clear.
+   - Positioning: relative offsets; absolute and fixed boxes, placed in
+     their containing block once it is laid out.
+   - overflow: hidden clips; flexbox; grid (template areas, tracks in px,
+     fr, minmax, repeat, auto; line numbers; auto-placement); tables
+     (automatic layout, colspan, rowspan).
+
+   The result is a display list in page coordinates, and the links'
+   rectangles. Boxes are measured by laying them out "dry" (nothing
+   emitted), the results cached by element and width, so that flexbox,
+   grid and tables can size their children before placing them. Until M2
+   text is measured in the window's font, Terminus, 8 x 16 pixels
+   (Metrics); until M4 an image is its alt text or a frame.
+
+   Block boxes nest at most [max_depth] deep; deeper ones flow inline, so
+   the recursion of layout is bounded however deep the page (the plan's
+   rule 3). *)
+
+open Style
+
+(* (ARIADNE_DEBUG) time spent in some of the layout's parts, told with a
+   slow layout's profile: calls, and inclusive CPU seconds *)
+let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
+(* (self time: the timed parts within a part not counted in it) *)
+let prof_inner = ref 0.
+let timed name f =
+  if not prof_on then f ()
+  else begin
+    let outer = !prof_inner in
+    prof_inner := 0.;
+    let t0 = Sys.time () in
+    let finish () =
+      let dt = Sys.time () -. t0 in
+      let self = dt -. !prof_inner in
+      prof_inner := outer +. dt;
+      match Hashtbl.find_opt prof_acc name with
+      | Some (c, t) -> incr c; t := !t +. self
+      | None -> Hashtbl.replace prof_acc name (ref 1, ref self) in
+    match f () with
+    | r -> finish (); r
+    | exception e -> finish (); raise e
+  end
+
+(* ---- text metrics: the fonts (M2) ---- *)
+
+module Metrics = struct
+  (* the font a style's text is in *)
+  let font (st : Style.t) = timed "font_for" (fun () -> Fonts.font_for st)
+  let width st s = let f = font st in timed "width" (fun () -> Fonts.width f s)
+  let line_height (st : Style.t) =
+    max 1 (match st.line_height with
+        | Lh_normal -> (font st).line
+        | Lh_px p -> int_of_float (Float.round p)
+        | Lh_factor f -> int_of_float (Float.round (f *. st.font_size)))
+end
+
+(* ---- the display list ---- *)
+
+type item =
+  | Fill of { x : int; y : int; w : int; h : int; color : int }
+  | Text of { x : int; y : int; s : string; color : int; font : Fonts.font }
+      (** [y]: the baseline *)
+  | Image of { x : int; y : int; w : int; h : int; src : string; clip : (int * int * int * int) option; op : int }
+      (** a picture (its src attribute as written) drawn w x h; [clip]: x0,
+          y0, x1, y1, outside which it is not drawn *)
+  | Bg of { x : int; y : int; w : int; h : int; layer : Style.layer; tint : int option;
+            clip : (int * int * int * int) option; op : int }
+  | Control of { x : int; y : int; w : int; h : int; node : Dom.node; font : Fonts.font; color : int;
+                 paint : bool }
+  | Gradient of { x : int; y : int; w : int; h : int; g : Style.gradient; clip : (int * int * int * int) option; op : int }
+  | Frame of { x : int; y : int; w : int; h : int; node : Dom.node; clip : (int * int * int * int) option }
+      (** an iframe's content box: the window draws the document it holds
+          there (a page of its own) *)
+  | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
+               clip : (int * int * int * int) option; round : rrect option }
+      (** a transformed element's items (CSS Transforms), in their painting
+          order, as laid out (within gx, gy, gw x gh), drawn through [m]
+          (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
+          page); [clip]: its ancestors' (x0, y0, x1, y1), after the
+          transform; [round]: a rounded box (border-radius) its items are
+          cut to, before the transform *)
+  | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : int;
+               sides : int array option; clip : (int * int * int * int) option }
+      (** a rounded box filled (border-radius: a background's colour), or
+          the ring between it and [hole] (a border); [r]: the corners'
+          radii, top left (x, y), top right, bottom right, bottom left;
+          [sides]: a ring's colours, top, right, bottom, left (-1: none),
+          instead of [color] *)
+
+(* a rounded rectangle: x, y, w, h and its radii (as Round's) *)
+and rrect = { rx : int; ry : int; rw : int; rh : int; rr : float array }
+      (** a gradient filling the box: the painter draws it in bands ({!bands}) *)
+      (** a form control's box (its frame is Fills): the painter draws what
+          it shows ({!Forms.shown}) unless [paint] is false (a button
+          element, whose content is laid out); the window's clicks find it *)
+      (** a box's background picture (or mask: its alpha in [tint]),
+          painted in the box x, y, w, h: its tiles from {!tiles} *)
+
+type link = { lx : int; ly : int; lw : int; lh : int; href : string; anode : Dom.node }   (* its <a> *)
+
+(* a word's (or a space's) text, where a caret can be: its text node, the
+   bytes of its data it shows (start, end), what it shows, its font *)
+type tsrc = { tnode : Dom.node; tstart : int; tend : int; tshown : string; tfont : Fonts.font }
+
+(* an element's box: what is under the pointer (a script's click target) *)
+type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
+             hpe : bool;                 (* found by hit testing (pointer-events not none, visible) *)
+             hz : (int * int) list;      (* its place in the painting order (the items' zkey) *)
+             htext : tsrc option;        (* a word's or space's: its text (carets) *)
+             hclip : (int * int * int * int) option }
+             (* the overflow clip it is cut by (x0, y0, x1, y1), as its
+                items are: hit testing misses it outside (CSS Overflow 3:
+                clipped content is not hit); its scrollable overflow,
+                the whole box *)
+
+type page = {
+  items : item array;
+  links : link array;
+  height : int;
+  background : int;                  (* the canvas *)
+  canvas : int option;               (* ... if the document sets it (a frame's is transparent if not) *)
+  anchors : (string * int) list;     (* ids, and where they are *)
+  hits : hit array;                  (* the block-level boxes, in the order laid out (inner after outer) *)
+  frags : hit array;                 (* the inline boxes: words, pictures, inline-blocks, and their elements *)
+  unsized : string list;             (* pictures whose size was asked for and not known *)
+  grids : (int * (string * string)) list;   (* grid containers' tracks as getComputedStyle resolves them *)
+  scrollers : (int * scroller) list;  (* the scroll containers (overflow auto, scroll), by element *)
+}
+
+(* a scroll container (CSS Overflow 3): its element, its padding box (page
+   coordinates, as laid out, not scrolled), its scrollable overflow's
+   size (scrollWidth, scrollHeight), the axes it scrolls on, and the
+   offsets it was laid out at *)
+and scroller = { snode : Dom.node; spx : int; spy : int; spw : int; sph : int; sext_w : int; sext_h : int;
+                 sxs : bool; sys : bool; sleft : int; stop : int }
+
+(* a float's margin box, in page coordinates *)
+type flt = { left : bool; fx : int; fy : int; fw : int; fh : int }
+
+(* a block formatting context: its floats *)
+type bfc = { mutable floats : flt list }
+
+(* an absolutely positioned box waiting for its containing block, with its
+   static position *)
+(* a flex container's positioned child: where its static position goes
+   (CSS Flexbox §4.1: as the container's sole flex item), the container's
+   axis and alignment, its content box's size *)
+type flex_static = { fcolumn : bool; freverse : bool; fwrap_rev : bool; fjustify : string; falign : string;
+                     fw : int; fh : int }
+
+type pending = { pn : Dom.node; pst : Style.t; sx : int; sy : int;
+                 parea : (int option * int option * int option * int option) option;
+                 pflex : flex_static option;
+                 pkeep : bool }   (* a grid container's descendant (not child): its own static position kept *)
+                 (* a grid container's child: its grid area's left, right, top, bottom (None: the padding edge) *)
+
+(* what [block] gives back *)
+type result = {
+  h : int;            (* the border box's height *)
+  w : int;            (* the border box's width *)
+  mt : int;           (* the top margin, with what collapsed in through it *)
+  mb : int;
+}
+
+(* a box laid out before (incremental layout): where and how, and what it
+   gave: its items, links, boxes, anchors, its result *)
+type recorded = {
+  r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
+  r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
+  r_items : item array; r_zkeys : (int * int) list array; r_links : link array; r_hits : hit array; r_frags : hit array;
+  r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
+  r_scrollers : (int * scroller) list;
+  r_result : result;
+}
+
+type out = {
+  items_ : item Dynarray.t;
+  links_ : link Dynarray.t;
+  hits_ : hit Dynarray.t;
+  frags_ : hit Dynarray.t;                            (* inline boxes: a word, a picture... and its element *)
+  mutable anchors_ : (string * int) list;
+  styles : Style.styles;
+  vw : int;
+  vh : int;
+  mutable dry : int;                                  (* > 0: measuring, nothing emitted *)
+  mutable clip : (int * int * int * int) option;      (* x0, y0, x1, y1 *)
+  mutable cbh : int option;                           (* the containing block's height, when definite: a percentage height's *)
+  mutable op : int;                                   (* the opacity what is emitted now is painted with, 0-255 *)
+  (* stacking (CSS 2.1 Appendix E): what is emitted now, its place in the
+     painting order (a level and a z-index for each stacking context or
+     positioned box it is in); each item's, beside it *)
+  mutable zkey : (int * int) list;
+  zkeys_ : (int * int) list Dynarray.t;
+  scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
+  mutable scrollers_ : (int * scroller) list;
+  measures : (int * int * int, int * int) Hashtbl.t;   (* element, width, cbh (-1: none) -> border box w, h *)
+  intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
+  mutable abs : pending list ref list;                (* per containing block, innermost first *)
+  image : string -> (int * int) option;               (* a picture's own size, by its src *)
+  mutable unsized_ : string list;
+  mutable grids_ : (int * (string * string)) list;    (* grid containers' tracks, resolved (columns, rows) *)
+  mutable grid_names : string list list * int * string list list * int;   (* the last grid's explicit lines' names, offsets *)
+  replay : (int, recorded) Hashtbl.t;                 (* the last layout's boxes, for those whose subtree is clean *)
+  dirty : (int, unit) Hashtbl.t option;               (* ... the elements whose subtree changed (None: all) *)
+  recorded_ : (int, recorded) Hashtbl.t;              (* this layout's, for the next *)
+}
+
+let rgb c = c land 0xFFFFFF
+(* a background's colour for a Fill: opaque, its RGB (as every Fill has
+   it); translucent (rgba(0,0,0,.05)), its alpha kept (0xAARRGGBB), which
+   the painter blends *)
+let bg_color c = if c lsr 24 >= 255 then c land 0xFFFFFF else c
+let visible_color c = c lsr 24 <> 0
+
+let px (l : length) ~of_ = match l with
+  | Auto -> 0
+  | Len (p, pct) -> int_of_float (Float.round (p +. pct *. float of_ /. 100.))
+
+let is_auto = function Auto -> true | _ -> false
+
+(* percentage heights (CSS 2.1 10.5, 10.7): of the containing block's
+   height when it is definite (o.cbh), else auto (min-height: 0,
+   max-height: none); the style with them as lengths *)
+let resolve_heights o (st : Style.t) =
+  let pct = function Len (_, q) -> q <> 0. || Float.sign_bit q | Auto -> false in
+  if not (pct st.height || pct st.min_height || pct st.max_height) then st
+  else
+    let r l = if not (pct l) then l else match l, o.cbh with
+      | Len (p, q), Some c -> Len (Float.round (p +. q *. float c /. 100.), 0.)
+      | _ -> Auto in
+    { st with height = r st.height; min_height = r st.min_height; max_height = r st.max_height }
+let zero_margins = [| Len (0., 0.); Len (0., 0.); Len (0., 0.); Len (0., 0.) |]
+
+(* relative positioning's offsets (CSS Positioned Layout 3, the inset
+   properties): left and right, percentages of the containing block's
+   width; top and bottom, of its height (o.cbh: the containing block's,
+   while its content is laid out), auto when that is not definite; left
+   wins over right, top over bottom (overconstrained, left to right) *)
+let rel_offsets o (st : Style.t) ~cw =
+  let ins i ~of_ = match st.inset.(i), of_ with
+    | Auto, _ -> None
+    | Len (_, q), None when q <> 0. || Float.sign_bit q -> None
+    | l, Some c -> Some (px l ~of_:c)
+    | l, None -> Some (px l ~of_:0) in
+  let dx = match ins 3 ~of_:(Some cw), ins 1 ~of_:(Some cw) with Some l, _ -> l | None, Some r -> - r | _ -> 0 in
+  let dy = match ins 0 ~of_:o.cbh, ins 2 ~of_:o.cbh with Some t, _ -> t | None, Some bo -> - bo | _ -> 0 in
+  (dx, dy)
+
+let max_depth = 150
+
+(* CSS Color's opacity, as an item's: a Fill's or a Text's colour carries
+   it in its top byte (0: opaque, as every colour without it), the
+   others in [op]; an element's is its own times its ancestors' (Style),
+   so a translucent box's descendants are each drawn translucent (not as
+   one group, which browsers composite first) *)
+let op_of (st : Style.t) = max 0 (min 255 (int_of_float (Float.round (st.opacity *. 255.))))
+let with_op o it =
+  if o.op >= 255 then it
+  else
+    let mul c =
+      let a0 = (c lsr 24) land 255 in
+      let a = (if a0 = 0 then 255 else a0) * o.op / 255 in
+      if a >= 255 then c land 0xFFFFFF else (max 1 a lsl 24) lor (c land 0xFFFFFF) in
+    match it with
+    | Fill f -> Fill { f with color = mul f.color }
+    | Text t -> Text { t with color = mul t.color }
+    | Image i -> Image { i with op = i.op * o.op / 255 }
+    | Bg b -> Bg { b with op = b.op * o.op / 255 }
+    | Gradient g -> Gradient { g with op = g.op * o.op / 255 }
+    | Round r -> Round { r with color = mul r.color; sides = Option.map (Array.map (fun c -> if c < 0 then c else mul c)) r.sides }
+    | Control _ | Frame _ | Group _ -> it
+
+(* an item within the clip (overflow's): cut to it, or None outside *)
+let clipped o it =
+    match o.clip with
+    | None -> Some it
+    | Some (x0, y0, x1, y1) ->
+      (match it with
+       | Fill f ->
+         let x = max f.x x0 and y = max f.y y0 and x2 = min (f.x + f.w) x1 and y2 = min (f.y + f.h) y1 in
+         if x2 > x && y2 > y then Some (Fill { f with x; y; w = x2 - x; h = y2 - y }) else None
+       | Image i ->
+         if i.x < x1 && i.x + i.w > x0 && i.y < y1 && i.y + i.h > y0 then
+           Some (Image { i with clip = Some (x0, y0, x1, y1) }) else None
+       | Bg b ->
+         if b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0 then
+           Some (Bg { b with clip = Some (x0, y0, x1, y1) }) else None
+       | Control c ->
+         if c.x < x1 && c.x + c.w > x0 && c.y < y1 && c.y + c.h > y0 then Some it else None
+       | Frame f ->
+         if f.x < x1 && f.x + f.w > x0 && f.y < y1 && f.y + f.h > y0 then
+           let clip = match f.clip with
+             | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
+             | None -> (x0, y0, x1, y1) in
+           Some (Frame { f with clip = Some clip }) else None
+       | Gradient gr ->
+         if gr.x < x1 && gr.x + gr.w > x0 && gr.y < y1 && gr.y + gr.h > y0 then
+           let clip = match gr.clip with
+             | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
+             | None -> (x0, y0, x1, y1) in
+           Some (Gradient { gr with clip = Some clip }) else None
+       | Text t ->
+         let w = Fonts.width t.font t.s in
+         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None
+       | Group _ -> Some it
+       | Round r ->
+         if r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0 then
+           let clip = match r.clip with
+             | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
+             | None -> (x0, y0, x1, y1) in
+           Some (Round { r with clip = Some clip }) else None)
+
+let emit o it =
+  let it = with_op o it in
+  if o.dry = 0 then Option.iter (fun it -> Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ o.zkey) (clipped o it)
+
+(* (a slot kept for a box's background, set once its height is known: cut
+   by the clip as emitted items are) *)
+let set_slot o i it =
+  Dynarray.set o.items_ i (match clipped o (with_op o it) with
+      | Some it -> it
+      | None -> Fill { x = 0; y = 0; w = 0; h = 0; color = 0 })
+
+
+let add_link o l =
+  if o.dry = 0 then
+    match o.clip with
+    | Some (x0, y0, x1, y1) when l.lx >= x1 || l.lx + l.lw <= x0 || l.ly >= y1 || l.ly + l.lh <= y0 -> ()
+    | _ -> Dynarray.add_last o.links_ l
+
+let add_anchor o id y = if o.dry = 0 then o.anchors_ <- (id, y) :: o.anchors_
+
+(* what was emitted since a mark, moved by (dx, dy) *)
+type mark = { mi : int; ml : int; ma : int; mh : int; mf : int; ms : int }
+let mark o = { mi = Dynarray.length o.items_; ml = Dynarray.length o.links_; ma = List.length o.anchors_;
+               mh = Dynarray.length o.hits_; mf = Dynarray.length o.frags_; ms = List.length o.scrollers_ }
+
+let translate o m dx dy =
+  (* (a hit's clip moved with it, as an item's is) *)
+  let move_clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
+  if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
+    for i = m.mi to Dynarray.length o.items_ - 1 do
+      Dynarray.set o.items_ i (match Dynarray.get o.items_ i with
+          (* (an empty fill, a slot's that nothing filled: left at 0,0) *)
+          | Fill f when f.w = 0 && f.h = 0 -> Fill f
+          | Fill f -> Fill { f with x = f.x + dx; y = f.y + dy }
+          | Text t -> Text { t with x = t.x + dx; y = t.y + dy }
+          | Image i -> Image { i with x = i.x + dx; y = i.y + dy;
+                                      clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) i.clip }
+          | Bg b -> Bg { b with x = b.x + dx; y = b.y + dy;
+                                clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) b.clip }
+          | Control c -> Control { c with x = c.x + dx; y = c.y + dy }
+          | Frame f -> Frame { f with x = f.x + dx; y = f.y + dy;
+                                      clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) f.clip }
+          | Gradient gr -> Gradient { gr with x = gr.x + dx; y = gr.y + dy;
+                                              clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip }
+          (* (moved in the page: after its transform) *)
+          | Round r ->
+            let mv (a, b, c, d) = (a + dx, b + dy, c + dx, d + dy) in
+            Round { r with x = r.x + dx; y = r.y + dy; clip = Option.map mv r.clip;
+                           hole = Option.map (fun h -> { h with rx = h.rx + dx; ry = h.ry + dy }) r.hole }
+          | Group gr ->
+            let m = Array.copy gr.m in
+            m.(4) <- m.(4) +. float dx; m.(5) <- m.(5) +. float dy;
+            Group { gr with m; clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip })
+    done;
+    for i = m.mh to Dynarray.length o.hits_ - 1 do
+      let h = Dynarray.get o.hits_ i in
+      Dynarray.set o.hits_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip }
+    done;
+    for i = m.mf to Dynarray.length o.frags_ - 1 do
+      let h = Dynarray.get o.frags_ i in
+      Dynarray.set o.frags_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip }
+    done;
+    for i = m.ml to Dynarray.length o.links_ - 1 do
+      let l = Dynarray.get o.links_ i in
+      Dynarray.set o.links_ i { l with lx = l.lx + dx; ly = l.ly + dy }
+    done;
+    (* (the entries added since the mark: the list's first ones, the
+       rest kept as it is) *)
+    let rec map_first k f l = if k <= 0 then l else match l with x :: r -> f x :: map_first (k - 1) f r | [] -> [] in
+    if dy <> 0 then
+      o.anchors_ <- map_first (List.length o.anchors_ - m.ma) (fun (id, y) -> (id, y + dy)) o.anchors_;
+    o.scrollers_ <- map_first (List.length o.scrollers_ - m.ms)
+        (fun (id, (sc : scroller)) -> (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy })) o.scrollers_
+  end
+
+(* ---- transforms (CSS Transforms 1, 2D) ---- *)
+
+(* matrices as a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f *)
+let mat_mul m n =
+  [| m.(0) *. n.(0) +. m.(2) *. n.(1); m.(1) *. n.(0) +. m.(3) *. n.(1);
+     m.(0) *. n.(2) +. m.(2) *. n.(3); m.(1) *. n.(2) +. m.(3) *. n.(3);
+     m.(0) *. n.(4) +. m.(2) *. n.(5) +. m.(4); m.(1) *. n.(4) +. m.(3) *. n.(5) +. m.(5) |]
+let mat_translate x y = [| 1.; 0.; 0.; 1.; x; y |]
+let mat_apply m x y = (m.(0) *. x +. m.(2) *. y +. m.(4), m.(1) *. x +. m.(3) *. y +. m.(5))
+let mat_invert m =
+  let det = m.(0) *. m.(3) -. m.(1) *. m.(2) in
+  if Float.abs det < 1e-12 then None
+  else
+    let a = m.(3) /. det and b = -. m.(1) /. det and c = -. m.(2) /. det and d = m.(0) /. det in
+    Some [| a; b; c; d; -. (a *. m.(4) +. c *. m.(5)); -. (b *. m.(4) +. d *. m.(5)) |]
+
+(* an element's transform functions, in the order CSS Transforms 2 has
+   them: translate, rotate, scale, then transform's *)
+let transforms (st : Style.t) =
+  List.filter_map Fun.id [ st.tf_translate; st.tf_rotate; st.tf_scale ] @ st.tfm
+let only_translations st = List.for_all (function Style.Tf_translate _ -> true | _ -> false) (transforms st)
+
+(* the functions' matrix, for a box bw x bh (a translation's percentage:
+   of the box) *)
+let tf_matrix fs ~bw ~bh =
+  List.fold_left (fun acc f ->
+      mat_mul acc (match f with
+          | Style.Tf_translate (x, y) -> mat_translate (float (px x ~of_:bw)) (float (px y ~of_:bh))
+          | Tf_scale (x, y) -> [| x; 0.; 0.; y; 0.; 0. |]
+          | Tf_rotate r -> [| Float.cos r; Float.sin r; -. Float.sin r; Float.cos r; 0.; 0. |]
+          | Tf_skew (x, y) -> [| 1.; Float.tan y; Float.tan x; 1.; 0.; 0. |]
+          | Tf_matrix (a, b, c, d, e, f) -> [| a; b; c; d; e; f |]))
+    [| 1.; 0.; 0.; 1.; 0.; 0. |] fs
+
+(* a rectangle's corners through m: their bounding box *)
+let map_rect m x y w h =
+  let pts = [ mat_apply m (float x) (float y); mat_apply m (float (x + w)) (float y);
+              mat_apply m (float x) (float (y + h)); mat_apply m (float (x + w)) (float (y + h)) ] in
+  let xs = List.map fst pts and ys = List.map snd pts in
+  let fmin = List.fold_left Float.min Float.infinity and fmax = List.fold_left Float.max Float.neg_infinity in
+  let x0 = int_of_float (Float.floor (fmin xs)) and y0 = int_of_float (Float.floor (fmin ys)) in
+  (x0, y0, int_of_float (Float.ceil (fmax xs)) - x0, int_of_float (Float.ceil (fmax ys)) - y0)
+
+(* an item's box (x, y, w, h): a text's from its font; a group's after
+   its transform *)
+let item_box = function
+  | Fill { x; y; w; h; _ } | Image { x; y; w; h; _ } | Bg { x; y; w; h; _ } | Control { x; y; w; h; _ }
+  | Gradient { x; y; w; h; _ } | Frame { x; y; w; h; _ } | Round { x; y; w; h; _ } -> (x, y, w, h)
+  | Text { x; y; s; font; _ } -> (x, y - font.ascent, Fonts.width font s, font.ascent + font.descent)
+  | Group { m; gx; gy; gw; gh; _ } -> map_rect m gx gy gw gh
+
+let rec zcompare a b = match a, b with
+  | [], [] -> 0
+  | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else zcompare xs []
+  | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else zcompare [] ys
+  | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else zcompare xs ys
+
+(* a transformed element: what it emitted since [m], one Group (its
+   items in their painting order); its boxes for the pointer, its links
+   and words, where the transform puts them (their bounding boxes) *)
+let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
+  let n = Dynarray.length o.items_ in
+  if o.dry = 0 && m.mi < n then begin
+    let mat = tf_matrix (transforms st) ~bw ~bh in
+    let ox = float (bx + px (fst st.torigin) ~of_:bw) and oy = float (by + px (snd st.torigin) ~of_:bh) in
+    let full = mat_mul (mat_mul (mat_translate ox oy) mat) (mat_translate (-. ox) (-. oy)) in
+    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
+    let items = Array.map snd subs in
+    let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
+        let x, y, w, h = item_box it in
+        if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
+        (max_int, max_int, min_int, min_int) items in
+    Dynarray.truncate o.items_ m.mi;
+    Dynarray.truncate o.zkeys_ m.mi;
+    if x1 > x0 && y1 > y0 then begin
+      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None });
+      Dynarray.add_last o.zkeys_ o.zkey
+    end;
+    let remap get set len from =
+      for i = from to len - 1 do set i (get i) done in
+    let map_clip = Option.map (fun (a, b, c, d) ->
+        let x, y, w, h = map_rect full a b (c - a) (d - b) in (x, y, x + w, y + h)) in
+    remap (fun i -> let h = Dynarray.get o.hits_ i in
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip })
+      (Dynarray.set o.hits_) (Dynarray.length o.hits_) m.mh;
+    remap (fun i -> let h = Dynarray.get o.frags_ i in
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip })
+      (Dynarray.set o.frags_) (Dynarray.length o.frags_) m.mf;
+    remap (fun i -> let l = Dynarray.get o.links_ i in
+            let lx, ly, lw, lh = map_rect full l.lx l.ly l.lw l.lh in { l with lx; ly; lw; lh })
+      (Dynarray.set o.links_) (Dynarray.length o.links_) m.ml
+  end
+
+(* ---- border-radius (CSS Backgrounds 3) ---- *)
+
+(* a box's radii, resolved (a percentage: of its width, its height) and
+   scaled down together where adjacent ones would overlap; None: square *)
+let radii_of (st : Style.t) ~w ~h =
+  match st.radii with
+  | None -> None
+  | Some r when w <= 0 || h <= 0 -> ignore r; None
+  | Some r ->
+    let f l ~of_ = float (px l ~of_) in
+    let a = Array.make 8 0. in
+    Array.iteri (fun i (x, y) -> a.(2 * i) <- Float.max 0. (f x ~of_:w); a.(2 * i + 1) <- Float.max 0. (f y ~of_:h)) r;
+    (* (a corner with a zero radius either way is square) *)
+    for i = 0 to 3 do if a.(2 * i) = 0. || a.(2 * i + 1) = 0. then (a.(2 * i) <- 0.; a.(2 * i + 1) <- 0.) done;
+    let fw = float w and fh = float h in
+    let scale = List.fold_left Float.min 1.
+        [ (if a.(0) +. a.(2) > fw then fw /. (a.(0) +. a.(2)) else 1.);
+          (if a.(6) +. a.(4) > fw then fw /. (a.(6) +. a.(4)) else 1.);
+          (if a.(1) +. a.(7) > fh then fh /. (a.(1) +. a.(7)) else 1.);
+          (if a.(3) +. a.(5) > fh then fh /. (a.(3) +. a.(5)) else 1.) ] in
+    if scale < 1. then Array.iteri (fun i v -> a.(i) <- v *. scale) a;
+    if Array.for_all (fun v -> v = 0.) a then None else Some a
+
+(* the radii of the box inside, [t r b l] in from it: each less by those *)
+let inner_radii a ~t ~r ~b ~l =
+  let d = [| float l; float t; float r; float t; float r; float b; float l; float b |] in
+  let x = Array.mapi (fun i v -> Float.max 0. (v -. d.(i))) a in
+  for i = 0 to 3 do if x.(2 * i) = 0. || x.(2 * i + 1) = 0. then (x.(2 * i) <- 0.; x.(2 * i + 1) <- 0.) done;
+  x
+
+(* how much of the point (px, py) (a pixel's centre) a rounded box
+   covers, 0 to 1: square inside its corners; in a corner, by the
+   ellipse's signed distance (its edge smoothed over a pixel) *)
+let rr_cover rr px py =
+  let x0 = float rr.rx and y0 = float rr.ry in
+  let x1 = x0 +. float rr.rw and y1 = y0 +. float rr.rh in
+  if px < x0 || px > x1 || py < y0 || py > y1 then 0.
+  else
+    let a = rr.rr in
+    let corner cx cy ex ey =
+      let dx = px -. cx and dy = py -. cy in
+      let g = (dx *. dx) /. (ex *. ex) +. (dy *. dy) /. (ey *. ey) -. 1. in
+      let gx = dx /. (ex *. ex) and gy = dy /. (ey *. ey) in
+      let n = 2. *. Float.sqrt (gx *. gx +. gy *. gy) in
+      let d = if n > 0. then g /. n else -1. in
+      Float.min 1. (Float.max 0. (0.5 -. d)) in
+    if a.(0) > 0. && px < x0 +. a.(0) && py < y0 +. a.(1) then corner (x0 +. a.(0)) (y0 +. a.(1)) a.(0) a.(1)
+    else if a.(2) > 0. && px > x1 -. a.(2) && py < y0 +. a.(3) then corner (x1 -. a.(2)) (y0 +. a.(3)) a.(2) a.(3)
+    else if a.(4) > 0. && px > x1 -. a.(4) && py > y1 -. a.(5) then corner (x1 -. a.(4)) (y1 -. a.(5)) a.(4) a.(5)
+    else if a.(6) > 0. && px < x0 +. a.(6) && py > y1 -. a.(7) then corner (x0 +. a.(6)) (y1 -. a.(7)) a.(6) a.(7)
+    else 1.
+
+(* an item cut to a rounded box: a group of it, untransformed *)
+let rounded it rr =
+  let gx, gy, gw, gh = item_box it in
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr }
+
+(* what a box emitted since [m], cut to its rounded box (overflow) *)
+let round_group o m rr =
+  let n = Dynarray.length o.items_ in
+  if o.dry = 0 && m.mi < n then begin
+    let subs = Array.init (n - m.mi) (fun i -> (Dynarray.get o.zkeys_ (m.mi + i), Dynarray.get o.items_ (m.mi + i))) in
+    Array.stable_sort (fun (a, _) (b, _) -> zcompare a b) subs;
+    let key = fst subs.(0) in
+    let items = Array.map snd subs in
+    let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
+        let x, y, w, h = item_box it in
+        if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
+        (max_int, max_int, min_int, min_int) items in
+    Dynarray.truncate o.items_ m.mi;
+    Dynarray.truncate o.zkeys_ m.mi;
+    if x1 > x0 && y1 > y0 then begin
+      Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
+                                          clip = None; round = Some rr });
+      Dynarray.add_last o.zkeys_ key
+    end
+  end
+
+(* ---- floats ---- *)
+
+let overlaps f y h = f.fy < y + h && f.fy + f.fh > y
+
+let left_edge bfc y h x0 =
+  List.fold_left (fun e f -> if f.left && overlaps f y h then max e (f.fx + f.fw) else e) x0 bfc.floats
+
+let right_edge bfc y h x1 =
+  List.fold_left (fun e f -> if (not f.left) && overlaps f y h then min e f.fx else e) x1 bfc.floats
+
+let clear_y bfc which y =
+  List.fold_left (fun m f ->
+      if which = "both" || ((which = "left" || which = "inline-start") && f.left)
+         || ((which = "right" || which = "inline-end") && not f.left)
+      then max m (f.fy + f.fh) else m) y bfc.floats
+
+(* the nearest float bottom below y: where to try again *)
+let next_bottom bfc y =
+  List.fold_left (fun m f ->
+      if f.fy + f.fh > y then Some (match m with None -> f.fy + f.fh | Some b -> min b (f.fy + f.fh)) else m)
+    None bfc.floats
+
+(* where a float of outer size w x h goes, from y down *)
+let place_float bfc ~left ~w ~h ~x0 ~x1 ~y =
+  let rec go y n =
+    let l = left_edge bfc y h x0 and r = right_edge bfc y h x1 in
+    if r - l >= w || n > 50 then ((if left then l else r - w), y)
+    else match next_bottom bfc y with
+      | Some b -> go b (n + 1)
+      | None -> ((if left then l else r - w), y) in
+  go y 0
+
+(* ---- the pieces of a block container's content ---- *)
+
+type atom_kind =
+  | Word of string
+  | Space
+  | Break
+  | Box of { w : int; h : int; label : string; frame : bool; img : string option; ctl : Dom.node option;
+             nested : (Dom.node * int) option }   (* an iframe, and its border's width *)
+  | Ibox of { node : Dom.node; bw : int; bh : int; ml : int; mr : int }   (* an inline-block *)
+  | Float of Dom.node                                                    (* a float met in a line *)
+  | Abs of Dom.node                                                      (* where its static position is *)
+
+type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; bg : int;
+              dy : int;   (* raised (negative) or lowered by vertical-align *)
+              owner : Dom.node option;   (* the element it is of: a text's parent, an atomic element *)
+              src : (Dom.node * int * int) option }   (* a word's or space's text node, and its bytes there *)
+
+(* how far a box reaches above the baseline: a form control's text sits on
+   the line's baseline (the box reaching below it), any other box sits on
+   it *)
+let box_above (a : atom) =
+  match a.kind with
+  | Box { h; ctl = Some n; _ } ->
+    (match Forms.kind n with
+     | Forms.Field _ | Button _ | Select -> (h + a.font.ascent - a.font.descent) / 2
+     | _ -> h)
+  | Box { h; _ } -> h
+  | _ -> 0
+
+type piece =
+  | P_block of Dom.node * Style.t
+  | P_float of Dom.node * Style.t
+  | P_abs of Dom.node * Style.t
+  | P_atom of atom
+  | P_text of string * Style.t * (string * Dom.node) option * int * int * Dom.node option * Dom.node option
+      (* (its text node, last: None for generated content) *)
+  | P_space of int * Style.t
+
+let block_level = function
+  | Block | List_item | Table | Table_row | Table_group | Table_caption | Flex | Grid | Table_cell -> true
+  | _ -> false
+
+let inline_box = function Inline_block | Inline_flex | Inline_grid -> true | _ -> false
+let positioned (st : Style.t) = st.position = Absolute || st.position = Fixed
+
+let transform st w =
+  match st.Style.transform with
+  | No_transform -> w
+  | Upper -> String.uppercase_ascii w
+  | Lower -> String.lowercase_ascii w
+  | Capitalize -> String.capitalize_ascii w
+
+let is_atomic n = List.mem (Dom.name n) [ "img"; "input"; "button"; "select"; "textarea"; "iframe"; "video";
+                                          "canvas"; "embed"; "object"; "audio"; "svg" ]
+
+(* ---- an img's source ---- *)
+
+(* the candidates of a srcset: (url, density or width) *)
+let srcset_candidates v =
+  (* the HTML Standard's "parse a srcset attribute": a URL, up to white
+     space (commas ending it dropped), then its descriptors (a tokenizer:
+     parentheses keep commas), each candidate kept only if they are valid
+     (one width "Nw" or one density "Nx", a height "Nh" with a width);
+     ASCII white space is tab, LF, FF, CR, space *)
+  let n = String.length v in
+  let ws c = c = ' ' || c = '\t' || c = '\n' || c = '\012' || c = '\r' in
+  let pos = ref 0 and out = ref [] in
+  let digits s = s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s in
+  (* a valid floating-point number: -? (D+ (. D+)? | . D+) ([eE] [+-]? D+)? *)
+  let float_valid s =
+    let m = String.length s and i = ref 0 in
+    let run () = let j = !i in while !i < m && s.[!i] >= '0' && s.[!i] <= '9' do incr i done; !i > j in
+    if !i < m && s.[!i] = '-' then incr i;
+    let int_part = run () in
+    let ok = if !i < m && s.[!i] = '.' then (incr i; run ()) else int_part in
+    let ok = ok && (if !i < m && (s.[!i] = 'e' || s.[!i] = 'E') then begin
+        incr i; if !i < m && (s.[!i] = '+' || s.[!i] = '-') then incr i; run () end else true) in
+    ok && !i = m in
+  let parse_descriptors url descs =
+    let width = ref None and density = ref None and height = ref None and error = ref false in
+    List.iter (fun d ->
+        let m = String.length d in
+        let last = if m > 0 then d.[m - 1] else ' ' and rest = if m > 0 then String.sub d 0 (m - 1) else "" in
+        if last = 'w' && digits rest then
+          (if !width <> None || !density <> None then error := true
+           else match int_of_string_opt rest with Some 0 | None -> error := true | Some w -> width := Some w)
+        else if last = 'x' && float_valid rest then
+          (if !width <> None || !density <> None || !height <> None then error := true
+           else match float_of_string_opt rest with Some x when x >= 0. -> density := Some x | _ -> error := true)
+        else if last = 'h' && digits rest then
+          (if !height <> None || !density <> None then error := true
+           else match int_of_string_opt rest with Some 0 | None -> error := true | Some h -> height := Some h)
+        else error := true) descs;
+    if !height <> None && !width = None then error := true;
+    if not !error then
+      out := (url, match !width, !density with
+        | Some w, _ -> `W (float w) | None, Some x -> `X x | None, None -> `X 1.) :: !out in
+  let rec split () =
+    while !pos < n && (ws v.[!pos] || v.[!pos] = ',') do incr pos done;
+    if !pos < n then begin
+      let start = !pos in
+      while !pos < n && not (ws v.[!pos]) do incr pos done;
+      let url = String.sub v start (!pos - start) in
+      if String.ends_with ~suffix:"," url then begin
+        let k = ref (String.length url) in
+        while !k > 0 && url.[!k - 1] = ',' do decr k done;
+        parse_descriptors (String.sub url 0 !k) [];
+        split ()
+      end else begin
+        (* the descriptors' tokenizer *)
+        while !pos < n && ws v.[!pos] do incr pos done;
+        let cur = Buffer.create 8 and descs = ref [] in
+        let push () = if Buffer.length cur > 0 then (descs := Buffer.contents cur :: !descs; Buffer.clear cur) in
+        let state = ref `In and fin = ref false in
+        while not !fin do
+          if !pos >= n then (push (); fin := true)
+          else begin
+            let c = v.[!pos] in
+            (match !state with
+             | `In ->
+               if ws c then (push (); state := `After)
+               else if c = ',' then (push (); fin := true)
+               else (Buffer.add_char cur c; if c = '(' then state := `Parens)
+             | `Parens -> Buffer.add_char cur c; if c = ')' then state := `In
+             | `After -> if not (ws c) then (state := `In; decr pos));
+            incr pos
+          end
+        done;
+        parse_descriptors url (List.rev !descs);
+        split ()
+      end
+    end in
+  split ();
+  List.rev !out
+
+(* the HTML Standard's "parse a sizes attribute": the first size whose
+   media condition holds (or that has none), a length (not a percentage,
+   not negative); else 100vw. In CSS pixels *)
+let source_size ?auto ~vw ~vh v =
+  let ctx = { Style.vw = float vw; vh = float vh; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+  let parts = Style.split_commas (Css.parse_values v) in
+  let is_auto part = match List.filter (fun c -> c <> Css.Tok Css.Whitespace) part with
+    | [ Css.Tok (Css.Ident a) ] -> String.lowercase_ascii a = "auto" | _ -> false in
+  (* (auto first, for a lazy img: its own width) *)
+  match auto, parts with
+  | Some w, first :: _ when is_auto first -> Lazy.force w
+  | _ ->
+  let pick part =
+    match List.rev (List.filter (fun c -> c <> Css.Tok Css.Whitespace) part) with
+    | [] -> None
+    | last :: rcond ->
+      let cond = List.rev rcond in
+      let size = match last with
+        | Css.Tok (Css.Percentage _) -> None
+        | x -> (match Style.length ctx [ x ] with
+            | Some (Len (p, q)) when q = 0. && not (Float.sign_bit q) && p >= 0. -> Some p
+            | _ -> None) in
+      (match size with
+       | Some sz when cond = [] || Style.media_ok ~width:vw ~height:vh cond -> Some sz
+       | _ -> None) in
+  match List.find_map pick parts with
+  | Some sz -> sz
+  | None -> float vw
+
+(* a source set: its candidates (URL, density), widths made densities by
+   the source size; the img's src a 1x one when no candidate is 1x and
+   none has a width; of candidates of one density, the first (the
+   Standard's "remove the later duplicates") *)
+let source_set ?auto ~vw ~vh ?src ?sizes srcset =
+  let cands = srcset_candidates srcset in
+  let size = lazy (source_size ?auto ~vw ~vh (Option.value sizes ~default:"")) in
+  let set = List.map (fun (u, d) -> match d with
+      | `X x -> (u, x)
+      | `W w -> (u, w /. Lazy.force size)) cands in
+  let has_w = List.exists (function (_, `W _) -> true | _ -> false) cands in
+  let set = match src with
+    | Some s when s <> "" && not has_w && not (List.exists (fun (_, d) -> d = 1.) set) -> set @ [ (s, 1.) ]
+    | _ -> set in
+  List.fold_left (fun acc (u, d) -> if List.exists (fun (_, d') -> d' = d) acc then acc else (u, d) :: acc) [] set
+  |> List.rev
+
+(* the one for a screen of one pixel a CSS pixel: the density nearest
+   from 1 up (else the highest) *)
+let pick_candidate set =
+  let l = List.stable_sort (fun (_, a) (_, b) -> compare a b) set in
+  match List.find_opt (fun (_, d) -> d >= 1.) l with
+  | Some c -> Some c
+  | None -> (match List.rev l with c :: _ -> Some c | [] -> None)
+
+(* pictures imaged decodes (by their type): not AVIF, JPEG XL *)
+let decodable_type t =
+  match String.lowercase_ascii (String.trim t) with
+  | "" | "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/svg+xml" | "image/bmp" | "image/apng"
+  | "image/webp" -> true
+  | _ -> false
+
+(* an img's source and its density (the HTML Standard's "select an image
+   source", for a screen of one pixel a CSS pixel, a viewport [vw] x
+   [vh]): of its <picture>, the first <source> before it whose media
+   holds, of a type imaged decodes, with a srcset; else its own srcset
+   (with its src) or src *)
+let img_choice ?(vw = 1024) ?(vh = 768) ?width (n : Dom.node) =
+  let attr (x : Dom.node) k = match Dom.attr x k with Some v when String.trim v <> "" -> Some (String.trim v) | _ -> None in
+  (* sizes=auto (the img's own sizes, a <source>'s too): a loading=lazy
+     img's width ([width]: as laid out; else its width attribute, else
+     300) *)
+  let auto =
+    match Dom.attr n "loading" with
+    | Some l when String.lowercase_ascii (String.trim l) = "lazy" ->
+      Some (lazy (match width with
+          | Some f -> float (f ())
+          | None -> (match Option.bind (Dom.attr n "width") (fun v -> float_of_string_opt (String.trim v)) with
+              | Some w when w >= 0. -> w | _ -> 300.)))
+    | _ -> None in
+  let img_sizes = Dom.attr n "sizes" in
+  let sizes_of (x : Dom.node) =
+    (* (auto on the img stands for its sources' sizes too) *)
+    match auto, img_sizes with
+    | Some _, Some s when (match Style.split_commas (Css.parse_values s) with
+        | first :: _ -> (match List.filter (fun c -> c <> Css.Tok Css.Whitespace) first with
+            | [ Css.Tok (Css.Ident a) ] -> String.lowercase_ascii a = "auto" | _ -> false)
+        | [] -> false) -> Some s
+    | _ -> Dom.attr x "sizes" in
+  let from_picture () =
+    match n.parent with
+    | Some p when Dom.is_html p "picture" ->
+      let rec go = function
+        | [] -> None
+        | (c : Dom.node) :: _ when c == n -> None
+        | (c : Dom.node) :: rest when Dom.is_html c "source" ->
+          let media_ok = match Dom.attr c "media" with
+            | None -> true
+            | Some m -> String.trim m = "" || Style.media_ok ~width:vw ~height:vh (Css.parse_values m) in
+          (match attr c "srcset" with
+           | Some ss when media_ok && decodable_type (Option.value (Dom.attr c "type") ~default:"") ->
+             (match pick_candidate (source_set ?auto ~vw ~vh ?sizes:(sizes_of c) ss) with
+              | Some c -> Some c
+              | None -> go rest)
+           | _ -> go rest)
+        | _ :: rest -> go rest in
+      go (Dom.children p)
+    | _ -> None in
+  match from_picture () with
+  | Some c -> Some c
+  | None ->
+    match attr n "srcset" with
+    | Some ss ->
+      (match pick_candidate (source_set ?auto ~vw ~vh ?src:(attr n "src") ?sizes:img_sizes ss) with
+       | Some c -> Some c
+       | None -> Option.map (fun u -> (u, 1.)) (attr n "src"))
+    | None -> Option.map (fun u -> (u, 1.)) (attr n "src")
+
+let img_source ?vw ?vh ?width n = Option.map fst (img_choice ?vw ?vh ?width n)
+
+(* a picture's own size, as the img shows it: its pixels over its density *)
+let density_corrected d (w, h) =
+  if d = 1. || d <= 0. || Float.is_nan d then (w, h)
+  else (int_of_float (float w /. d), int_of_float (float h /. d))
+
+(* a replaced or form element, as a box in the line *)
+let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
+  let st = resolve_heights o st in
+  let a = Dom.attr n in
+  let size default_w default_h =
+    let w = match st.width with Auto -> default_w | l -> px l ~of_:cw in
+    let h = match st.height with Auto -> default_h | l -> px l ~of_:cw in
+    (w, h) in
+  match Dom.name n with
+  | "img" ->
+    let alt = Option.value (a "alt") ~default:"" in
+    (* (sizes=auto: its width as CSS gives it, else its attribute's, else 300) *)
+    let css_width () = match st.width with
+      | Auto -> (match Option.bind (a "width") (fun v -> float_of_string_opt (String.trim v)) with
+          | Some w when w >= 0. -> int_of_float w
+          | _ -> 300)
+      | l -> px l ~of_:cw in
+    let choice = img_choice ~vw:o.vw ~vh:o.vh ~width:css_width n in
+    let src = Option.map fst choice and density = match choice with Some (_, d) -> d | None -> 1. in
+    let num k = Option.bind (a k) (fun v -> float_of_string_opt (String.trim v)) in
+    let sized = (match num "width", num "height" with Some w, Some h -> w > 0. && h > 0. | _ -> false)
+                || (not (is_auto st.width) && not (is_auto st.height)) in
+    (* its own size, once fetched; noted when the layout depends on it *)
+    let natural = match src with
+      | Some u -> (match o.image u with
+          | Some wh -> Some (density_corrected density wh)
+          | None -> if not sized && not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_; None)
+      | None -> None in
+    (* the width and height attributes give the ratio (HTML's mapping to
+       aspect-ratio), then the picture's own; one size given in CSS, the
+       other follows *)
+    let ratio = match num "width", num "height", natural with
+      | _ when st.aspect > 0. && not st.aspect_auto -> Some (1. /. st.aspect)
+      | Some w, Some h, _ when w > 0. && h > 0. -> Some (h /. w)
+      | _, _, Some (w, h) when w > 0 && h > 0 -> Some (float h /. float w)
+      | _ when st.aspect > 0. -> Some (1. /. st.aspect)
+      | _ -> None in
+    (* max-width: a length always; a percentage only once the container's
+       width is known (not while measuring natural widths, at 0) *)
+    let clamp_w w = match st.max_width with
+      | Len (p, 0.) -> min w (int_of_float p)
+      | Len (_, _) as l when cw > 0 -> min w (px l ~of_:cw)
+      | _ -> w in
+    (* drawn (once its pixels arrive) when its size is known, given or its
+       own; else, for now, a frame with the alt text *)
+    let box w h =
+      if src <> None && (natural <> None || sized) then Box { w; h; label = ""; frame = false; img = src; ctl = None; nested = None }
+      else Box { w; h; label = alt; frame = true; img = None; ctl = None; nested = None } in
+    (match st.width, st.height, ratio with
+     | Auto, Auto, None -> if alt = "" then None else Some (Word ("[" ^ alt ^ "]"))
+     | w, Auto, Some r when not (is_auto w) ->
+       let w = clamp_w (px w ~of_:cw) in
+       Some (box w (int_of_float (float w *. r)))
+     | Auto, h, Some r when not (is_auto h) ->
+       let h = px h ~of_:cw in
+       Some (box (clamp_w (int_of_float (float h /. r))) h)
+     | Auto, Auto, Some r ->
+       let w0 = match num "width", natural with
+         | Some w, _ when num "height" <> None -> int_of_float w
+         | _, Some (w, _) -> w
+         | _ -> 0 in
+       let w = clamp_w w0 in
+       Some (box w (int_of_float (Float.round (float w *. r))))
+     (* (no ratio: an img representing nothing (empty alt, no picture
+        size) has a natural size of zero, as an empty inline (the HTML
+        Standard's rendering, images); one with alt text, a line's) *)
+     | _ -> let w, h = size 0 (if a "alt" = Some "" && natural = None then 0 else Metrics.line_height st) in
+       Some (box (clamp_w w) h))
+  | "input" | "button" | "select" | "textarea" ->
+    (* a form control: its box, the painter shows its state (Forms.shown) *)
+    let ctl w h = Some (Box { w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None }) in
+    let shown = (Forms.shown n).text in
+    (match Forms.kind n with
+     | Forms.Not_control -> None
+     | Check -> ctl 13 13
+     | Radio -> Some (Box { w = 13; h = 13; label = ""; frame = false; img = None; ctl = Some n; nested = None })
+     | Button _ ->
+       let w, h = size (Metrics.width st shown + 16) (Metrics.line_height st + 4) in ctl w h
+     | Select ->
+       (* the chosen option, and its arrow *)
+       let w, h = size (Metrics.width st shown + 28) (Metrics.line_height st + 4) in ctl w h
+     | Area ->
+       let cols = Option.value (Option.bind (a "cols") int_of_string_opt) ~default:20 in
+       let rows = Option.value (Option.bind (a "rows") int_of_string_opt) ~default:2 in
+       let w, h = size (cols * Metrics.width st "n" + 8) (rows * Metrics.line_height st + 4) in ctl w h
+     | Field _ ->
+       let chars = Option.value (Option.bind (a "size") int_of_string_opt) ~default:20 in
+       let w, h = size (max 40 (int_of_float (float chars *. st.font_size *. 0.62) + 10)) (Metrics.line_height st + 6) in
+       ctl w h)
+  | "iframe" ->
+    (* the document it holds is drawn by the window (a Frame item), inside
+       its border (2px inset in browsers: a frame here) *)
+    let b = int_of_float (Float.max (border st 3) (border st 0)) in
+    let w, h = size 300 150 in
+    let w, h = if st.border_box then (w, h) else (w + 2 * b, h + 2 * b) in
+    Some (Box { w; h; label = ""; frame = b > 0; img = None; ctl = None; nested = Some (n, b) })
+  | "canvas" ->
+    (* its pixels are its scripts' (their bitmap, by its node: the
+       window's); transparent until they draw *)
+    let w, h = size 300 150 in
+    Some (Box { w; h; label = ""; frame = false; img = Some ("canvas:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
+  | "video" | "embed" | "object" | "audio" ->
+    let w, h = size 300 150 in
+    Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
+  | "svg" ->
+    (* drawn by imaged, as a data: URL (Svg): its size from CSS, else its
+       attributes, the other side from the viewBox's ratio; with a ratio
+       alone, the containing block's width (CSS 2.1 10.3.2: nothing while
+       measuring, so 0 in a shrink-to-fit box, as in browsers); with
+       nothing, 300 x 150 *)
+    let num k = Option.bind (a k) (fun v ->
+        let v = String.trim v in
+        let v = if String.ends_with ~suffix:"px" v then String.sub v 0 (String.length v - 2) else v in
+        Option.map int_of_float (float_of_string_opt v)) in
+    let w = match st.width with Auto -> num "width" | l -> Some (px l ~of_:cw) in
+    let h = match st.height with Auto -> num "height" | l -> Some (px l ~of_:cw) in
+    let ratio = Svg.ratio n in
+    let clamp_cw w = match st.max_width with Auto -> w | l -> min w (px l ~of_:cw) in
+    let w, h = match w, h, ratio with
+      | Some w, Some h, _ -> (w, h)
+      | Some w, None, Some r -> (w, int_of_float (Float.round (float w *. r)))
+      | Some w, None, None -> (w, 150)
+      | None, Some h, Some r when r > 0. -> (int_of_float (Float.round (float h /. r)), h)
+      | None, Some h, _ -> (300, h)
+      | None, None, Some r -> (clamp_cw cw, int_of_float (Float.round (float (clamp_cw cw) *. r)))
+      | None, None, None -> (300, 150) in
+    if w <= 0 || h <= 0 || not st.visible then None
+    else Some (Box { w; h; label = ""; frame = false; ctl = None; nested = None;
+                     img = (if o.dry > 0 then Some "" else Some (Svg.data_url o.styles ~w ~h n)) })
+  | _ -> None
+
+(* a picture laid out as a block (a flex or grid item, display: block):
+   its content size, and its src once its size is known *)
+let replaced o (n : Dom.node) (st : Style.t) ~cw =
+  (* (a canvas, a video... too: positioned or a flex item, its bitmap as
+     an inline one's; Excalidraw's canvases are absolute) *)
+  if Dom.is_html n "img" || Dom.is_html n "iframe" || Dom.name n = "svg"
+     || List.exists (Dom.is_html n) [ "canvas"; "video"; "embed"; "object"; "audio" ]
+     || (Forms.kind n <> Forms.Not_control && not (Dom.is_html n "button")) then
+    match atomic o n st ~cw with
+    | Some (Box { w; h; nested = Some (_, b); _ }) when not st.border_box -> Some (w - 2 * b, h - 2 * b, None)
+    | Some (Box { w; h; img; _ }) -> Some (w, h, img)
+    | _ -> None
+  else None
+
+(* the pieces of a container's content: its inline descendants flattened
+   (a loop: Dom.walk), its block-level, floating and positioned ones as
+   boxes to lay out *)
+let rec pieces o container ~cw ~depth = timed "pieces" (fun () -> pieces_ o container ~cw ~depth)
+and pieces_ o (container : Dom.node) ~cw ~depth =
+  let out = ref [] in
+  let links = ref [] and bgs = ref [] and shifts = ref [ 0 ] in
+  let add p = out := p :: !out in
+  let dy () = List.hd !shifts in
+  let top_link () = match !links with l :: _ -> l | [] -> None in
+  let flows_inline (n : Dom.node) (st : Style.t) =
+    not (st.display = None_ || st.clipped || positioned st || st.float_ <> "none"
+         || Dom.is_html n "br" || (block_level st.display && depth < max_depth)
+         || is_atomic n || (inline_box st.display && depth < max_depth) || st.display = Table_column) in
+  (* an element's ::before or ::after (CSS Pseudo-Elements 4: a box of
+     its own display type, as if its first or last child): an inline one
+     as text in the line; a block, a float, a positioned or an atomic
+     inline one as that box (Dom.generated_box), laid out as any *)
+  let generated (n : Dom.node) which =
+    match Style.pseudo o.styles n which with
+    | Some (ps, text) ->
+      let boxed = positioned ps || ps.float_ <> "none"
+                  || ((block_level ps.display || inline_box ps.display) && depth < max_depth) in
+      if not boxed then
+        add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), Some n, None))
+      else begin
+        let b = Dom.generated_box n which text in
+        Hashtbl.replace o.styles.Style.table b.id ps;
+        if positioned ps then add (P_abs (b, ps))
+        else if ps.float_ <> "none" then add (P_float (b, ps))
+        else if block_level ps.display then add (P_block (b, ps))
+        else add (P_atom { kind = Ibox { node = b; bw = 0; bh = 0; ml = 0; mr = 0 }; st = ps; font = Metrics.font ps;
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None })
+      end
+    | None -> () in
+  let enter (n : Dom.node) =
+    if n == container then (generated n "before"; true)
+    else match n.kind with
+      | Text { data } ->
+        (match Option.bind n.parent (fun p -> Style.get o.styles p) with
+         | Some st when st.display <> None_ ->
+           add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> 0), dy (), n.parent, Some n))
+         | _ -> ());
+        false
+      | Element _ ->
+        (match Style.get o.styles n with
+         | None -> false
+         | Some st ->
+           if st.display = None_ || st.clipped || st.display = Table_column then false
+           else if positioned st then (add (P_abs (n, st)); false)
+           else if st.float_ <> "none" then (add (P_float (n, st)); false)
+           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }); false)
+           else if block_level st.display && depth < max_depth then (add (P_block (n, st)); false)
+           (* a button: its content laid out as any (an inline-block's;
+              HTML's rendering), not a control's label *)
+           else if Dom.is_html n "button" && inline_box st.display && depth < max_depth then begin
+             add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None });
+             false
+           end
+           else if is_atomic n then begin
+             (match atomic o n st ~cw with
+              | Some kind -> add (P_atom { kind; st; font = Metrics.font st; link = top_link (); bg = 0; dy = dy ();
+                                           owner = Some n; src = None })
+              | None -> ());
+             false
+           end else if inline_box st.display && depth < max_depth then begin
+             add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0 }; st; font = Metrics.font st;
+                           link = top_link (); bg = 0; dy = dy (); owner = Some n; src = None });
+             false
+           end else begin
+             let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
+             links := (match href with Some h -> Some (h, n) | None -> top_link ()) :: !links;
+             bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> 0)) :: !bgs;
+             shifts := (dy () + (match st.vertical_align with
+                 | "super" -> - int_of_float (st.font_size *. 0.45)
+                 | "sub" -> int_of_float (st.font_size *. 0.25)
+                 | _ -> 0)) :: !shifts;
+             if st.display <> Contents then begin
+               let left = px st.margin.(3) ~of_:cw + int_of_float (border st 3) + px st.padding.(3) ~of_:cw in
+               if left > 0 then add (P_space (left, st))
+             end;
+             generated n "before";
+             true
+           end)
+      | _ -> false in
+  let leave (n : Dom.node) =
+    if n == container then generated n "after"
+    else
+      match n.kind, Style.get o.styles n with
+      | Element _, Some st when flows_inline n st ->
+        generated n "after";
+        links := (match !links with _ :: r -> r | [] -> []);
+        bgs := (match !bgs with _ :: r -> r | [] -> []);
+        shifts := (match !shifts with _ :: (_ :: _ as r) -> r | l -> l);
+        if st.display <> Contents then begin
+          let right = px st.margin.(1) ~of_:cw + int_of_float (border st 1) + px st.padding.(1) ~of_:cw in
+          if right > 0 then add (P_space (right, st))
+        end
+      | _ -> () in
+  Nodes.flat_walk ~enter ~leave container;
+  List.rev !out
+
+let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012'
+
+(* text pieces to words and spaces, white-space applied *)
+let atoms_of pieces =
+  let out = ref [] in
+  let prev_space = ref true in
+  let add a = out := a :: !out in
+  List.iter (function
+      | P_atom a -> add a; prev_space := (a.kind = Break)
+      | P_space (w, st) -> add { kind = Box { w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = 0; dy = 0; owner = None; src = None }
+      | P_block _ -> ()
+      | P_text (data, st, link, bg, dy, owner, tnode) ->
+        let font = Metrics.font st in
+        (* (an atom's bytes in its text node's data: where a caret goes) *)
+        let mk ?(at = (0, 0)) kind =
+          let src = Option.map (fun t -> (t, fst at, snd at)) tnode in
+          { kind; st; font; link; bg; dy; owner; src } in
+        (match st.white_space with
+         | Pre | Pre_wrap ->
+           let lines = String.split_on_char '\n' data in
+           let base = ref 0 in
+           List.iteri (fun i line ->
+               if i > 0 then add (mk ~at:(!base - 1, !base) Break);
+               let b = Buffer.create 16 and bstart = ref 0 in
+               let flush k = if Buffer.length b > 0 then (add (mk ~at:(!base + !bstart, !base + k) (Word (Buffer.contents b))); Buffer.clear b) in
+               String.iteri (fun k c ->
+                   if Buffer.length b = 0 then bstart := k;
+                   if c = '\t' then Buffer.add_string b "        "
+                   (* (pre-wrap's spaces: kept, each a place the line
+                      may break; at a line's end they hang) *)
+                   else if c = ' ' && st.white_space = Pre_wrap then (flush k; add (mk ~at:(!base + k, !base + k + 1) Space))
+                   else Buffer.add_char b c) line;
+               flush (String.length line);
+               base := !base + String.length line + 1) lines;
+           prev_space := false
+         | Normal | Nowrap | Pre_line ->
+           let n = String.length data in
+           let i = ref 0 in
+           while !i < n do
+             if is_ws data.[!i] then begin
+               if st.white_space = Pre_line && data.[!i] = '\n' then (add (mk ~at:(!i, !i + 1) Break); prev_space := true)
+               else if not !prev_space then (add (mk ~at:(!i, !i + 1) Space); prev_space := true);
+               incr i
+             end else begin
+               let j = ref !i in
+               while !j < n && not (is_ws data.[!j]) do incr j done;
+               add (mk ~at:(!i, !j) (Word (transform st (String.sub data !i (!j - !i)))));
+               prev_space := false;
+               i := !j
+             end
+           done)) pieces;
+  List.rev !out
+
+let atom_width a =
+  match a.kind with
+  | Word w -> Fonts.width a.font w
+  | Space -> Fonts.width a.font " "
+  | Break | Float _ | Abs _ -> 0
+  | Box { w; _ } -> w
+  | Ibox { bw; ml; mr; _ } -> ml + bw + mr
+
+let cut_word a avail =
+  match a.kind with
+  | Word w when atom_width a > avail && avail > 0 ->
+    (* the longest prefixes that fit, one after the other *)
+    let rec cut w acc =
+      if w = "" then List.rev acc
+      else
+        let pw = Fonts.prefix_widths a.font w in
+        let pre = match List.rev (List.filter (fun (_, wd) -> wd <= avail) pw) with
+          | (p, _) :: _ -> p
+          | [] -> fst (List.hd pw) in
+        cut (String.sub w (String.length pre) (String.length w - String.length pre)) ({ a with kind = Word pre } :: acc) in
+    cut w []
+  | _ -> [ a ]
+
+let list_marker (n : Dom.node) (st : Style.t) =
+  let ordinal () =
+    let start = match n.parent with
+      | Some p when Dom.is_html p "ol" -> Option.value (Option.bind (Dom.attr p "start") int_of_string_opt) ~default:1
+      | _ -> 1 in
+    let rec count (m : Dom.node option) k = match m with
+      | Some s when Dom.is_html s "li" -> count s.prev (k + 1)
+      | Some s -> count s.prev k
+      | None -> k in
+    match Option.bind (Dom.attr n "value") int_of_string_opt with
+    | Some v -> v
+    | None -> start + count n.prev 0 in
+  let roman k =
+    let table = [ 1000, "m"; 900, "cm"; 500, "d"; 400, "cd"; 100, "c"; 90, "xc"; 50, "l"; 40, "xl";
+                  10, "x"; 9, "ix"; 5, "v"; 4, "iv"; 1, "i" ] in
+    let b = Buffer.create 8 in
+    let k = ref k in
+    List.iter (fun (v, s) -> while !k >= v do Buffer.add_string b s; k := !k - v done) table;
+    Buffer.contents b in
+  match st.list_style with
+  | "none" -> None
+  | "disc" -> Some "\xe2\x80\xa2"
+  | "circle" -> Some "\xe2\x97\xa6"
+  | "square" -> Some "\xe2\x96\xaa"
+  | "decimal" | "decimal-leading-zero" -> Some (string_of_int (ordinal ()) ^ ".")
+  | "lower-alpha" | "lower-latin" -> Some (String.make 1 (Char.chr (96 + max 1 (min 26 (ordinal ())))) ^ ".")
+  | "upper-alpha" | "upper-latin" -> Some (String.make 1 (Char.chr (64 + max 1 (min 26 (ordinal ())))) ^ ".")
+  | "lower-roman" -> Some (roman (ordinal ()) ^ ".")
+  | "upper-roman" -> Some (String.uppercase_ascii (roman (ordinal ())) ^ ".")
+  | _ -> Some "\xe2\x80\xa2"
+
+(* two margins collapsed *)
+let collapse a b =
+  if a >= 0 && b >= 0 then max a b else if a < 0 && b < 0 then min a b else a + b
+
+(* the horizontal frame: (margins), borders, padding, in px *)
+let hframe (st : Style.t) ~cw ~margins =
+  (if margins then px st.margin.(3) ~of_:cw + px st.margin.(1) ~of_:cw else 0)
+  + int_of_float (border st 1 +. border st 3) + px st.padding.(1) ~of_:cw + px st.padding.(3) ~of_:cw
+
+(* aspect-ratio: an auto width's border box from a definite height *)
+let ratio_width (st : Style.t) ~cw =
+  match st.width, st.height with
+  | Auto, Len (hp, 0.) when st.aspect > 0. ->
+    if st.border_box then Some (int_of_float (hp *. st.aspect))
+    else Some (int_of_float (Float.max 0. hp *. st.aspect) + hframe st ~cw ~margins:false)
+  | _ -> None
+
+(* a border box's width within min-width and max-width (CSS 2.1 10.4; min
+   wins) *)
+let clamp_width (st : Style.t) ~cw bw =
+  let to_border l = let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
+  let bw = match st.max_width with Auto -> bw | l -> min bw (to_border l) in
+  match st.min_width with Auto -> bw | l -> max bw (to_border l)
+
+
+
+let establishes_bfc (st : Style.t) =
+  st.overflow_bfc || st.float_ <> "none" || positioned st
+  || (match st.display with Inline_block | Inline_flex | Inline_grid | Flex | Grid | Table | Table_cell
+                          | Table_caption -> true | _ -> false)
+
+let ctx_of o (st : Style.t) = { vw = float o.vw; vh = float o.vh; root_fs = 16.; fs = st.font_size;
+                                 parent_fs = st.font_size }
+
+(* the last layout's work (the trace's): blocks laid out for real, dry
+   (measuring), measurements not in the cache *)
+let stats_real = ref 0 and stats_dry = ref 0 and stats_measures = ref 0
+(* incremental layout: boxes whose subtree is clean replayed from the last
+   layout (ARIADNE_NO_REPLAY: never); ARIADNE_LAYOUT_CHECK: each layout
+   made whole too and compared, a difference told by [on_check_fail] *)
+let stats_replayed = ref 0
+let stats_dry_replayed = ref 0   (* measurements' boxes given their last size *)
+(* (why not: not self-contained, its subtree changed, not laid out before, laid out otherwise) *)
+let why_not = Array.make 4 0
+let replaying = Sys.getenv_opt "ARIADNE_NO_REPLAY" = None
+let checking = Sys.getenv_opt "ARIADNE_LAYOUT_CHECK" <> None
+let on_check_fail : (string -> unit) ref = ref prerr_endline
+let take_stats () =
+  let r = (!stats_real, !stats_dry, !stats_measures) in
+  stats_real := 0; stats_dry := 0; stats_measures := 0; r
+
+(* (ARIADNE_DEBUG) a slow layout's elements: laid out how often (for
+   real and dry), and the time in their measurements (nested ones
+   counted in each) *)
+let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let prof_calls : (string, int ref) Hashtbl.t = Hashtbl.create 64
+let prof_time : (string, float ref) Hashtbl.t = Hashtbl.create 64
+let prof_key (n : Dom.node) =
+  let cls = match Dom.attr n "class" with
+    | Some c -> (match String.split_on_char ' ' (String.trim c) with c :: _ when c <> "" -> "." ^ c | _ -> "")
+    | None -> "" in
+  Dom.name n ^ cls
+let prof_count n =
+  let k = prof_key n in
+  match Hashtbl.find_opt prof_calls k with Some r -> incr r | None -> Hashtbl.replace prof_calls k (ref 1)
+let prof_add n dt =
+  let k = prof_key n in
+  match Hashtbl.find_opt prof_time k with Some r -> r := !r +. dt | None -> Hashtbl.replace prof_time k (ref dt)
+let take_profile () =
+  let top tbl get fmt =
+    Hashtbl.fold (fun k v acc -> (k, get v) :: acc) tbl []
+    |> List.sort (fun (_, a) (_, b) -> compare b a)
+    |> List.filteri (fun i _ -> i < 10)
+    |> List.map (fun (k, v) -> Printf.sprintf fmt k v) |> String.concat ", " in
+  let parts = Hashtbl.fold (fun k (c, t) acc -> Printf.sprintf "%s %d (%.0f ms)" k !c (!t *. 1000.) :: acc) prof_acc [] in
+  let r = Printf.sprintf "laid out most: %s; measuring: %s; parts: %s"
+      (top prof_calls (fun r -> float !r) "%s %.0f") (top prof_time (fun r -> !r *. 1000.) "%s %.0f ms")
+      (String.concat ", " parts) in
+  Hashtbl.reset prof_calls; Hashtbl.reset prof_time; Hashtbl.reset prof_acc; r
+
+(* a flex or grid item: an element, or a run of text *)
+type fitem = Item of Dom.node * Style.t | Txt of string * Style.t
+
+(* a flex item in the flex layout algorithm (sizes of its border box, in
+   the main and cross axes; margins: None, auto) *)
+type flexed = {
+  fit : fitem;
+  mms : float option; mme : float option; mcs : float option; mce : float option;
+  mmain : float; mcross : float;          (* its margins, auto ones 0 *)
+  frame_m : float;                        (* its borders and padding, main axis *)
+  base : float; minm : float; maxm : float; hyp : float;
+  grow : float; shrink : float;
+  falign : string;                        (* its align-self, resolved *)
+  cross_w : float;                        (* a column's item: its width, as measured *)
+  mutable target : float; mutable frozen : bool;
+  mutable hcross : float; mutable cross : float; mutable stretched : bool;
+  mutable pmain : float; mutable pcross : float;
+}
+
+(* ---- CSS Grid Layout: track sizing functions and track lists (§7.2) ---- *)
+
+(* a track's breadth: a length (px, %), fr, min-content, max-content, auto,
+   fit-content(length) *)
+type gbreadth = G_len of float * float | G_fr of float | G_min | G_max | G_auto | G_fit of float * float
+type gtrack = { gmin : gbreadth; gmax : gbreadth }
+(* tracks, and the names of the lines around them (one more than tracks) *)
+type gseg = { gtracks : gtrack list; gnames : string list list }
+(* a track list: before an auto repetition, the repetition (auto-fit?), after *)
+type glist = { gpre : gseg; grep : (bool * gseg) option; gpost : gseg }
+
+let gseg_empty = { gtracks = []; gnames = [ [] ] }
+let gseg_cat a b =
+  let rec split_last = function [ x ] -> ([], x) | x :: r -> let l, y = split_last r in (x :: l, y) | [] -> ([], []) in
+  let init, last = split_last a.gnames in
+  match b.gnames with
+  | first :: rest -> { gtracks = a.gtracks @ b.gtracks; gnames = init @ [ last @ first ] @ rest }
+  | [] -> a
+let rec gseg_times s k = if k <= 0 then gseg_empty else gseg_cat s (gseg_times s (k - 1))
+
+let grid_breadth ctx (v : Css.cv) =
+  match v with
+  | Css.Tok (Css.Dimension (f, u)) when String.lowercase_ascii u = "fr" -> if f >= 0. then Some (G_fr f) else None
+  | Css.Tok (Css.Ident i) ->
+    (match String.lowercase_ascii i with
+     | "auto" -> Some G_auto | "min-content" -> Some G_min | "max-content" -> Some G_max | _ -> None)
+  | v -> (match Style.length ctx [ v ] with Some (Len (p, pct)) when p >= 0. && pct >= 0. -> Some (G_len (p, pct)) | _ -> None)
+
+let grid_track ctx (v : Css.cv) =
+  let one a = match List.filter (fun t -> t <> Css.Tok Css.Whitespace) a with [ t ] -> grid_breadth ctx t | _ -> None in
+  match v with
+  | Css.Func (f, args) when String.lowercase_ascii f = "minmax" ->
+    (match Style.split_commas args with
+     | [ a; b ] ->
+       (match one a, one b with
+        | Some (G_fr _), _ | None, _ | _, None -> None
+        | Some lo, Some hi -> Some { gmin = lo; gmax = hi })
+     | _ -> None)
+  | Css.Func (f, args) when String.lowercase_ascii f = "fit-content" ->
+    (match Style.length ctx (Css.trim args) with
+     | Some (Len (p, pct)) -> Some { gmin = G_auto; gmax = G_fit (p, pct) }
+     | _ -> None)
+  | v ->
+    (match grid_breadth ctx v with
+     | Some (G_fr f) -> Some { gmin = G_auto; gmax = G_fr f }
+     | Some b -> Some { gmin = b; gmax = b }
+     | None -> None)
+
+(* grid-template-rows/columns, grid-auto-rows/columns: names in brackets,
+   tracks, repeat(n | auto-fill | auto-fit, ...) *)
+let grid_track_list ctx (vs : Css.cv list) =
+  let names inner = List.filter_map (function Css.Tok (Css.Ident i) -> Some i | _ -> None) inner in
+  let rec seg acc = function
+    | [] -> acc
+    | Css.Tok Css.Whitespace :: r -> seg acc r
+    | Css.Block ('[', inner) :: r -> seg (gseg_cat acc { gtracks = []; gnames = [ names inner ] }) r
+    | Css.Func (f, args) :: r when String.lowercase_ascii f = "repeat" ->
+      (match Style.split_commas args with
+       | count :: rest ->
+         let inner = seg gseg_empty (List.concat (List.mapi (fun i x -> if i > 0 then Css.Tok Css.Comma :: x else x) rest)) in
+         (match List.filter (fun t -> t <> Css.Tok Css.Whitespace) count with
+          | [ Css.Tok (Css.Number (k, _)) ] when k >= 1. -> seg (gseg_cat acc (gseg_times inner (min 10000 (int_of_float k)))) r
+          | _ -> seg acc r)
+       | [] -> seg acc r)
+    | v :: r ->
+      (match grid_track ctx v with
+       | Some t -> seg (gseg_cat acc { gtracks = [ t ]; gnames = [ []; [] ] }) r
+       | None -> seg acc r) in
+  (* an auto repetition splits the list: before it, it, after it *)
+  let rec find_auto before = function
+    | [] -> None
+    | (Css.Func (f, args) as x) :: r when String.lowercase_ascii f = "repeat" ->
+      (match Style.split_commas args with
+       | count :: rest ->
+         (match List.filter (fun t -> t <> Css.Tok Css.Whitespace) count with
+          | [ Css.Tok (Css.Ident k) ] when List.mem (String.lowercase_ascii k) [ "auto-fill"; "auto-fit" ] ->
+            let inner = List.concat (List.mapi (fun i x -> if i > 0 then Css.Tok Css.Comma :: x else x) rest) in
+            Some (List.rev before, String.lowercase_ascii k = "auto-fit", inner, r)
+          | _ -> find_auto (x :: before) r)
+       | [] -> find_auto (x :: before) r)
+    | x :: r -> find_auto (x :: before) r in
+  match vs with
+  | [ Css.Tok (Css.Ident i) ] when List.mem (String.lowercase_ascii i) [ "none"; "subgrid"; "masonry" ] ->
+    { gpre = gseg_empty; grep = None; gpost = gseg_empty }
+  | _ ->
+    match find_auto [] vs with
+    | Some (before, fit, inner, after) ->
+      { gpre = seg gseg_empty before; grep = Some (fit, seg gseg_empty inner); gpost = seg gseg_empty after }
+    | None -> { gpre = seg gseg_empty vs; grep = None; gpost = gseg_empty }
+
+(* a grid line's value: auto, <integer> <name>?, span <integer>? <name>?, <name> *)
+type gline = L_auto | L_int of int * string option | L_span of int * string option | L_name of string
+let grid_line (v : Css.cv list) =
+  let toks = List.filter (fun t -> t <> Css.Tok Css.Whitespace) v in
+  let ints = List.filter_map (function Css.Tok (Css.Number (k, _)) -> Some (int_of_float k) | _ -> None) toks in
+  let ids = List.filter_map (function Css.Tok (Css.Ident i) -> Some i | _ -> None) toks in
+  let span = List.exists (fun i -> String.lowercase_ascii i = "span") ids in
+  let names = List.filter (fun i -> not (List.mem (String.lowercase_ascii i) [ "span"; "auto" ])) ids in
+  let name = match names with n :: _ -> Some n | [] -> None in
+  match toks with
+  | [] -> L_auto
+  | [ Css.Tok (Css.Ident i) ] when String.lowercase_ascii i = "auto" -> L_auto
+  | _ when span ->
+    (match ints with
+     | k :: _ when k <= 0 -> L_auto
+     | k :: _ -> L_span (k, name)
+     | [] -> L_span (1, name))
+  | _ ->
+    (match ints, name with
+     | 0 :: _, _ -> L_auto
+     | k :: _, n -> L_int (k, n)
+     | [], Some n -> L_name n
+     | [], None -> L_auto)
+
+(* ---- the layout itself ---- *)
+
+(* a box's border-box size, laid out dry [bw] wide (forced); [natural]:
+   its content's, its own heights not applied (kept apart) *)
+let rec measure_forced ?(natural = false) o (node : Dom.node) (st : Style.t) ~bw =
+  let st = if natural then { st with height = Auto; min_height = Auto; max_height = Auto } else st in
+  let mkey = (node.id, (if natural then - bw - 1 else bw), Option.value o.cbh ~default:(-1)) in
+  match Hashtbl.find_opt o.measures mkey with
+  | Some r -> r
+  | None ->
+    incr stats_measures;
+    o.dry <- o.dry + 1;
+    let t0 = if profiling then Sys.time () else 0. in
+    let r = block o ~force_w:bw ~bfc:{ floats = [] } node st ~x:0 ~y:0 ~cw:bw ~depth:0 in
+    if profiling then prof_add node (Sys.time () -. t0);
+    o.dry <- o.dry - 1;
+    let res = (r.w, r.h) in
+    Hashtbl.replace o.measures mkey res;
+    res
+
+(* min-content and max-content widths of the border box *)
+and intrinsic o n st = timed "intrinsic" (fun () -> intrinsic_ o n st)
+and intrinsic_ o (n : Dom.node) (st : Style.t) =
+  match Hashtbl.find_opt o.intrinsics n.id with
+  | Some r -> r
+  | None ->
+    let frame = hframe st ~cw:0 ~margins:false in
+    let r =
+      match replaced o n st ~cw:0, st.width with
+      | Some (w, _, _), _ -> (w + frame, w + frame)
+      | None, Len (p, 0.) ->
+        let w = int_of_float p in
+        let w = if st.border_box then w else w + frame in
+        (w, w)
+      | None, _ ->
+        let mn, mx =
+          match st.display with
+          | Flex | Inline_flex ->
+            let sizes = List.map (item_intrinsic o) (flex_items o n) in
+            let gap = px st.column_gap ~of_:0 in
+            if st.flex_direction = "column" || st.flex_direction = "column-reverse" then
+              (List.fold_left (fun m (a, _) -> max m a) 0 sizes, List.fold_left (fun m (_, b) -> max m b) 0 sizes)
+            else
+              let total_gap = gap * max 0 (List.length sizes - 1) in
+              ((if st.flex_wrap then List.fold_left (fun m (a, _) -> max m a) 0 sizes
+                else List.fold_left (fun s (a, _) -> s + a) 0 sizes + total_gap),
+               List.fold_left (fun s (_, b) -> s + b) 0 sizes + total_gap)
+          | Grid | Inline_grid -> grid_intrinsic o n st
+          | Table ->
+            let t = table_grid o n in
+            let mins, maxs = table_columns o t ~avail:None in
+            let sp = table_spacing st * (Array.length mins + 1) in
+            (Array.fold_left ( + ) 0 mins + sp, Array.fold_left ( + ) 0 maxs + sp)
+          | _ ->
+            let ps = pieces o n ~cw:0 ~depth:0 in
+            let blocks = List.filter_map (function
+                | P_block (c, cst) | P_float (c, cst) ->
+                  let a, b = intrinsic o c cst in
+                  let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
+                  Some (a + m, b + m)
+                | _ -> None) ps in
+            (* floats side by side (CSS 2.1 10.3.5's preferred width: no
+               line breaks but where they must be): a run of floats, until
+               a block or a float that clears, is as wide as its floats
+               together; a toolbar of floated buttons in a floated group,
+               CKEditor's, stood one button wide *)
+            let float_run =
+              let best = ref 0 and run = ref 0 in
+              List.iter (function
+                  | P_float (c, cst) ->
+                    if cst.Style.clear <> "none" then (best := max !best !run; run := 0);
+                    let _, b = intrinsic o c cst in
+                    let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
+                    run := !run + b + m
+                  | P_block _ -> best := max !best !run; run := 0
+                  | _ -> ()) ps;
+              max !best !run in
+            let atoms = List.map (fun a -> resolve_atom o a ~cw:0) (atoms_of ps) in
+            (* the longest unbreakable run, the longest line *)
+            let mn = ref 0 and mx = ref 0 and run = ref 0 and line = ref 0 in
+            List.iter (fun a ->
+                match a.kind with
+                | Break -> mx := max !mx !line; line := 0; mn := max !mn !run; run := 0
+                | Space when a.st.white_space <> Nowrap ->
+                  line := !line + atom_width a; mn := max !mn !run; run := 0
+                | Ibox { node; ml; mr; _ } ->
+                  let bmin, _ = intrinsic o node a.st in
+                  line := !line + atom_width a; mn := max !mn (!run + ml + bmin + mr); run := 0
+                | _ -> let w = atom_width a in line := !line + w; run := !run + w) atoms;
+            mx := max !mx !line; mn := max !mn !run;
+            (* (the floats' run beside the longest line: what floats share
+               a line with) *)
+            let mx = if float_run > 0 then !mx + float_run else !mx in
+            List.fold_left (fun (a, b) (c, d) -> (max a c, max b d)) (!mn, mx) blocks in
+        (mn + frame, mx + frame) in
+    let r = match st.max_width with
+      | Len (p, 0.) -> let m = int_of_float p + (if st.border_box then 0 else frame) in (min (fst r) m, min (snd r) m)
+      | _ -> r in
+    (* (min-width a length: wins over max-width, CSS 2.1 10.4) *)
+    let r = match st.min_width with
+      | Len (p, 0.) when p > 0. -> let m = int_of_float p + (if st.border_box then 0 else frame) in (max (fst r) m, max (snd r) m)
+      | _ -> r in
+    Hashtbl.replace o.intrinsics n.id r;
+    r
+
+and shrink_to_fit o n st ~avail =
+  let mn, mx = intrinsic o n st in
+  min (max mn avail) mx
+
+(* an inline-block's size, once the line's width is known *)
+and resolve_atom o a ~cw =
+  match a.kind with
+  | Ibox { node; _ } ->
+    let st = a.st in
+    let ml = px st.margin.(3) ~of_:cw and mr = px st.margin.(1) ~of_:cw in
+    let bw = match st.width, ratio_width st ~cw with
+      | Auto, Some w -> w
+      | Auto, None -> shrink_to_fit o node st ~avail:(max 0 (cw - ml - mr))
+      | l, _ -> let v = px l ~of_:cw in if st.border_box then v else v + hframe st ~cw ~margins:false in
+    let bw = clamp_width st ~cw bw in
+    let _, bh = measure_forced o node st ~bw in
+    { a with kind = Ibox { node; bw; bh; ml; mr } }
+  | _ -> a
+
+(* an absolutely positioned box, to lay out with its containing block *)
+and register_abs ?pflex o (n : Dom.node) (st : Style.t) ~x ~y =
+  if o.dry = 0 then begin
+    let p = { pn = n; pst = st; sx = x; sy = y; parea = None; pflex; pkeep = false } in
+    match st.position, o.abs with
+    | Fixed, l ->
+      (match List.rev l with root :: _ -> root := p :: !root | [] -> ())
+    | _, l :: _ -> l := p :: !l
+    | _, [] -> ()
+  end
+
+and layout_abs o cb p ~depth = timed "abs" (fun () -> layout_abs_ o cb p ~depth)
+and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
+  (* in a grid container: its grid area is its containing block *)
+  let cbx, cby, cbw, cbh = match p.parea with
+    | None -> (cbx, cby, cbw, cbh)
+    | Some (l, r, t, b) ->
+      let x0 = Option.value l ~default:cbx and x1 = Option.value r ~default:(cbx + cbw) in
+      let y0 = Option.value t ~default:cby and y1 = Option.value b ~default:(cby + cbh) in
+      (x0, y0, max 0 (x1 - x0), max 0 (y1 - y0)) in
+  let st = p.pst in
+  let ins i = match st.inset.(i) with Auto -> None | l -> Some (px l ~of_:(if i = 0 || i = 2 then cbh else cbw)) in
+  let ml = px st.margin.(3) ~of_:cbw and mr = px st.margin.(1) ~of_:cbw in
+  let mt = px st.margin.(0) ~of_:cbw in
+  let bw = match st.width, ins 3, ins 1 with
+    | Auto, Some l, Some r -> max 0 (cbw - l - r - ml - mr)
+    | Auto, _, _ when ratio_width st ~cw:cbw <> None -> Option.get (ratio_width st ~cw:cbw)
+    | Auto, _, _ -> shrink_to_fit o p.pn st ~avail:(max 0 (cbw - ml - mr))
+    | w, _, _ -> let v = px w ~of_:cbw in if st.border_box then v else v + hframe st ~cw:cbw ~margins:false in
+  let bw = clamp_width st ~cw:cbw bw in
+  let mb = px st.margin.(2) ~of_:cbw in
+  (* the height (CSS Position §4): a length or a percentage of the
+     containing block's, or stretched between top and bottom, or the
+     content's *)
+  let vframe = int_of_float (border st 0 +. border st 2) + px st.padding.(0) ~of_:cbw + px st.padding.(2) ~of_:cbw in
+  let force_h = match st.height, ins 0, ins 2 with
+    | Len (hp, pct), _, _ ->
+      let v = int_of_float (hp +. pct *. float cbh /. 100.) in
+      Some (if st.border_box then max v vframe else max 0 v + vframe)
+    | Auto, Some t, Some b -> Some (max vframe (cbh - t - b - mt - mb))
+    | Auto, _, _ -> None in
+  let bh = match force_h with Some h -> h | None -> snd (measure_forced o p.pn st ~bw) in
+  (* auto insets: the static position (in a grid area: its start; in a
+     flex container: where it would go as its sole item, along its main
+     axis by justify-content, across by align-self, wrap-reverse and the
+     reverse directions flipping flex-start and flex-end) *)
+  let sx, sy = if p.parea <> None && not p.pkeep then (cbx, cby) else (p.sx, p.sy) in
+  let sx, sy = match p.pflex with
+    | None -> (sx, sy)
+    | Some f ->
+      let ow = bw + ml + mr and oh = bh + mt + mb in
+      let free_main = if f.fcolumn then f.fh - oh else f.fw - ow
+      and free_cross = if f.fcolumn then f.fw - ow else f.fh - oh in
+      let main = match f.fjustify with
+        | "flex-end" -> if f.freverse then 0 else free_main
+        | "flex-start" | "space-between" | "normal" | "stretch" -> if f.freverse then free_main else 0
+        | "end" | "right" -> free_main
+        | "center" | "space-around" | "space-evenly" -> free_main / 2
+        | _ -> 0 in
+      let cross = match f.falign with
+        | "flex-end" -> if f.fwrap_rev then 0 else free_cross
+        | "flex-start" | "baseline" | "first baseline" | "normal" | "stretch" -> if f.fwrap_rev then free_cross else 0
+        | "end" | "self-end" | "last baseline" -> free_cross
+        | "center" -> free_cross / 2
+        | _ -> 0 in
+      if f.fcolumn then (sx + cross, sy + main) else (sx + main, sy + cross) in
+  let x = match ins 3, ins 1 with
+    | Some l, _ -> cbx + l + ml
+    | None, Some r -> cbx + cbw - r - mr - bw
+    | None, None -> sx + ml in
+  let y = match ins 0, ins 2 with
+    | Some t, _ -> cby + t + mt
+    | None, Some b -> cby + cbh - b - mb - bh
+    | None, None -> sy + mt in
+  (* laid out where it goes, as a positioned (relative, not moved) box;
+     still a new block formatting context (its children's margins stay
+     inside it) *)
+  ignore (block o ~force_w:bw ?force_h ~bfc:{ floats = [] } p.pn
+            { st with position = Relative; inset = Array.make 4 Auto; margin = zero_margins; overflow_bfc = true }
+            ~x ~y ~cw:bw ~depth)
+
+(* a block box at (x, y) in a containing block [cw] wide *)
+(* incremental layout: a box whose subtree did not change since the last
+   layout (Style's and the scripts' changes, pictures' sizes: prepare_cache's
+   dirty set), laid out where it was (the same x, width, given sizes,
+   alignment, clip), its items, links and boxes replayed from then (moved
+   down or up), not laid out again. Only a self-contained one: its own
+   block formatting context, or no floats around it nor escaping from it,
+   and no positioned descendant placed by a box outside it; not a list
+   item (its marker counts its siblings). Each box laid out (or replayed)
+   recorded, as it is at its end, before its ancestors move it, which a
+   replay is subject to as well *)
+and block o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth =
+  timed "block" (fun () -> block_ o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth)
+and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  let own = establishes_bfc st in
+  (* (not a replaced element: one box, nothing to gain, and its picture may
+     change with nothing in its subtree) *)
+  let candidate = o.dry = 0 && (own || bfc.floats = []) && st.display <> List_item && st.display <> None_
+                  && not (is_atomic n) in
+  let clean = match o.dirty with Some d -> not (Hashtbl.mem d n.id) | None -> false in
+  let found =
+    if not candidate then (if o.dry = 0 then why_not.(0) <- why_not.(0) + 1; None)
+    else if not clean then (why_not.(1) <- why_not.(1) + 1; None)
+    else match Hashtbl.find_opt o.replay n.id with
+      | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
+                    && r.r_legacy = legacy && r.r_own = own
+                    && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
+      | Some _ -> why_not.(3) <- why_not.(3) + 1; None
+      | None -> why_not.(2) <- why_not.(2) + 1; None in
+  (* a measurement (dry): a clean box laid out last time with the same
+     constraints has the size it had (where it was does not matter; the
+     box was recorded only if nothing of it escaped) *)
+  let dry_hit =
+    if o.dry = 0 then None
+    else if not ((own || bfc.floats = []) && st.display <> List_item && st.display <> None_ && not (is_atomic n))
+    then None
+    else if not clean then None
+    else match Hashtbl.find_opt o.replay n.id with
+      | Some r when r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
+                    && r.r_legacy = legacy && r.r_own = own -> Some r.r_result
+      | _ -> None in
+  match dry_hit with
+  | Some res -> incr stats_dry_replayed; res
+  | None ->
+  let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ and cbh_in = o.cbh in
+  let rec record res = timed "record" (fun () -> record_ res)
+  and record_ res =
+    let slice d from = Array.init (Dynarray.length d - from) (fun i -> Dynarray.get d (from + i)) in
+    (* (the entries added since: at the list's head; its length taken
+       once, the first ones copied, not the whole list walked for each) *)
+    let fresh l n0 =
+      let rec take k l = if k <= 0 then [] else match l with x :: r -> x :: take (k - 1) r | [] -> [] in
+      take (List.length l - n0) l in
+    Hashtbl.replace o.recorded_ n.id
+      { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_cbh = cbh_in; r_legacy = legacy;
+        r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi; r_links = slice o.links_ m.ml;
+        r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
+        r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
+        r_result = res } in
+  match found with
+  | Some r ->
+    incr stats_replayed;
+    Array.iter (Dynarray.add_last o.items_) r.r_items;
+    Array.iter (Dynarray.add_last o.zkeys_) r.r_zkeys;
+    Array.iter (Dynarray.add_last o.links_) r.r_links;
+    Array.iter (Dynarray.add_last o.hits_) r.r_hits;
+    Array.iter (Dynarray.add_last o.frags_) r.r_frags;
+    o.anchors_ <- r.r_anchors @ o.anchors_;
+    o.unsized_ <- r.r_unsized @ o.unsized_;
+    o.grids_ <- r.r_grids @ o.grids_;
+    o.scrollers_ <- r.r_scrollers @ o.scrollers_;
+    translate o m 0 (y - r.r_y);
+    record r.r_result;
+    r.r_result
+  | None ->
+    let abs0 = List.map (fun l -> List.length !l) o.abs in
+    let res = block_whole o ?force_w ?force_h ~valign ?legacy ~bfc n st ~x ~y ~cw ~depth in
+    (* (nothing escaped: no positioned descendant for a box outside, no float) *)
+    if candidate && List.map (fun l -> List.length !l) o.abs = abs0 && (own || bfc.floats = []) then record res;
+    res
+
+and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  let st = resolve_heights o st in
+  (* its opacity for what is emitted within it, the enclosing box's again after *)
+  let op0 = o.op in
+  o.op <- op_of st;
+  (* its place in the painting order (CSS 2.1 Appendix E): a positioned
+     box above the flow (z-index auto or 0: in tree order; a negative one
+     below it, a positive above, by its value); a stacking context (a
+     z-index, fixed or sticky, an opacity below 1) groups its descendants,
+     its own background under its negative ones *)
+  let z0 = o.zkey in
+  let positioned_box = st.position <> Static in
+  let context = (positioned_box && st.z_index <> None) || st.position = Fixed || st.position = Sticky
+                || st.own_opacity < 1. || transforms st <> [] in
+  let level = match st.z_index with
+    | Some z when positioned_box -> Some (if z < 0 then (-1, z) else if z = 0 then (1, 0) else (2, z))
+    | _ when positioned_box -> Some (1, 0)
+    | _ when context -> Some (0, 0)
+    | _ -> None in
+  (match level with Some l when o.dry = 0 -> o.zkey <- z0 @ [ l ] | _ -> ());
+  let bg_key = if context && o.dry = 0 then o.zkey @ [ (-2, 0) ] else o.zkey in
+  let slot it = Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ bg_key in
+  (if o.dry > 0 then incr stats_dry else incr stats_real);
+  if profiling then prof_count n;
+  (* a picture: a box of its size, drawn in its content box *)
+  let repl = replaced o n st ~cw in
+  let st = match repl with
+    | Some (w, h, _) -> { st with width = Len (float w, 0.); height = Len (float h, 0.); border_box = false }
+    | None -> st in
+  let m i = match st.margin.(i) with Auto -> None | l -> Some (px l ~of_:cw) in
+  let b i = int_of_float (border st i) in
+  let p i = px st.padding.(i) ~of_:cw in
+  let frame_w = b 1 + b 3 + p 1 + p 3 in
+  let shrink = st.float_ <> "none" || inline_box st.display || st.display = Table || positioned st in
+  (* the border box's width, and the horizontal margins *)
+  let bw, ml =
+    match force_w with
+    | Some w -> (w, Option.value (m 3) ~default:0)
+    | None ->
+      let given = match st.width, st.height with
+        | Auto, Len (hp, 0.) when st.aspect > 0. && repl = None ->
+          (* (aspect-ratio: an auto width from a definite height, CSS
+             Sizing 4, the ratio of the box box-sizing names) *)
+          if st.border_box then Some (int_of_float (hp *. st.aspect))
+          else Some (int_of_float (Float.max 0. hp *. st.aspect) + frame_w)
+        | Auto, _ -> None
+        | l, _ -> Some (let v = px l ~of_:cw in if st.border_box then v else v + frame_w) in
+      let clamp w =
+        let w = match st.max_width with Auto -> w | l ->
+          let v = px l ~of_:cw in min w (if st.border_box then v else v + frame_w) in
+        let lo = px st.min_width ~of_:cw in
+        max w (if st.border_box then lo else lo + frame_w) in
+      let ml0 = Option.value (m 3) ~default:0 and mr0 = Option.value (m 1) ~default:0 in
+      let w = match given with
+        | Some w -> clamp w
+        | None ->
+          if shrink then clamp (shrink_to_fit o n st ~avail:(max 0 (cw - ml0 - mr0)))
+          else clamp (max 0 (cw - ml0 - mr0)) in
+      let free = cw - w - ml0 - mr0 in
+      (* auto margins take the free space (CSS 2.1 10.3.3: block-level boxes
+         in the flow, tables too); else the container's legacy alignment *)
+      let in_flow = st.float_ = "none" && not (inline_box st.display) in
+      (match m 3, m 1 with
+       | None, None when free > 0 && in_flow -> (w, free / 2)
+       | None, Some _ when free > 0 && in_flow -> (w, free)
+       | Some _, Some _ when free > 0 && in_flow ->
+         (match legacy with
+          | Some Style.Center -> (w, ml0 + free / 2)
+          | Some Style.Right -> (w, ml0 + free)
+          | _ -> (w, ml0))
+       | _ -> (w, ml0)) in
+  let bw = max bw frame_w in
+  let content_w = bw - frame_w in
+  let bx = x + ml in
+  let cx = bx + b 3 + p 3 and cy = y + b 0 + p 0 + valign in
+  (match Dom.attr n "id" with Some id -> add_anchor o id y | None -> ());
+  let start = mark o in
+  (* (a transformed element: laid out unclipped, its ancestors' clip
+     applied after its transform) *)
+  let transformed = o.dry = 0 && transforms st <> [] && not (only_translations st) in
+  let clip_out = o.clip in
+  if transformed then o.clip <- None;
+  let hit_slot = Dynarray.length o.hits_ in
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = None };
+  (* the background first: its height is known after the content *)
+  let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
+  let paints = st.visible && not st.transparent && o.dry = 0 in
+  (* border-image's gradient (a band, widened by its outset), under all *)
+  let band_slot = Dynarray.length o.items_ in
+  let has_band = paints && st.border_image <> None in
+  if has_band then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  let bg_slot = Dynarray.length o.items_ in
+  if has_bg then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  (* a gradient background *)
+  let grad_slot = Dynarray.length o.items_ in
+  let has_grad = paints && not st.masked && st.bg.gradient <> None && st.bg.image = None in
+  if has_grad then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  (* its background picture, or its mask (the background's colour through
+     the picture's alpha): after the colour, before the content *)
+  let picture = match st.masked, st.mask.image, st.bg.image with
+    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb st.background))
+    | false, _, Some _ -> Some (Style.copy_layer st.bg, None)
+    | _ -> None in
+  let picture = if st.visible && not st.transparent && o.dry = 0 then picture else None in
+  let pic_slot = Dynarray.length o.items_ in
+  if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
+  let first_item = Dynarray.length o.items_ in
+  let own_bfc = establishes_bfc st in
+  let bfc' = if own_bfc then { floats = [] } else bfc in
+  (* a positioned box is the containing block of its absolute descendants *)
+  let is_cb = st.position <> Static && o.dry = 0 in
+  if is_cb then o.abs <- ref [] :: o.abs;
+  let definite_h = match force_h, st.height with
+    | Some h, _ -> Some (max 0 (h - b 0 - b 2 - p 0 - p 2 - valign))
+    | None, Len (hp, 0.) ->
+      let h = int_of_float hp in Some (if st.border_box then max 0 (h - b 0 - b 2 - p 0 - p 2) else h)
+    | _ -> None in
+  (* aspect-ratio: an auto height from the width (its content may make a
+     box whose overflow is visible taller: its automatic minimum size) *)
+  let from_ratio = definite_h = None && st.aspect > 0. && repl = None in
+  let definite_h =
+    if from_ratio then
+      Some (if st.border_box then max 0 (int_of_float (float bw /. st.aspect) - b 0 - b 2 - p 0 - p 2)
+            else int_of_float (float content_w /. st.aspect))
+    else definite_h in
+  (* overflow: hidden, auto, scroll: what is drawn outside the padding box
+     is cut (its height: a definite one, else at most max-height's) *)
+  let saved_clip = o.clip in
+  let scroller = (st.scroll_x || st.scroll_y) && repl = None in
+  (* a scroll container's content: laid out moved by its offsets *)
+  let sleft, stop = if scroller then o.scroll_of n.id else (0, 0) in
+  let sleft = if st.scroll_x then sleft else 0 and stop = if st.scroll_y then stop else 0 in
+  if st.overflow_clip && o.dry = 0 then begin
+    let x0 = bx + b 3 and x1 = bx + bw - b 1 in
+    let y0, y1 = match definite_h, st.max_height with
+      | Some h, _ -> (y + b 0, y + b 0 + p 0 + valign + h + p 2)
+      | None, Len (hp, 0.) ->
+        let mh = int_of_float hp - (if st.border_box then b 0 + b 2 + p 0 + p 2 else 0) in
+        (y + b 0, y + b 0 + p 0 + valign + max 0 mh + p 2)
+      | None, _ -> (min_int / 2, max_int / 2) in
+    o.clip <- Some (match saved_clip with
+        | Some (a, bb, c, d) -> (max a x0, max bb y0, min c x1, min d y1)
+        | None -> (x0, y0, x1, y1))
+  end;
+  let own_clip = o.clip in
+  let hits_before = Dynarray.length o.hits_ and frags_before = Dynarray.length o.frags_ in
+  let cx = cx - sleft and cy = cy - stop in
+  let collapse_top = not own_bfc && b 0 = 0 && p 0 = 0 && valign = 0 && force_h = None in
+  let collapse_bottom = not own_bfc && b 2 = 0 && p 2 = 0 && definite_h = None in
+  (* its children's containing block: this box's content box (its
+     height, if definite, what their percentage heights are of; a table's
+     rows and cells: not that; a grid's items: their grid areas, which the
+     grid resolves them against) *)
+  let cbh0 = o.cbh in
+  o.cbh <- (match st.display with Table | Grid | Inline_grid -> None | _ -> definite_h);
+  let content_h, esc_top, esc_bottom =
+    Fun.protect ~finally:(fun () -> o.cbh <- cbh0) (fun () ->
+    (* a picture or a form control: no content laid out (a select's options) *)
+    if repl <> None then (0, 0, 0) else
+    match st.display with
+    | Flex | Inline_flex -> (flex o n st ~x:cx ~y:cy ~cw:content_w ~ch:definite_h ~depth, 0, 0)
+    | Grid | Inline_grid -> (grid o n st ~x:cx ~y:cy ~cw:content_w ~ch:definite_h ~depth, 0, 0)
+    | Table -> (table o n st ~x:cx ~y:cy ~cw:content_w ~depth, 0, 0)
+    | _ -> flow o ~bfc:bfc' n st ~x:cx ~y:cy ~cw:content_w ~depth ~collapse_top ~collapse_bottom) in
+  (* a formatting context's height holds its floats *)
+  let content_h =
+    if own_bfc then List.fold_left (fun h f -> max h (f.fy + f.fh - cy)) content_h bfc'.floats
+    else content_h in
+  let vframe = b 0 + b 2 + p 0 + p 2 in
+  let natural_h = content_h in
+  (* (back where the box's own content box is: drawn there) *)
+  let cx = cx + sleft and cy = cy + stop in
+  let content_h = match definite_h with
+    | Some h when from_ratio && not st.overflow_clip -> max h content_h
+    | Some h -> h
+    | None -> content_h in
+  let content_h = max content_h (match st.min_height with
+      | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
+  let content_h = match st.max_height, force_h with
+    | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))
+    | _ -> content_h in
+  let h = vframe + valign + content_h in
+  (* a scroll container: its padding box, its scrollable overflow (its
+     descendants' boxes, as they would be unscrolled, and its padding) *)
+  (* (recorded once its positioned descendants are laid out too: the
+     in-flow content's end with the padding, its descendants' border boxes
+     as they are; CSS Overflow 3's scrollable overflow) *)
+  let record_scroller () =
+    if scroller && o.dry = 0 then begin
+      let px0 = bx + b 3 and py0 = y + b 0 in
+      let pw = max 0 (bw - b 1 - b 3) and ph = max 0 (h - b 0 - b 2) in
+      let right = ref (p 3 + content_w + p 1) and bottom = ref (p 0 + natural_h + p 2) in
+      let see (hb : hit) =
+        right := max !right (hb.hx + hb.hw + sleft - px0);
+        bottom := max !bottom (hb.hy + hb.hh + stop - py0) in
+      for i = hits_before to Dynarray.length o.hits_ - 1 do see (Dynarray.get o.hits_ i) done;
+      for i = frags_before to Dynarray.length o.frags_ - 1 do see (Dynarray.get o.frags_ i) done;
+      o.scrollers_ <- (n.id, { snode = n; spx = px0; spy = py0; spw = pw; sph = ph; sext_w = max pw !right;
+                              sext_h = max ph !bottom; sxs = st.scroll_x; sys = st.scroll_y; sleft; stop })
+                      :: o.scrollers_
+    end in
+  (* what follows is the box's own (its children's are emitted): its opacity *)
+  o.op <- op_of st;
+  (match repl with
+   | Some (_, _, Some src) when st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
+     let before = Dynarray.length o.items_ in
+     emit o (Image { x = cx; y = cy; w = content_w; h = content_h; src; clip = None; op = 255 });
+     (* (rounded: the picture cut to its content box's curve) *)
+     (match radii_of st ~w:bw ~h with
+      | Some r when Dynarray.length o.items_ > before ->
+        let ir = inner_radii r ~t:(cy - y) ~r:(bx + bw - cx - content_w) ~b:(y + h - cy - content_h) ~l:(cx - bx) in
+        Dynarray.set o.items_ before
+          (rounded (Dynarray.get o.items_ before) { rx = cx; ry = cy; rw = content_w; rh = content_h; rr = ir })
+      | _ -> ())
+   | Some _ when Dom.is_html n "iframe" && st.visible && content_w > 0 && content_h > 0 ->
+     emit o (Frame { x = cx; y = cy; w = content_w; h = content_h; node = n; clip = None })
+   | _ -> ());
+  (* a form control laid out as a block: its box for the painter and the
+     clicks (a button element's content is laid out as any) *)
+  if Forms.kind n <> Forms.Not_control && st.visible && not st.transparent then begin
+    let button = Dom.is_html n "button" in
+    let bx0, by0, bw0, bh0 = if button then (bx, y, bw, h) else (cx, cy, content_w, content_h) in
+    if bw0 > 0 && bh0 > 0 then
+      emit o (Control { x = bx0; y = by0; w = bw0; h = bh0; node = n; font = Metrics.font st; color = st.color;
+                        paint = not button })
+  end;
+  o.clip <- saved_clip;
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; htext = None; hclip = o.clip };
+  (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
+  let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
+  let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
+  if has_bg then set_slot o bg_slot (match radii with
+      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
+      | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
+  (* (a background's picture or gradient: cut to the rounded box) *)
+  let round_slot i = match outer with
+    | Some rr when o.dry = 0 && i < Dynarray.length o.items_ ->
+      (match Dynarray.get o.items_ i with
+       | Fill { w = 0; h = 0; _ } -> ()
+       | it -> Dynarray.set o.items_ i (rounded it rr))
+    | _ -> () in
+  (match st.bg.gradient with
+   | Some g when has_grad ->
+     set_slot o grad_slot
+       (Gradient { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); g; clip = o.clip; op = 255 });
+     round_slot grad_slot
+   | _ -> ());
+  (match st.border_image with
+   | Some g when has_band ->
+     let out i = px st.border_outset.(i) ~of_:o.vw in
+     let x0 = max 0 (bx - out 3) and x1 = min o.vw (bx + bw + out 1) in
+     let y0 = y - out 0 and y1 = y + h + out 2 in
+     let w = max 0 (x1 - x0) and hh = max 0 (y1 - y0) in
+     if st.border_fill then
+       (* the whole of it: a band, often the page's width (outset 100vw) *)
+       set_slot o band_slot (Gradient { x = x0; y = y0; w; h = hh; g; clip = o.clip; op = 255 })
+     else if b 0 + b 1 + b 2 + b 3 > 0 then begin
+       (* the border's strips only, the gradient across the whole area *)
+       let strip sx sy sw sh =
+         if sw > 0 && sh > 0 then
+           emit o (Gradient { x = x0; y = y0; w; h = hh; g; clip = Some (sx, sy, sx + sw, sy + sh); op = 255 }) in
+       strip x0 y0 w (b 0); strip x0 (y1 - b 2) w (b 2);
+       strip x0 y0 (b 3) hh; strip (x1 - b 1) y0 (b 1) hh
+     end
+   | _ -> ());
+  (match picture with
+   | Some (layer, tint) ->
+     (* the padding box *)
+     set_slot o pic_slot
+       (Bg { x = bx + b 3; y = y + b 0; w = max 0 (bw - b 1 - b 3); h = max 0 (h - b 0 - b 2); layer; tint;
+             clip = o.clip; op = 255 });
+     round_slot pic_slot
+   | None -> ());
+  (* a border-image draws the border instead *)
+  if st.visible && not st.transparent && o.dry = 0 && st.border_image = None then begin
+    (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
+    let c i = if st.border_color.(i) < 0 then st.color else rgb st.border_color.(i) in
+    let shown i = b i > 0 && (st.border_color.(i) < 0 || visible_color st.border_color.(i)) in
+    (* (rounded: a ring, each side its colour) *)
+    let ring = match radii with
+      | Some r when List.exists shown [ 0; 1; 2; 3 ] ->
+        let bt = if shown 0 then b 0 else 0 and br = if shown 1 then b 1 else 0
+        and bb = if shown 2 then b 2 else 0 and bl = if shown 3 then b 3 else 0 in
+        let hole = { rx = bx + bl; ry = y + bt; rw = max 0 (bw - bl - br); rh = max 0 (h - bt - bb);
+                     rr = inner_radii r ~t:bt ~r:br ~b:bb ~l:bl } in
+        let first = c (List.find shown [ 0; 1; 2; 3 ]) in
+        let sides = Array.init 4 (fun i -> if shown i then c i else -1) in
+        let one = Array.for_all (fun x -> x = -1 || x = first) sides in
+        emit o (Round { x = bx; y; w = bw; h; r; hole = Some hole; color = first;
+                        sides = (if one then None else Some sides); clip = None });
+        true
+      | _ -> false in
+    if not ring then begin
+    if shown 0 then emit o (Fill { x = bx; y; w = bw; h = b 0; color = c 0 });
+    if shown 2 then emit o (Fill { x = bx; y = y + h - b 2; w = bw; h = b 2; color = c 2 });
+    if shown 3 then emit o (Fill { x = bx; y; w = b 3; h; color = c 3 });
+    if shown 1 then emit o (Fill { x = bx + bw - b 1; y; w = b 1; h; color = c 1 })
+    end
+  end;
+  if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
+    match list_marker n st with
+    | Some mk ->
+      let lh = Metrics.line_height st and f = Metrics.font st in
+      let first_text_y =
+        let rec find i = if i >= Dynarray.length o.items_ then None
+          else match Dynarray.get o.items_ i with Text t -> Some t.y | _ -> find (i + 1) in
+        find first_item in
+      let ty = Option.value first_text_y ~default:(cy + (lh - f.ascent - f.descent) / 2 + f.ascent) in
+      emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = st.color; font = f })
+    | None -> ()
+  end;
+  (* the absolutely positioned descendants, now that this box's size is known *)
+  (* (in a scroll container that is their containing block: moved by its
+     offsets, cut by its padding box, as its content) *)
+  if is_cb then begin
+    let pend = match o.abs with l :: rest -> o.abs <- rest; List.rev !l | [] -> [] in
+    let c0 = o.clip in
+    if st.overflow_clip then o.clip <- own_clip;
+    List.iter (layout_abs o (bx + b 3 - sleft, y + b 0 - stop, bw - b 3 - b 1, h - b 0 - b 2) ~depth:(depth + 1)) pend;
+    o.clip <- c0
+  end;
+  record_scroller ();
+  (* relative positioning: moved, without moving anything else *)
+  let rdx, rdy =
+    if st.position = Relative then begin
+      let dx, dy = rel_offsets o st ~cw in
+      translate o start dx dy; (dx, dy)
+    end else (0, 0) in
+  (* its transform: translations only: moved as drawn (a percentage: of
+     its own box); else its items one group, drawn through the transform *)
+  (* rounded and clipping its content (overflow): all of it cut to the
+     rounded box *)
+  (match outer with
+   | Some rr when st.overflow_clip -> round_group o start { rr with rx = rr.rx + rdx; ry = rr.ry + rdy }
+   | _ -> ());
+  if transformed then begin
+    o.clip <- clip_out;
+    group o start st ~bx:(bx + rdx) ~by:(y + rdy) ~bw ~bh:h ~clip:clip_out
+  end else if transforms st <> [] then begin
+    let dx, dy = List.fold_left (fun (dx, dy) f -> match f with
+        | Style.Tf_translate (tx, ty) -> (dx + px tx ~of_:bw, dy + px ty ~of_:h)
+        | _ -> (dx, dy)) (0, 0) (transforms st) in
+    translate o start dx dy
+  end;
+  let mt = Option.value (m 0) ~default:0 and mb = Option.value (m 2) ~default:0 in
+  o.op <- op0;
+  o.zkey <- z0;
+  { h; w = bw;
+    mt = (if collapse_top && esc_top <> 0 then collapse mt esc_top else mt);
+    mb = (if collapse_bottom && esc_bottom <> 0 then collapse mb esc_bottom else mb) }
+
+(* a block container's content: blocks, floats, and the inline runs
+   between them; its height, and the margins that collapsed out through
+   its top and its bottom *)
+and flow o ~bfc n st ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom =
+  timed "flow" (fun () -> flow_ o ~bfc n st ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom)
+and flow_ o ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth ~collapse_top ~collapse_bottom =
+  let ps = pieces o n ~cw ~depth in
+  let cur_y = ref y in
+  let prev_margin = ref 0 in
+  let started = ref false in
+  let esc_top = ref 0 in
+  let last_block = ref false and last_cleared = ref false in
+  let pending = ref [] in
+  (* is a line begun: inline content pending? *)
+  let in_line () = List.exists (function
+      | P_atom _ | P_space _ -> true
+      | P_text (data, _, _, _, _, _, _) -> String.exists (fun c -> not (is_ws c)) data
+      | _ -> false) !pending in
+  let flush_inline () =
+    if !pending <> [] then begin
+      let atoms = atoms_of (List.rev !pending) in
+      pending := [];
+      let content = List.exists (fun a -> match a.kind with
+          | Word _ | Box _ | Break | Ibox _ -> true | _ -> false) atoms in
+      let others = List.exists (fun a -> match a.kind with Float _ | Abs _ -> true | _ -> false) atoms in
+      if content then begin
+        cur_y := !cur_y + !prev_margin; prev_margin := 0; started := true; last_block := false
+      end;
+      if content || others then cur_y := inline_layout o ~bfc st atoms ~x ~y:!cur_y ~w:cw ~depth
+    end in
+  List.iter (function
+      | P_block (child, cst) ->
+        flush_inline ();
+        let own = establishes_bfc cst in
+        let mt = match cst.margin.(0) with Auto -> 0 | l -> px l ~of_:cw in
+        let first = not !started && collapse_top in
+        let collapsed = if first then 0 else collapse mt !prev_margin in
+        let top0 = !cur_y + collapsed in
+        (* clearance (CSS 2 9.5.2): its border edge below the floats it
+           clears, when they reach lower than its place without *)
+        let cleared = cst.clear <> "none" && clear_y bfc cst.clear !cur_y > top0 in
+        let top0 = if cleared then clear_y bfc cst.clear !cur_y else top0 in
+        (* a new formatting context goes beside the floats *)
+        let cx, ccw =
+          if own && bfc.floats <> [] then
+            let l = left_edge bfc top0 1 x and r = right_edge bfc top0 1 (x + cw) in
+            (l, max 0 (r - l))
+          else (x, cw) in
+        let m0 = mark o in
+        let r = block o ?legacy:st.legacy_align ~bfc child cst ~x:cx ~y:top0 ~cw:ccw ~depth:(depth + 1) in
+        (* a margin that collapsed in through the child's top moves it down *)
+        let top =
+          if r.mt <> mt && not first then begin
+            let d = collapse r.mt !prev_margin - collapsed in
+            translate o m0 0 d; top0 + d
+          end else top0 in
+        (* (the first ones' top margins, and an empty one's bottom margin,
+           adjoin the parent's top margin: all of them collapse out
+           through it, 8.3.1) *)
+        if first && not cleared then esc_top := collapse !esc_top r.mt;
+        (* an empty box's margins collapse through it (8.3.1), unless it
+           has clearance: then it is where clearance put it, and its
+           parent's height reaches it (10.6.3: its bottom margin does not
+           collapse with its parent's) *)
+        if r.h = 0 && not own && not cleared then
+          (if first then esc_top := collapse !esc_top r.mb
+           else prev_margin := collapse (collapse r.mt !prev_margin) r.mb)
+        else begin cur_y := top + r.h; prev_margin := r.mb; started := true end;
+        last_block := true;
+        last_cleared := cleared
+      (* a float or an absolutely positioned box in a line: the line's
+         (inline_layout's atoms: the float placed from the line's top,
+         CSS 2 9.5.1; the other out of the flow, its static position
+         there, 10.3.7), the line going on *)
+      | (P_float _ | P_abs _) as p when in_line () -> pending := p :: !pending
+      | P_float (child, cst) ->
+        flush_inline ();
+        place_one_float o ~bfc child cst ~x ~y:(!cur_y + !prev_margin) ~cw ~depth
+      | P_abs (child, cst) ->
+        flush_inline ();
+        register_abs o child cst ~x ~y:(!cur_y + !prev_margin)
+      | p -> pending := p :: !pending) ps;
+  flush_inline ();
+  if collapse_bottom && !last_block && not !last_cleared then (!cur_y - y, !esc_top, !prev_margin)
+  else (!cur_y + !prev_margin - y, !esc_top, 0)
+
+and place_one_float o ~bfc child cst ~x ~y ~cw ~depth =
+  let left = cst.float_ = "left" || cst.float_ = "inline-start" in
+  let ml = px cst.margin.(3) ~of_:cw and mr = px cst.margin.(1) ~of_:cw in
+  let mt = px cst.margin.(0) ~of_:cw and mb = px cst.margin.(2) ~of_:cw in
+  let to_border l = let v = px l ~of_:cw in if cst.border_box then v else v + hframe cst ~cw ~margins:false in
+  let bw = match cst.width, ratio_width cst ~cw with
+    | Auto, Some w -> w
+    | Auto, None -> shrink_to_fit o child cst ~avail:(max 0 (cw - ml - mr))
+    | l, _ -> to_border l in
+  let bw = clamp_width cst ~cw bw in
+  let _, bh = measure_forced o child cst ~bw in
+  let ow = ml + bw + mr and oh = mt + bh + mb in
+  let y = if cst.clear <> "none" then clear_y bfc cst.clear y else y in
+  let fx, fy = place_float bfc ~left ~w:ow ~h:oh ~x0:x ~x1:(x + cw) ~y in
+  ignore (block o ~force_w:bw ~bfc:{ floats = [] } child { cst with margin = zero_margins }
+            ~x:(fx + ml) ~y:(fy + mt) ~cw:bw ~depth:(depth + 1));
+  bfc.floats <- { left; fx; fy; fw = ow; fh = oh } :: bfc.floats
+
+(* lines from [y], in [x, x + w) less the floats; the y after them *)
+and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
+  let atoms = List.map (fun a -> resolve_atom o a ~cw:w) atoms in
+  let strut = Metrics.line_height container in
+  let y = ref y in
+  let first_line = ref true in
+  let edges () = (left_edge bfc !y strut x, right_edge bfc !y strut (x + w)) in
+  let emit_line (line : atom list) =
+    let rec drop_trailing = function
+      | a :: r when a.kind = Space -> drop_trailing r
+      | l -> l in
+    let line = List.rev (drop_trailing (List.rev line)) in
+    let l, r = edges () in
+    let lw = r - l in
+    let width = List.fold_left (fun acc a -> acc + atom_width a) 0 line in
+    let indent = if !first_line then px container.text_indent ~of_:w else 0 in
+    (* above and below the baseline: each text's ascent and descent with its
+       half of the leading; boxes sit on the baseline; the strut is the
+       container's own *)
+    let parts (f : Fonts.font) lh = let half = (lh - f.ascent - f.descent) / 2 in (f.ascent + half, lh - f.ascent - half) in
+    let sa, sb = parts (Metrics.font container) strut in
+    (* a button with text: its content centred in it, its baseline its
+       first line's (HTML's rendering: the anonymous button content box);
+       another inline-block: its bottom on the baseline *)
+    let button_valign at = match at.kind with
+      | Ibox { node; bw; bh; _ } when Dom.is_html node "button" && Dom.text_content node |> String.exists (fun c -> not (is_ws c)) ->
+        let _, hn = measure_forced ~natural:true o node at.st ~bw in
+        let v = max 0 ((bh - hn) / 2) in
+        Some (v, int_of_float (border at.st 0) + px at.st.padding.(0) ~of_:w + v + fst (parts at.font (Metrics.line_height at.st)))
+      | _ -> None in
+    let above, below = List.fold_left (fun (a, b) at ->
+        match at.kind with
+        | Word _ | Space -> let x, y = parts at.font (Metrics.line_height at.st) in (max a x, max b y)
+        | Box { h; _ } -> let up = box_above at in (max a up, max b (h - up))
+        | Ibox { bh; _ } ->
+          (match button_valign at with
+           | Some (_, up) when at.st.vertical_align = "baseline" -> (max a up, max b (bh - up))
+           | _ -> (max a bh, b))
+        | _ -> (a, b)) (sa, sb) line in
+    let lh = above + below in
+    let shift = match container.text_align with
+      | Center -> max 0 ((lw - indent - width) / 2)
+      | Right -> max 0 (lw - indent - width)
+      | Left | Justify -> 0 in
+    let cx = ref (l + indent + shift) in
+    let line_y = !y in
+    let baseline = line_y + above in
+    List.iter (fun a ->
+        let aw = atom_width a in
+        let st = a.st in
+        let f = a.font in
+        let ty = baseline + a.dy in
+        (* a replaced box relatively positioned: moved, the line as it was
+           (its containing block: this block container; o.cbh, its height) *)
+        let rdx, rdy = match a.kind with
+          | Box _ when st.position = Relative -> rel_offsets o st ~cw:w
+          | _ -> (0, 0) in
+        (* its box, for scripts and clicks: the font's height, or the box's *)
+        (match a.owner with
+         | Some owner when o.dry = 0 && aw > 0 ->
+           let fy, fh = match a.kind with
+             | Box { h = bh; _ } -> (max line_y (baseline - box_above a) + rdy, bh)
+             | _ -> (ty - f.ascent, f.ascent + f.descent) in
+           let htext = match a.src, a.kind with
+             | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
+             | Some (tnode, tstart, tend), Space -> Some { tnode; tstart; tend; tshown = " "; tfont = f }
+             | _ -> None in
+           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; htext; hclip = o.clip }
+         | _ -> ());
+        if st.visible && not st.transparent then begin
+          o.op <- op_of st;
+          if a.bg <> 0 && aw > 0 then
+            emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = rgb a.bg });
+          (match a.kind with
+           | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
+           | Box { w = bw; h = bh; label; frame; img; ctl; nested } ->
+             let cx = ref (!cx + rdx) in
+             let by = max line_y (baseline - box_above a) + rdy in
+             (match ctl with
+              | Some _ when visible_color st.background && bw > 2 && bh > 2 && Forms.kind (Option.get ctl) <> Forms.Radio ->
+                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
+              | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
+                (* an iframe's own background, under its document's *)
+                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
+              | _ -> ());
+             (match ctl with
+              | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
+              | None -> ());
+             (match img with
+              | Some src when bw > 0 && bh > 0 ->
+                let before = Dynarray.length o.items_ in
+                emit o (Image { x = !cx; y = by; w = bw; h = bh; src; clip = None; op = 255 });
+                (match radii_of st ~w:bw ~h:bh with
+                 | Some r when o.dry = 0 && Dynarray.length o.items_ > before ->
+                   Dynarray.set o.items_ before (rounded (Dynarray.get o.items_ before) { rx = !cx; ry = by; rw = bw; rh = bh; rr = r })
+                 | _ -> ())
+              | _ -> ());
+             (match nested with
+              | Some (node, b) when bw > 2 * b && bh > 2 * b ->
+                emit o (Frame { x = !cx + b; y = by + b; w = bw - 2 * b; h = bh - 2 * b; node; clip = None })
+              | _ -> ());
+             if frame && bw > 0 && bh > 0 then begin
+               let c = if ctl <> None then 0x767676 else 0xA0A8B0 in
+               emit o (Fill { x = !cx; y = by; w = bw; h = 1; color = c });
+               emit o (Fill { x = !cx; y = by + bh - 1; w = bw; h = 1; color = c });
+               emit o (Fill { x = !cx; y = by; w = 1; h = bh; color = c });
+               emit o (Fill { x = !cx + bw - 1; y = by; w = 1; h = bh; color = c })
+             end;
+             if label <> "" && bw > 16 then begin
+               (* the label's first characters that fit *)
+               let shown = match List.rev (List.filter (fun (_, w) -> w <= bw - 8) (Fonts.prefix_widths f label)) with
+                 | (p, _) :: _ -> p | [] -> "" in
+               emit o (Text { x = !cx + 4; y = by + (bh + f.ascent - f.descent) / 2; s = shown;
+                              color = 0x50585F; font = f })
+             end
+           | Ibox { node; bw; bh; ml; _ } ->
+             let bv = button_valign a in
+             let by = match st.vertical_align, bv with
+               | "middle", _ -> baseline - f.ascent / 3 - bh / 2
+               | ("top" | "text-top"), _ -> line_y
+               | "baseline", Some (_, up) -> baseline - up
+               | _ -> baseline - bh in
+             let by = max line_y (min by (line_y + lh - bh)) in
+             (match bv with
+              | Some (v, _) when v > 0 ->
+                ignore (block o ~force_w:bw ~force_h:bh ~valign:v ~bfc:{ floats = [] } node { st with margin = zero_margins }
+                          ~x:(!cx + ml) ~y:by ~cw:bw ~depth:(depth + 1))
+              | _ ->
+                ignore (block o ~force_w:bw ~bfc:{ floats = [] } node { st with margin = zero_margins }
+                          ~x:(!cx + ml) ~y:by ~cw:bw ~depth:(depth + 1)))
+           | Abs node -> register_abs o node st ~x:!cx ~y:line_y
+           | Float _ | Space | Break -> ());
+          (match a.kind with
+           | Word _ | Space when aw > 0 ->
+             let t = max 1 (f.size / 14) in
+             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = st.color });
+             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = st.color });
+             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = st.color })
+           | _ -> ())
+        end;
+        (match a.link with
+         | Some (href, anode) when aw > 0 -> add_link o { lx = !cx; ly = line_y; lw = aw; lh = lh; href; anode }
+         | _ -> ());
+        cx := !cx + aw) line;
+    y := !y + lh;
+    first_line := false in
+  let line = ref [] and lx = ref 0 in
+  let avail () = let l, r = edges () in r - l - (if !first_line then px container.text_indent ~of_:w else 0) in
+  let breakable a = a.kind = Space && a.st.white_space <> Nowrap in
+  let flush () = if !line <> [] then emit_line (List.rev !line); line := []; lx := 0 in
+  let rec place_all atoms =
+    match atoms with
+    | [] -> flush ()
+    | a :: rest ->
+      (match a.kind with
+       | Break -> if !line = [] then emit_line [] else flush (); place_all rest
+       | Space when !line = [] && a.st.white_space <> Pre_wrap -> place_all rest
+       | Float node ->
+         (* at this line's top: the lines after it go beside it *)
+         place_one_float o ~bfc node a.st ~x ~y:!y ~cw:w ~depth;
+         place_all rest
+       | Abs _ -> line := a :: !line; place_all rest
+       | _ ->
+         let aw = atom_width a in
+         let av = avail () in
+         if !line = [] && aw > av && av < w && bfc.floats <> [] then begin
+           (* too narrow beside the floats: below the nearest one *)
+           (match next_bottom bfc !y with Some b -> y := b; place_all atoms
+                                        | None -> line := [ a ]; lx := aw; place_all rest)
+         end else if !line <> [] && !lx + aw > av && a.kind <> Space then begin
+           (* back to the last place the line may break *)
+           let rec split_at acc = function
+             | [] -> None
+             | x :: r when breakable x -> Some (List.rev r, acc)
+             | e :: r -> split_at (e :: acc) r in
+           (match split_at [] !line with
+            | Some (before, after) when before <> [] ->
+              line := List.rev before; flush ();
+              place_all (after @ (a :: rest))
+            | _ ->
+              (match !line with
+               | last :: _ when (match last.kind with Box _ | Ibox _ -> true | _ -> false) ->
+                 flush (); place_all (a :: rest)
+               | _ -> line := a :: !line; lx := !lx + aw; place_all rest))
+         end else if !line = [] && aw > av && (match a.kind with Word _ -> true | _ -> false) then begin
+           match cut_word a av with
+           | first :: (_ :: _ as more) -> line := [ first ]; lx := atom_width first; flush (); place_all (more @ rest)
+           | _ -> line := [ a ]; lx := aw; place_all rest
+         end else begin
+           line := a :: !line; lx := !lx + aw; place_all rest
+         end) in
+  place_all atoms;
+  !y
+
+(* ---- flexbox ---- *)
+
+(* the items of a flex or grid container, by order (stably) *)
+and flex_items o (n : Dom.node) =
+  let items = ref [] in
+  let rec add (c : Dom.node) =
+    match c.kind with
+    | Element _ ->
+      (match Style.get o.styles c with
+       | Some cst when cst.display <> None_ && not cst.clipped && not (positioned cst) ->
+         if cst.display = Contents then List.iter add (Nodes.flat_children c)
+         else items := Item (c, cst) :: !items
+       | _ -> ())
+    | Text { data } when String.exists (fun ch -> not (is_ws ch)) data ->
+      (match Option.bind c.parent (Style.get o.styles) with
+       | Some st -> items := Txt (data, st) :: !items
+       | None -> ())
+    | _ -> () in
+  List.iter add (Nodes.flat_children n);
+  let items = List.rev !items in
+  let keyed = List.mapi (fun i it -> ((match it with Item (_, s) -> s.order | Txt _ -> 0), i, it)) items in
+  List.map (fun (_, _, it) -> it) (List.stable_sort (fun (a, i, _) (b, j, _) -> compare (a, i) (b, j)) keyed)
+
+and item_intrinsic o it =
+  match it with
+  | Item (c, cst) ->
+    let a, b = intrinsic o c cst in
+    let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
+    (a + m, b + m)
+  | Txt (data, st) ->
+    let atoms = atoms_of [ P_text (data, st, None, 0, 0, None, None) ] in
+    (List.fold_left (fun m a -> max m (atom_width a)) 0 atoms,
+     List.fold_left (fun s a -> s + atom_width a) 0 atoms)
+
+and abs_children o (n : Dom.node) ~x ~y =
+  List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
+      | Some cst when positioned cst && cst.display <> None_ && not cst.clipped -> register_abs o c cst ~x ~y
+      | _ -> ()) (Nodes.flat_children n)
+
+(* an item laid out at (ix, iy), its border box bw wide (and bh high) *)
+and lay_item o it ~ix ~iy ~bw ?bh ~depth () =
+  match it with
+  | Item (c, cst) ->
+    ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
+              ~x:ix ~y:iy ~cw:bw ~depth:(depth + 1))
+  | Txt (data, tst) ->
+    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+
+and item_height ?natural o it ~bw ~depth =
+  match it with
+  | Item (c, cst) -> snd (measure_forced ?natural o c { cst with margin = zero_margins } ~bw)
+  | Txt (data, tst) ->
+    o.dry <- o.dry + 1;
+    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, 0, 0, None, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
+    o.dry <- o.dry - 1;
+    y'
+
+and flex o n st ~x ~y ~cw ~ch ~depth = timed "flex" (fun () -> flex_ o n st ~x ~y ~cw ~ch ~depth)
+and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
+  (* CSS Flexible Box Layout's §9, the flex layout algorithm (its
+     positioned children registered at the end, its size known) *)
+  let items = flex_items o n in
+  let column = st.flex_direction = "column" || st.flex_direction = "column-reverse" in
+  let reverse = st.flex_direction = "row-reverse" || st.flex_direction = "column-reverse" in
+  let fl = float_of_int in
+  let near a b = Float.abs (a -. b) < 1e-6 in
+  (* the container's inner main size (definite, or not: None) and cross size *)
+  let main_avail = if column then Option.map fl ch else Some (fl cw) in
+  let cross_def = if column then Some (fl cw) else Option.map fl ch in
+  let gap_main = fl (px (if column then st.row_gap else st.column_gap) ~of_:(if column then Option.value ch ~default:0 else cw)) in
+  let gap_cross = fl (px (if column then st.column_gap else st.row_gap) ~of_:(if column then cw else Option.value ch ~default:0)) in
+  let style_of = function Item (_, s) -> s | Txt (_, s) -> s in
+  let align_of it = match it with
+    | Item (_, s) when s.align_self <> "auto" -> if s.align_self = "normal" then "stretch" else s.align_self
+    | _ -> if st.align_items = "normal" then "stretch" else st.align_items in
+  let marg it i = match it with
+    | Item (_, s) -> (match s.margin.(i) with Auto -> None | l -> Some (fl (px l ~of_:cw)))
+    | Txt _ -> Some 0. in
+  (* margins' sides: main start and end, cross start and end *)
+  let ms, me, cs, ce = if column then (0, 2, 3, 1) else (3, 1, 0, 2) in
+  let vframe (s : Style.t) = int_of_float (border s 0 +. border s 2) + px s.padding.(0) ~of_:cw + px s.padding.(2) ~of_:cw in
+  (* a length as a border-box size (None: auto, or a percentage of what
+     is not definite) *)
+  let to_border it (l : length) ~of_ ~frame =
+    match l, it with
+    | Auto, _ -> None
+    | Len (_, pct), _ when (pct <> 0. || Float.sign_bit pct) && of_ = None -> None
+    | Len (p, pct), Item (_, s) ->
+      let v = p +. pct *. Option.value of_ ~default:0. /. 100. in
+      Some (if s.border_box then Float.max v frame else Float.max 0. v +. frame)
+    | Len (p, _), Txt _ -> Some p in
+  let margins_w (s : Style.t) = hframe s ~cw:0 ~margins:true - hframe s ~cw:0 ~margins:false in
+  let mk it =
+    let s = style_of it in
+    let is_item = match it with Item _ -> true | Txt _ -> false in
+    let mms = marg it ms and mme = marg it me and mcs = marg it cs and mce = marg it ce in
+    let v o = Option.value o ~default:0. in
+    let mmain = v mms +. v mme and mcross = v mcs +. v mce in
+    let frame_m = if not is_item then 0. else fl (if column then vframe s else hframe s ~cw ~margins:false) in
+    let falign = align_of it in
+    (* a column's item: its width (stretched, its own, or fit-content) *)
+    let cross_w =
+      if not column then 0.
+      else match it with
+        | Item (c, s) ->
+          let frame = fl (hframe s ~cw ~margins:false) in
+          (match to_border it s.width ~of_:(Some (fl cw)) ~frame with
+           | Some w -> w
+           | None ->
+             if falign = "stretch" && mcs <> None && mce <> None then Float.max frame (fl cw -. mcross)
+             else fl (shrink_to_fit o c s ~avail:(max 0 (cw - int_of_float mcross))))
+        | Txt _ -> fl cw in
+    let main_prop = if not is_item then Auto else if column then s.height else s.width in
+    (* its content's main size: max-content (a row), its height at its
+       width (a column); and its min-content *)
+    (* (a column's: its content's height, not its own height's: CSS
+       Flexbox 4.5's content size suggestion, the content-based base) *)
+    let content = lazy (
+      if column then fl (item_height ~natural:true o it ~bw:(int_of_float (Float.round cross_w)) ~depth)
+      else let _, mx = item_intrinsic o it in fl (mx - (if is_item then margins_w s else 0))) in
+    let content_min = lazy (
+      if column then Lazy.force content
+      else let mn, _ = item_intrinsic o it in fl (mn - (if is_item then margins_w s else 0))) in
+    let basis_content = is_item && s.basis_content in
+    (* the flex base size: flex-basis, else the main size property, else
+       the content's *)
+    let base =
+      let from_basis = if basis_content || not is_item then None else to_border it s.flex_basis ~of_:main_avail ~frame:frame_m in
+      match from_basis with
+      | Some b -> b
+      | None ->
+        let prop = if basis_content || (is_item && s.flex_basis <> Auto) then None
+          else to_border it main_prop ~of_:main_avail ~frame:frame_m in
+        (match prop with
+         | Some b -> b
+         | None ->
+           (* (flex-basis: min-content, fit-content: the min-content
+              size; max-content's, at most the space, at least that) *)
+           let c = match (if is_item then s.basis_kw else "") with
+             | "min" when not column -> Lazy.force content_min
+             | "fit" when not column ->
+               Float.max (Lazy.force content_min) (Float.min (Lazy.force content) (Option.value main_avail ~default:infinity))
+             | _ -> Lazy.force content in
+           Float.max frame_m c) in
+    let max_prop = if not is_item then Auto else if column then s.max_height else s.max_width in
+    let min_prop = if not is_item then Auto else if column then s.min_height else s.min_width in
+    let maxm = match to_border it max_prop ~of_:main_avail ~frame:frame_m with Some m -> m | None -> infinity in
+    (* the automatic minimum size: the content's (or the specified size, if
+       smaller), unless the item scrolls *)
+    let minm = match min_prop with
+      | Auto ->
+        if is_item && s.overflow_bfc then frame_m
+        else begin
+          let sugg = Lazy.force content_min in
+          let sugg = match to_border it main_prop ~of_:main_avail ~frame:frame_m with
+            | Some spec -> Float.min spec sugg
+            | None -> sugg in
+          Float.min sugg maxm
+        end
+      | l -> Option.value (to_border it l ~of_:main_avail ~frame:frame_m) ~default:frame_m in
+    let minm = Float.max minm frame_m in
+    let hyp = Float.max minm (Float.min maxm base) in
+    { fit = it; mms; mme; mcs; mce; mmain; mcross; frame_m; base; minm; maxm; hyp;
+      grow = (if is_item then s.flex_grow else 0.); shrink = (if is_item then s.flex_shrink else 1.);
+      falign; cross_w; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
+  let fitems = List.map mk items in
+  let avail = match main_avail with Some a -> a | None -> infinity in
+  (* §9.3.5: the lines *)
+  let lines =
+    if not st.flex_wrap || avail = infinity then [ fitems ]
+    else begin
+      let out = ref [] and cur = ref [] and used = ref 0. in
+      List.iter (fun i ->
+          let w = i.hyp +. i.mmain in
+          if !cur <> [] && !used +. gap_main +. w > avail +. 1e-6 then (out := List.rev !cur :: !out; cur := [ i ]; used := w)
+          else (used := !used +. (if !cur = [] then 0. else gap_main) +. w; cur := i :: !cur)) fitems;
+      if !cur <> [] then out := List.rev !cur :: !out;
+      List.rev !out
+    end in
+  let lines = List.filter (fun l -> l <> []) lines in
+  (* §9.7: resolving flexible lengths, a line at a time *)
+  let resolve line =
+    let k = List.length line in
+    let gaps = gap_main *. fl (max 0 (k - 1)) in
+    if avail = infinity then List.iter (fun i -> i.target <- i.hyp; i.frozen <- true) line
+    else begin
+      let sum_hyp = List.fold_left (fun s i -> s +. i.hyp +. i.mmain) 0. line in
+      let growing = sum_hyp +. gaps < avail in
+      List.iter (fun i ->
+          let f = if growing then i.grow else i.shrink in
+          i.frozen <- f = 0. || (growing && i.base > i.hyp) || ((not growing) && i.base < i.hyp);
+          i.target <- (if i.frozen then i.hyp else i.base)) line;
+      let space () = avail -. gaps -. List.fold_left (fun s i -> s +. i.mmain +. (if i.frozen then i.target else i.base)) 0. line in
+      let initial = space () in
+      let rec loop round =
+        let open_ = List.filter (fun i -> not i.frozen) line in
+        if open_ <> [] && round < 64 then begin
+          let free = space () in
+          let factors = List.fold_left (fun s i -> s +. (if growing then i.grow else i.shrink)) 0. open_ in
+          let free = if factors < 1. && Float.abs (initial *. factors) < Float.abs free then initial *. factors else free in
+          if not (near free 0.) then begin
+            if growing then List.iter (fun i -> i.target <- i.base +. free *. i.grow /. factors) open_
+            else begin
+              let scaled = List.fold_left (fun s i -> s +. (i.base -. i.frame_m) *. i.shrink) 0. open_ in
+              List.iter (fun i ->
+                  i.target <- (if scaled > 0. then i.base +. free *. ((i.base -. i.frame_m) *. i.shrink /. scaled) else i.base)) open_
+            end
+          end else List.iter (fun i -> i.target <- i.base) open_;
+          (* min and max violations: frozen, the total's way *)
+          let total = ref 0. in
+          let clamped = List.map (fun i ->
+              let c = Float.max i.minm (Float.min i.maxm i.target) in
+              total := !total +. (c -. i.target); (i, c, c -. i.target)) open_ in
+          List.iter (fun (i, c, v) ->
+              i.target <- c;
+              if near !total 0. || (!total > 0. && v > 1e-9) || (!total < 0. && v < -1e-9) then i.frozen <- true) clamped;
+          loop (round + 1)
+        end in
+      loop 0
+    end in
+  List.iter resolve lines;
+  (* §9.4: cross sizes. Hypothetical: the item laid out at its main size *)
+  List.iter (fun i ->
+      i.hcross <- (if column then i.cross_w
+                   else fl (item_height o i.fit ~bw:(int_of_float (Float.round i.target)) ~depth))) fitems;
+  let single = not st.flex_wrap in
+  (* a single line: within the container's min and max cross sizes
+     (§9.4 step 8: min-height: 100vh centres a row's items) *)
+  let clamp_single c =
+    if column || not single then c
+    else begin
+      let inner (l : length) = match l with
+        | Len (p, 0.) -> Some (if st.border_box then p -. fl (vframe st) else p)
+        | _ -> None in
+      let c = match inner st.max_height with Some m -> Float.min c m | None -> c in
+      match inner st.min_height with Some m -> Float.max c m | None -> c
+    end in
+  let line_cross = List.map (fun line ->
+      match cross_def with
+      | Some c when single -> c
+      | _ -> clamp_single (List.fold_left (fun m i -> Float.max m (i.hcross +. i.mcross)) 0. line)) lines in
+  let nl = List.length lines in
+  let gaps_c = gap_cross *. fl (max 0 (nl - 1)) in
+  let total_c = List.fold_left ( +. ) 0. line_cross +. gaps_c in
+  (* align-content: the lines in the container's cross size *)
+  let line_cross, c_start, c_between =
+    match cross_def with
+    | Some c when not single ->
+      let free = c -. total_c in
+      (match st.align_content with
+       | ("normal" | "stretch") when free > 0. -> (List.map (fun l -> l +. free /. fl nl) line_cross, 0., 0.)
+       | "flex-end" | "end" -> (line_cross, free, 0.)
+       | "center" -> (line_cross, free /. 2., 0.)
+       | "space-between" when free > 0. && nl > 1 -> (line_cross, 0., free /. fl (nl - 1))
+       | "space-around" when free > 0. -> (line_cross, free /. fl (2 * nl), free /. fl nl)
+       | "space-around" -> (line_cross, free /. 2., 0.)
+       | "space-evenly" when free > 0. -> (line_cross, free /. fl (nl + 1), free /. fl (nl + 1))
+       | "space-evenly" -> (line_cross, free /. 2., 0.)
+       | _ -> (line_cross, 0., 0.))
+    | _ -> (line_cross, 0., 0.) in
+  let container_cross = match cross_def with Some c -> c | None -> total_c in
+  (* the container's main size *)
+  let container_main = match main_avail with
+    | Some a -> a
+    | None -> List.fold_left (fun m line ->
+        Float.max m (List.fold_left (fun s i -> s +. i.target +. i.mmain) 0. line +. gap_main *. fl (max 0 (List.length line - 1)))) 0. lines in
+  let justify = match st.justify, reverse with
+    | ("start" | "left"), true -> "flex-end" | ("end" | "right"), true -> "flex-start"
+    | ("start" | "left"), false -> "flex-start" | ("end" | "right"), false -> "flex-end"
+    | j, _ -> j in
+  (* §9.5, §9.6: each line's items, along it and across it *)
+  let off = ref c_start in
+  List.iter2 (fun line lc ->
+      let k = List.length line in
+      let used = List.fold_left (fun s i -> s +. i.target +. i.mmain) 0. line +. gap_main *. fl (max 0 (k - 1)) in
+      let free = container_main -. used in
+      let autos = List.fold_left (fun a i -> a + (if i.mms = None then 1 else 0) + (if i.mme = None then 1 else 0)) 0 line in
+      let share = if free > 0. && autos > 0 then free /. fl autos else 0. in
+      let start, between =
+        if autos > 0 && free > 0. then (0., 0.)
+        else match justify with
+          | "flex-end" -> (free, 0.)
+          | "center" -> (free /. 2., 0.)
+          | "space-between" -> if free > 0. && k > 1 then (0., free /. fl (k - 1)) else (0., 0.)
+          | "space-around" -> if free > 0. then (free /. fl (2 * k), free /. fl k) else (free /. 2., 0.)
+          | "space-evenly" -> if free > 0. then (free /. fl (k + 1), free /. fl (k + 1)) else (free /. 2., 0.)
+          | _ -> (0., 0.) in
+      let pos = ref start in
+      List.iter (fun i ->
+          let m_s = match i.mms with Some m -> m | None -> share and m_e = match i.mme with Some m -> m | None -> share in
+          i.pmain <- !pos +. m_s;
+          pos := !pos +. m_s +. i.target +. m_e +. gap_main +. between;
+          (* across: stretched, or aligned *)
+          let s = style_of i.fit in
+          let cross_prop = match i.fit with Item _ -> if column then s.width else s.height | Txt _ -> Auto in
+          if i.falign = "stretch" && cross_prop = Auto && i.mcs <> None && i.mce <> None then begin
+            i.cross <- Float.max 0. (lc -. i.mcross);
+            i.stretched <- true
+          end else i.cross <- i.hcross;
+          let room = lc -. i.cross -. i.mcross in
+          let c_autos = (if i.mcs = None then 1 else 0) + (if i.mce = None then 1 else 0) in
+          let c_off =
+            if c_autos > 0 && room > 0. then (if i.mcs = None then room /. fl c_autos else 0.)
+            else match i.falign with
+              | "flex-end" | "end" | "self-end" | "last baseline" -> room
+              | "center" -> room /. 2.
+              | _ -> 0. in
+          i.pcross <- !off +. (match i.mcs with Some m -> m | None -> 0.) +. c_off) line;
+      off := !off +. lc +. gap_cross +. c_between) lines line_cross;
+  (* placed: reversed along the main axis, or across (wrap-reverse) *)
+  let r = Float.round in
+  List.iter (fun i ->
+      let m = if reverse then container_main -. i.pmain -. i.target else i.pmain in
+      let c = if st.wrap_reverse then container_cross -. i.pcross -. i.cross else i.pcross in
+      let m0 = r m and m1 = r (m +. i.target) and c0 = r c and c1 = r (c +. i.cross) in
+      if column then
+        lay_item o i.fit ~ix:(x + int_of_float c0) ~iy:(y + int_of_float m0) ~bw:(int_of_float (c1 -. c0))
+          ~bh:(int_of_float (m1 -. m0)) ~depth ()
+      else
+        lay_item o i.fit ~ix:(x + int_of_float m0) ~iy:(y + int_of_float c0) ~bw:(int_of_float (m1 -. m0))
+          ?bh:(if i.stretched then Some (int_of_float (c1 -. c0)) else None) ~depth ()) fitems;
+  let height = int_of_float (r (if column then container_main else container_cross)) in
+  List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
+      | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
+        let a = match cst.align_self with "auto" -> st.align_items | a -> a in
+        register_abs o c cst ~x ~y
+          ~pflex:{ fcolumn = column; freverse = reverse; fwrap_rev = st.wrap_reverse; fjustify = st.justify;
+                   falign = a; fw = cw; fh = height }
+      | _ -> ()) (Nodes.flat_children n);
+  height
+
+(* ---- grid: CSS Grid Layout's algorithm. The explicit grid (§7: track
+   lists with their line names, auto repetitions, areas), placement (§8:
+   lines resolved, the auto-placement algorithm, sparse or dense, rows or
+   columns), the track sizing algorithm (§11-12: intrinsic sizes, items
+   spanning several tracks, maximizing, flexible tracks, stretching),
+   alignment (§10: the items in their areas, the tracks in the container) ---- *)
+
+(* the grid's set-up: items placed, the tracks of both axes. [cw]: the
+   container's inner width (None: sizing it under a content constraint) *)
+and grid_setup o (n : Dom.node) (st : Style.t) ~cw ~ch =
+  let ctx = ctx_of o st in
+  let items = flex_items o n in
+  let col_gap = float (px st.column_gap ~of_:(Option.value cw ~default:0)) in
+  let row_gap = float (px st.row_gap ~of_:(Option.value ch ~default:0)) in
+  let cols_l = grid_track_list ctx st.grid_columns and rows_l = grid_track_list ctx st.grid_rows in
+  (* an auto repetition: as many as fit the definite size (else one) *)
+  let expand (l : glist) avail gap =
+    match l.grep with
+    | None -> (gseg_cat l.gpre l.gpost, None)
+    | Some (fit, r) ->
+      let k = match avail with
+        | None -> 1
+        | Some a ->
+          let size (t : gtrack) =
+            let b = match t.gmax with G_len _ -> t.gmax | _ -> t.gmin in
+            match b with G_len (p, pct) -> p +. pct *. a /. 100. | _ -> 0. in
+          let fixed = List.fold_left (fun s t -> s +. size t) 0. (l.gpre.gtracks @ l.gpost.gtracks) in
+          let rep = List.fold_left (fun s t -> s +. size t) 0. r.gtracks in
+          let nfixed = List.length l.gpre.gtracks + List.length l.gpost.gtracks and nrep = List.length r.gtracks in
+          let fits k = fixed +. float k *. rep +. gap *. float (max 0 (nfixed + k * nrep - 1)) <= a in
+          if rep <= 0. then 1
+          else begin
+            let k = ref 1 in
+            while !k < 10000 && fits (!k + 1) do incr k done;
+            !k
+          end in
+      let start = List.length l.gpre.gtracks in
+      (gseg_cat (gseg_cat l.gpre (gseg_times r k)) l.gpost,
+       if fit then Some (start, start + k * List.length r.gtracks) else None) in
+  let cols_s, cols_fit = expand cols_l (Option.map float cw) col_gap in
+  let rows_s, rows_fit = expand rows_l (Option.map float ch) row_gap in
+  (* the areas: rectangles of names (lines [name]-start, [name]-end) *)
+  let areas = Hashtbl.create 8 in
+  List.iteri (fun ri row -> List.iteri (fun ci a ->
+      if a <> "." && not (String.length a > 0 && String.for_all (fun c -> c = '.') a) then
+        match Hashtbl.find_opt areas a with
+        | None -> Hashtbl.replace areas a (ri, ci, ri + 1, ci + 1)
+        | Some (r0, c0, r1, c1) -> Hashtbl.replace areas a (min r0 ri, min c0 ci, max r1 (ri + 1), max c1 (ci + 1))) row)
+    st.grid_areas;
+  let area_rows = List.length st.grid_areas
+  and area_cols = List.fold_left (fun m r -> max m (List.length r)) 0 st.grid_areas in
+  let ncols = max (List.length cols_s.gtracks) area_cols and nrows = max (List.length rows_s.gtracks) area_rows in
+  (* each axis's explicit lines' names *)
+  let line_names (s : gseg) count ~rows =
+    let a = Array.make (count + 1) [] in
+    List.iteri (fun i ns -> if i <= count then a.(i) <- ns) s.gnames;
+    Hashtbl.iter (fun name (r0, c0, r1, c1) ->
+        let s0, s1 = if rows then (r0, r1) else (c0, c1) in
+        a.(s0) <- (name ^ "-start") :: a.(s0); a.(s1) <- (name ^ "-end") :: a.(s1)) areas;
+    a in
+  let col_names = line_names cols_s ncols ~rows:false and row_names = line_names rows_s nrows ~rows:true in
+  (* a line (0-based; may be outside the explicit grid: implicit lines,
+     every one of them having any name) *)
+  let nth_named names count name k =
+    let found = ref [] in
+    Array.iteri (fun i ns -> if List.mem name ns then found := i :: !found) names;
+    let found = List.rev !found in
+    let nf = List.length found in
+    if k > 0 then (if k <= nf then List.nth found (k - 1) else count + (k - nf))
+    else (let k = -k in if k <= nf then List.nth (List.rev found) (k - 1) else - (k - nf)) in
+  let resolve names count side = function
+    | L_int (k, None) -> Some (if k > 0 then k - 1 else count + 1 + k)
+    | L_int (k, Some name) -> Some (nth_named names count name k)
+    | L_name name ->
+      let suffixed = name ^ (if side = `Start then "-start" else "-end") in
+      if Array.exists (List.mem suffixed) names then Some (nth_named names count suffixed 1)
+      else Some (nth_named names count name 1)
+    | L_auto | L_span _ -> None in
+  (* a span by name: the k-th line of that name from [from], forward or back *)
+  let span_named names count name k from ~forward =
+    let found = ref [] in
+    Array.iteri (fun i ns -> if List.mem name ns && (if forward then i > from else i < from) then found := i :: !found) names;
+    let found = if forward then List.rev !found else !found in
+    let nf = List.length found in
+    if k <= nf then List.nth found (k - 1)
+    else if forward then max (from + 1) count + (k - nf) else min (from - 1) 0 - (k - nf) in
+  (* an axis's placement: Some (start, end), or None and a span (auto) *)
+  let place names count (s : gline) (e : gline) =
+    match resolve names count `Start s, resolve names count `End e with
+    | Some a, Some b -> `Fixed (if a = b then (a, a + 1) else (min a b, max a b))
+    | Some a, None ->
+      (match e with
+       | L_span (k, None) -> `Fixed (a, a + k)
+       | L_span (k, Some name) -> `Fixed (a, span_named names count name k a ~forward:true)
+       | _ -> `Fixed (a, a + 1))
+    | None, Some b ->
+      (match s with
+       | L_span (k, None) -> `Fixed (b - k, b)
+       | L_span (k, Some name) -> `Fixed (span_named names count name k b ~forward:false, b)
+       | _ -> `Fixed (b - 1, b))
+    | None, None ->
+      (match s, e with
+       | L_span (k, None), _ -> `Auto k
+       | _, L_span (k, None) -> `Auto k
+       | _ -> `Auto 1) in
+  let style_of = function Item (_, s) -> s | Txt (_, s) -> s in
+  let placed = List.map (fun it ->
+      let s = style_of it in
+      let is_item = match it with Item _ -> true | Txt _ -> false in
+      let line v = if is_item then grid_line v else L_auto in
+      (it, place row_names nrows (line s.grid_row_start) (line s.grid_row_end),
+       place col_names ncols (line s.grid_col_start) (line s.grid_col_end))) items in
+  (* auto-placement (§8.5), in the flow's axes: x across (columns for
+     row flow), y along *)
+  let flow_col = st.grid_flow_column and dense = st.grid_dense in
+  let xy (r, c) = if flow_col then (r, c) else (c, r) in
+  let items_xy = List.map (fun (it, r, c) -> let x, y = xy (r, c) in (it, x, y)) placed in
+  let xcount = if flow_col then nrows else ncols in
+  (* the x axis's extent: the explicit grid, items' definite positions,
+     the widest auto span *)
+  let xmin = ref 0 and xmax = ref xcount in
+  List.iter (fun (_, x, _) -> match x with
+      | `Fixed (a, b) -> xmin := min !xmin a; xmax := max !xmax b
+      | `Auto k -> xmax := max !xmax (!xmin + k)) items_xy;
+  let ymin = ref 0 in
+  List.iter (fun (_, _, y) -> match y with `Fixed (a, _) -> ymin := min !ymin a | `Auto _ -> ()) items_xy;
+  let xoff = - !xmin and yoff = - !ymin in
+  let xn = ref (!xmax + xoff) in
+  let taken = Hashtbl.create 64 in
+  let free x0 x1 y0 y1 =
+    let ok = ref true in
+    for x = x0 to x1 - 1 do for y = y0 to y1 - 1 do if Hashtbl.mem taken (x, y) then ok := false done done;
+    !ok in
+  let take x0 x1 y0 y1 = for x = x0 to x1 - 1 do for y = y0 to y1 - 1 do Hashtbl.replace taken (x, y) () done done in
+  let result = Hashtbl.create 64 in    (* item index -> (x0, x1, y0, y1) *)
+  let indexed = List.mapi (fun i (it, x, y) -> (i, it, x, y)) items_xy in
+  (* those with both positions definite first *)
+  List.iter (fun (i, _, x, y) -> match x, y with
+      | `Fixed (x0, x1), `Fixed (y0, y1) ->
+        let p = (x0 + xoff, x1 + xoff, y0 + yoff, y1 + yoff) in
+        let a, b, c, d = p in take a b c d; Hashtbl.replace result i p
+      | _ -> ()) indexed;
+  (* 1. those locked to a y (a row, in row flow) *)
+  let row_cursor = Hashtbl.create 8 in
+  List.iter (fun (i, _, x, y) -> match x, y with
+      | `Auto k, `Fixed (y0, y1) ->
+        let y0 = y0 + yoff and y1 = y1 + yoff in
+        let start = if dense then 0 else Option.value (Hashtbl.find_opt row_cursor y0) ~default:0 in
+        let x = ref start in
+        while not (free !x (!x + k) y0 y1) do incr x done;
+        xn := max !xn (!x + k);
+        take !x (!x + k) y0 y1;
+        Hashtbl.replace row_cursor y0 (!x + k);
+        Hashtbl.replace result i (!x, !x + k, y0, y1)
+      | _ -> ()) indexed;
+  (* 3. the others, by the cursor *)
+  let cx = ref 0 and cy = ref 0 in
+  List.iter (fun (i, _, x, y) ->
+      if not (Hashtbl.mem result i) then begin
+        let ys = match y with `Auto k -> k | `Fixed (a, b) -> b - a in
+        match x with
+        | `Fixed (x0, x1) ->
+          let x0 = x0 + xoff and x1 = x1 + xoff in
+          if dense then cy := 0 else if x0 < !cx then incr cy;
+          cx := x0;
+          while not (free x0 x1 !cy (!cy + ys)) do incr cy done;
+          take x0 x1 !cy (!cy + ys);
+          Hashtbl.replace result i (x0, x1, !cy, !cy + ys)
+        | `Auto k ->
+          if dense then (cx := 0; cy := 0);
+          let k = min k !xn in
+          let rec search () =
+            if !cx + k > !xn then (cx := 0; incr cy; search ())
+            else if free !cx (!cx + k) !cy (!cy + ys) then ()
+            else (incr cx; search ()) in
+          search ();
+          take !cx (!cx + k) !cy (!cy + ys);
+          Hashtbl.replace result i (!cx, !cx + k, !cy, !cy + ys)
+      end) indexed;
+  let ycount = if flow_col then ncols else nrows in
+  let yn = Hashtbl.fold (fun _ (_, _, _, y1) m -> max m y1) result (ycount + yoff) in
+  (* back to rows and columns *)
+  let area i = let x0, x1, y0, y1 = Hashtbl.find result i in if flow_col then (x0, x1, y0, y1) else (y0, y1, x0, x1) in
+  let roff, coff = if flow_col then (xoff, yoff) else (yoff, xoff) in
+  let nr, nc = if flow_col then (!xn, yn) else (yn, !xn) in
+  let placed = List.mapi (fun i (it, _, _) -> (it, area i)) placed in
+  (* the tracks: implicit ones before (the auto list's last first) and
+     after the explicit grid; auto-fit's empty repetitions collapsed *)
+  let tracks (s : gseg) explicit off total auto fit occupied =
+    let auto = match (grid_track_list ctx auto).gpre.gtracks with [] -> [ { gmin = G_auto; gmax = G_auto } ] | l -> l in
+    let na = List.length auto in
+    let tl = Array.of_list s.gtracks in
+    let tr = Array.init total (fun i ->
+        let e = i - off in
+        if e >= 0 && e < Array.length tl then tl.(e)
+        else if e >= 0 then List.nth auto ((e - Array.length tl) mod na)
+        else List.nth auto (((e mod na) + na) mod na)) in
+    ignore explicit;
+    let collapsed = Array.init total (fun i ->
+        match fit with
+        | Some (a, b) -> i - off >= a && i - off < b && not (occupied i)
+        | None -> false) in
+    (tr, collapsed) in
+  let occ_row i = List.exists (fun (_, (r0, r1, _, _)) -> r0 <= i && i < r1) placed
+  and occ_col i = List.exists (fun (_, (_, _, c0, c1)) -> c0 <= i && i < c1) placed in
+  let rtracks, rcoll = tracks rows_s nrows roff nr st.grid_auto_rows rows_fit occ_row in
+  let ctracks, ccoll = tracks cols_s ncols coff nc st.grid_auto_columns cols_fit occ_col in
+  o.grid_names <- (cols_s.gnames, coff, rows_s.gnames, roff);
+  (* a positioned child's lines (§9.1): each definite one, else None (auto:
+     the padding edge); one past the grid's: auto too *)
+  let abs_lines (s : Style.t) =
+    let axis names count off total sv ev =
+      let a = resolve names count `Start (grid_line sv) and b = resolve names count `End (grid_line ev) in
+      let a, b = match a, b, grid_line sv, grid_line ev with
+        | Some a, None, _, L_span (k, _) -> (Some a, Some (a + k))
+        | None, Some b, L_span (k, _), _ -> (Some (b - k), Some b)
+        | Some a, Some b, _, _ when a > b -> (Some b, Some a)
+        | a, b, _, _ -> (a, b) in
+      let inside v = match v with Some v when v + off >= 0 && v + off <= total -> Some (v + off) | _ -> None in
+      (inside a, inside b) in
+    (axis col_names ncols coff nc s.grid_col_start s.grid_col_end,
+     axis row_names nrows roff nr s.grid_row_start s.grid_row_end) in
+  (placed, ctracks, ccoll, rtracks, rcoll, col_gap, row_gap, abs_lines)
+
+(* the track sizing algorithm (§12) for one axis: [items] (first track,
+   past the last, its contribution: `Min (min-content), `Max
+   (max-content), `Minimum (the minimum contribution)); [mode]: sized
+   under a min-content or max-content constraint, or normally in [avail] *)
+and grid_tracks (tracks : gtrack array) (collapsed : bool array) ~avail ~gap ~mode ~stretch items =
+  let n = Array.length tracks in
+  let resolve = function
+    | G_len (p, pct) -> (match avail with Some a -> Some (p +. pct *. a /. 100.) | None -> if pct = 0. then Some p else None)
+    | _ -> None in
+  (* percentages of an indefinite size: auto *)
+  let fn b = match b with
+    | G_len _ when resolve b = None -> G_auto
+    | G_fit (p, pct) when pct <> 0. && avail = None -> ignore p; G_max
+    | b -> b in
+  let tmin = Array.init n (fun i -> if collapsed.(i) then G_len (0., 0.) else fn tracks.(i).gmin)
+  and tmax = Array.init n (fun i -> if collapsed.(i) then G_len (0., 0.) else fn tracks.(i).gmax) in
+  let intrinsic_min i = match tmin.(i) with G_min | G_max | G_auto -> true | _ -> false in
+  let intrinsic_max i = match tmax.(i) with G_min | G_max | G_auto | G_fit _ -> true | _ -> false in
+  let flexible i = match tmax.(i) with G_fr _ -> true | _ -> false in
+  let fr i = match tmax.(i) with G_fr f -> f | _ -> 0. in
+  let base = Array.init n (fun i -> match resolve tmin.(i) with Some v -> v | None -> 0.) in
+  let limit = Array.init n (fun i ->
+      match tmax.(i) with
+      | G_len _ -> (match resolve tmax.(i) with Some v -> Float.max v base.(i) | None -> infinity)
+      | _ -> infinity) in
+  let fit_cap i = match tmax.(i) with G_fit _ -> (match resolve (match tmax.(i) with G_fit (p, pct) -> G_len (p, pct) | b -> b) with Some v -> v | None -> infinity) | _ -> infinity in
+  let gaps_in a b = gap *. float (max 0 (b - a - 1)) in
+  let crosses_flex (a, b, _) = let r = ref false in for i = a to b - 1 do if flexible i then r := true done; !r in
+  (* contributions under the constraint: auto minimums limited (§12.4) *)
+  let minimum c = match mode with `Min -> c `Min | `Max -> c `Max | `Normal -> c `Minimum in
+  (* 2. items in one track *)
+  for i = 0 to n - 1 do
+    if not collapsed.(i) && (intrinsic_min i || intrinsic_max i) then begin
+      let here = List.filter (fun ((a, b, _) as it) -> a = i && b = i + 1 && not (crosses_flex it)) items in
+      if here <> [] then begin
+        let mx f = List.fold_left (fun m (_, _, c) -> Float.max m (f c)) 0. here in
+        (match tmin.(i) with
+         | G_min -> base.(i) <- Float.max base.(i) (mx (fun c -> c `Min))
+         | G_max -> base.(i) <- Float.max base.(i) (mx (fun c -> c `Max))
+         | G_auto -> base.(i) <- Float.max base.(i) (mx minimum)
+         | _ -> ());
+        let set v = limit.(i) <- (if limit.(i) = infinity then v else Float.max limit.(i) v) in
+        (match tmax.(i) with
+         | G_min -> set (mx (fun c -> c `Min))
+         | G_max | G_auto -> set (mx (fun c -> c `Max))
+         | G_fit _ -> set (Float.min (fit_cap i) (mx (fun c -> c `Max)))
+         | _ -> ());
+        if limit.(i) < base.(i) then limit.(i) <- base.(i)
+      end
+    end
+  done;
+  (* 3. items spanning several tracks, by span (§12.5's distribution) *)
+  let distribute group pred field contrib =
+    let planned = Array.make n 0. in
+    List.iter (fun (a, b, c) ->
+        let size i = match field with `Base -> base.(i) | `Limit -> if limit.(i) = infinity then base.(i) else limit.(i) in
+        let have = ref (gaps_in a b) in
+        for i = a to b - 1 do have := !have +. size i done;
+        let extra = ref (contrib c -. !have) in
+        let aff = List.filter (fun i -> not collapsed.(i) && pred i) (List.init (b - a) (fun k -> a + k)) in
+        if !extra > 0. && aff <> [] then begin
+          let inc = Hashtbl.create 4 in
+          let get i = Option.value (Hashtbl.find_opt inc i) ~default:0. in
+          let cap i = match field with
+            | `Base -> if limit.(i) = infinity then infinity else limit.(i) -. base.(i)
+            | `Limit -> let c = fit_cap i in if c = infinity then infinity else c -. size i in
+          (* equally, each up to its limit *)
+          let rec share () =
+            let open_ = List.filter (fun i -> get i < cap i) aff in
+            if !extra > 1e-6 && open_ <> [] then begin
+              let each = !extra /. float (List.length open_) in
+              List.iter (fun i -> let d = Float.min each (cap i -. get i) in Hashtbl.replace inc i (get i +. d); extra := !extra -. d) open_;
+              share ()
+            end in
+          share ();
+          (* past their limits: the tracks whose maximum is intrinsic (else all) *)
+          if !extra > 1e-6 then begin
+            let beyond = match field with
+              | `Base -> (match List.filter intrinsic_max aff with [] -> aff | l -> l)
+              | `Limit -> aff in
+            let beyond = List.filter (fun i -> fit_cap i = infinity) beyond in
+            if beyond <> [] then begin
+              let each = !extra /. float (List.length beyond) in
+              List.iter (fun i -> Hashtbl.replace inc i (get i +. each)) beyond
+            end
+          end;
+          Hashtbl.iter (fun i v -> planned.(i) <- Float.max planned.(i) v) inc
+        end) group;
+    Array.iteri (fun i p ->
+        if p > 0. then match field with
+          | `Base -> base.(i) <- base.(i) +. p
+          | `Limit -> limit.(i) <- (if limit.(i) = infinity then base.(i) +. p else limit.(i) +. p)) planned in
+  let spans = List.filter (fun ((a, b, _) as it) -> b - a > 1 && not (crosses_flex it)) items in
+  let max_span = List.fold_left (fun m (a, b, _) -> max m (b - a)) 1 spans in
+  for s = 2 to max_span do
+    let group = List.filter (fun (a, b, _) -> b - a = s) spans in
+    if group <> [] then begin
+      distribute group intrinsic_min `Base minimum;
+      distribute group (fun i -> match tmin.(i) with G_min | G_max -> true | _ -> false) `Base (fun c -> c `Min);
+      distribute group (fun i -> match tmin.(i) with G_max -> true | G_auto -> mode = `Max | _ -> false) `Base (fun c -> c `Max);
+      Array.iteri (fun i l -> if l < base.(i) then limit.(i) <- base.(i)) limit;
+      distribute group intrinsic_max `Limit (fun c -> c `Min);
+      distribute group (fun i -> match tmax.(i) with G_max | G_auto | G_fit _ -> true | _ -> false) `Limit (fun c -> c `Max);
+      Array.iteri (fun i l -> if l < base.(i) then limit.(i) <- base.(i)) limit
+    end
+  done;
+  (* 4. items crossing flexible tracks: their flexible tracks' base sizes,
+     by their flex factors *)
+  let flex_items = List.filter crosses_flex items in
+  let planned = Array.make n 0. in
+  List.iter (fun (a, b, c) ->
+      let have = ref (gaps_in a b) in
+      for i = a to b - 1 do have := !have +. base.(i) done;
+      let extra = minimum c -. !have in
+      let aff = List.filter (fun i -> flexible i && intrinsic_min i && not collapsed.(i)) (List.init (b - a) (fun k -> a + k)) in
+      let total = List.fold_left (fun s i -> s +. fr i) 0. aff in
+      if extra > 0. && aff <> [] then
+        List.iter (fun i ->
+            let share = if total > 0. then extra *. fr i /. total else extra /. float (List.length aff) in
+            planned.(i) <- Float.max planned.(i) share) aff) flex_items;
+  Array.iteri (fun i p -> base.(i) <- base.(i) +. p) planned;
+  (* 5. the growth limits left infinite *)
+  Array.iteri (fun i l -> if l = infinity then limit.(i) <- base.(i) else if l < base.(i) then limit.(i) <- base.(i)) limit;
+  let used () =
+    let s = ref 0. and k = ref 0 in
+    Array.iteri (fun i b -> if not collapsed.(i) then (s := !s +. b; incr k)) base;
+    !s +. gap *. float (max 0 (!k - 1)) in
+  (* maximize (§12.6): the free space to the tracks, up to their limits *)
+  (match mode, avail with
+   | `Min, _ -> ()
+   | `Max, _ | _, None -> Array.iteri (fun i l -> if not (flexible i) then base.(i) <- Float.max base.(i) l) limit
+   | `Normal, Some a ->
+     let free = ref (a -. used ()) in
+     let rec grow () =
+       let open_ = List.filter (fun i -> not collapsed.(i) && base.(i) < limit.(i) -. 1e-6) (List.init n Fun.id) in
+       if !free > 1e-6 && open_ <> [] then begin
+         let each = !free /. float (List.length open_) in
+         List.iter (fun i -> let d = Float.min each (limit.(i) -. base.(i)) in base.(i) <- base.(i) +. d; free := !free -. d) open_;
+         grow ()
+       end in
+     grow ());
+  (* flexible tracks (§12.7): the size of an fr *)
+  let flex_all = List.filter (fun i -> flexible i && not collapsed.(i)) (List.init n Fun.id) in
+  if flex_all <> [] && mode <> `Min then begin
+    let find_fr range space =
+      let rec go inflexible =
+        let flex = List.filter (fun i -> flexible i && not (List.mem i inflexible)) range in
+        let fixed = List.fold_left (fun s i -> if flexible i && not (List.mem i inflexible) then s else s +. base.(i)) 0. range in
+        let sum = Float.max 1. (List.fold_left (fun s i -> s +. fr i) 0. flex) in
+        let hyp = (space -. fixed) /. sum in
+        match List.filter (fun i -> base.(i) > hyp *. fr i) flex with
+        | [] -> Float.max 0. hyp
+        | more -> go (more @ inflexible) in
+      go [] in
+    let all = List.filter (fun i -> not collapsed.(i)) (List.init n Fun.id) in
+    let size = match avail, mode with
+      | Some a, `Normal ->
+        let k = List.length all in
+        find_fr all (a -. gap *. float (max 0 (k - 1)))
+      | _ ->
+        let from_tracks = List.fold_left (fun m i -> Float.max m (if fr i > 1. then base.(i) /. fr i else base.(i))) 0. flex_all in
+        List.fold_left (fun m ((a, b, c) as it) ->
+            if crosses_flex it then
+              Float.max m (find_fr (List.filter (fun i -> not collapsed.(i)) (List.init (b - a) (fun k -> a + k))) (c `Max -. gaps_in a b))
+            else m) from_tracks items in
+    List.iter (fun i -> base.(i) <- Float.max base.(i) (size *. fr i)) flex_all
+  end;
+  (* stretch the auto tracks (§12.8) *)
+  (match avail with
+   | Some a when stretch && mode = `Normal ->
+     let autos = List.filter (fun i -> not collapsed.(i) && tmax.(i) = G_auto) (List.init n Fun.id) in
+     let free = a -. used () in
+     if free > 0. && autos <> [] then List.iter (fun i -> base.(i) <- base.(i) +. free /. float (List.length autos)) autos
+   | _ -> ());
+  base
+
+(* an item's contributions in each axis (§6.6, §12): the content's sizes
+   (or the specified size), margins included; the minimum contribution
+   (min-width/min-height, or the automatic minimum: the content's
+   minimum, unless the item scrolls) *)
+and grid_contrib_w o it ~cw ~spans_auto_min ~fixed_max =
+  let fl = float_of_int in
+  match it with
+  | Txt _ -> let a, b = item_intrinsic o it in (fun k -> match k with `Min -> fl a | `Max -> fl b | `Minimum -> fl a)
+  | Item (c, s) ->
+    let frame = fl (hframe s ~cw:(Option.value cw ~default:0) ~margins:false) in
+    let margins = fl (hframe s ~cw:(Option.value cw ~default:0) ~margins:true) -. frame in
+    (* (a percentage of the grid area, not known yet: auto) *)
+    let to_border (l : length) = match l with
+      | Auto -> None
+      | Len (_, pct) when pct <> 0. -> None
+      | Len (p, _) -> Some (if s.border_box then Float.max p frame else Float.max 0. p +. frame) in
+    let mn, mx = intrinsic o c s in
+    let spec = to_border s.width in
+    let maxw = match to_border s.max_width with Some m -> m | None -> infinity in
+    let clamp v = Float.min maxw v in
+    let cmin = clamp (match spec with Some w -> w | None -> fl mn) and cmax = clamp (match spec with Some w -> w | None -> fl mx) in
+    let minimum = match s.min_width with
+      | Auto ->
+        if s.overflow_bfc || not spans_auto_min then 0.
+        else begin
+          (* the specified size suggestion, else the content's *)
+          let content = match spec with Some w -> w | None -> fl mn in
+          let content = match fixed_max with Some m -> Float.min content m | None -> content in
+          clamp content
+        end
+      | l -> Option.value (to_border l) ~default:0. in
+    (* the minimum contribution (§12.3): with a definite preferred size,
+       the min-content contribution; else the used minimum size *)
+    let minimum = if spec <> None then Float.max cmin minimum else minimum in
+    (fun k -> margins +. match k with `Min -> Float.max cmin minimum | `Max -> Float.max cmax minimum | `Minimum -> minimum)
+
+(* the width an item takes in its area: stretched, its own, or fit-content *)
+and grid_item_width o it ~area ~cw ~(container : Style.t) =
+  ignore cw;
+  (* the grid area is the item's containing block: its percentages' *)
+  let cw = max 0 area in
+  match it with
+  | Txt _ -> (max 0 area, 0, 0)
+  | Item (c, s) ->
+    let ml = (match s.margin.(3) with Auto -> None | l -> Some (px l ~of_:cw)) and mr = (match s.margin.(1) with Auto -> None | l -> Some (px l ~of_:cw)) in
+    let m = Option.value ml ~default:0 + Option.value mr ~default:0 in
+    let frame = hframe s ~cw ~margins:false in
+    let just = if s.justify_self = "auto" then container.justify_items else s.justify_self in
+    let replaced_ = replaced o c s ~cw:0 <> None in
+    let stretch = (just = "stretch" || (just = "normal" && not replaced_)) && ml <> None && mr <> None in
+    let w = match s.width with
+      | Len (p, pct) ->
+        let v = int_of_float (p +. pct *. float cw /. 100.) in
+        if s.border_box then max v frame else max 0 v + frame
+      | Auto ->
+        if stretch then max frame (area - m)
+        else shrink_to_fit o c s ~avail:(max 0 (area - m)) in
+    let w = match s.max_width with
+      | Len (p, pct) -> let v = int_of_float (p +. pct *. float cw /. 100.) in min w (if s.border_box then v else v + frame)
+      | Auto -> w in
+    let w = match s.min_width with
+      | Len (p, pct) -> let v = int_of_float (p +. pct *. float cw /. 100.) in max w (if s.border_box then v else v + frame)
+      | Auto -> w in
+    (* its place in the area: auto margins first, then justify-self *)
+    let free = area - w - m in
+    let left = match ml, mr with
+      | None, None -> max 0 free / 2
+      | None, Some _ -> max 0 free
+      | Some _, None -> 0
+      | Some _, Some _ ->
+        (match just with
+         | "center" -> free / 2
+         | "end" | "flex-end" | "self-end" | "right" -> free
+         | _ -> 0) in
+    (w, Option.value ml ~default:0 + left, m)
+
+(* a grid container's min-content and max-content widths: its columns
+   sized under those constraints *)
+and grid_intrinsic o (n : Dom.node) (st : Style.t) =
+  let placed, ctracks, ccoll, _, _, col_gap, _, _ = grid_setup o n st ~cw:None ~ch:None in
+  let items = List.map (fun (it, (_, _, c0, c1)) ->
+      let spans_auto_min = List.exists (fun i -> match ctracks.(i).gmin with G_auto -> true | _ -> false) (List.init (c1 - c0) (fun k -> c0 + k)) in
+      (c0, c1, grid_contrib_w o it ~cw:None ~spans_auto_min ~fixed_max:None)) placed in
+  let total mode =
+    let sizes = grid_tracks ctracks ccoll ~avail:None ~gap:col_gap ~mode ~stretch:false items in
+    let k = ref 0 and s = ref 0. in
+    Array.iteri (fun i v -> if not ccoll.(i) then (incr k; s := !s +. v)) sizes;
+    int_of_float (Float.ceil (!s +. col_gap *. float (max 0 (!k - 1)))) in
+  (total `Min, total `Max)
+
+and grid o n st ~x ~y ~cw ~ch ~depth = timed "grid" (fun () -> grid_ o n st ~x ~y ~cw ~ch ~depth)
+and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
+  let placed, ctracks, ccoll, rtracks, rcoll, col_gap, row_gap, abs_lines = grid_setup o n st ~cw:(Some cw) ~ch in
+  let gnames = o.grid_names in     (* (the items' own grids set it again) *)
+  let stretch_of v = v = "normal" || v = "stretch" in
+  (* the columns *)
+  let citems = List.map (fun (it, (_, _, c0, c1)) ->
+      let range = List.init (c1 - c0) (fun k -> c0 + k) in
+      let spans_auto_min = List.exists (fun i -> match ctracks.(i).gmin with G_auto -> true | _ -> false) range in
+      let fixed_max =
+        if List.for_all (fun i -> match ctracks.(i).gmax with G_len (_, 0.) -> true | _ -> false) range
+        then Some (List.fold_left (fun s i -> match ctracks.(i).gmax with G_len (p, _) -> s +. p | _ -> s) (col_gap *. float (max 0 (c1 - c0 - 1))) range)
+        else None in
+      (c0, c1, grid_contrib_w o it ~cw:(Some cw) ~spans_auto_min ~fixed_max)) placed in
+  let cols = grid_tracks ctracks ccoll ~avail:(Some (float cw)) ~gap:col_gap ~mode:`Normal ~stretch:(stretch_of st.justify) citems in
+  (* track positions, with the content's alignment (justify-content,
+     align-content) *)
+  let positions sizes coll gap avail align =
+    let k = Array.length sizes in
+    let live = List.filter (fun i -> not coll.(i)) (List.init k Fun.id) in
+    let nl = List.length live in
+    let used = Array.fold_left ( +. ) 0. sizes +. gap *. float (max 0 (nl - 1)) in
+    let free = match avail with Some a -> a -. used | None -> 0. in
+    let start, between = match align with
+      | "end" | "flex-end" -> (free, 0.)
+      | "center" -> (free /. 2., 0.)
+      | "space-between" when free > 0. && nl > 1 -> (0., free /. float (nl - 1))
+      | "space-around" when free > 0. && nl > 0 -> (free /. float nl /. 2., free /. float nl)
+      | "space-evenly" when free > 0. -> (free /. float (nl + 1), free /. float (nl + 1))
+      | _ -> (0., 0.) in
+    (* each track's start and end *)
+    let s = Array.make k 0. and e = Array.make k 0. in
+    let pos = ref start and seen = ref 0 in
+    for i = 0 to k - 1 do
+      s.(i) <- !pos; e.(i) <- !pos +. sizes.(i);
+      if not coll.(i) then begin
+        incr seen;
+        pos := e.(i) +. (if !seen < nl then gap +. between else 0.)
+      end else pos := e.(i)
+    done;
+    (s, e, !pos) in
+  let cs, ce, _ = positions cols ccoll col_gap (Some (float cw)) st.justify in
+  let area_w c0 c1 = if c1 > c0 then int_of_float (Float.round (ce.(c1 - 1) -. cs.(c0))) else 0 in
+  (* the rows: the items' heights at their widths *)
+  let widths = List.map (fun (it, (_, _, c0, c1)) -> grid_item_width o it ~area:(area_w c0 c1) ~cw ~container:st) placed in
+  let heights = List.map2 (fun (it, _) (w, _, _) ->
+      match it with
+      | Txt _ -> item_height o it ~bw:w ~depth
+      | Item (c, s) -> snd (measure_forced o c { s with margin = zero_margins } ~bw:w)) placed widths in
+  let vmargins ?(of_ = cw) it = match it with
+    | Txt _ -> (Some 0, Some 0)
+    | Item (_, s) -> ((match s.margin.(0) with Auto -> None | l -> Some (px l ~of_)), (match s.margin.(2) with Auto -> None | l -> Some (px l ~of_))) in
+  let ritems = List.map2 (fun (it, (r0, r1, _, _)) h ->
+      let mt, mb = vmargins it in
+      let m = float (Option.value mt ~default:0 + Option.value mb ~default:0) in
+      let minimum = match it with
+        | Item (_, s) when s.overflow_bfc -> m
+        | _ -> float h +. m in
+      (r0, r1, (fun k -> match k with `Min | `Max -> float h +. m | `Minimum -> minimum))) placed heights in
+  let rows = grid_tracks rtracks rcoll ~avail:(Option.map float ch) ~gap:row_gap ~mode:`Normal ~stretch:(stretch_of st.align_content) ritems in
+  let rs, re, total = positions rows rcoll row_gap (Option.map float ch) st.align_content in
+  (* the items, in their areas *)
+  List.iter2 (fun ((it, (r0, r1, c0, c1)), h) (w, left, _) ->
+      let area_w = area_w c0 c1 in
+      let top = rs.(r0) and bottom = re.(r1 - 1) in
+      let area_h = int_of_float (Float.round (bottom -. top)) in
+      let mt, mb = vmargins it in
+      let m = Option.value mt ~default:0 + Option.value mb ~default:0 in
+      let s = match it with Item (_, s) -> Some s | Txt _ -> None in
+      let align = match s with
+        | Some s -> if s.align_self = "auto" then st.align_items else s.align_self
+        | None -> st.align_items in
+      let replaced_ = match it with Item (c, s) -> replaced o c s ~cw:0 <> None | Txt _ -> false in
+      let auto_h = match s with Some s -> is_auto s.height | None -> true in
+      let stretch = (align = "stretch" || (align = "normal" && not replaced_)) && auto_h && mt <> None && mb <> None in
+      let pct_h = match s with
+        | Some s ->
+          (match s.height with
+           | Len (p, pct) when pct <> 0. ->
+             let v = int_of_float (p +. pct *. float area_h /. 100.) in
+             let vf = int_of_float (border s 0 +. border s 2) + px s.padding.(0) ~of_:area_w + px s.padding.(2) ~of_:area_w in
+             Some (if s.border_box then max v vf else max 0 v + vf)
+           | _ -> None)
+        | None -> None in
+      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (max h (area_h - m)) else None in
+      let hh = Option.value bh ~default:h in
+      let free = area_h - hh - m in
+      let dy = match mt, mb with
+        | None, None -> max 0 free / 2
+        | None, Some _ -> max 0 free
+        | Some _, None -> 0
+        | Some _, Some _ ->
+          (match align with
+           | "center" -> free / 2
+           | "end" | "flex-end" | "self-end" -> free
+           | _ -> 0) in
+      let ix = x + int_of_float (Float.round cs.(c0)) + left in
+      let iy = y + int_of_float (Float.round top) + Option.value mt ~default:0 + dy in
+      lay_item o it ~ix ~iy ~bw:w ?bh ~depth ()) (List.combine placed heights) widths;
+  ignore re;
+  (* positioned children: in their grid areas, if this container is their
+     containing block; else as any box's. Its positioned descendants too
+     (registered as its items were laid out): their grid-placement
+     properties give their containing block, a grid area (CSS Grid §9.1),
+     their static position their own *)
+  let nc = Array.length cols and nr = Array.length rows in
+  let line_x i = if i >= nc then ce.(nc - 1) else cs.(i) and line_y i = if i >= nr then re.(nr - 1) else rs.(i) in
+  let at f v k = match v with Some i when k > 0 -> Some (f i) | _ -> None in
+  let fx v = at (fun i -> x + int_of_float (Float.round (line_x i))) v nc
+  and fy v = at (fun i -> y + int_of_float (Float.round (line_y i))) v nr in
+  let area cst = let (cl, cr), (rt, rb) = abs_lines cst in (fx cl, fx cr, fy rt, fy rb) in
+  (if st.position <> Static && o.dry = 0 then
+     match o.abs with
+     | l :: _ ->
+       l := List.map (fun (p : pending) ->
+           if p.parea = None && p.pflex = None && p.pst.position = Absolute then
+             (match area p.pst with
+              | (None, None, None, None) -> p
+              | a -> { p with parea = Some a; pkeep = true })
+           else p) !l
+     | [] -> ());
+  List.iter (fun (c : Dom.node) -> match Style.get o.styles c with
+      | Some cst when positioned cst && cst.display <> None_ && not cst.clipped ->
+        if st.position <> Static && cst.position = Absolute && o.dry = 0 then begin
+          let p = { pn = c; pst = cst; sx = x; sy = y; parea = Some (area cst); pflex = None; pkeep = false } in
+          match o.abs with l :: _ -> l := p :: !l | [] -> ()
+        end else register_abs o c cst ~x ~y
+      | _ -> ()) (Nodes.flat_children n);
+  (if o.dry = 0 then
+     let cnames, coff, rnames, roff = gnames in
+     let serialize sizes names off =
+       let buf = Buffer.create 64 in
+       let add_names i = match List.nth_opt names (i - off) with
+         | Some (_ :: _ as ns) when i - off >= 0 -> Buffer.add_string buf ("[" ^ String.concat " " ns ^ "] ")
+         | _ -> () in
+       Array.iteri (fun i v -> add_names i; Buffer.add_string buf (Printf.sprintf "%gpx " (Float.round (v *. 100.) /. 100.))) sizes;
+       add_names (Array.length sizes);
+       String.trim (Buffer.contents buf) in
+     o.grids_ <- (n.Dom.id, (serialize cols cnames coff, serialize rows rnames roff)) :: o.grids_);
+  max 0 (int_of_float (Float.ceil total))
+
+(* ---- tables ---- *)
+
+and table_spacing (st : Style.t) = if st.border_collapse then 0 else int_of_float st.border_spacing
+
+(* the table's cells: (cell, style, row, column, colspan, rowspan), its row
+   elements (thead's first, tfoot's last), the columns, the captions *)
+and table_grid o (n : Dom.node) =
+  let captions = ref [] in
+  let heads = ref [] and bodies = ref [] and feet = ref [] in
+  let span c a = max 1 (min 1000 (Option.value (Option.bind (Dom.attr c a) (fun v -> int_of_string_opt (String.trim v))) ~default:1)) in
+  let cells_of (tr : Dom.node) =
+    List.filter_map (fun (c : Dom.node) ->
+        match c.kind, Style.get o.styles c with
+        | Element _, Some cst when cst.display <> None_ && not (positioned cst) ->
+          Some (c, cst, span c "colspan", span c "rowspan")
+        | _ -> None) (Nodes.flat_children tr) in
+  let add_rows target (g : Dom.node) =
+    List.iter (fun (r : Dom.node) -> match r.kind, Style.get o.styles r with
+        | Element _, Some rst when rst.display <> None_ -> target := (Some (r, rst), cells_of r) :: !target
+        | _ -> ()) (Nodes.flat_children g) in
+  let loose = ref [] in
+  let flush_loose () = if !loose <> [] then (bodies := (None, List.rev !loose) :: !bodies; loose := []) in
+  List.iter (fun (c : Dom.node) ->
+      match c.kind, Style.get o.styles c with
+      | Element _, Some cst when cst.display <> None_ && not (positioned cst) ->
+        (match cst.display with
+         | Table_caption -> flush_loose (); captions := (c, cst) :: !captions
+         | Table_group ->
+           flush_loose ();
+           if Dom.is_html c "thead" then add_rows heads c
+           else if Dom.is_html c "tfoot" then add_rows feet c
+           else add_rows bodies c
+         | Table_row -> flush_loose (); bodies := (Some (c, cst), cells_of c) :: !bodies
+         | Table_column -> ()
+         | _ -> loose := (c, cst, span c "colspan", span c "rowspan") :: !loose)
+      | _ -> ()) (Nodes.flat_children n);
+  flush_loose ();
+  let rows = List.rev !heads @ List.rev !bodies @ List.rev !feet in
+  let taken = Hashtbl.create 64 in
+  let placed = ref [] and ncols = ref 0 in
+  List.iteri (fun ri (_, cells) ->
+      let col = ref 0 in
+      List.iter (fun (c, cst, cs, rs) ->
+          while Hashtbl.mem taken (ri, !col) do incr col done;
+          for i = ri to ri + rs - 1 do for j = !col to !col + cs - 1 do Hashtbl.replace taken (i, j) () done done;
+          placed := (c, cst, ri, !col, cs, rs) :: !placed;
+          col := !col + cs;
+          ncols := max !ncols !col) cells) rows;
+  (List.rev !placed, Array.of_list (List.map fst rows), !ncols, List.rev !captions)
+
+(* the columns' minimum and maximum widths *)
+and table_columns o (cells, _, ncols, _) ~avail =
+  let mins = Array.make (max 1 ncols) 0 and maxs = Array.make (max 1 ncols) 0 in
+  let sizes = List.map (fun (c, cst, _, col, cs, _) ->
+      let mn, mx = intrinsic o c cst in
+      let given = match cst.width, avail with
+        | Len (p, 0.), _ -> Some (int_of_float p + (if cst.border_box then 0 else hframe cst ~cw:0 ~margins:false))
+        | Len (0., pct), Some a -> Some (int_of_float (pct *. float a /. 100.))
+        | _ -> None in
+      let mx = match given with Some g -> max mn g | None -> mx in
+      (col, cs, mn, mx)) cells in
+  List.iter (fun (col, cs, mn, mx) ->
+      if cs = 1 && col < ncols then (mins.(col) <- max mins.(col) mn; maxs.(col) <- max maxs.(col) mx)) sizes;
+  List.iter (fun (col, cs, mn, mx) ->
+      if cs > 1 then begin
+        let span = List.filter (fun k -> k < ncols) (List.init cs (fun k -> col + k)) in
+        let have_min = List.fold_left (fun s k -> s + mins.(k)) 0 span in
+        let have_max = List.fold_left (fun s k -> s + maxs.(k)) 0 span in
+        let k = List.length span in
+        (* what the spanning cell needs more: to its columns, in proportion
+           to their own widths (evenly if they have none) *)
+        let share arr have need =
+          if k > 0 && need > have then
+            List.iter (fun j ->
+                arr.(j) <- arr.(j) + (if have > 0 then (need - have) * arr.(j) / have else (need - have) / k)) span in
+        share mins have_min mn;
+        share maxs have_max mx
+      end) sizes;
+  Array.iteri (fun i m -> if maxs.(i) < m then maxs.(i) <- m) mins;
+  (mins, maxs)
+
+and table o n st ~x ~y ~cw ~depth = timed "table" (fun () -> table_ o n st ~x ~y ~cw ~depth)
+and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  let ((cells, row_nodes, ncols, captions) as t) = table_grid o n in
+  let sp = table_spacing st in
+  let cur_y = ref y in
+  let lay_captions cs = List.iter (fun (c, cst) ->
+      let r = block o ~bfc:{ floats = [] } c cst ~x ~y:!cur_y ~cw ~depth:(depth + 1) in
+      cur_y := !cur_y + r.mt + r.h + r.mb) cs in
+  let below, above = List.partition (fun (_, (cst : Style.t)) -> cst.caption_bottom) captions in
+  lay_captions above;
+  if ncols = 0 then (lay_captions below; !cur_y - y)
+  else begin
+    let mins, maxs = table_columns o t ~avail:(Some cw) in
+    let avail = cw - sp * (ncols + 1) in
+    let sum a = Array.fold_left ( + ) 0 a in
+    let widths =
+      if sum maxs <= avail then
+        (* a table wider than its content: the rest to the columns, in proportion *)
+        let extra = avail - sum maxs and total = max 1 (sum maxs) in
+        Array.map (fun m -> m + extra * m / total) maxs
+      else if sum mins >= avail then mins
+      else
+        let f = float (avail - sum mins) /. float (max 1 (sum maxs - sum mins)) in
+        Array.mapi (fun i mn -> mn + int_of_float (f *. float (maxs.(i) - mn))) mins in
+    let col_x = Array.make (ncols + 1) (x + sp) in
+    for i = 1 to ncols do col_x.(i) <- col_x.(i - 1) + widths.(i - 1) + sp done;
+    let span_w col cs = col_x.(min ncols (col + cs)) - col_x.(col) - sp in
+    let nrows = max 1 (Array.length row_nodes) in
+    let heights = Array.make nrows 0 in
+    let measured = List.map (fun (c, cst, r, col, cs, rs) ->
+        let w = span_w col cs in
+        let _, h = measure_forced o c cst ~bw:w in
+        if rs = 1 && r < nrows then heights.(r) <- max heights.(r) h;
+        (c, cst, r, col, rs, w, h)) cells in
+    List.iter (fun (_, _, r, _, rs, _, h) ->
+        if rs > 1 && r < nrows then begin
+          let last = min (nrows - 1) (r + rs - 1) in
+          let have = ref (sp * (last - r)) in
+          for i = r to last do have := !have + heights.(i) done;
+          if h > !have then heights.(last) <- heights.(last) + h - !have
+        end) measured;
+    let row_y = Array.make (nrows + 1) (!cur_y + sp) in
+    for i = 1 to nrows do row_y.(i) <- row_y.(i - 1) + heights.(i - 1) + sp done;
+    (* the rows' backgrounds, under the cells *)
+    Array.iteri (fun i r -> match r with
+        | Some (_, (rst : Style.t)) when visible_color rst.background && rst.visible && not rst.transparent ->
+          emit o (Fill { x = x + sp; y = row_y.(i); w = col_x.(ncols) - x - 2 * sp; h = heights.(i);
+                         color = rgb rst.background })
+        | _ -> ()) row_nodes;
+    List.iter (fun (c, cst, r, col, rs, w, h) ->
+        if r < nrows then begin
+          let last = min nrows (r + rs) in
+          let rh = row_y.(last) - row_y.(r) - sp in
+          let valign = match cst.vertical_align with
+            | "middle" -> max 0 ((rh - h) / 2)
+            | "bottom" -> max 0 (rh - h)
+            | _ -> 0 in
+          ignore (block o ~force_w:w ~force_h:rh ~valign ~bfc:{ floats = [] } c cst ~x:col_x.(col) ~y:row_y.(r)
+                    ~cw:w ~depth:(depth + 1))
+        end) measured;
+    cur_y := row_y.(nrows);
+    lay_captions below;
+    !cur_y - y
+  end
+
+(* ---- the page ---- *)
+
+(* a page's measurements, kept from one layout to the next (incremental
+   layout): an element's sizes at a width, its intrinsic widths; dropped
+   for elements whose subtree changed: a style that is not the one it was
+   (the incremental cascade keeps those it did not change), a node the
+   scripts changed in it *)
+type cache = {
+  c_measures : (int * int * int, int * int) Hashtbl.t;
+  c_intrinsics : (int, int * int) Hashtbl.t;
+  mutable c_styles : Style.styles option;
+  mutable c_size : int * int;
+  c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
+  mutable c_boxes : (int, recorded) Hashtbl.t;         (* the last layout's boxes (incremental layout) *)
+  mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
+  c_shapes : (int, int) Hashtbl.t;   (* each node's shape when laid out: its children's ids (an element), its length (a text) *)
+  c_font_keys : (int, string) Hashtbl.t;   (* each element's font when laid out: a web font arrived, those whose font is another changed *)
+}
+
+(* a node's shape: what changes when nodes are inserted in it or removed
+   from it, or text added to it, by whoever did (the parser's appends are
+   in no change list) *)
+let shape (n : Dom.node) =
+  match n.kind with
+  | Dom.Text { data } -> String.length data
+  | _ -> Hashtbl.hash (List.map (fun (k : Dom.node) -> k.id) (Nodes.flat_children n))
+
+let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
+                     c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
+                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024 }
+
+let reset_cache c =
+  Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys
+
+(* the last layout's kept measurements: [changed], the nodes the scripts
+   changed (None: anything may have) *)
+(* (ARIADNE_DEBUG) why elements were dirty: a style unequal (by its
+   first unequal field's index), the scripts' change, a picture, a shadow
+   host's slotting *)
+let dirty_why : (string, int ref) Hashtbl.t = Hashtbl.create 16
+let dirty_note k = match Hashtbl.find_opt dirty_why k with Some r -> incr r | None -> Hashtbl.replace dirty_why k (ref 1)
+let take_dirty_why () =
+  let l = Hashtbl.fold (fun k r acc -> (k, !r) :: acc) dirty_why [] |> List.sort (fun (_, a) (_, b) -> compare b a) in
+  Hashtbl.reset dirty_why;
+  String.concat ", " (List.filteri (fun i _ -> i < 12) l |> List.map (fun (k, n) -> Printf.sprintf "%s %d" k n))
+let first_unequal_field (a : Style.t) (b : Style.t) =
+  let a = Obj.repr a and b = Obj.repr b in
+  let rec go i = if i >= Obj.size a then "?" else
+      if (try Obj.field a i = Obj.field b i with Invalid_argument _ -> false) then go (i + 1)
+      else "field " ^ string_of_int i in
+  go 0
+
+let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
+  (* a picture whose size arrived (or changed) since: its element changed *)
+  (* (its source as the layout picks it: a srcset's, a picture's, the src;
+     each source looked at once, for all the imgs that show it) *)
+  let looked = Hashtbl.create 64 in
+  let pic_changed (n : Dom.node) =
+    Dom.is_html n "img" && (match img_source ~vw:width ~vh:height n with
+        | Some src ->
+          (match Hashtbl.find_opt looked src with
+           | Some changed -> changed
+           | None ->
+             let now = image src in
+             let was = Hashtbl.find_opt c.c_pics src in
+             Hashtbl.replace c.c_pics src now;
+             let changed = was <> Some now in
+             Hashtbl.replace looked src changed;
+             changed)
+        | None -> false) in
+  (* an element's font: a web font that arrived since changes it (its
+     text measured anew) *)
+  let refont (n : Dom.node) st =
+    let k = (Metrics.font st).Fonts.key in
+    let was = Hashtbl.find_opt c.c_font_keys n.id in
+    Hashtbl.replace c.c_font_keys n.id k;
+    was <> None && was <> Some k in
+  match c.c_styles, changed with
+  | Some prev, Some changed when c.c_size = (width, height) ->
+    let dirty = Hashtbl.create 64 in
+    (* a node's subtree is clean if its style is the one it was, the
+       scripts did not change it, and its children are clean *)
+    (* [force]: within a shadow host whose own children changed (their
+       slotting may have: a slot shows other nodes, though none of its own
+       changed), dirty *)
+    let rec clean ?(force = false) (n : Dom.node) =
+      let force = force || (n.shadow <> None && (Hashtbl.mem changed n.id
+                                                 || List.exists (fun (k : Dom.node) -> Hashtbl.mem changed k.id) (Dom.children n))) in
+      let kids = List.fold_left (fun ok k -> clean ~force k && ok) true (Nodes.flat_children n) in
+      let own = match n.kind with
+        (* an SVG <use>: it draws what it refers to, elsewhere in the
+           document: never clean *)
+        | Dom.Element _ when Dom.name n = "use" -> false
+        | Dom.Element _ ->
+          let same_style = match Style.get prev n, Style.get styles n with
+           (* the same style, or an equal one (a cascade made anew, after a
+              sheet a script added: most elements' values are the ones they
+              were, and their measures stand) *)
+           | Some a, Some b ->
+             (* (custom properties apart: the layout reads none, their
+                values are in the others, var() substituted; a variable a
+                script set on the root changes every element's) *)
+             let eq = a == b || (try a = b with Invalid_argument _ -> false)
+                      || (a.custom != b.custom && (try a = { b with custom = a.custom } with Invalid_argument _ -> false)) in
+             if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
+             eq
+           | None, None -> true
+           | _ -> if prof_on then dirty_note "style gained or lost"; false in
+          let ch = Hashtbl.mem changed n.id in
+          if ch && prof_on then dirty_note "changed";
+          let sh = shape n in
+          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+          Hashtbl.replace c.c_shapes n.id sh;
+          if reshaped && not ch && prof_on then dirty_note "reshaped";
+          let ch = ch || reshaped in
+          let pic = same_style && not ch && pic_changed n in
+          if pic && prof_on then dirty_note "picture";
+          let fnt = match Style.get styles n with Some st -> refont n st | None -> false in
+          if fnt && same_style && prof_on then dirty_note "font";
+          same_style && not ch && not pic && not fnt
+        | _ ->
+          let sh = shape n in
+          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+          Hashtbl.replace c.c_shapes n.id sh;
+          not (Hashtbl.mem changed n.id) && not reshaped in
+      if force && prof_on then dirty_note "shadow";
+      if (not kids) && own && not force && prof_on then dirty_note "a child's";
+      let ok = own && kids && not force in
+      if not ok then Hashtbl.replace dirty n.id ();
+      ok in
+    ignore (clean doc);
+    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
+    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    c.c_dirty <- Some dirty
+  | _ ->
+    if prof_on then dirty_note (match c.c_styles, changed with
+        | None, _ -> "all: first layout" | _, None -> "all: no change list" | _ -> "all: another size");
+    reset_cache c;
+    let rec walk (n : Dom.node) =
+      ignore (pic_changed n);
+      (match Style.get styles n with Some st -> ignore (refont n st) | None -> ());
+      Hashtbl.replace c.c_shapes n.id (shape n);
+      List.iter walk (Nodes.flat_children n) in
+    walk doc
+
+(* an item's opacity in the dump, if it has one *)
+let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
+
+let dump p =
+  let b = Buffer.create 4096 in
+  Array.iter (function
+      | Fill { x; y; w; h; color } ->
+        Printf.bprintf b "fill %d,%d %dx%d #%06x%s\n" x y w h (color land 0xFFFFFF)
+          (if color lsr 24 = 0 then "" else Printf.sprintf "/%02x" (color lsr 24))
+      | Text { x; y; s; color; font } ->
+        Printf.bprintf b "text %d,%d %s #%06x%s %s\n" x y font.key (color land 0xFFFFFF)
+          (if color lsr 24 = 0 then "" else Printf.sprintf "/%02x" (color lsr 24)) s
+      | Image { x; y; w; h; src; op; _ } ->
+        (* a data: URL (an inline svg's): its type and length *)
+        let src = if String.starts_with ~prefix:"data:" src then
+            Printf.sprintf "%s (%d bytes)" (List.hd (String.split_on_char ';' (List.hd (String.split_on_char ',' src))))
+              (String.length src)
+          else src in
+        Printf.bprintf b "image %d,%d %dx%d %s%s\n" x y w h src (op_note op)
+      | Control { x; y; w; h; node; paint; _ } ->
+        let sh = Forms.shown node in
+        Printf.bprintf b "control %d,%d %dx%d %s%s%s\n" x y w h (Dom.name node)
+          (if paint then " " ^ sh.text else "")
+          (match sh.mark with `Check -> " [x]" | `Dot -> " (o)" | `None -> "")
+      | Gradient { x; y; w; h; g; op; _ } ->
+        Printf.bprintf b "gradient %d,%d %dx%d %.0fdeg %s%s\n" x y w h g.angle
+          (String.concat " " (List.map (fun (c, p) -> Printf.sprintf "#%08x%s" c (match p with
+               | Some (Style.Len (a, q)) -> Printf.sprintf "@%g+%g%%" a q | _ -> "")) g.stops)) (op_note op)
+      | Frame { x; y; w; h; node; _ } ->
+        Printf.bprintf b "frame %d,%d %dx%d %s\n" x y w h
+          (match Dom.attr node "src" with Some u -> u | None -> if Dom.attr node "srcdoc" <> None then "srcdoc" else "about:blank")
+      | Bg { x; y; w; h; layer; tint; op; _ } ->
+        Printf.bprintf b "%s %d,%d %dx%d %s%s\n" (if tint = None then "bg" else "mask") x y w h
+          (Option.value layer.image ~default:"") (op_note op)
+      | Group { m; items; gx; gy; gw; gh; round; _ } ->
+        Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items%s\n" gx gy gw gh
+          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items)
+          (match round with Some rr -> Printf.sprintf " round %d,%d %dx%d" rr.rx rr.ry rr.rw rr.rh | None -> "")
+      | Round { x; y; w; h; r; hole; color; sides; _ } ->
+        Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s\n" x y w h
+          (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%g") r)))
+          (match hole with Some hh -> Printf.sprintf " hole %d,%d %dx%d" hh.rx hh.ry hh.rw hh.rh | None -> "")
+          (color land 0xFFFFFF)
+          (match sides with
+           | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if c < 0 then "-" else Printf.sprintf "#%06x" (c land 0xFFFFFF)) a))
+           | None -> "")) p.items;
+  Array.iter (fun l -> Printf.bprintf b "link %d,%d %dx%d %s\n" l.lx l.ly l.lw l.lh l.href) p.links;
+  Printf.bprintf b "height %d\n" p.height;
+  Buffer.contents b
+
+let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
+  (* (ARIADNE_LAYOUT_CHECK: the pictures' sizes as this layout saw them,
+     for the whole one it is compared with: one arriving between the two
+     is no difference) *)
+  let image = if checking && cache <> None then begin
+      let seen = Hashtbl.create 64 in
+      fun u -> match Hashtbl.find_opt seen u with Some v -> v | None -> let v = image u in Hashtbl.replace seen u v; v
+    end else image in
+  let measures, intrinsics, replay, dirty = match cache with
+    | Some c ->
+      prepare_cache c ~image ~width ~height styles doc changed;
+      c.c_styles <- Some styles; c.c_size <- (width, height);
+      (c.c_measures, c.c_intrinsics, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
+    | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 1, None) in
+  let o = { items_ = Dynarray.create (); links_ = Dynarray.create (); hits_ = Dynarray.create (); frags_ = Dynarray.create ();
+            anchors_ = []; styles;
+            vw = width; vh = height; dry = 0; clip = None; cbh = Some height; op = 255; measures;
+            intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0);
+            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
+            zkey = []; zkeys_ = Dynarray.create () } in
+  let root = Dom.find (fun n -> Dom.is_html n "html") doc in
+  let total =
+    match root with
+    | Some html ->
+      (match Style.get styles html with
+       | Some st when st.display <> None_ ->
+         let m0 = mark o in
+         let r = block o ~bfc:{ floats = [] } html st ~x:0 ~y:0 ~cw:width ~depth:0 in
+         (* the margins that collapsed out through the root: from the canvas's top *)
+         translate o m0 0 (max 0 r.mt);
+         max 0 r.mt + r.h + max 0 r.mb
+       | _ -> 0)
+    | None -> 0 in
+  (* the initial containing block's absolutely positioned boxes *)
+  (* (fixed boxes inside them join the list as they are laid out: laid
+     out in turn, till none is left) *)
+  (match o.abs with
+   | l :: _ ->
+     let rec drain () = match !l with
+       | [] -> ()
+       | pend -> l := []; List.iter (layout_abs o (0, 0, width, max height total) ~depth:1) (List.rev pend); drain () in
+     drain ()
+   | [] -> ());
+  let bg_of n = match Option.bind n (Style.get styles) with
+    | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
+  let canvas = match bg_of root with
+    | Some c -> Some c
+    | None -> bg_of (Dom.find (fun n -> Dom.is_html n "body") doc) in
+  let background = Option.value canvas ~default:0xFFFFFF in
+  (* positioned boxes may reach below the flow *)
+  let bottom = Dynarray.fold_left (fun m it -> match it with
+      | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
+      | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ | Round _ -> m
+      | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)) total o.items_ in
+  (* the painting order: the items sorted by their stacking keys (a stable
+     sort: tree order within a layer); a shorter key's next level is the
+     flow's, (0, 0) *)
+  let rec compare_zkeys a b = match a, b with
+    | [], [] -> 0
+    | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else compare_zkeys xs []
+    | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else compare_zkeys [] ys
+    | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else compare_zkeys xs ys in
+  let items = Dynarray.to_array o.items_ and zkeys = Dynarray.to_array o.zkeys_ in
+  let items =
+    if Array.length zkeys <> Array.length items || not (Array.exists (fun k -> k <> []) zkeys) then items
+    else begin
+      let idx = Array.init (Array.length items) Fun.id in
+      Array.stable_sort (fun a b -> compare_zkeys zkeys.(a) zkeys.(b)) idx;
+      Array.map (fun i -> items.(i)) idx
+    end in
+  let page = { items; links = Dynarray.to_array o.links_; height = max total bottom; background; canvas;
+    anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = Dynarray.to_array o.hits_;
+    frags = Dynarray.to_array o.frags_; scrollers = o.scrollers_ } in
+  (match cache with
+   | Some c ->
+     c.c_boxes <- o.recorded_;
+     (* ARIADNE_LAYOUT_CHECK: the same page laid out whole, compared *)
+     if checking && c.c_dirty <> None then begin
+       (* (the counts the incremental layout's, not the whole one's) *)
+       let saved = (Array.copy why_not, !stats_replayed, !stats_real, !stats_dry, !stats_measures) in
+       let whole = layout ~image ~scroll_of ~width ~height styles doc in
+       let w, r, re, d, m = saved in
+       Array.blit w 0 why_not 0 4; stats_replayed := r; stats_real := re; stats_dry := d; stats_measures := m;
+       let a = dump page and b = dump whole in
+       (* (a web font that arrived meanwhile: the two rightly differ) *)
+       if a <> b && Fonts.locked (fun () -> !Fonts.web_gen) = fonts0 then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
+     end
+   | None -> ());
+  page
+
+(* where two dumps first differ: the lines there *)
+and first_difference a b =
+  let la = String.split_on_char '\n' a and lb = String.split_on_char '\n' b in
+  (* (the first three: the first is often the page's height) *)
+  let rec go i found acc = function
+    | _ when found = 3 -> acc
+    | x :: xs, y :: ys ->
+      if x = y then go (i + 1) found acc (xs, ys)
+      else go (i + 1) (found + 1) (Printf.sprintf "line %d: %S (replayed) vs %S (whole)" i x y :: acc) (xs, ys)
+    | [], y :: _ -> Printf.sprintf "line %d: missing %S" i y :: acc
+    | x :: _, [] -> Printf.sprintf "line %d: extra %S" i x :: acc
+    | [], [] -> acc in
+  match List.rev (go 1 0 [] (la, lb)) with [] -> "no difference" | l -> String.concat "; " l
+
+(* ---- the display list as text, for the tests ---- *)
+
+
+(* ---- background pictures' tiles ---- *)
+
+(* where a background (or mask) picture of its own size [natural] goes in
+   the box x, y, w, h: its tiles, x, y, w, h each (the box clips them) *)
+let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
+  if w <= 0 || h <= 0 || nw <= 0 || nh <= 0 then []
+  else begin
+    let fw = float w and fh = float h and fnw = float nw and fnh = float nh in
+    let tw, th = match l.size with
+      | Style.Size_auto -> (fnw, fnh)
+      | Cover -> let k = Float.max (fw /. fnw) (fh /. fnh) in (fnw *. k, fnh *. k)
+      | Contain -> let k = Float.min (fw /. fnw) (fh /. fnh) in (fnw *. k, fnh *. k)
+      | Size (Auto, Auto) -> (fnw, fnh)
+      | Size (a, Auto) -> let tw = float (px a ~of_:w) in (tw, tw *. fnh /. fnw)
+      | Size (Auto, b) -> let th = float (px b ~of_:h) in (th *. fnw /. fnh, th)
+      | Size (a, b) -> (float (px a ~of_:w), float (px b ~of_:h)) in
+    let tw = max 1 (int_of_float (Float.round tw)) and th = max 1 (int_of_float (Float.round th)) in
+    (* a percentage: of the box less the picture (50%: centred) *)
+    let off (l : length) avail = match l with
+      | Len (p, pct) -> int_of_float (Float.round (p +. pct *. float avail /. 100.)) | Auto -> 0 in
+    let ox = x + off l.pos_x (w - tw) and oy = y + off l.pos_y (h - th) in
+    (* the tiles' starts: from before the box's start, if repeated *)
+    let starts o t lo hi rep =
+      if not rep then [ o ]
+      else begin
+        let d = o - lo in
+        let first = if d > 0 then o - ((d + t - 1) / t) * t else o + (- d / t) * t in
+        let rec go v acc = if v >= hi then List.rev acc else go (v + t) (v :: acc) in
+        go first []
+      end in
+    let xs = starts ox tw x (x + w) l.rep_x and ys = starts oy th y (y + h) l.rep_y in
+    if List.length xs * List.length ys > 4000 then []
+    else List.concat_map (fun ty -> List.map (fun tx -> (tx, ty, tw, th)) xs) ys
+  end
+
+(* ---- gradients ---- *)
+
+(* a gradient's bands, for painters: (x, y, w, h, colour) filling the
+   box. Its axis: the one it travels further along across the box; its
+   stops placed along it (CSS's rules: missing positions spread between
+   their neighbours, none before the one before), each segment between two
+   stops a band of one colour if they are the same, else one every 3 px
+   (96 at most) *)
+let bands ~x ~y ~w ~h (g : Style.gradient) =
+  match g.stops with
+  | [] -> []
+  | [ (c, _) ] -> [ (x, y, w, h, c) ]
+  | stops ->
+    let a = g.angle *. Float.pi /. 180. in
+    let sx = Float.sin a and sy = -. Float.cos a in
+    let horizontal = Float.abs (float w *. sx) >= Float.abs (float h *. sy) in
+    let forward = if horizontal then sx >= 0. else sy >= 0. in
+    let len = if horizontal then w else h in
+    if len <= 0 then []
+    else begin
+      let n = List.length stops in
+      let cols = Array.of_list (List.map fst stops) in
+      let pos = Array.of_list (List.map (fun (_, p) -> Option.map (fun l -> float (px l ~of_:len)) p) stops) in
+      if pos.(0) = None then pos.(0) <- Some 0.;
+      if pos.(n - 1) = None then pos.(n - 1) <- Some (float len);
+      (* none before the one before *)
+      let mx = ref 0. in
+      Array.iteri (fun i p -> match p with
+          | Some v -> let v = Float.max v !mx in pos.(i) <- Some v; mx := v
+          | None -> ()) pos;
+      (* the missing ones spread evenly *)
+      let i = ref 0 in
+      while !i < n do
+        if pos.(!i) = None then begin
+          let j = ref !i in
+          while pos.(!j) = None do incr j done;
+          let a = Option.get pos.(!i - 1) and b = Option.get pos.(!j) in
+          for k = !i to !j - 1 do
+            pos.(k) <- Some (a +. (b -. a) *. float (k - !i + 1) /. float (!j - !i + 1))
+          done;
+          i := !j
+        end else incr i
+      done;
+      let p k = Option.get pos.(k) in
+      let mix c1 c2 t =
+        let ch sh = let a = (c1 lsr sh) land 255 and b = (c2 lsr sh) land 255 in
+          (a + int_of_float (Float.round (float (b - a) *. t))) land 255 in
+        (ch 24 lsl 24) lor (ch 16 lsl 16) lor (ch 8 lsl 8) lor ch 0 in
+      (* spans along the axis, from its start: (from, to, colour) *)
+      let spans = ref [] in
+      let add a b c =
+        let a = max 0 (int_of_float (Float.round a)) and b = min len (int_of_float (Float.round b)) in
+        if b > a then spans := (a, b, c) :: !spans in
+      add 0. (p 0) cols.(0);
+      for k = 0 to n - 2 do
+        let a = p k and b = p (k + 1) in
+        if b > a then begin
+          if cols.(k) = cols.(k + 1) then add a b cols.(k)
+          else begin
+            let m = max 1 (min 96 (int_of_float ((b -. a) /. 3.))) in
+            for q = 0 to m - 1 do
+              let t = (float q +. 0.5) /. float m in
+              add (a +. (b -. a) *. float q /. float m) (a +. (b -. a) *. float (q + 1) /. float m)
+                (mix cols.(k) cols.(k + 1) t)
+            done
+          end
+        end
+      done;
+      add (p (n - 1)) (float len) cols.(n - 1);
+      List.rev_map (fun (a, b, c) ->
+          let a, b = if forward then (a, b) else (len - b, len - a) in
+          if horizontal then (x + a, y, b - a, h, c) else (x, y + a, w, b - a, c)) !spans
+    end
+
+(* ---- elements' boxes (for scripts: getBoundingClientRect, offsetWidth,
+   IntersectionObserver; for the window's clicks) ---- *)
+
+(* x, y, w, h on the page *)
+type rect = { rx : int; ry : int; rw : int; rh : int }
+
+let union a b =
+  let x0 = min a.rx b.rx and y0 = min a.ry b.ry in
+  let x1 = max (a.rx + a.rw) (b.rx + b.rw) and y1 = max (a.ry + a.rh) (b.ry + b.rh) in
+  { rx = x0; ry = y0; rw = x1 - x0; rh = y1 - y0 }
+
+(* by element: its block box (the last laid out), its fragments' union *)
+type index = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t }
+
+let index page =
+  let blocks = Hashtbl.create 1024 and inline = Hashtbl.create 1024 in
+  Array.iter (fun h -> Hashtbl.replace blocks h.hnode.Dom.id { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh }) page.hits;
+  Array.iter (fun h ->
+      let r = { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh } in
+      Hashtbl.replace inline h.hnode.Dom.id
+        (match Hashtbl.find_opt inline h.hnode.id with Some u -> union u r | None -> r)) page.frags;
+  { blocks; inline }
+
+(* an element's box: its block box, else the union of its own and its
+   descendants' inline fragments (None: not laid out, display: none...) *)
+let element_box idx (n : Dom.node) =
+  match Hashtbl.find_opt idx.blocks n.id with
+  | Some r -> Some r
+  | None ->
+    let acc = ref None in
+    Nodes.flat_walk n ~leave:ignore ~enter:(fun x ->
+        (match Hashtbl.find_opt idx.inline x.id with
+         | Some r -> acc := Some (match !acc with Some u -> union u r | None -> r)
+         | None -> ());
+        (* a block inside: its box counts whole *)
+        (match Hashtbl.find_opt idx.blocks x.id with
+         | Some r when x != n -> acc := Some (match !acc with Some u -> union u r | None -> r); false
+         | _ -> true));
+    !acc
+
+(* what is under a point: the innermost element with a box there (an
+   inline element's fragment, else a block) *)
+let element_at _idx page ~x ~y =
+  (* (pointer-events: none, visibility: hidden: not found; the boxes
+     under them are) *)
+  let inside h = h.hpe && x >= h.hx && x < h.hx + h.hw && y >= h.hy && y < h.hy + h.hh
+                 && (match h.hclip with Some (x0, y0, x1, y1) -> x >= x0 && x < x1 && y >= y0 && y < y1 | None -> true) in
+  (* the one painted last there (CSS 2.1 Appendix E: by stacking level,
+     then in tree order): a later one at the same level over an earlier *)
+  let top a = Array.fold_left (fun best h ->
+      if not (inside h) then best
+      else match best with Some b when zcompare h.hz b.hz < 0 -> best | _ -> Some h) None a in
+  (* (a ::before's or ::after's box: its element's) *)
+  Option.map Dom.originating (match top page.frags, top page.hits with
+    | Some f, Some h -> Some (if zcompare f.hz h.hz >= 0 then f.hnode else h.hnode)
+    | Some f, None -> Some f.hnode
+    | None, Some h -> Some h.hnode
+    | None, None -> None)
+
+(* ---- carets (the selection's ends in text: CSSOM View's
+   caretPositionFromPoint, a click in an editing host, the caret drawn) ---- *)
+
+let next_char s i =
+  let n = String.length s in
+  let j = ref (i + 1) in
+  while !j < n && Char.code s.[!j] land 0xC0 = 0x80 do incr j done;
+  min !j n
+
+(* the text position nearest a point of the page: a word's (or space's)
+   text node and the byte of its data there, the nearer side of the
+   character under the point; the fragments on the point's line first *)
+let caret_at (page : page) ~x ~y =
+  let best = ref None and bd = ref max_int in
+  (* (a fragment its overflow clip hides wholly: not a place to go) *)
+  let shown h = match h.hclip with
+    | Some (x0, y0, x1, y1) -> h.hx < x1 && h.hx + h.hw > x0 && h.hy < y1 && h.hy + h.hh > y0
+    | None -> true in
+  Array.iter (fun h -> match h.htext with
+      | Some t when shown h ->
+        let dy = if y < h.hy then h.hy - y else if y >= h.hy + h.hh then y - (h.hy + h.hh) + 1 else 0 in
+        let dx = if x < h.hx then h.hx - x else if x >= h.hx + h.hw then x - (h.hx + h.hw) + 1 else 0 in
+        let d = dy * 100_000 + dx in
+        if d < !bd then (bd := d; best := Some (h, t))
+      | _ -> ()) page.frags;
+  match !best with
+  | None -> None
+  | Some (h, t) ->
+    let s = t.tshown in
+    let n = String.length s in
+    let rel = x - h.hx in
+    let rec go i prev_w =
+      if i >= n then n
+      else
+        let j = next_char s i in
+        let w = Fonts.width t.tfont (String.sub s 0 j) in
+        if rel < (prev_w + w) / 2 then i else go j w in
+    let k = if rel <= 0 then 0 else go 0 0 in
+    let len = t.tend - t.tstart in
+    (* (a word shown as it is in its text: byte for byte; transformed: in
+       proportion) *)
+    let off = if n = len then t.tstart + k else t.tstart + (if n = 0 then 0 else k * len / n) in
+    Some (t.tnode, max t.tstart (min t.tend off))
+
+(* where a caret at a text position is drawn: x, the top of its line's
+   text, its height; a text without fragments (an empty line) or an
+   element: at the start of its element's box *)
+let caret_rect (page : page) (node : Dom.node) off =
+  let inside = ref None and at_end = ref None in
+  Array.iter (fun h -> match h.htext with
+      | Some t when t.tnode == node && off >= t.tstart && off <= t.tend ->
+        if off < t.tend then (if !inside = None then inside := Some (h, t))
+        else at_end := Some (h, t)
+      | _ -> ()) page.frags;
+  match (match !inside with Some _ as v -> v | None -> !at_end) with
+  | Some (h, t) ->
+    let s = t.tshown and len = t.tend - t.tstart in
+    let k = off - t.tstart in
+    let k = if String.length s = len then k else if len = 0 then 0 else k * String.length s / len in
+    (* (on a character's start) *)
+    let k = let k = ref (max 0 (min k (String.length s))) in
+      while !k > 0 && !k < String.length s && Char.code s.[!k] land 0xC0 = 0x80 do decr k done; !k in
+    Some (h.hx + Fonts.width t.tfont (String.sub s 0 k), h.hy, h.hh)
+  | None ->
+    let el = match node.kind with Dom.Element _ -> Some node | _ -> node.parent in
+    match el with
+    | None -> None
+    | Some el ->
+      let find arr = Array.fold_left (fun acc h -> match acc with Some _ -> acc | None -> if h.hnode == el && h.hh > 0 then Some h else None) None arr in
+      (match find page.frags, find page.hits with
+       | Some h, _ | None, Some h -> Some (h.hx, h.hy, min h.hh 20)
+       | None, None -> None)
+
+(* a text's selected bytes [s, e) as boxes on the page (x, y, w, h): the
+   selection's highlight, a box for each of its fragments it covers *)
+let text_spans (page : page) (node : Dom.node) s e =
+  Array.fold_left (fun acc h -> match h.htext with
+      | Some t when t.tnode == node && e > t.tstart && s < t.tend ->
+        let sh = t.tshown and len = t.tend - t.tstart in
+        let at off =
+          let k = off - t.tstart in
+          let k = if String.length sh = len then k else if len = 0 then 0 else k * String.length sh / len in
+          let k = max 0 (min k (String.length sh)) in
+          let k = let k = ref k in while !k > 0 && !k < String.length sh && Char.code sh.[!k] land 0xC0 = 0x80 do decr k done; !k in
+          Fonts.width t.tfont (String.sub sh 0 k) in
+        let x0 = h.hx + at (max s t.tstart) and x1 = h.hx + at (min e t.tend) in
+        if x1 > x0 then (x0, h.hy, x1 - x0, h.hh) :: acc else acc
+      | _ -> acc) [] page.frags

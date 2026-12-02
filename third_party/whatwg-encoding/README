@@ -1,0 +1,7 @@
+The Encoding Standard's data (https://encoding.spec.whatwg.org/):
+encodings.json (the encodings and their labels) and indexes.json (the
+legacy encodings' index tables), as published at
+https://encoding.spec.whatwg.org/encodings.json and /indexes.json
+(fetched 2026-11-29). The Encoding Standard is the WHATWG's, under the
+Creative Commons Attribution 4.0 International License.
+Ariadne's gen-encodings.ml makes encoding_data.ml from them.

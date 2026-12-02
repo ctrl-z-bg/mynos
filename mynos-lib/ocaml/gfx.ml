@@ -43,6 +43,14 @@ let with_clip x y w h f =
 
 let clip () = match !(Domain.DLS.get clips_key) with [] -> None | c :: _ -> Some c
 
+(* f () with no clip in force (drawing on a surface of one's own, inside a
+   clip meant for another): the clips restored after *)
+let without_clip f =
+  let clips = Domain.DLS.get clips_key in
+  let saved = !clips in
+  clips := []; apply ();
+  Fun.protect ~finally:(fun () -> clips := saved; apply ()) f
+
 let create width height = { pixels = alloc width height; width; height }
 
 let char_w = 8
@@ -117,3 +125,8 @@ let load_mask path = mask_of_pgm (In_channel.with_open_bin path In_channel.input
 let draw_mask ?(opacity = 255) g x y m colour =
   draw_mask_raw g x y m.grey m.mask_width m.mask_height colour (max 0 (min 255 opacity))
 
+
+(* pictures: 4 bytes a pixel, blue, green, red, alpha *)
+type image = { image_width : int; image_height : int; bgra : string }
+
+(* (drawn by Picture.draw: a module of its own, see picture.mli) *)

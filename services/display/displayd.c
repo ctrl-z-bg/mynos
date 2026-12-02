@@ -473,6 +473,7 @@ struct window {
   int fx, fy, fw, fh;                  /* before fullscreen: where and how big it was */
   long title_click;                    /* the last click on its title (ms) */
   int raw_keys;                        /* scan codes too (raw_keys: EV_SCAN) */
+  int pointer;                         /* the pointer's shape over its content (pointer_shapes) */
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -565,18 +566,35 @@ static const struct menu_item menu[] = {
 #define MENU_W 160
 #define MENU_ITEM 22
 
-static const char * pointer_shape[] = {
-  "X           ", "XX          ", "X.X         ", "X..X        ",
-  "X...X       ", "X....X      ", "X.....X     ", "X......X    ",
-  "X.......X   ", "X........X  ", "X.........X ", "X......XXXXX",
-  "X...X..X    ", "X..XX..X    ", "X.X  X..X   ", "XX   X..X   ",
-  "X     X..X  ", "      XXX   ",
+/* the pointer's shapes, which a window asks for over itself (the request
+   pointer): an arrow, a hand (links), a text I-beam. Each is PW x PH, its
+   hot spot (where the pointer is) at column PHX of row 0 */
+static const char * pointer_shapes[][18] = {
+  { "    X           ", "    XX          ", "    X.X         ", "    X..X        ",
+    "    X...X       ", "    X....X      ", "    X.....X     ", "    X......X    ",
+    "    X.......X   ", "    X........X  ", "    X.........X ", "    X......XXXXX",
+    "    X...X..X    ", "    X..XX..X    ", "    X.X  X..X   ", "    XX   X..X   ",
+    "    X     X..X  ", "          XXX   " },
+  { "    XX          ", "   X..X         ", "   X..X         ", "   X..X         ",
+    "   X..XXX       ", "   X..X..XXX    ", "   X..X..X..XX  ", "XX X..X..X..X.X ",
+    "X..X..........X ", "X...X.........X ", " X............X ", "  X...........X ",
+    "  X..........X  ", "   X.........X  ", "   X........X   ", "    X.......X   ",
+    "    X.......X   ", "    XXXXXXXXX   " },
+  { "  XX.XX         ", "   .X.          ", "   .X.          ", "   .X.          ",
+    "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
+    "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
+    "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
+    "   .X.          ", "  XX.XX         " },
 };
-#define PW 12
+#define NPOINTERS 3
+#define PW 16
 #define PH 18
+#define PHX 4
 /* what the pointer covers, as composed under it: for the viewers that
    draw the pointer themselves (own_pointer: a VNC client's cursor) */
 static unsigned int under[PH][PW];
+/* the shape drawn last (pointer_shapes), for those viewers' frames */
+static int drawn_shape;
 
 /* the top bar's tabs: the shown windows, in the order they were made */
 #define TABS_X 96
@@ -615,7 +633,19 @@ static int net_open = 0, net_refresh = 0;
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
 #define REM_X (NET_X - REM_W)
-#define TABS_END (REM_X - 8)
+/* the processes that say this machine's services are being called from
+   another machine (ipcd: doc/decisions/remote-ipc.md): IPC in the bar */
+#define MAXIPC 4
+static int ipc_pids[MAXIPC];
+static int ipc_shown(void)
+{
+  int k;
+  for (k = 0; k < MAXIPC; k++) if (ipc_pids[k] > 0) return 1;
+  return 0;
+}
+#define IPC_W (ipc_shown() ? 40 : 0)       /* IPC, left of SHARED / REMOTE */
+#define IPC_X (REM_X - IPC_W)
+#define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
@@ -812,6 +842,10 @@ static void draw_desktop(void)
     int v = viewers_open();
     fill(REM_X + 2, 3, REM_X + REM_W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
     text(REM_X + 8, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+  }
+  if (ipc_shown()) {                   /* services called from another machine */
+    fill(IPC_X + 2, 3, IPC_X + IPC_W - 4, TOP - 4, 0x2F7F4F);
+    text(IPC_X + 8, 4, "IPC", 3, 0xFFFFFF, 1);
   }
 }
 
@@ -1051,13 +1085,28 @@ static void draw_menu(void)
   }
 }
 
+static int window_at(int x, int y);
+
+/* the shape: the one the window under the pointer asked for, over its
+   content; else the arrow */
+static int pointer_kind(void)
+{
+  int i = window_at(px, py);
+  if (i >= 0 && !menu_open && resizing < 0) {
+    struct window * w = &win[i];
+    if (px >= w->x && px < w->x + w->w && py >= w->y && py < w->y + w->h) return w->pointer;
+  }
+  return 0;
+}
+
 static void draw_pointer(void)
 {
-  int r, c;
+  int r, c, k0 = pointer_kind();
+  drawn_shape = k0;
   for (r = 0; r < PH; r++)
     for (c = 0; c < PW; c++) {
-      char k = pointer_shape[r][c];
-      int x = px + c, y = py + r;
+      char k = pointer_shapes[k0][r][c];
+      int x = px - PHX + c, y = py + r;
       if (k == ' ' || x < cx0 || x >= cx1 || y < cy0 || y >= cy1) continue;
       under[r][c] = back[y * W + x];
       back[y * W + x] = k == 'X' ? 0x000000 : 0xFFFFFF;
@@ -1095,6 +1144,11 @@ static void compose(int x0, int y0, int x1, int y1)
       int v = viewers_open();
       fill(W - 76, 3, W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
       text(W - 70, 4, v == 2 ? "REMOTE" : "SHARED", 6, 0xFFFFFF, 1);
+    }
+    if (ipc_shown()) {
+      int right = viewers_open() ? W - 78 : W - 4;
+      fill(right - 36, 3, right, TOP - 4, 0x2F7F4F);
+      text(right - 30, 4, "IPC", 3, 0xFFFFFF, 1);
     }
   } else {
   draw_desktop();
@@ -1747,8 +1801,8 @@ static void pointer_to(int x, int y, int buttons)
     was_inside = inside;
   }
   if (menu_open) compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
-  compose(ox, oy, ox + PW, oy + PH);
-  compose(px, py, px + PW, py + PH);
+  compose(ox - PHX, oy, ox - PHX + PW, oy + PH);
+  compose(px - PHX, py, px - PHX + PW, py + PH);
 }
 
 /* the wheel: to the window under the pointer (positive: down); over the
@@ -2208,6 +2262,12 @@ static void * timer_thread(void * arg)
 	info = mynos_processInfo(views[i].owner);
 	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) viewer_close(&views[i]);
       }
+      for (i = 0; i < MAXIPC; i++) {              /* an ipcd that ended: no IPC */
+	int info;
+	if (ipc_pids[i] <= 0) continue;
+	info = mynos_processInfo(ipc_pids[i]);
+	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) { ipc_pids[i] = 0; compose(0, 0, W, H); }
+      }
       compose(W - 8 * 8 - 12, 0, W, TOP);          /* the clock */
       /* the volume, every five seconds: soundd may have come, gone, or
          been changed by another program */
@@ -2302,6 +2362,19 @@ static const wire_request_doc requests[] = {
     "A window has the whole screen (on), or its place back: no desktop, no top bar, no "
     "frame; the keys and the mouse go to it. It gets a resize event to the screen's "
     "size (or its old one), to answer with resize. One window at a time." },
+  { 0, "pointer", "(window:I,shape:I)", "U",
+    "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam." },
+  { 0, "remote_calls", "on:B", "U",
+    "This machine's services are being called from another machine (on), or no longer: "
+    "the top bar says IPC while it is on and the caller (ipcd) runs." },
+  { 0, "attach_copy", "window:I", "U",
+    "Give a window pixels that displayd keeps, white, instead of shared ones: for a "
+    "program of another machine (no shared memory), which sends them with put." },
+  { 0, "put", "(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)", "U",
+    "Rectangles of an attach_copy window's pixels: width x height 32-bit little-endian "
+    "pixels, 0xRRGGBB, row after row; shown at once." },
+  { 0, "resize_copy", "(window:I,width:I,height:I)", "U",
+    "An attach_copy window's new size: its pixels white again, to put." },
 };
 
 static void describe(int ch)
@@ -2620,8 +2693,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         int pr, pc;
         for (pr = 0; pr < PH; pr++)
           for (pc = 0; pc < PW; pc++) {
-            int sx = px + pc, sy = py + pr;
-            if (pointer_shape[pr][pc] == ' ' || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
+            int sx = px - PHX + pc, sy = py + pr;
+            if (pointer_shapes[drawn_shape][pr][pc] == ' ' || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
               continue;
             rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
           }
@@ -2680,10 +2753,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     v->own_pointer = 1;
     wire_writer_init(&o);
     wire_reply_ok(&o);
-    wire_put_int(&o, PW);
+    /* the arrow, its hot spot in the top left corner (the columns before
+       PHX are blank in it): a VNC client shows it whatever shape a window
+       asks for (pointer), the protocol telling it no change of shape */
+    wire_put_int(&o, PW - PHX);
     wire_put_int(&o, PH);
     wire_put_int(&o, PH);
-    for (k = 0; k < PH; k++) wire_put_cstring(&o, pointer_shape[k]);
+    for (k = 0; k < PH; k++) wire_put_cstring(&o, pointer_shapes[0][k] + PHX);
     send_reply(ch, &o);
     break;
   }
@@ -2709,6 +2785,96 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     compose(0, 0, W, H);
     break;
   }
+  case 25: {                                       /* remote_calls */
+    int on = wire_get_bool(&r), k, had = -1, free_k = -1;
+    END();
+    for (k = 0; k < MAXIPC; k++) {
+      if (ipc_pids[k] == caller) had = k;
+      else if (ipc_pids[k] <= 0 && free_k < 0) free_k = k;
+    }
+    if (on && had < 0) {
+      if (free_k < 0) { reply_error(ch, "too many callers"); return; }
+      ipc_pids[free_k] = caller;
+    } else if (!on && had >= 0) ipc_pids[had] = 0;
+    reply_unit(ch);
+    compose(0, 0, W, H);
+    break;
+  }
+  case 26: {                                       /* attach_copy */
+    int wid = wire_get_int(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    free(w->copy);
+    if (!(w->copy = malloc((size_t)w->w * w->h * 4))) { reply_error(ch, "out of memory"); return; }
+    memset(w->copy, 0xFF, (size_t)w->w * w->h * 4);
+    if (w->msg) mynos_freeMsg(&w->msg);
+    w->pix = NULL;
+    w->shown = 1;
+    BAR_CHANGED();
+    reply_unit(ch);
+    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    compose_window(w);
+    break;
+  }
+  case 27: {                                       /* put */
+    int wid = wire_get_int(&r), k, nt = (int)wire_get_int(&r);
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
+    if (!(w = find(wid))) { reply_error(ch, "no such window"); return; }
+    if (w->owner != caller) { reply_error(ch, "not your window"); return; }
+    if (w->pix || !w->copy) { reply_error(ch, "put: not an attach_copy window"); return; }
+    for (k = 0; k < nt && !r.error; k++) {
+      int tx = wire_get_int(&r), ty = wire_get_int(&r);
+      int tw = wire_get_int(&r), th = wire_get_int(&r), row;
+      unsigned int n;
+      const unsigned char * px = (const unsigned char *)wire_get_string(&r, &n);
+      if (r.error) break;
+      if (tx < 0 || ty < 0 || tw <= 0 || th <= 0 || tx + tw > w->w || ty + th > w->h
+          || n != (unsigned)(tw * th * 4)) {
+        reply_error(ch, "put: a rectangle outside the window, or not its size");
+        return;
+      }
+      for (row = 0; row < th; row++)
+        memcpy(w->copy + (ty + row) * w->w + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
+      if (tx < x0) x0 = tx;
+      if (ty < y0) y0 = ty;
+      if (tx + tw > x1) x1 = tx + tw;
+      if (ty + th > y1) y1 = ty + th;
+    }
+    END();
+    reply_unit(ch);
+    if (x1 > x0) compose(w->x + x0, w->y + y0, w->x + x1, w->y + y1);
+    break;
+  }
+  case 28: {                                       /* resize_copy */
+    int wid = wire_get_int(&r), ww = wire_get_int(&r), hh = wire_get_int(&r);
+    int ox, oy, ow, oh, full;
+    unsigned int * c;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (w->pix) { reply_error(ch, "resize_copy: not an attach_copy window"); return; }
+    full = fullscreen >= 0 && w == &win[fullscreen];
+    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+      reply_error(ch, "bad size"); return;
+    }
+    if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
+    memset(c, 0xFF, (size_t)ww * hh * 4);
+    free(w->copy);
+    w->copy = c;
+    ox = w->x; oy = w->y; ow = w->w; oh = w->h;
+    w->w = ww; w->h = hh;
+    if (full) { w->x = 0; w->y = 0; }
+    else {
+      if (w->x + ww > W - 1) w->x = W - 1 - ww;
+      if (w->y + hh > H - 1) w->y = H - 1 - hh;
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
+    reply_unit(ch);
+    compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+    compose_window(w);
+    BAR_CHANGED();
+    break;
+  }
   case 10: {                                       /* move */
     int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
     int ox, oy;
@@ -2720,6 +2886,18 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     compose(ox - 1, oy - TITLE - 1, ox + w->w + 5, oy + w->h + 5);
     compose_window(w);
+    break;
+  }
+  case 24: {                                       /* pointer */
+    int wid = wire_get_int(&r), shape = wire_get_int(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (shape < 0 || shape >= NPOINTERS) shape = 0;
+    reply_unit(ch);
+    if (w->pointer != shape) {
+      w->pointer = shape;
+      compose(px - PHX, py, px - PHX + PW, py + PH);
+    }
     break;
   }
   default:

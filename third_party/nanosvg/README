@@ -1,0 +1,8 @@
+NanoSVG (nanosvg.h, nanosvgrast.h), from https://github.com/memononen/nanosvg
+at commit 239e102ec2c691f2902e20ace2ed36ee4a35cfe6: Mikko Mononen's SVG parser and
+rasterizer, under the zlib licence (LICENSE.txt). MyNOS's picture service,
+imaged (services/image), draws SVG pictures with it.
+
+MyNOS's change (marked "MyNOS" in nanosvg.h): the parser's
+preserveAspectRatio is SVG's initial value, xMidYMid meet, when a picture
+gives none (it was none: a viewBox stretched to the picture's size).

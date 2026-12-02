@@ -247,7 +247,8 @@ with `allocPortP`). Protocol **registry/1**
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
 
 Errors start with `not_found`, `exists` or `invalid`; names are at most
-20 bytes (`MAXNAMELEN`, unchanged since 2002).
+63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
+of remote IPC, `classroom-pi-12/fatfs`).
 
 - *The registry makes the port.* On `register` it allocates a port,
   gives it to the caller (`changePortOwner`) and records the caller, as
@@ -627,6 +628,11 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 21 | `screen_close` | `viewer:I` | `U` |
 | 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 | 23 | `fullscreen` | `(window:I,on:B)` | `U`: the window has the whole screen (no desktop, top bar or frame; keys and mouse to it), then a `resize` event; one at a time |
+| 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam |
+| 25 | `remote_calls` | `on:B` | `U`: this machine's services are called from another (ipcd): IPC in the top bar while on and the caller runs |
+| 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
+| 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
+| 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's
@@ -698,12 +704,14 @@ without the card it logs it at boot and ends with code 0. The card reads
 its samples from the kernel's **DMA area**: 64 KB of RAM below 16 MB on a
 64 KB boundary, as ISA DMA requires, chosen at boot where the bootloader
 put nothing and mapped for a driver by call 29 (appendices A and B).
-Two halves of 4 KB (46 ms) play in turn; at the card's interrupt for one,
+Two halves of 8 KB (46 ms) play in turn; at the card's interrupt for one,
 `soundd` fills it again with the mix of what programs play. The output is
-22050 Hz, 16-bit, stereo; after 20 s of silence the card pauses.
+44100 Hz, 16-bit, stereo. Each stream has its own rate (22050 Hz from
+`open`, 8000 to 96000 from `open_at`), which the mix resamples to the
+card's by linear interpolation; after 20 s of silence the card pauses.
 
 On a **Raspberry Pi 4 or 400** the sound goes out over **HDMI**, to the
-screen's loudspeakers (`services/sound/hdmi.c`): the same mix, doubled to
+screen's loudspeakers (`services/sound/hdmi.c`): the same mix, at
 44100 Hz, IEC 958 subframes that a DMA channel feeds to the HDMI
 transmitter from two buffers of 43.5 ms; the screen is told the rate and
 how to rebuild the audio clock from the pixel clock, which `soundd`
@@ -715,18 +723,81 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 
 | Case | Request | Arguments | Reply |
 |---|---|---|---|
-| 0 | `info` (safe) | `U` | `(rate:I,channels:I)` |
-| 1 | `open` | `U` | `I`: a stream |
+| 0 | `info` (safe) | `U` | `(rate:I,channels:I)`: a stream's from `open` (22050, 2) |
+| 1 | `open` | `U` | `I`: a stream at 22050 Hz |
 | 2 | `write` | `(stream:I,samples:S)` | `U`; waits while the stream holds more than a second |
 | 3 | `close` | `stream:I` | `U`, once what it holds has played |
 | 4 | `stop` | `stream:I` | `U`: it ends at once |
 | 5 | `tone` | `(hz:I,ms:I)` | `U`: a square wave, mixed in |
 | 6 | `volume` | `level:I` (0–100, -1 asks) | `I` |
+| 7 | `open_at` | `rate:I` (8000–96000) | `I`: a stream at that rate |
+| 8 | `stream_volume` | `(stream:I,level:I)` (0–100, -1 asks) | `I`: its own volume, before the mix's |
+| 9 | `position` | `stream:I` | `(played:I,queued:I)`: its frames the card has played (the clock a player follows), and those it holds |
+| 10 | `output` (safe) | `U` | `(rate:I,channels:I)`: the card's (44100, 2) |
+| 11 | `open_shared` | `(rate:I,frames:I)`, then a shared message: a 64-byte header and the ring's frames | `I`: a stream whose samples come through that ring |
+| 12 | `wait` | `(stream:I,frames:I)` | `U`, once a shared stream's ring holds that many frames or fewer |
+| 13 | `pause` | `(stream:I,paused:I)` | `U`: paused (1), it is not mixed and its position stays; 0 plays it again |
 
-A stream is its creator's, and goes when that process ends. The pace of
+A stream is its creator's, and goes when that process ends. A C program
+can give a stream its samples through a ring it shares with `soundd`
+(`open_shared`; `mynos-lib/include/mynos_sound.h`, `mynos_sound_ring_*`
+in libmynos): it writes frames and moves its counter on, `soundd`'s mix
+takes them and moves its own; no request and no copy per write. The pace of
 the music is the card's: a program writes a second at a time and waits.
-`play` (chapter 13) plays WAV files and tones; module `Sound` converts a
-WAV file's rate and format on the way.
+`play` (chapter 13) plays tones with module `Sound`, and media files
+through `mediad`.
+
+**mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
+plays media (`doc/decisions/media.md`). A program opens a **session** for
+one media, feeds it the media's bytes in order (a file's, or a
+download's, as they arrive) and plays it; `mediad` finds the format, by
+the MIME Sniffing Standard's rules for audio and video, or from the MIME
+type the program gives, decodes it and writes the sound to a `soundd`
+stream of its own, through a shared ring. The program sends only the
+controls. The decoders are the reference libraries, unchanged, in plain
+C (`third_party/*/README.mynos`): minimp3 (MP3), libvorbis (Vorbis),
+libopus (Opus), dr_flac (FLAC), FAAD2 (AAC, left out by a build with
+`MEDIA_PATENTED=0`), and `mediad`'s own for WAV; the containers are
+libogg's Ogg and `mediad`'s own readers of WebM (Matroska) and MP4,
+plain and fragmented. The encoders' gaps are not played: MP3's LAME
+header, MP4's edit list, Ogg's last granule position and WebM's
+`DiscardPadding` say where the sound starts and ends. A player thread
+tops up each playing session's ring every 20 ms; a ring starts once it
+holds a quarter of a second. The time is the card's: `soundd`'s
+`position`. A session is its creator's and goes when that process ends;
+a media that is not one, or a damaged one, fails its session and nothing
+else. `services/media/mediatool` is the same decoding as a host command,
+for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
+
+| Case | Request | Arguments | Reply |
+|---|---|---|---|
+| 0 | `can_play` (safe) | `type:S` | `S`: `"probably"`, `"maybe"` or `""` (canPlayType's answer, from the type's `codecs` parameter) |
+| 1 | `open` | `hint:S` (a MIME type, `""` to sniff) | `I`: a session |
+| 2 | `feed` | `(session:I,bytes:S)` | `U`; 64 MB a media at most |
+| 3 | `end` | `session:I` | `U`: all the bytes are in |
+| 4 | `info` | `session:I` | `((ready:I,container:S,codec:S),(rate:I,channels:I,duration:I))`, once the headers are read; the duration in ms, -1 unknown |
+| 5 | `play` | `session:I` | `U` |
+| 6 | `pause` | `session:I` | `U` |
+| 7 | `volume` | `(session:I,level:I)` (0–100, -1 asks) | `I` |
+| 8 | `status` | `session:I` | `(state:I,time:I,error:S)`: 0 not played yet, 1 playing, 2 paused, 3 ended, 4 failed, 5 seeking (its bytes awaited); the time played in ms |
+| 9 | `wait` | `session:I` | the same, once ended or failed |
+| 10 | `close` | `session:I` | `U`: it ends, its sound at once |
+| 11 | `seek` | `(session:I,time:I)` (ms) | `I`: the byte offset to feed from next |
+
+A seek drops the sound queued and keeps the session playing or paused
+(an ended one paused). Its reply is the end of the bytes fed so far, or,
+when the place is past or before them, that place: the bytes held are
+dropped and the client fetches from there (a `Range` request). The place
+is exact in WAV, MP3, AAC (ADTS), FLAC, Ogg and MP4 files, to the
+millisecond in WebM, whose timestamps are milliseconds. In an MP3 file a
+place past the bytes fed is estimated from its Xing or Info header, or
+from its bitrate. A FLAC file seeks once all its bytes have come, a
+fragmented MP4 by decoding from its start.
+
+At the end of each media, `mediad` logs its decoding time against the
+time it plays. In QEMU without KVM, an i386 decodes MP3 at about 1.3
+times the speed it plays, AAC at about 1.1 and FLAC at 10; an x86-64
+decodes them at 5 to 20 times.
 
 ## E.16 pagerd: memory from the pager
 

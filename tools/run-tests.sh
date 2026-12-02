@@ -5,13 +5,15 @@
 # Usage: tools/run-tests.sh            exit status 0 if all checks pass
 # The boots run in nine lanes at once (about 5 minutes in all):
 #   a  the first boots: bytecode, effects, the ATA disk, FAT, domains
-#   b  the library, files, the kernel stress test, spawning, the console
+#   b  the library, files, the kernel stress test, spawning, the console,
+#      Ariadne's core, typed IPC between machines (nettools' ipcd)
 #   c  without COM2, and restarting again and again
 #   d  the graphical session: its windows, the recorder, Files, the Tour
 #   e  the network, then the whole system driven by the keyboard, in four
 #      parts that boot at once: e the shell, the toplevel and the editors;
-#   f  the agent, services, httpd, stdio; g packages; h Ctrl-C, fatfs
-#      coming back, the disk's reads, the serial terminal
+#   f  the agent, services, httpd, stdio; g packages, sound and media;
+#      h Ctrl-C, fatfs coming back, the disk's reads, the serial terminal,
+#      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
@@ -219,6 +221,18 @@ if [ -f tests/libs/ramdisk.dsk ]; then
         tests/libs/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logl" || true
     cat "$tmp/logl" >> "$part"
+fi
+}
+
+sec_ariadne() {
+# Ariadne's core (ariadne/, doc/decisions/browser.md): init.byte from the
+# RAM disk is the program make -C ariadne test runs on the host
+if [ -f tests/ariadne/ramdisk.dsk ]; then
+    MEM=64 timeout "${WAIT:-15}" tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/ariadne/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logar" || true
+    cat "$tmp/logar" >> "$part"
 fi
 }
 
@@ -1083,6 +1097,179 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
 fi
 }
 
+sec_ipc() {
+# typed IPC between machines (mynos-3vfk.2), a boot of its own (lane b):
+# the package nettools' sshd and ipcd; the keys made in MyNOS as the
+# manual's 9.10 says (ssh-keygen, its line in authorized_keys, one ssh to
+# trust the host's key); the machine imports its own fatfs (exported
+# read-only) and tmpfs (not exported) as self/fatfs and self/tmpfs,
+# through SSH (a channel forwarded to ipcd), and tests/ipc checks them
+# from inside ("ipctest: done 0 failed"). Two
+# machines, and one of them stopping, were tried by hand
+# (doc/decisions/remote-ipc.md, Tests).
+nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
+if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
+       && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/logipc"
+    w=tests/fat/run-ipc
+    idisk=$w.img
+    rm -rf "$w"; mkdir -p "$w/ipc" "$w/pkg"
+    tar -xf "$nt" -C "$w/pkg" ./nettools.byte
+    printf 'fatfs read-only\n' > "$w/ipc/exports"
+    printf 'self 127.0.0.1\n' > "$w/ipc/peers"
+    printf 'hello, ipc!\n' > "$w/ipc/hello.txt"
+    python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
+        "$w/ipc/big.bin"
+    cp tests/fat/fat16.img "$idisk"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/ipc && mcopy -i $idisk $w/ipc/* ::/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/ipctest.byte"
+    NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc" \
+           -monitor "unix:$tmp/mon-ipc,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq 'mynos:/' "$tmp/logipc" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ssh-keygen\n'; sleep $((4 * slow))
+    tools/type-keys.py "$tmp/mon-ipc" 'cp /disk/ssh/id_ed25519.pub /disk/ssh/authorized_keys\n'
+    sleep 1
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte sshd &\n'; sleep $((4 * slow))
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ssh 127.0.0.1 echo logged-in\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! grep -aq 'Trust it' "$tmp/logipc"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" 'yes\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'logged-in'; do
+        sleep 1; i=$((i + 1))
+    done
+    # (ssh, ending, may still read a key or two: what is typed next waits)
+    sleep $((3 * slow))
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipcd &\n'; sleep $((3 * slow))
+    # (ipcd may not be ready yet on a loaded machine, or its line lost:
+    # ipc says so, and both are typed again; a second ipcd ends at once)
+    n=0
+    while [ $n -lt 4 ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
+        [ $n -gt 0 ] && { tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipcd &\n'; sleep $((3 * slow)); }
+        tools/type-keys.py "$tmp/mon-ipc" '/disk/nettools.byte ipc import self fatfs tmpfs\n'
+        i=0
+        while [ $i -lt $((15 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
+            sleep 1; i=$((i + 1))
+        done
+        n=$((n + 1))
+    done
+    tools/type-keys.py "$tmp/mon-ipc" '/disk/ipctest.byte self\n'
+    i=0
+    while [ $i -lt $((120 * slow)) ] && ! grep -aq 'ipctest: done' "$tmp/logipc"; do
+        sleep 1; i=$((i + 1))
+    done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
+    wait $qemu || true
+    tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
+    # (when it did not finish: the console's last lines, to see why)
+    grep -aq 'ipctest: done' "$tmp/logipc" ||
+        tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
+    rm -rf "$w" "$idisk"
+fi
+}
+
+sec_ipc_pair() {
+# typed IPC between machines: finding and pairing them (mynos-3vfk.5), two
+# boots at once (lane h) on one segment (QEMU's -netdev socket,mcast;
+# tools/net-peer.py dhcp gives their addresses), where a broadcast
+# reaches. A exports fatfs read-only and runs sshd; both run ipcd. B hears
+# A's announcement (ipc peers: new), pairs with it (ipc trust a, its
+# code), is refused while A does not trust it, then A pairs with B (the
+# same code) and tests/ipc's checks pass through sshd's user ipc. Lines
+# "ipcpair: ...". Then a window of B's program on A's screen (phase 2,
+# mynos-3vfk.3): A exports display for windows only and starts its
+# graphical session; B is refused A's screen as a viewer, opens a red
+# window there (MYNOS_DISPLAY=a/display), which A sees, types into, sees
+# turn partly green, and sees go when B's program ends. Lines
+# "ipcwin: ..." (tests/ipc/wintest.ml)
+nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
+if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
+       && [ -f tests/fat/fat16.img ]; then
+    w=tests/fat/run-ipcpair
+    rm -rf "$w"; mkdir -p "$w/a" "$w/b" "$w/pkg"
+    tar -xf "$nt" -C "$w/pkg" ./nettools.byte
+    printf 'fatfs read-only\ndisplay windows\n' > "$w/a/exports"
+    printf '%s\n' '/disk/wintest.byte look c03020 10000 300' '/disk/wintest.byte key' \
+        '/disk/wintest.byte look 20c030 1000 120' '/disk/wintest.byte look c03020 0 120' \
+        > "$w/wincheck.sh"
+    printf 'a\n' > "$w/a/name"
+    printf 'hello, ipc!\n' > "$w/a/hello.txt"
+    python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
+        "$w/a/big.bin"
+    printf 'b\n' > "$w/b/name"
+    for m in a b; do
+        cp tests/fat/fat16.img "$w/$m.img"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/ipc && mcopy -i $w/$m.img $w/$m/* ::/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/wintest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/wincheck.sh"
+    done
+    seg=230.0.0.1:47631
+    python3 tools/net-peer.py dhcp "${seg%:*}" "${seg#*:}" > "$tmp/dhcp-ipc" 2>&1 & dhcp_pid=$!
+    qpids=
+    for m in a b; do
+        : > "$tmp/logipc-$m"
+        NET=1 NETDEV="socket,id=n0,mcast=$seg,localaddr=127.0.0.1" MAC=52:54:00:00:00:$m$m \
+            DISK=$w/$m.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+            services/registry/registry services/fs/memrofs/memrofsd \
+            system/ramdisk.dsk \
+            -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc-$m" \
+               -monitor "unix:$tmp/mon-ipc-$m,server,nowait" &
+        qpids="$qpids $!"
+    done
+    # PATTERN in machine M's console (lines, without "\r"), within S seconds
+    seen() { tr -d '\r' < "$tmp/logipc-$1" | grep -aqE "$2"; }
+    upto() { i=0; while [ $i -lt $(($2 * slow)) ] && ! seen "$1" "$3"; do sleep 1; i=$((i + 1)); done; }
+    tk() { tools/type-keys.py "$tmp/mon-ipc-$1" "$2"; }
+    upto a 40 'mynos:/'; upto b 40 'mynos:/'
+    tk a '/disk/nettools.byte sshd &\n'; upto a 60 'sshd: listening'
+    tk a '/disk/nettools.byte ipcd &\n'; tk b '/disk/nettools.byte ipcd &\n'
+    # B hears A (an announcement every 10 s)
+    n=0
+    while [ $n -lt 8 ] && ! seen b '^a +[0-9.]+:22 +new$'; do
+        sleep $((5 * slow)); tk b '/disk/nettools.byte ipc peers\n'; sleep 2; n=$((n + 1))
+    done
+    seen b '^a +[0-9.]+:22 +new$' && echo "ipcpair: ok heard" >> "$part"
+    tk b '/disk/nettools.byte ipc trust a\n'; upto b 60 'The same \(yes/no\)'
+    tk b 'yes\n'; upto b 20 '^a trusted'
+    tk b '/disk/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
+    tk b '/disk/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
+    tk a '/disk/nettools.byte ipc trust b\n'; upto a 60 'The same \(yes/no\)'
+    tk a 'yes\n'; upto a 20 '^b trusted'
+    ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
+    cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
+    [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
+    tk b '/disk/ipctest.byte a\n'; upto b 180 'ipctest: done'
+    # phase 2: B's window on A's screen
+    tk a 'sh /disk/wincheck.sh &\n'; sleep 2; tk a 'gui\n'
+    tk b '/disk/nettools.byte ipc import a display\n'; upto b 30 '^a/display$'
+    tk b 'export MYNOS_DISPLAY=a/display\n'; sleep 1
+    tk b '/disk/wintest.byte peek\n'; upto b 60 'wintest: (ok|FAIL) peek'
+    sleep $((10 * slow))
+    tk b '/disk/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
+    upto a 150 'wintest: (ok|FAIL) gone'
+    for m in a b; do
+        printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc-$m" >/dev/null || true
+    done
+    for p in $qpids; do wait "$p" || true; done
+    kill "$dhcp_pid" 2>/dev/null || true
+    tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
+    cat "$tmp/logipc-b" "$tmp/logipc-a" | tr -d '\r' | grep -ao 'wintest: .*' |
+        sed 's/^wintest:/ipcwin:/' >> "$part"
+    { grep -aq 'ipcpair: done' "$part" && grep -aq 'ipcwin: ok gone' "$part"; } ||
+        for m in a b; do
+            tr -d '\r' < "$tmp/logipc-$m" | grep -av "$(printf '\033')\\[K" | tail -20 |
+                sed "s/^/ipcpair-log-$m: /" >> "$part"
+        done
+    rm -rf "$w"
+fi
+}
+
 sec_vnc() {
 # vncd (mynos-c9g3.3), a boot of its own (lane c): the graphical session,
 # vncd -a 10.0.2.2 (QEMU's host, through a forwarding), and
@@ -1261,8 +1448,10 @@ history_saved= kilo_saved= edit_saved= edit_utf8= log_shown= sh_saved= trace_cal
 disk_reads=
 serial_same_sh=
 if [ -f system/ramdisk.dsk ]; then
-    # a disk, for /disk and the shell's history: a copy of the FAT16 test image
-    [ -f tests/fat/fat16.img ] && cp tests/fat/fat16.img $img
+    # a disk, for /disk and the shell's history: a copy of the FAT32 test
+    # image (64 MB: the packages installed there, Ariadne's 5 MB among them,
+    # did not fit the FAT16 one's 16)
+    [ -f tests/fat/fat32.img ] && cp tests/fat/fat32.img $img
     # the agent's model: the fake provider (tests/net/llm-test.env); a file
     # of characters the screen's font lacks (doc/decisions/console.md)
     if [ -f $img ]; then
@@ -1274,8 +1463,14 @@ if [ -f system/ramdisk.dsk ]; then
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(1); w.setsampwidth(1); w.setframerate(11025)
 w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for i in range(5512))); w.close()' \
             "tests/fat/run-a440$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
-        rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-llm$p7.env
+        # and one at the card's rate, played as it is (media.md, choice 5):
+        # 0.4 s of 880 Hz, 16-bit stereo 44100 Hz
+        python3 -c 'import sys, wave, math, struct
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
+            "tests/fat/run-a880$p7.wav"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
+        rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
@@ -1335,19 +1530,33 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     wait $qemu || true
     kill $llm7_pid $files7_pid $peer7 2>/dev/null || true
     cat "$log7" >> "$part"
-    # what the sound card played: half a second at 440 Hz, then 0.3 s at
-    # 1320 Hz (windows of 0.1 s, their zero crossings)
+    # what the sound card played: half a second at 440 Hz, 0.4 s at 880 Hz,
+    # 0.4 s at 660 Hz through a shared ring, 0.3 s at 1320 Hz, then half a
+    # second of each media file through mediad (tests/media: MP3 500 Hz,
+    # Vorbis 560, Opus 620, FLAC 740, AAC 800, Opus in WebM 1000; windows
+    # of 0.1 s, their zero crossings)
     python3 - "$wav" <<'PY' && sound_ok=yes
-import sys, wave, struct
-w = wave.open(sys.argv[1]); n = w.getnframes(); rate = w.getframerate()
-s = struct.unpack('<%dh' % (n * w.getnchannels()), w.readframes(n))[::w.getnchannels()]
+import sys, struct
+# (read by hand: QEMU, stopped, leaves the RIFF and data sizes at 0,
+# which Python 3.14's wave refuses)
+b = open(sys.argv[1], "rb").read()
+channels, rate = struct.unpack("<HI", b[22:28]); i = 12
+while i + 8 <= len(b) and b[i:i + 4] != b"data": i += 8 + struct.unpack("<I", b[i + 4:i + 8])[0]
+d = b[i + 8:]; d = d[:len(d) // (2 * channels) * 2 * channels]
+s = struct.unpack('<%dh' % (len(d) // 2), d)[::channels]
 step = rate // 10; hz = []
 for i in range(0, len(s) - step, step):
     seg = s[i:i + step]
     if max(abs(v) for v in seg) > 1000:
         hz.append(sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.1)
-low = sum(1 for f in hz if 430 <= f <= 450); high = sum(1 for f in hz if 1300 <= f <= 1340)
-sys.exit(0 if low >= 3 and high >= 2 else 1)
+low = sum(1 for f in hz if 430 <= f <= 450); mid = sum(1 for f in hz if 870 <= f <= 890)
+ring = sum(1 for f in hz if 650 <= f <= 670); high = sum(1 for f in hz if 1300 <= f <= 1340)
+# (within 3%: QEMU's recording of an emulated card wanders by about 2%
+# under TCG, soundd's own tone too; the tones stay apart)
+media = {f0: sum(1 for f in hz if abs(f - f0) <= f0 * 0.03) for f0 in (500, 560, 620, 740, 800, 1000)}
+missing = [f0 for f0, n in media.items() if n < 3]
+if missing: print("sound: no %s Hz in the recording" % missing, file=sys.stderr)
+sys.exit(0 if low >= 3 and mid >= 2 and ring >= 2 and high >= 2 and not missing else 1)
 PY
     if [ -f $img ]; then
         tools/in-container.sh dev mtype -i $img ::/.history \
@@ -1621,7 +1830,13 @@ s7_packages() {
     # sound (mynos-7jn): soundd's protocol as module Sound has it, a WAV
     # file converted and played, a tone; the recording is checked below
     waitfor "Directions: north" 90; sleep 2
-    shcmd 'play check; play /disk/a440.wav; play -t 1320 300' 30
+    # Ariadne, a package since 2026-11-29 (packages/ariadne): installed,
+    # then its checks of imaged, compd, fontd and jsd
+    tools/type-keys.py "$mon7" 'pkg install ariadne\n'
+    waitfor "pkg: ariadne 0.1 installed" 120
+    # mediad's decoding, by mediatool, the same code (services/media): on
+    # every architecture, AArch64's virt too, which has no sound card
+    shcmd 'ariadne --check-images; ariadne --check-js; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -1693,14 +1908,14 @@ for lane in ${LANES:-$lanes_all}; do
         : > "$part"
         case $lane in
             a) timed sec_first; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
-            b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_stress; timed sec_spawn; timed sec_console ;;
+            b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc ;;
             d) timed sec_gui ;;
             i) timed sec_gui2 ;;
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
-            h) timed sec_seventh_d ;;
+            h) timed sec_seventh_d; timed sec_ipc_pair ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -1722,6 +1937,17 @@ expect() {
         printf 'ok    %s\n' "$1"
     else
         printf 'FAIL  %s\n' "$1"; fail=1
+    fi
+}
+# a line of mediatool's: $1, then a tone within 1% of $2 Hz (its zero
+# crossings: their count in half a second is one short, or not, and the
+# float decoders round apart on each architecture)
+expect_media() {
+    t=$(grep -aF -- "$1, tone " "$log" | head -n 1 | sed 's/.*, tone \([0-9]*\) Hz.*/\1/')
+    if [ -n "$t" ] && [ $(( (t - $2) * (t - $2) * 10000 )) -le $(( $2 * $2 )) ]; then
+        printf 'ok    %s, tone %s Hz\n' "$1" "$2"
+    else
+        printf 'FAIL  %s, tone %s Hz (%s)\n' "$1" "$2" "${t:-no line}"; fail=1
     fi
 }
 if [ -z "$lanes_ok" ]; then
@@ -1800,6 +2026,9 @@ if [ -f tests/mynos-ocaml/mynos_test.byte ]; then
 fi
 if [ -f tests/libs/ramdisk.dsk ]; then
     expect "libs: all checks passed"
+fi
+if [ -f tests/ariadne/ramdisk.dsk ]; then
+    expect "ariadne: all checks passed"
 fi
 if [ -f tests/files/ramdisk.dsk ]; then
     expect "files: all checks passed"
@@ -1918,13 +2147,31 @@ if [ -f system/ramdisk.dsk ]; then
     expect "1. file:/tmp/x.html"                      # links made absolute
     expect "[hi____] [ Go ]"                          # a form's fields
     expect "ccc  d"                                   # a table as a grid
+    expect "pkg: ariadne 0.1 installed"                # Ariadne, a package
+    expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
+    expect "ariadne: compd: all checks passed"         # compression: compd, from Ariadne
+    expect "ariadne: fontd: all checks passed"         # fonts: fontd, from Ariadne
+    expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
+    # media (mynos-gyzz.2): mediad answers, and decodes each file to its
+    # length and its tone, sound card or not (mediatool, the same code)
+    expect "play: mediad describes media/1 as media.ml does"
+    expect "play: mediad answers canPlayType"
+    expect "play: mediad seeks"
+    expect_media "mp3 mp3 44100 Hz 2 ch, duration 22050, decoded 22050" 500
+    expect_media "ogg vorbis 44100 Hz 2 ch, duration 22050, decoded 22050" 560
+    expect_media "ogg opus 48000 Hz 2 ch, duration 24000, decoded 24000" 620
+    expect_media "flac flac 44100 Hz 2 ch, duration 22050, decoded 22050" 740
+    expect_media "mp4 aac 44100 Hz 2 ch, duration 22050, decoded 22050" 800
+    expect_media "webm opus 48000 Hz 2 ch, duration 24384, decoded 24000" 1000
     if [ -n "$pc" ]; then                            # no sound card on virt
     expect "soundd: Sound Blaster 16 (DSP 4.05)"
     expect "play: soundd describes sound/1 as sound.ml does"
+    expect "play: a stream's position follows the card"
+    expect "ringtest: 19200 frames through a shared ring, played"
     if [ -n "$sound_ok" ]; then
-        echo "ok    sound: a WAV file and a tone, as the card played them"
+        echo "ok    sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"
     else
-        echo "FAIL  sound: a WAV file and a tone, as the card played them"; fail=1
+        echo "FAIL  sound: WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, and MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), as the card played them"; fail=1
     fi
     else expect "soundd: no Sound Blaster at 0x220: no sound"; fi
     if [ -n "$httpd_private" ]; then
@@ -2025,6 +2272,17 @@ PY
     fi
     expect "gui: displayd describes display/1 as display.ml does"
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
+    expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
+    expect "ipcpair: ok heard"                         # ipcd's announcement heard
+    expect "ipcpair: ok refused until trusted"         # before the other trusts this one
+    expect "ipcpair: ok the same code on both"         # ipc trust's code
+    expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
+    expect "ipcwin: ok peek refused"                   # display exported for windows only
+    expect "ipcwin: ok window"                         # B's window, on A's screen
+    expect "ipcwin: ok seen c03020"                    #   seen there, red
+    expect "ipcwin: ok key"                            #   A's key reached B's program
+    expect "ipcwin: ok seen 20c030"                    #   B's green square, only what changed sent
+    expect "ipcwin: ok gone"                           #   closed when B's program ended
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"

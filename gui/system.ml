@@ -525,12 +525,14 @@ let () =
             ignore (Gfx.text ~max:cols g (x + 6) (y + 20)
                       (if ghost then Printf.sprintf "pid %d, ended" n.pid
                        else Printf.sprintf "pid %d \xc2\xb7 %d thr" n.pid n.threads) Gui.muted);
-            (* the language: a tag at the bottom right *)
-            let tag_w = if n.lang = "" then 0 else 8 * String.length n.lang + 6 in
-            if n.lang <> "" && w > 70 then begin
+            (* the language: a tag at the bottom right (in a narrow box, a
+               row of many services, its short form: ML, C) *)
+            let label = if n.lang = "OCaml" && w <= 90 then "ML" else n.lang in
+            let tag_w = if label = "" then 0 else 8 * String.length label + 6 in
+            if label <> "" && w >= tag_w + 30 then begin
               let tx = x + w - tag_w - 3 and ty = y + h - 18 in
               Gfx.fill g tx ty tag_w 15 (if n.lang = "OCaml" then 0xE8762C else 0x5A6670);
-              ignore (Gfx.text g (tx + 3) (ty - 1) n.lang 0xFFFFFF)
+              ignore (Gfx.text g (tx + 3) (ty - 1) label 0xFFFFFF)
             end;
             if n.names <> [] then
               ignore (Gfx.text ~max:((w - 12 - tag_w) / 8) g (x + 6) (y + 35)
@@ -747,8 +749,8 @@ let () =
                                    requests; programs (green) ask. All talk through the kernel.";
          line 2 ~colour:Gui.muted "A new process appears outlined; one that ends fades away. \
                                    Click a box, the kernel or a device for what it is.";
-         line 4 ~colour:Gui.muted "Each box says what it is written in: OCaml (bytecode, on \
-                                   ocamlrun) or C (native).";
+         line 4 ~colour:Gui.muted "Each box says what it is written in: OCaml (ML in a narrow box: \
+                                   bytecode, on ocamlrun) or C (native).";
          line 3 ~colour:Gui.muted "A recording (the field: a file to Open, or a command to \
                                    Record; Files: choose one) is replayed here step by step.");
       (* the file picker, over the rest *)
