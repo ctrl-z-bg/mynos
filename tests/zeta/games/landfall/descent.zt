@@ -52,8 +52,8 @@ sprite capsule_s = png "descent/sprites/capsule.png" size 16 palette sprite8 sha
 sprite boom_s = png "descent/sprites/boom.png" size 16 palette sprite8 shared group descent
 sprite warden_s = png "descent/sprites/warden.png" size 16 layers 2 figure (32, 32) palette sprite8 shared group descent
 
-song descent_m = mml "music/descent.mml"
-song descent_boss_m = mml "music/descent_boss.mml"
+song descent_m = mml "music/descent.mml" bank auto
+song descent_boss_m = mml "music/descent_boss.mml" bank auto
 object aim = Aim(dirs 32, speeds [1.25], cell 16, bank auto)
 
 # the HUD strip (msxdsl's BitmapHud: page 0 lines 212..235, shown under the view):

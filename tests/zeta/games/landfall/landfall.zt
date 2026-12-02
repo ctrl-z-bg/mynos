@@ -143,8 +143,8 @@ game "LANDFALL" for msx2 megarom 256
 image picture = png "title.png" mode 8 opaque
 image ending_pic = png "ending.png" mode 8 opaque
 image digits = png "digits.png" mode 8 opaque cells (8, 8)
-song title_m = mml "music/title.mml"
-song ending_m = mml "music/ending.mml"
+song title_m = mml "music/title.mml" bank auto
+song ending_m = mml "music/ending.mml" bank auto
 
 # ---------------------------------------------------------------- common.py
 const HUD_INK = 254                 # GRB(7, 7, 2): pale yellow

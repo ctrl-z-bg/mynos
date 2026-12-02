@@ -747,10 +747,17 @@ sfx crash = beep noise frames 8 [ms 3]
   · period), a step at volume 0 silent; `noise` becomes `beep noise`.
 - **ZX 48K:** it has no music; `play` of a song is an error, except with
   `music none on zx48`.
-- **Music in the audio bank:** the music and the effects are put by the
-  compiler in the audio bank (MegaROM, 128K), which the frame handler
-  switches in. An `mml` is compiled for the target's frequency; a `pt3`
-  is at 50 Hz, and on MSX at 60 Hz the player skips one frame in six.
+- **Music in the audio bank** (built 2026-12-02): `bank auto` at the end
+  of a `song` or an `sfx` line puts its data in the audio bank, one bank
+  for all of them (every song and effect has it, or none: the players
+  read one bank). On the MSX a MegaROM's bank (the first with room); on
+  the 128K a bank at 0xC000 (the first the program does not name). The
+  players stay out of the banks (page 1; under 0xC000) and a wrapper
+  (`za_…`) maps the bank around each call, the frame interrupt's too. On
+  the 48K, and on the 128K when bank 7 stays at 0xC000 (a world's or a
+  scroller's second screen, `ula.draw_to`), the data stays in the
+  program. An `mml` is compiled for the target's frequency; a `pt3` is
+  at 50 Hz, and on MSX at 60 Hz the player skips one frame in six.
 
 ## B4. Input
 
@@ -902,7 +909,8 @@ The full signatures are in the annex.
   code's blocks go in banks 1, 3, 4, 6, 7 at 0xC000 (up to 0xFDFD), its
   tables and tiles stay in the program; on the 48K `bank auto` is the
   program's memory (tests/zeta/games/bankauto.zt on the MSX2 and both
-  Spectrums). Not yet: the audio bank.
+  Spectrums). The audio bank: `bank auto` on the songs and effects
+  (§B3, built 2026-12-02; LANDFALL's are there).
 - **A table of bank N read from elsewhere** is an error (built
   2026-12-01): `P (f.zt:12) reads the table T of bank 4 from bank 6`.
 - **The tables read by the interrupt** go in bank 0 or in the audio bank;
@@ -928,7 +936,7 @@ the slimes, the archers, the Guardian, the title and the end in banks 3
 and 4). On the 128K the same (v0.5): `proc … bank N`
 with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
-7 there). Not built: the audio bank. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
 
 `part NAME:` (ZX) splits the game into parts loaded from the tape one at a

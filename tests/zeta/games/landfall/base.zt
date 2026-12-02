@@ -64,7 +64,7 @@ sprite burst_s = png "base/sprites/boom.png" size 16 palette base_p shared group
 const K_CHIP = 0
 const K_LIFE = 1
 
-song base_m = mml "music/base.mml"
+song base_m = mml "music/base.mml" bank auto
 object aim = Aim(dirs 32, speeds [1.25], cell 16, bank auto)    # Descent's aimed bullets
 
 # the rooms (room r = ry * 3 + rx)

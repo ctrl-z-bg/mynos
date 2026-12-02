@@ -1212,8 +1212,12 @@ let rec decl ?(at = 0) src =
       mk (if kw = "map" then Map w else World w)
     | TName "song" :: TName n :: TOp "=" :: TName "pt3" :: TStr f :: rest ->
       (* song NAME = pt3 "f.pt3" [once]: a Vortex Tracker II module *)
-      let opts = List.map (function TName w -> w, None | t -> err no "%s is not expected here" (show t)) rest in
-      mk (Song (n, [ ('p', f) ], opts))
+      let rec opts = function
+        | [] -> []
+        | TName "bank" :: TName "auto" :: r -> ("bank", Some { e = Name "auto"; at = no }) :: opts r
+        | TName w :: r -> (w, None) :: opts r
+        | t :: _ -> err no "%s is not expected here" (show t) in
+      mk (Song (n, [ ('p', f) ], opts rest))
     | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
       (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
       let st = { toks = rest; no } in
@@ -1247,10 +1251,14 @@ let rec decl ?(at = 0) src =
     | TName "sfx" :: TName n :: TOp "=" :: TName "afb" :: TStr path :: rest ->
       (* an ayFX bank: n.NAME of each effect, by its name in the bank or
          by names "a b c" *)
-      let names = match rest with
+      (* (bank auto at the end: the audio bank) *)
+      let bank, rest = match List.rev rest with
+        | TName "auto" :: TName "bank" :: r -> [ "bank", Some { e = Name "auto"; at = no } ], List.rev r
+        | _ -> [], rest in
+      let names = bank @ match rest with
         | [] -> []
         | [ TName "names"; TStr s ] -> [ "names", Some { e = Str s; at = no } ]
-        | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"]" n in
+        | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"] [bank auto]" n in
       mk (Sfx (n, ("afb", Some { e = Str path; at = no }) :: names))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
       (* another machine's kind: kept for the check to refuse if chosen *)

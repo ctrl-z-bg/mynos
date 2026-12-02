@@ -23,7 +23,7 @@ sprite hauler_s = png "run/sprites/hauler.png" size 16 palette dusk_p shared gro
 sprite drone_s = png "run/sprites/drone.png" size 16 palette dusk_p shared group run
 sprite cell_s = png "run/sprites/cell.png" size 16 palette dusk_p shared group run
 sprite boom_s = png "run/sprites/boom.png" size 16 palette dusk_p shared group run
-song run_m = mml "music/run.mml"
+song run_m = mml "music/run.mml" bank auto
 
 # ---------------------------------------------------------------- the course (run.py's tables)
 # course.csv: segments (rows, left, width, ground); each bends the road row

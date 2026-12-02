@@ -24,8 +24,8 @@ sprite slab_s = png "caves/sprites/lift.png" size 16 palette caves_p shared grou
 sprite card_s = png "caves/sprites/card.png" size 16 palette caves_p shared group caves
 sprite blast_s = png "caves/sprites/boom.png" size 16 palette caves_p shared group caves
 
-song caves_m = mml "music/caves.mml"
-sfx fx = afb "landfall.afb"
+song caves_m = mml "music/caves.mml" bank auto
+sfx fx = afb "landfall.afb" bank auto
 
 const F_STAND = 0
 const F_WALK = 1

@@ -232,6 +232,12 @@ let in_irq = ref false
 (* a line interrupt (Scroller hardware's split): wait frame waits for the
    frame counter, not for any interrupt *)
 let line_wait = ref false
+(* the audio bank (bank auto on the songs and effects): the players in
+   page 1, called through za_ wrappers that map the bank around them *)
+let audio_bank = ref 0
+let audio_family r =
+  List.exists (fun p -> String.starts_with ~prefix:p r) [ "rt_music"; "rt_mus_"; "rt_afx"; "rt_sfx"; "rt_snd"; "rt_pt3" ]
+let audio_calls : (string, unit) Hashtbl.t = Hashtbl.create 8
 let di () = if not !in_irq then emit "di"
 let ei () = if not !in_irq then emit "ei"
 
@@ -377,6 +383,7 @@ and rt_call r args =
         if hard_a then emit "push af";
         gen8 a; emit "ld %s,a" reg;
         if hard_a then emit "pop af") easy;
+  let r = if !audio_bank > 0 && audio_family r then (Hashtbl.replace audio_calls r (); "za_" ^ r) else r in
   if keep = [] then emit "call %s" r
   else begin
     emit "call %s ;@safe" r;
@@ -1263,6 +1270,11 @@ let build (g : game) =
   let columns_end = !next_page lsl 8 in
   (* the code *)
   Hashtbl.reset jumps; jcount := 0;
+  (* (the 128K with bank 7 kept at 0xC000, a world's or a scroller's
+     second screen, the game's: the songs stay in the program) *)
+  audio_bank := (if zx () && (g.bank7 || (List.mem_assoc "ZW_TAKEN" g.equates || List.mem_assoc "ZS_ROWS" g.equates) && !shadow_ok)
+                 then 0 else g.audio_bank);
+  Hashtbl.reset audio_calls;
   line_wait := g.line_irq <> None && not (zx ());
   let irq_world = match g.vblank with Some v -> world v | None -> Hashtbl.create 1 in
   (* MegaROM code banks: a proc's text cut out to its bank's buffer *)
@@ -1329,7 +1341,9 @@ let build (g : game) =
   let code_banks = banked_labels <> [] || g.sbank > 0 || g.sbank_b > 0 in
   if code_banks && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
     fail "ula.shadow and ula.bank with code banks: both write port 0x7FFD (not yet together)";
-  if code_banks then use "zt_bank_vars";
+  if !audio_bank > 0 && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
+    fail "ula.shadow and ula.bank with the audio bank (bank auto on the songs): both write port 0x7FFD (not yet together)";
+  if code_banks || !audio_bank > 0 then use "zt_bank_vars";
   let hook = g.uses_ticks || g.vblank <> None in
   (match g.line_irq with Some (_, r) -> use r; use "rt_v9938_sync"; use "rt_v9938_vars" | None -> ());
   (* the controls of a controls: block: the routine that reads them *)
@@ -1494,6 +1508,8 @@ let build (g : game) =
   if columns_end > ram0 then
     pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" ram0 (ram0 + 1) (columns_end - ram0 - 1);
   if init_bytes <> [] then pr "    ld hl,ram_init_data\n    ld de,0x%04X\n    ld bc,%d\n    ldir\n" ram_base (List.length init_bytes);
+  (* the 128K: bank 0 at 0xC000 from the boot (rv_bank's 1 is the MSX's) *)
+  if zx () && (code_banks || !audio_bank > 0) then pr "    xor a\n    ld (rv_bank),a\n";
   let zsize = ram_end - zero_start in
   if zsize = 1 then pr "    xor a\n    ld (0x%04X),a\n" zero_start
   else if zsize > 1 then pr "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir\n" zero_start (zero_start + 1) (zsize - 1);
@@ -1516,30 +1532,33 @@ let build (g : game) =
     pr "; the frame interrupt (IM2): the frame counter, the handler\nrt_isr:\n    push af\n    push bc\n    push de\n    push hl\n    push ix\n    push iy\n    ex af,af'\n    push af\n    exx\n    push bc\n    push de\n    push hl\n";
     if hook then pr "    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 0 at 0xC000 while the handler runs *)
-    if code_banks then pr "    ld a,(rv_bank)\n    push af\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
+    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    xor a\n    ld (rv_bank),a\n    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks then pr "    pop af\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
+    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n    or 0x10\n    ld bc,0x7FFD\n    out (c),a\n";
     pr "    pop hl\n    pop de\n    pop bc\n    exx\n    pop af\n    ex af,af'\n    pop iy\n    pop ix\n    pop hl\n    pop de\n    pop bc\n    pop af\n    ei\n    reti\n\n"
   end else
   if hook then begin
     pr "; the frame interrupt (H.TIMI): the frame counter, the handler\nrt_isr:\n    push af\n    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 1 in page 2 while the handler runs *)
-    if code_banks then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (0x77FF),a\n";
+    (* (rv_bank too: a wrapper the handler calls maps back what it finds there) *)
+    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n    ld (0x77FF),a\n";
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks then pr "    pop af\n    ld (0x77FF),a\n";
+    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n    ld (0x77FF),a\n";
     pr "    pop af\n    ret\n\n"
   end;
   (match g.line_irq with
    | Some (_, r) ->
      (* S#1 read (it clears FH), R#15 back to 0 before the BIOS reads S#0;
         the routine when FH was set *)
-     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (0x77FF),a\n    call %s\n    pop af\n    ld (0x77FF),a\n    ret\n\n" r else Printf.sprintf "    jp %s\n\n" r)
+     pr "; the line interrupt (H.KEYI)\nrt_keyi:\n    ld a,1\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    in a,(VDP_CTRL)\n    ld b,a\n    xor a\n    out (VDP_CTRL),a\n    ld a,0x8F\n    out (VDP_CTRL),a\n    ld a,b\n    rrca\n    ret nc\n%s" (if code_banks || !audio_bank > 0 then Printf.sprintf "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n    ld (0x77FF),a\n    call %s\n    pop af\n    ld (rv_bank),a\n    ld (0x77FF),a\n    ret\n\n" r else Printf.sprintf "    jp %s\n\n" r)
    | None -> ());
   (* a MegaROM: the routines that map a bank in page 2 (and what they
      call while it is in) stay in page 1, before the code *)
+  (* the 128K's audio bank: its tables written there, not here *)
+  let in_audio (s : Check.sym) = zx () && !audio_bank > 0 && List.mem s.label g.audio_tables in
   let print_tables () =
     pr "; ---- tables\n";
-    List.iter (fun s ->
+    List.iter (fun s -> if not (in_audio s) then
         match s.sty with
         | Rom (Str, _) ->
           pr "%s:\n" s.label;
@@ -1557,8 +1576,13 @@ let build (g : game) =
           rows vals
         | _ -> ()) g.tables;
   in
+  (* the 128K's banks at 0xC000: code's, the audio's *)
+  let zx_bank_list bank_texts = List.sort_uniq Stdlib.compare (List.map fst bank_texts @ (if !audio_bank > 0 then [ !audio_bank ] else [])) in
+  let audio_rts = if !audio_bank > 0 then List.filter audio_family (List.map (fun r -> r.rname) routines) else [] in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
-                                      @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else []) else [] in
+                                      @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
+                                      @ audio_rts
+    else audio_rts in
   (* (and what they call: page 2 is the bank they read while they run) *)
   let pinned =
     let rec close acc = function
@@ -1569,6 +1593,15 @@ let build (g : game) =
         close (n :: acc) (deps @ rest) in
     close [] pinned in
   List.iter (fun r -> if List.mem r.rname pinned then pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
+  (* the audio bank: a player called with its bank in page 2 (A kept
+     through AF', as the trampolines; rv_bank first, so the interrupt
+     maps it back) *)
+  if !audio_bank > 0 then
+    Hashtbl.iter (fun r () ->
+        let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
+          else "    ld (rv_bank),a\n    ld (0x77FF),a\n" in
+        pr "za_%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    ld a,%d\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" r !audio_bank map r map)
+      audio_calls;
   (* code banks: a call (or jp) to a proc of another bank, or from a bank
      to the home, goes through a trampoline in page 1 that maps the
      callee's bank (bank 1 for the home: it may sit in page 2) and maps
@@ -1807,10 +1840,23 @@ let build (g : game) =
     (* the 128K's code banks, each at 0xC000 *)
     List.iter (fun b ->
         pr "; ---- bank %d\n    org 0xC000\n%s" b (match List.assoc_opt b bank_texts with Some t -> t | None -> "");
+        if b = !audio_bank then
+          List.iter (fun (s : Check.sym) ->
+              if in_audio s then begin
+                pr "%s:\n" s.label;
+                let et = match s.sty with Rom (et, _) -> et | t -> t in
+                let rec rows = function
+                  | [] -> ()
+                  | l -> let row = List.filteri (fun i _ -> i < 16) l and rest = List.filteri (fun i _ -> i >= 16) l in
+                    if elem_size et = 2 then pr "    dw %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFFFF)) row))
+                    else pr "    db %s\n" (String.concat "," (List.map (fun v -> string_of_int (v land 0xFF)) row));
+                    rows rest in
+                rows (List.map (Check.raw_of 0 et) s.rom)
+              end) g.tables;
         (* IM2's table and jump (0xFDFD, 0xFE00) in every bank: an
            interrupt while a bank is at 0xC000 finds them there too *)
         pr "bank%d_end:\n    ASSERT bank%d_end <= 0xFDFD, \"bank %d is full\"\n    ds 0xFDFD - $, 0\n    jp rt_isr\n    ds 257, 0xFD\n    ds 0x10000 - $, 0\n" b b b)
-      (List.sort Stdlib.compare (List.map fst bank_texts))
+      (zx_bank_list bank_texts)
   end
   else
   pr "rom_end:\n    ASSERT rom_end <= 0x%04X, \"the ROM is full\"\n    ds 0x%04X - $, 0xFF\n" (0x4000 + g.rom_size) (0x4000 + g.rom_size);
@@ -1985,10 +2031,10 @@ let build (g : game) =
   let report = Buffer.contents report in
   (* the 128K's code banks follow the image: each 16 KB, cut out *)
   let rom, zx_banks =
-    if zx () && code_banks && !Check.auto_top > 0 then o.Zasm.bytes, []    (* bank auto's measuring build: its labels only *)
-    else if zx () && code_banks then begin
+    if zx () && (code_banks || !audio_bank > 0) && !Check.auto_top > 0 then o.Zasm.bytes, []    (* bank auto's measuring build: its labels only *)
+    else if zx () && (code_banks || !audio_bank > 0) then begin
       let main = (try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0) - 0x8000 in
-      let bs = List.sort Stdlib.compare (Hashtbl.fold (fun b _ acc -> b :: acc) bank_code []) in
+      let bs = zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
       String.sub o.Zasm.bytes 0 main,
       List.mapi (fun i b -> b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
     end else o.Zasm.bytes, [] in

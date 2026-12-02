@@ -138,6 +138,8 @@ type game = {
   sc8 : bool;                           (* screen bitmap256 (screen 8) in the program *)
   tbtext : bool;                        (* text drawn on a bitmap page (vdp.print) *)
   banked : (int * sym) list;            (* its banks' tables *)
+  audio_bank : int;                     (* the songs' and effects' bank (bank auto on them), or 0 *)
+  audio_tables : string list;           (* their labels (the 128K: in g.tables, gen puts them in the bank) *)
   globals : sym list;
   tables : sym list;
   strings : (string * string) list;     (* label, text *)
@@ -673,6 +675,17 @@ let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
+(* the audio bank: the songs and effects with bank auto (their tables, a
+   declaration's line), the others (name, line), the bank chosen *)
+let audio : (sym * int) list ref = ref []
+let audio_not : (string * int) list ref = ref []
+let audio_bank = ref 0
+let audio_labels : string list ref = ref []
+let to_audio line n opts syms =
+  match List.assoc_opt "bank" opts with
+  | Some (Some { Syntax.e = Name "auto"; _ }) -> List.iter (fun s -> audio := (s, line) :: !audio) syms
+  | Some _ -> err line "%s … bank: bank auto (the audio bank)" n
+  | None -> audio_not := (n, line) :: !audio_not
 (* a tiles' tables in a bank (read by code of that bank, as a const's) *)
 let tile_tables : (string * int) list ref = ref []
 let reserved_banks : int list ref = ref []             (* the banks the program names: no images there *)
@@ -3702,7 +3715,7 @@ let check (decls : Syntax.decl list) : game =
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; banked := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -4269,7 +4282,7 @@ let check (decls : Syntax.decl list) : game =
         (* a PT3 module, played from ROM as it is (msxdsl's Music.from_pt3):
            its version (3.x, byte 13) and tone table (byte 99) choose the
            tables the player takes *)
-        List.iter (fun (k, _) -> if k <> "once" then err line "song … pt3 … %s: not yet" k) opts;
+        List.iter (fun (k, _) -> if k <> "once" && k <> "bank" then err line "song … pt3 … %s: not yet" k) opts;
         let data = read_rel line f in
         if String.length data < 100 || String.sub data 0 13 <> "ProTracker 3." then err line "%s: not a PT3 module" f;
         let ver = match data.[13] with '0' .. '9' as c -> Char.code c - 48 | _ -> 6 in
@@ -4284,11 +4297,13 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, String.length data); owner = ""; init = None;
                   rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) } in
         define n (GRom s) line;
+        let grom x = match Hashtbl.find globals x with GRom s, _ -> s | _ -> assert false in
+        to_audio line n opts [ s; grom ntn; grom vtn ];
         songs := n :: !songs;
         pt3s := (n, ("t_" ^ ntn, "t_" ^ vtn, ver lor (if List.mem_assoc "once" opts then 0 else 0x80))) :: !pt3s
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
-        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "bank" ]) then err line "song … %s: not yet" k) opts;
         let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
         let channels, loop = match List.assoc_opt 'f' parts with
           | Some f ->
@@ -4305,6 +4320,7 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
+        to_audio line n opts [ s ];
         songs := n :: !songs
       | Sfx (n, opts) when List.mem_assoc "afb" opts ->
         (* an ayFX bank (msxdsl's Sfx.from_afb): each effect a table,
@@ -4334,6 +4350,7 @@ let check (decls : Syntax.decl list) : game =
                 sfxs := full :: !sfxs; beeps := full :: !beeps
               end else begin
                 define full (GRom s) line;
+                to_audio line full opts [ s ];
                 sfxs := full :: !sfxs; afxs := full :: !afxs
               end) names
       | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
@@ -4346,7 +4363,7 @@ let check (decls : Syntax.decl list) : game =
         if not (String.starts_with ~prefix:"zx" !build_target) then err line "sfx %s = beep: the ZX Spectrum's beeper (put it under when zx48:)" n;
         let bytes =
           if List.mem_assoc "beep" opts then begin
-            List.iter (fun (k, _) -> if not (List.mem k [ "beep"; "hz"; "noise"; "frames"; "ms" ]) then
+            List.iter (fun (k, _) -> if not (List.mem k [ "beep"; "hz"; "noise"; "frames"; "ms"; "bank" ]) then
                           err line "sfx … = beep … %s?" k) opts;
             let noise = opt "noise" <> None in
             let steps = if noise then List.init (one "frames" 8) (fun i -> Some (1500 + 300 * (i land 3)))
@@ -4355,7 +4372,7 @@ let check (decls : Syntax.decl list) : game =
           end else begin
             List.iter (fun (k, _) ->
                 if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
-                if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+                if not (List.mem k [ "volume"; "period"; "noise"; "bank" ]) then err line "sfx … %s: not yet" k) opts;
             Mml.beep_of_tone ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
           end in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
@@ -4366,7 +4383,7 @@ let check (decls : Syntax.decl list) : game =
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) ->
             if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
-            if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+            if not (List.mem k [ "volume"; "period"; "noise"; "bank" ]) then err line "sfx … %s: not yet" k) opts;
         let ints k = match opt k with
           | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
           | _ -> [] in
@@ -4377,6 +4394,7 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
+        to_audio line n opts [ s ];
         sfxs := n :: !sfxs
       | Main _ -> mains := d :: !mains
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
@@ -4929,11 +4947,33 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if String.starts_with ~prefix:"zx" !build_target then
                                  List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
                                                       owner = ""; init = None; rom = [] }) !scrollers else []) in
+  (* the audio bank: every song and effect, or none (the players read one
+     bank); the first with room, after the images (SPEC B3, B9) *)
+  (match !audio, !audio_not with
+   | [], _ -> ()
+   | (_, l) :: _, (n, _) :: _ -> err l "bank auto on a song or an effect: every one in the audio bank (%s has no bank auto)" n
+   | (_, l) :: _, [] ->
+     let syms = List.sort_uniq (fun a b -> compare a.label b.label) (List.map fst !audio) in
+     audio_labels := List.map (fun s -> s.label) syms;
+     if !build_target = "zx128" then
+       (* the 128K: the first of the banks at 0xC000 the program does not
+          name (bank auto's code fits around it); the tables stay among
+          the program's, gen writes them in the bank *)
+       audio_bank := (match List.filter (fun b -> not (List.mem b !reserved_banks)) [ 1; 3; 4; 6; 7 ] with
+           | b :: _ -> b | [] -> err l "the audio bank: the program names every bank of the 128K")
+     else if String.starts_with ~prefix:"zx" !build_target then audio_labels := []   (* the 48K: the program's memory *)
+     else begin
+       if !megarom = 0 then err l "bank auto on a song or an effect: a MegaROM's (game … megarom N)";
+       let size s = match s.sty with Rom (U8, _) -> List.length s.rom | _ -> 2 * List.length s.rom in
+       let b = alloc_bank l "the audio bank (the songs and effects)" (List.fold_left (fun a s -> a + size s) 0 syms) in
+       List.iter (fun s -> banked := (b, s.label) :: !banked) syms;
+       audio_bank := b
+     end);
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
-  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms;
+  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms; audio_bank = !audio_bank; audio_tables = !audio_labels;
     sbank = (match !scrollers with s :: _ -> s.s_bank | [] -> 0);
     fixed_top = !fixed_top;
     bank7 = !bank7; sc8 = !sc8; tbtext = !tbtext;

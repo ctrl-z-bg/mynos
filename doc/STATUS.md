@@ -3479,3 +3479,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the tables it names. LANDFALL names no bank, msxdsl's screens on every
   check. The comparisons' run_rom takes PNGS (a picture at many frames
   in one run). Left in mynos-3rsx.27: the audio bank.
+- **2026-12-02** — Zeta's audio bank: `bank auto` on the songs and
+  effects puts their data in one bank (MSX MegaROM; the 128K at 0xC000).
+  The players stay out of the window, behind `za_` wrappers. LANDFALL's
+  sound is in bank 7, the PSG the same register for register. The
+  interrupt now writes rv_bank; the 128K's rv_bank starts at 0.
+  mynos-3rsx.27 done.

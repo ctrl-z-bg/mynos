@@ -2,12 +2,20 @@
 # read by sq_sum only: they share a bank; HOME is read by main too: the
 # home's page 1; tick is called by the frame interrupt: the home; double
 # goes where its caller is. The tables read right from any of them.
+# The song and the effect go in the audio bank (bank auto on every song
+# and effect): the players stay out of the banks and map it around them.
 # frames: 200
 # expect log: auto 60 21 1
 game "BankAuto" for msx2, zx128, zx48 megarom 128
 
 const SQ: rom u8[] = [i * i for i in 0..8] bank auto
 const HOME: rom u8[] = [1, 2, 3, 4, 5, 6] bank auto
+
+# the audio bank: one for every song and effect (the 48K has no music:
+# its effect becomes a beep, in the program)
+song tune = mml a: "t150 o4 l8 cdefgab>c" bank auto
+sfx ping = tone volume [15, 12, 9, 6, 3] period [180, 160, 140, 120, 100] bank auto
+music none on zx48
 
 var ticks_seen: u8 = 0
 
@@ -32,6 +40,8 @@ proc home_sum() -> u8 bank auto:
 
 main:
     screen tiles
+    music tune
+    sound ping
     for i in 0..12: wait frame
     let seen: u8 = 1 if ticks_seen >= 10 else 0
     log "auto {} {} {}", sq_sum(5), home_sum() + HOME[0] - 1, seen

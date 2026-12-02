@@ -2887,3 +2887,50 @@ The road and its tiles are now together in bank 7.
 the references hide in the runtime's data as well as in the code. And
 the scenarios' logs do not see a garbled screen; only the picture
 comparison did.
+
+## 2026-12-02 — Zeta: the audio bank; the 128K's rv_bank at boot
+
+**Done (mynos-3rsx.27, the last part).** `bank auto` at the end of a
+`song` or `sfx` line puts its data in the audio bank, one bank for every
+song and effect.
+- Where the data goes. On the MSX it goes in a MegaROM bank, the first
+  with room after the images. On the 128K it goes in a bank at 0xC000,
+  the first the program does not name; bank auto's code is packed around
+  it, because the measuring build sees the bank's end.
+- Where the players go. They stay out of the bank window (page 1;
+  under 0xC000).
+- How a player is called. Every call to one, the frame interrupt's
+  included, goes through a `za_` wrapper. The wrapper writes rv_bank
+  first, maps the bank, calls the player, then maps back what was there.
+  A is kept through AF', as in the trampolines.
+- The rule. Every song and effect has `bank auto`, or none does: the
+  players read one bank. A program that mixes them gets an error naming
+  the one without it.
+- Where the data stays in the program. On the 48K, and on the 128K
+  when bank 7 stays at 0xC000 (a world's or a scroller's second screen,
+  `ula.draw_to`).
+
+LANDFALL's eight songs and its ayFX bank went to bank 7 (7 KB). The PSG
+was the same, register for register, on every one of 3081 frames of
+Caves (music and effects, 145 different states). On bankauto.zt the
+MSX2's PSG and the 128K's AY were the same over 300 frames, compared
+with the same game without `bank auto` on its sound.
+
+**Finding: the interrupt mapped back the wrong bank inside a wrapper.**
+Until now the frame interrupt mapped the home's bank (MSX bank 1, the
+128K's bank 0) without writing rv_bank. A wrapper called from the
+handler reads rv_bank to know what to map back. It would have found the
+interrupted code's bank and mapped that one under the handler's own
+code. The interrupt (and the MSX2's line interrupt) now writes rv_bank
+too, and gives it back on the way out.
+
+**Finding: the 128K's rv_bank started at 1.** zt_bank_vars initialises
+rv_bank to 1, the MSX's home bank, while the Spectrum boots with bank 0
+at 0xC000. The first interrupt with code banks then mapped bank 1 under
+a home that reached past 0xC000. The 128K's boot now writes 0.
+
+**Lesson.** A bank variable is a promise that every writer of the port
+keeps: the interrupt is a writer too. The WAV of the 128K differed while
+the sound did not: it records when each write came, and the wrapper
+moves the writes by a few hundred T-states. Comparing the registers
+frame by frame was the true test.
