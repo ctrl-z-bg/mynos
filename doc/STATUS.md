@@ -3283,3 +3283,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (msxdsl's 21.9); the frame it lost after the control room's switch is
   back, and the terminal and both switches are msxdsl's to the pixel.
   run_rom's PROFASM profiles a MegaROM's banks apart. Zeta suite 151 ok.
+- **2026-12-02** — LANDFALL in Zeta checked beyond the recorded runs
+  (mynos-3rsx.22, closed): Base's terminal and switches (pokes and held
+  keys) and Run's beacon and ending (the lives and the night's clock held,
+  the throttle after the recording) are msxdsl's to the pixel. Run lost a
+  frame at its heaviest moment: the placement now counts calls into a
+  scroller's runtime (Vehicle, Cell, row_at join the road's bank),
+  HudLayer.score converts in assembly, the generator drops a reload of A
+  from a cell A holds. Zeta suite 151 ok. Left, minor: a one-line jitter
+  at a screen split in a few single frames (Run, Caves).

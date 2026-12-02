@@ -2415,3 +2415,39 @@ Base now costs 23.9 kT a frame, and the switch is msxdsl's again.
 **Lesson.** A port that matches the reference only while it has time to
 spare breaks on the heaviest frame. Compare the cost a frame, not only
 the pictures, and make the profiler see the banks.
+
+## 2026-12-02 — LANDFALL's Run: a lost frame near the end, the beacon reached
+
+**Symptom.** To reach Run's beacon, which no recorded run gets to, I
+kept the lives at 3 and the night's clock away with pokes every 150
+frames in both ROMs, and held the throttle after the recorded run
+(tmp/zq/rbcmp.sh). Zeta's road was then one pixel behind msxdsl's from
+frame 8404 on. The hand-placed ROM did the same, with the same count of
+differing pixels.
+
+**Diagnosis.** The road's world_y, dumped in both, showed that Zeta did
+not move it in one frame: a lost frame, not a logic difference. The
+same count in every build is the same frame lost at the same moment.
+The bank-aware profile of that frame gave 51.8 kT in Zeta against 40.9
+in msxdsl. The heaviest parts:
+- the vehicles' ticks;
+- their calls to row_at and road_x, through trampolines: bank auto had
+  put Vehicle, Cell and row_at in bank 14, away from the road in bank 4;
+- HudLayer.score's division by repeated subtraction, written in Zeta;
+- A loaded again from a cell it held already.
+
+**Fix.**
+- The placement counts calls to a scroller's runtime routines as calls
+  into its bank, so Vehicle, Cell and row_at join the road in bank 4, as
+  in msxdsl.
+- HudLayer.score converts with msxdsl's assembly loop.
+- The generator drops a load of A from a memory cell that A holds
+  already, on straight-line code; any instruction not known to leave A
+  and memory alone forgets it.
+
+The road stays msxdsl's to the end: the beacon, BEACON REACHED and the
+ending (CONGRATULATIONS, PILOT!) match to the pixel. mynos-3rsx.22's
+last check.
+
+**Lesson.** The placement must see every call, including those into
+the runtime: a call it does not see is a trampoline it does not avoid.

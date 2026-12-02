@@ -1745,7 +1745,6 @@ let hud_layer_text line n opts =
   let pr fmt = Printf.bprintf b fmt in
   pr "const %sTOP = %d\nconst %sBOT = %d\nconst %sBOFS = %d\nconst %sSIZE = %d\n" p top p bot p bofs p size;
   pr "const %sD0 = %s\nconst %sBLANK = %s\nconst %sLETTERS = %s\n" p (src "digit0" "48") p (src "blank" "32") p (src "letters" "65");
-  pr "const %sP10: rom u16[] = [10000, 1000, 100, 10, 1]%s\n" p bk;
   pr "var %sshadow: u8[%d]\nvar %slast: u16[%d]\nvar %sbuf: u8[5]\nvar %ssaying: u8 = 0\nvar %ssay_p: u16 = 0\nvar %ssay_s: u8 = 0\nvar %ssay_v: u16 = 0\nvar %ssay_pf: u8 = 4\n"
     p size p size p p p p p p;
   (* the shadow cell of (x, y) *)
@@ -1790,13 +1789,34 @@ proc @score(x: u8, y: u8, value: u16, digits: u8 = 5)$BK:
     let i: u8 = $CELL
     if @shadow[i] != 255 and @last[i] == value: return
     @last[i] = value
-    let v: u16 = value
-    for k in 0..5:
-        let d: u8 = 0
-        while v >= @P10[k]:
-            v -= @P10[k]
-            d += 1
-        @buf[k] = @D0 + d
+    # its five digits' tiles into buf: subtract each power of ten while
+    # it goes (msxdsl's Hud.score)
+    asm:
+        ld hl,{value}
+        ld de,{&@buf}
+        ld bc,-10000
+        call .dig
+        ld bc,-1000
+        call .dig
+        ld bc,-100
+        call .dig
+        ld bc,-10
+        call .dig
+        ld a,l
+        add a,{@D0}
+        ld (de),a
+        jr .end
+        .dig:
+        ld a,{@D0 - 1}
+        .d1:
+        inc a
+        add hl,bc
+        jr c,.d1
+        sbc hl,bc
+        ld (de),a
+        inc de
+        ret
+        .end:
     for k in 0..digits: @put(x + k, y, @buf[k + 5 - digits])
 proc @lives(x: u8, y: u8, n: u8, t: u8, max: u8 = 5)$BK:
     # n copies of tile t, then blanks up to max cells

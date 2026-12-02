@@ -1155,7 +1155,37 @@ let render code =
       else if (ta = "ld a,h" && tb = "ld h,a") || (ta = "ld a,l" && tb = "ld l,a") then peep (a :: rest)
       else a :: peep (b :: rest)
     | l -> l in
-  String.concat "\n" (peep lines)
+  (* a load of A from a memory cell that A holds already goes: A known to
+     be (M) after ld a,(M) or ld (M),a, while the lines after touch
+     neither A nor memory (the list below; a label that is jumped to, a
+     call or anything else forgets it) *)
+  let fixed_mem m = not (List.exists (fun r ->
+      let n = String.length r and lm = String.length m in
+      let rec at i = i + n <= lm && (String.sub m i n = r || at (i + 1)) in at 0) [ "hl"; "de"; "bc"; "ix"; "iy"; "sp" ]) in
+  let keeps t =
+    let p x = String.starts_with ~prefix:x t in
+    p "cp " || p "jr " || (p "jp " && t <> "jp (hl)") || p "djnz " || p "push " || t = "ex de,hl" || t = "or a" || t = "and a"
+    || List.exists (fun r -> p ("ld " ^ r ^ ",") && not (String.contains t '(' && p ("ld (" ^ r))) [ "b"; "c"; "d"; "e"; "h"; "l"; "hl"; "de"; "bc" ]
+    || List.exists (fun r -> t = "inc " ^ r || t = "dec " ^ r) [ "b"; "c"; "d"; "e"; "h"; "l"; "hl"; "de"; "bc" ]
+    || p "add hl," || p "sbc hl," || p "adc hl," || (String.length t > 3 && String.sub t 0 3 = ".zj") in
+  let rec reload known = function
+    | [] -> []
+    | l :: rest ->
+      let t = String.trim l in
+      let mem_of pre = if String.starts_with ~prefix:pre t then Some (String.sub t (String.length pre) (String.length t - String.length pre)) else None in
+      (match mem_of "ld a,(" with
+       | Some m when String.ends_with ~suffix:")" m && fixed_mem m ->
+         let m = String.sub m 0 (String.length m - 1) in
+         if known = Some m then reload known rest else l :: reload (Some m) rest
+       | _ ->
+         match mem_of "ld (" with
+         | Some r when String.ends_with ~suffix:"),a" r && fixed_mem r ->
+           l :: reload (Some (String.sub r 0 (String.length r - 3))) rest
+         | _ ->
+           if t = "" || String.starts_with ~prefix:";" t then l :: reload known rest
+           else if keeps t then l :: reload known rest
+           else l :: reload None rest) in
+  String.concat "\n" (reload None (peep lines))
 
 let string_db s =
   let b = Buffer.create (String.length s * 2) in
@@ -1264,7 +1294,15 @@ let build (g : game) =
             let j = ref !i in
             while !j < n && is_id text.[!j] do incr j done;
             let w = String.sub text !i (!j - !i) in
-            if measuring then (match Hashtbl.find_opt proc_banks w with Some b -> called := (b, w) :: !called | None -> ());
+            if measuring then (match Hashtbl.find_opt proc_banks w with
+                | Some b -> called := (b, w) :: !called
+                | None ->
+                  (* a scroller's runtime routine, in the scroller's bank *)
+                  let rt pre = String.starts_with ~prefix:pre w in
+                  let quiet = List.exists (fun x -> String.ends_with ~suffix:x w) [ "_vblank"; "_split"; "_off"; "_vars" ] in
+                  if g.sbank_b > 0 && rt "zhb_" && not quiet then called := (g.sbank_b, w) :: !called
+                  else if g.sbank > 0 && (rt "zh_" || rt "zs_" || rt "zsx_" || w = "zw_tiles" || w = "zw_rows") && not quiet then
+                    called := (g.sbank, w) :: !called);
             (match List.assoc_opt w const_tables with
              | Some tb when measuring -> if not (List.mem tb !named) then named := tb :: !named
              | Some tb when tb <> p.pbank ->
