@@ -434,6 +434,10 @@ The first nodes:
   by its owner (Ariadne, media/1's `route`), writes into the node's feed
   (half a second) instead of soundd's ring; the node takes it at the
   context's rate; the element's time is what the graph took.
+- **WPT** `webaudio` (but AudioWorklet, ScriptProcessor, MediaStream and
+  Convolver): 3524 of 3670 subtests, 224 tests (2026-12-02, on one
+  processor). Lane g hears a page's game sounds on the card (`ariadne
+  --check-media`: an effect decoded, a beep).
 
 **Later or never:**
 
