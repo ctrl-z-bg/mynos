@@ -2528,7 +2528,14 @@ type styles = {
   pseudos : (int * string, t * string) Hashtbl.t;    (* an element's ::before, ::after: style, text *)
   root : t;
   stamp : int;                                        (* Dom.mutations when computed *)
+  gen : int;                                          (* its own number, one no other styles have *)
+  (* made from the styles numbered so (compute's ?prev): the elements
+     whose style was computed again, the others' the same objects (a
+     layout's look for what changed: theirs alone, Layout.prepare_cache);
+     None: not known (made whole, or too many) *)
+  touched : (int * Dom.node list) option;
 }
+let styles_gen = Atomic.make 0
 
 let get st (n : Dom.node) = Hashtbl.find_opt st.table n.id
 
@@ -3539,6 +3546,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
   let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
   let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
   let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None and skipped = ref None in
+  let touched = ref [] in
   let enter (n : Dom.node) =
     match n.kind with
     | Element _ when skip && !dirty_depth = 0 && not (Hashtbl.mem hot n.id)
@@ -3600,6 +3608,7 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
         s.display <> None_
       | None ->
       incr computed_n;
+      if !computed_n <= 2000 then touched := n :: !touched;
       let parent = List.hd !stack in
       let prof = !profiling in
       let q0 = if prof then !prof_clock () else 0. in
@@ -3650,9 +3659,9 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
       (match !active with _ :: rest -> active := rest | [] -> ());
       (match !marks with m :: rest -> marks := rest; if m then decr dirty_depth | [] -> ())
     | _ -> () in
-  (enter, leave, kept_n, computed_n, groups) in
+  (enter, leave, kept_n, computed_n, groups, touched) in
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
-  let enter, leave, kept_n, computed_n, groups =
+  let enter, leave, kept_n, computed_n, groups, touched =
     walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(Hashtbl.create 256) ~marks0:[] ~depth0:0 ~active0:[]
       ~table ~pseudos in
   ph "sizes";
@@ -3661,14 +3670,14 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
   (* the parts left, in the worker domains *)
   let parts = Par.map (fun g ->
       let t = Hashtbl.create (g.g_size + 16) and p = Hashtbl.create 16 in
-      let enter, leave, kept, computed, _ =
+      let enter, leave, kept, computed, _, tl =
         walker ~forking:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth
           ~active0:g.g_active ~table:t ~pseudos:p in
       List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes);
-      (t, p, !kept, !computed)) (List.rev !groups) in
-  List.iter (fun (t, p, k, c) ->
+      (t, p, !kept, !computed, !tl)) (List.rev !groups) in
+  List.iter (fun (t, p, k, c, tl) ->
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
-      kept_n := !kept_n + k; computed_n := !computed_n + c) parts;
+      kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
@@ -3680,7 +3689,10 @@ let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
       rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
       ((!prof_clock () -. p_t0) *. 1000.);
   ph "end";
-  { table; pseudos; root = root_style; stamp }
+  let touched = match prev with
+    | Some ((ps : styles), _, _) when !computed_n <= 2000 -> Some (ps.gen, !touched)
+    | _ -> None in
+  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 

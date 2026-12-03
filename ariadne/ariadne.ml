@@ -4255,6 +4255,9 @@ incr frames_painted;
            trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
              (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
                   Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
+        (match Layout.take_window_profile () with
+         | "" -> ()
+         | p -> trace "layout parts: %s" p);
         (match Dom_api.take_sel_totals () with
          | [] -> ()
          | l ->

@@ -31,6 +31,14 @@ open Style
    slow layout's profile: calls, and inclusive CPU seconds *)
 let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
+(* (the same over the layouts since take_window_profile: ARIADNE_DEBUG's
+   every 10 s) *)
+let prof_win : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
+let take_window_profile () =
+  let l = Hashtbl.fold (fun k (c, t) acc -> (k, !c, !t) :: acc) prof_win [] in
+  Hashtbl.reset prof_win;
+  List.sort (fun (_, _, a) (_, _, b) -> compare b a) l
+  |> List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.)) |> String.concat ", "
 (* (self time: the timed parts within a part not counted in it) *)
 let prof_inner = ref 0.
 let timed name f =
@@ -43,6 +51,9 @@ let timed name f =
       let dt = Sys.time () -. t0 in
       let self = dt -. !prof_inner in
       prof_inner := outer +. dt;
+      (match Hashtbl.find_opt prof_win name with
+       | Some (c, t) -> incr c; t := !t +. self
+       | None -> Hashtbl.replace prof_win name (ref 1, ref self));
       match Hashtbl.find_opt prof_acc name with
       | Some (c, t) -> incr c; t := !t +. self
       | None -> Hashtbl.replace prof_acc name (ref 1, ref self) in
@@ -4476,6 +4487,14 @@ type cache = {
   c_font_keys : (int, string) Hashtbl.t;   (* each element's font when laid out: a web font arrived, those whose font is another changed *)
   mutable c_mutations : int;         (* Dom.mutations then: the shapes are looked at only if it moved *)
   mutable c_font_gen : int;          (* Fonts.web_gen then: the fonts, only for restyled elements if it did not *)
+  (* the tree as the last walk of all of it found it (Dom.mutations then,
+     in c_nodes_at): its nodes by id, its imgs, whether an SVG <use> is in
+     it. The same tree, the same fonts: the nodes that may be dirty looked
+     at alone (prepare_cache) *)
+  c_nodes : (int, Dom.node) Hashtbl.t;
+  mutable c_nodes_at : int;
+  mutable c_imgs : Dom.node list;
+  mutable c_has_use : bool;
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -4488,12 +4507,14 @@ let shape (n : Dom.node) =
 
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
-                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1 }
+                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
+                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_has_use = false }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
   c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
-  c.c_mutations <- -1; c.c_font_gen <- -1
+  c.c_mutations <- -1; c.c_font_gen <- -1;
+  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_has_use <- false
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -4523,7 +4544,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
      the same. Walking them took two thirds of this, on every layout) *)
   let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
-  let pic_changed (n : Dom.node) =
+  let pic_changed (n : Dom.node) = timed "prepare_pics" @@ fun () ->
     Dom.is_html n "img" && (match img_source ~vw:width ~vh:height n with
         | Some src ->
           (match Hashtbl.find_opt looked src with
@@ -4538,12 +4559,68 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
         | None -> false) in
   (* an element's font: a web font that arrived since changes it (its
      text measured anew) *)
-  let refont (n : Dom.node) st =
+  let refont (n : Dom.node) st = timed "prepare_fonts" @@ fun () ->
     let k = (Metrics.font st).Fonts.key in
     let was = Hashtbl.find_opt c.c_font_keys n.id in
     Hashtbl.replace c.c_font_keys n.id k;
     was <> None && was <> Some k in
+  (* (the tree's nodes, imgs and <use>s, as this walk finds them) *)
+  let nodes_seen = ref false in
+  let see (n : Dom.node) =
+    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_has_use <- false);
+    Hashtbl.replace c.c_nodes n.id n;
+    if Dom.is_html n "img" then c.c_imgs <- n :: c.c_imgs
+    else if (match n.kind with Dom.Element _ -> Dom.name n = "use" | _ -> false) then c.c_has_use <- true in
+  (* an element's own state: as it was laid out (its style the same, the
+     scripts not changed it, its picture, its font) *)
+  let own_clean prev (n : Dom.node) =
+    match n.kind with
+    | Dom.Element _ ->
+      let same_style = match Style.get prev n, Style.get styles n with
+        | Some a, Some b ->
+          let eq = a == b || (try a = b with Invalid_argument _ -> false)
+                   || (a.custom != b.custom && (try a = { b with custom = a.custom } with Invalid_argument _ -> false)) in
+          if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
+          eq
+        | None, None -> true
+        | _ -> if prof_on then dirty_note "style gained or lost"; false in
+      let ch = match changed with Some c -> Hashtbl.mem c n.id | None -> true in
+      if ch && prof_on then dirty_note "changed";
+      let pic = same_style && not ch && pic_changed n in
+      if pic && prof_on then dirty_note "picture";
+      let fnt = not (fonts_same && same_style) && (match Style.get styles n with Some st -> refont n st | None -> false) in
+      if fnt && same_style && prof_on then dirty_note "font";
+      same_style && not ch && not pic && not fnt
+    | _ -> not (match changed with Some c -> Hashtbl.mem c n.id | None -> true) in
   (match c.c_styles, changed with
+  (* the same tree and fonts, no shadow tree, no <use>; these styles made
+     from the last layout's: the elements restyled, the scripts' changed
+     nodes, the imgs looked at alone, a dirty one's ancestors dirty with it
+     (what the walk of all finds). The walk of every node took 5 ms of
+     each of radio24's layouts, 400 a minute (mynos-3a9g.89) *)
+  | Some prev, Some changed_ids when c.c_size = (width, height) && tree_same && fonts_same
+                                && c.c_nodes_at = mutations && Hashtbl.length Nodes.shadows = 0 && not c.c_has_use
+                                && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
+    let dirty = Hashtbl.create 64 in
+    let rec up (x : Dom.node) =
+      if not (Hashtbl.mem dirty x.id) then begin
+        Hashtbl.replace dirty x.id ();
+        match x.parent with Some p -> up p | None -> ()
+      end in
+    let look (n : Dom.node) =
+      if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
+        up n;
+        (* (display: none now, or its styles gone: its subtree's as well) *)
+        (match Style.get styles n with
+         | Some st when st.display <> None_ -> ()
+         | _ -> Nodes.flat_walk n ~enter:(fun x -> Hashtbl.replace dirty x.id (); true) ~leave:ignore)
+      end in
+    (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
+    Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
+    List.iter look c.c_imgs;
+    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
+    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    c.c_dirty <- Some dirty
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
@@ -4552,6 +4629,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
        slotting may have: a slot shows other nodes, though none of its own
        changed), dirty *)
     let rec clean ?(force = false) (n : Dom.node) =
+      see n;
       let force = force || (n.shadow <> None && (Hashtbl.mem changed n.id
                                                  || List.exists (fun (k : Dom.node) -> Hashtbl.mem changed k.id) (Dom.children n))) in
       let kids = List.fold_left (fun ok k -> clean ~force k && ok) true (Nodes.flat_children n) in
@@ -4607,13 +4685,15 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
         | None, _ -> "all: first layout" | _, None -> "all: no change list" | _ -> "all: another size");
     reset_cache c;
     let rec walk (n : Dom.node) =
+      see n;
       ignore (pic_changed n);
       (match Style.get styles n with Some st -> ignore (refont n st) | None -> ());
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
     walk doc);
   (* (read before the walk: a change meanwhile is seen next time) *)
-  c.c_mutations <- mutations; c.c_font_gen <- font_gen
+  c.c_mutations <- mutations; c.c_font_gen <- font_gen;
+  if !nodes_seen then c.c_nodes_at <- mutations
 
 (* an item's opacity in the dump, if it has one *)
 let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
