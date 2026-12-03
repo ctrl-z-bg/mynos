@@ -27,6 +27,15 @@ let ints_of no (e : expr) =
 
 let num no (e : expr) = { e with e = (match e.e with Int _ | Fix _ | Unop ("-", _) -> e.e | _ -> err no "a number") }
 
+(* an object's bank option as the text its generated procs and tables
+   take: "" (the home), " bank N", " bank auto" (the compiler's choice) *)
+let bank_text no opts =
+  match List.assoc_opt "bank" opts with
+  | Some (Some { e = Name "auto"; _ }) -> " bank auto"
+  | Some (Some e) -> Printf.sprintf " bank %d" (int_of no e)
+  | Some None -> err no "bank N or bank auto"
+  | None -> ""
+
 let fixe no (v : float) = { e = Fix v; at = no }
 
 (* 50 and 60 Hz (SPEC §C13, LIBRARY D58): the vocabulary's numbers are
@@ -269,6 +278,18 @@ let expand_actor ctx (dline : int) (a : actor) =
       | Some (_, _, l) when not twin -> err l "%s …: a twinstick's (actor %s twinstick …)" k a.aname
       | _ -> ()) [ "move"; "aim"; "lock" ];
   (match line "fire" with Some (_, _, l) when not twin -> err l "fire … every: the twinstick's, for now" | _ -> ());
+  (* (LIBRARY L13, L15, L22: not built, and not read) *)
+  (match bounds_l with
+   | Some (_, _, l) when platformer || topdown -> err l "bounds on a %s: not yet (its world's tiles stop it)" (if platformer then "platformer" else "topdown")
+   | _ -> ());
+  if twin then List.iter (fun k -> if List.mem_assoc k a.aopts then err dline "%s twinstick … %s: not yet" a.aname k) [ "feet"; "blocking" ];
+  (* a respawn: method of one's own: the controllers' hurt never calls it *)
+  if (platformer || topdown || twin) && List.exists (fun (m : proc) -> m.name = "respawn") a.methods then
+    err dline "%s: a respawn: method on a controller's actor: not yet (its hurt does the respawn)" a.aname;
+  (* a controller's hurt takes a life: hp is a pool's (LIBRARY L21) *)
+  (match line "hp" with
+   | Some (_, _, l) when platformer || topdown || twin -> err l "hp on a controller's actor: not yet (its hurt takes a life)"
+   | _ -> ());
   let combat = List.exists (fun k -> line k <> None) [ "hp"; "score"; "die"; "strikes"; "life"; "on" ]
                || (line "hurt" <> None && not platformer && not twin && not topdown) in
   if not platformer && not topdown && not body && not twin && fired = None && bounds_l = None && moves = None && anims_l = None
@@ -296,6 +317,10 @@ let expand_actor ctx (dline : int) (a : actor) =
         let every = match opt_of a.aopts "every" with Some n -> int_of dline n | None -> 1 in
         [ "stand", (ints_of dline e, every) ]
       | None, None -> [] in
+    (* the controllers' looks have no hurt, dead states (LIBRARY L11) *)
+    if platformer || topdown || twin then
+      List.iter (fun st -> if List.mem_assoc st anims then
+                    err (match anims_l with Some (_, _, l) -> l | None -> dline) "anims … %s on a controller: not yet" st) [ "hurt"; "dead" ];
     let mirrored = match opt_of a.aopts "sprite" with
       | Some { e = Name s; _ } -> List.mem s ctx.mirrored | _ -> false in
     let declared n = List.exists (fun (f, _, _) -> f = n) a.fields in
@@ -360,8 +385,16 @@ let expand_actor ctx (dline : int) (a : actor) =
       if not (has_method "hurt") then begin
         let hw = match line "hurt" with
           | Some (_, t, l) -> words l [ "entry" ] t | None -> [] in
-        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "blink"; "respawn"; "entry" ]) then
+        (* (blink: the header's blink is the one read, LIBRARY L21) *)
+        List.iter (fun (k, _) -> if not (List.mem k [ "sound"; "priority"; "safe"; "respawn"; "entry" ]) then
                       err dline "hurt … %s: not yet" k) hw;
+        (* respawn: what the controller does (the platformer and topdown
+           back to the room's entry, the twinstick where it is) *)
+        let can = if twin then "here" else "entry" in
+        (match List.assoc_opt "respawn" hw with
+         | None | Some None -> ()
+         | Some (Some { e = Name v; _ }) when v = can -> ()
+         | Some _ -> err dline "hurt … respawn: this controller's is respawn %s (the others not yet)" can);
         let safe = rt (match opt_of hw "safe", opt_of a.aopts "safe" with
           | Some e, _ | None, Some e -> int_of dline e | None, None -> 90) in
         pr "    hurt:\n        if safe > 0: return\n%s" (sound_of "hurt" "        ");
@@ -747,7 +780,10 @@ let expand_actor ctx (dline : int) (a : actor) =
            | TName "patrol" :: rest ->
              (* moves patrol speed v: along its floor, turning at walls,
                 ledges and the screen's edge (flip says which way) *)
-             let ws = words l [] rest in
+             let ws = words l [ "fly" ] rest in
+             (* (turn walls, turn ledges, fly, axis y: not built; it always
+                turns at walls, ledges and the screen's edge) *)
+             List.iter (fun (k, _) -> if k <> "speed" then err l "moves patrol … %s: not yet (speed v is)" k) ws;
              const "P_PATROL" (fixe l (rv (match opt_of ws "speed" with Some e -> num_f l e | None -> 0.5)));
              "        if flip: vx = -P_PATROL\n        else: vx = P_PATROL\n        move_()\n"
              ^ "        if on_ground and (blocked_left or blocked_right or at_ledge_()): flip = not flip\n"
@@ -839,6 +875,7 @@ let expand_actor ctx (dline : int) (a : actor) =
           pr "    hurt:\n";
           if safe > 0 || line "hurt" <> None then pr "        if safe > 0: return\n";
           if dying_n <> None then pr "        if dying_t > 0: return\n";
+          if opt_of hw "priority" <> None then err dline "hurt … priority on %s: not yet (the controllers' hurt takes it)" a.aname;
           (match opt_of hw "sound" with
            | Some { e = Name snd; _ } -> pr "        sound %s\n" snd
            | Some { e = Field ({ e = Name b; _ }, m); _ } -> pr "        sound %s.%s\n" b m
@@ -1294,7 +1331,7 @@ proc @change_room(rx: u8, ry: u8):
       (replace "$FOFF" (if fo = None then "0" else "32")
          (replace "$FIN" (match fi_t with Some f -> f | None -> p ^ "fin")
             (replace "$FIOFF" (if fi_t = None then "0" else "32") (tpl t)))) in
-  let bank = num "bank" 0 in
+  let bk = bank_text line opts in
   pr "%s" (tpl {|proc @room_step() -> bool:
     if @phase == 0: return false
     if @phase == @LEAVING:
@@ -1353,14 +1390,14 @@ proc @change_room(rx: u8, ry: u8):
       List.concat_map (fun (r, g, bl) -> [ string_of_int ((mix r k lsl 4) lor mix bl k); string_of_int (mix g k) ]) rgb))) in
   pr "const %sfout: rom u8[] = [%s]\nconst %sfin: rom u8[] = [%s]\n" p (table false) p (table true);
   (* bank N: the rooms' map and the world's procs in MegaROM bank N *)
-  if bank = 0 then Buffer.contents b
+  if bk = "" then Buffer.contents b
   else
     String.split_on_char '\n' (Buffer.contents b)
     |> List.map (fun l ->
         let n = String.length l in
         if String.starts_with ~prefix:"proc " l && n > 0 && l.[n - 1] = ':' then
-          String.sub l 0 (n - 1) ^ Printf.sprintf " bank %d:" bank
-        else if String.starts_with ~prefix:("const " ^ p ^ "map:") l then l ^ Printf.sprintf " bank %d" bank
+          String.sub l 0 (n - 1) ^ bk ^ ":"
+        else if String.starts_with ~prefix:("const " ^ p ^ "map:") l then l ^ bk
         else l)
     |> String.concat "\n"
 
@@ -1745,7 +1782,6 @@ let hud_layer_text line n opts =
   let pr fmt = Printf.bprintf b fmt in
   pr "const %sTOP = %d\nconst %sBOT = %d\nconst %sBOFS = %d\nconst %sSIZE = %d\n" p top p bot p bofs p size;
   pr "const %sD0 = %s\nconst %sBLANK = %s\nconst %sLETTERS = %s\n" p (src "digit0" "48") p (src "blank" "32") p (src "letters" "65");
-  pr "const %sP10: rom u16[] = [10000, 1000, 100, 10, 1]%s\n" p bk;
   pr "var %sshadow: u8[%d]\nvar %slast: u16[%d]\nvar %sbuf: u8[5]\nvar %ssaying: u8 = 0\nvar %ssay_p: u16 = 0\nvar %ssay_s: u8 = 0\nvar %ssay_v: u16 = 0\nvar %ssay_pf: u8 = 4\n"
     p size p size p p p p p p;
   (* the shadow cell of (x, y) *)
@@ -1790,13 +1826,34 @@ proc @score(x: u8, y: u8, value: u16, digits: u8 = 5)$BK:
     let i: u8 = $CELL
     if @shadow[i] != 255 and @last[i] == value: return
     @last[i] = value
-    let v: u16 = value
-    for k in 0..5:
-        let d: u8 = 0
-        while v >= @P10[k]:
-            v -= @P10[k]
-            d += 1
-        @buf[k] = @D0 + d
+    # its five digits' tiles into buf: subtract each power of ten while
+    # it goes (msxdsl's Hud.score)
+    asm:
+        ld hl,{value}
+        ld de,{&@buf}
+        ld bc,-10000
+        call .dig
+        ld bc,-1000
+        call .dig
+        ld bc,-100
+        call .dig
+        ld bc,-10
+        call .dig
+        ld a,l
+        add a,{@D0}
+        ld (de),a
+        jr .end
+        .dig:
+        ld a,{@D0 - 1}
+        .d1:
+        inc a
+        add hl,bc
+        jr c,.d1
+        sbc hl,bc
+        ld (de),a
+        inc de
+        ret
+        .end:
     for k in 0..digits: @put(x + k, y, @buf[k + 5 - digits])
 proc @lives(x: u8, y: u8, n: u8, t: u8, max: u8 = 5)$BK:
     # n copies of tile t, then blanks up to max cells
@@ -1856,7 +1913,7 @@ let bitmap_scroll_text line n opts =
   let rows = match str "map" with Some f -> f | None -> err line "BitmapWorld scroll(map \"f.csv\")" in
   let img = match get "cells" with Some { e = Name s; _ } -> s | _ -> err line "BitmapWorld scroll(cells IMG)" in
   let page = num "page" 1 and bottom = num "bottom" 0 and hud_y = num "hud_y" 212 and hud_page = num "hud_page" 0 in
-  let lines = num "lines" 212 and bank = num "bank" 0 in
+  let lines = num "lines" 212 in
   if bottom = 0 then err line "BitmapWorld scroll: a strip under the view (bottom n) for now";
   if bottom mod 8 <> 0 || bottom < 8 || bottom > 40 then err line "BitmapWorld scroll: bottom %d: 8..40, a multiple of 8" bottom;
   let grid = List.map (fun r -> List.map (fun v -> match int_of_string_opt v with Some k -> k
@@ -1906,7 +1963,7 @@ let bitmap_scroll_text line n opts =
   let pr fmt = Printf.bprintf b fmt in
   let p = "__" ^ n ^ "_" in
   let ints l = String.concat ", " (List.map string_of_int l) in
-  let bk = if bank > 0 then Printf.sprintf " bank %d" bank else "" in
+  let bk = bank_text line opts in
   pr "const %smap: rom u8[] = [%s]%s\n" p (ints data) bk;
   pr "const %sflg: rom u8[] = [%s]%s\n" p (ints flags) bk;
   List.iter (fun (nm, c) -> pr "const %s%s = %d\n" p nm c) names;
@@ -2021,7 +2078,7 @@ let aim_text line n opts =
   let get k = List.assoc_opt k opts in
   List.iter (fun (k, _) -> if not (List.mem k [ "dirs"; "speeds"; "cell"; "bank" ]) then err line "Aim(dirs N, speeds [v, …], cell C, bank B): not %s" k) opts;
   (* bank B: the table and the procs in MegaROM bank B (its users' bank) *)
-  let bank = match get "bank" with Some (Some e) -> Printf.sprintf " bank %d" (int_of line e) | _ -> "" in
+  let bank = bank_text line opts in
   let dirs = match get "dirs" with Some (Some e) -> int_of line e | Some None -> err line "dirs N" | None -> 32 in
   let cell = match get "cell" with Some (Some e) -> int_of line e | Some None -> err line "cell C" | None -> 16 in
   let speeds = match get "speeds" with
@@ -2173,7 +2230,12 @@ let expand ?(target = "msx1") (decls : decl list) =
                   || (t = "msx" && String.starts_with ~prefix:"msx" target) in
   let rec flat ds = List.concat_map (fun d ->
       match d.d with
-      | When (ts, yes, no) -> flat (if List.exists matches ts then yes else no)
+      | When (ts, yes, no) ->
+        (* a name that is no machine (megarom, a typo) is never true: an
+           error, not a silent else *)
+        List.iter (fun t -> if not (List.mem t [ "msx"; "zx"; "msx1"; "msx2"; "zx48"; "zx128" ]) then
+                      err d.dline "when %s: the machines are msx, zx, msx1, msx2, zx48, zx128" t) ts;
+        flat (if List.exists matches ts then yes else no)
       | Use _ -> []                               (* zt read its files *)
       | Block ("inline", (TName "sprites" :: m), _) -> [ { d with d = Block ("sprites", m, []) } ]
       | Block ("inline", t, _) -> err d.dline "when …: %s: not yet" (String.concat " " (List.map show t))
@@ -2203,23 +2265,55 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("rules", _, _) -> err d.dline "rules: takes nothing before its ':'"
       | _ -> []) decls in
   let digits = Hashtbl.create 4 in
-  let lives = ref None in
-  let new_vars = List.filter_map (fun (t, l) ->
+  let lives = ref None and extra = ref None in
+  let new_vars = List.concat_map (fun (t, l) ->
       let var n ty init =
-        if List.mem_assoc n vars then None
-        else Some { d = Var (n, TyName ty, Some { e = Int init; at = l }, Some "game"); dline = l } in
+        if List.mem_assoc n vars then []
+        else [ { d = Var (n, TyName ty, Some { e = Int init; at = l }, Some "game"); dline = l } ] in
       match t with
       | TName "score" :: rest ->
-        (match words l [] rest with
-         | [ "digits", Some n ] -> Hashtbl.replace digits "score" (int_of l n)
-         | [] -> () | _ -> err l "score [digits n]");
+        (* score [digits n] [extra life every N [max M] [sound S [priority p]]] *)
+        let ws = words l [ "extra"; "life" ] rest in
+        List.iter (fun (k, _) -> if not (List.mem k [ "digits"; "extra"; "life"; "every"; "max"; "sound"; "priority" ]) then
+                      err l "score [digits n] [extra life every N [max M] [sound S [priority p]]]: %s?" k) ws;
+        (match opt_of ws "digits" with Some n -> Hashtbl.replace digits "score" (int_of l n) | None -> ());
+        (match List.mem_assoc "extra" ws && List.mem_assoc "life" ws, opt_of ws "every" with
+         | true, Some n ->
+           let snd = match opt_of ws "sound" with
+             | Some { e = Name s; _ } ->
+               Printf.sprintf "            sound %s%s\n" s
+                 (match opt_of ws "priority" with Some p -> Printf.sprintf " priority %d" (int_of l p) | None -> "")
+             | Some _ -> err l "extra life … sound S" | None -> "" in
+           extra := Some (int_of l n, (match opt_of ws "max" with Some m -> int_of l m | None -> 9), snd, l)
+         | false, None -> ()
+         | _ -> err l "score … extra life every N [max M] [sound S]");
         var "score" "u16" 0
       | TName "lives" :: TInt n :: rest ->
-        let out = match rest with [ TName "out"; TName s ] -> Some s | [] -> None | _ -> err l "lives N [out Scene]" in
+        let out = match rest with
+          | [ TName "out"; TName s ] -> Some s | [] -> None
+          | TName "out" :: TName _ :: TName "after" :: _ -> err l "lives N out Scene after k: not yet (out Scene goes at once)"
+          | TName "max" :: _ -> err l "lives N max M: not yet"
+          | _ -> err l "lives N [out Scene]" in
         lives := Some ("lives", out);
         var "lives" "u8" n
-      | [ TName "counter"; TName c ] -> var c "u8" 0
-      | _ -> err l "rules: score [digits n], lives N [out Scene], counter NAME") rules in
+      | TName "counter" :: rest ->
+        (* counter a, b, …: u8 per game *)
+        let rec names = function
+          | [] -> []
+          | TName c :: TOp "," :: r -> c :: names r
+          | [ TName c ] -> [ c ]
+          | TName c :: TName "max" :: _ -> ignore c; err l "counter … max m: not yet"
+          | _ -> err l "counter NAME[, NAME …]" in
+        List.concat_map (fun c -> var c "u8" 0) (names rest)
+      | _ -> err l "rules: score [digits n] [extra life every N …], lives N [out Scene], counter NAME, …") rules in
+  (* extra life every N (LIBRARY L20): the next score that gives one, per
+     game; check calls __extra_life after each score += *)
+  let new_vars = new_vars @ match !extra with
+    | None -> []
+    | Some (n, m, snd, l) ->
+      if !lives = None then err l "extra life: the rules need lives N";
+      { d = Var ("__life_next", TyName "u16", Some { e = Int n; at = l }, Some "game"); dline = l }
+      :: parse_text (Printf.sprintf "proc __extra_life():\n    if score >= __life_next:\n        __life_next += %d\n        if lives < %d:\n            lives += 1\n%s" n m snd) in
   (* arena (x0, y0)..(x1, y1) (§L22): its corners, arena.x0 … in the game *)
   let arenas = List.filter_map (fun d -> match d.d with Block ("arena", t, _) -> Some (t, d.dline) | _ -> None) decls in
   let arena = match arenas with
@@ -2278,6 +2372,10 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Block ("hud", h, lines) ->
         let row = match h with [ TName "top" ] -> 0 | [ TName "bottom" ] -> 23 | [] -> 0
                                | _ -> err d.dline "hud [top | bottom]:" in
+        (* a world of rooms draws it (its start, its late step): without
+           one it would never show *)
+        if not (List.exists (fun d -> match d.d with World _ -> true | _ -> false) decls) then
+          err d.dline "hud: drawn by a world of rooms (world W = rooms …); without one: not yet (HudLayer, BitmapHud draw by the game)";
         List.concat_map (fun (t, l) -> List.map (fun t -> row, t, l) (split_semi t)) lines
       | _ -> []) decls in
   let hud_decls =
@@ -2298,6 +2396,10 @@ let expand ?(target = "msx1") (decls : decl list) =
             let st = { toks = rest; no = l } in
             let x = int_of l (expr st) in
             let ws = words l [ "zeros" ] st.toks in
+            (* (LIBRARY L18's suffix, spaces, bar … of, tiles, while,
+               icon … empty: not built) *)
+            List.iter (fun (k, _) -> if not (List.mem k [ "zeros"; "digits"; "icon"; "max" ]) then
+                          err l "hud … %s at %d … %s: not yet (digits n, zeros, icon T.name max n are)" v x k) ws;
             Printf.bprintf vs "var %s: u16 = 0\n" shadow;
             Printf.bprintf reset "    %s = u16(%s) + 1\n" shadow v;
             Printf.bprintf step "    if u16(%s) != %s:\n        %s = u16(%s)\n" v shadow shadow v;

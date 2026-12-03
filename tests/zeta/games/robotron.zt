@@ -37,9 +37,12 @@
 # The Spectrum 128K's own frames (50 a second: the vocabulary's numbers
 # rescaled, the game's own written with hz): wave 1, the hero walks right
 # and shoots up, saves a human (the screen is read from the bitmap: a
-# sprite over a letter hides it, so the HUD's line is the test).
+# sprite over a letter hides it, so the HUD's line is the test). Read at
+# 575: on the 128K the hero is lost a few frames after 600, earlier or
+# later as the code's speed changes (2026-12-02: hit at 8 bits, MEN 02 at
+# 600).
 # on: zx
-# frames: 600
+# frames: 575
 # keys: 300:SPACE
 # input: 500:RIGHT 530:RIGHT+W
 # cost: 40

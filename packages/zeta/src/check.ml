@@ -138,6 +138,8 @@ type game = {
   sc8 : bool;                           (* screen bitmap256 (screen 8) in the program *)
   tbtext : bool;                        (* text drawn on a bitmap page (vdp.print) *)
   banked : (int * sym) list;            (* its banks' tables *)
+  audio_bank : int;                     (* the songs' and effects' bank (bank auto on them), or 0 *)
+  audio_tables : string list;           (* their labels (the 128K: in g.tables, gen puts them in the bank) *)
   globals : sym list;
   tables : sym list;
   strings : (string * string) list;     (* label, text *)
@@ -673,6 +675,19 @@ let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
+(* the audio bank: the songs and effects with bank auto (their tables, a
+   declaration's line), the others (name, line), the bank chosen *)
+let audio : (sym * int) list ref = ref []
+let audio_not : (string * int) list ref = ref []
+let audio_bank = ref 0
+let audio_labels : string list ref = ref []
+let to_audio line n opts syms =
+  match List.assoc_opt "bank" opts with
+  | Some (Some { Syntax.e = Name "auto"; _ }) -> List.iter (fun s -> audio := (s, line) :: !audio) syms
+  | Some _ -> err line "%s … bank: bank auto (the audio bank)" n
+  | None -> audio_not := (n, line) :: !audio_not
+(* a tiles' tables in a bank (read by code of that bank, as a const's) *)
+let tile_tables : (string * int) list ref = ref []
 let reserved_banks : int list ref = ref []             (* the banks the program names: no images there *)
 let group_banks : (string * int) list ref = ref []     (* a sprite group's bank (MegaROM) *)
 let bank_fill : (int * int) list ref = ref []
@@ -837,6 +852,10 @@ let csv_names line f =
     List.map (fun r -> match List.nth_opt (List.map String.trim (String.split_on_char ',' r)) k with
         | Some v -> v | None -> err line "%s: a row without a name" f) rows
 
+(* reduce: the Spectrum's cells (two colours each); on the MSX it does
+   nothing (a source for every machine may carry it) *)
+let reduce_ok _line opts = List.mem_assoc "reduce" opts
+
 let load_tiles_png line path opts =
   let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
   List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at"; "reduce"; "palette"; "flags" ]) then err line "tiles = png … %s?" k) opts;
@@ -889,11 +908,13 @@ let load_tiles_png line path opts =
   if List.length names > n then err line "%d names for %d tiles" (List.length names) n;
   let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
   { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base;
-    ts_reduce = List.mem_assoc "reduce" opts; ts_flags = flags_csv }
+    ts_reduce = reduce_ok line opts; ts_flags = flags_csv }
 
 let load_tiles line kind path opts =
   if kind = "png" then load_tiles_png line path opts else begin
   if kind <> "txt" then err line "tiles = %s: txt or png" kind;
+  (* (LIBRARY L26: '.' is colour 1, the map is the identity: not read) *)
+  List.iter (fun k -> if List.mem_assoc k opts then err line "tiles = txt … %s: not yet (png tiles take dedupe)" k) [ "paper"; "dedupe"; "mirror" ];
   let rows = String.split_on_char '\n' (read_rel line path) in
   let frames = art_frames line rows in
   let names = match List.assoc_opt "names" opts with
@@ -927,7 +948,7 @@ let load_tiles line kind path opts =
       done) frames;
   let n = List.length frames in
   { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
-    ts_base = tile_base; ts_reduce = List.mem_assoc "reduce" opts; ts_flags = None }
+    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = None }
   end
 
 (* ---------------------------------------------------------------- typing procedures *)
@@ -1071,17 +1092,26 @@ let hit_proc a b =
     let fx t = List.assoc "x" t.afields and fy t = List.assoc "y" t.afields in
     (* the boxes overlap on x when ax0 < bx0 + pw and bx0 < ax0 + w: b's x
        in [ax0 - pw + 1 - px, ax0 + w - 1 - px], w + pw - 1 values; the
-       start computed once (lx, ly, modulo 2^16), then one subtraction and
-       one unsigned comparison an axis and a slot *)
-    let lx = fresh_sym name "lx" U16 and ly = fresh_sym name "ly" U16 in
-    let start pos o po pd = SSet (pos, mk (B ("-", add (u16 (o)) 0, mk (K ((po + pd - 1) land 0xFFFF)) U16)) U16) in
+       start computed once (lx, ly), then one subtraction and one unsigned
+       comparison an axis and a slot. Modulo 256 when both positions of
+       the axis are bytes (msxdsl's aabb, wrap-safe: a box across the
+       screen's edge, y 254 and 12 high, also covers 0..9; LANDFALL's
+       ground targets coming in at the top), else modulo 2^16 *)
     let ax = pixel (fx a) (mk (V self) U8) and ay = pixel (fy a) (mk (V self) U8) in
-    let inside s0 v n = lt (mk (B ("-", u16 v, mk (V s0) U16)) U16) (mk (K n) U16) in
-    let overlap = inside lx (pixel (fx b) (mk (V j) U8)) (w + pw - 1) &&& inside ly (pixel (fy b) (mk (V j) U8)) (h + ph - 1) in
+    let bx = pixel (fx b) (mk (V j) U8) and by = pixel (fy b) (mk (V j) U8) in
+    let ty pa pb n = if wide pa.t || wide pb.t || n > 255 then U16 else U8 in
+    let tx = ty ax bx (w + pw - 1) and tyy = ty ay by (h + ph - 1) in
+    let lx = fresh_sym name "lx" tx and ly = fresh_sym name "ly" tyy in
+    let conv t e = if t = U16 then u16 e else e in
+    let start pos t o po pd =
+      let m = if t = U16 then 0xFFFF else 0xFF in
+      SSet (pos, mk (B ("-", conv t o, mk (K ((po + pd - 1) land m)) t)) t) in
+    let inside s0 t v n = lt (mk (B ("-", conv t v, mk (V s0) t)) t) (mk (K n) t) in
+    let overlap = inside lx tx bx (w + pw - 1) &&& inside ly tyy by (h + ph - 1) in
     ignore lt; ignore add;
     let live = mk (Cmp ("!=", mk (Ix (b.alive, mk (V j) U8)) U8, mk (K 0) U8)) Bool in
     let live = if a.an = b.an then live &&& mk (Cmp ("!=", mk (V j) U8, mk (V self) U8)) Bool else live in
-    let body = [ start lx ax (pw - ox) px; start ly ay (ph - oy) py ]
+    let body = [ start lx tx ax (pw - ox) px; start ly tyy ay (ph - oy) py ]
                @ (if b.amax = 1 && a.an <> b.an then
                     (* a singleton: its one slot, without the loop *)
                     [ SSet (j, mk (K 0) U8); SIf (live &&& overlap, [ SReturn (Some (mk (K 0) I8)) ], []) ]
@@ -1572,6 +1602,11 @@ and world_call sc line w m args =
     let p = Hashtbl.find world_procs (w ^ ".start") in
     if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
     mk (Callp (p, [])) Void
+  | "start", [ rx; ry ] ->
+    (* level.start(rx, ry): the game begins in that room *)
+    let p = Hashtbl.find world_procs (w ^ ".start_at") in
+    if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+    mk (Callp (p, [ u8 rx; u8 ry ])) Void
   | "flags_at", [ x; y ] -> mk (Rt ("zw_flags_at", [ "a", u8 x; "l", u8 y ])) U8
   | "tile_at", [ x; y ] -> mk (Rt ("zw_tile_at", [ "a", u8 x; "l", u8 y ])) U8
   | "span_v", [ x; y0; y1 ] -> mk (Rt ("zw_span_v", [ "a", u8 x; "d", u8 y0; "e", u8 y1 ])) U8
@@ -2014,7 +2049,14 @@ let music_play n (s : sym) =
 (* a scene's music (SPEC §A8, AMB §L19): music S plays S as the scene
    begins, music keep lets the song go on, no music stops it *)
 let scene_music (sd : Syntax.scene) =
-  if !songs = [] then []
+  if !songs = [] then begin
+    (* (no songs: a music S names nothing; none and keep are fine) *)
+    (match List.assoc_opt "music" sd.sopts with
+     | Some (Some { Syntax.e = Name ("keep" | "none"); _ }) | None -> ()
+     | Some (Some { Syntax.e = Name n; at }) when not !no_music -> err at "music %s: the game has no songs" n
+     | Some _ -> ());
+    []
+  end
   else match List.assoc_opt "music" sd.sopts with
     | Some (Some { Syntax.e = Name "keep"; _ }) -> []
     | Some (Some { Syntax.e = Name n; at }) ->
@@ -2448,7 +2490,13 @@ and stmt sc (st : Syntax.stmt) : st list =
   | Assign _ -> err line "only a variable or an array's element can be assigned"
   | Aug (op, target, e) ->
     let value = { Syntax.e = Binop (op, target, e); at = line } in
-    stmt sc { st with s = Assign (target, value) }
+    let set = stmt sc { st with s = Assign (target, value) } in
+    (* rules' extra life every N (LIBRARY L20): tested after score += *)
+    (match op, target.e, Hashtbl.find_opt globals "__extra_life" with
+     | "+", Name "score", Some (GProc p, _) when sc.proc.pname <> "__extra_life" ->
+       if not (List.mem p.pname sc.proc.calls) then sc.proc.calls <- p.pname :: sc.proc.calls;
+       set @ [ SExpr (mk (Callp (p, [])) Void) ]
+     | _ -> set)
   | If (arms, els) ->
     List.fold_right (fun (c, b) rest -> [ SIf (cond sc c, block b, rest) ]) arms (block els)
   | While (c, b) -> [ SWhile (cond sc c, stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
@@ -2707,11 +2755,13 @@ and stmt sc (st : Syntax.stmt) : st list =
         | _ -> err line "clear A, B") pools
   | Cmd ("palette", [ { e = Name p; _ } ], []) ->
     (* palette P (SPEC B6): its 16 entries now *)
+    if !build_target <> "msx2" then err line "palette %s: the MSX2's (this build is for %s; put it under when msx2:)" p !build_target;
     if not (List.mem_assoc p !palettes) then err line "%s is not a palette" p;
     [ SExpr (mk (Rt ("zt_palette", [ "hl", mk (KStr ("t_pal_" ^ p)) U16 ])) Void) ]
   | Cmd ("fade", [ { e = Name a; _ }; { e = Name b; _ }; n ], []) ->
     (* fade A, B, n (SPEC B6): n + 1 palettes from A to B, one a frame (the
        game waits; the frame interrupt goes on: music) *)
+    if !build_target <> "msx2" then err line "fade: the MSX2's palette (this build is for %s; put it under when msx2:)" !build_target;
     let pa = match List.assoc_opt a !palettes with Some (p, _) -> p | None -> err line "%s is not a palette" a in
     let pb = match List.assoc_opt b !palettes with Some (p, _) -> p | None -> err line "%s is not a palette" b in
     let n = int_of line (eval sc.cenv n) in
@@ -2756,11 +2806,14 @@ and command sc line c args opts =
     let n = match v with VStr t -> String.length t | _ -> err line "text center y, \"a constant string\"" in
     command sc line "text" [ { e = Int ((32 - n) / 2); at = line }; y; s ] opts
   | "text", [ x; y; s ] ->
+    (* text … color C [on P]: LIBRARY L19's, not built *)
+    List.iter (fun (k, _) -> err line "text … %s: not yet" k) opts;
     let s = elab sc (Some Str) s in
     if s.t <> Str then err line "text x, y, a string (not a %s)" (show_ty s.t);
     Text (u8 x, u8 y, s)
   | "text", _ -> err line "text x, y, \"…\""
   | "number", [ x; y; v ] ->
+    List.iter (fun (k, _) -> if k <> "digits" then err line "number … %s: not yet (digits n is)" k) opts;
     let v = elab sc None v in
     if not (is_int v.t) then err line "number x, y, a whole number (int(f) of a fix)";
     let d = match opt "digits" with
@@ -2837,6 +2890,11 @@ let tile_line line (flags : int array) gflags n toks =
       let c = match c with Syntax.TName "if" :: c -> c | [] -> [] | _ -> err line "exit [if C]: STATEMENT" in
       Some (AExit (c, st))
     | Syntax.TName f :: r when List.mem_assoc f tile_flags -> set (List.assoc f tile_flags); go r
+    (* LIBRARY L17's other actions (switch, say, on touch/bump) and a
+       spawn outside a world's legend: not built (they would become the
+       game's flags, silently) *)
+    | Syntax.TName (("switch" | "say" | "on" | "spawn") as w) :: _ ->
+      err line "%s (a tile's action): not yet (pickup, key C, door, exit, hazard and the flags are)" w
     | Syntax.TName f :: r -> set (gbit f); go r
     | t :: _ -> err line "%s: a flag, or pickup, key C, door, exit" (Syntax.show t) in
   go toks
@@ -2883,7 +2941,8 @@ let load_world line (w : Syntax.world) =
       let empty = if List.mem "empty" ts.ts_names then tile_no "empty" else tile_base in
       let legend = List.map (fun (c, toks, l) ->
           match toks with
-          | Syntax.TName "spawn" :: Syntax.TName a :: _ -> (Char.chr c, `Spawn a, l)
+          | [ Syntax.TName "spawn"; Syntax.TName a ] -> (Char.chr c, `Spawn a, l)
+          | Syntax.TName "spawn" :: Syntax.TName _ :: _ -> err l "'%c': spawn A (fields …): not yet (spawn A is)" (Char.chr c)
           | Syntax.TName t :: rest ->
             let n = tile_no t in
             (match tile_line l flags gflags n rest with Some a -> actions := (n, a, l) :: !actions | None -> ());
@@ -3164,7 +3223,10 @@ let rec scroller_equates (s : scroller) =
     "ZS_NT1", (if !build_target = "msx2" then 0x3C00 else 0x1C00);
     (* the 128K's second screen: the rows drawn on the hidden screen each
        frame of a step (the frames: the MSX's chunks) *)
-    "ZS2_K", (let frames = (32 * s.s_rows + s.s_chunk - 1) / s.s_chunk in (s.s_rows + frames - 1) / frames) ]
+    "ZS2_K", (let frames = if s.s_x then (s.s_rows + s.s_rpf - 1) / s.s_rpf
+                else (32 * s.s_rows + s.s_chunk - 1) / s.s_chunk in (s.s_rows + frames - 1) / frames);
+    (* a row of the next view to the next one, in the map: down 32, along x a map's width *)
+    "ZS2_STRIDE", (if s.s_x then s.s_w else 32) ]
   @ (if s.s_hw then hw_equates s else [])
   @ (if s.s_x then [ "ZSX_W", s.s_w; "ZSX_SKIP", s.s_w - 32; "ZSX_LAST", s.s_w - 32; "ZSX_RPF", s.s_rpf;
                      "ZSX_ROWS", s.s_rows; "ZSX_OFS0", 32 * s.s_top; "ZSX_W1", s.s_w - 1; "ZSX_TOP8", 8 * s.s_top;
@@ -3216,7 +3278,8 @@ let hw_split (s : scroller) =
 
 (* bank N on a proc, an actor or a scene: a bank of the machine built *)
 let check_bank line what b =
-  if !build_target = "zx128" then begin
+  if b >= auto_base && b < !auto_top then ()          (* bank auto's measuring build *)
+  else if !build_target = "zx128" then begin
     (* the 128K: banks 1, 3, 4, 6 and 7 at 0xC000 (5 and 2 are fixed, 0 the home's) *)
     if not (List.mem b [ 1; 3; 4; 6; 7 ]) then err line "%s bank %d: the 128K's banks 1, 3, 4, 6, 7" what b
   end
@@ -3237,7 +3300,7 @@ let new_proc name label decl line =
    centre (pickup, key, exit), a door it bumps, a hazard *)
 let world_bodies (w : world_info) =
   let pr m = Hashtbl.find world_procs (w.w_name ^ "." ^ m) in
-  let show = pr "show" and start = pr "start" and step = pr "step" and take = pr "take"
+  let show = pr "show" and start = pr "start" and start_at = pr "start_at" and step = pr "step" and take = pr "take"
   and wedges = pr "edges" and late = pr "late"
   and clear_col = pr "clear_column" and animate = pr "animate" in
   let v s = mk (V s) s.sty and k n t = mk (K n) t in
@@ -3324,17 +3387,22 @@ let world_bodies (w : world_info) =
   (* the display off first (msxdsl's go_edge: no line of this frame shows
      the old room under the new actors), then the room decoded *)
   show.body <- [ SSet (cur, idx); rt "zw_show" []; rt "zw_load" [ "a", v cur ] ] @ clears @ pop @ onroom;
-  (* start: forget, the hero's room *)
+  (* start: forget, the hero's room; the tiles, the room, the rest *)
+  let start_rest = (if !world_tiles_by_game then [] else [ rt "zw_tiles" [] ]) @ [ call show [ k 1 U8 ] ]
+                   @ (if !scenes = [] then [ rt "zw_present" [] ] else []) @ entry
+                   @ (if !scenes <> [] then [ SSet (w.w_scene, v zt_scene) ] else [])
+                   @ (match hud_reset with Some p -> [ call p [] ] | None -> []) in
   let hr = match List.find_opt (fun (_, sp) -> List.exists (fun (a, _, _, _) -> Some a = w.w_hero) sp) w.w_spawns with
     | Some (r, _) -> r | None -> 0 in
-  start.body <- [ rt "zw_forget" []; SSet (w.w_rx, k (hr mod w.w_cols) U8); SSet (w.w_ry, k (hr / w.w_cols) U8);
-                  (* a game that loads the tiles itself (w.load_tiles, msxdsl's
-                     world.load_tiles) has them: start does not upload them again *)
-                ] @ (if !world_tiles_by_game then [] else [ rt "zw_tiles" [] ]) @ [ call show [ k 1 U8 ] ]
-                @ (if !scenes = [] then [ rt "zw_present" [] ] else []) @ entry
-                @ (if !scenes <> [] then [ SSet (w.w_scene, v zt_scene) ] else [])
-                @ (match hud_reset with Some p -> [ call p [] ] | None -> []);
+  (* (a game that loads the tiles itself, w.load_tiles as msxdsl's
+     world.load_tiles, has them: start does not upload them again) *)
+  start.body <- [ rt "zw_forget" []; SSet (w.w_rx, k (hr mod w.w_cols) U8); SSet (w.w_ry, k (hr / w.w_cols) U8) ] @ start_rest;
   start.calls <- show.pname :: (match hud_reset with Some p -> [ p.pname ] | None -> []);
+  (* start_at(rx, ry): the same, from that room *)
+  (match start_at.params with
+   | [ prx; pry ] -> start_at.body <- [ rt "zw_forget" []; SSet (w.w_rx, v prx); SSet (w.w_ry, v pry) ] @ start_rest
+   | _ -> ());
+  start_at.calls <- start.calls;
   (* step *)
   calls wedges [ show ];
   wedges.body <- (match hero with
@@ -3463,7 +3531,17 @@ let world_bodies (w : world_info) =
 let auto_place (decls : Syntax.decl list) : Syntax.decl list =
   auto_groups := []; auto_top := 0; auto_refs := []; auto_aligned := [];
   let is_auto (e : Syntax.expr option) = match e with Some { e = Name "auto"; _ } -> true | _ -> false in
+  let scroller cls = String.starts_with ~prefix:"Scroller" cls in
+  (* a scroller's bank is the MSX's MegaROM's: on the Spectrum, auto as N,
+     the map stays in the program *)
+  let decls = if not (String.starts_with ~prefix:"zx" !build_target) then decls
+    else List.map (fun (d : Syntax.decl) -> match d.d with
+        | Object (n, cls, m, opts) when scroller cls && is_auto (Option.join (List.assoc_opt "bank" opts)) ->
+          { d with d = Object (n, cls, m, List.remove_assoc "bank" opts) }
+        | _ -> d) decls in
   let nodes = List.concat_map (fun (d : Syntax.decl) -> match d.d with
+      | Object (n, cls, _, opts) when scroller cls && is_auto (Option.join (List.assoc_opt "bank" opts)) -> [ "o:" ^ n ]
+      | Tiles (n, _, _, opts) when is_auto (Option.join (List.assoc_opt "bank" opts)) -> [ "x:" ^ n ]
       | Proc p when p.bank = Some (-1) -> [ "p:" ^ p.name ]
       | Actor a when is_auto (Option.join (List.assoc_opt "bank" a.aopts)) -> [ "a:" ^ a.aname ]
       | Scene sd when is_auto (Option.join (List.assoc_opt "bank" sd.sopts)) -> [ "s:" ^ sd.scname ]
@@ -3472,17 +3550,19 @@ let auto_place (decls : Syntax.decl list) : Syntax.decl list =
   let nodes = List.sort_uniq compare nodes in
   if nodes = [] then decls
   else begin
-    if String.starts_with ~prefix:"zx" !build_target then err 0 "bank auto: the MSX's MegaROM only (not yet the 128K)";
     let bank_of n =
+      if !build_target = "zx48" then 0 else       (* the 48K has no banks: the program's memory *)
+      (* the 128K's banks hold code: its tables and tiles stay in the program *)
+      if !build_target = "zx128" && (String.starts_with ~prefix:"t:" n || String.starts_with ~prefix:"x:" n) then 0 else
       match !auto_assign with
       | Some tbl -> (match Hashtbl.find_opt tbl n with Some b -> b | None -> err 0 "bank auto: %s was not placed" n)
       | None ->
         let rec idx i = function x :: r -> if x = n then i else idx (i + 1) r | [] -> 0 in
         auto_base + idx 0 nodes in
-    if !auto_assign = None then begin
+    if !auto_assign = None && !build_target <> "zx48" then begin
       auto_top := auto_base + List.length nodes;
       if !auto_top > 255 then err 0 "bank auto: %d things, too many" (List.length nodes);
-      auto_groups := List.map (fun n -> n, bank_of n) nodes
+      auto_groups := List.filter (fun (_, b) -> b >= auto_base) (List.map (fun n -> n, bank_of n) nodes)
     end;
     let opt_bank b opts = let opts = List.remove_assoc "bank" opts in
       if b = 0 then opts else opts @ [ "bank", Some { Syntax.e = Int b; at = 0 } ] in
@@ -3495,16 +3575,25 @@ let auto_place (decls : Syntax.decl list) : Syntax.decl list =
           { d with d = Actor { a with aopts = opt_bank (bank_of ("a:" ^ a.aname)) a.aopts } }
         | Scene sd when is_auto (Option.join (List.assoc_opt "bank" sd.sopts)) ->
           { d with d = Scene { sd with sopts = opt_bank (bank_of ("s:" ^ sd.scname)) sd.sopts } }
+        | Object (n, cls, m, opts) when scroller cls && is_auto (Option.join (List.assoc_opt "bank" opts)) ->
+          { d with d = Object (n, cls, m, opt_bank (bank_of ("o:" ^ n)) opts) }
+        | Tiles (n, k, f, opts) when is_auto (Option.join (List.assoc_opt "bank" opts)) ->
+          { d with d = Tiles (n, k, f, opt_bank (bank_of ("x:" ^ n)) opts) }
         | _ -> d) decls
   end
 
 (* after the measuring build (its symbols, Gen's auto_refs): the groups,
    their pins, their banks *)
 let auto_pack (symbols : (string * int) list) =
-  let nb = !megarom / 16 in
+  (* the banks: the MSX's MegaROM's from 2, 16 KB at 0x8000; the 128K's
+     1, 3, 4, 6, 7 at 0xC000, up to the IM2 table at 0xFDFD *)
+  let zx = !build_target = "zx128" in
+  let nb = if zx then 8 else !megarom / 16 in
   if nb = 0 then err 0 "bank auto: a MegaROM's (game … megarom N)";
+  let banks = if zx then [ 1; 3; 4; 6; 7 ] else List.init (max 0 (nb - 2)) (fun i -> i + 2) in
+  let base = if zx then 0xC000 else 0x8000 and cap = if zx then 0xFDFD - 0xC000 else 0x4000 in
   let virt b = b >= auto_base && b < !auto_top in
-  let used b = match List.assoc_opt (Printf.sprintf "bank%d_end" b) symbols with Some a -> a - 0x8000 | None -> 0 in
+  let used b = match List.assoc_opt (Printf.sprintf "bank%d_end" b) symbols with Some a -> a - base | None -> 0 in
   let key_of = Hashtbl.create 32 in
   List.iter (fun (n, v) -> Hashtbl.replace key_of v n) !auto_groups;
   let name v = let n = Hashtbl.find key_of v in String.sub n 2 (String.length n - 2) in
@@ -3542,7 +3631,7 @@ let auto_pack (symbols : (string * int) list) =
   let members g = List.filter (fun v -> find v = g) vbanks in
   let size g = List.fold_left (fun a v -> a + used v) 0 (members g) in
   let gname g = String.concat ", " (List.map name (members g)) in
-  let free = Array.init nb (fun b -> if b < 2 then 0 else 0x4000 - used b - (if List.mem b !auto_aligned then 255 else 0)) in
+  let free = Array.init nb (fun b -> if not (List.mem b banks) then 0 else cap - used b - (if List.mem b !auto_aligned then 255 else 0)) in
   let tbl = Hashtbl.create 16 in
   let place g b =
     if b > 0 then begin
@@ -3569,7 +3658,7 @@ let auto_pack (symbols : (string * int) list) =
   let free_groups = List.filter (fun g -> not (Hashtbl.mem gpin g)) groups
                     |> List.map (fun g -> g, size g)
                     |> List.stable_sort (fun (a, x) (b, y) -> if x <> y then compare y x else compare a b) in
-  List.iter (fun (g, sz) -> if sz > 0x4000 then err 0 "bank auto: %s together are %d bytes, more than a bank" (gname g) sz) free_groups;
+  List.iter (fun (g, sz) -> if sz > cap then err 0 "bank auto: %s together are %d bytes, more than a bank" (gname g) sz) free_groups;
   (* the clusters: the free groups, and banks 2.. (what they hold); the
      two that call each other most joined while they fit a bank, a bank
      taking the groups that call into it; then each cluster left in the
@@ -3582,7 +3671,7 @@ let auto_pack (symbols : (string * int) list) =
     if virt v then (let g = find v in match Hashtbl.find_opt ids g with
         | Some i -> Some i
         | None -> (match Hashtbl.find_opt gpin g with Some b when b >= 2 -> Some (n_g + b) | _ -> None))
-    else if v >= 2 && v < nb then Some (n_g + v) else None in
+    else if List.mem v banks then Some (n_g + v) else None in
   let nn = n_g + nb in
   let w = Array.make_matrix nn nn 0 in
   List.iter (fun (x, y, from, _) ->
@@ -3590,14 +3679,14 @@ let auto_pack (symbols : (string * int) list) =
       match node_of x, node_of y with
       | Some a, Some b when a <> b -> w.(a).(b) <- w.(a).(b) + k; w.(b).(a) <- w.(b).(a) + k
       | _ -> ()) !edges;
-  let csize = Array.init nn (fun k -> if k < n_g then snd (List.nth free_groups k) else let b = k - n_g in if b >= 2 then 0x4000 - free.(b) else 0x4000) in
-  let alive = Array.init nn (fun k -> k < n_g || k - n_g >= 2) in
+  let csize = Array.init nn (fun k -> if k < n_g then snd (List.nth free_groups k) else let b = k - n_g in if List.mem b banks then cap - free.(b) else cap) in
+  let alive = Array.init nn (fun k -> k < n_g || List.mem (k - n_g) banks) in
   let owner = Array.init nn (fun k -> k) in   (* a merged node: the one it went into *)
   let rec merge () =
     let best = ref None in
     for a = 0 to nn - 1 do
       for b = a + 1 to nn - 1 do
-        if alive.(a) && alive.(b) && w.(a).(b) > 0 && not (a >= n_g && b >= n_g) && csize.(a) + csize.(b) <= 0x4000 then
+        if alive.(a) && alive.(b) && w.(a).(b) > 0 && not (a >= n_g && b >= n_g) && csize.(a) + csize.(b) <= cap then
           match !best with
           | Some (_, _, k) when k >= w.(a).(b) -> ()
           | _ -> best := Some (a, b, w.(a).(b))
@@ -3625,9 +3714,8 @@ let auto_pack (symbols : (string * int) list) =
               |> List.stable_sort (fun a b -> compare csize.(b) csize.(a)) in
   List.iter (fun k ->
       let best = ref (-1) in
-      for b = 2 to nb - 1 do
-        if free.(b) >= csize.(k) && (!best < 0 || free.(b) > free.(!best)) then best := b
-      done;
+      List.iter (fun b ->
+          if free.(b) >= csize.(k) && (!best < 0 || free.(b) > free.(!best)) then best := b) banks;
       if !best < 0 then err 0 "bank auto: no bank with %d bytes free for %s (megarom %d)" csize.(k)
           (String.concat ", " (List.filter_map (fun (i, (g, _)) -> if root i = k then Some (gname g) else None)
                                  (List.mapi (fun i x -> i, x) free_groups))) !megarom;
@@ -3645,9 +3733,8 @@ let auto_pack (symbols : (string * int) list) =
     List.iter (fun (g, sz) ->
         let cur = Hashtbl.find tbl (Hashtbl.find key_of g) in
         let best = ref cur in
-        for b = 2 to nb - 1 do
-          if b <> cur && free.(b) >= sz && weight g b > weight g !best then best := b
-        done;
+        List.iter (fun b ->
+            if b <> cur && free.(b) >= sz && weight g b > weight g !best then best := b) banks;
         if !best <> cur then begin
           free.(cur) <- free.(cur) + sz; free.(!best) <- free.(!best) - sz;
           List.iter (fun v -> Hashtbl.replace tbl (Hashtbl.find key_of v) !best) (members g);
@@ -3677,7 +3764,7 @@ let check (decls : Syntax.decl list) : game =
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] in
   let actor_decls = ref [] in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; banked := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -4198,7 +4285,8 @@ let check (decls : Syntax.decl list) : game =
                                                      rom = List.map (fun b -> VInt b) l }) line in
         rom "pat" ts.ts_pat; rom "col" ts.ts_col; rom "map" (List.map (fun i -> base + i) ts.ts_map);
         (match tbank with
-         | Some b -> List.iter (fun nm -> banked := (b, Printf.sprintf "t_%s_%s" n nm) :: !banked) [ "pat"; "col"; "map" ]
+         | Some b -> List.iter (fun nm -> let l = Printf.sprintf "t_%s_%s" n nm in
+                                  banked := (b, l) :: !banked; tile_tables := (l, b) :: !tile_tables) [ "pat"; "col"; "map" ]
          | None -> ());
         tilesets := (n, ts) :: !tilesets
       | World w -> world_decls := (w, line) :: !world_decls
@@ -4243,7 +4331,7 @@ let check (decls : Syntax.decl list) : game =
         (* a PT3 module, played from ROM as it is (msxdsl's Music.from_pt3):
            its version (3.x, byte 13) and tone table (byte 99) choose the
            tables the player takes *)
-        List.iter (fun (k, _) -> if k <> "once" then err line "song … pt3 … %s: not yet" k) opts;
+        List.iter (fun (k, _) -> if k <> "once" && k <> "bank" then err line "song … pt3 … %s: not yet" k) opts;
         let data = read_rel line f in
         if String.length data < 100 || String.sub data 0 13 <> "ProTracker 3." then err line "%s: not a PT3 module" f;
         let ver = match data.[13] with '0' .. '9' as c -> Char.code c - 48 | _ -> 6 in
@@ -4258,11 +4346,13 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, String.length data); owner = ""; init = None;
                   rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) } in
         define n (GRom s) line;
+        let grom x = match Hashtbl.find globals x with GRom s, _ -> s | _ -> assert false in
+        to_audio line n opts [ s; grom ntn; grom vtn ];
         songs := n :: !songs;
         pt3s := (n, ("t_" ^ ntn, "t_" ^ vtn, ver lor (if List.mem_assoc "once" opts then 0 else 0x80))) :: !pt3s
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
-        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume" ]) then err line "song … %s: not yet" k) opts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "bank" ]) then err line "song … %s: not yet" k) opts;
         let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
         let channels, loop = match List.assoc_opt 'f' parts with
           | Some f ->
@@ -4279,6 +4369,7 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
+        to_audio line n opts [ s ];
         songs := n :: !songs
       | Sfx (n, opts) when List.mem_assoc "afb" opts ->
         (* an ayFX bank (msxdsl's Sfx.from_afb): each effect a table,
@@ -4308,6 +4399,7 @@ let check (decls : Syntax.decl list) : game =
                 sfxs := full :: !sfxs; beeps := full :: !beeps
               end else begin
                 define full (GRom s) line;
+                to_audio line full opts [ s ];
                 sfxs := full :: !sfxs; afxs := full :: !afxs
               end) names
       | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
@@ -4320,7 +4412,7 @@ let check (decls : Syntax.decl list) : game =
         if not (String.starts_with ~prefix:"zx" !build_target) then err line "sfx %s = beep: the ZX Spectrum's beeper (put it under when zx48:)" n;
         let bytes =
           if List.mem_assoc "beep" opts then begin
-            List.iter (fun (k, _) -> if not (List.mem k [ "beep"; "hz"; "noise"; "frames"; "ms" ]) then
+            List.iter (fun (k, _) -> if not (List.mem k [ "beep"; "hz"; "noise"; "frames"; "ms"; "bank" ]) then
                           err line "sfx … = beep … %s?" k) opts;
             let noise = opt "noise" <> None in
             let steps = if noise then List.init (one "frames" 8) (fun i -> Some (1500 + 300 * (i land 3)))
@@ -4329,7 +4421,7 @@ let check (decls : Syntax.decl list) : game =
           end else begin
             List.iter (fun (k, _) ->
                 if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
-                if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+                if not (List.mem k [ "volume"; "period"; "noise"; "bank" ]) then err line "sfx … %s: not yet" k) opts;
             Mml.beep_of_tone ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
           end in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
@@ -4340,7 +4432,7 @@ let check (decls : Syntax.decl list) : game =
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) ->
             if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
-            if not (List.mem k [ "volume"; "period"; "noise" ]) then err line "sfx … %s: not yet" k) opts;
+            if not (List.mem k [ "volume"; "period"; "noise"; "bank" ]) then err line "sfx … %s: not yet" k) opts;
         let ints k = match opt k with
           | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
           | _ -> [] in
@@ -4351,6 +4443,7 @@ let check (decls : Syntax.decl list) : game =
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
+        to_audio line n opts [ s ];
         sfxs := n :: !sfxs
       | Main _ -> mains := d :: !mains
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
@@ -4413,6 +4506,9 @@ let check (decls : Syntax.decl list) : game =
       let cc = mkp "clear_column" in
       cc.params <- [ { sname = "px"; label = Printf.sprintf "a_%s__cc_px" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] };
                      { sname = "flag"; label = Printf.sprintf "a_%s__cc_flag" w.wname; sty = U8; owner = cc.pname; init = None; rom = [] } ];
+      let sa = mkp "start_at" in
+      sa.params <- List.map (fun n -> { sname = n; label = Printf.sprintf "a_%s__sa_%s" w.wname n; sty = U8; owner = sa.pname;
+                                        init = None; rom = [] }) [ "rx"; "ry" ];
       let show = mkp "show" in
       show.params <- [ { sname = "hero"; label = Printf.sprintf "a_%s__show_hero" w.wname; sty = U8; owner = show.pname;
                          init = None; rom = [] } ]) (List.rev !world_decls);
@@ -4512,7 +4608,10 @@ let check (decls : Syntax.decl list) : game =
                        s_bank = (match List.assoc_opt "bank" opts with
                            | Some (Some { Syntax.e = Name "auto"; _ }) -> err line "bank auto: not yet (bank N)"
                            | Some (Some _) when String.starts_with ~prefix:"zx" !build_target ->
-                             err line "%s … bank N on the Spectrum: not yet (its drawing routines, shared with the sprites' and their exx/af', cannot be split from the home's; on the MSX's MegaROM it is)" cls
+                             (* the MSX's MegaROM bank: on the Spectrum the map stays in the
+                                program's memory, as megarom N is the MSX's only (the 128K's
+                                window at 0xC000 is the second screen's) *)
+                             ignore cls; 0
                            | Some (Some e) -> let b = int_of line (eval [] e) in check_bank line ("object " ^ n) b; b
                            | Some None -> err line "bank N"
                            | None -> 0);
@@ -4583,6 +4682,10 @@ let check (decls : Syntax.decl list) : game =
           p.body <- [ SIf (mk (Cmp ("==", pcx, mk (K 255) U8)) Bool, [ SReturn None ], []); SDispatch (pcx, ctx.s_k) ]
                     @ b @ [ SSetIx (pc, sv, mk (K 255) U8) ];
           typed := p :: !typed) info.ascripts) !actor_decls;
+  (* a scroller's auto steps from the scenes' update: a game of main
+     only never runs it (LIBRARY L4) *)
+  if !scenes = [] then
+    List.iter (fun (x : scroller) -> if x.s_auto <> None then err 0 "%s … auto d: in a game with scenes (main: only: not yet; call %s.step(d))" x.s_name x.s_name) !scrollers;
   (* the scenes: their enter and update, the dispatchers run calls *)
   if !scenes <> [] then begin
     let mkp name = let p = new_proc name ("p_" ^ name) None 0 in Hashtbl.replace helper_by_name name p; p in
@@ -4590,6 +4693,11 @@ let check (decls : Syntax.decl list) : game =
     List.iter (fun x ->
         let sd = x.sc_decl in
         let sline = 0 in
+        (* the header's options zt reads: music, bank (keep is the
+           parser's); the others LIBRARY describes are not built (a
+           screen's picture, palette, fade; a scene's world W) *)
+        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank" ]) then
+                      err 0 "%s %s … %s: not yet (music M and bank N are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
           | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; b
@@ -4609,6 +4717,7 @@ let check (decls : Syntax.decl list) : game =
           let shows = List.concat_map (fun (st : Syntax.stmt) ->
               match st.s with
               | Cmd ("blink", args, opts) ->
+                List.iter (fun (k, _) -> if k <> "every" then err st.line "blink … %s: not yet (every n is)" k) opts;
                 let n = match List.assoc_opt "every" opts with
                   | Some (Some e) -> int_of st.line (eval [] e) | _ -> 30 in
                 let blank = match List.rev args with
@@ -4630,6 +4739,14 @@ let check (decls : Syntax.decl list) : game =
           let handlers = List.concat_map (fun (kind, arg, body) ->
               let b = stmts su body in
               match kind, arg with
+              | "after", Some { e = List [ n; { e = Name k; at }; m ]; _ } ->
+                (* after N or BUTTON after M: at N, or at the button from M on;
+                   once in a frame *)
+                let t = mk (V zt_timer) U16 in
+                let probe = { Syntax.e = Probe ("pressed", k); at } in
+                [ SIf (mk (Cmp ("==", t, convert 0 U16 (elab su (Some U16) n))) Bool, b,
+                       [ SIf (elab su (Some Bool) probe,
+                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body, []) ], []) ]) ]
               | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
               | "on", Some { e = Name k; at } ->
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
@@ -4687,12 +4804,22 @@ let check (decls : Syntax.decl list) : game =
           | Some p -> [ SIf (mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool, [ call p ], rest) ]
           | None -> rest) !scenes [] in
     let calls_of get = List.filter_map (fun x -> Option.map (fun p -> p.pname) (get x)) !scenes in
-    (* go empties the pools (SPEC §A8) *)
-    let clears = List.map (fun (_, a) ->
+    (* go empties the pools (SPEC §A8); an actor with fixed sprites (slot
+       N) gets its slots hidden too, as kill does (msxdsl's begin: each
+       group's clear() kills them): its last frame does not stay on the
+       next scene *)
+    let clears = List.concat_map (fun (_, a) ->
         let i = fresh_sym "zt_enter" ("clr_" ^ a.an) U8 in
         zenter.locals <- zenter.locals @ [ i ];
         SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
-              [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])) !actors in
+              [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ])
+        :: (match a.aslot with
+            | None -> []
+            | Some base ->
+              let layers = match a.asprite with
+                | Some n -> (match List.assoc_opt n !sheets with Some sh -> sh.layers * sh.quarters | None -> 1)
+                | None -> 1 in
+              List.init (layers * a.amax) (fun k -> SCmd (SatHide (mk (K (base + k)) U8))))) !actors in
     (* two scrollers: both off at a scene's enter, its show turns one on
        (msxdsl calls a scroller's vblank from its scene's) *)
     let offs = (if List.exists (fun s -> s.s_pfx <> "") !scrollers
@@ -4900,11 +5027,33 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if String.starts_with ~prefix:"zx" !build_target then
                                  List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
                                                       owner = ""; init = None; rom = [] }) !scrollers else []) in
+  (* the audio bank: every song and effect, or none (the players read one
+     bank); the first with room, after the images (SPEC B3, B9) *)
+  (match !audio, !audio_not with
+   | [], _ -> ()
+   | (_, l) :: _, (n, _) :: _ -> err l "bank auto on a song or an effect: every one in the audio bank (%s has no bank auto)" n
+   | (_, l) :: _, [] ->
+     let syms = List.sort_uniq (fun a b -> compare a.label b.label) (List.map fst !audio) in
+     audio_labels := List.map (fun s -> s.label) syms;
+     if !build_target = "zx128" then
+       (* the 128K: the first of the banks at 0xC000 the program does not
+          name (bank auto's code fits around it); the tables stay among
+          the program's, gen writes them in the bank *)
+       audio_bank := (match List.filter (fun b -> not (List.mem b !reserved_banks)) [ 1; 3; 4; 6; 7 ] with
+           | b :: _ -> b | [] -> err l "the audio bank: the program names every bank of the 128K")
+     else if String.starts_with ~prefix:"zx" !build_target then audio_labels := []   (* the 48K: the program's memory *)
+     else begin
+       if !megarom = 0 then err l "bank auto on a song or an effect: a MegaROM's (game … megarom N)";
+       let size s = match s.sty with Rom (U8, _) -> List.length s.rom | _ -> 2 * List.length s.rom in
+       let b = alloc_bank l "the audio bank (the songs and effects)" (List.fold_left (fun a s -> a + size s) 0 syms) in
+       List.iter (fun s -> banked := (b, s.label) :: !banked) syms;
+       audio_bank := b
+     end);
   let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
-  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms;
+  { title = !title; targets = !targets; rom_size = !rom_size * 1024; megarom = !megarom; banked = banked_syms; audio_bank = !audio_bank; audio_tables = !audio_labels;
     sbank = (match !scrollers with s :: _ -> s.s_bank | [] -> 0);
     fixed_top = !fixed_top;
     bank7 = !bank7; sc8 = !sc8; tbtext = !tbtext;

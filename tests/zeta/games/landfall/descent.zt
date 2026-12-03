@@ -8,7 +8,7 @@
 
 image terrain = png "descent/tiles.png" mode 8 opaque cells (16, 16) count 178
 image d_digits = png "descent/digits.png" mode 8 opaque cells (8, 8)
-object world = BitmapScroll(map "descent/level.csv", cells terrain, flags "descent/tiles.csv", page 1, bottom 24, hud_y 212, hud_page 0, bank 9)
+object world = BitmapScroll(map "descent/level.csv", cells terrain, flags "descent/tiles.csv", page 1, bottom 24, hud_y 212, hud_page 0, bank auto)
 const TRACK = 1                     # tiles.csv's flag: a cell a crawler may drive on
 const GLYPHS_Y = 192                # the HUD's digit cells: page 0, under the terrain cells
 
@@ -52,9 +52,9 @@ sprite capsule_s = png "descent/sprites/capsule.png" size 16 palette sprite8 sha
 sprite boom_s = png "descent/sprites/boom.png" size 16 palette sprite8 shared group descent
 sprite warden_s = png "descent/sprites/warden.png" size 16 layers 2 figure (32, 32) palette sprite8 shared group descent
 
-song descent_m = mml "music/descent.mml"
-song descent_boss_m = mml "music/descent_boss.mml"
-object aim = Aim(dirs 32, speeds [1.25], cell 16, bank 10)
+song descent_m = mml "music/descent.mml" bank auto
+song descent_boss_m = mml "music/descent_boss.mml" bank auto
+object aim = Aim(dirs 32, speeds [1.25], cell 16, bank auto)
 
 # the HUD strip (msxdsl's BitmapHud: page 0 lines 212..235, shown under the view):
 # the shade as paper (one fill a run of equal lines), transparent labels; 8 x 8

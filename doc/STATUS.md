@@ -3532,3 +3532,54 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   list and Studio's Output scroll, Studio's Output at its end when more
   comes, Gui.scroll's end measured with the new content. Lanes d and i
   passed on i386, x86_64 and AArch64. studio published again from it.
+- **2026-12-02** — LANDFALL in Zeta checked beyond the recorded runs
+  (mynos-3rsx.22, closed): Base's terminal and switches (pokes and held
+  keys) and Run's beacon and ending (the lives and the night's clock held,
+  the throttle after the recording) are msxdsl's to the pixel. Run lost a
+  frame at its heaviest moment: the placement now counts calls into a
+  scroller's runtime (Vehicle, Cell, row_at join the road's bank),
+  HudLayer.score converts in assembly, the generator drops a reload of A
+  from a cell A holds. Zeta suite 151 ok. Left, minor: a one-line jitter
+  at a screen split in a few single frames (Run, Caves).
+- **2026-12-02** — Zeta's Scroller cells (mynos-3rsx.18, closed): the
+  128K's second screen on axis x too (hscroll.zt: a fill frame 13.8 kT,
+  the swap's 50.4 kT, no frame lasting two any more); `bank N` on a
+  scroller is the MSX MegaROM's and ignored on the Spectrum, so one source
+  builds for both (scrollbank.zt). Zeta suite 154 ok.
+- **2026-12-02** — Zeta's bank auto on the library's objects (Aim,
+  BitmapWorld, BitmapScroll, BitmapHud, HudLayer, Scroller) and on tiles;
+  on the 128K (code in banks 1, 3, 4, 6, 7) and the 48K (the program's
+  memory) too (mynos-3rsx.27). Each bank's whole text is now scanned for
+  the tables it names. LANDFALL names no bank, msxdsl's screens on every
+  check. The comparisons' run_rom takes PNGS (a picture at many frames
+  in one run). Left in mynos-3rsx.27: the audio bank.
+- **2026-12-02** — Zeta's audio bank: `bank auto` on the songs and
+  effects puts their data in one bank (MSX MegaROM; the 128K at 0xC000).
+  The players stay out of the window, behind `za_` wrappers. LANDFALL's
+  sound is in bank 7, the PSG the same register for register. The
+  interrupt now writes rv_bank; the 128K's rv_bank starts at 0.
+  mynos-3rsx.27 done.
+- **2026-12-02** — Zeta (mynos-3rsx.29): `counter a, b`, `extra life
+  every N [max M] [sound S]`, a screen's `after N or BUTTON after M`,
+  `level.start(rx, ry)` built (tests/zeta/games/rules.zt; Boot to Shell
+  uses two). LIBRARY marks "not yet" what zt does not build: `best`,
+  `lose life`, the BCD score, `lives … max/after`, `level.enter`,
+  `go_edge`, `exit_edge`, `go`; the full audit is mynos-3rsx.31.
+- **2026-12-02** — LANDFALL (Zeta) whole-game video in openMSX: the same
+  play as msxdsl's, event for event, 26,200 points. It found two Zeta
+  bugs, both fixed: `hit` compared modulo 2^16 where msxdsl's aabb wraps
+  at 256 (a target across the top edge could not be hit); `go` left the
+  emptied pools' fixed sprites on the screen.
+- **2026-12-02** — Zeta's LIBRARY audited form by form (mynos-3rsx.31):
+  about 320 of 580 forms built. LIBRARY now marks the rest **Not yet**
+  (189), **zt today:** (54) or **Built so far:** (18), and the wrong
+  marks are fixed. zt says "not yet" for the options it used to ignore.
+  The missing subsystems are mynos-3rsx.32 to .45.
+- **2026-12-02** — Zeta's SPEC audited form by form (mynos-3rsx.46):
+  101 **Not yet**, 74 **zt today:**, 22 **Built so far:**. GUIDE brought
+  up to date. More silently ignored forms are now errors. Real bugs
+  found, for 0.6: mynos-3rsx.47. The 0.6 epic: mynos-3rsx.51.
+- **2026-12-03** — zeta 0.5 prepared: the package's version, description
+  and README (MegaROM, bank auto, the audio bank, the MSX2's own; SPEC
+  and LIBRARY checked form by form). Boot to Shell joins the examples
+  (examples/mynos); its README and header name `zt test`.

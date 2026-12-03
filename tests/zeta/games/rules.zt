@@ -1,0 +1,106 @@
+# rules.zt: the rules' forms (LIBRARY L19, L20, L1). `counter a, b` on
+# one line; `extra life every 100 max 4`: a life at each hundred the
+# score passes, four at most; a screen's `after N or fire after M`: at N
+# frames, or at the button once M frames have passed; `level.start(1, 0)`:
+# the world begins in its second room.
+# The title comes at frame ~165 on the MSX (after the BIOS's), ~5 on the
+# Spectrum; Play wipes it (cls): RULES still there means no Play yet.
+# on: msx
+# frames: 520
+# expect log: room 1 0
+# expect log: score 180 lives 3 a 1 b 2
+# expect log: score 360 lives 4 a 1 b 2
+# expect screen: SCORE
+# scenario: zx
+# on: zx
+# frames: 260
+# expect log: room 1 0
+# expect log: score 180 lives 3 a 1 b 2
+# expect log: score 360 lives 4 a 1 b 2
+# scenario: button
+# Fire 55 frames into the title: Play before the 120.
+# on: msx
+# frames: 260
+# keys: 220:SPACE
+# expect log: play
+# scenario: button zx
+# on: zx
+# frames: 80
+# keys: 60:SPACE
+# expect log: play
+# scenario: early
+# Fire before frame 20 of the title: nothing.
+# on: msx
+# frames: 260
+# keys: 175:SPACE
+# expect screen: RULES
+# scenario: early zx
+# on: zx
+# frames: 80
+# keys: 10:SPACE
+# expect screen: RULES
+
+game "Rules" for msx1, zx48
+
+tiles wt = txt "world_tiles.txt" names "empty brick blank coin spikes" \
+    palette {'.': black, 'R': dark_red, 'O': light_yellow, 'G': gray}
+
+sfx ding = tone volume [15, 10, 5] period [200, 150, 100]
+
+rules:
+    score extra life every 100 max 4 sound ding
+    lives 2
+    counter a, b
+
+world level = rooms "world_rooms.txt" tiles wt top 2:
+    '.': empty
+    '#': brick solid
+    'o': coin
+    '^': spikes
+    'b': spawn Bat
+    '@': spawn Hero
+
+sprite dot color white:
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+    XXXXXXXX
+
+actor Hero hitbox (0, 0, 8, 8) sprite dot:
+    update:
+        draw
+
+actor Bat max 2 hitbox (0, 0, 8, 8) sprite dot:
+    update:
+        draw
+
+# the title: at 120 frames, or at fire from frame 20 on (a fire before
+# then does nothing)
+screen Title:
+    text center 10, "RULES"
+    after 120 or fire after 20: go Play
+
+scene Play:
+    var t: u16
+    enter:
+        log "play"
+        cls
+        text 0, 0, "SCORE"
+        level.start(1, 0)
+        log "room {} {}", level.rx, level.ry
+    update:
+        t += 1
+        if t == 10:
+            # 60, 120, 180: one life at 100
+            for i in 0..3: score += 60
+            a += 1
+            b += 2
+            log "score {} lives {} a {} b {}", score, lives, a, b
+        if t == 20:
+            # 240, 300, 360: one at 200, one at 300 would be the fifth
+            for i in 0..3: score += 60
+            log "score {} lives {} a {} b {}", score, lives, a, b
