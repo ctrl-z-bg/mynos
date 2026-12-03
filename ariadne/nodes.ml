@@ -252,6 +252,18 @@ type record = {
 let registered : (int, registration list) Hashtbl.t = Hashtbl.create 16   (* by node id *)
 let watched : (int, Dom.node) Hashtbl.t = Hashtbl.create 16               (* the nodes with registrations *)
 let queues : (int, record list) Hashtbl.t = Hashtbl.create 8              (* by observer: its records, the last first *)
+(* by observer: the nodes it has registrations on (some perhaps gone since:
+   looked at, nothing found). Notifying cleared its transient ones from
+   every watched node, for each observer: Repubblica's 186 observers, 338
+   nodes, 35 ms a notification *)
+let reg_nodes : (int, Dom.node list) Hashtbl.t = Hashtbl.create 8
+let note_reg ob (n : Dom.node) =
+  Hashtbl.replace reg_nodes ob (n :: Option.value (Hashtbl.find_opt reg_nodes ob) ~default:[])
+(* (each node once) *)
+let reg_nodes_of ob =
+  let seen = Hashtbl.create 16 in
+  List.filter (fun (n : Dom.node) -> if Hashtbl.mem seen n.id then false else (Hashtbl.replace seen n.id (); true))
+    (Option.value (Hashtbl.find_opt reg_nodes ob) ~default:[])
 let mo_lock = Mutex.create ()
 (* any observer at all (the parser's insertions queue records then) *)
 let observing () = Hashtbl.length registered > 0
@@ -315,7 +327,8 @@ let add_transients (node : Dom.node) (parent : Dom.node) =
         let rec up ~crossed (n : Dom.node) =
           List.iter (fun r ->
               if r.options.subtree && r.source = None && (r.options.shadow_including || not crossed) then
-                set_regs node (regs node @ [ { observer = r.observer; options = r.options; source = Some (n, r.options) } ]))
+                (set_regs node (regs node @ [ { observer = r.observer; options = r.options; source = Some (n, r.options) } ]);
+                 note_reg r.observer node))
             (regs n);
           match n.parent, host_of_shadow n with
           | Some p, _ -> up ~crossed p
@@ -330,11 +343,11 @@ let mo_observe ob (target : Dom.node) options =
   Mutex.protect mo_lock (fun () ->
       let l = regs target in
       if List.exists (fun r -> r.observer = ob && r.source = None) l then begin
-        Hashtbl.iter (fun _ (n : Dom.node) ->
+        List.iter (fun (n : Dom.node) ->
             set_regs n (List.filter (fun r -> not (r.observer = ob && (match r.source with Some (s, _) -> s == target | None -> false))) (regs n)))
-          (Hashtbl.copy watched);
+          (reg_nodes_of ob);
         set_regs target (List.map (fun r -> if r.observer = ob && r.source = None then { r with options } else r) (regs target))
-      end else set_regs target (l @ [ { observer = ob; options; source = None } ]))
+      end else (set_regs target (l @ [ { observer = ob; options; source = None } ]); note_reg ob target))
 
 let mo_new =
   let next = ref 0 in
@@ -343,7 +356,8 @@ let mo_new =
 (* disconnect(): off every node, its records dropped *)
 let mo_disconnect ob =
   Mutex.protect mo_lock (fun () ->
-      Hashtbl.iter (fun _ (n : Dom.node) -> set_regs n (List.filter (fun r -> r.observer <> ob) (regs n))) (Hashtbl.copy watched);
+      List.iter (fun (n : Dom.node) -> set_regs n (List.filter (fun r -> r.observer <> ob) (regs n))) (reg_nodes_of ob);
+      Hashtbl.remove reg_nodes ob;
       if Hashtbl.mem queues ob then Hashtbl.replace queues ob [])
 
 (* takeRecords(): its records, in order, the queue emptied *)
@@ -356,8 +370,10 @@ let mo_take ob =
 (* notifying: the observer's transient registrations go, then its records *)
 let mo_notify ob =
   Mutex.protect mo_lock (fun () ->
-      Hashtbl.iter (fun _ (n : Dom.node) -> set_regs n (List.filter (fun r -> not (r.observer = ob && r.source <> None)) (regs n)))
-        (Hashtbl.copy watched));
+      let nodes = reg_nodes_of ob in
+      List.iter (fun (n : Dom.node) -> set_regs n (List.filter (fun r -> not (r.observer = ob && r.source <> None)) (regs n))) nodes;
+      (* (the nodes it still has registrations on: its targets) *)
+      Hashtbl.replace reg_nodes ob (List.filter (fun n -> List.exists (fun r -> r.observer = ob) (regs n)) nodes));
   mo_take ob
 
 (* ---- §5 live ranges: their boundary points, kept here so that the
