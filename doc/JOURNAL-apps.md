@@ -3206,3 +3206,37 @@ The same check went over GUIDE.md, the agents' short guide, by hand.
 **Lesson.** The first draft of a check is as fallible as the code. The
 music check broke three games on the 48K, where `music none on zx48`
 leaves the songs out on purpose. The suite caught it before a commit.
+
+## 2026-12-03 — zt test in MyNOS: two differences from the host's harness
+
+**Symptom.** zeta 0.5's examples, tried in MyNOS (QEMU, local packages)
+before publishing, failed where tests/zeta/run.sh passes them:
+- Boot to Shell's zx scenarios: no "000000    00   0" (shown as
+  "000000   ?00  ?0"). Robotron's "title again" on the zx48 and zx128
+  failed the same way.
+- Robotron's three MSX2 scenarios: a screen of "?", 32 sprites. It
+  failed on i386 and x86-64 alike. The ROM built in MyNOS was identical
+  to the host's.
+
+**Diagnosis.** A debug build of zt_emu printed the machine's state. The
+MSX2 was at frame 226, with an offset of -1779. The MSX1 reference's
+`first_tick` had hit its 2000-frame limit.
+
+**Cause.**
+- The Spectrum's screen text marks cells that are not characters with
+  "?". run_zx.ml blanks them before matching; zt_emu did not, so the
+  HUD's icons broke the line.
+- zt_emu's `first_tick` waited for sys_frame at 0, then 1, from the
+  moment the cartridge was loaded. run_rom.ml waits for the INIT first.
+  Before the INIT the counter's RAM holds what came before. In
+  Robotron's MSX1 build the 0 was never seen.
+
+**Fix.** zt_emu blanks the Spectrum's "?" cells. `first_tick` runs to a
+breakpoint on the INIT (emu/1's `Break`, `Frames` stopping on `Hit`)
+and then waits for the counter, as run_rom.ml does. Every example's
+scenarios then passed in MyNOS, on i386 and x86-64.
+
+**Lesson.** The harness exists twice, on the host and in MyNOS. Every
+rule of one (what a cell reads as, where the count starts) must be the
+other's too. A source comment in zt_emu now names run_rom.ml and
+run_zx.ml at each rule.
