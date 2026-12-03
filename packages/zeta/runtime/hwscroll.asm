@@ -209,24 +209,34 @@ zh_show:
     ret
 
 ;@@ zh_start
-;@deps zh_show zw_tiles
+;@deps zh_show
+;@if ROAD
+;@deps zh_tiles
+;@else
+;@deps zw_tiles
+;@endif
 ; the tiles loaded, the view at the map's bottom (it scrolls up the map)
 zh_start:
+;@if ROAD
+    call zh_tiles           ; a road's sheet: its own tables
+;@else
     call zw_tiles
+;@endif
     ld hl,ZH_HEIGHT - ZH_ROWS
     xor a                   ; all at once
     jp zh_show
 
 ;@@ zh_tiles
 ;@deps zh_vars
-; the scroller's tiles (its data, in its bank): the patterns at VRAM 0,
-; the colours at 0x2000, one pattern bank (the view's R#3/R#4 show one)
+; the scroller's tiles (its data, in its bank): the patterns from its
+; sheet's first tile (VRAM ZW_TBASE * 8: 0 for a sheet at 0), the colours
+; at 0x2000 on, one pattern bank (the view's R#3/R#4 show one)
 zh_tiles:
     ld hl,zw_tile_pat
-    ld de,0
+    ld de,ZW_TBASE * 8
     call .copy
     ld hl,zw_tile_col
-    ld de,0x2000
+    ld de,0x2000 + ZW_TBASE * 8
 .copy:
     di
     xor a

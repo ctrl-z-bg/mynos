@@ -525,12 +525,20 @@ zw_present:
 zw_tiles:
     ld hl,zw_tile_pat
     ld de,ZW_TBASE * 8
+;@if CROAD
+    ld bc,zw_tile_len       ; a road's: its sheet's own tables, apart
+;@else
     ld bc,zw_tile_col - zw_tile_pat
+;@endif
     di
     call rt_vcopy3
     ld hl,zw_tile_col
     ld de,0x2000 + ZW_TBASE * 8
+;@if CROAD
+    ld bc,zw_tile_len
+;@else
     ld bc,zw_tile_col - zw_tile_pat
+;@endif
     call rt_vcopy3
     ei
     ret
@@ -629,6 +637,81 @@ zt_ink:
 ;@ram zs_buf 32
 zs_vars:
 
+;@@ zs_ring_zx
+; the road's ring on the Spectrum: in the program (its RAM), not in the
+; variables' 7 KB under the glyph pages
+zs_ring:
+    ds 2048
+
+;@@ zs_gen
+;@if ZX
+;@deps zs_ring_zx
+;@else
+;@ram zs_ring 2048
+;@endif
+; a road on the cells (LIBRARY L8): HL = a map row, made by the game's
+; row proc (zr_rowproc, its argument zr_rowarg) into its buffer (zr_buf),
+; copied into the ring at (row & 31) and again 32 rows on: any 32 rows
+; from a row are then in a row in RAM (zs_map is the ring)
+zs_gen:
+    ld (zr_rowarg),hl
+    push hl
+    call zr_rowproc
+    pop hl
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zs_ring
+    add hl,de
+    ex de,hl
+    push de
+    ld hl,zr_buf
+    ld bc,32
+    ldir
+    pop hl
+    ld de,1024
+    add hl,de
+    ex de,hl
+    ld hl,zr_buf
+    ld bc,32
+    ldir
+    ret
+
+;@@ zs_gen_view
+;@deps zs_gen
+; HL = a map row: the view's rows from it made (the road's show)
+zs_gen_view:
+    ld b,ZS_ROWS
+.r: push bc
+    push hl
+    call zs_gen
+    pop hl
+    inc hl
+    pop bc
+    djnz .r
+    ret
+
+;@@ zs_gen_next
+;@deps zs_vars zs_gen
+; A = a step's direction: the row it brings in made (up: the one above
+; the view, down: the one under it)
+zs_gen_next:
+    ld hl,(zs_top)
+    bit 7,a
+    jr z,.down
+    dec hl
+    jp zs_gen
+.down:
+    ld de,ZS_ROWS
+    add hl,de
+    jp zs_gen
+
 ;@@ zs_names
 ; A = 0: the name table at 0x1800 shown, else the one at ZS_NT1 (R#2,
 ; its copy, NAMBAS): 0x1C00 on the MSX1, 0x3C00 on the MSX2 (screen 4's
@@ -654,8 +737,16 @@ zs_names:
 
 ;@@ zs_show
 ;@deps zs_vars zs_names rt_vcopy
+;@if CROAD
+;@deps zs_gen_view
+;@endif
 ; HL = a row of the map: the view from it, in the first name table, shown
 zs_show:
+;@if CROAD
+    push hl
+    call zs_gen_view
+    pop hl
+;@endif
     ld (zs_top),hl
     ld (zs_atop),hl
     ld (zs_from),hl
@@ -665,6 +756,12 @@ zs_show:
     push hl
     call zs_names
     pop hl
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl
@@ -744,6 +841,9 @@ zs_copy_hud:
 
 ;@@ zs_step
 ;@deps zs_vars zs_copy_hud zs_names rt_vcopy
+;@if CROAD
+;@deps zs_gen_next
+;@endif
 ; A = the direction (-1 up the map, +1 down, 0 none), first thing in a
 ; frame: A = 2 the view moved a row (the tables swapped), 1 the table
 ; behind complete (what is fixed to the ground moves now), 0 otherwise
@@ -796,6 +896,12 @@ zs_step:
     cp c
     jr z,.fill
 .begin:
+;@if CROAD
+    push bc
+    ld a,c
+    call zs_gen_next
+    pop bc
+;@endif
     ld a,c
     ld (zs_dir),a
     ld e,a
@@ -804,6 +910,12 @@ zs_step:
     ld d,a
     ld hl,(zs_top)
     add hl,de
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl
@@ -896,6 +1008,12 @@ zs_at:
     ld l,a
     ld h,0
     add hl,de
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl
@@ -963,6 +1081,12 @@ zs_refresh:
     ld h,0
     ld bc,(zs_top)
     add hl,bc
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl
@@ -985,6 +1109,12 @@ zs_refresh:
 ;@deps zs_vars
 ; D = a column, HL = a row of the map: A = the map's tile there
 zs_map_at:
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl
@@ -1051,6 +1181,12 @@ zs_row_tile:
     ld h,0
     ld bc,(zs_top)
     add hl,bc
+;@if CROAD
+    ld a,l
+    and 31
+    ld l,a
+    ld h,0
+;@endif
     add hl,hl
     add hl,hl
     add hl,hl

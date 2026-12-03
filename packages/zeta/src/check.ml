@@ -867,6 +867,19 @@ let csv_names line f =
    nothing (a source for every machine may carry it) *)
 let reduce_ok _line opts = List.mem_assoc "reduce" opts
 
+(* flags {name: solid | rough, …}: each tile's flags by its name (Lib's
+   flag_bits: the game's own flags bits 5-7, in the order they appear) *)
+let flags_named line names opts =
+  match List.assoc_opt "flags" opts with
+  | Some (Some { Syntax.e = Dict kv; _ }) ->
+    let _, named = Lib.flag_bits line kv in
+    let a = Array.make (List.length names) 0 in
+    List.iter (fun (n, v) -> match List.find_index (( = ) n) names with
+        | Some i -> a.(i) <- v
+        | None -> err line "flags {%s: …}: the sheet has no tile %s" n n) named;
+    Some a
+  | _ -> None
+
 let load_tiles_png line path opts =
   let opt k = match List.assoc_opt k opts with Some (Some e) -> Some (eval [] e) | _ -> None in
   List.iter (fun (k, _) -> if not (List.mem k [ "names"; "bg"; "count"; "dedupe"; "at"; "reduce"; "palette"; "flags" ]) then err line "tiles = png … %s?" k) opts;
@@ -894,7 +907,8 @@ let load_tiles_png line path opts =
       Some (Array.of_list (List.map (fun l ->
           let vs = String.split_on_char ',' l in
           match int_of_string_opt (String.trim (List.nth vs col)) with Some v -> v | None -> err line "%s: flags %s" f l) (List.tl rows)))
-    | Some _ -> err line "tiles … flags csv \"FILE\""
+    | Some (Some { Syntax.e = Dict _; _ }) -> None          (* by name: below *)
+    | Some _ -> err line "tiles … flags csv \"FILE\", or flags {name: flag | flag, …}"
     | None -> None in
   (* dedupe (msxdsl's): equal cells (pattern and colours) are one tile;
      the map gives each cell's *)
@@ -918,6 +932,7 @@ let load_tiles_png line path opts =
     | None -> List.init n (Printf.sprintf "t%d") in
   if List.length names > n then err line "%d names for %d tiles" (List.length names) n;
   let names = names @ List.init (n - List.length names) (fun i -> Printf.sprintf "t%d" (List.length names + i)) in
+  let flags_csv = match flags_csv with Some f -> Some f | None -> flags_named line names opts in
   { ts_names = names; ts_pat = pat; ts_col = col; ts_map = map; ts_w = im.w / 8; ts_h = im.h / 8; ts_base = tile_base;
     ts_reduce = reduce_ok line opts; ts_flags = flags_csv }
 
@@ -948,9 +963,11 @@ let load_tiles line kind path opts =
         let row = match List.nth_opt rows r with Some x -> x | None -> "" in
         let row = row ^ String.make (max 0 (8 - String.length row)) '.' in
         let chars = List.sort_uniq compare (List.init 8 (fun i -> row.[i])) in
+        (* a row of one colour is all paper (the ink black): on the
+           Spectrum a sprite ORs its pixels with the ink, and shows on it *)
         let ink, paper = match chars with
           | [ c ] when c = '.' -> c, c
-          | [ c ] -> c, '.'
+          | [ c ] -> '.', c
           | [ a; b ] -> if a = '.' then b, a else if b = '.' then a, b else a, b
           | _ -> err line "a tile row has %d colours: the TMS9918 has two a row of 8" (List.length chars) in
         let bits = List.fold_left (fun acc i -> (acc lsl 1) lor (if row.[i] = ink && ink <> paper then 1 else 0)) 0 (List.init 8 Fun.id) in
@@ -959,7 +976,7 @@ let load_tiles line kind path opts =
       done) frames;
   let n = List.length frames in
   { ts_names = names; ts_pat = List.rev !pat; ts_col = List.rev !col; ts_map = List.init n Fun.id; ts_w = n; ts_h = 1;
-    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = None }
+    ts_base = tile_base; ts_reduce = reduce_ok line opts; ts_flags = flags_named line names opts }
   end
 
 (* ---------------------------------------------------------------- typing procedures *)
@@ -1643,6 +1660,11 @@ and scroller_call sc line v m args =
   | "moved", [] -> mk (V zs_moved) U8
   | m, _ when s.s_hw -> hw_call sc line s v m pos
   | m, _ when s.s_x -> hx_call sc line s v m pos
+  | ("start" | "show" | "step"), _ when s.s_row <> None && (let p, _, _, _ = Option.get s.s_row in not (List.mem p sc.proc.calls)) ->
+    (* a road on the cells: start, show and step call its row proc *)
+    let p, _, _, _ = Option.get s.s_row in
+    sc.proc.calls <- p :: sc.proc.calls;
+    scroller_call sc line v m args
   | "start", [] -> rt "zs_start" [] Void
   | "show", [ t ] -> rt "zs_show" [ "hl", convert line U16 (elab sc (Some U16) t) ] Void
   | "step", [ d ] -> rt "zs_step" [ "a", convert line I8 (elab sc (Some I8) d) ] U8
@@ -2709,6 +2731,24 @@ and stmt sc (st : Syntax.stmt) : st list =
     let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
     music_play n s
   | Cmd ("music", _, _) -> err line "music SONG, or music stop"
+  | Cmd ("say", [ { e = Str txt; _ } ], opts) ->
+    (* say "TEXT" [for N] (LIBRARY L18): centred in the hud's say entry,
+       spaces after N frames (360; a vocabulary time, rescaled at 50 Hz) *)
+    let x, y, w = match lib_const "__SAY_X", lib_const "__SAY_Y", lib_const "__SAY_W" with
+      | Some (VInt x), Some (VInt y), Some (VInt w) -> x, y, w
+      | _ -> err line "say: the hud has no say entry (hud …: say at c)" in
+    if String.length txt > w then err line "say \"%s\": wider than the say entry (%d)" txt w;
+    let pad = (w - String.length txt) / 2 in
+    let shown = String.make pad ' ' ^ txt ^ String.make (w - pad - String.length txt) ' ' in
+    let n = match List.assoc_opt "for" opts with
+      | Some (Some e) -> Lib.rt (int_of line (eval sc.cenv e))
+      | Some None -> err line "say \"…\" for N"
+      | None -> Lib.rt 360 in
+    List.iter (fun (k, _) -> if k <> "for" then err line "say \"TEXT\" [for N]: not %s" k) opts;
+    let e x = { Syntax.e = x; at = line } in
+    stmt sc { st with s = Cmd ("text", [ e (Int x); e (Int y); e (Str shown) ], []) }
+    @ stmt sc { st with s = Assign (e (Name "__say_t"), e (Int n)) }
+  | Cmd ("say", _, _) -> err line "say \"TEXT\" [for N]"
   | Cmd ("music tempo", _, _) when !no_music || not (mml_songs ()) -> []
   | Cmd ("music tempo", [ d ], []) ->
     (* the MML player's tempo plus d (signed): msxdsl's music.tempo *)
@@ -3306,9 +3346,12 @@ let scroller_rom (s : scroller) =
     Printf.bprintf b "zw_tile_len equ %d\n" (List.length s.s_tiles.ts_pat)
   end;
   (match s.s_row with
-   | Some (p, a, buf, _) ->
+   | Some (p, a, buf, _) when s.s_hw ->
      (* a road: no map; the row proc, its argument, the buffer it fills *)
      Printf.bprintf b "zh_rowproc equ p_%s\nzh_rowarg equ %s\nzh_buf equ %s\nzs_map equ 0\n" p a buf
+   | Some (p, a, buf, _) ->
+     (* a road on the cells: the map is the RAM ring its rows go into *)
+     Printf.bprintf b "zr_rowproc equ p_%s\nzr_rowarg equ %s\nzr_buf equ %s\nzs_map equ zs_ring\n" p a buf
    | None ->
      (* (the road's names, in the routines' branches for a road) *)
      if s.s_hw then Buffer.add_string b "zh_rowproc equ 0\nzh_rowarg equ 0\nzh_buf equ 0\n";
@@ -3325,6 +3368,8 @@ let rec scroller_equates (s : scroller) =
   let hud = List.filter (fun r -> r < s.s_top || r >= s.s_top + s.s_rows) (List.init 24 Fun.id) in
   [ "ZS_ROW0", s.s_top; "ZS_ROWS", s.s_rows; "ZS_VIEW", 32 * s.s_rows; "ZS_CHUNK", s.s_chunk;
     "ZS_LAST", s.s_h - s.s_rows; "ZS_HUDN", List.length hud;
+    (* a road on the cells: its rows made into a RAM ring (LIBRARY L8) *)
+    "ZS_ROAD", (if s.s_row <> None && not s.s_hw then 1 else 0);
     (* the Spectrum's redraw is the world's (zw_rows, zw_tiles) *)
     "ZW_TOP8", 8 * s.s_top; "ZW_H8", 8 * s.s_rows; "ZW_SIZE", 32 * s.s_rows; "ZW_NT", List.length s.s_tiles.ts_names;
     "ZW_TBASE", s.s_tiles.ts_base;
@@ -4669,7 +4714,8 @@ let check (decls : Syntax.decl list) : game =
         | Some (GProc p, _) -> Some p | _ -> None in
       let ts, cells, h, flags, width, s_row = match road with
         | Some p ->
-          if not hw then err line "%s(%s, …): a road is a Scroller hardware's" cls m;
+          if smooth then err line "Scroller smooth(%s, …): a road is a Scroller cells' or hardware's" m;
+          if List.mem_assoc "axis" opts then err line "a road scrolls vertically (no axis)";
           let ts = match List.assoc_opt "tiles" opts with
             | Some (Some { Syntax.e = Name t; _ }) -> (match List.assoc_opt t !tilesets with
                 | Some ts -> ts | None -> err line "%s is not tiles" t)
@@ -4723,6 +4769,8 @@ let check (decls : Syntax.decl list) : game =
       if axis_x && rows <> h then err line "axis x: the map is as high as the view (%d rows, the map %d)" rows h;
       if rows < 1 || top < 0 || top + rows > 24 then err line "%d rows from row %d: the screen has 24" rows top;
       if h < rows then err line "the map has %d rows, the view %d" h rows;
+      (* a road on the cells: the view and the row coming in in the ring's 32 *)
+      if s_row <> None && not hw && rows > 30 then err line "a road on the cells: 30 rows at most in the view (%d)" rows;
       (* screen 4's sprite colours and attributes are at 0x1C00-0x1E7F,
          where the MSX1's second name table goes *)
       if hw && top + rows + bottom <> 24 then err line "Scroller hardware: top %d + rows %d + bottom %d is not 24" top rows bottom;

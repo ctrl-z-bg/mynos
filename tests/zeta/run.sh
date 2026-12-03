@@ -27,9 +27,18 @@
 #   only that) of NAME.asm with sjasmplus's NAME.rom and NAME.sym beside
 #   them: msxdsl's programs, made by tests/zeta/msxdsl-corpus.sh into
 #   tests/zeta/_corpus.
+# - first, every file of packages/zeta/runtime must be in the package
+#   (packages/zeta/spec's EXTRA).
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 corpus=${1:-}
+# zt on the host reads the runtime from the tree, zt in MyNOS from the
+# package only (zeta 0.5 went without the scrollers' three files)
+for f in "$root"/packages/zeta/runtime/*; do
+    b=$(basename "$f")
+    grep -q "packages/zeta/runtime/$b:runtime/$b" "$root/packages/zeta/spec" ||
+        { echo "FAIL packages/zeta/spec: runtime/$b is not in EXTRA" >&2; exit 1; }
+done
 exec "$root/tools/in-container.sh" dev sh -euc '
 only="'"${ONLY:-}"'"
 cd tests/zeta
