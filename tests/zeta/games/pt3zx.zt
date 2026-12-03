@@ -1,0 +1,16 @@
+# pt3zx.zt: a PT3 song on the Spectrum 128K's AY (the player is the MSX's,
+# its PSG writes through zx.asm's zx_ay_*): it builds, and the AY sounds.
+# The 48K has no AY: the song is left out there.
+# frames: 150
+# expect log: playing
+# expect sound: yes
+
+game "PT3 on the 128K" for zx128
+
+song tune = pt3 "ixtal/title.pt3"
+
+main:
+    music tune
+    log "playing"
+    loop:
+        wait frame

@@ -3598,3 +3598,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   not run. zeta 0.5 published from main 0548061 (mynos-packages
   adbf3e1): only its index entry replaced, bytecode only. Its natives
   are mynos-3rsx.52.
+- **2026-12-03** — Zeta 0.6 begun (epic mynos-3rsx.51) with the bugs of
+  the SPEC audit (mynos-3rsx.47). `i16(f)`/`u16(f)` round a fix down.
+  `hz` in a constant expression is computed by the build with whole
+  numbers, as a `const` (the owner's choice: 100 on the MSX, not 1). A
+  vocabulary actor's scripts run (after its steps, SPEC §A7). The
+  implicit drawing is for an actor without an update written by hand
+  (the owner's choice, D54 rewritten: LANDFALL's `update: pass` actors
+  stay the scene's). PT3 plays on the 128K. New tests: core.zt and
+  pt3zx.zt (`# expect sound: yes`, run_zx's SOUND). tests/zeta: all
+  ok; of the 103 images only vocab2's changed (its Rock now drawn).

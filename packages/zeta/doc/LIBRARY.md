@@ -117,8 +117,10 @@ These are steps 4 and 5 of §A8:
 
 - **Slots born in the frame:** a slot born in this frame starts at the
   next frame (D6).
-- **The implicit drawing** (D54): every actor whose `update:` does not
-  contain a `draw` statement draws itself at step 5a′, with its `sprite`,
+- **The implicit drawing** (D54): every actor with a `sprite` and no
+  `update:` of its own (written by hand) draws itself at step 5a′; an
+  `update:` written by hand draws only with its `draw` statements (v0.6:
+  an `update: pass` leaves the drawing to the scene). It draws with its `sprite`,
   the frame of the animation and the options of the `draw` line if it
   declares one. It is not drawn while it blinks (`blink`) or while it is
   out of view. With `freeze` and `still` it is drawn in its last pose.
@@ -1752,7 +1754,7 @@ v0.3 say so), D51–D80 from v0.3, from the second round (`round2/`,
 | D51 | the order of declaration between files: the root, then the others in alphabetical order, then the `use` folders; no `order` keyword | Robotron A1; one rule is enough, `--report` shows it |
 | D52 | the vocabulary's words are reserved only at the head of a declaration; the building blocks only after `control` | Caves: the fields `jet`, `look` |
 | D53 | enum members scoped to the enum, bare where the expected type is the enum | Caves: `Kind.card` and the singleton `card` |
-| D54 | the implicit drawing stays if `update:` does not contain `draw`; the `draw [options]` line gives its options; drawing is at 5a′ | Robotron G9, Caves (the Slab) |
+| D54 | the implicit drawing is for an actor without an `update:` written by hand (v0.6: before, it stayed if `update:` did not contain `draw`, which drew LANDFALL's scene-drawn actors twice); the `draw [options]` line gives its options; drawing is at 5a′ | Robotron G9, Caves (the Slab) |
 | D55 | `go` empties all the pools; `screen … keep` keeps the screen, `keep actors` the still actors too. **Not yet:** `keep actors`. | Rooms G4 and Robotron G6 are a single construct |
 | D56 | a game `hud` belongs to all the `scene`s without a `hud` of their own and stays in the `screen … keep`s; no `hud … in S` | Rooms and Robotron: the rule covers both |
 | D57 | `body` (movement) and `hitbox` (collisions), each by default the other, then the sprite; `width` is a shorthand | Caves (12×16 against 10×14) |

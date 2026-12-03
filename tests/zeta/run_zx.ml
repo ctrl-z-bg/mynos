@@ -68,7 +68,8 @@ let () =
     end;
     Buffer.add_string dbg (Spectrum.debug_output m)
   done;
-  if env "SOUND" <> "" then Printf.printf "sound: %d frames of %d\n" !loud frames;
+  if env "SOUND" <> "" then
+    Printf.printf "sound: %s, %d frames of %d\n" (if !loud > 0 then "yes" else "none") !loud frames;
   (match env "WAV" with
    | "" -> ()
    | f ->

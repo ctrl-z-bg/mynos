@@ -864,8 +864,11 @@ let expand_actor ctx (dline : int) (a : actor) =
          harms), for an update: written by hand; update: act_, look_ *)
       let steps = mv ^ hm in
       pr "    proc act_():\n%s" (if steps = "" then "        pass\n" else steps);
-      if not (has_method "update") && (steps <> "" || opt_of a.aopts "sprite" <> None) then
-        pr "    update:\n        act_()\n        look_()\n";
+      (* its scripts too, a frame each, after the steps (SPEC §A7: after
+         the moves) *)
+      if not (has_method "update") && (steps <> "" || opt_of a.aopts "sprite" <> None || a.ascripts <> []) then
+        pr "    update:\n        act_()\n%s        look_()\n"
+          (String.concat "" (List.map (fun (n, _, _) -> Printf.sprintf "        step %s\n" n) a.ascripts));
       (* hp N, score N, die [effect E] [sound S [priority p]] (§L21): the
          library's hurt and die *)
       if line "hp" <> None || line "score" <> None || line "die" <> None || (pool && line "hurt" <> None) then begin

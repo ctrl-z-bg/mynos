@@ -1007,7 +1007,7 @@ let rec is_const_expr (e : Syntax.expr) (sc : scope) =
     && (match sc.actor with Some a -> not (List.mem_assoc n a.afields) | None -> true)
     && (match Hashtbl.find_opt globals n with
         | Some (GConst _, _) -> true
-        | None -> List.mem_assoc n builtin_consts || List.mem_assoc n colours
+        | None -> List.mem_assoc n builtin_consts || List.mem_assoc n colours || n = "hz"
         | _ -> false)
   | Unop (_, a) -> is_const_expr a sc
   | Binop (_, a, b) -> is_const_expr a sc && is_const_expr b sc
@@ -4024,6 +4024,13 @@ let check (decls : Syntax.decl list) : game =
                                                body = List.map (fun (n, _, _, l) -> { Syntax.s = Step n; line = l }) scr
                                                       @ (if List.mem_assoc "sprite" a.aopts
                                                          then [ { Syntax.s = Cmd ("draw", [], []); line = line } ] else []) } ] }
+          else a in
+        (* the implicit drawing (SPEC D54): an actor with a sprite and no
+           update (no vocabulary's, no scripts') gets one that draws it; an
+           update written by hand draws only with its own draw *)
+        let a = if List.mem_assoc "sprite" a.aopts && not (List.exists (fun (p : Syntax.proc) -> p.name = "update") a.methods)
+          then { a with methods = a.methods @ [ { Syntax.name = "update"; params = []; ret = None; inline = false; budget = None;
+                                                  bank = None; body = [ { Syntax.s = Cmd ("draw", [], []); line } ] } ] }
           else a in
         let declared = List.map (fun (f, t, d) -> f, ty_of line t, d) a.fields in
         let xy f = match List.find_opt (fun (n, _, _) -> n = f) declared with Some (_, t, _) -> t | None -> U8 in

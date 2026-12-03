@@ -216,8 +216,7 @@ music on the AY. With `zx48` among the targets one more line is enough
 - **`round` at build time:** rounds half away from zero. **zt today:**
   halves to even, as Python's (below).
 - **Casts:** `u8(e)`, `i16(e)`, `fix(e)`, `ufix(e)`; from `fix` to an
-  integer truncates down (**zt today:** to `u8`/`i8` only; `i16(f)` and
-  `u16(f)` keep the raw 8.8 bits: `i16(int(f))`). In the game there are also `min`, `max`, `abs`.
+  integer rounds down (`i16(-2.5)` is -3). In the game there are also `min`, `max`, `abs`.
 - **Enums** (**Not yet**): the members are scoped to the enum (`Kind.card`, distinct
   from the singleton `card`). The bare name is enough where the expected
   type is the enum: the lines of `waves`, a comparison or an assignment
@@ -297,7 +296,8 @@ v0.5 build functions: `codes(s)` (a string's character codes, a list),
 - **`hz`** is a build constant: the frequency of the game logic on the
   target (60 on the MSX, 50 on the Spectrum; less with `tick`, §C13,
   *not built*), to scale the numbers of code written by hand: `const
-  T_DYING = 100 * hz // 60` (§A6 on why a `const`).
+  T_DYING = 100 * hz // 60`, or the same in code (§A6: the build computes
+  it).
 - **The build** reads only the game's files (**zt today:** a path may
   leave the game's folder). For large procedural
   generation an external program is used (OCaml or other) that writes
@@ -371,12 +371,12 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   `rand() & (n - 1)` for a power of two (**zt today:** a constant one), `rand() * n >> 8` otherwise, as
   msxdsl's `sys.rand(n)`); `seed(e)` (0 counts as 1); `ticks` (`u16`, the
   frames since start-up).
-- **A constant expression in code** (`100 * hz // 60` as an argument) is
-  computed in the type its context wants, which wraps (**zt today:** only
-  with `hz` in it; of `const`s and numbers alone it is computed by the
-  build, `100 * N // 60` is 100); a `const` is
-  computed by the build with whole numbers: write such numbers as `const`
-  (v0.4). v0.5: in a 16-bit context an 8-bit operand of `+ - * <<` is
+- **A constant expression in code** (`100 * hz // 60` as an argument,
+  `hz` and `const`s included) is computed by the build with whole
+  numbers, as a `const` is, then must fit the type its context wants (an
+  error if not): `100 * hz // 60` is 100 on the MSX, 83 on the Spectrum
+  (v0.6; before, with `hz` it was computed in the game in the context's
+  type and wrapped: 1 in a `u8`). v0.5: in a 16-bit context an 8-bit operand of `+ - * <<` is
   widened first, so `vdp.PATTERNS + T.water * 8` (a tile number, u8, in
   an address) does not wrap at 256: it did, and Sky Raid's water rippled
   in the wrong place.
@@ -432,12 +432,13 @@ actor Grunt max 14 hitbox (3, 1, 10, 13) sprite grunt_s:
   (§A8), after its behaviour, with the `sprite`, the frame of the
   animation and the `draw [options]` line if it declares one (`draw frame
   kind * 2 + step`, evaluated at each frame). An `update:` that contains a
-  `draw` statement draws by itself and removes the implicit drawing; one
-  that contains none keeps it (D54). **zt today:** only an actor without
-  `update:` draws itself (one with the vocabulary's lines, by `look_()`;
-  one with scripts, after them); an `update:` without `draw` does not
-  draw, and a plain actor without `update:` or scripts is neither updated
-  nor drawn. The `draw [options]` line: **Not yet**.
+  `draw` statement draws by itself; one written by hand draws only with
+  its own `draw` statements (D54, v0.6: an `update: pass` is the scene's
+  to draw, as in LANDFALL). The implicit drawing is for an actor without
+  `update:`: the vocabulary's update draws it with `look_()` (after its
+  steps and scripts), one with scripts after them, a plain actor with a
+  `sprite` and nothing else at its update. The `draw [options]` line:
+  **Not yet**.
 - **Who updates:** `run` (§A8) updates all live actors by itself, in
   order of declaration (§A1). `update all X` is needed only in a `main`
   written by hand.
@@ -485,9 +486,8 @@ In addition:
 - **An actor whose `update:` is `pass`** is not called by the frame's
   update (the scene calls its methods itself, in its own order).
 - **An actor without `update:`** runs `step` of each of its scripts at
-  every frame, in order of declaration, after the `moves`. **zt today:**
-  only without the vocabulary's lines: with `moves` (or another) the
-  vocabulary's update runs and the scripts never do.
+  every frame, in order of declaration, after the `moves` (with the
+  vocabulary's lines: after its steps, before its drawing).
 - **`move to`** evaluates the target once.
 
 ## A8. Scenes
@@ -813,8 +813,7 @@ sfx crash = beep noise frames 8 [ms 3]
   `music`): the module in ROM as it is, msxdsl's PT3 player in the frame
   interrupt, the tone and volume tables of the module's version and table
   (msxdsl's, ported); `music S` stops the MML player (or the PT3 one for
-  an MML song). **zt today:** on the MSX only (on the 128K: `the runtime
-  has no routine rt_pt3_play`).
+  an MML song). On the MSX and the 128K (its AY); the 48K has none.
 - **A song repeats**; `once` stops it at the end.
 - **Built** (2026-11-29): `song S = mml "f.mml" [once] [volume n]`,
   msxdsl's `Song.from_file` (`A:`, `B:`, `C:` lines, `;` comments, the
@@ -856,8 +855,8 @@ sfx crash = beep noise frames 8 [ms 3]
   program. An `mml` is compiled for the target's frequency; a `pt3` is
   at 50 Hz, and on MSX at 60 Hz the player skips one frame in six.
   **zt today:** the MML player counts its tempo at the machine's rate (50
-  or 60 Hz, read at run time on the MSX); the PT3 player (MSX only) runs
-  at every frame interrupt: the skip is **Not yet**.
+  or 60 Hz, read at run time on the MSX); the PT3 player (MSX and 128K)
+  runs at every frame interrupt: the skip is **Not yet**.
 
 ## B4. Input
 
@@ -1404,8 +1403,8 @@ power of 2 counts with a comparison, `wander … every E` steps 3 times in
 is not rescaled: the game writes it with `hz`. `hz` is 60 on the MSX,
 50 on the Spectrum. Not built: `tick every 2`, `rate` for an MSX at 50
 Hz. Note: `90 * hz // 60` inside code is computed in the type of its
-context (a u8 wraps): write such numbers as `const`, which the build
-computes with whole numbers (robotron.zt's `T_INTRO`).
+context (a u8 wraps). v0.6: no longer; the build computes it with
+whole numbers, as a `const` (§A6).
 
 **Scroller cells on the ZX** moves the view by one row every 8 frames,
 about 1 px per frame (L5): a game that asks for more (`follow … max 4`)

@@ -12,6 +12,8 @@
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
 #   play recorded by msx --record);
+#   "# expect sound: yes" (or none): on the Spectrum, whether any frame
+#   made a sound (run_zx's SOUND);
 # - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
 #   expected bytes made on the host by mml/make.sh);
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
@@ -104,7 +106,9 @@ for g in ../games/*.zt ../games/*/*.zt; do
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
     input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
+    # "# expect sound: yes" (on the Spectrum): the run counts the frames that sound
+    sound=; grep -q "^# expect sound" hdr.txt && sound=1
+    SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then

@@ -3240,3 +3240,55 @@ scenarios then passed in MyNOS, on i386 and x86-64.
 rule of one (what a cell reads as, where the count starts) must be the
 other's too. A source comment in zt_emu now names run_rom.ml and
 run_zx.ml at each rule.
+
+## 2026-12-03 — Zeta: the SPEC audit's five bugs (mynos-3rsx.47)
+
+**Symptom.** The audit (mynos-3rsx.46) found five places where zt gave
+a wrong result or silently did nothing:
+- `i16(f)` and `u16(f)` of a fix gave its raw 8.8 bits;
+- `100 * hz // 60` gave 1 on the MSX, but `100 * N // 60` with a const
+  N = 60 gave 100;
+- an actor with the vocabulary's lines and a script ran the script
+  never;
+- an actor with a sprite and nothing else was neither updated nor
+  drawn;
+- a PT3 song on the 128K failed to link (no rt_pt3_play).
+
+**Diagnosis and cause.**
+- gen's `cast`, 16 to 16 bits, converted only an integer into a fix.
+- `is_const_expr` did not know `hz`: the expression was computed in the
+  game, in the context's type (6000 wraps to 112 in a u8).
+- lib.ml writes the update of a vocabulary actor (`act_()`,
+  `look_()`), and check.ml adds the scripts' steps only to an actor
+  without update.
+- No update was made for a plain actor.
+- gen's runtime list for the 128K's AY had music, sfx and ayfx, not
+  pt3.
+
+**Fix.**
+- The cast takes the high byte, sign-extended for a fix.
+- `hz` is a constant for `is_const_expr`. Owner's choice: every
+  constant expression is computed with whole numbers, then must fit.
+- lib's update steps the scripts after `act_()`, before `look_()`.
+- A plain actor gets an update that draws.
+- pt3.asm joins the 128K's AY files: its `out` pairs go through
+  zx_ay_*.
+
+**D54.** As written it also drew an actor whose `update:` holds no
+`draw`. LANDFALL's seven actors have `update: pass` because their
+scenes draw them: they would have been drawn twice. The owner chose:
+an update written by hand draws only with its own `draw`. SPEC and
+LIBRARY say so.
+
+**Check.**
+- tests/zeta/games/core.zt covers the first four, on the MSX and the
+  48K.
+- pt3zx.zt plays a song on the 128K. Its `# expect sound: yes` is new:
+  run.sh sets run_zx's SOUND, which now says yes or none.
+- All 103 images were built before and after each fix. Only vocab2's
+  changed: its Rock, a plain actor, is now drawn.
+
+**Lesson.** A rule in the SPEC must be tried on the biggest game before
+it is built: D54 read well and would have broken LANDFALL. Building
+every image before and after a change (tmp/romb, not in git) shows at
+once which games a fix touches.
