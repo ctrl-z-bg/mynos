@@ -379,9 +379,10 @@ let next_okey o = let k = o.oprefix @ [ o.oseq ] in o.oseq <- o.oseq + 1; k
 let here_key o = o.oprefix @ [ o.oseq - 1 ]
 
 (* tree order's keys compared: a shorter first where one is the other's start *)
-let rec compare_okeys a b = match a, b with
+(* (ints: compared as such, not by the generic compare) *)
+let rec compare_okeys (a : int list) (b : int list) = match a, b with
   | [], [] -> 0 | [], _ -> -1 | _, [] -> 1
-  | x :: xs, y :: ys -> if x <> y then compare x y else compare_okeys xs ys
+  | x :: xs, y :: ys -> if x <> y then Int.compare x y else compare_okeys xs ys
 
 let add_item o it zk =
   Dynarray.add_last o.items_ it; Dynarray.add_last o.zkeys_ zk; Dynarray.add_last o.okeys_ (next_okey o)
@@ -2233,7 +2234,10 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     merge_bl r.r_result;
-    record r.r_result;
+    (* (where it was: recorded anew, it would be this record again, its
+       items copied and their keys made once more; an animation's frames
+       replay most of a page there, mynos-3a9g.83) *)
+    if y = r.r_y then Hashtbl.replace o.recorded_ n.id r else record r.r_result;
     r.r_result
   | None ->
     let abs0 = List.map (fun l -> List.length !l) o.abs in
@@ -4223,6 +4227,8 @@ type cache = {
   mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
   c_shapes : (int, int) Hashtbl.t;   (* each node's shape when laid out: its children's ids (an element), its length (a text) *)
   c_font_keys : (int, string) Hashtbl.t;   (* each element's font when laid out: a web font arrived, those whose font is another changed *)
+  mutable c_mutations : int;         (* Dom.mutations then: the shapes are looked at only if it moved *)
+  mutable c_font_gen : int;          (* Fonts.web_gen then: the fonts, only for restyled elements if it did not *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -4235,11 +4241,12 @@ let shape (n : Dom.node) =
 
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
-                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024 }
+                     c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
-  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
+  c.c_mutations <- -1; c.c_font_gen <- -1
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -4264,6 +4271,11 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
   (* (its source as the layout picks it: a srcset's, a picture's, the src;
      each source looked at once, for all the imgs that show it) *)
   let looked = Hashtbl.create 64 in
+  (* (the tree as it was, no web font since: an animation's frames; the
+     nodes' shapes not looked at, nor the fonts of elements whose style is
+     the same. Walking them took two thirds of this, on every layout) *)
+  let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
+  let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
   let pic_changed (n : Dom.node) =
     Dom.is_html n "img" && (match img_source ~vw:width ~vh:height n with
         | Some src ->
@@ -4284,7 +4296,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     let was = Hashtbl.find_opt c.c_font_keys n.id in
     Hashtbl.replace c.c_font_keys n.id k;
     was <> None && was <> Some k in
-  match c.c_styles, changed with
+  (match c.c_styles, changed with
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
@@ -4317,20 +4329,22 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
            | _ -> if prof_on then dirty_note "style gained or lost"; false in
           let ch = Hashtbl.mem changed n.id in
           if ch && prof_on then dirty_note "changed";
-          let sh = shape n in
-          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
-          Hashtbl.replace c.c_shapes n.id sh;
+          let reshaped = not tree_same && begin
+              let sh = shape n in
+              let r = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+              Hashtbl.replace c.c_shapes n.id sh; r end in
           if reshaped && not ch && prof_on then dirty_note "reshaped";
           let ch = ch || reshaped in
           let pic = same_style && not ch && pic_changed n in
           if pic && prof_on then dirty_note "picture";
-          let fnt = match Style.get styles n with Some st -> refont n st | None -> false in
+          let fnt = not (fonts_same && same_style) && (match Style.get styles n with Some st -> refont n st | None -> false) in
           if fnt && same_style && prof_on then dirty_note "font";
           same_style && not ch && not pic && not fnt
         | _ ->
-          let sh = shape n in
-          let reshaped = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
-          Hashtbl.replace c.c_shapes n.id sh;
+          let reshaped = not tree_same && begin
+              let sh = shape n in
+              let r = Hashtbl.find_opt c.c_shapes n.id <> Some sh in
+              Hashtbl.replace c.c_shapes n.id sh; r end in
           not (Hashtbl.mem changed n.id) && not reshaped in
       if force && prof_on then dirty_note "shadow";
       if (not kids) && own && not force && prof_on then dirty_note "a child's";
@@ -4350,7 +4364,9 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       (match Style.get styles n with Some st -> ignore (refont n st) | None -> ());
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
-    walk doc
+    walk doc);
+  (* (read before the walk: a change meanwhile is seen next time) *)
+  c.c_mutations <- mutations; c.c_font_gen <- font_gen
 
 (* an item's opacity in the dump, if it has one *)
 let op_note op = if op >= 255 then "" else Printf.sprintf " op %d" op
@@ -4402,7 +4418,14 @@ let dump p =
   Printf.bprintf b "height %d\n" p.height;
   Buffer.contents b
 
+(* the last layout's phases and their times (ms), in reverse: for
+   benches and slow-layout traces; [phase_clock] Unix's time where the
+   program has it (the core has no Unix) *)
+let phase_clock : (unit -> float) ref = ref Sys.time
+let phases : (string * float) list ref = ref []
 let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  let ph_t = ref (!phase_clock ()) in phases := [];
+  let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
   (* (ARIADNE_LAYOUT_CHECK: the pictures' sizes as this layout saw them,
      for the whole one it is compared with: one arriving between the two
@@ -4423,6 +4446,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
             intrinsics; abs = [ ref [] ]; image; unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Dynarray.create (); oprefix = []; oseq = 0; okeys_ = Dynarray.create (); item_keys = Hashtbl.create 64 } in
+  ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
     match root with
@@ -4441,6 +4465,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
      out in turn, till none is left) *)
   (* (a fixed box's: the viewport (CSS 2 §10.1), at the scroll 0; what it
      emitted kept, for {!scrolled}) *)
+  ph "flow";
   let fixed = ref [] in
   (match o.abs with
    | l :: _ ->
@@ -4456,6 +4481,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
          drain () in
      drain ()
    | [] -> ());
+  ph "abs";
   let ranges f = List.concat_map (fun (a, b) -> List.init (max 0 (f b - f a)) (fun i -> f a + i)) !fixed in
   let pinned_item = Array.make (Dynarray.length o.items_) false in
   List.iter (fun i -> pinned_item.(i) <- true) (ranges (fun m -> m.mi));
@@ -4474,17 +4500,55 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the
      flow's, (0, 0) *)
+  ph "bottom";
   let rec compare_zkeys a b = match a, b with
     | [], [] -> 0
     | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else compare_zkeys xs []
     | [], y :: ys -> let c = compare (0, 0) y in if c <> 0 then c else compare_zkeys [] ys
     | x :: xs, y :: ys -> let c = compare x y in if c <> 0 then c else compare_zkeys xs ys in
   let items = Dynarray.to_array o.items_ and zkeys = Dynarray.to_array o.zkeys_ and okeys = Dynarray.to_array o.okeys_ in
-  let order = Array.init (Array.length items) Fun.id in
-  if Array.length zkeys = Array.length items && Array.length okeys = Array.length items then
-    Array.stable_sort (fun a b -> let c = compare_zkeys zkeys.(a) zkeys.(b) in
-                        if c <> 0 then c else compare_okeys okeys.(a) okeys.(b)) order;
+  let n_items = Array.length items in
+  let order = Array.init n_items Fun.id in
+  (* (as a stable sort by the two keys, in a few passes: a page has few
+     distinct layer keys, and within one layer its items come mostly in
+     tree order. Each item's layer ranked (the distinct keys sorted, equal
+     ones one rank), the items put in their ranks' runs in turn, a run
+     sorted by tree order only if it is not yet. A stable sort of all of
+     them, list keys compared, took 19 ms a layout for 15 000 items: a
+     running animation's every frame, mynos-3a9g.83) *)
+  if Array.length zkeys = n_items && Array.length okeys = n_items && n_items > 1 then begin
+    let ranks = Hashtbl.create 16 in
+    let seen = ref [] in
+    Array.iter (fun k -> if not (List.memq k !seen) then begin
+        seen := k :: (match !seen with a :: b :: _ -> [ a; b ] | l -> l);
+        if not (Hashtbl.mem ranks k) then Hashtbl.add ranks k 0 end) zkeys;
+    let distinct = Array.of_list (List.sort compare_zkeys (Hashtbl.fold (fun k _ acc -> k :: acc) ranks [])) in
+    let r = ref 0 in
+    Array.iteri (fun j k -> if j > 0 && compare_zkeys distinct.(j - 1) k <> 0 then incr r; Hashtbl.replace ranks k !r) distinct;
+    let nranks = !r + 1 in
+    let last_k = ref zkeys.(0) and last_r = ref (Hashtbl.find ranks zkeys.(0)) in
+    let rank = Array.map (fun k -> if k != !last_k then (last_k := k; last_r := Hashtbl.find ranks k); !last_r) zkeys in
+    let starts = Array.make (nranks + 1) 0 in
+    Array.iter (fun r -> starts.(r + 1) <- starts.(r + 1) + 1) rank;
+    for j = 1 to nranks do starts.(j) <- starts.(j) + starts.(j - 1) done;
+    let fill = Array.sub starts 0 nranks in
+    Array.iteri (fun i r -> order.(fill.(r)) <- i; fill.(r) <- fill.(r) + 1) rank;
+    for j = 0 to nranks - 1 do
+      let a = starts.(j) and b = starts.(j + 1) in
+      let sorted = ref true and i = ref (a + 1) in
+      while !sorted && !i < b do
+        if compare_okeys okeys.(order.(!i - 1)) okeys.(order.(!i)) > 0 then sorted := false;
+        incr i
+      done;
+      if not !sorted then begin
+        let run = Array.sub order a (b - a) in
+        Array.stable_sort (fun x y -> compare_okeys okeys.(x) okeys.(y)) run;
+        Array.blit run 0 order a (b - a)
+      end
+    done
+  end;
   let items = Array.map (fun i -> items.(i)) order in
+  ph "sort";
   (* sticky boxes: their containing blocks' boxes, now that they are laid out *)
   let items =
     if not (Array.exists has_sticky items) then items
@@ -4501,6 +4565,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
         | it -> it in
       Array.map fill items
     end in
+  ph "sticky";
   let indices a f = Array.of_list (List.filter (fun i -> f a.(i)) (List.init (Array.length a) Fun.id)) in
   let hits_a = Dynarray.to_array o.hits_ and frags_a = Dynarray.to_array o.frags_ and links_a = Dynarray.to_array o.links_ in
   let sticks = { pitems = indices items has_sticky; phits = indices hits_a (fun h -> h.hstick <> 0);
@@ -4516,6 +4581,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
   let page = { items; links = links_a; height = max total bottom; background; canvas;
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
     frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None } in
+  ph "arrays";
   (match cache with
    | Some c ->
      c.c_boxes <- o.recorded_;
@@ -4531,6 +4597,7 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
        if a <> b && Fonts.locked (fun () -> !Fonts.web_gen) = fonts0 then !on_check_fail (Printf.sprintf "%d replayed boxes; %s" !stats_replayed (first_difference a b))
      end
    | None -> ());
+  ph "end";
   page
 
 (* where two dumps first differ: the lines there *)

@@ -357,6 +357,7 @@ let insert_chars p s =
       | Some ({ kind = Text t; _ } as tn) ->
         let old = t.data in
         t.data <- t.data ^ s;
+        Dom.mutated ();
         if Nodes.observing () then Nodes.queue_record ~old "characterData" tn
       | _ -> insert_at (parent, before) (Dom.text s)
   end
