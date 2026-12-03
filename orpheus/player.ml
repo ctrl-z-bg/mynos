@@ -1,18 +1,17 @@
 (* Orpheus's playback: a media session of mediad's (module Media) for the
-   file playing, its bytes fed by a thread of its own, in pieces, from
-   where mediad says (the start, or a seek's place); a video's pictures
+   file playing, its bytes fed by a thread of its own as mediad wants them
+   (from where it says: the start, a seek's place; only a window of a long
+   media held, choice 13); a video's pictures
    into a ring shared with mediad, at the size the window shows them
    (doc/decisions/media.md, choice 12). *)
 
-let piece = 65536
 let ring_slots = 3
 
 type t = {
   m : Mutex.t;                         (* the feeding's, and a seek's *)
   mutable session : Media.session option;
   mutable path : string;
-  mutable gen : int;                   (* the feed running: a newer one stops it *)
-  mutable fed_all : bool;              (* its bytes all in (end of data told) *)
+  mutable gen : int;                   (* the file's feeder: a newer one stops it *)
   mutable error : string;              (* the feed's, or mediad's *)
   mutable info : Media.info option;
   mutable video : (string * int * int) option;  (* codec, width, height (none: "") *)
@@ -23,7 +22,7 @@ type t = {
 }
 
 let create () =
-  { m = Mutex.create (); session = None; path = ""; gen = 0; fed_all = false; error = "";
+  { m = Mutex.create (); session = None; path = ""; gen = 0; error = "";
     info = None; video = None; ring = None; ring_failed = None; volume = 80; want_play = false }
 
 let message = function
@@ -31,40 +30,17 @@ let message = function
   | Mynos.Error _ -> "no media service (mediad)"
   | e -> Printexc.to_string e
 
-(* the file's bytes from [from], fed while this feed is the current one;
-   at its end, the end of data told. Each piece fed under the lock, so
-   that a seek's reset never meets a piece of an older feed *)
-let feeder p s gen path from =
+(* the file fed as mediad wants it (Media.follow: from the offsets it
+   says, as much as it takes, a seek's or a reader's jump followed), by a
+   thread of its own until another file or the end of Orpheus *)
+let feeder p s gen path =
   match open_in_bin path with
   | exception e -> Mutex.protect p.m (fun () -> if p.gen = gen then p.error <- message e)
   | ic ->
     Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-        seek_in ic from;
-        let buf = Bytes.create piece in
-        let first = ref true in
-        let rec loop () =
-          let n = input ic buf 0 piece in
-          let go = Mutex.protect p.m (fun () ->
-              if p.gen <> gen then false
-              else if n = 0 then begin
-                (try Media.end_of_data s with e -> p.error <- message e);
-                p.fed_all <- true; false
-              end else
-                match Media.feed s (Bytes.sub_string buf 0 n) with
-                | () ->
-                  (* (it plays once its first bytes are in) *)
-                  if !first && p.want_play then (try Media.play s with _ -> ());
-                  first := false;
-                  true
-                | exception e -> p.error <- message e; false) in
-          if go then loop () in
-        loop ())
-
-let start_feed p s from =
-  p.gen <- p.gen + 1;
-  p.fed_all <- false;
-  let gen = p.gen and path = p.path in
-  ignore (Thread.create (fun () -> feeder p s gen path from) ())
+        let length = Int64.to_int (In_channel.length ic) in
+        try Media.follow s ic ~length ~stop:(fun () -> Mutex.protect p.m (fun () -> p.gen <> gen))
+        with e -> Mutex.protect p.m (fun () -> if p.gen = gen then p.error <- message e))
 
 let close p =
   Mutex.protect p.m (fun () ->
@@ -84,7 +60,10 @@ let open_file p path =
         p.session <- Some s;
         (try ignore (Media.volume s p.volume) with _ -> ());
         p.want_play <- true;
-        start_feed p s 0)
+        (* (asked before its bytes: it plays once they say how) *)
+        (try Media.play s with e -> p.error <- message e);
+        let gen = p.gen in
+        ignore (Thread.create (fun () -> feeder p s gen path) ()))
 
 let session p = Mutex.protect p.m (fun () -> p.session)
 
@@ -98,16 +77,11 @@ let pause p =
       p.want_play <- false;
       Option.iter (fun s -> try Media.pause s with e -> p.error <- message e) p.session)
 
-(* to [t] seconds: mediad says where its bytes are to be fed from; a place
-   other than where the feed is, a new feed from there *)
+(* to [t] seconds: mediad wants the bytes from there, the feeder follows *)
 let seek p t =
-  Mutex.protect p.m (fun () ->
-      match p.session with
-      | None -> ()
-      | Some s ->
-        match Media.seek s t with
-        | off -> start_feed p s off
-        | exception e -> p.error <- message e)
+  match session p with
+  | None -> ()
+  | Some s -> (try ignore (Media.seek s t) with e -> p.error <- message e)
 
 (* stop: paused, at the start *)
 let stop p = pause p; seek p 0.
@@ -123,9 +97,9 @@ let status p =
   | Some s ->
     (if p.info = None then try p.info <- Media.info s with _ -> ());
     (if p.video = None && p.info <> None then try p.video <- Some (Media.vinfo s) with _ -> ());
-    (* (a duration learned late: an Ogg's, once its end is in) *)
+    (* (a duration learned late: an Ogg's, once its end is read) *)
     (match p.info with
-     | Some ({ duration = None; _ }) when p.fed_all -> (try p.info <- Media.info s with _ -> ())
+     | Some ({ duration = None; _ }) -> (try p.info <- Media.info s with _ -> ())
      | _ -> ());
     match Media.status s with
     | st, t -> Some (st, t, Option.bind p.info (fun i -> i.Media.duration))

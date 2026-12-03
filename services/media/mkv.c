@@ -66,6 +66,8 @@ struct mkv {
   int laces, lace;
   long long discard;           /* ns to drop at its end (Opus's padding) */
   size_t first_cluster;        /* where the first Cluster is (0: not yet) */
+  const unsigned char * group; /* a BlockGroup read: its bytes, and where they are */
+  size_t group_at;
   unsigned long long cluster_ts;/* the Cluster's time, in ticks */
   long long block_ts;          /* the block's */
   unsigned long long delay;    /* the track's CodecDelay, ns: the time
@@ -78,7 +80,18 @@ struct mkv {
   int vtrack;
   struct mkv * v;
   unsigned char * vpriv;
+  /* a long file's seek (choice 13): its Clusters searched by halves of
+     the range [lo, hi), by their times */
+  long long seek_frame;
+  size_t lo, hi, try_at;
+  int tries;
 };
+
+/* where a reader still needs bytes from: its block's frames, else its next element */
+static size_t reader_place(const struct mkv * k)
+{
+  return k->lace < k->laces ? k->lace_at[k->lace] : k->at;
+}
 
 /* a vint at b (n bytes there): its value (the marker kept for an ID),
    *len its bytes; 0 bytes: not all there, -1: not a vint */
@@ -310,7 +323,7 @@ static int group_child(struct media * m, void * u, unsigned long long id, const 
 {
   struct mkv * k = u;
   if (id == ID_BLOCK) {
-    int r = block(m, k, (size_t)(b - m->src->buf) + m->src->base, n);
+    int r = block(m, k, k->group_at + (size_t)(b - k->group), n);
     k->key = !k->ref;                           /* (a Block: one without references) */
     return r;
   }
@@ -338,6 +351,8 @@ static int step(struct media * m, struct mkv * k)
   size_t data;
   const unsigned char * b;
   int r = head(m, k->at, &id, &size, &data);
+  /* (its bytes gone, or elsewhere: wanted there) */
+  if (r == 0 && source_want(m->src, k->at)) return MEDIA_MORE;
   if (r == 0) return m->src->ended && source_avail(m->src, k->at) < 12 ? MEDIA_END : MEDIA_MORE;
   if (r < 0) return media_fail(m, "not a Matroska element");
   if (id == ID_CLUSTER && !k->first_cluster) k->first_cluster = k->at;
@@ -346,7 +361,10 @@ static int step(struct media * m, struct mkv * k)
   if (size > MEDIA_MAX_BYTES) return media_fail(m, "a Matroska element too large");
   if (id == ID_INFO || id == ID_TRACKS || id == ID_SIMPLEBLOCK || id == ID_BLOCKGROUP || id == ID_EBML ||
       id == ID_TIMESTAMP) {
-    if (!(b = source_at(m->src, data, (size_t)size))) return m->src->ended ? MEDIA_END : MEDIA_MORE;
+    if (!(b = source_at(m->src, data, (size_t)size))) {
+      if (source_want(m->src, k->at)) return MEDIA_MORE;
+      return m->src->ended ? MEDIA_END : MEDIA_MORE;
+    }
     r = MEDIA_OK;
     if (id == ID_TIMESTAMP) { if (size >= 1 && size <= 8) k->cluster_ts = uint_of(b, size); }
     else if (id == ID_INFO) r = children(m, k, b, size, info_child);
@@ -358,6 +376,8 @@ static int step(struct media * m, struct mkv * k)
          its references first) */
       k->ref = 0;
       if (k->track) r = children(m, k, b, size, ref_child);
+      k->group = b;
+      k->group_at = data;
       if (r == MEDIA_OK && k->track) r = children(m, k, b, size, group_child);
     }
     if (r != MEDIA_OK) return r;
@@ -377,6 +397,7 @@ static int mkv_open(struct media * m)
     k = m->st = calloc(1, sizeof *k);
     if (!k) return media_fail(m, "mediad: out of memory");
     k->timescale = 1000000;
+    k->seek_frame = -1;
   }
   while (!k->tracks_read) {
     if ((r = step(m, k)) == MEDIA_END) break;
@@ -440,15 +461,12 @@ static int cluster_time(struct media * m, size_t data, unsigned long long * ts)
 /* the Clusters held, from the first: the last that starts before the
    frame, less a pre-roll, is read from; once the bytes past the frame
    have come */
-static int mkv_seek(struct media * m, long long frame, size_t * need)
+/* the Clusters from at (a Cluster's start, or the first), walked: the
+   last that starts before the frame less roll (*found); 1 once one past
+   it is seen */
+static int walk(struct media * m, struct mkv * k, size_t at, long long frame, long long roll, size_t * found)
 {
-  struct mkv * k = m->st;
-  size_t at = k->first_cluster ? k->first_cluster : k->at, found = (size_t)-1;
-  /* the pre-roll: Opus's 80 ms; for the others a block or two, which a
-     decoder reset primes itself with (Vorbis, FAAD2: none out) */
-  long long roll = (k->kind == CODEC_OPUS ? 80 : 100) * (long long)m->rate / 1000;
   int past = 0;
-  (void)need;
   for (;;) {
     unsigned long long id, size, ts = 0;
     size_t data;
@@ -457,11 +475,11 @@ static int mkv_seek(struct media * m, long long frame, size_t * need)
     if (id == ID_CLUSTER) {
       if ((r = cluster_time(m, data, &ts)) == 0) break;
       if (r > 0 && ticks_frames(m, k, (long long)ts) - lead(m, k) > frame - roll) {
-        if (found == (size_t)-1) found = at;  /* the first: from it */
+        if (*found == (size_t)-1) *found = at;  /* the first: from it */
         past = 1;
         break;
       }
-      found = at;
+      *found = at;
     }
     else if (id == ID_SEGMENT) { at = data; continue; }
     if (size == UNKNOWN) {                      /* a live Cluster: its children */
@@ -474,13 +492,78 @@ static int mkv_seek(struct media * m, long long frame, size_t * need)
     }
     else at = data + (size_t)size;
   }
-  if (!past && !m->src->ended) return MEDIA_MORE;
-  if (found == (size_t)-1) return MEDIA_OK;     /* no Cluster: nothing to play */
+  return past;
+}
+
+/* the readers from a Cluster's start */
+static int mkv_place(struct media * m, struct mkv * k, size_t found)
+{
   k->at = found;
   k->laces = k->lace = 0;
+  k->seek_frame = -1;
   if (k->c.reset) k->c.reset(&k->c);
   if (k->v) { k->v->at = found; k->v->laces = k->v->lace = 0; }   /* (the video from there too) */
+  source_want(m->src, found);
   return MEDIA_OK;
+}
+
+static int mkv_seek(struct media * m, long long frame, size_t * need)
+{
+  struct mkv * k = m->st;
+  struct source * src = m->src;
+  size_t at = k->first_cluster ? k->first_cluster : k->at, found = (size_t)-1, avail;
+  /* the pre-roll: Opus's 80 ms; for the others a block or two, which a
+     decoder reset primes itself with (Vorbis, FAAD2: none out) */
+  long long roll = (k->kind == CODEC_OPUS ? 80 : 100) * (long long)m->rate / 1000;
+  int past;
+  (void)need;
+  /* (the Clusters held from the first: walked) */
+  if (!src->jumps || !src->eof_known || at >= src->eof || source_at(src, at, src->eof - at)) {
+    past = walk(m, k, at, frame, roll, &found);
+    if (!past && !src->ended) return MEDIA_MORE;
+    if (found == (size_t)-1) return MEDIA_OK;   /* no Cluster: nothing to play */
+    return mkv_place(m, k, found);
+  }
+  /* a long file's, its Clusters not all held: by halves of the range,
+     by the times of the Clusters found, then walked from the range's start */
+  if (k->seek_frame != frame) {
+    k->seek_frame = frame;
+    k->lo = at;
+    k->hi = src->eof;
+    k->tries = 0;
+    k->try_at = m->duration > 0 ? at + (size_t)((double)(src->eof - at) * ((double)frame / (double)m->duration)) : at;
+  }
+  if (k->hi - k->lo <= (1u << 20) || k->tries >= 16) {
+    source_want(src, k->lo);
+    avail = source_avail(src, k->lo);
+    if (avail < k->hi - k->lo + (256u << 10) && k->lo + avail < src->eof) return MEDIA_MORE;
+    walk(m, k, k->lo, frame, roll, &found);
+    return mkv_place(m, k, found != (size_t)-1 ? found : k->lo);
+  }
+  if (k->try_at <= k->lo || k->try_at >= k->hi) k->try_at = k->lo + (k->hi - k->lo) / 2;
+  source_want(src, k->try_at);
+  avail = source_avail(src, k->try_at);
+  if (avail < (256u << 10) && k->try_at + avail < src->eof) return MEDIA_MORE;
+  {
+    const unsigned char * b = source_at(src, k->try_at, avail);
+    size_t i;
+    long long t = -1;
+    k->tries++;
+    for (i = 0; b && i + 4 <= avail; i++) {
+      unsigned long long id, size, ts;
+      size_t data;
+      if (b[i] != 0x1F || b[i + 1] != 0x43 || b[i + 2] != 0xB6 || b[i + 3] != 0x75) continue;
+      if (head(m, k->try_at + i, &id, &size, &data) != 1 || id != ID_CLUSTER) continue;
+      if (cluster_time(m, data, &ts) != 1) continue;
+      t = ticks_frames(m, k, (long long)ts) - lead(m, k);
+      if (t > frame - roll) k->hi = k->try_at;
+      else k->lo = k->try_at + i;              /* (a Cluster's start) */
+      break;
+    }
+    if (t < 0) k->hi = k->try_at;               /* (none found: before it) */
+    k->try_at = k->lo + (k->hi - k->lo) / 2;
+  }
+  return MEDIA_MORE;
 }
 
 static int mkv_decode(struct media * m)
@@ -488,6 +571,7 @@ static int mkv_decode(struct media * m)
   struct mkv * k = m->st;
   int r, before;
   if (!k->track) return MEDIA_END;              /* (no sound) */
+  source_keep(m->src, 0, reader_place(k));
   while (k->lace >= k->laces) {
     if ((r = step(m, k)) != MEDIA_OK) return r;
   }
@@ -514,6 +598,7 @@ static int mkv_video(struct media * m, struct vpacket * p)
   struct mkv * k = m->st, * v = k ? k->v : NULL;
   int r;
   if (!v) return MEDIA_END;
+  source_keep(m->src, 1, reader_place(v));
   while (v->lace >= v->laces) {
     if ((r = step(m, v)) != MEDIA_OK) {
       if (r == MEDIA_MORE && m->src->ended) return MEDIA_END;

@@ -44,8 +44,9 @@ let () =
     else (Printf.printf "play: mediad's canPlayType: %s\n" (String.concat "," answers); exit 1);
     (* a seek (no card needed): two seconds of WAV (8000 Hz, 8-bit), the
        first fed (past the 4096 bytes sniffing wants); 1.5 s is past it
-       (mediad says where to feed from: 44 + 12000), 0.5 s before what is
-       then held (44 + 4000) *)
+       (mediad says where to feed from: 44 + 12000); 0.5 s is in the first
+       stretch, which mediad still holds (choice 13: nothing to fetch, the
+       feeding goes on from the end, 16044) *)
     let wav = Bytes.make 16044 '\x80' in
     Bytes.blit_string "RIFF" 0 wav 0 4; Bytes.set_int32_le wav 4 16036l;
     Bytes.blit_string "WAVEfmt " 0 wav 8 8; Bytes.set_int32_le wav 16 16l;
@@ -61,7 +62,7 @@ let () =
     let before = Media.seek s 0.5 in
     let _, t' = Media.status s in
     Media.close s;
-    if past = 12044 && before = 4044 && st = Media.Idle && t = 1.5 && t' = 0.5
+    if past = 12044 && before = 16044 && st = Media.Idle && t = 1.5 && t' = 0.5
     then print_endline "play: mediad seeks"
     else (Printf.printf "play: mediad's seeks: %d, %d, %.3f, %.3f\n" past before t t'; exit 1);
     (* then soundd's, which needs a sound card (none on AArch64's virt) *)

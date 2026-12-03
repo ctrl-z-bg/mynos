@@ -90,6 +90,29 @@ static const char * colour(unsigned int c)
   return bd < 40 * 40 * 3 ? k[best].name : "other";
 }
 
+/* the next piece fed, as a client of mediad's does (choice 13): from
+   where the source wants it (a jump: the file read from there), as much
+   as it takes; the end told at the file's end. 0, 1 (full: none fed),
+   -1 (refused) */
+static size_t most_held;
+static int feed_more(struct source * src, const unsigned char * file, long size, long * fed, long piece)
+{
+  size_t room = source_room(src), n;
+  if (src->ended) return 0;
+  if (!src->live && (long)src->next != *fed) *fed = (long)src->next;
+  n = (size_t)(size - *fed < piece ? size - *fed : piece);
+  if (n > room) n = room;
+  if (n == 0) {
+    if (*fed >= size) { source_end(src); return 0; }
+    return 1;
+  }
+  if (source_feed(src, file + *fed, n) < 0) return -1;
+  *fed += (long)n;
+  if (*fed >= size) source_end(src);
+  if (source_held(src) > most_held) most_held = source_held(src);
+  return 0;
+}
+
 /* the media's video decoded (all its bytes fed by then, or fed here):
    0, or 1 on an error */
 static int video(struct media * m, struct source * src, const unsigned char * file, long size, long * fed)
@@ -109,11 +132,9 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   for (;;) {
     r = m->fmt->video(m, &p);
     if (r == MEDIA_MORE) {
-      long n = size - *fed;
-      if (n <= 0) { src->ended = 1; continue; }
-      if (source_feed(src, file + *fed, (size_t)n) < 0) { bad = 1; break; }
-      *fed += n;
-      src->ended = 1;
+      int f = src->ended ? 0 : feed_more(src, file, size, fed, 1 << 20);
+      if (f < 0) { bad = 1; break; }
+      if (f > 0) { printf(" [full, the video waiting]"); bad = 1; break; }
       continue;
     }
     if (r != MEDIA_OK) {
@@ -284,6 +305,9 @@ int main(int argc, char ** argv)
   /* MEDIATOOL_LIVE set: fed as a live stream (mediad's live request):
      its window, and the most bytes it held, said at the end */
   src.live = getenv("MEDIATOOL_LIVE") != NULL;
+  /* (a client that follows the source, as play and Orpheus are: its
+     window, its jumps; a live stream's own) */
+  if (!src.live) { src.jumps = 1; source_length(&src, (size_t)size); }
   if (argc > 2) {
     if (!(out = fopen(argv[2], "wb"))) { perror(argv[2]); return 1; }
     wav_header(out, 0, 0);
@@ -325,15 +349,15 @@ int main(int argc, char ** argv)
     }
     if (r == MEDIA_END || r == MEDIA_ERROR) break;
     if (r == MEDIA_MORE) {
-      long n = size - fed < piece ? size - fed : piece;
-      if (n > 0 && source_feed(&src, file + fed, (size_t)n) < 0) { fprintf(stderr, "mediatool: too large\n"); return 1; }
-      fed += n;
-      if (fed >= size) src.ended = 1;
-      if (src.len > most) most = src.len;
+      int f = feed_more(&src, file, size, &fed, piece);
+      if (f < 0) { fprintf(stderr, "mediatool: too large\n"); return 1; }
+      if (f > 0) { fprintf(stderr, "mediatool: full, and the decoder waiting\n"); return 1; }
+      if (source_held(&src) > most) most = source_held(&src);
     }
   }
-  if (src.live) printf("live: at most %zu KB held, %zu KB allocated, %llu KB skipped\n",
-                       most >> 10, src.cap >> 10, src.skipped >> 10);
+  if (src.live) printf("live: at most %zu KB held, %llu KB skipped\n", most >> 10, src.skipped >> 10);
+  /* MEDIATOOL_HELD set: the most bytes held (a long media's window) */
+  if (getenv("MEDIATOOL_HELD")) printf("held: at most %zu MB\n", (most > most_held ? most : most_held) >> 20);
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
   if (m.opened && m.vcodec && m.fmt->video && video(&m, &src, file, size, &fed)) r = MEDIA_ERROR;
   printf("%s %s %d Hz %d ch, duration %lld, decoded %lld, tone %lld Hz%s%s\n", m.fmt ? m.fmt->name : "-",

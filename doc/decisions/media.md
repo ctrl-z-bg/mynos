@@ -668,6 +668,87 @@ DASH's segments saved whole) plays through mse.c (V2's leftover,
 file's bytes as they arrive (its video, every track's times and key
 frames, seeks; the duration the highest end time once all are in).
 
+### 13. Media of any length: a window of bytes (the owner's, 2026-12-03)
+
+mediad holds every byte of a media from its start (or a seek's jump),
+64 MB at most (`MEDIA_MAX_BYTES`): a two-hour podcast, a film, does not
+fit, and what has played stays in memory (mynos-gyzz.13, mynos-gyzz.10).
+Internet radio already has a window of its own (A3's `live`).
+
+- **A window, not the file.** Each session's bytes are a window: what
+  its readers still need, and what is fed ahead of them, at most 32 MB
+  ahead and 64 MB in all. Bytes before the lowest offset its readers
+  need are dropped as more come.
+- **The readers say where they are.** Each reader of a session (the
+  sound's, the video's) tells the source the lowest offset it still
+  needs (`source_keep(src, reader, off)`), as it moves on. What a reader
+  copied (MP4's moov, Matroska's tracks) it keeps itself.
+- **The readers say where they want to read.** A reader that needs bytes
+  elsewhere (MP4's moov after its mdat, Matroska's Cues at its end, Ogg's
+  last page for its length, a seek back past the window) asks for them
+  (`source_want(src, off)`): the bytes held are dropped, and the client
+  feeds from there, as a seek's jump does today.
+- **media/1: one request more, `Room` (17).** `Room session` answers
+  `(offset, bytes)`: the offset mediad wants fed next, and how many bytes
+  it takes now (0: full, ask again later). A client feeds while there is
+  room, from the offset it says (another than its own: it seeks there,
+  `Range` over HTTP). A `Feed` past the room is refused (`full`), as
+  `too large` is today. `Feed` itself does not change: mediad answers
+  its requests in one loop, so a `Feed` cannot wait for room.
+- **Fragmented MP4 (choice 12's `mse_file`):** its track buffers drop
+  the frames played (as MSE's eviction does), and keep an index of its
+  fragments (each moof's offset and first time) to seek back by.
+- **The clients:** `Media.play_file` and Orpheus (a file: `seek_in`),
+  Ariadne's loader (the HTML Standard's suspend: the fetch held while
+  mediad is full; a `Range` request when it wants another place).
+
+In steps:
+
+1. The window, `Room`, `source_keep`/`source_want`; the clients; the
+   files read in order (MP3, ADTS, WAV, FLAC, Ogg, WebM and Matroska),
+   their seeks back by jumps.
+2. MP4: a plain file's sound and video (two readers), its moov after its
+   mdat; a fragmented file's eviction and index.
+3. Ariadne's loader: held while full, `Range` where mediad wants.
+
+How players do it (asked by the owner): FFmpeg, GStreamer and the
+browsers pull: the demuxer reads at an offset from an I/O layer that
+fetches (Range) and caches blocks, with a bounded read-ahead and the
+fetch held when far enough ahead. mediad's media/1 pushes; `room` makes
+it a pull of sorts (mediad says where, the client feeds), and the source
+holds a few stretches of the file rather than one window, so that a
+file's start or index stays while its middle streams by (as their block
+caches keep them). The pull proper (mediad reading files itself, asking
+Ariadne for a network media's bytes) stays possible later.
+
+As built (step 1, 2026-12-03):
+
+- `struct source` (media.h): up to 4 stretches (`extent`s), one fed;
+  `source_keep` (reader 0 the sound's, 1 the video's), `source_want`,
+  `source_room` (32 MB ahead of the readers at most, 64 MB in all),
+  `source_length` (the client's length, from `room`). Nothing is dropped,
+  and no reader jumps, unless the client follows the source (`jumps`:
+  it has asked `room` or fed with `feed_at`): Ariadne, still feeding with
+  `feed`, behaves as before until step 3.
+- media/1: `room` (17) and `feed_at` (18); `Media.follow`, `play_file`
+  and Orpheus feed by them. A seek that waits may now jump on its
+  retries (a search in several steps).
+- The readers: WAV, MP3, ADTS (a seek past the bytes held estimated from
+  the bytes a frame averages), FLAC (a seek: an estimated place, a
+  frame's header found and checked by its CRC-8, a few tries nearer,
+  dr_flac reopened on its STREAMINFO then the file from that frame),
+  Ogg (its length read at its end once, the reading resumed; a seek by
+  halves of the file, by its pages' granules), Matroska (two readers; a
+  seek by halves, by its Clusters' times; a reader whose bytes are gone
+  asks for them).
+- Checked on the host (mediatool feeds as a client: from where the
+  source says, what it takes; `MEDIATOOL_HELD` says the most held):
+  100 MB of WAV, 69 MB of MP3 (30 min), 77 MB of AAC, 71 MB of FLAC,
+  76 MB of Vorbis, 74 MB of Opus, a 20-minute WebM with its video, each
+  decoded whole holding at most 5 MB, and sought to 10 minutes and back
+  to 5 seconds after 5 minutes (at most 15 MB held). In Orpheus on a
+  512 MB disk: the MP3, the FLAC and the WebM play and seek both ways.
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and

@@ -729,7 +729,7 @@ static int mp4_seek(struct media * m, long long frame, size_t * need)
     place(f, s);
     if (f->sample < f->samples) {
       size_t off = (size_t)f->chunk_at;
-      if (off < m->src->base || (off > m->src->base + m->src->len && !m->src->ended)) *need = off;
+      if (source_needs(m->src, off)) *need = off;
     }
   }
   return MEDIA_OK;
