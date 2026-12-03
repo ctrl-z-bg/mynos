@@ -2046,3 +2046,113 @@ int mse_attach(struct media * m, int id, const char ** err)
   m->target = -1;
   return 0;
 }
+
+/* ---- a fragmented MP4 file (mp4.c's, choice 12's leftover from V2):
+   played through a MediaSource of its own, not a page's, its bytes
+   appended to its one SourceBuffer as they arrive; ended once all of
+   them are in, its duration then the highest end time ---- */
+
+struct fplay {
+  struct mplay p;                        /* (first: format_mse's calls take it) */
+  struct sbuf * sb;
+  size_t fed;                            /* the file's bytes appended so far */
+};
+
+/* the bytes arrived since, appended and parsed */
+static int f_pump(struct media * m)
+{
+  struct fplay * fp = m->st;
+  struct sbuf * s = fp->sb;
+  struct msrc * ms = fp->p.ms;
+  size_t n = source_avail(m->src, fp->fed);
+  if (n > 0) {
+    const unsigned char * b = source_at(m->src, fp->fed, n);
+    if (!b) return media_fail(m, "mediad: a fragmented MP4 file's bytes gone");
+    if (s->in_len + n > s->in_cap) {
+      size_t cap = s->in_len + n + 65536;
+      unsigned char * nb = realloc(s->in, cap);
+      if (!nb) return media_fail(m, "mediad: out of memory");
+      s->in = nb;
+      s->in_cap = cap;
+    }
+    memcpy(s->in + s->in_len, b, n);
+    s->in_len += n;
+    fp->fed += n;
+    s->err[0] = 0;
+    if (parse(s) < 0) return media_fail(m, "a fragmented MP4 file that does not parse");
+    if (ms->duration == UNSET && s->first_init && s->init_duration != UNSET && s->init_duration != INF && s->init_duration > 0)
+      ms->duration = s->init_duration;
+  }
+  if (m->src->ended && !ms->ended && source_avail(m->src, fp->fed) == 0) {
+    long long hi = UNSET;
+    int i, j;
+    ms->ended = 1;
+    for (i = 0; i < s->ntb; i++)
+      for (j = 0; j < s->tb[i].n; j++)
+        if (s->tb[i].f[j].pts + s->tb[i].f[j].dur > hi) hi = s->tb[i].f[j].pts + s->tb[i].f[j].dur;
+    if (hi != UNSET) {
+      ms->duration = hi;
+      if (m->opened && m->rate > 0) m->duration = hi * m->rate / 1000000;
+    }
+  }
+  return MEDIA_OK;
+}
+
+static int f_open(struct media * m)
+{
+  if (f_pump(m) != MEDIA_OK) return MEDIA_ERROR;
+  return mse_open(m);
+}
+
+static int f_decode(struct media * m)
+{
+  if (f_pump(m) != MEDIA_OK) return MEDIA_ERROR;
+  return mse_decode(m);
+}
+
+static int f_video(struct media * m, struct vpacket * pk)
+{
+  if (f_pump(m) != MEDIA_OK) return MEDIA_ERROR;
+  return mse_video(m, pk);
+}
+
+static void f_close(struct media * m)
+{
+  struct fplay * fp = m->st;
+  if (!fp) return;
+  if (fp->p.c_open && fp->p.c.close) fp->p.c.close(&fp->p.c);
+  ms_free(fp->p.ms);
+  free(fp);
+  m->st = NULL;
+}
+
+static const struct format format_fmp4 = { "mp4", f_open, f_decode, f_close, mse_seek, f_video };
+
+int mse_file(struct media * m, const char ** err)
+{
+  struct fplay * fp = calloc(1, sizeof *fp);
+  struct msrc * ms = calloc(1, sizeof *ms);
+  struct sbuf * s = calloc(1, sizeof *s);
+  if (!fp || !ms || !s) { free(fp); free(ms); free(s); *err = "mediad: out of memory"; return -1; }
+  ms->id = 0;                            /* (no page's: not among sources) */
+  ms->owner = -2;
+  ms->duration = UNSET;
+  ms->ready = 1;
+  ms->sb[0] = s;
+  ms->nsb = 1;
+  ms->playing = m;
+  s->id = next_id++;
+  s->ms = ms;
+  s->win_end = INF;
+  s->group_start = UNSET;
+  s->group_end = 0;
+  s->quota = MEDIA_MAX_BYTES;
+  s->tc_scale = 1000000;
+  s->info_duration = -1;
+  fp->p.ms = ms;
+  fp->sb = s;
+  m->st = fp;
+  m->fmt = &format_fmp4;
+  return 0;
+}
+

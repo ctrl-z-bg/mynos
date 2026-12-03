@@ -113,7 +113,9 @@ let frame ui st =
     if Gui.button ui 12 by 64 "Open" then
       Gui.open_file_picker ~title:"A media file" ~dir:(if p.Player.path <> "" then p.Player.path else st.folder)
         ~filter:Core.is_media 1;
-    let label = if playing || (p.Player.want_play && st_ <> Media.Ended && p.Player.session <> None) then "Pause" else "Play" in
+    (* (Pause while it plays, or is about to: asked, its bytes not in yet) *)
+    let label = if playing || (p.Player.want_play && (st_ = Media.Idle || st_ = Media.Seeking) && p.Player.session <> None)
+      then "Pause" else "Play" in
     if Gui.button ui 82 by 70 label then (if label = "Pause" then Player.pause p else replay ());
     if Gui.button ui 158 by 60 "Stop" then Player.stop p;
     if Gui.button ui 224 by 54 "List" then st.show_list <- not st.show_list;

@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
+#include "mse.h"
 
 static unsigned int u16(const unsigned char * p) { return p[0] << 8 | p[1]; }
 static unsigned int u32(const unsigned char * p) { return (unsigned int)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -519,6 +520,8 @@ static int top(struct media * m, struct mp4 * f, unsigned int * type, size_t * d
   return MEDIA_OK;
 }
 
+static void mp4_close(struct media * m);
+
 static int mp4_open(struct media * m)
 {
   struct mp4 * f = m->st;
@@ -539,6 +542,18 @@ static int mp4_open(struct media * m)
       f->moov = malloc((size_t)len ? (size_t)len : 1);
       if (!f->moov) return media_fail(m, "mediad: out of memory");
       memcpy(f->moov, b, (size_t)len);
+      /* (fragmented: played through mse.c, whose fragments' reader has
+         every track's times, key frames and configurations; from the
+         file's first byte) */
+      {
+        unsigned long long xl;
+        const char * err = NULL;
+        if (child(f->moov, len, T('m','v','e','x'), &xl)) {
+          mp4_close(m);
+          if (mse_file(m, &err) < 0) return media_fail(m, err);
+          return m->fmt->open(m);
+        }
+      }
       if ((r = moov(m, f, f->moov, len)) != MEDIA_OK) return r;
       break;
     }

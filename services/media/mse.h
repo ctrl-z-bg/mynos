@@ -38,4 +38,10 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
 int mse_attach(struct media * m, int id, const char ** err);
 extern const struct format format_mse;
 
+/* a fragmented MP4 file (mp4.c, its moov's mvex found): m played from
+   then on through a MediaSource of its own, its bytes (from 0, m->src's)
+   appended as they arrive (m's format and state replaced); 0, or -1
+   (*err) */
+int mse_file(struct media * m, const char ** err);
+
 #endif

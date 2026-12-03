@@ -661,9 +661,12 @@ so that no older feed's piece follows a seek; orpheus.ml, the window and
 The position's bar already seeks on a click, and Left and Right go five
 seconds back or on (the seek of Orpheus 2 without its tags). Lane g
 installs it and checks a VP9 video (its format, its first picture in
-the ring, its end) and a FLAC file. A fragmented MP4 file (an MSE test
-file) plays its sound only: mediad's plain-file MP4 reader does not read
-fragments yet.
+the ring, its end) and a FLAC file. A fragmented MP4 file (MSE's kind,
+DASH's segments saved whole) plays through mse.c (V2's leftover,
+2026-12-03): mp4.c, finding its moov's mvex, hands the session to
+`mse_file`, a MediaSource of mediad's own whose one SourceBuffer gets the
+file's bytes as they arrive (its video, every track's times and key
+frames, seeks; the duration the highest end time once all are in).
 
 ## Architectures
 
@@ -978,7 +981,7 @@ changes during playback (`resize`), `playbackRate`, MediaSource.
   frame's size after a 2 µs frame, the quota test's gap, the events
   order test's readyState after an initialization segment.
 
-Next: fragmented MP4 video in plain files; the rest above as issues.
+Next: the rest above, as issues.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods
