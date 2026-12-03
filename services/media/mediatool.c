@@ -37,6 +37,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
@@ -72,6 +73,13 @@ static const char * hint(const char * name)
   for (i = 0; dot && i < sizeof types / sizeof types[0]; i++)
     if (!strcmp(dot, types[i][0])) return types[i][1];
   return "";
+}
+
+static long long tool_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
 /* the colour's name, of the test videos' */
@@ -124,6 +132,14 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   long long pictures = 0, packets = 0, keys = 0, last_pts = -1;
   int r, w = 0, h = 0, runs = 0, bad = 0;
   long frame_n = want ? atol(want) : -1;
+  /* MEDIATOOL_TIME=WxH: the decoding timed, and each picture converted
+     to WxH as mediad does for a window (V3's measures) */
+  const char * tm = getenv("MEDIATOOL_TIME");
+  int tw = 0, th = 0;
+  long long dec_us = 0, conv_us = 0, t0;
+  unsigned long long sum = 0;
+  unsigned int * tbuf = NULL;
+  if (tm && sscanf(tm, "%dx%d", &tw, &th) == 2 && tw > 0 && th > 0) tbuf = malloc((size_t)tw * th * 4);
   if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, 1, &err))) {
     printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
     return 1;
@@ -145,9 +161,19 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
     else packets++;
     if (r != MEDIA_OK) goto out;
     keys += p.key;
+    t0 = tool_us();
     if (vdec_send(d, p.data, p.len, p.pts, &err) < 0) { printf(" [%s]", err); bad = 1; continue; }
+    dec_us += tool_us() - t0;
   out:
-    while (vdec_receive(d, &pic)) {
+    for (;;) {
+      t0 = tool_us();
+      if (!vdec_receive(d, &pic)) { dec_us += tool_us() - t0; break; }
+      dec_us += tool_us() - t0;
+      if (tbuf) {
+        int k;
+        t0 = tool_us(); vpicture_rgb(&pic, tbuf, tw, th, tw); conv_us += tool_us() - t0;
+        for (k = 0; k < tw * th; k++) sum = sum * 31 + tbuf[k];   /* (the pictures' checksum) */
+      }
       if (pic.pts < last_pts) bad = 1;           /* (in their order, H.264's reordered) */
       last_pts = pic.pts;
       unsigned int px[16 * 16];
@@ -174,6 +200,11 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   }
   printf("\nvideo: %lld packets (%lld key), %lld pictures %dx%d, %d runs%s%s\n", packets, keys, pictures, w, h, runs,
          m->error ? ": " : "", m->error ? m->error : "");
+  if (tbuf && pictures > 0)
+    printf("time: %s %dx%d: decoded in %lld ms (%.1f a second), converted to %dx%d in %lld ms (%.2f ms a picture), sum %016llx\n",
+           vcodec_name(m->vcodec), w, h, dec_us / 1000, pictures * 1e6 / (dec_us ? dec_us : 1), tw, th, conv_us / 1000,
+           conv_us / 1000.0 / pictures, sum);
+  free(tbuf);
   vdec_close(d);
   return bad || r == MEDIA_ERROR;
 }

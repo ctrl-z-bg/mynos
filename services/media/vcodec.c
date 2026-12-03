@@ -383,6 +383,11 @@ static inline int sample(const unsigned char * p, int stride, int w, int h, int 
 
 static inline unsigned int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned int)v; }
 
+/* (V3) the same arithmetic as sample()'s, its places and weights found
+   once: each column's (luma's and chroma's) for the picture, each row's
+   for the row; the loop reads arrays, no bounds to check */
+struct col { int x0, x1, ax, cx0, cx1, cax; };
+
 void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
 {
   /* the matrix (ITU-R BT.601 or BT.709), in 16.16, for Y' 16-235 and
@@ -390,6 +395,7 @@ void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h,
   int ky, kr, kgu, kgv, kb, y0;
   int cw = (pic->width + (1 << pic->xs) - 1) >> pic->xs, ch = (pic->height + (1 << pic->ys) - 1) >> pic->ys;
   int sx, sy, i, j;
+  struct col * cols;
   if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1) return;
   if (pic->full_range) {
     ky = 65536; y0 = 0;
@@ -404,22 +410,65 @@ void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h,
   /* (each output pixel's centre mapped into the picture) */
   sx = (int)(((long long)pic->width << 16) / w);
   sy = (int)(((long long)pic->height << 16) / h);
-  for (j = 0; j < h; j++) {
-    int fy = (j * sy) + sy / 2 - 32768, cfy;
-    unsigned int * o = out + (size_t)j * pitch;
-    if (fy < 0) fy = 0;
-    cfy = ((fy + 32768) >> pic->ys) - 32768;
-    if (cfy < 0) cfy = 0;
+  /* (each row's work in passes over arrays, which compilers vectorize:
+     the two source rows blended (vl, vu, vv: whole rows), then each
+     column's blend (ys, us, vs), then the matrix) */
+  {
+    size_t nw = (size_t)w, need = nw * sizeof *cols + (size_t)(pic->width + 2 * cw) * sizeof(int) + 3 * nw * sizeof(int);
+    char * mem = malloc(need);
+    int * vl, * vu, * vv, * ys, * us, * vs;
+    if (!mem) return;
+    cols = (struct col *)mem;
+    vl = (int *)(cols + w); vu = vl + pic->width; vv = vu + cw;
+    ys = vv + cw; us = ys + w; vs = us + w;
     for (i = 0; i < w; i++) {
-      int fx = (i * sx) + sx / 2 - 32768, cfx, Y, U, V;
+      int fx = (i * sx) + sx / 2 - 32768, cfx;
       if (fx < 0) fx = 0;
       cfx = ((fx + 32768) >> pic->xs) - 32768;
       if (cfx < 0) cfx = 0;
-      Y = (sample(pic->plane[0], pic->stride[0], pic->width, pic->height, fx, fy) - y0) * ky;
-      U = sample(pic->plane[1], pic->stride[1], cw, ch, cfx, cfy) - 128;
-      V = sample(pic->plane[2], pic->stride[2], cw, ch, cfx, cfy) - 128;
-      o[i] = clamp8((Y + kr * V + 32768) >> 16) << 16 | clamp8((Y + kgu * U + kgv * V + 32768) >> 16) << 8
-             | clamp8((Y + kb * U + 32768) >> 16);
+      cols[i].x0 = fx >> 16;
+      cols[i].ax = (fx >> 8) & 255;
+      cols[i].x1 = cols[i].x0 + 1 < pic->width ? cols[i].x0 + 1 : pic->width - 1;
+      cols[i].cx0 = cfx >> 16;
+      cols[i].cax = (cfx >> 8) & 255;
+      cols[i].cx1 = cols[i].cx0 + 1 < cw ? cols[i].cx0 + 1 : cw - 1;
     }
+    for (j = 0; j < h; j++) {
+      int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, lby, cy, cay, cby;
+      const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
+      unsigned int * o = out + (size_t)j * pitch;
+      if (fy < 0) fy = 0;
+      cfy = ((fy + 32768) >> pic->ys) - 32768;
+      if (cfy < 0) cfy = 0;
+      ly = fy >> 16; lay = (fy >> 8) & 255; lby = 256 - lay;
+      cy = cfy >> 16; cay = (cfy >> 8) & 255; cby = 256 - cay;
+      l0 = pic->plane[0] + (size_t)ly * pic->stride[0];
+      l1 = pic->plane[0] + (size_t)(ly + 1 < pic->height ? ly + 1 : pic->height - 1) * pic->stride[0];
+      u0 = pic->plane[1] + (size_t)cy * pic->stride[1];
+      u1 = pic->plane[1] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[1];
+      v0 = pic->plane[2] + (size_t)cy * pic->stride[2];
+      v1 = pic->plane[2] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[2];
+      /* the rows blended (the same sums as sample()'s, regrouped) */
+      for (i = 0; i < pic->width; i++) vl[i] = l0[i] * lby + l1[i] * lay;
+      for (i = 0; i < cw; i++) { vu[i] = u0[i] * cby + u1[i] * cay; vv[i] = v0[i] * cby + v1[i] * cay; }
+      /* each column's */
+      for (i = 0; i < w; i++) {
+        const struct col * c = &cols[i];
+        int ax = c->ax, bx = 256 - ax, cax = c->cax, cbx = 256 - cax;
+        ys[i] = (vl[c->x0] * bx + vl[c->x1] * ax + 32768) >> 16;
+        us[i] = ((vu[c->cx0] * cbx + vu[c->cx1] * cax + 32768) >> 16) - 128;
+        vs[i] = ((vv[c->cx0] * cbx + vv[c->cx1] * cax + 32768) >> 16) - 128;
+      }
+      /* the matrix */
+      for (i = 0; i < w; i++) {
+        int Y = (ys[i] - y0) * ky, U = us[i], V = vs[i];
+        int r = (Y + kr * V + 32768) >> 16, g = (Y + kgu * U + kgv * V + 32768) >> 16, b = (Y + kb * U + 32768) >> 16;
+        r = r < 0 ? 0 : r > 255 ? 255 : r;
+        g = g < 0 ? 0 : g > 255 ? 255 : g;
+        b = b < 0 ? 0 : b > 255 ? 255 : b;
+        o[i] = (unsigned int)(r << 16 | g << 8 | b);
+      }
+    }
+    free(mem);
   }
 }
