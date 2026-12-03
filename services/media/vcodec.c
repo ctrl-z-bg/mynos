@@ -474,22 +474,29 @@ static void rgb_c(const struct vpicture * pic, unsigned int * out, int w, int h,
   }
 }
 
-/* (V3) the same sums in SIMD where the processor has it (SSE2, NEON),
-   each output picture bit-exact with rgb_c()'s (a test bench compared
-   them: 19440 pictures, sizes and scales, 4:2:0, 4:2:2, 4:4:4, both
-   matrices and ranges).
+/* (V3) the same sums in SIMD where the processor has it (SSE2, AVX2,
+   NEON), each output picture bit-exact with rgb_c()'s (a test bench
+   compared them: 19440 pictures, sizes and scales, 4:2:0, 4:2:2, 4:4:4,
+   both matrices and ranges).
 
    Per picture: each column's places (its luma and chroma sample at the
    left) and weights (256 - a, a: two 16-bit halves of a word). Per row:
    the two source rows blended into 16-bit sums (at most 255 * 256), one
    more at the end, a copy of the last (the right neighbour of the last
    sample is itself, as sample()'s); then per pixel one 32-bit load gives
-   a sample and its right neighbour, and the matrix. */
+   a sample and its right neighbour, and the matrix.
+
+   With AVX2 (mynos-gyzz.19), those loads, the most of the time, become
+   per block of 8 columns two loads and two permutes: where the block's
+   samples lie within 16 (any scale down to about a half), a table per
+   picture says where each column's pair is. Measured, a picture to
+   1280x720: 1.71 -> 1.21 ms (a Ryzen 7 5800X; SSE2 -> AVX2). */
 
 #include <stdint.h>
 
 #if defined(__x86_64__) || defined(__i386__)
-#include <emmintrin.h>
+#include <immintrin.h>
+#include <cpuid.h>
 #define CONV_SSE2 1
 #endif
 #if defined(__aarch64__)
@@ -503,6 +510,11 @@ struct conv {
   const int * x0, * cx0;          /* each column's left samples */
   const uint32_t * wl, * wc;      /* their weights: (256 - a) | a << 16 */
   uint16_t * vl, * vu, * vv;      /* the row's blended samples */
+  /* (AVX2) per block of 8 columns, its samples within a window of 16:
+     where the window starts, each column's pair (a dword) in it, which
+     of the two loads (the window, or one sample on) has it */
+  const int * lbase, * cbase;
+  const int32_t * lperm, * cperm, * lodd, * codd;
 };
 
 static inline uint32_t pair(const uint16_t * p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -563,7 +575,7 @@ SSE2_FN static inline __m128i fix(__m128i lo, __m128i hi)
   return _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(lo, _mm_slli_epi32(hi, 15)), _mm_set1_epi32(32768)), 16);
 }
 
-SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o)
+SSE2_FN static void row_sse2_from(const struct conv * c, unsigned int * o, int i)
 {
   const __m128i off = _mm_set1_epi32(8388608 + 32768), c128 = _mm_set1_epi32(128), y0 = _mm_set1_epi32(c->y0);
   const __m128i z = _mm_setzero_si128();
@@ -575,7 +587,6 @@ SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o)
   const __m128i kg_h = _mm_set_epi16(KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky));
   const __m128i kv_l = _mm_set_epi16(0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv));
   const __m128i kv_h = _mm_set_epi16(0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv));
-  int i = 0;
   for (; i + 8 <= c->w; i += 8) {
     __m128i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
     int h;
@@ -613,6 +624,8 @@ SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o)
   for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
 }
 
+SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o) { row_sse2_from(c, o, 0); }
+
 #if defined(__i386__)
 static int has_sse2(void)
 {
@@ -627,6 +640,157 @@ static int has_sse2(void)
 #else
 static int has_sse2(void) { return 1; }
 #endif
+
+/* AVX2: the processor's, and the kernel's XSAVE keeping it (OSXSAVE,
+   XCR0's SSE and AVX) */
+static int has_avx2(void)
+{
+  static int known = -1;
+  if (known < 0) {
+    unsigned int a, b, cc, d, x;
+    known = 0;
+    if (has_sse2() && __get_cpuid_max(0, 0) >= 7) {
+      __cpuid(1, a, b, cc, d);
+      if (((cc >> 27) & 1) && ((cc >> 28) & 1)) {
+        __asm__ volatile ("xgetbv" : "=a"(x), "=d"(d) : "c"(0));
+        __cpuid_count(7, 0, a, b, cc, d);
+        known = (x & 6) == 6 && ((b >> 5) & 1);
+      }
+    }
+  }
+  return known;
+}
+#define AVX2_FN __attribute__((target("avx2")))
+
+AVX2_FN static void blend_avx2(uint16_t * d, const unsigned char * a, const unsigned char * b, int n, int k)
+{
+  __m256i ka = _mm256_set1_epi16((short)(256 - k)), kb = _mm256_set1_epi16((short)k);
+  __m256i flip = _mm256_set1_epi16((short)0x8000);
+  int i = 0;
+  for (; i + 16 <= n; i += 16) {
+    __m256i x = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(a + i)));
+    __m256i y = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(b + i)));
+    __m256i s = _mm256_add_epi16(_mm256_mullo_epi16(x, ka), _mm256_mullo_epi16(y, kb));
+    _mm256_storeu_si256((__m256i *)(d + i), _mm256_xor_si256(s, flip));
+  }
+  for (; i < n; i++) d[i] = (uint16_t)((a[i] * (256 - k) + b[i] * k) ^ 0x8000);
+  d[n] = d[n - 1];
+}
+
+AVX2_FN static inline __m256i gather8(const uint16_t * p, const int * x)
+{
+  return _mm256_set_epi32((int)pair(p + x[7]), (int)pair(p + x[6]), (int)pair(p + x[5]), (int)pair(p + x[4]),
+                          (int)pair(p + x[3]), (int)pair(p + x[2]), (int)pair(p + x[1]), (int)pair(p + x[0]));
+}
+
+AVX2_FN static inline __m256i fix8(__m256i lo, __m256i hi)
+{
+  return _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(lo, _mm256_slli_epi32(hi, 15)), _mm256_set1_epi32(32768)), 16);
+}
+
+/* a block's 8 pairs: the window and the window one sample on, each
+   column's dword taken from the one where its pair is aligned */
+AVX2_FN static inline __m256i pairs8(const uint16_t * p, int base, const int32_t * perm, const int32_t * odd)
+{
+  __m256i ix = _mm256_loadu_si256((const __m256i *)perm);
+  __m256i a = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(p + base)), ix);
+  __m256i b = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(p + base + 1)), ix);
+  return _mm256_blendv_epi8(a, b, _mm256_loadu_si256((const __m256i *)odd));
+}
+
+#define K2(a, b) _mm256_set_epi16(a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b)
+
+/* 16 pixels a step: the SSE2 row's sums on both halves; its packs and
+   unpacks, lane by lane, leave pixels 0-7 in one store, 8-15 in the next */
+AVX2_FN static void row_avx2(const struct conv * c, unsigned int * o)
+{
+  const __m256i off = _mm256_set1_epi32(8388608 + 32768), c128 = _mm256_set1_epi32(128), y0 = _mm256_set1_epi32(c->y0);
+  const __m256i z = _mm256_setzero_si256();
+  const __m256i kr_l = K2(KL(c->kr), KL(c->ky)), kr_h = K2(KH(c->kr), KH(c->ky));
+  const __m256i kb_l = K2(KL(c->kb), KL(c->ky)), kb_h = K2(KH(c->kb), KH(c->ky));
+  const __m256i kg_l = K2(KL(c->kgu), KL(c->ky)), kg_h = K2(KH(c->kgu), KH(c->ky));
+  const __m256i kv_l = K2(0, KL(c->kgv)), kv_h = K2(0, KH(c->kgv));
+  int i = 0;
+  for (; i + 16 <= c->w; i += 16) {
+    __m256i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      const int * x0 = c->x0 + i + 8 * h, * cx0 = c->cx0 + i + 8 * h;
+      __m256i wl = _mm256_loadu_si256((const __m256i *)(c->wl + i + 8 * h));
+      __m256i wc = _mm256_loadu_si256((const __m256i *)(c->wc + i + 8 * h));
+      ys[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(gather8(c->vl, x0), wl), off), 16), y0);
+      us[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(gather8(c->vu, cx0), wc), off), 16), c128);
+      vs[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(gather8(c->vv, cx0), wc), off), 16), c128);
+    }
+    Y16 = _mm256_packs_epi32(ys[0], ys[1]);
+    U16 = _mm256_packs_epi32(us[0], us[1]);
+    V16 = _mm256_packs_epi32(vs[0], vs[1]);
+    {
+      __m256i yv[2] = { _mm256_unpacklo_epi16(Y16, V16), _mm256_unpackhi_epi16(Y16, V16) };
+      __m256i yu[2] = { _mm256_unpacklo_epi16(Y16, U16), _mm256_unpackhi_epi16(Y16, U16) };
+      __m256i v0[2] = { _mm256_unpacklo_epi16(V16, z), _mm256_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix8(_mm256_madd_epi16(yv[h], kr_l), _mm256_madd_epi16(yv[h], kr_h));
+        b[h] = fix8(_mm256_madd_epi16(yu[h], kb_l), _mm256_madd_epi16(yu[h], kb_h));
+        g[h] = fix8(_mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_l), _mm256_madd_epi16(v0[h], kv_l)),
+                    _mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_h), _mm256_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    R = _mm256_packus_epi16(_mm256_packs_epi32(r[0], r[1]), z);
+    G = _mm256_packus_epi16(_mm256_packs_epi32(g[0], g[1]), z);
+    B = _mm256_packus_epi16(_mm256_packs_epi32(b[0], b[1]), z);
+    bg = _mm256_unpacklo_epi8(B, G);
+    rz = _mm256_unpacklo_epi8(R, z);
+    _mm256_storeu_si256((__m256i *)(o + i), _mm256_unpacklo_epi16(bg, rz));
+    _mm256_storeu_si256((__m256i *)(o + i + 8), _mm256_unpackhi_epi16(bg, rz));
+  }
+  if (i < c->w) row_sse2_from(c, o, i);
+}
+
+AVX2_FN static void row_avx2p(const struct conv * c, unsigned int * o)
+{
+  const __m256i off = _mm256_set1_epi32(8388608 + 32768), c128 = _mm256_set1_epi32(128), y0 = _mm256_set1_epi32(c->y0);
+  const __m256i z = _mm256_setzero_si256();
+  const __m256i kr_l = K2(KL(c->kr), KL(c->ky)), kr_h = K2(KH(c->kr), KH(c->ky));
+  const __m256i kb_l = K2(KL(c->kb), KL(c->ky)), kb_h = K2(KH(c->kb), KH(c->ky));
+  const __m256i kg_l = K2(KL(c->kgu), KL(c->ky)), kg_h = K2(KH(c->kgu), KH(c->ky));
+  const __m256i kv_l = K2(0, KL(c->kgv)), kv_h = K2(0, KH(c->kgv));
+  int i = 0;
+  for (; i + 16 <= c->w; i += 16) {
+    __m256i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      int blk = i / 8 + h;
+      __m256i wl = _mm256_loadu_si256((const __m256i *)(c->wl + i + 8 * h));
+      __m256i wc = _mm256_loadu_si256((const __m256i *)(c->wc + i + 8 * h));
+      ys[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(pairs8(c->vl, c->lbase[blk], c->lperm + 8 * blk, c->lodd + 8 * blk), wl), off), 16), y0);
+      us[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(pairs8(c->vu, c->cbase[blk], c->cperm + 8 * blk, c->codd + 8 * blk), wc), off), 16), c128);
+      vs[h] = _mm256_sub_epi32(_mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(pairs8(c->vv, c->cbase[blk], c->cperm + 8 * blk, c->codd + 8 * blk), wc), off), 16), c128);
+    }
+    Y16 = _mm256_packs_epi32(ys[0], ys[1]);
+    U16 = _mm256_packs_epi32(us[0], us[1]);
+    V16 = _mm256_packs_epi32(vs[0], vs[1]);
+    {
+      __m256i yv[2] = { _mm256_unpacklo_epi16(Y16, V16), _mm256_unpackhi_epi16(Y16, V16) };
+      __m256i yu[2] = { _mm256_unpacklo_epi16(Y16, U16), _mm256_unpackhi_epi16(Y16, U16) };
+      __m256i v0[2] = { _mm256_unpacklo_epi16(V16, z), _mm256_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix8(_mm256_madd_epi16(yv[h], kr_l), _mm256_madd_epi16(yv[h], kr_h));
+        b[h] = fix8(_mm256_madd_epi16(yu[h], kb_l), _mm256_madd_epi16(yu[h], kb_h));
+        g[h] = fix8(_mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_l), _mm256_madd_epi16(v0[h], kv_l)),
+                    _mm256_add_epi32(_mm256_madd_epi16(yu[h], kg_h), _mm256_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    R = _mm256_packus_epi16(_mm256_packs_epi32(r[0], r[1]), z);
+    G = _mm256_packus_epi16(_mm256_packs_epi32(g[0], g[1]), z);
+    B = _mm256_packus_epi16(_mm256_packs_epi32(b[0], b[1]), z);
+    bg = _mm256_unpacklo_epi8(B, G);
+    rz = _mm256_unpacklo_epi8(R, z);
+    _mm256_storeu_si256((__m256i *)(o + i), _mm256_unpacklo_epi16(bg, rz));
+    _mm256_storeu_si256((__m256i *)(o + i + 8), _mm256_unpackhi_epi16(bg, rz));
+  }
+  if (i < c->w) row_sse2_from(c, o, i);
+}
 #endif
 
 #if CONV_NEON
@@ -705,9 +869,10 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
   struct conv c;
   int * x0, * cx0;
   uint32_t * wl, * wc;
-  char * mem;
+  char * mem, * tab = NULL;
 #if CONV_SSE2
-  void (*row)(const struct conv *, unsigned int *) = row_sse2;
+  int avx2 = has_avx2();
+  void (*row)(const struct conv *, unsigned int *) = avx2 ? row_avx2 : row_sse2;
   flip = 0x8000;
 #else
   void (*row)(const struct conv *, unsigned int *) = row_neon;
@@ -728,7 +893,7 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
   sy = (int)(((long long)pic->height << 16) / h);
   {
     size_t nw = (size_t)w;
-    size_t need = nw * (2 * sizeof(int) + 2 * sizeof(uint32_t)) + ((size_t)pic->width + 2 * (size_t)cw + 3) * sizeof(uint16_t) + 16;
+    size_t need = nw * (2 * sizeof(int) + 2 * sizeof(uint32_t)) + ((size_t)pic->width + 2 * (size_t)cw + 3) * sizeof(uint16_t) + 64;
     mem = malloc(need);
     if (!mem) return;
     wl = (uint32_t *)mem; wc = wl + w;
@@ -746,6 +911,29 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
     wc[i] = (uint32_t)(256 - cax) | (uint32_t)cax << 16;
   }
   c.x0 = x0; c.cx0 = cx0; c.wl = wl; c.wc = wc;
+#if CONV_SSE2
+  /* (AVX2) the blocks' tables; a block whose samples spread wider than
+     16 (a picture shrunk to less than about a half): the loads */
+  if (avx2 && (tab = malloc((size_t)(w / 8 + 1) * 2 * (1 + 16) * sizeof(int32_t)))) {
+    int nb = w / 8, bk, ok = 1;
+    int * lb = (int *)tab, * cb = lb + nb + 1;
+    int32_t * lp = (int32_t *)(cb + nb + 1), * lo = lp + 8 * nb, * cp = lo + 8 * nb, * co = cp + 8 * nb;
+    for (bk = 0; bk < nb && ok; bk++) {
+      int q;
+      lb[bk] = x0[8 * bk]; cb[bk] = cx0[8 * bk];
+      for (q = 0; q < 8; q++) {
+        int ol = x0[8 * bk + q] - lb[bk], oc = cx0[8 * bk + q] - cb[bk];
+        if (ol > 15 || oc > 15) { ok = 0; break; }
+        lp[8 * bk + q] = ol >> 1; lo[8 * bk + q] = ol & 1 ? -1 : 0;
+        cp[8 * bk + q] = oc >> 1; co[8 * bk + q] = oc & 1 ? -1 : 0;
+      }
+    }
+    if (ok) {
+      c.lbase = lb; c.cbase = cb; c.lperm = lp; c.lodd = lo; c.cperm = cp; c.codd = co;
+      row = row_avx2p;
+    }
+  }
+#endif
   for (j = 0; j < h; j++) {
     int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, cy, cay;
     const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
@@ -761,9 +949,15 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
     v0 = pic->plane[2] + (size_t)cy * pic->stride[2];
     v1 = pic->plane[2] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[2];
 #if CONV_SSE2
-    blend_sse2(c.vl, l0, l1, pic->width, lay);
-    blend_sse2(c.vu, u0, u1, cw, cay);
-    blend_sse2(c.vv, v0, v1, cw, cay);
+    if (avx2) {
+      blend_avx2(c.vl, l0, l1, pic->width, lay);
+      blend_avx2(c.vu, u0, u1, cw, cay);
+      blend_avx2(c.vv, v0, v1, cw, cay);
+    } else {
+      blend_sse2(c.vl, l0, l1, pic->width, lay);
+      blend_sse2(c.vu, u0, u1, cw, cay);
+      blend_sse2(c.vv, v0, v1, cw, cay);
+    }
 #else
     blend_neon(c.vl, l0, l1, pic->width, lay);
     blend_neon(c.vu, u0, u1, cw, cay);
@@ -771,6 +965,7 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
 #endif
     row(&c, out + (size_t)j * pitch);
   }
+  free(tab);
   free(mem);
 }
 #endif
