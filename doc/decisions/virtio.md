@@ -32,7 +32,11 @@ drivers written once on i386 are the drivers of every port.
   address; the driver's mapping is their only reference, so they are
   freed when it ends. PCI interrupt lines, registered with
   `MYNOS_IRQ_PCI`: level-triggered, shared by up to four drivers, masked
-  at each interrupt until a driver unmasks them (appendix A.7). ISA
+  at each interrupt until every driver told of it has acknowledged
+  (`enableIrq`), so each driver always waits for its interrupts, in a
+  thread of its own (appendix A.7; until 2026-12 the first to acknowledge
+  unmasked the line, and a driver that was not listening kept it up:
+  mynos-5klw). ISA
   lines keep their old rules (one driver, never masked by the kernel).
 - **`libmynos`'s transport** (`mynos-lib/src/virtio.c`,
   `mynos_virtio.h`): the PCI configuration space (ports `0xCF8`/`0xCFC`
