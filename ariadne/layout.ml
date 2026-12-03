@@ -421,12 +421,31 @@ let move_item dx dy = function
                     sticky = Option.map (fun k -> { k with kx = k.kx + dx; ky = k.ky + dy;
                                                            kcbr = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c, d)) k.kcbr }) gr.sticky }
 
+(* an item moved by (dx, dy) as the layout moves a box: as if laid out
+   there. A group's items moved within it (and its rounded box), its
+   matrix the same transform about the moved origin, T(d) m T(-d): what
+   laying the box out there gives (a replayed box's groups as the whole
+   layout's, mynos-3a9g.71); [move_item] moves a group's matrix only, the
+   same drawing, for the scrolls and sticky boxes at each frame *)
+let rec place_item dx dy = function
+  | Group gr ->
+    let m = gr.m in
+    let fx = float dx and fy = float dy in
+    let m' = [| m.(0); m.(1); m.(2); m.(3);
+                m.(4) +. fx -. (m.(0) *. fx +. m.(2) *. fy); m.(5) +. fy -. (m.(1) *. fx +. m.(3) *. fy) |] in
+    Group { gr with m = m'; items = Array.map (place_item dx dy) gr.items; gx = gr.gx + dx; gy = gr.gy + dy;
+                    clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip;
+                    round = Option.map (fun r -> { r with rx = r.rx + dx; ry = r.ry + dy }) gr.round;
+                    sticky = Option.map (fun k -> { k with kx = k.kx + dx; ky = k.ky + dy;
+                                                           kcbr = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c, d)) k.kcbr }) gr.sticky }
+  | it -> move_item dx dy it
+
 let translate o m dx dy =
   (* (a hit's clip moved with it, as an item's is) *)
   let move_clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
   if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
     for i = m.mi to Dynarray.length o.items_ - 1 do
-      Dynarray.set o.items_ i (move_item dx dy (Dynarray.get o.items_ i))
+      Dynarray.set o.items_ i (place_item dx dy (Dynarray.get o.items_ i))
     done;
     for i = m.mh to Dynarray.length o.hits_ - 1 do
       let h = Dynarray.get o.hits_ i in

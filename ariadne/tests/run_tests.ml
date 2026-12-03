@@ -185,6 +185,28 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* a box replayed lower (the box above it grew): its transformed groups
+     as laying it out there gives them, their items moved and the same
+     transform about the moved origin (mynos-3a9g.71) *)
+  (let doc = Html.parse {|<div id=a style="height:10px"></div>
+     <div><p>t</p><div style="transform:rotate(10deg);width:50px">x <span style="display:inline-block;transform:translate(3px,4px) scale(2)">y</span></div>
+     <div style="transform:translateY(24px);width:15px;height:11px;border-radius:3px;overflow:hidden">z</div></div>|} in
+   let a = ref doc in
+   Dom.iter (fun n -> if Dom.attr n "id" = Some "a" then a := n) doc;
+   let c = Layout.new_cache () in
+   ignore (Layout.layout ~cache:c ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 [] doc) doc);
+   Dom.set_attrs !a (List.map (fun (x : Dom.attr) -> if x.name = "style" then { x with value = "height:52px" } else x) (Dom.attrs !a));
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let changed = Hashtbl.create 1 in
+   Hashtbl.replace changed !a.id ();
+   Layout.stats_replayed := 0;
+   let inc = Layout.layout ~cache:c ~changed ~width:800 ~height:600 st doc in
+   let replayed = !Layout.stats_replayed in
+   let whole = Layout.layout ~width:800 ~height:600 st doc in
+   let x = Layout.dump inc and y = Layout.dump whole in
+   if x <> y then (match first_difference x y with
+       | Some (i, p, q) -> Printf.printf "line %d: %s (replayed) vs %s (whole)\n" i p q | None -> ());
+   check "layout: a replayed box's transformed groups as the whole layout's" (replayed > 0 && x = y));
   (* rules of equal specificity: in their sheets' order in the document
      (an imported sheet before its importer), not in the order the sheets
      were parsed (CSS Cascade 4, order of appearance; mynos-3a9g.72) *)
