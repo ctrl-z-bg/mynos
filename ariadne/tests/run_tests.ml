@@ -201,6 +201,16 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* an image's max-height: 100% in an inline (a picture): of its containing
+     block's height, the block container's (Google's doodle: 500x200 in a
+     150px box, drawn over the search box) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:grid;height:150px;grid-template-rows:minmax(0,1fr)"><div style="height:100%;max-height:230px;text-align:center"><div style="height:calc(100% - 200px)"></div><picture><img src="d.gif" width="500" height="200" style="max-height:100%;max-width:100%;width:auto;vertical-align:bottom"></picture></div></div><p id=after>after</p>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let imgs = Array.to_list page.items |> List.filter_map (function Layout.Image { x; y; w; h; _ } -> Some (x, y, w, h) | _ -> None) in
+   let ok = match imgs with [ (_, y, w, h) ] -> h = 150 && w = 375 && y = 0 | _ -> false in
+   if not ok then List.iter (fun (x, y, w, h) -> Printf.printf "doodle img %d,%d %dx%d\n" x y w h) imgs;
+   check "layout: an image's max-height: 100% inside an inline, of its block container's height" ok);
   (* an inline box's translucent background: its alpha kept (blended),
      not drawn opaque (YouTube's description, a black bar) *)
   (let doc = Html.parse {|<body style="margin:0"><p>a <span style="background: rgba(0, 0, 0, 0.05)">bb</span> c</p>|} in

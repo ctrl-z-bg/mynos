@@ -1209,6 +1209,33 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       | Len (p, 0.) -> min w (int_of_float p)
       | Len (_, _) as l when cw > 0 -> min w (px l ~of_:cw)
       | _ -> w in
+    (* min-width, min-height, max-height (max-height a percentage only of a
+       definite containing block's height: resolve_heights) *)
+    let lim_w l = match l with Len (p, 0.) -> Some (int_of_float p) | Len _ when cw > 0 -> Some (px l ~of_:cw) | _ -> None in
+    let lim_h l = match l with Len (p, 0.) -> Some (int_of_float p) | _ -> None in
+    let minw = Option.value (lim_w st.min_width) ~default:0 and minh = Option.value (lim_h st.min_height) ~default:0 in
+    let maxw = Option.map (max minw) (lim_w st.max_width) and maxh = Option.map (max minh) (lim_h st.max_height) in
+    let clamp_h h = max minh (match maxh with Some m -> min h m | None -> h) in
+    (* CSS 2.1 10.4's table: a replaced element with a ratio, its width
+       and height both auto, within the four (the ratio kept where it can) *)
+    let constrain w h =
+      let inf = max_int and f = float_of_int and i x = int_of_float (Float.round x) in
+      let mw = Option.value maxw ~default:inf and mh = Option.value maxh ~default:inf in
+      if w <= 0 || h <= 0 then (max minw (min w mw), clamp_h h)
+      else
+        let ow = w > mw and uw = w < minw and oh = h > mh and uh = h < minh in
+        let sc a b c = f a *. f b /. f c in
+        if ow && oh then
+          (if f mw /. f w <= f mh /. f h then (mw, max minh (i (sc mw h w))) else (max minw (i (sc mh w h)), mh))
+        else if uw && uh then
+          (if f minw /. f w <= f minh /. f h then (min mw (i (sc minh w h)), minh) else (minw, min mh (i (sc minw h w))))
+        else if uw && oh then (minw, mh)
+        else if ow && uh then (mw, minh)
+        else if ow then (mw, max minh (i (sc mw h w)))
+        else if uw then (minw, min mh (i (sc minw h w)))
+        else if oh then (max minw (i (sc mh w h)), mh)
+        else if uh then (min mw (i (sc minh w h)), minh)
+        else (w, h) in
     (* drawn (once its pixels arrive) when its size is known, given or its
        own; else, for now, a frame with the alt text *)
     let box w h =
@@ -1217,18 +1244,18 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
     (match st.width, st.height, ratio with
      | Auto, Auto, None -> if alt = "" then None else Some (Word ("[" ^ alt ^ "]"))
      | w, Auto, Some r when not (is_auto w) ->
-       let w = clamp_w (px w ~of_:cw) in
-       Some (box w (int_of_float (float w *. r)))
+       let w = max minw (clamp_w (px w ~of_:cw)) in
+       Some (box w (clamp_h (int_of_float (float w *. r))))
      | Auto, h, Some r when not (is_auto h) ->
-       let h = px h ~of_:cw in
-       Some (box (clamp_w (int_of_float (float h /. r))) h)
+       let h = clamp_h (px h ~of_:cw) in
+       Some (box (max minw (clamp_w (int_of_float (float h /. r)))) h)
      | Auto, Auto, Some r ->
        let w0 = match num "width", natural with
          | Some w, _ when num "height" <> None -> int_of_float w
          | _, Some (w, _) -> w
          | _ -> 0 in
-       let w = clamp_w w0 in
-       Some (box w (int_of_float (Float.round (float w *. r))))
+       let w, h = constrain w0 (int_of_float (Float.round (float w0 *. r))) in
+       Some (box w h)
      (* (no ratio: an img representing nothing (empty alt, no picture
         size) has a natural size of zero, as an empty inline (the HTML
         Standard's rendering, images); one with alt text, a line's) *)
