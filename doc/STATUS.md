@@ -3735,3 +3735,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   MSX2; one ink on the Spectrum); the title's TOP record.
   tests/zeta/run.sh also checks every file of a packaged example's
   directory is in the package.
+- **2026-12-03** — Zeta, the racer's worst frame (mynos-3rsx.51.3):
+  `R.fill(x, n, t)` (LIBRARY L8, an LDIR: make_row from 8 kT to under
+  1.5), a fix times a power of 2 and an integer times a constant of two
+  bits as shifts (to be checked again in mynos-3rsx.51.4, the codegen's
+  arithmetic tests); run_rom's PROFWORST=1, the worst frame's routines.
+  MSX1 29.0 kT a frame on average, 50.4 at worst (msxdsl 30 and 48; were
+  31.9 and 57.8); MSX2 28.8 and 47.9.

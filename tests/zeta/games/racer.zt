@@ -136,11 +136,11 @@ proc make_row(y: u16):
     let h: u8 = u8(t) * 37 + u8(t >> 8)
     let g: u8 = road_t.grass
     if h & 16 != 0: g = road_t.grass2
-    for i in 0..32: road_buf[i] = g
+    road.fill(0, 32, g)
     let a: u8 = road_t.asphalt
     if m == 1: a = road_t.check
     elif m == 2: a = road_t.finish
-    for i in 0..w: road_buf[x + i] = a
+    road.fill(x, w, a)
     if m == 0 and u8(t) & 4 != 0:
         let k: u8 = 4
         while k < w - 1:

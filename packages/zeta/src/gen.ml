@@ -518,6 +518,21 @@ and bin16 op t a b =
     (match b.k with
      | K n when is_pow2 n && not (is_fix b.t) && not (t = Fix && b.t = Fix) ->
        gen16 a; for _ = 1 to log2 n do emit "add hl,hl" done
+     (* a fix times a power of 2 not below 1.0 (raw 256 << k): k shifts,
+        the product's middle 16 bits as the multiply's *)
+     | K n when is_fix b.t && (t = Fix || t = UFix) && is_pow2 n && n >= 256 ->
+       gen16 a; for _ = 1 to log2 n - 8 do emit "add hl,hl" done
+     (* an integer times a constant of two bits (6, 10, 12, 24, …): the
+        shifts and an add *)
+     | K n when not (is_fix b.t) && not (is_fix t) && n land 0xFFFF = n && n > 0
+                && is_pow2 (n land (n - 1)) && n land (n - 1) <> n ->
+       let hi = n land (n - 1) in
+       let lo = n - hi in
+       gen16 a;
+       for _ = 1 to log2 lo do emit "add hl,hl" done;
+       emit "ld d,h"; emit "ld e,l";
+       for _ = 1 to log2 hi - log2 lo do emit "add hl,hl" done;
+       emit "add hl,de"
      | _ ->
        let r = if t = Fix && b.t = Fix then "rt_mulfix" else if t = UFix && is_fix b.t then "rt_mulufix" else "rt_mul16" in
        use r;

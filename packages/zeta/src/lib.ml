@@ -2757,6 +2757,35 @@ let road_text ?(ons = []) decls hw line n opts =
   p "proc %s(t: u16) -> u8:\n    return u8(((%s) - 1 - t) * 8 - %s()) + %d\n" (v "row_y") len (v "wy") (8 * top);
   (* R.at(): the course row at the view's first line (what comes in) *)
   p "proc %s() -> u16:\n    return %s(%d)\n" (v "at") (v "row_at") (8 * top);
+  (* R.fill(x, n, t): n cells of the row buf from x set to tile t, in
+     make_row (msxdsl's road.fill: an LDIR, not a loop of the game's) *)
+  (match opt_of opts "buf" with
+   | Some { e = Name buf; _ } ->
+     p {|proc %s(x: u8, n: u8, t: u8):
+    asm:
+        ld a,{n}
+        or a
+        jr z,.done
+        ld c,a
+        ld b,0
+        ld hl,{&%s}
+        ld a,{x}
+        add a,l
+        ld l,a
+        adc a,h
+        sub l
+        ld h,a
+        ld a,{t}
+        ld (hl),a
+        dec c
+        jr z,.done
+        ld d,h
+        ld e,l
+        inc de
+        ldir
+        .done:
+|} (v "fill") buf
+   | _ -> ());
   p "proc %s(s: fix) -> u8:\n    %s = 0\n    %s += s\n" (v "push") (v "pushed") (v "acc");
   (* the waves on this road: they run once it is pushed *)
   List.iter (fun o -> p "    %s = 1\n" o) ons;

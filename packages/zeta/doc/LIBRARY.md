@@ -619,7 +619,9 @@ the pixels the scenery came down this frame (8 on the cells as a row's
 table is complete, n on the hardware); every actor `scrolls with R` is
 moved down by them; **`R.row_at(y)`** the course row under screen line y,
 **`R.row_y(t)`** the screen line of course row t's top (course row t is
-map row length − 1 − t: 0 the map's bottom, where the race starts).
+map row length − 1 − t: 0 the map's bottom, where the race starts);
+**`R.fill(x, n, t)`** sets n cells of the row's buf from x to tile t
+(an LDIR, 21 T a cell: racer.zt's make_row from 8 kT to under 1.5).
 tests/zeta/games/road.zt (all four machines).
 
 A vertical scroller whose rows are generated when they enter the view, in
