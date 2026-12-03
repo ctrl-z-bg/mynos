@@ -201,6 +201,18 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* a column flex container whose height max-height clamps: its items
+     shrink into it (CSS Flexbox 9.7), a scroll container's automatic
+     minimum height 0 (4.5): YouTube's consent dialog *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=d style="display:flex; flex-direction:column; max-height:300px; width:400px">
+     <div id=t style="height:40px; flex-shrink:0">top</div>
+     <div id=c style="overflow-y:auto"><div style="height:1000px">long</div></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let h id = match Layout.element_box idx (find id) with Some r -> r.rh | None -> -1 in
+   if h "d" <> 300 || h "c" <> 260 then Printf.printf "flex max-height: d %d c %d\n" (h "d") (h "c");
+   check "layout: a column flexbox clamped by max-height, its scrolling item shrunk into it" (h "d" = 300 && h "c" = 260));
   (* an inline box's baseline (CSS 2.1 10.8.1): an inline-block's, its
      last line box's (none with overflow hidden: its bottom); an
      inline-flex's, its first; text in them on the line's baseline *)

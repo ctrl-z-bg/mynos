@@ -3195,6 +3195,24 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       | _ -> None) items);
   let mk = mk_in o in
   let fitems = List.map mk items in
+  (* (§9.2.4: a column whose height is not definite: its main size its
+     items' hypothetical sizes, within its min-height and max-height,
+     those the items then flex into: a dialog's max-height, its scrolling
+     part shrunk to fit, YouTube's consent dialog) *)
+  let main_avail = match main_avail with
+    | None when column && not st.flex_wrap && fitems <> [] ->
+      let inner (l : length) = match l with
+        | Auto -> None
+        | Len (_, pct) when (pct <> 0. || Float.sign_bit pct) && o.cbh = None -> None
+        | l -> let v = px l ~of_:(Option.value o.cbh ~default:0) in
+          Some (fl (if st.border_box then max 0 (v - vframe st) else v)) in
+      let k = List.length fitems in
+      let sum = List.fold_left (fun s i -> s +. i.hyp +. i.mmain) 0. fitems +. gap_main *. fl (max 0 (k - 1)) in
+      (match inner st.max_height, inner st.min_height with
+       | Some mx, _ when sum > mx -> Some mx
+       | _, Some mn when sum < mn -> Some mn
+       | _ -> None)
+    | m -> m in
   let avail = match main_avail with Some a -> a | None -> infinity in
   (* §9.3.5: the lines *)
   let lines =
