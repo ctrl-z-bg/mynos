@@ -38,6 +38,22 @@ let source = {js|
   // frame's realm shares its parent's): live collections' caches are kept
   // against it
   let clock = { n: 0 };
+  // ... and the tree's structure's: one more at each change of a node's
+  // parent, children or siblings (not an attribute's, a text's data, a
+  // form control's state). A node's parent, siblings and children, and the
+  // collections that only the structure makes (children, by tag name), are
+  // kept against it: a script that sets attributes as it walks the tree
+  // (classList, setAttribute, textContent of a text, frameworks' updates)
+  // read them anew at each step, all of children's for one child, 2 ms
+  // each on a list of 2000 (mynos-3a9g.89)
+  let treeClock = { n: 0 };
+  const flatOps = new Set(["setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "replaceData", "setData",
+                           "setValue", "setChecked", "setSelected", "formReset"]);
+  const cachedTree = (n, key, f) => {
+    let c = n.__tc;
+    if (!c || c.at !== treeClock.n) { c = { at: treeClock.n }; Object.defineProperty(n, "__tc", { value: c, writable: true, configurable: true }); }
+    return key in c ? c[key] : (c[key] = f());
+  };
   // a node's reads, kept until the tree changes (every change goes through
   // D, which moves the clock): its parent, siblings, text, attributes
   const cached = (n, key, f) => {
@@ -49,11 +65,11 @@ let source = {js|
   // it so, never through the node's public properties, which a page or a
   // polyfill may override (ShadyDOM's shady roots: a fragment whose
   // prototype it changed, childNodes and the rest its own)
-  const parentOf = n => cached(n, "p", () => one(D("parent", n.__h)));
-  const nextOf = n => cached(n, "n", () => one(D("next", n.__h)));
-  const prevOf = n => cached(n, "v", () => one(D("prev", n.__h)));
-  const kidsOf = n => n.__cn || (n.__cn = liveList(NodeList, () => D("children", n.__h)));
-  const elKidsOf = n => n.__ch || (n.__ch = liveList(HTMLCollection, () => D("elements", n.__h)));
+  const parentOf = n => cachedTree(n, "p", () => one(D("parent", n.__h)));
+  const nextOf = n => cachedTree(n, "n", () => one(D("next", n.__h)));
+  const prevOf = n => cachedTree(n, "v", () => one(D("prev", n.__h)));
+  const kidsOf = n => n.__cn || (n.__cn = liveTreeList(NodeList, () => D("children", n.__h)));
+  const elKidsOf = n => n.__ch || (n.__ch = liveTreeList(HTMLCollection, () => D("elements", n.__h)));
   const firstOf = n => kidsOf(n).item(0);
   const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
   const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
@@ -66,8 +82,8 @@ let source = {js|
   // below, with them)
   let namesAdded = null;
   const D = (op, ...a) => {
-    const changes = mutating.has(op);
-    if (changes) { clock.n++; if (observing) queueNotify(); }
+    const changes = mutating.has(op), structural = changes && !flatOps.has(op);
+    if (changes) { clock.n++; if (structural) treeClock.n++; if (observing) queueNotify(); }
     // a custom element's observed attribute: its value before (its reaction after)
     const ceRec = ceAttrBefore && attrOps.has(op) ? ceAttrBefore(op, a) : null;
     // an input's type: a selection again from the start, when its new type
@@ -85,7 +101,7 @@ let source = {js|
       throw e;
     }
     // (and after it: what was read meanwhile, before the change, is not kept)
-    finally { if (changes) clock.n++; }
+    finally { if (changes) clock.n++; if (structural) treeClock.n++; }
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
@@ -377,6 +393,7 @@ let source = {js|
     // live: asked again after the tree changed; "always": at each use (a
     // state that is not the tree's, as options' selectedness)
     Object.defineProperty(t, "__items", { value: live === "always" ? get
+      : live === "tree" ? () => { if (cache === null || at !== treeClock.n) { cache = get(); at = treeClock.n; } return cache; }
       : live ? () => { if (cache === null || at !== clock.n) { cache = get(); at = clock.n; } return cache; }
       : () => cache || (cache = get()) });
     return new Proxy(t, C === HTMLCollection ? collectionHandler : nodeListHandler);
@@ -390,6 +407,8 @@ let source = {js|
   function list(r, kind) { const a = nodesOf(r); return collection(kind || NodeList, () => a, false); }
   const elementsOf = r => list(r, HTMLCollection);
   const liveList = (kind, f) => collection(kind, () => nodesOf(f()), true);
+  // (one the structure alone makes: kept against treeClock)
+  const liveTreeList = (kind, f) => collection(kind, () => nodesOf(f()), "tree");
   function one(r) { return r.length >= 3 ? wrap(r[0], r[1], r[2]) : null; }
   // a scroll container's offsets set (null: kept); its scroll event, in a
   // task, if they changed (CSSOM View)
@@ -1287,7 +1306,7 @@ let source = {js|
     if (url) s.dispatchEvent(new Event("load"));
   }
   g.__runModuleScript = function (h, url) {
-    clock.n++;
+    clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     runModuleScript(one(D("node", h)), url);
@@ -1308,7 +1327,7 @@ let source = {js|
   g.__parseEnded = function () {
     // (the parser changed the tree since its last script: the reads kept
     // and the window's names made again, observers told)
-    clock.n++;
+    clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     g.__refreshNames();
@@ -1318,7 +1337,7 @@ let source = {js|
   g.__beginScript = function (h) {
     // the parser changed the tree meanwhile; then the microtask checkpoint
     // before a parser's script: observers told of its insertions
-    clock.n++;
+    clock.n++; treeClock.n++;
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     // (media elements the parser put in: their resource selection, whose
@@ -8845,6 +8864,7 @@ let source = {js|
   // structured clone's plain values); Ariadne carries it
   Object.defineProperty(g, "__nodeObject", { configurable: true, value: h => one(D("node", String(h))) });
   Object.defineProperty(g, "__clock", { configurable: true, get() { return clock; } });
+  Object.defineProperty(g, "__treeClock", { configurable: true, get() { return treeClock; } });
   // the prelude's texts (Ariadne's), for a new realm to run; asked once
   let preludeTexts = null;
   const prelude = () => preludeTexts || (preludeTexts = D("preludeSource"));
@@ -11779,8 +11799,8 @@ let source = {js|
   // in lower case in an HTML document)
   function byTagName(root, qname) {
     qname = String(qname);
-    if (qname === "*") return liveList(HTMLCollection, () => D("byTag", root.__h, "*"));
-    return liveList(HTMLCollection, () => D("byTagName", root.__h, qname));
+    if (qname === "*") return liveTreeList(HTMLCollection, () => D("byTag", root.__h, "*"));
+    return liveTreeList(HTMLCollection, () => D("byTagName", root.__h, qname));
   }
   Object.assign(Document.prototype, {
     getElementById(id) { return one(D("byId", this.__h, String(id))); },
@@ -13940,6 +13960,7 @@ let source = {js|
         g.parent = p; g.top = p.top;
         // one agent: one tree clock (the live collections' caches)
         if (p.__clock) clock = p.__clock;
+        if (p.__treeClock) treeClock = p.__treeClock;
         Object.defineProperty(g, "frameElement", { configurable: true, get() { return frameHandle ? p.__nodeObject(frameHandle) : null; } });
       } else {
         g.parent = proxyFor("parent"); g.top = proxyFor("top");

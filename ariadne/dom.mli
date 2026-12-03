@@ -90,6 +90,9 @@ val set_shadow : node -> node -> unit
     module. *)
 val mutations : int Atomic.t
 val mutated : unit -> unit
+
+(** An id attribute's changes (set, changed, removed): a count. *)
+val id_changes : int Atomic.t
 (** [set_shadow host root]: a shadow root (a fragment) attached *)
 
 val set_content_target : node -> node -> unit
