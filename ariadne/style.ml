@@ -2401,6 +2401,7 @@ type styles = {
   table : (int, t) Hashtbl.t;
   pseudos : (int * string, t * string) Hashtbl.t;    (* an element's ::before, ::after: style, text *)
   root : t;
+  stamp : int;                                        (* Dom.mutations when computed *)
 }
 
 let get st (n : Dom.node) = Hashtbl.find_opt st.table n.id
@@ -2694,6 +2695,9 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let sheets = Lazy.force ua_sheet :: (if quirks then [ Lazy.force ua_quirks ] else [])
                @ (if Hashtbl.mem Dom.scripted doc.id then [ Lazy.force ua_scripting ] else []) @ sheets in
   let p_t0 = !prof_clock () in
+  (* (the tree's changes so far: read first, a change meanwhile is one
+     after these styles) *)
+  let stamp = Atomic.get Dom.mutations in
   let ix, pix, feats = indexes ~width ~height sheets in
   let p_index = !prof_clock () -. p_t0 in
   let p_scope_n = ref 0 and p_scope_t = ref 0. and p_extras_n = ref 0 and p_extras_t = ref 0. in
@@ -2707,11 +2711,12 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      match otherwise: theirs computed again too, their subtrees kept if
      their style is the same *)
   let has = prev <> None && List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
-  let recheck : (int, unit) Hashtbl.t = Hashtbl.create 64 in
+  let recheck : (int, Dom.node) Hashtbl.t = Hashtbl.create 64 in
   (* subtrees where elements of some keys (class, id, type) are rechecked *)
   let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
+  let targeted_nodes : (int, Dom.node) Hashtbl.t = Hashtbl.create 16 in
   (match prev with
-   | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id _ -> Hashtbl.replace recheck id ()) checks
+   | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id n -> Hashtbl.replace recheck id n) checks
    | None -> ());
   (* attributes changed: as the rules read them (the invalidation sets):
      the element's own style, its subtree, its later siblings', or none *)
@@ -2732,7 +2737,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
                   match Hashtbl.find_opt feats k with
                   | None -> ()
                   | Some f ->
-                    if f.where land 1 <> 0 then Hashtbl.replace recheck e.id ();
+                    if f.where land 1 <> 0 then Hashtbl.replace recheck e.id e;
                     (* its subtree, later siblings': those the rules' subjects
                        may be (all, if a subject may be any element) *)
                     let target (x : Dom.node) =
@@ -2740,11 +2745,11 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
                       | None -> Hashtbl.replace roots x.id x
                       | Some t ->
                         let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
-                        Hashtbl.replace targeted x.id (t :: cur) in
+                        Hashtbl.replace targeted x.id (t :: cur); Hashtbl.replace targeted_nodes x.id x in
                     if f.where land 2 <> 0 then target e;
                     if f.where land 4 <> 0 then begin
                       let rec after (x : Dom.node option) = match x with
-                        | Some x -> target x; Hashtbl.replace recheck x.id (); after x.next
+                        | Some x -> target x; Hashtbl.replace recheck x.id x; after x.next
                         | None -> () in
                       after e.next
                     end) keys) l) changes;
@@ -2756,16 +2761,16 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
        let p = match n.parent with Some p -> Some p | None -> n.host in
        match p with
        | Some p when not (Hashtbl.mem recheck p.id) ->
-         Hashtbl.replace recheck p.id ();
+         Hashtbl.replace recheck p.id p;
          let rec before (x : Dom.node option) = match x with
-           | Some x -> Hashtbl.replace recheck x.id (); before x.prev
+           | Some x -> Hashtbl.replace recheck x.id x; before x.prev
            | None -> () in
          before p.prev;
          up p
        | _ -> () in
      Hashtbl.iter (fun _ n ->
          let rec before (x : Dom.node option) = match x with
-           | Some x -> Hashtbl.replace recheck x.id (); before x.prev
+           | Some x -> Hashtbl.replace recheck x.id x; before x.prev
            | None -> () in
          before n.Dom.prev;
          up n) roots
@@ -2777,6 +2782,29 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
     last_counts := (Hashtbl.length ps.table, 0);
     ps
   | _ ->
+  (* the tree as it was when [prev] was computed (no node inserted or
+     removed since: only styles and attributes changed, an animation's
+     frames among them), without shadow trees: the walk enters only the
+     elements on the way to a change (the restyled roots, the elements
+     rechecked, the targeted subtrees: them and their ancestors); the
+     others keep their style without a visit, the table being the last
+     one's copy. A walk of every element to copy its style took 12 ms of
+     each frame of a running animation on a page of 6500 elements, for
+     one restyled (mynos-3a9g.83) *)
+  let skip = match prev with
+    | Some ((ps : styles), _, _) -> ps.stamp = stamp && Hashtbl.length Nodes.shadows = 0
+    | None -> false in
+  let hot : (int, unit) Hashtbl.t = Hashtbl.create 64 in
+  if skip then begin
+    let rec mark (n : Dom.node) =
+      if not (Hashtbl.mem hot n.id) then (Hashtbl.replace hot n.id (); Option.iter mark n.parent) in
+    (match prev with Some (_, roots, _) -> Hashtbl.iter (fun _ n -> mark n) roots | None -> ());
+    Hashtbl.iter (fun _ n -> mark n) recheck;
+    Hashtbl.iter (fun _ n -> mark n) targeted_nodes
+  end;
+  let table, pseudos = match prev with
+    | Some ((ps : styles), _, _) when skip -> (Hashtbl.copy ps.table, Hashtbl.copy ps.pseudos)
+    | _ -> (table, pseudos) in
   let same_style (a : t) (b : t) = try a = b with _ -> false in
   let root_style = initial () in
   root_style.scope <- doc.id;
@@ -3180,7 +3208,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      ancestors' filter, the changes' marks); siblings together *)
   let sizes = Hashtbl.create 1024 in
   let total =
-    if Par.workers () = 0 || !profiling then 0
+    if Par.workers () = 0 || !profiling || skip then 0
     else begin
       let seen = ref 0 and starts = ref [] in
       Nodes.flat_walk doc
@@ -3194,9 +3222,14 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let size (n : Dom.node) = Option.value (Hashtbl.find_opt sizes n.id) ~default:max_int in
   let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
   let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
-  let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None in
+  let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None and skipped = ref None in
   let enter (n : Dom.node) =
     match n.kind with
+    | Element _ when skip && !dirty_depth = 0 && not (Hashtbl.mem hot n.id)
+                     && List.for_all (fun (_, tg) -> tg = []) !active ->
+      (* (its subtree as it was: its styles in the copied table) *)
+      skipped := Some n;
+      false
     | Element _ when forking && size n <= limit ->
       let sz = size n in
       (match !groups with
@@ -3267,6 +3300,15 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         p_decls := !p_decls + List.length decls
       end;
       Hashtbl.replace table n.id s;
+      (* (the copied table: what a fresh one would not hold, out, its
+         pseudo-elements' as they were, a hidden subtree's styles) *)
+      if skip then begin
+        Hashtbl.remove pseudos (n.id, "before"); Hashtbl.remove pseudos (n.id, "after");
+        if s.display = None_ then
+          Nodes.flat_walk n ~enter:(fun x -> if x != n then begin
+              Hashtbl.remove table x.id; Hashtbl.remove pseudos (x.id, "before"); Hashtbl.remove pseudos (x.id, "after") end;
+              true) ~leave:(fun _ -> ())
+      end;
       (* its ::before and ::after *)
       if has_pseudo && s.display <> None_ then
         List.iter (fun which ->
@@ -3286,6 +3328,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let leave (n : Dom.node) =
     match n.kind with
     | Element _ when (match !forked with Some f -> f == n | None -> false) -> forked := None
+    | Element _ when (match !skipped with Some f -> f == n | None -> false) -> skipped := None
     | Element _ ->
       stack := List.tl !stack; filter_add filter n (-1);
       (match !active with _ :: rest -> active := rest | [] -> ());
@@ -3317,7 +3360,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       (p_index *. 1000.) !p_scope_n (!p_scope_t *. 1000.) !p_extras_n (!p_extras_t *. 1000.)
       rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
       ((!prof_clock () -. p_t0) *. 1000.);
-  { table; pseudos; root = root_style }
+  { table; pseudos; root = root_style; stamp }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 
