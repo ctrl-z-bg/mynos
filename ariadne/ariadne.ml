@@ -4179,6 +4179,14 @@ incr frames_painted;
       if debug && now () -. !frames_told >= 10. then begin
         (* (and the memory: Ariadne's heap, the system's free pages; an
            hour's radio shows them flat) *)
+        (* (and the scripts' calls to the tree meanwhile, the costliest) *)
+        (match Dom_api.take_op_totals () with
+         | [] -> ()
+         | ops ->
+           let calls = List.fold_left (fun a (_, (n, _)) -> a + n) 0 ops and t = List.fold_left (fun a (_, (_, d)) -> a +. d) 0. ops in
+           trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
+             (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
+                  Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
         trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)

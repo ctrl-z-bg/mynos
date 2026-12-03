@@ -81,7 +81,27 @@ let source = {js|
   // (the window's named properties, defined as a change may add them: set
   // below, with them)
   let namesAdded = null;
+  // CSSOM's changes to an element's sheet (insertRule, deleteRule, a rule's
+  // text), sent to Ariadne at once: before any other call to the tree (one
+  // that may see the styles) or at the next microtask; a sheet's whole text
+  // was sent at each change, its rules serialized and parsed again (bsky.app:
+  // thousands of insertRule, 18 s of its scripts, mynos-3a9g.89)
+  const pendingSheets = new Set();
+  let sheetFlushQueued = false;
+  const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssMediaList"]);
+  const flushSheets = () => {
+    sheetFlushQueued = false;
+    if (!pendingSheets.size) return;
+    const l = [...pendingSheets];
+    pendingSheets.clear();
+    for (const sh of l) if (sh.__owner) { try { raw("setSheetText", g.__sid, sh.__owner.__h, sh.__base, sh.__text); } catch (e) {} }
+  };
+  const sheetChanged = sh => {
+    pendingSheets.add(sh);
+    if (!sheetFlushQueued) { sheetFlushQueued = true; Promise.resolve().then(flushSheets); }
+  };
   const D = (op, ...a) => {
+    if (pendingSheets.size && !parseOps.has(op)) flushSheets();
     const changes = mutating.has(op), structural = changes && !flatOps.has(op);
     if (changes) { clock.n++; if (structural) treeClock.n++; if (observing) queueNotify(); }
     // a custom element's observed attribute: its value before (its reaction after)
@@ -12779,10 +12799,20 @@ let source = {js|
     if (sheet && sheet.__constructed && j.t === "import") throw new g.DOMException("@import in a constructed sheet", "SyntaxError");
     if (!top && (j.t === "import" || j.t === "namespace")) throw new g.DOMException("@" + j.t + " only at the top", "HierarchyRequestError");
     // @import and @namespace before the others (the hierarchy's constraints)
-    const kinds = owner.__rules.map(r => r instanceof CSSImportRule ? 0 : r instanceof CSSNamespaceRule ? 1 : 2);
+    const kindOf = r => r instanceof CSSImportRule ? 0 : r instanceof CSSNamespaceRule ? 1 : 2;
     const k = j.t === "import" ? 0 : j.t === "namespace" ? 1 : 2;
-    if (kinds.slice(0, index).some(x => x > k) || kinds.slice(index).some(x => x < k))
-      throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    if (k === 2) {
+      // (another rule: only not before the leading @import and @namespace
+      // ones, found from the start; the kinds of all the rules made at each
+      // insertRule were quadratic in their number)
+      let lead = 0;
+      while (lead < owner.__rules.length && kindOf(owner.__rules[lead]) < 2) lead++;
+      if (index < lead) throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    } else {
+      const kinds = owner.__rules.map(kindOf);
+      if (kinds.slice(0, index).some(x => x > k) || kinds.slice(index).some(x => x < k))
+        throw new g.DOMException("a rule out of place", "HierarchyRequestError");
+    }
     owner.__rules.splice(index, 0, makeRule(j, sheet, top ? null : owner));
     changed(owner.__rules[index]);
     return index;
@@ -12844,7 +12874,7 @@ let source = {js|
     // its text to the cascade: its element's sheet, or the documents' adopting it
     __changed() {
       if (this.__constructed) { for (const d of this.__docs) d.__syncAdopted(); return; }
-      if (this.__owner) D("setSheetText", this.__owner.__h, this.__base, this.__text);
+      if (this.__owner) sheetChanged(this);
     }
   }
   // an element's sheet: a <style>'s, made again when its text changes; a

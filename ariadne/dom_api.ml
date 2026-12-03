@@ -1826,6 +1826,8 @@ let call_measured t op args =
    (ARIADNE_DEBUG: a slow script's trace says where its time went) *)
 let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
+(* the same, over all runs until taken (ARIADNE_DEBUG: every 10 s) *)
+let op_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
 let op_lock = Mutex.create ()
 (* ARIADNE_SLOW_CALLS=MS: a call slower than MS ms told ([slow_call_log]),
    with each thread's processor time meanwhile, the most first: in this
@@ -1869,8 +1871,17 @@ let call t op args =
                              op (d *. 1000.) ((Sys.time () -. c0) *. 1000.));
         Mutex.protect op_lock (fun () ->
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
-            Hashtbl.replace op_times op (n + 1, s +. d)))
+            Hashtbl.replace op_times op (n + 1, s +. d);
+            let n, s = Option.value (Hashtbl.find_opt op_totals op) ~default:(0, 0.) in
+            Hashtbl.replace op_totals op (n + 1, s +. d)))
   end
+(* the totals since the last call, the costliest first *)
+let take_op_totals () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq op_totals) in
+      Hashtbl.reset op_totals;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
+
 (* the counts since the last call, the costliest first *)
 let take_op_times () =
   Mutex.protect op_lock (fun () ->
