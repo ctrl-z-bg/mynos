@@ -873,7 +873,7 @@ let call_ t op (args : string list) : string list =
     List.iter (fun k ->
         let l = Hashtbl.find Nodes.manual k in
         Hashtbl.replace Nodes.manual k (List.filter (fun x -> not (List.exists (fun y -> y == x) nodes)) l)) keys;
-    Hashtbl.replace Nodes.manual s.id nodes; changed (); []
+    Hashtbl.replace Nodes.manual s.id nodes; Dom.mutated (); changed (); []
   | "replaceAll", [ p; c ] ->
     let p = node t p and c = node t c in
     Nodes.ensure_pre_insert_validity c p None [];
