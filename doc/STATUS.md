@@ -3705,3 +3705,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   redrawn at each row: the road at speed slows the game). Fixed: a
   tile's row of one colour is paper (a Spectrum sprite ORed on the ink
   showed nothing on the asphalt); the hud's sheets loaded at the start.
+- **2026-12-03** — Zeta's documentation (packages/zeta/doc: SPEC,
+  LIBRARY, GUIDE, IDEAS) is CC BY 4.0, as doc/ and BASIC's manual (the
+  owner's): packages/zeta/doc/LICENSE (doc/LICENSE in the package), the
+  lines in packages/LICENSE, COPYING and doc/decisions/licenses.md, the
+  spec's LICENSE; the compiler, the runtime and the examples stay MIT.

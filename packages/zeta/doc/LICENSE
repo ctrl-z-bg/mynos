@@ -1,0 +1,19 @@
+Zeta's documentation, this directory (SPEC.md, LIBRARY.md, GUIDE.md,
+IDEAS.md; installed as /disk/pkg/zeta/doc), is licensed under the
+Creative Commons Attribution 4.0 International license (CC BY 4.0), as
+MyNOS's documentation is (../../../doc/LICENSE):
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+You may share and adapt it, for any purpose, provided you give
+appropriate credit ("Zeta's documentation, by the MyNOS authors"), link
+to the license and say if changes were made.
+
+The examples of code in it (games, declarations, snippets) are also
+under the MIT license (../../LICENSE's text), so they can be copied into
+programs of any license freely.
+
+Zeta itself, the compiler and its runtime, and its examples are under
+the MIT license (../../LICENSE; the runtime's part from msxdsl:
+../runtime/LICENSE.msxdsl). ../../../COPYING says what has which license.
+
+SPDX-License-Identifier: CC-BY-4.0
