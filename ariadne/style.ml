@@ -2686,13 +2686,38 @@ let last_parts = ref 0
 (* whether the last restyle skipped the clean subtrees, or why not *)
 let last_skip = ref ""
 
-let compute ?prev ~width ~height sheets (doc : Dom.node) =
+(* the last cascade's phases and their times (ms), in reverse (prof_clock) *)
+let phases : (string * float) list ref = ref []
+
+(* whether these sheets have a rule with :has(): asked at each restyle, a
+   walk of all their rules (5500 on radio24, 1 ms); kept for the same
+   sheets *)
+let has_memo : (sheet list * bool) option ref = ref None
+let has_lock = Mutex.create ()
+let sheets_use_has sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect has_lock (fun () -> !has_memo) with
+  | Some (s, v) when same s sheets -> v
+  | _ ->
+    let v = List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
+    Mutex.protect has_lock (fun () -> has_memo := Some (sheets, v));
+    v
+
+(* [animated]: of [prev]'s roots, the elements restyled only because their
+   animations or transitions run: their values change, nothing a selector
+   matches (the tree, attributes, states), so no :has() of their ancestors
+   either *)
+let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
+  let ph_t = ref (!prof_clock ()) in
+  phases := [];
+  let ph n = let t = !prof_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   prepare ();
   (let faces = List.concat_map (fun (s : sheet) -> s.faces) sheets in
    Mutex.protect faces_lock (fun () ->
        let before = Option.value (Hashtbl.find_opt faces_by_scope doc.id) ~default:[] in
        if faces <> before then incr faces_gen;
        if faces = [] then Hashtbl.remove faces_by_scope doc.id else Hashtbl.replace faces_by_scope doc.id faces));
+  ph "faces";
   let quirks = match doc.kind with Document { quirks = Dom.Quirks; _ } -> true | _ -> false in
   let sheets = Lazy.force ua_sheet :: (if quirks then [ Lazy.force ua_quirks ] else [])
                @ (if Hashtbl.mem Dom.scripted doc.id then [ Lazy.force ua_scripting ] else []) @ sheets in
@@ -2701,6 +2726,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      after these styles) *)
   let stamp = Atomic.get Dom.mutations in
   let ix, pix, feats = indexes ~width ~height sheets in
+  ph "indexes";
   let p_index = !prof_clock () -. p_t0 in
   let p_scope_n = ref 0 and p_scope_t = ref 0. and p_extras_n = ref 0 and p_extras_t = ref 0. in
   p_tests := 0;
@@ -2712,7 +2738,8 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   (* with :has(): a change's ancestors (and their earlier siblings) may
      match otherwise: theirs computed again too, their subtrees kept if
      their style is the same *)
-  let has = prev <> None && List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
+  let has = prev <> None && sheets_use_has sheets in
+  ph "has";
   let recheck : (int, Dom.node) Hashtbl.t = Hashtbl.create 64 in
   (* subtrees where elements of some keys (class, id, type) are rechecked *)
   let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
@@ -2771,11 +2798,13 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
          up p
        | _ -> () in
      Hashtbl.iter (fun _ n ->
-         let rec before (x : Dom.node option) = match x with
-           | Some x -> Hashtbl.replace recheck x.id x; before x.prev
-           | None -> () in
-         before n.Dom.prev;
-         up n) roots
+         if not (match animated with Some a -> Hashtbl.mem a n.Dom.id | None -> false) then begin
+           let rec before (x : Dom.node option) = match x with
+             | Some x -> Hashtbl.replace recheck x.id x; before x.prev
+             | None -> () in
+           before n.Dom.prev;
+           up n
+         end) roots
    | _ -> ());
   match prev with
   | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
@@ -2793,6 +2822,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      one's copy. A walk of every element to copy its style took 12 ms of
      each frame of a running animation on a page of 6500 elements, for
      one restyled (mynos-3a9g.83) *)
+  ph "changes";
   let skip = match prev with
     | Some ((ps : styles), _, _) -> ps.stamp = stamp && Hashtbl.length Nodes.shadows = 0
     | None -> false in
@@ -2813,6 +2843,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let table, pseudos = match prev with
     | Some ((ps : styles), _, _) when skip -> (Hashtbl.copy ps.table, Hashtbl.copy ps.pseudos)
     | _ -> (table, pseudos) in
+  ph "copy";
   let same_style (a : t) (b : t) = try a = b with _ -> false in
   let root_style = initial () in
   root_style.scope <- doc.id;
@@ -3214,6 +3245,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
      slice of it (by their elements), walked then in the worker domains,
      each part with the state the walk had there (its parent's styles, the
      ancestors' filter, the changes' marks); siblings together *)
+  ph "setup";
   let sizes = Hashtbl.create 1024 in
   let total =
     if Par.workers () = 0 || !profiling || skip then 0
@@ -3347,7 +3379,9 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   let enter, leave, kept_n, computed_n, groups =
     walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(Hashtbl.create 256) ~marks0:[] ~depth0:0 ~active0:[]
       ~table ~pseudos in
+  ph "sizes";
   Nodes.flat_walk ~enter ~leave doc;
+  ph "walk";
   (* the parts left, in the worker domains *)
   let parts = Par.map (fun g ->
       let t = Hashtbl.create (g.g_size + 16) and p = Hashtbl.create 16 in
@@ -3359,6 +3393,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
   List.iter (fun (t, p, k, c) ->
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
       kept_n := !kept_n + k; computed_n := !computed_n + c) parts;
+  ph "parts";
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
   let rules = List.fold_left (fun a (sh : sheet) -> a + List.length sh.rules) 0 sheets in
@@ -3368,6 +3403,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       (p_index *. 1000.) !p_scope_n (!p_scope_t *. 1000.) !p_extras_n (!p_extras_t *. 1000.)
       rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
       ((!prof_clock () -. p_t0) *. 1000.);
+  ph "end";
   { table; pseudos; root = root_style; stamp }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
@@ -3399,7 +3435,21 @@ let source_of_style (n : Dom.node) =
   let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Inline_sheet ((match over with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media")
 
-let sources (doc : Dom.node) =
+(* (by document: the tree's changes then, the sources; walking the whole
+   tree for them at each restyle took 1.3 ms of radio24's frames) *)
+let sources_memo : (int, int * source list) Hashtbl.t = Hashtbl.create 4
+let sources_lock = Mutex.create ()
+let rec sources (doc : Dom.node) =
+  let stamp = Atomic.get Dom.mutations in
+  match Mutex.protect sources_lock (fun () -> Hashtbl.find_opt sources_memo doc.id) with
+  | Some (st, r) when st = stamp -> r
+  | _ ->
+    let r = sources_walk doc in
+    Mutex.protect sources_lock (fun () ->
+        if Hashtbl.length sources_memo > 64 then Hashtbl.reset sources_memo;
+        Hashtbl.replace sources_memo doc.id (stamp, r));
+    r
+and sources_walk (doc : Dom.node) =
   let out = ref [] in
   Dom.iter (fun n ->
       if Dom.is_html n "style" then out := source_of_style n :: !out

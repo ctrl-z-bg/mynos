@@ -1370,9 +1370,9 @@ let call_ t op (args : string list) : string list =
      | [ r ] -> [ sheet_json [ r ] ]
      | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
   | "setSheetText", [ n; was; now ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); Dom.mutated (); changed (); []
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1407,7 +1407,7 @@ let call_ t op (args : string list) : string list =
   | "testActivate", [] ->
     if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.mutated (); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
   | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
   (* an EventSource's connection (the HTML Standard's 9.2): its number;
