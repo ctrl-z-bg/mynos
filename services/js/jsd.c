@@ -104,11 +104,18 @@ static long long now_us(void)
    frames' realms: one's write empties it for all); emptied at each run's
    start (the browser's changes, the user's, come between runs) and at any
    call not in [reads]: only operations that answer from the tree, its
-   styles and its layout, with no effect ---- */
+   styles and its layout, with no effect. Also the tree's version (only
+   the run's own writes change it, and they empty this) and CSS's parsers
+   (their answer is their text's): the prelude's document.styleSheets
+   asks for the version at each length and item, so each access emptied
+   this, and its querySelectorAll("style, link") walked the whole tree
+   again (Google's ads on radio24: 5600 walks, 19 s in one timer;
+   mynos-3a9g.81) ---- */
 static const char * const reads[] = {
   "body", "documentElement", "head", "ownerDocument", "parent", "children", "next", "prev",
   "computed", "box", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
-  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf", NULL
+  "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
+  "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
 static int is_read(const char * op, size_t n)
 {

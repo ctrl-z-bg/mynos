@@ -12881,7 +12881,10 @@ let source = {js|
     // (the elements, and the sheets they have, kept while the tree does
     // not change: a script polling styleSheets for its link's sheet, as
     // require-css does every 10 ms, asks again only for the sheets not
-    // in yet; a link's arrives without a change)
+    // in yet; a link's arrives without a change). Asked at each length
+    // and item: jsd remembers both calls below within a run, until the
+    // run writes (a loop over sheets and rules, as Google's ads make,
+    // walks the tree once, not twice per sheet: mynos-3a9g.81)
     let cache = null;
     Object.defineProperty(t, "__items", { value: () => {
       const v = D("domVersion")[0], els = [...doc.querySelectorAll("style, link")];
