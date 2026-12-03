@@ -45,7 +45,7 @@ mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin
 [ -n "${GUEST_ENV:-}" ] && python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export $GUEST_ENV\n"
 # (the server's origin potentially trustworthy, as WPT's own https is:
 # the [SecureContext] interfaces' tests)
-python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1 ARIADNE_TRUSTWORTHY=http://$HOST:$PORT\n" "keys:ariadne http://$HOST:$PORT/__next\n"
+python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export ARIADNE_DEBUG=1 ARIADNE_TESTDRIVER=1 ARIADNE_TRUSTWORTHY=http://$HOST:$PORT\n" "keys:ariadne http://$HOST:$PORT/__next\n"
 # until all are done; a test with no result for TEST_TIMEOUT seconds is
 # moved past (the address field: /__next), and STALL seconds with none at
 # all end the run
@@ -56,8 +56,9 @@ while :; do
   echo "$st" | grep -q '"done": true' && break
   m=$(wc -l < "$OUT/results.jsonl")
   if [ "$m" = "$n" ]; then quiet=$((quiet + 5)); still=$((still + 5)); else quiet=0; still=0; n=$m; fi
+  # (a test left fullscreen: Escape first, which gives the address bar back)
   if [ $still -ge "$TEST_TIMEOUT" ]; then
-    python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" click:600,171 "keys:http://$HOST:$PORT/__next\n" >/dev/null
+    python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" send:esc sleep:1 click:600,171 "keys:http://$HOST:$PORT/__next\n" >/dev/null
     still=0
   fi
   [ $quiet -ge "$STALL" ] && { echo "wpt: no result for ${STALL}s, stopped"; break; }

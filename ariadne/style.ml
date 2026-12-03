@@ -93,6 +93,7 @@ type t = {
   mutable padding : length array;
   mutable border_width : float array;
   mutable border_style : bool array;  (* a visible style (not none or hidden) *)
+  mutable border_declared : bool;     (* the page's sheets or style attribute set its border (a form control: no native frame then) *)
   mutable border_color : int array;   (* -1: currentcolor *)
   mutable width : length;
   mutable height : length;
@@ -202,7 +203,7 @@ let initial () = {
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
-  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1);
+  border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 (-1); border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = Smap.empty;
@@ -1301,6 +1302,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "padding-block-end" -> len (fun l -> s.padding.(2) <- l)
   | "padding-inline-start" -> len (fun l -> s.padding.(3) <- l)
   | "padding-inline-end" -> len (fun l -> s.padding.(1) <- l)
+  | "-ariadne-border-declared" -> s.border_declared <- true
   | "border" -> border_shorthand ctx s [ 0; 1; 2; 3 ] v
   | "border-top" | "border-right" | "border-bottom" | "border-left" ->
     border_shorthand ctx s [ side_index (String.sub name 7 (String.length name - 7)) ] v
@@ -1850,11 +1852,157 @@ and supports_one inner =
     List.mem (Cssgrammar.unaliased p) known
     && (match Css.declaration inner with
         | Some d -> Cssgrammar.valid d.name d.value && (match p with
-            | "display" -> List.for_all (fun i -> display_of i <> None
-                                                  && not (List.mem i [ "grid"; "inline-grid"; "flex"; "inline-flex" ])) (idents d.value)
+            | "display" -> List.for_all (fun i -> display_of i <> None) (idents d.value)
             | _ -> true)
         | None -> false)
   | l -> supports l
+
+(* ---- where @import and @namespace may be (CSS Syntax 3, CSS Cascade 5,
+   CSS Namespaces 3) ---- *)
+
+(* an @import's prelude: its URL (a url() or a string), then layer or
+   layer(name), then supports(a condition or a declaration), then a media
+   query list *)
+type import_prelude = { i_url : string; i_layer : string option; i_supports : cv list option; i_media : cv list }
+
+let import_prelude (prelude : cv list) =
+  let rec ws = function Tok Whitespace :: r -> ws r | l -> l in
+  let url = function
+    | Tok (Url u) :: r | Tok (String u) :: r -> Some (u, r)
+    | Func ("url", args) :: r -> (match Css.trim args with [ Tok (String u) ] -> Some (u, r) | _ -> None)
+    | _ -> None in
+  (* a layer's name: identifiers joined by dots *)
+  let layer_name args =
+    let rec go acc = function
+      | [ Tok (Ident i) ] -> Some (String.concat "." (List.rev (i :: acc)))
+      | Tok (Ident i) :: Tok (Delim ".") :: r -> go (i :: acc) r
+      | _ -> None in
+    go [] (Css.trim args) in
+  match url (ws prelude) with
+  | None -> None
+  | Some (u, r) ->
+    (* (a layer() or supports() the grammar refuses: not one, but the
+       start of the media query list, which it makes invalid: not all) *)
+    let i_layer, r = match ws r with
+      | Tok (Ident l) :: r' when String.lowercase_ascii l = "layer" -> (Some "", r')
+      | Func ("layer", args) :: r' -> (match layer_name args with Some n -> (Some n, r') | None -> (None, r))
+      | _ -> (None, r) in
+    let i_supports, r = match ws r with
+      | Func ("supports", args) :: r' when Css.trim args <> [] -> (Some (Css.trim args), r')
+      | _ -> (None, r) in
+    Some { i_url = u; i_layer; i_supports; i_media = Css.trim r }
+
+(* a media query (Media Queries 4's grammar; a list's that is not one
+   reads "not all"): a condition, or a type maybe after not or only, maybe
+   followed by and and a condition without or. Any parenthesized group or
+   function is one (<general-enclosed>: unknown, not invalid) *)
+let media_query_valid (q : cv list) =
+  let kw k = function Tok (Ident i) -> String.lowercase_ascii i = k | _ -> false in
+  let paren = function Css.Block ('(', _) | Func _ -> true | _ -> false in
+  let rec chain op = function
+    | [] -> true
+    | o :: x :: r when kw op o && paren x -> chain op r
+    | _ -> false in
+  let condition ~or_ = function
+    | [ n; x ] when kw "not" n && paren x -> true
+    | x :: r when paren x -> chain "and" r || (or_ && chain "or" r)
+    | _ -> false in
+  let media_type = function
+    | Tok (Ident t) -> not (List.mem (String.lowercase_ascii t) [ "only"; "not"; "and"; "or"; "layer" ])
+    | _ -> false in
+  let typed = function
+    | t :: r when media_type t -> (match r with [] -> true | a :: c when kw "and" a -> condition ~or_:false c | _ -> false)
+    | _ -> false in
+  match List.filter (fun c -> c <> Tok Whitespace) q with
+  | [] -> false
+  | toks when condition ~or_:true toks -> true
+  | m :: r when kw "not" m || kw "only" m -> typed r
+  | toks -> typed toks
+
+(* an @import's supports(): a condition, or a declaration *)
+let import_supported i = match i.i_supports with Some c -> supports_one c | None -> true
+
+(* an @namespace's prelude: a prefix maybe, then a URL or a string *)
+let namespace_prelude (prelude : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) prelude with
+  | [ Tok (Url u) ] | [ Tok (String u) ] -> Some (None, u)
+  | [ Tok (Ident p); (Tok (Url u) | Tok (String u)) ] -> Some (Some p, u)
+  | [ Func ("url", a) ] -> (match Css.trim a with [ Tok (String u) ] -> Some (None, u) | _ -> None)
+  | [ Tok (Ident p); Func ("url", a) ] -> (match Css.trim a with [ Tok (String u) ] -> Some (Some p, u) | _ -> None)
+  | _ -> None
+
+(* a sheet's top-level rules, those that may not be where they are
+   dropped: an @import after any rule but @charset, @layer statements and
+   other @imports; an @namespace after any rule but those and @namespaces;
+   either with a prelude its grammar refuses. (Rules within others: no
+   @import, no @namespace at all: [nested_rules]) *)
+let known_at = [ "media"; "supports"; "layer"; "scope"; "document"; "-moz-document"; "keyframes"; "-webkit-keyframes";
+                 "font-face"; "page"; "property"; "counter-style"; "container"; "starting-style";
+                 "font-palette-values"; "font-feature-values"; "view-transition" ]
+let top_rules (rules : Css.rule list) =
+  (* 0: @imports may come; 1: @namespaces may; 2: neither *)
+  let place = ref 0 in
+  List.filter (fun (r : Css.rule) -> match r with
+      | Css.At { name; prelude; block = None } when String.lowercase_ascii name = "import" ->
+        !place = 0 && import_prelude prelude <> None
+      | Css.At { name; prelude; block = None } when String.lowercase_ascii name = "namespace" ->
+        let ok = !place <= 1 && namespace_prelude prelude <> None in
+        if ok then place := 1; ok
+      | Css.At { name; block = None; _ } when (let n = String.lowercase_ascii name in n = "layer" || n = "charset") -> true
+      | Css.At { name; _ } when not (List.mem (String.lowercase_ascii name) known_at) -> true
+      | _ -> place := 2; true) rules
+(* whether a sheet's text has @imports (a <style>'s critical subresources,
+   the HTML Standard's): they come before all but @charset, @layer
+   statements and at-rules not known (top_rules), so its first rules are
+   enough to tell, without parsing all of it *)
+let has_imports text =
+  let n = String.length text in
+  let rec ws i =
+    if i < n && Css.is_ws text.[i] then ws (i + 1)
+    else if i + 1 < n && text.[i] = '/' && text.[i + 1] = '*' then
+      (match String.index_from_opt text (i + 2) '*' with
+       | Some j when j + 1 < n && text.[j + 1] = '/' -> ws (j + 2)
+       | Some j -> ws_star (j + 1)
+       | None -> n)
+    else i
+  and ws_star i = (* within a comment, after a '*' not closing it *)
+    match String.index_from_opt text i '*' with
+    | Some j when j + 1 < n && text.[j + 1] = '/' -> ws (j + 2)
+    | Some j -> ws_star (j + 1)
+    | None -> n in
+  (* past an at-rule: its ';', or its block's '}' (strings and nesting
+     minded) *)
+  let rec past i depth =
+    if i >= n then n
+    else match text.[i] with
+      | ';' when depth = 0 -> i + 1
+      | '{' -> past (i + 1) (depth + 1)
+      | '}' -> if depth <= 1 then i + 1 else past (i + 1) (depth - 1)
+      | ('"' | '\'') as q ->
+        let rec str j = if j >= n then n else if text.[j] = '\\' then str (j + 2) else if text.[j] = q then j + 1 else str (j + 1) in
+        past (str (i + 1)) depth
+      | '\\' -> past (i + 2) depth
+      | _ -> past (i + 1) depth in
+  let rec go i =
+    let i = ws i in
+    if i < n && text.[i] = '@' then begin
+      let j = ref (i + 1) in
+      while !j < n && Css.is_name text.[!j] do incr j done;
+      let name = String.lowercase_ascii (String.sub text (i + 1) (!j - i - 1)) in
+      if name = "import" then true
+      else if name = "charset" || not (List.mem name known_at) then go (past !j 0)
+      else if name = "layer" then
+        (* a statement, not a block *)
+        let k = past !j 0 in
+        if k > 0 && text.[k - 1] = ';' then go k else false
+      else false
+    end else false in
+  go 0
+
+let nested_rules (rules : Css.rule list) =
+  List.filter (function
+      | Css.At { name; _ } -> let n = String.lowercase_ascii name in n <> "import" && n <> "namespace"
+      | _ -> true) rules
 
 (* ---- style sheets ---- *)
 
@@ -1864,7 +2012,8 @@ type rule = {
   sel : Selector.complex;
   anc : string list;            (* the ancestor filter's keys (Selector.ancestor_keys) *)
   spec : int;
-  order : int;
+  order : int;                  (* its place in its sheet, from 1 *)
+  sheet : int;                  (* its sheet's ([number]): placed by the cascade's list *)
   decls : decl list;
   media : cv list list;         (* the conditions it sits in: all must hold *)
   origin : origin;
@@ -1883,9 +2032,13 @@ type keyframes = (float list * decl list) list
 type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
                keyframes : (string * keyframes) list }
 
-(* rules are numbered in the order their sheets were parsed: a sheet's
-   from 1 by [flatten], then given their place by [number] (a sheet may be
-   parsed in a worker domain, Par; numbered by its caller, in order) *)
+(* a sheet's rules are numbered from 1 by [flatten], and given their
+   sheet's number by [number] (a sheet may be parsed in a worker domain,
+   Par; numbered by its caller). Rules of equal specificity are ordered by
+   their sheets' places in the list the cascade is given (the document's
+   order, an imported sheet before its importer: CSS Cascade 4, order of
+   appearance), then by their places in their sheet; not by when their
+   sheets were parsed (mynos-3a9g.72) *)
 let counter = Atomic.make 0
 
 (* url()s made absolute: against the sheet's own URL (a data: URL, or a
@@ -1978,17 +2131,17 @@ let flatten ~origin ?base ?(media = []) rules_in =
              if pseudo = None || pseudo = Some "before" || pseudo = Some "after" then begin
                incr counter;
                out := { sel; anc = Selector.ancestor_keys sel; spec = Selector.specificity sel;
-                        order = !counter; decls; media; origin; pseudo } :: !out
+                        order = !counter; sheet = 0; decls; media; origin; pseudo } :: !out
              end) sels
        | None -> ());
       go media rest
     | Css.At { name = "media"; prelude; block = Some b } :: rest ->
-      go (prelude :: media) (Css.block_rules b); go media rest
+      go (prelude :: media) (nested_rules (Css.block_rules b)); go media rest
     | Css.At { name = "supports"; prelude; block = Some b } :: rest ->
-      if supports prelude then go media (Css.block_rules b);
+      if supports prelude then go media (nested_rules (Css.block_rules b));
       go media rest
     | Css.At { name = ("layer" | "scope" | "document" | "-moz-document"); block = Some b; _ } :: rest ->
-      go media (Css.block_rules b); go media rest
+      go media (nested_rules (Css.block_rules b)); go media rest
     | Css.At { name = ("keyframes" | "-webkit-keyframes"); prelude; block = Some b } :: rest ->
       (* (CSS Animations 3: its name an identifier or a string; a keyframe
          selector from, to, or percentages, a comma's list; !important
@@ -2014,19 +2167,21 @@ let flatten ~origin ?base ?(media = []) rules_in =
       Option.iter (fun f -> faces := f :: !faces) (font_face ?base (Css.declarations b));
       go media rest
     | Css.At { name = "import"; prelude; block = None } :: rest ->
-      (match prelude with
-       | (Tok (Url u) | Tok (String u) | Func ("url", [ Tok (String u) ])) :: q ->
-         imports := (u, Css.trim q) :: !imports
+      (* (where it may be: [top_rules]; a supports() Ariadne does not
+         meet: not fetched; its layer: as an unlayered sheet's, layers
+         not being ordered apart) *)
+      (match import_prelude prelude with
+       | Some i when import_supported i -> imports := (i.i_url, i.i_media) :: !imports
        | _ -> ());
       go media rest
     | _ :: rest -> go media rest in
-  go media rules_in;
+  go media (top_rules rules_in);
   { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
 
-(* a sheet's rules after those of the sheets parsed before it *)
+(* a sheet's rules given its number, one no other sheet has *)
 let number (sh : sheet) =
-  let base = Atomic.fetch_and_add counter (List.length sh.rules) in
-  if base = 0 then sh else { sh with rules = List.map (fun r -> { r with order = r.order + base }) sh.rules }
+  let id = 1 + Atomic.fetch_and_add counter 1 in
+  { sh with rules = List.map (fun r -> { r with sheet = id }) sh.rules }
 
 (* a sheet whose rules are not yet numbered ([number]): what a worker
    domain may do, nothing shared touched (after [prepare]) *)
@@ -2063,6 +2218,12 @@ slot { display: contents }
 [popover] { position: fixed; width: fit-content; height: fit-content; margin: auto; border: solid;
   padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas }
 :popover-open { z-index: 2147483647 }
+:not(:root):fullscreen { position: fixed !important; inset: 0 !important; margin: 0 !important;
+  box-sizing: border-box !important; min-width: 0 !important; max-width: none !important;
+  min-height: 0 !important; max-height: none !important; width: 100% !important; height: 100% !important;
+  transform: none !important; object-fit: contain; z-index: 2147483647 }
+iframe:fullscreen { border: none !important; padding: 0 !important }
+video { object-fit: contain }
 li { display: list-item }
 table { display: table } caption { display: table-caption }
 colgroup, col { display: table-column }
@@ -2202,14 +2363,26 @@ type index = {
   by_class : (string, rule list) Hashtbl.t;
   by_tag : (string, rule list) Hashtbl.t;
   mutable any : rule list;
+  mutable places : (int, int) Hashtbl.t;   (* a sheet's number: its place in the index's sheets *)
 }
+
+let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [];
+                       places = Hashtbl.create 16 }
+
+(* the sheets' places, in their order (a sheet given twice: its last) *)
+let place_sheets ix sheets =
+  let t = Hashtbl.create 16 in
+  List.iteri (fun i (sh : sheet) -> match sh.rules with
+      | r :: _ -> Hashtbl.replace t r.sheet i
+      | [] -> ()) sheets;
+  ix.places <- t
 
 (* the elements' rules, or (with [~pseudo:true]) the pseudo-elements' *)
 (* [into]: an index to add the sheets' rules to (a copy of another's) *)
 let build_index ?(pseudo = false) ?into ~width ~height sheets =
   let ix = match into with
     | Some ix -> ix
-    | None -> { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] } in
+    | None -> let ix = empty_index () in place_sheets ix sheets; ix in
   let add tbl k r = Hashtbl.replace tbl k (r :: Option.value (Hashtbl.find_opt tbl k) ~default:[]) in
   List.iter (fun sh ->
       List.iter (fun r ->
@@ -2267,16 +2440,27 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
   take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
   (* one rule matched through two keys counts once *)
-  let matched = List.sort_uniq (fun a b -> compare (a.origin = Author, a.spec, a.order) (b.origin = Author, b.spec, b.order))
-      !candidates in
+  let place r = Option.value (Hashtbl.find_opt ix.places r.sheet) ~default:(-1) in
+  let matched = List.map snd (List.sort_uniq (fun (a, _) (b, _) -> compare a b)
+      (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) !candidates)) in
   let ua = List.filter (fun r -> r.origin = User_agent) matched
   and author = List.filter (fun r -> r.origin = Author) matched in
   let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
   let normal ds = List.filter (fun d -> not d.important) ds
   and important ds = List.filter (fun d -> d.important) ds in
   let all_of rules = List.concat_map (fun r -> r.decls) rules in
+  (* (the page styling the border: a form control's native look is then
+     dropped, as browsers do for an author-level border; told by a
+     declaration of Ariadne's own, the cascade's origins being merged
+     here) *)
+  let border_prop (d : Css.decl) =
+    String.starts_with ~prefix:"border" d.name && not (String.ends_with ~suffix:"-radius" d.name)
+    && not (String.starts_with ~prefix:"border-image" d.name)
+    && d.name <> "border-collapse" && d.name <> "border-spacing" in
+  let declared = if List.exists border_prop (all_of author) || List.exists border_prop inline
+    then [ { Css.name = "-ariadne-border-declared"; value = []; important = false } ] else [] in
   normal (all_of ua) @ (if pseudo = None then hints n else []) @ normal (all_of author) @ normal inline
-  @ important (all_of author) @ important inline @ important (all_of ua)
+  @ important (all_of author) @ important inline @ important (all_of ua) @ declared
 
 (* a ::before's or ::after's content, as text: strings, attr(), quotes;
    None for none, normal, or nothing to show *)
@@ -2329,7 +2513,7 @@ let index_memo : (sheet list * int * int * index * index * (string, feature) Has
 let index_lock = Mutex.create ()
 (* (a copy to add to: the lists are shared, the tables and features not) *)
 let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
-                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any }
+                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any; places = ix.places }
 let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
@@ -2343,8 +2527,9 @@ let indexes ~width ~height sheets =
     (* the indexes of fewer sheets, all of them among these (a page that
        added a sheet: YouTube's <style>s, 22,000 rules indexed again at each
        one, 100-200 ms, mynos-ea9s): copied, the other sheets' rules added.
-       A rule's place in the cascade is its own (origin, specificity,
-       order), not its place in the index's lists *)
+       A rule's place in the cascade is its (origin, specificity, its
+       sheet's place in these sheets, its place in its sheet), not its
+       place in the index's lists; the places made again for these *)
     let base = Mutex.protect index_lock (fun () ->
         List.fold_left (fun best ((s, w, h, _, _, _) as e) ->
             if w = width && h = height && List.for_all (fun x -> List.memq x sheets) s then
@@ -2356,10 +2541,9 @@ let indexes ~width ~height sheets =
       | Some (s, _, _, ix, pix, feats) ->
         (copy_index ix, copy_index pix, copy_features feats, List.filter (fun x -> not (List.memq x s)) sheets)
       | None ->
-        ({ by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
-         { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [] },
-         Hashtbl.create 1024, sheets) in
+        (empty_index (), empty_index (), Hashtbl.create 1024, sheets) in
     let ix = build_index ~into:ix ~width ~height todo and pix = build_index ~pseudo:true ~into:pix ~width ~height todo in
+    place_sheets ix sheets; pix.places <- ix.places;
     (* the features the rules read, and where (Selector.features) *)
     List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
         let subj = Selector.subject_keys r.sel in
@@ -3071,6 +3255,9 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       let q1 = if prof then !prof_clock () else 0. in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~node:n ~is_root parent decls in
+      (* (in the top layer, a fullscreen element: blockified, contents a
+         block's; CSS Position 4) *)
+      if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
       if prof then begin
         let q2 = !prof_clock () in
         p_match := !p_match +. (q1 -. q0); p_cascade := !p_cascade +. (q2 -. q1);
@@ -3151,13 +3338,17 @@ let sources_of_link (n : Dom.node) =
     else []
   | _ -> []
 
+(* a <style>'s sheet: its text (a script's CSSOM edits' if it is the
+   one they were made to) *)
+let source_of_style (n : Dom.node) =
+  let t = Dom.text_content n in
+  let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
+  Inline_sheet ((match over with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media")
+
 let sources (doc : Dom.node) =
   let out = ref [] in
-  let over n = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Dom.iter (fun n ->
-      if Dom.is_html n "style" then
-        let t = Dom.text_content n in
-        out := Inline_sheet ((match over n with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media") :: !out
+      if Dom.is_html n "style" then out := source_of_style n :: !out
       else if Dom.is_html n "link" then out := List.rev_append (sources_of_link n) !out) doc;
   let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
   List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra

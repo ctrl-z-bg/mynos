@@ -70,6 +70,8 @@ struct context {
   size_t out_len, out_cap;
   char dom[64];                          /* the DOM's service (the browser's), or "" */
   int dom_svc;                           /* ... its entry in doms[] (-1: none) */
+  int audio;                             /* it called __audio (mediad's
+                                            objects to forget with it) */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
@@ -424,6 +426,117 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
   return JS_NewArrayBufferCopy(cx, buf, (size_t)n);
 }
 
+/* __audio(op, numbers, blobs): the Web Audio API's graph, at mediad
+   (protocol webaudio/1: one request, call (op:S, group:I, numbers:L<F>,
+   blobs:L<S>) -> (numbers:L<F>, blobs:L<S>); doc/decisions/media.md,
+   choice 8), its group the context's id (its objects forgotten with it). The blobs: ArrayBuffers or typed arrays, their bytes as they
+   are (Float32 samples); the answer [numbers, blobs], its blobs
+   ArrayBuffers; an Error thrown (a plain one: QuickJS-ng's InternalError
+   is uncatchable). The time waited does not count against the run's, as
+   the DOM's */
+
+#define AUDIO_WAIT_MS 120000
+static int media_port = -1;             /* (mediad's port, once looked up) */
+
+static JSValue audio_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  struct context * c = JS_GetContextOpaque(cx);
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg = NULL;
+  const char * op;
+  uint32_t i, nn = 0, nb = 0;
+  int ch = -1;
+  long t0;
+  JSValue res, nums, blobs;
+  (void)this;
+  if (argc < 3) return JS_ThrowTypeError(cx, "__audio: op, numbers, blobs");
+  if (!(op = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "webaudio/1");
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, op);
+  JS_FreeCString(cx, op);
+  wire_put_int(&w, c->id);
+  c->audio = 1;
+  {
+    JSValue len = JS_GetPropertyStr(cx, argv[1], "length");
+    JS_ToUint32(cx, &nn, len);
+    JS_FreeValue(cx, len);
+    len = JS_GetPropertyStr(cx, argv[2], "length");
+    JS_ToUint32(cx, &nb, len);
+    JS_FreeValue(cx, len);
+  }
+  wire_put_int(&w, nn);
+  for (i = 0; i < nn; i++) {
+    double d = 0;
+    JSValue v = JS_GetPropertyUint32(cx, argv[1], i);
+    if (JS_ToFloat64(cx, &d, v) < 0) { JS_FreeValue(cx, v); wire_writer_free(&w); return JS_EXCEPTION; }
+    JS_FreeValue(cx, v);
+    wire_put_float(&w, d);
+  }
+  wire_put_int(&w, nb);
+  for (i = 0; i < nb; i++) {
+    JSValue v = JS_GetPropertyUint32(cx, argv[2], i);
+    size_t off = 0, len = 0, size = 0, bpe = 0;
+    uint8_t * p = JS_GetArrayBuffer(cx, &size, v);
+    if (p) len = size;
+    else {
+      JSValue buf;
+      JS_FreeValue(cx, JS_GetException(cx));     /* (not an ArrayBuffer: a view?) */
+      buf = JS_GetTypedArrayBuffer(cx, v, &off, &len, &bpe);
+      if (JS_IsException(buf)) { JS_FreeValue(cx, v); wire_writer_free(&w); return JS_EXCEPTION; }
+      p = JS_GetArrayBuffer(cx, &size, buf);
+      JS_FreeValue(cx, buf);
+      if (!p) { JS_FreeValue(cx, v); wire_writer_free(&w); return JS_EXCEPTION; }
+      p += off;
+    }
+    wire_put_string(&w, p, (unsigned int)len);
+    JS_FreeValue(cx, v);
+  }
+  if (w.error) { wire_writer_free(&w); return JS_ThrowPlainError(cx, "__audio: out of memory"); }
+  t0 = now_ms();
+  if (media_port >= 0) ch = mynos_connectToPort(media_port);
+  if (ch < 0) {
+    media_port = mynos_registryLookUp("media");
+    if (media_port < 0 || (ch = mynos_connectToPort(media_port)) < 0) {
+      media_port = -1;
+      wire_writer_free(&w);
+      return JS_ThrowPlainError(cx, "no media service");
+    }
+  }
+  i = mynos_send(ch, w.buf, w.len, 0) < 0 || mynos_recv(ch, &msg, 0, AUDIO_WAIT_MS) < 0;
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+  if (c->rs && c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
+  if (i) return JS_ThrowPlainError(cx, "the media service did not answer");
+  wire_reader_init(&r, msg->start, msg->size);
+  if (wire_get_int(&r) != 0) {
+    unsigned int n;
+    const char * m = wire_get_string(&r, &n);
+    JSValue e = r.error ? JS_ThrowPlainError(cx, "the media service failed")
+                        : JS_ThrowPlainError(cx, "%.*s", (int)n, m);
+    mynos_freeMsg(&msg);
+    return e;
+  }
+  res = JS_NewArray(cx);
+  nums = JS_NewArray(cx);
+  blobs = JS_NewArray(cx);
+  nn = (uint32_t)wire_get_int(&r);
+  for (i = 0; i < nn && !r.error; i++) JS_SetPropertyUint32(cx, nums, i, JS_NewFloat64(cx, wire_get_float(&r)));
+  nb = (uint32_t)wire_get_int(&r);
+  for (i = 0; i < nb && !r.error; i++) {
+    unsigned int n;
+    const char * b = wire_get_string(&r, &n);
+    if (r.error) break;
+    JS_SetPropertyUint32(cx, blobs, i, JS_NewArrayBufferCopy(cx, (const uint8_t *)b, n));
+  }
+  mynos_freeMsg(&msg);
+  JS_SetPropertyUint32(cx, res, 0, nums);
+  JS_SetPropertyUint32(cx, res, 1, blobs);
+  return res;
+}
+
 /* __dom(op, ...args): the DOM's operation [op], at the browser's service
    (protocol dom/1: one request, call (op:S, args:L<S>) -> L<S>); the
    answer as an array of strings, an error thrown. The arguments are made
@@ -695,6 +808,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
   JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
+  JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
   JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
   JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
@@ -717,6 +831,25 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   return i;
 }
 
+/* the Web Audio objects of context id, at mediad, freed (it goes) */
+static void audio_forget(int id)
+{
+  wire_writer w;
+  mynos_msg_t * msg = NULL;
+  int ch = media_port >= 0 ? mynos_connectToPort(media_port) : -1;
+  if (ch < 0) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "webaudio/1");
+  wire_put_int(&w, 0);
+  wire_put_cstring(&w, "forget");
+  wire_put_int(&w, id);
+  wire_put_int(&w, 0);
+  wire_put_int(&w, 0);
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 5000) >= 0) mynos_freeMsg(&msg);
+  mynos_freeChannel(ch);
+  wire_writer_free(&w);
+}
+
 static void free_context(struct context * c)
 {
   struct rtstate * rs = c->rs;
@@ -724,6 +857,7 @@ static void free_context(struct context * c)
   c->n_unhandled = 0;
   if (rs->running == c) rs->running = NULL;
   if (c->dom[0]) dom_release(c->dom_svc);
+  if (c->audio) audio_forget(c->id);
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
   if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }

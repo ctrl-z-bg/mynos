@@ -128,13 +128,42 @@ let is_popover_open (n : Dom.node) = Hashtbl.mem popover_open n.id
    matches); the prelude's showModal and close set it *)
 let dialog_modal : (int, unit) Hashtbl.t = Hashtbl.create 4
 let is_modal (n : Dom.node) = Hashtbl.mem dialog_modal n.id
+(* elements fullscreen (the Fullscreen Standard's fullscreen flag, which
+   :fullscreen matches); the prelude's requestFullscreen and exit set it.
+   The window has the whole screen while its page's document has one *)
+let fullscreen : (int, Dom.node) Hashtbl.t = Hashtbl.create 4
+let is_fullscreen (n : Dom.node) = Hashtbl.mem fullscreen n.id
+
+(* the HTML Standard's autofocus candidates (6.6.3): an element with the
+   autofocus attribute inserted into a document is taken out of the
+   candidates and appended (they are in the order they were inserted in,
+   a re-inserted one last); by document, the newest first *)
+let autofocus_candidates : (int, Dom.node list) Hashtbl.t = Hashtbl.create 4
+let () = Dom.on_insert := fun child ->
+    let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> n in
+    let r = root child in
+    match r.kind with
+    | Dom.Document _ ->
+      let rec go (x : Dom.node) =
+        (match x.kind with
+         | Dom.Element _ when Dom.attr x "autofocus" <> None ->
+           let l = Option.value (Hashtbl.find_opt autofocus_candidates r.id) ~default:[] in
+           Hashtbl.replace autofocus_candidates r.id (x :: List.filter (fun y -> y != x) l)
+         | _ -> ());
+        let rec kids = function Some (c : Dom.node) -> go c; kids c.next | None -> () in
+        kids x.first_child in
+      go child
+    | _ -> ()
 
 (* a dialog's removing steps (HTML 4.11.4): one taken out of its document
    is not modal any more (re-inserted: an ordinary one, open) *)
 let () = Dom.on_remove := fun n ->
-    if Hashtbl.length dialog_modal > 0 then begin
+    if Hashtbl.length dialog_modal > 0 || Hashtbl.length fullscreen > 0 then begin
+      (* (one fullscreen taken out: the top layer left at once; the
+         prelude's removing steps, its events, when it next looks) *)
       let rec go (x : Dom.node) =
         Hashtbl.remove dialog_modal x.id;
+        Hashtbl.remove fullscreen x.id;
         let rec kids = function Some (c : Dom.node) -> go c; kids c.next | None -> () in
         kids x.first_child in
       go n

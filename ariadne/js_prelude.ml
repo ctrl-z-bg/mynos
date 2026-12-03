@@ -412,6 +412,9 @@ let source = {js|
     return sum;
   }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
+  // (the box as laid out, before transforms: CSSOM View's offset and
+  // client sizes and offsets; getBoundingClientRect's is boxOf's)
+  function laidBoxOf(el) { const b = boxOf(el); return b && b.length > 8 ? b.slice(8, 12).concat(b.slice(4, 8)) : b; }
   // the scroll and the window's size (no layout); the page's height only
   // when asked (it needs one)
   function view() {
@@ -1403,6 +1406,15 @@ let source = {js|
     || (p.startsWith("-webkit-") && webkitAliases.has(p.slice(8)));
   const normProperty = p => { p = String(p); return p.startsWith("--") ? p : p.toLowerCase(); };
   const camel = p => p.replace(/-([a-z])/g, (m, c) => c.toUpperCase());
+  // a declaration block's parse (CSSOM's parse a CSS declaration block):
+  // a later declaration of a property replaces the earlier, at the end,
+  // unless the earlier is important and the later not (as the cascade
+  // would order them)
+  const addDecl = (out, d) => {
+    const j = out.findIndex(x => x.name === d.name);
+    if (j >= 0) { if (out[j].important && !d.important) return; out.splice(j, 1); }
+    out.push(d);
+  };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     // its declarations: [{ name, value, important }]
@@ -1411,12 +1423,7 @@ let source = {js|
       if (this.__el) {
         const r = D("cssParseDecls", this.__el.getAttribute("style") || "");
         const out = [];
-        for (let i = 0; i + 2 < r.length; i += 3) {
-          const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
-          const j = out.findIndex(x => x.name === d.name);
-          if (j >= 0) out.splice(j, 1);
-          out.push(d);
-        }
+        for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
         return out;
       }
       return this.__list || (this.__list = []);
@@ -1430,12 +1437,7 @@ let source = {js|
     set cssText(v) {
       this.__writable();
       const r = D("cssParseDecls", v === null ? "" : String(v)), out = [];
-      for (let i = 0; i + 2 < r.length; i += 3) {
-        const d = { name: r[i], value: r[i + 1], important: r[i + 2] === "1" };
-        const j = out.findIndex(x => x.name === d.name);
-        if (j >= 0) out.splice(j, 1);
-        out.push(d);
-      }
+      for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
       this.__write(out);
     }
     get length() { return this.__computed ? computedNames().length : this.__decls().length; }
@@ -1662,35 +1664,35 @@ let source = {js|
     }
     getClientRects() { return makeRectList(boxOf(this) ? [this.getBoundingClientRect()] : []); }
     get offsetParent() { return one(D("offsetParent", this.__h)); }
-    get offsetWidth() { const b = boxOf(this); return b ? b[2] : 0; }
-    get offsetHeight() { const b = boxOf(this); return b ? b[3] : 0; }
+    get offsetWidth() { const b = laidBoxOf(this); return b ? b[2] : 0; }
+    get offsetHeight() { const b = laidBoxOf(this); return b ? b[3] : 0; }
     // (CSSOM View: relative to the offsetParent's padding edge; to the
     // initial containing block's origin when it is null or the body)
     // (as laid out, not as scrolled: the scroll containers' offsets from
     // its parent up to its offsetParent added back)
     get offsetLeft() {
-      const b = boxOf(this); if (!b) return 0;
+      const b = laidBoxOf(this); if (!b) return 0;
       const p = this.offsetParent;
       const x = b[0] + scrolledBetween(this, p, 0);
       if (!p || p === g.document.body) return x;
-      const pb = boxOf(p);
+      const pb = laidBoxOf(p);
       return x - (pb ? pb[0] + pb[7] : 0);
     }
     get offsetTop() {
-      const b = boxOf(this); if (!b) return 0;
+      const b = laidBoxOf(this); if (!b) return 0;
       const p = this.offsetParent;
       const y = b[1] + scrolledBetween(this, p, 1);
       if (!p || p === g.document.body) return y;
-      const pb = boxOf(p);
+      const pb = laidBoxOf(p);
       return y - (pb ? pb[1] + pb[4] : 0);
     }
     get clientWidth() {
       if (this === g.document.documentElement) return view().w;
-      const b = boxOf(this); return b ? b[2] - b[5] - b[7] : 0;
+      const b = laidBoxOf(this); return b ? b[2] - b[5] - b[7] : 0;
     }
     get clientHeight() {
       if (this === g.document.documentElement) return view().h;
-      const b = boxOf(this); return b ? b[3] - b[4] - b[6] : 0;
+      const b = laidBoxOf(this); return b ? b[3] - b[4] - b[6] : 0;
     }
     get clientTop() { const b = boxOf(this); return b ? b[4] : 0; }
     get clientLeft() { const b = boxOf(this); return b ? b[7] : 0; }
@@ -4797,6 +4799,7 @@ let source = {js|
   // the page laid out anew (Ariadne calls it): the observers look again,
   // as at each of the Standard's rendering updates
   g.__relaid = function () {
+    if (g.__flushAutofocus) g.__flushAutofocus();
     if (!observers.size) return;
     for (const o of [...observers]) o.__check();
   };
@@ -4932,7 +4935,7 @@ let source = {js|
       set(v) { this.__async = !!v; this.toggleAttribute("async", !!v); } } });
   ifaces.HTMLScriptElement.supports = t => t === "classic";
   const imgSize = (img, v) => {
-    const b = boxOf(img);
+    const b = laidBoxOf(img);
     if (b) {
       const cs = typeof g.getComputedStyle === "function" ? g.getComputedStyle(img) : null;
       const pad = k => cs ? parseFloat(cs[k]) || 0 : 0;
@@ -5128,6 +5131,29 @@ let source = {js|
   const makeTextTrackList = listInterface("TextTrackList", { getTrackById() { return null; } });
   const makeAudioTrackList = listInterface("AudioTrackList", { getTrackById() { return null; } });
   const makeVideoTrackList = listInterface("VideoTrackList", { getTrackById() { return null; } });
+  // a resource's audio and video tracks (4.8.11.10): mediad plays the
+  // first of each, so a list holds one or none; each element's lists are
+  // its own ([SameObject]), their track made again with each resource
+  const AudioTrack = opaqueInterface("AudioTrack"), VideoTrack = opaqueInterface("VideoTrack");
+  for (const [C, flag] of [[AudioTrack, "enabled"], [VideoTrack, "selected"]]) {
+    const ro = v => ({ configurable: true, enumerable: true, get() { return v; } });
+    Object.defineProperties(C.prototype, { id: ro(""), kind: ro("main"), label: ro(""), language: ro(""),
+      [flag]: { configurable: true, enumerable: true, get() { return this.__on; }, set(v) { this.__on = !!v; } } });
+  }
+  const mediaTrackList = (s, key, make, C, has) => {
+    const list = s[key] || (s[key] = make([]));
+    const items = list.__items;
+    if (has !== (items.length === 1)) {
+      if (items.length) { delete list[0]; items.length = 0; }
+      if (has) {
+        const t = Object.create(C.prototype);
+        Object.defineProperty(t, "__on", { value: true, writable: true });
+        items.push(t);
+        Object.defineProperty(list, 0, { value: t, enumerable: true, configurable: true });
+      }
+    }
+    return list;
+  };
   const media = iface("HTMLMediaElement", [], [["src", "u"], ["autoplay", "b"], ["loop", "b"], ["controls", "b"],
     ["defaultMuted", "b", "muted"], ["preload", "s"], co]);
   // ---- media elements: the HTML Standard's (4.8.11). The resource is
@@ -5172,7 +5198,8 @@ let source = {js|
     autoplayOk: true, promises: [], tasks: new Set(), gen: 0, res: null, timer: 0, ended: false,
     played: [], playFrom: null, total: -1, fed: 0, fedFrom: 0, fromTime: 0, loaded: false, lastProgress: 0,
     lastBytes: 0, lastProgressBytes: 0, stalled: false, lastUpdate: 0, seekGen: 0, waitNone: null, srcSeen: false,
-    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false }, configurable: true }), el.__media);
+    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false,
+    vw: 0, vh: 0 }, configurable: true }), el.__media);
   const mfire = (el, type) => { el.dispatchEvent(new Event(type)); mediaShow(el); };
   // its state, for its native controls (the window draws them)
   const mediaShow = (el) => {
@@ -5188,6 +5215,7 @@ let source = {js|
     if (action === "toggle") { if (el.paused) el.play().catch(() => {}); else el.pause(); }
     else if (action === "mute") el.muted = !el.muted;
     else if (action === "seek" && isFinite(el.duration)) el.currentTime = frac * el.duration;
+    else if (action === "fullscreen" && el.localName === "video") g.__fsToggle(el);
     mediaShow(el);
   };
   // a media element task (its own task source: load() drops those queued)
@@ -5262,6 +5290,10 @@ let source = {js|
     return 0;
   };
   const mediaDropRes = (s) => {
+    // (its video's size forgotten: the default object size again)
+    const el = mediaWithRes.get(s);
+    if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el.__h, "0", "0"); } catch (e) {} }
+    s.hasAudio = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
   };
@@ -5427,12 +5459,14 @@ let source = {js|
     let cred = "1";
     const co = el.getAttribute("crossorigin");
     try { if (co !== null && co.toLowerCase() !== "use-credentials" && new URL(url).origin !== g.location.origin) cred = "0"; } catch (e) {}
-    const r = MR("mediaOpen", url, hint, cred, el.localName === "video" ? "1" : "0");
+    // (a video's node: the window draws its pictures in its box)
+    const r = el.localName === "video" ? MR("mediaOpen", url, hint, cred, "1", el.__h) : MR("mediaOpen", url, hint, cred, "0");
     if (r[0] === "") { fail(r[1]); return; }
     s.res = r[0]; s.fail = fail;
     mediaWithRes.set(s, el); s.connected = el.isConnected;
     s.lastBytes = Date.now(); s.stalled = false;
     mediaApplyVolume(el);
+    if (s.route) MR("mediaRoute", s.res, String(s.route));
     if (!s.paused) MR("mediaPlay", s.res);
     mediaPolling(el);
   };
@@ -5492,8 +5526,19 @@ let source = {js|
         s.fromTime = s.total > 0 && isFinite(s.duration) ? s.duration * s.fedFrom / s.total : 0;
       }
       else if (k === "bytes") { s.fed = +r[i + 1]; s.lastBytes = now; s.stalled = false; i += 2; }
+      else if (k === "video") {
+        // a video's own size (before its metadata's events: videoWidth
+        // known at loadedmetadata); a change later fires resize
+        const w = +r[i + 1], h = +r[i + 2]; i += 3;
+        if (w !== s.vw || h !== s.vh) {
+          const later = s.ready > 0;
+          s.vw = w; s.vh = h;
+          try { D("mediaVideo", el.__h, String(w), String(h)); } catch (e) {}
+          if (later) mediaTask(el, () => mfire(el, "resize"));
+        }
+      }
       else if (k === "meta") {
-        const ms = +r[i + 1]; i += 6;
+        const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
         if (s.ready === 0) {
           s.duration = ms < 0 ? Infinity : ms / 1000;
           mediaReady(el, s, 1);
@@ -5717,10 +5762,21 @@ let source = {js|
       const v = this.getAttribute("crossorigin"); return v === null ? null : v.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous"; },
       set(v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", v); } },
     textTracks: { configurable: true, enumerable: true, get() { return makeTextTrackList([]); } },
-    audioTracks: { configurable: true, enumerable: true, get() { return makeAudioTrackList([]); } },
-    videoTracks: { configurable: true, enumerable: true, get() { return makeVideoTrackList([]); } } });
+    audioTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return mediaTrackList(s, "alist", makeAudioTrackList, AudioTrack, s.ready > 0 && s.hasAudio); } },
+    videoTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return mediaTrackList(s, "vlist", makeVideoTrackList, VideoTrack, this.localName === "video" && s.ready > 0 && s.vw > 0); } } });
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
+  // (for the Web Audio API's MediaElementAudioSourceNode: the element's
+  // sound into its node, mediad's, now and for each resource after)
+  g.__mediaRoute = (el, node) => {
+    const s = mediaOf(el);
+    s.route = node;
+    if (s.res !== null) MR("mediaRoute", s.res, String(node));
+  };
   mediaHook = (op, a) => {
     if (attrOps.has(op)) {
       const el = objects.get(a[0]);
@@ -5760,7 +5816,13 @@ let source = {js|
       if (s.network === 0 && !el.hasAttributeNS(null, "src")) mediaSourceIn(el);
     }
   };
-  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
+  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"],
+    ["loading", "e", null, [["lazy", "eager"], "eager", "eager"]]], media);
+  // its video's own size (0 before its metadata: the Standard's 4.8.9)
+  Object.defineProperties(ifaces.HTMLVideoElement.prototype, {
+    videoWidth: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vw; } },
+    videoHeight: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vh; } },
+  });
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
   iface("HTMLCanvasElement", ["CANVAS"], [["width", "n", null, 300], ["height", "n", null, 150]]);
@@ -7641,9 +7703,13 @@ let source = {js|
       portsById.delete(portId(p));
       p.__closed = true;
     }
+    const buffers = (list || []).filter(b => b instanceof ArrayBuffer);
+    for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let json;
     try { json = JSON.stringify({ d: data === undefined ? null : data, p: ports }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    // (its transferred ArrayBuffers are the sender's no longer: detached)
+    for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     return json;
   }
   // a message from another context: its data, and its ports (made here)
@@ -7780,9 +7846,17 @@ let source = {js|
   g.WebSocket = WebSocket;
   // structuredClone (the HTML Standard's): plain values, objects, arrays,
   // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
-  // cycles kept; functions and DOM nodes refused (DataCloneError)
-  g.structuredClone = function (value) {
-    const seen = new Map();
+  // cycles kept; functions and DOM nodes refused (DataCloneError). Its
+  // transfer's ArrayBuffers move to the copy (the originals detached)
+  g.structuredClone = function (value, options) {
+    const seen = new Map(), moved = new Set();
+    const list = options !== undefined && options !== null && options.transfer !== undefined ? [...options.transfer] : [];
+    for (const t of list) {
+      if (!(t instanceof ArrayBuffer)) continue;
+      if (moved.has(t)) throw new g.DOMException("structuredClone: an ArrayBuffer transferred twice", "DataCloneError");
+      if (t.detached === true) throw new g.DOMException("structuredClone: a detached ArrayBuffer", "DataCloneError");
+      moved.add(t);
+    }
     const clone = v => {
       if (v === null || typeof v !== "object") {
         if (typeof v === "function" || typeof v === "symbol") throw new g.DOMException("structuredClone: " + typeof v + " cannot be cloned", "DataCloneError");
@@ -7793,7 +7867,11 @@ let source = {js|
       if (v instanceof Date) r = new Date(v.getTime());
       else if (v instanceof RegExp) r = new RegExp(v.source, v.flags);
       else if (v instanceof ArrayBuffer) r = v.slice(0);
-      else if (ArrayBuffer.isView(v)) r = new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      else if (ArrayBuffer.isView(v)) {
+        const b = v.buffer, off = v.byteOffset, n = v instanceof DataView ? v.byteLength : v.length;
+        if (moved.has(b)) { const nb = clone(b); r = { view: v, b: nb, off, n }; seen.set(v, r); return r; }
+        r = new v.constructor(b.slice(off, off + v.byteLength));
+      }
       else if (v instanceof Map) { r = new Map(); seen.set(v, r); for (const [k, x] of v) r.set(clone(k), clone(x)); return r; }
       else if (v instanceof Set) { r = new Set(); seen.set(v, r); for (const x of v) r.add(clone(x)); return r; }
       else if (v instanceof Blob) { r = v.slice(0, v.size, v.type); }
@@ -7812,7 +7890,36 @@ let source = {js|
       seen.set(v, r);
       return r;
     };
-    return clone(value);
+    if (moved.size === 0) return clone(value);
+    // (the moved ArrayBuffers stand in as placeholders, then move, the
+    // views over them made on their new buffers)
+    const holders = new Map();
+    for (const b of moved) holders.set(b, { moved: b });
+    for (const [b, h] of holders) seen.set(b, h);
+    const out = clone(value);
+    const now = new Map();
+    for (const [b, h] of holders) now.set(h, typeof b.transfer === "function" ? b.transfer() : b.slice(0));
+    const fix = new Map();
+    const resolve = x => {
+      if (x === null || typeof x !== "object") return x;
+      if (now.has(x)) return now.get(x);
+      if (x.view !== undefined && x.b !== undefined && now.has(x.b)) {
+        if (!fix.has(x)) fix.set(x, new x.view.constructor(now.get(x.b), x.off, x.n));
+        return fix.get(x);
+      }
+      return x;
+    };
+    const walk = (x, done) => {
+      if (x === null || typeof x !== "object" || done.has(x)) return;
+      done.add(x);
+      if (x instanceof Map) { for (const [k, y] of [...x]) { x.delete(k); x.set(resolve(k), resolve(y)); walk(resolve(y), done); } return; }
+      if (x instanceof Set) { for (const y of [...x]) { if (resolve(y) !== y) { x.delete(y); x.add(resolve(y)); } walk(resolve(y), done); } return; }
+      if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return;
+      for (const k of Object.keys(x)) { x[k] = resolve(x[k]); walk(x[k], done); }
+    };
+    const top = resolve(out);
+    walk(top, new Set());
+    return top;
   };
   // requestIdleCallback: soon, its deadline generous (Ariadne's timers
   // run between frames anyway)
@@ -9789,10 +9896,28 @@ let source = {js|
     return id;
   };
   g.cancelAnimationFrame = id => { const i = rafs.findIndex(r => r.id === id); if (i >= 0) rafs.splice(i, 1); };
+  // a frame wanted without a callback (the fullscreen steps, a resize)
+  g.__wantFrame = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16); };
+  // the viewport resized (the window's): the resize steps, at the next frame
+  let resizePending = false;
+  g.__resized = () => { resizePending = true; g.__wantFrame(); };
   function runFrame() {
     rafTimer = 0;
     frameStable = false;
+    // (the rendering's update: autofocus candidates flushed before the
+    // animations and the frame's callbacks)
+    if (g.__flushAutofocus) g.__flushAutofocus();
     animFrame();
+    // (the fullscreen requests' and exits' steps, their promises settled;
+    // with events to fire, the rest in a task of its own, after those
+    // promises' reactions: the resize steps, the fullscreen steps' events,
+    // then the callbacks, which their handlers may add to)
+    const events = g.__fsJobs ? g.__fsJobs() : false;
+    if (events || resizePending) g.setTimeout(frameRest, 0); else frameRest();
+  }
+  function frameRest() {
+    if (resizePending) { resizePending = false; const ev = new Event("resize"); ev.__byUser = true; g.dispatchEvent(ev); }
+    if (g.__fsEvents) g.__fsEvents();
     const t = timelineNow(), list = rafs.splice(0);
     frameHeld++;
     try {
@@ -11049,18 +11174,33 @@ let source = {js|
   class MediaList {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get mediaText() { return this.__list.join(", "); }
-    set mediaText(v) { this.__list = String(v ?? "").split(",").map(x => x.trim().replace(/\s+/g, " ")).filter(Boolean); this.__changed && this.__changed(); }
+    set mediaText(v) { this.__list = D("cssMediaList", String(v ?? "")); this.__changed && this.__changed(); }
     get length() { return this.__list.length; }
     item(i) { return this.__list[i >>> 0] ?? null; }
-    appendMedium(m) { m = String(m).trim(); if (m && !this.__list.includes(m)) { this.__list.push(m); this.__changed && this.__changed(); } }
+    // (CSSOM: the medium parsed as one query, an invalid one "not all";
+    // appended unless an equal one is there; deleted: all equal to it)
+    appendMedium(m) {
+      if (!arguments.length) throw new TypeError("appendMedium: a medium is required");
+      const q = D("cssMediaList", String(m));
+      if (q.length !== 1 || this.__list.includes(q[0])) return;
+      this.__list.push(q[0]); this.__changed && this.__changed();
+    }
     deleteMedium(m) {
-      const i = this.__list.indexOf(String(m).trim());
-      if (i < 0) throw new g.DOMException("no medium " + m, "NotFoundError");
-      this.__list.splice(i, 1); this.__changed && this.__changed();
+      if (!arguments.length) throw new TypeError("deleteMedium: a medium is required");
+      const q = D("cssMediaList", String(m));
+      const kept = q.length === 1 ? this.__list.filter(x => x !== q[0]) : this.__list;
+      if (kept.length === this.__list.length) throw new g.DOMException("no medium " + m, "NotFoundError");
+      this.__list = kept; this.__changed && this.__changed();
     }
     toString() { return this.mediaText; }
   }
-  const mediaList = (text, changed) => { const m = inst(MediaList); m.__list = []; m.mediaText = text; m.__changed = changed; return m; };
+  const mediaList = (text, changed) => {
+    const m = inst(MediaList);
+    for (const k of ["__list", "__changed"]) Object.defineProperty(m, k, { value: undefined, writable: true, configurable: true });
+    Object.defineProperty(m, "__items", { value: () => m.__list });
+    m.__list = D("cssMediaList", String(text ?? "")); m.__changed = changed;
+    return new Proxy(m, nodeListHandler);
+  };
   class CSSRuleList {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get length() { return this.__items().length; }
@@ -11096,6 +11236,7 @@ let source = {js|
   class CSSMediaRule extends CSSConditionRule {
     get type() { return 4; }
     get media() { return this.__media || (this.__media = mediaList(this.__cond, () => { this.__cond = this.__media.mediaText; changed(this); })); }
+    set media(v) { this.media.mediaText = v; }
     get conditionText() { return this.media.mediaText; }
     get cssText() { return blockText("@media " + this.media.mediaText, this.__rules); }
   }
@@ -11135,6 +11276,7 @@ let source = {js|
     get type() { return 6; }
     get selectorText() { return this.__cond; } set selectorText(v) { this.__cond = String(v).trim(); changed(this); }
     get style() { return this.__style; }
+    set style(v) { this.__style.cssText = v; }
     get cssText() { const d = this.__style.cssText; return "@page" + (this.__cond ? " " + this.__cond : "") + " {" + (d ? " " + d : "") + " }"; }
   }
   class CSSFontFaceRule extends CSSRule {
@@ -11163,14 +11305,39 @@ let source = {js|
     findRule(key) { return this.__rules.find(r => r.keyText === String(key)) || null; }
     get cssText() { return blockText("@keyframes " + this.__cond, this.__rules); }
   }
+  // (CSSOM's serialize a string: in double quotes, " and \ escaped, the
+  // control characters as code points)
+  const cssString = s => '"' + String(s).replace(/[\0-\x1f\x7f"\\]/g, c =>
+    c === '"' || c === "\\" ? "\\" + c : c === "\0" ? "\ufffd" : "\\" + c.charCodeAt(0).toString(16) + " ") + '"';
+  // an @import (CSS Cascade 5's: url, layer, supports(), media), its sheet
+  // made when first asked for: one per rule, though two import one URL;
+  // none if its supports() does not hold (not fetched)
   class CSSImportRule extends CSSRule {
     get type() { return 3; }
-    get href() { const m = /^(?:url\(\s*)?["']?([^"')\s]*)["']?\)?/.exec(this.__cond); return m ? m[1] : ""; }
-    get media() { return this.__media || (this.__media = mediaList(this.__cond.replace(/^(url\([^)]*\)|"[^"]*"|'[^']*')\s*/, ""), () => changed(this))); }
-    get styleSheet() { return null; }
-    get layerName() { return null; }
-    get supportsText() { return null; }
-    get cssText() { const m = this.media.mediaText; return "@import url(\"" + this.href + "\")" + (m ? " " + m : "") + ";"; }
+    get href() { return this.__href; }
+    get media() { return this.__media || (this.__media = mediaList(this.__mediaText, () => changed(this))); }
+    set media(v) { this.media.mediaText = v; }
+    get layerName() { return this.__layer; }
+    get supportsText() { return this.__supportsText; }
+    get styleSheet() {
+      if (!this.__supportsOk) return null;
+      if (this.__child) return this.__child;
+      const s = inst(CSSStyleSheet), parent = this.__sheet;
+      s.__ownerRule = this; s.__docs = new Set();
+      let u = null;
+      try { u = new URL(this.__href, (parent && parent.__href) || g.document.baseURI); } catch (e) {}
+      s.__href = u ? u.href : this.__href;
+      // (a data: URL's sheet is clean, Fetch's basic response; another origin's not)
+      s.__clean = !u || u.protocol === "data:" || u.origin === g.location.origin;
+      s.__importUrl = s.__href;
+      s.__media = this.media;
+      return (this.__child = s);
+    }
+    get cssText() {
+      const m = this.media.mediaText, l = this.__layer, su = this.__supportsText;
+      return "@import url(" + cssString(this.__href) + ")" + (l === null ? "" : l ? " layer(" + l + ")" : " layer")
+        + (su === null ? "" : " supports(" + su + ")") + (m ? " " + m : "") + ";";
+    }
   }
   class CSSNamespaceRule extends CSSRule {
     get type() { return 10; }
@@ -11190,7 +11357,10 @@ let source = {js|
     if (!C) return null;
     const r = inst(C);
     r.__sheet = sheet; r.__parent = parent || null; r.__cond = j.cond || ""; r.__sel = j.sel || "";
-    if (j.decls) r.__style = declarationBlock({ __list: j.decls.map(([name, value, important]) => ({ name, value, important })),
+    if (j.t === "import") {
+      r.__href = j.href; r.__layer = j.layer; r.__supportsText = j.supports; r.__supportsOk = j.supportsOk; r.__mediaText = j.media;
+    }
+    if (j.decls) r.__style = declarationBlock({ __list: j.decls.reduce((out, [name, value, important]) => (addDecl(out, { name, value, important }), out), []),
                                                 __changed: () => changed(r), __rule: r });
     if (j.rules) r.__rules = j.rules.map(x => makeRule(x, sheet, r)).filter(Boolean);
     else if (C.prototype instanceof CSSGroupingRule) r.__rules = [];
@@ -11227,10 +11397,13 @@ let source = {js|
     constructor() { if (!internal && !(this instanceof CSSStyleSheet)) throw new TypeError("Illegal constructor"); }
     get type() { return "text/css"; }
     get href() { return this.__href || null; }
-    get ownerNode() { return this.__owner || null; }
-    get parentStyleSheet() { return null; }
+    // (its element removed: the sheet removed, CSSOM's remove a CSS style sheet)
+    get ownerNode() { const o = this.__owner; return o && o.isConnected && o.__sheet === this ? o : null; }
+    // (an @import's sheet: the sheet of its rule, until the rule is removed)
+    get parentStyleSheet() { const r = this.__ownerRule; return r && r.__sheet || null; }
     get title() { const o = this.__owner; return o && o.getAttribute("title") || null; }
     get media() { return this.__media || (this.__media = mediaList((this.__owner && this.__owner.getAttribute("media")) || this.__mediaText || "", () => {})); }
+    set media(v) { this.media.mediaText = v; }
     get disabled() { return !!this.__disabled; }
     set disabled(v) { this.__disabled = !!v; this.__changed(); }
   }
@@ -11243,7 +11416,7 @@ let source = {js|
       this.__mediaText = typeof options.media === "string" ? options.media : options.media ? String(options.media.mediaText || "") : "";
       this.__docs = new Set();
     }
-    get ownerRule() { return null; }
+    get ownerRule() { const r = this.__ownerRule; return r && r.__sheet ? r : null; }
     __origin() {
       // a sheet of another origin: its rules hidden (CSSOM's origin-clean flag)
       if (this.__href && !this.__clean) throw new g.DOMException("the sheet is another origin's", "SecurityError");
@@ -11299,10 +11472,26 @@ let source = {js|
       s.__href = u ? u.href : base;
       s.__clean = !u || u.origin === g.location.origin || el.hasAttribute("crossorigin");
     }
-    s.__rules = parseRules(text, s, null);
+    s.__unparsed = text;
     el.__sheet = s;
     return s;
   }
+  // (an element's sheet's rules parsed when first asked for, by cssRules,
+  // a rule's insertion or deletion, its text: reading el.sheet or
+  // document.styleSheets alone, as pages do to find a sheet by its href,
+  // parses nothing: Amazon's results, 1.8 s of sheets parsed for nothing)
+  Object.defineProperty(CSSStyleSheet.prototype, "__rules", { configurable: true,
+    get() {
+      // (an @import's sheet: its text once fetched, the window's)
+      if (this.__importUrl !== undefined && this.__parsed === undefined && this.__unparsed === undefined) {
+        const r = D("importText", this.__importUrl);
+        if (!r.length) return [];
+        this.__unparsed = r[0];
+      }
+      if (this.__unparsed !== undefined) { const t = this.__unparsed; this.__unparsed = undefined; this.__parsed = parseRules(t, this, null); }
+      return this.__parsed;
+    },
+    set(v) { this.__unparsed = undefined; this.__parsed = v; } });
   for (const k of ["HTMLStyleElement", "HTMLLinkElement"])
     if (ifaces[k]) Object.defineProperty(ifaces[k].prototype, "sheet", { configurable: true, get() { return elementSheet(this); } });
   // StyleSheetList: the document's sheets, in tree order, live
@@ -12353,6 +12542,8 @@ let source = {js|
     if (!g.isSecureContext) { delete Crypto.prototype.subtle; delete g.SubtleCrypto; delete g.CryptoKey; }
     cspCheck();
     g.document = one(D("document"));
+    // (its permission to be fullscreen, as its iframe says now)
+    if (g.__fsSnapshot) g.__fsSnapshot();
     // the page's own scripts: Ariadne runs them
     markStarted(g.document);
   };
@@ -12532,6 +12723,34 @@ let source = {js|
   // (modal: the layout's state, which a removal from the document ends:
   // the removing steps, Nodes)
   const isModal = d => { try { return d.matches(":modal"); } catch (e) { return false; } };
+  // the HTML Standard's autofocus (6.6.3: flush autofocus candidates, as
+  // the rendering is updated): the first [autofocus] element focusable (or
+  // its focus delegate) is focused, once; not if something is focused
+  // already or the URL's fragment targets an element. A candidate that
+  // cannot be focused is dropped (removed from the candidates)
+  let autofocusDone = false;
+  const autofocusDropped = new WeakSet();
+  g.__flushAutofocus = () => {
+    if (autofocusDone) return;
+    const doc = g.document;
+    if (!doc || !doc.documentElement) return;
+    let candidates;
+    try { candidates = nodesOf(D("autofocusCandidates", doc.__h)).filter(el => !autofocusDropped.has(el)); }
+    catch (e) { return; }
+    if (!candidates.length) return;
+    const focused = doc.__focused && doc.__focused.isConnected && doc.__focused !== doc.body ? doc.__focused : null;
+    let target = null;
+    try {
+      const frag = decodeURIComponent((g.location.hash || "").slice(1));
+      if (frag) target = doc.getElementById(frag) || doc.getElementsByName(frag)[0] || null;
+    } catch (e) {}
+    if (focused || target) { autofocusDone = true; return; }
+    for (const el of candidates) {
+      autofocusDropped.add(el);
+      const t = focusable(el) ? el : focusDelegateOf(el);
+      if (t && focusable(t)) { autofocusDone = true; focusUpdate(doc, t); return; }
+    }
+  };
   const setModal = (d, on) => {
     d.__modal = on;
     try { D("dialogModal", d.__h, on ? "1" : "0"); } catch (e) {}
@@ -12660,6 +12879,282 @@ let source = {js|
     const top = openDialogs[openDialogs.length - 1];
     if (d === top || closedByState(top) !== "any") return;
     requestCloseDialog(top, null);
+  };
+  // ---- the Fullscreen API (the Fullscreen Standard): requestFullscreen(),
+  // exitFullscreen(), fullscreenElement, fullscreenEnabled; their steps in
+  // the next animation frame, the fullscreenchange and fullscreenerror
+  // events there (the fullscreen steps), before its callbacks. A
+  // document's fullscreen elements: fs.stack, in top-layer order (the top
+  // layer approximated as the dialog's: the UA sheet's :fullscreen rule,
+  // its highest z-index; :fullscreen the layout's, Nodes.fullscreen). The
+  // window has the whole screen while the top document has one. A
+  // same-origin frame's request fullscreens its iframe in its parent too
+  // (one runtime: the parent's window is real); a cross-origin frame may
+  // not (not yet: fullscreenEnabled false) ----
+  const fs = { stack: [], pending: [], jobs: [], iframeFlag: new WeakSet() };
+  g.__fs = fs;
+  const fsParent = () => {
+    if (g.parent === g) return null;
+    try { const p = g.parent.__fs; return p && g.frameElement ? p : null; } catch (e) { return null; }
+  };
+  // (fully active: this realm's document, its frame not navigated away:
+  // a realm left has no DOM any more)
+  const fsFullyActive = doc => {
+    if (!doc || doc !== g.document) return false;
+    try { D("activation"); return true; } catch (e) { return false; }
+  };
+  // (the removing steps, done when next seen: an element taken out of its
+  // document leaves the top layer, the fullscreen element's exit then;
+  // one moved, out and in again, has lost its flag: the layout's,
+  // Nodes.fullscreen, which a removal clears at once)
+  const fsFlagged = e => { try { return e.matches(":fullscreen"); } catch (x) { return false; } };
+  const fsGone = e => !e.isConnected || e.ownerDocument !== g.document || !fsFlagged(e);
+  const fsPrune = () => {
+    const gone = fs.stack.filter(fsGone);
+    for (const e of gone) {
+      if (!fs.stack.includes(e)) continue;
+      if (fs.stack[fs.stack.length - 1] === e) fsExit(g.document, null);
+      else fsUnfullscreen(e);
+    }
+  };
+  fs.element = () => { fsPrune(); return fs.stack.length ? fs.stack[fs.stack.length - 1] : null; };
+  const fsSet = (el, on) => { try { D("fullscreen", el.__h, on ? "1" : "0"); } catch (e) {} };
+  const fsUnfullscreen = el => {
+    const i = fs.stack.indexOf(el);
+    if (i < 0) return;
+    fs.stack.splice(i, 1);
+    fs.iframeFlag.delete(el);
+    fsSet(el, false);
+  };
+  fs.unfullscreen = fsUnfullscreen;
+  fs.unfullscreenAll = () => { for (const e of fs.stack.slice()) fsUnfullscreen(e); };
+  // fullscreen an element: the auto popovers it is not in hidden, its
+  // fullscreen flag, the top of the top layer
+  fs.within = (el, iframe) => {
+    for (const p of openPopovers.slice().reverse())
+      if (popoverState(p) === "auto" && !shadowIncludingContains(p, el)) hidePopover(p, true);
+    const i = fs.stack.indexOf(el);
+    if (i >= 0) fs.stack.splice(i, 1);
+    fs.stack.push(el);
+    if (iframe) fs.iframeFlag.add(el);
+    fsSet(el, true);
+  };
+  fs.queue = (type, el) => { fs.pending.push([type, el]); g.__wantFrame(); };
+  fs.later = f => { fs.jobs.push(f); g.__wantFrame(); };
+  // the next frame's: the requests' and exits' steps (whether there are
+  // events to fire), then the fullscreen steps (each pending event at its
+  // element, if still in this document, else at the document)
+  g.__fsJobs = () => {
+    for (const f of fs.jobs.splice(0)) f();
+    fsPrune();
+    return fs.pending.length > 0;
+  };
+  g.__fsEvents = () => {
+    for (const [type, el] of fs.pending.splice(0)) {
+      const target = el.isConnected && el.ownerDocument === g.document ? el : g.document;
+      target.dispatchEvent(uaEvent(new Event(type, { bubbles: true, composed: true })));
+    }
+    // (while fullscreen: frames go on, to see an element removed)
+    if (fs.stack.length) g.__wantFrame();
+  };
+  // allowed to use "fullscreen" (Permissions Policy, as the document was
+  // made: its iframe's attributes then; the default allowlist 'self'):
+  // the top document; a same-origin frame's unless its iframe's
+  // allow="fullscreen 'none'", if its parent's is (a cross-origin frame:
+  // its iframe not seen here, not yet)
+  let fsPolicy = null;
+  g.__fsSnapshot = () => {
+    fsPolicy = (() => {
+      if (g.parent === g) return true;
+      const f = g.frameElement;
+      if (!f) return false;
+      let ok = true;
+      const rule = (f.getAttribute("allow") || "").split(";").map(s => s.trim().split(/\s+/)).find(a => a[0] === "fullscreen");
+      if (rule) ok = !(rule.length > 1 && rule.slice(1).every(o => o === "'none'"));
+      try { return ok && g.parent.document.fullscreenEnabled; } catch (e) { return false; }
+    })();
+  };
+  const fsAllowed = () => { if (fsPolicy === null) g.__fsSnapshot(); return fsPolicy; };
+  const HTML_NS = "http://www.w3.org/1999/xhtml";
+  // the fullscreen element ready check
+  const fsReady = el =>
+    (el.namespaceURI === HTML_NS || (el.namespaceURI === "http://www.w3.org/2000/svg" && el.localName === "svg")
+     || (el.namespaceURI === "http://www.w3.org/1998/Math/MathML" && el.localName === "math"))
+    && !(el.namespaceURI === HTML_NS && el.localName === "dialog")
+    && fsFullyActive(el.ownerDocument) && el.isConnected && fsAllowed()
+    && !(el.namespaceURI === HTML_NS && isShowing(el));
+  const transientActivation = () => { try { return D("activation")[1] === "1"; } catch (e) { return false; } };
+  const fsRequest = (el, options, byUA) => {
+    let doc = null;
+    try { doc = el.ownerDocument; } catch (e) {}
+    if (options !== undefined && options !== null && typeof options !== "object" && typeof options !== "function")
+      return Promise.reject(new TypeError("requestFullscreen: the options are not a dictionary"));
+    if (options && options.navigationUI !== undefined && !["auto", "show", "hide"].includes(String(options.navigationUI)))
+      return Promise.reject(new TypeError("requestFullscreen: navigationUI is not auto, show or hide"));
+    if (!fsFullyActive(doc)) return Promise.reject(new TypeError("requestFullscreen: the document is not fully active"));
+    const error = !fsReady(el) || !(byUA || transientActivation());
+    if (!error && !byUA) { try { D("consumeActivation"); } catch (e) {} }
+    return new Promise((resolve, reject) => {
+      const fail = () => {
+        fs.queue("fullscreenerror", el);
+        reject(new TypeError("requestFullscreen: refused (not allowed, not in the document, or not after the user's act)"));
+      };
+      // (refused: in a task of its own, its promise's reactions before
+      // the event)
+      if (error) { g.setTimeout(fail, 0); return; }
+      fs.later(() => {
+        if (el.ownerDocument !== doc || !fsReady(el)) { g.setTimeout(fail, 0); return; }
+        if (fs.element() !== el) { fs.within(el, el.localName === "iframe"); fs.queue("fullscreenchange", el); }
+        // (its iframe in the parent, and so on up: fullscreen there too)
+        const p = fsParent();
+        if (p) p.container(g.frameElement);
+        resolve(undefined);
+      });
+    });
+  };
+  fs.container = el => {
+    if (fs.element() !== el) { fs.within(el, false); fs.queue("fullscreenchange", el); }
+    const p = fsParent();
+    if (p) p.container(g.frameElement);
+  };
+  // the documents to unfullscreen: this, and up while each is a simple
+  // fullscreen document (one fullscreen element) whose iframe was not
+  // itself asked for
+  const fsCollect = () => {
+    const docs = [fs];
+    for (let w = g;;) {
+      const last = docs[docs.length - 1];
+      if (last.stack.length !== 1) break;
+      let p = null, f = null;
+      try { p = w.parent !== w ? w.parent.__fs : null; f = w.frameElement; } catch (e) {}
+      if (!p || !f || p.iframeFlag.has(f)) break;
+      docs.push(p);
+      w = w.parent;
+    }
+    return docs;
+  };
+  // the same-origin frames' documents in this one with a fullscreen element
+  const fsDescendants = (win) => {
+    const out = [];
+    for (const f of win.document.querySelectorAll("iframe")) {
+      try {
+        const w = f.contentWindow, s = w && w.__fs;
+        if (s && s.element()) out.push(s);
+        if (w && w.document) out.push(...fsDescendants(w));
+      } catch (e) {}
+    }
+    return out;
+  };
+  fs.descendants = () => fsDescendants(g);
+  // exit fullscreen (resolve: its promise's, or null)
+  const fsExit = (doc, settle) => {
+    const top = fs.stack[fs.stack.length - 1];
+    if (top && fsGone(top)) { fs.queue("fullscreenchange", top); fsUnfullscreen(top); }
+    // (the top document's last one: the whole screen left, every document
+    // fully exited)
+    const docs = fsCollect();
+    let topFs = docs[docs.length - 1];
+    const resize = (() => { try { return g.top.__fs === topFs && topFs.stack.length <= 1; } catch (e) { return false; } })();
+    fs.later(() => {
+      if (!fs.stack.length) { if (settle) settle(); return; }
+      const exitDocs = fsCollect();
+      const desc = fs.descendants();
+      for (const d of exitDocs) {
+        const e = d.element();
+        if (!e) continue;
+        d.queue("fullscreenchange", e);
+        if (resize) d.unfullscreenAll(); else d.unfullscreen(e);
+      }
+      for (const d of desc) {
+        const e = d.element();
+        if (e) { d.queue("fullscreenchange", e); d.unfullscreenAll(); }
+      }
+      if (settle) settle();
+    });
+  };
+  fs.fullyExit = () => {
+    // fully exit fullscreen: all but the fullscreen element, then its exit
+    const e = fs.element();
+    if (!e) return;
+    for (const x of fs.stack.slice()) if (x !== e) fsUnfullscreen(x);
+    fsExit(g.document, null);
+  };
+  // the user's exit (Escape, the window's): the top document's
+  g.__fsUserExit = () => { fs.fullyExit(); };
+  g.__fsActive = () => (fs.element() ? "1" : "0");
+  Element.prototype.requestFullscreen = function (options) { return fsRequest(this, options, false); };
+  // (the native controls' button: the user's own act)
+  g.__fsToggle = el => {
+    if (fs.element() === el) fs.fullyExit();
+    else fsRequest(el, undefined, true).catch(() => {});
+  };
+  Object.defineProperties(Document.prototype, {
+    fullscreenEnabled: { configurable: true, enumerable: true, get() { return fsFullyActive(this) && fsAllowed(); } },
+    fullscreen: { configurable: true, enumerable: true, get() { return this.fullscreenElement !== null; } },
+    exitFullscreen: { configurable: true, enumerable: true, writable: true, value: function exitFullscreen() {
+      if (!fsFullyActive(this) || !fs.element()) return Promise.reject(new TypeError("exitFullscreen: no fullscreen element"));
+      return new Promise(resolve => fsExit(this, () => resolve(undefined)));
+    } } });
+  // DocumentOrShadowRoot's fullscreenElement: the document's, retargeted
+  // to this tree (a shadow host for an element in its shadow tree)
+  const fsElementFor = scope => {
+    if (scope.nodeType === 9 && !fsFullyActive(scope)) return null;
+    if (scope.nodeType === 11 && !(scope.host && scope.host.isConnected)) return null;
+    let c = fs.element();
+    while (c) {
+      const r = c.getRootNode();
+      if (r === scope) return c;
+      if (r && r.nodeType === 11 && r.host) c = r.host; else return null;
+    }
+    return null;
+  };
+  Object.defineProperty(Document.prototype, "fullscreenElement", { configurable: true, enumerable: true,
+    get() { return fsElementFor(this); } });
+  if (g.ShadowRoot) Object.defineProperty(g.ShadowRoot.prototype, "fullscreenElement", { configurable: true, enumerable: true,
+    get() { return fsElementFor(this); } });
+  for (const h of ["fullscreenchange", "fullscreenerror"])
+    Object.defineProperty(Element.prototype, "on" + h, { configurable: true, enumerable: true,
+      get() { return (this.__on && this.__on[h]) || null; },
+      set(v) { (this.__on || (this.__on = {}))[h] = typeof v === "function" ? v : null; } });
+  // WebDriver's Element Click for WPT's testdriver.js (its vendor file,
+  // the runner's: ARIADNE_TESTDRIVER only): the user's press, release and
+  // click at (x, y) on the element, their user activation
+  g.__ariadneTestDriver = () => { try { return D("testDriver")[0] === "1"; } catch (e) { return false; } };
+  // (the activation notification, the HTML Standard's: the element's
+  // window, its ancestors' and its same-origin descendants', those this
+  // runtime has)
+  const activateDown = w => {
+    for (const f of w.document.querySelectorAll("iframe")) {
+      try {
+        const c = f.contentWindow;
+        // (a window of this runtime: same-origin; another's is a proxy)
+        if (c && c !== w && typeof c.__ariadneActivateOne === "function") { c.__ariadneActivateOne(); activateDown(c); }
+      } catch (e) {}
+    }
+  };
+  g.__ariadneActivateOne = () => { try { D("testActivate"); } catch (e) {} };
+  g.__ariadneActivate = () => {
+    g.__ariadneActivateOne();
+    for (let w = g; ;) {
+      let p = null;
+      try { p = w.parent !== w ? w.parent : null; if (p) p.__ariadneActivateOne(); } catch (e) { p = null; }
+      if (!p) break;
+      w = p;
+    }
+    try { activateDown(g); } catch (e) {}
+  };
+  g.__ariadneClick = (el, x, y) => {
+    if (!g.__ariadneTestDriver()) throw new Error("not the test runner's");
+    const w = el.ownerDocument && el.ownerDocument.defaultView;
+    ((w && w.__ariadneActivate) || g.__ariadneActivate)();
+    const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+                   button: 0, detail: 1, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    const fire = ev => { ev.__byUser = true; return el.dispatchEvent(ev); };
+    fire(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
+    fire(new MouseEvent("mousedown", { ...base, buttons: 1 }));
+    fire(new PointerEvent("pointerup", { ...base, buttons: 0 }));
+    fire(new MouseEvent("mouseup", { ...base, buttons: 0 }));
+    fire(new PointerEvent("click", { ...base, buttons: 0 }));
   };
   g.__event = function (h, type, name, what, x, y) {
     g.__refreshNames();
@@ -13223,7 +13718,9 @@ let source = {js|
     for (const [h, type, name, ok] of list) {
       const ev = new Event(ok ? "load" : "error");
       ev.__byUser = true;
-      wrap(h, type, name).dispatchEvent(ev);
+      const el = wrap(h, type, name);
+      el.__loadSettled = true;
+      el.dispatchEvent(ev);
     }
   };
   // the document's readiness (the HTML Standard's "the end"): interactive
@@ -13305,10 +13802,12 @@ let source = {js|
     navMarks.dclStart = perfNow();
     g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
     navMarks.dclEnd = perfNow();
-    // the load event: now, unless iframes or imgs still loading delay it
-    // (the HTML Standard's "delay the load event": Ariadne calls
-    // __windowLoad once they are in)
+    // the load event: now, unless iframes, imgs or style sheets (a link's,
+    // a <style>'s imports) still loading delay it (the HTML Standard's
+    // "delay the load event": Ariadne calls __windowLoad once they are in)
     if (g.document.querySelector("iframe")) return;
+    for (const e of g.document.querySelectorAll("link[href], style"))
+      if (!e.__loadSettled && (e.localName === "style" || /(^|\s)stylesheet(\s|$)/i.test(e.getAttribute("rel") || ""))) return;
     for (const i of g.document.images)
       if ((i.hasAttribute("src") || i.hasAttribute("srcset")) && String(i.getAttribute("loading")).toLowerCase() !== "lazy"
           && !lazyOnce.has(i.__h) && !i.complete) return;

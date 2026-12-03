@@ -80,7 +80,8 @@ let parse_head head =
   | status_line :: lines ->
     let status, reason =
       match String.split_on_char ' ' status_line with
-      | v :: code :: reason when String.length v >= 5 && String.sub v 0 5 = "HTTP/" ->
+      (* (ICY: SHOUTcast's internet radio, read as HTTP/1.0, as browsers do) *)
+      | v :: code :: reason when (String.length v >= 5 && String.sub v 0 5 = "HTTP/") || v = "ICY" ->
         (match int_of_string_opt code with
          | Some c -> c, String.concat " " reason
          | None -> error "HTTP: bad status line %S" status_line)

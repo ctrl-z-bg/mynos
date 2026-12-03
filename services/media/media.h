@@ -36,11 +36,23 @@
 /* the most decoded frames waiting to go out */
 #define MEDIA_PCM_FRAMES 16384
 
+/* a live stream's window: the bytes kept behind the readers' place, and
+   the most held ahead of it (a paused stream's: those fed past it are
+   dropped, the stream skipping there when it plays again) */
+#define LIVE_KEEP  (256u << 10)
+#define LIVE_AHEAD (8u << 20)
+
 /* a media's bytes, as fed: [base, base + len) of the whole */
 struct source {
   unsigned char * buf;
   size_t base, len, cap;
   int ended;                   /* all its bytes have been fed */
+  /* live (a stream that does not seek: internet radio): the bytes more
+     than LIVE_KEEP before `hi`, the furthest place a reader has read
+     from, dropped as more come; `skipped`: the bytes dropped unread */
+  int live;
+  size_t hi;
+  unsigned long long skipped;
 };
 
 /* the bytes [off, off + n), or NULL if they have not all arrived (or
@@ -94,6 +106,21 @@ int codec_open(struct media * m, struct codec * c, int which, const unsigned cha
 /* Vorbis's three header packets, apart (Ogg gives them one at a time) */
 int codec_vorbis_header(struct media * m, struct codec * c, const unsigned char * p, size_t n, int last);
 
+/* a video track's packets (V1), read by the format's own reader for them,
+   apart from the sound's: a packet's bytes (the source's: valid until
+   more are fed or the next packet is read), its presentation time in
+   microseconds of the media's timeline, whether it is a key frame */
+#define VCODEC_VP8  1
+#define VCODEC_VP9  2
+#define VCODEC_AV1  3
+#define VCODEC_H264 4
+struct vpacket {
+  const unsigned char * data;
+  size_t len;
+  long long pts;
+  int key;
+};
+
 struct format {
   const char * name;           /* the container: "wav", "mp3", "ogg", ... */
   /* the headers: MEDIA_OK once known (m->rate, m->channels, m->codec),
@@ -111,6 +138,9 @@ struct format {
      byte offset to be fed from when the place is past or before the bytes
      held (the source restarted there by media_seek) */
   int (*seek)(struct media * m, long long frame, size_t * need);
+  /* the video track's next packet (NULL: the format has no video):
+     MEDIA_OK (*p), MEDIA_MORE, MEDIA_END, MEDIA_ERROR */
+  int (*video)(struct media * m, struct vpacket * p);
 };
 
 struct media {
@@ -119,7 +149,14 @@ struct media {
   void * st;                   /* the format's */
   int opened;
   int rate, channels;          /* the track's (the frames' rate) */
-  const char * codec;          /* its codec's name */
+  const char * codec;          /* its codec's name (NULL: no sound, a
+                                  video's) */
+  /* its video track, if it has one (V1): its codec (VCODEC_*; 0 none),
+     the picture's size as the container says it, the codec's
+     configuration (CodecPrivate, avcC: the format's copy) */
+  int vcodec, vwidth, vheight;
+  const unsigned char * vconfig;
+  size_t vconfig_len;
   long long duration;          /* in frames, -1 unknown */
   long long decoded;           /* frames decoded so far */
   long long limit;             /* the frames there are, when a format knows
@@ -128,6 +165,10 @@ struct media {
   /* decoded frames, stereo, 16-bit; those before pcm_at taken */
   short pcm[MEDIA_PCM_FRAMES * 2];
   int pcm_len, pcm_at;
+  /* decodeAudioData's (webaudio.c): every channel's frames as floats,
+     in WAV's order (Web Audio's), besides the stereo in pcm: NULL */
+  void (*tap)(void * arg, const float * f, int frames, int channels);
+  void * tap_arg;
   int skip;                    /* frames still to drop (Opus's pre-skip) */
   int skip0;                   /* the skip at the start: the frames before
                                   the media's time 0 (the readers' timeline

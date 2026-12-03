@@ -16,7 +16,7 @@ li:nth-child(2n) { color: gray }
 h1 { color: var(--accent); margin: 0 0 10px }
 .centered { text-align: center }
 .box { width: calc(50% - 20px); margin-left: 20px; border-left: 4px solid var(--missing, #08f); padding-left: 4px }
-@supports (display: grid) { .box { display: none } }
+@supports (display: no-such-display) { .box { display: none } }
 @supports (color: red) { .supported { font-weight: bold } }
 </style>
 <div id="main">

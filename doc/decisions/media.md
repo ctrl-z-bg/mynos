@@ -157,7 +157,19 @@ above, and three more that playing showed were needed:
 - `wait session`: answers once the media has ended or failed (`play`
   waits with it).
 
-`frame` comes with V1.
+`frame` comes with V1. **As built (V1, first part):** not a `frame`
+request but a ring of pictures, which mediad fills at their times:
+
+- `vinfo session`: the video's codec (`""` none) and picture size, from
+  the container.
+- `vring session width height slots`, then the ring on the same
+  connection as a shared message (as soundd's `open_shared`): a header of
+  16 words of 24 bits in its first rows of `width` words (the picture
+  shown's sequence number, its slot, its time in ms, the pictures shown
+  and dropped, the picture's own size), then each slot's pixels
+  (0xRRGGBB, `width` x `height`). A Gfx buffer is such a ring: Ariadne
+  reads its header with `Gfx.get` and blits the slot shown. Another
+  `vring` (the box resized) replaces it.
 
 **Seeking, as built in A2:** `seek session time` answers the byte offset
 to feed from next. That is the end of the bytes fed so far when the
@@ -216,6 +228,18 @@ Radio have none.
 WPT's media-elements and the-audio-element (but text tracks): 472 of
 670 subtests (2026-12-02); text tracks, `loading=lazy`, `playbackRate`,
 `moveBefore`, MediaSource and video are their own work.
+
+**Live streams (A3):** internet radio is a `200` with no length and no
+`Accept-Ranges` (Icecast's; SHOUTcast's `ICY 200 OK` read as HTTP/1.0,
+as browsers do). Ariadne tells mediad so (media/1's `live`): mediad then
+holds only a window of its bytes, those more than 256 KB behind the
+reader's place dropped once they make a MB, and at most 8 MB ahead of it
+(a long-paused stream skips there when it plays again); its duration
+stays unknown (`Infinity`, nothing seekable) and it does not seek. An
+Ogg station is a chain of logical streams, one a song (RFC 3533, 4):
+read on from link to link, at the same rate and channels. A slow stream's
+bytes go to mediad at least every quarter of a second, so the element
+progresses and does not stall.
 
 A media above soundd's 96000 Hz (a 192 kHz Vorbis, as HPR's are) plays at
 a k-th of its rate: mediad averages each k frames into one; times stay
@@ -384,13 +408,80 @@ The first nodes:
   `setTargetAtTime`, `setValueCurveAtTime`;
 - `OfflineAudioContext`, the same graph rendered as fast as it can be.
 
+**As built in A4** (2026-12-02):
+
+- **The path:** jsd's native `__audio(op, numbers, blobs)` speaks
+  `webaudio/1` to mediad directly (one request, `call (op:S, group:I,
+  numbers:L<F>, blobs:L<S>) -> (numbers:L<F>, blobs:L<S>)`, as `dom/1`
+  is one), its blobs the bytes of typed arrays: samples never become
+  strings, nor pass through Ariadne. The group is jsd's context: its
+  objects are freed when the page goes. Errors are plain `Error`s
+  (QuickJS-ng's `InternalError` cannot be caught).
+- **The samples stay in mediad.** An `AudioBuffer` is a buffer of
+  mediad's, the script holding its handle: `decodeAudioData` sends the
+  file's bytes once (decoded by mediad's decoders, resampled with a
+  windowed sinc), an `OfflineAudioContext`'s rendering is one; a
+  channel's samples go to the script only when it reads them
+  (`getChannelData`), and back when a source acquires the contents (the
+  arrays then no longer the buffer's, not detached: as the engines do,
+  and as WPT expects). A game's sounds never leave mediad.
+  `decodeAudioData` keeps every channel of the file (the decoders' floats,
+  before the players' stereo mix), and refuses what would be over 256 MB
+  of samples.
+- **The engine** (`services/media/webaudio.c`, no input or output: a
+  host program drives it) pulls the graph from the destination once a
+  quantum; AudioParams' timelines as 1.6.3 has them, frame times
+  computed as `frame / rate`; the channels' mixing of 6; cycles found
+  again when the connections change (Tarjan's), muted without a
+  DelayNode, a DelayNode in one clamped to a quantum (it reads first,
+  its input written once the quantum is rendered). Nodes: gain,
+  buffer source (the specification's playback algorithm, sub-sample
+  starts), oscillator (band-limited tables, a third of an octave each),
+  constant source, stereo panner, delay, channel merger and splitter,
+  biquad (the specification's coefficients and limits), analyser,
+  wave shaper (oversampled 2x and 4x by windowed-sinc filters, 24 frames
+  of latency), IIR filter, panner (equal power; HRTF the same for now)
+  with its listener, dynamics compressor, media element source, and the
+  convolver (uniformly partitioned FFT convolution, a quantum a
+  partition; 1, 2 or 4 response channels). A host program checks the
+  engine (`watest`, lane g on each architecture).
+- **`ScriptProcessorNode`** (the owner's, 2026-12-03: deprecated, but
+  Emscripten's SDL2 audio and older pages play through it, and WPT
+  measures with it): mediad gathers its input a buffer at a time while
+  its script listens; each buffer is an `audioprocess` event in jsd (a
+  task), its `outputBuffer` sent back and played two buffers after the
+  input (offline, as WPT's simple-input-output has it; an offline
+  rendering stops at each buffer for the script), a realtime context's
+  a fifth of a second at least (jsd polls every 20 ms; `playbackTime`
+  says when). The event's buffers are the script's own arrays.
+- **Realtime contexts** render ahead into a soundd ring of a tenth of a
+  second (without a card, a clock), in mediad's player thread, paced
+  (20 ms of frames a turn, a turn each 10 ms, while the ring is more than
+  half full: `currentTime` moves evenly, what a script schedules a little
+  after it is still ahead of the rendering); an
+  `AudioContext` runs at once when the page may play sound (the user
+  has used it, or `ARIADNE_AUTOPLAY`; its state "running" from a task
+  after, 1.2.1), else from `resume()` after that.
+- **A media element's sound into the graph**: its mediad session, routed
+  by its owner (Ariadne, media/1's `route`), writes into the node's feed
+  (half a second) instead of soundd's ring; the node takes it at the
+  context's rate; the element's time is what the graph took.
+- **WPT** `webaudio` (but AudioWorklet and MediaStream):
+  4132 of 4216 subtests, 227 tests (2026-12-02, four processors). Lane
+  g hears a page's game sounds on the card (`ariadne --check-media`: an
+  effect decoded, a beep). What fails: tests that need
+  `ScriptProcessorNode` or `MediaStream`; render quanta of other sizes
+  (`renderSizeHint`, an offline context rendered in chunks:
+  mynos-gyzz.14); HRTF; exact-equality checks of k-rate inputs and of
+  far panner distances (float rounding of another order).
+
 **Later or never:**
 
 - `AudioWorklet`, which runs JavaScript in the audio thread: QuickJS
   cannot meet its deadlines;
-- `ScriptProcessorNode`, which is deprecated;
-- `PannerNode`'s HRTF spatialization, and `ConvolverNode` with long
-  impulse responses.
+- `PannerNode`'s HRTF spatialization; long convolver responses cost a
+  multiply-add per partition and bin each quantum (non-uniform
+  partitions would be cheaper).
 
 ### 9. H.264 and AAC: in (the owner's, 2026-12-02)
 
@@ -557,6 +648,169 @@ bar's seek, mute) on real pages: Hacker Public Radio's episode hpr4000
 plays its Ogg (`preload="none"`, two `source`s, a 302 to a mirror,
 Range requests for the seek), at 192 kHz.
 
+**A3** (2026-12-02): internet radio for an hour, in Ariadne, a VM each
+(aleforce2): Radio Paradise (MP3 over HTTPS) 1:01:31, an Ogg chain of
+3-second links (about 1200 songs' changes) 1:01:30, a 192 kbit/s MP3 over
+`ICY` 1:01:29 (86 MB in the hour: past the 64 MB a file may have; on one
+processor, a known SMP fault having ended a first try). mediad's bytes
+held stayed 0.3 to 1.3 MB (2 MB allocated), nothing skipped. The
+system's free memory fell 20 MB in the first ten minutes (the page
+loading), then about 1 MB each ten minutes, Ariadne's heap 8 to 13 MB
+(mynos-6ujq). Its MP3 found that a Xing header's frame count stopped a
+live stream at the first file's length (a live stream has no end now).
+
+**A4** (2026-12-02): the Web Audio API in mediad (choice 8, "As built"):
+WPT `webaudio` 4132 of 4216 subtests; a page's game sounds heard on the
+card in lane g.
+
+**V1, first part** (2026-12-03): VP8 and VP9 in WebM, shown in step with
+the sound.
+
+- libvpx 1.17.0's decoders (`third_party/libvpx`, plain C) behind
+  `vcodec.c`, which also converts a picture (4:2:0 to 4:4:4, BT.601 or
+  BT.709, studio or full range) to pixels, scaled to the ring's size
+  (bilinear).
+- WebM's video track is read by a reader of its own (`mkv.c`: the same
+  steps, its own place in the file), apart from the sound's; a seek
+  places both. A WebM without sound plays on a timeline of
+  milliseconds.
+- A session with video and a ring gets a thread of its own: it decodes
+  the packets, converts each picture into a slot not shown, and shows it
+  when the media's time reaches its own. The time is the sound's (the
+  card's frames played; once the sound has all played, on by the
+  system's clock), or the system's without sound. A picture late by more
+  than a frame is dropped. The first one after the start or a seek is
+  shown at once, playing or not. The session ends when its sound and its
+  last picture have played.
+- `mediatool` decodes a file's video too (each run of colour, its
+  time). `vtest` plays a video through mediad and a ring, as Ariadne
+  will, and checks each picture against the sound's time. Lane g runs
+  both on the i386, the x86-64 and AArch64, with `tests/media/video-vp9.webm`
+  and `video-vp8.webm`: a quarter of a second each of red, green, blue
+  and white at 12 frames a second, with a tone. Each colour was seen
+  within 10 ms of its time, none dropped.
+
+**Ariadne's `<video>`** (V1, first part, 2026-12-03):
+
+- The element's resource is its node's (Dom_api's `videos`): the layout
+  gives its box the video's own size once known (300 x 150 before; one
+  side given in CSS or its attributes, the other in its ratio), its
+  picture the window's (`video:` and the node's id).
+- The window asks Media_element for a ring at the box's size
+  (`video_ring`: a Gfx buffer, sent with `vring`; again when the box is
+  resized) and blits the slot shown; the picture's sequence number is in
+  the painted page's key, so a new one paints again. While a video
+  plays, the window ticks every 20 ms (`Gui.set_tick`).
+- `videoWidth`, `videoHeight` (0 before the metadata), and `resize` when
+  they change after it.
+- `ariadne --check-media` plays lane g's test video as a data: URL, reads
+  its pictures through a ring as the window does, and checks its size,
+  its events and its colours in turn. In the GUI under KVM, a 640 x 360
+  VP9 or VP8 video at 25 frames a second plays all its 250 pictures in
+  10 s, none dropped: 0.4 s of decoding and 0.7 s of conversion in
+  mediad's log.
+
+**AV1** (V1, 2026-12-03): dav1d 1.5.5 (`third_party/dav1d`), its plain
+C code, 8-bit pictures, a frame's delay of one (a picture out for each
+packet). `tests/media/video-av1.webm` in lane g on the three
+architectures; a 640 x 360 AV1 at 25 frames a second in the GUI under
+KVM: 250 pictures, none dropped, 0.5 s of decoding in 10 s. Not yet:
+10- and 12-bit AV1 (dav1d's 16-bit templates, a conversion of their
+planes).
+
+**H.264 and MP4's video** (V1, 2026-12-03):
+
+- openh264 2.7.0's decoder (`third_party/openh264`), C++ compiled
+  without a C++ library: the dev images have g++ (`MYNOS_GXX`, a last
+  layer of each), run through `musl-gcc` with `-nostdinc++
+  -fno-exceptions -fno-rtti`; `cxxrt.cpp` gives its `new` and `delete`.
+  Its packets' length-prefixed NAL units become Annex B's, avcC's SPS
+  and PPS first; it reorders the pictures (B-frames), which come out
+  with their packets' times; the last ones held back come out at the end
+  (`vdec_flush`). Colours: BT.709 from 720 lines up, else BT.601, as
+  browsers do when a stream does not say.
+- `mp4.c` reads the first video track (`avc1`/`avc3`, `av01`, `vp09`,
+  `vp08`) by a walk of its own sample table: times from `stts` and
+  `ctts` less the edit list's start, key frames from `stss`; a seek
+  places it at the sync sample before the place. Not yet a fragmented
+  MP4's video (with Media Source Extensions, V2).
+- `tests/media/video-h264.mp4` (High profile, B-frames, AAC): lane g
+  decodes it on the three architectures.
+
+**WPT** (2026-12-03): media-elements, the-video-element and
+the-audio-element (but the manual ones, crash tests and references):
+478 of 699 subtests. Since then: the default object size (300 x 150,
+each side its own until the video's size is known), the poster (its
+size until the video's, drawn until the first picture), the video's
+size forgotten when its resource goes, `videoTracks` and `audioTracks`
+with the resource's track, `loading` reflected. What fails: text tracks
+(WebVTT, V1's last part), `loading=lazy` for video, a picture size that
+changes during playback (`resize`), `playbackRate`, MediaSource.
+
+**Controls and full screen** (V1, 2026-12-03):
+
+- A video's native controls (`controls`): a translucent bar over the
+  bottom of its box, an audio's parts (play or pause, the time, the bar
+  that seeks, mute) and a full screen button; shown while it is paused
+  and for 3 s after the pointer moves. A click on the picture plays or
+  pauses it. The window draws and answers them (a `Control` item over
+  the picture), the element's own steps doing the rest
+  (`__mediaControl`). An audio or a video laid out as a block has its
+  controls too.
+- `object-fit` and `object-position` (CSS Images 3) for images and
+  videos: the picture placed in its box by its natural size, cut to the
+  box (`cover`, `none`); a video's `contain` (the HTML Standard's UA
+  style), so its ring is the size of the picture shown, not of the box.
+- The Fullscreen API (the Fullscreen Standard) in the prelude:
+  `requestFullscreen()` (the ready check, the user's activation,
+  consumed), `exitFullscreen()`, `fullscreenElement` (a shadow root's
+  retargeted), `fullscreenEnabled`, `fullscreen`; the requests' and
+  exits' steps in the next animation frame, the `fullscreenchange` and
+  `fullscreenerror` events there before its callbacks; an element
+  removed leaves the top layer at once and exits. `:fullscreen` is the
+  layout's (`Nodes.fullscreen`), with the standard's UA rules; the top
+  layer is approximated as a modal dialog's is (fixed, the highest
+  `z-index`), `::backdrop` as black under the element. A same-origin
+  frame's request makes its iframe fullscreen in its parent too; a
+  cross-origin frame may not yet (`fullscreenEnabled` false).
+- The window: while the page's document has a fullscreen element,
+  Ariadne asks displayd for the whole screen (`Display.fullscreen`) and
+  gives the page all of it, without tabs, bar or status line (their
+  clicks and keys held from them); Escape fully exits. A new viewport
+  size runs the page's resize steps (`resize` at the next frame), which
+  Ariadne had not done for any resize before.
+- WPT's `testdriver.js` gets a vendor file from our runner (`serve.py`):
+  `test_driver.click` is the user's press, release and click on the
+  element, with their activation (`__ariadneClick`, only with
+  `ARIADNE_TESTDRIVER=1`, which `run.sh` sets; the activation
+  notification's windows: the element's, its ancestors', its same-origin
+  descendants'). The tests that need the user's act (fullscreen, and
+  others) can run. A test left fullscreen hides the address bar the
+  runner types in: it presses Escape first.
+- Found on the way: a same-origin frame without scripts of its own gets
+  its realm when its parent's script first reaches into it, after the
+  frame was attached; its page loop was never started, so its timers,
+  animation frames and tasks never ran. It is attached again then.
+- **WPT** `fullscreen` (testharness tests): 172 of 207 subtests. What
+  fails: cross-origin frames (their iframe is not seen from them: not
+  yet), testdriver's keys and permissions (not in our vendor file), the
+  top layer's own order (`fullscreen-reordering`: the approximation
+  paints by tree order), a document whose frame navigated away (its realm
+  has no DOM any more), `SVGRectElement`. `media-elements` with video:
+  481 of 699 (478 before).
+
+Next: WebVTT; fragmented MP4 video (V2).
+
+**A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
+the first output stream that plays 44100 Hz, 16-bit stereo, four periods
+of 1024 frames (23 ms each) offered on its txq, each the card gives back
+mixed again; stopped after 20 s of silence (its periods kept), started
+with the next sound. soundd takes a virtio card if there is one, else
+HDMI or the Sound Blaster. `run-qemu.sh` adds `virtio-sound-pci` (output
+only) on AArch64 and, with `VIRTIO=1`, on the x86-64; the i386 keeps its
+Sound Blaster 16 (`SOUNDCARD=` chooses). Lane g hears every tone through
+it on AArch64's `virt` and the x86-64, as on the i386's SB16.
+
 ## Testing
 
 - **WPT in MyNOS** (`ariadne/wpt/run.sh`, with `VIRTIO=1`):
@@ -571,11 +825,19 @@ Range requests for the seek), at 192 kHz.
     on the host with ffmpeg and kept small (a second each) in
     `tests/media/`.
   - The check is that each file sounds right, not just that it plays.
-  - On every architecture, even one without a sound card (AArch64's
-    virt until A5), `mediatool` is built for MyNOS. It decodes each test
+  - On every architecture, even one without a sound card (a Raspberry
+    Pi under QEMU), `mediatool` is built for MyNOS. It decodes each test
     file with mediad's own code, and the test checks the exact frame
     count and the tone, within 1%. The float decoders round differently
     on each architecture, so the samples are not compared bit for bit.
+- **Live streams:** `tools/live-stream.py FILE PORT RATE [--icy]` serves
+  a file again and again at a fixed byte rate, as Icecast serves a
+  station (no length, no Range; `--icy`: SHOUTcast's status line). An
+  hour of it in Ariadne shows mediad's held bytes and the system's free
+  memory flat (mediad logs a live session's bytes every ten minutes;
+  `ARIADNE_DEBUG`'s window line, Ariadne's heap and the free memory).
+  Lane g plays `tests/media/tone-chain.ogg`, an Ogg chain, through its
+  links as a live stream (`MEDIATOOL_LIVE`).
 - **Pictures:**
   - a test video whose frames are solid colours, numbered;
   - screenshots taken at known times check the colour and its timing

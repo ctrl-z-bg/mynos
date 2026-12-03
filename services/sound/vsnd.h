@@ -1,0 +1,26 @@
+/* vsnd.c: soundd's output through a virtio sound card (virtio 1.2,
+   5.14: QEMU's virtio-sound-pci; media.md, choice 5) */
+#ifndef SOUND_VSND_H
+#define SOUND_VSND_H
+
+/* the mixer's frames (44100 Hz, stereo) in a period: 23 ms; VSND_PERIODS
+   of them offered to the card at a time */
+#define VSND_FRAMES 1024
+#define VSND_PERIODS 4
+
+/* a virtio sound card set up (an output stream at 44100 Hz, 16-bit
+   stereo, prepared): 1 (in what, a line on it), and in *irq its
+   interrupt line; 0 none; -1 it refused */
+int vsnd_open(char * what, int len, int * irq);
+/* the stream started, or stopped (its periods kept): 0, or -1 */
+int vsnd_start(void);
+int vsnd_stop(void);
+/* the period [p]'s frames, to fill; offered to the card */
+short * vsnd_period(int p);
+void vsnd_offer(int p);
+/* a period the card has played and given back, or -1 */
+int vsnd_played(void);
+/* the interrupt seen, its line unmasked again */
+void vsnd_ack(void);
+
+#endif
