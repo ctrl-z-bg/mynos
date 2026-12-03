@@ -1466,7 +1466,7 @@ the same day. Out of this phase, with its own bead: an 8-bit mode
 The examples below were marked `<!-- test: not yet -->` (counted, not
 run) until their part was made. All of it was made on 2026-12-02: the
 marks are gone, and they run as the others; each part's "Made" notes
-say what was settled while making it. The manual (`doc/basic`) teaches
+say what was settled while making it. The manual (`packages/basic/doc`) teaches
 each part with examples that are tests too: the tasks in chapter 7,
 the screen in chapter 8, the sound in chapter 9, `LINK` and `SHARE` in
 chapter 11 (where `echo.test`, a machine of the examples' own, sends
@@ -1898,14 +1898,19 @@ question (Y/N) end it.
 ## The manual
 
 The owner's request of 2026-12-01 (mynos-pa14.5): a complete manual, as
-the home computers' BASIC manuals were. It is `doc/basic` (in the
-package, `/disk/pkg/basic/manual`): a tutorial, from the first `PRINT`
+the home computers' BASIC manuals were. It is `packages/basic/doc`,
+installed as `/disk/pkg/basic/manual`: a tutorial, from the first `PRINT`
 to a small game; a reference of every statement, command and function
 (its form, meaning, examples and errors); appendices (the error
 messages, the keys and the characters, the palette, the differences
 from the old machines, the command). Its examples are tests too, as in
 this document, and lane g runs them in MyNOS. Phase 3 adds its
 chapters when its statements work.
+
+Where its text lives, the owner's (2026-12-03): in the package, as
+Zeta's (`packages/zeta/doc`); `doc/` is the project's and the system's
+(the book, the decisions, the guides, MyNOS's manual, the journals).
+Until then it was `doc/basic`.
 
 Phase 4's, by the owner (2026-12-02): every example with its output
 where it can have one; chapter 12, "A game for two", the game that

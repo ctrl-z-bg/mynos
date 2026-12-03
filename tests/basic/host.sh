@@ -44,5 +44,5 @@ if [ -d "$out/mynos-lib" ]; then
 fi
 cd "$root"
 "$out/screen-test"
-[ $# -eq 0 ] && set -- doc/decisions/basic.md tests/basic/language.md doc/basic
+[ $# -eq 0 ] && set -- doc/decisions/basic.md tests/basic/language.md packages/basic/doc
 exec "$out/basic-test" "$@"

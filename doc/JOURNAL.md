@@ -4111,3 +4111,38 @@ checks both ways (lane c), with tests/vnc/cliptest in a Terminal.
 **Lesson.** A lock around writes makes writes whole, not messages: a
 protocol's unit is the message, so the message is what the lock must
 cover.
+
+## 2026-12-03 — Licences: the system GPL, its libraries LGPL with OCaml's exception, the applications MIT (mynos-d0ga)
+
+**Symptom.** Every package was published as GPL-2.0-or-later, including
+Zeta, whose games contain its runtime. The repository had no `COPYING`.
+Its README said "see the header of each source file", but 379 of 609
+sources had no header.
+
+**Diagnosis.** The GPL came from 2002's MyNOS and no one had chosen it
+for the packages. What mattered was not the packages' own sources but
+what goes inside them. Every OCaml program contains the bytecode of the
+mynos-lib modules it uses; a native one links libmynos and
+libmynosrt.a. So a GPL mynos-lib made every program for MyNOS a GPL
+work, whatever its own licence said. On Linux, the system calls (the
+note in COPYING) and the C library's LGPL keep the kernel's licence
+away from programs. MyNOS had the first, IPC between programs, but not
+the second.
+
+**Fix.** doc/decisions/licenses.md:
+- the system keeps the GPL-2.0-or-later, with a note in `COPYING` that
+  names IPC as well as system calls;
+- mynos-lib, mynos-runtime and graphics: LGPL-2.1 with OCaml's static
+  linking exception, needed because OCaml programs are always linked
+  statically;
+- the applications: MIT;
+- the documentation: CC BY 4.0.
+
+All the authors agreed. One more check: whose code mynos-lib holds.
+`git blame` found 2002 lines by Tommaso Schiavinotto (the semaphore
+wrappers, `sem.c`), so his consent was asked too.
+
+**Lesson.** A licence has to be chosen for what ends up inside a
+program, not for the sources in the repository. A library that every
+program contains needs a licence of its own. Who to ask is answered by
+`git blame` on what is there now (the headers said only "MyNOS team").

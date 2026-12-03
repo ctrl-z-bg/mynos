@@ -1,0 +1,5 @@
+This directory is one of MyNOS's libraries that go inside programs:
+GNU Lesser General Public License, version 2.1, with the OCaml static
+linking exception (SPDX: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+The text is in ../mynos-lib/COPYING.LIB; ../COPYING says what has which
+license.

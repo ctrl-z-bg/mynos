@@ -3598,6 +3598,32 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   not run. zeta 0.5 published from main 0548061 (mynos-packages
   adbf3e1): only its index entry replaced, bytecode only. Its natives
   are mynos-3rsx.52.
+- **2026-12-03** — The `browser` package removed (mynos-quc4, owner's
+  decision): it was a first quick attempt, and Ariadne, the browser
+  being developed (`origin/browser`, `doc/decisions/browser.md`),
+  replaces it. `packages/browser` and its check in the seventh boot are
+  gone, and so is its entry in mynos-packages (index.json, index-2.json,
+  README, docs, archive). There is no browser in the index until
+  Ariadne is published. `pkg` leaves an installed copy where it is.
+- **2026-12-03** — MyNOS BASIC's manual moved into its package: `doc/basic`
+  is now `packages/basic/doc` (the owner's decision, mynos-mdj1: a
+  package's documentation in the package, as Zeta's). Installed as
+  before in `/disk/pkg/basic/manual`; the package's manual is identical
+  to the published one (no republication). Host tests: 228 examples;
+  the index check passes.
+- **2026-12-03** — Licences (mynos-d0ga, doc/decisions/licenses.md, the
+  owner's decision with Alessandro's and Tommaso's consent). The system
+  stays GPL-2.0-or-later, with a note in the new `COPYING`: a program
+  that uses MyNOS through its system calls and IPC is not a derived
+  work. The libraries that go inside programs (`mynos-lib`,
+  `mynos-runtime`, `graphics`) are LGPL-2.1 with OCaml's static linking
+  exception (`mynos-lib/COPYING.LIB`, the headers). The applications
+  (`packages/`, `ariadne/`, Zeta's examples) are MIT (`packages/LICENSE`),
+  except gavml (GPL, from GAV) and the third parties' packages. The
+  documentation is CC BY 4.0, its examples MIT (`doc/LICENSE`).
+  `pkg-build.sh` puts the licence's text in an archive that has none;
+  `make-release.sh` ships the four. The bytecode packages were built
+  again from main and republished with their licences.
 - **2026-12-03** — Zeta 0.6 begun (epic mynos-3rsx.51) with the bugs of
   the SPEC audit (mynos-3rsx.47). `i16(f)`/`u16(f)` round a fix down.
   `hz` in a constant expression is computed by the build with whole

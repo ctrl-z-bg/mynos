@@ -3241,6 +3241,46 @@ rule of one (what a cell reads as, where the count starts) must be the
 other's too. A source comment in zt_emu now names run_rom.ml and
 run_zx.ml at each rule.
 
+## 2026-12-03 — The browser package removed (mynos-quc4)
+
+**Symptom.** Two browsers. The `browser` package (phase 1 to 3 and CSS
+level A, 2026-11-22 and 23) was a first quick attempt. Ariadne, on the
+`browser` branch, is the browser being developed: the HTML Standard's
+parser, the cascade, flexbox and grid, JavaScript in jsd.
+
+**Decision.** At the owner's request, `browser` is removed: the
+sources (`packages/browser`), the check in the seventh boot
+(`browser --dump` of a page with entities, a link, a form and a table),
+its lines in the README and the manual, and its entry in
+mynos-packages. The decision documents (`doc/decisions/browser.md`,
+`netsurf.md`) and `BROWSER-TODO.md` still say that `packages/browser`
+stays. They are Ariadne's, so they are left to its branch. The code is
+still in git history: `git show 3cd1aa3:packages/browser/html.ml`.
+
+**Lesson.** A quick first version, kept next to the real one, needs its
+own checks, its own entries and its own upgrades. Once the real one is
+coming, removing the first one costs less than keeping the two in step.
+
+## 2026-12-03 — BASIC's manual moved into its package: packages/basic/doc
+
+**What.** The owner's decision (mynos-mdj1): the package's documentation
+in the package. `doc/basic` became `packages/basic/doc` (`git mv`, the
+history kept), as Zeta's `packages/zeta/doc`; `doc/` stays the
+project's and the system's (the book, the decisions, the guides,
+MyNOS's manual, the journals). The decision `doc/decisions/basic.md`
+stays where all decisions are.
+
+**What changed with it.** The spec's `EXTRA` (the manual still goes to
+`manual/` in the package: `/disk/pkg/basic/manual`, where `HELP` and
+lane g read it), `tests/basic/host.sh` and `host_main.ml` (the host's
+tests and `HELP`'s directory), `tools/basic-index.py`, the package's
+README, the decision. The package built from the new place holds the
+same 22 files of the manual, identical to the published ones: nothing
+to publish again.
+
+**Why it had been in doc/.** It followed `doc/manual`, MyNOS's manual,
+which the package `manual` takes from there; but that is the system's
+documentation, and BASIC is an application.
 ## 2026-12-03 — Zeta: the SPEC audit's five bugs (mynos-3rsx.47)
 
 **Symptom.** The audit (mynos-3rsx.46) found five places where zt gave
