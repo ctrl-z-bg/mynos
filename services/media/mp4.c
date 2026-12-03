@@ -525,6 +525,25 @@ static int top(struct media * m, struct mp4 * f, unsigned int * type, size_t * d
 
 static void mp4_close(struct media * m);
 
+/* its tags (Orpheus 2): moov's udta's meta's ilst, ©nam, ©ART, ©alb
+   (each a data box: its type, its locale, its UTF-8 text) */
+static void ilst_tags(struct media * m, const unsigned char * moov, unsigned long long n)
+{
+  const unsigned char * udta, * meta, * ilst, * p, * body;
+  unsigned long long l, ml, il, left, bl;
+  unsigned int type;
+  if (!(udta = child(moov, n, T('u','d','t','a'), &l)) || !(meta = child(udta, l, T('m','e','t','a'), &ml)) || ml < 4) return;
+  if (!(ilst = child(meta + 4, ml - 4, T('i','l','s','t'), &il))) return;
+  for (p = ilst, left = il; box(p, left, &type, &body, &bl); left -= (unsigned long long)(body - p) + bl, p = body + bl) {
+    int which = type == T(0xA9,'n','a','m') ? TAG_TITLE : type == T(0xA9,'A','R','T') ? TAG_ARTIST
+              : type == T(0xA9,'a','l','b') ? TAG_ALBUM : -1;
+    const unsigned char * d;
+    unsigned long long dl;
+    if (which >= 0 && (d = child(body, bl, T('d','a','t','a'), &dl)) && dl > 8)
+      media_tag(m, which, (const char *)d + 8, (size_t)(dl - 8));
+  }
+}
+
 static int mp4_open(struct media * m)
 {
   struct mp4 * f = m->st;
@@ -545,6 +564,7 @@ static int mp4_open(struct media * m)
       f->moov = malloc((size_t)len ? (size_t)len : 1);
       if (!f->moov) return media_fail(m, "mediad: out of memory");
       memcpy(f->moov, b, (size_t)len);
+      ilst_tags(m, f->moov, len);
       /* (fragmented: played through mse.c, whose fragments' reader has
          every track's times, key frames and configurations; from the
          file's first byte) */

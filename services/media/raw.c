@@ -45,6 +45,10 @@ static int skip_id3(struct media * m, size_t * off)
     if (!b) return m->src->ended ? MEDIA_OK : MEDIA_MORE;
     n = id3_size(b);
     if (!n) return MEDIA_OK;
+    /* (its tags: once it is all in, unless it is long (a cover's
+       picture): then what is in) */
+    if (!source_at(m->src, *off, n) && n <= (1u << 20) && !m->src->ended) return MEDIA_MORE;
+    media_tag_id3v2(m, source_at(m->src, *off, source_avail(m->src, *off)), n < source_avail(m->src, *off) ? n : source_avail(m->src, *off));
     *off += n;
   }
 }
@@ -87,6 +91,21 @@ static int wav_open(struct media * m)
       w->align = (int)le16(b + 12);
       w->bits = (int)le16(b + 14);
       if (w->tag == 0xFFFE && size >= 40) w->tag = (int)le16(b + 24);   /* WAVE_FORMAT_EXTENSIBLE */
+    }
+    else if (!memcmp(b, "LIST", 4) && size >= 4 && size < (1u << 20)) {
+      /* its tags: INFO's INAM, IART, IPRD */
+      if (!(b = source_at(m->src, off + 8, size))) return MEDIA_MORE;
+      if (!memcmp(b, "INFO", 4)) {
+        size_t at = 4;
+        while (at + 8 <= size) {
+          unsigned int l = le32(b + at + 4);
+          if (l > size - at - 8) break;
+          if (!memcmp(b + at, "INAM", 4)) media_tag(m, TAG_TITLE, (const char *)b + at + 8, l);
+          else if (!memcmp(b + at, "IART", 4)) media_tag(m, TAG_ARTIST, (const char *)b + at + 8, l);
+          else if (!memcmp(b + at, "IPRD", 4)) media_tag(m, TAG_ALBUM, (const char *)b + at + 8, l);
+          at += 8 + l + (l & 1);
+        }
+      }
     }
     else if (!memcmp(b, "data", 4)) {
       if (!w->tag) return media_fail(m, "a WAVE file whose data comes before its fmt");
@@ -575,6 +594,17 @@ static int flac_open(struct media * m)
   m->channels = f->d->channels;
   m->codec = "flac";
   if (f->d->totalPCMFrameCount) m->duration = (long long)f->d->totalPCMFrameCount;
+  /* its tags: the VORBIS_COMMENT block among its metadata blocks */
+  if ((h = source_at(m->src, 0, 4)) && !memcmp(h, "fLaC", 4)) {
+    size_t at = 4;
+    const unsigned char * bh;
+    while ((bh = source_at(m->src, at, 4)) != NULL) {
+      size_t len = (size_t)bh[1] << 16 | (size_t)bh[2] << 8 | bh[3];
+      if ((bh[0] & 0x7F) == 4 && (h = source_at(m->src, at + 4, len))) media_tag_comments(m, h, len);
+      if (bh[0] & 0x80) break;
+      at += 4 + len;
+    }
+  }
   /* (its head, the last metadata block then: a reopening's) */
   if ((h = source_at(m->src, 0, FLAC_HEAD)) && !memcmp(h, "fLaC", 4) && (h[4] & 0x7F) == 0) {
     memcpy(f->head, h, FLAC_HEAD);

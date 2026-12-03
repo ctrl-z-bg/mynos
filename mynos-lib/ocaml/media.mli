@@ -42,6 +42,8 @@ type _ request =
   | Feed_at : int * int * string -> (int * int) request
       (** [(session, offset, bytes)]: kept if at the offset wanted (else
           dropped); [(offset, room)] as [Room] *)
+  | Tags : int -> (string * string * string) request
+      (** its title, artist and album ("" none) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -131,6 +133,13 @@ type info = {
 
 val info : session -> info option
 (** Its format, once its headers have been read. *)
+
+type tags = { title : string; artist : string; album : string }
+
+val tags : session -> tags
+(** Its tags, once its headers are read, as its file says them (ID3v2,
+    Vorbis comments in Ogg, Opus and FLAC, MP4's ilst, Matroska's Tags,
+    WAV's INFO), in UTF-8; [""] for those it has not. *)
 
 val play : session -> unit
 val pause : session -> unit

@@ -233,7 +233,25 @@ struct media {
   int at_known;
   const char * error;
   char errbuf[96];
+  /* its tags (Orpheus 2), as its headers say them: title, artist,
+     album, in UTF-8 (NULL: none) */
+  char * tag[3];
 };
+
+#define TAG_TITLE  0
+#define TAG_ARTIST 1
+#define TAG_ALBUM  2
+
+/* a tag set (the first one said is kept): its bytes in UTF-8 */
+void media_tag(struct media * m, int which, const char * s, size_t n);
+/* an ID3v2 text frame's (its encoding byte first: Latin-1, UTF-16 with
+   its BOM, UTF-16BE, UTF-8) */
+void media_tag_id3(struct media * m, int which, const unsigned char * b, size_t n);
+/* Vorbis comments (Vorbis's, Opus's, FLAC's): the vendor, then
+   KEY=value each, little-endian lengths; TITLE, ARTIST, ALBUM taken */
+void media_tag_comments(struct media * m, const unsigned char * b, size_t n);
+/* an ID3v2 tag at b (ID3v2.2, 2.3, 2.4): its title, artist, album */
+void media_tag_id3v2(struct media * m, const unsigned char * b, size_t n);
 
 /* the format of a media from its first bytes and a MIME type hint (""
    to sniff): NULL if not known (yet: *more set when more bytes would

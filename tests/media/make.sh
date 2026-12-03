@@ -52,3 +52,20 @@ ffmpeg -v error -y -i video-av1.webm -map 0:v -c copy $frag mse-av1.mp4
 ffmpeg -v error -y -i video-av1.webm -map 0:a -c copy $frag mse-opus.mp4
 ffmpeg -v error -y -i video-vp9.webm -map 0:v -c copy -fflags +bitexact -map_metadata -1 -dash 1 mse-vp9.webm
 ffmpeg -v error -y -i video-vp9.webm -map 0:a -c copy -fflags +bitexact -map_metadata -1 -dash 1 mse-opus.webm
+# Tags (Orpheus 2): a quarter of a second each, its title, artist and
+# album as each format writes them (ID3v2.3's UTF-16 for MP3, Vorbis
+# comments in Ogg, Opus and FLAC, MP4's ilst, Matroska's Tags, WAV's
+# LIST INFO)
+tagged() {  # output, codec options...
+    out=$1; shift
+    ffmpeg -v error -y -f lavfi -i "sine=frequency=660:sample_rate=44100:duration=0.25" -ac 2 \
+        -metadata title="Orfeo ed Euridice" -metadata artist="Gluck à Vienne" -metadata album="Opere" \
+        -fflags +bitexact "$@" "$out"
+}
+tagged tags.mp3 -c:a libmp3lame -b:a 64k -id3v2_version 3
+tagged tags.ogg -c:a libvorbis -q:a 2
+tagged tags.opus -c:a libopus -b:a 32k
+tagged tags.flac
+tagged tags.m4a -c:a aac -b:a 64k
+tagged tags.webm -c:a libopus -b:a 32k
+tagged tags.wav

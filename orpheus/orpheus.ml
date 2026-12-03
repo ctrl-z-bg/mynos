@@ -71,16 +71,23 @@ let frame ui st =
     if p.Player.path = "" then
       ignore (Gfx.text g cx 40 "No file: choose one (O, or the list)" 0xB0BEC5)
     else begin
-      ignore (Gfx.text ~bold:true ~max:((w - cx - 16) / Gfx.char_w) g cx 40
-                (Filename.remove_extension (Filename.basename p.Player.path)) 0xFFFFFF);
+      (* its title (its tags', else its file's name), its artist and album *)
+      let tags = match p.Player.tags with Some t -> t | None -> { Media.title = ""; artist = ""; album = "" } in
+      let title = if tags.Media.title <> "" then tags.Media.title
+        else Filename.remove_extension (Filename.basename p.Player.path) in
+      let max = (w - cx - 16) / Gfx.char_w in
+      ignore (Gfx.text ~bold:true ~max g cx 40 title 0xFFFFFF);
+      let by = String.concat " — " (List.filter (( <> ) "") [ tags.Media.artist; tags.Media.album ]) in
+      if by <> "" then ignore (Gfx.text ~max g cx 62 by 0xE0E0E0);
+      let dy = if by <> "" then 22 else 0 in
       let fmt = match p.Player.info with
         | Some i ->
           let c = String.uppercase_ascii i.Media.container and k = String.uppercase_ascii i.Media.codec in
           Printf.sprintf "%s, %d Hz, %s" (if c = k then c else c ^ ", " ^ k) i.Media.rate
                       (match i.Media.channels with 1 -> "mono" | 2 -> "stereo" | n -> string_of_int n ^ " channels")
         | None -> "" in
-      ignore (Gfx.text ~max:((w - cx - 16) / Gfx.char_w) g cx 64 fmt 0xB0BEC5);
-      ignore (Gfx.text ~max:((w - cx - 16) / Gfx.char_w) g cx 84 (Filename.dirname p.Player.path) 0x78909C)
+      ignore (Gfx.text ~max g cx (64 + dy) fmt 0xB0BEC5);
+      ignore (Gfx.text ~max g cx (84 + dy) (Filename.dirname p.Player.path) 0x78909C)
     end
   end;
   (* the folder's list *)
@@ -174,6 +181,10 @@ let check path =
            (match dur with Some d -> Printf.sprintf "%.2f s" d | None -> "duration unknown");
          (match p.Player.video with
           | Some (c, w, h) when c <> "" -> say "video %s %dx%d" c w h
+          | _ -> ());
+         (match p.Player.tags with
+          | Some { Media.title; artist; album } when title ^ artist ^ album <> "" ->
+            say "%s by %s, from %s" title artist album
           | _ -> ())
        | _ -> ());
       (match p.Player.video with
