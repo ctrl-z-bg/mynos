@@ -100,7 +100,11 @@ enum { WAITING, PARSING_INIT, PARSING_MEDIA };
 struct sbuf {
   int id;
   struct msrc * ms;
-  int webm;                              /* else ISO BMFF */
+  int webm;                              /* else ISO BMFF, or raw's */
+  /* MPEG audio ('m') or ADTS ('a') frames (their byte stream formats):
+     no timestamps (the generate timestamps flag), metadata skipped */
+  int raw;
+  unsigned long long skip_left;          /* (a metadata frame's bytes still to come) */
   int audio_only;
   unsigned char * in;                    /* the input buffer */
   size_t in_len, in_cap;
@@ -109,6 +113,9 @@ struct sbuf {
   int first_init;
   struct tbuf tb[MAX_TRACKS];
   int ntb;
+  /* every track number of the last WebM initialization segment (its
+     subtitles' too: their blocks skipped, another's an error) */
+  int ids[16], nids;
   long long ts_offset, win_start, win_end;
   int sequence, offset_changed;
   long long group_start, group_end;
@@ -283,6 +290,8 @@ static int coded_frame(struct sbuf * s, struct tbuf * b, struct mframe * f)
   b->last_dur = f->dur;
   if (b->highest_end == UNSET || end > b->highest_end) b->highest_end = end;
   if (s->group_end == UNSET || end > s->group_end) s->group_end = end;
+  /* (the generate timestamps flag: the next frame after this one) */
+  if (s->raw) { s->ts_offset = end; s->offset_changed = 1; }
   return 0;
 }
 
@@ -452,11 +461,14 @@ static int init_received(struct sbuf * s, struct mtrack * t, int n, long long du
     }
     for (i = 0; i < n; i++) free(t[i].cfg[0].data);
   }
-  /* the tracks, for the page's audioTracks and videoTracks: kind,id;... */
+  /* the tracks, for the page's audioTracks and videoTracks:
+     kind,id,language,width,height;... */
   for (i = 0; i < s->ntb; i++) {
     size_t l = strlen(d);
-    snprintf(d + l, sizeof s->tracks_desc - l, "%s%c,%d,%s", l ? ";" : "", s->tb[i].t.kind, s->tb[i].t.id,
-             s->tb[i].t.lang[0] ? s->tb[i].t.lang : "und");
+    const struct mconfig * c = &s->tb[i].t.cfg[s->tb[i].t.ncfg ? s->tb[i].t.ncfg - 1 : 0];
+    snprintf(d + l, sizeof s->tracks_desc - l, "%s%c,%d,%s,%d,%d", l ? ";" : "", s->tb[i].t.kind, s->tb[i].t.id,
+             s->tb[i].t.lang[0] ? s->tb[i].t.lang : "und", s->tb[i].t.kind == 'v' ? c->width : 0,
+             s->tb[i].t.kind == 'v' ? c->height : 0);
   }
   return 0;
 }
@@ -611,6 +623,7 @@ static int w_tracks(struct sbuf * s, void * u, unsigned long long id, const unsi
   w.t.cfg[0].channels = 1;
   w.t.cfg[0].rate = 8000;
   if (each(s, &w, b, n, w_entry) < 0) return -1;
+  if (s->nids < (int)(sizeof s->ids / sizeof s->ids[0])) s->ids[s->nids++] = w.t.id;
   if (w.type == 2) {
     kind = 'a';
     if (!strcmp(w.codec, "A_OPUS")) codec = CODEC_OPUS;
@@ -712,7 +725,14 @@ static int w_block(struct sbuf * s, const unsigned char * b, unsigned long long 
   long long ticks;
   if ((a = vint(b, (size_t)n, 0, &tn)) <= 0 || n < (unsigned long long)a + 3) return sb_fail(s, "a WebM block cut short");
   if (s->cluster_tc == UNSET) return sb_fail(s, "a WebM cluster without its Timecode before its blocks");
-  if (!(tb = track(s, (int)tn))) return 0;       /* (a track not ours) */
+  if (!(tb = track(s, (int)tn))) {
+    /* (a track not ours: skipped; one the initialization segment has
+       not: the tracks not identified, an error (the byte stream
+       formats, 3)) */
+    int i;
+    for (i = 0; i < s->nids; i++) if (s->ids[i] == (int)tn) return 0;
+    return sb_fail(s, "a WebM block of a track the initialization segment does not have");
+  }
   ticks = s->cluster_tc + (short)u16(b + a);
   flags = b[a + 2];
   if (flags & 0x06) return sb_fail(s, "laced WebM blocks (not yet)");
@@ -819,6 +839,7 @@ static long long webm_parse(struct sbuf * s)
       if (size == UNKNOWN_SIZE) return sb_fail(s, "WebM Tracks of unknown size");
       if (n - at - (size_t)h < size) return at;
       memset(&ts, 0, sizeof ts);
+      s->nids = 0;
       if (each(s, &ts, in + at + h, size, w_tracks) < 0) return -1;
       dur = s->info_duration > 0 ? (long long)(s->info_duration * (double)s->tc_scale / 1000.) : INF;
       if (init_received(s, ts.t, ts.n, dur) < 0) return -1;
@@ -1108,8 +1129,51 @@ static int m_moov(struct sbuf * s, const unsigned char * b, unsigned long long n
 
 /* a moof's samples, their data in the mdat [mdat, mdat + mlen) at
    stream offset mdat_at */
+/* a fragment's coded frames, all its tracks', given to the coded frame
+   processing in decode order (as browsers do: sequence mode's offset is
+   the earliest's) */
+struct mpend { struct tbuf * b; struct mframe f; int i; };
+struct mpends { struct mpend * p; int n, cap; };
+
+static int pend_add(struct mpends * q, struct tbuf * b, const struct mframe * f)
+{
+  if (q->n == q->cap) {
+    int cap = q->cap ? q->cap * 2 : 64;
+    struct mpend * p = realloc(q->p, (size_t)cap * sizeof *p);
+    if (!p) return -1;
+    q->p = p; q->cap = cap;
+  }
+  q->p[q->n].b = b; q->p[q->n].f = *f; q->p[q->n].i = q->n;
+  q->n++;
+  return 0;
+}
+
+static int pend_order(const void * a, const void * b)
+{
+  const struct mpend * x = a, * y = b;
+  if (x->f.dts != y->f.dts) return x->f.dts < y->f.dts ? -1 : 1;
+  return x->i - y->i;
+}
+
+static int m_fragment_frames(struct sbuf * s, struct mpends * pq, const unsigned char * moof, unsigned long long n, unsigned long long moof_at,
+                             const unsigned char * mdat, unsigned long long mlen, unsigned long long mdat_at);
+
 static int m_fragment(struct sbuf * s, const unsigned char * moof, unsigned long long n, unsigned long long moof_at,
                       const unsigned char * mdat, unsigned long long mlen, unsigned long long mdat_at)
+{
+  struct mpends q = { NULL, 0, 0 };
+  int i, r = m_fragment_frames(s, &q, moof, n, moof_at, mdat, mlen, mdat_at);
+  if (r == 0) qsort(q.p, (size_t)q.n, sizeof *q.p, pend_order);
+  for (i = 0; i < q.n; i++) {
+    if (r == 0 && coded_frame(s, q.p[i].b, &q.p[i].f) < 0) r = -1;
+    else if (r < 0) frame_free(&q.p[i].f);
+  }
+  free(q.p);
+  return r;
+}
+
+static int m_fragment_frames(struct sbuf * s, struct mpends * pq, const unsigned char * moof, unsigned long long n, unsigned long long moof_at,
+                             const unsigned char * mdat, unsigned long long mlen, unsigned long long mdat_at)
 {
   unsigned long long at = 0, l;
   while (at + 8 <= n) {
@@ -1176,7 +1240,7 @@ static int m_fragment(struct sbuf * s, const unsigned char * moof, unsigned long
             f.len = size;
             if (!(f.data = malloc(size ? size : 1))) return sb_fail(s, "out of memory");
             memcpy(f.data, mdat + (data_at - mdat_at), size);
-            if (coded_frame(s, b, &f) < 0) return -1;
+            if (pend_add(pq, b, &f) < 0) { frame_free(&f); return sb_fail(s, "out of memory"); }
             data_at += size;
             dts += dur;
           }
@@ -1201,6 +1265,18 @@ static long long mp4_parse(struct sbuf * s)
       if (at + 16 > n) break;
       size = u64(in + at + 8);
       h = 16;
+    }
+    /* (a top-level box ISO BMFF's byte stream does not have: the bytes
+       are not a byte stream's, an error, as browsers find) */
+    switch (type) {
+    case T('f','t','y','p'): case T('m','o','o','v'): case T('m','o','o','f'): case T('m','d','a','t'):
+    case T('s','t','y','p'): case T('s','i','d','x'): case T('s','s','i','x'): case T('e','m','s','g'):
+    case T('p','r','f','t'): case T('f','r','e','e'): case T('s','k','i','p'): case T('u','u','i','d'):
+    case T('m','e','t','a'): case T('m','e','c','o'): case T('p','d','i','n'): case T('b','l','o','c'):
+    case T('m','f','r','a'): case T('u','d','t','a'): case T('w','i','d','e'):
+      break;
+    default:
+      return sb_fail(s, "an MP4 box not of a byte stream");
     }
     if (size == 0) return sb_fail(s, "an MP4 box to the end of the stream");
     if (size < h) return sb_fail(s, "an MP4 box smaller than its header");
@@ -1239,12 +1315,137 @@ static long long mp4_parse(struct sbuf * s)
   return (long long)at;
 }
 
+/* ---- MPEG audio and ADTS byte streams ---- */
+
+/* an MPEG audio frame's header: its length, or 0 not one */
+static int mpa_header(const unsigned char * h, int * rate, int * channels, int * samples)
+{
+  static const short kbps[2][3][15] = {
+    { { 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 },
+      { 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
+      { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 } },
+    { { 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 },
+      { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+      { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 } } };
+  static const int rates[3] = { 44100, 48000, 32000 };
+  int version, layer, bi, si, pad, mpeg1, br, sr;
+  if (h[0] != 0xFF || (h[1] & 0xE0) != 0xE0) return 0;
+  version = (h[1] >> 3) & 3;                 /* 0 MPEG 2.5, 2 MPEG 2, 3 MPEG 1 */
+  layer = 4 - ((h[1] >> 1) & 3);             /* (1, 2, 3; 4 reserved) */
+  bi = h[2] >> 4; si = (h[2] >> 2) & 3; pad = (h[2] >> 1) & 1;
+  if (version == 1 || layer == 4 || bi == 0 || bi == 15 || si == 3) return 0;
+  mpeg1 = version == 3;
+  br = kbps[!mpeg1][layer - 1][bi] * 1000;
+  sr = rates[si] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
+  *rate = sr;
+  *channels = (h[3] >> 6) == 3 ? 1 : 2;
+  if (layer == 1) { *samples = 384; return (12 * br / sr + pad) * 4; }
+  *samples = layer == 3 && !mpeg1 ? 576 : 1152;
+  return (layer == 3 && !mpeg1 ? 72 : 144) * br / sr + pad;
+}
+
+/* an ADTS frame's header: its length, or 0 not one; its
+   AudioSpecificConfig in asc (2 bytes), its header's length */
+static int adts_header(const unsigned char * h, int * rate, int * channels, int * samples,
+                       unsigned char * asc, int * hlen)
+{
+  static const int rates[13] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
+  int si, ch, aot, len;
+  if (h[0] != 0xFF || (h[1] & 0xF6) != 0xF0) return 0;
+  aot = (h[2] >> 6) + 1;
+  si = (h[2] >> 2) & 15;
+  ch = ((h[2] & 1) << 2) | (h[3] >> 6);
+  len = ((h[3] & 3) << 11) | (h[4] << 3) | (h[5] >> 5);
+  *hlen = (h[1] & 1) ? 7 : 9;
+  if (si > 12 || len <= *hlen) return 0;
+  *rate = rates[si];
+  *channels = ch ? (ch == 7 ? 8 : ch) : 2;
+  *samples = 1024 * ((h[6] & 3) + 1);
+  asc[0] = (unsigned char)(aot << 3 | si >> 1);
+  asc[1] = (unsigned char)((si & 1) << 7 | ch << 3);
+  return len;
+}
+
+/* the segment parser loop over MPEG audio or ADTS frames: an ID3 tag
+   (v2, v1), an Icecast header skipped, even in part (the metadata
+   frames); a frame's header its initialization segment when it is the
+   first or its format changed; each frame a coded frame (decode and
+   presentation timestamps 0: the generate timestamps flag) */
+static long long raw_parse(struct sbuf * s)
+{
+  size_t at = 0, n = s->in_len;
+  const unsigned char * in = s->in;
+  while (at < n) {
+    const unsigned char * p = in + at;
+    size_t left = n - at;
+    int len, rate, channels, samples, hlen = 0, codec;
+    unsigned char asc[2];
+    struct mframe f;
+    if (s->skip_left) {
+      size_t k = left < s->skip_left ? left : (size_t)s->skip_left;
+      s->skip_left -= k;
+      at += k;
+      continue;
+    }
+    /* (the start of a tag or a header, its rest to come) */
+    if (left < 10 && (!memcmp(p, "ID3", left < 3 ? left : 3) || !memcmp(p, "TAG", left < 3 ? left : 3)
+                      || !memcmp(p, "ICY ", left < 4 ? left : 4)))
+      break;
+    if (!memcmp(p, "ID3", 3)) {
+      s->skip_left = 10 + (((unsigned long long)p[6] & 0x7F) << 21 | (p[7] & 0x7F) << 14 | (p[8] & 0x7F) << 7 | (p[9] & 0x7F))
+                     + ((p[5] & 0x10) ? 10 : 0);
+      continue;
+    }
+    if (!memcmp(p, "TAG", 3)) { s->skip_left = 128; continue; }
+    if (!memcmp(p, "ICY ", 4)) {
+      size_t i;
+      for (i = 4; i + 4 <= left; i++) if (!memcmp(p + i, "\r\n\r\n", 4)) break;
+      if (i + 4 > left) { if (left > 16384) return sb_fail(s, "an Icecast header too long"); break; }
+      at += i + 4;
+      continue;
+    }
+    if (left < 9) { if (p[0] == 0xFF) s->state = PARSING_MEDIA; break; }
+    if (s->raw == 'm') { len = mpa_header(p, &rate, &channels, &samples); codec = CODEC_MP3; }
+    else { len = adts_header(p, &rate, &channels, &samples, asc, &hlen); codec = CODEC_AAC; }
+    if (!len) return sb_fail(s, s->raw == 'm' ? "not an MPEG audio frame" : "not an ADTS frame");
+    if (left < (size_t)len) { s->state = PARSING_MEDIA; break; }
+    /* its format: an initialization segment when it is new */
+    {
+      const struct mconfig * c = s->ntb ? &s->tb[0].t.cfg[s->tb[0].t.ncfg - 1] : NULL;
+      if (!c || c->codec != codec || c->rate != rate || c->channels != channels) {
+        struct mtrack t;
+        memset(&t, 0, sizeof t);
+        t.id = 1; t.kind = 'a'; t.scale = 1000000; t.ncfg = 1;
+        t.cfg[0].codec = codec; t.cfg[0].rate = rate; t.cfg[0].channels = channels;
+        if (codec == CODEC_AAC) {
+          if (!(t.cfg[0].data = malloc(2))) return sb_fail(s, "out of memory");
+          memcpy(t.cfg[0].data, asc, 2);
+          t.cfg[0].len = 2;
+        }
+        if (init_received(s, &t, 1, UNSET) < 0) { if (!s->first_init) free(t.cfg[0].data); return -1; }
+      }
+    }
+    memset(&f, 0, sizeof f);
+    f.dur = (long long)samples * 1000000 / rate;
+    f.key = 1;
+    f.cfg = (unsigned char)(s->tb[0].t.ncfg - 1);
+    f.len = (size_t)(len - hlen);
+    if (!(f.data = malloc(f.len ? f.len : 1))) return sb_fail(s, "out of memory");
+    memcpy(f.data, p + hlen, f.len);
+    s->state = PARSING_MEDIA;
+    if (coded_frame(s, &s->tb[0], &f) < 0) return -1;
+    s->state = WAITING;
+    at += (size_t)len;
+  }
+  return (long long)at;
+}
+
 /* ---- the segment parser loop, removal, eviction ---- */
 
 /* the input buffer's bytes parsed: 0, or -1 (s->err) */
 static int parse(struct sbuf * s)
 {
-  long long took = s->webm ? webm_parse(s) : mp4_parse(s);
+  long long took = s->raw ? raw_parse(s) : s->webm ? webm_parse(s) : mp4_parse(s);
   if (took < 0) return -1;
   if (took > 0) {
     memmove(s->in, s->in + took, s->in_len - (size_t)took);
@@ -1269,6 +1470,7 @@ static void reset_parser(struct sbuf * s)
   free(s->moof);
   s->moof = NULL;
   s->in_cluster = 0;
+  s->skip_left = 0;
   s->state = WAITING;
 }
 
@@ -1381,10 +1583,13 @@ static int out_err(struct wa_out * o, const char * m)
 }
 
 /* the type addSourceBuffer was given: WebM or ISO BMFF; audio only */
-static int sb_type(const char * type, int * webm, int * audio_only)
+static int sb_type(const char * type, int * webm, int * raw, int * audio_only)
 {
+  *raw = 0;
   if (!strncasecmp(type, "video/webm", 10) || !strncasecmp(type, "audio/webm", 10)) *webm = 1;
   else if (!strncasecmp(type, "video/mp4", 9) || !strncasecmp(type, "audio/mp4", 9)) *webm = 0;
+  else if (!strncasecmp(type, "audio/mpeg", 10) && (!type[10] || type[10] == ';' || type[10] == ' ')) { *webm = 0; *raw = 'm'; }
+  else if (!strncasecmp(type, "audio/aac", 9) && (!type[9] || type[9] == ';' || type[9] == ' ')) { *webm = 0; *raw = 'a'; }
   else return -1;
   *audio_only = !strncasecmp(type, "audio/", 6);
   return 0;
@@ -1454,16 +1659,18 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
     struct msrc * ms;
     struct sbuf * s;
     char type[160];
-    int webm, audio_only;
+    int webm, raw, audio_only;
     if (a->nn < 1 || a->nb < 1 || !(ms = find_ms((int)n[0])) || ms->owner != owner) return out_err(o, "mse: no such MediaSource");
     snprintf(type, sizeof type, "%.*s", (int)(a->blen[0] < sizeof type - 1 ? a->blen[0] : sizeof type - 1), a->b[0]);
-    if (sb_type(type, &webm, &audio_only) < 0 || !*media_can_play(type))
+    if (sb_type(type, &webm, &raw, &audio_only) < 0 || !*media_can_play(type))
       return out_err(o, "NotSupportedError: a type mediad does not play from a MediaSource");
     if (ms->nsb == MAX_SB) return out_err(o, "QuotaExceededError: too many SourceBuffers");
     if (!(s = calloc(1, sizeof *s))) return out_err(o, "mse: out of memory");
     s->id = next_id++;
     s->ms = ms;
     s->webm = webm;
+    s->raw = raw;
+    s->sequence = raw != 0;               /* (generating timestamps: sequence mode) */
     s->audio_only = audio_only;
     s->win_end = INF;
     s->group_start = UNSET;
@@ -1561,6 +1768,15 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
       o->n[o->nn++] = hi == UNSET ? NAN : hi / 1e6;
       return 0;
     }
+    if (!strcmp(op, "sbEnd")) {                   /* [sb] -> [its track buffers' highest end, s; NaN none] */
+      long long hi = UNSET;
+      for (i = 0; i < s->ntb; i++) {
+        int j;
+        for (j = 0; j < s->tb[i].n; j++) if (s->tb[i].f[j].pts + s->tb[i].f[j].dur > hi) hi = s->tb[i].f[j].pts + s->tb[i].f[j].dur;
+      }
+      o->n[o->nn++] = hi == UNSET ? NAN : hi / 1e6;
+      return 0;
+    }
     if (!strcmp(op, "sbBuffered")) {
       k = sb_ranges(s, &r);
       if (put_ranges(o, r, k) < 0) { free(r); return out_err(o, "mse: out of memory"); }
@@ -1596,11 +1812,13 @@ int mse_call(int owner, int group, const char * op, const struct wa_args * a, st
     }
     if (!strcmp(op, "sbChangeType")) {            /* [sb] [type] */
       char type[160];
-      int webm, audio_only;
+      int webm, raw, audio_only;
       if (a->nb < 1) return out_err(o, "mse: sbChangeType's arguments");
       snprintf(type, sizeof type, "%.*s", (int)(a->blen[0] < sizeof type - 1 ? a->blen[0] : sizeof type - 1), a->b[0]);
-      if (sb_type(type, &webm, &audio_only) < 0 || !*media_can_play(type)) return out_err(o, "NotSupportedError: a type mediad does not play from a MediaSource");
+      if (sb_type(type, &webm, &raw, &audio_only) < 0 || !*media_can_play(type)) return out_err(o, "NotSupportedError: a type mediad does not play from a MediaSource");
       s->webm = webm;
+      if (raw && !s->sequence) { s->sequence = 1; s->group_start = s->group_end; }
+      s->raw = raw;
       s->audio_only = audio_only && s->audio_only;
       reset_parser(s);
       return 0;

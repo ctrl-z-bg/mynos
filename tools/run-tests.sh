@@ -2224,11 +2224,11 @@ if [ -f system/ramdisk.dsk ]; then
     expect "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms"
     # Media Source Extensions (V2): each stream appended to a SourceBuffer
     # (mse.c), its ranges, then played from the track buffers
-    expect "mse: mse-vp9.webm: tracks v,1,und; buffered 0.000-1.000; v 12 frames (2 key)"
-    expect "mse: mse-opus.webm: tracks a,1,und; buffered 0.000-1.008; a 51 frames (51 key)"
-    expect "mse: mse-h264.mp4: tracks v,1,und; buffered 0.167-1.167; v 12 frames (3 key)"
-    expect "mse: mse-aac.mp4: tracks a,1,und; buffered 0.000-1.021; a 48 frames (48 key)"
-    expect "mse: mse-av1.mp4: tracks v,1,und; buffered 0.000-1.000; v 12 frames (3 key)"
+    expect "mse: mse-vp9.webm: tracks v,1,und,160,120; buffered 0.000-1.000; v 12 frames (2 key)"
+    expect "mse: mse-opus.webm: tracks a,1,und,0,0; buffered 0.000-1.008; a 51 frames (51 key)"
+    expect "mse: mse-h264.mp4: tracks v,1,und,160,120; buffered 0.167-1.167; v 12 frames (3 key)"
+    expect "mse: mse-aac.mp4: tracks a,1,und,0,0; buffered 0.000-1.021; a 48 frames (48 key)"
+    expect "mse: mse-av1.mp4: tracks v,1,und,160,120; buffered 0.000-1.000; v 12 frames (3 key)"
     expect "mse: sound: opus 48000 Hz, 1020 ms"
     expect "mse: sound: aac 48000 Hz, 1002 ms"
     expect "video: h264 160x120: red@166ms green@416ms blue@666ms white@916ms"

@@ -6384,23 +6384,30 @@ let source = {js|
   const msFire = (t, type) => t.dispatchEvent(uaEvent(new Event(type)));
   // (a type a SourceBuffer takes: WebM or MP4, its codecs named, each
   // one the container carries (no video in an audio type), mediad's)
-  const mseTypeOk = type => {
+  // (relaxed: addSourceBuffer's and changeType's, a WebM without its
+  // codecs taken as browsers do; isTypeSupported wants them)
+  const mseTypeOk = (type, relaxed) => {
     type = String(type);
-    const m = /^\s*(video|audio)\/(webm|mp4)\s*(;.*)?$/i.exec(type);
+    const m = /^\s*(video|audio)\/(webm|mp4|mpeg|aac)\s*(;.*)?$/i.exec(type);
     if (!m) return false;
-    // (MP4 without parameters: its usual codecs, as browsers answer)
-    if (m[3] === undefined && m[2].toLowerCase() === "mp4") { try { return D("mediaCanPlay", type)[0] !== ""; } catch (e) { return false; } }
+    // (MPEG audio and ADTS: audio, their one codec)
+    const raw = /^(mpeg|aac)$/i.test(m[2]);
+    if (raw && m[1].toLowerCase() !== "audio") return false;
+    // (a container without parameters: its usual codecs, as browsers answer)
+    if (m[3] === undefined && (relaxed || m[2].toLowerCase() !== "webm")) { try { return D("mediaCanPlay", type)[0] !== ""; } catch (e) { return false; } }
     const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(m[3] || "");
     if (!c) return false;
     const list = (c[1] !== undefined ? c[1] : c[2]).split(",").map(x => x.trim());
     if (!list.length || list.some(x => x === "")) return false;
     const webm = m[2].toLowerCase() === "webm", audio = m[1].toLowerCase() === "audio";
     const video = x => /^(vp8|vp8\.0|vp9|vp9\.0|vp0[89]\..+|av01\..+|avc[13]\..+)$/.test(x);
-    const ok = x => webm ? /^(opus|vorbis|vp8|vp8\.0|vp9|vp9\.0|vp09\..+|av01\..+)$/.test(x)
+    const ok = x => raw ? (m[2].toLowerCase() === "mpeg" ? /^(mp3|mp4a\.6[9B]|mp4a\.40\.34)$/.test(x) : /^mp4a\.40\.(2|5|29)$/.test(x))
+      : webm ? /^(opus|vorbis|vp8|vp8\.0|vp9|vp9\.0|vp09\..+|av01\..+)$/.test(x)
       : /^(mp4a\.40\.(2|5|29)|mp4a\.6[6-9]|mp4a\.6B|mp3|opus|Opus|avc[13]\..+|vp0[89]\..+|av01\..+)$/.test(x);
     if (list.some(x => !ok(x) || (audio && video(x)))) return false;
     try { return D("mediaCanPlay", type)[0] === "probably"; } catch (e) { return false; }
   };
+  const mseGenerates = type => /^\s*audio\/(mpeg|aac)\s*(;|$)/i.test(type);
   const rangesOf = blob => {
     const d = new Float64Array(blob), l = [];
     for (let i = 0; i + 1 < d.length; i += 2) l.push([d[i], d[i + 1]]);
@@ -6455,7 +6462,7 @@ let source = {js|
     addSourceBuffer(type) {
       type = String(type);
       if (type === "") throw new TypeError("addSourceBuffer: an empty type");
-      if (!mseTypeOk(type)) throw new g.DOMException("addSourceBuffer: " + type + " is not supported", "NotSupportedError");
+      if (!mseTypeOk(type, true)) throw new g.DOMException("addSourceBuffer: " + type + " is not supported", "NotSupportedError");
       const M = this.__m;
       if (M.readyState !== "open") throw new g.DOMException("addSourceBuffer: the MediaSource is not open", "InvalidStateError");
       let r;
@@ -6465,7 +6472,9 @@ let source = {js|
         throw new g.DOMException(m, /^QuotaExceededError/.test(m) ? "QuotaExceededError" : "NotSupportedError");
       }
       const sb = Reflect.construct(EventTarget, [], SourceBuffer);
-      Object.defineProperty(sb, "__s", { value: { id: r[0][0], ms: this, updating: false, mode: "segments", ts: 0,
+      // (the generate timestamps flag: MPEG audio's and ADTS's; their mode sequence)
+      const generate = mseGenerates(type);
+      Object.defineProperty(sb, "__s", { value: { id: r[0][0], ms: this, updating: false, mode: generate ? "sequence" : "segments", ts: 0, generate,
         winStart: 0, winEnd: Infinity, removed: false, firstInit: false, parsingMedia: false, pending: 0,
         audio: [], video: [], ranges: [] } });
       sblAdd(M.sbs, sb);
@@ -6519,9 +6528,14 @@ let source = {js|
     msTask(() => msFire(ms, "sourceopen"));
   };
   // the highest end time of the SourceBuffers' ranges
+  // (the track buffers' ranges', each track's own: not the intersection)
   const msHighest = ms => {
     let hi = 0;
-    for (const sb of ms.__m.sbs.__items) for (const r of sb.__s.ranges) if (r[1] > hi && isFinite(r[1])) hi = r[1];
+    for (const sb of ms.__m.sbs.__items) {
+      let e = NaN;
+      try { e = MS("sbEnd", [sb.__s.id])[0][0]; } catch (x) {}
+      if (e > hi && isFinite(e)) hi = e;
+    }
     return hi;
   };
   // the duration change algorithm
@@ -6571,6 +6585,7 @@ let source = {js|
       const S = this.__s;
       if (S.removed) throw new g.DOMException("mode: removed from its MediaSource", "InvalidStateError");
       if (S.updating) throw new g.DOMException("mode: updating", "InvalidStateError");
+      if (S.generate && v === "segments") throw new TypeError("mode: segments, for a byte stream without timestamps");
       msReopen(S.ms);
       if (S.parsingMedia) throw new g.DOMException("mode: a media segment is being parsed", "InvalidStateError");
       S.mode = v;
@@ -6656,11 +6671,15 @@ let source = {js|
         if (!n[0]) { sbAppendError(sb, desc); return; }
         if (n[3] > 0) sbInitReceived(sb, desc, n[4]);
         // (frames past the duration: the duration grows)
-        if (!isNaN(n[5]) && (isNaN(M.duration) || n[5] > M.duration)) { try { msDurationChange(S.ms, n[5]); } catch (e) {} }
+        // (none before the first initialization segment: the duration NaN)
+        if (!isNaN(n[5]) && !isNaN(M.duration) && n[5] > M.duration) { try { msDurationChange(S.ms, n[5]); } catch (e) {} }
+        // (the element's metadata and current data first: their events
+        // queued before update and updateend, as the buffer append
+        // algorithm has them; enough data, and a seek's end, after, as
+        // browsers' pipelines tell them)
+        if (M.el) mseUpdateReady(M.el, true);
         S.updating = false;
-        msFire(sb, "update");
-        msFire(sb, "updateend");
-        if (M.el) mseUpdateReady(M.el);
+        msTask(() => { msFire(sb, "update"); msFire(sb, "updateend"); if (M.el) mseUpdateReady(M.el); });
       });
     }
     abort() {
@@ -6683,10 +6702,13 @@ let source = {js|
       if (type === "") throw new TypeError("changeType: an empty type");
       if (S.removed) throw new g.DOMException("changeType: removed from its MediaSource", "InvalidStateError");
       if (S.updating) throw new g.DOMException("changeType: updating", "InvalidStateError");
-      if (!mseTypeOk(type)) throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError");
+      if (!mseTypeOk(type, true)) throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError");
       msReopen(S.ms);
       try { MS("sbChangeType", [S.id], [new TextEncoder().encode(type)]); }
       catch (e) { throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError"); }
+      // (the generate timestamps flag, the new type's; set: mode sequence)
+      S.generate = mseGenerates(type);
+      if (S.generate) S.mode = "sequence";
     }
     remove(start, end) {
       const sb = this, S = sb.__s;
@@ -6727,7 +6749,14 @@ let source = {js|
   // SourceBuffer has had its first
   const sbInitReceived = (sb, desc, duration) => {
     const S = sb.__s, M = S.ms.__m;
-    if (isNaN(M.duration)) { try { msDurationChange(S.ms, duration); } catch (e) {} }
+    // (one it does not say: positive Infinity; not before the frames the
+    // same append has buffered after it)
+    if (isNaN(M.duration)) {
+      let d = isNaN(duration) ? Infinity : duration;
+      const hi = msHighest(S.ms);
+      if (d < hi) d = hi;
+      try { msDurationChange(S.ms, d); } catch (e) {}
+    }
     if (!S.firstInit) {
       S.firstInit = true;
       for (const t of desc.split(";")) { const [k] = t.split(","); if (k === "a") S.audio.push(t); else if (k === "v") S.video.push(t); }
@@ -6745,6 +6774,11 @@ let source = {js|
       if (S.audio.length) s.hasAudio = true;
       if (s.ready === 0 && M.sbs.__items.every(x => x.__s.firstInit)) {
         s.duration = M.duration;
+        // (the video's size its track's, known with its metadata)
+        if (!s.vw) for (const x of M.sbs.__items) for (const t of x.__s.video) {
+          const f = t.split(","), w = +f[3], h = +f[4];
+          if (!s.vw && w > 0 && h > 0) { s.vw = w; s.vh = h; try { D("mediaVideo", M.el.__h, String(w), String(h)); } catch (e) {} }
+        }
         try { MS("msReady", [M.id]); } catch (e) {}   // (mediad's session: its tracks now)
         mediaReady(M.el, s, 1);
       }
@@ -6813,29 +6847,24 @@ let source = {js|
   // the element's readyState from what is buffered at its position: none
   // (HAVE_METADATA, waiting while it plays), up to the position, a little
   // after it, or two seconds or the end (HAVE_ENOUGH_DATA)
-  const mseUpdateReady = el => {
+  const mseUpdateReady = (el, early) => {
     const s = mediaOf(el);
     if (!s.msrc || s.ready === 0) return;
     const M = s.msrc.__m, pos = s.seeking ? s.official : (s.ready === 0 ? 0 : s.official);
-    const r = mseBuffered(el).find(x => x[0] <= pos + 0.0005 && pos < x[1] + 0.0005);
+    const r = mseRangeAt(el, pos);
     let to = 1;
     if (r) {
       const ahead = r[1] - pos;
       const atEnd = M.readyState === "ended" && r[1] >= msHighest(s.msrc) - 0.0005;
       to = atEnd || ahead >= 2 ? 4 : ahead > 0.05 ? 3 : 2;
-    }
-    // (the first range a moment after 0, as a stream's start: the
-    // position goes there)
-    if (!r && !s.everPlayed && pos === 0) {
-      const first = mseBuffered(el)[0];
-      if (first && first[0] > 0 && first[0] < 1) { mediaSeekTo(el, first[0]); return; }
+      if (early && to > 2) to = Math.max(2, s.ready);
     }
     if (to < s.ready) {
       const was = s.ready;
       s.ready = to;
       if (was >= 3 && to < 3 && !s.paused) mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "waiting"); });
     } else if (to > s.ready) mediaReady(el, s, to);
-    if (s.seeking && r) mediaSeekDone(el, s);
+    if (s.seeking && r && !early) mediaSeekDone(el, s);
   };
   // attaching (MSE 2.4.1): open, sourceopen; the element's session
   // attached to the MediaSource
@@ -6883,7 +6912,15 @@ let source = {js|
   // (an object URL of a MediaSource: URL.createObjectURL's)
   g.__mseRegister = (u, b) => { if (!(b instanceof MediaSource)) return false; mseUrls.set(u, b); return true; };
   g.__mseRevoke = u => mseUrls.delete(u);
-  const mseHas = (el, t) => mseBuffered(el).some(x => x[0] <= t + 0.0005 && t < x[1] + 0.0005);
+  // (the range at t; before a first range that starts within a second
+  // of 0 (a stream's start: its first frames a moment after it), that one,
+  // as browsers have it)
+  const mseRangeAt = (el, t) => {
+    const l = mseBuffered(el);
+    return l.find(x => x[0] <= t + 0.0005 && t < x[1] + 0.0005)
+      || (l.length && t >= 0 && t < l[0][0] && l[0][0] < 1 ? l[0] : undefined);
+  };
+  const mseHas = (el, t) => mseRangeAt(el, t) !== undefined;
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
   // (for the Web Audio API's MediaElementAudioSourceNode: the element's

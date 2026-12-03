@@ -811,7 +811,10 @@ static void * video_thread(void * arg)
       s->vnext = (slot + 1) % s->vslots;
       if (!s->vstarted) {
         s->vstarted = 1;
-        if (!s->m.codec) { s->vclock = pic.pts; if (s->state == S_PLAYING) s->vsince = now_us(); }
+        /* (the clock from its start, 0 or a seek's: on from the first
+           picture's time only past a gap of more than half a second, as
+           the sound's; a page's position stays where it was while paused) */
+        if (!s->m.codec) { if (pic.pts > s->vclock + 500000) s->vclock = pic.pts; if (s->state == S_PLAYING) s->vsince = now_us(); }
       }
     }
   }
