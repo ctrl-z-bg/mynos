@@ -3598,3 +3598,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   not run. zeta 0.5 published from main 0548061 (mynos-packages
   adbf3e1): only its index entry replaced, bytecode only. Its natives
   are mynos-3rsx.52.
+- **2026-12-03** — The `browser` package removed (mynos-quc4, owner's
+  decision): it was a first quick attempt, and Ariadne, the browser
+  being developed (`origin/browser`, `doc/decisions/browser.md`),
+  replaces it. `packages/browser` and its check in the seventh boot are
+  gone, and so is its entry in mynos-packages (index.json, index-2.json,
+  README, docs, archive). There is no browser in the index until
+  Ariadne is published. `pkg` leaves an installed copy where it is.

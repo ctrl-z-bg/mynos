@@ -169,8 +169,8 @@ ariadne --time URL
 `--layout` and `--time`.
 
 **Description** Ariadne is MyNOS's new browser, being written in OCaml
-(`doc/decisions/browser.md`, `BROWSER-TODO.md`); the older `browser`
-package stays. It parses pages with the HTML Standard's parser, applies
+(`doc/decisions/browser.md`, `BROWSER-TODO.md`); it replaces the
+`browser` package, a first quick attempt, removed in December 2026. It parses pages with the HTML Standard's parser, applies
 their CSS (style sheets, selectors, the cascade, `@media`, custom
 properties) and lays them out: blocks and lines, floats, positioning,
 flexbox, grid and tables, in the Liberation fonts (Sans, Serif, Mono,
