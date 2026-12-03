@@ -12,7 +12,7 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 all: vblkd
 
 vblkd: vblkd.o ../../mynos-lib/lib/libmynos.a
-	$(CC) vblkd.o -o $@ $(LDFLAGS)
+	$(CC) vblkd.o -o $@ -lpthread $(LDFLAGS)
 
 %.o: %.c ../../mynos-lib/include/mynos_virtio.h
 	$(CC) $(CFLAGS) -c $< -o $@
