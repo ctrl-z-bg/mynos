@@ -269,8 +269,25 @@ Leroy and others, © INRIA.
 
 ## License
 
-MyNOS code is released under the GNU General Public License, version 2 or
-(at your option) any later version. The OCaml runtime keeps its own license,
-the GNU Lesser General Public License with the OCaml linking exception; the
-code under `third_party/` keeps its own (see each directory's README). See
-the header of each source file.
+As with Linux, the system is under the GPL and the programs written for it
+may have any license. [`COPYING`](COPYING) says it in full:
+
+- the kernel, the services and the system programs: the GNU General Public
+  License, version 2 or (at your option) any later version, with a note: a
+  program that uses MyNOS through its system calls and its services' IPC
+  messages is not a derived work;
+- the libraries that go inside programs (`mynos-lib/`, `mynos-runtime/`,
+  `graphics/`): the GNU Lesser General Public License, version 2.1, with
+  the OCaml static linking exception, as OCaml's runtime
+  ([`mynos-lib/COPYING.LIB`](mynos-lib/COPYING.LIB));
+- the applications (`packages/`, `ariadne/`, Zeta's examples): the MIT
+  license ([`packages/LICENSE`](packages/LICENSE)), except a package made
+  from code of others, which keeps that code's license (each spec's
+  `LICENSE`);
+- the documentation (`doc/`, but the book): Creative Commons Attribution
+  4.0, its examples of code MIT ([`doc/LICENSE`](doc/LICENSE));
+- the code under `third_party/` keeps its own (see each directory's
+  README); the OCaml runtime is INRIA's, LGPL with the same exception.
+
+Until December 2026 (v1.0-book, the `v1.x` branch) all of MyNOS was under
+the GPL-2.0-or-later.

@@ -3,7 +3,7 @@
 NAME=manual
 VERSION=1.4
 DESCRIPTION='The MyNOS Reference Manual, inside MyNOS: man pkg, man Gui (the entries of chapters 13 and 24), man -k WORD, and a window to read it all'
-LICENSE=GPL-2.0-or-later
+LICENSE='CC-BY-4.0; man: MIT'
 SRC=packages/manual
 SOURCES='md.ml manual.ml'
 COMMANDS=man

@@ -1,0 +1,17 @@
+MyNOS's documentation, this directory except doc/book, is licensed under
+the Creative Commons Attribution 4.0 International license (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+You may share and adapt it, for any purpose, provided you give
+appropriate credit ("MyNOS's documentation, by the MyNOS authors"),
+link to the license and say if changes were made.
+
+The examples of code in it (programs, commands, snippets) are also under
+the MIT license (../packages/LICENSE's text), so they can be copied into
+programs of any license freely.
+
+doc/book, the book (tag v1.0-book), is not covered by this file: it
+keeps the terms it was written under. ../COPYING says what has which
+license.
+
+SPDX-License-Identifier: CC-BY-4.0

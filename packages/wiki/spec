@@ -2,7 +2,7 @@
 NAME=wiki
 VERSION=1.1
 DESCRIPTION='Wikipedia in a window: search, read, follow the links, in any of its languages; wiki TERM prints an article in the terminal'
-LICENSE=GPL-2.0-or-later
+LICENSE=MIT
 LIBRARIES='threads str'
 SRC=packages/wiki
 SOURCES=wiki.ml
