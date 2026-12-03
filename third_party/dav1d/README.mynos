@@ -22,3 +22,6 @@ SSE2 to AVX-512, chosen at run time; pictures bit-exact with the C code.
 On AArch64 (the same day): its arm/64 NEON assembly (8-bit; not the
 dot-product, i8mm and SVE variants), src/arm's cpu.c and headers; config.h
 turns ARCH_AARCH64 on with DAV1D_ASM. Pictures bit-exact.
+
+On i386 (the same day): the same src/x86 files (their 32-bit parts: SSE2
+to SSSE3), x86_32/config.asm (ARCH_X86_32, nasm -f elf32). Bit-exact.

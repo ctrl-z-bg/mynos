@@ -22,3 +22,6 @@ C++ with -DX86_ASM -DHAVE_AVX2: the functions chosen at run time).
 
 On AArch64 (the same day): its codec/common/arm64 and decoder/core/arm64
 NEON assembly, the C++ with -DHAVE_NEON_AARCH64, as its Makefile does.
+
+On i386 (the same day): the same x86 assembly, nasm -f elf32 -DX86_32,
+the C++ with -DX86_ASM -DX86_32_ASM -DHAVE_AVX2.

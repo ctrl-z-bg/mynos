@@ -30,3 +30,7 @@ On AArch64 (the same day), its NEON: config/arm64/ from its configure for
 (the NEON dot product, i8mm and SVE disabled: MyNOS cannot tell whether a
 CPU has them); sources-arm64.txt lists its C files (the arm/neon
 intrinsics among them). Pictures bit-exact with the plain C build's.
+
+On i386 (the same day): config/x86/ from its configure for
+--target=x86-linux-gcc --as=nasm (run-time detection), sources-x86.txt and
+asm-x86.txt; vpx_ports/emms_mmx.c (-mmmx). Bit-exact.

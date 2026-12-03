@@ -8,6 +8,11 @@
 #else
 #define DAV1D_X86_64_ASM 0
 #endif
+#if defined(DAV1D_ASM) && defined(__i386__)
+#define DAV1D_X86_32_ASM 1
+#else
+#define DAV1D_X86_32_ASM 0
+#endif
 #if defined(DAV1D_ASM) && defined(__aarch64__)
 #define DAV1D_AARCH64_ASM 1
 #else
@@ -22,8 +27,8 @@
 #define ARCH_RISCV 0
 #define ARCH_RV32 0
 #define ARCH_RV64 0
-#define ARCH_X86 DAV1D_X86_64_ASM
-#define ARCH_X86_32 0
+#define ARCH_X86 (DAV1D_X86_64_ASM || DAV1D_X86_32_ASM)
+#define ARCH_X86_32 DAV1D_X86_32_ASM
 #define ARCH_X86_64 DAV1D_X86_64_ASM
 #define CONFIG_16BPC 0
 #define CONFIG_8BPC 1
@@ -31,7 +36,7 @@
 #define CONFIG_LOG 1
 #define ENDIANNESS_BIG 0
 #define HAVE_ALIGNED_ALLOC 1
-#define HAVE_ASM (DAV1D_X86_64_ASM || DAV1D_AARCH64_ASM)
+#define HAVE_ASM (DAV1D_X86_64_ASM || DAV1D_X86_32_ASM || DAV1D_AARCH64_ASM)
 #define HAVE_AS_FUNC 0
 #define HAVE_AS_ARCH_DIRECTIVE 0
 #define HAVE_AS_ARCHEXT_DOTPROD_DIRECTIVE 0

@@ -1159,6 +1159,14 @@ decoding thread, the conversion to a 1280x720 window:
   VP8 128/92/55 -> 273/181/114 fps (480p/720p/1080p), VP9 86/44/20 ->
   157/85/41, AV1 68/27/10 -> 110/55/25, H.264 92/47/22 -> 105/50/23
   (openh264's NEON covers little of its decoding).
+- **i386:** the same libraries' 32-bit x86 code (dav1d's SSE2 to SSSE3:
+  its AVX2 and AVX-512 are x86-64's; libvpx's x86-linux-gcc
+  configuration; openh264's -DX86_32), chosen at run time. MyNOS's i386
+  threads now start on a stack aligned as the ABI wants it (16 bytes, as
+  on the other two): the SIMD code keeps its 16-byte values there. In
+  MyNOS (KVM, aleforce2), every checksum equal to the plain C's:
+  VP8 713/409/248 -> 1485/1167/732 fps, VP9 329/164/77 -> 833/458/220,
+  AV1 306/125/59 -> 393/167/77, H.264 455/207/96 -> 492/220/100.
 - The libraries' objects depend on services/media/Makefile: a change of
   flags or lists rebuilds them (stale objects kept the plain C's
   configuration once).
