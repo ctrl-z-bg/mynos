@@ -708,8 +708,8 @@ let restyle_at l ~width ~height =
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
-        if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed)" ((now () -. tc0) *. 1000.)
-            (fst !Style.last_counts) (snd !Style.last_counts);
+        if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
+            (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
         s end in
         (* kept for the next layout *)
         if not l.restyled_since then begin
@@ -774,6 +774,9 @@ let rec layout_at l ~width ~height =
     trace "laid out %d wide: cascade %.0f, layout %.0f ms (%d blocks, %d dry, %d measures, %d replayed, %d sizes kept; changed by: %s)" width
       ((t1 -. t0) *. 1000.) ((now () -. t1) *. 1000.) real dry meas replayed dry_replayed (if debug then Dom_api.take_changes () else "");
     if debug then begin
+      (* (a layout of 10 ms or more: its phases, Layout.phases) *)
+      if now () -. t1 >= 0.01 then
+        trace "layout phases: %s" (String.concat ", " (List.rev_map (fun (n, t) -> Printf.sprintf "%s %.0f" n t) !Layout.phases));
       let prof = Layout.take_profile () in
       if now () -. t1 > 1.0 then
         trace "slow layout: %.0f ms, the process's CPU %.0f ms meanwhile; %s" ((now () -. t1) *. 1000.) (cpu *. 1000.) prof
@@ -2117,6 +2120,13 @@ let draw_video_cues g ~x ~y ~w ~h (cues : Dom_api.cue_shown list) =
    the window's thread, which the DOM service shares the runtime with,
    free for the scripts' calls) *)
 let page_painted : (Gfx.t * Obj.t list) option ref = ref None
+(* the page it painted (as scrolled), for {!Layout.damage}; and the frames
+   painted again only where their page changed *)
+let painted_page : Layout.page option ref = ref None
+let frames_damaged = ref 0
+(* ARIADNE_DAMAGE_CHECK: each frame painted only where it changed
+   compared with one painted whole, the pixels that differ told *)
+let damage_check = Sys.getenv_opt "ARIADNE_DAMAGE_CHECK" <> None
 (* the videos' boxes in the last page painted (the window's coordinates,
    cut to what was seen): a new picture alone repaints just them *)
 let video_rects : (int * int * int * int) list ref = ref []
@@ -3416,7 +3426,7 @@ let window first =
                 | _ -> ())
            | None -> ())
         | _ -> () in
-      let to_keep = ref None in
+      let to_keep = ref None and to_keep_page = ref None in
       selection := Option.map ordered st.sel;
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
@@ -3431,7 +3441,10 @@ let window first =
           let key = Obj.repr page :: Obj.repr top :: Obj.repr page_x :: Obj.repr box_y :: Obj.repr box_w :: Obj.repr box_h
                     :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
-                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> (!Dom_api.canvas_gen, !Dom_api.media_gen)))
+                    (* (two ints, not a tuple: a new tuple at each frame was
+                       never the same object, no frame was ever kept) *)
+                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.canvas_gen))
+                    :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.media_gen))
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
           (* (the videos' pictures apart: a new one alone, only their boxes
              painted again, over the page kept) *)
@@ -3439,7 +3452,47 @@ let window first =
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)
           let keepable = st.focus = None && st.popup = None && not (locked && Hashtbl.length l.frames > 0) && not no_paint_cache in
+          (* only the page changed (the same view, pictures, fonts...; the
+             tree's version apart): where its painting differs, painted
+             again over the last frame, if that is a small part of it *)
+          let damaged = match !page_painted, !painted_page with
+            | Some (_, k), Some old when keepable && !video_rects = [] && List.length k = List.length key
+                                         && List.for_all2 (fun a b -> a == b) (List.tl (List.tl k)) (List.tl (List.tl key))
+                                         && List.hd k == List.hd key ->
+              (match Layout.damage old page with
+               | Some rects ->
+                 let rects = List.filter_map (fun (x, y, w, h) ->
+                     let ax = max box_x (x + page_x) and ay = max box_y (y + top)
+                     and bx = min (box_x + box_w) (x + page_x + w) and by = min (box_y + box_h) (y + top + h) in
+                     if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None) rects in
+                 let area = List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 rects in
+                 if area * 4 <= box_w * box_h then Some rects else None
+               | None -> None)
+            | _ -> None in
           (match !page_painted with
+           | Some (buf, _) when damaged <> None ->
+             incr frames_damaged;
+             Gfx.blit buf 0 0 g box_x box_y box_w box_h;
+             let tp0 = now () in
+             List.iter (fun (rx, ry, rw, rh) ->
+                 Gfx.with_clip rx ry rw rh (fun () ->
+                     Gfx.fill g rx ry rw rh page.background;
+                     paint_items l page ~ox:page_x ~oy:top ~vy0:ry ~vy1:(ry + rh) ~depth:0)) (Option.get damaged);
+             paint_time := !paint_time +. (now () -. tp0);
+             if damage_check then begin
+               let part = Gfx.create (max 1 box_w) (max 1 box_h) and whole = Gfx.create (max 1 box_w) (max 1 box_h) in
+               Gfx.blit g box_x box_y part 0 0 box_w box_h;
+               Gfx.fill g box_x box_y box_w box_h page.background;
+               paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
+               Gfx.blit g box_x box_y whole 0 0 box_w box_h;
+               let n = ref 0 in
+               for i = 0 to Bigarray.Array1.dim part.Gfx.pixels - 1 do
+                 if Bigarray.Array1.unsafe_get part.Gfx.pixels i <> Bigarray.Array1.unsafe_get whole.Gfx.pixels i then incr n
+               done;
+               trace "damage check: %s" (if !n = 0 then "the same" else Printf.sprintf "%d pixels differ (painted again: %s)" !n
+                   (String.concat " " (List.map (fun (x, y, w, h) -> Printf.sprintf "%d,%d %dx%d" x y w h) (Option.get damaged))))
+             end;
+             to_keep := Some key; to_keep_page := Some page
            | Some (buf, k) when keepable && same_key k key ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h
@@ -3454,7 +3507,7 @@ let window first =
              (* (the same boxes again: a video's rect recorded where it was
                 drawn, only those cut by the clips above) *)
              if !video_rects = [] then video_rects := rects;
-             to_keep := Some key
+             to_keep := Some key; to_keep_page := Some page
            | _ ->
              incr frames_painted;
              frames_drawn := [];
@@ -3466,7 +3519,7 @@ let window first =
              mark "paint";
              (* kept once Gui.scroll has returned: its clip (the window's
                 coordinates) would cut the copy (the buffer's) *)
-             to_keep := Some key);
+             to_keep := Some key; to_keep_page := Some page);
           (* the caret of the editing host the keys go to (its page's or
              frame's layout's box for the selection's position), over the
              page, cut to the page's or the frame's box *)
@@ -3528,7 +3581,8 @@ let window first =
            | Some (b, _) when b.Gfx.width = box_w && b.Gfx.height = box_h -> b
            | _ -> Gfx.create (max 1 box_w) (max 1 box_h) in
          Gfx.blit g box_x box_y buf 0 0 box_w box_h;
-         page_painted := Some (buf, key)
+         page_painted := Some (buf, key);
+         painted_page := !to_keep_page
        | None -> ());
       (* the sideways bar, at the view's foot: dragged, the page follows *)
       if max_h > 0 then begin
@@ -3953,12 +4007,12 @@ let window first =
       if debug && now () -. !frames_told >= 10. then begin
         (* (and the memory: Ariadne's heap, the system's free pages; an
            hour's radio shows them flat) *)
-        trace "window: %d frames painted, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
-          !frames_painted !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
+        trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
+          !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
           (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
         paint_time := 0.;
-        frames_painted := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
+        frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now ()
       end;
       if now () -. t_frame > 0.05 then
         trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"
