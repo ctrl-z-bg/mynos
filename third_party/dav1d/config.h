@@ -1,7 +1,19 @@
 /* dav1d's config.h for MyNOS (meson's, written by hand: README.mynos):
-   plain C, no assembly, 8-bit pictures only; the same on the i386, the
-   x86-64 and AArch64 (no architecture's own code) */
-#define ARCH_AARCH64 0
+   8-bit pictures only; the architecture's own code (its assembly: x86's
+   SSE, AVX2 and AVX-512, chosen at run time; AArch64's NEON, without the
+   dot product, i8mm and SVE: MyNOS has no getauxval to tell) where the
+   build gives DAV1D_ASM (services/media/Makefile), plain C elsewhere */
+#if defined(DAV1D_ASM) && defined(__x86_64__)
+#define DAV1D_X86_64_ASM 1
+#else
+#define DAV1D_X86_64_ASM 0
+#endif
+#if defined(DAV1D_ASM) && defined(__aarch64__)
+#define DAV1D_AARCH64_ASM 1
+#else
+#define DAV1D_AARCH64_ASM 0
+#endif
+#define ARCH_AARCH64 DAV1D_AARCH64_ASM
 #define ARCH_ARM 0
 #define ARCH_LOONGARCH 0
 #define ARCH_LOONGARCH32 0
@@ -10,16 +22,26 @@
 #define ARCH_RISCV 0
 #define ARCH_RV32 0
 #define ARCH_RV64 0
-#define ARCH_X86 0
+#define ARCH_X86 DAV1D_X86_64_ASM
 #define ARCH_X86_32 0
-#define ARCH_X86_64 0
+#define ARCH_X86_64 DAV1D_X86_64_ASM
 #define CONFIG_16BPC 0
 #define CONFIG_8BPC 1
 #define CONFIG_ASM_DEBUG 0
 #define CONFIG_LOG 1
 #define ENDIANNESS_BIG 0
 #define HAVE_ALIGNED_ALLOC 1
-#define HAVE_ASM 0
+#define HAVE_ASM (DAV1D_X86_64_ASM || DAV1D_AARCH64_ASM)
+#define HAVE_AS_FUNC 0
+#define HAVE_AS_ARCH_DIRECTIVE 0
+#define HAVE_AS_ARCHEXT_DOTPROD_DIRECTIVE 0
+#define HAVE_AS_ARCHEXT_I8MM_DIRECTIVE 0
+#define HAVE_AS_ARCHEXT_SVE_DIRECTIVE 0
+#define HAVE_AS_ARCHEXT_SVE2_DIRECTIVE 0
+#define HAVE_DOTPROD 0
+#define HAVE_I8MM 0
+#define HAVE_SVE 0
+#define HAVE_SVE2 0
 #define HAVE_C11_GENERIC 1
 #define HAVE_CLOCK_GETTIME 1
 #define HAVE_DLSYM 0

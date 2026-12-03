@@ -14,3 +14,11 @@ images' g++ ($MYNOS_GXX) through musl-gcc (musl's headers), with
 -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics; its new
 and delete are services/media/cxxrt.cpp's. mediad decodes H.264 video
 with it (services/media/vcodec.c).
+
+On the x86-64 (2026-12-03, the owner's V3): its x86 assembly too,
+codec/common/x86 and codec/decoder/core/x86 from the same tag, as its
+Makefile builds them for x86_64 (nasm -f elf64 -DUNIX64 -DHAVE_AVX2; the
+C++ with -DX86_ASM -DHAVE_AVX2: the functions chosen at run time).
+
+On AArch64 (the same day): its codec/common/arm64 and decoder/core/arm64
+NEON assembly, the C++ with -DHAVE_NEON_AARCH64, as its Makefile does.

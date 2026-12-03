@@ -120,7 +120,9 @@ from any container. libvorbis is also the format's reference decoder.
   That way it builds and behaves the same on i386, x86-64 and AArch64.
 - Each library's SIMD code (x86's SSE and AVX, AArch64's NEON) is added
   later, one architecture at a time, when a measurement in MyNOS shows it
-  is needed.
+  is needed. **Replaced (the owner's, 2026-12-03):** efficiency is a goal
+  of its own, so each library's SIMD is used on every architecture that
+  has it, "fast enough" or not: no wasted cycles (V3, below).
 
 ### 3. The protocol: media/1
 
@@ -1118,6 +1120,48 @@ HDMI or the Sound Blaster. `run-qemu.sh` adds `virtio-sound-pci` (output
 only) on AArch64 and, with `VIRTIO=1`, on the x86-64; the i386 keeps its
 Sound Blaster 16 (`SOUNDCARD=` chooses). Lane g hears every tone through
 it on AArch64's `virt` and the x86-64, as on the i386's SB16.
+
+### V3 as built (2026-12-03): SIMD, and the conversion
+
+The owner's principle: efficiency is a goal of its own; SIMD wherever a
+library has it, "fast enough" or not (choice 2's rule replaced).
+
+Measured with `MEDIATOOL_TIME=WxH` (mediatool: each picture decoded,
+then converted to WxH as mediad does for a window; a checksum of the
+pictures), 10 s of moving test pattern at 30 frames a second, one
+decoding thread, the conversion to a 1280x720 window:
+
+| | x86-64, KVM, plain C | AArch64 (Pi 4), KVM, plain C |
+|---|---|---|
+| VP8 480p / 720p / 1080p | 767 / 464 / 288 fps | 128 / 92 / 55 fps |
+| VP9 | 370 / 191 / 90 | 86 / 44 / 20 |
+| AV1 | 344 / 139 / 63 | 68 / 27 / 10 |
+| H.264 | 553 / 251 / 114 | 92 / 47 / 22 |
+| the conversion (a picture) | 5.3-6.2 ms | 24-34 ms |
+
+- **The conversion** (vcodec.c, `vpicture_rgb`) first: each column's
+  places and weights computed once a picture, each row's once a row, the
+  rows blended, then the columns, then the matrix, in passes a compiler
+  vectorizes; the same sums, regrouped: every picture's checksum equal.
+  15.8 -> 5.1 ms (720p, the host), 36 -> 10 ms to 1920x1080.
+- **The decoders' SIMD on the x86-64** (the host, the same tests): their
+  pictures bit-exact with the plain C's:
+  - dav1d's assembly (SSE2 to AVX-512, run-time choice): AV1 232 -> 688
+    fps (480p), 102 -> 337 (720p), 46 -> 133 (1080p);
+  - libvpx's (SSE2 to AVX2, run-time choice): VP9 1080p 60 -> 142,
+    VP8 1080p 184 -> 429;
+  - openh264's (SSE2, AVX2): H.264 1080p 76 -> 97 (its CABAC parsing,
+    C, the rest).
+- **AArch64:** the three libraries' NEON (dav1d's arm/64 assembly,
+  libvpx's NEON intrinsics, openh264's arm64 assembly), plain NEON: MyNOS
+  has no getauxval for the dot product, i8mm and SVE. In MyNOS on the Pi
+  (KVM), every checksum equal to the plain C's:
+  VP8 128/92/55 -> 273/181/114 fps (480p/720p/1080p), VP9 86/44/20 ->
+  157/85/41, AV1 68/27/10 -> 110/55/25, H.264 92/47/22 -> 105/50/23
+  (openh264's NEON covers little of its decoding).
+- The libraries' objects depend on services/media/Makefile: a change of
+  flags or lists rebuilds them (stale objects kept the plain C's
+  configuration once).
 
 ## Testing
 
