@@ -1045,6 +1045,12 @@ let call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
+  (* (ARIADNE_PRESCRIPT: a file's script run in each page before its own,
+     as a developer's: what to watch from the start) *)
+  | "prescript", [] ->
+    (match Sys.getenv_opt "ARIADNE_PRESCRIPT" with
+     | Some f when f <> "" -> (try [ In_channel.with_open_bin f In_channel.input_all ] with _ -> [])
+     | _ -> [])
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]

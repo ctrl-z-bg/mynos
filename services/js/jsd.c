@@ -412,6 +412,16 @@ static JSValue microtask_checkpoint(JSContext * cx, JSValueConst this_val, int a
 
 /* __random(n): n random bytes (at most 65536), the kernel's (getrandom),
    as an ArrayBuffer: crypto.getRandomValues's source */
+/* __htmlDDA(obj): obj given the [[IsHTMLDDA]] internal slot (ECMAScript's
+   Annex B: typeof "undefined", falsy, == null): the HTML Standard's
+   document.all, which the prelude makes */
+static JSValue html_dda(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
+  (void)this_val;
+  if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(cx, "__htmlDDA: an object");
+  JS_SetIsHTMLDDA(cx, argv[0]);
+  return JS_DupValue(cx, argv[0]);
+}
+
 static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSValueConst * argv) {
   static unsigned char buf[65536];
   int32_t n = 0;
@@ -824,6 +834,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, console, "error", JS_NewCFunctionMagic(c->cx, console_print, "error", 1, JS_CFUNC_generic_magic, 2));
   JS_SetPropertyStr(c->cx, global, "console", console);
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
+  JS_SetPropertyStr(c->cx, global, "__htmlDDA", JS_NewCFunction(c->cx, html_dda, "__htmlDDA", 1));
   JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
   JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
   JS_SetPropertyStr(c->cx, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));

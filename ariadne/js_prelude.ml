@@ -12820,6 +12820,61 @@ let source = {js|
     item(i) { return this.__items()[i >>> 0] ?? null; }
     [Symbol.iterator]() { return this.__items().values(); }
   }
+  // document.all (the HTML Standard's HTMLAllCollection): the document's
+  // elements in tree order, by index, or by id or name (one element, or
+  // an HTMLCollection of those), callable (its legacy caller); with
+  // [[IsHTMLDDA]] (jsd's __htmlDDA): typeof "undefined", falsy, == null,
+  // as browsers' (a page's !v && v !== document.all: YouTube's Polymer
+  // Resin, its search results hidden). Without that slot, none (a truthy
+  // document.all is old IE's to scripts)
+  class HTMLAllCollection {
+    constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
+    get length() { return this.__els().length; }
+    item(nameOrIndex) {
+      if (nameOrIndex === undefined) return null;
+      const k = String(nameOrIndex), els = this.__els();
+      // (an array index: the element there)
+      if (/^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295) return els[+k] ?? null;
+      return this.namedItem(k);
+    }
+    namedItem(name) {
+      name = String(name);
+      if (name === "") return null;
+      const named = () => this.__els().filter(e => e.id === name || (allNamedTags.has(e.localName) && e.namespaceURI === XHTML_NS && e.getAttribute("name") === name));
+      const l = named();
+      return l.length === 0 ? null : l.length === 1 ? l[0] : collection(HTMLCollection, named, true);
+    }
+    [Symbol.iterator]() { return this.__els().values(); }
+  }
+  const allNamedTags = new Set(["a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea"]);
+  const allCollections = new WeakMap();
+  const allCollectionOf = doc => {
+    const known = allCollections.get(doc);
+    if (known) return known;
+    const els = () => [...doc.getElementsByTagName("*")];
+    const target = function () {};
+    // (a function's own length and name: not the collection's)
+    delete target.length; delete target.name;
+    Object.setPrototypeOf(target, HTMLAllCollection.prototype);
+    Object.defineProperty(target, "__els", { value: els });
+    const isIndex = k => typeof k === "string" && /^(0|[1-9][0-9]*)$/.test(k);
+    const p = new Proxy(target, {
+      get(t, k, r) {
+        if (isIndex(k)) return els()[+k];
+        if (typeof k === "string" && !(k in t)) { const v = HTMLAllCollection.prototype.namedItem.call(r, k); return v === null ? undefined : v; }
+        return Reflect.get(t, k, r);
+      },
+      has(t, k) { return isIndex(k) ? +k < els().length : (k in t) || (typeof k === "string" && HTMLAllCollection.prototype.namedItem.call(p, k) !== null); },
+      apply(t, self, args) { return args.length ? HTMLAllCollection.prototype.item.call(p, args[0]) : null; },
+    });
+    g.__htmlDDA(p);
+    allCollections.set(doc, p);
+    return p;
+  };
+  if (typeof g.__htmlDDA === "function") {
+    Object.defineProperty(Document.prototype, "all", { configurable: true, enumerable: true, get() { return allCollectionOf(this); } });
+    g.HTMLAllCollection = HTMLAllCollection;
+  }
   Object.defineProperty(Document.prototype, "styleSheets", { configurable: true, get() {
     if (this.__sheets) return this.__sheets;
     const t = inst(StyleSheetList), doc = this;
@@ -13916,6 +13971,8 @@ let source = {js|
     // the page's own scripts: Ariadne runs them
     // (the platform's functions built-in from here: the page's own are not)
     markBuiltins();
+    // (a developer's script first, ARIADNE_PRESCRIPT)
+    { const p = D("prescript"); if (p.length) try { (0, g.eval)(p[0]); } catch (e) { g.console.error("prescript: " + e); } }
     markStarted(g.document);
   };
   // the platform's functions as built-in function objects (WebIDL: its
