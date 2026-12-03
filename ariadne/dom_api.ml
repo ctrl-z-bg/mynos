@@ -10,8 +10,12 @@
    as it is now) *)
 type geometry = {
   box : Dom.node -> (int * int * int * int * int array) option;
-      (* the border box on the page, and the borders' widths (top, right,
-         bottom, left); None: no box (display: none) *)
+      (* the border box on the page (transformed: its bounds), and the
+         borders' widths (top, right, bottom, left); None: no box
+         (display: none) *)
+  laid_box : Dom.node -> (int * int * int * int) option;
+      (* the border box as laid out, before transforms (CSSOM View's
+         offset and client sizes); None: the same as box's *)
   viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
   page_height : unit -> int;                        (* the page's height (a layout) *)
   scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
@@ -25,7 +29,7 @@ type geometry = {
 }
 
 let no_geometry = {
-  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
+  box = (fun _ -> None); laid_box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
@@ -1388,7 +1392,11 @@ let call_ t op (args : string list) : string list =
      | None -> [ "!"; "no such request" ])
   | "box", [ n ] ->
     (match t.geometry.box (node t n) with
-     | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
+     | Some (x, y, w, h, b) ->
+       (* (then the laid out box, if a transform changes it) *)
+       let laid = match t.geometry.laid_box (node t n) with
+         | Some (lx, ly, lw, lh) when (lx, ly, lw, lh) <> (x, y, w, h) -> [ lx; ly; lw; lh ] | _ -> [] in
+       List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
      | None -> [])
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))

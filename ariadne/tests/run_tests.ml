@@ -185,6 +185,19 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* CSSOM View: a transformed element's box as laid out (offsetWidth,
+     clientWidth) and its bounds after the transform (getBoundingClientRect);
+     a child's likewise (mynos-3a9g.45) *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=t style="transform: scale(0.5); transform-origin: 0 0; width: 200px; height: 100px"><p id=c style="margin:0; width: 80px; height: 20px">x</p></div>
+     <div id=u style="width: 30px; height: 10px"></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let wh ?laid id = match Layout.element_box ?laid idx (find id) with Some r -> (r.rx, r.ry, r.rw, r.rh) | None -> (-1, -1, -1, -1) in
+   check "layout: a transformed box as laid out, and its bounds after the transform"
+     (wh ~laid:true "t" = (0, 0, 200, 100) && wh "t" = (0, 0, 100, 50)
+      && wh ~laid:true "c" = (0, 0, 80, 20) && wh "c" = (0, 0, 40, 10)
+      && wh ~laid:true "u" = wh "u"));
   (* a box replayed lower (the box above it grew): its transformed groups
      as laying it out there gives them, their items moved and the same
      transform about the moved origin (mynos-3a9g.71) *)

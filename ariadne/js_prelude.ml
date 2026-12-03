@@ -412,6 +412,9 @@ let source = {js|
     return sum;
   }
   function boxOf(el) { const r = D("box", el.__h); return r.length ? r.map(Number) : null; }
+  // (the box as laid out, before transforms: CSSOM View's offset and
+  // client sizes and offsets; getBoundingClientRect's is boxOf's)
+  function laidBoxOf(el) { const b = boxOf(el); return b && b.length > 8 ? b.slice(8, 12).concat(b.slice(4, 8)) : b; }
   // the scroll and the window's size (no layout); the page's height only
   // when asked (it needs one)
   function view() {
@@ -1661,35 +1664,35 @@ let source = {js|
     }
     getClientRects() { return makeRectList(boxOf(this) ? [this.getBoundingClientRect()] : []); }
     get offsetParent() { return one(D("offsetParent", this.__h)); }
-    get offsetWidth() { const b = boxOf(this); return b ? b[2] : 0; }
-    get offsetHeight() { const b = boxOf(this); return b ? b[3] : 0; }
+    get offsetWidth() { const b = laidBoxOf(this); return b ? b[2] : 0; }
+    get offsetHeight() { const b = laidBoxOf(this); return b ? b[3] : 0; }
     // (CSSOM View: relative to the offsetParent's padding edge; to the
     // initial containing block's origin when it is null or the body)
     // (as laid out, not as scrolled: the scroll containers' offsets from
     // its parent up to its offsetParent added back)
     get offsetLeft() {
-      const b = boxOf(this); if (!b) return 0;
+      const b = laidBoxOf(this); if (!b) return 0;
       const p = this.offsetParent;
       const x = b[0] + scrolledBetween(this, p, 0);
       if (!p || p === g.document.body) return x;
-      const pb = boxOf(p);
+      const pb = laidBoxOf(p);
       return x - (pb ? pb[0] + pb[7] : 0);
     }
     get offsetTop() {
-      const b = boxOf(this); if (!b) return 0;
+      const b = laidBoxOf(this); if (!b) return 0;
       const p = this.offsetParent;
       const y = b[1] + scrolledBetween(this, p, 1);
       if (!p || p === g.document.body) return y;
-      const pb = boxOf(p);
+      const pb = laidBoxOf(p);
       return y - (pb ? pb[1] + pb[4] : 0);
     }
     get clientWidth() {
       if (this === g.document.documentElement) return view().w;
-      const b = boxOf(this); return b ? b[2] - b[5] - b[7] : 0;
+      const b = laidBoxOf(this); return b ? b[2] - b[5] - b[7] : 0;
     }
     get clientHeight() {
       if (this === g.document.documentElement) return view().h;
-      const b = boxOf(this); return b ? b[3] - b[4] - b[6] : 0;
+      const b = laidBoxOf(this); return b ? b[3] - b[4] - b[6] : 0;
     }
     get clientTop() { const b = boxOf(this); return b ? b[4] : 0; }
     get clientLeft() { const b = boxOf(this); return b ? b[7] : 0; }
@@ -4932,7 +4935,7 @@ let source = {js|
       set(v) { this.__async = !!v; this.toggleAttribute("async", !!v); } } });
   ifaces.HTMLScriptElement.supports = t => t === "classic";
   const imgSize = (img, v) => {
-    const b = boxOf(img);
+    const b = laidBoxOf(img);
     if (b) {
       const cs = typeof g.getComputedStyle === "function" ? g.getComputedStyle(img) : null;
       const pad = k => cs ? parseFloat(cs[k]) || 0 : 0;

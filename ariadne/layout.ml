@@ -130,11 +130,17 @@ type hit = { hx : int; hy : int; hw : int; hh : int; hnode : Dom.node;
              ho : int list;              (* ... at the same level: tree order (the items' order key) *)
              htext : tsrc option;        (* a word's or space's: its text (carets) *)
              hstick : int;               (* inside a sticky box: its element (its innermost), else 0 *)
-             hclip : (int * int * int * int) option }
+             hclip : (int * int * int * int) option;
              (* the overflow clip it is cut by (x0, y0, x1, y1), as its
                 items are: hit testing misses it outside (CSS Overflow 3:
                 clipped content is not hit); its scrollable overflow,
                 the whole box *)
+             hu : (int * int * int * int) option }
+             (* under a transform (its own or an ancestor's): its box as
+                laid out, before any (x, y, w, h); hx... are then the
+                transformed box's bounds. CSSOM View's offset and client
+                sizes are the laid out box's, getBoundingClientRect the
+                transformed one's *)
 
 type page = {
   items : item array;
@@ -398,6 +404,9 @@ type mark = { mi : int; ml : int; ma : int; mh : int; mf : int; ms : int }
 let mark o = { mi = Dynarray.length o.items_; ml = Dynarray.length o.links_; ma = List.length o.anchors_;
                mh = Dynarray.length o.hits_; mf = Dynarray.length o.frags_; ms = List.length o.scrollers_ }
 
+(* a hit's laid out box (hu) moved with it *)
+let move_hu dx dy = Option.map (fun (x, y, w, h) -> (x + dx, y + dy, w, h))
+
 (* an item moved by (dx, dy) *)
 let move_item dx dy = function
   (* (an empty fill, a slot's that nothing filled: left at 0,0) *)
@@ -453,11 +462,11 @@ let translate o m dx dy =
     done;
     for i = m.mh to Dynarray.length o.hits_ - 1 do
       let h = Dynarray.get o.hits_ i in
-      Dynarray.set o.hits_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip }
+      Dynarray.set o.hits_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip; hu = move_hu dx dy h.hu }
     done;
     for i = m.mf to Dynarray.length o.frags_ - 1 do
       let h = Dynarray.get o.frags_ i in
-      Dynarray.set o.frags_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip }
+      Dynarray.set o.frags_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip; hu = move_hu dx dy h.hu }
     done;
     for i = m.ml to Dynarray.length o.links_ - 1 do
       let l = Dynarray.get o.links_ i in
@@ -548,7 +557,7 @@ let scrolled page ~sx ~sy =
     | Some (x, y, q) when x = sx && y = sy -> q
     | _ ->
       let move_clip dx dy = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
-      let move_hit dx dy h = { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip dx dy h.hclip } in
+      let move_hit dx dy h = { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip dx dy h.hclip; hu = move_hu dx dy h.hu } in
       let move_link dx dy l = { l with lx = l.lx + dx; ly = l.ly + dy } in
       let moved a idx f = if idx = [||] then a else (let a = Array.copy a in Array.iter (fun i -> a.(i) <- f a.(i)) idx; a) in
       (* the fixed boxes, by the scroll *)
@@ -629,11 +638,14 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
       for i = from to len - 1 do set i (get i) done in
     let map_clip = Option.map (fun (a, b, c, d) ->
         let x, y, w, h = map_rect full a b (c - a) (d - b) in (x, y, x + w, y + h)) in
+    (* (the laid out box kept, the first transform's: an inner one's under
+       an outer one keeps its own) *)
+    let laid h = match h.hu with Some _ -> h.hu | None -> Some (h.hx, h.hy, h.hw, h.hh) in
     remap (fun i -> let h = Dynarray.get o.hits_ i in
-            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip })
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip; hu = laid h })
       (Dynarray.set o.hits_) (Dynarray.length o.hits_) m.mh;
     remap (fun i -> let h = Dynarray.get o.frags_ i in
-            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip })
+            let hx, hy, hw, hh = map_rect full h.hx h.hy h.hw h.hh in { h with hx; hy; hw; hh; hclip = map_clip h.hclip; hu = laid h })
       (Dynarray.set o.frags_) (Dynarray.length o.frags_) m.mf;
     remap (fun i -> let l = Dynarray.get o.links_ i in
             let lx, ly, lw, lh = map_rect full l.lx l.ly l.lw l.lh in { l with lx; ly; lw; lh })
@@ -2293,7 +2305,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     o.clip <- Option.map (fun (a, b, c, d) -> (a - dx, b - dy, c - dx, d - dy)) o.clip
   end;
   let hit_slot = Dynarray.length o.hits_ in
-  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext = None; hclip = None; hstick = 0 };
+  if o.dry = 0 then Dynarray.add_last o.hits_ { hx = 0; hy = 0; hw = 0; hh = 0; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext = None; hclip = None; hstick = 0; hu = None };
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
@@ -2462,7 +2474,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     end
   end;
   o.clip <- saved_clip;
-  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = (Dynarray.get o.hits_ hit_slot).ho; htext = None; hclip = o.clip; hstick = 0 };
+  if o.dry = 0 then Dynarray.set o.hits_ hit_slot { hx = bx; hy = y; hw = bw; hh = h; hnode = n; hpe = st.pointer_events && st.visible; hz = o.zkey; ho = (Dynarray.get o.hits_ hit_slot).ho; htext = None; hclip = o.clip; hstick = 0; hu = None };
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
@@ -2747,7 +2759,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
              | Some (tnode, tstart, tend), Space -> Some { tnode; tstart; tend; tshown = " "; tfont = f }
              | _ -> None in
-           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext; hclip = o.clip; hstick = 0 }
+           Dynarray.add_last o.frags_ { hx = !cx + rdx; hy = fy; hw = aw; hh = fh; hnode = owner; hpe = a.st.pointer_events && a.st.visible; hz = o.zkey; ho = o.oprefix @ [ o.oseq ]; htext; hclip = o.clip; hstick = 0; hu = None }
          | _ -> ());
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
@@ -4507,30 +4519,45 @@ let union a b =
   { rx = x0; ry = y0; rw = x1 - x0; rh = y1 - y0 }
 
 (* by element: its block box (the last laid out), its fragments' union *)
-type index = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t }
+(* [ublocks], [uinline]: the laid out boxes (before transforms) of those
+   a transform maps (hu) *)
+type index = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
+               ublocks : (int, rect) Hashtbl.t; uinline : (int, rect) Hashtbl.t }
 
 let index page =
   let blocks = Hashtbl.create 1024 and inline = Hashtbl.create 1024 in
-  Array.iter (fun h -> Hashtbl.replace blocks h.hnode.Dom.id { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh }) page.hits;
+  let ublocks = Hashtbl.create 16 and uinline = Hashtbl.create 16 in
+  let laid h = match h.hu with Some (x, y, w, hh) -> Some { rx = x; ry = y; rw = w; rh = hh } | None -> None in
+  Array.iter (fun h ->
+      Hashtbl.replace blocks h.hnode.Dom.id { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh };
+      match laid h with Some r -> Hashtbl.replace ublocks h.hnode.Dom.id r | None -> Hashtbl.remove ublocks h.hnode.Dom.id) page.hits;
   Array.iter (fun h ->
       let r = { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh } in
       Hashtbl.replace inline h.hnode.Dom.id
-        (match Hashtbl.find_opt inline h.hnode.id with Some u -> union u r | None -> r)) page.frags;
-  { blocks; inline }
+        (match Hashtbl.find_opt inline h.hnode.id with Some u -> union u r | None -> r);
+      let lr = Option.value (laid h) ~default:r in
+      Hashtbl.replace uinline h.hnode.Dom.id
+        (match Hashtbl.find_opt uinline h.hnode.id with Some u -> union u lr | None -> lr)) page.frags;
+  { blocks; inline; ublocks; uinline }
 
 (* an element's box: its block box, else the union of its own and its
-   descendants' inline fragments (None: not laid out, display: none...) *)
-let element_box idx (n : Dom.node) =
-  match Hashtbl.find_opt idx.blocks n.id with
+   descendants' inline fragments (None: not laid out, display: none...);
+   [laid]: as laid out, before transforms (CSSOM View's offsetWidth...),
+   else their bounds after them (getBoundingClientRect) *)
+let element_box ?(laid = false) idx (n : Dom.node) =
+  let block id = if laid then (match Hashtbl.find_opt idx.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.blocks id)
+    else Hashtbl.find_opt idx.blocks id in
+  let inline_of id = Hashtbl.find_opt (if laid then idx.uinline else idx.inline) id in
+  match block n.id with
   | Some r -> Some r
   | None ->
     let acc = ref None in
     Nodes.flat_walk n ~leave:ignore ~enter:(fun x ->
-        (match Hashtbl.find_opt idx.inline x.id with
+        (match inline_of x.id with
          | Some r -> acc := Some (match !acc with Some u -> union u r | None -> r)
          | None -> ());
         (* a block inside: its box counts whole *)
-        (match Hashtbl.find_opt idx.blocks x.id with
+        (match block x.id with
          | Some r when x != n -> acc := Some (match !acc with Some u -> union u r | None -> r); false
          | _ -> true));
     !acc

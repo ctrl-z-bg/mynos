@@ -442,7 +442,9 @@ let geometry_of s : Dom_api.geometry =
     match List.assoc_opt n.id page.Layout.scrollers with
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
-      match Hashtbl.find_opt idx.Layout.blocks n.id, Style.get styles n with
+      (* (as laid out: before transforms) *)
+      let block id = match Hashtbl.find_opt idx.Layout.ublocks id with Some r -> Some r | None -> Hashtbl.find_opt idx.Layout.blocks id in
+      match block n.id, Style.get styles n with
       | Some r, Some st ->
         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
         let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
@@ -451,7 +453,7 @@ let geometry_of s : Dom_api.geometry =
         let pad i = Layout.px st.padding.(i) ~of_:pw in
         Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
             if x != n then
-              (match Layout.element_box idx x with
+              (match Layout.element_box ~laid:true idx x with
                | Some b ->
                  right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
                  (* (an in-flow child: the end padding after it, its
@@ -487,7 +489,7 @@ let geometry_of s : Dom_api.geometry =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
     let styles = styled_now s in
-    let box n = let _, idx, _ = laid_out s in Layout.element_box idx n in
+    let box n = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
     match Style.get styles n with
     | None -> ""
     | Some st ->
@@ -674,7 +676,10 @@ let geometry_of s : Dom_api.geometry =
     Option.map (fun (x, y, h) -> (x - sx, y - sy, h)) (Layout.caret_rect page n b) in
   (* a media query as the viewport is: the cascade's own test *)
   let media q = let w, h = s.view in Style.media_ok ~width:w ~height:h (Css.parse_values q) in
-  { box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  let laid_box n =
+    let _, idx, _ = laid_out s in
+    Option.map (fun (r : Layout.rect) -> (r.rx, r.ry, r.rw, r.rh)) (Layout.element_box ~laid:true idx n) in
+  { box; laid_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* localStorage (the HTML Standard's): an origin's, every page of it sees
    it while Ariadne runs; keys in the order they were set *)

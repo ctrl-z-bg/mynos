@@ -349,6 +349,12 @@ let preload_scan text =
   go 200_000;
   (!base, List.rev !urls)
 
+(* the window's viewport (its view's inside), as last drawn: the srcset
+   candidate the layout will pick; a page's scripts' viewport until the
+   window draws it (their resize steps: none for the first) *)
+let fetch_width = ref 878
+and fetch_height = ref 600
+
 let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
@@ -500,7 +506,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
-  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:878 ~height:600
+  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -882,10 +888,6 @@ let enqueue ?(first = false) job =
     trace "workers start";
     for _ = 1 to 3 do Loader.spawn "images" worker done
   end
-
-(* the page's width, for the srcset candidate the layout will pick *)
-let fetch_width = ref 878
-and fetch_height = ref 600
 
 (* a page's pictures, fetched: those of its img elements, in order *)
 let fetch_pictures l =
@@ -1329,7 +1331,7 @@ let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
 (* an element's width in the page's last layout (sizes=auto) *)
 let laid_width l (n : Dom.node) =
   match l.lazy_index with
-  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box idx n)
+  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box ~laid:true idx n)
   | None -> None
 
 (* the HTML Standard's images: each img with a src (or srcset) fetches
