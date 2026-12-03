@@ -72,6 +72,7 @@ struct context {
   int dom_svc;                           /* ... its entry in doms[] (-1: none) */
   int audio;                             /* it called __audio (mediad's
                                             objects to forget with it) */
+  int mse;                               /* it called __mse (likewise) */
   /* promises rejected with no handler yet (the HTML Standard's "about to
      be notified rejected promises"): told after the run's jobs */
   JSValue unhandled[32][2];              /* the promise, the reason */
@@ -438,7 +439,24 @@ static JSValue random_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
 #define AUDIO_WAIT_MS 120000
 static int media_port = -1;             /* (mediad's port, once looked up) */
 
+static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const char * protocol);
+
 static JSValue audio_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  (void)this;
+  return objects_call(cx, argc, argv, "webaudio/1");
+}
+
+/* __mse(op, numbers, blobs): Media Source Extensions' objects at mediad
+   (protocol mse/1, as webaudio/1: a MediaSource, its SourceBuffers, the
+   bytes appended as they are) */
+static JSValue mse_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  (void)this;
+  return objects_call(cx, argc, argv, "mse/1");
+}
+
+static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const char * protocol)
 {
   struct context * c = JS_GetContextOpaque(cx);
   wire_writer w;
@@ -449,16 +467,15 @@ static JSValue audio_call(JSContext * cx, JSValueConst this, int argc, JSValueCo
   int ch = -1;
   long t0;
   JSValue res, nums, blobs;
-  (void)this;
   if (argc < 3) return JS_ThrowTypeError(cx, "__audio: op, numbers, blobs");
   if (!(op = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
   wire_writer_init(&w);
-  wire_put_cstring(&w, "webaudio/1");
+  wire_put_cstring(&w, protocol);
   wire_put_int(&w, 0);
   wire_put_cstring(&w, op);
   JS_FreeCString(cx, op);
   wire_put_int(&w, c->id);
-  c->audio = 1;
+  if (protocol[0] == 'w') c->audio = 1; else c->mse = 1;
   {
     JSValue len = JS_GetPropertyStr(cx, argv[1], "length");
     JS_ToUint32(cx, &nn, len);
@@ -809,6 +826,7 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   JS_SetPropertyStr(c->cx, global, "__random", JS_NewCFunction(c->cx, random_bytes, "__random", 1));
   JS_SetPropertyStr(c->cx, global, "__crypto", JS_NewCFunction(c->cx, webcrypto_call, "__crypto", 1));
   JS_SetPropertyStr(c->cx, global, "__audio", JS_NewCFunction(c->cx, audio_call, "__audio", 3));
+  JS_SetPropertyStr(c->cx, global, "__mse", JS_NewCFunction(c->cx, mse_call, "__mse", 3));
   JS_SetPropertyStr(c->cx, global, "__evalScript", JS_NewCFunction(c->cx, jscache_eval_js, "__evalScript", 2));
   JS_SetPropertyStr(c->cx, global, "__microtaskCheckpoint", JS_NewCFunction(c->cx, microtask_checkpoint, "__microtaskCheckpoint", 0));
   if (dom_len > 0 && dom_len < sizeof c->dom) {
@@ -831,15 +849,16 @@ static int new_context(int owner, const char * dom, unsigned int dom_len, struct
   return i;
 }
 
-/* the Web Audio objects of context id, at mediad, freed (it goes) */
-static void audio_forget(int id)
+/* the Web Audio (or MSE) objects of context id, at mediad, freed (it
+   goes) */
+static void audio_forget(int id, const char * protocol)
 {
   wire_writer w;
   mynos_msg_t * msg = NULL;
   int ch = media_port >= 0 ? mynos_connectToPort(media_port) : -1;
   if (ch < 0) return;
   wire_writer_init(&w);
-  wire_put_cstring(&w, "webaudio/1");
+  wire_put_cstring(&w, protocol);
   wire_put_int(&w, 0);
   wire_put_cstring(&w, "forget");
   wire_put_int(&w, id);
@@ -857,7 +876,8 @@ static void free_context(struct context * c)
   c->n_unhandled = 0;
   if (rs->running == c) rs->running = NULL;
   if (c->dom[0]) dom_release(c->dom_svc);
-  if (c->audio) audio_forget(c->id);
+  if (c->audio) audio_forget(c->id, "webaudio/1");
+  if (c->mse) audio_forget(c->id, "mse/1");
   JS_FreeContext(c->cx);
   /* the runtime with its last context */
   if (--rs->users == 0) { JS_FreeRuntime(c->rt); dcache_clear(rs); free(rs->dcache); free(rs); }

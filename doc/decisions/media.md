@@ -835,7 +835,60 @@ changes during playback (`resize`), `playbackRate`, MediaSource.
   (our runner's copy has none). `media-elements` with video: 631 of 734
   (481 of 699 before `canPlayType`).
 
-Next: fragmented MP4 video (V2).
+**Media Source Extensions** (V2, 2026-12-03):
+
+- mediad's `mse.c`: a page's MediaSources and SourceBuffers (protocol
+  mse/1, as webaudio/1: an operation, numbers and blobs, the page's
+  script context the group whose objects go with it; jsd's `__mse`, the
+  bytes appended straight from the script, as they are). Each
+  SourceBuffer's byte stream (WebM: the EBML header, Info and Tracks,
+  Clusters of SimpleBlocks and BlockGroups; ISO BMFF: ftyp and moov with
+  mvex, then moof and mdat, styp, sidx and emsg passed over) goes through
+  the segment parser loop into track buffers of coded frames (times in
+  microseconds from the container's ticks; MP4's leading empty edits put
+  a track later, a video's first edit's media time taken off as the
+  reordering's delay), by the coded frame processing (timestampOffset,
+  the append window, sequence mode, random access points, the frames
+  overlapped and those decoded after them removed). Ranges: frames
+  closer than twice the longest of their track's one range (a WebM
+  block's duration is the next one's start; a cluster's last, estimated).
+  Removal, eviction past a quota (48 MB, 12 for sound alone: from the
+  start up to the frames playing, then from the far end), changeType.
+- A session attached to a MediaSource (media/1 `mse_attach`) plays from
+  the track buffers (`format_mse`): its tracks chosen when the page's
+  element has its metadata (`msReady`); the sound in time order, a gap of
+  half a second at most played as silence (the clock right), a longer
+  one waited for; the video in decode order from the key frame before a
+  seek, a new decoder at a new configuration (a stream's switch of size);
+  its end once `endOfStream` was called and all is played.
+- The prelude's MediaSource, SourceBuffer and SourceBufferList, as the
+  specification's algorithms say (prepare append, the buffer append in a
+  task, the append error, the range removal, the end of stream, the
+  duration change); `URL.createObjectURL(mediaSource)` and a media
+  element attached through it (its MediaSource taken as its `src` is
+  set); its readyState from what is buffered at its position, waiting
+  when there is none, a seek done once its place is buffered; buffered,
+  seekable (a live range), duration the MediaSource's.
+- Found on the way: `document.body`'s setter; mediad's sessions 64, not
+  16 (a page's elements each hold one while it lives).
+- `mediatool --mse` (the host's and lane g's): fragmented MP4 (H.264,
+  AV1, AAC, Opus) and WebM (VP9, Opus) streams of `tests/media`,
+  appended, played from the track buffers, removed from the middle on.
+
+- The page's AudioTrackList and VideoTrackList are event targets now; a
+  SourceBuffer's tracks (their language its initialization segment's)
+  in its lists and its element's (addtrack, removetrack, change);
+  `getVideoPlaybackQuality()` (mediad's pictures shown and dropped).
+- **WPT** `media-source`: 333 of 492 subtests (the worker and
+  ManagedMediaSource tests, MPEG audio and ADTS byte streams not yet).
+  `media-elements` 639 of 734, text tracks 314 of 364: none lost.
+- **dash.js** 5.3.0 plays Akamai's Big Buck Bunny DASH stream (H.264 and
+  AAC in fragmented MP4, from the internet) in Ariadne under KVM: 30
+  frames a second, none dropped over half a minute, its buffer window
+  moving (appended ahead, removed behind).
+
+Next: YouTube's player (VP9 or AV1 with Opus); fragmented MP4 video in
+plain files; the rest of WPT `media-source`.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

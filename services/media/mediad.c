@@ -38,6 +38,7 @@
 #include <mynos_sound.h>
 #include "media.h"
 #include "webaudio.h"
+#include "mse.h"
 #include "vcodec.h"
 
 #define SERVICE  "media"
@@ -49,8 +50,9 @@
    caller's (jsd's: a page's context, forgotten when it goes). For jsd's
    __audio */
 #define WEBAUDIO "webaudio/1"
+#define MSE "mse/1"
 
-#define MAXSESSION 16
+#define MAXSESSION 64
 #define TICK_MS 20               /* the player's pace while something plays */
 
 /* a session's state, as status says it */
@@ -709,8 +711,17 @@ static void * video_thread(void * arg)
       continue;
     }
     /* (a picture decoded ahead at most: the next one waits for its time) */
+    memset(&p, 0, sizeof p);
     r = s->m.fmt->video(&s->m, &p);
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
+    /* (a stream's new configuration, MSE's: a decoder for it) */
+    if (r == MEDIA_OK && p.reconfig) {
+      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err);
+      if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
+      vdec_close(s->vdec);
+      s->vdec = d;
+      waitkey = 0;
+    }
     if (r != MEDIA_OK) {                         /* its end (an error: the sound plays on) */
       if (r == MEDIA_ERROR) mynos_log("mediad: session %d: video: %s\n", s->id, s->m.error ? s->m.error : "?");
       if (!flushed) {                            /* (the pictures held back: shown first) */
@@ -894,6 +905,9 @@ static const wire_request_doc requests[] = {
     "in ms (low 24 bits, high), the pictures shown, dropped, the picture's own width and "
     "height) in its first rows of width words, then each slot's pixels (0xRRGGBB). Each "
     "picture is shown at its time; another ring replaces the one before." },
+  { 0, "mse_attach", "(session:I,source:I)", "U",
+    "The session plays a page's MediaSource (mse/1's object: its SourceBuffers' track buffers), "
+    "not bytes fed; its end, the MediaSource's end of stream." },
 };
 
 static void describe(int ch)
@@ -923,7 +937,18 @@ static struct session * owned(int ch, int id, int caller)
 
 /* webaudio/1's call: its operation, numbers and blobs to wa_call; its
    answer back */
-static void webaudio(int ch, wire_reader * r, int caller)
+typedef int (*object_call)(int owner, int group, const char * op, const struct wa_args * a, struct wa_out * o);
+static void objects(int ch, wire_reader * r, int caller, object_call call);
+static void webaudio(int ch, wire_reader * r, int caller) { objects(ch, r, caller, wa_call); }
+
+/* mse/1's calls (Media Source Extensions: mse.c), as webaudio/1's */
+static void mse(int ch, wire_reader * r, int caller)
+{
+  objects(ch, r, caller, mse_call);
+  pthread_cond_broadcast(&vwake);                  /* (frames for a video waiting) */
+}
+
+static void objects(int ch, wire_reader * r, int caller, object_call call)
 {
   char op[48];
   double nums[64];
@@ -945,7 +970,7 @@ static void webaudio(int ch, wire_reader * r, int caller)
   for (k = 0; k < nb; k++) blobs[k] = wire_get_string(r, &blen[k]);
   if (r->error || !wire_at_end(r)) { reply_error(ch, "malformed request"); return; }
   a.nn = (int)nn; a.n = nums; a.nb = (int)nb; a.b = blobs; a.blen = blen;
-  if (wa_call(caller, group, op, &a, &o) < 0) { reply_error(ch, o.error); wa_out_free(&o); return; }
+  if (call(caller, group, op, &a, &o) < 0) { reply_error(ch, o.error); wa_out_free(&o); return; }
   wire_writer_init(&w);
   wire_reply_ok(&w);
   wire_put_int(&w, o.nn);
@@ -977,8 +1002,12 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     webaudio(ch, &r, caller);
     return;
   }
+  if (!r.error && n == strlen(MSE) && !memcmp(id, MSE, n)) {
+    mse(ch, &r, caller);
+    return;
+  }
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
-    reply_error(ch, "protocol: mediad speaks " PROTOCOL " and " WEBAUDIO);
+    reply_error(ch, "protocol: mediad speaks " PROTOCOL ", " WEBAUDIO " and " MSE);
     return;
   }
   kind = (int)wire_get_int(&r);
@@ -1207,6 +1236,17 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if ((err = video_start(s))) { reply_error(ch, err); return; }
     pthread_cond_broadcast(&vwake);
     reply_unit(ch);
+    return;
+  }
+  case 16: {                                       /* mse_attach */
+    int sid = (int)wire_get_int(&r), id = (int)wire_get_int(&r);
+    const char * err = NULL;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->m.opened || s->m.fmt) { reply_error(ch, "mse_attach: the session has a media already"); return; }
+    if (mse_attach(&s->m, id, &err) < 0) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_signal(&wake);
     return;
   }
   default:

@@ -989,6 +989,15 @@ let call_ t op (args : string list) : string list =
        Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
      | _ -> ());
     r
+  (* a MediaSource's resource (V2): a video's, its node's *)
+  | "mediaOpenMse", [ source; video; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpenMse" [ source; video ] in
+    (match r with
+     | [ id ] when id <> "" && video = "1" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
   (* its video's own size: the layout's *)
   | "mediaVideo", [ n; w; h ] ->
     let e = node t n in
@@ -999,7 +1008,7 @@ let call_ t op (args : string list) : string list =
     changed (); []
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
-    | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute") as op, args -> t.media op args
+    | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute" | "mediaQuality") as op, args -> t.media op args
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]

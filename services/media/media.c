@@ -284,6 +284,7 @@ static int codec_known(const struct format * f, const char * c, size_t n, int vi
     return !strcasecmp(buf, "mp4a.40.2") || !strcasecmp(buf, "mp4a.40.5") ||
       !strcasecmp(buf, "mp4a.40.29") || !strcasecmp(buf, "mp4a.40.1") || !strcasecmp(buf, "mp4a.40") ||
       !strcasecmp(buf, "mp4a.69") || !strcasecmp(buf, "mp4a.6B") || !strcasecmp(buf, "mp4a.40.34") ||
+      !strcasecmp(buf, "mp4a.66") || !strcasecmp(buf, "mp4a.67") || !strcasecmp(buf, "mp4a.68") ||
       !strcmp(buf, "mp3") || !strcmp(buf, "opus") || !strcasecmp(buf, "Opus");
   if (f == &format_mkv) return !strcmp(buf, "opus") || !strcmp(buf, "vorbis");
   if (f == &format_ogg) return !strcmp(buf, "opus") || !strcmp(buf, "vorbis") || !strcmp(buf, "flac");

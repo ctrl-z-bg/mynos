@@ -2743,12 +2743,15 @@ let source = {js|
   g.FileReader = FileReader;
   if (g.URL) {
     g.URL.createObjectURL = function (b) {
+      if (!(g.Blob && b instanceof g.Blob) && !(g.MediaSource && b instanceof g.MediaSource))
+        throw new TypeError("createObjectURL: not a Blob or a MediaSource");
       const u = "blob:" + (g.location && g.location.origin && g.location.origin !== "null" ? g.location.origin : "null")
         + "/" + g.crypto.randomUUID();
+      if (g.__mseRegister && g.__mseRegister(u, b)) return u;
       blobs.set(u, b);
       return u;
     };
-    g.URL.revokeObjectURL = function (u) { blobs.delete(String(u)); };
+    g.URL.revokeObjectURL = function (u) { blobs.delete(String(u)); if (g.__mseRevoke) g.__mseRevoke(String(u)); };
   }
 
   // Worker (the HTML Standard's dedicated workers): its script in a
@@ -5129,16 +5132,53 @@ let source = {js|
   iface("HTMLTitleElement", ["TITLE"]);
   Object.defineProperty(ifaces.HTMLTitleElement.prototype, "text", { configurable: true,
     get() { return this.textContent; }, set(v) { this.textContent = v; } });
-  const makeAudioTrackList = listInterface("AudioTrackList", { getTrackById() { return null; } });
-  const makeVideoTrackList = listInterface("VideoTrackList", { getTrackById() { return null; } });
+  // AudioTrackList and VideoTrackList: event targets (addtrack,
+  // removetrack, change), indexed, made here
+  const trackListKey = {};
+  const trackListClass = name => {
+    const C = ({ [name]: class extends EventTarget {
+      constructor(key) { if (key !== trackListKey) throw new TypeError("Illegal constructor"); super(); Object.defineProperty(this, "__items", { value: [] }); }
+      get length() { return this.__items.length; }
+      getTrackById(id) { id = String(id); return this.__items.find(t => t.id === id) || null; }
+      [Symbol.iterator]() { return this.__items[Symbol.iterator](); }
+    } })[name];
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { configurable: true, value: name });
+    for (const h of ["change", "addtrack", "removetrack"])
+      Object.defineProperty(C.prototype, "on" + h, { configurable: true, enumerable: true,
+        get() { return (this.__on && this.__on[h]) || null; },
+        set(v) { (this.__on || (this.__on = {}))[h] = typeof v === "function" ? v : null; } });
+    g[name] = C;
+    return items => {
+      const l = new C(trackListKey);
+      for (const t of items) { l.__items.push(t); Object.defineProperty(l, l.__items.length - 1, { value: t, enumerable: true, configurable: true }); }
+      return l;
+    };
+  };
+  const makeAudioTrackList = trackListClass("AudioTrackList");
+  const makeVideoTrackList = trackListClass("VideoTrackList");
+  Object.defineProperty(g.VideoTrackList.prototype, "selectedIndex", { configurable: true, enumerable: true,
+    get() { return this.__items.findIndex(t => t.__on === true); } });
   // a resource's audio and video tracks (4.8.11.10): mediad plays the
   // first of each, so a list holds one or none; each element's lists are
   // its own ([SameObject]), their track made again with each resource
   const AudioTrack = opaqueInterface("AudioTrack"), VideoTrack = opaqueInterface("VideoTrack");
+  const VideoPlaybackQuality = opaqueInterface("VideoPlaybackQuality");
+  // (a track's own properties, __p: a MediaSource's tracks', its
+  // initialization segment's; its SourceBuffer, __sb)
   for (const [C, flag] of [[AudioTrack, "enabled"], [VideoTrack, "selected"]]) {
-    const ro = v => ({ configurable: true, enumerable: true, get() { return v; } });
-    Object.defineProperties(C.prototype, { id: ro(""), kind: ro("main"), label: ro(""), language: ro(""),
-      [flag]: { configurable: true, enumerable: true, get() { return this.__on; }, set(v) { this.__on = !!v; } } });
+    const ro = (k, v) => ({ configurable: true, enumerable: true, get() { return this.__p && this.__p[k] !== undefined ? this.__p[k] : v; } });
+    Object.defineProperties(C.prototype, { id: ro("id", ""), kind: ro("kind", "main"), label: ro("label", ""), language: ro("language", ""),
+      sourceBuffer: { configurable: true, enumerable: true, get() { return this.__sb || null; } },
+      [flag]: { configurable: true, enumerable: true, get() { return this.__on; },
+        set(v) {
+          v = !!v;
+          if (this.__on === v) return;
+          // (a video selected: the others of its list not; a change at the
+          // lists it is in)
+          if (flag === "selected" && v && this.__lists) for (const l of this.__lists) for (const t of l.__items) if (t !== this) t.__on = false;
+          this.__on = v;
+          if (this.__lists) for (const l of this.__lists) g.setTimeout(() => l.dispatchEvent(new Event("change")), 0);
+        } } });
   }
   const mediaTrackList = (s, key, make, C, has) => {
     const list = s[key] || (s[key] = make([]));
@@ -5296,6 +5336,8 @@ let source = {js|
     s.hasAudio = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
+    // (a MediaSource attached: detached)
+    if (s.msrc) mseDetach(s);
   };
   const mediaMarches = (el, s) => {
     // (the played ranges: from where it started playing to now)
@@ -5450,6 +5492,9 @@ let source = {js|
   };
   const mediaFetch = (el, url, hint, fail) => {
     const s = mediaOf(el), gen = s.gen;
+    // (a MediaSource's object URL: attached, nothing fetched)
+    const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
+    if (ms) { mseAttach(el, ms, fail); return; }
     // preload=none: suspended until it is played or seeks
     if (mediaPreload(el) === "none" && !el.hasAttribute("autoplay") && s.paused && s.waitNone === null) {
       s.network = 1;
@@ -5542,7 +5587,8 @@ let source = {js|
       }
       else if (k === "meta") {
         const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
-        if (s.ready === 0) {
+        // (a MediaSource's readiness its SourceBuffers')
+        if (s.ready === 0 && !s.msrc) {
           s.duration = ms < 0 ? Infinity : ms / 1000;
           mediaReady(el, s, 1);
           if (s.defaultStart > 0) { const t = s.defaultStart; s.defaultStart = 0; mediaSeekTo(el, t); }
@@ -5558,7 +5604,7 @@ let source = {js|
       } else if (k === "duration") {
         // (learned later: an Ogg's, from its last page)
         const d = +r[i + 1] / 1000; i += 2;
-        if (s.ready > 0 && d !== s.duration) { s.duration = d; mediaTask(el, () => mfire(el, "durationchange")); }
+        if (s.ready > 0 && d !== s.duration && !s.msrc) { s.duration = d; mediaTask(el, () => mfire(el, "durationchange")); }
       } else if (k === "loaded") {
         i += 1; s.loaded = true;
         // (progress while it loads; then idle, and suspend)
@@ -5588,16 +5634,18 @@ let source = {js|
         if (st === 3 && !s.seeking && !s.ended && s.ready > 0) mediaEnded(el, s);
       } else i++;
     }
+    // (a MediaSource's: its readiness as its position moves)
+    if (s.msrc) mseUpdateReady(el);
     // progress (every 350 ms or so while bytes come), stalled (none for 3 s)
-    if (s.network === 2 && s.fed !== s.lastProgressBytes && now - s.lastProgress >= 350) {
+    if (s.network === 2 && !s.msrc && s.fed !== s.lastProgressBytes && now - s.lastProgress >= 350) {
       s.lastProgress = now; s.lastProgressBytes = s.fed;
       mediaTask(el, () => mfire(el, "progress"));
     }
-    if (s.network === 2 && !s.held && !s.stalled && now - s.lastBytes > 3000) { s.stalled = true; mediaTask(el, () => mfire(el, "stalled")); }
+    if (s.network === 2 && !s.msrc && !s.held && !s.stalled && now - s.lastBytes > 3000) { s.stalled = true; mediaTask(el, () => mfire(el, "stalled")); }
     // (the current position moved: time marches on, normal playback)
     if (!s.showPoster && !s.seeking && s.ttList && s.ttList.__items.length) ttMarch(el, !s.paused);
     // timeupdate while it plays (every 250 ms)
-    if (!s.paused && !s.seeking && now - s.lastUpdate >= 250) { s.lastUpdate = now; mediaTask(el, () => mfire(el, "timeupdate")); }
+    if (!s.paused && !s.seeking && s.ready >= 3 && now - s.lastUpdate >= 250) { s.lastUpdate = now; mediaTask(el, () => mfire(el, "timeupdate")); }
     // taken out of the document: paused
     if (s.connected && !el.isConnected) {
       s.connected = false;
@@ -5616,6 +5664,7 @@ let source = {js|
   const mediaEnded = (el, s) => {
     if (el.hasAttribute("loop")) { mediaSeekTo(el, 0); if (!s.paused && s.res !== null) MR("mediaPlay", s.res); return; }
     s.ended = true;
+    if (isFinite(s.duration) && s.duration > 0) s.time = s.official = s.duration;
     mediaMarches(el, s);
     mediaTask(el, () => {
       mfire(el, "timeupdate");
@@ -5649,6 +5698,8 @@ let source = {js|
     mediaPolling(el);
   };
   const mediaSeekDone = (el, s) => {
+    // (a MediaSource's: once its media at the new place is buffered)
+    if (s.msrc && !mseHas(el, s.official)) return;
     const gen = s.seekGen;
     Promise.resolve().then(() => {
       if (s.seekGen !== gen || !s.seeking) return;
@@ -5720,6 +5771,11 @@ let source = {js|
     readyState: { configurable: true, enumerable: true, get() { return mediaOf(this).ready; } },
     buffered: { configurable: true, enumerable: true, get() {
       const s = mediaOf(this);
+      if (s.msrc) {
+        const r = mseBuffered(this), key = JSON.stringify(r);
+        if (s.bufKey !== key) { s.bufKey = key; s.bufObj = timeRanges(r); }
+        return s.bufObj;
+      }
       if (s.ready === 0) return timeRanges([]);
       if (s.loaded && s.fedFrom === 0) return timeRanges([[0, s.duration]]);
       if (!(s.total > 0 && isFinite(s.duration))) return timeRanges([]);
@@ -5730,6 +5786,18 @@ let source = {js|
       return timeRanges(l); } },
     seekable: { configurable: true, enumerable: true, get() {
       const s = mediaOf(this);
+      // (a MediaSource's: to its duration; infinite: its live range, or
+      // what is buffered)
+      if (s.msrc) {
+        const M = s.msrc.__m, d = M.duration;
+        if (isNaN(d)) return timeRanges([]);
+        if (d === Infinity) {
+          const b = mseBuffered(this);
+          if (M.live) return timeRanges([[Math.min(M.live[0], b.length ? b[0][0] : M.live[0]), Math.max(M.live[1], b.length ? b[b.length - 1][1] : M.live[1])]]);
+          return timeRanges(b.length ? [[0, b[b.length - 1][1]]] : []);
+        }
+        return timeRanges([[0, d]]);
+      }
       return timeRanges(s.ready > 0 && isFinite(s.duration) ? [[0, s.duration]] : []); } },
     duration: { configurable: true, enumerable: true, get() { return mediaOf(this).duration; } },
     currentTime: { configurable: true, enumerable: true, get() {
@@ -5771,9 +5839,11 @@ let source = {js|
       set(v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", v); } },
     audioTracks: { configurable: true, enumerable: true, get() {
       const s = mediaOf(this);
+      if (s.msrc) return s.msAlist;
       return mediaTrackList(s, "alist", makeAudioTrackList, AudioTrack, s.ready > 0 && s.hasAudio); } },
     videoTracks: { configurable: true, enumerable: true, get() {
       const s = mediaOf(this);
+      if (s.msrc) return s.msVlist;
       return mediaTrackList(s, "vlist", makeVideoTrackList, VideoTrack, this.localName === "video" && s.ready > 0 && s.vw > 0); } } });
   // ---- text tracks (the HTML Standard's 4.8.11.11, WebVTT's API): a
   // media element's list of text tracks (its track elements', in tree
@@ -6286,6 +6356,521 @@ let source = {js|
       return t;
     } });
   Object.defineProperty(media.prototype, "textTracks", { configurable: true, enumerable: true, get() { return ttListOf(this); } });
+  // ---- Media Source Extensions (W3C, V2: doc/decisions/media.md,
+  // choice 7): MediaSource, SourceBuffer, SourceBufferList. The byte
+  // streams and their track buffers are mediad's (mse/1: __mse, the bytes
+  // straight from here); the objects' states, events and exceptions are
+  // here, as the specification's algorithms say. A media element given a
+  // MediaSource's object URL attaches it (its session plays from the
+  // track buffers); its readyState, buffered, seekable and duration follow
+  // the SourceBuffers ----
+  const MS = (op, nums, blobs) => g.__mse(op, nums || [], blobs || []);
+  const mseKey = {};
+  const mseUrls = new Map();               // object URL -> MediaSource
+  const msTask = f => g.setTimeout(f, 0);
+  const msFire = (t, type) => t.dispatchEvent(uaEvent(new Event(type)));
+  // (a type a SourceBuffer takes: WebM or MP4, its codecs named, each
+  // one the container carries (no video in an audio type), mediad's)
+  const mseTypeOk = type => {
+    type = String(type);
+    const m = /^\s*(video|audio)\/(webm|mp4)\s*(;.*)?$/i.exec(type);
+    if (!m) return false;
+    // (MP4 without parameters: its usual codecs, as browsers answer)
+    if (m[3] === undefined && m[2].toLowerCase() === "mp4") { try { return D("mediaCanPlay", type)[0] !== ""; } catch (e) { return false; } }
+    const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(m[3] || "");
+    if (!c) return false;
+    const list = (c[1] !== undefined ? c[1] : c[2]).split(",").map(x => x.trim());
+    if (!list.length || list.some(x => x === "")) return false;
+    const webm = m[2].toLowerCase() === "webm", audio = m[1].toLowerCase() === "audio";
+    const video = x => /^(vp8|vp8\.0|vp9|vp9\.0|vp0[89]\..+|av01\..+|avc[13]\..+)$/.test(x);
+    const ok = x => webm ? /^(opus|vorbis|vp8|vp8\.0|vp9|vp9\.0|vp09\..+|av01\..+)$/.test(x)
+      : /^(mp4a\.40\.(2|5|29)|mp4a\.6[6-9]|mp4a\.6B|mp3|opus|Opus|avc[13]\..+|vp0[89]\..+|av01\..+)$/.test(x);
+    if (list.some(x => !ok(x) || (audio && video(x)))) return false;
+    try { return D("mediaCanPlay", type)[0] === "probably"; } catch (e) { return false; }
+  };
+  const rangesOf = blob => {
+    const d = new Float64Array(blob), l = [];
+    for (let i = 0; i + 1 < d.length; i += 2) l.push([d[i], d[i + 1]]);
+    return l;
+  };
+  const intersectRanges = (a, b) => {
+    const r = [];
+    let i = 0, j = 0;
+    while (i < a.length && j < b.length) {
+      const lo = Math.max(a[i][0], b[j][0]), hi = Math.min(a[i][1], b[j][1]);
+      if (lo < hi) r.push([lo, hi]);
+      if (a[i][1] < b[j][1]) i++; else j++;
+    }
+    return r;
+  };
+  class SourceBufferList extends EventTarget {
+    constructor(key) { if (key !== mseKey) throw new TypeError("Illegal constructor"); super(); Object.defineProperty(this, "__items", { value: [] }); }
+    get length() { return this.__items.length; }
+    [Symbol.iterator]() { return this.__items[Symbol.iterator](); }
+  }
+  for (const h of ["addsourcebuffer", "removesourcebuffer"]) onProp(SourceBufferList, h);
+  const sblAdd = (l, sb) => { l.__items.push(sb); syncIndexed(l, l.__items); msTask(() => msFire(l, "addsourcebuffer")); };
+  const sblRemove = (l, sb) => {
+    const i = l.__items.indexOf(sb);
+    if (i < 0) return false;
+    l.__items.splice(i, 1); syncIndexed(l, l.__items);
+    msTask(() => msFire(l, "removesourcebuffer"));
+    return true;
+  };
+  g.SourceBufferList = SourceBufferList;
+  class MediaSource extends EventTarget {
+    constructor() {
+      super();
+      const id = MS("msNew")[0][0];
+      Object.defineProperty(this, "__m", { value: { id, readyState: "closed", duration: NaN, el: null,
+        sbs: new SourceBufferList(mseKey), active: new SourceBufferList(mseKey), live: null } });
+    }
+    static isTypeSupported(type) { return mseTypeOk(type); }
+    static get canConstructInDedicatedWorker() { return false; }
+    get sourceBuffers() { return this.__m.sbs; }
+    get activeSourceBuffers() { return this.__m.active; }
+    get readyState() { return this.__m.readyState; }
+    get duration() { return this.__m.readyState === "closed" ? NaN : this.__m.duration; }
+    set duration(v) {
+      v = Number(v);
+      if (isNaN(v) || v < 0) throw new TypeError("duration: not a time");
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("duration: the MediaSource is not open", "InvalidStateError");
+      if (M.sbs.__items.some(sb => sb.__s.updating)) throw new g.DOMException("duration: a SourceBuffer is updating", "InvalidStateError");
+      msDurationChange(this, v);
+    }
+    addSourceBuffer(type) {
+      type = String(type);
+      if (type === "") throw new TypeError("addSourceBuffer: an empty type");
+      if (!mseTypeOk(type)) throw new g.DOMException("addSourceBuffer: " + type + " is not supported", "NotSupportedError");
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("addSourceBuffer: the MediaSource is not open", "InvalidStateError");
+      let r;
+      try { r = MS("sbAdd", [M.id], [new TextEncoder().encode(type)]); }
+      catch (e) {
+        const m = String(e && e.message || e);
+        throw new g.DOMException(m, /^QuotaExceededError/.test(m) ? "QuotaExceededError" : "NotSupportedError");
+      }
+      const sb = Reflect.construct(EventTarget, [], SourceBuffer);
+      Object.defineProperty(sb, "__s", { value: { id: r[0][0], ms: this, updating: false, mode: "segments", ts: 0,
+        winStart: 0, winEnd: Infinity, removed: false, firstInit: false, parsingMedia: false, pending: 0,
+        audio: [], video: [], ranges: [] } });
+      sblAdd(M.sbs, sb);
+      return sb;
+    }
+    removeSourceBuffer(sb) {
+      const M = this.__m;
+      if (!(sb instanceof SourceBuffer)) throw new TypeError("removeSourceBuffer: not a SourceBuffer");
+      if (!M.sbs.__items.includes(sb)) throw new g.DOMException("removeSourceBuffer: not this MediaSource's", "NotFoundError");
+      const S = sb.__s;
+      if (S.updating) {
+        S.pending++;                        // (the append's task dropped)
+        S.updating = false;
+        msTask(() => { msFire(sb, "abort"); msFire(sb, "updateend"); });
+      }
+      mseTracksRemove(sb, M.el ? mediaOf(M.el) : null);
+      sblRemove(M.active, sb);
+      sblRemove(M.sbs, sb);
+      S.removed = true;
+      try { MS("sbRemove", [S.id]); } catch (e) {}
+      if (M.el) mseUpdateReady(M.el);
+    }
+    endOfStream(error) {
+      const M = this.__m;
+      if (error !== undefined && error !== "network" && error !== "decode") throw new TypeError("endOfStream: network or decode");
+      if (M.readyState !== "open") throw new g.DOMException("endOfStream: the MediaSource is not open", "InvalidStateError");
+      if (M.sbs.__items.some(sb => sb.__s.updating)) throw new g.DOMException("endOfStream: a SourceBuffer is updating", "InvalidStateError");
+      msEndOfStream(this, error);
+    }
+    setLiveSeekableRange(start, end) {
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("setLiveSeekableRange: the MediaSource is not open", "InvalidStateError");
+      start = Number(start); end = Number(end);
+      if (!(start >= 0) || !(start <= end)) throw new TypeError("setLiveSeekableRange: a bad range");
+      M.live = [start, end];
+    }
+    clearLiveSeekableRange() {
+      const M = this.__m;
+      if (M.readyState !== "open") throw new g.DOMException("clearLiveSeekableRange: the MediaSource is not open", "InvalidStateError");
+      M.live = null;
+    }
+  }
+  for (const h of ["sourceopen", "sourceended", "sourceclose"]) onProp(MediaSource, h);
+  g.MediaSource = MediaSource;
+  // (ended, a change: open again, sourceopen)
+  const msReopen = ms => {
+    const M = ms.__m;
+    if (M.readyState !== "ended") return;
+    M.readyState = "open";
+    try { MS("msEnded", [M.id, 0]); } catch (e) {}
+    msTask(() => msFire(ms, "sourceopen"));
+  };
+  // the highest end time of the SourceBuffers' ranges
+  const msHighest = ms => {
+    let hi = 0;
+    for (const sb of ms.__m.sbs.__items) for (const r of sb.__s.ranges) if (r[1] > hi && isFinite(r[1])) hi = r[1];
+    return hi;
+  };
+  // the duration change algorithm
+  const msDurationChange = (ms, v) => {
+    const M = ms.__m;
+    if (M.duration === v) return;
+    // (not below the start of the last frame buffered)
+    for (const sb of M.sbs.__items) {
+      let hi = NaN;
+      try { hi = MS("sbHighest", [sb.__s.id])[0][0]; } catch (e) {}
+      if (v < hi) throw new g.DOMException("duration: less than the start of a frame buffered", "InvalidStateError");
+    }
+    if (v < msHighest(ms)) v = msHighest(ms);
+    M.duration = v;
+    try { MS("msDuration", [M.id, v]); } catch (e) {}
+    if (M.el) {
+      const s = mediaOf(M.el);
+      s.duration = v;
+      if (s.ready > 0) mediaTask(M.el, () => mfire(M.el, "durationchange"));
+      if (s.ready > 0 && v < s.official) mediaSeekTo(M.el, v);
+    }
+  };
+  // the end of stream algorithm
+  const msEndOfStream = (ms, error) => {
+    const M = ms.__m;
+    M.readyState = "ended";
+    msTask(() => msFire(ms, "sourceended"));
+    if (error === undefined) {
+      const hi = msHighest(ms);
+      try { msDurationChange(ms, hi); } catch (e) {}
+      try { MS("msEnded", [M.id, 1]); } catch (e) {}
+      if (M.el) mseUpdateReady(M.el);
+      return;
+    }
+    if (!M.el) return;
+    const el = M.el, s = mediaOf(el);
+    if (s.ready === 0) { if (s.fail) s.fail(error === "network" ? "a network error (endOfStream)" : "a decode error (endOfStream)"); return; }
+    s.error = newMediaError(error === "network" ? 2 : 3, "endOfStream(\"" + error + "\")");
+    mediaTask(el, () => mfire(el, "error"));
+  };
+  class SourceBuffer extends EventTarget {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get mode() { return this.__s.mode; }
+    set mode(v) {
+      v = String(v);
+      if (v !== "segments" && v !== "sequence") return;
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("mode: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("mode: updating", "InvalidStateError");
+      msReopen(S.ms);
+      if (S.parsingMedia) throw new g.DOMException("mode: a media segment is being parsed", "InvalidStateError");
+      S.mode = v;
+      try { MS("sbMode", [S.id, v === "sequence" ? 1 : 0, NaN]); } catch (e) {}
+    }
+    get updating() { return this.__s.updating; }
+    get buffered() {
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("buffered: removed from its MediaSource", "InvalidStateError");
+      try { S.ranges = rangesOf(MS("sbBuffered", [S.id])[1][0]); } catch (e) {}
+      // (the same object while its ranges stay the same)
+      const key = JSON.stringify(S.ranges);
+      if (S.bufKey !== key) { S.bufKey = key; S.bufObj = timeRanges(S.ranges); }
+      return S.bufObj;
+    }
+    get timestampOffset() { return this.__s.ts; }
+    set timestampOffset(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("timestampOffset: not a finite number");
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("timestampOffset: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("timestampOffset: updating", "InvalidStateError");
+      msReopen(S.ms);
+      if (S.parsingMedia) throw new g.DOMException("timestampOffset: a media segment is being parsed", "InvalidStateError");
+      S.ts = v;
+      // (sequence: the next coded frame group's start)
+      if (S.mode === "sequence") try { MS("sbMode", [S.id, 1, v]); } catch (e) {}
+    }
+    get appendWindowStart() { return this.__s.winStart; }
+    set appendWindowStart(v) {
+      v = Number(v);
+      if (!isFinite(v)) throw new TypeError("appendWindowStart: not a finite number");
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("appendWindowStart: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("appendWindowStart: updating", "InvalidStateError");
+      if (v < 0 || v >= S.winEnd) throw new TypeError("appendWindowStart: out of range");
+      S.winStart = v;
+    }
+    get appendWindowEnd() { return this.__s.winEnd; }
+    set appendWindowEnd(v) {
+      v = Number(v);
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("appendWindowEnd: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("appendWindowEnd: updating", "InvalidStateError");
+      if (isNaN(v)) throw new TypeError("appendWindowEnd: NaN");
+      if (v <= S.winStart) throw new TypeError("appendWindowEnd: not after appendWindowStart");
+      S.winEnd = v;
+    }
+    get audioTracks() { const S = this.__s; return S.alist || (S.alist = makeAudioTrackList([])); }
+    get videoTracks() { const S = this.__s; return S.vlist || (S.vlist = makeVideoTrackList([])); }
+    get textTracks() { const S = this.__s; return S.tlist || (S.tlist = new TextTrackList(ttKey)); }
+    appendBuffer(data) {
+      const sb = this, S = sb.__s;
+      let bytes;
+      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = new Uint8Array(data);
+      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      else throw new TypeError("appendBuffer: not a BufferSource");
+      // the prepare append algorithm
+      if (S.removed) throw new g.DOMException("appendBuffer: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("appendBuffer: updating", "InvalidStateError");
+      const M = S.ms.__m;
+      if (M.el && mediaOf(M.el).error) throw new g.DOMException("appendBuffer: the media element has an error", "InvalidStateError");
+      msReopen(S.ms);
+      const now = M.el ? M.el.currentTime : 0;
+      let room = 1;
+      try { room = MS("sbEvict", [S.id, now, bytes.length])[0][0]; } catch (e) {}
+      if (!room) throw new g.DOMException("appendBuffer: the SourceBuffer is full", "QuotaExceededError");
+      bytes = bytes.slice();
+      S.updating = true;
+      const ticket = ++S.pending;
+      msTask(() => msFire(sb, "updatestart"));
+      // the buffer append algorithm (in a task: the segment parser loop)
+      msTask(() => {
+        if (ticket !== S.pending || S.removed) return;
+        let r;
+        try { r = MS("sbAppend", [S.id, S.ts, S.winStart, S.winEnd, S.mode === "sequence" ? 1 : 0], [bytes]); }
+        catch (e) { r = [[0, 0, S.ts, 0, NaN, NaN, NaN], [new ArrayBuffer(0), new TextEncoder().encode(String(e && e.message || e)).buffer]]; }
+        const [n, b] = r;
+        if (n[1]) S.ts = n[2];
+        S.parsingMedia = !!n[7];
+        S.ranges = rangesOf(b[0]);
+        const desc = new TextDecoder().decode(b[1] || new ArrayBuffer(0));
+        if (!n[0]) { sbAppendError(sb, desc); return; }
+        if (n[3] > 0) sbInitReceived(sb, desc, n[4]);
+        // (frames past the duration: the duration grows)
+        if (!isNaN(n[5]) && (isNaN(M.duration) || n[5] > M.duration)) { try { msDurationChange(S.ms, n[5]); } catch (e) {} }
+        S.updating = false;
+        msFire(sb, "update");
+        msFire(sb, "updateend");
+        if (M.el) mseUpdateReady(M.el);
+      });
+    }
+    abort() {
+      const S = this.__s;
+      if (S.removed) throw new g.DOMException("abort: removed from its MediaSource", "InvalidStateError");
+      if (S.ms.__m.readyState !== "open") throw new g.DOMException("abort: the MediaSource is not open", "InvalidStateError");
+      if (S.removing) throw new g.DOMException("abort: a removal is running", "InvalidStateError");
+      if (S.updating) {
+        S.pending++;
+        S.updating = false;
+        msTask(() => { msFire(this, "abort"); msFire(this, "updateend"); });
+      }
+      try { MS("sbAbort", [S.id, S.mode === "sequence" ? 1 : 0]); } catch (e) {}
+      S.winStart = 0;
+      S.winEnd = Infinity;
+    }
+    changeType(type) {
+      type = String(type);
+      const S = this.__s;
+      if (type === "") throw new TypeError("changeType: an empty type");
+      if (S.removed) throw new g.DOMException("changeType: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("changeType: updating", "InvalidStateError");
+      if (!mseTypeOk(type)) throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError");
+      msReopen(S.ms);
+      try { MS("sbChangeType", [S.id], [new TextEncoder().encode(type)]); }
+      catch (e) { throw new g.DOMException("changeType: " + type + " is not supported", "NotSupportedError"); }
+    }
+    remove(start, end) {
+      const sb = this, S = sb.__s;
+      start = Number(start); end = Number(end);
+      if (S.removed) throw new g.DOMException("remove: removed from its MediaSource", "InvalidStateError");
+      if (S.updating) throw new g.DOMException("remove: updating", "InvalidStateError");
+      const M = S.ms.__m;
+      if (isNaN(M.duration)) throw new TypeError("remove: the duration is NaN");
+      if (isNaN(start) || start < 0 || start > M.duration) throw new TypeError("remove: a bad start");
+      if (isNaN(end) || end <= start) throw new TypeError("remove: a bad end");
+      msReopen(S.ms);
+      S.updating = true; S.removing = true;
+      const ticket = ++S.pending;
+      msTask(() => msFire(sb, "updatestart"));
+      msTask(() => {
+        if (ticket !== S.pending || S.removed) { S.removing = false; return; }
+        try { S.ranges = rangesOf(MS("sbRemoveRange", [S.id, start, end])[1][0]); } catch (e) {}
+        S.updating = false; S.removing = false;
+        msFire(sb, "update");
+        msFire(sb, "updateend");
+        if (M.el) mseUpdateReady(M.el);
+      });
+    }
+  }
+  for (const h of ["updatestart", "update", "updateend", "error", "abort"]) onProp(SourceBuffer, h);
+  g.SourceBuffer = SourceBuffer;
+  // the append error algorithm: the parser reset (mediad's), error and
+  // updateend, then the end of stream with a decode error
+  const sbAppendError = (sb, why) => {
+    const S = sb.__s;
+    S.updating = false;
+    msFire(sb, "error");
+    msFire(sb, "updateend");
+    if (S.ms.__m.readyState === "open") msEndOfStream(S.ms, "decode");
+  };
+  // the initialization segment received: the duration (if NaN), the
+  // SourceBuffer active, its tracks; the element's metadata once every
+  // SourceBuffer has had its first
+  const sbInitReceived = (sb, desc, duration) => {
+    const S = sb.__s, M = S.ms.__m;
+    if (isNaN(M.duration)) { try { msDurationChange(S.ms, duration); } catch (e) {} }
+    if (!S.firstInit) {
+      S.firstInit = true;
+      for (const t of desc.split(";")) { const [k] = t.split(","); if (k === "a") S.audio.push(t); else if (k === "v") S.video.push(t); }
+      mseTracksAdd(sb, desc);
+      if (!M.active.__items.includes(sb)) {
+        // (in sourceBuffers' order)
+        M.active.__items.push(sb);
+        M.active.__items.sort((a, b) => M.sbs.__items.indexOf(a) - M.sbs.__items.indexOf(b));
+        syncIndexed(M.active, M.active.__items);
+        msTask(() => msFire(M.active, "addsourcebuffer"));
+      }
+    }
+    if (M.el) {
+      const s = mediaOf(M.el);
+      if (S.audio.length) s.hasAudio = true;
+      if (s.ready === 0 && M.sbs.__items.every(x => x.__s.firstInit)) {
+        s.duration = M.duration;
+        try { MS("msReady", [M.id]); } catch (e) {}   // (mediad's session: its tracks now)
+        mediaReady(M.el, s, 1);
+      }
+    }
+  };
+  // a SourceBuffer's tracks (its first initialization segment's): in its
+  // lists and its element's, addtrack at each; the first audio track
+  // enabled, the first video track selected (none before)
+  const mseTracksAdd = (sb, desc) => {
+    const S = sb.__s, M = S.ms.__m, s = M.el ? mediaOf(M.el) : null;
+    for (const t of desc.split(";")) {
+      const [k, id, lang] = t.split(",");
+      if (k !== "a" && k !== "v") continue;
+      const audio = k === "a";
+      const tr = Object.create((audio ? AudioTrack : VideoTrack).prototype);
+      Object.defineProperty(tr, "__p", { value: { id: String(id), kind: "main", label: "", language: !lang || lang === "und" ? "" : lang } });
+      const sbList = audio ? sb.audioTracks : sb.videoTracks;
+      const lists = [sbList];
+      if (s) lists.push(audio ? s.msAlist : s.msVlist);
+      const others = s ? (audio ? s.msAlist : s.msVlist).__items : sbList.__items;
+      Object.defineProperty(tr, "__on", { value: !others.some(x => x.__on === true), writable: true });
+      Object.defineProperty(tr, "__sb", { value: sb, writable: true });
+      Object.defineProperty(tr, "__lists", { value: lists, writable: true });
+      for (const l of lists) {
+        l.__items.push(tr);
+        Object.defineProperty(l, l.__items.length - 1, { value: tr, enumerable: true, configurable: true });
+        msTask(() => l.dispatchEvent(uaEvent(new TrackEvent("addtrack", { track: tr }))));
+      }
+    }
+  };
+  // a SourceBuffer's tracks out of the lists (removed, detached):
+  // removetrack, and change where one enabled or selected went
+  const mseTracksRemove = (sb, s) => {
+    for (const sbList of [sb.audioTracks, sb.videoTracks]) {
+      for (const tr of sbList.__items.slice()) {
+        for (const l of tr.__lists || [sbList]) {
+          const i = l.__items.indexOf(tr);
+          if (i < 0) continue;
+          l.__items.splice(i, 1);
+          delete l[l.__items.length];
+          l.__items.forEach((v, j) => Object.defineProperty(l, j, { value: v, enumerable: true, configurable: true }));
+          msTask(() => l.dispatchEvent(uaEvent(new TrackEvent("removetrack", { track: tr }))));
+          if (l !== sbList && tr.__on === true) msTask(() => l.dispatchEvent(uaEvent(new Event("change"))));
+        }
+        tr.__sb = null;
+        tr.__lists = null;
+      }
+    }
+  };
+  // the element's buffered: its active SourceBuffers' intersection (ended:
+  // each one's last range to the highest end)
+  const mseBuffered = el => {
+    const M = mediaOf(el).msrc.__m;
+    const sbs = M.active.__items;
+    if (!sbs.length) return [];
+    const hi = msHighest(mediaOf(el).msrc);
+    let acc = null;
+    for (const sb of sbs) {
+      void sb.buffered;                     // (its ranges as mediad has them now)
+      const r = sb.__s.ranges.map(x => x.slice());
+      if (M.readyState === "ended" && r.length) r[r.length - 1][1] = Math.max(r[r.length - 1][1], hi);
+      acc = acc === null ? r : intersectRanges(acc, r);
+    }
+    return acc || [];
+  };
+  // the element's readyState from what is buffered at its position: none
+  // (HAVE_METADATA, waiting while it plays), up to the position, a little
+  // after it, or two seconds or the end (HAVE_ENOUGH_DATA)
+  const mseUpdateReady = el => {
+    const s = mediaOf(el);
+    if (!s.msrc || s.ready === 0) return;
+    const M = s.msrc.__m, pos = s.seeking ? s.official : (s.ready === 0 ? 0 : s.official);
+    const r = mseBuffered(el).find(x => x[0] <= pos + 0.0005 && pos < x[1] + 0.0005);
+    let to = 1;
+    if (r) {
+      const ahead = r[1] - pos;
+      const atEnd = M.readyState === "ended" && r[1] >= msHighest(s.msrc) - 0.0005;
+      to = atEnd || ahead >= 2 ? 4 : ahead > 0.05 ? 3 : 2;
+    }
+    // (the first range a moment after 0, as a stream's start: the
+    // position goes there)
+    if (!r && !s.everPlayed && pos === 0) {
+      const first = mseBuffered(el)[0];
+      if (first && first[0] > 0 && first[0] < 1) { mediaSeekTo(el, first[0]); return; }
+    }
+    if (to < s.ready) {
+      const was = s.ready;
+      s.ready = to;
+      if (was >= 3 && to < 3 && !s.paused) mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "waiting"); });
+    } else if (to > s.ready) mediaReady(el, s, to);
+    if (s.seeking && r) mediaSeekDone(el, s);
+  };
+  // attaching (MSE 2.4.1): open, sourceopen; the element's session
+  // attached to the MediaSource
+  const mseAttach = (el, ms, fail) => {
+    const M = ms.__m, s = mediaOf(el);
+    // (detached a moment ago: attached again after its sourceclose)
+    if (M.closing) { const gen = s.gen; msTask(() => { if (s.gen === gen) mseAttach(el, ms, fail); }); return; }
+    if (M.readyState !== "closed") { fail("the MediaSource is attached already"); return; }
+    let r;
+    try { r = MR("mediaOpenMse", String(M.id), el.localName === "video" ? "1" : "0", el.__h); }
+    catch (e) { fail(String(e && e.message || e)); return; }
+    if (!r[0]) { fail("no media service"); return; }
+    s.res = r[0]; s.fail = fail; s.msrc = ms;
+    s.msAlist = makeAudioTrackList([]); s.msVlist = makeVideoTrackList([]);
+    M.el = el;
+    M.readyState = "open";
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
+    s.lastBytes = Date.now(); s.stalled = false;
+    mediaApplyVolume(el);
+    if (s.route) MR("mediaRoute", s.res, String(s.route));
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaDelay(el, false);
+    msTask(() => msFire(ms, "sourceopen"));
+    mediaPolling(el);
+  };
+  // detaching (MSE 2.4.2): closed, its SourceBuffers removed, sourceclose
+  const mseDetach = s => {
+    const ms = s.msrc;
+    if (!ms) return;
+    s.msrc = null;
+    const M = ms.__m;
+    M.el = null;
+    M.readyState = "closed";
+    M.duration = NaN;
+    for (const sb of M.active.__items.slice()) sblRemove(M.active, sb);
+    for (const sb of M.sbs.__items.slice()) {
+      mseTracksRemove(sb, s);
+      sblRemove(M.sbs, sb);
+      sb.__s.removed = true;
+      try { MS("sbRemove", [sb.__s.id]); } catch (e) {}
+    }
+    M.closing = true;
+    msTask(() => { M.closing = false; msFire(ms, "sourceclose"); });
+  };
+  // (an object URL of a MediaSource: URL.createObjectURL's)
+  g.__mseRegister = (u, b) => { if (!(b instanceof MediaSource)) return false; mseUrls.set(u, b); return true; };
+  g.__mseRevoke = u => mseUrls.delete(u);
+  const mseHas = (el, t) => mseBuffered(el).some(x => x[0] <= t + 0.0005 && t < x[1] + 0.0005);
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
   // (for the Web Audio API's MediaElementAudioSourceNode: the element's
@@ -6305,7 +6890,13 @@ let source = {js|
       }
       if (!isMediaElement(el)) return;
       const ns = op.endsWith("NS") ? a[1] : "", name = String(op.endsWith("NS") ? a[2] : a[1]).toLowerCase();
-      if ((op === "setAttr" || op === "setAttrNS") && ns === "" && name === "src") { mediaOf(el).srcSeen = true; mediaLoad(el); }
+      if ((op === "setAttr" || op === "setAttrNS") && ns === "" && name === "src") {
+        const s = mediaOf(el);
+        // (a MediaSource's object URL: the MediaSource as the URL is parsed
+        // now, revoked or not by the time it loads)
+        try { const u = new URL(el.getAttribute("src"), baseUrl()).href; s.mseCapture = [u, mseUrls.get(u)]; } catch (e) { s.mseCapture = null; }
+        s.srcSeen = true; mediaLoad(el);
+      }
       return;
     }
     // removed from a document: at the stable state, still out of it, paused
@@ -6352,6 +6943,17 @@ let source = {js|
   Object.defineProperties(ifaces.HTMLVideoElement.prototype, {
     videoWidth: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vw; } },
     videoHeight: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vh; } },
+    // (Media Playback Quality: the pictures mediad has shown and dropped)
+    getVideoPlaybackQuality: { configurable: true, enumerable: true, writable: true, value() {
+      const s = mediaOf(this);
+      let r = ["0", "0"];
+      if (s.res !== null) { try { r = MR("mediaQuality", s.res); } catch (e) {} }
+      const q = Object.create(VideoPlaybackQuality.prototype);
+      const ro = v => ({ value: v, enumerable: true });
+      Object.defineProperties(q, { creationTime: ro(g.performance ? g.performance.now() : 0),
+        totalVideoFrames: ro(+r[0] + +r[1]), droppedVideoFrames: ro(+r[1]), corruptedVideoFrames: ro(0) });
+      return q;
+    } },
   });
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
@@ -10912,7 +11514,19 @@ let source = {js|
   // Document: an HTML document or an XML one, the page's or another
   Object.defineProperties(Document.prototype, {
     documentElement: { configurable: true, get() { return one(D("documentElement", this.__h)); } },
-    body: { configurable: true, get() { return one(D("body", this.__h)); } },
+    body: { configurable: true, get() { return one(D("body", this.__h)); },
+      // (the HTML Standard's setter: a body or frameset element, in place
+      // of the body, else appended to the document element)
+      set(v) {
+        if (!(v instanceof Element) || v.namespaceURI !== XHTML_NS || (v.localName !== "body" && v.localName !== "frameset"))
+          throw new g.DOMException("body: not a body or frameset element", "HierarchyRequestError");
+        const cur = this.body;
+        if (v === cur) return;
+        if (cur) { cur.parentNode.replaceChild(v, cur); return; }
+        const de = this.documentElement;
+        if (!de) throw new g.DOMException("body: no document element", "HierarchyRequestError");
+        de.appendChild(v);
+      } },
     head: { configurable: true, get() { return one(D("head", this.__h)); } },
     title: { configurable: true, get() { return D("title", this.__h)[0]; }, set(v) { D("setTitle", this.__h, String(v)); } },
     URL: { configurable: true, get() { return this === g.document ? g.location.href : (this.__url || "about:blank"); } },
