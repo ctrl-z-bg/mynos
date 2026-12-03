@@ -2885,7 +2885,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         if st.visible && not st.transparent then begin
           o.op <- op_of st;
           if a.bg <> 0 && aw > 0 then
-            emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = rgb a.bg });
+            emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->

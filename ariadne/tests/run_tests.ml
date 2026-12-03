@@ -201,6 +201,14 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* an inline box's translucent background: its alpha kept (blended),
+     not drawn opaque (YouTube's description, a black bar) *)
+  (let doc = Html.parse {|<body style="margin:0"><p>a <span style="background: rgba(0, 0, 0, 0.05)">bb</span> c</p>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let fills = Array.to_list page.items |> List.filter_map (function Layout.Fill { color; w; _ } when w > 0 -> Some color | _ -> None) in
+   check "layout: an inline box's translucent background keeps its alpha"
+     (List.exists (fun c -> c lsr 24 > 0 && c lsr 24 < 255 && c land 0xFFFFFF = 0) fills && not (List.mem 0 fills)));
   (* a flex row whose height max-height clamps: its items stretched to the
      clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
      YouTube's player box *)
