@@ -26,7 +26,11 @@
  *
  * prints the format, codec, rate, channels, duration, the frames decoded
  * and the tone heard (the left channel's zero crossings: the test files
- * are tones). For mediad's tests (tests/media) and fuzzing, on the host,
+ * are tones). A video's track is decoded after (vcodec.c): its codec, its
+ * size, the pictures decoded, and the colours they show (the test videos'
+ * are solid colours: each run of one, its first picture's time); with
+ * MEDIATOOL_FRAME=N:FILE.ppm the Nth picture written as a PPM.
+ * For mediad's tests (tests/media) and fuzzing, on the host,
  * and in MyNOS (obj/mediatool), where its decoding is mediad's on each
  * architecture, sound card or not (tools/run-tests.sh, lane g).
  */
@@ -35,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
+#include "vcodec.h"
 
 static void put32(unsigned char * p, unsigned int v)
 {
@@ -65,6 +70,82 @@ static const char * hint(const char * name)
   for (i = 0; dot && i < sizeof types / sizeof types[0]; i++)
     if (!strcmp(dot, types[i][0])) return types[i][1];
   return "";
+}
+
+/* the colour's name, of the test videos' */
+static const char * colour(unsigned int c)
+{
+  static const struct { unsigned int rgb; const char * name; } k[] = {
+    { 0xFF0000, "red" }, { 0x00FF00, "green" }, { 0x0000FF, "blue" }, { 0xFFFFFF, "white" },
+    { 0x000000, "black" }, { 0xFFFF00, "yellow" }, { 0x00FFFF, "cyan" }, { 0xFF00FF, "magenta" },
+  };
+  int i, best = 0, bd = 1 << 30;
+  for (i = 0; i < (int)(sizeof k / sizeof k[0]); i++) {
+    int dr = (int)(c >> 16) - (int)(k[i].rgb >> 16), dg = (int)(c >> 8 & 255) - (int)(k[i].rgb >> 8 & 255),
+        db = (int)(c & 255) - (int)(k[i].rgb & 255), d = dr * dr + dg * dg + db * db;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return bd < 40 * 40 * 3 ? k[best].name : "other";
+}
+
+/* the media's video decoded (all its bytes fed by then, or fed here):
+   0, or 1 on an error */
+static int video(struct media * m, struct source * src, const unsigned char * file, long size, long * fed)
+{
+  struct vdec * d;
+  struct vpacket p;
+  struct vpicture pic;
+  const char * err = NULL, * run = NULL, * want = getenv("MEDIATOOL_FRAME");
+  long long pictures = 0, packets = 0, keys = 0, last_pts = -1;
+  int r, w = 0, h = 0, runs = 0, bad = 0;
+  long frame_n = want ? atol(want) : -1;
+  if (!(d = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, 1, &err))) {
+    printf("video: %s: %s\n", vcodec_name(m->vcodec), err);
+    return 1;
+  }
+  printf("video: %s %dx%d:", vcodec_name(m->vcodec), m->vwidth, m->vheight);
+  for (;;) {
+    r = m->fmt->video(m, &p);
+    if (r == MEDIA_MORE) {
+      long n = size - *fed;
+      if (n <= 0) { src->ended = 1; continue; }
+      if (source_feed(src, file + *fed, (size_t)n) < 0) { bad = 1; break; }
+      *fed += n;
+      src->ended = 1;
+      continue;
+    }
+    if (r != MEDIA_OK) { if (r == MEDIA_ERROR) bad = 1; break; }
+    packets++;
+    keys += p.key;
+    if (p.pts < last_pts) bad = 1;               /* (VP8, VP9: in order) */
+    last_pts = p.pts;
+    if (vdec_send(d, p.data, p.len, p.pts, &err) < 0) { printf(" [%s]", err); bad = 1; continue; }
+    while (vdec_receive(d, &pic)) {
+      unsigned int px[16 * 16];
+      const char * c;
+      vpicture_rgb(&pic, px, 16, 16, 16);
+      c = colour(px[8 * 16 + 8]);
+      if (c != run) { printf(" %s@%lldms", c, pic.pts / 1000); run = c; runs++; }
+      w = pic.width; h = pic.height;
+      if (pictures == frame_n && strchr(want, ':')) {
+        FILE * f = fopen(strchr(want, ':') + 1, "wb");
+        unsigned int * rgb = malloc((size_t)w * h * 4);
+        if (f && rgb) {
+          int i;
+          vpicture_rgb(&pic, rgb, w, h, w);
+          fprintf(f, "P6\n%d %d\n255\n", w, h);
+          for (i = 0; i < w * h; i++) { fputc((int)(rgb[i] >> 16), f); fputc((int)(rgb[i] >> 8 & 255), f); fputc((int)(rgb[i] & 255), f); }
+        }
+        if (f) fclose(f);
+        free(rgb);
+      }
+      pictures++;
+    }
+  }
+  printf("\nvideo: %lld packets (%lld key), %lld pictures %dx%d, %d runs%s%s\n", packets, keys, pictures, w, h, runs,
+         m->error ? ": " : "", m->error ? m->error : "");
+  vdec_close(d);
+  return bad || r == MEDIA_ERROR;
 }
 
 int main(int argc, char ** argv)
@@ -146,6 +227,7 @@ int main(int argc, char ** argv)
   if (src.live) printf("live: at most %zu KB held, %zu KB allocated, %llu KB skipped\n",
                        most >> 10, src.cap >> 10, src.skipped >> 10);
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
+  if (m.opened && m.vcodec && m.fmt->video && video(&m, &src, file, size, &fed)) r = MEDIA_ERROR;
   printf("%s %s %d Hz %d ch, duration %lld, decoded %lld, tone %lld Hz%s%s\n", m.fmt ? m.fmt->name : "-",
          m.codec ? m.codec : "-", m.rate, m.channels, m.duration, m.decoded,
          bytes ? (crossings * m.rate / 2 + bytes / 8) / (bytes / 4) : 0LL,

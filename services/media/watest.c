@@ -240,7 +240,10 @@ static void script(void)
     }
     if (frame >= LEN) break;
   }
-  for (i = 0; i < LEN; i++) if (y[i] != (i < 2 * B ? 0 : in[i - 2 * B] + 1)) bad++;
+  for (i = 0; i < LEN; i++) {
+    volatile float e = i < 2 * B ? 0 : in[i - 2 * B] + 1;     /* (a float: the i386's x87 rounds it) */
+    if (y[i] != e) bad++;
+  }
   check(events == LEN / B && late == 0, "a script processor: an event a buffer, in order (events)", events);
   check(bad == 0, "a script processor: its script's output two buffers later (frames wrong)", bad);
 }

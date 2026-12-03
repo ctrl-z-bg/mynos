@@ -29,6 +29,11 @@ type _ request =
       (** a live stream: a window of its bytes held; no seek *)
   | Route : int * int -> unit request
       (** [(session, node)]: its sound into a Web Audio node (0: soundd) *)
+  | Vinfo : int -> (string * int * int) request
+      (** its video: codec ("" none), width, height *)
+  | Vring : int * int * int * int -> unit request
+      (** [(session, width, height, slots)]: its pictures into the ring
+          (a shared message after the request) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

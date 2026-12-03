@@ -447,7 +447,8 @@ int media_open(struct media * m, const char * hint)
   if (r == MEDIA_OK) {
     m->opened = 1;
     m->skip0 = m->skip;
-    if (m->rate < 1 || m->channels < 1) return media_fail(m, "a track without a rate or channels");
+    if (m->codec && (m->rate < 1 || m->channels < 1)) return media_fail(m, "a track without a rate or channels");
+    if (!m->codec && !m->vcodec) return media_fail(m, "no track mediad plays");
   }
   else if (r == MEDIA_MORE && m->src->ended) return media_fail(m, "the media ends in its headers");
   return r;

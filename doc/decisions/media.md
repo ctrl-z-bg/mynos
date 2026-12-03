@@ -157,7 +157,19 @@ above, and three more that playing showed were needed:
 - `wait session`: answers once the media has ended or failed (`play`
   waits with it).
 
-`frame` comes with V1.
+`frame` comes with V1. **As built (V1, first part):** not a `frame`
+request but a ring of pictures, which mediad fills at their times:
+
+- `vinfo session`: the video's codec (`""` none) and picture size, from
+  the container.
+- `vring session width height slots`, then the ring on the same
+  connection as a shared message (as soundd's `open_shared`): a header of
+  16 words of 24 bits in its first rows of `width` words (the picture
+  shown's sequence number, its slot, its time in ms, the pictures shown
+  and dropped, the picture's own size), then each slot's pixels
+  (0xRRGGBB, `width` x `height`). A Gfx buffer is such a ring: Ariadne
+  reads its header with `Gfx.get` and blits the slot shown. Another
+  `vring` (the box resized) replaces it.
 
 **Seeking, as built in A2:** `seek session time` answers the byte offset
 to feed from next. That is the end of the bytes fed so far when the
@@ -650,6 +662,36 @@ live stream at the first file's length (a live stream has no end now).
 **A4** (2026-12-02): the Web Audio API in mediad (choice 8, "As built"):
 WPT `webaudio` 4132 of 4216 subtests; a page's game sounds heard on the
 card in lane g.
+
+**V1, first part** (2026-12-03): VP8 and VP9 in WebM, shown in step with
+the sound.
+
+- libvpx 1.17.0's decoders (`third_party/libvpx`, plain C) behind
+  `vcodec.c`, which also converts a picture (4:2:0 to 4:4:4, BT.601 or
+  BT.709, studio or full range) to pixels, scaled to the ring's size
+  (bilinear).
+- WebM's video track is read by a reader of its own (`mkv.c`: the same
+  steps, its own place in the file), apart from the sound's; a seek
+  places both. A WebM without sound plays on a timeline of
+  milliseconds.
+- A session with video and a ring gets a thread of its own: it decodes
+  the packets, converts each picture into a slot not shown, and shows it
+  when the media's time reaches its own. The time is the sound's (the
+  card's frames played; once the sound has all played, on by the
+  system's clock), or the system's without sound. A picture late by more
+  than a frame is dropped. The first one after the start or a seek is
+  shown at once, playing or not. The session ends when its sound and its
+  last picture have played.
+- `mediatool` decodes a file's video too (each run of colour, its
+  time). `vtest` plays a video through mediad and a ring, as Ariadne
+  will, and checks each picture against the sound's time. Lane g runs
+  both on the i386, the x86-64 and AArch64, with `tests/media/video-vp9.webm`
+  and `video-vp8.webm`: a quarter of a second each of red, green, blue
+  and white at 12 frames a second, with a tone. Each colour was seen
+  within 10 ms of its time, none dropped.
+
+Next: Ariadne's `<video>`, then AV1 (dav1d), H.264 (openh264) and MP4's
+video tracks.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

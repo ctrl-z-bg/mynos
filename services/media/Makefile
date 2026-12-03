@@ -52,10 +52,10 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_SYS_STAT_H=1 -DHAVE_SYS_TYPES_H=1 -DPACKAGE_VERSION=\"2.11.4\" -DAPPLY_DRC \
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
-MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o decoders.o
+MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o decoders.o vcodec.o
 HEADERS = media.h webaudio.h
 
-all: mediad obj/mediatool obj/watest
+all: mediad obj/mediatool obj/watest obj/vtest
 
 # the libraries' objects, in obj/ for MyNOS and host/ for mediatool
 # ($(1): the directory, $(2): the compiler)
@@ -97,6 +97,11 @@ obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a 
 	$(CC) obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
 mediatool: host/mediatool.o $(addprefix host/,$(MEDIA_OBJ)) host/libdecoders.a
 	cc $^ -o $@ -lm
+
+# a video played by mediad, its pictures in step with its sound (vtest.c:
+# MyNOS's, lane g)
+obj/vtest: obj/vtest.o ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/vtest.o -o $@ $(LDFLAGS)
 
 # webaudio.c's graphs checked (watest.c): MyNOS's (lane g), the host's
 obj/watest: obj/watest.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
