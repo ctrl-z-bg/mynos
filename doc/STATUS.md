@@ -3611,3 +3611,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   before in `/disk/pkg/basic/manual`; the package's manual is identical
   to the published one (no republication). Host tests: 228 examples;
   the index check passes.
+- **2026-12-03** — Licences (mynos-d0ga, doc/decisions/licenses.md, the
+  owner's decision with Alessandro's and Tommaso's consent). The system
+  stays GPL-2.0-or-later, with a note in the new `COPYING`: a program
+  that uses MyNOS through its system calls and IPC is not a derived
+  work. The libraries that go inside programs (`mynos-lib`,
+  `mynos-runtime`, `graphics`) are LGPL-2.1 with OCaml's static linking
+  exception (`mynos-lib/COPYING.LIB`, the headers). The applications
+  (`packages/`, `ariadne/`, Zeta's examples) are MIT (`packages/LICENSE`),
+  except gavml (GPL, from GAV) and the third parties' packages. The
+  documentation is CC BY 4.0, its examples MIT (`doc/LICENSE`).
+  `pkg-build.sh` puts the licence's text in an archive that has none;
+  `make-release.sh` ships the four. The bytecode packages were built
+  again from main and republished with their licences.

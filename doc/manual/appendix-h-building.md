@@ -260,7 +260,7 @@ disk (256 MB: `tools/grow-disk.sh` makes an older one larger); then
 `tmp/release/mynos-VERSION.tar.gz` and its `.sha256`, for people who
 have only QEMU: the ISO, a clean disk (`disk-clean.img`), `run-mynos.sh`
 and `README.txt` (from `tools/release/`), `llm.env.example`, and the
-licences (MyNOS's GPL 2 and the third parties'). It refuses a `VERSION`
+licences (MyNOS's, as `COPYING` gives them, and the third parties'). It refuses a `VERSION`
 that is not the current commit's (build again), and warns about
 uncommitted changes. Chapter 5.2 is the user's side.
 
@@ -500,7 +500,7 @@ file `spec`, shell assignments read by `tools/pkg-build.sh`:
 NAME=windtree
 VERSION=1.0
 DESCRIPTION='A tree in the wind: ...'
-LICENSE=GPL-2.0-or-later
+LICENSE=MIT
 LIBRARIES=graphics                    unix, threads, str, num, graphics
 SRC=doc/manual/examples/20            where the sources are
 SOURCES=tree.ml                       in the order to compile them
@@ -513,6 +513,15 @@ installed first), `RUN` (the window the Packages window starts), `DOC`
 (its documentation). A package without `SOURCES` is data (a story, a
 game's ROM), played by the package it depends on. The comment at the top
 of `tools/pkg-build.sh` describes them all.
+
+**Licences.** A package's `LICENSE` is the licence of its code. MyNOS's
+own applications are MIT (`packages/LICENSE`), and a package made from
+code of others keeps that code's licence (`gavml`, from GAV, is GPL;
+`camlboy` is MIT, linoscope's). An archive without a `LICENSE` file
+among its `EXTRA` gets the text of its licence as `LICENSE`. The
+libraries that every program contains, `mynos.cma` and its C side, are
+LGPL 2.1 with OCaml's static linking exception. A program you write
+for MyNOS, packaged or not, may have the licence you choose (`COPYING`).
 
 `tools/pkg-build.sh OUTDIR`, in the container, compiles each package
 against the tree's runtime and libraries, as `pkg -s` would inside

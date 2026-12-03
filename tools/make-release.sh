@@ -31,7 +31,14 @@ mv "$dir/mynos-disk.img" "$dir/disk-clean.img"
 cp tools/release/run-mynos.sh llm.env.example "$dir/"
 sed -e "s|@VERSION@|$version|g" -e "s|@COMMIT@|$commit|g" -e "s|@URL@|${url:-the MyNOS repository}|g" \
     tools/release/README.txt > "$dir/README.txt"
-# the licences: MyNOS's (GPL 2), and those of the software it contains
+# the licences: MyNOS's (COPYING: the system's GPL 2 and what has which
+# licence; the libraries' LGPL 2.1 with OCaml's exception; the
+# applications' MIT; the documentation's CC BY 4.0), and those of the
+# software it contains
+cp COPYING "$dir/licenses/MyNOS-COPYING.txt"
+cp mynos-lib/COPYING.LIB "$dir/licenses/MyNOS-libraries-LGPL-2.1.txt"
+cp packages/LICENSE "$dir/licenses/MyNOS-applications-MIT.txt"
+cp doc/LICENSE "$dir/licenses/MyNOS-documentation-CC-BY-4.0.txt"
 cp third_party/lwip/COPYING "$dir/licenses/lwIP.txt"
 cp third_party/mbedtls/LICENSE "$dir/licenses/MbedTLS.txt"
 cp third_party/notty/LICENSE.md "$dir/licenses/Notty.txt"
@@ -40,8 +47,7 @@ cp third_party/kilo/LICENSE "$dir/licenses/kilo.txt"
 cat third_party/fonts/README third_party/fonts/OFL.TXT > "$dir/licenses/Terminus-font.txt"
 cat third_party/ca-certificates/README.md third_party/ca-certificates/MPL-2.0.txt \
     > "$dir/licenses/ca-certificates.txt"
-tools/in-container.sh dev sh -c "cp /usr/share/common-licenses/GPL-2 $dir/licenses/MyNOS-GPL-2.txt &&
-    cp /opt/ocaml-*/share/doc/ocaml/LICENSE $dir/licenses/OCaml.txt"
+tools/in-container.sh dev sh -c "cp /opt/ocaml-*/share/doc/ocaml/LICENSE $dir/licenses/OCaml.txt"
 chmod +x "$dir/run-mynos.sh"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 ( cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )

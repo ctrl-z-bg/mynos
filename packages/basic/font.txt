@@ -1,4 +1,4 @@
-# MyNOS BASIC: the 8x8 font, draft 2 (2026-12-01), GPL-2.0-or-later.
+# MyNOS BASIC: the 8x8 font, draft 2 (2026-12-01), MIT (packages/LICENSE).
 # Drawn for MyNOS, not copied from any machine's ROM. Thin strokes of
 # one pixel, letters in 5x7 with a row below for descenders, the zero
 # slashed (the owner's choice, 2026-12-01).

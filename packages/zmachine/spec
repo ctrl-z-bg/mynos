@@ -3,7 +3,7 @@
 NAME=zmachine
 VERSION=1.1
 DESCRIPTION='A Z-machine interpreter: the interactive fiction of Infocom and of Inform (.z3, .z5, .z8), in a window or in the terminal'
-LICENSE=GPL-2.0-or-later
+LICENSE=MIT
 SRC=packages/zmachine
 SOURCES='zvm.ml term.ml zmachine.ml'
 RUN=zmachine

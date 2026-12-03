@@ -49,4 +49,4 @@ computers' (its examples are tests), is in `/disk/pkg/basic/manual`,
 files `palette.txt` and `font.txt` beside the program: change them, and
 the machine changes at its next start.
 
-License: GPL-2.0-or-later.
+License: MIT (the text is LICENSE).

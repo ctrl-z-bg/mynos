@@ -21,7 +21,9 @@
 # the window the Packages window starts, and its arguments; DOC, its
 # documentation (a file, kept as README.md); EXTRA, other files (its
 # licence, data), each at the package's top, or where SOURCE:PATH says
-# (third_party/glazx/glazx48.tap:games/glazx.tap); PRIMITIVES=tree, a
+# (third_party/glazx/glazx48.tap:games/glazx.tap); without a LICENSE
+# among them, the text of LICENSE's (MIT: packages/LICENSE; GPL:
+# COPYING; CC-BY: doc/LICENSE) goes in as LICENSE; PRIMITIVES=tree, a
 # package that needs this tree's runtime primitives (linked against them,
 # not 1.0.1's: it starts only on a MyNOS as new; Ariadne's); WORD_SIZE=64,
 # a package whose code needs 63-bit integers (Ariadne's 32-bit colours
@@ -87,6 +89,15 @@ for spec in packages/*/spec; do
             *) cp -r "$f" "$d/" ;;
         esac
     done
+    # its licence's text, unless EXTRA brought one (a third party's):
+    # COPYING says what has which licence
+    if [ ! -e "$d/LICENSE" ]; then
+        case $LICENSE in
+            MIT*) cp packages/LICENSE "$d/LICENSE" ;;
+            GPL*) cp COPYING "$d/LICENSE" ;;
+            CC-BY*) cp doc/LICENSE "$d/LICENSE" ;;
+        esac
+    fi
     # its documentation: in the archive, and beside the index (the
     # repository's page links it)
     if [ -n "$DOC" ]; then
