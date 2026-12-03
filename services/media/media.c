@@ -48,12 +48,15 @@ size_t source_avail(const struct source * s, size_t off)
   return best;
 }
 
+size_t source_room(const struct source * s);
+
 int source_needs(const struct source * s, size_t off)
 {
   int i;
   if (off == s->next || (s->ended && off >= s->next)) return 0;
-  /* (a little past what is fed: on its way, fed in order) */
-  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2) return 0;
+  /* (a little past what is fed, and room for the bytes up to it: on its
+     way, fed in order) */
+  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2 && off - s->next < source_room(s)) return 0;
   for (i = 0; i < s->nx; i++)
     if (off >= s->x[i].base && off - s->x[i].base < s->x[i].len) return 0;
   return 1;

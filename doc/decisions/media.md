@@ -767,6 +767,19 @@ As built (step 2, 2026-12-03):
   films with the moov at either end and fragmented (all 30000 pictures),
   decoded holding at most 5 MB, sought both ways.
 
+As built (step 3, 2026-12-03): Ariadne's media loader follows mediad
+when the resource takes Range requests (or is a file) and says its
+length: each piece fed with `feed_at`; a reply elsewhere, a Range
+request from there; no room, the piece held and `room` asked every
+0.1 s, the connection kept (suspend); a connection the server closes
+meanwhile, fetched again from where it was; all fed, `room` asked every
+0.2 s for a later jump (a seek's search). Live streams and resources
+without Range are fed whole, as before. In MyNOS: a 51 MB WebM and a
+71 MB FLAC in Ariadne, sought to 15:00 (Range jumps to the place) and
+back to 0:30 (held: no request). Bytes past what is fed count as on
+their way only if the room reaches them (else a seek's search waited
+for bytes the full window would never take).
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and
