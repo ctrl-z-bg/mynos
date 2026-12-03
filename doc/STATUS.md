@@ -3690,3 +3690,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   disk's entries keep their 64 bytes (`FILENAMEMAXLEN`), tmpfs's names
   up to 255; the FAT test checks a path of 178 characters, also as the
   current directory. The manual (7.5, 18, appendix E) says so.
+- **2026-12-03** — `htop` in utils 1.3 (mynos-4gj0): `top` in a whole
+  screen (bars, a table that scrolls, sorts, the tree, search, filter,
+  end a process), on the console, in a terminal and through ssh; `top`
+  and `htop` share `Procs`, and `top`'s load now counts all the
+  processors (it said 0% busy on four, JOURNAL-apps).

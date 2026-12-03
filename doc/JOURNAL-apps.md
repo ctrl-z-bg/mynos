@@ -3494,3 +3494,32 @@ changes its licence: when a directory's `LICENSE` covers "its
 documentation", a move is a licensing decision too, to be asked.
 Zeta's documentation (`packages/zeta/doc`) is in the same place and
 stays MIT unless the owner says otherwise.
+
+## 2026-12-03 — htop, and top's load on several processors
+
+**Symptom.** None before the work: the owner asked for `htop` in utils
+(mynos-4gj0). Writing it next to `top`, the two computed the processors'
+load differently: `top` said `100 - idle / interval`, `sysmonitor` divided
+the idle ticks by the interval *times the processors*.
+
+**Diagnosis.** The kernel's idle ticks (pid 0's `cpu_ticks`) are the
+idle time of all the processors together: on x86-64 with four, an idle
+second is up to 400 ticks. `top` was written before SMP (or copied from
+the first sysmonitor) and on four processors said 0% busy unless the
+idle time of all four came to less than one processor's.
+
+**Fix.** The sampling of `top` moved into `Procs` (packages/utils/procs.ml),
+shared with `htop`, with `sysmonitor`'s formula and the processors from
+`Domain.recommended_domain_count` (1 where the kernel does not tell);
+`top`'s header now says how many processors there are. `htop` is a
+screen of its own in raw mode: the alternate screen, each line placed
+and cut to the width with its escape sequences not counted, nothing
+written in the last column (so nothing scrolls), keys as letters since
+the console has no function keys (`P M N T` sort, `t` the tree from
+the processes' `parent`, `/` and `\` search and filter, `k` ends a
+process). The suite runs it in lane c (s7_packages): its table, the
+tree, its help, q.
+
+**Lesson.** Two programs that show the same numbers should share the
+code that takes them: the formula fixed in one (sysmonitor, at SMP)
+stayed wrong in the other for two weeks.
