@@ -201,6 +201,19 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* a flex row whose height max-height clamps: its items stretched to the
+     clamped height, not its height property's (CSS 2.1 10.7, Flexbox 9.4):
+     YouTube's player box *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=d style="display:flex; height:500px; max-height:300px; min-height:100px">
+     <div id=i style="flex:1"></div></div>
+     <div id=e style="display:flex; height:50px; min-height:120px; max-height:80px"><div id=j style="flex:1"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let h id = match Layout.element_box idx (find id) with Some r -> r.rh | None -> -1 in
+   if h "d" <> 300 || h "i" <> 300 || h "e" <> 120 || h "j" <> 120 then Printf.printf "flex clamp: d %d i %d e %d j %d\n" (h "d") (h "i") (h "e") (h "j");
+   check "layout: a flex row clamped by max-height (min-height the stronger), its items stretched to that"
+     (h "d" = 300 && h "i" = 300 && h "e" = 120 && h "j" = 120));
   (* a column flex container whose height max-height clamps: its items
      shrink into it (CSS Flexbox 9.7), a scroll container's automatic
      minimum height 0 (4.5): YouTube's consent dialog *)

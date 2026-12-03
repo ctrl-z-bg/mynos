@@ -2410,6 +2410,22 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       Some (if st.border_box then max 0 (int_of_float (float bw /. st.aspect) - b 0 - b 2 - p 0 - p 2)
             else int_of_float (float content_w /. st.aspect))
     else definite_h in
+  (* (its own height or aspect-ratio's, within min-height and max-height,
+     min-height the stronger: CSS 2.1 10.7; a flex or grid container's
+     items stretched to that, not to its height alone: YouTube's player,
+     its full-bleed container's 56.25vw capped at 100vh - 169px) *)
+  let definite_h = match force_h, definite_h with
+    | None, Some h ->
+      let content (l : length) = match l with
+        | Len (v, 0.) -> let v = int_of_float v in Some (if st.border_box then max 0 (v - b 0 - b 2 - p 0 - p 2) else v)
+        | Len (v, pct) when o.cbh <> None ->
+          let v = int_of_float (v +. pct *. float (Option.get o.cbh) /. 100.) in
+          Some (if st.border_box then max 0 (v - b 0 - b 2 - p 0 - p 2) else v)
+        | _ -> None in
+      let h = match content st.max_height with Some m -> min h m | None -> h in
+      let h = match content st.min_height with Some m -> max h m | None -> h in
+      Some h
+    | _ -> definite_h in
   (* overflow: hidden, auto, scroll: what is drawn outside the padding box
      is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
@@ -2461,11 +2477,12 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | Some h when from_ratio && not st.overflow_clip -> max h content_h
     | Some h -> h
     | None -> content_h in
-  let content_h = max content_h (match st.min_height with
-      | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
+  (* (max-height, then min-height: the stronger, CSS 2.1 10.7) *)
   let content_h = match st.max_height, force_h with
     | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))
     | _ -> content_h in
+  let content_h = max content_h (match st.min_height with
+      | Len (hp, 0.) -> int_of_float hp - (if st.border_box then vframe else 0) | _ -> 0) in
   let h = vframe + valign + content_h in
   (* a scroll container: its padding box, its scrollable overflow (its
      descendants' boxes, as they would be unscrolled, and its padding) *)
