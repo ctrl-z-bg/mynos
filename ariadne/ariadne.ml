@@ -218,10 +218,24 @@ let rec with_imports ?get ?parsed ~base ~depth ?media text =
           | None -> []) fetching in
   imported @ [ sh ]
 
+(* (a long text by its digest, made once for the same string: a sheet
+   a script changed, its whole text, 1.5 MB on bsky.app, was in its key,
+   copied and hashed at each restyle: 20 ms) *)
+let text_keys = Array.make 16 ("", "") and text_keys_next = ref 0 and text_keys_lock = Mutex.create ()
+let text_key t =
+  if String.length t < 4096 then t
+  else Mutex.protect text_keys_lock (fun () ->
+      match Array.find_opt (fun (x, _) -> x == t) text_keys with
+      | Some (_, k) -> k
+      | None ->
+        let k = "#" ^ Digest.to_hex (Digest.string t) in
+        text_keys.(!text_keys_next) <- (t, k);
+        text_keys_next := (!text_keys_next + 1) mod Array.length text_keys;
+        k)
 let source_key = function
-  | Style.Inline_sheet (t, m) -> "s" ^ Option.value m ~default:"" ^ "\000" ^ t
+  | Style.Inline_sheet (t, m) -> "s" ^ Option.value m ~default:"" ^ "\000" ^ text_key t
   | Style.Linked (h, m) -> "l" ^ Option.value m ~default:"" ^ "\000" ^ h
-  | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ t
+  | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ text_key t
 
 (* a linked sheet fetched in the background (a link a script added), once *)
 let start_sheet ?get c k href media =
@@ -1526,8 +1540,15 @@ let links_tick l =
       let seen = Hashtbl.create 8 in
       Dom.iter (fun (n : Dom.node) ->
           if Dom.is_html n "link" || Dom.is_html n "style" then
-            let src = if Dom.is_html n "style" then Some (Style.source_of_style n)
-              else List.find_opt (fun _ -> true) (Style.sources_of_link n) in
+            (* (a <style>'s own text: a new one, a new sheet and another load
+               event; not the text its scripts' CSSOM changes made, which
+               is the same sheet: by it, each insertRule gave another load
+               event, a library's onload inserted its 70 @keyframes again,
+               bsky.app's sheet grew to 3 MB, 20 000 rules in a minute;
+               Chrome's has 411) *)
+            let src = if Dom.is_html n "style" then Some (Style.Inline_sheet (Dom.text_content n, Dom.attr n "media"))
+              else Option.map (function Style.Linked_text (h, m, _) -> Style.Linked (h, m) | x -> x)
+                  (List.find_opt (fun _ -> true) (Style.sources_of_link n)) in
             match src with
             | None -> ()
             | Some src ->

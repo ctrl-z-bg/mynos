@@ -28,6 +28,10 @@ type geometry = {
   media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
 }
 
+(* (ARIADNE_DEBUG) the rules inserted into sheets, and those a sheet had already *)
+let sheet_debug = ref (Sys.getenv_opt "ARIADNE_DEBUG" <> None)
+let sheet_ins = ref 0 and sheet_dup = ref 0
+let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
   box = (fun _ -> None); laid_box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
@@ -1405,9 +1409,56 @@ let call_ t op (args : string list) : string list =
      | [ r ] -> [ sheet_json [ r ] ]
      | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
   | "setSheetText", [ n; was; now ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); Dom.mutated (); changed (); []
+    let id = (node t n).id in
+    Mutex.protect Style.overrides_lock (fun () ->
+        Hashtbl.remove Style.override_rules id; Hashtbl.replace Style.overrides id (was, now));
+    Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); Dom.mutated (); changed (); []
+    let id = (node t n).id in
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides id; Hashtbl.remove Style.override_rules id);
+    Dom.mutated (); changed (); []
+  (* a sheet's top-level rules' texts (the CSSOM's: its text theirs, one a
+     line), then their insertions and deletions ("i", index, text; "d",
+     index): its new rules alone parsed (Style.scripted_rules). "0": not
+     applied (another text since, an index out of range): all of them sent *)
+  | "sheetRules", n :: was :: rules ->
+    let id = (node t n).id and a = Array.of_list rules in
+    Mutex.protect Style.overrides_lock (fun () ->
+        Hashtbl.replace Style.override_rules id a; Hashtbl.replace Style.overrides id (was, String.concat "\n" rules));
+    Dom.mutated (); changed (); []
+  | "sheetOps", n :: was :: ops ->
+    let id = (node t n).id in
+    let applied = Mutex.protect Style.overrides_lock (fun () ->
+        match Hashtbl.find_opt Style.overrides id, Hashtbl.find_opt Style.override_rules id with
+        | Some (w, _), Some a when w = was ->
+          let rec go a = function
+            | "i" :: i :: text :: rest ->
+              let i = int_of_string i in
+              if !sheet_debug then begin
+                incr sheet_ins;
+                if Array.exists (fun x -> x = text) a then begin
+                  incr sheet_dup;
+                  if !sheet_dup mod 500 = 1 then
+                    !slow_call_log @@ Printf.sprintf "sheet ops: a rule inserted again (%d rules, at %d of them): %s"
+                      (Array.length a) i (if String.length text > 160 then String.sub text 0 160 else text)
+                end
+              end;
+              if i < 0 || i > Array.length a then None
+              else go (Array.concat [ Array.sub a 0 i; [| text |]; Array.sub a i (Array.length a - i) ]) rest
+            | "d" :: i :: rest ->
+              let i = int_of_string i in
+              if i < 0 || i >= Array.length a then None
+              else go (Array.append (Array.sub a 0 i) (Array.sub a (i + 1) (Array.length a - i - 1))) rest
+            | [] -> Some a
+            | _ -> None in
+          (match (try go a ops with Failure _ -> None) with
+           | Some a ->
+             Hashtbl.replace Style.override_rules id a;
+             Hashtbl.replace Style.overrides id (was, String.concat "\n" (Array.to_list a));
+             true
+           | None -> false)
+        | _ -> false) in
+    if applied then (Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1752,7 +1803,7 @@ let mark_dirt ?old t op args =
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
      compares the sheets (Style.sheet_targets), all restyled if it must *)
-  | ("setSheetText" | "clearSheetText"), _ -> ()
+  | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
@@ -1843,7 +1894,6 @@ let slow_calls_ms =
   | Some s -> Option.value (float_of_string_opt s) ~default:100.
   | None -> -1.
 let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
-let slow_call_log : (string -> unit) ref = ref prerr_endline
 let call_timed t op args =
   let s0 = !thread_times () and t0 = t.clock () in
   Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
