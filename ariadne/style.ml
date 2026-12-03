@@ -2086,7 +2086,11 @@ type font_face = { ff_family : string; ff_src : (string * string option) list; f
 type keyframes = (float list * decl list) list
 
 type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
-               keyframes : (string * keyframes) list }
+               keyframes : (string * keyframes) list;
+               (* parsed rule by rule (parse_sheet_unnumbered's memo): its
+                  rules' parses, each top-level rule's, in order (the same
+                  object for the same text); [] if parsed whole *)
+               parts : sheet list }
 
 (* a sheet's rules are numbered from 1 by [flatten], and given their
    sheet's number by [number] (a sheet may be parsed in a worker domain,
@@ -2232,7 +2236,7 @@ let flatten ~origin ?base ?(media = []) rules_in =
       go media rest
     | _ :: rest -> go media rest in
   go media (top_rules rules_in);
-  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
+  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes; parts = [] }
 
 (* a sheet's rules given its number, one no other sheet has *)
 let number (sh : sheet) =
@@ -2241,11 +2245,81 @@ let number (sh : sheet) =
 
 (* a sheet whose rules are not yet numbered ([number]): what a worker
    domain may do, nothing shared touched (after [prepare]) *)
-let parse_sheet_unnumbered ?(origin = Author) ?base ?media text =
+(* A sheet's text cut at its top-level rules' ends (a block's closing
+   brace, an at-statement's semicolon), comments, strings and escapes
+   apart: None if its brackets do not match. (One pass, a character at a
+   time: String.index and contains are loops too, in OCaml) *)
+let split_rules text =
+  let n = String.length text in
+  let chunks = ref [] and start = ref 0 and depth = ref 0 and i = ref 0 and ok = ref true in
+  let cut j = (let c = String.trim (String.sub text !start (j - !start)) in if c <> "" then chunks := c :: !chunks); start := j in
+  while !ok && !i < n do
+    let c = String.unsafe_get text !i in
+    if c = '/' && !i + 1 < n && text.[!i + 1] = '*' then begin
+      let rec close j = if j + 1 >= n then n else if text.[j] = '*' && text.[j + 1] = '/' then j + 2 else close (j + 1) in
+      i := close (!i + 2)
+    end else if c = '"' || c = '\'' then begin
+      let rec close j = if j >= n then n else if text.[j] = '\\' then close (j + 2)
+        else if text.[j] = c || text.[j] = '\n' then j + 1 else close (j + 1) in
+      i := close (!i + 1)
+    end else if c = '\\' then i := !i + 2
+    else begin
+      (match c with
+       | '{' | '(' | '[' -> incr depth
+       | '}' | ')' | ']' -> decr depth; if !depth < 0 then ok := false else if !depth = 0 && c = '}' then cut (!i + 1)
+       | ';' when !depth = 0 -> cut (!i + 1)
+       | _ -> ());
+      incr i
+    end
+  done;
+  if !ok && !depth = 0 then (cut n; Some (List.rev !chunks)) else None
+
+(* Each top-level rule's parse kept, by its text (its base, media and
+   origin with it): a sheet a script changes (insertRule...) is sent to
+   Ariadne whole, and was parsed whole each time, its rules there before
+   too (bsky.app's 456 KB, 200 ms, a hundred times a minute,
+   mynos-3a9g.89). Rules parse alone ([flatten]: each its own) but for
+   their numbering, made after, and @import's place: a sheet with one
+   parsed whole. A sheet of 4 KB or more; a worker domain's too (locked). *)
+let rule_memo : (string, sheet) Hashtbl.t = Hashtbl.create 1024
+let rule_memo_lock = Mutex.create ()
+(* a text a script made (a sheet's it changed: Style.overrides; a
+   constructed sheet's), set below; and its top-level rules' texts, if
+   they are known (the CSSOM's: override_rules) *)
+let scripted_text : (string -> bool) ref = ref (fun _ -> false)
+let scripted_rules : (string -> string array option) ref = ref (fun _ -> None)
+
+let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
+  let media_s = media in
   let media = match media with
     | Some m when String.trim m <> "" -> [ Css.parse_values m ]
     | _ -> [] in
-  flatten ~origin ?base ~media (Css.parse_stylesheet text)
+  let whole () = flatten ~origin ?base ~media (Css.parse_stylesheet text) in
+  let memo = match memo with Some m -> m | None -> String.length text >= 4096 && !scripted_text text in
+  if not memo then whole ()
+  else match (match !scripted_rules text with Some a -> Some (Array.to_list a) | None -> split_rules text) with
+    | None -> whole ()
+    | Some chunks ->
+      let prefix = (match origin with Author -> "a" | _ -> "u") ^ Option.value base ~default:"" ^ "\000"
+                   ^ Option.value media_s ~default:"" ^ "\000" in
+      let parts = List.map (fun c ->
+          let k = prefix ^ c in
+          match Mutex.protect rule_memo_lock (fun () -> Hashtbl.find_opt rule_memo k) with
+          | Some p -> p
+          | None ->
+            let p = flatten ~origin ?base ~media (Css.parse_stylesheet c) in
+            Mutex.protect rule_memo_lock (fun () ->
+                if Hashtbl.length rule_memo > 100_000 then Hashtbl.reset rule_memo;
+                Hashtbl.replace rule_memo k p);
+            p) chunks in
+      (* (an @import: where it stands decides whether it counts, the
+         whole parsed) *)
+      if List.exists (fun (p : sheet) -> p.imports <> []) parts then whole () else
+      let order = ref 0 in
+      { rules = List.concat_map (fun (p : sheet) -> List.map (fun r -> incr order; { r with order = !order }) p.rules) parts;
+        imports = [];
+        faces = List.concat_map (fun (p : sheet) -> p.faces) parts;
+        keyframes = List.concat_map (fun (p : sheet) -> p.keyframes) parts; parts }
 
 let parse_sheet ?origin ?base ?media text = number (parse_sheet_unnumbered ?origin ?base ?media text)
 
@@ -2455,7 +2529,14 @@ type styles = {
   pseudos : (int * string, t * string) Hashtbl.t;    (* an element's ::before, ::after: style, text *)
   root : t;
   stamp : int;                                        (* Dom.mutations when computed *)
+  gen : int;                                          (* its own number, one no other styles have *)
+  (* made from the styles numbered so (compute's ?prev): the elements
+     whose style was computed again, the others' the same objects (a
+     layout's look for what changed: theirs alone, Layout.prepare_cache);
+     None: not known (made whole, or too many) *)
+  touched : (int * Dom.node list) option;
 }
+let styles_gen = Atomic.make 0
 
 let get st (n : Dom.node) = Hashtbl.find_opt st.table n.id
 
@@ -2718,6 +2799,18 @@ let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
    their texts, in order, by its id *)
 let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
 let overrides_lock = Mutex.create ()
+(* a sheet's top-level rules' texts, as a script's CSSOM has them (its
+   element's override's text: they joined by newlines), by its element *)
+let override_rules : (int, string array) Hashtbl.t = Hashtbl.create 8
+let () = scripted_rules := (fun text ->
+    Mutex.protect overrides_lock (fun () ->
+        Hashtbl.fold (fun id (_, now) acc -> match acc with
+            | Some _ -> acc
+            | None -> if now == text then Hashtbl.find_opt override_rules id else None) overrides None))
+let () = scripted_text := (fun text ->
+    Mutex.protect overrides_lock (fun () ->
+        Hashtbl.fold (fun _ (_, now) acc -> acc || now == text) overrides false
+        || Hashtbl.fold (fun _ l acc -> acc || List.exists (fun t -> t == text) l) adopted false))
 let shadow_adopted (r : Dom.node) = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted r.id) ~default:[])
 
 (* a part of a cascade's walk, for a worker domain: sibling subtrees and
@@ -2760,7 +2853,128 @@ let sheets_use_has sheets =
    animations or transitions run: their values change, nothing a selector
    matches (the tree, attributes, states), so no :has() of their ancestors
    either *)
-let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
+(* The sheets' changes as the elements they may restyle (mynos-3a9g.89):
+   the keys (CSS's own targeted keys: "c:" a class, "i:" an id, "t:" a
+   type) of the subjects of the rules one sheet list has and the other has
+   not, their order apart; None when a change may restyle elements
+   otherwise (a rule whose subject has no key, a pseudo-element's, another
+   @font-face or @import, @keyframes an element of [styles] runs, sheets
+   added or removed). A script's
+   insertRule: its sheet's text sent and parsed again, a sheet each time,
+   the cascade then of the whole (bsky.app's styles: 460 ms each) *)
+let targets_why = ref ""
+let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list) =
+  let keys = Hashtbl.create 16 in
+  let why w = if !targets_why = "" then targets_why := w in
+  targets_why := "";
+  let describe (r : rule) =
+    let c = r.sel.Selector.comps in
+    let one = function
+      | Selector.Universal -> "*" | Selector.Type t -> t | Selector.Id i -> "#" ^ i | Selector.Class k -> "." ^ k
+      | Selector.Attr (a, _, _, _) -> "[" ^ a ^ "]" | Selector.Pseudo_element e -> "::" ^ e | Selector.Host _ -> ":host"
+      | Selector.Root -> ":root" | Selector.Not _ -> ":not()" | Selector.Is _ -> ":is()" | Selector.Where _ -> ":where()"
+      | Selector.Has _ -> ":has()" | _ -> ":?" in
+    (if Array.length c = 0 then "(none)" else String.concat "" (List.map one c.(Array.length c - 1)))
+    ^ (match r.pseudo with Some p -> "::" ^ p | None -> "") in
+  let subject_key (r : rule) =
+    let c = r.sel.Selector.comps in
+    if r.pseudo <> None || Array.length c = 0 then None
+    else begin
+      let comp = c.(Array.length c - 1) in
+      if List.exists (function Selector.Pseudo_element _ | Selector.Host _ -> true | _ -> false) comp then None
+      else
+        (* (an id, else a class, else a type: the fewest elements) *)
+        let find f = List.find_map f comp in
+        match find (function Selector.Id i -> Some ("i:" ^ i) | _ -> None) with
+        | Some k -> Some k
+        | None ->
+          match find (function Selector.Class k -> Some ("c:" ^ k) | _ -> None) with
+          | Some k -> Some k
+          | None -> find (function Selector.Type t -> Some ("t:" ^ t) | _ -> None)
+    end in
+  let rkey (r : rule) = (r.sel, r.decls, r.media, r.origin, r.pseudo) in
+  (* @keyframes changed (a script inserted one; bsky.app's, with their
+     rules): none of their names an element's animation-name; the walk
+     then made (a key no element has) for the cascade to take them *)
+  let used = lazy (
+    let t = Hashtbl.create 16 in
+    Option.iter (fun (ps : styles) ->
+        Hashtbl.iter (fun _ (st : t) -> List.iter (fun n -> Hashtbl.replace t n ()) st.a_names) ps.table;
+        Hashtbl.iter (fun _ ((st : t), _) -> List.iter (fun n -> Hashtbl.replace t n ()) st.a_names) ps.pseudos) styles;
+    t) in
+  let keyframes_unused ka kb =
+    styles <> None
+    && (let last l = let t = Hashtbl.create 8 in List.iter (fun (n, k) -> Hashtbl.replace t n k) l; t in
+        let ta = last ka and tb = last kb in
+        let changed n = Hashtbl.find_opt ta n <> Hashtbl.find_opt tb n in
+        let names = List.sort_uniq compare (List.map fst ka @ List.map fst kb) in
+        let ch = List.filter changed names in
+        Hashtbl.replace keys "k:" ();
+        List.for_all (fun n -> not (Hashtbl.mem (Lazy.force used) n)) ch) in
+  (* two sheets parsed rule by rule: their parts compared in order, by
+     identity (a rule's text parsed once), a few inserted or deleted found
+     by looking a little ahead; the parts one has and the other not, their
+     rules' subjects. Their rules all hashed and compared took 60 ms with
+     bsky.app's 20 000 *)
+  let by_parts (a : sheet) (b : sheet) =
+    let pa = Array.of_list a.parts and pb = Array.of_list b.parts in
+    let na = Array.length pa and nb = Array.length pb in
+    let changed = ref [] and n = ref 0 and ok = ref true in
+    let ch p = changed := p :: !changed; incr n in
+    let i = ref 0 and j = ref 0 in
+    while !ok && (!i < na || !j < nb) do
+      if !i >= na then (ch pb.(!j); incr j)
+      else if !j >= nb then (ch pa.(!i); incr i)
+      else if pa.(!i) == pb.(!j) then (incr i; incr j)
+      else begin
+        let rec look k =
+          if k > 64 then None
+          else if !j + k < nb && pa.(!i) == pb.(!j + k) then Some (`Inserted k)
+          else if !i + k < na && pa.(!i + k) == pb.(!j) then Some (`Deleted k)
+          else look (k + 1) in
+        match look 1 with
+        | Some (`Inserted k) -> for x = !j to !j + k - 1 do ch pb.(x) done; j := !j + k
+        | Some (`Deleted k) -> for x = !i to !i + k - 1 do ch pa.(x) done; i := !i + k
+        | None -> ch pa.(!i); ch pb.(!j); incr i; incr j
+      end;
+      if !n > 4000 then (ok := false; why "too many rules changed")
+    done;
+    !ok && List.for_all (fun (p : sheet) ->
+        if p.imports <> [] || p.faces <> [] then (why "@import or @font-face"; false)
+        else if p.keyframes <> [] && not (keyframes_unused [] p.keyframes) then (why "@keyframes an element runs"; false)
+        else List.for_all (fun r -> match subject_key r with
+            | Some k -> Hashtbl.replace keys k (); true
+            | None -> why ("a rule for " ^ describe r); false) p.rules) !changed in
+  let diff (a : sheet) (b : sheet) =
+    if a == b then true
+    else if a.parts <> [] && b.parts <> [] then by_parts a b
+    else if not (a.imports = b.imports && a.faces = b.faces) then
+      (why (if a.imports <> b.imports then "@import" else "@font-face"); false)
+    else if a.keyframes <> b.keyframes && not (keyframes_unused a.keyframes b.keyframes) then
+      (why "@keyframes an element runs"; false)
+    else begin
+      let counts = Hashtbl.create (List.length a.rules) in
+      List.iter (fun r -> let k = rkey r in
+                  Hashtbl.replace counts k (r, 1 + (match Hashtbl.find_opt counts k with Some (_, n) -> n | None -> 0))) a.rules;
+      let ok = ref true in
+      let add r = match subject_key r with
+        | Some k -> Hashtbl.replace keys k ()
+        | None -> ok := false; why ("a rule for " ^ describe r) in
+      List.iter (fun r -> let k = rkey r in
+                  match Hashtbl.find_opt counts k with
+                  | Some (_, 1) -> Hashtbl.remove counts k
+                  | Some (r0, n) -> Hashtbl.replace counts k (r0, n - 1)
+                  | None -> add r) b.rules;
+      Hashtbl.iter (fun _ (r, _) -> add r) counts;
+      !ok
+    end in
+  try
+    if List.length was <> List.length now then
+      (why (Printf.sprintf "%d sheets, were %d" (List.length now) (List.length was)); None)
+    else if List.for_all2 diff was now then Some keys else None
+  with Invalid_argument m -> why m; None
+
+let compute ?prev ?animated ?targets ~width ~height sheets (doc : Dom.node) =
   let ph_t = ref (!prof_clock ()) in
   phases := [];
   let ph n = let t = !prof_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
@@ -2800,6 +3014,16 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
   (match prev with
    | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id n -> Hashtbl.replace recheck id n) checks
    | None -> ());
+  (* sheets' changes (sheet_targets): their rules' subjects, in the whole
+     document, rechecked *)
+  (match prev, targets with
+   | Some _, Some t when Hashtbl.length t > 0 ->
+     List.iter (fun (e : Dom.node) -> match e.kind with
+         | Dom.Element _ ->
+           Hashtbl.replace targeted e.id (t :: Option.value (Hashtbl.find_opt targeted e.id) ~default:[]);
+           Hashtbl.replace targeted_nodes e.id e
+         | _ -> ()) (Dom.children doc)
+   | _ -> ());
   (* attributes changed: as the rules read them (the invalidation sets):
      the element's own style, its subtree, its later siblings', or none *)
   let prev = match prev with
@@ -3323,6 +3547,7 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
   let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
   let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
   let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None and skipped = ref None in
+  let touched = ref [] in
   let enter (n : Dom.node) =
     match n.kind with
     | Element _ when skip && !dirty_depth = 0 && not (Hashtbl.mem hot n.id)
@@ -3384,6 +3609,7 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
         s.display <> None_
       | None ->
       incr computed_n;
+      if !computed_n <= 2000 then touched := n :: !touched;
       let parent = List.hd !stack in
       let prof = !profiling in
       let q0 = if prof then !prof_clock () else 0. in
@@ -3434,9 +3660,9 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
       (match !active with _ :: rest -> active := rest | [] -> ());
       (match !marks with m :: rest -> marks := rest; if m then decr dirty_depth | [] -> ())
     | _ -> () in
-  (enter, leave, kept_n, computed_n, groups) in
+  (enter, leave, kept_n, computed_n, groups, touched) in
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
-  let enter, leave, kept_n, computed_n, groups =
+  let enter, leave, kept_n, computed_n, groups, touched =
     walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(Hashtbl.create 256) ~marks0:[] ~depth0:0 ~active0:[]
       ~table ~pseudos in
   ph "sizes";
@@ -3445,14 +3671,14 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
   (* the parts left, in the worker domains *)
   let parts = Par.map (fun g ->
       let t = Hashtbl.create (g.g_size + 16) and p = Hashtbl.create 16 in
-      let enter, leave, kept, computed, _ =
+      let enter, leave, kept, computed, _, tl =
         walker ~forking:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth
           ~active0:g.g_active ~table:t ~pseudos:p in
       List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes);
-      (t, p, !kept, !computed)) (List.rev !groups) in
-  List.iter (fun (t, p, k, c) ->
+      (t, p, !kept, !computed, !tl)) (List.rev !groups) in
+  List.iter (fun (t, p, k, c, tl) ->
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
-      kept_n := !kept_n + k; computed_n := !computed_n + c) parts;
+      kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
   last_counts := (!kept_n, !computed_n);
   last_parts := List.length parts;
@@ -3464,7 +3690,10 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
       rules (List.length ix.any) !p_tests (!p_match *. 1000.) (!p_cascade *. 1000.) !p_decls
       ((!prof_clock () -. p_t0) *. 1000.);
   ph "end";
-  { table; pseudos; root = root_style; stamp }
+  let touched = match prev with
+    | Some ((ps : styles), _, _) when !computed_n <= 2000 -> Some (ps.gen, !touched)
+    | _ -> None in
+  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 

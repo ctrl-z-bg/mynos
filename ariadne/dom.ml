@@ -157,6 +157,9 @@ let insert_before parent child reference =
 
 let append parent child = insert_before parent child None
 
+(* one more at each change of an element's attributes (a query's result
+   kept while neither these nor the tree's mutations change: Dom_api) *)
+let attr_changes = Atomic.make 0
 let set_attrs n a = match n.kind with
   | Element e ->
     (* (slot, a slot's name: which slot an element is assigned to; a
@@ -165,6 +168,7 @@ let set_attrs n a = match n.kind with
     if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
        || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
     if v e.attrs "id" <> v a "id" then Atomic.incr id_changes;
+    if e.attrs != a then Atomic.incr attr_changes;
     e.attrs <- a; n.cls <- None
   | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4

@@ -28,6 +28,10 @@ type geometry = {
   media : string -> bool;                           (* a media query, as the viewport is (matchMedia) *)
 }
 
+(* (ARIADNE_DEBUG) the rules inserted into sheets, and those a sheet had already *)
+let sheet_debug = ref (Sys.getenv_opt "ARIADNE_DEBUG" <> None)
+let sheet_ins = ref 0 and sheet_dup = ref 0
+let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
   box = (fun _ -> None); laid_box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
@@ -48,6 +52,12 @@ type t = {
   doc : Dom.node;
   mutable geometry : geometry;
   mutable version : int;                           (* one more at each change: a layout's freshness *)
+  (* querySelector(All)'s results, by root and selector, while the tree and
+     the attributes are as they were (qstamp: Dom.mutations,
+     Dom.attr_changes); selectors without a pseudo-class or element (a
+     state's: :hover, :checked) *)
+  qcache : (string, string list) Hashtbl.t;
+  mutable qstamp : int * int;
   mutable parsed : int;                            (* one more at each node the parser inserts *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
@@ -144,7 +154,7 @@ let owner_of t (n : Dom.node) =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; parsed = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -970,12 +980,22 @@ let call_ t op (args : string list) : string list =
   | "replaceChild", [ p; nw; old ] ->
     let r = Nodes.replace (node t old) (node t nw) (node t p) in changed (); h r
   | "removeChild", [ p; c ] -> let r = Nodes.pre_remove (node t c) (node t p) in changed (); h r
-  | "query", [ root; sel ] ->
-    let r = node t root in
-    many (timed_query t.clock "query" r sel (fun () -> selectors sel) (fun l -> query ~first:true r l))
-  | "queryAll", [ root; sel ] ->
-    let r = node t root in
-    many (timed_query t.clock "queryAll" r sel (fun () -> selectors sel) (fun l -> query r l))
+  | ("query" | "queryAll"), [ root; sel ] ->
+    let run () =
+      let r = node t root in
+      many (timed_query t.clock op r sel (fun () -> selectors sel) (fun l -> query ~first:(op = "query") r l)) in
+    (* (a query asked again, nothing changed since: its answer kept.
+       Repubblica's querySelector("base[href]"), no <base>, the whole
+       document walked: 471 times a minute, 1.6 ms each) *)
+    if String.contains sel ':' then run ()
+    else begin
+      let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.attr_changes) in
+      if t.qstamp <> stamp then (Hashtbl.reset t.qcache; t.qstamp <- stamp);
+      let k = op ^ "\000" ^ root ^ "\000" ^ sel in
+      match Hashtbl.find_opt t.qcache k with
+      | Some r -> r
+      | None -> let r = run () in if Hashtbl.length t.qcache < 512 then Hashtbl.replace t.qcache k r; r
+    end
   (* (the shadow-including descendants that match, in shadow-including
      tree order: the custom element upgrades') *)
   | "queryAllDeep", [ root; sel ] -> many (query_deep (node t root) (selectors sel))
@@ -1405,9 +1425,56 @@ let call_ t op (args : string list) : string list =
      | [ r ] -> [ sheet_json [ r ] ]
      | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
   | "setSheetText", [ n; was; now ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); Dom.mutated (); changed (); []
+    let id = (node t n).id in
+    Mutex.protect Style.overrides_lock (fun () ->
+        Hashtbl.remove Style.override_rules id; Hashtbl.replace Style.overrides id (was, now));
+    Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); Dom.mutated (); changed (); []
+    let id = (node t n).id in
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides id; Hashtbl.remove Style.override_rules id);
+    Dom.mutated (); changed (); []
+  (* a sheet's top-level rules' texts (the CSSOM's: its text theirs, one a
+     line), then their insertions and deletions ("i", index, text; "d",
+     index): its new rules alone parsed (Style.scripted_rules). "0": not
+     applied (another text since, an index out of range): all of them sent *)
+  | "sheetRules", n :: was :: rules ->
+    let id = (node t n).id and a = Array.of_list rules in
+    Mutex.protect Style.overrides_lock (fun () ->
+        Hashtbl.replace Style.override_rules id a; Hashtbl.replace Style.overrides id (was, String.concat "\n" rules));
+    Dom.mutated (); changed (); []
+  | "sheetOps", n :: was :: ops ->
+    let id = (node t n).id in
+    let applied = Mutex.protect Style.overrides_lock (fun () ->
+        match Hashtbl.find_opt Style.overrides id, Hashtbl.find_opt Style.override_rules id with
+        | Some (w, _), Some a when w = was ->
+          let rec go a = function
+            | "i" :: i :: text :: rest ->
+              let i = int_of_string i in
+              if !sheet_debug then begin
+                incr sheet_ins;
+                if Array.exists (fun x -> x = text) a then begin
+                  incr sheet_dup;
+                  if !sheet_dup mod 500 = 1 then
+                    !slow_call_log @@ Printf.sprintf "sheet ops: a rule inserted again (%d rules, at %d of them): %s"
+                      (Array.length a) i (if String.length text > 160 then String.sub text 0 160 else text)
+                end
+              end;
+              if i < 0 || i > Array.length a then None
+              else go (Array.concat [ Array.sub a 0 i; [| text |]; Array.sub a i (Array.length a - i) ]) rest
+            | "d" :: i :: rest ->
+              let i = int_of_string i in
+              if i < 0 || i >= Array.length a then None
+              else go (Array.append (Array.sub a 0 i) (Array.sub a (i + 1) (Array.length a - i - 1))) rest
+            | [] -> Some a
+            | _ -> None in
+          (match (try go a ops with Failure _ -> None) with
+           | Some a ->
+             Hashtbl.replace Style.override_rules id a;
+             Hashtbl.replace Style.overrides id (was, String.concat "\n" (Array.to_list a));
+             true
+           | None -> false)
+        | _ -> false) in
+    if applied then (Dom.mutated (); changed (); [ "1" ]) else [ "0" ]
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1750,6 +1817,9 @@ let mark_dirt ?old t op args =
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+  (* a sheet's text a script changed (CSSOM): no element's; the restyle
+     compares the sheets (Style.sheet_targets), all restyled if it must *)
+  | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
@@ -1828,6 +1898,8 @@ let profiling = Sys.getenv_opt "ARIADNE_DEBUG" <> None
 let op_times : (string, int * float) Hashtbl.t = Hashtbl.create 64
 (* the same, over all runs until taken (ARIADNE_DEBUG: every 10 s) *)
 let op_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
+(* (and the selector queries' by their selector: which ones cost) *)
+let sel_totals : (string, int * float) Hashtbl.t = Hashtbl.create 64
 let op_lock = Mutex.create ()
 (* ARIADNE_SLOW_CALLS=MS: a call slower than MS ms told ([slow_call_log]),
    with each thread's processor time meanwhile, the most first: in this
@@ -1840,7 +1912,6 @@ let slow_calls_ms =
   | Some s -> Option.value (float_of_string_opt s) ~default:100.
   | None -> -1.
 let thread_times : (unit -> (int * string * int) list) ref = ref (fun () -> [])
-let slow_call_log : (string -> unit) ref = ref prerr_endline
 let call_timed t op args =
   let s0 = !thread_times () and t0 = t.clock () in
   Fun.protect (fun () -> call_measured t op args) ~finally:(fun () ->
@@ -1873,9 +1944,20 @@ let call t op args =
             let n, s = Option.value (Hashtbl.find_opt op_times op) ~default:(0, 0.) in
             Hashtbl.replace op_times op (n + 1, s +. d);
             let n, s = Option.value (Hashtbl.find_opt op_totals op) ~default:(0, 0.) in
-            Hashtbl.replace op_totals op (n + 1, s +. d)))
+            Hashtbl.replace op_totals op (n + 1, s +. d);
+            (match op, args with
+             | ("query" | "queryAll" | "matches" | "closest"), _ :: sel :: _ when Hashtbl.length sel_totals < 2000 ->
+               let k = op ^ " " ^ (if String.length sel > 80 then String.sub sel 0 80 else sel) in
+               let n, s = Option.value (Hashtbl.find_opt sel_totals k) ~default:(0, 0.) in
+               Hashtbl.replace sel_totals k (n + 1, s +. d)
+             | _ -> ())))
   end
 (* the totals since the last call, the costliest first *)
+let take_sel_totals () =
+  Mutex.protect op_lock (fun () ->
+      let l = List.of_seq (Hashtbl.to_seq sel_totals) in
+      Hashtbl.reset sel_totals;
+      List.sort (fun (_, (_, a)) (_, (_, b)) -> compare b a) l)
 let take_op_totals () =
   Mutex.protect op_lock (fun () ->
       let l = List.of_seq (Hashtbl.to_seq op_totals) in

@@ -44,6 +44,11 @@ type sheet_cache = {
   parsed : (string, Style.sheet list) Hashtbl.t;   (* a source's sheets (with its imports), under sheets_lock *)
   fetching : (string, unit) Hashtbl.t;             (* links being fetched (sheets_lock) *)
   mutable arrived : bool;                          (* a link's sheet arrived: style again (sheets_lock) *)
+  (* the last call of current_sheets that had each source (sheets_lock):
+     the sheets of texts gone (a sheet a script changed, each of its
+     texts) forgotten; all kept, bsky.app's grew the heap by 200 MB *)
+  used : (string, int) Hashtbl.t;
+  mutable gen : int;
 }
 let sheets_lock = Mutex.create ()
 
@@ -213,10 +218,24 @@ let rec with_imports ?get ?parsed ~base ~depth ?media text =
           | None -> []) fetching in
   imported @ [ sh ]
 
+(* (a long text by its digest, made once for the same string: a sheet
+   a script changed, its whole text, 1.5 MB on bsky.app, was in its key,
+   copied and hashed at each restyle: 20 ms) *)
+let text_keys = Array.make 16 ("", "") and text_keys_next = ref 0 and text_keys_lock = Mutex.create ()
+let text_key t =
+  if String.length t < 4096 then t
+  else Mutex.protect text_keys_lock (fun () ->
+      match Array.find_opt (fun (x, _) -> x == t) text_keys with
+      | Some (_, k) -> k
+      | None ->
+        let k = "#" ^ Digest.to_hex (Digest.string t) in
+        text_keys.(!text_keys_next) <- (t, k);
+        text_keys_next := (!text_keys_next + 1) mod Array.length text_keys;
+        k)
 let source_key = function
-  | Style.Inline_sheet (t, m) -> "s" ^ Option.value m ~default:"" ^ "\000" ^ t
+  | Style.Inline_sheet (t, m) -> "s" ^ Option.value m ~default:"" ^ "\000" ^ text_key t
   | Style.Linked (h, m) -> "l" ^ Option.value m ~default:"" ^ "\000" ^ h
-  | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ t
+  | Style.Linked_text (h, m, t) -> "t" ^ Option.value m ~default:"" ^ "\000" ^ h ^ "\000" ^ text_key t
 
 (* a linked sheet fetched in the background (a link a script added), once *)
 let start_sheet ?get c k href media =
@@ -264,6 +283,15 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
     trace "sheets: %d parsed in %.0f ms (%d bytes; %d worker domains)" (List.length todo) ((now () -. tp) *. 1000.)
       (List.fold_left (fun a (_, (_, t, _)) -> a + Option.fold ~none:0 ~some:String.length t) 0 todo) (Par.workers ());
   let ready = List.combine (List.map fst todo) sheets in
+  Mutex.protect sheets_lock (fun () ->
+      c.gen <- c.gen + 1;
+      List.iter (fun src -> Hashtbl.replace c.used (source_key src) c.gen) sources;
+      if c.gen mod 8 = 0 then begin
+        let old = Hashtbl.fold (fun k _ acc ->
+            let text_keyed = k <> "" && (k.[0] = 's' || k.[0] = 't') in
+            if text_keyed && Option.value (Hashtbl.find_opt c.used k) ~default:0 < c.gen - 4 then k :: acc else acc) c.parsed [] in
+        List.iter (fun k -> Hashtbl.remove c.parsed k; Hashtbl.remove c.used k) old
+      end);
   List.concat_map (fun src ->
       let k = source_key src in
       match parsed k with
@@ -277,7 +305,11 @@ let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
         | _ ->
           match src with
           | Style.Linked (href, media) -> start_sheet ?get c k href media; []
-          | _ -> [])
+          (* (forgotten meanwhile, another call's: parsed now) *)
+          | Style.Inline_sheet (t, media) ->
+            let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
+          | Style.Linked_text (href, media, t) ->
+            let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s)
     sources
 
 (* realm_frame, defined below (it loads a page itself) *)
@@ -414,7 +446,8 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let get u = match Hashtbl.find_opt ahead u with
     | Some a -> Hashtbl.remove ahead u; Loader.await a
     | None -> Loader.counted progress (fun () -> Loader.load ~dest:Loader.Style ~referrer:page_url u) in
-  let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false } in
+  let css = { sheet_base = base; parsed = Hashtbl.create 16; fetching = Hashtbl.create 4; arrived = false;
+              used = Hashtbl.create 16; gen = 0 } in
   (* the sheets: the document's so far (all of it, unless its parse waits
      for its scripts: then the head's, when it is shown) *)
   let sheets = if parser = None then current_sheets ~wait:true ~get css doc else [] in
@@ -454,11 +487,23 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
           (* the parser's insertions from now on: changes, as the scripts' *)
           Treebuilder.watch doc (fun p c -> Dom_api.parsed_insert ss.Scripts.dom p c);
           !share_layout_ref l ss
-            ~size:(fun () -> (match l.laid with Some (w, _) -> size := (w, l.lh) | None -> ()); !size)
+            (* (the window's size now: its last layout's width, else its
+               styles', and its view's height; the one when the layout
+               stood was kept until it stood again, the window's layout
+               and the scripts' then at two heights, each made anew from
+               nothing after the other: bsky.app's 400 ms ones, mynos-3a9g.89) *)
+            ~size:(fun () ->
+                (match l.laid, l.styled with
+                 | Some (w, _), _ | None, Some (w, _) -> size := (w, if l.lh <> 0 then l.lh else snd !size)
+                 | None, None -> if l.lh <> 0 then size := (fst !size, l.lh));
+                !size)
             ~before:(fun () ->
                 let sh = current_sheets ~wait_for:(fun u -> Hashtbl.mem parser_sheets u) ~get css doc in
+                (* (other sheets: restyled, the changes alone if they
+                   are rules a script inserted or deleted: restyle_at,
+                   Style.sheet_targets) *)
                 if not (List.length sh = List.length l.sheets && List.for_all2 ( == ) sh l.sheets) then
-                  (l.laid <- None; l.styled <- None);
+                  (l.laid <- None; l.restyle <- true);
                 let ins = Atomic.get Treebuilder.document_insertions in
                 if ins <> !ins_seen then (ins_seen := ins; l.laid <- None; l.restyle <- true)))
     | _ -> () in
@@ -576,6 +621,7 @@ let layout_free name =
 (* another view height: styled and laid out again (vh's lengths) *)
 let view_height l height =
   if l.lh <> height then begin
+    if debug && l.lh <> 0 then trace "view height %d -> %d: styled and laid out anew" l.lh height;
     if l.lh <> 0 then (l.laid <- None; l.styled <- None);
     l.lh <- height
   end
@@ -660,19 +706,29 @@ let restyle_at l ~width ~height =
             Hashtbl.length roots = 0 && Hashtbl.length checks = 0
             && Hashtbl.fold (fun _ (_, l) ok -> ok && List.for_all (fun (n, _) -> layout_free n) l) changes true
           | None -> false in
+        (* a script's changes to the sheets (insertRule...): the elements
+           their rules' subjects may be rechecked, not all restyled *)
+        let targets = match before with
+          | Some (w, ps) when not same && w = width && l.restyle && dirt <> None -> Style.sheet_targets ~styles:ps l.sheets sheets
+          | _ -> None in
+        if debug && not same && before <> None then
+          trace "cascade: sheets changed: %s" (match targets with
+              | Some t -> Printf.sprintf "%d keys rechecked" (Hashtbl.length t)
+              | None -> "all of it (" ^ !Style.targets_why ^ ")");
         (* the scripts' changes alone: their parts restyled, the rest kept *)
         let prev = match before, dirt with
-          | Some (w, ps), Some (roots, checks, changes) when w = width && same && l.restyle -> Some (ps, roots, checks, changes)
+          | Some (w, ps), Some (roots, checks, changes) when w = width && (same || targets <> None) && l.restyle ->
+            Some (ps, roots, checks, changes)
           | _ -> None in
         if debug && prev = None && before <> None then
           trace "cascade: all of it (%s)" (String.concat ", " (List.filter_map (fun (c, w) -> if c then Some w else None)
-            [ (match before with Some (w, _) -> w <> width | None -> true), "another width"; not same, "other sheets";
+            [ (match before with Some (w, _) -> w <> width | None -> true), "another width"; not same && targets = None, "other sheets";
               dirt = None, "a change of all (" ^ !Dom_api.all_by ^ ")"; not l.restyle, "not the scripts'" ]));
         if debug && prev <> None then trace "cascade: %d elements' subtrees" (match dirt with Some (r, _, _) -> Hashtbl.length r | None -> 0);
         l.restyle <- false;
         l.sheets <- sheets;
         let tc0 = now () in
-        let s = Style.compute ?prev ~animated ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        let s = Style.compute ?prev ~animated ?targets ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
@@ -1484,8 +1540,15 @@ let links_tick l =
       let seen = Hashtbl.create 8 in
       Dom.iter (fun (n : Dom.node) ->
           if Dom.is_html n "link" || Dom.is_html n "style" then
-            let src = if Dom.is_html n "style" then Some (Style.source_of_style n)
-              else List.find_opt (fun _ -> true) (Style.sources_of_link n) in
+            (* (a <style>'s own text: a new one, a new sheet and another load
+               event; not the text its scripts' CSSOM changes made, which
+               is the same sheet: by it, each insertRule gave another load
+               event, a library's onload inserted its 70 @keyframes again,
+               bsky.app's sheet grew to 3 MB, 20 000 rules in a minute;
+               Chrome's has 411) *)
+            let src = if Dom.is_html n "style" then Some (Style.Inline_sheet (Dom.text_content n, Dom.attr n "media"))
+              else Option.map (function Style.Linked_text (h, m, _) -> Style.Linked (h, m) | x -> x)
+                  (List.find_opt (fun _ -> true) (Style.sources_of_link n)) in
             match src with
             | None -> ()
             | Some src ->
@@ -2737,16 +2800,21 @@ let window first =
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
       mark "frames_tick";
       view_h := box_h - 2; page_height := box_h - 2;
+      (* (laid out at the view's height, inside the box's border, as the
+         page's scripts and its first layout are: at the box's, the
+         window's layout and a script's alternated between two heights,
+         each made anew from nothing, cascade and all, after the other:
+         bsky.app's 400 ms layouts, a hundred a minute, mynos-3a9g.89) *)
       let page =
         let l = st.shown in
         match l.laid, l.last with
         | Some (w, p), _ when w = !page_width && locked -> p
-        | _, Some last when locked -> relayout_behind l ~width:!page_width ~height:box_h; last
+        | _, Some last when locked -> relayout_behind l ~width:!page_width ~height:!view_h; last
         | _ ->
-        if locked then layout_at st.shown ~width:!page_width ~height:box_h
+        if locked then layout_at st.shown ~width:!page_width ~height:!view_h
         else match st.shown.last with
           | Some p -> p
-          | None -> Layout.layout ~width:!page_width ~height:box_h (Style.compute ~width:1 ~height:1 [] (Dom.document ()))
+          | None -> Layout.layout ~width:!page_width ~height:!view_h (Style.compute ~width:1 ~height:1 [] (Dom.document ()))
                       (Dom.document ()) in
       (match st.want_scroll with
        | Some s ->
@@ -4187,6 +4255,16 @@ incr frames_painted;
            trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
              (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
                   Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
+        (match Layout.take_window_profile () with
+         | "" -> ()
+         | p -> trace "layout parts: %s" p);
+        (match Dom_api.take_sel_totals () with
+         | [] -> ()
+         | l ->
+           let show l = String.concat " | " (List.filteri (fun i _ -> i < 6) l |> List.map (fun (k, (n, d)) ->
+               Printf.sprintf "%s: %d (%.0f ms)" k n (d *. 1000.))) in
+           trace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
+             (show (List.sort (fun (_, (a, _)) (_, (b, _)) -> compare b a) l)));
         trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
