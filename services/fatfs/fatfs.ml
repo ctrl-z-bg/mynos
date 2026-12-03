@@ -20,7 +20,6 @@ let ok = 0 and not_found = 1 and too_many = 2 and denied = 3
 and not_open = 4 and invalid = 5 and no_space = 7 and is_dir = 8
 and not_empty = 9 and exists = 10 and not_dir = 11
 
-let name_max = 64
 let io_max = 16384
 
 (* a request that fails with a status *)

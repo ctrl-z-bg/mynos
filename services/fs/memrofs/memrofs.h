@@ -23,7 +23,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define FILENAMEMAXLEN FS_NAMEMAX
+/* the RAM disk's entries keep their 64 bytes (a format of their own, not
+   fs/1's FS_NAMEMAX): its files' names are at most 63 characters */
+#define FILENAMEMAXLEN 64
 #define MAXOPENFILES   1000
 #define MAXFILES       1000
 #define RAMDISKMAXSIZE (1024*1024)

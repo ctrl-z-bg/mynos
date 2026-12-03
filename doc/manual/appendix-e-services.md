@@ -383,7 +383,9 @@ these functions at link time and turns them into fs/1 requests:
   fd 20 in the program (libmynos's descriptors run from 20 to 83)
 ```
 
-- A path inside a service is at most 63 characters (`FS_NAMEMAX`).
+- A path inside a service is at most 255 characters (`FS_NAMEMAX`, 256
+  with the final 0; 63 until December 2026). The RAM disk's names keep
+  their 63 (`FILENAMEMAXLEN`, the format of its entries).
 - `read` and `write` go by requests of at most 16,384 bytes; `read`
   loops until it has all it asked for or the file ends, as on Linux.
 - An Error reply becomes −1 and the `errno` of its name (E.7); `rename`
@@ -735,8 +737,8 @@ OCaml bytecode program with the `io` privilege.
   decision (a single-user system: doc/decisions/identity-and-permissions.md).
 - The file services do not close the descriptors of a client that has
   ended, unlike netd's sockets and displayd's windows (mynos-f2d).
-- memrofs and tmpfs are flat; paths inside a service are at most 63
-  characters; `rename` works within one service.
+- memrofs and tmpfs are flat; paths inside a service are at most 255
+  characters (the RAM disk's names, 63); `rename` works within one service.
 - The registry and memrofs are boot modules: if either ends, nobody
   starts it again.
 - No request is sent twice: a service that dies while handling one

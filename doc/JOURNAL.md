@@ -3874,3 +3874,37 @@ filesystem, are EEXIST there too). `tests/stdio` checks /disk, /tmp and
 
 **Lesson.** The order of errors is part of the interface: "it exists"
 comes before "you may not". `mkdir -p` everywhere relies on it.
+
+## 2026-12-03 — A path inside a file service: 255 characters, not 63
+
+**Symptom.** `/disk/progetti/mynos/src/…` stopped at 63 characters
+counted from `/disk`: `Filename too long` for a path any other system
+takes. The owner asked where the limit came from while weighing sshfs
+(mynos-rvp5), whose remote paths would meet it at once.
+
+**Diagnosis.** The number is the RAM disk's. In 2002 memrofs's image was
+a table of 1,000 entries with 20 bytes for a name (`FILENAMEMAXLEN 20`);
+on 2026-11-16 (c821640) the entries grew to 64 bytes, `FS_NAMEMAX`; two
+days later fs/1 (7542c0a) made the same constant the limit of a *path*
+inside any service, its comment changed from "file names" to "a path".
+For the flat RAM disk and tmpfs that was the same thing; for fatfs, with
+directories, it was not. The protocol never needed it (its strings
+carry their length): only libmynos's buffers (`char name[FS_NAMEMAX]`,
+`CWD_MAX` three times that) and the RAM disk's format do.
+
+**Fix.** `FS_NAMEMAX` is 256 (255 characters and the 0, as Linux's
+names); the RAM disk's entries keep their 64 bytes in a constant of
+their own (`FILENAMEMAXLEN 64` in memrofs.h: its image's format is not
+fs/1's limit); tmpfs's names may be 255 long; open's copy of the
+current directory, a fixed `char cwd[512]`, is `CWD_MAX` (768) long now,
+or a current directory past 512 would have left the descriptor without
+its path. fatfs's `name_max`, defined and never used, is gone. The FAT
+test (lane a) writes and reads a path of 178 characters, makes it the
+current directory and reads a relative name in it, and checks that one
+of 319 is refused. Programs built before keep 63: they refuse longer
+paths as they did, they do not break.
+
+**Lesson.** A constant named after one thing (a file's name on a flat
+disk) and reused for a larger one (a path through directories) keeps
+the first thing's size. Where a limit lives in a format (the RAM disk's
+entries) it needs a name of its own, so that the protocol's can move.
