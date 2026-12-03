@@ -35,8 +35,11 @@ let () =
     (* canPlayType's answers *)
     let answers = List.map (fun t -> Media.can_play t)
         [ "audio/mpeg"; "audio/ogg; codecs=opus"; "audio/webm; codecs=\"vorbis\"";
-          "audio/mp4; codecs=\"mp4a.40.2\""; "video/webm; codecs=\"vp9, opus\""; "audio/x-nothing" ] in
-    if answers = [ "maybe"; "probably"; "probably"; "probably"; ""; "" ]
+          "audio/mp4; codecs=\"mp4a.40.2\""; "video/webm; codecs=\"vp9, opus\"";
+          "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\""; "video/webm; codecs=\"av01.0.04M.10\"";
+          "audio/x-nothing" ] in
+    (* (video: VP9 and H.264 decoded, a 10-bit AV1 not yet) *)
+    if answers = [ "maybe"; "probably"; "probably"; "probably"; "probably"; "probably"; ""; "" ]
     then print_endline "play: mediad answers canPlayType"
     else (Printf.printf "play: mediad's canPlayType: %s\n" (String.concat "," answers); exit 1);
     (* a seek (no card needed): two seconds of WAV (8000 Hz, 8-bit), the

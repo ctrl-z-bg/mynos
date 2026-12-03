@@ -2231,6 +2231,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect "video: vp8 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: av1 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    expect "vtest: a picture before play"             # (paused, its first picture shown)
+    expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then

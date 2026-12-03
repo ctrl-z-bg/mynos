@@ -719,6 +719,26 @@ let dom () =
   Dom.append p a;
   check "dom: append moves a node" (Dom.text_content p = "ca" && List.length (Dom.children p) = 2)
 
+(* WebVTT: a file's blocks, timings and settings; a cue's text *)
+let webvtt () =
+  let f s = match Webvtt.file s with Some f -> f | None -> failwith "not WebVTT" in
+  check "webvtt: not WebVTT" (Webvtt.file "WEBVT\n" = None && Webvtt.file "WEBVTTX\n" = None);
+  let a = f "WEBVTT header\r\n\r\n1\n00:00:01.000 --> 00:00:02.500 align:start line:10% size:50%\nhello\nworld\n\n00:01:00.000-->01:00:00.001\nx\n" in
+  check "webvtt: cues, their ids, times, text" (match a.cues with
+    | [ c1; c2 ] -> c1.id = "1" && c1.start = 1. && c1.stop = 2.5 && c1.text = "hello\nworld"
+                    && c1.align = "start" && c1.line = Some 10. && not c1.snap && c1.size = 50.
+                    && c2.start = 60. && c2.stop = 3600.001 && c2.text = "x"
+    | _ -> false);
+  check "webvtt: bad timestamps drop the cue" ((f "WEBVTT\n\n00:00.000 --> 00:60.000\nx\n\n0:00.000 --> 00:01.000\ny\n").cues = []);
+  let r = f "WEBVTT\n\nREGION\nid:r1 width:40% lines:2 regionanchor:0%,100% scroll:up\n\n00:00.000 --> 00:01.000 region:r1\nz\n" in
+  check "webvtt: a region, a cue in it" (match r.regions, r.cues with
+    | [ g ], [ c ] -> g.rid = "r1" && g.width = 40. && g.lines = 2 && g.scroll_up && c.region = 0
+    | _ -> false);
+  check "webvtt: a style sheet" ((f "WEBVTT\n\nSTYLE\n::cue { color: red }\n\n00:00.000 --> 00:01.000\nz\n").styles = [ "::cue { color: red }" ]);
+  let t = Webvtt.cue_text_flat "<v Bob>Hi <c.a.b>&amp;</c> <00:00:01.500><ruby>x<rt>y</ruby>" in
+  check "webvtt: a cue's text" (t = [ "E"; "v"; ""; "Bob"; ""; "T"; "Hi "; "E"; "c"; "a b"; ""; ""; "T"; "&"; "/"; "T"; " ";
+                                      "P"; "00:00:01.500"; "E"; "ruby"; ""; ""; ""; "T"; "x"; "E"; "rt"; ""; ""; ""; "T"; "y"; "/"; "/"; "/" ])
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "--print-layout"; name ] ->
@@ -746,6 +766,7 @@ let () =
      | None -> prerr_endline ("no test page " ^ name); exit 2)
   | _ ->
     dom ();
+    webvtt ();
     urls ();
     encodings ();
     fonts ();

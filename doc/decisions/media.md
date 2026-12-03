@@ -799,7 +799,43 @@ changes during playback (`resize`), `playbackRate`, MediaSource.
   has no DOM any more), `SVGRectElement`. `media-elements` with video:
   481 of 699 (478 before).
 
-Next: WebVTT; fragmented MP4 video (V2).
+**Text tracks and WebVTT** (V1, 2026-12-03):
+
+- WebVTT's parser in Ariadne (`webvtt.ml`, W3C WebVTT 6.1 to 6.4): a
+  file's signature, its blocks (cues, `REGION`s, `STYLE` sheets), each
+  cue's timings and settings (vertical, line, position, size, align,
+  region), a cue's text's tokenizer and tree (`c`, `i`, `b`, `u`, `ruby`,
+  `rt`, `v`, `lang`, timestamps; HTML's character references). The
+  prelude asks for it (`vttParse`, `vttCueText`); Ariadne's host tests
+  check it.
+- The prelude's text tracks (the HTML Standard's 4.8.11.11): a media
+  element's list (`textTracks`: its track elements' tracks in tree order,
+  then `addTextTrack()`'s), `TextTrack` (its mode, `cues`,
+  `activeCues`, `addCue`, `removeCue`, `cuechange`), `TextTrackCueList`,
+  `VTTCue` (`getCueAsHTML()`), `VTTRegion`, `TrackEvent`;
+  `HTMLTrackElement` (`kind`, `src`, `srclang`, `label`, `default`,
+  `readyState`, `track`), its resource fetched as its media element's
+  `crossorigin` says, parsed, `load` or `error`; the automatic selection
+  (the first default captions or subtitles shown); "time marches on"
+  (enter, exit, missed cues in normal playback, pause-on-exit,
+  `cuechange`), the show poster flag (nothing active until it plays or
+  seeks).
+- Shown: a video's showing captions and subtitles, their active cues,
+  told to the window (`videoCues`), which draws them over the picture:
+  white on translucent black, 5% of its height, placed by their line,
+  position, size and alignment (horizontal ones; not yet regions,
+  vertical text, `::cue` styles).
+- Found on the way: mediad's `canPlayType` knew no video codec (VP8, VP9,
+  AV1, H.264 now), so pages that ask before choosing chose none; and a
+  paused video's picture was lost when its box changed size (a new ring
+  stayed empty until it played): mediad scales the picture shown into
+  the new ring.
+- **WPT**: `media-elements/track` and `webvtt`: 314 of 364 subtests;
+  of the rest, 44 are the CORS tests, which need WPT's Python handlers
+  (our runner's copy has none). `media-elements` with video: 631 of 734
+  (481 of 699 before `canPlayType`).
+
+Next: fragmented MP4 video (V2).
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

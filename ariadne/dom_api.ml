@@ -149,6 +149,12 @@ let canvas_gen = ref 0
    element's state (by its node's id: paused, current time, duration in
    seconds, nan unknown; muted), told by the prelude as it changes;
    [media_gen] one more each time (canvas_lock) *)
+(* a video's cues to draw (its showing captions and subtitles' active
+   cues, the prelude's): their text, as plain lines, and settings *)
+type cue_shown = { c_text : string; c_line : float option; c_snap : bool; c_line_align : string;
+                   c_position : float option; c_position_align : string; c_size : float; c_align : string;
+                   c_vertical : string }
+let video_cues : (int, cue_shown list) Hashtbl.t = Hashtbl.create 4
 type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
 let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
 let media_gen = ref 0
@@ -927,6 +933,21 @@ let call_ t op (args : string list) : string list =
         Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
         incr media_gen);
     []
+  (* a video's cues to draw, nine strings each (the prelude's ttDisplay) *)
+  | "videoCues", n :: items ->
+    let e = node t n in
+    let num s = float_of_string_opt s in
+    let rec cues = function
+      | text :: line :: snap :: la :: pos :: pa :: size :: align :: vertical :: rest ->
+        { c_text = text; c_line = num line; c_snap = snap = "1"; c_line_align = la; c_position = num pos;
+          c_position_align = pa; c_size = Option.value (num size) ~default:100.; c_align = align; c_vertical = vertical }
+        :: cues rest
+      | _ -> [] in
+    let l = cues items in
+    Mutex.protect canvas_lock (fun () ->
+        if l = [] then Hashtbl.remove video_cues e.Dom.id else Hashtbl.replace video_cues e.Dom.id l;
+        incr media_gen);
+    []
   (* a video's resource: its node's, for the window *)
   | "mediaOpen", [ url; hint; cred; video; n ] ->
     let e = node t n in
@@ -1280,6 +1301,10 @@ let call_ t op (args : string list) : string list =
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.fullscreen e.id e else Hashtbl.remove Nodes.fullscreen e.id;
     changed (); []
+  (* WebVTT (the prelude's text tracks): a file's regions, style sheets
+     and cues; a cue's text's tree (Webvtt) *)
+  | "vttParse", [ text ] -> Webvtt.file_flat text
+  | "vttCueText", [ text; lang ] -> Webvtt.cue_text_flat ~lang text
   (* the user's activation consumed (requestFullscreen) *)
   | "consumeActivation", [] -> t.activation <- neg_infinity; []
   (* WPT's testdriver (its click: the user's act), the runner's only *)

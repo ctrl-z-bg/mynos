@@ -181,6 +181,24 @@ int main(int argc, char ** argv)
   if ((ch = mynos_connectToPort(port)) < 0 || call(&w, &r, &m, ch, ring, ring_size) < 0) return 1;
   mynos_freeMsg(&m);
   mynos_freeChannel(ch);
+  /* paused, its first picture shown (as a page's video shows it before
+     it plays); left for the loop below to see */
+  for (t0 = now_ms(); !ring[0] && now_ms() - t0 < 2000; ) mynos_sleep(10000);
+  printf("vtest: %s\n", ring[0] ? "a picture before play" : "no picture before play");
+  /* a new ring meanwhile (the box resized): the picture in it too */
+  {
+    unsigned int * ring2 = aligned_alloc(4096, ring_size);
+    if (!ring2) return 1;
+    memset(ring2, 0, ring_size);
+    start(&w, 15);
+    wire_put_int(&w, sid); wire_put_int(&w, W); wire_put_int(&w, H); wire_put_int(&w, SLOTS);
+    if ((ch = mynos_connectToPort(port)) < 0 || call(&w, &r, &m, ch, ring2, ring_size) < 0) return 1;
+    mynos_freeMsg(&m);
+    mynos_freeChannel(ch);
+    for (t0 = now_ms(); !ring2[0] && now_ms() - t0 < 2000; ) mynos_sleep(10000);
+    printf("vtest: %s\n", ring2[0] ? "the picture kept in a new ring" : "no picture in a new ring");
+    ring = ring2;
+  }
   simple(5, sid);                                  /* play */
   /* its pictures as they are shown */
   for (t0 = now_ms(); now_ms() - t0 < 5000; ) {

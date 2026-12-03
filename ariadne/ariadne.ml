@@ -175,6 +175,8 @@ let trace fmt = Printf.ksprintf (fun m ->
     end) fmt
 
 (* the page's slow queries (ARIADNE_DEBUG) in the same log *)
+let () = Media_element.log := (fun m -> trace "%s" m)
+
 let () = Dom_api.slow_query_log := (fun m -> trace "%s" m)
 
 (* a style sheet's text, fetched ([get]: the page's fetches begun ahead) *)
@@ -2016,6 +2018,68 @@ let draw_video_controls g sx sy w h font node =
         Gfx.fill g x (if dy < 0 then y else y - 3) 1 4 0xFFFFFF) [ (-1, -1); (1, -1); (-1, 1); (1, 1) ]
   end
 
+(* a video's cues (WebVTT's rendering, simplified: horizontal cues): each
+   a box of lines, white on translucent black, the font 5% of the
+   picture's height; its box size% of the width, placed by its position
+   and position alignment (auto: by its text alignment); by its line: auto
+   stacked up from the bottom, a line number from the top (from the
+   bottom if negative), a percentage of the height and its line
+   alignment; kept inside the picture *)
+let draw_video_cues g ~x ~y ~w ~h (cues : Dom_api.cue_shown list) =
+  let size = max 10 (h * 5 / 100) in
+  let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size in
+  let lh = font.line + 2 in
+  let pad = max 2 (size / 4) in
+  let bottom = ref (y + h - lh / 2) in
+  List.iter (fun (c : Dom_api.cue_shown) ->
+      if c.c_vertical = "" && w > 20 && h > 20 then begin
+        let pos_align = match c.c_position_align with
+          | "auto" -> (match c.c_align with "left" | "start" -> "line-left" | "right" | "end" -> "line-right" | _ -> "center")
+          | a -> a in
+        let pos = match c.c_position with
+          | Some p -> p
+          | None -> (match c.c_align with "left" | "start" -> 0. | "right" | "end" -> 100. | _ -> 50.) in
+        let max_size = match pos_align with
+          | "line-left" -> 100. -. pos | "line-right" -> pos | _ -> 2. *. Float.min pos (100. -. pos) in
+        let csize = Float.min c.c_size max_size in
+        let left = match pos_align with
+          | "line-left" -> pos | "line-right" -> pos -. csize | _ -> pos -. csize /. 2. in
+        let bx = x + int_of_float (float w *. left /. 100.) and bw = max 1 (int_of_float (float w *. csize /. 100.)) in
+        (* its lines: the text's, each wrapped at word boundaries *)
+        let room = max 1 (bw - 2 * pad) in
+        let wrap para =
+          let words = String.split_on_char ' ' para in
+          let lines, cur = List.fold_left (fun (acc, cur) wd ->
+              let cand = if cur = "" then wd else cur ^ " " ^ wd in
+              if cur <> "" && Fonts.width font cand > room then (cur :: acc, wd) else (acc, cand)) ([], "") words in
+          List.rev (cur :: lines) in
+        let lines = List.concat_map wrap (String.split_on_char '
+' c.c_text) in
+        let bh = List.length lines * lh in
+        let top = match c.c_line, c.c_snap with
+          | None, _ -> let t = !bottom - bh in bottom := t; t
+          | Some l, true ->
+            let l = int_of_float l in
+            if l >= 0 then y + l * lh else y + h + (l + 1) * lh - bh
+          | Some l, false ->
+            let at = y + int_of_float (float h *. l /. 100.) in
+            (match c.c_line_align with "center" -> at - bh / 2 | "end" -> at - bh | _ -> at) in
+        let top = max y (min top (y + h - bh)) in
+        List.iteri (fun i l ->
+            let tw = Fonts.width font l in
+            let lx = match c.c_align with
+              | "left" | "start" -> bx + pad
+              | "right" | "end" -> bx + bw - pad - tw
+              | _ -> bx + (bw - tw) / 2 in
+            let ly = top + i * lh in
+            let x0 = max 0 (lx - pad) and y0 = max 0 ly in
+            let x1 = min g.Gfx.width (lx + tw + pad) and y1 = min g.Gfx.height (ly + lh) in
+            if l <> "" && x1 > x0 && y1 > y0 then begin
+              Gfx.draw_mask ~opacity:200 g x0 y0 (full_mask (x1 - x0) (y1 - y0)) 0x000000;
+              draw_string g lx (ly + 1 + font.ascent) l 0xFFFFFF font
+            end) lines
+      end) cues
+
 (* the page as last painted: its pixels in the window's page box, and what
    they were painted from (the layout, the scroll, the box, the pictures,
    the fonts, the tree's version, its frames'): the same again, copied
@@ -2939,12 +3003,17 @@ let window first =
                   end else false
                 | None -> false in
               (* (its poster until its first picture) *)
-              match poster with
-              | Some p when not shown ->
-                (match pic_image l p w h with
-                 | Some img -> clipped (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
-                 | None -> ())
-              | _ -> ()
+              (match poster with
+               | Some p when not shown ->
+                 (match pic_image l p w h with
+                  | Some img -> clipped (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
+                  | None -> ())
+               | _ -> ());
+              (* its captions and subtitles over it *)
+              (match Option.bind (int_of_string_opt id) (fun i ->
+                   Mutex.protect Dom_api.canvas_lock (fun () -> Hashtbl.find_opt Dom_api.video_cues i)) with
+               | Some cues -> clipped (fun () -> draw_video_cues g ~x:(ox + x) ~y:yy ~w ~h cues)
+               | None -> ())
             end
           | Image { x; y; w; h; src; clip; op } ->
             let yy = oy + y in
