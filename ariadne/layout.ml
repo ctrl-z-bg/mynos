@@ -4494,7 +4494,7 @@ type cache = {
   c_nodes : (int, Dom.node) Hashtbl.t;
   mutable c_nodes_at : int;
   mutable c_imgs : Dom.node list;
-  mutable c_has_use : bool;
+  mutable c_uses : Dom.node list;   (* its SVG <use>s *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -4508,13 +4508,13 @@ let shape (n : Dom.node) =
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
                      c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
-                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_has_use = false }
+                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = [] }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
   c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
   c.c_mutations <- -1; c.c_font_gen <- -1;
-  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_has_use <- false
+  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -4544,18 +4544,30 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
      the same. Walking them took two thirds of this, on every layout) *)
   let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
+  (* (an img whose box its picture's size does not decide: both its width
+     and height attributes, or a width and a height in absolute lengths or
+     an aspect-ratio of its own in CSS; its picture's arrival changes what
+     is painted, not the layout: the frame that left it out is not kept.
+     Repubblica's: each one arriving relaid its 60 ancestors, 140 ms) *)
+  let sized (n : Dom.node) =
+    let num k = Option.bind (Dom.attr n k) (fun v -> float_of_string_opt (String.trim v)) in
+    (match num "width", num "height" with Some w, Some h -> w > 0. && h > 0. | _ -> false)
+    || (match Style.get styles n with
+        | Some st -> not (is_auto st.width) && ((match st.height with Len (_, 0.) -> true | _ -> false)
+                                                || (st.aspect > 0. && not st.aspect_auto))
+        | None -> false) in
   let pic_changed (n : Dom.node) = timed "prepare_pics" @@ fun () ->
     Dom.is_html n "img" && (match img_source ~vw:width ~vh:height n with
         | Some src ->
           (match Hashtbl.find_opt looked src with
-           | Some changed -> changed
+           | Some changed -> changed && not (sized n)
            | None ->
              let now = image src in
              let was = Hashtbl.find_opt c.c_pics src in
              Hashtbl.replace c.c_pics src now;
              let changed = was <> Some now in
              Hashtbl.replace looked src changed;
-             changed)
+             changed && not (sized n))
         | None -> false) in
   (* an element's font: a web font that arrived since changes it (its
      text measured anew) *)
@@ -4567,10 +4579,36 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
   (* (the tree's nodes, imgs and <use>s, as this walk finds them) *)
   let nodes_seen = ref false in
   let see (n : Dom.node) =
-    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_has_use <- false);
+    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_uses <- []);
     Hashtbl.replace c.c_nodes n.id n;
     if Dom.is_html n "img" then c.c_imgs <- n :: c.c_imgs
-    else if (match n.kind with Dom.Element _ -> Dom.name n = "use" | _ -> false) then c.c_has_use <- true in
+    else if (match n.kind with Dom.Element _ -> Dom.name n = "use" | _ -> false) then c.c_uses <- n :: c.c_uses in
+  (* a node dirty, its ancestors (a shadow root's: its host) with it *)
+  let rec up dirty (x : Dom.node) =
+    if not (Hashtbl.mem dirty x.id) then begin
+      Hashtbl.replace dirty x.id ();
+      match (match x.parent with Some p -> Some p | None -> x.host) with Some p -> up dirty p | None -> ()
+    end in
+  (* SVG <use>s: one draws what it refers to, elsewhere in the document:
+     dirty if that or anything in it is (or it refers elsewhere, or to
+     nothing); it was dirty always, its ancestors with it: Repubblica's
+     icons, a chain of 60 laid out again at each layout. (Uses within
+     what another refers to: again, till none changes) *)
+  let uses_pass dirty =
+    let rec pass k =
+      let again = ref false in
+      List.iter (fun (u : Dom.node) ->
+          if not (Hashtbl.mem dirty u.id) then begin
+            let bad = match Svg.target u with
+              | None -> true
+              | Some t ->
+                let found = ref false in
+                Nodes.flat_walk t ~enter:(fun x -> if Hashtbl.mem dirty x.id then found := true; not !found) ~leave:ignore;
+                !found in
+            if bad then (if prof_on then dirty_note "use"; up dirty u; again := true)
+          end) c.c_uses;
+      if !again && k < 8 then pass (k + 1) in
+    pass 0 in
   (* an element's own state: as it was laid out (its style the same, the
      scripts not changed it, its picture, its font) *)
   let own_clean prev (n : Dom.node) =
@@ -4599,17 +4637,12 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
      (what the walk of all finds). The walk of every node took 5 ms of
      each of radio24's layouts, 400 a minute (mynos-3a9g.89) *)
   | Some prev, Some changed_ids when c.c_size = (width, height) && tree_same && fonts_same
-                                && c.c_nodes_at = mutations && Hashtbl.length Nodes.shadows = 0 && not c.c_has_use
+                                && c.c_nodes_at = mutations && Hashtbl.length Nodes.shadows = 0
                                 && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
     let dirty = Hashtbl.create 64 in
-    let rec up (x : Dom.node) =
-      if not (Hashtbl.mem dirty x.id) then begin
-        Hashtbl.replace dirty x.id ();
-        match x.parent with Some p -> up p | None -> ()
-      end in
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
-        up n;
+        up dirty n;
         (* (display: none now, or its styles gone: its subtree's as well) *)
         (match Style.get styles n with
          | Some st when st.display <> None_ -> ()
@@ -4618,6 +4651,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look c.c_imgs;
+    uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
     c.c_dirty <- Some dirty
@@ -4634,9 +4668,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
                                                  || List.exists (fun (k : Dom.node) -> Hashtbl.mem changed k.id) (Dom.children n))) in
       let kids = List.fold_left (fun ok k -> clean ~force k && ok) true (Nodes.flat_children n) in
       let own = match n.kind with
-        (* an SVG <use>: it draws what it refers to, elsewhere in the
-           document: never clean *)
-        | Dom.Element _ when Dom.name n = "use" -> false
+        (* (an SVG <use>: by what it refers to, after the walk) *)
         | Dom.Element _ ->
           let same_style = match Style.get prev n, Style.get styles n with
            (* the same style, or an equal one (a cascade made anew, after a
@@ -4677,6 +4709,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       if not ok then Hashtbl.replace dirty n.id ();
       ok in
     ignore (clean doc);
+    uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
     c.c_dirty <- Some dirty
