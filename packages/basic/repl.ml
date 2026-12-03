@@ -380,10 +380,10 @@ let help r arg =
                     "The whole manual is in " ^ (if r.manual = "" then "the package" else r.manual) ^ "." ]
   else begin
     let file f = read_text (Filename.concat r.manual f) in
-    let statements = match file "13-statements.md" with Some t -> statement_entries t name | None -> [] in
-    let functions = match file "14-functions.md" with Some t -> function_entries t name | None -> [] in
+    let statements = match file "14-statements.md" with Some t -> statement_entries t name | None -> [] in
+    let functions = match file "15-functions.md" with Some t -> function_entries t name | None -> [] in
     if statements = [] && functions = [] then
-      raise (Value.Error (if file "13-statements.md" = None then "No manual here" else "No help for " ^ name));
+      raise (Value.Error (if file "14-statements.md" = None then "No manual here" else "No help for " ^ name));
     List.iter (fun (h, body) ->
         out (plain h);
         (* the paragraphs, each on lines of its own *)

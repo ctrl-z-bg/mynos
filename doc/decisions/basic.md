@@ -1937,6 +1937,15 @@ sprites, `FRAME` and `PLAY`), so the reference became chapters 13 to
 reference's entry for a statement or a function from the manual in the
 package, so that the machine's help and its manual are one text.
 
+The games, by the owner (2026-12-03, mynos-pa14.11): two games of its
+own in the package (`/disk/pkg/basic/games`), Swarm (a swarm shooter)
+and Maze (a maze with four chasers), to put BASIC to the test, then in
+the manual: chapter 13, "Two games from the arcades", Swarm's listing
+whole and Maze's ideas (the maze as text, how a spark chooses), so the
+reference became chapters 14 to 16. `tests/basic/host.sh` checks that
+the chapter's listing is the package's `swarm.bas`, and its functions
+`maze.bas`'s.
+
 ## Not now
 
 - `SELECT CASE`, `DO … LOOP UNTIL`, `PRINT USING`, slices of lists.

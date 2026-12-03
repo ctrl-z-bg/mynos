@@ -3572,3 +3572,27 @@ got the keys unseen. `RUN` or `STEP BACK` typed there (`Restart`,
 
 **Lesson.** Two ways into the same loop drift apart: the second one
 should call the first's code, not copy part of it.
+
+## 2026-12-03 — The first Esc "lost" in Maze: QEMU's sendkey, not MyNOS
+
+**Symptom.** In the automated tries of Maze (QEMU's monitor, `sendkey`
+with hold times for the arrows), the first Esc did not stop the game;
+the second did. Programs typed by hand, with arrows held and Esc after,
+stopped at the first.
+
+**Diagnosis.** The window's events, logged on the serial console: both
+Escs reached BASIC 20 ms apart. One level down, displayd's reads from
+the console (logged too, for the try): both arrived together, each with
+its release. The guest's clock was right throughout: every hold lasted
+in MyNOS exactly what `sendkey` asked, and a `TIMER` loop kept time with
+the host. But each key's press reached MyNOS as late as the previous
+key's hold: QEMU queues the events of a `sendkey` with a hold time, and
+the last one stayed in its queue until the next `sendkey` came.
+
+**Fix.** None in MyNOS. The tries send a key, or wait, after the Esc
+they look at; the real keyboard (the owner's, in QEMU's window) is not
+concerned.
+
+**Lesson.** Before suspecting the guest, check the guest's own clock
+against the host's: the arrows' hold times, exact in MyNOS, said the
+delay was before it.

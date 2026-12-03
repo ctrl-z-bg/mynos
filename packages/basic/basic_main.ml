@@ -32,7 +32,7 @@ let data_file name =
 
 (* the manual (the package's manual/), for HELP *)
 let manual_dir () =
-  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "manual/13-statements.md")) (data_dirs ()) with
+  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "manual/14-statements.md")) (data_dirs ()) with
   | Some d -> Filename.concat d "manual"
   | None -> ""
 

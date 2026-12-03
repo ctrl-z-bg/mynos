@@ -30,7 +30,7 @@ def chapters():
     out = []
     for f in sorted(os.listdir(DOC)):
         m = re.match(r"(\d\d)-.*\.md$", f)
-        if m and int(m.group(1)) <= 12:
+        if m and int(m.group(1)) <= 13:
             text = read(f)
             title = text.split("\n", 1)[0].lstrip("# ").split(". ", 1)[1]
             out.append((int(m.group(1)), f, title, text))
@@ -44,17 +44,17 @@ def reference_file(prefix):
 def words():
     """BASIC's words: {name: (shown, reference chapter, its file)}."""
     out = {}
-    st = reference_file(r"13-")
+    st = reference_file(r"14-")
     for h in re.findall(r"^### (.+)$", read(st), re.M):
         shown = h.replace(" — Ready.", "").strip()
         name = shown.split(" … ")[0].split(",")[0].strip()
-        out.setdefault(name, (shown, 13, st))
-    fn = reference_file(r"14-")
+        out.setdefault(name, (shown, 14, st))
+    fn = reference_file(r"15-")
     for row in read(fn).split("\n"):
         cells = row.split("|")
         if len(cells) > 2 and cells[1].strip().startswith("`"):
             for item in re.findall(r"`([A-Z$]+)", cells[1]):
-                out.setdefault(item, (item, 14, fn))
+                out.setdefault(item, (item, 15, fn))
     return out
 
 

@@ -1,4 +1,4 @@
-# 14. Functions
+# 15. Functions
 
 In alphabetical order. `x` is a number, `a$` a text, `l` a list, `d` a
 dictionary. Where the answer is a number, it is exact unless the

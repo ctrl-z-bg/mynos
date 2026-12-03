@@ -33,6 +33,7 @@ and to read: `basic /disk/pkg/basic/games/swarm.bas`, a swarm that comes
 down and dives at your ship (hold the arrows, space fires), and
 `basic /disk/pkg/basic/games/maze.bas`, a robot eating the dots of a
 maze while four sparks hunt it. Esc stops them; `LIST` shows them.
+Chapter 13 of the manual explains them.
 
 ## A taste
 

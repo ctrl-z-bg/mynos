@@ -3708,3 +3708,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the program as `RUN` at `Ready.` does: `SYSTEM`, `RUN` or `STEP BACK`
   typed at one of its stops no longer kill the program (`Repl.Quit`
   uncaught: the graphical session left on, the shell behind it).
+- **2026-12-03** — BASIC's manual: chapter 13, "Two games from the
+  arcades" (Swarm's listing whole, a game of it as its test; Maze's
+  maze as text and how a spark chooses, with the game's own functions);
+  the reference is now chapters 14 to 16 (`HELP` reads
+  `14-statements.md`, `15-functions.md`); `tests/basic/host.sh` checks
+  the listings against `packages/basic/games`. The first Esc "lost" in
+  the automated tries was QEMU's: `sendkey` with a hold time keeps the
+  last event queued until the next `sendkey` (MyNOS's clock and keys
+  were right; journal).
