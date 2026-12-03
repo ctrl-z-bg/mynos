@@ -3551,3 +3551,24 @@ left in the old one's queue.
 **Measured.** With KVM both games keep 50 frames a second: Swarm with 30
 sprites and `HIT` every frame, Maze with four chasers choosing at each
 crossing.
+
+## 2026-12-03 — basic --full FILE.bas: SYSTEM after Esc left the desktop on
+
+**Symptom.** The owner: `basic --full /disk/pkg/basic/games/maze.bas`
+from the text shell, Esc, `SYSTEM`: MyNOS's desktop, and no keys. With
+`basic --full` alone, `SYSTEM` went back to the shell.
+
+**Diagnosis.** The serial console: `Fatal error: exception Repl.Quit`.
+After Esc the program's stop has its own `Ready.`, nested inside the
+run; `SYSTEM` there raises `Repl.Quit`, which `Repl.main` catches, but
+the branch of `basic_main.ml` that runs a file called `run_program`
+itself and caught only errors. `basic` died without `Window.close`: the
+session it had started was never stopped, and the shell, behind it,
+got the keys unseen. `RUN` or `STEP BACK` typed there (`Restart`,
+`Go_back`) would have done the same.
+
+**Fix.** The file is run through `Repl.again`, the way `RUN` typed at
+`Ready.` runs: its stops' commands are handled as anywhere else.
+
+**Lesson.** Two ways into the same loop drift apart: the second one
+should call the first's code, not copy part of it.

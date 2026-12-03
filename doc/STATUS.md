@@ -3704,3 +3704,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `/disk/pkg/basic/games/swarm.bas` (a swarm shooter, 30 sprites) and
   `maze.bas` (a maze with four chasers): 50 frames a second in QEMU with
   KVM. Not yet in the manual (the owner: first see how they come out).
+- **2026-12-03** — BASIC: `basic FILE.bas` (and `--full FILE.bas`) runs
+  the program as `RUN` at `Ready.` does: `SYSTEM`, `RUN` or `STEP BACK`
+  typed at one of its stops no longer kill the program (`Repl.Quit`
+  uncaught: the graphical session left on, the shell behind it).
