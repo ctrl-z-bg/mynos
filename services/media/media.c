@@ -52,6 +52,8 @@ int source_needs(const struct source * s, size_t off)
 {
   int i;
   if (off == s->next || (s->ended && off >= s->next)) return 0;
+  /* (a little past what is fed: on its way, fed in order) */
+  if (s->jumps && off > s->next && off - s->next < SOURCE_AHEAD / 2) return 0;
   for (i = 0; i < s->nx; i++)
     if (off >= s->x[i].base && off - s->x[i].base < s->x[i].len) return 0;
   return 1;
@@ -276,6 +278,12 @@ int source_want(struct source * s, size_t off)
   if (!s->jumps || !source_needs(s, off)) return 0;
   source_restart(s, off);
   return 1;
+}
+
+int source_want_range(struct source * s, size_t off, size_t n)
+{
+  if (source_at(s, off, n)) return 0;
+  return source_want(s, off + source_avail(s, off));
 }
 
 void source_free(struct source * s)

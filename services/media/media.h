@@ -111,6 +111,8 @@ void source_unkeep(struct source * s, int r);
 /* a reader needs the bytes at off: a jump there unless they are held or
    come next (1: a jump) */
 int source_want(struct source * s, size_t off);
+/* the bytes [off, off + n): their first one not held wanted */
+int source_want_range(struct source * s, size_t off, size_t n);
 void source_free(struct source * s);
 
 /* channel orders of the decoders' output */

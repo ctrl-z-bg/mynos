@@ -352,7 +352,7 @@ static int step(struct media * m, struct mkv * k)
   const unsigned char * b;
   int r = head(m, k->at, &id, &size, &data);
   /* (its bytes gone, or elsewhere: wanted there) */
-  if (r == 0 && source_want(m->src, k->at)) return MEDIA_MORE;
+  if (r == 0 && source_want_range(m->src, k->at, 12)) return MEDIA_MORE;
   if (r == 0) return m->src->ended && source_avail(m->src, k->at) < 12 ? MEDIA_END : MEDIA_MORE;
   if (r < 0) return media_fail(m, "not a Matroska element");
   if (id == ID_CLUSTER && !k->first_cluster) k->first_cluster = k->at;
@@ -362,7 +362,7 @@ static int step(struct media * m, struct mkv * k)
   if (id == ID_INFO || id == ID_TRACKS || id == ID_SIMPLEBLOCK || id == ID_BLOCKGROUP || id == ID_EBML ||
       id == ID_TIMESTAMP) {
     if (!(b = source_at(m->src, data, (size_t)size))) {
-      if (source_want(m->src, k->at)) return MEDIA_MORE;
+      if (source_want_range(m->src, k->at, data - k->at + (size_t)size)) return MEDIA_MORE;
       return m->src->ended ? MEDIA_END : MEDIA_MORE;
     }
     r = MEDIA_OK;

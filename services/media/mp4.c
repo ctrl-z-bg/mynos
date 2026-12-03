@@ -496,6 +496,9 @@ static int top(struct media * m, struct mp4 * f, unsigned int * type, size_t * d
   const unsigned char * b = source_at(m->src, f->at, 16);
   unsigned long long size;
   size_t h = 8;
+  /* (past an mdat to a moov after it, choice 13: the moov's bytes fed
+     next, the mdat's later) */
+  if (!b && source_want(m->src, f->at)) return MEDIA_MORE;
   if (!b) {
     size_t a = source_avail(m->src, f->at);
     if (!m->src->ended) return MEDIA_MORE;
@@ -635,6 +638,15 @@ static void place(struct mp4 * f, unsigned int i)
   f->sample = f->samples;                       /* past the end */
 }
 
+/* where a plain file's walk reads next (its next chunk's start, past
+   its chunk's end), for the source's window */
+static size_t next_at(const struct mp4 * f)
+{
+  unsigned int c = f->chunk + 1;
+  if (f->in_chunk < f->chunk_samples || !f->stco || c >= f->chunks) return (size_t)f->chunk_at;
+  return (size_t)(f->co64 ? u64(f->stco + 8 * c) : u32(f->stco + 4 * c));
+}
+
 /* a plain file's next sample: its place, or 0 (none left) */
 static int next_sample(struct mp4 * f, unsigned long long * at, unsigned int * size)
 {
@@ -666,9 +678,11 @@ static int mp4_decode(struct media * m)
   if (!f->fragmented) {
     unsigned int s = f->sample, c = f->chunk, i = f->in_chunk, cs = f->chunk_samples, si = f->stsc_i;
     unsigned long long ca = f->chunk_at;
-    if (!next_sample(f, &at, &size)) return MEDIA_END;
+    source_keep(m->src, 0, next_at(f));
+    if (!next_sample(f, &at, &size)) { source_unkeep(m->src, 0); return MEDIA_END; }
     if (!(b = source_at(m->src, (size_t)at, size))) {
-      if (m->src->ended) return MEDIA_END;
+      int jumped = source_want_range(m->src, (size_t)at, size);  /* (elsewhere: fed from there) */
+      if (m->src->ended && !jumped) return MEDIA_END;
       /* not there yet: the same sample next time */
       f->sample = s; f->chunk = c; f->in_chunk = i; f->chunk_samples = cs; f->stsc_i = si; f->chunk_at = ca;
       return MEDIA_MORE;
@@ -783,11 +797,13 @@ static int mp4_video(struct media * m, struct vpacket * pk)
   unsigned long long at;
   unsigned int size, s, c, i, cs, si;
   unsigned long long ca;
-  if (!v || f->fragmented) return MEDIA_END;    /* (a fragmented file's: not yet) */
+  if (!v || f->fragmented) return MEDIA_END;    /* (a fragmented file's: mse.c's) */
   s = v->sample; c = v->chunk; i = v->in_chunk; cs = v->chunk_samples; si = v->stsc_i; ca = v->chunk_at;
-  if (!next_sample(v, &at, &size)) return MEDIA_END;
+  source_keep(m->src, 1, next_at(v));
+  if (!next_sample(v, &at, &size)) { source_unkeep(m->src, 1); return MEDIA_END; }
   if (!(pk->data = source_at(m->src, (size_t)at, size))) {
-    if (m->src->ended) return MEDIA_END;
+    int jumped = source_want_range(m->src, (size_t)at, size);
+    if (m->src->ended && !jumped) return MEDIA_END;
     v->sample = s; v->chunk = c; v->in_chunk = i; v->chunk_samples = cs; v->stsc_i = si; v->chunk_at = ca;
     return MEDIA_MORE;
   }

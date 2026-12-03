@@ -749,6 +749,24 @@ As built (step 1, 2026-12-03):
   to 5 seconds after 5 minutes (at most 15 MB held). In Orpheus on a
   512 MB disk: the MP3, the FLAC and the WebM play and seek both ways.
 
+As built (step 2, 2026-12-03):
+
+- Plain MP4: its sound's and its video's walks say their next sample's
+  place (the next chunk's past a chunk's end); a sample not held is
+  wanted from its first byte not held (`source_want_range`): a moov after
+  its mdat read first, then the mdat. Bytes a little past what is fed
+  (16 MB) count as on their way: two interleaved readers do not jump.
+- Fragmented MP4 (`mse_file`): its index read once, a sidx among its
+  first boxes or the mfra its last 16 bytes (mfro) point to; the
+  fragments parsed 20 s ahead of the slower reader at most, the frames
+  10 s behind it evicted (to its last random access point); a seek
+  outside the frames buffered puts the parser at the index's fragment
+  before it (none: a place estimated, the next moof found there, a few
+  tries back); the duration exact once all is read.
+- Checked on the host: a 76 MB M4A (its moov at its end), 60 MB H.264
+  films with the moov at either end and fragmented (all 30000 pictures),
+  decoded holding at most 5 MB, sought both ways.
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and
