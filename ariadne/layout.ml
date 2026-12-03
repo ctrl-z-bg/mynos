@@ -83,14 +83,17 @@ type item =
       (** an iframe's content box: the window draws the document it holds
           there (a page of its own) *)
   | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
-               clip : (int * int * int * int) option; round : rrect option; sticky : sticky option }
+               clip : (int * int * int * int) option; round : rrect option; sticky : sticky option;
+               mask : item array option }
       (** a transformed element's items (CSS Transforms), in their painting
           order, as laid out (within gx, gy, gw x gh), drawn through [m]
           (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
           page); [clip]: its ancestors' (x0, y0, x1, y1), after the
           transform; [round]: a rounded box (border-radius) its items are
           cut to, before the transform; [sticky]: a sticky box's items,
-          moved as the scroll makes it stick ({!scrolled}) *)
+          moved as the scroll makes it stick ({!scrolled}); [mask]: its
+          items seen only where these are drawn (background-clip: text:
+          a box's background, its text drawn white, in the same place) *)
   | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : int;
                sides : int array option; clip : (int * int * int * int) option }
       (** a rounded box filled (border-radius: a background's colour), or
@@ -271,6 +274,13 @@ let rgb c = c land 0xFFFFFF
    the painter blends *)
 let bg_color c = if c lsr 24 >= 255 then c land 0xFFFFFF else c
 let visible_color c = c lsr 24 <> 0
+
+(* a text's colour as its Text item has it: its fill (-webkit-text-fill-
+   color) or its color, with the alpha (a byte of 0: opaque, as a Fill's;
+   1: transparent, not drawn, but there for a background-clip: text's mask) *)
+let text_color (st : Style.t) =
+  let c, a = if st.text_fill >= 0 then (st.text_fill land 0xFFFFFF, (st.text_fill lsr 24) land 255) else (st.color, st.color_a) in
+  if a >= 255 then c else (max 1 a lsl 24) lor c
 
 let px (l : length) ~of_ = match l with
   | Auto -> 0
@@ -456,6 +466,7 @@ let rec place_item dx dy = function
     let m' = [| m.(0); m.(1); m.(2); m.(3);
                 m.(4) +. fx -. (m.(0) *. fx +. m.(2) *. fy); m.(5) +. fy -. (m.(1) *. fx +. m.(3) *. fy) |] in
     Group { gr with m = m'; items = Array.map (place_item dx dy) gr.items; gx = gr.gx + dx; gy = gr.gy + dy;
+                    mask = Option.map (Array.map (place_item dx dy)) gr.mask;
                     clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip;
                     round = Option.map (fun r -> { r with rx = r.rx + dx; ry = r.ry + dy }) gr.round;
                     sticky = Option.map (fun k -> { k with kx = k.kx + dx; ky = k.ky + dy;
@@ -666,7 +677,8 @@ let damage (a : page) (b : page) =
           (match ia, ib with
            | Group ga, Group gb when m = None && Array.length ga.items = Array.length gb.items
                                     && (ga.m == gb.m || ga.m = gb.m) && ga.gx = gb.gx && ga.gy = gb.gy && ga.gw = gb.gw
-                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky ->
+                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky
+                                    && ga.mask = None && gb.mask = None ->
              cmp (Some ga.m) ga.items gb.items
            (* (another group with a frame in it: painted whole, the frames'
               places are the window's; else, as any item that differs,
@@ -708,7 +720,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     Dynarray.truncate o.zkeys_ m.mi;
     Dynarray.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
-      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None });
+      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None });
       Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ o.zkey
     end;
     let remap get set len from =
@@ -784,7 +796,7 @@ let rr_cover rr px py =
 (* an item cut to a rounded box: a group of it, untransformed *)
 let rounded it rr =
   let gx, gy, gw, gh = item_box it in
-  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None }
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None }
 
 (* what a box emitted since [m], cut to its rounded box (overflow) *)
 let round_group o m rr =
@@ -804,7 +816,7 @@ let round_group o m rr =
     Dynarray.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
       Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                          clip = None; round = Some rr; sticky = None });
+                                          clip = None; round = Some rr; sticky = None; mask = None });
       Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ key
     end
   end
@@ -830,7 +842,7 @@ let sticky_group o m (k : sticky) =
     Dynarray.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
         Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                            clip = None; round = None; sticky = Some k });
+                                            clip = None; round = None; sticky = Some k; mask = None });
         Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ o.zkey
       end
     end;
@@ -2694,6 +2706,30 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
              clip = o.clip; op = 255 });
      round_slot pic_slot
    | None -> ());
+  (* background-clip: text (CSS Backgrounds 4): the background (its
+     colour, gradient, picture) seen only through the box's text: a group
+     of them, its mask the Text items drawn inside the box, white (a moved
+     group's moved with it; a transformed one's left out) *)
+  if st.bg_clip_text && o.dry = 0 then begin
+    let slots = List.filter_map (fun (on, i) -> if on then Some i else None)
+        [ (has_bg, bg_slot); (has_grad, grad_slot); (picture <> None, pic_slot) ] in
+    let bgs = List.filter_map (fun i -> match Dynarray.get o.items_ i with
+        | Fill { w = 0; h = 0; _ } -> None | it -> Some it) slots in
+    if bgs <> [] then begin
+      let texts = Dynarray.create () in
+      let rec gather dx dy (it : item) = match it with
+        | Text t -> Dynarray.add_last texts (Text { t with x = t.x + dx; y = t.y + dy; color = 0xFFFFFF })
+        | Group { m; items; mask = None; _ }
+          when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. && Float.is_integer m.(4) && Float.is_integer m.(5) ->
+          Array.iter (gather (dx + int_of_float m.(4)) (dy + int_of_float m.(5))) items
+        | _ -> () in
+      for i = first_item to Dynarray.length o.items_ - 1 do gather 0 0 (Dynarray.get o.items_ i) done;
+      List.iter (fun i -> set_slot o i (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 })) slots;
+      set_slot o (List.hd slots)
+        (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = Array.of_list bgs; gx = bx; gy = y; gw = bw; gh = h;
+                 clip = o.clip; round = None; sticky = None; mask = Some (Dynarray.to_array texts) })
+    end
+  end;
   (* a border-image draws the border instead *)
   if st.border_image = None then paint_border o st ~bx ~y ~bw ~h ~radii;
   if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
@@ -2705,7 +2741,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
           else match Dynarray.get o.items_ i with Text t -> Some t.y | _ -> find (i + 1) in
         find first_item in
       let ty = Option.value first_text_y ~default:(cy + (lh - f.ascent - f.descent) / 2 + f.ascent) in
-      emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = st.color; font = f })
+      emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = text_color st; font = f })
     | None -> ()
   end;
   (* the absolutely positioned descendants, now that this box's size is known *)
@@ -2987,7 +3023,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           if a.bg <> 0 && aw > 0 then
             emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
-           | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
+           | Word s -> emit o (Text { x = !cx; y = ty; s; color = text_color st; font = f })
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
              (* its border box (its background: a control's, below), its
                 border, then its content in its content box *)

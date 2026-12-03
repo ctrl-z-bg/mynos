@@ -201,6 +201,23 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* background-clip: text (CSS Backgrounds 4) with a transparent text
+     fill: the gradient in a group masked by the text, the text itself not
+     drawn (bsky.app's headline, a dark box behind black text) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><div style="font-size:30px;color:rgba(0,0,0,0);-webkit-text-fill-color:transparent;background-image:linear-gradient(180deg,#313f54,#667b99);-webkit-background-clip:text;background-clip:text">Real people.</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let rec find (items : Layout.item array) = Array.to_list items |> List.concat_map (function
+       | Layout.Group { mask = Some m; items; _ } -> [ (items, m) ]
+       | Layout.Group { items; _ } -> find items
+       | _ -> []) in
+   let ok = match find page.items with
+     | [ (bg, m) ] ->
+       Array.exists (function Layout.Gradient _ -> true | _ -> false) bg
+       && Array.exists (function Layout.Text { s = "Real"; color = 0xFFFFFF; _ } -> true | _ -> false) m
+     | _ -> false in
+   let drawn = Array.exists (function Layout.Text { color; _ } -> (color lsr 24) land 255 <> 1 | _ -> false) page.items in
+   check "layout: background-clip: text, the background a group masked by the text; transparent text not drawn" (ok && not drawn));
   (* a text field, border: none, border-box, height 42 with 16px padding:
      its background over its border box, its text's room its padding box
      (hn.algolia.com's search box, drawn 10px tall around its text) *)

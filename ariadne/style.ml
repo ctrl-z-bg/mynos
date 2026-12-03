@@ -72,6 +72,9 @@ type t = {
   mutable position : position;
   mutable float_ : string;
   mutable color : int;                (* 0xRRGGBB *)
+  mutable color_a : int;              (* its alpha, 0 to 255 (color: transparent, 0) *)
+  mutable text_fill : int;            (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
+  mutable bg_clip_text : bool;        (* background-clip: text (the background seen through the box's text) *)
   mutable background : int;           (* 0xAARRGGBB; alpha 0: transparent *)
   mutable font_size : float;
   mutable font_weight : int;
@@ -199,7 +202,8 @@ type t = {
 }
 
 let initial () = {
-  display = Inline; position = Static; float_ = "none"; color = 0x000000; background = 0;
+  display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
+  bg_clip_text = false; background = 0;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
@@ -242,7 +246,7 @@ let prop_inherited n = match Hashtbl.find_opt (Lazy.force prop_info) n with Some
 let inherit_from p =
   let s = initial () in
   if p.extra <> [] then s.extra <- List.filter (fun (n, _) -> prop_inherited n) p.extra;
-  s.color <- p.color; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
+  s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
   s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
@@ -1161,8 +1165,21 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | Some "sticky" | Some "-webkit-sticky" -> s.position <- Sticky | _ -> ())
   | "float" -> Option.iter (fun f -> s.float_ <- f) (ident v)
   | "color" ->
-    Option.iter (fun c -> if c lsr 24 <> 0 then (s.color <- c land 0xFFFFFF; s.svg_set <- s.svg_set lor 8))
-      (color ~current:parent.color v)
+    (* (its alpha too: a transparent or translucent text's; currentcolor,
+       the parent's) *)
+    if ident v = Some "currentcolor" then (s.color <- parent.color; s.color_a <- parent.color_a)
+    else
+      Option.iter (fun c -> s.color <- c land 0xFFFFFF; s.color_a <- (c lsr 24) land 255; s.svg_set <- s.svg_set lor 8)
+        (color ~current:parent.color v)
+  (* the text's fill (CSS Text: its glyphs' colour, color's unless set):
+     inherited *)
+  | "-webkit-text-fill-color" ->
+    if ident v = Some "currentcolor" then s.text_fill <- -1
+    else Option.iter (fun c -> s.text_fill <- c) (color ~current:s.color v)
+  (* background-clip (CSS Backgrounds 4): the first layer's; text, the
+     background seen only through the box's text (the others: its border box) *)
+  | "background-clip" | "-webkit-background-clip" ->
+    s.bg_clip_text <- ident (first_layer v) = Some "text"
   | "fill" | "stroke" ->
     let p = match ident v with
       | Some "none" -> Some Paint_none
@@ -1179,6 +1196,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "background-color" -> Option.iter (fun c -> s.background <- c) (color ~current:s.color v)
   | "background" ->
     s.background <- 0;
+    s.bg_clip_text <- List.mem "text" (idents (first_layer v));
     List.iter (fun p -> match color ~current:s.color p with Some c -> s.background <- c | None -> ()) (parts v);
     s.bg <- new_layer ();
     layer_shorthand ctx s.bg v
@@ -2847,14 +2865,16 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         let src = match k with
           | ("unset" | "revert" | "revert-layer") ->
             (* an inherited property takes its parent's value *)
-            if List.mem d.name [ "color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
+            if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
                                  "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
                                  "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
         | "display" -> s.display <- src.display
-        | "color" -> s.color <- src.color
-        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg
+        | "color" -> s.color <- src.color; s.color_a <- src.color_a
+        | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
+        | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
+        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg; s.bg_clip_text <- src.bg_clip_text
         | "background-color" -> s.background <- src.background
         | "background-image" | "background-repeat" | "background-position" | "background-size" ->
           s.bg <- copy_layer src.bg

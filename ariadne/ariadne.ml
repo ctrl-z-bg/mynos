@@ -2993,6 +2993,10 @@ let window first =
       let g = Option.value target ~default:g in
       Array.iter (fun (it : Layout.item) ->
           match it with
+          | Group { m; items; gx; gy; gw; gh; clip; mask = Some texts; _ }
+            when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
+            paint_masked l page ~dst:g ~items ~texts ~tx:(ox + int_of_float m.(4)) ~ty:(oy + int_of_float m.(5))
+              ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth
           | Group { m; items; gx; gy; gw; gh; clip; round; _ } ->
             paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth
           | Round { x; y; w; h; r; hole; color; sides; clip } ->
@@ -3030,6 +3034,8 @@ let window first =
               (* (a translucent one's alpha in its top byte: opacity) *)
               let a = (color lsr 24) land 255 and color = color land 0xFFFFFF in
               let opacity = if a = 0 then 255 else a in
+              (* (an alpha of 1: a transparent text's, not drawn) *)
+              if a <> 1 then
               match font.ttf with
               | Some _ ->
                 List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
@@ -3206,6 +3212,44 @@ let window first =
          the transform), which give each pixel's colour and coverage; then
          each pixel of the destination sampled back through the transform
          (bilinear), blended over what is there *)
+      (* a group seen through its mask (background-clip: text): what is
+         under it kept, its items painted over, then what was under put
+         back where the mask's text is not (blended at the glyphs' edges) *)
+      and paint_masked l page ~dst ~items ~texts ~tx ~ty ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth =
+        let x0 = ref (max (tx + gx) 0) and y0 = ref (max (ty + gy) (max vy0 0))
+        and x1 = ref (min (tx + gx + gw) dst.Gfx.width) and y1 = ref (min (ty + gy + gh) (min vy1 dst.Gfx.height)) in
+        let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
+        Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
+        Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
+        let x0 = !x0 and y0 = !y0 and w = !x1 - !x0 and h = !y1 - !y0 in
+        if w > 0 && h > 0 && w * h <= 8_000_000 then begin
+          incr drawn;
+          let under = Gfx.create w h and mk = Gfx.create w h in
+          Gfx.without_clip (fun () ->
+              Gfx.blit dst x0 y0 under 0 0 w h;
+              Gfx.fill mk 0 0 w h 0;
+              paint_items ~target:mk ~items:texts l page ~ox:(tx - x0) ~oy:(ty - y0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+          Gfx.with_clip x0 y0 w h (fun () ->
+              paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:(y0 + h) ~depth:(depth + 1));
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and up = under.Gfx.pixels and mp = mk.Gfx.pixels in
+          for j = 0 to h - 1 do
+            for i = 0 to w - 1 do
+              let k = j * w + i in
+              let cov = Int32.to_int (Bigarray.Array1.unsafe_get mp k) land 0xFF in
+              if cov < 255 then begin
+                let d = (y0 + j) * dw + x0 + i in
+                let u = Int32.to_int (Bigarray.Array1.unsafe_get up k) in
+                if cov = 0 then Bigarray.Array1.unsafe_set dp d (Int32.of_int u)
+                else begin
+                  let p = Int32.to_int (Bigarray.Array1.unsafe_get dp d) in
+                  let mix sh = let a = (u lsr sh) land 255 and b = (p lsr sh) land 255 in
+                    ((a * (255 - cov) + b * cov) / 255) lsl sh in
+                  Bigarray.Array1.unsafe_set dp d (Int32.of_int (mix 16 lor mix 8 lor mix 0))
+                end
+              end
+            done
+          done
+        end
       and paint_group l page ~dst m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth =
         let sm = [| m.(0); m.(1); m.(2); m.(3); m.(4) +. float ox; m.(5) +. float oy |] in
         match Layout.mat_invert sm with
