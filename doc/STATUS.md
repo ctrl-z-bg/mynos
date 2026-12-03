@@ -3725,3 +3725,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   has the scrollers' three files (hwscroll, hscroll, bwscroll), missing
   since 0.5 (in MyNOS no game with a scroller was built: JOURNAL-apps);
   tests/zeta/run.sh checks every runtime file is in the package.
+  Published (mynos-packages 2347b2d, zeta 0.6 from 88e9491), after
+  every example's scenarios passed in a MyNOS VM on each machine.
