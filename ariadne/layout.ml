@@ -624,6 +624,8 @@ let item_same a b = a == b || match a, b with
     x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.layer == y.layer && x.tint = y.tint && x.clip = y.clip && x.op = y.op
   | Gradient x, Gradient y ->
     x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.g == y.g && x.clip = y.clip && x.op = y.op
+  (* (an iframe's box; what it shows is compared apart, by the window) *)
+  | Frame x, Frame y -> x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.node == y.node && x.clip = y.clip
   | Round x, Round y ->
     x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.color = y.color && x.clip = y.clip
     && (x.r == y.r || x.r = y.r) && x.hole = y.hole && x.sides = y.sides
@@ -637,25 +639,42 @@ let item_same a b = a == b || match a, b with
    item among them (their painting is more than their items): painted
    whole. A frame of a running animation repaints only that (radio24's
    carousel bar: 13 ms a frame painted whole, mynos-3a9g.83) *)
+let rec has_frame (items : item array) =
+  Array.exists (function Frame _ -> true | Group g -> has_frame g.items | _ -> false) items
 let damage (a : page) (b : page) =
   if Array.length a.items <> Array.length b.items || a.height <> b.height || a.background <> b.background
      || a.canvas <> b.canvas then None
   else begin
     let x0 = ref max_int and y0 = ref max_int and x1 = ref min_int and y1 = ref min_int in
-    let add it =
+    (* [m]: a group's matrix, where its items' boxes go in the page *)
+    let add m it =
       let x, y, w, h = item_box it in
+      let x, y, w, h = match m with Some m -> map_rect m x y w h | None -> (x, y, w, h) in
       if w > 0 && h > 0 then begin
         x0 := min !x0 x; y0 := min !y0 y; x1 := max !x1 (x + w); y1 := max !y1 (y + h)
       end in
-    let whole = ref false and i = ref 0 and n = Array.length a.items in
-    while not !whole && !i < n do
-      let ia = a.items.(!i) and ib = b.items.(!i) in
-      if not (item_same ia ib) then
-        (match ia, ib with
-         | (Frame _ | Control _ | Group _), _ | _, (Frame _ | Control _ | Group _) -> whole := true
-         | _ -> add ia; add ib);
-      incr i
-    done;
+    let whole = ref false in
+    (* (a transformed group the same but for some of its items, the same
+       number: those compared, their boxes through its matrix; radio24's
+       content is in such groups) *)
+    let rec cmp m (xa : item array) (xb : item array) =
+      let i = ref 0 and n = Array.length xa in
+      while not !whole && !i < n do
+        let ia = xa.(!i) and ib = xb.(!i) in
+        if not (item_same ia ib) then
+          (match ia, ib with
+           | Group ga, Group gb when m = None && Array.length ga.items = Array.length gb.items
+                                    && (ga.m == gb.m || ga.m = gb.m) && ga.gx = gb.gx && ga.gy = gb.gy && ga.gw = gb.gw
+                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky ->
+             cmp (Some ga.m) ga.items gb.items
+           (* (another group with a frame in it: painted whole, the frames'
+              places are the window's; else, as any item that differs,
+              what either painted: its box, a clip only cuts it) *)
+           | Group g, _ | _, Group g when has_frame g.items -> whole := true
+           | _ -> add m ia; add m ib);
+        incr i
+      done in
+    cmp None a.items b.items;
     if !whole then None
     else if !x1 <= !x0 || !y1 <= !y0 then Some []
     else Some [ (!x0 - 2, !y0 - 2, !x1 - !x0 + 4, !y1 - !y0 + 4) ]
