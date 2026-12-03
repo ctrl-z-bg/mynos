@@ -25,6 +25,7 @@ type state = {
   mutable show_list : bool;
   mutable full : bool;                  (* the video alone, no controls *)
   mutable picker_asked : bool;
+  bars : float array;                   (* the spectrum's bars, as drawn: they fall slowly *)
 }
 
 let load_folder st dir =
@@ -84,7 +85,7 @@ let frame ui st =
    | _ -> ());
   let is_video = match p.Player.video with Some (c, _, _) -> c <> "" | None -> false in
   (* (a video playing: a frame every 60th of a second; else four a second) *)
-  Gui.set_tick (if playing && is_video then Some (1. /. 60.) else Some 0.25);
+  Gui.set_tick (if playing && is_video then Some (1. /. 60.) else if playing then Some (1. /. 30.) else Some 0.25);
   let controls = not (st.full && is_video) in
   let bar_h = if controls then bar else 0 in
   let main_h = h - bar_h in
@@ -121,7 +122,22 @@ let frame ui st =
                       (match i.Media.channels with 1 -> "mono" | 2 -> "stereo" | n -> string_of_int n ^ " channels")
         | None -> "" in
       ignore (Gfx.text ~max g cx (64 + dy) fmt 0xB0BEC5);
-      ignore (Gfx.text ~max g cx (84 + dy) (Filename.dirname p.Player.path) 0x78909C)
+      ignore (Gfx.text ~max g cx (84 + dy) (Filename.dirname p.Player.path) 0x78909C);
+      (* the spectrum (Orpheus 4): mediad's bands, each bar falling slowly *)
+      let bands = if playing then Player.spectrum p else "" in
+      let n = Array.length st.bars in
+      Array.iteri (fun i v ->
+          let x = if i < String.length bands then float (Char.code bands.[i]) /. 255. else 0. in
+          st.bars.(i) <- Float.max x (v *. 0.86)) st.bars;
+      let top = 120 + dy and bottom = main_h - 20 in
+      let bw = (w - cx - 24) / n in
+      if bottom - top > 40 && bw >= 3 then
+        Array.iteri (fun i v ->
+            let hh = int_of_float (v *. float (bottom - top)) in
+            let x = cx + i * bw in
+            (* (low bars blue, high ones lighter) *)
+            let c = Gfx.mix 0x2E7DB8 0x9FD3FF (float i /. float n) in
+            if hh > 0 then Gfx.fill g x (bottom - hh) (bw - 2) hh c) st.bars
     end
   end;
   (* the folder's list *)
@@ -206,7 +222,7 @@ let check path =
   Player.open_file p path;
   let say fmt = Printf.ksprintf (fun s -> print_endline ("orpheus: " ^ s)) fmt in
   let t0 = Unix.gettimeofday () in
-  let told_info = ref false and told_picture = ref false in
+  let told_info = ref false and told_picture = ref false and told_spectrum = ref false in
   let rec loop () =
     if p.Player.error <> "" then (say "%s: %s" (Filename.basename path) p.Player.error; exit 1);
     match Player.status p with
@@ -232,6 +248,16 @@ let check path =
           | Some (_, _, _, _, seq) when seq > 0 -> told_picture := true; say "a picture shown (%dx%d)" fw fh
           | _ -> ())
        | _ -> ());
+      (* (the spectrum a moment in: its loudest band) *)
+      (if st = Media.Playing && t >= 0.2 && not !told_spectrum then begin
+         let b = Player.spectrum p in
+         if String.length b = 32 && String.exists (fun c -> c <> '\000') b then begin
+           told_spectrum := true;
+           let best = ref 0 in
+           String.iteri (fun i c -> if Char.code c > Char.code b.[!best] then best := i) b;
+           say "spectrum: the loudest band %d of 32" !best
+         end
+       end);
       match st with
       | Media.Ended -> say "ended at %.1f s" t; Player.close p
       | Media.Failed m -> say "failed: %s" m; exit 1
@@ -245,11 +271,15 @@ let () =
   | args ->
     let p = Player.create () in
     let st = { p; folder = "/disk"; list_name = "/disk"; items = []; advance = false; show_list = true; full = false;
-               picker_asked = false } in
+               picker_asked = false; bars = Array.make 32 0. } in
     (match args with
      | [ a ] when (try Sys.is_directory a with Sys_error _ -> false) -> load_folder st a
      | [ a ] -> play_file st a; st.show_list <- Core.is_playlist a
-     | [] -> load_folder st "/disk"
+     | [] ->
+       (* (no media in /disk: the package's sample, to play at once) *)
+       load_folder st "/disk";
+       if st.items = [] && (try Sys.is_directory "/disk/pkg/orpheus/samples" with Sys_error _ -> false) then
+         load_folder st "/disk/pkg/orpheus/samples"
      | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);
     Gui.run ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
     Player.close p

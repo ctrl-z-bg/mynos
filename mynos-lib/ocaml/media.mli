@@ -44,6 +44,8 @@ type _ request =
           dropped); [(offset, room)] as [Room] *)
   | Tags : int -> (string * string * string) request
       (** its title, artist and album ("" none) *)
+  | Spectrum : int -> string request
+      (** the sound heard now: 32 bands, a byte each *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -140,6 +142,12 @@ val tags : session -> tags
 (** Its tags, once its headers are read, as its file says them (ID3v2,
     Vorbis comments in Ogg, Opus and FLAC, MP4's ilst, Matroska's Tags,
     WAV's INFO), in UTF-8; [""] for those it has not. *)
+
+val spectrum : session -> string
+(** The sound heard now, its frequencies (a visualizer's): 32 bands,
+    log-spaced from 40 Hz to 16 kHz, a byte each (0: -72 dB or less, 255:
+    full scale), from the 2048 frames before the card's place. The first
+    call starts mediad keeping them: zeros until it has. *)
 
 val play : session -> unit
 val pause : session -> unit

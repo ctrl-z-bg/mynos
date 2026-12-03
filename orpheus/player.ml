@@ -60,6 +60,8 @@ let open_file p path =
       | s ->
         p.session <- Some s;
         (try ignore (Media.volume s p.volume) with _ -> ());
+        (* (the spectrum asked once now: mediad keeps the sound from its start) *)
+        (try ignore (Media.spectrum s) with _ -> ());
         p.want_play <- true;
         (* (asked before its bytes: it plays once they say how) *)
         (try Media.play s with e -> p.error <- message e);
@@ -86,6 +88,12 @@ let seek p t =
 
 (* stop: paused, at the start *)
 let stop p = pause p; seek p 0.
+
+(* the spectrum heard now (32 bands, 0 to 255; none: zeros) *)
+let spectrum p =
+  match session p with
+  | Some s -> (try Media.spectrum s with _ -> "")
+  | None -> ""
 
 let set_volume p v =
   p.volume <- v;

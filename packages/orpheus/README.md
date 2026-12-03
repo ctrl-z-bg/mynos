@@ -5,7 +5,8 @@ whose songs moved stones and trees, and who went down to the underworld
 for Eurydice.
 
     pkg install orpheus
-    orpheus                      the media of /disk, to choose from
+    orpheus                      the media of /disk, to choose from (none
+                                 there: the package's sample)
     orpheus /disk/Music          a folder's media
     orpheus song.mp3             a file, playing (its folder the list)
     orpheus party.m3u            a playlist, from its first

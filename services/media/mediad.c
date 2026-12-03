@@ -27,6 +27,7 @@
  * up the rings of the sessions that play, under one lock.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,10 @@
 #define S_FAILED  4
 #define S_SEEKING 5              /* as status says it: a seek waits for bytes */
 
+#define HIST (1 << 16)                   /* frames: more than the ring holds */
+#define SPECTRUM_N 2048
+#define SPECTRUM_BANDS 32
+
 struct session {
   int used, id, owner;
   char hint[64];
@@ -81,6 +86,9 @@ struct session {
   long long clock_written;
   int primed;                    /* the ring has held enough to start */
   long long written;             /* frames given to the ring */
+  /* (Orpheus 4) the last frames given to the ring, mono, once a spectrum
+     was asked: frame i of the ring at hist[i % HIST] */
+  short * hist;
   long long base;                /* the media's frame at the ring's first (a
                                     seek's place), -1: from the next decoded */
   int seeking;                   /* a seek waits for its bytes (or the headers) */
@@ -337,7 +345,74 @@ static void drop(struct session * s)
   s->feed = NULL;
   media_close(&s->m);
   source_free(&s->src);
+  free(s->hist);
+  s->hist = NULL;
   s->used = 0;
+}
+
+/* ---- the spectrum (Orpheus 4): the sound heard now, its frequencies ---- */
+
+/* an FFT in place (n a power of two) */
+static void fft(float * re, float * im, int n)
+{
+  int i, j, len;
+  for (i = 1, j = 0; i < n; i++) {
+    int bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (len = 2; len <= n; len <<= 1) {
+    double a = -2 * M_PI / len;
+    float wr = (float)cos(a), wi = (float)sin(a);
+    for (i = 0; i < n; i += len) {
+      float cr = 1, ci = 0;
+      for (j = 0; j < len / 2; j++) {
+        float ur = re[i + j], ui = im[i + j];
+        float vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
+        float vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
+        float t;
+        re[i + j] = ur + vr; im[i + j] = ui + vi;
+        re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+        t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+      }
+    }
+  }
+}
+
+/* the bands of the SPECTRUM_N frames ending at the card's place: each
+   the loudest of its bins, from -72 dB (0) to 0 dB (255); log-spaced
+   from 40 Hz to 16 kHz (or half the rate) */
+static void spectrum(struct session * s, unsigned char * out)
+{
+  static float re[SPECTRUM_N], im[SPECTRUM_N];
+  long long played = 0, queued = 0;
+  int rate = s->m.rate / kk(s), b, i;
+  double lo = 40, hi = rate / 2 < 16000 ? rate / 2 : 16000;
+  memset(out, 0, SPECTRUM_BANDS);
+  if (!s->hist || !s->ring_open || rate <= 0 || ring_position(s, &played, &queued) < 0) return;
+  if (played > s->written) played = s->written;
+  for (i = 0; i < SPECTRUM_N; i++) {
+    long long k = played - SPECTRUM_N + i;
+    float w = 0.5f - 0.5f * (float)cos(2 * M_PI * i / (SPECTRUM_N - 1));   /* Hann */
+    re[i] = k >= 0 && s->written - k <= HIST ? w * s->hist[k & (HIST - 1)] / 32768.0f : 0;
+    im[i] = 0;
+  }
+  fft(re, im, SPECTRUM_N);
+  for (b = 0; b < SPECTRUM_BANDS; b++) {
+    double f0 = lo * pow(hi / lo, (double)b / SPECTRUM_BANDS), f1 = lo * pow(hi / lo, (double)(b + 1) / SPECTRUM_BANDS);
+    int k0 = (int)(f0 * SPECTRUM_N / rate), k1 = (int)(f1 * SPECTRUM_N / rate), k;
+    float best = 0;
+    double db;
+    if (k1 <= k0) k1 = k0 + 1;
+    for (k = k0; k < k1 && k < SPECTRUM_N / 2; k++) {
+      float m = re[k] * re[k] + im[k] * im[k];
+      if (m > best) best = m;
+    }
+    /* (a full-scale sine's bin: N/4 after the window) */
+    db = 10 * log10(best / ((double)SPECTRUM_N * SPECTRUM_N / 16) + 1e-12);
+    out[b] = db <= -72 ? 0 : db >= 0 ? 255 : (unsigned char)((db + 72) * 255 / 72);
+  }
 }
 
 /* the ring: half a second at the media's rate; paused until it holds a
@@ -447,6 +522,11 @@ static void turn(struct session * s)
     /* the place of the first frame after a seek, as the decoder says */
     if (s->base < 0) s->base = s->m.decoded - (long long)(s->m.pcm_len - s->m.pcm_at) * kk(s);
     put = ring_write(s, s->m.pcm + 2 * s->m.pcm_at, (unsigned int)pending);
+    if (s->hist) {
+      const short * q = s->m.pcm + 2 * s->m.pcm_at;
+      unsigned int i;
+      for (i = 0; i < put; i++) s->hist[(s->written + i) & (HIST - 1)] = (short)((q[2 * i] + q[2 * i + 1]) / 2);
+    }
     s->m.pcm_at += (int)put;
     s->written += put;
     if ((int)put < pending) { prime(s); return; }   /* the ring is full */
@@ -923,6 +1003,10 @@ static const wire_request_doc requests[] = {
   { 0, "tags", "session:I", "(title:S,artist:S,album:S)",
     "The media's tags, once its headers are read, as its file says them (ID3v2, Vorbis "
     "comments, MP4's ilst, Matroska's Tags, WAV's INFO), in UTF-8: \"\" none." },
+  { 0, "spectrum", "session:I", "S",
+    "The sound heard now, its frequencies: 32 bands, log-spaced from 40 Hz to 16 kHz, each a "
+    "byte (0: -72 dB or less, 255: full scale), from the 2048 frames before the card's place "
+    "(the first answer starts keeping them: zeros at first)." },
 };
 
 static void describe(int ch)
@@ -1274,6 +1358,20 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     wire_put_cstring(&w, s->m.tag[0] ? s->m.tag[0] : "");
     wire_put_cstring(&w, s->m.tag[1] ? s->m.tag[1] : "");
     wire_put_cstring(&w, s->m.tag[2] ? s->m.tag[2] : "");
+    send_reply(ch, &w);
+    return;
+  }
+  case 20: {                                       /* spectrum */
+    int sid = (int)wire_get_int(&r);
+    unsigned char bands[SPECTRUM_BANDS];
+    wire_writer w;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (!s->hist) s->hist = calloc(HIST, sizeof *s->hist);
+    spectrum(s, bands);
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_string(&w, (const char *)bands, SPECTRUM_BANDS);
     send_reply(ch, &w);
     return;
   }
