@@ -8976,6 +8976,131 @@ let source = {js|
       get() { return this["__on" + t] || null; },
       set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
   g.WebSocket = WebSocket;
+  // ---- EventSource (the HTML Standard's server-sent events, 9.2): its
+  // request kept open, its stream parsed as it comes (9.2.6: lines ended
+  // by CRLF, LF or CR, also across pieces; fields event, data, id, retry;
+  // comments), a message event at each blank line; the connection
+  // reestablished when it ends or fails on the network (after the retry
+  // the server set, else 3 s; Last-Event-ID), failed for good on a
+  // status other than 200, a type other than text/event-stream, CORS ----
+  class EventSource extends EventTarget {
+    constructor(url, init = {}) {
+      super();
+      if (arguments.length < 1) throw new TypeError("EventSource: 1 argument needed");
+      let u;
+      try { u = new URL(String(url), g.document ? g.document.baseURI : g.location.href); }
+      catch (e) { throw new g.DOMException("EventSource: '" + url + "' is not a URL", "SyntaxError"); }
+      const creds = !!(init && init.withCredentials);
+      Object.defineProperty(this, "__e", { value: { url: u.href, origin: u.origin, creds, state: 0, retry: 3000,
+        id: null, timer: 0, wait: 10, line: "", cr: false, data: "", type: "", lastId: "" }, configurable: true });
+      this.__connect();
+    }
+    __connect() {
+      const e = this.__e;
+      e.line = ""; e.cr = false; e.data = ""; e.type = "";
+      e.id = D("esOpen", e.url, e.creds ? "include" : "same-origin", e.lastId)[0];
+      e.wait = 10;
+      e.timer = g.setTimeout(() => this.__poll(), 0);
+    }
+    __poll() {
+      const e = this.__e;
+      e.timer = 0;
+      if (e.state === 2) return;
+      const r = D("esPoll", e.id);
+      for (let i = 0; i < r.length && e.state !== 2;) {
+        const k = r[i];
+        if (k === "open") {
+          const status = +r[i + 1], ok = r[i + 2] === "1"; i += 3;
+          // (announce the connection; else fail it: no reconnection)
+          if (ok) { e.state = 1; this.dispatchEvent(new Event("open")); }
+          else { this.__fail(); return; }
+        } else if (k === "data") { this.__parse(r[i + 1]); i += 2; }
+        else if (k === "end") {
+          i += 2;
+          // (the end of the stream, or a network error: what was not
+          // dispatched dropped; reestablished)
+          e.line = ""; e.data = ""; e.type = "";
+          this.__reestablish();
+          return;
+        } else i++;
+      }
+      if (e.state !== 2) { e.wait = r.length ? 10 : Math.min(100, e.wait + 10); e.timer = g.setTimeout(() => this.__poll(), e.wait); }
+    }
+    __fail() {
+      const e = this.__e;
+      if (e.state === 2) return;
+      e.state = 2;
+      if (e.id !== null) { D("esClose", e.id); e.id = null; }
+      this.dispatchEvent(new Event("error"));
+    }
+    __reestablish() {
+      const e = this.__e;
+      if (e.state === 2) return;
+      e.id = null;
+      e.state = 0;
+      this.dispatchEvent(new Event("error"));
+      if (e.state === 2) return;
+      e.timer = g.setTimeout(() => { e.timer = 0; if (e.state === 0) this.__connect(); }, e.retry);
+    }
+    // a piece of the stream: its whole lines processed, the rest kept
+    __parse(text) {
+      const e = this.__e;
+      let i = 0;
+      // (a CR ended the last piece: an LF first in this one is its CRLF's)
+      if (e.cr && text[0] === "\n") i = 1;
+      e.cr = false;
+      let start = i;
+      for (; i < text.length; i++) {
+        const c = text[i];
+        if (c === "\n" || c === "\r") {
+          this.__line(e.line + text.slice(start, i));
+          e.line = "";
+          if (e.state === 2) return;
+          if (c === "\r") { if (i + 1 < text.length) { if (text[i + 1] === "\n") i++; } else e.cr = true; }
+          start = i + 1;
+        }
+      }
+      e.line += text.slice(start);
+    }
+    __line(line) {
+      const e = this.__e;
+      if (line === "") { this.__dispatch(); return; }
+      if (line[0] === ":") return;
+      const colon = line.indexOf(":");
+      let field = line, value = "";
+      if (colon >= 0) { field = line.slice(0, colon); value = line.slice(colon + 1); if (value[0] === " ") value = value.slice(1); }
+      if (field === "event") e.type = value;
+      else if (field === "data") e.data += value + "\n";
+      else if (field === "id") { if (!value.includes("\0")) e.lastId = value; }
+      else if (field === "retry") { if (/^[0-9]+$/.test(value)) e.retry = parseInt(value, 10); }
+    }
+    __dispatch() {
+      const e = this.__e;
+      if (e.data === "") { e.type = ""; return; }
+      const data = e.data.endsWith("\n") ? e.data.slice(0, -1) : e.data;
+      const type = e.type || "message";
+      e.data = ""; e.type = "";
+      this.dispatchEvent(new MessageEvent(type, { data, origin: e.origin, lastEventId: e.lastId }));
+    }
+    get url() { return this.__e.url; }
+    get withCredentials() { return this.__e.creds; }
+    get readyState() { return this.__e.state; }
+    close() {
+      const e = this.__e;
+      if (e.timer) { g.clearTimeout(e.timer); e.timer = 0; }
+      if (e.id !== null) { D("esClose", e.id); e.id = null; }
+      e.state = 2;
+    }
+  }
+  for (const [k, v] of [["CONNECTING", 0], ["OPEN", 1], ["CLOSED", 2]]) {
+    Object.defineProperty(EventSource, k, { value: v, enumerable: true });
+    Object.defineProperty(EventSource.prototype, k, { value: v, enumerable: true });
+  }
+  for (const t of ["open", "message", "error"])
+    Object.defineProperty(EventSource.prototype, "on" + t, { configurable: true, enumerable: true,
+      get() { return this["__on" + t] || null; },
+      set(f) { Object.defineProperty(this, "__on" + t, { value: typeof f === "function" || (typeof f === "object" && f !== null) ? f : null, writable: true, configurable: true }); } });
+  g.EventSource = EventSource;
   // structuredClone (the HTML Standard's): plain values, objects, arrays,
   // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
   // cycles kept; functions and DOM nodes refused (DataCloneError). Its

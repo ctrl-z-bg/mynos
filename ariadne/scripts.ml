@@ -174,12 +174,36 @@ let header_list a name =
 
 (* the CORS check: the answer lets [origin] read it (credentials: only a
    named origin, and Access-Control-Allow-Credentials: true) *)
-let cors_check ~origin ~with_creds (a : Loader.answer) =
-  match List.assoc_opt "access-control-allow-origin" a.a_headers with
+let cors_check_headers ~origin ~with_creds headers =
+  match List.assoc_opt "access-control-allow-origin" headers with
   | Some o ->
     let o = String.trim o in
-    (o = "*" && not with_creds) || (o = origin && (not with_creds || List.assoc_opt "access-control-allow-credentials" a.a_headers = Some "true"))
+    (o = "*" && not with_creds) || (o = origin && (not with_creds || List.assoc_opt "access-control-allow-credentials" headers = Some "true"))
   | None -> false
+let cors_check ~origin ~with_creds (a : Loader.answer) = cors_check_headers ~origin ~with_creds a.a_headers
+
+(* an EventSource's request (the HTML Standard's 9.2.2): cors mode, its
+   credentials mode (include: withCredentials), Last-Event-ID when it
+   reconnects; another origin's answer read only if the CORS check lets
+   it (head: -1) *)
+let event_stream_for ~page ~log url creds last_id ~head ~write =
+  (match Url.scheme_of url with
+   | Some ("http" | "https" | "data") -> ()
+   | Some s when Url.scheme_of page = Some s && (s = "about" || s = "file") -> ()
+   | _ -> failwith ("not a URL a page may fetch: " ^ url));
+  let mine = origin page and theirs = origin url in
+  let same = mine = theirs || Url.scheme_of url = Some "data" in
+  let with_creds = creds = "include" in
+  let headers = (if same then [] else [ "Origin", mine ]) @ (if last_id = "" then [] else [ "Last-Event-ID", last_id ]) in
+  log (Printf.sprintf "event stream %s%s" url (if last_id = "" then "" else " (Last-Event-ID " ^ last_id ^ ")"));
+  try
+    Loader.event_stream ~credentials:(same || with_creds) ~referrer:page ~headers url ~write
+      ~head:(fun status hs ->
+          if not same && not (cors_check_headers ~origin:mine ~with_creds hs) then begin
+            log (Printf.sprintf "event stream %s: not allowed (Access-Control-Allow-Origin)" url);
+            ignore (head (-1) ""); false
+          end else head status (Option.value (List.assoc_opt "content-type" hs) ~default:""))
+  with Loader.Stream_error m -> failwith m
 
 (* the CORS-preflight cache: (origin, URL, credentials) -> its methods and
    header names, until when *)
@@ -1204,6 +1228,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   t.claim_port <- claim_port s;
   t.storage <- storage_for parent.origin;
   t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
+  t.event_stream <- event_stream_for ~page:url ~log:parent.log;
   t.set_realm_cx <- set_realm_cx;
   t.prelude <- prelude_texts;
   Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
@@ -1234,6 +1259,7 @@ let rec spawn_worker owner url code =
         let t = Dom_api.create ~fetch:(fetch_for ~ah ~page:url ~log:owner.log) ~prefetch:(prefetch_for ah ~page:url)
             ~ready:(ready_for ah ~page:url) ~clock:Unix.gettimeofday (Html.parse "") in
         t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
+        t.event_stream <- event_stream_for ~page:url ~log:owner.log;
         t.websocket <- Websocket.call ~origin:(origin url);
         Media_element.wire t ~page:url;
         t.prefetch_module <- prefetch_module_for ah ~page:url;
@@ -1411,6 +1437,7 @@ let run ?progress ?(framed = false) ?parent ?(around = fun f -> f ()) ?(shown = 
       t.claim_port <- claim_port s;
       t.storage <- storage_for (origin url);
       t.spawn <- Loader.spawn "dom task"; t.sleep <- Thread.delay;
+      t.event_stream <- event_stream_for ~page:url ~log:log;
       t.set_realm_cx <- set_realm_cx;
       t.prelude <- prelude_texts;
       on_session s;

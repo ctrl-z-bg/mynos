@@ -648,6 +648,41 @@ let stream ?(credentials = true) ?referrer ?mode ~dest ~from ~head ~write url =
       if from < n then write (String.sub r.body from (n - from)) in
   go url 0
 
+(* ---- an event stream (the HTML Standard's server-sent events, 9.2):
+   a GET of text/event-stream, not from the cache (Cache-Control:
+   no-cache), redirects followed, cookies when [credentials]; [head
+   status headers] once the head is in (false: its body not read), then
+   [write] each piece as it comes (an exception from it ends the
+   request). The connection waits 5 minutes at most for a piece (the
+   page then reconnects). A network error: Stream_error ---- *)
+let event_stream ?(credentials = true) ?referrer ~headers ~head ~write url =
+  let rec go url redirects =
+    match Url.scheme_of url with
+    | Some ("http" | "https") ->
+      let hs = [ "User-Agent", user_agent; "Accept", "text/event-stream"; "Cache-Control", "no-cache";
+                 "Accept-Encoding", "identity" ]
+               @ headers @ List.filter (fun (k, _) -> k <> "Accept") (fetch_headers ~dest:Empty ?referrer ~mode:"cors" url)
+               @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
+      let redirect = ref None in
+      let r = try
+          Http.request ~redirects:0 ~headers:hs ~timeout:300000 url
+            ~stream:(fun status rhs ->
+                if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) rhs;
+                match status, List.assoc_opt "location" rhs with
+                | (301 | 302 | 303 | 307 | 308), Some loc -> redirect := Some loc; None
+                | _ -> if head status rhs then Some write else None)
+        with Http.Error m -> raise (Stream_error m) in
+      (match !redirect with
+       | Some _ when redirects >= 20 -> raise (Stream_error "too many redirects")
+       | Some loc -> go (Url.resolve url loc) (redirects + 1)
+       | None -> if r.Http.truncated then raise (Stream_error "the connection ended"))
+    | _ ->
+      (* data:, file: whole *)
+      let r = load url in
+      if not (ok r) then raise (Stream_error r.status);
+      if head 200 [ "content-type", r.content_type ] then write r.body in
+  go url 0
+
 (* ---- fetching ahead: a request begun in a thread of its own (a page's
    sheets and scripts all at once, as browsers' preload scanners; a
    script's src from when a script puts it in the page), its answer taken
