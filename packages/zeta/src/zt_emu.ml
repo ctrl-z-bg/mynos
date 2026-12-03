@@ -101,16 +101,28 @@ let sprites c =
 
 (* the frame at which the game counts its first (sys_frame, cleared by
    it, at 1): a scenario's frames are the MSX1's, and the MSX2's C-BIOS
-   takes longer to start a cartridge *)
+   takes longer to start a cartridge. As tests/zeta/run_rom.ml: first the
+   frame its INIT (the header's bytes 2-3) runs, then the counter at 0,
+   then at 1; before the INIT the counter's RAM holds what the BIOS, or
+   the game loaded before, left there (Robotron's MSX1 build: a counter
+   never seen at 0, the 2000 frames' limit reached, the MSX2's scenarios
+   run 1779 frames early) *)
 let first_tick c (o : Gen.output) rom =
+  ignore (call c E.Pause);
+  ignore (call c (E.Load rom));
+  let r = In_channel.with_open_bin rom In_channel.input_all in
+  let init = Char.code r.[2] lor (Char.code r.[3] lsl 8) in
+  let id = call c (E.Break (E.Exec, init, 1)) in
+  let rec boot f = if f > 2000 then f else
+      match call c (E.Frames 1) with E.Hit _ -> f | _ -> boot (f + 1) in
+  let f0 = boot 0 in
+  call c (E.Unbreak id);
   match List.assoc_opt "sys_frame" o.Gen.symbols with
-  | None -> 0
+  | None -> f0
   | Some a ->
-    ignore (call c E.Pause);
-    ignore (call c (E.Load rom));
     let is v = call c (E.Peek (E.Cpu, a, 2)) = [ v; 0 ] in
-    let rec until v f = if f > 2000 || is v then f else (ignore (call c (E.Frames 1)); until v (f + 1)) in
-    until 1 (until 0 0)
+    let rec until v f = if f > f0 + 2000 || is v then f else (ignore (call c (E.Frames 1)); until v (f + 1)) in
+    until 1 (until 0 f0)
 
 (* a test's keys are the default controls', named as on the MSX: on the
    Spectrum the directions are its cursor keys 7 6 5 8 (run_zx.ml's rule) *)

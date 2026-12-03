@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
 
 ---
 
@@ -3583,3 +3583,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and README (MegaROM, bank auto, the audio bank, the MSX2's own; SPEC
   and LIBRARY checked form by form). Boot to Shell joins the examples
   (examples/mynos); its README and header name `zt test`.
+- **2026-12-03** — zeta 0.5 tried in MyNOS before publishing (QEMU,
+  i386 and x86-64, the packages built locally): two faults of `zt test`'s
+  harness, not of the games, fixed. The Spectrum's "?" cells are now
+  read as blanks, as tests/zeta/run_zx.ml reads them (Boot to Shell's zx
+  scenarios). The MSX2's offset is now measured from the cartridge's
+  INIT, as run_rom.ml measures it (Robotron's MSX2 scenarios ran 1779
+  frames early). Then every example's scenarios passed: Boot to Shell
+  12, Robotron 12, Castle 14, Rooms 4, twin, controls and the small
+  ones.
