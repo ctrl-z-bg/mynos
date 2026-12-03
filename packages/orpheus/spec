@@ -1,0 +1,16 @@
+# The package orpheus (tools/pkg-build.sh): Orpheus, MyNOS's media player
+# (doc/decisions/media.md, choice 12). Its sources are orpheus/, as
+# Ariadne's are ariadne/. It plays through the service mediad (decoding,
+# sound to soundd, a video's pictures into a shared ring), which stays in
+# the system.
+NAME=orpheus
+VERSION=0.1
+DESCRIPTION='Orpheus, the media player: music (MP3, Ogg, Opus, FLAC, AAC, WAV) and video (WebM, MP4: VP8, VP9, AV1, H.264) in a window; play, pause, stop, volume, a folder of files'
+LICENSE=MIT
+LIBRARIES=threads
+# (this tree's primitives: a video's ring, Media.vring, after 1.0.1)
+PRIMITIVES=tree
+SRC=orpheus
+SOURCES='core.ml player.ml orpheus.ml'
+RUN=orpheus
+DOC=packages/orpheus/README.md

@@ -1861,7 +1861,11 @@ s7_packages() {
     waitfor "Directions: north" 90; sleep 2
     # Ariadne, a package since 2026-11-29 (packages/ariadne): installed,
     # then its checks of imaged, compd, fontd, jsd and mediad; 64-bit
-    # MyNOS only (mynos-67if): on the i386 pkg leaves it out
+    # MyNOS only (mynos-67if): on the i386 pkg leaves it out. Orpheus, the
+    # media player (packages/orpheus), on every architecture: its --check
+    # plays a video and a FLAC file through mediad, without a window
+    tools/type-keys.py "$mon7" 'pkg install orpheus\n'
+    waitfor "pkg: orpheus 0.1 installed" 120
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     if [ "${ARCH:-i386}" = i386 ]; then
         waitfor "pkg: ariadne: no such package" 60
@@ -1872,7 +1876,7 @@ s7_packages() {
     fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'orpheus --check /disk/media/video-vp9.webm; orpheus --check /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2200,6 +2204,15 @@ if [ -f system/ramdisk.dsk ]; then
     expect "ariadne: jsd: all checks passed"           # JavaScript: jsd, from Ariadne
     expect "ariadne: media: all checks passed"         # <audio>: mediad, from Ariadne
     fi
+    # Orpheus, the media player (mynos-gyzz.9): a package, its --check
+    # through mediad: a video's format, its first picture in the ring, its end
+    expect "pkg: orpheus 0.1 installed"
+    expect "orpheus: video-vp9.webm: opus 48000 Hz, 2 channels, 1.01 s"
+    expect "orpheus: video vp9 160x120"
+    expect "orpheus: a picture shown (160x120)"
+    expect "orpheus: ended at 1.0 s"
+    expect "orpheus: tone-740.flac: flac 44100 Hz, 2 channels, 0.50 s"
+    expect "orpheus: ended at 0.5 s"
     # media (mynos-gyzz.2): mediad answers, and decodes each file to its
     # length and its tone, sound card or not (mediatool, the same code)
     expect "play: mediad describes media/1 as media.ml does"

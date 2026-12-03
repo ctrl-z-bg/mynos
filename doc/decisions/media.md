@@ -604,7 +604,7 @@ exists, as of 2026-12-02:
 4. A short report with each path's cost and gain, for the owner to
    choose from.
 
-### 12. Orpheus: the media player (proposed, 2026-12-03)
+### 12. Orpheus: the media player (the owner's, 2026-12-03)
 
 MyNOS's media player, for the files on its disks: music first, and the
 videos mediad decodes. `play` stays as it is, for the shell and the
@@ -652,6 +652,18 @@ Its three steps:
    FLAC, MP4's `ilst`, Matroska's Tags): title, artist and album shown.
 3. **Orpheus 3:** a playlist: a folder, or an M3U file; next and
    previous; the list in the window.
+
+As built (Orpheus 1, 2026-12-03): `orpheus/` (core.ml, the part checked
+on the host; player.ml, the session and its feeding thread, a seek
+starting a new feed from mediad's offset, each piece fed under the lock
+so that no older feed's piece follows a seek; orpheus.ml, the window and
+`--check`), the package orpheus 0.1 (`PRIMITIVES=tree`: the video ring).
+The position's bar already seeks on a click, and Left and Right go five
+seconds back or on (the seek of Orpheus 2 without its tags). Lane g
+installs it and checks a VP9 video (its format, its first picture in
+the ring, its end) and a FLAC file. A fragmented MP4 file (an MSE test
+file) plays its sound only: mediad's plain-file MP4 reader does not read
+fragments yet.
 
 ## Architectures
 
