@@ -2063,6 +2063,12 @@ slot { display: contents }
 [popover] { position: fixed; width: fit-content; height: fit-content; margin: auto; border: solid;
   padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas }
 :popover-open { z-index: 2147483647 }
+:not(:root):fullscreen { position: fixed !important; inset: 0 !important; margin: 0 !important;
+  box-sizing: border-box !important; min-width: 0 !important; max-width: none !important;
+  min-height: 0 !important; max-height: none !important; width: 100% !important; height: 100% !important;
+  transform: none !important; object-fit: contain; z-index: 2147483647 }
+iframe:fullscreen { border: none !important; padding: 0 !important }
+video { object-fit: contain }
 li { display: list-item }
 table { display: table } caption { display: table-caption }
 colgroup, col { display: table-column }
@@ -3071,6 +3077,9 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
       let q1 = if prof then !prof_clock () else 0. in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~node:n ~is_root parent decls in
+      (* (in the top layer, a fullscreen element: blockified, contents a
+         block's; CSS Position 4) *)
+      if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
       if prof then begin
         let q2 = !prof_clock () in
         p_match := !p_match +. (q1 -. q0); p_cascade := !p_cascade +. (q2 -. q1);

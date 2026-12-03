@@ -747,8 +747,59 @@ with the resource's track, `loading` reflected. What fails: text tracks
 (WebVTT, V1's last part), `loading=lazy` for video, a picture size that
 changes during playback (`resize`), `playbackRate`, MediaSource.
 
-Next: native controls for a video and full screen; WebVTT; fragmented
-MP4 video (V2).
+**Controls and full screen** (V1, 2026-12-03):
+
+- A video's native controls (`controls`): a translucent bar over the
+  bottom of its box, an audio's parts (play or pause, the time, the bar
+  that seeks, mute) and a full screen button; shown while it is paused
+  and for 3 s after the pointer moves. A click on the picture plays or
+  pauses it. The window draws and answers them (a `Control` item over
+  the picture), the element's own steps doing the rest
+  (`__mediaControl`). An audio or a video laid out as a block has its
+  controls too.
+- `object-fit` and `object-position` (CSS Images 3) for images and
+  videos: the picture placed in its box by its natural size, cut to the
+  box (`cover`, `none`); a video's `contain` (the HTML Standard's UA
+  style), so its ring is the size of the picture shown, not of the box.
+- The Fullscreen API (the Fullscreen Standard) in the prelude:
+  `requestFullscreen()` (the ready check, the user's activation,
+  consumed), `exitFullscreen()`, `fullscreenElement` (a shadow root's
+  retargeted), `fullscreenEnabled`, `fullscreen`; the requests' and
+  exits' steps in the next animation frame, the `fullscreenchange` and
+  `fullscreenerror` events there before its callbacks; an element
+  removed leaves the top layer at once and exits. `:fullscreen` is the
+  layout's (`Nodes.fullscreen`), with the standard's UA rules; the top
+  layer is approximated as a modal dialog's is (fixed, the highest
+  `z-index`), `::backdrop` as black under the element. A same-origin
+  frame's request makes its iframe fullscreen in its parent too; a
+  cross-origin frame may not yet (`fullscreenEnabled` false).
+- The window: while the page's document has a fullscreen element,
+  Ariadne asks displayd for the whole screen (`Display.fullscreen`) and
+  gives the page all of it, without tabs, bar or status line (their
+  clicks and keys held from them); Escape fully exits. A new viewport
+  size runs the page's resize steps (`resize` at the next frame), which
+  Ariadne had not done for any resize before.
+- WPT's `testdriver.js` gets a vendor file from our runner (`serve.py`):
+  `test_driver.click` is the user's press, release and click on the
+  element, with their activation (`__ariadneClick`, only with
+  `ARIADNE_TESTDRIVER=1`, which `run.sh` sets; the activation
+  notification's windows: the element's, its ancestors', its same-origin
+  descendants'). The tests that need the user's act (fullscreen, and
+  others) can run. A test left fullscreen hides the address bar the
+  runner types in: it presses Escape first.
+- Found on the way: a same-origin frame without scripts of its own gets
+  its realm when its parent's script first reaches into it, after the
+  frame was attached; its page loop was never started, so its timers,
+  animation frames and tasks never ran. It is attached again then.
+- **WPT** `fullscreen` (testharness tests): 172 of 207 subtests. What
+  fails: cross-origin frames (their iframe is not seen from them: not
+  yet), testdriver's keys and permissions (not in our vendor file), the
+  top layer's own order (`fullscreen-reordering`: the approximation
+  paints by tree order), a document whose frame navigated away (its realm
+  has no DOM any more), `SVGRectElement`. `media-elements` with video:
+  481 of 699 (478 before).
+
+Next: WebVTT; fragmented MP4 video (V2).
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

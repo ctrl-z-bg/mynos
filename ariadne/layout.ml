@@ -314,7 +314,11 @@ let clipped o it =
          let x = max f.x x0 and y = max f.y y0 and x2 = min (f.x + f.w) x1 and y2 = min (f.y + f.h) y1 in
          if x2 > x && y2 > y then Some (Fill { f with x; y; w = x2 - x; h = y2 - y }) else None
        | Image i ->
-         if i.x < x1 && i.x + i.w > x0 && i.y < y1 && i.y + i.h > y0 then
+         (* (its own clip too: object-fit's) *)
+         let x0, y0, x1, y1 = match i.clip with
+           | Some (a, b, c, d) -> (max a x0, max b y0, min c x1, min d y1)
+           | None -> (x0, y0, x1, y1) in
+         if i.x < x1 && i.x + i.w > x0 && i.y < y1 && i.y + i.h > y0 && x1 > x0 && y1 > y0 then
            Some (Image { i with clip = Some (x0, y0, x1, y1) }) else None
        | Bg b ->
          if b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0 then
@@ -1138,7 +1142,9 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       | Some (nw, nh), Auto, hl -> let h = px hl ~of_:cw in (int_of_float (Float.round (float h *. float nw /. float (max 1 nh))), h)
       | Some _, wl, hl -> (px wl ~of_:cw, px hl ~of_:cw) in
     let src = "video:" ^ string_of_int n.Dom.id ^ (match poster with Some p -> "\n" ^ p | None -> "") in
-    Some (Box { w; h; label = ""; frame = false; img = Some src; ctl = None; nested = None })
+    (* (its controls, if asked for: the window's, over its picture) *)
+    let ctl = if a "controls" <> None then Some n else None in
+    Some (Box { w; h; label = ""; frame = false; img = Some src; ctl; nested = None })
   | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
     Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })
@@ -1171,6 +1177,69 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
 
 (* a picture laid out as a block (a flex or grid item, display: block):
    its content size, and its src once its size is known *)
+(* object-fit and object-position (CSS Images 3, 5.5 and 5.6): where a
+   picture of natural size nw x nh goes in a box w x h, as (dx, dy, pw,
+   ph) from the box's corner; fill (the initial value) the box itself *)
+let object_place (st : Style.t) ~w ~h (nw, nh) =
+  let words v = List.filter (fun c -> c <> Css.Tok Css.Whitespace) v in
+  let idents v = List.filter_map (function Css.Tok (Css.Ident k) -> Some (String.lowercase_ascii k) | _ -> None) (words v) in
+  let fit = match List.assoc_opt "object-fit" st.extra with Some v -> idents v | None -> [] in
+  if fit = [] || fit = [ "fill" ] || nw <= 0 || nh <= 0 || w <= 0 || h <= 0 then (0, 0, w, h)
+  else begin
+    let fw = float w /. float nw and fh = float h /. float nh in
+    let scale = match fit with
+      | [ "contain" ] -> Float.min fw fh
+      | [ "cover" ] -> Float.max fw fh
+      | [ "none" ] -> 1.
+      | l when List.mem "scale-down" l ->
+        Float.min 1. (if List.mem "cover" l then Float.max fw fh else Float.min fw fh)
+      | _ -> Float.min fw fh in
+    let pw = max 1 (int_of_float (Float.round (float nw *. scale)))
+    and ph = max 1 (int_of_float (Float.round (float nh *. scale))) in
+    (* (the position: keywords, percentages of the room left, pixels;
+       one value, the other centred) *)
+    let place room = function
+      | Css.Tok (Css.Ident k) ->
+        (match String.lowercase_ascii k with
+         | "left" | "top" -> Some 0 | "right" | "bottom" -> Some room | "center" -> Some (room / 2) | _ -> None)
+      | Css.Tok (Css.Percentage p) -> Some (int_of_float (Float.round (float room *. p /. 100.)))
+      | Css.Tok (Css.Dimension (px, "px")) -> Some (int_of_float px)
+      | Css.Tok (Css.Number (0., _)) -> Some 0
+      | _ -> None in
+    let vertical = function Css.Tok (Css.Ident k) -> (match String.lowercase_ascii k with "top" | "bottom" -> true | _ -> false) | _ -> false in
+    let rx = w - pw and ry = h - ph in
+    let dx, dy = match Option.map words (List.assoc_opt "object-position" st.extra) with
+      | Some [ a ] when vertical a -> (rx / 2, Option.value (place ry a) ~default:(ry / 2))
+      | Some [ a ] -> (Option.value (place rx a) ~default:(rx / 2), ry / 2)
+      | Some [ a; b ] when vertical a ->
+        (Option.value (place rx b) ~default:(rx / 2), Option.value (place ry a) ~default:(ry / 2))
+      | Some [ a; b ] -> (Option.value (place rx a) ~default:(rx / 2), Option.value (place ry b) ~default:(ry / 2))
+      | _ -> (rx / 2, ry / 2) in
+    (dx, dy, pw, ph)
+  end
+
+(* a replaced box's picture (an image's, a video's: its natural size its
+   video's, else its poster's) in the box x, y, w x h, by object-fit: cut
+   to the box when larger *)
+let replaced_image o (st : Style.t) ~x ~y ~w ~h src =
+  let natural =
+    if String.starts_with ~prefix:"video:" src then
+      let rest = String.sub src 6 (String.length src - 6) in
+      let id, poster = match String.index_opt rest '\n' with
+        | Some i -> (String.sub rest 0 i, Some (String.sub rest (i + 1) (String.length rest - i - 1)))
+        | None -> (rest, None) in
+      match Option.bind (int_of_string_opt id) Dom_api.video_size with
+      | Some _ as s -> s
+      | None -> Option.bind poster o.image
+    else if String.starts_with ~prefix:"canvas:" src then None
+    else o.image src in
+  match natural with
+  | None -> Image { x; y; w; h; src; clip = None; op = 255 }
+  | Some nat ->
+    let dx, dy, pw, ph = object_place st ~w ~h nat in
+    let clip = if dx < 0 || dy < 0 || dx + pw > w || dy + ph > h then Some (x, y, x + w, y + h) else None in
+    Image { x = x + dx; y = y + dy; w = pw; h = ph; src; clip; op = 255 }
+
 let replaced o (n : Dom.node) (st : Style.t) ~cw =
   (* (a canvas, a video... too: positioned or a flex item, its bitmap as
      an inline one's; Excalidraw's canvases are absolute) *)
@@ -2088,6 +2157,13 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* the background first: its height is known after the content *)
   let has_bg = visible_color st.background && st.visible && not st.masked && not st.transparent && o.dry = 0 in
   let paints = st.visible && not st.transparent && o.dry = 0 in
+  (* ::backdrop under a fullscreen element (the Fullscreen Standard's UA
+     style: black, the viewport's, which the element covers itself; not
+     the root's) *)
+  let backdrop_slot = Dynarray.length o.items_ in
+  let has_backdrop = o.dry = 0 && Nodes.is_fullscreen n
+                     && (match n.parent with Some p -> (match p.kind with Dom.Document _ -> false | _ -> true) | None -> false) in
+  if has_backdrop then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 });
   (* border-image's gradient (a band, widened by its outset), under all *)
   let band_slot = Dynarray.length o.items_ in
   let has_band = paints && st.border_image <> None in
@@ -2207,7 +2283,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (match repl with
    | Some (_, _, Some src) when st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
      let before = Dynarray.length o.items_ in
-     emit o (Image { x = cx; y = cy; w = content_w; h = content_h; src; clip = None; op = 255 });
+     emit o (replaced_image o st ~x:cx ~y:cy ~w:content_w ~h:content_h src);
      (* (rounded: the picture cut to its content box's curve) *)
      (match radii_of st ~w:bw ~h with
       | Some r when Dynarray.length o.items_ > before ->
@@ -2217,6 +2293,14 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       | _ -> ())
    | Some _ when Dom.is_html n "iframe" && st.visible && content_w > 0 && content_h > 0 ->
      emit o (Frame { x = cx; y = cy; w = content_w; h = content_h; node = n; clip = None })
+   | _ -> ());
+  (* a media element's native controls, laid out as a block: an audio's
+     its box, a video's over its picture *)
+  (match repl with
+   | Some _ when (Dom.is_html n "video" || Dom.is_html n "audio") && Dom.attr n "controls" <> None
+                 && st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
+     emit o (Control { x = cx; y = cy; w = content_w; h = content_h; node = n; font = Metrics.font st; color = st.color;
+                       paint = true })
    | _ -> ());
   (* a form control laid out as a block: its box for the painter and the
      clicks (a button element's content is laid out as any) *)
@@ -2242,6 +2326,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* border-radius: the box's rounded corners (CSS Backgrounds 3) *)
   let radii = if o.dry = 0 then radii_of st ~w:bw ~h else None in
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
+  if has_backdrop then set_slot o backdrop_slot (Fill { x = bx; y; w = bw; h; color = 0x000000 });
   if has_bg then set_slot o bg_slot (match radii with
       | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
       | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
@@ -2561,18 +2646,22 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                 (* an iframe's own background, under its document's *)
                 emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
               | _ -> ());
-             (match ctl with
-              | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
-              | None -> ());
+             let control () = match ctl with
+               | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
+               | None -> () in
+             (* (a video's controls over its picture, after it) *)
+             let over = match ctl with Some c -> Dom.is_html c "video" | None -> false in
+             if not over then control ();
              (match img with
               | Some src when bw > 0 && bh > 0 ->
                 let before = Dynarray.length o.items_ in
-                emit o (Image { x = !cx; y = by; w = bw; h = bh; src; clip = None; op = 255 });
+                emit o (replaced_image o st ~x:!cx ~y:by ~w:bw ~h:bh src);
                 (match radii_of st ~w:bw ~h:bh with
                  | Some r when o.dry = 0 && Dynarray.length o.items_ > before ->
                    Dynarray.set o.items_ before (rounded (Dynarray.get o.items_ before) { rx = !cx; ry = by; rw = bw; rh = bh; rr = r })
                  | _ -> ())
               | _ -> ());
+             if over then control ();
              (match nested with
               | Some (node, b) when bw > 2 * b && bh > 2 * b ->
                 emit o (Frame { x = !cx + b; y = by + b; w = bw - 2 * b; h = bh - 2 * b; node; clip = None })

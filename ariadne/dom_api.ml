@@ -162,6 +162,10 @@ let video_size id =
       match Hashtbl.find_opt videos id with Some v when v.v_w > 0 && v.v_h > 0 -> Some (v.v_w, v.v_h) | _ -> None)
 let video_res id = Mutex.protect canvas_lock (fun () -> Option.map (fun v -> v.v_res) (Hashtbl.find_opt videos id))
 
+(* WPT's runner (ARIADNE_TESTDRIVER=1): its testdriver's clicks give the
+   user's activation (the prelude's __ariadneClick) *)
+let test_driver = Sys.getenv_opt "ARIADNE_TESTDRIVER" = Some "1"
+
 (* an element's script animations, as the prelude lists them: each its
    delay, end delay, fill, iteration start, iterations, duration (ms),
    direction, easing, start (the epoch's ms, or ""), rate, held time (ms,
@@ -1265,6 +1269,17 @@ let call_ t op (args : string list) : string list =
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
     changed (); []
+  (* an element fullscreen or not (the prelude's Fullscreen API) *)
+  | "fullscreen", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.fullscreen e.id e else Hashtbl.remove Nodes.fullscreen e.id;
+    changed (); []
+  (* the user's activation consumed (requestFullscreen) *)
+  | "consumeActivation", [] -> t.activation <- neg_infinity; []
+  (* WPT's testdriver (its click: the user's act), the runner's only *)
+  | "testDriver", [] -> [ (if test_driver then "1" else "0") ]
+  | "testActivate", [] ->
+    if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])

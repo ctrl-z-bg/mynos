@@ -951,13 +951,14 @@ let media_state (node : Dom.node) =
   |> Option.value ~default:{ Dom_api.m_paused = true; m_time = 0.; m_duration = Float.nan; m_muted = false }
 
 (* its parts' places, in its box: the button (0 to h), the time's text,
-   the bar, the mute button (w - h to w) *)
-let media_parts ~w ~h (font : Fonts.font) =
+   the bar, the mute button (w - h to w; a video's: w - 2h, its full
+   screen button after it, [extra] 1) *)
+let media_parts ?(extra = 0) ~w ~h (font : Fonts.font) =
   let text_w = Fonts.width font "00:00 / 00:00" + 8 in
-  let bar_x = h + text_w and bar_w = max 0 (w - 2 * h - text_w - 4) in
+  let bar_x = h + text_w and bar_w = max 0 (w - (2 + extra) * h - text_w - 4) in
   (bar_x, bar_w)
 
-let draw_media_controls g sx sy w h (font : Fonts.font) color node =
+let draw_media_controls ?(extra = 0) g sx sy w h (font : Fonts.font) color node =
   let m = media_state node in
   let cy = sy + h / 2 in
   (* play: a triangle; pause: two bars *)
@@ -967,7 +968,7 @@ let draw_media_controls g sx sy w h (font : Fonts.font) color node =
   else (Gfx.fill g bx (cy - 6) 3 12 color; Gfx.fill g (bx + 6) (cy - 6) 3 12 color);
   let txt = media_time m.m_time ^ " / " ^ media_time m.m_duration in
   draw_string g (sx + h) (sy + (h + font.ascent - font.descent) / 2) txt color font;
-  let bar_x, bar_w = media_parts ~w ~h font in
+  let bar_x, bar_w = media_parts ~extra ~w ~h font in
   if bar_w > 0 then begin
     Gfx.fill g (sx + bar_x) (cy - 2) bar_w 4 0xC8CCD0;
     if Float.is_finite m.m_duration && m.m_duration > 0. then begin
@@ -977,7 +978,7 @@ let draw_media_controls g sx sy w h (font : Fonts.font) color node =
     end
   end;
   (* mute: a speaker, struck through when muted *)
-  let mx = sx + w - h + h / 2 - 6 in
+  let mx = sx + w - (1 + extra) * h + h / 2 - 6 in
   Gfx.fill g mx (cy - 3) 3 6 color;
   for i = 0 to 4 do Gfx.fill g (mx + 3 + i) (cy - 3 - i) 1 (6 + 2 * i) color done;
   if m.m_muted then Gfx.line g (mx - 2) (cy + 7) (mx + 11) (cy - 7) 0xC5221F
@@ -1171,6 +1172,9 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
       let s = Scripts.realm_session ~parent:ps ~url:c.response.url ~width:f.fw ~height:f.fh c.doc in
       c.session <- Some s; c.js <- Some s;
       hook_session c s;
+      (* (attached already without it: again, its layout's hooks and its
+         page loop, which runs its timers, its frames, its tasks) *)
+      c.attached <- false;
       [ "new"; string_of_int s.Scripts.sid; c.response.url; string_of_int f.fw; string_of_int f.fh ]
     | _ -> []
 
@@ -1874,6 +1878,34 @@ let full_mask w h =
     full_masks := ((w, h), m) :: List.filteri (fun i _ -> i < 7) !full_masks;
     m
 
+(* a video's native controls (the HTML Standard's: the user agent's): a
+   bar over the bottom of its box, translucent, an audio's parts and the
+   full screen button; shown while it is paused, and for 3 s after the
+   pointer moves; a click on the picture plays or pauses it *)
+let last_pointer_move = ref 0.
+let last_pointer_at = ref (-1, -1)
+(* the window fullscreen (a page's element is: the Fullscreen API) *)
+let full_on = ref false
+let video_bar_h ~h = min h 36
+let video_controls_shown node =
+  (media_state node).m_paused || now () -. !last_pointer_move < 3.
+
+let draw_video_controls g sx sy w h font node =
+  if video_controls_shown node && w > 2 && h > 2 then begin
+    let bh = video_bar_h ~h in
+    let by = sy + h - bh in
+    let x0 = max sx 0 and y0 = max by 0 in
+    let x1 = min (sx + w) g.Gfx.width and y1 = min (by + bh) g.Gfx.height in
+    if x1 > x0 && y1 > y0 then Gfx.draw_mask ~opacity:150 g x0 y0 (full_mask (x1 - x0) (y1 - y0)) 0x000000;
+    draw_media_controls ~extra:1 g sx by w bh font 0xFFFFFF node;
+    (* full screen: four corners *)
+    let cx = sx + w - bh / 2 and cy = by + bh / 2 in
+    List.iter (fun (dx, dy) ->
+        let x = cx + dx * 7 and y = cy + dy * 5 in
+        Gfx.fill g (if dx < 0 then x else x - 3) y 4 1 0xFFFFFF;
+        Gfx.fill g x (if dy < 0 then y else y - 3) 1 4 0xFFFFFF) [ (-1, -1); (1, -1); (-1, 1); (1, 1) ]
+  end
+
 (* the page as last painted: its pixels in the window's page box, and what
    they were painted from (the layout, the scroll, the box, the pictures,
    the fonts, the tree's version, its frames'): the same again, copied
@@ -2306,6 +2338,31 @@ let window first =
       if locked then
         List.iter (fun t -> if t.shown.scripts_done && not t.shown.attached then
                       attach t.shown ~width:(fun () -> !page_width) ~height:(fun () -> !view_h)) !tabs;
+      (* the whole screen while the page's document has a fullscreen
+         element (the Fullscreen API's): the window's, the page all of it,
+         no tabs, bar or status line (their clicks and keys held from
+         them); Escape leaves it (the page's fully exited) *)
+      let full =
+        if not locked then !full_on
+        else
+          let doc = (!cur).shown.doc in
+          let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+          Hashtbl.fold (fun _ n acc -> acc || root n == doc) Nodes.fullscreen false in
+      if full <> !full_on then begin
+        full_on := full;
+        (try Display.fullscreen ui.Gui.window full with Ipc.Remote_error _ | Mynos.Error _ -> ());
+        if full then ui.Gui.field <- 0
+      end;
+      if full && List.mem "\027" ui.Gui.keys then begin
+        ui.Gui.keys <- List.filter (fun k -> k <> "\027") ui.Gui.keys;
+        match (!cur).shown.session with
+        | Some s -> Scripts.fullscreen_exit s
+        | None -> ()
+      end;
+      (let p = (ui.Gui.mx, ui.Gui.my) in
+       if p <> !last_pointer_at then (last_pointer_at := p; last_pointer_move := now ()));
+      let chrome_input = (ui.Gui.clicked, ui.Gui.keys) in
+      if full then (ui.Gui.clicked <- false; ui.Gui.keys <- []);
       (* the tabs: a strip of their titles, each closed by its x; + opens
          one; Ctrl-T opens one (its address to type), Ctrl-W closes this *)
       let strip_h = 28 in
@@ -2393,8 +2450,10 @@ let window first =
         end
         else (st.arrival_scroll <- Some !offset; start st.shown.response.url)
       end;
-      (* the page, laid out for the width it has *)
-      let box_x = 4 and box_y = strip_h + 44 and box_h = height - strip_h - 44 - 24 in
+      if full then (ui.Gui.clicked <- fst chrome_input; ui.Gui.keys <- snd chrome_input);
+      (* the page, laid out for the width it has (full screen: the
+         window's, the view's frame and scroll bar just past its edges) *)
+      let box_x, box_y, box_h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
       (* the page wider than the view (a site's fixed desktop width): its
          sideways scroll, kept within it; the page drawn from page_x *)
       let page_w = page_wide st.shown in
@@ -2402,10 +2461,11 @@ let window first =
       let max_h = max 0 (page_w - view_w) in
       st.hscroll <- max 0 (min max_h st.hscroll);
       let page_x = box_x - st.hscroll in
-      let box_w = width - 8 in
+      let box_w = if full then width + 14 else width - 8 in
       page_width := box_w - 14;
       fetch_width := !page_width;
-      fetch_height := box_h;
+      (* (the viewport: the view's inside, its frame's 2 pixels not) *)
+      fetch_height := box_h - 2;
       fetch_fonts ();
       mark "before anim";
       anim_tick st.shown ~top:!offset ~view_h:box_h;
@@ -2417,7 +2477,7 @@ let window first =
       (* every tab's frames (a tab not shown loads, and gets its load events, too) *)
       if locked then List.iter (fun t -> frames_tick t.shown) !tabs;
       mark "frames_tick";
-      view_h := box_h; page_height := box_h;
+      view_h := box_h - 2; page_height := box_h - 2;
       let page =
         let l = st.shown in
         match l.laid, l.last with
@@ -2796,6 +2856,10 @@ let window first =
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
               incr drawn;
               draw_media_controls g sx sy w h font color node
+            end else
+            if sy + h > vy0 && sy < vy1 && Dom.is_html node "video" then begin
+              incr drawn;
+              draw_video_controls g sx sy w h font node
             end else
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 then begin
               incr drawn;
@@ -3412,6 +3476,26 @@ let window first =
               | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
+           (* a video's: its bar's parts (and full screen), else the
+              picture: play or pause *)
+           | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && Dom.is_html node "video" ->
+             let rx = px - (page_x + x) and ry = py - !top_ref - y in
+             let bh = video_bar_h ~h in
+             let action, frac =
+               if ry < h - bh then ("toggle", 0.)
+               else begin
+                 let bar_x, bar_w = media_parts ~extra:1 ~w ~h:bh font in
+                 if rx < bh then ("toggle", 0.)
+                 else if rx >= w - bh then ("fullscreen", 0.)
+                 else if rx >= w - 2 * bh then ("mute", 0.)
+                 else if bar_w > 0 && rx >= bar_x - 4 && rx < bar_x + bar_w + 4 then
+                   ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
+                 else ("", 0.)
+               end in
+             (match st.shown.session with
+              | Some s when action <> "" -> Scripts.media_control s node action frac
+              | _ -> ());
+             st.focus <- None
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
              (match Forms.kind node with
               | Forms.Field _ | Forms.Area ->
@@ -3536,7 +3620,10 @@ let window first =
             | None -> ()) !tabs;
       (match st.shown.session with
        | Some s when locked ->
-         s.Scripts.view <- (!page_width, box_h);
+         (* (a new size: the page's resize steps) *)
+         let before = s.Scripts.view in
+         s.Scripts.view <- (!page_width, box_h - 2);
+         if before <> (0, 0) && before <> s.Scripts.view then Scripts.resized s;
          Scripts.scrolled_to s (st.hscroll, !offset);
          (* the CSS animations' events met by the restyles since: each to
             its document's page (the page's own, or a frame's) *)
@@ -3551,46 +3638,48 @@ let window first =
           | Some (_, y) -> s.want_scroll <- None; Gui.scroll_to ui 2 (min y (max 0 (page.height - box_h)))
           | None -> ())
        | _ -> ());
-      (* the status line *)
-      Gfx.fill g 0 (height - 22) width 22 0xE8EDF2;
-      let status = match st.loading, st.hover with
-        | Some (u, _), _ -> "loading " ^ u ^ "..."
-        | None, Some h -> h
-        | None, None ->
-          (if st.shown.title <> "" then st.shown.title ^ "  \xc2\xb7  " else "") ^ st.shown.response.status
-          ^ (if not locked then "  \xc2\xb7  scripts running..." else "") in
-      (* a download: under way (its progress), or done in the last 10 s *)
-      let dl = Mutex.protect Loader.downloads_lock (fun () ->
-          List.find_opt (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads
-          |> Option.map (fun (d : Loader.download) -> (d, d.d_got, d.d_done, d.d_error))) in
-      let mb b = Printf.sprintf "%.1f MB" (float b /. 1048576.) in
-      let dl_text = match dl with
-        | Some (d, got, false, _) ->
-          "Downloading " ^ d.Loader.d_name ^ ": " ^ mb got ^ (match d.d_total with Some t -> " of " ^ mb t | None -> "")
-        | Some (d, got, true, None) -> "Saved " ^ d.Loader.d_path ^ " (" ^ mb got ^ ")"
-        | Some (d, _, true, Some e) -> "Download of " ^ d.Loader.d_name ^ " failed: " ^ e
-        | None -> "" in
-      (* the download on the right, the rest on the left *)
-      let cols = (width - 16) / Gfx.char_w in
-      let dl_cols = min (cols / 2) (Gfx.cells dl_text) in
-      ignore (Gfx.text ~max:(if dl_text = "" then cols else cols - dl_cols - 2) g 8 (height - 19) status Gui.muted);
-      if dl_text <> "" then
-        ignore (Gfx.text ~max:dl_cols g (width - 8 - dl_cols * Gfx.char_w) (height - 19) dl_text 0x1F6F3F);
-      (match dl with
-       | Some (d, got, false, _) when not busy ->
-         (match d.Loader.d_total with
-          | Some t when t > 0 ->
-            Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
-            Gfx.fill g 0 (height - 22) (width * min got t / t) 3 0x3A9D5B
-          | _ -> ())
-       | _ -> ());
-      (* the progress bar: the requests answered over those asked for (it
-         goes back when the page asks for more) *)
-      if busy then begin
-        let got, asked = Loader.counts (if st.loading <> None then st.fetching else st.shown.progress) in
-        let w = if asked = 0 then 0 else width * min got asked / asked in
-        Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
-        Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
+      (* the status line (none in full screen) *)
+      if not full then begin
+        Gfx.fill g 0 (height - 22) width 22 0xE8EDF2;
+        let status = match st.loading, st.hover with
+          | Some (u, _), _ -> "loading " ^ u ^ "..."
+          | None, Some h -> h
+          | None, None ->
+            (if st.shown.title <> "" then st.shown.title ^ "  \xc2\xb7  " else "") ^ st.shown.response.status
+            ^ (if not locked then "  \xc2\xb7  scripts running..." else "") in
+        (* a download: under way (its progress), or done in the last 10 s *)
+        let dl = Mutex.protect Loader.downloads_lock (fun () ->
+            List.find_opt (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads
+            |> Option.map (fun (d : Loader.download) -> (d, d.d_got, d.d_done, d.d_error))) in
+        let mb b = Printf.sprintf "%.1f MB" (float b /. 1048576.) in
+        let dl_text = match dl with
+          | Some (d, got, false, _) ->
+            "Downloading " ^ d.Loader.d_name ^ ": " ^ mb got ^ (match d.d_total with Some t -> " of " ^ mb t | None -> "")
+          | Some (d, got, true, None) -> "Saved " ^ d.Loader.d_path ^ " (" ^ mb got ^ ")"
+          | Some (d, _, true, Some e) -> "Download of " ^ d.Loader.d_name ^ " failed: " ^ e
+          | None -> "" in
+        (* the download on the right, the rest on the left *)
+        let cols = (width - 16) / Gfx.char_w in
+        let dl_cols = min (cols / 2) (Gfx.cells dl_text) in
+        ignore (Gfx.text ~max:(if dl_text = "" then cols else cols - dl_cols - 2) g 8 (height - 19) status Gui.muted);
+        if dl_text <> "" then
+          ignore (Gfx.text ~max:dl_cols g (width - 8 - dl_cols * Gfx.char_w) (height - 19) dl_text 0x1F6F3F);
+        (match dl with
+         | Some (d, got, false, _) when not busy ->
+           (match d.Loader.d_total with
+            | Some t when t > 0 ->
+              Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
+              Gfx.fill g 0 (height - 22) (width * min got t / t) 3 0x3A9D5B
+            | _ -> ())
+         | _ -> ());
+        (* the progress bar: the requests answered over those asked for (it
+           goes back when the page asks for more) *)
+        if busy then begin
+          let got, asked = Loader.counts (if st.loading <> None then st.fetching else st.shown.progress) in
+          let w = if asked = 0 then 0 else width * min got asked / asked in
+          Gfx.fill g 0 (height - 22) width 3 0xC9D3DD;
+          Gfx.fill g 0 (height - 22) w 3 0x3A7DB8
+        end
       end;
       frames_time := !frames_time +. (now () -. t_frame);
       mark "end";
