@@ -201,6 +201,23 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* the fallback faces: an emoji past U+1F000 from Noto Emoji (a glyph,
+     not a missing one's box), U+FE0F after a heart drawn as nothing *)
+  (let f = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:16 in
+   let run, _ = Fonts.glyph_run f "a\xF0\x9F\x93\x8C\xE2\x9D\xA4\xEF\xB8\x8F" in
+   let faces = List.map (fun (_, _, k) -> k) run and gl = List.map (fun (g, _, _) -> g) run in
+   if faces <> [ 0; 2; 1 ] then Printf.printf "emoji run faces %s glyphs %s\n" (String.concat "," (List.map string_of_int faces)) (String.concat "," (List.map string_of_int gl));
+   check "fonts: an emoji from Noto Emoji, a variation selector not drawn" (faces = [ 0; 2; 1 ] && List.for_all (fun g -> g <> 0) gl));
+  (* a row flex item with an aspect ratio and a definite height, empty:
+     its flex base size that height times the ratio (CSS Flexbox 9.2 3B;
+     bsky.app's video embeds, 0 wide) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex;width:600px;height:270px"><div id=v style="height:100%;aspect-ratio:16/9;display:flex"></div></div><div style="display:flex;width:600px;height:200px"><div id=w style="aspect-ratio:2"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let v = box "v" and w = box "w" in
+   if not (v.rw = 480 && v.rh = 270 && w.rw = 400) then Printf.printf "ratio items v %dx%d w %dx%d\n" v.rw v.rh w.rw w.rh;
+   check "layout: a row flex item's base size from its definite height and aspect ratio" (v.rw = 480 && v.rh = 270 && w.rw = 400));
   (* a column flex container's item, width 100%, max-width 600px, auto
      margins: 600 wide, centred (bsky.app's feed column, 878 wide) *)
   (let doc = Html.parse {|<body style="margin:0"><div style="display:flex;flex-direction:column;width:878px"><div id=c style="display:flex;flex-direction:column;width:100%;max-width:600px;margin-left:auto;margin-right:auto;height:20px"></div><div id=d style="display:flex;width:100%;max-width:600px;height:20px"></div></div>|} in

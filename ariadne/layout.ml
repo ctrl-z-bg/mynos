@@ -3326,6 +3326,25 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       | None ->
         let prop = if basis_content || (is_item && s.flex_basis <> Auto) then None
           else to_border it main_prop ~of_:main_avail ~frame:frame_m in
+        (* (CSS Flexbox 9.2 3B: a row's item with an aspect ratio and a
+           definite height, its own or stretched in a single line whose
+           height is definite (9.8): that height times the ratio; its
+           content may have no width at all, bsky.app's video embeds 0
+           wide) *)
+        let from_ratio = match it with
+          | Item (_, s) when not column && s.aspect > 0. && not basis_content ->
+            let vf = fl (vframe s) in
+            let h = match to_border it s.height ~of_:(Option.map fl ch) ~frame:vf with
+              | Some h -> Some h
+              | None when s.height = Auto && falign = "stretch" && mcs <> None && mce <> None
+                          && not st.flex_wrap && ch <> None ->
+                Some (cclamp (Float.max 0. (fl (Option.get ch) -. mcross)))
+              | None -> None in
+            Option.map (fun h ->
+                if s.border_box then Float.max frame_m (h *. s.aspect)
+                else Float.max 0. (h -. vf) *. s.aspect +. frame_m) h
+          | _ -> None in
+        let prop = match prop with None -> from_ratio | p -> p in
         (match prop with
          | Some b -> b
          | None ->
