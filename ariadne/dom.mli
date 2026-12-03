@@ -85,10 +85,14 @@ val set_shadow : node -> node -> unit
 (** The tree's changes, by anyone (scripts, the parser): a count that
     moves at each insertion, removal, text replaced or appended, shadow
     root attached, slot assignment changed (a [slot] or [name] attribute,
-    assign()). [mutated] moves it, for the changes made outside this
+    assign()), a <link>'s or <style>'s attributes, a sheet a script
+    changed (CSSOM) or adopted. [mutated] moves it, for the changes made outside this
     module. *)
 val mutations : int Atomic.t
 val mutated : unit -> unit
+
+(** An id attribute's changes (set, changed, removed): a count. *)
+val id_changes : int Atomic.t
 (** [set_shadow host root]: a shadow root (a fragment) attached *)
 
 val set_content_target : node -> node -> unit

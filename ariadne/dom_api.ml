@@ -662,6 +662,41 @@ let byte_of_utf16 s u =
   done;
   min !i n
 
+(* getElementById: by root (a document, a shadow root, a fragment), the
+   first element of each id in tree order, made from a walk; it stands
+   while the tree and the ids have not changed. A lookup after a change
+   searches as before (stopping at the first) and makes the index only
+   at the second lookup with no change between: a script that inserts and
+   looks up in turn walks no more than before. A search of the whole
+   tree took 0.5 ms a call (mynos-3a9g.89) *)
+let ids_by_root : (int, (int * int) * int ref * (string, Dom.node) Hashtbl.t option ref) Hashtbl.t = Hashtbl.create 4
+let ids_lock = Mutex.create ()
+let by_id (root : Dom.node) id =
+  let stamp = (Atomic.get Dom.mutations, Atomic.get Dom.id_changes) in
+  let search () = Dom.find (fun n -> n != root && (match n.kind with Dom.Element _ -> true | _ -> false) && Dom.attr n "id" = Some id) root in
+  let st, lookups, index = Mutex.protect ids_lock (fun () ->
+      match Hashtbl.find_opt ids_by_root root.id with
+      | Some ((s, l, _) as e) when s = stamp -> ignore l; e
+      | _ ->
+        if Hashtbl.length ids_by_root > 32 then Hashtbl.reset ids_by_root;
+        let e = (stamp, ref 0, ref None) in Hashtbl.replace ids_by_root root.id e; e) in
+  ignore st;
+  match !index with
+  | Some tbl -> Hashtbl.find_opt tbl id
+  | None ->
+    incr lookups;
+    if !lookups < 2 then search ()
+    else begin
+      let tbl = Hashtbl.create 256 in
+      Dom.iter (fun n -> if n != root then match n.kind with
+          | Dom.Element _ -> (match Dom.attr n "id" with
+              | Some i when i <> "" && not (Hashtbl.mem tbl i) -> Hashtbl.replace tbl i n
+              | _ -> ())
+          | _ -> ()) root;
+      index := Some tbl;
+      Hashtbl.find_opt tbl id
+    end
+
 let call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
@@ -720,7 +755,7 @@ let call_ t op (args : string list) : string list =
   | "byId", [ root; id ] ->
     let root = node t root in
     if id = "" then []
-    else opt (Dom.find (fun n -> n != root && is_element n && Dom.attr n "id" = Some id) root)
+    else opt (by_id root id)
   | "byTagName", [ root; q ] ->
     (* the Standard's "list of elements with qualified name": HTML
        elements in an HTML document by its lower case *)
@@ -1370,9 +1405,9 @@ let call_ t op (args : string list) : string list =
      | [ r ] -> [ sheet_json [ r ] ]
      | _ -> raise (Nodes.Dom_error ("SyntaxError", "not one rule")))
   | "setSheetText", [ n; was; now ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.overrides (node t n).id (was, now)); Dom.mutated (); changed (); []
   | "clearSheetText", [ n ] ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.remove Style.overrides (node t n).id); Dom.mutated (); changed (); []
   (* a popover shown or hidden (the prelude's showPopover, hidePopover):
      the state :popover-open matches *)
   | "popoverOpen", [ n; v ] ->
@@ -1407,7 +1442,7 @@ let call_ t op (args : string list) : string list =
   | "testActivate", [] ->
     if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
-    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
+    Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); Dom.mutated (); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
   | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
   (* an EventSource's connection (the HTML Standard's 9.2): its number;

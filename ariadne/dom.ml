@@ -37,6 +37,8 @@ let next_id = ref 0
    mynos-3a9g.83) *)
 let mutations = Atomic.make 0
 let mutated () = Atomic.incr mutations
+(* an id attribute's changes (getElementById's index) *)
+let id_changes = Atomic.make 0
 
 let make kind =
   incr next_id;
@@ -157,9 +159,12 @@ let append parent child = insert_before parent child None
 
 let set_attrs n a = match n.kind with
   | Element e ->
-    (* (slot, a slot's name: which slot an element is assigned to) *)
+    (* (slot, a slot's name: which slot an element is assigned to; a
+       <link>'s or <style>'s: which style sheets the document has) *)
     let v l k = List.find_map (fun (x : attr) -> if x.name = k then Some x.value else None) l in
-    if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name" then mutated ();
+    if v e.attrs "slot" <> v a "slot" || v e.attrs "name" <> v a "name"
+       || ((e.name = "link" || e.name = "style") && e.attrs != a) then mutated ();
+    if v e.attrs "id" <> v a "id" then Atomic.incr id_changes;
     e.attrs <- a; n.cls <- None
   | _ -> ()
 let scripted : (int, unit) Hashtbl.t = Hashtbl.create 4
