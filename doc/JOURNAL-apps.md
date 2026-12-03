@@ -3281,6 +3281,195 @@ to publish again.
 **Why it had been in doc/.** It followed `doc/manual`, MyNOS's manual,
 which the package `manual` takes from there; but that is the system's
 documentation, and BASIC is an application.
+## 2026-12-03 — Zeta: the SPEC audit's five bugs (mynos-3rsx.47)
+
+**Symptom.** The audit (mynos-3rsx.46) found five places where zt gave
+a wrong result or silently did nothing:
+- `i16(f)` and `u16(f)` of a fix gave its raw 8.8 bits;
+- `100 * hz // 60` gave 1 on the MSX, but `100 * N // 60` with a const
+  N = 60 gave 100;
+- an actor with the vocabulary's lines and a script ran the script
+  never;
+- an actor with a sprite and nothing else was neither updated nor
+  drawn;
+- a PT3 song on the 128K failed to link (no rt_pt3_play).
+
+**Diagnosis and cause.**
+- gen's `cast`, 16 to 16 bits, converted only an integer into a fix.
+- `is_const_expr` did not know `hz`: the expression was computed in the
+  game, in the context's type (6000 wraps to 112 in a u8).
+- lib.ml writes the update of a vocabulary actor (`act_()`,
+  `look_()`), and check.ml adds the scripts' steps only to an actor
+  without update.
+- No update was made for a plain actor.
+- gen's runtime list for the 128K's AY had music, sfx and ayfx, not
+  pt3.
+
+**Fix.**
+- The cast takes the high byte, sign-extended for a fix.
+- `hz` is a constant for `is_const_expr`. Owner's choice: every
+  constant expression is computed with whole numbers, then must fit.
+- lib's update steps the scripts after `act_()`, before `look_()`.
+- A plain actor gets an update that draws.
+- pt3.asm joins the 128K's AY files: its `out` pairs go through
+  zx_ay_*.
+
+**D54.** As written it also drew an actor whose `update:` holds no
+`draw`. LANDFALL's seven actors have `update: pass` because their
+scenes draw them: they would have been drawn twice. The owner chose:
+an update written by hand draws only with its own `draw`. SPEC and
+LIBRARY say so.
+
+**Check.**
+- tests/zeta/games/core.zt covers the first four, on the MSX and the
+  48K.
+- pt3zx.zt plays a song on the 128K. Its `# expect sound: yes` is new:
+  run.sh sets run_zx's SOUND, which now says yes or none.
+- All 103 images were built before and after each fix. Only vocab2's
+  changed: its Rock, a plain actor, is now drawn.
+
+**Lesson.** A rule in the SPEC must be tried on the biggest game before
+it is built: D54 read well and would have broken LANDFALL. Building
+every image before and after a change (tmp/romb, not in git) shows at
+once which games a fix touches.
+
+## 2026-12-03 — Zeta: a screen's frame and the rules' flow (mynos-3rsx.35, .36)
+
+**Goal.** The first of 0.6's general groups (owner, 2026-12-03: small
+general groups first, then the ports). The goal was the LIBRARY's L19
+(screens) and L20 (rules, flow), as written.
+
+**Design.**
+- A screen's update is now:
+  - the blinks, then the numbers (each with a hidden last value, drawn
+    when it changes);
+  - the `on` lines, then the `after`/`every` timers in the order
+    written;
+  - after each body, `if zt_next != 0: return`. The first `go` closes
+    the frame, because `go` only sets zt_next.
+- A screen's `every` counts in a hidden counter of the screen, reset as
+  it begins.
+- Its drawing runs between `zt_vshow 0` and `zt_vshow 1` on the MSX.
+  The Spectrum has no display to turn off.
+- The rules stay in lib.ml, which writes Zeta:
+  - `__lose_life` (`lives -= 1`, at 0 `over`);
+  - `__best`;
+  - consts that check.ml reads back: `__OUT`, `__OUT_AFTER`,
+    `__max_c`.
+- `over` (check.ml):
+  - calls `zt_over`, a dispatcher like zt_enter, to the current scene's
+    `on over:` method;
+  - then sets zt_next to the out scene, or `zt_over_t` = k, which the
+    scenes' update counts down.
+- The run loop calls `__best` when it leaves the out scene. `done` sets
+  zt_next to the flow's next scene; the last one before the ring closes
+  calls `__best` first.
+- `c += k` on a counter is summed in 16 bits and saturated at its max.
+
+**Check.**
+- screens.zt: `every … while`, a number redrawn, a second `after` that
+  never runs.
+- flow.zt: the flow's first scene declared last; saturation; `on over`;
+  the out scene 31 frames later (26 on the Spectrum, k rescaled to 25);
+  the record kept on leaving it and at the victory.
+- The games whose images changed (those with screens or with lives) pass
+  their scenarios; tests/zeta has 171 ok.
+
+**Lesson.** `zt_over` is made at the first `over`, which can come from
+a library proc typed before the scenes. `new_proc` is defined after
+`stmt`, so the record is built in place. The order in which check.ml
+types the procs is a constraint any new statement has to respect.
+
+## 2026-12-03 — Zeta: --debug, --tap, the order of the files (mynos-3rsx.50)
+
+**Goal.** The owner's choices for the tools:
+- `--debug` built;
+- `.tap` for the 48K and the 128K;
+- `--report`'s static estimate of a frame's cost dropped (costs are
+  measured: `zt profile`, `# cost`).
+
+**Design.**
+- `--debug`. Check.debug: without it a `log` is checked and becomes
+  `Logs []`, which gen emits as nothing. `log ""` keeps its newline in a
+  debug build. zt_emu sets it for run, test and profile; run.sh passes
+  it.
+- `--tap`. The program is a BASIC line,
+  `CLEAR VAL "24575": LOAD "" CODE: RANDOMIZE USR VAL "24576"`. It loads
+  a loader at 0x6000; the printer buffer is avoided because the 128K's
+  BASIC keeps its paging code there. The loader reads a table and calls
+  the ROM's LD-BYTES (0x0556) for each headerless block:
+  - the program at 0x8000, with port 0x7FFD at 0x10 on the 128K: the 48K
+    BASIC's ROM, whose LD-BYTES it is;
+  - on the 128K, banks 1, 3, 4, 6, 7, each paged in and cleared, then
+    loaded with its data (trailing zeros trimmed).
+  Then it clears the RAM past the program, the screen and the border,
+  as a snapshot has them, and jumps to the game's boot, which does the
+  rest (di, stack, IM2, its RAM).
+- The order of the files. A `use` folder's files came right after the
+  file that named it. The folders are now kept in a queue and read after
+  the root's folder (SPEC A1, D51). `--report` prints the order.
+
+**Check.**
+- zxspectrum's emulator loads a .tap as a machine does: a reset,
+  LOAD "" (the 128K: the Tape Loader), LD-BYTES trapped. hello (48K) and
+  banks (128K, three banks of code) give their scenarios' screen and
+  log; run.sh now tries both. Robotron, bankauto and big128 load too.
+- With `--debug` all 110 images are byte for byte those of before;
+  without it no debug routine is linked.
+
+**Lesson.** On the 128K the printer buffer is not free: the 128K BASIC
+keeps its paging code there. A loader goes above RAMTOP.
+
+## 2026-12-03 — Zeta: the arcade kit in the vocabulary (mynos-3rsx.51.2)
+
+**What.** msxdsl's arcade kit (arcade_msx1: a formation of 24 aliens
+drawn with tiles, a cannon, bombs) ported to Zeta, the owner's way: not
+a copy of the ROM but new general forms of the LIBRARY, the game then
+written with them (tests/zeta/games/arcade.zt, ~170 lines with its
+scenarios, against msxdsl's 370 + 50 + 41). Built: `cells T size (w, h)` (D68, an actor
+drawn with tiles that moves), the `draw [options]` line (D54), the
+`ship` controller (L14) with `fire … dir up`, `emits` (L23, `every E` or
+`chance 1 in N`, with fields), `formation F of A grid (c, r) step (dx,
+dy)` (new in L23: the march, `on step`, `on empty`, `F.start`,
+`F.count`, `F.bottom`), `score E` (an expression), `on hurt:`, `music
+tempo d` (SPEC B3), the `hud` of a game without a world with `"TEXT" at
+c`. tests/zeta/games/formation.zt tests the forms one by one on both
+machines (rate native, no randomness in what it checks).
+
+**Symptom 1.** The first build showed the aliens as accented letters
+on the MSX and nothing on the Spectrum.
+**Cause.** The run loop called a `__lib_boot` hook for the cells' tiles,
+but the library never wrote it: the patterns at 128 were the BIOS font's.
+**Fix.** The library writes `__lib_boot` with `T.load()` for every sheet
+a cells actor uses; the run loop calls it once after the screen is set.
+
+**Symptom 2.** It played, but cost twice msxdsl's kit: MSX1 a mean of
+29 kT a frame (msxdsl: a median of 13), ZX 48K 42 kT with frames at
+70 kT (the whole frame: dropped).
+**Diagnosis.** tests/zeta's profiler (PROF=game.sym, a routine's
+T-states a frame): the formation's scan of its members' extremes every
+frame 4.7 kT; each alien's own drawing step, a check that its cell and
+frame had not changed, 4.4 kT for 24 (plus 1 kT of calls); `A.count`
+2.2 kT: the loop the checker wrote costs ~90 T a slot.
+**Fix.** The extremes are scanned as a step starts (they are documented
+as of then); a formation draws its cells members itself, a row a frame
+as they appear and as they move, and a member with nothing else to do
+gets no update at all; `A.count` and `A.count == 0` call two runtime
+loops (zt_count, zt_any: ~40 T a slot), for every game. MSX1 16.6 kT on
+average, 33.9 at worst (msxdsl: 41); ZX 48K ~30 kT on average, a frame
+at 64-70 kT now and then (the beeper's 3 ms beep for every shot, the
+software sprites).
+
+**Symptom 3.** GAME OVER showed "LIVES 1".
+**Cause.** The last hit goes to the Over screen at once; the HUD was
+updated only in scenes, and Over is a `screen … keep`.
+**Fix.** As LIBRARY L18 (D56) says: the HUD is updated in the keep
+screens too.
+
+**Lesson.** A form that reads well is not done until a profiler has
+run over it: the first formation was correct and twice too slow, and
+two of its three costs were general (a pool's count, a cells actor's
+check), so the fix helped every game.
 
 ## 2026-12-03 — BASIC's manual: CC BY 4.0, though it lives in its package
 

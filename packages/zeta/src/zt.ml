@@ -1,9 +1,10 @@
 (* zt: Zeta's compiler from the command line (doc/SPEC.md, Part D).
 
-     zt build GAME.zt [-o OUT] [--target T] [--asm OUT.asm] [--sym OUT.sym] [--report]
+     zt build GAME.zt [-o OUT] [--target T] [--asm OUT.asm] [--sym OUT.sym] [--report] [--debug] [--tap]
                                     a cartridge (msx1: GAME.rom) or a snapshot
                                     (zx48: GAME.z80; zx128: a 128K's) for each machine of its
-                                    game line, or for T
+                                    game line, or for T; --tap: a tape (GAME.tap)
+                                    for the Spectrum instead; --debug: log built
      zt run GAME.zt [--target T]    built, then played in its machine's
                                     window (msx, zxspectrum, zx128; one
                                     already open loads it)
@@ -18,7 +19,7 @@
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|msx2|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|msx2|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report] [--debug] [--tap]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* a game compiled: its cartridge, symbols, report; the errors said and
@@ -109,6 +110,9 @@ let rename_text ~stem ~own ~stems ~owns text =
   done;
   Buffer.contents b
 
+(* the files of the game last read, in their order (--report) *)
+let file_order : string list ref = ref []
+
 let game_decls src =
   Syntax.files := [];
   let seen = Hashtbl.create 8 in
@@ -155,9 +159,13 @@ let game_decls src =
     let t = read_file f in
     if f = src then rename_text ~stem:"" ~own:[] ~stems ~owns t
     else rename_text ~stem:(stem f) ~own:(own_of t) ~stems ~owns t in
+  (* the order (SPEC A1, D51): the root, the other files of its folder
+     in alphabetical order, then the use folders, in the order named *)
+  let uses = ref [] in
   let rec add f =
     if not (Hashtbl.mem seen f) then begin
       Hashtbl.replace seen f ();
+      file_order := !file_order @ [ f ];
       let ds = Syntax.parse ~file:f (text_of f) in
       parsed := !parsed @ ds;
       List.iter (fun (d : Syntax.decl) -> match d.d with
@@ -165,7 +173,7 @@ let game_decls src =
             let dir = if Filename.is_relative dir then Filename.concat (Filename.dirname f) dir else dir in
             if not (Sys.file_exists dir && Sys.is_directory dir) then
               Syntax.err d.dline "use \"%s\": no such folder" dir;
-            folder ~root:false dir
+            if not (List.mem dir !uses) then uses := !uses @ [ dir ]
           | _ -> ()) ds
     end
   and folder ~root dir =
@@ -174,8 +182,13 @@ let game_decls src =
     |> List.iter (fun n ->
         let f = Filename.concat dir n in
         if not (Hashtbl.mem seen f) && (not root || f <> src) && not (has_game_line (read_file f)) then add f) in
+  file_order := [];
   add src;
   folder ~root:true (Filename.dirname src);
+  let rec drain done_ = match List.filter (fun d -> not (List.mem d done_)) !uses with
+    | d :: _ -> folder ~root:false d; drain (d :: done_)
+    | [] -> () in
+  drain [];
   Syntax.file := src;
   !parsed
 
@@ -245,6 +258,106 @@ let z80_snapshot_128 (o : Gen.output) =
     | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000 | 0 -> String.sub ram 0x8000 0x4000
     | _ -> (match List.assoc_opt b o.Gen.zx_banks with Some d -> d | None -> String.make 0x4000 '\000') in
   Bytes.to_string h ^ String.concat "" (List.init 8 (fun b -> page (b + 3) (bank b)))
+
+(* a tape (.tap) for the 48K or the 128K (SPEC Part D): a BASIC loader
+   (CLEAR 24575: LOAD "" CODE: RANDOMIZE USR 24576), the machine-code
+   loader it loads at 0x6000 (not the printer buffer: the 128K's BASIC
+   keeps its paging code there), then headerless blocks: the program from
+   0x8000, and on the 128K each bank the game fills. The loader calls the
+   ROM's LD-BYTES (0x0556) with the 48K BASIC's ROM paged in, clears the
+   banks 1, 3, 4, 6, 7 and the RAM past the program, as a snapshot has
+   them, the screen, the border, then jumps to the game's boot. *)
+let tap ~name ~m128 (o : Gen.output) =
+  let le16 v = String.init 2 (fun i -> Char.chr ((v lsr (8 * i)) land 0xFF)) in
+  let block flag data =
+    let b = String.make 1 (Char.chr flag) ^ data in
+    let sum = String.fold_left (fun a c -> a lxor Char.code c) 0 b in
+    le16 (String.length b + 1) ^ b ^ String.make 1 (Char.chr sum) in
+  let header kind len p1 p2 =
+    let n = String.sub (name ^ String.make 10 ' ') 0 10 in
+    block 0x00 (String.make 1 (Char.chr kind) ^ n ^ le16 len ^ le16 p1 ^ le16 p2) in
+  (* 10 CLEAR VAL "24575": LOAD "" CODE : RANDOMIZE USR VAL "24576" *)
+  let line = "\xFD\xB0\"24575\":\xEF\"\"\xAF:\xF9\xC0\xB0\"24576\"\r" in
+  let prog = "\x00\x0A" ^ le16 (String.length line) ^ line in
+  let rom = o.Gen.rom in
+  let len = String.length rom in
+  (* the blocks: (the 0x7FFD value or -1, clear the bank first, where, the data) *)
+  let trim d = let n = ref (String.length d) in while !n > 0 && d.[!n - 1] = '\000' do decr n done; String.sub d 0 !n in
+  let banks = if not m128 then [] else
+      List.map (fun b -> 0x10 lor b, true, 0xC000,
+                         match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "") [ 1; 3; 4; 6; 7 ] in
+  let blocks = ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
+  let table = String.concat "\n" (List.map (fun (pg, clear, at, d) ->
+      Printf.sprintf "    db %d, %d\n    dw 0x%04X, %d" (if pg < 0 then 255 else pg) (if clear then 1 else 0) at (String.length d)) blocks) in
+  let asm = String.concat "\n" [
+      "    org 0x6000";
+      "    ld hl,table";
+      "next:";
+      "    ld a,(hl)";
+      "    inc hl";
+      "    cp 0xFE";
+      "    jr z,go";
+      "    ld c,(hl)";
+      "    inc hl";
+      "    cp 0xFF";
+      "    jr z,place";
+      "    push hl";
+      "    push bc";
+      "    ld bc,0x7FFD";
+      "    out (c),a";
+      "    pop bc";
+      "    ld a,c";
+      "    or a";
+      "    jr z,paged";
+      "    ld hl,0xC000";
+      "    ld de,0xC001";
+      "    ld bc,0x3FFF";
+      "    ld (hl),0";
+      "    ldir";
+      "paged:";
+      "    pop hl";
+      "place:";
+      "    ld e,(hl)";
+      "    inc hl";
+      "    ld d,(hl)";
+      "    inc hl";
+      "    push de";
+      "    pop ix";
+      "    ld e,(hl)";
+      "    inc hl";
+      "    ld d,(hl)";
+      "    inc hl";
+      "    ld a,d";
+      "    or e";
+      "    jr z,next";
+      "    push hl";
+      "    ld a,0xFF";
+      "    scf";
+      "    call 0x0556";
+      "    pop hl";
+      "    jr c,next";
+      "    rst 8";
+      "    db 0x1A";
+      "go:";
+      "    di";
+      (if m128 then "    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a" else "");
+      (if len < 0x8000 then Printf.sprintf "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir" (0x8000 + len) (0x8001 + len) (0x7FFF - len) else "");
+      "    xor a";
+      "    out (0xFE),a";
+      "    ld hl,0x4000";
+      "    ld de,0x4001";
+      "    ld bc,0x1AFF";
+      "    ld (hl),a";
+      "    ldir";
+      "    jp 0x8000";
+      "table:";
+      table;
+      "    db 0xFE";
+      "" ] in
+  let loader = (Zasm.assemble ~file:"tap" asm).Zasm.bytes in
+  header 0 (String.length prog) 10 (String.length prog) ^ block 0xFF prog
+  ^ header 3 (String.length loader) 0x6000 0x8000 ^ block 0xFF loader
+  ^ String.concat "" (List.filter_map (fun (_, _, _, d) -> if d = "" then None else Some (block 0xFF d)) blocks)
 
 (* the file of a machine's image: a cartridge, or a snapshot *)
 let image_ext t = if String.length t >= 2 && String.sub t 0 2 = "zx" then ".z80" else ".rom"
@@ -345,13 +458,15 @@ let main () =
      | Some f -> f c rest
      | None -> prerr_endline ("zt " ^ c ^ ": in MyNOS, with the msx package (its emulator over emu/1)"); exit 2)
   | "build" :: rest ->
-    let out = ref "" and asm = ref "" and report = ref false and src = ref "" and sym = ref "" and tgt = ref "" in
+    let out = ref "" and asm = ref "" and report = ref false and src = ref "" and sym = ref "" and tgt = ref "" and tape = ref false in
     let rec opts = function
       | "-o" :: f :: r -> out := f; opts r
       | "--asm" :: f :: r -> asm := f; opts r
       | "--sym" :: f :: r -> sym := f; opts r
       | "--target" :: t :: r -> tgt := t; opts r
       | "--report" :: r -> report := true; opts r
+      | "--debug" :: r -> Check.debug := true; opts r
+      | "--tap" :: r -> tape := true; opts r
       | f :: r when f <> "" && f.[0] <> '-' && !src = "" -> src := f; opts r
       | [] -> ()
       | a :: _ -> prerr_endline ("zt: " ^ a ^ "?"); usage () in
@@ -367,6 +482,10 @@ let main () =
       else if !out <> "" then (match ours with t :: _ -> [ t ] | [] -> [ List.hd named ])
       else if ours = [] then [ List.hd named ] else ours in
     let many = List.length targets > 1 in
+    if !tape then List.iter (fun t -> if image_ext t <> ".z80" then (Printf.eprintf "zt: --tap: a tape for the Spectrum (zx48, zx128), not %s\n" t; exit 1)) targets;
+    let image_ext t = if !tape then ".tap" else image_ext t in
+    let image t o =
+      if !tape then tap ~name:(Filename.remove_extension (Filename.basename !src)) ~m128:(t = "zx128") o else image t o in
     List.iter (fun t ->
         let o = compile ~target:t !src in
         let suffix f = if many then Filename.remove_extension f ^ "-" ^ t ^ Filename.extension f else f in
@@ -378,5 +497,8 @@ let main () =
            if !asm <> "" then Out_channel.with_open_bin (suffix !asm) (fun oc -> output_string oc o.Gen.asm);
            if !sym <> "" then Out_channel.with_open_bin (suffix !sym) (fun oc -> output_string oc (Zasm.sym_file o.Gen.symbols))
          with Sys_error m -> Printf.eprintf "zt: %s\n" m; exit 1);
-        if !report then print_string o.Gen.report) targets
+        if !report then begin
+          Printf.printf "files, in the order of declaration: %s\n" (String.concat ", " (List.map (fun f -> if String.starts_with ~prefix:"./" f then String.sub f 2 (String.length f - 2) else f) !file_order));
+          print_string o.Gen.report
+        end) targets
   | _ -> usage ()

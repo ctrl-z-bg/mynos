@@ -1,0 +1,73 @@
+# flow.zt: the rules and the flow (LIBRARY L20). The flow begins at Title
+# (declared last); counter … max 5 and lives … max 3 saturate; lose life
+# at 0 runs the scene's on over:, then Over after 30 frames (25 on the
+# Spectrum); leaving Over keeps the record (best hi); done in Play, the
+# scene before the ring closes, is a victory: the record kept too.
+# on: msx
+# frames: 700
+# expect log: title hi 50 round 1
+# expect log: coins 5 lives 3
+# expect log: on over lives 0
+# expect log: over after 31
+# expect log: title hi 120 round 2
+# expect log: title hi 200 round 3
+# scenario: zx
+# on: zx
+# frames: 500
+# expect log: title hi 50 round 1
+# expect log: coins 5 lives 3
+# expect log: on over lives 0
+# expect log: over after 26
+# expect log: title hi 120 round 2
+# expect log: title hi 200 round 3
+
+game "Flow" for msx1, zx48
+
+rules:
+    score best hi = 50
+    lives 2 max 3 out Over after 30
+    counter coins max 5
+    safe 90 blink 4
+
+flow Title -> Play -> Title
+
+var round: u8 = 0
+var mark: u16 = 0
+
+scene Play:
+    var t: u8
+    enter:
+        cls
+    update:
+        t += 1
+        if t == 2:
+            coins += 3
+            coins += 4
+            lives += 5
+            log "coins {} lives {}", coins, lives
+        if round == 1:
+            if t == 4: score += 120
+            if t == 5:
+                lose life
+                lose life
+                lose life
+        if round == 2 and t == 4:
+            score += 200
+            done
+    on over:
+        mark = ticks
+        log "on over lives {}", lives
+
+screen Over:
+    text center 10, "OVER"
+    enter: log "over after {}", ticks - mark
+    after 10: go Title
+
+screen Title:
+    text center 10, "FLOW"
+    enter:
+        round += 1
+        log "title hi {} round {}", hi, round
+    after 10:
+        new game
+        go Play

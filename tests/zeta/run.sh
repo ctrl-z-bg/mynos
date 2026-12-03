@@ -12,6 +12,8 @@
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
 #   play recorded by msx --record);
+#   "# expect sound: yes" (or none): on the Spectrum, whether any frame
+#   made a sound (run_zx's SOUND);
 # - mml: Zeta's MML compiler against msxdsl's on mml/cases.txt (the
 #   expected bytes made on the host by mml/make.sh);
 # - roundtrip: every Z80 instruction through packages/retro's disassembler
@@ -80,7 +82,7 @@ for g in ../games/*.zt ../games/*/*.zt; do
     zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model=; ref= ;;
     zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128; ref= ;;
   esac
-  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
+  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --debug --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
     echo "FAIL games/$n$sfx: $(cat build.txt)"; fail=1; continue
   fi
   # the scenarios: the header up to the first "# scenario: NAME", then each
@@ -104,7 +106,9 @@ for g in ../games/*.zt ../games/*/*.zt; do
     keys=$(sed -n "s/^# keys: //p" hdr.txt)
     pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
     input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
+    # "# expect sound: yes" (on the Spectrum): the run counts the frames that sound
+    sound=; grep -q "^# expect sound" hdr.txt && sound=1
+    SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
     grep "^cost:" "$o.out" | sed "s/^/     $r /"
     ok=1
     if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
@@ -119,6 +123,17 @@ for g in ../games/*.zt ../games/*/*.zt; do
   done
   done
 done
+# tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
+# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K
+if [ -z "$only" ]; then
+  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done"; do
+    set -- $c; g=$1; t=$2; shift 2
+    if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" >build.txt 2>&1 &&
+       MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900 >"$g.tap.out" 2>&1 && grep -qF -- "$*" "$g.tap.out"; then
+      echo "ok   tape/$g@$t"
+    else echo "FAIL tape/$g@$t: no \"$*\": $(cat build.txt "$g.tap.out" | head -5 | tr "\n" " ")"; fail=1; fi
+  done
+fi
 check() {   # NAME SOURCE BIN SYM
   if ! ocamlrun zasm.byte --raw=out.bin --sym=out.sym "$2" >out.txt 2>err.txt; then
     echo "FAIL $1: $(cat err.txt)"; fail=1; return

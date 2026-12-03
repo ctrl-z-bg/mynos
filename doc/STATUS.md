@@ -3624,6 +3624,59 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `pkg-build.sh` puts the licence's text in an archive that has none;
   `make-release.sh` ships the four. The bytecode packages were built
   again from main and republished with their licences.
+- **2026-12-03** — Zeta 0.6 begun (epic mynos-3rsx.51) with the bugs of
+  the SPEC audit (mynos-3rsx.47). `i16(f)`/`u16(f)` round a fix down.
+  `hz` in a constant expression is computed by the build with whole
+  numbers, as a `const` (the owner's choice: 100 on the MSX, not 1). A
+  vocabulary actor's scripts run (after its steps, SPEC §A7). The
+  implicit drawing is for an actor without an update written by hand
+  (the owner's choice, D54 rewritten: LANDFALL's `update: pass` actors
+  stay the scene's). PT3 plays on the 128K. New tests: core.zt and
+  pt3zx.zt (`# expect sound: yes`, run_zx's SOUND). tests/zeta: all
+  ok; of the 103 images only vocab2's changed (its Rock now drawn).
+- **2026-12-03** — Zeta 0.6, the screens and the rules' flow (LIBRARY
+  L19, L20; mynos-3rsx.35, .36).
+  - Screens: the frame's order (blinks, numbers, on, then the timers),
+    the first `go` closing the frame; `number` drawn again when its
+    value changes; `blink` every 32; `every N [while C]`; drawn with the
+    MSX's display off.
+  - Rules: `best NAME [= V]`; `lives n [max m] out S [after k]`;
+    `lose life` (a controller's hurt is one); `over` and a scene's
+    `on over:`; `counter … max m` (counters saturate);
+    `safe n blink b`; `new game` forgets the worlds.
+  - Flow: `flow A -> B -> … [-> A]` with `done` (the first scene is the
+    flow's; closing the ring keeps the record).
+  - Left to the ports: picture, palette/fade, coloured text, `on key`,
+    `skip key`, `keep actors`, the BCD score.
+  - New tests: screens.zt, flow.zt. tests/zeta: 171 ok.
+- **2026-12-03** — Zeta 0.6, the tools (mynos-3rsx.50, the owner's
+  choices).
+  - `zt build --debug`: `log` is built only with it (zt run, test,
+    profile and tests/zeta build with it).
+  - `zt build --tap`: a tape for the 48K or the 128K, loaded by the ROM
+    as on a real machine; the 128K's banks are paged in by its loader.
+  - `--report` prints the files in their order of declaration, now the
+    SPEC's: the root, its folder, then the `use` folders.
+  - The static cost estimate is dropped, into the new
+    packages/zeta/doc/IDEAS.md (the annex of the forms no game needed).
+  - tests/zeta: 173 ok, the two tapes among them.
+- **2026-12-03** — Zeta 0.6, msxdsl's arcade kit in the vocabulary
+  (mynos-3rsx.51.2; the owner: general forms, not a copy of the ROM).
+  - New in LIBRARY: `formation F of A grid (c, r) step (dx, dy)` (a grid
+    that marches together: `march … within a..b every slow..fast`,
+    `each`, `emits`, `on step:`, `on empty:`, `F.start`, `F.count`,
+    `F.bottom`), and the actors' `emits` (every E or chance 1 in N).
+  - Built: `cells T size (w, h)` (D68: actors drawn with tiles, which
+    move), the `draw [options]` line (D54), the `ship` controller (L14)
+    with `fire … dir … on B`, `score E`, `on hurt:`, `music tempo d`,
+    the `hud` of a game without a world (drawn in the scenes, updated
+    in the keep screens) with `"TEXT" at c`.
+  - `A.count` and `A.count == 0` use runtime loops (zt_count, zt_any:
+    ~40 T a slot, they were ~90): every game.
+  - tests/zeta/games/arcade.zt (the port, also a package example) and
+    formation.zt: MSX1 16.6 kT a frame on average, 33.9 at worst
+    (msxdsl's kit 13 and 41); ZX 48K ~30 kT, a frame at 64-70 kT now and
+    then (the beeper). tests/zeta: 183 ok.
 - **2026-12-03** — BASIC's manual is CC BY 4.0, as MyNOS's documentation
   (the owner's, to keep the documentation uniform): moved into its
   package (`packages/basic/doc`), it had fallen under `packages/LICENSE`'s
