@@ -3624,3 +3624,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `pkg-build.sh` puts the licence's text in an archive that has none;
   `make-release.sh` ships the four. The bytecode packages were built
   again from main and republished with their licences.
+- **2026-12-03** — BASIC's manual is CC BY 4.0, as MyNOS's documentation
+  (the owner's, to keep the documentation uniform): moved into its
+  package (`packages/basic/doc`), it had fallen under `packages/LICENSE`'s
+  MIT. `packages/basic/doc/LICENSE` (CC BY 4.0, its examples also MIT)
+  goes into the package as `manual/LICENSE`; the spec's `LICENSE`, the
+  package's README, `packages/LICENSE`, `COPYING` and
+  `doc/decisions/licenses.md` say so. BASIC itself stays MIT. Not yet
+  published again (the published basic 1.0 says MIT).

@@ -54,7 +54,9 @@ potrebbe essere MIT."
    author's choice.
 4. **The documentation** (`doc/`, but the book): **CC BY 4.0**, its
    examples of code MIT, so that they can be copied into programs
-   (`doc/LICENSE`). `doc/book` is frozen and keeps its terms.
+   (`doc/LICENSE`). BASIC's manual too, though it lives in its package
+   (`packages/basic/doc`, its own `LICENSE`): the owner's, 2026-12-03,
+   "usiamo CC BY 4.0 [...] così uniformiamo". `doc/book` is frozen and keeps its terms.
 5. **Not retroactive.** v1.0-book, the `v1.x` branch and the archives
    published before stay GPL. The packages were all built again and
    published with their new licences.
