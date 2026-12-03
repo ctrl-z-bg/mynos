@@ -208,6 +208,22 @@ let sources () =
    let faces = List.map (fun (_, _, k) -> k) run and gl = List.map (fun (g, _, _) -> g) run in
    if faces <> [ 0; 2; 1 ] then Printf.printf "emoji run faces %s glyphs %s\n" (String.concat "," (List.map string_of_int faces)) (String.concat "," (List.map string_of_int gl));
    check "fonts: an emoji from Noto Emoji, a variation selector not drawn" (faces = [ 0; 2; 1 ] && List.for_all (fun g -> g <> 0) gl));
+  (* a button that is a flex item, taller than its content: the content
+     centred (HTML's anonymous button content box) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><button style="height:36px;padding:0 8px;border:0;display:inline-block"><div id=l style="height:20px">AI Mode</div></button></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let l = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "l") doc))) in
+   if l.ry <> 8 then Printf.printf "button label at %d\n" l.ry;
+   check "layout: a flex item button's content centred in its height" (l.ry = 8));
+  (* the logical insets: inset-inline-start and -end as left and right
+     (Google's AI Mode icons, all at its centre) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="position:relative;width:200px;height:50px"><span id=a style="position:absolute;inset-inline-start:0;width:20px;height:20px"></span><span id=b style="position:absolute;inset-inline-end:0;inset-block-end:5px;width:20px;height:20px"></span></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let a = box "a" and b = box "b" in
+   check "layout: inset-inline-start, -end and inset-block-end as left, right and bottom" (a.rx = 0 && b.rx = 180 && b.ry = 25));
   (* a row flex item with an aspect ratio and a definite height, empty:
      its flex base size that height times the ratio (CSS Flexbox 9.2 3B;
      bsky.app's video embeds, 0 wide) *)

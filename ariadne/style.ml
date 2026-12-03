@@ -1367,6 +1367,20 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
+  (* CSS Logical Properties' insets, horizontal and left to right (as the
+     logical margins and paddings): block start and end the top and
+     bottom, inline start and end the left and right (Google's AI Mode
+     button placed its icons with inset-inline-start and -end) *)
+  | "inset-block-start" -> len (fun l -> s.inset.(0) <- l)
+  | "inset-block-end" -> len (fun l -> s.inset.(2) <- l)
+  | "inset-inline-start" -> len (fun l -> s.inset.(3) <- l)
+  | "inset-inline-end" -> len (fun l -> s.inset.(1) <- l)
+  | "inset-block" | "inset-inline" ->
+    let a, b = if name = "inset-block" then (0, 2) else (3, 1) in
+    (match List.map (length ctx) (parts v) with
+     | [ Some x ] -> s.inset.(a) <- x; s.inset.(b) <- x
+     | [ Some x; Some y ] -> s.inset.(a) <- x; s.inset.(b) <- y
+     | _ -> ())
   | "inset" ->
     (match four (List.map (length ctx) (parts v)) with
      | Some ls when Array.for_all Option.is_some ls -> s.inset <- Array.map Option.get ls
@@ -1746,7 +1760,8 @@ let applied = [
   "border-top-style"; "border-top-width"; "border-width"; "bottom"; "box-sizing"; "caption-side"; "clear"; "clip";
   "clip-path"; "color"; "column-gap"; "content"; "display"; "fill"; "flex"; "flex-basis"; "flex-direction";
   "flex-flow"; "flex-grow"; "flex-shrink"; "flex-wrap"; "float"; "font"; "font-family"; "font-size"; "font-style";
-  "font-weight"; "gap"; "height"; "inline-size"; "inset"; "justify-content"; "left"; "line-height"; "list-style";
+  "font-weight"; "gap"; "height"; "inline-size"; "inset"; "inset-block"; "inset-block-end"; "inset-block-start";
+  "inset-inline"; "inset-inline-end"; "inset-inline-start"; "justify-content"; "left"; "line-height"; "list-style";
   "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
   "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";

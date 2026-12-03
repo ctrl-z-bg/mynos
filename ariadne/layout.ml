@@ -2265,6 +2265,27 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
 and block o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth =
   timed "block" (fun () -> block_ o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth)
 and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  (* a button laid out as a block (in a line, a flex or grid item, a
+     block) whose height is definite: its content centred in it (HTML's
+     rendering, the anonymous button content box; Google's AI Mode
+     button, a flex item, its label at its top) *)
+  let valign =
+    if valign <> 0 || not (Dom.is_html n "button") then valign
+    else match st.display with
+      | Flex | Inline_flex | Grid | Inline_grid -> valign
+      | _ ->
+        let st' = resolve_heights o st in
+        let vf = int_of_float (border st 0 +. border st 2) + px st.padding.(0) ~of_:cw + px st.padding.(2) ~of_:cw in
+        let target = match force_h, st'.height with
+          | Some h, _ -> Some h
+          | None, Len (h, 0.) -> let h = int_of_float h in Some (if st.border_box then max h vf else h + vf)
+          | _ -> None in
+        (match target with
+         | Some th ->
+           let bw = match force_w with Some w -> w | None -> cw in
+           let _, hn = measure_forced ~natural:true o n st ~bw in
+           max 0 ((th - hn) / 2)
+         | None -> 0) in
   let own = establishes_bfc st in
   (* (not a replaced element: one box, nothing to gain, and its picture may
      change with nothing in its subtree) *)
