@@ -147,11 +147,8 @@ music on the AY. With `zx48` among the targets one more line is enough
   an absolute path).
 - **The order of declaration**, where it matters (updating the actors, the
   sprite list, collisions), is the file's; between files, first the root,
-  then the other files in alphabetical order, then the `use` folders
-  (**zt today:** a `use` folder's files come right after the file that
-  names it, the root's before the other files).
-  `--report` prints it (**zt today:** it prints the sizes, the procs and
-  their frames, not this order). For another order, the declarations are moved
+  then the other files in alphabetical order, then the `use` folders.
+  `--report` prints it. For another order, the declarations are moved
   (D51).
 - **The first scene** is the first of the `flow`; without a `flow`, the
   first `scene` or `screen` declared; a `main` written by hand wins.
@@ -1379,9 +1376,9 @@ exceptions:
   respects the cells);
 - songs on the 48K (§B3).
 
-The cost changes from machine to machine: `--report` estimates per target
-the cost per frame of the declared actors and warns when a frame does not
-fit (**Not yet:** `--report` gives the sizes of ROM, RAM and procedures).
+The cost changes from machine to machine: it is measured on each
+(`zt profile`, a scenario's `# cost: N`; a static estimate by `--report`
+is in IDEAS.md).
 `tick every 2 on zx128` halves the frequency of the game logic
 without rewriting the timings. **Not yet.**
 
@@ -1409,7 +1406,7 @@ whole numbers, as a `const` (§A6).
 
 **Scroller cells on the ZX** moves the view by one row every 8 frames,
 about 1 px per frame (L5): a game that asks for more (`follow … max 4`)
-gets a warning from `--report` (**Not yet:** the warning). LANDFALL Caves on the ZX is not a `when`
+falls behind (a warning from `--report`: IDEAS.md). LANDFALL Caves on the ZX is not a `when`
 block, but another version of the phase (a shaft of rooms). **Not yet**
 (LANDFALL is built for the MSX2 only).
 
@@ -1421,7 +1418,13 @@ Built (v0.4): `zt build GAME.zt [--target T] [--report] [--asm] [--sym]`
 (**zt today:** `--asm FILE`, `--sym FILE`, and `-o OUT`),
 `zt run`, `zt test`, `zt profile` (the T-states of a frame by routine);
 `run`, `test` and `profile` use MyNOS's emulators through emu/1, headless
-for `test` and `profile`. Not built: `zt assets`, `--debug`.
+for `test` and `profile`. v0.6: `--debug` (`log` is built only with it:
+`run`, `test`, `profile` and tests/zeta build with it; without it a
+`log` is checked and leaves nothing); `--tap`, a tape for the 48K or the
+128K instead of a snapshot (a BASIC loader, a loader of the blocks at
+0x6000, the program, the 128K's banks), loaded by the ROM as by a real
+machine; `--report` prints the files in their order of declaration.
+Not built: `zt assets`.
 
 **Testing a game:** its first comment lines are scenarios (**zt today:**
 such a `# ` line anywhere in the file counts), each run on
@@ -1434,6 +1437,8 @@ every machine of the game line (or on those its `on` line names):
 # poke: 120:g_lives:1             a byte into a symbol at a frame
 # expect screen: GAME OVER        text on the screen at the end (a line's start)
 # expect log: score 420           a line printed by `log`
+# expect sprites: 3               the sprites in the MSX's sprite table
+# expect sound: yes               the Spectrum made a sound (or none) (tests/zeta)
 # cost: 60                        the last 60 frames' cost (tests/zeta)   # zt today: 60 frames more after the run, each measured
 # scenario: second                another scenario starts here
 # on: zx                          this scenario on those machines only (msx, zx: a family)
@@ -1442,8 +1447,7 @@ every machine of the game line (or on those its `on` line names):
 On the Spectrum the screen's text is read from the bitmap: a sprite over
 a letter hides it. On the MSX2 the scenarios' frames are shifted by its
 later start (C-BIOS). Not built: assertions on RAM and VRAM, budgets per
-frame, the log of the scene joins. **Built so far:** `# expect sprites: N`,
-the sprites in the MSX1's sprite table.
+frame, the log of the scene joins.
 
 ---
 

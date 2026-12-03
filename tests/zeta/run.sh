@@ -82,7 +82,7 @@ for g in ../games/*.zt ../games/*/*.zt; do
     zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model=; ref= ;;
     zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128; ref= ;;
   esac
-  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
+  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --debug --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
     echo "FAIL games/$n$sfx: $(cat build.txt)"; fail=1; continue
   fi
   # the scenarios: the header up to the first "# scenario: NAME", then each
@@ -123,6 +123,17 @@ for g in ../games/*.zt ../games/*/*.zt; do
   done
   done
 done
+# tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
+# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K
+if [ -z "$only" ]; then
+  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done"; do
+    set -- $c; g=$1; t=$2; shift 2
+    if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" >build.txt 2>&1 &&
+       MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900 >"$g.tap.out" 2>&1 && grep -qF -- "$*" "$g.tap.out"; then
+      echo "ok   tape/$g@$t"
+    else echo "FAIL tape/$g@$t: no \"$*\": $(cat build.txt "$g.tap.out" | head -5 | tr "\n" " ")"; fail=1; fi
+  done
+fi
 check() {   # NAME SOURCE BIN SYM
   if ! ocamlrun zasm.byte --raw=out.bin --sym=out.sym "$2" >out.txt 2>err.txt; then
     echo "FAIL $1: $(cat err.txt)"; fail=1; return

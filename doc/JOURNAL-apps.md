@@ -3379,3 +3379,43 @@ general groups first, then the ports). The goal was the LIBRARY's L19
 a library proc typed before the scenes. `new_proc` is defined after
 `stmt`, so the record is built in place. The order in which check.ml
 types the procs is a constraint any new statement has to respect.
+
+## 2026-12-03 — Zeta: --debug, --tap, the order of the files (mynos-3rsx.50)
+
+**Goal.** The owner's choices for the tools:
+- `--debug` built;
+- `.tap` for the 48K and the 128K;
+- `--report`'s static estimate of a frame's cost dropped (costs are
+  measured: `zt profile`, `# cost`).
+
+**Design.**
+- `--debug`. Check.debug: without it a `log` is checked and becomes
+  `Logs []`, which gen emits as nothing. `log ""` keeps its newline in a
+  debug build. zt_emu sets it for run, test and profile; run.sh passes
+  it.
+- `--tap`. The program is a BASIC line,
+  `CLEAR VAL "24575": LOAD "" CODE: RANDOMIZE USR VAL "24576"`. It loads
+  a loader at 0x6000; the printer buffer is avoided because the 128K's
+  BASIC keeps its paging code there. The loader reads a table and calls
+  the ROM's LD-BYTES (0x0556) for each headerless block:
+  - the program at 0x8000, with port 0x7FFD at 0x10 on the 128K: the 48K
+    BASIC's ROM, whose LD-BYTES it is;
+  - on the 128K, banks 1, 3, 4, 6, 7, each paged in and cleared, then
+    loaded with its data (trailing zeros trimmed).
+  Then it clears the RAM past the program, the screen and the border,
+  as a snapshot has them, and jumps to the game's boot, which does the
+  rest (di, stack, IM2, its RAM).
+- The order of the files. A `use` folder's files came right after the
+  file that named it. The folders are now kept in a queue and read after
+  the root's folder (SPEC A1, D51). `--report` prints the order.
+
+**Check.**
+- zxspectrum's emulator loads a .tap as a machine does: a reset,
+  LOAD "" (the 128K: the Tape Loader), LD-BYTES trapped. hello (48K) and
+  banks (128K, three banks of code) give their scenarios' screen and
+  log; run.sh now tries both. Robotron, bankauto and big128 load too.
+- With `--debug` all 110 images are byte for byte those of before;
+  without it no debug routine is linked.
+
+**Lesson.** On the 128K the printer buffer is not free: the 128K BASIC
+keeps its paging code there. A loader goes above RAMTOP.

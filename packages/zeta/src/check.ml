@@ -235,6 +235,8 @@ let fmod a b = a - b * fdiv a b
 
 (* the machine built (zt's --target): its game line must name it *)
 let build_target = ref "msx1"
+(* zt build --debug: log writes the debug port; without it log is checked, not built (SPEC Part D) *)
+let debug = ref false
 
 (* the palettes, for fade() at build time (set once they exist, below) *)
 let pal_lookup : (string -> (int * int * int) array option) ref = ref (fun _ -> None)
@@ -2916,10 +2918,13 @@ and command sc line c args opts =
         let x = elab sc None v in
         if not (is_int x.t || is_fix x.t) then err line "log prints whole numbers (and a fix's raw 8.8)";
         x) values) in
-    Logs (List.filter_map (function
+    if not !debug then Logs [] else
+    (match List.filter_map (function
         | `Text "" -> None
         | `Text s -> Some (Either.Left (string_label s))
-        | `Hole -> let v = List.hd !vals in vals := List.tl !vals; Some (Either.Right v)) ps)
+        | `Hole -> let v = List.hd !vals in vals := List.tl !vals; Some (Either.Right v)) ps with
+     | [] -> Logs [ Either.Left (string_label "") ]     (* log "": its newline *)
+     | parts -> Logs parts)
   | "log", _ -> err line "log \"text {}\", value"
   | c, _ -> err line "%s: not this form (or not yet)" c
 

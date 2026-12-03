@@ -144,7 +144,10 @@ in code written by hand are not: write them as `const T = 90 * hz //
 ## Build, test, look
 
 - `zt build GAME.zt [--target T]`: the images; errors as `FILE:LINE: message`.
-  `--report`: the code's and RAM's sizes, procedure by procedure.
+  `--report`: the files in their order, the code's and RAM's sizes,
+  procedure by procedure. `--debug`: `log` built (`zt test` and `zt run`
+  build with it). `--tap`: a tape for the Spectrum, instead of a
+  snapshot.
 - `zt test GAME.zt [--target T]`: the scenarios in the game line's file's
   comment lines, on each machine of the game line (headless):
 

@@ -28,9 +28,10 @@ A form without a mark is built.
 - **(m)** = measured by msxdsl in openMSX (C-BIOS MSX1 at 60 Hz, the MSX2
   objects on C-BIOS_MSX2), call and arguments included. **(s)** = an
   estimate of this annex, to be measured.
-- `zt build --report` prints per target the cost per frame of every
-  object, actor and behaviour declared, with these figures. **zt today:**
-  it prints the sizes only.
+- The figures guide a design; a game's costs are measured: `zt profile`
+  (T-states a frame by routine) and the scenarios' `# cost: N`.
+  `zt build --report` prints the sizes and the files' order (the static
+  estimate it once promised is in IDEAS.md).
 
 | Machine | Clock | Frame | Notes |
 |---|---|---|---|
@@ -431,9 +432,8 @@ object cave = Scroller cells(cave_map, axis x, top 1, frames 8)  # horizontal
 swap with port 0x7FFD. A step of 23 rows is 736 cells (~6.6 KB, ~110 kT
 at ~150 T per cell, s): with the default `chunk 92` (~14 kT per frame) it
 completes in 8 frames, so the view moves by one row every 8 frames, ~1 px
-per frame. Faster means fewer `rows` or a larger `chunk`; `--report`
-warns when `follow … max` or `auto` ask for more than the step. **Not yet:**
-that warning.
+per frame. Faster means fewer `rows` or a larger `chunk` (a warning from
+`--report` when `follow … max` asks for more: IDEAS.md).
 *zx48*: a single screen; the step redraws the view behind the beam,
 ~115 kT for 23 rows (s), a frame that lasts two; fewer `rows`, less cost
 (the "reduced window" of §B5). The sprites are drawn on the screen shown
@@ -1813,9 +1813,8 @@ cells the new one covers, then draws it masked; the old rows below are
 restored when a sprite reaches them, or at the end. Each pixel line the
 beam advances by 224 T (228 on the 128K): a sprite finished before the
 beam reaches it never flickers, a late one tears for one frame.
-`--report` estimates, by y, how many sprites keep ahead of the beam.
 **zt today:** all the sprites erased, then all drawn ORed (no sort, no
-mask). **Not yet:** the `--report` estimate.
+mask). (An estimate by `--report` of the sprites ahead of the beam: IDEAS.md.)
 
 **Controls** (§B4): `cursors` = 5–8 (fire 0); `joy 1` = Kempston (port
 0x1F: bits 0–3, 4 `a`, 5 `b`); `joy 2` = Sinclair (6–0). Default: `move`

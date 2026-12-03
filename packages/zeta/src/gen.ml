@@ -1009,6 +1009,7 @@ and command = function
     (match border with Some b -> gen8 b; emit "ld (BDRCLR),a" | None -> ());
     emit "call CHGCLR"
   | Cls -> use "rt_txt_clear"; di (); emit "call rt_txt_clear"; ei ()
+  | Logs [] -> ()                    (* a log without --debug: nothing *)
   | Logs parts ->
     List.iter (function
         | Either.Left l -> use "rt_dbg_str"; emit "ld hl,%s" l; emit "call rt_dbg_str"

@@ -3649,3 +3649,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   - Left to the ports: picture, palette/fade, coloured text, `on key`,
     `skip key`, `keep actors`, the BCD score.
   - New tests: screens.zt, flow.zt. tests/zeta: 171 ok.
+- **2026-12-03** — Zeta 0.6, the tools (mynos-3rsx.50, the owner's
+  choices).
+  - `zt build --debug`: `log` is built only with it (zt run, test,
+    profile and tests/zeta build with it).
+  - `zt build --tap`: a tape for the 48K or the 128K, loaded by the ROM
+    as on a real machine; the 128K's banks are paged in by its loader.
+  - `--report` prints the files in their order of declaration, now the
+    SPEC's: the root, its folder, then the `use` folders.
+  - The static cost estimate is dropped, into the new
+    packages/zeta/doc/IDEAS.md (the annex of the forms no game needed).
+  - tests/zeta: 173 ok, the two tapes among them.
