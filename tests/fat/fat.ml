@@ -72,4 +72,20 @@ let () =
   Sys.rename "/disk/case.txt" "/disk/CASE.txt";
   ok &&& check "rename to the same name in other letters"
     (read "/disk/CASE.txt" = "kept" && Array.mem "CASE.txt" (Sys.readdir "/disk"));
+  (* a path of 178 characters inside /disk (at most 63 until 2026-12,
+     mynos-qm03), also as the current directory; one past 255 is refused *)
+  let d1 = "/disk/A directory with a rather long name, to make the path long" in
+  let d2 = d1 ^ "/and another one inside it, again with a name of some length" in
+  let name = "and finally the file itself, whose name is long as well.txt" in
+  Sys.mkdir d1 0o755;
+  Sys.mkdir d2 0o755;
+  write (d2 ^ "/" ^ name) "deep\n";
+  ok &&& check "a path of 178 characters"
+    (read (d2 ^ "/" ^ name) = "deep\n" && Sys.readdir d2 = [| name |]);
+  Sys.chdir d2;
+  ok &&& check "the current directory there, a relative name"
+    (Sys.getcwd () = d2 && read name = "deep\n");
+  Sys.chdir "/";
+  ok &&& check "a path past 255 characters is refused"
+    (fails (fun () -> write (d2 ^ "/" ^ String.make 200 'x') "x"));
   print_endline (if !ok then "fat: all checks passed" else "fat: FAIL")

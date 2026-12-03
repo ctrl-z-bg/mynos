@@ -1032,7 +1032,7 @@ int open(const char * path, int flags, ...)
   files[slot].cache = NULL;
   if (path[0] == '/') files[slot].path = strdup(path);
   else {
-    char cwd[512];
+    char cwd[CWD_MAX];
     if (getcwd(cwd, sizeof cwd) != NULL && (files[slot].path = malloc(strlen(cwd) + strlen(path) + 2)))
       sprintf(files[slot].path, "%s%s%s", cwd, cwd[strlen(cwd) - 1] == '/' ? "" : "/", path);
   }
