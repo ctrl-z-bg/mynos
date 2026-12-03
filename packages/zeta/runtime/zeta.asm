@@ -639,9 +639,14 @@ zs_vars:
 
 ;@@ zs_ring_zx
 ; the road's ring on the Spectrum: in the program (its RAM), not in the
-; variables' 7 KB under the glyph pages
+; variables' 7 KB under the glyph pages; on the 128K with its second
+; screen (bank 7 at 0xC000 from the boot, the screen to 0xDAFF) above it
+;@if SCROLL2
+zs_ring equ 0xDB00
+;@else
 zs_ring:
     ds 2048
+;@endif
 
 ;@@ zs_gen
 ;@if ZX

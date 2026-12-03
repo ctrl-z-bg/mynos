@@ -3747,3 +3747,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   its scenarios at once, JOBS units at once, the longest first; 4.5
   minutes instead of 30, the same results. ONLY=NAME runs in `_t_NAME`,
   beside a whole run.
+- **2026-12-03** — Zeta, the racer on the Spectrums (mynos-3rsx.51.3): a
+  Road's step draws at most 3 rows of the next view a frame (LIBRARY L8);
+  the 128K on its second screen again (its road's ring in bank 7 above
+  that screen; zt gives up the 8 sprite positions before the second
+  screen, SPEC); the swap's frame of its own. racer.zt: the 48K 39.0 kT
+  a frame on average (was 53.9), the 128K 45.1 (was 54.6), its frames
+  overrun 8% of the time (was half); the road at about 1 pixel a frame.
+  run_zx's PROFWORST=1.

@@ -27,13 +27,22 @@
 # cost: 300
 # expect screen: 000000
 # scenario: zx
+# The Spectrum's road: 3 rows of the next view a frame at most (a frame
+# not overrun), 8 pixels in 8 frames; the gas held, the first checkpoint.
 # on: zx
 # frames: 2400
 # input: 30:SPACE 40: 100:UP
+# expect log: checkpoint score 50
+# scenario: zx wreck
+# Steering into the trees: a wreck, the car again at a stop, three times,
+# then the title.
+# on: zx
+# frames: 2400
+# input: 30:SPACE 40: 100:UP 400:UP+LEFT 600:UP
 # expect log: crash lives 2
 # expect log: respawn
-# expect log: checkpoint score 30
-# expect screen: OUT OF FUEL
+# expect log: crash lives 0
+# expect screen: TOP 001000
 # scenario: zx cost
 # on: zx
 # frames: 400

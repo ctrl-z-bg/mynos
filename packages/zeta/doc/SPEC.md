@@ -1044,7 +1044,11 @@ The full signatures are in the annex.
   pre-shifted sprites go in 0x8000–0xBFFF, or in a bank with a copy per
   frame (`--report` says which). **zt today:** they are in the program,
   with the code; the bank: **Not yet** (`--report` says only when they
-  are in 4 positions).
+  are in 4 positions). When the code of a 128K game with a world or a
+  scroller does not fit under 0xC000 beside the second screen (bank 7),
+  zt builds it again with the sprites in 4 positions, then, if that is
+  not enough, without the second screen and in 8 again (2026-12-03:
+  the smooth scroll before the odd x).
 
 **Built** (v0.5, 2026-11-30): `game "…" for msx2 megarom N` (64, 128,
 256, 512 KB, ASCII16): the first 32 KB are the home (banks 0 and 1, at

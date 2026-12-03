@@ -622,6 +622,13 @@ moved down by them; **`R.row_at(y)`** the course row under screen line y,
 map row length − 1 − t: 0 the map's bottom, where the race starts);
 **`R.fill(x, n, t)`** sets n cells of the row's buf from x to tile t
 (an LDIR, 21 T a cell: racer.zt's make_row from 8 kT to under 1.5).
+On the Spectrums a step draws at most 3 rows of the next view a frame
+(the 128K on its second screen, ~9 kT a row, its ring in bank 7 above
+that screen; the 48K redraws the cells that changed at once): `chunk`
+is set so, the road at most 8 pixels in ⌈rows / 3⌉ frames (and the
+128K's swap, a frame of its own): racer.zt's about 1 pixel a frame,
+the MSX's 2.67, its frames overrun 8% of the time on the 128K (the
+swaps with much traffic), 2 in each step on the 48K.
 tests/zeta/games/road.zt (all four machines).
 
 A vertical scroller whose rows are generated when they enter the view, in

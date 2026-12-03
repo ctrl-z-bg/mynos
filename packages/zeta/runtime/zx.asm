@@ -2299,6 +2299,10 @@ zs_step:
 ;@endif
     pop bc
     ld b,2
+;@if SCROLL2
+    ld a,b                  ; the swap's frame (~35 kT): the next step
+    ret                     ; begins at the next call
+;@endif
 .moving:
     ld a,c
     or a

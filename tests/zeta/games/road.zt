@@ -1,7 +1,7 @@
 # road.zt: a Road (LIBRARY L8) whose rows a proc makes as they come in:
 # on the MSX1 and the Spectrums the cell scroller (8 pixels a step, the
 # rows in a RAM ring of 32; chunk 214: a row in 3 frames, 8/3 pixels a
-# frame at most), on the MSX2 the hardware one (R#23, a pixel a step).
+# frame at most; the Spectrums slower, below), on the MSX2 the hardware one (R#23, a pixel a step).
 # Each row shows its number: the view at the start is rows 180 to 199
 # (the map's bottom). road.push(2.0) moves it on 2 pixels a frame; a mark
 # put on course row 10 (row_y) scrolls with the road and stays on it
@@ -12,12 +12,20 @@
 # expect screen: 122
 # expect log: moved 32 mark on 10
 # expect log: progress 24 moved 192
-# scenario: zx
-# on: zx
+# scenario: zx48
+# The Spectrums: 3 rows of the next view a frame at most, a row in 7
+# frames (the 128K: 8, its screens' swap); the mark carried all the same.
+# on: zx48
 # frames: 400
 # expect screen: ROAD
-# expect log: moved 32 mark on 10
-# expect log: progress 24 moved 192
+# expect log: moved 16 mark on 10
+# expect log: progress 14 moved 112
+# scenario: zx128
+# on: zx128
+# frames: 400
+# expect screen: ROAD
+# expect log: moved 16 mark on 10
+# expect log: progress 12 moved 96
 # scenario: msx2
 # The ring is in VRAM page 1 (the harness reads page 0's names): the
 # numbers only.

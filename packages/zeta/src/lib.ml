@@ -2901,6 +2901,20 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Object (n, "Road", "", (m, None) :: opts) ->
         (* chunk is the cells' (the hardware fills a row as it comes in) *)
         if target = "msx2" then { d with d = Object (n, "Scroller hardware", m, List.remove_assoc "chunk" opts) }
+        else if String.starts_with ~prefix:"zx" target then begin
+          (* the Spectrum draws a step's rows (the 128K on its second
+             screen, ~9 kT a row; the 48K at once, as it moves): at most
+             3 rows a frame, beside a game's ~30 kT, so that a frame is
+             not overrun; the road then at most 8 px in ⌈rows / 3⌉
+             frames (and the swap's) *)
+          let num k dv = match opt_of opts k with Some e -> int_of d.dline e | None -> dv in
+          let top = num "top" 1 and bottom = num "bottom" 0 in
+          let rows = num "rows" (24 - top - bottom) and chunk = num "chunk" 92 in
+          let frames = max ((32 * rows + chunk - 1) / chunk) ((rows + 2) / 3) in
+          let chunk = (32 * rows + frames - 1) / frames in
+          { d with d = Object (n, "Scroller cells", m,
+                               ("chunk", Some { e = Int chunk; at = d.dline }) :: List.remove_assoc "chunk" opts) }
+        end
         else { d with d = Object (n, "Scroller cells", m, opts) }
       | Object (_, "Road", _, _) -> err d.dline "object R = Road(make_row, tiles T, length N, buf B, …)"
       | _ -> d) decls in
