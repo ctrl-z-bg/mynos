@@ -23,6 +23,10 @@
 
 #include "global.h"
 
+/* the largest floating-point state a thread keeps: XSAVE's standard form
+   with x87, SSE, AVX and AVX-512 (softtaskswitch.c) */
+#define FPU_AREA_SIZE 2688
+
 typedef struct {
   /* i80386 TSS */
   
@@ -88,12 +92,13 @@ typedef struct {
   int32_t tid;
   int32_t * clearTid;
 
-  // the floating-point state (x87, MMX, SSE), saved when the thread is
-  // switched out and restored when it comes back (softtaskswitch.c,
-  // mynos-t6p): FXSAVE's 512 bytes, 16-byte aligned inside the array.
-  // fpu_valid 0: none saved yet, the thread starts from a clean state
+  /* the floating-point state, saved when the thread is switched out
+     (softtaskswitch.c): XSAVE's (x87, SSE, AVX, AVX-512: at most 2688
+     bytes in its standard form, mynos-gyzz.18) where the processor has
+     it, else FXSAVE's 512 bytes; 64-byte aligned inside the array.
+     fpu_valid 0: none saved yet, the thread starts from a clean state */
   uint32_t fpu_valid;
-  ubyte_t fpu_area[512 + 16];
+  ubyte_t fpu_area[FPU_AREA_SIZE + 64];
 
   /* a semaphore's lock handed to this thread by the V that woke it (its
      index + 1; 0: none): the thread takes the semaphore and frees the
