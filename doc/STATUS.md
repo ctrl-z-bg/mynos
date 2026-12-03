@@ -3696,3 +3696,28 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and `htop` share `Procs`, and `top`'s load now counts all the
   processors (it said 0% busy on four, JOURNAL-apps). Published
   (mynos-packages 27a3427, utils 1.3 from 4ea9567).
+- **2026-12-03** — Zeta 0.6, the racer port begun (mynos-3rsx.51.3; the
+  owner: every machine, zx48 included; all the forms first). The `Road`
+  of LIBRARY L8 on every machine: on the MSX1 and the Spectrums the cell
+  scroller with its rows made by the game's proc into a RAM ring;
+  `R.push(v)`, `R.pushed`, `R.row_at(y)`, `R.row_y(t)`, the actors that
+  `scrolls with R` carried; tiles' `flags {name: solid | rough}`
+  (tests/zeta/games/road.zt). Fixed: a road's sheet loaded with the
+  length of its own tables (the copy wiped the font and the name tables).
+- **2026-12-03** — Zeta 0.6, the racer port (mynos-3rsx.51.3): the
+  `racer` controller (LIBRARY L16: the car pushes its road, rough
+  ground, gas while C, crash a life, hurt the bump's spin), `waves T on
+  R [at Y]` (L23: a course's spawns from a CSV as their rows come in),
+  the hud's `bar n of MAX tiles […]`, `say at` and `say "…" for N`, `at
+  (c, r)` (L18). tests/zeta/games/drive.zt (the forms) and racer.zt
+  (msxdsl's racer kit, on the MSX1, MSX2, ZX 48K and 128K; a package
+  example). MSX1 31 kT a frame on average while driving, 57 at worst
+  (msxdsl: 30 and 48); the Spectrum ~55 kT, frames at 70 (the view
+  redrawn at each row: the road at speed slows the game). Fixed: a
+  tile's row of one colour is paper (a Spectrum sprite ORed on the ink
+  showed nothing on the asphalt); the hud's sheets loaded at the start.
+- **2026-12-03** — Zeta's documentation (packages/zeta/doc: SPEC,
+  LIBRARY, GUIDE, IDEAS) is CC BY 4.0, as doc/ and BASIC's manual (the
+  owner's): packages/zeta/doc/LICENSE (doc/LICENSE in the package), the
+  lines in packages/LICENSE, COPYING and doc/decisions/licenses.md, the
+  spec's LICENSE; the compiler, the runtime and the examples stay MIT.

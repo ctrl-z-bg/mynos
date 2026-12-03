@@ -1378,6 +1378,7 @@ let build (g : game) =
         ([ "ZX" ] @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
+         @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
          (* the sprites that did not change kept (not with a world or a
             scroller: they draw the screen with routines of their own) *)
          @ (if world || scroll then [] else [ "KEEP" ]))
@@ -1388,6 +1389,7 @@ let build (g : game) =
          @ (if g.sc8 then [ "SC78"; "SC678" ] else [])
          (* a road: the hardware scroller's rows made by a proc, a RAM ring *)
          @ (if List.mem ("ZH_ROAD", 1) g.equates || List.mem ("ZHB_ROAD", 1) g.equates then [ "ROAD" ] else [])
+         @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
          @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])) in
   (* a second Scroller hardware: a renamed copy of the scroller's routines
      (zh_ names become zhb_), and the line interrupt trying both splits *)

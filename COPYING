@@ -25,8 +25,9 @@ Some parts have licenses of their own:
   keeps that code's license (gavml, a translation of GAV, is
   GPL-2.0-or-later).
 
-- The documentation: doc/, except doc/book, and BASIC's manual
-  (packages/basic/doc, its LICENSE). It is under the Creative
+- The documentation: doc/, except doc/book, BASIC's manual
+  (packages/basic/doc, its LICENSE) and Zeta's documentation
+  (packages/zeta/doc, its LICENSE). It is under the Creative
   Commons Attribution 4.0 International license (doc/LICENSE). The
   examples of code in it are under the MIT license, so they can be
   copied into programs freely. The book (doc/book, tag v1.0-book) keeps
