@@ -5,7 +5,8 @@ whose songs moved stones and trees, and who went down to the underworld
 for Eurydice.
 
     pkg install orpheus
-    orpheus                      the media of /disk, to choose from
+    orpheus                      the media of /disk, to choose from (none
+                                 there: the package's sample)
     orpheus /disk/Music          a folder's media
     orpheus song.mp3             a file, playing (its folder the list)
     orpheus party.m3u            a playlist, from its first
@@ -40,3 +41,9 @@ video's pictures, each at its time, in a ring that Orpheus's window
 shares. mediad holds only a window of a long file, and says where it
 wants the bytes next (a seek, an index at the file's end): files of any
 length play, and seek.
+
+## The sample
+
+`samples/the-minotaur-has-come-home.mp3`, "The Minotaur Has Come Home", by
+mixedupacidjazz301, MyNOS's owner, who gives it with Orpheus: what Orpheus
+opens when `/disk` has no media.

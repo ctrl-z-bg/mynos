@@ -674,8 +674,13 @@ Vorbis, Opus, FLAC), MP4's ilst, Matroska's Info Title and Tags, WAV's
 LIST INFO; Orpheus shows them. Orpheus 3: the list is a folder's media
 or an M3U playlist (its relative and whole paths, its #EXTINF titles);
 |< and >| (P, N); at a file's end the next plays, the list's last ends
-it. Orpheus 4 (the owner's wish): a spectrum while music plays
-(mynos-gyzz.9.4).
+it. Orpheus 4 (the owner's wish): a spectrum while music plays: media/1's
+`spectrum` (20): mediad keeps, once asked (Orpheus asks as it opens a
+file), the last 65536 frames it gave the ring (mono), and answers 32
+log-spaced bands (40 Hz to 16 kHz, -72 dB to full scale) of an FFT of the
+2048 before the card's place; Orpheus draws them as bars falling slowly,
+30 frames a second. The package carries a sample to play at once
+(samples/, opened when /disk has no media).
 
 ### 13. Media of any length: a window of bytes (the owner's, 2026-12-03)
 

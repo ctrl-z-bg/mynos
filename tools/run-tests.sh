@@ -1872,7 +1872,7 @@ s7_packages() {
     # media player (packages/orpheus), on every architecture: its --check
     # plays a video and a FLAC file through mediad, without a window
     tools/type-keys.py "$mon7" 'pkg install orpheus\n'
-    waitfor "pkg: orpheus 0.1 installed" 120
+    waitfor "pkg: orpheus 0.3 installed" 120
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     if [ "${ARCH:-i386}" = i386 ]; then
         waitfor "pkg: ariadne: no such package" 60
@@ -2218,12 +2218,14 @@ if [ -f system/ramdisk.dsk ]; then
     fi
     # Orpheus, the media player (mynos-gyzz.9): a package, its --check
     # through mediad: a video's format, its first picture in the ring, its end
-    expect "pkg: orpheus 0.1 installed"
+    expect "pkg: orpheus 0.3 installed"
     expect "orpheus: video-vp9.webm: opus 48000 Hz, 2 channels, 1.01 s"
     expect "orpheus: video vp9 160x120"
     expect "orpheus: a picture shown (160x120)"
     expect "orpheus: ended at 1.0 s"
     expect "orpheus: tone-740.flac: flac 44100 Hz, 2 channels, 0.50 s"
+    # Orpheus 4: the spectrum heard (media/1 spectrum): 740 Hz in band 15
+    expect "orpheus: spectrum: the loudest band 15 of 32"
     expect "orpheus: ended at 0.5 s"
     # tags (Orpheus 2): each format's title, artist, album (UTF-16 in
     # ID3v2.3, UTF-8 elsewhere), and Orpheus's, through media/1's tags

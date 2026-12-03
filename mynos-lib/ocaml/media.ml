@@ -22,6 +22,7 @@ type _ request =
   | Room : int * int -> (int * int) request
   | Feed_at : int * int * string -> (int * int) request
   | Tags : int -> (string * string * string) request
+  | Spectrum : int -> string request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -113,7 +114,12 @@ module Protocol = struct
       request 19 "tags"
         "The media's tags, once its headers are read, as its file says them (ID3v2, Vorbis \
          comments, MP4's ilst, Matroska's Tags, WAV's INFO), in UTF-8: \"\" none."
-        session_f tags_codec ]
+        session_f tags_codec;
+      request 20 "spectrum"
+        "The sound heard now, its frequencies: 32 bands, log-spaced from 40 Hz to 16 kHz, each a \
+         byte (0: -72 dB or less, 255: full scale), from the 2048 frames before the card's place \
+         (the first answer starts keeping them: zeros at first)."
+        session_f Wire.string ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -141,6 +147,7 @@ module Protocol = struct
     | Room (s, l) -> case 17; Wire.write w room_args (s, l)
     | Feed_at (s, o, b) -> case 18; Wire.write w feed_at_args ((s, o), b)
     | Tags s -> case 19; Wire.write w session_f s
+    | Spectrum s -> case 20; Wire.write w session_f s
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -164,6 +171,7 @@ module Protocol = struct
     | 17 -> let s, l = Wire.read r room_args in Request (Room (s, l))
     | 18 -> let (s, o), b = Wire.read r feed_at_args in Request (Feed_at (s, o, b))
     | 19 -> Request (Tags (Wire.read r session_f))
+    | 20 -> Request (Spectrum (Wire.read r session_f))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -187,6 +195,7 @@ module Protocol = struct
     | Room _ -> room_codec
     | Feed_at _ -> room_codec
     | Tags _ -> tags_codec
+    | Spectrum _ -> Wire.string
 end
 
 module I = Ipc.Make (Protocol)
@@ -264,6 +273,8 @@ type tags = { title : string; artist : string; album : string }
 let tags s =
   let title, artist, album = call s.media (Tags s.id) in
   { title; artist; album }
+
+let spectrum s = call s.media (Spectrum s.id)
 
 let play s = call s.media (Play s.id)
 let pause s = call s.media (Pause s.id)

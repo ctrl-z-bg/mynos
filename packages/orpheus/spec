@@ -14,3 +14,5 @@ SRC=orpheus
 SOURCES='core.ml player.ml orpheus.ml'
 RUN=orpheus
 DOC=packages/orpheus/README.md
+# a sample to play at once: /disk/pkg/orpheus/samples
+EXTRA=packages/orpheus/samples/the-minotaur-has-come-home.mp3:samples/the-minotaur-has-come-home.mp3
