@@ -43,7 +43,7 @@ sprite dot color white:
 actor Hero topdown speed 1 sprite dot:
     walk: u8
 
-scene Play world level:
+scene Play:
     var t: u16
     enter:
         level.start

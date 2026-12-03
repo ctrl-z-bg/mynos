@@ -2807,3 +2807,456 @@ in QEMU: two numbered lines and RUN pasted, the program ran. Appendix B.
 
 **Lesson.** A shared clipboard is only as shared as the programs that
 ask it: each editor needs its own Ctrl-V.
+
+## 2026-12-02 — LANDFALL's Run: a lost frame near the end, the beacon reached
+
+**Symptom.** To reach Run's beacon, which no recorded run gets to, I
+kept the lives at 3 and the night's clock away with pokes every 150
+frames in both ROMs, and held the throttle after the recorded run
+(tmp/zq/rbcmp.sh). Zeta's road was then one pixel behind msxdsl's from
+frame 8404 on. The hand-placed ROM did the same, with the same count of
+differing pixels.
+
+**Diagnosis.** The road's world_y, dumped in both, showed that Zeta did
+not move it in one frame: a lost frame, not a logic difference. The
+same count in every build is the same frame lost at the same moment.
+The bank-aware profile of that frame gave 51.8 kT in Zeta against 40.9
+in msxdsl. The heaviest parts:
+- the vehicles' ticks;
+- their calls to row_at and road_x, through trampolines: bank auto had
+  put Vehicle, Cell and row_at in bank 14, away from the road in bank 4;
+- HudLayer.score's division by repeated subtraction, written in Zeta;
+- A loaded again from a cell it held already.
+
+**Fix.**
+- The placement counts calls to a scroller's runtime routines as calls
+  into its bank, so Vehicle, Cell and row_at join the road in bank 4, as
+  in msxdsl.
+- HudLayer.score converts with msxdsl's assembly loop.
+- The generator drops a load of A from a memory cell that A holds
+  already, on straight-line code; any instruction not known to leave A
+  and memory alone forgets it.
+
+The road stays msxdsl's to the end: the beacon, BEACON REACHED and the
+ending (CONGRATULATIONS, PILOT!) match to the pixel. mynos-3rsx.22's
+last check.
+
+**Lesson.** The placement must see every call, including those into
+the runtime: a call it does not see is a trampoline it does not avoid.
+
+## 2026-12-02 — Zeta: the 128K's second screen along x; a scroller's bank on the Spectrum
+
+**Done (mynos-3rsx.18).**
+- The horizontal Scroller cells on the 128K now uses the second screen,
+  as the vertical one did since 2026-12-01. During a step the next view
+  is drawn on the hidden screen, a few rows a frame; the swap finishes it
+  and shows it. hscroll.zt costs 13.8 kT a fill frame and 50.4 kT for
+  the swap, inside the 128K's 69.9; on one screen the swap's frame took
+  two. The end picture is the 48K's, pixel for pixel.
+- `bank N` on a scroller is the MSX MegaROM's and is ignored on the
+  Spectrum, as `megarom` already was (the owner's choice), so a game
+  that banks its scroller on the MSX still builds for the Spectrum
+  (scrollbank.zt: the MSX2 and both Spectrums).
+
+**How.**
+- The vertical code took the next view's rows from the map 32 bytes
+  apart. zs2_rows now follows a pointer that moves ZS2_STRIDE a row:
+  32 for the vertical scroller, the map's width for the horizontal one.
+  A zsx2_begin points it at the next view's column.
+- zsx_step calls the same zs2_rows and zs2_swap as the vertical one.
+
+**Why not a real bank on the 128K.** The 128K pages one 16 KB window, at
+0xC000, and the second screen lives there (bank 7). A map in a bank would
+mean switching that window to and fro while drawing on the hidden screen.
+
+**Lesson.** One routine with its step as a parameter served both
+directions; the axis was only a question of the stride.
+
+## 2026-12-02 — Zeta: bank auto on objects, tiles and the Spectrum; LANDFALL names no bank
+
+**Done (mynos-3rsx.27, the first two parts).**
+- `bank auto` on the library's objects:
+  - Aim, BitmapWorld, BitmapScroll, BitmapHud and HudLayer get it on the
+    procs and tables they make;
+  - a Scroller gets it as one block (its map, its flags and the
+    runtime's routines placed with them);
+  - `tiles` get it on their tables.
+- On the 128K the code's blocks go in banks 1, 3, 4, 6 and 7 at 0xC000;
+  tables and tiles stay in the program, since only the MSX's MegaROM
+  holds banked tables. On the 48K `bank auto` is the program's memory,
+  without an error.
+- LANDFALL names no bank at all: 75 trampolines, its scenarios and every
+  comparison with msxdsl as before.
+
+**Symptom.** With its objects and tiles in `bank auto`, LANDFALL still
+passed its scenarios, which read logs. But Run's screens were wrong from
+the first frame compared: about 90,000 pixels.
+
+**Cause.** The road's tiles (run_t) had gone to bank 13 and the road to
+bank 9. The road's data names them through `zwb_tile_pat equ t_run_t_pat`.
+Neither the measuring build nor the check of a table's bank looked
+beyond the procs' text, so neither saw that reference.
+
+**Fix.** Both now scan each bank's whole text: procs, the runtime's
+routines and data placed there, and their `equ` lines.
+- In the measuring build a table that a bank names joins that bank's
+  group.
+- In the final build a bank that names another bank's table is an error.
+
+The road and its tiles are now together in bank 7.
+
+**Lesson.** A check on part of a text is a check on part of the program:
+the references hide in the runtime's data as well as in the code. And
+the scenarios' logs do not see a garbled screen; only the picture
+comparison did.
+
+## 2026-12-02 — Zeta: the audio bank; the 128K's rv_bank at boot
+
+**Done (mynos-3rsx.27, the last part).** `bank auto` at the end of a
+`song` or `sfx` line puts its data in the audio bank, one bank for every
+song and effect.
+- Where the data goes. On the MSX it goes in a MegaROM bank, the first
+  with room after the images. On the 128K it goes in a bank at 0xC000,
+  the first the program does not name; bank auto's code is packed around
+  it, because the measuring build sees the bank's end.
+- Where the players go. They stay out of the bank window (page 1;
+  under 0xC000).
+- How a player is called. Every call to one, the frame interrupt's
+  included, goes through a `za_` wrapper. The wrapper writes rv_bank
+  first, maps the bank, calls the player, then maps back what was there.
+  A is kept through AF', as in the trampolines.
+- The rule. Every song and effect has `bank auto`, or none does: the
+  players read one bank. A program that mixes them gets an error naming
+  the one without it.
+- Where the data stays in the program. On the 48K, and on the 128K
+  when bank 7 stays at 0xC000 (a world's or a scroller's second screen,
+  `ula.draw_to`).
+
+LANDFALL's eight songs and its ayFX bank went to bank 7 (7 KB). The PSG
+was the same, register for register, on every one of 3081 frames of
+Caves (music and effects, 145 different states). On bankauto.zt the
+MSX2's PSG and the 128K's AY were the same over 300 frames, compared
+with the same game without `bank auto` on its sound.
+
+The picture comparisons with msxdsl first showed Run one metre behind
+from its 110th frame. The cause was not a lost frame: Run's frames cost
+24 kT of 59.7. The new layout made Run's `enter` one frame faster, and
+the comparison script was set for Run's first update at frame 408, with
+`sys_frame` poked to suit that frame. Once it was set to 407, every Run
+and beacon point was the same as before; Caves's 2600 lost its jitter
+line. Z0 is now a setting of tmp/zq's Run scripts.
+
+**Finding: the interrupt mapped back the wrong bank inside a wrapper.**
+Until now the frame interrupt mapped the home's bank (MSX bank 1, the
+128K's bank 0) without writing rv_bank. A wrapper called from the
+handler reads rv_bank to know what to map back. It would have found the
+interrupted code's bank and mapped that one under the handler's own
+code. The interrupt (and the MSX2's line interrupt) now writes rv_bank
+too, and gives it back on the way out.
+
+**Finding: the 128K's rv_bank started at 1.** zt_bank_vars initialises
+rv_bank to 1, the MSX's home bank, while the Spectrum boots with bank 0
+at 0xC000. The first interrupt with code banks then mapped bank 1 under
+a home that reached past 0xC000. The 128K's boot now writes 0.
+
+**Lesson.** A bank variable is a promise that every writer of the port
+keeps: the interrupt is a writer too. The WAV of the 128K differed while
+the sound did not: it records when each write came, and the wrapper
+moves the writes by a few hundred T-states. Comparing the registers
+frame by frame was the true test.
+
+## 2026-12-02 — Zeta: the forms LIBRARY promised (mynos-3rsx.29), and how many more it promises
+
+**Symptom.** Writing Boot to Shell, five forms the LIBRARY describes were
+refused by zt:
+- `extra life every`;
+- `lives … out S after k`;
+- `counter a, b`;
+- a screen's `after N or BUTTON after M`;
+- `level.start(rx, ry)`.
+
+**Built.**
+- `counter a, b, …` on one line.
+- `score … extra life every N [max M] [sound S [priority p]]`. The rules
+  make a `per game` threshold, `__life_next`, and a proc that check calls
+  after every `score +=`. It is a compare with no division: one life for
+  each `score +=`, which is enough for scores added a few points at a
+  time.
+- A screen's `after N or BUTTON after M: STMT`. At frame N, or at the
+  button from frame M on, once in a frame. N is read as arithmetic only,
+  so the line's `or` is not taken for a boolean.
+- `level.start(rx, ry)`: start's body from that room. The world gets a
+  `start_at` proc; the rest of start (tiles, room, present, entry, HUD)
+  is now shared by both.
+
+Boot to Shell uses two of them: `counter packages, keys`, and the
+Panic's `after 240 or fire after 30`, so a fire still held from the game
+does not skip the message. tests/zeta/games/rules.zt checks the five
+built ones on the MSX1 and the 48K. The "early" scenarios press fire
+before M and expect the title still there: Play's `cls` makes that test
+mean something.
+
+**Diagnosis: the gap is wider than five forms.** zt also builds none of
+these LIBRARY entries:
+- L20 (rules): `best`, the statement `lose life`, the packed BCD score
+  (zt's score is a u16), `safe n blink b`, `lives … max m`, `after k`,
+  `counter … max m`;
+- L1 (the world): `level.enter`, `go_edge`, `exit_edge`, `go(dx, dy)`.
+  LANDFALL's base.zt wrote its own exit_edge.
+
+They are now marked "not yet" in LIBRARY, and zt names them in its
+errors. The audit of the whole LIBRARY is mynos-3rsx.31.
+
+**Lesson.** A spec written before the compiler describes the language
+that was planned, not the one that exists. Each "built" note has to be
+earned by a test, and every line without one is suspect, however
+confident its wording.
+
+## 2026-12-02 — LANDFALL's whole-game video, and what it found in Zeta: hit's wrap, go's sprites
+
+**The video.** LANDFALL as Zeta compiles it, played from the title to
+the ending and back to the title in a headless openMSX (C-BIOS MSX2,
+60 Hz), recorded by openMSX's `record` (AVI, then an MP4).
+- The tool, in tmp/video, is msxdsl's own (landfall/tools/record_game.py
+  and tests/game_run.py: game_full.txt, the lives held at 3, each
+  phase's sys_frame and seed set at its first update). It runs on Zeta's
+  ROM through a name table: a scene's update and enter are Zeta's page-1
+  trampolines tr_B_p_S_P, or the proc itself in the home.
+- The re-sync values come from msxdsl's ROM.
+
+**Symptom 1.** The first recording ended with 26,500 points, where
+msxdsl's ends with 26,200, and Zeta's Descent lasted 730 frames longer.
+The picture comparisons had matched Descent up to its 8740th frame in
+run_rom.
+
+**Diagnosis.** In openMSX, with the same keys and the same re-sync, the
+two ROMs agree on the seed, sys_frame, the ship's position and the
+world's scroll for 4000 updates. Their pools first differ at update
+3965:
+- in msxdsl a shot takes a ground target at x 240, y 254 (its hp 4 → 3,
+  the shot gone);
+- in Zeta the same shot flies on.
+
+**Cause.** Zeta's `hit` compared the boxes modulo 2^16. msxdsl's aabb
+does it modulo 256, "wrap-safe": a box at y 254, 12 high, also covers
+0..9, so a target coming in at the top of the screen can be hit there.
+run_rom's play never had a shot meet a target across that edge.
+
+**Fix.** An axis whose two positions are bytes (and whose span fits a
+byte) is compared modulo 256, as msxdsl does. Wide positions (a world
+wider than the screen) keep 16 bits. Descent's last small picture
+difference (frame 6430, 62 pixels) went with it. The whole game's trace
+(score, lives, phase) is now the same event for event, 26,200 at the
+end. What is left is time:
+- the boot reaches the title 12 frames later;
+- Caves' enter takes 6 frames more.
+
+The play after each is the same.
+
+**Symptom 2.** On the title after a game over, and on the second title
+of the video, sprites of the scene before stayed on the screen.
+
+**Cause.** `go` empties the pools by clearing their alive flags. An
+actor with fixed sprites (slot N) keeps its entries in the shadow SAT,
+so its last frame stayed. `kill` hides them; msxdsl's begin() kills
+each group (clear()).
+
+**Fix.** `go` hides the fixed slots of every pool it empties. The title
+after Descent's game over is msxdsl's, pixel for pixel.
+
+**Lessons.**
+- Comparisons in one emulator, on one path through the game, certify
+  that path only. The video ran another path, in another emulator, and
+  found two bugs the 45 picture points never met.
+- When a port is meant to be faithful, the reference's own comment
+  ("wrap-safe") is the spec. Zeta had a comment too, "modulo 2^16":
+  both were deliberate, only one was msxdsl's.
+- The comparisons now take 47 s, not 45 min. One run per ROM saves the
+  pictures at every point (run_rom PNGS), and run_rom is native,
+  ocamlopt in the dev-x86_64 container, 12 times the bytecode.
+
+**Afterwards: Robotron on the 128K.** The suite then failed one
+scenario: Robotron's "zx" on the 128K read MEN 02 at frame 600, not 03.
+- No collision gave a different answer. With the 8-bit compare enabled
+  for one hit proc at a time, none changed the play; any group of three
+  did. It was the code's speed.
+- With the 16-bit hit the hero is lost between frames 601 and 610 anyway:
+  the scenario read the HUD on a knife's edge.
+
+It now reads it at 575 (both compilers, both Spectrums: MEN 03). A
+separate test checks hit's answers at the edges on the MSX2, 48K and
+128K (tmp/hitt).
+
+## 2026-12-02 — Zeta: the LIBRARY audited form by form (mynos-3rsx.31)
+
+**Symptom.** Doing mynos-3rsx.29, the five forms Boot to Shell had met
+turned out to be a sample. Other forms LIBRARY described were missing
+too: level.enter, go_edge, best, lose life.
+
+**Method.** Five agents each checked a part of LIBRARY.md against zt's
+sources: L0–L3, L4–L10, L11–L18, L19–L23, L24 to the end. Every gap was
+verified with a probe compiled by the current zt, in tmp/audit. Then
+five more agents marked their part from the reports: a bold **Not yet**,
+**zt today:** or **Built so far:** at the place the form is written. The
+parts were joined again and the tables checked (every row keeps its
+cells).
+
+**Diagnosis.** Of about 580 forms, about 320 are built and about 250 are
+not, or are built differently.
+- About a dozen "not built" marks were wrong; the forms are in fact
+  built: bank auto on scrollers, `vdp.cmd`, `topdown`, `fire … every`,
+  `scrolls with view`, `line_irq(on|off)`.
+- Four built members were undocumented: `vdp.display_page`,
+  `palette_table`, `putc`, `print`.
+- Whole subsystems are design only:
+  - the `ship` and `racer` controllers;
+  - `flow`, `waves`, `demo`, `banner`, `say`, `emits`;
+  - `ay.*` and `bios.*`;
+  - `font`, `cycle`, the palette schedule.
+- About twenty options were accepted and silently ignored. These are the
+  worst for a learner, because nothing says they did nothing.
+
+**Fix** (the owner's choice: honest, with errors, nothing new built).
+- LIBRARY carries 189 **Not yet**, 54 **zt today:** and 18 **Built so
+  far:** marks. L0 says what the marks mean.
+- zt now says "not yet" for the options it ignored:
+  - a scene's or screen's header options other than music and bank
+    (picture, palette, fade, world W);
+  - `text … color`;
+  - the hud's suffix, spaces, bar, while, icon empty;
+  - `moves patrol`'s turn, fly, axis;
+  - `bounds` on a platformer or topdown;
+  - a twinstick's feet and blocking;
+  - anims hurt/dead on a controller;
+  - `hurt … blink` and `hp` on a controller's actor;
+  - the legend's switch, say, on, spawn, and spawn with fields;
+  - txt tiles' paper, dedupe, mirror;
+  - a scroller's auto in a game without scenes.
+- Two test games had such options: topdown.zt (`scene Play world
+  level`) and Boot to Shell's bug (`moves patrol … turn walls turn
+  ledges`, which patrol does anyway). Both are gone.
+- Each missing subsystem has an issue: mynos-3rsx.32 to .45.
+
+**Lesson.** A library written before its compiler reads like a manual
+and is a plan. The cheapest guard is the compiler's: an option it does
+not read must be an error. An option accepted and ignored is a lie the
+documentation cannot correct. SPEC.md was not part of this audit and may
+hold the same kind of gaps.
+
+## 2026-12-02 — Zeta: the SPEC audited form by form too (mynos-3rsx.46)
+
+**Why.** After the LIBRARY (mynos-3rsx.31) the owner asked for the SPEC
+too: "dobbiamo essere precisi".
+
+**Method.** Four agents each audited a part of SPEC.md and marked it in
+the same pass, every gap verified with a probe built by the current zt
+(tmp/specaudit):
+- A1–A6;
+- A7–A11;
+- Part B;
+- Parts C–E. §H is history and kept as it is, but its "Not built" list,
+  read as today's state, was wrong and is fixed.
+
+The same check went over GUIDE.md, the agents' short guide, by hand.
+
+**Diagnosis.** SPEC now carries 101 **Not yet**, 74 **zt today:**, 22
+**Built so far:** and 29 comments in its examples.
+- Beyond the vocabulary LIBRARY already marked, Part A describes a
+  language core that is not built:
+  - enum, flags, str, record variables;
+  - assert, slices, most build functions;
+  - atomic, inline, budget, traits;
+  - `if msx2` in code, parts and .tap.
+- The audit also found real bugs, which give wrong results:
+  - `i16(f)`/`u16(f)` of a fix keep the raw 8.8 bits;
+  - a constant with `hz` is computed at run time, differently from its
+    folded twin (100 * hz // 60 → 112 // 60);
+  - an actor with vocabulary lines and no update never runs its
+    scripts;
+  - an actor with a sprite and no update is never drawn;
+  - a PT3 song on the 128K fails at link.
+
+  They are mynos-3rsx.47, for 0.6, with the rest.
+- GUIDE still said "MSX2 to come" and pointed to LIBRARY's last section
+  as the list of what is built.
+
+**Fix.**
+- SPEC marked, with a note at its head on what the marks mean. GUIDE
+  updated: the four machines, the marks, the namespaces, the MSX2's
+  bitmaps, scrollers, palettes and VDP commands, MegaROM and the banks.
+- zt now says "not yet", or gives a real error, for these:
+  - words after `on vblank` (`on vblank first`);
+  - `else when` (it was read as else);
+  - a `when` name that is no machine (`when megarom` was always false);
+  - `inline`, `budget`, `asm … out`;
+  - `number …` and `blink …` words other than digits and every;
+  - `palette`/`fade` off the MSX2 (no effect on the MSX1, a link error
+    on the ZX);
+  - a pool's `hurt … priority` (dropped);
+  - `hurt … respawn` values a controller does not do, and a `respawn:`
+    method on a controller's actor (never called);
+  - a `hud` without a world of rooms (never drawn);
+  - `music S` in a game without songs (but a machine whose music is left
+    out stays fine).
+- Not refused: `reduce` on the MSX. It is the Spectrum's, and a source
+  for every machine carries it.
+- The fixes go in 0.6: the epic mynos-3rsx.51 gathers mynos-3rsx.32–.45,
+  .47, .49, .50 and .51.1.
+
+**Lesson.** The first draft of a check is as fallible as the code. The
+music check broke three games on the 48K, where `music none on zx48`
+leaves the songs out on purpose. The suite caught it before a commit.
+
+## 2026-12-03 — zt test in MyNOS: two differences from the host's harness
+
+**Symptom.** zeta 0.5's examples, tried in MyNOS (QEMU, local packages)
+before publishing, failed where tests/zeta/run.sh passes them:
+- Boot to Shell's zx scenarios: no "000000    00   0" (shown as
+  "000000   ?00  ?0"). Robotron's "title again" on the zx48 and zx128
+  failed the same way.
+- Robotron's three MSX2 scenarios: a screen of "?", 32 sprites. It
+  failed on i386 and x86-64 alike. The ROM built in MyNOS was identical
+  to the host's.
+
+**Diagnosis.** A debug build of zt_emu printed the machine's state. The
+MSX2 was at frame 226, with an offset of -1779. The MSX1 reference's
+`first_tick` had hit its 2000-frame limit.
+
+**Cause.**
+- The Spectrum's screen text marks cells that are not characters with
+  "?". run_zx.ml blanks them before matching; zt_emu did not, so the
+  HUD's icons broke the line.
+- zt_emu's `first_tick` waited for sys_frame at 0, then 1, from the
+  moment the cartridge was loaded. run_rom.ml waits for the INIT first.
+  Before the INIT the counter's RAM holds what came before. In
+  Robotron's MSX1 build the 0 was never seen.
+
+**Fix.** zt_emu blanks the Spectrum's "?" cells. `first_tick` runs to a
+breakpoint on the INIT (emu/1's `Break`, `Frames` stopping on `Hit`)
+and then waits for the counter, as run_rom.ml does. Every example's
+scenarios then passed in MyNOS, on i386 and x86-64.
+
+**Lesson.** The harness exists twice, on the host and in MyNOS. Every
+rule of one (what a cell reads as, where the count starts) must be the
+other's too. A source comment in zt_emu now names run_rom.ml and
+run_zx.ml at each rule.
+
+## 2026-12-03 — The browser package removed (mynos-quc4)
+
+**Symptom.** Two browsers. The `browser` package (phase 1 to 3 and CSS
+level A, 2026-11-22 and 23) was a first quick attempt. Ariadne, on the
+`browser` branch, is the browser being developed: the HTML Standard's
+parser, the cascade, flexbox and grid, JavaScript in jsd.
+
+**Decision.** At the owner's request, `browser` is removed: the
+sources (`packages/browser`), the check in the seventh boot
+(`browser --dump` of a page with entities, a link, a form and a table),
+its lines in the README and the manual, and its entry in
+mynos-packages. The decision documents (`doc/decisions/browser.md`,
+`netsurf.md`) and `BROWSER-TODO.md` still say that `packages/browser`
+stays. They are Ariadne's, so they are left to its branch. The code is
+still in git history: `git show 3cd1aa3:packages/browser/html.ml`.
+
+**Lesson.** A quick first version, kept next to the real one, needs its
+own checks, its own entries and its own upgrades. Once the real one is
+coming, removing the first one costs less than keeping the two in step.

@@ -117,7 +117,8 @@ type t = {
   mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
   mutable scroll_y : bool;            (* ... down *)
   mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
-  mutable vertical_align : string;
+  mutable vertical_align : string;     (* a keyword; "length": va_len's *)
+  mutable va_len : length;            (* vertical-align's length or percentage (of the line height): raised by it *)
   (* flexbox *)
   mutable flex_direction : string;
   mutable flex_wrap : bool;
@@ -208,7 +209,7 @@ let initial () = {
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = Smap.empty;
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
-  clipped = false; vertical_align = "baseline";
+  clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
   basis_content = false; basis_kw = ""; width_kw = ""; height_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
@@ -1377,7 +1378,9 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ Func ("inset", _) ] -> ()
      | _ -> if ident v = Some "none" then s.clipped <- false)
   | "vertical-align" ->
-    (match ident v with Some a -> s.vertical_align <- a | None -> ())
+    (match ident v with
+     | Some a -> s.vertical_align <- a
+     | None -> len (fun l -> s.vertical_align <- "length"; s.va_len <- l))
   | "flex-direction" -> Option.iter (fun d -> s.flex_direction <- d) (ident v)
   | "flex-wrap" -> Option.iter (fun w -> s.flex_wrap <- w <> "nowrap"; s.wrap_reverse <- w = "wrap-reverse") (ident v)
   | "flex-flow" ->
@@ -1852,11 +1855,157 @@ and supports_one inner =
     List.mem (Cssgrammar.unaliased p) known
     && (match Css.declaration inner with
         | Some d -> Cssgrammar.valid d.name d.value && (match p with
-            | "display" -> List.for_all (fun i -> display_of i <> None
-                                                  && not (List.mem i [ "grid"; "inline-grid"; "flex"; "inline-flex" ])) (idents d.value)
+            | "display" -> List.for_all (fun i -> display_of i <> None) (idents d.value)
             | _ -> true)
         | None -> false)
   | l -> supports l
+
+(* ---- where @import and @namespace may be (CSS Syntax 3, CSS Cascade 5,
+   CSS Namespaces 3) ---- *)
+
+(* an @import's prelude: its URL (a url() or a string), then layer or
+   layer(name), then supports(a condition or a declaration), then a media
+   query list *)
+type import_prelude = { i_url : string; i_layer : string option; i_supports : cv list option; i_media : cv list }
+
+let import_prelude (prelude : cv list) =
+  let rec ws = function Tok Whitespace :: r -> ws r | l -> l in
+  let url = function
+    | Tok (Url u) :: r | Tok (String u) :: r -> Some (u, r)
+    | Func ("url", args) :: r -> (match Css.trim args with [ Tok (String u) ] -> Some (u, r) | _ -> None)
+    | _ -> None in
+  (* a layer's name: identifiers joined by dots *)
+  let layer_name args =
+    let rec go acc = function
+      | [ Tok (Ident i) ] -> Some (String.concat "." (List.rev (i :: acc)))
+      | Tok (Ident i) :: Tok (Delim ".") :: r -> go (i :: acc) r
+      | _ -> None in
+    go [] (Css.trim args) in
+  match url (ws prelude) with
+  | None -> None
+  | Some (u, r) ->
+    (* (a layer() or supports() the grammar refuses: not one, but the
+       start of the media query list, which it makes invalid: not all) *)
+    let i_layer, r = match ws r with
+      | Tok (Ident l) :: r' when String.lowercase_ascii l = "layer" -> (Some "", r')
+      | Func ("layer", args) :: r' -> (match layer_name args with Some n -> (Some n, r') | None -> (None, r))
+      | _ -> (None, r) in
+    let i_supports, r = match ws r with
+      | Func ("supports", args) :: r' when Css.trim args <> [] -> (Some (Css.trim args), r')
+      | _ -> (None, r) in
+    Some { i_url = u; i_layer; i_supports; i_media = Css.trim r }
+
+(* a media query (Media Queries 4's grammar; a list's that is not one
+   reads "not all"): a condition, or a type maybe after not or only, maybe
+   followed by and and a condition without or. Any parenthesized group or
+   function is one (<general-enclosed>: unknown, not invalid) *)
+let media_query_valid (q : cv list) =
+  let kw k = function Tok (Ident i) -> String.lowercase_ascii i = k | _ -> false in
+  let paren = function Css.Block ('(', _) | Func _ -> true | _ -> false in
+  let rec chain op = function
+    | [] -> true
+    | o :: x :: r when kw op o && paren x -> chain op r
+    | _ -> false in
+  let condition ~or_ = function
+    | [ n; x ] when kw "not" n && paren x -> true
+    | x :: r when paren x -> chain "and" r || (or_ && chain "or" r)
+    | _ -> false in
+  let media_type = function
+    | Tok (Ident t) -> not (List.mem (String.lowercase_ascii t) [ "only"; "not"; "and"; "or"; "layer" ])
+    | _ -> false in
+  let typed = function
+    | t :: r when media_type t -> (match r with [] -> true | a :: c when kw "and" a -> condition ~or_:false c | _ -> false)
+    | _ -> false in
+  match List.filter (fun c -> c <> Tok Whitespace) q with
+  | [] -> false
+  | toks when condition ~or_:true toks -> true
+  | m :: r when kw "not" m || kw "only" m -> typed r
+  | toks -> typed toks
+
+(* an @import's supports(): a condition, or a declaration *)
+let import_supported i = match i.i_supports with Some c -> supports_one c | None -> true
+
+(* an @namespace's prelude: a prefix maybe, then a URL or a string *)
+let namespace_prelude (prelude : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) prelude with
+  | [ Tok (Url u) ] | [ Tok (String u) ] -> Some (None, u)
+  | [ Tok (Ident p); (Tok (Url u) | Tok (String u)) ] -> Some (Some p, u)
+  | [ Func ("url", a) ] -> (match Css.trim a with [ Tok (String u) ] -> Some (None, u) | _ -> None)
+  | [ Tok (Ident p); Func ("url", a) ] -> (match Css.trim a with [ Tok (String u) ] -> Some (Some p, u) | _ -> None)
+  | _ -> None
+
+(* a sheet's top-level rules, those that may not be where they are
+   dropped: an @import after any rule but @charset, @layer statements and
+   other @imports; an @namespace after any rule but those and @namespaces;
+   either with a prelude its grammar refuses. (Rules within others: no
+   @import, no @namespace at all: [nested_rules]) *)
+let known_at = [ "media"; "supports"; "layer"; "scope"; "document"; "-moz-document"; "keyframes"; "-webkit-keyframes";
+                 "font-face"; "page"; "property"; "counter-style"; "container"; "starting-style";
+                 "font-palette-values"; "font-feature-values"; "view-transition" ]
+let top_rules (rules : Css.rule list) =
+  (* 0: @imports may come; 1: @namespaces may; 2: neither *)
+  let place = ref 0 in
+  List.filter (fun (r : Css.rule) -> match r with
+      | Css.At { name; prelude; block = None } when String.lowercase_ascii name = "import" ->
+        !place = 0 && import_prelude prelude <> None
+      | Css.At { name; prelude; block = None } when String.lowercase_ascii name = "namespace" ->
+        let ok = !place <= 1 && namespace_prelude prelude <> None in
+        if ok then place := 1; ok
+      | Css.At { name; block = None; _ } when (let n = String.lowercase_ascii name in n = "layer" || n = "charset") -> true
+      | Css.At { name; _ } when not (List.mem (String.lowercase_ascii name) known_at) -> true
+      | _ -> place := 2; true) rules
+(* whether a sheet's text has @imports (a <style>'s critical subresources,
+   the HTML Standard's): they come before all but @charset, @layer
+   statements and at-rules not known (top_rules), so its first rules are
+   enough to tell, without parsing all of it *)
+let has_imports text =
+  let n = String.length text in
+  let rec ws i =
+    if i < n && Css.is_ws text.[i] then ws (i + 1)
+    else if i + 1 < n && text.[i] = '/' && text.[i + 1] = '*' then
+      (match String.index_from_opt text (i + 2) '*' with
+       | Some j when j + 1 < n && text.[j + 1] = '/' -> ws (j + 2)
+       | Some j -> ws_star (j + 1)
+       | None -> n)
+    else i
+  and ws_star i = (* within a comment, after a '*' not closing it *)
+    match String.index_from_opt text i '*' with
+    | Some j when j + 1 < n && text.[j + 1] = '/' -> ws (j + 2)
+    | Some j -> ws_star (j + 1)
+    | None -> n in
+  (* past an at-rule: its ';', or its block's '}' (strings and nesting
+     minded) *)
+  let rec past i depth =
+    if i >= n then n
+    else match text.[i] with
+      | ';' when depth = 0 -> i + 1
+      | '{' -> past (i + 1) (depth + 1)
+      | '}' -> if depth <= 1 then i + 1 else past (i + 1) (depth - 1)
+      | ('"' | '\'') as q ->
+        let rec str j = if j >= n then n else if text.[j] = '\\' then str (j + 2) else if text.[j] = q then j + 1 else str (j + 1) in
+        past (str (i + 1)) depth
+      | '\\' -> past (i + 2) depth
+      | _ -> past (i + 1) depth in
+  let rec go i =
+    let i = ws i in
+    if i < n && text.[i] = '@' then begin
+      let j = ref (i + 1) in
+      while !j < n && Css.is_name text.[!j] do incr j done;
+      let name = String.lowercase_ascii (String.sub text (i + 1) (!j - i - 1)) in
+      if name = "import" then true
+      else if name = "charset" || not (List.mem name known_at) then go (past !j 0)
+      else if name = "layer" then
+        (* a statement, not a block *)
+        let k = past !j 0 in
+        if k > 0 && text.[k - 1] = ';' then go k else false
+      else false
+    end else false in
+  go 0
+
+let nested_rules (rules : Css.rule list) =
+  List.filter (function
+      | Css.At { name; _ } -> let n = String.lowercase_ascii name in n <> "import" && n <> "namespace"
+      | _ -> true) rules
 
 (* ---- style sheets ---- *)
 
@@ -1990,12 +2139,12 @@ let flatten ~origin ?base ?(media = []) rules_in =
        | None -> ());
       go media rest
     | Css.At { name = "media"; prelude; block = Some b } :: rest ->
-      go (prelude :: media) (Css.block_rules b); go media rest
+      go (prelude :: media) (nested_rules (Css.block_rules b)); go media rest
     | Css.At { name = "supports"; prelude; block = Some b } :: rest ->
-      if supports prelude then go media (Css.block_rules b);
+      if supports prelude then go media (nested_rules (Css.block_rules b));
       go media rest
     | Css.At { name = ("layer" | "scope" | "document" | "-moz-document"); block = Some b; _ } :: rest ->
-      go media (Css.block_rules b); go media rest
+      go media (nested_rules (Css.block_rules b)); go media rest
     | Css.At { name = ("keyframes" | "-webkit-keyframes"); prelude; block = Some b } :: rest ->
       (* (CSS Animations 3: its name an identifier or a string; a keyframe
          selector from, to, or percentages, a comma's list; !important
@@ -2021,13 +2170,15 @@ let flatten ~origin ?base ?(media = []) rules_in =
       Option.iter (fun f -> faces := f :: !faces) (font_face ?base (Css.declarations b));
       go media rest
     | Css.At { name = "import"; prelude; block = None } :: rest ->
-      (match prelude with
-       | (Tok (Url u) | Tok (String u) | Func ("url", [ Tok (String u) ])) :: q ->
-         imports := (u, Css.trim q) :: !imports
+      (* (where it may be: [top_rules]; a supports() Ariadne does not
+         meet: not fetched; its layer: as an unlayered sheet's, layers
+         not being ordered apart) *)
+      (match import_prelude prelude with
+       | Some i when import_supported i -> imports := (i.i_url, i.i_media) :: !imports
        | _ -> ());
       go media rest
     | _ :: rest -> go media rest in
-  go media rules_in;
+  go media (top_rules rules_in);
   { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
 
 (* a sheet's rules given its number, one no other sheet has *)
@@ -2689,7 +2840,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
         | "max-width" -> s.max_width <- src.max_width
         | "position" -> s.position <- src.position
-        | "vertical-align" -> s.vertical_align <- src.vertical_align
+        | "vertical-align" -> s.vertical_align <- src.vertical_align; s.va_len <- src.va_len
         | "float" -> s.float_ <- src.float_
         | "opacity" -> s.own_opacity <- src.own_opacity
         | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
@@ -3190,13 +3341,17 @@ let sources_of_link (n : Dom.node) =
     else []
   | _ -> []
 
+(* a <style>'s sheet: its text (a script's CSSOM edits' if it is the
+   one they were made to) *)
+let source_of_style (n : Dom.node) =
+  let t = Dom.text_content n in
+  let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
+  Inline_sheet ((match over with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media")
+
 let sources (doc : Dom.node) =
   let out = ref [] in
-  let over n = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Dom.iter (fun n ->
-      if Dom.is_html n "style" then
-        let t = Dom.text_content n in
-        out := Inline_sheet ((match over n with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media") :: !out
+      if Dom.is_html n "style" then out := source_of_style n :: !out
       else if Dom.is_html n "link" then out := List.rev_append (sources_of_link n) !out) doc;
   let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
   List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra

@@ -75,9 +75,10 @@ actor Hero platformer speed 1.5 jump -4.0 cut -4.0 hitbox (0, 0, 12, 16) sprite 
 # up to three at once (a pool); `anim [0, 1] every 8` switches its two
 # frames every 8 frames. Their art is 16 x 16 like the camel's.
 
-# A bug patrols its floor, turning round at walls and at the floor's ends.
+# A bug patrols its floor: `moves patrol` turns it round at walls and
+# at the floor's ends.
 actor Bug max 3 sprite bug_s anim [0, 1] every 8 hitbox (2, 8, 12, 8):
-    moves patrol speed 0.5 turn walls turn ledges
+    moves patrol speed 0.5
     harms Hero
 
 # A segfault flutters: right for 64 frames, then left (a square wave),

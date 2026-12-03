@@ -185,6 +185,53 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* vertical-align (CSS 2.1 10.8.1): atomic boxes at the parent's
+     baseline, raised by a length, middle at the x-height's half, at the
+     line box's top and bottom; the line box as tall as they need *)
+  (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><div id=l>x<img id=b style="width:10px;height:10px">
+     <img id=r style="width:10px;height:10px;vertical-align:5px"><img id=m style="width:20px;height:20px;vertical-align:middle">
+     <img id=t style="width:10px;height:10px;vertical-align:top"><img id=o style="width:60px;height:60px;vertical-align:bottom">
+     <img id=tt style="width:10px;height:10px;vertical-align:text-top"></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let y id = match Layout.element_box idx (find id) with Some r -> r.ry | None -> -1 in
+   let h id = match Layout.element_box idx (find id) with Some r -> r.rh | None -> -1 in
+   let base = y "b" + 10 in
+   check "layout: vertical-align: a length, middle, top, bottom, text-top"
+     (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
+      && base > 40 && y "tt" < base - 10));
+  (* text-align: justify: a wrapped line's words spread to its edges, the
+     last line and one a <br> ends at the start *)
+  (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><p id=p style="width: 200px; text-align: justify; margin: 0">aa bb cc dd ee ff gg hh ii jj kk ll mm nn<br>oo pp qq rr ss tt uu vv ww xx yy zz aa bb cc dd</p>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   (* the words' right ends, by line *)
+   let ends = Hashtbl.create 8 in
+   Array.iter (function
+       | Layout.Text { x; y; s; font; _ } -> let e = x + Fonts.width font s in
+         Hashtbl.replace ends y (max e (Option.value (Hashtbl.find_opt ends y) ~default:0))
+       | _ -> ()) page.items;
+   let lines = List.sort compare (Hashtbl.fold (fun y e acc -> (y, e) :: acc) ends []) in
+   let n = List.length lines in
+   (* lines: wrapped (justified, at 200), the one the br ends, wrapped, the last *)
+   let br_line = List.length (List.filter (fun (_, e) -> e >= 198) lines) in
+   check "layout: text-align: justify, the last line and a forced break's not"
+     (n >= 4 && snd (List.nth lines (n - 1)) < 190 && br_line = n - 2
+      && List.exists (fun (_, e) -> e < 190) (List.filteri (fun i _ -> i < n - 1) lines)));
+  (* CSSOM View: a transformed element's box as laid out (offsetWidth,
+     clientWidth) and its bounds after the transform (getBoundingClientRect);
+     a child's likewise (mynos-3a9g.45) *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=t style="transform: scale(0.5); transform-origin: 0 0; width: 200px; height: 100px"><p id=c style="margin:0; width: 80px; height: 20px">x</p></div>
+     <div id=u style="width: 30px; height: 10px"></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let wh ?laid id = match Layout.element_box ?laid idx (find id) with Some r -> (r.rx, r.ry, r.rw, r.rh) | None -> (-1, -1, -1, -1) in
+   check "layout: a transformed box as laid out, and its bounds after the transform"
+     (wh ~laid:true "t" = (0, 0, 200, 100) && wh "t" = (0, 0, 100, 50)
+      && wh ~laid:true "c" = (0, 0, 80, 20) && wh "c" = (0, 0, 40, 10)
+      && wh ~laid:true "u" = wh "u"));
   (* a box replayed lower (the box above it grew): its transformed groups
      as laying it out there gives them, their items moved and the same
      transform about the moved origin (mynos-3a9g.71) *)
@@ -207,6 +254,28 @@ let sources () =
    if x <> y then (match first_difference x y with
        | Some (i, p, q) -> Printf.printf "line %d: %s (replayed) vs %s (whole)\n" i p q | None -> ());
    check "layout: a replayed box's transformed groups as the whole layout's" (replayed > 0 && x = y));
+  (* @import's grammar (CSS Cascade 5) and its place, @namespace's (CSS
+     Syntax 3): out of place, or with a prelude the grammar refuses,
+     dropped; supports() not met: not imported *)
+  (let imports t = List.map (fun (u, m) -> (u, Css.to_string m)) (Style.parse_sheet t).imports in
+   check "style: @import's url, layer, supports() and media"
+     (imports {|@import url("a.css") layer(x.y) supports(display: grid) screen and (min-width: 1px);|}
+      = [ ("a.css", "screen and (min-width: 1px)") ]
+      && imports {|@import "b.css" layer;|} = [ ("b.css", "") ]
+      && imports {|@import url(c.css) supports(not (display: grid));|} = []
+      && imports {|@import supports(display: flex);|} = [] && imports {|@import ;|} = []
+      (* (a layer() the grammar refuses: the media query list's start, never met) *)
+      && imports {|@import url(d.css) layer(1x);|} = [ ("d.css", "layer(1x)") ]);
+   check "style: a <style>'s text has @imports, told by its first rules"
+     (Style.has_imports {| /* a; */ @charset "x;"; @layer a, b; @foo { x: "}" } @IMPORT url(a);|}
+      && not (Style.has_imports {|p { } @import url(a);|}) && not (Style.has_imports {|@layer a { } @import "b";|})
+      && not (Style.has_imports {|@media all { @import "c"; }|}) && not (Style.has_imports "")
+      && not (Style.has_imports {|@importx "d";|}));
+   check "style: @import only before the other rules, not within one"
+     (imports {|@charset "utf-8"; @layer a; @import "e.css"; @namespace svg url(x); @import "f.css";|} = [ ("e.css", "") ]
+      && imports {|p { color: red } @import "g.css";|} = []
+      && imports {|@media all { @import "h.css"; } @import "i.css";|} = []
+      && imports {|@foo; @import "j.css";|} = [ ("j.css", "") ]));
   (* rules of equal specificity: in their sheets' order in the document
      (an imported sheet before its importer), not in the order the sheets
      were parsed (CSS Cascade 4, order of appearance; mynos-3a9g.72) *)

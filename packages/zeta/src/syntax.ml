@@ -676,6 +676,7 @@ and compound src l toks =
     let inputs = if is_op st "(" then (advance st; call_args st) else [] in
     let inputs = List.map (function Named (r, e) -> (r, e) | Pos _ -> err no "asm(a = …, hl = …): registers by name") inputs in
     let out = if is_name st "out" then (advance st; Some (name st)) else None in
+    if out <> None then err no "asm … out REG: not yet (an asm block is a statement)";
     finish st;
     let text = String.concat "\n" (raw_block src l.indent) in
     mk (Asm (inputs, out, text))
@@ -947,7 +948,19 @@ let scene_body src (l : line) scname screen_ keep sopts =
             let h, rest = header src m toks in
             let st = { toks = h; no = m.no } in
             let kind = name st in
-            let arg = if kind = "after" then Some (expr st) else (let k = name st in Some { e = Name k; at = m.no }) in
+            let arg = if kind = "after" then begin
+                (* (N's arithmetic only: its "or" is the line's) *)
+                let n = arith st in
+                (* after N or BUTTON after M (LIBRARY L19) *)
+                if is_name st "or" then begin
+                  advance st;
+                  let k = name st in
+                  if not (is_name st "after") then err m.no "after N or BUTTON after M: STMT";
+                  advance st;
+                  let mm = expr st in
+                  Some { e = List [ n; { e = Name k; at = m.no }; mm ]; at = m.no }
+                end else Some n
+              end else (let k = name st in Some { e = Name k; at = m.no }) in
             finish st;
             handlers := (kind, arg, stmt_block src m.indent rest m.no) :: !handlers
           | TName (("every" | "after") as kind) :: _ when not screen_ ->
@@ -1053,6 +1066,9 @@ let rec decl ?(at = 0) src =
       let ps = params st in
       let ret = if is_op st "->" then (advance st; Some (ty st)) else None in
       let budget = if is_name st "budget" then (advance st; match next st with TInt v -> Some v | t -> err no "budget N, not %s" (show t)) else None in
+      (* (SPEC A6: inline and budget are not built: nothing reads them) *)
+      if inline then err no "inline proc: not yet (a proc is a call)";
+      if budget <> None then err no "proc … budget N: not yet (nothing checks it)";
       let bank = if is_name st "bank" then (advance st; match next st with
         | TInt v -> Some v | TName "auto" -> Some (-1)          (* bank auto: the compiler's choice *)
         | t -> err no "bank N or bank auto, not %s" (show t)) else None in
@@ -1212,8 +1228,12 @@ let rec decl ?(at = 0) src =
       mk (if kw = "map" then Map w else World w)
     | TName "song" :: TName n :: TOp "=" :: TName "pt3" :: TStr f :: rest ->
       (* song NAME = pt3 "f.pt3" [once]: a Vortex Tracker II module *)
-      let opts = List.map (function TName w -> w, None | t -> err no "%s is not expected here" (show t)) rest in
-      mk (Song (n, [ ('p', f) ], opts))
+      let rec opts = function
+        | [] -> []
+        | TName "bank" :: TName "auto" :: r -> ("bank", Some { e = Name "auto"; at = no }) :: opts r
+        | TName w :: r -> (w, None) :: opts r
+        | t :: _ -> err no "%s is not expected here" (show t) in
+      mk (Song (n, [ ('p', f) ], opts rest))
     | TName "song" :: TName n :: TOp "=" :: TName "mml" :: rest ->
       (* song NAME = mml a: "…" b: "…" c: "…" [once] [volume n] *)
       let st = { toks = rest; no } in
@@ -1247,10 +1267,14 @@ let rec decl ?(at = 0) src =
     | TName "sfx" :: TName n :: TOp "=" :: TName "afb" :: TStr path :: rest ->
       (* an ayFX bank: n.NAME of each effect, by its name in the bank or
          by names "a b c" *)
-      let names = match rest with
+      (* (bank auto at the end: the audio bank) *)
+      let bank, rest = match List.rev rest with
+        | TName "auto" :: TName "bank" :: r -> [ "bank", Some { e = Name "auto"; at = no } ], List.rev r
+        | _ -> [], rest in
+      let names = bank @ match rest with
         | [] -> []
         | [ TName "names"; TStr s ] -> [ "names", Some { e = Str s; at = no } ]
-        | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"]" n in
+        | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"] [bank auto]" n in
       mk (Sfx (n, ("afb", Some { e = Str path; at = no }) :: names))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
       (* another machine's kind: kept for the check to refuse if chosen *)
@@ -1295,7 +1319,9 @@ let rec decl ?(at = 0) src =
           (match tokenize m.no m.text with
            | TName "else" :: _ as et ->
              src.i <- src.i + 1;
-             let _, erest = header src m et in
+             let eh, erest = header src m et in
+             (* else when X: (a chain) is not built: it was read as else *)
+             if List.length eh > 1 then err m.no "else …: when chains are not built (else: only)";
              block erest
            | _ -> [])
         | _ -> [] in
@@ -1319,7 +1345,12 @@ let rec decl ?(at = 0) src =
       let st = { toks = List.tl h; no } in
       let ev = name st in
       let rec words acc = if at_end st then List.rev acc else words (name st :: acc) in
-      mk (On (ev, words [], b))
+      (* (on vblank first: SPEC A9's, not built: every word after the
+         event an error, not ignored) *)
+      (match words [] with
+       | [] -> ()
+       | w :: _ -> err no "on %s %s: not yet" ev w);
+      mk (On (ev, [], b))
     | t :: _ -> err no "%s does not start a declaration" (show t)
     | [] -> err no "an empty declaration"
 

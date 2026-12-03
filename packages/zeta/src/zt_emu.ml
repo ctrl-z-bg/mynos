@@ -78,13 +78,15 @@ let call c r =
   | Ipc.Protocol_error m -> die "%s: %s" (E.I.service c) m
 
 (* the screen as text: the emulator's, or (screen 2, the font at its
-   codes) the name table read as characters *)
-let screen_lines c =
+   codes) the name table read as characters; the Spectrum's cells that
+   are not characters ("?") blanks, as tests/zeta/run_zx.ml reads them *)
+let screen_lines m c =
   let text = try E.I.call c E.Screen_text with Ipc.Remote_error _ ->
     let b = call c (E.Peek (E.Vram, 0x1800, 768)) in
     String.concat "\n" (List.init 24 (fun row ->
         String.init 32 (fun col -> let v = List.nth b (row * 32 + col) in
                          if v >= 32 && v < 127 then Char.chr v else ' '))) in
+  let text = if zx m then String.map (fun c -> if c = '?' then ' ' else c) text else text in
   List.filter_map (fun l -> let l = String.trim l in if l = "" then None else Some ("screen: " ^ l))
     (String.split_on_char '\n' text)
 
@@ -99,16 +101,28 @@ let sprites c =
 
 (* the frame at which the game counts its first (sys_frame, cleared by
    it, at 1): a scenario's frames are the MSX1's, and the MSX2's C-BIOS
-   takes longer to start a cartridge *)
+   takes longer to start a cartridge. As tests/zeta/run_rom.ml: first the
+   frame its INIT (the header's bytes 2-3) runs, then the counter at 0,
+   then at 1; before the INIT the counter's RAM holds what the BIOS, or
+   the game loaded before, left there (Robotron's MSX1 build: a counter
+   never seen at 0, the 2000 frames' limit reached, the MSX2's scenarios
+   run 1779 frames early) *)
 let first_tick c (o : Gen.output) rom =
+  ignore (call c E.Pause);
+  ignore (call c (E.Load rom));
+  let r = In_channel.with_open_bin rom In_channel.input_all in
+  let init = Char.code r.[2] lor (Char.code r.[3] lsl 8) in
+  let id = call c (E.Break (E.Exec, init, 1)) in
+  let rec boot f = if f > 2000 then f else
+      match call c (E.Frames 1) with E.Hit _ -> f | _ -> boot (f + 1) in
+  let f0 = boot 0 in
+  call c (E.Unbreak id);
   match List.assoc_opt "sys_frame" o.Gen.symbols with
-  | None -> 0
+  | None -> f0
   | Some a ->
-    ignore (call c E.Pause);
-    ignore (call c (E.Load rom));
     let is v = call c (E.Peek (E.Cpu, a, 2)) = [ v; 0 ] in
-    let rec until v f = if f > 2000 || is v then f else (ignore (call c (E.Frames 1)); until v (f + 1)) in
-    until 1 (until 0 0)
+    let rec until v f = if f > f0 + 2000 || is v then f else (ignore (call c (E.Frames 1)); until v (f + 1)) in
+    until 1 (until 0 f0)
 
 (* a test's keys are the default controls', named as on the MSX: on the
    Spectrum the directions are its cursor keys 7 6 5 8 (run_zx.ml's rule) *)
@@ -146,7 +160,7 @@ let play ?(offset = 0) m c (o : Gen.output) rom (s : Zt.scenario) =
   let logs = List.filter_map (fun l -> if l = "" then None else Some ("log: " ^ l))
       (String.split_on_char '\n' (call c E.Debug_text)) in
   (* the sprites line: the MSX's VDP's (the Spectrum's are in software) *)
-  screen_lines c @ (if zx m then [] else [ Printf.sprintf "sprites: %d" (sprites c) ]) @ logs
+  screen_lines m c @ (if zx m then [] else [ Printf.sprintf "sprites: %d" (sprites c) ]) @ logs
 
 let with_headless m f =
   let out = Printf.sprintf "/tmp/zt-%s-%d.txt" m.target (Mynos.getpid ()) in

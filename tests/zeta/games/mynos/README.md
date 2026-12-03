@@ -106,7 +106,7 @@ LIBRARY in `packages/zeta/doc`.
 ## How it is tested
 
 The comment lines at the top of mynos.zt (`# frames:`, `# keys:`,
-`# expect screen:`…) are scenarios for the test suite. `tests/zeta/run.sh`
-builds the game for each machine, plays the scenarios in an emulator and
-checks what the screen shows: the title's log, the first rooms, the
-game over.
+`# expect screen:`…) are its scenarios. `zt test mynos.zt` builds the
+game for each machine, plays the scenarios in an emulator and checks
+what the screen shows: the title's log, the first rooms, the game over
+(in the repository, the test suite `tests/zeta/run.sh` does the same).

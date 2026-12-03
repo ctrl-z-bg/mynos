@@ -22,7 +22,7 @@ const FONT_Y = 48                   # the three sheets one under the other in pa
 const ROVER_Y = 64
 
 object canvas = Canvas(page 0)
-object station = BitmapWorld(rooms "base/rooms.csv", cells cells_i, flags "base/cells.csv", palette base_p, bottom 20, page 0, cells_per_frame (10, 10), fade_out B_FADE_OUT, fade_in B_FADE_IN, spawns "base/spawns.csv", pools [Sentry, Turret], canvas canvas, bank 7)
+object station = BitmapWorld(rooms "base/rooms.csv", cells cells_i, flags "base/cells.csv", palette base_p, bottom 20, page 0, cells_per_frame (10, 10), fade_out B_FADE_OUT, fade_in B_FADE_IN, spawns "base/spawns.csv", pools [Sentry, Turret], canvas canvas, bank auto)
 const SOLID = 1                     # cells.csv's flags
 const HAZARD = 2
 const DOOR = 4
@@ -64,8 +64,8 @@ sprite burst_s = png "base/sprites/boom.png" size 16 palette base_p shared group
 const K_CHIP = 0
 const K_LIFE = 1
 
-song base_m = mml "music/base.mml"
-object aim = Aim(dirs 32, speeds [1.25], cell 16, bank 7)    # Descent's aimed bullets
+song base_m = mml "music/base.mml" bank auto
+object aim = Aim(dirs 32, speeds [1.25], cell 16, bank auto)    # Descent's aimed bullets
 
 # the rooms (room r = ry * 3 + rx)
 const AIRLOCK_HALL = 7

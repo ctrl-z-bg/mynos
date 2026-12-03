@@ -10,8 +10,12 @@
    as it is now) *)
 type geometry = {
   box : Dom.node -> (int * int * int * int * int array) option;
-      (* the border box on the page, and the borders' widths (top, right,
-         bottom, left); None: no box (display: none) *)
+      (* the border box on the page (transformed: its bounds), and the
+         borders' widths (top, right, bottom, left); None: no box
+         (display: none) *)
+  laid_box : Dom.node -> (int * int * int * int) option;
+      (* the border box as laid out, before transforms (CSSOM View's
+         offset and client sizes); None: the same as box's *)
   viewport : unit -> int * int * int * int;         (* scroll x, y; width, height (no layout) *)
   page_height : unit -> int;                        (* the page's height (a layout) *)
   scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
@@ -25,7 +29,7 @@ type geometry = {
 }
 
 let no_geometry = {
-  box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
+  box = (fun _ -> None); laid_box = (fun _ -> None); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
@@ -71,6 +75,7 @@ type t = {
   mutable frame_realm : Dom.node -> string list;
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
+  mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
@@ -112,7 +117,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -501,7 +506,27 @@ let prelude_text cvs =
       else Buffer.add_char b c) s;
   String.trim (Buffer.contents b)
 
-let rec sheet_json (rules : Css.rule list) =
+(* a valid media query serialized (CSSOM's serialize a media query): its
+   types and keywords in lower case, a feature as (name: value), a range
+   or a general-enclosed as written (whitespace collapsed) *)
+let rec media_query_text (q : Css.cv list) =
+  let toks = List.filter (fun c -> c <> Css.Tok Css.Whitespace) q in
+  String.concat " " (List.map (function
+      | Css.Tok (Css.Ident i) -> String.lowercase_ascii i
+      | Css.Block ('(', inner) ->
+        (match List.filter (fun c -> c <> Css.Tok Css.Whitespace) inner with
+         | [ Css.Tok (Css.Ident f) ] -> "(" ^ String.lowercase_ascii f ^ ")"
+         | Css.Tok (Css.Ident f) :: Css.Tok Css.Colon :: _ ->
+           let rec value = function Css.Tok Css.Colon :: r -> r | _ :: r -> value r | [] -> [] in
+           "(" ^ String.lowercase_ascii f ^ ": " ^ prelude_text (value inner) ^ ")"
+         | t when List.exists (function Css.Block ('(', _) | Css.Func _ -> true | _ -> false) t -> "(" ^ media_query_text inner ^ ")"
+         | _ -> "(" ^ prelude_text inner ^ ")")
+      | c -> prelude_text [ c ]) toks)
+
+(* (a sheet's rules: [top], those of the sheet itself, where @import and
+   @namespace may be, Style.top_rules; else a rule's, where they may not) *)
+let rec sheet_json ?(top = true) (rules : Css.rule list) =
+  let rules = if top then Style.top_rules rules else Style.nested_rules rules in
   let decls ?(check = true) (ds : Css.decl list) =
     "[" ^ String.concat "," (List.filter_map (fun (d : Css.decl) ->
         if check && not (Cssgrammar.valid d.name d.value) then None
@@ -514,14 +539,21 @@ let rec sheet_json (rules : Css.rule list) =
       | Css.At { name; prelude; block } ->
         let name = String.lowercase_ascii name in
         let cond = json_string (prelude_text prelude) in
-        let inner () = match block with Some b -> sheet_json (Css.block_rules b) | None -> "[]" in
+        let inner () = match block with Some b -> sheet_json ~top:false (Css.block_rules b) | None -> "[]" in
         let block_decls ?check () = match block with Some b -> decls ?check (Css.declarations b) | None -> "[]" in
         match name with
         | "media" | "supports" | "container" | "scope" | "document" | "-moz-document" | "starting-style" ->
           Some (obj [ ("t", json_string name); ("cond", cond); ("rules", inner ()) ])
         | "layer" when block <> None -> Some (obj [ ("t", json_string "layer"); ("cond", cond); ("rules", inner ()) ])
         | "layer" -> Some (obj [ ("t", json_string "layer-stmt"); ("cond", cond) ])
-        | "import" -> Some (obj [ ("t", json_string "import"); ("cond", cond) ])
+        | "import" ->
+          (* (its parts: CSSImportRule's href, layerName, supportsText, media) *)
+          Option.map (fun (i : Style.import_prelude) ->
+              let opt f = function Some x -> json_string (f x) | None -> "null" in
+              obj [ ("t", json_string "import"); ("cond", cond); ("href", json_string i.i_url);
+                    ("layer", opt Fun.id i.i_layer); ("supports", opt prelude_text i.i_supports);
+                    ("supportsOk", string_of_bool (Style.import_supported i)); ("media", json_string (prelude_text i.i_media)) ])
+            (Style.import_prelude prelude)
         | "namespace" -> Some (obj [ ("t", json_string "namespace"); ("cond", cond) ])
         | "font-face" | "page" | "property" | "counter-style" | "font-palette-values" | "view-transition" ->
           Some (obj [ ("t", json_string name); ("cond", cond); ("decls", block_decls ~check:false ()) ])
@@ -1269,6 +1301,11 @@ let call_ t op (args : string list) : string list =
     let v = Css.parse_values text in
     if Cssgrammar.valid prop v then [ Cssgrammar.serialize v ] else []
   | "cssParseSheet", [ text ] -> [ sheet_json (Css.parse_stylesheet text) ]
+  (* a media query list (CSSOM's mediaText, Media Queries 4): its queries,
+     an invalid one as "not all"; none if the text is empty *)
+  | "cssMediaList", [ text ] ->
+    let v = Css.parse_values text in
+    if v = [] then [] else List.map (fun q -> if Style.media_query_valid q then media_query_text q else "not all") (Style.split_commas v)
   | "cssParseRule", [ text ] ->
     (* insertRule's: one rule, nothing else *)
     (match Css.parse_stylesheet text with
@@ -1314,6 +1351,7 @@ let call_ t op (args : string list) : string list =
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
+  | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
   | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
   | "cssSupports", [ prop; value ] ->
     [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]
@@ -1379,7 +1417,11 @@ let call_ t op (args : string list) : string list =
      | None -> [ "!"; "no such request" ])
   | "box", [ n ] ->
     (match t.geometry.box (node t n) with
-     | Some (x, y, w, h, b) -> List.map string_of_int ([ x; y; w; h ] @ Array.to_list b)
+     | Some (x, y, w, h, b) ->
+       (* (then the laid out box, if a transform changes it) *)
+       let laid = match t.geometry.laid_box (node t n) with
+         | Some (lx, ly, lw, lh) when (lx, ly, lw, lh) <> (x, y, w, h) -> [ lx; ly; lw; lh ] | _ -> [] in
+       List.map string_of_int ([ x; y; w; h ] @ Array.to_list b @ laid)
      | None -> [])
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
   | "scrollInfo", [ n ] -> List.map string_of_int (t.geometry.scroll_info (node t n))
@@ -1388,7 +1430,9 @@ let call_ t op (args : string list) : string list =
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
-  | "computed", [ n; prop ] -> [ t.geometry.computed (node t n) (String.lowercase_ascii prop) ]
+  | "computed", [ n; prop ] ->
+    (* (a custom property's name as it is: they are case-sensitive) *)
+    [ t.geometry.computed (node t n) (if String.starts_with ~prefix:"--" prop then prop else String.lowercase_ascii prop) ]
   | "scrollTo", [ x; y ] ->
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "resourceTiming", [ url ] -> !resource_timing url

@@ -79,6 +79,7 @@ type loaded = {
   mutable scroll_gen : int;                       (* one more at each change of them *)                    (* what its load event waits for, last told (ARIADNE_DEBUG) *)
   links : (int, link_req) Hashtbl.t;              (* its sheet links', by element (the window's thread) *)
   mutable links_version : int;
+  mutable links_ins : int;                         (* the parser's insertions then (Treebuilder's count) *)
   reported : (string, unit) Hashtbl.t;            (* resources its scripts have a timing entry of (css's) *)
   mutable imgs_version : int;                     (* its tree's version when its imgs were last looked at *)
   hurried : (string, unit) Hashtbl.t;             (* fetches asked for first: on screen (pics_lock) *)
@@ -229,6 +230,16 @@ let start_sheet ?get c k href media =
         trace "sheet %s: %d rules" u (List.fold_left (fun a (sh : Style.sheet) -> a + List.length sh.rules) 0 s);
         Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ())
 
+(* a <style>'s sheet parsed in the background, its imports fetched (a
+   <style> a script added, its load event: links_tick), once *)
+let start_style ?get c k text media =
+  let start = Mutex.protect sheets_lock (fun () ->
+      if Hashtbl.mem c.fetching k || Hashtbl.mem c.parsed k then false else (Hashtbl.replace c.fetching k (); true)) in
+  if start then
+    ignore (Thread.create (fun () -> Loader.name_thread "style";
+        let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media text in
+        Mutex.protect sheets_lock (fun () -> Hashtbl.replace c.parsed k s; c.arrived <- true)) ())
+
 (* the sheets of [doc] as it is now; [wait]: links fetched now (the page's
    own, when it loads), else in the background *)
 let current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
@@ -300,6 +311,7 @@ let hook_session l (ss : Scripts.session) =
       match Dom.attr n "href" with
       | Some h -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts (Url.resolve l.css.sheet_base h))
       | None -> None);
+  ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
   ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ())
 
@@ -338,6 +350,12 @@ let preload_scan text =
       | _ -> go (k - 1) in
   go 200_000;
   (!base, List.rev !urls)
+
+(* the window's viewport (its view's inside), as last drawn: the srcset
+   candidate the layout will pick; a page's scripts' viewport until the
+   window draws it (their resize steps: none for the first) *)
+let fetch_width = ref 878
+and fetch_height = ref 600
 
 let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
@@ -405,7 +423,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
   let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
-            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
+            pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
             closed = false; frames = Hashtbl.create 2; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
@@ -490,7 +508,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
-  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:878 ~height:600
+  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -872,10 +890,6 @@ let enqueue ?(first = false) job =
     trace "workers start";
     for _ = 1 to 3 do Loader.spawn "images" worker done
   end
-
-(* the page's width, for the srcset candidate the layout will pick *)
-let fetch_width = ref 878
-and fetch_height = ref 600
 
 (* a page's pictures, fetched: those of its img elements, in order *)
 let fetch_pictures l =
@@ -1319,7 +1333,7 @@ let form_target ?submitter (form : Dom.node) (doc : Dom.node) =
 (* an element's width in the page's last layout (sizes=auto) *)
 let laid_width l (n : Dom.node) =
   match l.lazy_index with
-  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box idx n)
+  | Some (_, idx) -> Option.map (fun (r : Layout.rect) () -> r.rw) (Layout.element_box ~laid:true idx n)
   | None -> None
 
 (* the HTML Standard's images: each img with a src (or srcset) fetches
@@ -1427,18 +1441,24 @@ let images_tick l =
 
 (* the HTML Standard's stylesheet links: once a link's sheet (and its
    imports) is in, its load event; not fetched (a network error, an error
-   status), its error event; a link given another href asks again. Those
-   being fetched delay the window's load event (true: none waits) *)
+   status), its error event; a link given another href asks again. A
+   <style>'s too, once its sheet is parsed and its imports in (its text
+   changed: a new sheet, another load event). Those being fetched delay
+   the window's load event (true: none waits) *)
 let links_tick l =
   match l.session with
   | None -> true
   | Some s ->
-    if s.Scripts.dom.version <> l.links_version then begin
-      l.links_version <- s.dom.version;
+    (* (looked at again when the scripts or the parser changed the tree:
+       the links the parser adds after the first look, while it parses) *)
+    let ins = Atomic.get Treebuilder.document_insertions in
+    if s.Scripts.dom.version <> l.links_version || ins <> l.links_ins then begin
+      l.links_version <- s.dom.version; l.links_ins <- ins;
       let seen = Hashtbl.create 8 in
       Dom.iter (fun (n : Dom.node) ->
-          if Dom.is_html n "link" then
-            let src = List.find_opt (fun _ -> true) (Style.sources_of_link n) in
+          if Dom.is_html n "link" || Dom.is_html n "style" then
+            let src = if Dom.is_html n "style" then Some (Style.source_of_style n)
+              else List.find_opt (fun _ -> true) (Style.sources_of_link n) in
             match src with
             | None -> ()
             | Some src ->
@@ -1446,7 +1466,7 @@ let links_tick l =
               let key, url = match src with
                 | Style.Linked (h, _) -> (Some (source_key src), Url.resolve l.css.sheet_base h)
                 | Style.Linked_text (h, _, _) -> (None, Url.resolve l.css.sheet_base h)
-                | Style.Inline_sheet _ -> (None, "") in
+                | Style.Inline_sheet _ -> (Some (source_key src), "") in
               match Hashtbl.find_opt l.links n.id with
               | Some r when r.lkey = key && r.lurl = url -> ()
               | _ -> Hashtbl.replace l.links n.id { lnode = n; lkey = key; lurl = url; lsettled = false }) l.doc;
@@ -1458,17 +1478,27 @@ let links_tick l =
         if not r.lsettled then
           match r.lkey with
           | None -> r.lsettled <- true; settled := (r.lnode, true) :: !settled
+          (* (a <style> without @imports: no critical subresources, its
+             sheet parsed at once as far as its scripts see: settled now,
+             the cascade parsing it when it next looks) *)
+          | Some _ when r.lurl = "" && (match Style.source_of_style r.lnode with
+              | Style.Inline_sheet (t, _) -> not (Style.has_imports t) | _ -> true) ->
+            r.lsettled <- true; settled := (r.lnode, true) :: !settled
           | Some k ->
             let over, fetching, ok = Mutex.protect sheets_lock (fun () ->
-                (Hashtbl.mem l.css.parsed k, Hashtbl.mem l.css.fetching k, Hashtbl.mem css_texts r.lurl)) in
+                (Hashtbl.mem l.css.parsed k, Hashtbl.mem l.css.fetching k, r.lurl = "" || Hashtbl.mem css_texts r.lurl)) in
             if over then (r.lsettled <- true; settled := (r.lnode, ok) :: !settled)
             else begin
               (* (fetched whether or not the page is drawn: a frame kept
                  hidden till its sheets are in, CryptPad's) *)
               if not fetching then
-                (match Style.sources_of_link r.lnode with
-                 | Style.Linked (h, media) :: _ -> start_sheet l.css k h media
-                 | _ -> ());
+                (if Dom.is_html r.lnode "style" then
+                   (match Style.source_of_style r.lnode with
+                    | Style.Inline_sheet (t, media) -> start_style l.css k t media
+                    | _ -> ())
+                 else match Style.sources_of_link r.lnode with
+                   | Style.Linked (h, media) :: _ -> start_sheet l.css k h media
+                   | _ -> ());
               waiting := true
             end) l.links;
     (let l' = List.rev !settled in if l' <> [] then Scripts.post s (fun () -> Scripts.loads_done s l'));
@@ -2178,15 +2208,22 @@ let eval_at = ref (match Sys.getenv_opt "ARIADNE_EVAL" with
    event's target, or its nearest ancestor in the flat tree, an a or area
    element with an href): not the box drawn last there, so a link under
    another element (an overlay, a dialog) is not followed through it *)
-let rec anchor_of (n : Dom.node) =
-  if (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None then Some n
+(* a node's nearest inclusive ancestor in the flat tree (its slot, a
+   shadow root's host) that [ok] takes *)
+let rec flat_ancestor ok (n : Dom.node) =
+  if ok n then Some n
   else match Nodes.find_slot n with
-    | Some s -> anchor_of s
+    | Some s -> flat_ancestor ok s
     | None ->
       match n.parent with
-      | Some p when Nodes.is_shadow_root p -> (match p.host with Some h -> anchor_of h | None -> None)
-      | Some p -> anchor_of p
+      | Some p when Nodes.is_shadow_root p -> (match p.host with Some h -> flat_ancestor ok h | None -> None)
+      | Some p -> flat_ancestor ok p
       | None -> None
+
+(* the window's last hit test: the page, the point, the element there *)
+let hit_memo : (Layout.page * int * int * Dom.node option) option ref = ref None
+
+let anchor_of = flat_ancestor (fun n -> (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None)
 
 (* a javascript: link followed: its script run by the page (its
    Location's navigation: the HTML Standard's javascript: URL); a page
@@ -3482,24 +3519,45 @@ let window first =
         Gfx.fill g bar_x bar_y bar_w bar_h 0xEDF1F4;
         Gfx.fill g tx (bar_y + 2) thumb (bar_h - 4) 0xA9B4BE
       end;
-      (* a link under the pointer: shown below; a click follows it *)
+      (* the element under the pointer, as a click finds it (painted last
+         there: CSS 2.1 Appendix E's order; pointer-events: none passed
+         through), kept while the pointer and the page stay *)
+      let hit_at mx my =
+        if my < box_y || my >= box_y + box_h then None
+        else
+          let px = mx - page_x and py = my - !top_ref in
+          match !hit_memo with
+          | Some (p, x, y, r) when p == page && x = px && y = py -> r
+          | _ -> let r = Layout.element_at () page ~x:px ~y:py in hit_memo := Some (page, px, py, r); r in
+      (* a link under the pointer, shown below: the hyperlink a click there
+         would follow (mynos-3a9g.41) *)
       let link_at mx my =
-        if my < box_y || my >= box_y + box_h then None
-        else
-          let px = mx - page_x and py = my - !top_ref in
-          Array.fold_left (fun found (l : Layout.link) ->
-              if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l.href else found)
-            None page.links in
-      (* the form control under the pointer: the last box there *)
+        Option.bind (hit_at mx my) (fun n -> Option.bind (anchor_of n) (fun a -> Dom.attr a "href")) in
+      (* the form control under the pointer: the element there or its
+         nearest ancestor drawn as a control there (an overlay over a
+         control: not it) *)
       let control_at mx my =
-        if my < box_y || my >= box_y + box_h then None
-        else
+        match hit_at mx my with
+        | None -> None
+        | Some n ->
           let px = mx - page_x and py = my - !top_ref in
-          Array.fold_left (fun found (it : Layout.item) ->
+          (* (within a group, a transformed or rounded box's: the point
+             where its matrix's inverse puts it) *)
+          let rec controls items fx fy acc = Array.fold_left (fun acc (it : Layout.item) ->
               match it with
-              | Control { x; y; w; h; node; font; _ } when px >= x && px < x + w && py >= y && py < y + h ->
-                Some (node, x, y, w, h, font)
-              | _ -> found) None page.items in
+              | Control { x; y; w; h; node; font; _ }
+                when fx >= float x && fx < float (x + w) && fy >= float y && fy < float (y + h) ->
+                (node, (node, x, y, w, h, font)) :: acc
+              | Group { m; items; _ } ->
+                let det = m.(0) *. m.(3) -. m.(1) *. m.(2) in
+                if det = 0. then acc
+                else
+                  let dx = fx -. m.(4) and dy = fy -. m.(5) in
+                  controls items ((m.(3) *. dx -. m.(2) *. dy) /. det) ((m.(0) *. dy -. m.(1) *. dx) /. det) acc
+              | _ -> acc) acc items in
+          let here = controls page.items (float px) (float py) [] in
+          if here = [] then None
+          else Option.map (fun c -> List.assq c here) (flat_ancestor (fun a -> List.mem_assq a here) n) in
       (* the open select's option under the pointer *)
       let popup_at mx my =
         match st.popup with

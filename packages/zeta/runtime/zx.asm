@@ -2439,6 +2439,9 @@ zsx_draw:
 
 ;@@ zsx_show
 ;@deps zsx_vars zsx_aim zsx_draw
+;@if SCROLL2
+;@deps zs2_sync
+;@endif
 ; HL = a map column: the view from it, drawn
 zsx_show:
     ld (zsx_left),hl
@@ -2455,7 +2458,12 @@ zsx_show:
     ld (zsx_shift),a
     ld (zs_state),a
     pop hl
+;@if SCROLL2
+    call zsx_draw
+    jp zs2_sync
+;@else
     jp zsx_draw
+;@endif
 
 ;@@ zsx_begin
 ;@deps zsx_show zw_tiles
@@ -2467,6 +2475,9 @@ zsx_begin:
 
 ;@@ zsx_step
 ;@deps zsx_vars zsx_aim zsx_draw
+;@if SCROLL2
+;@deps zsx2_begin zs2_rows zs2_swap
+;@endif
 ; A = dx (+1 right in the map, -1 left, 0 holds), first thing in a frame:
 ; A = 2 the view moved a column (redrawn now), 1 the step complete (the
 ; MSX's table behind full: zsx_shift), 0 otherwise
@@ -2487,8 +2498,12 @@ zsx_step:
     ld (zsx_world_x),hl
     xor a
     ld (zs_state),a
+;@if SCROLL2
+    call zs2_swap           ; (the next view on the hidden screen: shown)
+;@else
     ld hl,(zsx_tleft)
     call zsx_draw
+;@endif
     pop bc
     ld b,2
 .moving:
@@ -2528,7 +2543,18 @@ zsx_step:
     ld (zs_done),a
     inc a
     ld (zs_state),a
+;@if SCROLL2
+    push bc
+    call zsx2_begin
+    pop bc
+;@endif
 .fill:
+;@if SCROLL2
+    push bc
+    ld a,ZS2_K
+    call zs2_rows
+    pop bc
+;@endif
     ld a,(zs_done)
     add a,ZSX_RPF
     ld (zs_done),a
@@ -3032,6 +3058,7 @@ zt_canvas_vblank:
 ;@ram zs2_bm 2
 ;@ram zs2_at 2
 ;@ram zs2_src 2
+;@ram zs2_srcp 2
 zs2_vars:
 
 ;@@ zs2_hid
@@ -3104,6 +3131,21 @@ zs2_begin:
     ld de,zs_map
     add hl,de
     ld (zs2_src),hl         ; the next view's first row in the map
+    ld (zs2_srcp),hl        ; (the row to draw next: ZS2_STRIDE a row)
+    xor a
+    ld (zs2_row),a
+    ret
+
+;@@ zsx2_begin
+;@deps zs2_vars zsx_vars
+; a step along x begun: the next view from map column zsx_tleft (its
+; rows ZSX_W apart), none drawn yet
+zsx2_begin:
+    ld hl,(zsx_tleft)
+    ld de,zs_map
+    add hl,de
+    ld (zs2_src),hl
+    ld (zs2_srcp),hl
     xor a
     ld (zs2_row),a
     ret
@@ -3126,11 +3168,15 @@ zs2_rows:
     add hl,hl
     add hl,hl
     add hl,hl
-    add hl,hl
+    add hl,hl               ; the row * 32: zx_map's row to the history
+    ld de,(zs2_srcp)        ; the row's tiles in the map, the next one's
+    push de                 ; ZS2_STRIDE on (32 down the map, ZSX_W along x)
     push hl
-    ld de,(zs2_src)
+    ex de,hl
+    ld de,ZS2_STRIDE
     add hl,de
-    ex (sp),hl              ; the row * 32 kept: zx_map's row to the history
+    ld (zs2_srcp),hl
+    pop hl
     ld de,zx_map + ZS_ROW0 * 32
     add hl,de
     ld a,(rv_shadow)

@@ -1,0 +1,35 @@
+# scrollbank.zt: scroll.zt with its scroller in a MegaROM bank (LIBRARY
+# L5): on the MSX2 the map, the flags and the routines that read them in
+# bank 3, called through trampolines; on the Spectrum the bank is the
+# MSX's and is ignored (the map stays in the program's memory, as megarom
+# is the MSX's only): one source for all three. The same scenarios.
+# frames: 600
+# expect screen: SCROLL
+# expect log: start 25 flags 1 tile 129
+# expect log: end 0 steps 25 progress 25
+
+game "ScrollBank" for msx2, zx48, zx128 megarom 128
+
+tiles cave_t = txt "scroll_tiles.txt" names "empty rock gem" palette {'.': black, 'G': gray, 'L': light_green}
+
+map cave = txt "scroll_map.txt" tiles cave_t:
+    '.': empty
+    '#': rock solid
+    '*': gem
+
+object view = Scroller cells(cave, rows 23, top 1, chunk 92, bank 3)
+
+var steps: u16 = 0
+
+main:
+    screen tiles
+    text 0, 0, "SCROLL"
+    view.start
+    log "start {} flags {} tile {}", view.remaining(), view.flags_at(4, 100), view.tile_at(4, 100)
+    loop:
+        wait frame
+        if view.step(-1) == 2:
+            steps += 1
+        if steps < 1000 and view.at_end():
+            log "end {} steps {} progress {}", view.remaining(), steps, view.progress()
+            steps = 1000

@@ -26,8 +26,9 @@
 # tool outside Zeta is needed. README.md walks through the game.
 #
 # The lines below that start with `# frames:`, `# keys:`... are not for
-# the game: they are the scenarios of the test suite (tests/zeta/run.sh),
-# which runs the game in an emulator and reads its screen.
+# the game: they are its scenarios. `zt test mynos.zt` (and the test
+# suite, tests/zeta/run.sh) runs the game in an emulator and reads its
+# screen.
 #
 # Space at the title, then right: the camel jumps the first panic (and
 # lands on a platform, taking a package), walks off it, jumps the second
@@ -78,8 +79,7 @@ game "Boot to Shell" for msx1, msx2, zx48, zx128
 rules:
     score digits 6
     lives 3 out Panic
-    counter packages
-    counter keys
+    counter packages, keys
 
 # The HUD (LIBRARY L18): row 0 of the screen, above the world (level.zt
 # leaves it two rows: `top 2`). Each entry is drawn again only when its
@@ -119,14 +119,15 @@ scene Play music play_m:
     enter: level.start
 
 # The game over (`lives 3 out Panic` above). `keep`: the last room stays
-# on the screen, still, under the message.
+# on the screen, still, under the message. Back to the title after 240
+# frames, or at fire once 30 have passed (a fire still held from the
+# game does not skip the message).
 screen Panic keep:
     text center 10, "                  "
     text center 11, "   KERNEL PANIC   "
     text center 12, "  NOT SYNCING...  "
     text center 13, "                  "
-    after 240: go Title
-    on fire: go Title
+    after 240 or fire after 30: go Title
 
 # The prompt reached (level.zt, the tile '$'): the shell is up. `number`
 # shows a value of the game, here the packages gathered.

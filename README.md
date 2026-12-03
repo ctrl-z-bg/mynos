@@ -230,8 +230,7 @@ the menu's Applications opens them). They are published, each with its
 documentation, in [ctrl-z-bg/mynos-packages](https://github.com/ctrl-z-bg/mynos-packages),
 and built from [`packages/`](packages/). Among them: MyNOS Studio (an
 editor for OCaml programs inside MyNOS, with completion from the
-modules and from the running services), a web browser (pictures,
-forms, simple tables), a Game Boy with its sound, GavML (Arcade
+modules and from the running services), a Game Boy with its sound, GavML (Arcade
 Volleyball, two against two, also over the network), a Z-machine with
 Zork, Wikipedia and feeds readers, an image viewer, Paint, a Scheme,
 the manual itself, and Unix-like commands (`utils`: `grep`, `sort`,

@@ -11,22 +11,25 @@ games about a third of the length (bd epic mynos-3rsx).
 
 | Part | Where | State |
 |---|---|---|
-| The language | [doc/SPEC.md](doc/SPEC.md) | v0.4: the design, with what is built (its §H, "v0.3 → v0.4") |
-| The library | [doc/LIBRARY.md](doc/LIBRARY.md) | its "Built" notes and its last table |
+| The language | [doc/SPEC.md](doc/SPEC.md) | v0.4: the design; checked form by form against zt (0.5): **Not yet**, **zt today:**, **Built so far:** where zt differs |
+| The library | [doc/LIBRARY.md](doc/LIBRARY.md) | the same marks, form by form |
 | A short guide | [doc/GUIDE.md](doc/GUIDE.md) | for an agent, or a programmer in a hurry |
 | The Z80 assembler | `asm/` (`zasm`) | done |
 | The compiler, MSX1 | `src/` (`zt`) | Part A, sprites, actors, the default input |
 | The engine, MSX1 | `src/lib.ml`, `src/mml.ml`, `src/pic.ml`, `src/tiled.ml` | scenes, worlds of rooms (text, Tiled), the platformer, scripts, rules, HUD, songs and effects, PNG (mynos-3rsx.4) |
 | The runtime | `runtime/` | msxdsl's (MIT, one fix listed there), and `zeta.asm` |
 | The ZX Spectrum | `runtime/zx.asm`, `src/gen.ml` | zx48 and zx128 snapshots: text, tiles, worlds, scrollers, software sprites (`sprites clash`, unchanged ones kept), the beeper (ayFX effects as beeps on the 48K); on the 128K the AY's music and effects; the vocabulary rescaled to 50 Hz |
-| MSX2 | `runtime/msx2.asm` (msxdsl's), `src/gen.ml` | screen 4 with sprite mode 2, `vdp.*`, the palette; bitmaps and the VDP's commands to come (mynos-3rsx.6) |
+| MSX2 | `runtime/msx2.asm` (msxdsl's), `src/gen.ml` | screen 4 with sprite mode 2; the bitmap screens (5, 8), BitmapWorld, BitmapScroll, Scroller hardware, Canvas, palettes and fades, `vdp.cmd`; MegaROMs (`megarom N`, `bank auto`, the audio bank) |
 | The vocabulary | `src/lib.ml` | controls, twinstick, pools of enemies (chase, wander, strikes, harms, hurt, die, effects, place, fire at, freeze), records from CSV, ayFX banks, MML files |
 
-Three whole games are in the examples: The Rooms (`rooms.zt`, ~100 lines
+Four whole games are in the examples: The Rooms (`rooms.zt`, ~100 lines
 of code) and Castle of Shadows (`castle.zt`, ~330, its art and Tiled map
 in `castle/`), whose pictures and sound, given the same keys, are those
-of msxdsl's ROMs; and MSX Robotron (`robotron.zt`, ~440 lines, its assets
-in `robotron/`), for the MSX2, the MSX1 and both Spectrums.
+of msxdsl's ROMs; MSX Robotron (`robotron.zt`, ~440 lines, its assets
+in `robotron/`), for the MSX2, the MSX1 and both Spectrums; and Boot to
+Shell (`mynos/`, a game about MyNOS in several files, written to be read:
+each file commented for someone learning Zeta, its README a walk through
+it), for all four machines.
 
 ## In MyNOS
 

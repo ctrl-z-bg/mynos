@@ -63,10 +63,14 @@ let () =
       (* the services *)
       Gfx.fill g 0 0 170 520 0xE6EBF0;
       Gui.label ~bold:true ui 12 10 "Services";
-      List.iteri (fun i (name, _, _) ->
-          if Gui.list_item ui 4 (34 + i * 24) 162 ~selected:(i = st.service) name then begin
-            st.service <- i; st.request <- 0; st.values <- []; st.result <- None
-          end) st.services;
+      (* in a box that scrolls: more services than rows (packages', a
+         studio's, another machine's) went over the words below *)
+      Gui.scroll ~colour:0xE6EBF0 ui 3 2 30 166 440 (fun top ->
+          List.iteri (fun i (name, _, _) ->
+              if Gui.list_item ui 4 (top + 4 + i * 24) 150 ~selected:(i = st.service) name then begin
+                st.service <- i; st.request <- 0; st.values <- []; st.result <- None
+              end) st.services;
+          8 + 24 * List.length st.services);
       Gui.label ~colour:Gui.muted ui 12 480 "described by";
       Gui.label ~colour:Gui.muted ui 12 496 "themselves";
       match List.nth_opt st.services st.service with
