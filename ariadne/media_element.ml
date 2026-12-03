@@ -285,9 +285,12 @@ let ring_slots = 3
 (* a video's ring at w x h (the size its box is drawn at), mediad told
    to show its pictures there: made (or made again, the box resized) as
    the window asks; None until its video is known *)
+(* (the window's trace, ARIADNE_DEBUG's) *)
+let log = ref (fun (_ : string) -> ())
+
 let video_ring id ~w ~h =
   match find id with
-  | None -> None
+  | None -> !log (Printf.sprintf "video_ring %s: no resource" id); None
   | Some r ->
     match r.ring with
     | Some (rw, rh, g) when rw = w && rh = h -> Some g
@@ -300,8 +303,10 @@ let video_ring id ~w ~h =
         | Some s ->
           let g = Gfx.create w (Media.vring_rows w + ring_slots * h) in
           (match Media.vring s g ~width:w ~height:h ~slots:ring_slots with
-           | () -> r.ring <- Some (w, h, g); Some g
-           | exception _ -> r.ring_failed <- Some (w, h); Option.map (fun (_, _, g) -> g) old)
+           | () -> !log (Printf.sprintf "video_ring %s: %dx%d" id w h); r.ring <- Some (w, h, g); Some g
+           | exception e ->
+             !log (Printf.sprintf "video_ring %s: %dx%d refused: %s" id w h (message e));
+             r.ring_failed <- Some (w, h); Option.map (fun (_, _, g) -> g) old)
 
 (* a ring's picture shown: its sequence number (0: none yet), its slot *)
 let ring_word g w i = Gfx.get g (i mod w) (i / w)

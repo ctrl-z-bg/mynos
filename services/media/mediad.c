@@ -616,16 +616,52 @@ static void timed_wait(pthread_cond_t * c, long long us)
 }
 
 /* a ring taken (its pictures from now); the old one let go */
+static void vring_show(struct session * s, int slot, long long pts_us, int pw, int ph);
+
+/* a picture of sw x sh pixels (0xRRGGBB) scaled to dw x dh (bilinear) */
+static void rgb_scale(const unsigned int * src, int sw, int sh, unsigned int * dst, int dw, int dh)
+{
+  int x, y;
+  for (y = 0; y < dh; y++) {
+    long fy = dh > 1 ? (long)y * ((sh - 1) << 8) / (dh - 1) : 0;
+    int y0 = (int)(fy >> 8), y1 = y0 + 1 < sh ? y0 + 1 : y0, wy = (int)(fy & 255);
+    for (x = 0; x < dw; x++) {
+      long fx = dw > 1 ? (long)x * ((sw - 1) << 8) / (dw - 1) : 0;
+      int x0 = (int)(fx >> 8), x1 = x0 + 1 < sw ? x0 + 1 : x0, wx = (int)(fx & 255);
+      unsigned int a = src[y0 * sw + x0], b = src[y0 * sw + x1], c = src[y1 * sw + x0], d = src[y1 * sw + x1];
+      unsigned int out = 0;
+      int sh8;
+      for (sh8 = 0; sh8 <= 16; sh8 += 8) {
+        int top = (int)((a >> sh8) & 255) * (256 - wx) + (int)((b >> sh8) & 255) * wx;
+        int bot = (int)((c >> sh8) & 255) * (256 - wx) + (int)((d >> sh8) & 255) * wx;
+        out |= (unsigned int)(((top * (256 - wy) + bot * wy) >> 16) & 255) << sh8;
+      }
+      dst[(size_t)y * dw + x] = out;
+    }
+  }
+}
+
+/* the ring asked for last, now the one shown in: the picture the one
+   before showed, scaled into it (a paused video's, its box resized: it
+   stays, until the next is due) */
 static void vring_take(struct session * s)
 {
+  unsigned int * oldh = s->vhdr, * oldpix = s->vpix;
+  int ow = s->vw, oh = s->vh, oslots = s->vslots;
   if (!s->vnew) return;
+  s->vhdr = (unsigned int *)s->vnew->start;
+  s->vw = s->vnew_w; s->vh = s->vnew_h; s->vslots = s->vnew_slots;
+  s->vpix = s->vhdr + (size_t)VR_ROWS(s->vw) * s->vw;
+  s->vnext = 0;
+  if (s->vshm && oldh && oldh[VR_SEQ] && ow > 0 && oh > 0 && (int)oldh[VR_SLOT] < oslots) {
+    long long ms = (long long)oldh[VR_PTS_LO] | (long long)oldh[VR_PTS_HI] << 24;
+    rgb_scale(oldpix + (size_t)oldh[VR_SLOT] * ow * oh, ow, oh, s->vpix, s->vw, s->vh);
+    vring_show(s, 0, ms * 1000, (int)oldh[VR_PIC_W], (int)oldh[VR_PIC_H]);
+    s->vnext = 1 % s->vslots;
+  }
   if (s->vshm) mynos_freeMsg(&s->vshm);
   s->vshm = s->vnew;
   s->vnew = NULL;
-  s->vw = s->vnew_w; s->vh = s->vnew_h; s->vslots = s->vnew_slots;
-  s->vhdr = (unsigned int *)s->vshm->start;
-  s->vpix = s->vhdr + (size_t)VR_ROWS(s->vw) * s->vw;
-  s->vnext = 0;
 }
 
 /* a picture shown: the header told (the pixels first) */
@@ -652,6 +688,7 @@ static void * video_thread(void * arg)
   size_t cap = 0;
   int gen = -1, waitkey = 1, flushed = 0;
   long long target = -1, last_pts = -1, frame_us = 40000;
+  unsigned int * conv = NULL;                    /* the ring a picture was made in */
   mynos_threadName("video");
   pthread_mutex_lock(&lock);
   while (!s->vstop) {
@@ -734,6 +771,7 @@ static void * video_thread(void * arg)
       }
       s->vbusy = 0;
       if (s->vnew) continue;                     /* (for the ring before: the next for the new) */
+      conv = s->vhdr;
       /* its time: shown once the media's time reaches it */
       while (!s->vstop && gen == s->vgen && s->vstarted) {
         long long due;
@@ -745,6 +783,19 @@ static void * video_thread(void * arg)
       if (s->vstop || gen != s->vgen) break;
       vring_take(s);
       if (!s->vshm || s->vw * s->vh == 0) continue;
+      /* (a new ring while it waited: the picture made again in it, its
+         planes still the decoder's) */
+      if (s->vhdr != conv) {
+        int w = s->vw, h = s->vh;
+        slot = s->vnext;
+        px = s->vpix + (size_t)slot * w * h;
+        s->vbusy = 1;
+        pthread_mutex_unlock(&lock);
+        vpicture_rgb(&pic, px, w, h, w);
+        pthread_mutex_lock(&lock);
+        s->vbusy = 0;
+        if (s->vnew || s->vstop || gen != s->vgen) continue;
+      }
       vring_show(s, slot, pic.pts, pic.width, pic.height);
       s->vnext = (slot + 1) % s->vslots;
       if (!s->vstarted) {
