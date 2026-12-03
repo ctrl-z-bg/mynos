@@ -19,9 +19,18 @@
  * interrupt (a PCI line, shared) wakes the driver; without one it
  * polls. Without a virtio disk it ends at once, with code 0, as ata
  * does without its disk.
+ *
+ * A thread of its own waits for the interrupts, always, and acknowledges
+ * each (the device's ISR read, the line unmasked): the line is shared,
+ * and the kernel unmasks it only once all its drivers have. Until
+ * 2026-12 the requests waited for it themselves: a request already done
+ * when first looked at left the ISR unread, the disk held the line up,
+ * and netd, on the same line, took the interrupt again and again
+ * (mynos-5klw).
  */
 
 #include <string.h>
+#include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_virtio.h>
@@ -39,6 +48,9 @@
 static virtio_dev_t dev;
 static virtq_t q;
 static int irq_sem = -1;
+/* the interrupt thread tells the request waiting (if any) */
+static pthread_mutex_t irq_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t irq_came = PTHREAD_COND_INITIALIZER;
 static unsigned long long capacity;    /* sectors */
 
 /* the request's memory: a page for the header and the status, then the
@@ -63,15 +75,31 @@ static int request(unsigned int type, unsigned long long sector, int count)
   b[n].phys = hdr_phys + 16; b[n].len = 1; b[n].write = 1; n++;
   if (virtq_add(&q, b, n) < 0) return -1;
   virtq_kick(&q);
-  while (virtq_get(&q, NULL) < 0) {
-    if (irq_sem >= 0) {
-      mynos_P(irq_sem);
-      virtio_isr(&dev);                /* acknowledged: the line drops */
-      mynos_enableIrq(dev.irq);
-    } else
-      mynos_sleep(1000);
-  }
+  if (irq_sem >= 0) {
+    /* (the device puts the request in the used ring before it raises
+       the line: once the interrupt is acknowledged, the ring has it) */
+    pthread_mutex_lock(&irq_lock);
+    while (virtq_get(&q, NULL) < 0) pthread_cond_wait(&irq_came, &irq_lock);
+    pthread_mutex_unlock(&irq_lock);
+  } else
+    while (virtq_get(&q, NULL) < 0) mynos_sleep(1000);
   return *status == 0 ? 0 : -1;
+}
+
+/* the interrupts: each acknowledged (the ISR read drops the device's
+   line), the request told, the line unmasked */
+static void * irq_thread(void * arg)
+{
+  (void)arg;
+  for (;;) {
+    if (mynos_P(irq_sem) < 0) return NULL;
+    virtio_isr(&dev);
+    pthread_mutex_lock(&irq_lock);
+    pthread_cond_signal(&irq_came);
+    pthread_mutex_unlock(&irq_lock);
+    mynos_enableIrq(dev.irq);
+  }
+  return NULL;
 }
 
 static const wire_request_doc docs[] = {
@@ -149,7 +177,16 @@ int main(void)
   status = (unsigned char *)hdr + 16;
   capacity = virtio_config64(&dev, 0);
   irq_sem = mynos_driverRegister("vblk0", dev.irq | MYNOS_IRQ_PCI, NULL, NULL);
-  if (irq_sem >= 0) mynos_enableIrq(dev.irq);
+  if (irq_sem >= 0) {
+    pthread_t t;
+    /* (registered and not listening, it would keep the shared line
+       masked for the other drivers: it ends, the kernel frees its part) */
+    if (pthread_create(&t, NULL, irq_thread, NULL) != 0) {
+      mynos_log("vblkd: no thread for the interrupts\n");
+      return 1;
+    }
+    mynos_enableIrq(dev.irq);
+  }
   virtio_ready(&dev);
   port = mynos_registryRegister(SERVICE);
   if (port < 0) {
