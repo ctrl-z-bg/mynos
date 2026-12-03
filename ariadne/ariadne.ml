@@ -63,6 +63,7 @@ type loaded = {
   response : Loader.response;
   doc : Dom.node;
   base : string;                       (* what its links are resolved against *)
+  sandbox : string list;               (* its active sandboxing flags (Dom_api.sandbox_flags): its iframe's, its CSP's *)
   mutable sheets : Style.sheet list;   (* as its document is now (css) *)
   css : sheet_cache;
   mutable title : string;
@@ -389,7 +390,7 @@ let preload_scan text =
 let fetch_width = ref 878
 and fetch_height = ref 600
 
-let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
+let load ?post ?html ?base_url ?framed ?parent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
   let response = match html with
@@ -398,6 +399,19 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
       let dest = if framed = Some true then Loader.Iframe else Loader.Document in
       Loader.counted progress (fun () -> Loader.load ?post ?on_download ~dest ?referrer ?user (Url.of_typed url)) in
   let t1 = now () in
+  (* its active sandboxing flags: its iframe's (and its parent's), and its
+     response's Content Security Policy's sandbox directive (an enforced
+     policy's: CSP 3, the HTML Standard's) *)
+  let sandbox = List.fold_left (fun acc (k, v) ->
+      if k <> "content-security-policy" then acc
+      else List.fold_left (fun acc policy ->
+          List.fold_left (fun acc directive ->
+              match String.split_on_char ' ' (String.trim directive) |> List.filter (( <> ) "") with
+              | name :: rest when String.lowercase_ascii name = "sandbox" ->
+                Dom_api.sandbox_union acc (Dom_api.sandbox_flags (String.concat " " rest))
+              | _ -> acc) acc (String.split_on_char ';' policy)) acc (String.split_on_char ',' v))
+      sandbox response.headers in
+  let scripting = Scripts.enabled && not (List.mem "scripts" sandbox) in
   let text, _ = Loader.document response in
   let t2 = now () in
   (* an XHTML page: the XML parser's (a page that is not well-formed: its
@@ -412,7 +426,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
       (* an XML document: its tree (the HTML Standard's XML parser), from its text *)
       let raw = snd (Encoding.to_utf8 ?transport:(Encoding.charset_of_content_type response.content_type) response.body) in
       (try Xml.parse ~ctype:ct raw with Xml.Error (line, m) -> Xml.error_document ~ctype:ct (line, m))
-    else (let p = Treebuilder.start ~scripting:Scripts.enabled text in parser := Some p; p.doc) in
+    else (let p = Treebuilder.start ~scripting text in parser := Some p; p.doc) in
   let parser = !parser in
   (* its Content Security Policy headers (CSP 3), for its scripts' realm *)
   Dom_api.set_doc_csp doc (List.filter_map (fun (k, v) -> if k = "content-security-policy" then Some v else None) response.headers);
@@ -436,7 +450,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
    | Some _ ->
      List.iter (function
          | `Sheet h -> start ~dest:Loader.Style (Url.resolve base h)
-         | `Script h -> if Scripts.enabled then start ~dest:Loader.Script (Url.resolve base h)) scanned
+         | `Script h -> if scripting then start ~dest:Loader.Script (Url.resolve base h)) scanned
    | None ->
      List.iter (function Style.Linked (h, _) -> start ~dest:Loader.Style (Url.resolve base h) | Style.Inline_sheet _ | Style.Linked_text _ -> ()) (Style.sources doc));
   let parser_sheets = Hashtbl.create 8 in
@@ -455,7 +469,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let ms a b = (b -. a) *. 1000. in
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with
     | Some t -> String.trim (Text.collapse (Dom.text_content t)) | None -> "" in
-  let l = { response; doc; base; sheets; css; title = title_of (); laid = None; last = None; styled = None;
+  let l = { response; doc; base; sandbox; sheets; css; title = title_of (); laid = None; last = None; styled = None;
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; lazy_imgs = Hashtbl.create 4; lazy_index = None; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
@@ -553,7 +567,7 @@ let load ?post ?html ?base_url ?framed ?parent ?early ?committed ?(progress = Lo
   let doc_url = match Url.strip_fragment response.url, Url.strip_fragment (Url.of_typed url) with
     | (_, None), (_, Some f) when html = None -> response.url ^ "#" ^ f
     | _ -> response.url in
-  let scripts = Scripts.run ~progress ?framed ?parent ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
+  let scripts = Scripts.run ~progress ?framed ?parent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:!fetch_width ~height:!fetch_height
       ~fetch:fetch_script ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -1236,6 +1250,14 @@ let frame_source l (node : Dom.node) =
     | Some s when String.trim s <> "" && String.trim s <> "about:blank" -> Src (Url.resolve l.base (String.trim s))
     | _ -> Blank
 
+(* the flags a frame's document is sandboxed with, as it navigates: its
+   iframe's sandbox attribute's (now: a change applies at its next
+   navigation), and its parent document's (the HTML Standard's creation
+   sandboxing flags) *)
+let frame_sandbox f =
+  let own = match Dom.attr f.felement "sandbox" with Some v -> Dom_api.sandbox_flags v | None -> [] in
+  Dom_api.sandbox_union own f.fpage.sandbox
+
 (* the frame's current source loaded, in a thread of its own; the page it
    showed closed *)
 let start_frame f =
@@ -1251,17 +1273,19 @@ let start_frame f =
             if f.gen = gen then (f.child <- Some c; true) else false) in
         if not keep then c.closed <- true in
       let parent = Option.map (fun ps -> (ps, f.felement)) f.fpage.js in
+      let sandbox = frame_sandbox f in
       let c = match src with
-        | Src u -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
-        | Srcdoc h -> load ~framed:true ?parent ~early ~html:h ~base_url:f.fbase "about:srcdoc"
-        | Blank -> load ~framed:true ?parent ~early ~html:"" ~base_url:f.fbase "about:blank"
-        | Post (u, body) -> load ~framed:true ?parent ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
+        | Src u -> load ~framed:true ?parent ~sandbox ~early ~progress:f.fpage.progress ~referrer:f.fpage.response.url u
+        | Srcdoc h -> load ~framed:true ?parent ~sandbox ~early ~html:h ~base_url:f.fbase "about:srcdoc"
+        | Blank -> load ~framed:true ?parent ~sandbox ~early ~html:"" ~base_url:f.fbase "about:blank"
+        | Post (u, body) -> load ~framed:true ?parent ~sandbox ~early ~progress:f.fpage.progress ~post:body ~referrer:f.fpage.response.url u in
       if c.closed then Option.iter Scripts.close c.session) ())
 
 (* a page's origin, serialized: its URL's ("https://host[:port]") for
    http(s); a srcdoc's or about:blank's, its parent's (its base); else
    opaque, "null" (the HTML Standard's) *)
 let origin_of l =
+  if List.mem "origin" l.sandbox then "null" else
   let u = if l.response.url = "about:srcdoc" || l.response.url = "about:blank" then l.base else l.response.url in
   match Url.scheme_of u with
   | Some ("http" | "https") -> fst (Url.split u)
@@ -1338,15 +1362,21 @@ let realm_frame l (ps : Scripts.session) (node : Dom.node) =
         let f = { asked = Blank; current = Blank; fbase = l.base; gen = 0; child = None; started = false;
                   fscroll = 0; fw = 300; fh = 150; fpage = l; felement = node } in
         Hashtbl.replace l.frames node.Dom.id f; f in
+    (* (sandboxed without allow-same-origin: an opaque origin's, not a
+       realm of its parent's: none for its script) *)
+    let sandbox = frame_sandbox f in
+    if List.mem "origin" sandbox then [] else begin
     let old = Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c) in
     Option.iter close_page old;
-    let c = load ~framed:true ~html:"" ~base_url:l.base "about:blank" in
+    let c = load ~framed:true ~sandbox ~html:"" ~base_url:l.base "about:blank" in
     let s = Scripts.realm_session ~parent:ps ~url:"about:blank" ~width:f.fw ~height:f.fh c.doc in
+    s.Scripts.dom.sandbox <- sandbox;
     c.session <- Some s; c.js <- Some s;
     hook_session c s;
     Mutex.protect frames_lock (fun () -> f.child <- Some c);
     f.started <- false;
     [ string_of_int s.Scripts.sid; "about:blank"; string_of_int f.fw; string_of_int f.fh ]
+    end
   | _ -> []
 
 let () = realm_frame_ref := realm_frame
@@ -1367,6 +1397,7 @@ let frame_window l (ps : Scripts.session) (node : Dom.node) =
       (* a same-origin page with no scripts: its realm made now, in the
          parent's runtime (the parent's script runs the prelude in it) *)
       let s = Scripts.realm_session ~parent:ps ~url:c.response.url ~width:f.fw ~height:f.fh c.doc in
+      s.Scripts.dom.sandbox <- c.sandbox;
       c.session <- Some s; c.js <- Some s;
       hook_session c s;
       (* (attached already without it: again, its layout's hooks and its
@@ -1959,6 +1990,16 @@ let rec frames_tick ?top l =
         Option.iter close_page (Mutex.protect frames_lock (fun () -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c)))
       gone
   end;
+  (* the page's scripts navigating a frame through its cross-origin
+     window's location (a descendant: allowed); drawn or not *)
+  (match l.session with
+   | Some ps when ps.Scripts.dom.target_navs <> [] ->
+     let navs = List.rev ps.dom.target_navs in
+     ps.dom.target_navs <- List.filter (fun (t, _) -> not (String.starts_with ~prefix:"frame:" t)) ps.dom.target_navs;
+     List.iter (fun (t, u) ->
+         Hashtbl.iter (fun _ f ->
+             if t = "frame:" ^ Dom_api.handle ps.dom f.felement then (f.current <- Src u; start_frame f)) l.frames) navs
+   | _ -> ());
   let all_loaded = ref true in
   Hashtbl.iter (fun _ f ->
       match Mutex.protect frames_lock (fun () -> f.child) with
@@ -2416,8 +2457,12 @@ let window first =
   (* a navigation to a target (the HTML Standard's rules for choosing a
      navigable), from the tab's page or from a frame: "" or _self that
      page's, _top or _parent the tab's, _blank a new tab, a name the tab's
-     frame of that name (none: a new tab) *)
-  let navigate_to ?(tab = !cur) ?frame target nav =
+     frame of that name (none: a new tab). From a sandboxed frame, only
+     what its flags allow (the HTML Standard's "allowed by sandboxing to
+     navigate"): itself and its descendants; the top with
+     allow-top-navigation (-by-user-activation, the user's); a new tab
+     with allow-popups *)
+  let navigate_to ?(tab = !cur) ?frame ?(user = true) target nav =
     let go_frame f =
       f.current <- (match nav with `Get u -> Src u | `Post (u, b) -> Post (u, b));
       start_frame f in
@@ -2425,11 +2470,37 @@ let window first =
     let go_tab () = match nav with
       | `Get u -> go ~referrer ~user:true ~tab u | `Post (u, b) -> go ~referrer ~user:true ~tab ~post:b u in
     let url = match nav with `Get u | `Post (u, _) -> u in
+    let flags = match frame with
+      | Some f -> (match Mutex.protect frames_lock (fun () -> f.child) with Some c -> c.sandbox | None -> frame_sandbox f)
+      | None -> tab.shown.sandbox in
+    let has x = List.mem x flags in
+    let top_flag = if user then "top-navigation-user" else "top-navigation" in
+    let blocked = flags <> [] && match String.lowercase_ascii target with
+      | "" | "_self" -> false
+      | "_top" -> frame <> None && has top_flag
+      | "_parent" -> (match frame with
+          | Some f -> if f.fpage == tab.shown then has top_flag else has "navigation"
+          | None -> false)
+      | "_blank" -> has "auxiliary-navigation"
+      | name ->
+        let own = match frame with
+          | Some f -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> frame_named c name)
+          | None -> frame_named tab.shown name in
+        if own <> None then false
+        else if frame_named tab.shown name <> None then has "navigation"
+        else has "auxiliary-navigation" in
+    if blocked then trace "navigation to %s (target %S) blocked: a sandboxed document's" url target
+    else
     match String.lowercase_ascii target with
     | "" | "_self" -> (match frame with Some f -> go_frame f | None -> go_tab ())
     | "_top" | "_parent" -> go_tab ()
     | "_blank" -> ignore (open_tab url)
-    | _ -> (match frame_named tab.shown target with Some f -> go_frame f | None -> ignore (open_tab url)) in
+    | _ ->
+      let own = match frame with
+        | Some f -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> frame_named c target)
+        | None -> None in
+      (match (match own with Some g -> Some g | None -> frame_named tab.shown target) with
+       | Some f -> go_frame f | None -> ignore (open_tab url)) in
   let nav_of = function Forms.Get u -> `Get u | Forms.Post (u, b) -> `Post (u, b) in
   let close_tab t =
     let rec others prev = function
@@ -3561,6 +3632,19 @@ let window first =
              if locked && not f.started then (f.started <- true; fetch_pictures c);
              refresh c ~locked;
              if locked then route_messages ~top:st.shown l node c;
+             (* the frame's scripts navigating its parent or the top
+                through their cross-origin window's location (as its
+                sandboxing allows; its parent's navigating it: frames_tick) *)
+             (match c.session with
+              | Some cs when locked && cs.Scripts.dom.target_navs <> [] ->
+                let navs = List.rev cs.dom.target_navs in
+                cs.dom.target_navs <- [];
+                let user = cs.dom.clock () -. cs.dom.activation < 5. in
+                List.iter (fun (t, u) -> match t with
+                    | "top" -> navigate_to ~frame:f ~user "_top" (`Get u)
+                    | "parent" -> navigate_to ~frame:f ~user "_parent" (`Get u)
+                    | _ -> ()) navs
+              | _ -> ());
              (match c.session with
               | Some s when locked && s.Scripts.dom.navigation <> None ->
                 (* its scripts navigated: the frame goes there *)
@@ -3570,7 +3654,7 @@ let window first =
               | Some ({ Scripts.dom = { submit_request = Some (form, submitter, req); _ }; _ } as s) when locked ->
                 (* a form of the frame's sent: to its target, else the frame *)
                 s.dom.submit_request <- None;
-                navigate_to ~frame:f (form_target ?submitter form c.doc) (nav_of req)
+                navigate_to ~frame:f ~user:(s.dom.clock () -. s.dom.activation < 5.) (form_target ?submitter form c.doc) (nav_of req)
               | _ ->
                 let cp = if locked then Some (layout_at c ~width:w ~height:h) else c.last in
                 match cp with
@@ -3933,7 +4017,22 @@ incr frames_painted;
                       | _ -> ());
                    ok
                  | None -> if debug then trace "click in a frame at %d,%d: nothing" x y; true)
-             | None -> if debug then trace "click in a frame: no scripts"; true in
+             | None ->
+               (* (no scripts: a submit button's activation, the frame's form
+                  sent, unless sandboxed without allow-forms) *)
+               (match Option.bind (Layout.element_at () cp ~x ~y) (fun n ->
+                    let rec button (n : Dom.node) = match Forms.kind n with
+                      | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
+                      | _ -> (match n.parent with Some p -> button p | None -> None) in
+                    button n) with
+                | Some b ->
+                  (match Forms.form_of b with
+                   | Some form when not (List.mem "forms" c.sandbox) ->
+                     navigate_to ~frame:f (form_target ~submitter:b form c.doc) (nav_of (Forms.submit ~base:c.base ~submitter:b form))
+                   | Some _ -> trace "a form in a sandboxed frame not sent (no allow-forms)"
+                   | None -> ())
+                | None -> if debug then trace "click in a frame: no scripts");
+               true in
            let anchor x y = Option.bind (Layout.element_at () cp ~x ~y) anchor_of in
            (match anchor x y, anchor (ui.Gui.mx - cox) (ui.Gui.my - coy) with
             | Some a, Some a2 when allowed && a == a2 ->

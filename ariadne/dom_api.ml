@@ -84,8 +84,10 @@ type t = {
   mutable set_scroll : Dom.node -> int -> int -> unit;   (* a scroll container's offsets set (the window's) *)   (* an img's: complete (1/0), natural width, height, its current URL (the window's) *)
   images_watched : (int, Dom.node) Hashtbl.t;   (* imgs given a src out of the document (new Image()): fetched too *)
   mutable navigation : (string * bool) option;  (* a script asked to go to a URL (replacing this page or not) *)
+  mutable target_navs : (string * string) list;  (* ... another navigable to go to one (a cross-origin window's location): its target ("frame:" a handle, "parent", "top"), the URL; the last first *)
   mutable opened : string list;              (* window.open's URLs, the last first: tabs to open *)
   mutable activation : float;                (* the user's last click (a time): what lets a page open a tab *)
+  mutable sandbox : string list;             (* its document's active sandboxing flags (sandbox_flags) *)
   clock : unit -> float;
   mutable start_worker : string -> string -> string;   (* a Worker: its URL, its code if given (a blob's): its id *)
   mutable end_worker : string -> unit;                 (* terminate(), or the worker's close() ("self") *)
@@ -152,10 +154,41 @@ let owner_of t (n : Dom.node) =
     | Some u when u != t && not u.gone && u.doc == r -> u
     | _ -> t
 
+(* the HTML Standard's "parse a sandboxing directive": an iframe's sandbox
+   attribute (or a CSP sandbox directive) as the flags it sets, each named
+   for its flag ("scripts": the sandboxed scripts browsing context flag);
+   its tokens ASCII case-insensitive, each allow- token lifting its flags *)
+let sandbox_flags value =
+  let tokens = String.split_on_char ' ' (String.map (function '\t' | '\n' | '\012' | '\r' -> ' ' | c -> c) value)
+               |> List.filter (( <> ) "") |> List.map String.lowercase_ascii in
+  let has t = List.mem t tokens in
+  List.filter_map (fun (flag, lifted_by) -> if List.exists has lifted_by then None else Some flag)
+    [ ("navigation", []);
+      ("auxiliary-navigation", [ "allow-popups" ]);
+      ("top-navigation", [ "allow-top-navigation" ]);
+      ("top-navigation-user", [ "allow-top-navigation"; "allow-top-navigation-by-user-activation" ]);
+      ("plugins", []);
+      ("origin", [ "allow-same-origin" ]);
+      ("forms", [ "allow-forms" ]);
+      ("pointer-lock", [ "allow-pointer-lock" ]);
+      ("scripts", [ "allow-scripts" ]);
+      ("automatic-features", [ "allow-scripts" ]);
+      ("document-domain", []);
+      ("propagates", [ "allow-popups-to-escape-sandbox" ]);
+      ("modals", [ "allow-modals" ]);
+      ("orientation-lock", [ "allow-orientation-lock" ]);
+      ("presentation", [ "allow-presentation" ]);
+      ("downloads", [ "allow-downloads" ]);
+      ("custom-protocols", [ "allow-top-navigation-to-custom-protocols"; "allow-popups"; "allow-top-navigation"; "allow-top-navigation-by-user-activation" ]);
+      ("storage-access", [ "allow-storage-access-by-user-activation" ]) ]
+
+(* two flag sets in one (a frame's: its iframe's and its parent's) *)
+let sandbox_union a b = a @ List.filter (fun f -> not (List.mem f a)) b
+
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; qcache = Hashtbl.create 64; qstamp = (-1, -1); parsed = 0; loading_restyled = false;
-            navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
+            navigation = None; target_navs = []; outbox = []; opened = []; activation = neg_infinity; sandbox = []; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
@@ -1646,13 +1679,17 @@ let call_ t op (args : string list) : string list =
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "resourceTiming", [ url ] -> !resource_timing url
   | "navigate", [ url; replace ] -> t.navigation <- Some (url, replace = "1"); []
+  | "navigateTarget", [ target; url ] -> if List.length t.target_navs < 20 then t.target_navs <- (target, url) :: t.target_navs; []
   (* the HTML Standard's "download the hyperlink": a URL, or a blob's bytes *)
+  | ("download" | "saveDownload"), _ when List.mem "downloads" t.sandbox -> []
   | "download", [ url; name ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, None) ]; []
   | "saveDownload", [ url; name; data ] -> t.downloads_asked <- t.downloads_asked @ [ (url, name, Some (bytes_of data)) ]; []
   (* a tab opened: only within 5 s of the user's click, which it uses up
      (the HTML Standard's transient activation: popups' blocker) *)
   | "open", [ url ] ->
-    if t.clock () -. t.activation < 5. then (t.activation <- neg_infinity; t.opened <- url :: t.opened; [ "1" ])
+    (* (a sandboxed document: no auxiliary navigable, without allow-popups) *)
+    if List.mem "auxiliary-navigation" t.sandbox then [ "0" ]
+    else if t.clock () -. t.activation < 5. then (t.activation <- neg_infinity; t.opened <- url :: t.opened; [ "1" ])
     else [ "0" ]
   | "postMessage", [ target; data; origin ] ->
     if List.length t.outbox < 200 then t.outbox <- (target, data, origin) :: t.outbox; []
@@ -1712,6 +1749,8 @@ let call_ t op (args : string list) : string list =
   (* the HTML Standard's form submission, its navigation (the prelude did
      the rest): GET to the URL made, or POST of the body (bytes, as the
      wire's code points) *)
+  | "sandboxFlags", [] -> t.sandbox
+  | "submitNav", _ when List.mem "forms" t.sandbox -> []
   | "submitNav", [ f; submitter; meth; url; ctype; body ] ->
     let req = if meth = "post" then Forms.Post (url, (ctype, bytes_of body)) else Forms.Get url in
     t.submit_request <- Some (node t f, (if submitter = "" then None else Some (node t submitter)), req); []

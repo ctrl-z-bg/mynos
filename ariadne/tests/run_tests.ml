@@ -733,6 +733,23 @@ let dom_api () =
    let removed = n "b[data-k]" in
    check "dom api: a query again, after changes" (before = 0 && after_attr = 1 && detached = 1 && inserted = 2 && removed = 1
                                                   && call "query" [ d; "i[title]" ] = []));
+  (* an iframe's sandbox attribute: its flags (the HTML Standard's parse a
+     sandboxing directive: tokens ASCII case-insensitive, each allow- token
+     lifting its flags); a sandboxed document's popups and forms refused *)
+  (let f = Dom_api.sandbox_flags "ALLOW-scripts\tallow-same-origin  allow-top-navigation-by-user-activation" in
+   let all = Dom_api.sandbox_flags "" in
+   check "dom api: sandbox flags from the sandbox attribute"
+     (not (List.mem "scripts" f) && not (List.mem "origin" f) && List.mem "forms" f && List.mem "top-navigation" f
+      && not (List.mem "top-navigation-user" f) && List.mem "navigation" f
+      && List.for_all (fun x -> List.mem x all) [ "scripts"; "origin"; "forms"; "auxiliary-navigation"; "modals"; "downloads" ]
+      && Dom_api.sandbox_union [ "forms" ] [ "forms"; "scripts" ] = [ "forms"; "scripts" ]);
+   t.sandbox <- all;
+   t.activation <- t.clock ();
+   let opened = call "open" [ "https://example.com/" ] in
+   let submitted = call "submitNav" [ a; ""; "get"; "https://example.com/"; ""; "" ] in
+   t.sandbox <- [];
+   check "dom api: a sandboxed document opens no tab, sends no form"
+     (opened = [ "0" ] && submitted = [] && t.submit_request = None && t.opened = []));
   (* the DOM Standard's core (Nodes) *)
   let throws name f = match f () with _ -> false | exception Failure m -> m = "DOMException:" ^ name ^ ":" ^ (String.concat ":" (List.tl (List.tl (String.split_on_char ':' m)))) in
   check "dom core: names validated (createElement, createElementNS)"
