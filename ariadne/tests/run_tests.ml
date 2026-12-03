@@ -201,6 +201,22 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* an inline box's baseline (CSS 2.1 10.8.1): an inline-block's, its
+     last line box's (none with overflow hidden: its bottom); an
+     inline-flex's, its first; text in them on the line's baseline *)
+  (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><div>out <span id=a style="display:inline-block; border:1px solid; padding:3px">one<br>two</span>
+     <span id=h style="display:inline-block; overflow:hidden; height:30px; width:20px">x</span>
+     <span id=f style="display:inline-flex; flex-direction:column; padding:2px"><b>p</b><b>q</b></span> end</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let idx = Layout.index page in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let box id = match Layout.element_box idx (find id) with Some r -> r | None -> { Layout.rx = 0; ry = 0; rw = 0; rh = 0 } in
+   let ty w = Array.fold_left (fun acc it -> match it with Layout.Text { y; s; _ } when s = w -> y | _ -> acc) (-1) page.items in
+   let base = ty "out" in
+   let h = box "h" in
+   check "layout: inline-block baselines: its last line's, its bottom when clipped, an inline-flex's first"
+     (base > 0 && ty "two" = base && ty "end" = base && ty "one" < base && h.ry + h.rh = base && ty "p" = base && ty "q" > base));
   (* text-align: justify: a wrapped line's words spread to its edges, the
      last line and one a <br> ends at the start *)
   (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><p id=p style="width: 200px; text-align: justify; margin: 0">aa bb cc dd ee ff gg hh ii jj kk ll mm nn<br>oo pp qq rr ss tt uu vv ww xx yy zz aa bb cc dd</p>|} in
