@@ -38,7 +38,7 @@
 #define MEM_SIZE                (64 * 1024)
 #define MEMP_NUM_PBUF           32
 #define MEMP_NUM_RAW_PCB        4
-#define MEMP_NUM_UDP_PCB        8
+#define MEMP_NUM_UDP_PCB        10  /* wg0's one among them */
 #define MEMP_NUM_TCP_PCB        32
 /* a TLS connection takes two altcp pcbs (TLS over TCP): with the
    default (as many as TCP pcbs) the 17th TLS connection failed, "out of
@@ -67,6 +67,11 @@
    loopback interface (lo) */
 #define LWIP_NETIF_LOOPBACK     1
 #define LWIP_HAVE_LOOPIF        1
+
+/* WireGuard's wg0 (wg.c): the addresses its peers own are routed to it,
+   whatever wg0's own network (a peer's AllowedIPs) */
+#define LWIP_HOOK_FILENAME      "wg_hook.h"
+#define LWIP_HOOK_IP4_ROUTE_SRC(src, dest) wg_route(src, dest)
 
 #define LWIP_STATS              0
 #define LWIP_DEBUG              0

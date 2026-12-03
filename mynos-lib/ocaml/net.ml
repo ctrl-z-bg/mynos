@@ -27,6 +27,9 @@ type _ request =
   | Poll : (int * int) list * int -> int list request
   | Interface : (string * int) request
   | Shutdown : int -> unit request
+  | Wg_up : string -> unit request
+  | Wg_show : string request
+  | Wg_down : unit request
 
 let config_codec =
   Wire.(conv
@@ -50,8 +53,9 @@ module Protocol = struct
   let id = "net/1"
   let summary =
     "The network (TCP/IP over the NE2000 card; netd, in C): addresses, DNS, \
-     TCP connections (also with TLS) and listening sockets, UDP. Sockets \
-     are numbers and belong to the process that made them."
+     TCP connections (also with TLS) and listening sockets, UDP, the \
+     WireGuard interface wg0. Sockets are numbers and belong to the process \
+     that made them."
   let requests = Ipc.[
       request ~safe:true 0 "config" "The network's configuration (by DHCP)."
         Wire.unit config_codec;
@@ -111,7 +115,21 @@ module Protocol = struct
       request 16 "shutdown"
         "Send no more on a TCP socket: the peer gets the end after the data \
          already sent; recv goes on until its end. Not on TLS."
-        socket Wire.unit ]
+        socket Wire.unit;
+      request 17 "wg_up"
+        "Set up the WireGuard interface wg0 from a configuration in \
+         wg-quick's format ([Interface] PrivateKey, Address, ListenPort; \
+         [Peer] PublicKey, Endpoint as ADDRESS:PORT, AllowedIPs, \
+         PresharedKey, PersistentKeepalive), in place of the one it had."
+        Wire.(field "config" string) Wire.unit;
+      request ~safe:true 18 "wg_show"
+        "wg0 as wg show tells it: its public key and port, each peer's \
+         endpoint, allowed IPs, latest handshake and transfer; empty when \
+         it is down."
+        Wire.unit Wire.string;
+      request 19 "wg_down"
+        "Take wg0 down: its keys and sessions are forgotten."
+        Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -137,6 +155,9 @@ module Protocol = struct
     | Poll (l, t) -> case 14; Wire.write w poll_args (l, t)
     | Interface -> case 15
     | Shutdown s -> case 16; int s
+    | Wg_up c -> case 17; str c
+    | Wg_show -> case 18
+    | Wg_down -> case 19
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -160,6 +181,9 @@ module Protocol = struct
     | 14 -> let l, t = Wire.read r poll_args in Request (Poll (l, t))
     | 15 -> Request Interface
     | 16 -> Request (Shutdown (int ()))
+    | 17 -> Request (Wg_up (str ()))
+    | 18 -> Request Wg_show
+    | 19 -> Request Wg_down
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -180,6 +204,9 @@ module Protocol = struct
     | Poll _ -> Wire.(list int)
     | Interface -> Wire.(pair string int)
     | Shutdown _ -> Wire.unit
+    | Wg_up _ -> Wire.unit
+    | Wg_show -> Wire.string
+    | Wg_down -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

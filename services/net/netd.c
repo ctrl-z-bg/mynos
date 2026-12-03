@@ -27,6 +27,9 @@
  * Connect, Ping, Resolve) keeps its channel open, and gets its reply from
  * the lwIP callback that ends the wait.
  *
+ * WireGuard (wg.c) is a second lwIP interface, wg0, set up by requests
+ * 17 to 19 (the command wg, in nettools).
+ *
  * Sockets (TCP, TLS, UDP) belong to the process that made them, known
  * from the request's channel (mynos_channelPeer); once a second, the
  * sockets of processes that ended are closed
@@ -65,6 +68,7 @@
 #include "vnet.h"
 #include "genet.h"
 #include "wifinet.h"
+#include "wg.h"
 
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
@@ -797,6 +801,21 @@ static void do_interface(int ch) {
   send_reply(ch, &w);
 }
 
+/* WireGuard (17-19, wg.c): wg0 set up from a configuration in
+   wg-quick's format, told as `wg show` does, taken down */
+static void do_wg_up(int ch, const char * text, unsigned int n) {
+  const char * e = wg_set(text, n);
+  if (e) reply_error(ch, e);
+  else reply_unit(ch);
+}
+
+static void do_wg_show(int ch) {
+  char * s = wg_show();
+  if (s == NULL) { reply_error(ch, "out of memory"); return; }
+  reply_string(ch, s, (unsigned int)strlen(s));
+  free(s);
+}
+
 static void do_connect(int ch, const char * host, long long port) {
   ip_addr_t addr;
   struct sock * s;
@@ -1363,6 +1382,17 @@ static const wire_request_doc requests[] = {
   { 0, "shutdown", "socket:I", "U",
     "Send no more on a TCP socket: the peer gets the end after the data "
     "already sent; recv goes on until its end. Not on TLS." },
+  { 0, "wg_up", "config:S", "U",
+    "Set up the WireGuard interface wg0 from a configuration in "
+    "wg-quick's format ([Interface] PrivateKey, Address, ListenPort; "
+    "[Peer] PublicKey, Endpoint as ADDRESS:PORT, AllowedIPs, "
+    "PresharedKey, PersistentKeepalive), in place of the one it had." },
+  { 1, "wg_show", "U", "S",
+    "wg0 as wg show tells it: its public key and port, each peer's "
+    "endpoint, allowed IPs, latest handshake and transfer; empty when "
+    "it is down." },
+  { 0, "wg_down", "U", "U",
+    "Take wg0 down: its keys and sessions are forgotten." },
 };
 
 static void describe(int ch) {
@@ -1370,8 +1400,9 @@ static void describe(int ch) {
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
     "The network (TCP/IP over the NE2000 card; netd, in C): addresses, DNS, "
-    "TCP connections (also with TLS) and listening sockets, UDP. Sockets "
-    "are numbers and belong to the process that made them.",
+    "TCP connections (also with TLS) and listening sockets, UDP, the "
+    "WireGuard interface wg0. Sockets are numbers and belong to the process "
+    "that made them.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -1427,6 +1458,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 14: do_poll(ch, &r); break;
   case 15: END(); do_interface(ch); break;
   case 16: x = wire_get_int(&r); END(); do_shutdown(ch, x); break;
+  case 17: data = wire_get_string(&r, &n); END(); do_wg_up(ch, data, n); break;
+  case 18: END(); do_wg_show(ch); break;
+  case 19: END(); wg_down(); reply_unit(ch); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END
@@ -1594,6 +1628,7 @@ int main(void) {
     pthread_mutex_unlock(&lock);
 
     poll_card();
+    wg_poll();                            /* wg0's packets, its timers */
     netif_poll_all();                     /* to our own address, to 127.0.0.1 */
     sys_check_timeouts();
     apply_fixed();
@@ -1605,6 +1640,7 @@ int main(void) {
       struct request * next = r->next;
       handle(r->ch, r->caller, r->msg, r->len);
       poll_card();
+      wg_poll();
       netif_poll_all();
       free(r->msg);
       free(r);

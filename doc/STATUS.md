@@ -578,7 +578,10 @@ Planned work, in order. Details live in the beads issues.
    in OCaml, `/disk` in the shell.
 5. Typed IPC (mynos-tc3, done) and networking (mynos-4f6, done): lwIP
    and an NE2000 driver in netd, `Net` over "net/1", `httpd`; TLS
-   (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`.
+   (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`;
+   WireGuard (mynos-o6qh, phase 1 on the branch `wireguard`): `wg0` in
+   netd (`services/net/wg.c`, `doc/decisions/wireguard.md`), `wg` in
+   nettools 1.4.
 6. Language models (mynos-wsd, `doc/decisions/llm.md`): `llmd` and `llm/1`
    (done), `ask` in `sh` (done), protocols that describe themselves (done), an agent
    loop with the recorder on (done).
@@ -3727,3 +3730,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests/zeta/run.sh checks every runtime file is in the package.
   Published (mynos-packages 2347b2d, zeta 0.6 from 88e9491), after
   every example's scenarios passed in a MyNOS VM on each machine.
+- **2026-12-03** — WireGuard, phase 1 (mynos-o6qh, branch `wireguard`,
+  `doc/decisions/wireguard.md`): netd's second lwIP interface `wg0`
+  (`wg.c`: Noise IKpsk2 with mbedTLS's X25519 and ChaCha20-Poly1305,
+  BLAKE2s of our own, the paper's timers, cookies answered), configured
+  by wg-quick's file through net/1's `wg_up`/`wg_show`/`wg_down`
+  (17-19); `wg` in nettools 1.4 (up, down, show, genkey, pubkey).
+  Against Linux's wg and wireguard-go (`tools/wg-linux-test.sh`,
+  `tools/containers/wg`): both handshakes, ping and TCP both ways, a 3
+  MB file intact, the 120 s rekey. The suite's `sec_wg` (lane c)
+  against `tools/wg-peer.py`. Manual 9.11 (When something does not
+  work is 9.12 now).

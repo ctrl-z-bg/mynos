@@ -16,6 +16,7 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
 | `ipcd [-p PORT] [-s SSHPORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH; it finds them on the local network |
 | `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
+| `wg up [FILE]`, `wg down`, `wg [show]`, `wg genkey`, `wg pubkey` | WireGuard: MyNOS in a private network with Linux, macOS, phones; `FILE` in wg-quick's format (`/disk/wg0.conf`) |
 
 The agent gets the tool `dns_lookup` (dig).
 
@@ -191,6 +192,22 @@ pixels go by value (`Display` sends the 16 x 16 tiles that changed at
 each damage; displayd keeps them: display/1's attach_copy and put).
 ipcd closes the windows of a program that ended, or of a machine whose
 connection went.
+
+## WireGuard: wg
+
+`wg` sets up `wg0`, the WireGuard interface of `netd` (a MyNOS of
+2026-12-03 or later), from a file in the format of Linux's `wg-quick`:
+
+```
+mynos:/$ wg genkey > /disk/wg.key
+mynos:/$ wg pubkey < /disk/wg.key       # for the other machines' files
+mynos:/$ wg up                          # /disk/wg0.conf
+mynos:/$ wg                             # the peers, their handshakes
+mynos:/$ wg down
+```
+
+The manual's 9.11 has a whole file and what each line means;
+`doc/decisions/wireguard.md` how it works.
 
 ## Speed
 

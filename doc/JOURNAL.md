@@ -4182,3 +4182,47 @@ paths as they did, they do not break.
 disk) and reused for a larger one (a path through directories) keeps
 the first thing's size. Where a limit lives in a format (the RAM disk's
 entries) it needs a name of its own, so that the protocol's can move.
+
+---
+
+## 2026-12-03 — WireGuard in netd, and Linux's wg that could not open its own socket
+
+**Symptom.** Two, on the way to MyNOS's WireGuard (mynos-o6qh). First,
+in the container meant to be the other end (Debian, wireguard-go, since
+a rootless container cannot load the kernel's module), `wg set wg0
+private-key /root/k` answered `fopen: Permission denied` and `wg show`
+`Unable to list interfaces: Permission denied`, as root, with the file
+its own and the container unconfined. Second, a design question: the
+issue planned `wgd`, a service in OCaml that would hand `netd` an
+interface as `wifid` does.
+
+**Diagnosis.** The host is Ubuntu, and Ubuntu ships an AppArmor profile
+for `/usr/bin/wg` (`/etc/apparmor.d/wg`): it allows `/etc/wireguard/**`
+and netlink, not a key file elsewhere nor wireguard-go's Unix socket in
+`/var/run/wireguard`. Profiles attach by the program's path, and inside
+a container the path is the same: the host's profile confined the
+container's `wg`. For the design: every packet of a `wgd` would be two
+IPC messages, while netd already holds lwIP and mbedTLS (X25519,
+ChaCha20-Poly1305).
+
+**Fix.** The test image (`tools/containers/wg`) installs `wg` also as
+`/usr/local/bin/wgt`, which no profile names (the first attempt was
+refused by the session's guard as a way around a security policy, and
+done after the owner's go: it changes nothing on the host, only which
+of the container's paths runs). WireGuard is in netd, `wg.c`: a second
+lwIP interface, routed by lwIP's `LWIP_HOOK_IP4_ROUTE_SRC`; BLAKE2s
+written after RFC 7693. One choice came from lwIP itself: a datagram
+decrypted in the UDP callback is not handed to `ip4_input` there, since
+the callback runs inside `ip4_input` for the card's packet and lwIP
+keeps the current packet in globals (`ip_data`); the packets wait in a
+queue that netd's loop empties (`wg_poll`). Against wireguard-go and
+Linux's `wg`, both roles, TCP both ways and 3 MB intact at the first
+attempt that got past the harness's own timing (a command typed while
+`ping` still printed).
+
+**Lesson.** A security profile follows a program's path into
+containers: a permission error that root cannot explain is worth an
+`aa-status` look, or a look in `/etc/apparmor.d`. And a protocol whose
+packets are what a stack sends belongs inside that stack's process when
+one exists: the boundary is the configuration, not every packet.
+

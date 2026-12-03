@@ -562,7 +562,79 @@ computer: on the one that offers, QEMU's monitor `hostfwd_add n0
 tcp:127.0.0.1:2222-:22`; on the other, `/disk/ipc/peers` says `a
 10.0.2.2 2222`.
 
-## 9.11 When something does not work
+## 9.11 A private network — `wg` (package nettools)
+
+WireGuard joins machines in a private network of their own over the
+Internet: each one has an address there (`10.77.0.2`), and what is sent
+to another one's address travels encrypted, in UDP datagrams, to where
+that machine really is. MyNOS speaks it with Linux, macOS, Windows,
+phones and routers: the same protocol, the same configuration files.
+`netd` does the work (an interface, `wg0`, beside the card); the command
+`wg` of `nettools` sets it up.
+
+**The keys.** Each machine has a pair: the private key stays on it, the
+public one goes to the others.
+
+```
+mynos:/$ wg genkey > /disk/wg.key
+mynos:/$ cat /disk/wg.key | wg pubkey
+yMscA07NF3sLpC7xdZ5BbzjdnJ1FL2JdpA24KJebtxM=
+```
+
+**The configuration**, `/disk/wg0.conf`, in the format of Linux's
+`wg-quick`: this machine, then each machine it talks to (here one, the
+network's hub, whose own configuration names this machine's public key
+and `AllowedIPs = 10.77.0.2/32`):
+
+```
+[Interface]
+PrivateKey = (the line of /disk/wg.key)
+Address = 10.77.0.2/24
+
+[Peer]
+PublicKey = +po4G/JsyNyynNR7+NnaMpjkhnoc2n3h1vTG1SiuEFo=
+Endpoint = hub.example.org:51820
+AllowedIPs = 10.77.0.0/24
+PersistentKeepalive = 25
+```
+
+`AllowedIPs` are the addresses that go to that peer, and the only ones
+it may send from. `Endpoint` is where it is (a name or an address, and
+the port); a peer without one is learned when it first comes.
+`PersistentKeepalive` sends a word every 25 seconds, so that a home
+router keeps the way open; `ListenPort` fixes this machine's port (by
+default any). `PresharedKey` adds a key both sides share. wg-quick's
+`DNS`, `Table`, `PostUp` and the like are read and ignored.
+
+**Up, and looking at it:**
+
+```
+mynos:/$ wg up
+netd: wg0 up, 10.77.0.2/24, UDP port 49153, 1 peer
+interface: wg0
+  public key: yMscA07NF3sLpC7xdZ5BbzjdnJ1FL2JdpA24KJebtxM=
+  ...
+mynos:/$ ping 10.77.0.1
+reply from 10.77.0.1: time 2 ms
+mynos:/$ wg
+...
+peer: +po4G/JsyNyynNR7+NnaMpjkhnoc2n3h1vTG1SiuEFo=
+  endpoint: 192.0.2.10:51820
+  allowed ips: 10.77.0.0/24
+  latest handshake: 12 seconds ago
+  transfer: 6.07 MiB received, 224.93 KiB sent
+  persistent keepalive: every 25 seconds
+```
+
+`wg up FILE` reads another file; `wg down` takes the network away. Every
+program reaches the other machines by their addresses, as any other:
+`fetch http://10.77.0.1:8080/`, `ssh 10.77.0.1`; and they reach MyNOS's
+servers (`httpd`, `sshd`) at `10.77.0.2`.
+
+The private key is the machine's identity in the network: who has the
+file can pretend to be it. In MyNOS every program can read every file.
+
+## 9.12 When something does not work
 
 | You see | What it means |
 |---|---|
@@ -585,4 +657,7 @@ tcp:127.0.0.1:2222-:22`; on the other, `/disk/ipc/peers` says `a
 | `pi400: the machine at ... is not the pi400 this one trusts` | another key answers at that address: another machine, or the Pi was installed again (take its line out of `/disk/ipc/peers` and pair again) |
 | `ipc: no key: make one with ssh-keygen` | a machine written by hand: `ipcd` logs in with `/disk/ssh/id_ed25519` |
 | `not_found: fatfs is not exported` | the other machine's `/disk/ipc/exports` does not name the service |
+| `wg: line 4: [Interface] has no ...` | a name the configuration may not have, at that line (9.11) |
+| `wg: this netd has no WireGuard` | MyNOS is older than 2026-12-03 |
+| `wg up` works, `latest handshake` never comes | the other machine does not know this one's public key, or its `AllowedIPs`, or `Endpoint` is wrong, or a firewall blocks its UDP port |
 | `read_only: fatfs is exported read-only; ...` | the other machine lets the service be read only |

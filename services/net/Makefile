@@ -1,5 +1,6 @@
 # netd: the network service, lwIP (third_party/lwip), mbedTLS
-# (third_party/mbedtls, for TLS) and the NE2000 driver in one process.
+# (third_party/mbedtls, for TLS and WireGuard), WireGuard (wg.c) and the
+# cards' drivers in one process.
 # Needs pthreads: dev toolchain only (musl), built by tools/build-all.sh.
 
 include ../../mynos.mk
@@ -21,7 +22,7 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: netd
 
-lwip/%.o: $(LWIP)/%.c lwipopts.h arch/cc.h mbedtls_mynos.h
+lwip/%.o: $(LWIP)/%.c lwipopts.h wg_hook.h arch/cc.h mbedtls_mynos.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -w -c $< -o $@
 
@@ -29,11 +30,11 @@ mbedtls/%.o: $(MBEDTLS)/library/%.c mbedtls_mynos.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -w $(MBEDTLS_CFLAGS) -c $< -o $@
 
-%.o: %.c ne2k.h vnet.h genet.h wifinet.h lwipopts.h mbedtls_mynos.h
+%.o: %.c ne2k.h vnet.h genet.h wifinet.h wg.h wg_hook.h blake2s.h lwipopts.h mbedtls_mynos.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-netd: netd.o ne2k.o vnet.o genet.o wifinet.o $(LWIP_OBJ) $(MBEDTLS_OBJ) ../../mynos-lib/lib/libmynos.a
-	$(CC) netd.o ne2k.o vnet.o genet.o wifinet.o $(LWIP_OBJ) $(MBEDTLS_OBJ) -o $@ -lpthread $(LDFLAGS)
+netd: netd.o ne2k.o vnet.o genet.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) ../../mynos-lib/lib/libmynos.a
+	$(CC) netd.o ne2k.o vnet.o genet.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) -o $@ -lpthread $(LDFLAGS)
 
 clean:
 	rm -rf *~ *.o lwip mbedtls netd

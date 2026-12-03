@@ -2,12 +2,12 @@
 # and small network commands, in one program; each command a script of
 # one line that runs it (#!/disk/bin/nettools.byte)
 NAME=nettools
-VERSION=1.3
-DESCRIPTION='Network commands: ssh, scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L), ssh-keygen; ipcd and ipc: the services of another MyNOS, over SSH; nc, dig, sntp, whois, portscan'
+VERSION=1.4
+DESCRIPTION='Network commands: ssh, scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L), ssh-keygen; ipcd and ipc: the services of another MyNOS, over SSH; nc, dig, sntp, whois, portscan; wg, WireGuard'
 LICENSE=MIT
 LIBRARIES='threads num'
 SRC=packages/nettools
-SOURCES='sha2.ml chacha20.ml poly1305.ml curve25519.ml ssh_wire.ml ssh_keys.ml ssh_transport.ml ssh_chan.ml ssh_server.ml ssh_client.ml sftp.ml selftest.ml net_io.ml ipc_disc.ml sshd.ml ssh_main.ml scp_main.ml keygen.ml netutils.ml ipcd.ml ipc_main.ml nettools.ml'
-COMMANDS='ssh scp sshd ssh-keygen nc dig sntp whois portscan ipcd ipc'
+SOURCES='sha2.ml chacha20.ml poly1305.ml curve25519.ml ssh_wire.ml ssh_keys.ml ssh_transport.ml ssh_chan.ml ssh_server.ml ssh_client.ml sftp.ml selftest.ml net_io.ml ipc_disc.ml sshd.ml ssh_main.ml scp_main.ml keygen.ml wg_main.ml netutils.ml ipcd.ml ipc_main.ml nettools.ml'
+COMMANDS='ssh scp sshd ssh-keygen nc dig sntp whois portscan ipcd ipc wg'
 DOC=packages/nettools/README.md
 EXTRA=packages/nettools/tool.json

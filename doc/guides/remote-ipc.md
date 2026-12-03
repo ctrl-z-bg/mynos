@@ -225,7 +225,7 @@ working, the suite says so.
 | `denied: display is exported for windows only; ...` | the program tried to read the Pi's screen: `windows` does not allow it |
 | `sshd: nobody may log in` | write `/disk/ipc/exports` before starting `sshd` (step 2) |
 
-More in the manual, 9.11.
+More in the manual, 9.12.
 
 ## Machines on other networks
 

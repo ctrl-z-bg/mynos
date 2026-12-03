@@ -6,7 +6,7 @@ set -eu
 name=${1:?usage: $0 dev}
 here=$(cd "$(dirname "$0")" && pwd)
 
-case $name in *x86_64*|*aarch64*|test|dosbox) platform=linux/amd64 ;; *) platform=linux/386 ;; esac
+case $name in *x86_64*|*aarch64*|test|dosbox|wg) platform=linux/amd64 ;; *) platform=linux/386 ;; esac
 
 # dosbox's image builds compilers: their work in the host's temporary
 # directory (a volume), not in the image's layers
