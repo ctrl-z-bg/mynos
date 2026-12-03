@@ -1750,6 +1750,9 @@ let mark_dirt ?old t op args =
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+  (* a sheet's text a script changed (CSSOM): no element's; the restyle
+     compares the sheets (Style.sheet_targets), all restyled if it must *)
+  | ("setSheetText" | "clearSheetText"), _ -> ()
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
