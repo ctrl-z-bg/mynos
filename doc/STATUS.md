@@ -3742,3 +3742,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   arithmetic tests); run_rom's PROFWORST=1, the worst frame's routines.
   MSX1 29.0 kT a frame on average, 50.4 at worst (msxdsl 30 and 48; were
   31.9 and 57.8); MSX2 28.8 and 47.9.
+- **2026-12-03** — tests/zeta/run.sh in parallel (mynos-3rsx.51.5): each
+  game on each machine in a directory of its own (tests/zeta/game.sh),
+  its scenarios at once, JOBS units at once, the longest first; 4.5
+  minutes instead of 30, the same results. ONLY=NAME runs in `_t_NAME`,
+  beside a whole run.

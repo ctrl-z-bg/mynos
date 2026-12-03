@@ -3576,3 +3576,22 @@ file of packages/zeta/runtime is in EXTRA.
 **Lesson.** A package's files are a list made by hand: a test against
 the tree is not a test of the package. Try the package in MyNOS before
 publishing, each example on each of its machines.
+
+## 2026-12-03 — tests/zeta/run.sh in parallel (mynos-3rsx.51.5)
+
+**Symptom.** The Zeta suite took about 30 minutes, one game, machine and
+scenario after another on one of 16 cores; every check of a change to
+the compiler waited for it. A game run alone (ONLY=NAME) while the suite
+ran deleted the suite's directory (`_t`), the rule "never two at once".
+**Diagnosis.** By game the run took 8 minutes, castle alone 458 s; by
+game and machine 7, castle on the MSX2 409 s; with the scenarios too at
+once 5, landfall on the MSX2 last because it started 120th of 126 (its
+build alone a minute).
+**Fix.** tests/zeta/game.sh runs one game on one machine in a directory
+of its own, its scenarios at once; run.sh builds the tools once, runs
+the units JOBS at once (the cores), the longest of the last whole run
+first (tests/zeta/_times/units.txt), and prints their lines in the
+order of before. ONLY=NAME works in `_t_NAME`. 4 min 27 s, the same ok
+lines and the same costs as the sequential run, twice in a row.
+**Lesson.** The time of a parallel run is its longest unit: split
+until no unit dominates, then start the long ones first.

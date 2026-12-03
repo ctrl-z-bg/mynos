@@ -1,6 +1,10 @@
 #!/bin/sh
 # Zeta's tests on the host, in the dev container (bd mynos-3rsx):
 #   tests/zeta/run.sh [CORPUS]      (ONLY=NAME: of the games, games/NAME.zt only)
+# The games run JOBS at once (the cores by default), each in a directory
+# of its own for each machine (tests/zeta/game.sh): _t/NAME@MACHINE
+# (_t_NAME/… with ONLY=NAME, so that a game run alone does not delete a
+# whole run's _t).
 # - games/*.zt: compiled by zt and run in packages/msx's emulator (C-BIOS):
 #   the lines "# expect screen: …" and "# expect log: …" must appear, and
 #   no VRAM access may come too fast (msx's check: 29 T on the TMS9918)
@@ -34,6 +38,9 @@
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 corpus=${1:-}
+# the run's directory: _t, or _t_NAME with ONLY=NAME (a game run alone
+# while the whole suite runs does not delete the suite's)
+work=_t${ONLY:+_$ONLY}
 # zt on the host reads the runtime from the tree, zt in MyNOS from the
 # package only (zeta 0.5 went without the scrollers' three files)
 for f in "$root"/packages/zeta/runtime/*; do
@@ -51,12 +58,14 @@ for z in $(grep -o 'tests/zeta/games/[a-z_0-9]*\.zt:' packages/zeta/spec | sed '
 done
 exec "$root/tools/in-container.sh" dev sh -euc '
 only="'"${ONLY:-}"'"
+jobs="'"${JOBS:-}"'"; [ -n "$jobs" ] || jobs=$(nproc)
+work="'"$work"'"
 cd tests/zeta
-rm -rf _t && mkdir _t
+rm -rf $work && mkdir $work
 cp ../../packages/zeta/asm/zasm.mli ../../packages/zeta/asm/zasm.ml ../../packages/zeta/asm/zasm_main.ml \
    ../../packages/retro/z80.mli ../../packages/retro/z80.ml \
-   ../../packages/retro/z80_disasm.mli ../../packages/retro/z80_disasm.ml roundtrip.ml _t/
-cd _t
+   ../../packages/retro/z80_disasm.mli ../../packages/retro/z80_disasm.ml roundtrip.ml $work/
+cd $work
 ocamlc zasm.mli zasm.ml zasm_main.ml -o zasm.byte
 ocamlc zasm.mli zasm.ml z80.mli z80.ml z80_disasm.mli z80_disasm.ml roundtrip.ml -o roundtrip.byte
 ocamlrun roundtrip.byte | tail -40
@@ -83,65 +92,37 @@ for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxs
 cp ../run_zx.ml .
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
   tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
-# a game in a folder of its own (games/two: several files) too; a file
-# without a game line is part of another game, not one
+# the games: a game in a folder of its own (games/two: several files)
+# too; a file without a game line is part of another game, not one. Each
+# game on each machine of its game line runs in a directory of its own
+# (game.sh), JOBS at once (the cores by default); their lines printed in
+# this order once all are done
+T=$(pwd)
+: >units.txt
 for g in ../games/*.zt ../games/*/*.zt; do
   grep -q "^game " "$g" || continue
   n=$(basename "$g" .zt)
   [ -z "$only" ] || [ "$n" = "$only" ] || continue
-  # each machine of its game line that zt builds: msx1 (a cartridge, run by
-  # run_rom), zx48 and zx128 (a snapshot, run by run_zx: the same scenarios,
-  # without the sprites: lines, which are about the MSX VDP)
   for t in msx1 msx2 zx48 zx128; do
-  grep -q "^game .* for .*$t" "$g" || continue
-  case $t in
-    msx1) img=$n.rom; run=run_rom.byte; sfx=; model=; ref= ;;
-    msx2) img=${n}_msx2.rom; run=run_rom.byte; sfx=@$t; model=msx2; ref="$n.rom $n.sym"
-          [ -f "$n.rom" ] || ref= ;;
-    zx48) img=$n.z80; run=run_zx.byte; sfx=@$t; model=; ref= ;;
-    zx128) img=${n}_128.z80; run=run_zx.byte; sfx=@$t; model=128; ref= ;;
-  esac
-  if ! ZETA_RUNTIME=runtime ocamlrun zt.byte build "$g" --debug --target $t -o "$img" --asm "$n$sfx.asm" --sym "$n$sfx.sym" >build.txt 2>&1; then
-    echo "FAIL games/$n$sfx: $(cat build.txt)"; fail=1; continue
-  fi
-  # the scenarios: the header up to the first "# scenario: NAME", then each
-  # one (its frames, keys, cost and expect lines)
-  ns=$(grep -c "^# scenario: " "$g" || true)
-  k=0
-  while [ $k -le $ns ]; do
-    awk -v k=$k "/^# scenario: /{c++} c==k" "$g" >hdr.txt
-    if [ $k = 0 ]; then r=$n$sfx; else r="$n:$(sed -n "s/^# scenario: //p" hdr.txt)$sfx"; fi
-    o=$(echo "$r" | tr ":@" "__")
-    k=$((k + 1))
-    # "# on: MACHINES": the scenario only for those (msx, zx: both of each)
-    on=$(sed -n "s/^# on: //p" hdr.txt)
-    if [ -n "$on" ]; then
-      want=0
-      for w in $on; do case "$w" in "$t") want=1;; msx) case $t in msx*) want=1;; esac;; zx) case $t in zx*) want=1;; esac;; esac; done
-      [ $want = 1 ] || continue
-    fi
-    frames=$(sed -n "s/^# frames: //p" hdr.txt); frames=${frames:-200}
-    cost=$(sed -n "s/^# cost: //p" hdr.txt)
-    keys=$(sed -n "s/^# keys: //p" hdr.txt)
-    pokes=$(sed -n "s/^# poke: //p" hdr.txt | tr "\n" " ")
-    input=$(sed -n "s/^# input: //p" hdr.txt | tr "\n" " ")
-    # "# expect sound: yes" (on the Spectrum): the run counts the frames that sound
-    sound=; grep -q "^# expect sound" hdr.txt && sound=1
-    SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" ocamlrun $run /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
-    grep "^cost:" "$o.out" | sed "s/^/     $r /"
-    ok=1
-    if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
-      echo "FAIL games/$r: $(grep "^vram too fast" "$o.out")"; fail=1; continue
-    fi
-    sed -n "s/^# expect //p" hdr.txt >"$o.want"
-    [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
-    while IFS= read -r w; do
-      grep -qF -- "$w" "$o.out" || { echo "FAIL games/$r: no \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; ok=0; fail=1; break; }
-    done <"$o.want"
-    [ $ok = 1 ] && echo "ok   games/$r"
-  done
+    grep -q "^game .* for .*$t" "$g" && echo "$(cd "$(dirname "$g")" && pwd)/$(basename "$g") $t" >>units.txt
   done
 done
+# the longest first (the seconds of the last whole run, in _times/; a
+# unit not seen yet first of all)
+mkdir -p ../_times; touch ../_times/units.txt
+while read -r g t; do
+  s=$(awk -v u="$(basename "$g" .zt)@$t" "\$2 == u { print \$1 }" ../_times/units.txt)
+  echo "${s:-99999} $g $t"
+done <units.txt | sort -s -k1,1nr | cut -d" " -f2- >order.txt
+ZT_WORK=$T xargs -P "$jobs" -L1 sh ../game.sh <order.txt
+if [ -z "$only" ]; then
+  for f in *.time; do echo "$(cat "$f") ${f%.time}"; done >../_times/units.txt
+fi
+while read -r g t; do
+  r="$(basename "$g" .zt)@$t.res"
+  cat "$r"
+  if grep -q "^FAIL" "$r"; then fail=1; fi
+done <units.txt
 # tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
 # game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K
 if [ -z "$only" ]; then
