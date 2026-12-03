@@ -44,9 +44,9 @@ d = {"title": "Elite", "year": 1984} : PRINT d.title
 
 The manual, a tutorial and a reference in the manner of the home
 computers' (its examples are tests), is in `/disk/pkg/basic/manual`,
-`doc/basic` in MyNOS's sources; why the language is as it is, in
+`packages/basic/doc` in MyNOS's sources (the package's own); why the language is as it is, in
 `doc/decisions/basic.md` (a copy in `/disk/pkg/basic/tests/basic.md`). The palette and the font are the text
 files `palette.txt` and `font.txt` beside the program: change them, and
 the machine changes at its next start.
 
-License: GPL-2.0-or-later.
+License: MIT (the text is LICENSE).

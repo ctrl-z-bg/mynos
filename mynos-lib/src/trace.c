@@ -3,10 +3,11 @@
   Copyright (C) 2026
   MyNOS team
 
-  This program is free software; you can redistribute it and/or modify
-  it under the terms of the GNU General Public License as published by
-  the Free Software Foundation; either version 2 of the License, or
-  (at your option) any later version.
+  This library is free software; you can redistribute it and/or modify
+  it under the terms of the GNU Lesser General Public License, version
+  2.1, with the OCaml static linking exception (mynos-lib/COPYING.LIB;
+  SPDX-License-Identifier: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+  A program may contain it and have the license its authors choose.
 */
 
 /* The event recorder's system call (native 32): see mynos.h. */

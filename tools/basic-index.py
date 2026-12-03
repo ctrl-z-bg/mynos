@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MyNOS BASIC's manual: its index (doc/basic/appendix-f-index.md),
+"""MyNOS BASIC's manual: its index (packages/basic/doc/appendix-f-index.md),
 made from the manual itself.
 
 Usage: tools/basic-index.py           write the index
@@ -16,7 +16,7 @@ import re
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-DOC = os.path.join(ROOT, "doc", "basic")
+DOC = os.path.join(ROOT, "packages", "basic", "doc")
 OUT = os.path.join(DOC, "appendix-f-index.md")
 
 
@@ -95,7 +95,7 @@ def main():
     if "--check" in sys.argv:
         old = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
         if old != text:
-            print("FAIL basic index: doc/basic/appendix-f-index.md is not the manual's (tools/basic-index.py)")
+            print("FAIL basic index: packages/basic/doc/appendix-f-index.md is not the manual's (tools/basic-index.py)")
             sys.exit(1)
         print("basic index: ok")
     else:

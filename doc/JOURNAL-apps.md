@@ -3260,3 +3260,24 @@ still in git history: `git show 3cd1aa3:packages/browser/html.ml`.
 **Lesson.** A quick first version, kept next to the real one, needs its
 own checks, its own entries and its own upgrades. Once the real one is
 coming, removing the first one costs less than keeping the two in step.
+
+## 2026-12-03 — BASIC's manual moved into its package: packages/basic/doc
+
+**What.** The owner's decision (mynos-mdj1): the package's documentation
+in the package. `doc/basic` became `packages/basic/doc` (`git mv`, the
+history kept), as Zeta's `packages/zeta/doc`; `doc/` stays the
+project's and the system's (the book, the decisions, the guides,
+MyNOS's manual, the journals). The decision `doc/decisions/basic.md`
+stays where all decisions are.
+
+**What changed with it.** The spec's `EXTRA` (the manual still goes to
+`manual/` in the package: `/disk/pkg/basic/manual`, where `HELP` and
+lane g read it), `tests/basic/host.sh` and `host_main.ml` (the host's
+tests and `HELP`'s directory), `tools/basic-index.py`, the package's
+README, the decision. The package built from the new place holds the
+same 22 files of the manual, identical to the published ones: nothing
+to publish again.
+
+**Why it had been in doc/.** It followed `doc/manual`, MyNOS's manual,
+which the package `manual` takes from there; but that is the system's
+documentation, and BASIC is an application.

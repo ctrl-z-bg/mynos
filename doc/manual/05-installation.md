@@ -65,7 +65,7 @@ The archive holds:
 | `run-mynos.sh` | starts QEMU with the right machine |
 | `README.txt` | these instructions, in short |
 | `llm.env.example` | the model configuration's template (5.7) |
-| `licenses/` | MyNOS's licence (GPL 2) and those of the software it contains |
+| `licenses/` | MyNOS's licences (the system's GPL 2, the libraries' LGPL 2.1, the applications' MIT, the documentation's CC BY 4.0; `MyNOS-COPYING.txt` says what has which) and those of the software it contains |
 
 The first run copies `disk-clean.img` to `disk.img`, which is `/disk`
 from then on: what you save there stays between runs. `run-mynos.sh`

@@ -1,4 +1,4 @@
-# MyNOS BASIC: the 16 colours, "Balanced" (2026-12-01), GPL-2.0-or-later.
+# MyNOS BASIC: the 16 colours, "Balanced" (2026-12-01), MIT (packages/LICENSE).
 # Spaced hues, slightly muted, the greys drawn towards blue. Chosen by
 # the owner on 2026-12-01 among three proposals.
 # A colour: its number (0-15, as COLOR and the graphics use it), its
