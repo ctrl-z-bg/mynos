@@ -153,6 +153,19 @@ let canvas_gen = ref 0
 type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
 let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
 let media_gen = ref 0
+(* videos (V1), by node id: the element's resource (Media_element's id)
+   and its video's own size (0 x 0: not known), for the layout and the
+   window (canvas_lock) *)
+type video = { v_res : string; mutable v_w : int; mutable v_h : int }
+let videos : (int, video) Hashtbl.t = Hashtbl.create 4
+let video_size id =
+  Mutex.protect canvas_lock (fun () ->
+      match Hashtbl.find_opt videos id with Some v when v.v_w > 0 && v.v_h > 0 -> Some (v.v_w, v.v_h) | _ -> None)
+let video_res id = Mutex.protect canvas_lock (fun () -> Option.map (fun v -> v.v_res) (Hashtbl.find_opt videos id))
+
+(* WPT's runner (ARIADNE_TESTDRIVER=1): its testdriver's clicks give the
+   user's activation (the prelude's __ariadneClick) *)
+let test_driver = Sys.getenv_opt "ARIADNE_TESTDRIVER" = Some "1"
 
 (* an element's script animations, as the prelude lists them: each its
    delay, end delay, fill, iteration start, iterations, duration (ms),
@@ -942,6 +955,23 @@ let call_ t op (args : string list) : string list =
         Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
         incr media_gen);
     []
+  (* a video's resource: its node's, for the window *)
+  | "mediaOpen", [ url; hint; cred; video; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpen" [ url; hint; cred; video ] in
+    (match r with
+     | [ id ] when id <> "" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
+  (* its video's own size: the layout's *)
+  | "mediaVideo", [ n; w; h ] ->
+    let e = node t n in
+    Mutex.protect canvas_lock (fun () ->
+        match Hashtbl.find_opt videos e.Dom.id with
+        | Some v -> v.v_w <- int_of_string w; v.v_h <- int_of_string h; incr media_gen
+        | None -> ());
+    changed (); []
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
     | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute") as op, args -> t.media op args
@@ -1278,6 +1308,17 @@ let call_ t op (args : string list) : string list =
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.dialog_modal e.id () else Hashtbl.remove Nodes.dialog_modal e.id;
     changed (); []
+  (* an element fullscreen or not (the prelude's Fullscreen API) *)
+  | "fullscreen", [ n; v ] ->
+    let e = node t n in
+    if v = "1" then Hashtbl.replace Nodes.fullscreen e.id e else Hashtbl.remove Nodes.fullscreen e.id;
+    changed (); []
+  (* the user's activation consumed (requestFullscreen) *)
+  | "consumeActivation", [] -> t.activation <- neg_infinity; []
+  (* WPT's testdriver (its click: the user's act), the runner's only *)
+  | "testDriver", [] -> [ (if test_driver then "1" else "0") ]
+  | "testActivate", [] ->
+    if test_driver then (t.activation <- t.clock (); t.ever_active <- true); []
   | "setAdopted", d :: texts ->
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])

@@ -946,6 +946,17 @@ let media_control s (n : Dom.node) action frac =
             (Printf.sprintf "__mediaControl(%s, %S, %g)" (js_string (Dom_api.handle s.dom n)) action frac));
   refresh_group s
 
+(* the user's exit from full screen (Escape): the page's document fully
+   exited (the prelude's Fullscreen API) *)
+let fullscreen_exit s =
+  ignore (eval s ~name:"fullscreen" "__fsUserExit()");
+  refresh_group s
+
+(* the viewport resized (the window, full screen): the resize steps *)
+let resized s =
+  ignore (eval s ~name:"resize" "__resized()");
+  refresh_group s
+
 let target_args s (n : Dom.node option) = match n with
   | Some n -> Printf.sprintf "%S, %S, %S" (Dom_api.handle s.dom n) (Dom_api.type_tag n) (Dom_api.node_name n)
   | None -> "\"\", \"\", \"\""

@@ -1,0 +1,13 @@
+dav1d 1.5.5 (https://code.videolan.org/videolan/dav1d, tag 1.5.5, commit
+6c7bee6): the AV1 decoder library, its plain C code. src/ holds its
+top-level sources and headers (meson's libdav1d_sources and
+libdav1d_tmpl_sources, the *_tmpl.c compiled once with BITDEPTH 8), not
+the architectures' directories (arm, x86, loongarch, ppc, riscv: their
+assembly and its C glue); include/ its public headers (dav1d/) and
+common/. config.h is meson's, written by hand for an assembly-free,
+8-bit build, the same on every architecture (no ARCH_*: the generic
+code); include/vcs_version.h says the version. Unchanged otherwise. Not
+its tools, tests, examples and build files. VideoLAN and the dav1d
+authors' (THANKS.md), under the BSD 2-clause licence (LICENSE). Built by
+services/media/Makefile; mediad decodes AV1 video with it
+(services/media/vcodec.c; doc/decisions/media.md, choice 2).

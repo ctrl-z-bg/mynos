@@ -1,0 +1,60 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * vcodec.h: mediad's video decoders (doc/decisions/media.md, choices 2
+ * and 4; V1): a container's video packets (struct vpacket, media.h) in,
+ * pictures out (8-bit Y, U and V planes), and a picture converted to the
+ * display's pixels (0xRRGGBB), scaled to a box. Apart from the service,
+ * so that mediatool decodes with the same code.
+ */
+
+#ifndef VCODEC_H
+#define VCODEC_H
+
+#include <stddef.h>
+
+/* a decoded picture: its planes (U and V subsampled by 1 << xs across,
+   1 << ys down), its size, its colours (BT.601 or BT.709's matrix; full
+   range or the studio's 16-235), its presentation time (microseconds) */
+struct vpicture {
+  const unsigned char * plane[3];
+  int stride[3];
+  int width, height;
+  int xs, ys;
+  int bt709, full_range;
+  long long pts;
+};
+
+struct vdec;
+
+/* a decoder for a codec (VCODEC_*), its configuration (the container's:
+   CodecPrivate, avcC), with threads of its own (1: none): NULL with
+   *err if it cannot be */
+struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int threads, const char ** err);
+/* a packet decoded: 0, or -1 with *err (a corrupt packet: the decoder
+   goes on with the next key frame) */
+int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err);
+/* the next picture decoded: 1 (*pic valid until the next send), or 0 */
+int vdec_receive(struct vdec * d, struct vpicture * pic);
+/* the packets ended: the pictures it holds back come out (receive) */
+void vdec_flush(struct vdec * d);
+/* its state forgotten (a seek): the next packet must be a key frame */
+void vdec_reset(struct vdec * d);
+void vdec_close(struct vdec * d);
+/* the codec's name */
+const char * vcodec_name(int codec);
+
+/* a picture to pixels (0xRRGGBB), scaled to w x h (bilinear), a row
+   every `pitch` pixels */
+void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch);
+
+#endif

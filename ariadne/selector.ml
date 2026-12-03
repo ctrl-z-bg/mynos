@@ -29,6 +29,7 @@ type simple =
   | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
   | Popover_open
   | Modal                     (* a dialog shown modal (Nodes.dialog_modal) *)
+  | Fullscreen                (* an element fullscreen (Nodes.fullscreen) *)
   | Host of complex list option            (* :host, :host(S): the shadow host, as its tree's rules see it *)
   | Never                                  (* :hover, :focus...: no state yet *)
   | Anchor                                 (* :has's subject, while it is matched *)
@@ -157,7 +158,8 @@ and pseudo_class = function
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate" -> Never
   | "popover-open" -> Popover_open
   | "modal" -> Modal
-  | "default" | "in-range" | "out-of-range" | "fullscreen"
+  | "fullscreen" -> Fullscreen
+  | "default" | "in-range" | "out-of-range"
   | "playing" | "paused" | "open" | "closed" | "picture-in-picture" | "blank" | "current"
   | "past" | "future" | "local-link" | "muted" | "seeking" | "buffering" | "stalled"
   | "volume-locked" -> Never
@@ -389,6 +391,7 @@ let rec simple_matches (n : Dom.node) s =
     Nodes.is_modal n
     && (let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
         match (root n).kind with Dom.Document _ -> true | _ -> Nodes.is_shadow_root (root n))
+  | Fullscreen -> Nodes.is_fullscreen n
   | Focus_within -> Nodes.focus_within n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->

@@ -3,7 +3,8 @@
 - **Issues:** mynos-btq.2, in the version 2 line (mynos-btq)
 - **Date:** 2026-11-24
 - **Status:** accepted by the owner (C, virtio 1.x); done: the disk,
-  the network, the keyboard, the tablet or mouse, and the screen.
+  the network, the keyboard, the tablet or mouse, the screen, and the
+  sound card.
 
 ## Why
 
@@ -62,6 +63,11 @@ drivers written once on i386 are the drivers of every port.
   that changes. The text console is VGA's, so a machine with only a
   virtio GPU shows the graphical session and nothing before it; the
   serial port has the boot.
+
+- **virtio-sound** in `soundd` (`services/sound/vsnd.c`, media.md's A5):
+  an output stream at 44100 Hz, 16-bit stereo, its periods offered on
+  the txq and mixed again as the card gives them back. `run-qemu.sh`
+  adds it on AArch64 and, with `VIRTIO=1`, on the x86-64.
 
 ## Next
 

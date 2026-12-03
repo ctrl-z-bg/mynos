@@ -38,6 +38,7 @@
 #include <mynos_sound.h>
 #include "media.h"
 #include "webaudio.h"
+#include "vcodec.h"
 
 #define SERVICE  "media"
 #define PROTOCOL "media/1"
@@ -90,6 +91,24 @@ struct session {
                                     MediaElementAudioSourceNode): its sound
                                     there, not to soundd */
   int waiter;                    /* wait's channel, or -1 */
+  /* its video (V1): the decoder and its thread (started by the first
+     vring); the ring its owner shares (vring: the pictures' size and
+     slots; vhdr its header, vpix its first slot's pixels); a ring sent
+     while the thread converts a picture waits in vnew. vgen counts the
+     seeks (the thread starts again from each); vended: its last picture
+     shown. Without sound, the clock is the system's (vclock: the time
+     until vsince, when it went on; -1 paused) */
+  struct vdec * vdec;
+  pthread_t vthread;
+  int vthread_on, vstop, vended, vgen, vbusy;
+  mynos_msg_t * vshm, * vnew;
+  int vw, vh, vslots, vnext, vnew_w, vnew_h, vnew_slots;
+  unsigned int * vhdr, * vpix;
+  long long vshown, vdropped;
+  long long vdecode_us, vconvert_us;   /* the video's decoding, its conversion */
+  long long vclock, vsince;
+  long long aend;                /* when the sound ran out (us), 0: not yet */
+  int vstarted;                  /* a picture shown since the start or seek */
 };
 
 static long long now_us(void)
@@ -229,13 +248,34 @@ static void reply_int(int ch, long long v)
 
 /* the time played, in ms: the ring's frames played, after the place of
    its first (0, or a seek's) */
+static long long vclock_us(const struct session * s)
+{
+  return s->vclock + (s->vsince >= 0 ? now_us() - s->vsince : 0);
+}
+
 static long long time_ms(struct session * s)
 {
   long long played, queued;
   if (s->state == S_ENDED) return s->final_ms;
+  if (s->m.opened && !s->m.codec) return vclock_us(s) / 1000;    /* (a video without sound) */
   if (s->seeking || s->base < 0 || s->m.rate <= 0) return s->seek_ms;
   if (!s->ring_open || ring_position(s, &played, &queued) < 0) played = 0;
   return (s->base + played * kk(s)) * 1000 / s->m.rate;
+}
+
+/* the media's time, in us, that the video follows: the sound's (what
+   the card has played; once all of it has, on by the system's clock),
+   or without sound the system's */
+static long long media_us(struct session * s)
+{
+  long long played, queued;
+  if (!s->m.codec) return vclock_us(s);
+  if (s->state == S_ENDED) return s->final_ms * 1000;
+  if (s->seeking || s->base < 0 || s->m.rate <= 0) return s->seek_ms * 1000;
+  if (!s->ring_open || ring_position(s, &played, &queued) < 0) played = 0;
+  played = (s->base + played * kk(s)) * 1000000 / s->m.rate;
+  if (s->aend) played += now_us() - s->aend;
+  return played;
 }
 
 static void reply_status(int ch, struct session * s)
@@ -263,9 +303,15 @@ static void finish(struct session * s, int state)
 {
   if (state == S_ENDED) {
     s->final_ms = s->m.rate > 0 ? ((s->base > 0 ? s->base : 0) + s->written * kk(s)) * 1000 / s->m.rate : 0;
+    if (s->m.opened && !s->m.codec) s->final_ms = vclock_us(s) / 1000;           /* (a video without sound) */
+    else if (s->aend) s->final_ms = media_us(s) / 1000;                          /* (a video longer than its sound) */
     /* the decoding's cost, against the time it plays (media.md, Testing) */
     mynos_log("mediad: %s %s, %d Hz: %lld ms decoded in %lld ms\n", s->m.fmt->name,
               s->m.codec ? s->m.codec : "?", s->m.rate, s->final_ms, s->decode_us / 1000);
+    if (s->vthread_on)
+      mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
+                "converted in %lld ms\n", vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+                s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000);
   }
   close_ring(s);
   s->state = state;
@@ -275,8 +321,11 @@ static void finish(struct session * s, int state)
   }
 }
 
+static void video_stop(struct session * s);
+
 static void drop(struct session * s)
 {
+  video_stop(s);
   if (s->waiter >= 0) {
     s->m.error = "the session was closed";
     finish(s, S_FAILED);
@@ -333,7 +382,7 @@ static int open_now(struct session * s)
   if (r == MEDIA_ERROR) { finish(s, S_FAILED); return -1; }
   if (r != MEDIA_OK) return 0;
   for (s->k = 1; s->m.rate / s->k > 96000; s->k++) ;
-  if (s->m.rate < 8000) {
+  if (s->m.codec && s->m.rate < 8000) {
     s->m.error = "a rate soundd does not play (below 8000 Hz)";
     finish(s, S_FAILED);
     return -1;
@@ -400,10 +449,15 @@ static void turn(struct session * s)
     if ((int)put < pending) { prime(s); return; }   /* the ring is full */
   }
   prime(s);
-  /* all decoded and given to the ring: ended once played */
+  /* all decoded and given to the ring: ended once played (and the
+     video's last picture shown) */
   if (s->ring_open) {
     long long played, queued;
     if (ring_position(s, &played, &queued) < 0 || queued > 0) return;
+  }
+  if (s->m.vcodec && s->vthread_on && !s->vended) {
+    if (s->m.codec && !s->aend) s->aend = now_us();  /* (the video on by the clock) */
+    return;
   }
   finish(s, S_ENDED);
 }
@@ -450,11 +504,23 @@ static void * wa_open(int rate)
   return r;
 }
 
+/* the frames to render now: the ring's room, paced while it is more than
+   half full (20 ms a turn, the player's turns 10 ms apart while a context
+   runs): the graph rendered evenly, not in soundd's periods, so that
+   currentTime moves smoothly and what a script schedules a little after
+   it (WPT's realtime-conv: 31 ms) is still ahead of the rendering */
+#define WA_TICK_MS 10
 static unsigned int wa_room(void * p)
 {
   struct wa_ring * r = p;
   long long held = r->silent ? r->written - wa_played(r) : (long long)mynos_sound_ring_held(&r->ring);
-  return held >= r->cap ? 0 : (unsigned int)(r->cap - held);
+  unsigned int room, step;
+  if (held >= r->cap) return 0;
+  room = (unsigned int)(r->cap - held);
+  step = (unsigned int)r->rate * 2 * WA_TICK_MS / 1000;
+  if (step < WA_QUANTUM) step = WA_QUANTUM;
+  if (held >= r->cap / 2 && room > step) room = step;
+  return room;
 }
 
 static void wa_write(void * p, const short * pcm, unsigned int n)
@@ -502,12 +568,231 @@ static void * player(void * arg)
       turn(s);
       if (s->state == S_PLAYING) busy = 1;
     }
-    if (wa_turn()) busy = 1;
+    if (wa_turn()) busy = 2;
     clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += (busy ? TICK_MS : 1000) * 1000000L;
+    until.tv_nsec += (busy == 2 ? WA_TICK_MS : busy ? TICK_MS : 1000) * 1000000L;
     while (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
     pthread_cond_timedwait(&wake, &lock, &until);
   }
+  return NULL;
+}
+
+/* ---- video (V1): a session's thread decodes its video track's
+   packets (vcodec.c), converts each picture to the ring's pixels and size
+   (a slot not shown), and shows it when the media's time reaches its own
+   (media_us: the sound's clock): the ring's header says which slot, and
+   its time. A picture late by more than a frame is not shown (dropped).
+   The first after the start or a seek is shown at once, playing or not
+   (the element's first frame).
+
+   The ring (vring), shared by the session's owner (Ariadne: a Gfx buffer
+   of width w, its rows a header then the slots): a header of VR_WORDS
+   32-bit words, each holding 24 bits (as Gfx.get reads a pixel), in
+   VR_ROWS(w) rows; then slot i's pixels (0xRRGGBB, w x h) from row
+   VR_ROWS(w) + i * h. The header's words: ---- */
+
+#define VR_SEQ      0            /* bumped at each picture shown */
+#define VR_SLOT     1            /* the slot shown */
+#define VR_PTS_LO   2            /* its time in ms: its low 24 bits */
+#define VR_PTS_HI   3            /* and the bits above */
+#define VR_SHOWN    4            /* the pictures shown, and dropped */
+#define VR_DROPPED  5
+#define VR_PIC_W    6            /* the decoded picture's own size */
+#define VR_PIC_H    7
+#define VR_WORDS    16
+#define VR_ROWS(w)  ((VR_WORDS + (w) - 1) / (w))
+#define VR_SLOTS    3
+
+static pthread_cond_t vwake = PTHREAD_COND_INITIALIZER;
+
+static void timed_wait(pthread_cond_t * c, long long us)
+{
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_nsec += (us % 1000000) * 1000;
+  until.tv_sec += us / 1000000 + until.tv_nsec / 1000000000L;
+  until.tv_nsec %= 1000000000L;
+  pthread_cond_timedwait(c, &lock, &until);
+}
+
+/* a ring taken (its pictures from now); the old one let go */
+static void vring_take(struct session * s)
+{
+  if (!s->vnew) return;
+  if (s->vshm) mynos_freeMsg(&s->vshm);
+  s->vshm = s->vnew;
+  s->vnew = NULL;
+  s->vw = s->vnew_w; s->vh = s->vnew_h; s->vslots = s->vnew_slots;
+  s->vhdr = (unsigned int *)s->vshm->start;
+  s->vpix = s->vhdr + (size_t)VR_ROWS(s->vw) * s->vw;
+  s->vnext = 0;
+}
+
+/* a picture shown: the header told (the pixels first) */
+static void vring_show(struct session * s, int slot, long long pts_us, int pw, int ph)
+{
+  unsigned int * h = s->vhdr;
+  long long ms = pts_us / 1000;
+  if (ms < 0) ms = 0;
+  __sync_synchronize();
+  h[VR_PTS_LO] = (unsigned int)(ms & 0xFFFFFF);
+  h[VR_PTS_HI] = (unsigned int)((ms >> 24) & 0xFFFFFF);
+  h[VR_PIC_W] = (unsigned int)pw;
+  h[VR_PIC_H] = (unsigned int)ph;
+  h[VR_SLOT] = (unsigned int)slot;
+  h[VR_SHOWN] = (unsigned int)(++s->vshown & 0xFFFFFF);
+  __sync_synchronize();
+  h[VR_SEQ] = (h[VR_SEQ] + 1) & 0xFFFFFF;
+}
+
+static void * video_thread(void * arg)
+{
+  struct session * s = arg;
+  unsigned char * pkt = NULL;
+  size_t cap = 0;
+  int gen = -1, waitkey = 1, flushed = 0;
+  long long target = -1, last_pts = -1, frame_us = 40000;
+  mynos_threadName("video");
+  pthread_mutex_lock(&lock);
+  while (!s->vstop) {
+    struct vpacket p;
+    struct vpicture pic;
+    const char * err = NULL;
+    int r, sent;
+    if (gen != s->vgen) {                        /* the start, a seek: from a key frame */
+      if (gen >= 0) vdec_reset(s->vdec);
+      gen = s->vgen;
+      flushed = 0;
+      waitkey = 1;
+      target = gen > 0 ? s->seek_ms * 1000 : -1;
+      last_pts = -1;
+    }
+    if (s->seeking || !s->m.opened || s->vended || s->state == S_FAILED || s->state == S_ENDED) {
+      timed_wait(&vwake, 50000);
+      continue;
+    }
+    /* (a picture decoded ahead at most: the next one waits for its time) */
+    r = s->m.fmt->video(&s->m, &p);
+    if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
+    if (r != MEDIA_OK) {                         /* its end (an error: the sound plays on) */
+      if (r == MEDIA_ERROR) mynos_log("mediad: session %d: video: %s\n", s->id, s->m.error ? s->m.error : "?");
+      if (!flushed) {                            /* (the pictures held back: shown first) */
+        flushed = 1;
+        vdec_flush(s->vdec);
+        goto pictures;
+      }
+      s->vended = 1;
+      pthread_cond_signal(&wake);
+      continue;
+    }
+    flushed = 0;
+    if (waitkey && !p.key) continue;
+    waitkey = 0;
+    if (p.len > cap) {
+      unsigned char * n = realloc(pkt, p.len);
+      if (!n) continue;
+      pkt = n;
+      cap = p.len;
+    }
+    memcpy(pkt, p.data, p.len);
+    pthread_mutex_unlock(&lock);
+    {
+      long long t0 = now_us();
+      sent = vdec_send(s->vdec, pkt, p.len, p.pts, &err);
+      t0 = now_us() - t0;
+      pthread_mutex_lock(&lock);
+      s->vdecode_us += t0;
+    }
+    if (sent < 0) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); waitkey = 1; continue; }
+  pictures:
+    while (!s->vstop && gen == s->vgen && vdec_receive(s->vdec, &pic)) {
+      int slot;
+      unsigned int * px;
+      if (last_pts >= 0 && pic.pts > last_pts && pic.pts - last_pts < 1000000) frame_us = pic.pts - last_pts;
+      last_pts = pic.pts;
+      if (target >= 0 && pic.pts + frame_us <= target) continue;   /* (before a seek's place) */
+      /* late by more than a frame: not shown (but the first) */
+      if (s->vstarted && s->state == S_PLAYING && media_us(s) - pic.pts > frame_us) {
+        s->vdropped++;
+        if (s->vhdr) s->vhdr[VR_DROPPED] = (unsigned int)(s->vdropped & 0xFFFFFF);
+        continue;
+      }
+      vring_take(s);
+      if (!s->vshm) continue;
+      slot = s->vnext;
+      px = s->vpix + (size_t)slot * s->vw * s->vh;
+      s->vbusy = 1;
+      {
+        int w = s->vw, h = s->vh;
+        long long t0;
+        pthread_mutex_unlock(&lock);
+        t0 = now_us();
+        vpicture_rgb(&pic, px, w, h, w);
+        t0 = now_us() - t0;
+        pthread_mutex_lock(&lock);
+        s->vconvert_us += t0;
+      }
+      s->vbusy = 0;
+      if (s->vnew) continue;                     /* (for the ring before: the next for the new) */
+      /* its time: shown once the media's time reaches it */
+      while (!s->vstop && gen == s->vgen && s->vstarted) {
+        long long due;
+        if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
+        due = pic.pts - media_us(s);
+        if (due <= 1000) break;
+        timed_wait(&vwake, due > 20000 ? 20000 : due);
+      }
+      if (s->vstop || gen != s->vgen) break;
+      vring_take(s);
+      if (!s->vshm || s->vw * s->vh == 0) continue;
+      vring_show(s, slot, pic.pts, pic.width, pic.height);
+      s->vnext = (slot + 1) % s->vslots;
+      if (!s->vstarted) {
+        s->vstarted = 1;
+        if (!s->m.codec) { s->vclock = pic.pts; if (s->state == S_PLAYING) s->vsince = now_us(); }
+      }
+    }
+  }
+  pthread_mutex_unlock(&lock);
+  free(pkt);
+  return NULL;
+}
+
+/* the video's thread stopped, its decoder and ring let go (under the
+   lock, let go while the thread ends) */
+static void video_stop(struct session * s)
+{
+  if (s->vthread_on) {
+    s->vstop = 1;
+    pthread_cond_broadcast(&vwake);
+    pthread_mutex_unlock(&lock);
+    pthread_join(s->vthread, NULL);
+    pthread_mutex_lock(&lock);
+    s->vthread_on = 0;
+  }
+  vdec_close(s->vdec);
+  s->vdec = NULL;
+  if (s->vshm) mynos_freeMsg(&s->vshm);
+  if (s->vnew) mynos_freeMsg(&s->vnew);
+}
+
+/* the video's thread, once a ring is there: 0, or an error */
+static const char * video_start(struct session * s)
+{
+  pthread_attr_t attr;
+  const char * err = NULL;
+  if (s->vthread_on) return NULL;
+  if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err))) return err;
+  s->vstop = 0;
+  s->vsince = -1;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 1 << 20);
+  if (pthread_create(&s->vthread, &attr, video_thread, s)) {
+    vdec_close(s->vdec);
+    s->vdec = NULL;
+    return "mediad: no thread for the video";
+  }
+  s->vthread_on = 1;
   return NULL;
 }
 
@@ -550,6 +835,14 @@ static const wire_request_doc requests[] = {
   { 0, "route", "(session:I,node:I)", "U",
     "The session's sound into a Web Audio graph (webaudio/1's node: a "
     "MediaElementAudioSourceNode), not to soundd; node 0: to soundd again." },
+  { 0, "vinfo", "session:I", "(codec:S,width:I,height:I)",
+    "The media's video once its headers are read: its codec (\"\" none), the picture's size." },
+  { 0, "vring", "((session:I,width:I),(height:I,slots:I))", "U",
+    "The video's pictures, scaled to width x height, into the ring that follows this request, "
+    "shared: a header of 16 words of 24 bits (the picture shown's sequence number, slot, time "
+    "in ms (low 24 bits, high), the pictures shown, dropped, the picture's own width and "
+    "height) in its first rows of width words, then each slot's pixels (0xRRGGBB). Each "
+    "picture is shown at its time; another ring replaces the one before." },
 };
 
 static void describe(int ch)
@@ -666,6 +959,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (n >= sizeof s->hint) n = sizeof s->hint - 1;
     memcpy(s->hint, h, n);
     s->m.src = &s->src;
+    s->vsince = -1;
     s->vol = 100;
     s->waiter = -1;
     reply_int(ch, s->id);
@@ -717,8 +1011,13 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (s->state != S_ENDED) {
       int st = kind == 5 ? S_PLAYING : S_PAUSED;
       if (s->ring_open && s->primed && st != s->state) ring_pause(s, st == S_PAUSED);
+      if (!s->m.codec && s->vstarted && st != s->state) {     /* (a video without sound: the clock) */
+        if (st == S_PLAYING && s->vsince < 0) s->vsince = now_us();
+        else if (st == S_PAUSED && s->vsince >= 0) { s->vclock += now_us() - s->vsince; s->vsince = -1; }
+      }
       s->state = st;
       pthread_cond_signal(&wake);
+      pthread_cond_broadcast(&vwake);
     }
     reply_unit(ch);
     return;
@@ -773,6 +1072,13 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     s->seek_ms = t < 0 ? 0 : t;
     if (s->state == S_ENDED) s->state = S_PAUSED;
     s->seeking = 1;
+    s->aend = 0;
+    s->vgen++;                                     /* (the video from there) */
+    s->vended = 0;
+    s->vstarted = 0;
+    s->vclock = s->seek_ms * 1000;
+    s->vsince = -1;
+    pthread_cond_broadcast(&vwake);
     /* (the headers read now if they can be: a jump is told only here) */
     if (open_now(s) < 0 || (s->m.opened && seek_now(s, 1, &need) < 0)) {
       reply_error(ch, s->m.error ? s->m.error : "the seek failed");
@@ -808,6 +1114,47 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     s->src.live = 1;
     s->live_log_ms = 600000;
     mynos_log("mediad: session %d is a live stream\n", s->id);
+    reply_unit(ch);
+    return;
+  }
+  case 14: {                                       /* vinfo */
+    int sid = (int)wire_get_int(&r);
+    wire_writer w;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_cstring(&w, s->m.opened && s->m.vcodec ? vcodec_name(s->m.vcodec) : "");
+    wire_put_int(&w, s->m.opened ? s->m.vwidth : 0);
+    wire_put_int(&w, s->m.opened ? s->m.vheight : 0);
+    send_reply(ch, &w);
+    return;
+  }
+  case 15: {                                       /* vring */
+    int sid = (int)wire_get_int(&r), w = (int)wire_get_int(&r), h = (int)wire_get_int(&r), n = (int)wire_get_int(&r);
+    mynos_msg_t * m = NULL;
+    unsigned int got;
+    const char * err;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (w < 1 || h < 1 || w > 4096 || h > 4096 || n < 2 || n > 8) { reply_error(ch, "vring: a size of 1 to 4096, 2 to 8 slots"); return; }
+    if (!s->m.opened || !s->m.vcodec) { reply_error(ch, "vring: no video (yet)"); return; }
+    /* the ring: the next message, shared (the lock let go meanwhile) */
+    pthread_mutex_unlock(&lock);
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    if ((int)got < 0 || !m || m->size < ((size_t)VR_ROWS(w) + (size_t)n * h) * w * 4 || !s->used || s->id != sid) {
+      if (m) mynos_freeMsg(&m);
+      reply_error(ch, "vring: no ring of that size");
+      return;
+    }
+    if (s->vnew) mynos_freeMsg(&s->vnew);
+    s->vnew = m;
+    s->vnew_w = w; s->vnew_h = h; s->vnew_slots = n;
+    memset(m->start, 0, (size_t)VR_WORDS * 4);
+    if (!s->vbusy) vring_take(s);
+    if ((err = video_start(s))) { reply_error(ch, err); return; }
+    pthread_cond_broadcast(&vwake);
     reply_unit(ch);
     return;
   }

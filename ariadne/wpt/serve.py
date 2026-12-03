@@ -31,6 +31,21 @@ REFTEST = bool(TESTS) and "\t" in TESTS[0]
 # (the tests only: their references are rendered by a mainstream engine, gold.py)
 PAGES = [line.split("\t")[0] for line in TESTS] if REFTEST else []
 ref_state = {"index": 0, "ready": None}
+# WPT's testdriver-vendor.js, Ariadne's: test_driver.click as the user's
+# click on the element (its press, release and click, their user
+# activation: the prelude's __ariadneClick, ARIADNE_TESTDRIVER=1, which
+# run.sh sets); the rest of testdriver not here (its defaults)
+VENDOR_JS = r"""(function () {
+  if (typeof window.__ariadneTestDriver !== "function" || !window.__ariadneTestDriver()) return;
+  window.test_driver_internal.in_automation = true;
+  window.test_driver_internal.click = function (element, coords) {
+    return new Promise(function (resolve, reject) {
+      try { window.__ariadneClick(element, coords.x, coords.y); } catch (e) { reject(e); return; }
+      setTimeout(resolve, 0);
+    });
+  };
+})();
+"""
 REFTEST_JS = r"""(function () {
   function ready() {
     if (document.documentElement.classList && document.documentElement.classList.contains("reftest-wait")) { setTimeout(ready, 100); return; }
@@ -161,6 +176,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
+        if path == "/resources/testdriver-vendor.js":
+            return self.send(200, VENDOR_JS.encode(), "text/javascript; charset=utf-8")
         if REFTEST and path == "/__reftest.js":
             return self.send(200, REFTEST_JS.encode(), "text/javascript; charset=utf-8")
         if REFTEST and path == "/__next":

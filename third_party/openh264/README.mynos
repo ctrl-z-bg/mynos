@@ -1,0 +1,16 @@
+openh264 2.7.0 (https://github.com/cisco/openh264, tag v2.7.0, commit
+1bca623): its H.264 decoder only, its plain C++ (no assembly): codec/api
+(the API's headers), codec/common (inc/, src/: COMMON_CPP_SRCS),
+codec/decoder (core/ and plus/: DECODER_CPP_SRCS), as its Makefile
+builds them. Unchanged. Not the encoder, the processing library, the
+assembly (x86, ARM, LoongArch, MIPS), the console tools, tests and build
+files. Cisco and the openh264 contributors' (CONTRIBUTORS), under the
+BSD 2-clause licence (LICENSE). Cisco's patent licence for H.264 covers
+Cisco's own binaries, not builds from source (doc/decisions/media.md,
+choice 9): MEDIA_PATENTED=0 leaves it out.
+
+Built by services/media/Makefile as C++ without a C++ library: the dev
+images' g++ ($MYNOS_GXX) through musl-gcc (musl's headers), with
+-nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics; its new
+and delete are services/media/cxxrt.cpp's. mediad decodes H.264 video
+with it (services/media/vcodec.c).

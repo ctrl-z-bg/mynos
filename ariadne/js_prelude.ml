@@ -5128,6 +5128,29 @@ let source = {js|
   const makeTextTrackList = listInterface("TextTrackList", { getTrackById() { return null; } });
   const makeAudioTrackList = listInterface("AudioTrackList", { getTrackById() { return null; } });
   const makeVideoTrackList = listInterface("VideoTrackList", { getTrackById() { return null; } });
+  // a resource's audio and video tracks (4.8.11.10): mediad plays the
+  // first of each, so a list holds one or none; each element's lists are
+  // its own ([SameObject]), their track made again with each resource
+  const AudioTrack = opaqueInterface("AudioTrack"), VideoTrack = opaqueInterface("VideoTrack");
+  for (const [C, flag] of [[AudioTrack, "enabled"], [VideoTrack, "selected"]]) {
+    const ro = v => ({ configurable: true, enumerable: true, get() { return v; } });
+    Object.defineProperties(C.prototype, { id: ro(""), kind: ro("main"), label: ro(""), language: ro(""),
+      [flag]: { configurable: true, enumerable: true, get() { return this.__on; }, set(v) { this.__on = !!v; } } });
+  }
+  const mediaTrackList = (s, key, make, C, has) => {
+    const list = s[key] || (s[key] = make([]));
+    const items = list.__items;
+    if (has !== (items.length === 1)) {
+      if (items.length) { delete list[0]; items.length = 0; }
+      if (has) {
+        const t = Object.create(C.prototype);
+        Object.defineProperty(t, "__on", { value: true, writable: true });
+        items.push(t);
+        Object.defineProperty(list, 0, { value: t, enumerable: true, configurable: true });
+      }
+    }
+    return list;
+  };
   const media = iface("HTMLMediaElement", [], [["src", "u"], ["autoplay", "b"], ["loop", "b"], ["controls", "b"],
     ["defaultMuted", "b", "muted"], ["preload", "s"], co]);
   // ---- media elements: the HTML Standard's (4.8.11). The resource is
@@ -5172,7 +5195,8 @@ let source = {js|
     autoplayOk: true, promises: [], tasks: new Set(), gen: 0, res: null, timer: 0, ended: false,
     played: [], playFrom: null, total: -1, fed: 0, fedFrom: 0, fromTime: 0, loaded: false, lastProgress: 0,
     lastBytes: 0, lastProgressBytes: 0, stalled: false, lastUpdate: 0, seekGen: 0, waitNone: null, srcSeen: false,
-    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false }, configurable: true }), el.__media);
+    pointer: null, waitSource: null, mode: null, connected: false, everPlayed: false, held: false,
+    vw: 0, vh: 0 }, configurable: true }), el.__media);
   const mfire = (el, type) => { el.dispatchEvent(new Event(type)); mediaShow(el); };
   // its state, for its native controls (the window draws them)
   const mediaShow = (el) => {
@@ -5188,6 +5212,7 @@ let source = {js|
     if (action === "toggle") { if (el.paused) el.play().catch(() => {}); else el.pause(); }
     else if (action === "mute") el.muted = !el.muted;
     else if (action === "seek" && isFinite(el.duration)) el.currentTime = frac * el.duration;
+    else if (action === "fullscreen" && el.localName === "video") g.__fsToggle(el);
     mediaShow(el);
   };
   // a media element task (its own task source: load() drops those queued)
@@ -5262,6 +5287,10 @@ let source = {js|
     return 0;
   };
   const mediaDropRes = (s) => {
+    // (its video's size forgotten: the default object size again)
+    const el = mediaWithRes.get(s);
+    if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el.__h, "0", "0"); } catch (e) {} }
+    s.hasAudio = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
   };
@@ -5427,7 +5456,8 @@ let source = {js|
     let cred = "1";
     const co = el.getAttribute("crossorigin");
     try { if (co !== null && co.toLowerCase() !== "use-credentials" && new URL(url).origin !== g.location.origin) cred = "0"; } catch (e) {}
-    const r = MR("mediaOpen", url, hint, cred, el.localName === "video" ? "1" : "0");
+    // (a video's node: the window draws its pictures in its box)
+    const r = el.localName === "video" ? MR("mediaOpen", url, hint, cred, "1", el.__h) : MR("mediaOpen", url, hint, cred, "0");
     if (r[0] === "") { fail(r[1]); return; }
     s.res = r[0]; s.fail = fail;
     mediaWithRes.set(s, el); s.connected = el.isConnected;
@@ -5493,8 +5523,19 @@ let source = {js|
         s.fromTime = s.total > 0 && isFinite(s.duration) ? s.duration * s.fedFrom / s.total : 0;
       }
       else if (k === "bytes") { s.fed = +r[i + 1]; s.lastBytes = now; s.stalled = false; i += 2; }
+      else if (k === "video") {
+        // a video's own size (before its metadata's events: videoWidth
+        // known at loadedmetadata); a change later fires resize
+        const w = +r[i + 1], h = +r[i + 2]; i += 3;
+        if (w !== s.vw || h !== s.vh) {
+          const later = s.ready > 0;
+          s.vw = w; s.vh = h;
+          try { D("mediaVideo", el.__h, String(w), String(h)); } catch (e) {}
+          if (later) mediaTask(el, () => mfire(el, "resize"));
+        }
+      }
       else if (k === "meta") {
-        const ms = +r[i + 1]; i += 6;
+        const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
         if (s.ready === 0) {
           s.duration = ms < 0 ? Infinity : ms / 1000;
           mediaReady(el, s, 1);
@@ -5718,8 +5759,12 @@ let source = {js|
       const v = this.getAttribute("crossorigin"); return v === null ? null : v.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous"; },
       set(v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", v); } },
     textTracks: { configurable: true, enumerable: true, get() { return makeTextTrackList([]); } },
-    audioTracks: { configurable: true, enumerable: true, get() { return makeAudioTrackList([]); } },
-    videoTracks: { configurable: true, enumerable: true, get() { return makeVideoTrackList([]); } } });
+    audioTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return mediaTrackList(s, "alist", makeAudioTrackList, AudioTrack, s.ready > 0 && s.hasAudio); } },
+    videoTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return mediaTrackList(s, "vlist", makeVideoTrackList, VideoTrack, this.localName === "video" && s.ready > 0 && s.vw > 0); } } });
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
   // (for the Web Audio API's MediaElementAudioSourceNode: the element's
@@ -5768,7 +5813,13 @@ let source = {js|
       if (s.network === 0 && !el.hasAttributeNS(null, "src")) mediaSourceIn(el);
     }
   };
-  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
+  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"],
+    ["loading", "e", null, [["lazy", "eager"], "eager", "eager"]]], media);
+  // its video's own size (0 before its metadata: the Standard's 4.8.9)
+  Object.defineProperties(ifaces.HTMLVideoElement.prototype, {
+    videoWidth: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vw; } },
+    videoHeight: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vh; } },
+  });
   iface("HTMLAudioElement", ["AUDIO"], null, media);
   iface("HTMLSourceElement", ["SOURCE"], [["src", "u"], ["type", "s"], ["srcset", "s"], ["sizes", "s"], ["media", "s"]]);
   iface("HTMLCanvasElement", ["CANVAS"], [["width", "n", null, 300], ["height", "n", null, 150]]);
@@ -7649,9 +7700,13 @@ let source = {js|
       portsById.delete(portId(p));
       p.__closed = true;
     }
+    const buffers = (list || []).filter(b => b instanceof ArrayBuffer);
+    for (const b of buffers) if (b.detached === true) throw new g.DOMException("postMessage: a detached ArrayBuffer", "DataCloneError");
     let json;
     try { json = JSON.stringify({ d: data === undefined ? null : data, p: ports }); }
     catch (e) { throw new g.DOMException("postMessage: the data cannot be cloned", "DataCloneError"); }
+    // (its transferred ArrayBuffers are the sender's no longer: detached)
+    for (const b of buffers) { try { if (typeof b.transfer === "function") b.transfer(); } catch (e) {} }
     return json;
   }
   // a message from another context: its data, and its ports (made here)
@@ -7788,9 +7843,17 @@ let source = {js|
   g.WebSocket = WebSocket;
   // structuredClone (the HTML Standard's): plain values, objects, arrays,
   // Date, RegExp, Map, Set, ArrayBuffer and typed arrays, Blob, Error;
-  // cycles kept; functions and DOM nodes refused (DataCloneError)
-  g.structuredClone = function (value) {
-    const seen = new Map();
+  // cycles kept; functions and DOM nodes refused (DataCloneError). Its
+  // transfer's ArrayBuffers move to the copy (the originals detached)
+  g.structuredClone = function (value, options) {
+    const seen = new Map(), moved = new Set();
+    const list = options !== undefined && options !== null && options.transfer !== undefined ? [...options.transfer] : [];
+    for (const t of list) {
+      if (!(t instanceof ArrayBuffer)) continue;
+      if (moved.has(t)) throw new g.DOMException("structuredClone: an ArrayBuffer transferred twice", "DataCloneError");
+      if (t.detached === true) throw new g.DOMException("structuredClone: a detached ArrayBuffer", "DataCloneError");
+      moved.add(t);
+    }
     const clone = v => {
       if (v === null || typeof v !== "object") {
         if (typeof v === "function" || typeof v === "symbol") throw new g.DOMException("structuredClone: " + typeof v + " cannot be cloned", "DataCloneError");
@@ -7801,7 +7864,11 @@ let source = {js|
       if (v instanceof Date) r = new Date(v.getTime());
       else if (v instanceof RegExp) r = new RegExp(v.source, v.flags);
       else if (v instanceof ArrayBuffer) r = v.slice(0);
-      else if (ArrayBuffer.isView(v)) r = new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      else if (ArrayBuffer.isView(v)) {
+        const b = v.buffer, off = v.byteOffset, n = v instanceof DataView ? v.byteLength : v.length;
+        if (moved.has(b)) { const nb = clone(b); r = { view: v, b: nb, off, n }; seen.set(v, r); return r; }
+        r = new v.constructor(b.slice(off, off + v.byteLength));
+      }
       else if (v instanceof Map) { r = new Map(); seen.set(v, r); for (const [k, x] of v) r.set(clone(k), clone(x)); return r; }
       else if (v instanceof Set) { r = new Set(); seen.set(v, r); for (const x of v) r.add(clone(x)); return r; }
       else if (v instanceof Blob) { r = v.slice(0, v.size, v.type); }
@@ -7820,7 +7887,36 @@ let source = {js|
       seen.set(v, r);
       return r;
     };
-    return clone(value);
+    if (moved.size === 0) return clone(value);
+    // (the moved ArrayBuffers stand in as placeholders, then move, the
+    // views over them made on their new buffers)
+    const holders = new Map();
+    for (const b of moved) holders.set(b, { moved: b });
+    for (const [b, h] of holders) seen.set(b, h);
+    const out = clone(value);
+    const now = new Map();
+    for (const [b, h] of holders) now.set(h, typeof b.transfer === "function" ? b.transfer() : b.slice(0));
+    const fix = new Map();
+    const resolve = x => {
+      if (x === null || typeof x !== "object") return x;
+      if (now.has(x)) return now.get(x);
+      if (x.view !== undefined && x.b !== undefined && now.has(x.b)) {
+        if (!fix.has(x)) fix.set(x, new x.view.constructor(now.get(x.b), x.off, x.n));
+        return fix.get(x);
+      }
+      return x;
+    };
+    const walk = (x, done) => {
+      if (x === null || typeof x !== "object" || done.has(x)) return;
+      done.add(x);
+      if (x instanceof Map) { for (const [k, y] of [...x]) { x.delete(k); x.set(resolve(k), resolve(y)); walk(resolve(y), done); } return; }
+      if (x instanceof Set) { for (const y of [...x]) { if (resolve(y) !== y) { x.delete(y); x.add(resolve(y)); } walk(resolve(y), done); } return; }
+      if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return;
+      for (const k of Object.keys(x)) { x[k] = resolve(x[k]); walk(x[k], done); }
+    };
+    const top = resolve(out);
+    walk(top, new Set());
+    return top;
   };
   // requestIdleCallback: soon, its deadline generous (Ariadne's timers
   // run between frames anyway)
@@ -9797,6 +9893,11 @@ let source = {js|
     return id;
   };
   g.cancelAnimationFrame = id => { const i = rafs.findIndex(r => r.id === id); if (i >= 0) rafs.splice(i, 1); };
+  // a frame wanted without a callback (the fullscreen steps, a resize)
+  g.__wantFrame = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16); };
+  // the viewport resized (the window's): the resize steps, at the next frame
+  let resizePending = false;
+  g.__resized = () => { resizePending = true; g.__wantFrame(); };
   function runFrame() {
     rafTimer = 0;
     frameStable = false;
@@ -9804,6 +9905,16 @@ let source = {js|
     // animations and the frame's callbacks)
     if (g.__flushAutofocus) g.__flushAutofocus();
     animFrame();
+    // (the fullscreen requests' and exits' steps, their promises settled;
+    // with events to fire, the rest in a task of its own, after those
+    // promises' reactions: the resize steps, the fullscreen steps' events,
+    // then the callbacks, which their handlers may add to)
+    const events = g.__fsJobs ? g.__fsJobs() : false;
+    if (events || resizePending) g.setTimeout(frameRest, 0); else frameRest();
+  }
+  function frameRest() {
+    if (resizePending) { resizePending = false; const ev = new Event("resize"); ev.__byUser = true; g.dispatchEvent(ev); }
+    if (g.__fsEvents) g.__fsEvents();
     const t = timelineNow(), list = rafs.splice(0);
     frameHeld++;
     try {
@@ -12428,6 +12539,8 @@ let source = {js|
     if (!g.isSecureContext) { delete Crypto.prototype.subtle; delete g.SubtleCrypto; delete g.CryptoKey; }
     cspCheck();
     g.document = one(D("document"));
+    // (its permission to be fullscreen, as its iframe says now)
+    if (g.__fsSnapshot) g.__fsSnapshot();
     // the page's own scripts: Ariadne runs them
     markStarted(g.document);
   };
@@ -12763,6 +12876,282 @@ let source = {js|
     const top = openDialogs[openDialogs.length - 1];
     if (d === top || closedByState(top) !== "any") return;
     requestCloseDialog(top, null);
+  };
+  // ---- the Fullscreen API (the Fullscreen Standard): requestFullscreen(),
+  // exitFullscreen(), fullscreenElement, fullscreenEnabled; their steps in
+  // the next animation frame, the fullscreenchange and fullscreenerror
+  // events there (the fullscreen steps), before its callbacks. A
+  // document's fullscreen elements: fs.stack, in top-layer order (the top
+  // layer approximated as the dialog's: the UA sheet's :fullscreen rule,
+  // its highest z-index; :fullscreen the layout's, Nodes.fullscreen). The
+  // window has the whole screen while the top document has one. A
+  // same-origin frame's request fullscreens its iframe in its parent too
+  // (one runtime: the parent's window is real); a cross-origin frame may
+  // not (not yet: fullscreenEnabled false) ----
+  const fs = { stack: [], pending: [], jobs: [], iframeFlag: new WeakSet() };
+  g.__fs = fs;
+  const fsParent = () => {
+    if (g.parent === g) return null;
+    try { const p = g.parent.__fs; return p && g.frameElement ? p : null; } catch (e) { return null; }
+  };
+  // (fully active: this realm's document, its frame not navigated away:
+  // a realm left has no DOM any more)
+  const fsFullyActive = doc => {
+    if (!doc || doc !== g.document) return false;
+    try { D("activation"); return true; } catch (e) { return false; }
+  };
+  // (the removing steps, done when next seen: an element taken out of its
+  // document leaves the top layer, the fullscreen element's exit then;
+  // one moved, out and in again, has lost its flag: the layout's,
+  // Nodes.fullscreen, which a removal clears at once)
+  const fsFlagged = e => { try { return e.matches(":fullscreen"); } catch (x) { return false; } };
+  const fsGone = e => !e.isConnected || e.ownerDocument !== g.document || !fsFlagged(e);
+  const fsPrune = () => {
+    const gone = fs.stack.filter(fsGone);
+    for (const e of gone) {
+      if (!fs.stack.includes(e)) continue;
+      if (fs.stack[fs.stack.length - 1] === e) fsExit(g.document, null);
+      else fsUnfullscreen(e);
+    }
+  };
+  fs.element = () => { fsPrune(); return fs.stack.length ? fs.stack[fs.stack.length - 1] : null; };
+  const fsSet = (el, on) => { try { D("fullscreen", el.__h, on ? "1" : "0"); } catch (e) {} };
+  const fsUnfullscreen = el => {
+    const i = fs.stack.indexOf(el);
+    if (i < 0) return;
+    fs.stack.splice(i, 1);
+    fs.iframeFlag.delete(el);
+    fsSet(el, false);
+  };
+  fs.unfullscreen = fsUnfullscreen;
+  fs.unfullscreenAll = () => { for (const e of fs.stack.slice()) fsUnfullscreen(e); };
+  // fullscreen an element: the auto popovers it is not in hidden, its
+  // fullscreen flag, the top of the top layer
+  fs.within = (el, iframe) => {
+    for (const p of openPopovers.slice().reverse())
+      if (popoverState(p) === "auto" && !shadowIncludingContains(p, el)) hidePopover(p, true);
+    const i = fs.stack.indexOf(el);
+    if (i >= 0) fs.stack.splice(i, 1);
+    fs.stack.push(el);
+    if (iframe) fs.iframeFlag.add(el);
+    fsSet(el, true);
+  };
+  fs.queue = (type, el) => { fs.pending.push([type, el]); g.__wantFrame(); };
+  fs.later = f => { fs.jobs.push(f); g.__wantFrame(); };
+  // the next frame's: the requests' and exits' steps (whether there are
+  // events to fire), then the fullscreen steps (each pending event at its
+  // element, if still in this document, else at the document)
+  g.__fsJobs = () => {
+    for (const f of fs.jobs.splice(0)) f();
+    fsPrune();
+    return fs.pending.length > 0;
+  };
+  g.__fsEvents = () => {
+    for (const [type, el] of fs.pending.splice(0)) {
+      const target = el.isConnected && el.ownerDocument === g.document ? el : g.document;
+      target.dispatchEvent(uaEvent(new Event(type, { bubbles: true, composed: true })));
+    }
+    // (while fullscreen: frames go on, to see an element removed)
+    if (fs.stack.length) g.__wantFrame();
+  };
+  // allowed to use "fullscreen" (Permissions Policy, as the document was
+  // made: its iframe's attributes then; the default allowlist 'self'):
+  // the top document; a same-origin frame's unless its iframe's
+  // allow="fullscreen 'none'", if its parent's is (a cross-origin frame:
+  // its iframe not seen here, not yet)
+  let fsPolicy = null;
+  g.__fsSnapshot = () => {
+    fsPolicy = (() => {
+      if (g.parent === g) return true;
+      const f = g.frameElement;
+      if (!f) return false;
+      let ok = true;
+      const rule = (f.getAttribute("allow") || "").split(";").map(s => s.trim().split(/\s+/)).find(a => a[0] === "fullscreen");
+      if (rule) ok = !(rule.length > 1 && rule.slice(1).every(o => o === "'none'"));
+      try { return ok && g.parent.document.fullscreenEnabled; } catch (e) { return false; }
+    })();
+  };
+  const fsAllowed = () => { if (fsPolicy === null) g.__fsSnapshot(); return fsPolicy; };
+  const HTML_NS = "http://www.w3.org/1999/xhtml";
+  // the fullscreen element ready check
+  const fsReady = el =>
+    (el.namespaceURI === HTML_NS || (el.namespaceURI === "http://www.w3.org/2000/svg" && el.localName === "svg")
+     || (el.namespaceURI === "http://www.w3.org/1998/Math/MathML" && el.localName === "math"))
+    && !(el.namespaceURI === HTML_NS && el.localName === "dialog")
+    && fsFullyActive(el.ownerDocument) && el.isConnected && fsAllowed()
+    && !(el.namespaceURI === HTML_NS && isShowing(el));
+  const transientActivation = () => { try { return D("activation")[1] === "1"; } catch (e) { return false; } };
+  const fsRequest = (el, options, byUA) => {
+    let doc = null;
+    try { doc = el.ownerDocument; } catch (e) {}
+    if (options !== undefined && options !== null && typeof options !== "object" && typeof options !== "function")
+      return Promise.reject(new TypeError("requestFullscreen: the options are not a dictionary"));
+    if (options && options.navigationUI !== undefined && !["auto", "show", "hide"].includes(String(options.navigationUI)))
+      return Promise.reject(new TypeError("requestFullscreen: navigationUI is not auto, show or hide"));
+    if (!fsFullyActive(doc)) return Promise.reject(new TypeError("requestFullscreen: the document is not fully active"));
+    const error = !fsReady(el) || !(byUA || transientActivation());
+    if (!error && !byUA) { try { D("consumeActivation"); } catch (e) {} }
+    return new Promise((resolve, reject) => {
+      const fail = () => {
+        fs.queue("fullscreenerror", el);
+        reject(new TypeError("requestFullscreen: refused (not allowed, not in the document, or not after the user's act)"));
+      };
+      // (refused: in a task of its own, its promise's reactions before
+      // the event)
+      if (error) { g.setTimeout(fail, 0); return; }
+      fs.later(() => {
+        if (el.ownerDocument !== doc || !fsReady(el)) { g.setTimeout(fail, 0); return; }
+        if (fs.element() !== el) { fs.within(el, el.localName === "iframe"); fs.queue("fullscreenchange", el); }
+        // (its iframe in the parent, and so on up: fullscreen there too)
+        const p = fsParent();
+        if (p) p.container(g.frameElement);
+        resolve(undefined);
+      });
+    });
+  };
+  fs.container = el => {
+    if (fs.element() !== el) { fs.within(el, false); fs.queue("fullscreenchange", el); }
+    const p = fsParent();
+    if (p) p.container(g.frameElement);
+  };
+  // the documents to unfullscreen: this, and up while each is a simple
+  // fullscreen document (one fullscreen element) whose iframe was not
+  // itself asked for
+  const fsCollect = () => {
+    const docs = [fs];
+    for (let w = g;;) {
+      const last = docs[docs.length - 1];
+      if (last.stack.length !== 1) break;
+      let p = null, f = null;
+      try { p = w.parent !== w ? w.parent.__fs : null; f = w.frameElement; } catch (e) {}
+      if (!p || !f || p.iframeFlag.has(f)) break;
+      docs.push(p);
+      w = w.parent;
+    }
+    return docs;
+  };
+  // the same-origin frames' documents in this one with a fullscreen element
+  const fsDescendants = (win) => {
+    const out = [];
+    for (const f of win.document.querySelectorAll("iframe")) {
+      try {
+        const w = f.contentWindow, s = w && w.__fs;
+        if (s && s.element()) out.push(s);
+        if (w && w.document) out.push(...fsDescendants(w));
+      } catch (e) {}
+    }
+    return out;
+  };
+  fs.descendants = () => fsDescendants(g);
+  // exit fullscreen (resolve: its promise's, or null)
+  const fsExit = (doc, settle) => {
+    const top = fs.stack[fs.stack.length - 1];
+    if (top && fsGone(top)) { fs.queue("fullscreenchange", top); fsUnfullscreen(top); }
+    // (the top document's last one: the whole screen left, every document
+    // fully exited)
+    const docs = fsCollect();
+    let topFs = docs[docs.length - 1];
+    const resize = (() => { try { return g.top.__fs === topFs && topFs.stack.length <= 1; } catch (e) { return false; } })();
+    fs.later(() => {
+      if (!fs.stack.length) { if (settle) settle(); return; }
+      const exitDocs = fsCollect();
+      const desc = fs.descendants();
+      for (const d of exitDocs) {
+        const e = d.element();
+        if (!e) continue;
+        d.queue("fullscreenchange", e);
+        if (resize) d.unfullscreenAll(); else d.unfullscreen(e);
+      }
+      for (const d of desc) {
+        const e = d.element();
+        if (e) { d.queue("fullscreenchange", e); d.unfullscreenAll(); }
+      }
+      if (settle) settle();
+    });
+  };
+  fs.fullyExit = () => {
+    // fully exit fullscreen: all but the fullscreen element, then its exit
+    const e = fs.element();
+    if (!e) return;
+    for (const x of fs.stack.slice()) if (x !== e) fsUnfullscreen(x);
+    fsExit(g.document, null);
+  };
+  // the user's exit (Escape, the window's): the top document's
+  g.__fsUserExit = () => { fs.fullyExit(); };
+  g.__fsActive = () => (fs.element() ? "1" : "0");
+  Element.prototype.requestFullscreen = function (options) { return fsRequest(this, options, false); };
+  // (the native controls' button: the user's own act)
+  g.__fsToggle = el => {
+    if (fs.element() === el) fs.fullyExit();
+    else fsRequest(el, undefined, true).catch(() => {});
+  };
+  Object.defineProperties(Document.prototype, {
+    fullscreenEnabled: { configurable: true, enumerable: true, get() { return fsFullyActive(this) && fsAllowed(); } },
+    fullscreen: { configurable: true, enumerable: true, get() { return this.fullscreenElement !== null; } },
+    exitFullscreen: { configurable: true, enumerable: true, writable: true, value: function exitFullscreen() {
+      if (!fsFullyActive(this) || !fs.element()) return Promise.reject(new TypeError("exitFullscreen: no fullscreen element"));
+      return new Promise(resolve => fsExit(this, () => resolve(undefined)));
+    } } });
+  // DocumentOrShadowRoot's fullscreenElement: the document's, retargeted
+  // to this tree (a shadow host for an element in its shadow tree)
+  const fsElementFor = scope => {
+    if (scope.nodeType === 9 && !fsFullyActive(scope)) return null;
+    if (scope.nodeType === 11 && !(scope.host && scope.host.isConnected)) return null;
+    let c = fs.element();
+    while (c) {
+      const r = c.getRootNode();
+      if (r === scope) return c;
+      if (r && r.nodeType === 11 && r.host) c = r.host; else return null;
+    }
+    return null;
+  };
+  Object.defineProperty(Document.prototype, "fullscreenElement", { configurable: true, enumerable: true,
+    get() { return fsElementFor(this); } });
+  if (g.ShadowRoot) Object.defineProperty(g.ShadowRoot.prototype, "fullscreenElement", { configurable: true, enumerable: true,
+    get() { return fsElementFor(this); } });
+  for (const h of ["fullscreenchange", "fullscreenerror"])
+    Object.defineProperty(Element.prototype, "on" + h, { configurable: true, enumerable: true,
+      get() { return (this.__on && this.__on[h]) || null; },
+      set(v) { (this.__on || (this.__on = {}))[h] = typeof v === "function" ? v : null; } });
+  // WebDriver's Element Click for WPT's testdriver.js (its vendor file,
+  // the runner's: ARIADNE_TESTDRIVER only): the user's press, release and
+  // click at (x, y) on the element, their user activation
+  g.__ariadneTestDriver = () => { try { return D("testDriver")[0] === "1"; } catch (e) { return false; } };
+  // (the activation notification, the HTML Standard's: the element's
+  // window, its ancestors' and its same-origin descendants', those this
+  // runtime has)
+  const activateDown = w => {
+    for (const f of w.document.querySelectorAll("iframe")) {
+      try {
+        const c = f.contentWindow;
+        // (a window of this runtime: same-origin; another's is a proxy)
+        if (c && c !== w && typeof c.__ariadneActivateOne === "function") { c.__ariadneActivateOne(); activateDown(c); }
+      } catch (e) {}
+    }
+  };
+  g.__ariadneActivateOne = () => { try { D("testActivate"); } catch (e) {} };
+  g.__ariadneActivate = () => {
+    g.__ariadneActivateOne();
+    for (let w = g; ;) {
+      let p = null;
+      try { p = w.parent !== w ? w.parent : null; if (p) p.__ariadneActivateOne(); } catch (e) { p = null; }
+      if (!p) break;
+      w = p;
+    }
+    try { activateDown(g); } catch (e) {}
+  };
+  g.__ariadneClick = (el, x, y) => {
+    if (!g.__ariadneTestDriver()) throw new Error("not the test runner's");
+    const w = el.ownerDocument && el.ownerDocument.defaultView;
+    ((w && w.__ariadneActivate) || g.__ariadneActivate)();
+    const base = { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+                   button: 0, detail: 1, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    const fire = ev => { ev.__byUser = true; return el.dispatchEvent(ev); };
+    fire(new PointerEvent("pointerdown", { ...base, buttons: 1 }));
+    fire(new MouseEvent("mousedown", { ...base, buttons: 1 }));
+    fire(new PointerEvent("pointerup", { ...base, buttons: 0 }));
+    fire(new MouseEvent("mouseup", { ...base, buttons: 0 }));
+    fire(new PointerEvent("click", { ...base, buttons: 0 }));
   };
   g.__event = function (h, type, name, what, x, y) {
     g.__refreshNames();
