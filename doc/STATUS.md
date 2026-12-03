@@ -3752,6 +3752,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the automated tries was QEMU's: `sendkey` with a hold time keeps the
   last event queued until the next `sendkey` (MyNOS's clock and keys
   were right; journal).
+- **2026-12-03** — basic 1.1 published (mynos-packages): `STICK` and
+  `STRIG`, the two games in `/disk/pkg/basic/games`, the manual's
+  chapter 13, `basic FILE.bas` and `SYSTEM` at a stop.
 - **2026-12-03** — WireGuard, phase 1 (mynos-o6qh, branch `wireguard`,
   `doc/decisions/wireguard.md`): netd's second lwIP interface `wg0`
   (`wg.c`: Noise IKpsk2 with mbedTLS's X25519 and ChaCha20-Poly1305,
