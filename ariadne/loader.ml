@@ -167,14 +167,28 @@ let cookie_header ?script url =
     Mutex.protect cookie_lock (fun () -> Cookies.header ?script (Lazy.force jar) ~now:(now ()) ~host ~path ~secure)
   | None -> None
 
+(* (the jar written at most once a second, in the background, and as
+   Ariadne ends: each script's document.cookie write made the jar's text
+   twice to compare and wrote the file, 2.5 ms; Repubblica's 400 a
+   minute) *)
+let save_pending = ref false
+let save_soon () =
+  if not !save_pending then begin
+    save_pending := true;
+    ignore (Thread.create (fun () ->
+        Thread.delay 1.0;
+        Mutex.protect cookie_lock (fun () -> if !save_pending then (save_pending := false; save_cookies ()))) ())
+  end
+let () = at_exit (fun () -> Mutex.protect cookie_lock (fun () -> if !save_pending then (save_pending := false; save_cookies ())))
+
 let store_cookie url header =
   match where url with
   | Some (host, path, secure) ->
     Mutex.protect cookie_lock (fun () ->
         let j = Lazy.force jar in
-        let before = Cookies.to_string j ~now:(now ()) in
+        let before = j.Cookies.cookies in
         Cookies.set j ~now:(now ()) ~host ~path ~secure_origin:secure header;
-        if Cookies.to_string j ~now:(now ()) <> before then save_cookies ())
+        if (try j.cookies <> before with Invalid_argument _ -> true) then save_soon ())
   | None -> ()
 
 (* document.cookie: the page's cookies (not HttpOnly); one set by a script *)
