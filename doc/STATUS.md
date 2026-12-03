@@ -3677,6 +3677,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
     formation.zt: MSX1 16.6 kT a frame on average, 33.9 at worst
     (msxdsl's kit 13 and 41); ZX 48K ~30 kT, a frame at 64-70 kT now and
     then (the beeper). tests/zeta: 183 ok.
+- **2026-12-03** — BASIC's manual is CC BY 4.0, as MyNOS's documentation
+  (the owner's, to keep the documentation uniform): moved into its
+  package (`packages/basic/doc`), it had fallen under `packages/LICENSE`'s
+  MIT. `packages/basic/doc/LICENSE` (CC BY 4.0, its examples also MIT)
+  goes into the package as `manual/LICENSE`; the spec's `LICENSE`, the
+  package's README, `packages/LICENSE`, `COPYING` and
+  `doc/decisions/licenses.md` say so. BASIC itself stays MIT. Published
+  again (mynos-packages b5265a1, basic 1.0 with `manual/LICENSE`).
 - **2026-12-03** — Zeta 0.6, the racer port begun (mynos-3rsx.51.3; the
   owner: every machine, zx48 included; all the forms first). The `Road`
   of LIBRARY L8 on every machine: on the MSX1 and the Spectrums the cell

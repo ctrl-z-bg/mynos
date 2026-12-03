@@ -27,4 +27,8 @@ documentation) and Zeta's examples (tests/zeta/games), unless a
 package's spec says otherwise in its LICENSE: a package made from code
 of others keeps that code's license (gavml: GPL-2.0-or-later; the
 third parties' LICENSE files in the packages that have them).
+BASIC's manual (packages/basic/doc; manual/ in the package) and its
+decision (doc/decisions/basic.md; tests/basic.md in the package) are
+documentation, as doc/'s: CC BY 4.0, their examples of code also MIT
+(packages/basic/doc/LICENSE, ../doc/LICENSE).
 ../COPYING says what has which license.

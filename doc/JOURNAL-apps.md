@@ -3471,6 +3471,29 @@ run over it: the first formation was correct and twice too slow, and
 two of its three costs were general (a pool's count, a cells actor's
 check), so the fix helped every game.
 
+## 2026-12-03 — BASIC's manual: CC BY 4.0, though it lives in its package
+
+**Symptom.** The two changes of the day met: the manual moved from
+`doc/basic` to `packages/basic/doc` in the morning, and the licences
+(mynos-d0ga) made `packages/` MIT "the packages' sources, packages/retro,
+their documentation" and `doc/` CC BY 4.0. The manual, which would have
+been CC BY 4.0 in `doc/`, became MIT by moving, unlike the rest of
+MyNOS's documentation.
+
+**Decision.** The owner's: CC BY 4.0, "così uniformiamo". The licence
+follows what a text is, not the directory it sits in: a `LICENSE` in
+`packages/basic/doc` (the text of `doc/LICENSE`'s terms: the examples of
+code also MIT, so a program can take them), shipped in the package as
+`manual/LICENSE`; the spec's `LICENSE` is `MIT; the manual and the
+decision: CC-BY-4.0` (the decision, `tests/basic.md` in the package, is
+`doc/decisions/basic.md`); `packages/LICENSE` and `COPYING` name the
+exception.
+
+**Lesson.** Moving a file between directories with different licences
+changes its licence: when a directory's `LICENSE` covers "its
+documentation", a move is a licensing decision too, to be asked.
+Zeta's documentation (`packages/zeta/doc`) is in the same place and
+stays MIT unless the owner says otherwise.
 ## 2026-12-03 — Zeta: the racer kit in the vocabulary (mynos-3rsx.51.3)
 
 **What.** msxdsl's racer kit (a Road Fighter-like race) ported as forms
