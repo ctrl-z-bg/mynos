@@ -41,6 +41,21 @@ let () =
     let a = now () in
     let s = Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ~width ~height sheets doc in
     let b = now () in
+    (* BENCH_STYLE_CHECK=1: the styles compared with a cascade of the whole *)
+    if Sys.getenv_opt "BENCH_STYLE_CHECK" <> None then begin
+      let whole = Style.compute ~width ~height sheets doc in
+      let same (x : Style.t) (y : Style.t) = x == y || (try x = y with Invalid_argument _ -> x.custom == y.custom) in
+      let differ = ref 0 and missing = ref 0 and extra = ref 0 in
+      Hashtbl.iter (fun id (w : Style.t) -> match Hashtbl.find_opt s.Style.table id with
+          | Some x -> if not (same x w) then incr differ
+          | None -> incr missing) whole.Style.table;
+      Hashtbl.iter (fun id _ -> if not (Hashtbl.mem whole.Style.table id) then incr extra) s.Style.table;
+      let pd = ref 0 in
+      Hashtbl.iter (fun k (w, wt) -> match Hashtbl.find_opt s.Style.pseudos k with
+          | Some (x, xt) -> if not (same x w && xt = wt) then incr pd | None -> incr pd) whole.Style.pseudos;
+      Hashtbl.iter (fun k _ -> if not (Hashtbl.mem whole.Style.pseudos k) then incr pd) s.Style.pseudos;
+      Printf.printf "style check: %d differ, %d missing, %d extra, %d pseudo-elements differ\n%!" !differ !missing !extra !pd
+    end;
     let changed = Hashtbl.create 4 in
     Hashtbl.iter (fun id _ -> Hashtbl.replace changed id ()) roots;
     ignore (Layout.layout ~cache ~changed ~width ~height s doc);
