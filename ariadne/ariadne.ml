@@ -2380,6 +2380,15 @@ let window first =
   (* the frames drawn: their visible box, and their page's origin on the
      screen (the innermost first) *)
   let frames_drawn : (int * int * int * int * frame * loaded * Layout.page * int * int) list ref = ref [] in
+  (* the frames' lives (made, loaded, refreshed, their messages, laid out)
+     and their drawing, apart or together: a frame painted again only
+     where it changed runs all frames' lives first (`Live), then draws
+     what is needed from what they made (`Draw); else both (`All). Each
+     frame drawn, by its element: its box, page, origins, its page as laid
+     out and its scroll (what was drawn last time, to compare) *)
+  let frame_mode = ref `All in
+  let frames_prepared : (int, int * int * int * int * frame * loaded * Layout.page * int * int * Layout.page * int) Hashtbl.t =
+    Hashtbl.create 8 in
   if first <> "about:start" then go first;
   (* a frame that fails (a service gone mid-call, a bug) logged and
      skipped: the browser and its tabs stay *)
@@ -3385,6 +3394,17 @@ let window first =
                              (3, (sx, sy + rr.rh - bot, ci a.(6), bot)); (2, (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot)) ]
         end
       and paint_frame l node ~sx ~sy ~w ~h ~clip ~vy0 ~vy1 ~depth =
+        if !frame_mode = `Draw then begin
+          (* drawn from what its life made this frame, where asked *)
+          match Hashtbl.find_opt frames_prepared node.Dom.id with
+          | Some (x0, y0, x1, y1, _, c, cp, cox, coy, _, _) ->
+            let y0 = max y0 vy0 and y1 = min y1 vy1 in
+            if x1 > x0 && y1 > y0 then
+              Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
+                  Option.iter (Gfx.fill g x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
+                  paint_items c cp ~ox:cox ~oy:coy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+          | None -> ()
+        end else
         let x0, y0, x1, y1 = match clip with
           | Some (a, b, c, d) -> (max sx a, max sy b, min (sx + w) c, min (sy + h) d)
           | None -> (sx, sy, sx + w, sy + h) in
@@ -3418,14 +3438,28 @@ let window first =
                    | Some s when locked -> s.Scripts.view <- (w, h); Scripts.scrolled_to s (0, f.fscroll)
                    | _ -> ());
                   let cox = sx and coy = sy - f.fscroll in
+                  let cp0 = cp in
                   let cp = Layout.scrolled cp ~sx:0 ~sy:f.fscroll in
                   frames_drawn := (x0, y0, x1, y1, f, c, cp, cox, coy) :: !frames_drawn;
+                  Hashtbl.replace frames_prepared node.Dom.id (x0, y0, x1, y1, f, c, cp, cox, coy, cp0, f.fscroll);
+                  if !frame_mode = `Live then run_frames c cp ~ox:cox ~oy:coy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1)
+                  else
                   Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
                       Option.iter (Gfx.fill g x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
                       paint_items c cp ~ox:cox ~oy:coy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
                 | _ -> ())
            | None -> ())
-        | _ -> () in
+        | _ -> ()
+      (* a page's frames' lives, as its painting runs them (`Live), nothing drawn *)
+      and run_frames l (page : Layout.page) ~ox ~oy ~vy0 ~vy1 ~depth =
+        let rec go (items : Layout.item array) =
+          Array.iter (fun (it : Layout.item) -> match it with
+              | Frame { x; y; w; h; node; clip } ->
+                let clip = Option.map (fun (a, b, c, d) -> (ox + a, oy + b, ox + c, oy + d)) clip in
+                paint_frame l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
+              | Group { items; _ } -> go items
+              | _ -> ()) items in
+        go page.items in
       let to_keep = ref None and to_keep_page = ref None in
       selection := Option.map ordered st.sel;
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
@@ -3449,54 +3483,96 @@ let window first =
           (* (the videos' pictures apart: a new one alone, only their boxes
              painted again, over the page kept) *)
           let key = Obj.repr (Media_element.video_seq ()) :: key in
-          (* (a focused field's caret, and frames' lives while the tree is
-             held, need the painting) *)
-          let keepable = st.focus = None && st.popup = None && not (locked && Hashtbl.length l.frames > 0) && not no_paint_cache in
-          (* only the page changed (the same view, pictures, fonts...; the
-             tree's version apart): where its painting differs, painted
-             again over the last frame, if that is a small part of it *)
-          let damaged = match !page_painted, !painted_page with
-            | Some (_, k), Some old when keepable && !video_rects = [] && List.length k = List.length key
-                                         && List.for_all2 (fun a b -> a == b) (List.tl (List.tl k)) (List.tl (List.tl key))
-                                         && List.hd k == List.hd key ->
-              (match Layout.damage old page with
-               | Some rects ->
-                 let rects = List.filter_map (fun (x, y, w, h) ->
-                     let ax = max box_x (x + page_x) and ay = max box_y (y + top)
-                     and bx = min (box_x + box_w) (x + page_x + w) and by = min (box_y + box_h) (y + top + h) in
-                     if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None) rects in
-                 let area = List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 rects in
-                 if area * 4 <= box_w * box_h then Some rects else None
-               | None -> None)
-            | _ -> None in
-          (match !page_painted with
-           | Some (buf, _) when damaged <> None ->
-             incr frames_damaged;
-             Gfx.blit buf 0 0 g box_x box_y box_w box_h;
-             let tp0 = now () in
-             List.iter (fun (rx, ry, rw, rh) ->
-                 Gfx.with_clip rx ry rw rh (fun () ->
-                     Gfx.fill g rx ry rw rh page.background;
-                     paint_items l page ~ox:page_x ~oy:top ~vy0:ry ~vy1:(ry + rh) ~depth:0)) (Option.get damaged);
-             paint_time := !paint_time +. (now () -. tp0);
-             if damage_check then begin
-               let part = Gfx.create (max 1 box_w) (max 1 box_h) and whole = Gfx.create (max 1 box_w) (max 1 box_h) in
-               Gfx.blit g box_x box_y part 0 0 box_w box_h;
-               Gfx.fill g box_x box_y box_w box_h page.background;
-               paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;
-               Gfx.blit g box_x box_y whole 0 0 box_w box_h;
-               let n = ref 0 in
-               for i = 0 to Bigarray.Array1.dim part.Gfx.pixels - 1 do
-                 if Bigarray.Array1.unsafe_get part.Gfx.pixels i <> Bigarray.Array1.unsafe_get whole.Gfx.pixels i then incr n
-               done;
-               trace "damage check: %s" (if !n = 0 then "the same" else Printf.sprintf "%d pixels differ (painted again: %s)" !n
-                   (String.concat " " (List.map (fun (x, y, w, h) -> Printf.sprintf "%d,%d %dx%d" x y w h) (Option.get damaged))))
-             end;
-             to_keep := Some key; to_keep_page := Some page
-           | Some (buf, k) when keepable && same_key k key ->
+          (* (a focused field's caret needs the painting; the frames' lives
+             too while the tree is held, for a copy of the last frame) *)
+          let keepable = st.focus = None && st.popup = None && not no_paint_cache in
+          let copyable = keepable && not (locked && Hashtbl.length l.frames > 0) in
+          (* only the page and its frames changed (the same view, pictures,
+             fonts...; the tree's version apart): the frames' lives run
+             (nothing drawn), then painted again over the last frame where
+             the page's painting differs and where a frame's page, place or
+             scroll changed, if that is a small part of it; else all of it,
+             drawn from what the frames' lives made (each life once a frame;
+             radio24's ads made every frame a whole painting, 13 ms,
+             mynos-3a9g.83). A frame in a transformed group: painted whole *)
+          let nbase = List.length key - List.length frames in
+          let base_same k =
+            let rec go i a b = i >= nbase || (match a, b with
+                (* (the page, 1, and the tree's version, 12, apart: what the
+                   tree's changes change is in the page compared) *)
+                | x :: xs, y :: ys -> (i = 1 || i = 12 || x == y) && go (i + 1) xs ys
+                | _ -> false) in
+            List.length k = List.length key && go 0 k key in
+          let rec frame_in_group (items : Layout.item array) = Array.exists (fun (it : Layout.item) -> match it with
+              | Group { items; _ } -> Array.exists (fun (x : Layout.item) -> match x with Frame _ -> true | _ -> false) items
+                                      || frame_in_group items
+              | _ -> false) items in
+          let clip_box (x, y, w, h) =
+            let ax = max box_x x and ay = max box_y y and bx = min (box_x + box_w) (x + w) and by = min (box_y + box_h) (y + h) in
+            if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None in
+          let draw_whole () =
+            frame_mode := `Draw;
+            Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
+                paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0) in
+          (match !page_painted, !painted_page with
+           | Some (buf, k), _ when copyable && same_key k key ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h
-           | Some (buf, _ :: k) when keepable && !video_rects <> [] && same_key k (List.tl key) ->
+           | Some (buf, k), Some old when keepable && !video_rects = [] && base_same k && not (frame_in_group page.items) ->
+             let tp0 = now () in
+             (* the frames' lives, all, as a painting runs them *)
+             let before = Hashtbl.copy frames_prepared in
+             Hashtbl.reset frames_prepared;
+             frames_drawn := [];
+             frame_mode := `Live;
+             Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
+                 run_frames l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0);
+             (* what changed: the page's items; the frames whose page,
+                place or scroll did, the frames gone *)
+             let rects = match Layout.damage old page with
+               | None -> None
+               | Some r ->
+                 let r = List.filter_map (fun (x, y, w, h) -> clip_box (x + page_x, y + top, w, h)) r in
+                 let fr = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, cox, coy, cp0, sc) acc ->
+                     match Hashtbl.find_opt before id with
+                     | Some (a0, b0, a1, b1, _, _, _, ox', oy', p0, sc') when a0 = x0 && b0 = y0 && a1 = x1 && b1 = y1
+                                                                          && ox' = cox && oy' = coy && p0 == cp0 && sc' = sc -> acc
+                     | _ -> (match clip_box (x0, y0, x1 - x0, y1 - y0) with Some b -> b :: acc | None -> acc)) frames_prepared [] in
+                 let gone = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, _, _, _, _) acc ->
+                     if Hashtbl.mem frames_prepared id then acc
+                     else match clip_box (x0, y0, x1 - x0, y1 - y0) with Some b -> b :: acc | None -> acc) before [] in
+                 Some (r @ fr @ gone) in
+             let area = match rects with Some r -> List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 r | None -> max_int in
+             (match rects with
+              | Some rects when area <= box_w * box_h / 4 ->
+                incr frames_damaged;
+                Gfx.blit buf 0 0 g box_x box_y box_w box_h;
+                frame_mode := `Draw;
+                Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
+                    List.iter (fun (rx, ry, rw, rh) ->
+                        Gfx.with_clip rx ry rw rh (fun () ->
+                            Gfx.fill g rx ry rw rh page.background;
+                            paint_items l page ~ox:page_x ~oy:top ~vy0:ry ~vy1:(ry + rh) ~depth:0)) rects);
+                if damage_check then begin
+                  let part = Gfx.create (max 1 box_w) (max 1 box_h) and whole = Gfx.create (max 1 box_w) (max 1 box_h) in
+                  Gfx.blit g box_x box_y part 0 0 box_w box_h;
+                  Gfx.fill g box_x box_y box_w box_h page.background;
+                  draw_whole ();
+                  Gfx.blit g box_x box_y whole 0 0 box_w box_h;
+                  let n = ref 0 in
+                  for i = 0 to Bigarray.Array1.dim part.Gfx.pixels - 1 do
+                    if Bigarray.Array1.unsafe_get part.Gfx.pixels i <> Bigarray.Array1.unsafe_get whole.Gfx.pixels i then incr n
+                  done;
+                  trace "damage check: %s" (if !n = 0 then "the same" else Printf.sprintf "%d pixels differ (painted again: %s)" !n
+                      (String.concat " " (List.map (fun (x, y, w, h) -> Printf.sprintf "%d,%d %dx%d" x y w h) rects)))
+                end
+              | _ ->
+                (* (the frames' lives ran: drawn from them) *)
+incr frames_painted;
+                draw_whole ());
+             paint_time := !paint_time +. (now () -. tp0);
+             to_keep := Some key; to_keep_page := Some page
+           | Some (buf, _ :: k), _ when copyable && !video_rects <> [] && same_key k (List.tl key) ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h;
              let rects = !video_rects in
@@ -3509,8 +3585,9 @@ let window first =
              if !video_rects = [] then video_rects := rects;
              to_keep := Some key; to_keep_page := Some page
            | _ ->
-             incr frames_painted;
+incr frames_painted;
              frames_drawn := [];
+             Hashtbl.reset frames_prepared;
              video_rects := [];
              mark "before paint";
              let tp0 = now () in
