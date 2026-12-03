@@ -3605,3 +3605,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   gone, and so is its entry in mynos-packages (index.json, index-2.json,
   README, docs, archive). There is no browser in the index until
   Ariadne is published. `pkg` leaves an installed copy where it is.
+- **2026-12-03** — MyNOS BASIC's manual moved into its package: `doc/basic`
+  is now `packages/basic/doc` (the owner's decision, mynos-mdj1: a
+  package's documentation in the package, as Zeta's). Installed as
+  before in `/disk/pkg/basic/manual`; the package's manual is identical
+  to the published one (no republication). Host tests: 228 examples;
+  the index check passes.
