@@ -9,3 +9,6 @@ Python handlers, wptserve's, run there).
 eventsource/   EventSource (the HTML Standard's server-sent events): a
                stream's fields and line ends, events as they come,
                reconnection with Last-Event-ID, failures, CORS
+
+style-load/    a style sheet's load event (<style>, <link>): its element's
+               own changes give one, the CSSOM's insertRule, deleteRule none

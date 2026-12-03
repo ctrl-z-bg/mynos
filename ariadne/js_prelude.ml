@@ -86,7 +86,12 @@ let source = {js|
   // that may see the styles) or at the next microtask; a sheet's whole text
   // was sent at each change, its rules serialized and parsed again (bsky.app:
   // thousands of insertRule, 18 s of its scripts, mynos-3a9g.89)
-  const pendingSheets = new Set();
+  // (a sheet's top-level rules inserted and deleted: those changes alone,
+  // Ariadne keeping its rules' texts (sheetRules, then sheetOps), its new
+  // rules alone parsed; any other change, the rules' texts all again.
+  // bsky.app's 456 KB sheet sent and cut into its rules again at each:
+  // 70 ms, 11 s a minute)
+  const pendingSheets = new Map();
   let sheetFlushQueued = false;
   const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssMediaList"]);
   const flushSheets = () => {
@@ -94,10 +99,26 @@ let source = {js|
     if (!pendingSheets.size) return;
     const l = [...pendingSheets];
     pendingSheets.clear();
-    for (const sh of l) if (sh.__owner) { try { raw("setSheetText", g.__sid, sh.__owner.__h, sh.__base, sh.__text); } catch (e) {} }
+    // (what was read before, styles and boxes, not kept)
+    clock.n++;
+    for (const [sh, ops] of l) {
+      if (!sh.__owner) continue;
+      try {
+        if (ops && sh.__synced) {
+          const a = [];
+          for (const o of ops) if (o.t !== undefined) a.push("i", String(o.i), o.t); else a.push("d", String(o.i));
+          if (raw("sheetOps", g.__sid, sh.__owner.__h, sh.__base, ...a)[0] === "1") continue;
+        }
+        if (sh.__disabled) { sh.__synced = false; raw("setSheetText", g.__sid, sh.__owner.__h, sh.__base, ""); }
+        else { raw("sheetRules", g.__sid, sh.__owner.__h, sh.__base, ...sh.__rules.map(r => r.cssText)); sh.__synced = true; }
+      } catch (e) {}
+    }
   };
-  const sheetChanged = sh => {
-    pendingSheets.add(sh);
+  // [op]: {i, t} a rule's text inserted at i, {i} the rule at i deleted;
+  // none: another change
+  const sheetChanged = (sh, op) => {
+    if (!pendingSheets.has(sh)) pendingSheets.set(sh, op ? [op] : null);
+    else { const l = pendingSheets.get(sh); if (l && op) l.push(op); else pendingSheets.set(sh, null); }
     if (!sheetFlushQueued) { sheetFlushQueued = true; Promise.resolve().then(flushSheets); }
   };
   const D = (op, ...a) => {
@@ -12814,7 +12835,9 @@ let source = {js|
         throw new g.DOMException("a rule out of place", "HierarchyRequestError");
     }
     owner.__rules.splice(index, 0, makeRule(j, sheet, top ? null : owner));
-    changed(owner.__rules[index]);
+    const r = owner.__rules[index];
+    if (top && r && r.__sheet === owner) owner.__changed({ i: index, t: r.cssText });
+    else changed(r);
     return index;
   }
   function deleteFrom(owner, index) {
@@ -12822,7 +12845,8 @@ let source = {js|
     if (index >= owner.__rules.length) throw new g.DOMException("the index is past the rules", "IndexSizeError");
     const [r] = owner.__rules.splice(index, 1);
     r.__parent = null;
-    if (owner.__sheet || owner instanceof CSSStyleSheet) (owner.__sheet || owner).__changed();
+    if (owner instanceof CSSStyleSheet) owner.__changed({ i: index });
+    else if (owner.__sheet) owner.__sheet.__changed();
     r.__sheet = null;
   }
   class StyleSheet {
@@ -12872,9 +12896,9 @@ let source = {js|
     }
     get __text() { return this.__disabled ? "" : this.__rules.map(r => r.cssText).join("\n"); }
     // its text to the cascade: its element's sheet, or the documents' adopting it
-    __changed() {
+    __changed(op) {
       if (this.__constructed) { for (const d of this.__docs) d.__syncAdopted(); return; }
-      if (this.__owner) sheetChanged(this);
+      if (this.__owner) sheetChanged(this, op);
     }
   }
   // an element's sheet: a <style>'s, made again when its text changes; a
@@ -12895,14 +12919,16 @@ let source = {js|
     if (el.__sheet && el.__sheet.__base === base) return el.__sheet;
     let text = base;
     if (isLink) { const r = D("sheetText", el.__h); if (!r.length) { return null; } text = r[0]; }
-    if (el.__sheet) D("clearSheetText", el.__h);
+    if (el.__sheet) { el.__sheet.__synced = false; D("clearSheetText", el.__h); }
     const s = inst(CSSStyleSheet);
     s.__owner = el; s.__base = base; s.__docs = new Set();
     if (isLink) {
       let u = null;
       try { u = new URL(base, el.ownerDocument.baseURI); } catch (e) {}
       s.__href = u ? u.href : base;
-      s.__clean = !u || u.origin === g.location.origin || el.hasAttribute("crossorigin");
+      // (a data: URL's: Fetch's answer a basic one, as the document's own
+      // origin's; its rules readable)
+      s.__clean = !u || u.origin === g.location.origin || u.protocol === "data:" || el.hasAttribute("crossorigin");
     }
     s.__unparsed = text;
     el.__sheet = s;

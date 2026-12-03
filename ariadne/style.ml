@@ -2085,7 +2085,11 @@ type font_face = { ff_family : string; ff_src : (string * string option) list; f
 type keyframes = (float list * decl list) list
 
 type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
-               keyframes : (string * keyframes) list }
+               keyframes : (string * keyframes) list;
+               (* parsed rule by rule (parse_sheet_unnumbered's memo): its
+                  rules' parses, each top-level rule's, in order (the same
+                  object for the same text); [] if parsed whole *)
+               parts : sheet list }
 
 (* a sheet's rules are numbered from 1 by [flatten], and given their
    sheet's number by [number] (a sheet may be parsed in a worker domain,
@@ -2231,7 +2235,7 @@ let flatten ~origin ?base ?(media = []) rules_in =
       go media rest
     | _ :: rest -> go media rest in
   go media (top_rules rules_in);
-  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes }
+  { rules = List.rev !out; imports = List.rev !imports; faces = List.rev !faces; keyframes = List.rev !keyframes; parts = [] }
 
 (* a sheet's rules given its number, one no other sheet has *)
 let number (sh : sheet) =
@@ -2278,14 +2282,11 @@ let split_rules text =
    parsed whole. A sheet of 4 KB or more; a worker domain's too (locked). *)
 let rule_memo : (string, sheet) Hashtbl.t = Hashtbl.create 1024
 let rule_memo_lock = Mutex.create ()
-let has_import text =
-  let n = String.length text in
-  let rec go i = i + 7 <= n && ((text.[i] = '@' && String.lowercase_ascii (String.sub text (i + 1) 6) = "import") || go (i + 1)) in
-  go 0
-
 (* a text a script made (a sheet's it changed: Style.overrides; a
-   constructed sheet's), set below *)
+   constructed sheet's), set below; and its top-level rules' texts, if
+   they are known (the CSSOM's: override_rules) *)
 let scripted_text : (string -> bool) ref = ref (fun _ -> false)
+let scripted_rules : (string -> string array option) ref = ref (fun _ -> None)
 
 let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
   let media_s = media in
@@ -2294,8 +2295,8 @@ let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
     | _ -> [] in
   let whole () = flatten ~origin ?base ~media (Css.parse_stylesheet text) in
   let memo = match memo with Some m -> m | None -> String.length text >= 4096 && !scripted_text text in
-  if not memo || has_import text then whole ()
-  else match split_rules text with
+  if not memo then whole ()
+  else match (match !scripted_rules text with Some a -> Some (Array.to_list a) | None -> split_rules text) with
     | None -> whole ()
     | Some chunks ->
       let prefix = (match origin with Author -> "a" | _ -> "u") ^ Option.value base ~default:"" ^ "\000"
@@ -2310,11 +2311,14 @@ let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
                 if Hashtbl.length rule_memo > 100_000 then Hashtbl.reset rule_memo;
                 Hashtbl.replace rule_memo k p);
             p) chunks in
+      (* (an @import: where it stands decides whether it counts, the
+         whole parsed) *)
+      if List.exists (fun (p : sheet) -> p.imports <> []) parts then whole () else
       let order = ref 0 in
       { rules = List.concat_map (fun (p : sheet) -> List.map (fun r -> incr order; { r with order = !order }) p.rules) parts;
         imports = [];
         faces = List.concat_map (fun (p : sheet) -> p.faces) parts;
-        keyframes = List.concat_map (fun (p : sheet) -> p.keyframes) parts }
+        keyframes = List.concat_map (fun (p : sheet) -> p.keyframes) parts; parts }
 
 let parse_sheet ?origin ?base ?media text = number (parse_sheet_unnumbered ?origin ?base ?media text)
 
@@ -2787,6 +2791,14 @@ let overrides : (int, string * string) Hashtbl.t = Hashtbl.create 8
    their texts, in order, by its id *)
 let adopted : (int, string list) Hashtbl.t = Hashtbl.create 4
 let overrides_lock = Mutex.create ()
+(* a sheet's top-level rules' texts, as a script's CSSOM has them (its
+   element's override's text: they joined by newlines), by its element *)
+let override_rules : (int, string array) Hashtbl.t = Hashtbl.create 8
+let () = scripted_rules := (fun text ->
+    Mutex.protect overrides_lock (fun () ->
+        Hashtbl.fold (fun id (_, now) acc -> match acc with
+            | Some _ -> acc
+            | None -> if now == text then Hashtbl.find_opt override_rules id else None) overrides None))
 let () = scripted_text := (fun text ->
     Mutex.protect overrides_lock (fun () ->
         Hashtbl.fold (fun _ (_, now) acc -> acc || now == text) overrides false
@@ -2891,8 +2903,43 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
         let ch = List.filter changed names in
         Hashtbl.replace keys "k:" ();
         List.for_all (fun n -> not (Hashtbl.mem (Lazy.force used) n)) ch) in
+  (* two sheets parsed rule by rule: their parts compared in order, by
+     identity (a rule's text parsed once), a few inserted or deleted found
+     by looking a little ahead; the parts one has and the other not, their
+     rules' subjects. Their rules all hashed and compared took 60 ms with
+     bsky.app's 20 000 *)
+  let by_parts (a : sheet) (b : sheet) =
+    let pa = Array.of_list a.parts and pb = Array.of_list b.parts in
+    let na = Array.length pa and nb = Array.length pb in
+    let changed = ref [] and n = ref 0 and ok = ref true in
+    let ch p = changed := p :: !changed; incr n in
+    let i = ref 0 and j = ref 0 in
+    while !ok && (!i < na || !j < nb) do
+      if !i >= na then (ch pb.(!j); incr j)
+      else if !j >= nb then (ch pa.(!i); incr i)
+      else if pa.(!i) == pb.(!j) then (incr i; incr j)
+      else begin
+        let rec look k =
+          if k > 64 then None
+          else if !j + k < nb && pa.(!i) == pb.(!j + k) then Some (`Inserted k)
+          else if !i + k < na && pa.(!i + k) == pb.(!j) then Some (`Deleted k)
+          else look (k + 1) in
+        match look 1 with
+        | Some (`Inserted k) -> for x = !j to !j + k - 1 do ch pb.(x) done; j := !j + k
+        | Some (`Deleted k) -> for x = !i to !i + k - 1 do ch pa.(x) done; i := !i + k
+        | None -> ch pa.(!i); ch pb.(!j); incr i; incr j
+      end;
+      if !n > 4000 then (ok := false; why "too many rules changed")
+    done;
+    !ok && List.for_all (fun (p : sheet) ->
+        if p.imports <> [] || p.faces <> [] then (why "@import or @font-face"; false)
+        else if p.keyframes <> [] && not (keyframes_unused [] p.keyframes) then (why "@keyframes an element runs"; false)
+        else List.for_all (fun r -> match subject_key r with
+            | Some k -> Hashtbl.replace keys k (); true
+            | None -> why ("a rule for " ^ describe r); false) p.rules) !changed in
   let diff (a : sheet) (b : sheet) =
     if a == b then true
+    else if a.parts <> [] && b.parts <> [] then by_parts a b
     else if not (a.imports = b.imports && a.faces = b.faces) then
       (why (if a.imports <> b.imports then "@import" else "@font-face"); false)
     else if a.keyframes <> b.keyframes && not (keyframes_unused a.keyframes b.keyframes) then

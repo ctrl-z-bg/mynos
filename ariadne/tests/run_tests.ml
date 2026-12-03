@@ -197,8 +197,9 @@ let sources () =
          | None, None -> ()
          | _ -> ok := false) doc;
      !ok in
-   let restyled css =
-     let a = [ Style.parse_sheet base ] and b = [ Style.parse_sheet css ] in
+   let restyled ?(memo = false) css =
+     let parse x = Style.number (Style.parse_sheet_unnumbered ~memo x) in
+     let a = [ parse base ] and b = [ parse css ] in
      let s0 = Style.compute ~width:800 ~height:600 a doc in
      match Style.sheet_targets ~styles:s0 a b with
      | None -> None
@@ -207,7 +208,8 @@ let sources () =
        let s1 = Style.compute ~prev:(s0, e (), e (), e ()) ~targets:t ~width:800 ~height:600 b doc in
        Some (all_equal s1 (Style.compute ~width:800 ~height:600 b doc)) in
    List.iter (fun (what, css, expect) ->
-       check ("style: sheet changed, " ^ what) (restyled css = expect))
+       check ("style: sheet changed, " ^ what) (restyled css = expect);
+       check ("style: sheet changed, by its rules' parts, " ^ what) (restyled ~memo:true css = expect))
      [ "a rule inserted first", ".c{color:blue} " ^ base, Some true;
        "an inherited value", base ^ " .e{color:green}", Some true;
        "a rule removed", ".b{margin:1px} p{padding:1px}", Some true;
@@ -227,7 +229,8 @@ let sources () =
    let whole = Style.flatten ~origin:Style.Author ~base:"https://a.example/" ~media:[] (Css.parse_stylesheet text) in
    let first = Style.parse_sheet_unnumbered ~memo:true ~base:"https://a.example/" text in
    let again = Style.parse_sheet_unnumbered ~memo:true ~base:"https://a.example/" (text ^ "\n.late { color: blue }") in
-   check "style: a sheet parsed rule by rule, as whole" (String.length text >= 4096 && first = whole);
+   let same (x : Style.sheet) (y : Style.sheet) = x.rules = y.rules && x.faces = y.faces && x.keyframes = y.keyframes && x.imports = y.imports in
+   check "style: a sheet parsed rule by rule, as whole" (String.length text >= 4096 && same first whole);
    check "style: a sheet's rules kept, one added" (again.rules = whole.rules @ (List.filteri (fun i _ -> i >= List.length whole.rules) again.rules)
                                                     && List.length again.rules = List.length whole.rules + 1));
   (* vertical-align (CSS 2.1 10.8.1): atomic boxes at the parent's
@@ -689,6 +692,22 @@ let dom_api () =
     (match call "insert" [ List.hd (call "children" [ a ]); a; "" ] with _ -> false | exception Failure _ -> true);
   check "dom api: a bad selector is an error"
     (match call "query" [ a; "p[" ] with _ -> false | exception Failure m -> String.length m > 0);
+  (* a query's answer kept while nothing changed, not after an attribute,
+     an insertion, a removal *)
+  (let n sel = List.length (handles (call "queryAll" [ d; sel ])) in
+   let before = n "b[data-k]" in
+   let b = List.hd (handles (call "queryAll" [ d; "b" ])) in
+   ignore (call "setAttr" [ b; "data-k"; "1" ]);
+   let after_attr = n "b[data-k]" in
+   let i = List.hd (call "create" [ d; "b" ]) in
+   ignore (call "setAttr" [ i; "data-k"; "2" ]);
+   let detached = n "b[data-k]" in
+   ignore (call "insert" [ a; i; "" ]);
+   let inserted = n "b[data-k]" in
+   ignore (call "removeChild" [ a; b ]);
+   let removed = n "b[data-k]" in
+   check "dom api: a query again, after changes" (before = 0 && after_attr = 1 && detached = 1 && inserted = 2 && removed = 1
+                                                  && call "query" [ d; "i[title]" ] = []));
   (* the DOM Standard's core (Nodes) *)
   let throws name f = match f () with _ -> false | exception Failure m -> m = "DOMException:" ^ name ^ ":" ^ (String.concat ":" (List.tl (List.tl (String.split_on_char ':' m)))) in
   check "dom core: names validated (createElement, createElementNS)"
