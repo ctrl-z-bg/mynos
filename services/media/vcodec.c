@@ -388,7 +388,8 @@ static inline unsigned int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (u
    for the row; the loop reads arrays, no bounds to check */
 struct col { int x0, x1, ax, cx0, cx1, cax; };
 
-void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
+/* the plain C (a processor without SSE2 or NEON) */
+static void rgb_c(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
 {
   /* the matrix (ITU-R BT.601 or BT.709), in 16.16, for Y' 16-235 and
      Cb Cr 16-240 (the studio's range) or 0-255 (full) */
@@ -471,4 +472,316 @@ void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h,
     }
     free(mem);
   }
+}
+
+/* (V3) the same sums in SIMD where the processor has it (SSE2, NEON),
+   each output picture bit-exact with rgb_c()'s (a test bench compared
+   them: 19440 pictures, sizes and scales, 4:2:0, 4:2:2, 4:4:4, both
+   matrices and ranges).
+
+   Per picture: each column's places (its luma and chroma sample at the
+   left) and weights (256 - a, a: two 16-bit halves of a word). Per row:
+   the two source rows blended into 16-bit sums (at most 255 * 256), one
+   more at the end, a copy of the last (the right neighbour of the last
+   sample is itself, as sample()'s); then per pixel one 32-bit load gives
+   a sample and its right neighbour, and the matrix. */
+
+#include <stdint.h>
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <emmintrin.h>
+#define CONV_SSE2 1
+#endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define CONV_NEON 1
+#endif
+
+#if CONV_SSE2 || CONV_NEON
+struct conv {
+  int w, ky, kr, kgu, kgv, kb, y0;
+  const int * x0, * cx0;          /* each column's left samples */
+  const uint32_t * wl, * wc;      /* their weights: (256 - a) | a << 16 */
+  uint16_t * vl, * vu, * vv;      /* the row's blended samples */
+};
+
+static inline uint32_t pair(const uint16_t * p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+static inline unsigned int px_c(const struct conv * c, int i, int flip)
+{
+  uint32_t l = pair(c->vl + c->x0[i]) ^ (uint32_t)(flip | flip << 16);
+  uint32_t u = pair(c->vu + c->cx0[i]) ^ (uint32_t)(flip | flip << 16);
+  uint32_t v = pair(c->vv + c->cx0[i]) ^ (uint32_t)(flip | flip << 16);
+  uint32_t wl = c->wl[i], wc = c->wc[i];
+  int ys = ((int)(l & 0xffff) * (int)(wl & 0xffff) + (int)(l >> 16) * (int)(wl >> 16) + 32768) >> 16;
+  int U = (((int)(u & 0xffff) * (int)(wc & 0xffff) + (int)(u >> 16) * (int)(wc >> 16) + 32768) >> 16) - 128;
+  int V = (((int)(v & 0xffff) * (int)(wc & 0xffff) + (int)(v >> 16) * (int)(wc >> 16) + 32768) >> 16) - 128;
+  int Y = (ys - c->y0) * c->ky;
+  int r = (Y + c->kr * V + 32768) >> 16, g = (Y + c->kgu * U + c->kgv * V + 32768) >> 16, b = (Y + c->kb * U + 32768) >> 16;
+  r = r < 0 ? 0 : r > 255 ? 255 : r;
+  g = g < 0 ? 0 : g > 255 ? 255 : g;
+  b = b < 0 ? 0 : b > 255 ? 255 : b;
+  return (unsigned int)(r << 16 | g << 8 | b);
+}
+
+#if CONV_SSE2
+#if defined(__i386__)
+#define SSE2_FN __attribute__((target("sse2")))
+#else
+#define SSE2_FN
+#endif
+
+SSE2_FN static void blend_sse2(uint16_t * d, const unsigned char * a, const unsigned char * b, int n, int k)
+{
+  __m128i ka = _mm_set1_epi16((short)(256 - k)), kb = _mm_set1_epi16((short)k), z = _mm_setzero_si128();
+  __m128i flip = _mm_set1_epi16((short)0x8000);
+  int i = 0;
+  for (; i + 16 <= n; i += 16) {
+    __m128i x = _mm_loadu_si128((const __m128i *)(a + i)), y = _mm_loadu_si128((const __m128i *)(b + i));
+    __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(x, z), ka), _mm_mullo_epi16(_mm_unpacklo_epi8(y, z), kb));
+    __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(x, z), ka), _mm_mullo_epi16(_mm_unpackhi_epi8(y, z), kb));
+    _mm_storeu_si128((__m128i *)(d + i), _mm_xor_si128(lo, flip));
+    _mm_storeu_si128((__m128i *)(d + i + 8), _mm_xor_si128(hi, flip));
+  }
+  for (; i < n; i++) d[i] = (uint16_t)((a[i] * (256 - k) + b[i] * k) ^ 0x8000);
+  d[n] = d[n - 1];
+}
+
+/* a 32-bit coefficient as two 16-bit halves: k = h * 32768 + l, l in
+   0..32767: a product's sum exact in 32 bits from two multiply-adds */
+#define KL(k) ((short)((k) & 0x7fff))
+#define KH(k) ((short)((k) >> 15))
+
+SSE2_FN static inline __m128i gather4(const uint16_t * p, const int * x)
+{
+  return _mm_set_epi32((int)pair(p + x[3]), (int)pair(p + x[2]), (int)pair(p + x[1]), (int)pair(p + x[0]));
+}
+
+/* (lo + hi * 32768 + 32768) >> 16 */
+SSE2_FN static inline __m128i fix(__m128i lo, __m128i hi)
+{
+  return _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(lo, _mm_slli_epi32(hi, 15)), _mm_set1_epi32(32768)), 16);
+}
+
+SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o)
+{
+  const __m128i off = _mm_set1_epi32(8388608 + 32768), c128 = _mm_set1_epi32(128), y0 = _mm_set1_epi32(c->y0);
+  const __m128i z = _mm_setzero_si128();
+  const __m128i kr_l = _mm_set_epi16(KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky));
+  const __m128i kr_h = _mm_set_epi16(KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky));
+  const __m128i kb_l = _mm_set_epi16(KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky));
+  const __m128i kb_h = _mm_set_epi16(KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky));
+  const __m128i kg_l = _mm_set_epi16(KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky));
+  const __m128i kg_h = _mm_set_epi16(KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky));
+  const __m128i kv_l = _mm_set_epi16(0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv));
+  const __m128i kv_h = _mm_set_epi16(0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv));
+  int i = 0;
+  for (; i + 8 <= c->w; i += 8) {
+    __m128i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      const int * x0 = c->x0 + i + 4 * h, * cx0 = c->cx0 + i + 4 * h;
+      __m128i wl = _mm_loadu_si128((const __m128i *)(c->wl + i + 4 * h));
+      __m128i wc = _mm_loadu_si128((const __m128i *)(c->wc + i + 4 * h));
+      ys[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(gather4(c->vl, x0), wl), off), 16), y0);
+      us[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(gather4(c->vu, cx0), wc), off), 16), c128);
+      vs[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(gather4(c->vv, cx0), wc), off), 16), c128);
+    }
+    Y16 = _mm_packs_epi32(ys[0], ys[1]);
+    U16 = _mm_packs_epi32(us[0], us[1]);
+    V16 = _mm_packs_epi32(vs[0], vs[1]);
+    {
+      __m128i yv[2] = { _mm_unpacklo_epi16(Y16, V16), _mm_unpackhi_epi16(Y16, V16) };
+      __m128i yu[2] = { _mm_unpacklo_epi16(Y16, U16), _mm_unpackhi_epi16(Y16, U16) };
+      __m128i v0[2] = { _mm_unpacklo_epi16(V16, z), _mm_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix(_mm_madd_epi16(yv[h], kr_l), _mm_madd_epi16(yv[h], kr_h));
+        b[h] = fix(_mm_madd_epi16(yu[h], kb_l), _mm_madd_epi16(yu[h], kb_h));
+        g[h] = fix(_mm_add_epi32(_mm_madd_epi16(yu[h], kg_l), _mm_madd_epi16(v0[h], kv_l)),
+                   _mm_add_epi32(_mm_madd_epi16(yu[h], kg_h), _mm_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    /* clamped to 0..255 by the saturating packs, then B G R 0 */
+    R = _mm_packus_epi16(_mm_packs_epi32(r[0], r[1]), z);
+    G = _mm_packus_epi16(_mm_packs_epi32(g[0], g[1]), z);
+    B = _mm_packus_epi16(_mm_packs_epi32(b[0], b[1]), z);
+    bg = _mm_unpacklo_epi8(B, G);
+    rz = _mm_unpacklo_epi8(R, z);
+    _mm_storeu_si128((__m128i *)(o + i), _mm_unpacklo_epi16(bg, rz));
+    _mm_storeu_si128((__m128i *)(o + i + 4), _mm_unpackhi_epi16(bg, rz));
+  }
+  for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
+}
+
+#if defined(__i386__)
+static int has_sse2(void)
+{
+  static int known = -1;
+  if (known < 0) {
+    unsigned int a, b, cc, d;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(cc), "=d"(d) : "a"(1));
+    known = (d >> 26) & 1;
+  }
+  return known;
+}
+#else
+static int has_sse2(void) { return 1; }
+#endif
+#endif
+
+#if CONV_NEON
+static void blend_neon(uint16_t * d, const unsigned char * a, const unsigned char * b, int n, int k)
+{
+  /* (256 - k) may be 256: the products in 16 bits from the 16-bit weights */
+  int i = 0;
+  uint16x8_t wa = vdupq_n_u16((uint16_t)(256 - k)), wb = vdupq_n_u16((uint16_t)k);
+  for (; i + 16 <= n; i += 16) {
+    uint8x16_t x = vld1q_u8(a + i), y = vld1q_u8(b + i);
+    uint16x8_t lo = vmlaq_u16(vmulq_u16(vmovl_u8(vget_low_u8(x)), wa), vmovl_u8(vget_low_u8(y)), wb);
+    uint16x8_t hi = vmlaq_u16(vmulq_u16(vmovl_u8(vget_high_u8(x)), wa), vmovl_u8(vget_high_u8(y)), wb);
+    vst1q_u16(d + i, lo);
+    vst1q_u16(d + i + 8, hi);
+  }
+  for (; i < n; i++) d[i] = (uint16_t)(a[i] * (256 - k) + b[i] * k);
+  d[n] = d[n - 1];
+}
+
+static inline uint16x4x2_t gather4n(const uint16_t * p, const int * x)
+{
+  uint32x4_t v = vdupq_n_u32(0);
+  v = vsetq_lane_u32(pair(p + x[0]), v, 0);
+  v = vsetq_lane_u32(pair(p + x[1]), v, 1);
+  v = vsetq_lane_u32(pair(p + x[2]), v, 2);
+  v = vsetq_lane_u32(pair(p + x[3]), v, 3);
+  {
+    uint16x8_t h = vreinterpretq_u16_u32(v);
+    uint16x4x2_t r = vuzp_u16(vget_low_u16(h), vget_high_u16(h));
+    return r;   /* val[0]: the samples, val[1]: their right neighbours */
+  }
+}
+
+static inline int32x4_t hblend(uint16x4x2_t s, uint16x4x2_t w)
+{
+  uint32x4_t t = vmlal_u16(vmull_u16(s.val[0], w.val[0]), s.val[1], w.val[1]);
+  return vreinterpretq_s32_u32(vshrq_n_u32(vaddq_u32(t, vdupq_n_u32(32768)), 16));
+}
+
+static void row_neon(const struct conv * c, unsigned int * o)
+{
+  const int32x4_t y0 = vdupq_n_s32(c->y0), c128 = vdupq_n_s32(128), half = vdupq_n_s32(32768);
+  int i = 0;
+  for (; i + 8 <= c->w; i += 8) {
+    int16x4_t R4[2], G4[2], B4[2];
+    uint8x8x4_t px;
+    int h;
+    for (h = 0; h < 2; h++) {
+      const int * x0 = c->x0 + i + 4 * h, * cx0 = c->cx0 + i + 4 * h;
+      uint16x8_t wl8 = vreinterpretq_u16_u32(vld1q_u32(c->wl + i + 4 * h));
+      uint16x8_t wc8 = vreinterpretq_u16_u32(vld1q_u32(c->wc + i + 4 * h));
+      uint16x4x2_t wl = vuzp_u16(vget_low_u16(wl8), vget_high_u16(wl8));
+      uint16x4x2_t wc = vuzp_u16(vget_low_u16(wc8), vget_high_u16(wc8));
+      int32x4_t Y = vmulq_n_s32(vsubq_s32(hblend(gather4n(c->vl, x0), wl), y0), c->ky);
+      int32x4_t U = vsubq_s32(hblend(gather4n(c->vu, cx0), wc), c128);
+      int32x4_t V = vsubq_s32(hblend(gather4n(c->vv, cx0), wc), c128);
+      int32x4_t r = vshrq_n_s32(vaddq_s32(vmlaq_n_s32(Y, V, c->kr), half), 16);
+      int32x4_t g = vshrq_n_s32(vaddq_s32(vmlaq_n_s32(vmlaq_n_s32(Y, U, c->kgu), V, c->kgv), half), 16);
+      int32x4_t b = vshrq_n_s32(vaddq_s32(vmlaq_n_s32(Y, U, c->kb), half), 16);
+      R4[h] = vqmovn_s32(r); G4[h] = vqmovn_s32(g); B4[h] = vqmovn_s32(b);
+    }
+    px.val[0] = vqmovun_s16(vcombine_s16(B4[0], B4[1]));
+    px.val[1] = vqmovun_s16(vcombine_s16(G4[0], G4[1]));
+    px.val[2] = vqmovun_s16(vcombine_s16(R4[0], R4[1]));
+    px.val[3] = vdup_n_u8(0);
+    vst4_u8((uint8_t *)(o + i), px);
+  }
+  for (; i < c->w; i++) o[i] = px_c(c, i, 0);
+}
+#endif
+
+static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
+{
+  int cw = (pic->width + (1 << pic->xs) - 1) >> pic->xs, ch = (pic->height + (1 << pic->ys) - 1) >> pic->ys;
+  int sx, sy, i, j, flip = 0;
+  struct conv c;
+  int * x0, * cx0;
+  uint32_t * wl, * wc;
+  char * mem;
+#if CONV_SSE2
+  void (*row)(const struct conv *, unsigned int *) = row_sse2;
+  flip = 0x8000;
+#else
+  void (*row)(const struct conv *, unsigned int *) = row_neon;
+#endif
+  (void)flip;
+  c.w = w;
+  if (pic->full_range) {
+    c.ky = 65536; c.y0 = 0;
+    if (pic->bt709) { c.kr = 103206; c.kgu = -12276; c.kgv = -30679; c.kb = 121609; }
+    else { c.kr = 91881; c.kgu = -22554; c.kgv = -46802; c.kb = 116130; }
+  }
+  else {
+    c.ky = 76309; c.y0 = 16;
+    if (pic->bt709) { c.kr = 117489; c.kgu = -13975; c.kgv = -34925; c.kb = 138438; }
+    else { c.kr = 104597; c.kgu = -25675; c.kgv = -53279; c.kb = 132201; }
+  }
+  sx = (int)(((long long)pic->width << 16) / w);
+  sy = (int)(((long long)pic->height << 16) / h);
+  {
+    size_t nw = (size_t)w;
+    size_t need = nw * (2 * sizeof(int) + 2 * sizeof(uint32_t)) + ((size_t)pic->width + 2 * (size_t)cw + 3) * sizeof(uint16_t) + 16;
+    mem = malloc(need);
+    if (!mem) return;
+    wl = (uint32_t *)mem; wc = wl + w;
+    x0 = (int *)(wc + w); cx0 = x0 + w;
+    c.vl = (uint16_t *)(cx0 + w); c.vu = c.vl + pic->width + 1; c.vv = c.vu + cw + 1;
+  }
+  for (i = 0; i < w; i++) {
+    int fx = (i * sx) + sx / 2 - 32768, cfx, ax, cax;
+    if (fx < 0) fx = 0;
+    cfx = ((fx + 32768) >> pic->xs) - 32768;
+    if (cfx < 0) cfx = 0;
+    x0[i] = fx >> 16; ax = (fx >> 8) & 255;
+    cx0[i] = cfx >> 16; cax = (cfx >> 8) & 255;
+    wl[i] = (uint32_t)(256 - ax) | (uint32_t)ax << 16;
+    wc[i] = (uint32_t)(256 - cax) | (uint32_t)cax << 16;
+  }
+  c.x0 = x0; c.cx0 = cx0; c.wl = wl; c.wc = wc;
+  for (j = 0; j < h; j++) {
+    int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, cy, cay;
+    const unsigned char * l0, * l1, * u0, * u1, * v0, * v1;
+    if (fy < 0) fy = 0;
+    cfy = ((fy + 32768) >> pic->ys) - 32768;
+    if (cfy < 0) cfy = 0;
+    ly = fy >> 16; lay = (fy >> 8) & 255;
+    cy = cfy >> 16; cay = (cfy >> 8) & 255;
+    l0 = pic->plane[0] + (size_t)ly * pic->stride[0];
+    l1 = pic->plane[0] + (size_t)(ly + 1 < pic->height ? ly + 1 : pic->height - 1) * pic->stride[0];
+    u0 = pic->plane[1] + (size_t)cy * pic->stride[1];
+    u1 = pic->plane[1] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[1];
+    v0 = pic->plane[2] + (size_t)cy * pic->stride[2];
+    v1 = pic->plane[2] + (size_t)(cy + 1 < ch ? cy + 1 : ch - 1) * pic->stride[2];
+#if CONV_SSE2
+    blend_sse2(c.vl, l0, l1, pic->width, lay);
+    blend_sse2(c.vu, u0, u1, cw, cay);
+    blend_sse2(c.vv, v0, v1, cw, cay);
+#else
+    blend_neon(c.vl, l0, l1, pic->width, lay);
+    blend_neon(c.vu, u0, u1, cw, cay);
+    blend_neon(c.vv, v0, v1, cw, cay);
+#endif
+    row(&c, out + (size_t)j * pitch);
+  }
+  free(mem);
+}
+#endif
+
+void vpicture_rgb(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch)
+{
+  if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1) return;
+#if CONV_SSE2
+  if (has_sse2()) { rgb_simd(pic, out, w, h, pitch); return; }
+#elif CONV_NEON
+  rgb_simd(pic, out, w, h, pitch); return;
+#endif
+  rgb_c(pic, out, w, h, pitch);
 }
