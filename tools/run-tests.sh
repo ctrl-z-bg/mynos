@@ -1489,7 +1489,7 @@ w.writeframes(bytes(int(128 + 100 * math.sin(2 * math.pi * 440 * i / 11025)) for
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 880 * i / 44100)) for i in range(17640)))); w.close()' \
             "tests/fat/run-a880$p7.wav"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/greeter.byte && mcopy -i $img tests/stdio/stdio ::/stdio-test && mcopy -i $img tests/sound/ringtest ::/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/a880.wav && mmd -i $img ::/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* ::/media/ && mcopy -i $img services/media/obj/mediatool ::/mediatool && mcopy -i $img services/media/obj/watest ::/watest && mcopy -i $img services/media/obj/vtest ::/vtest && mmd -i $img ::/web && mcopy -i $img tests/greeter/greeter.byte ::/web/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/web/llm.env"
         rm -f tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -1872,7 +1872,7 @@ s7_packages() {
     fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/mediatool /disk/media/video-h264.mp4; /disk/mediatool --mse video/webm /disk/media/mse-vp9.webm audio/webm /disk/media/mse-opus.webm; /disk/mediatool --mse video/mp4 /disk/media/mse-h264.mp4 audio/mp4 /disk/media/mse-aac.mp4; /disk/mediatool --mse video/mp4 /disk/media/mse-av1.mp4 audio/mp4 /disk/media/mse-opus.mp4; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2222,6 +2222,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect "video: vp8 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: av1 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    # Media Source Extensions (V2): each stream appended to a SourceBuffer
+    # (mse.c), its ranges, then played from the track buffers
+    expect "mse: mse-vp9.webm: tracks v,1,und; buffered 0.000-1.000; v 12 frames (2 key)"
+    expect "mse: mse-opus.webm: tracks a,1,und; buffered 0.000-1.008; a 51 frames (51 key)"
+    expect "mse: mse-h264.mp4: tracks v,1,und; buffered 0.167-1.167; v 12 frames (3 key)"
+    expect "mse: mse-aac.mp4: tracks a,1,und; buffered 0.000-1.021; a 48 frames (48 key)"
+    expect "mse: mse-av1.mp4: tracks v,1,und; buffered 0.000-1.000; v 12 frames (3 key)"
+    expect "mse: sound: opus 48000 Hz, 1020 ms"
+    expect "mse: sound: aac 48000 Hz, 1002 ms"
+    expect "video: h264 160x120: red@166ms green@416ms blue@666ms white@916ms"
+    expect "mse: SourceBuffer 2, removed from 0.5 s on: 0.000-0.512"
+    expect "vtest: a picture before play"             # (paused, its first picture shown)
+    expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then

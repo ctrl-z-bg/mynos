@@ -185,6 +185,68 @@ let sources () =
        | _ -> ()) doc;
    if !bad <> [] then prerr_endline ("unequal: " ^ String.concat ", " !bad);
    check "style: a cascade made anew, its styles equal" (!bad = []));
+  (* vertical-align (CSS 2.1 10.8.1): atomic boxes at the parent's
+     baseline, raised by a length, middle at the x-height's half, at the
+     line box's top and bottom; the line box as tall as they need *)
+  (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><div id=l>x<img id=b style="width:10px;height:10px">
+     <img id=r style="width:10px;height:10px;vertical-align:5px"><img id=m style="width:20px;height:20px;vertical-align:middle">
+     <img id=t style="width:10px;height:10px;vertical-align:top"><img id=o style="width:60px;height:60px;vertical-align:bottom">
+     <img id=tt style="width:10px;height:10px;vertical-align:text-top"></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let y id = match Layout.element_box idx (find id) with Some r -> r.ry | None -> -1 in
+   let h id = match Layout.element_box idx (find id) with Some r -> r.rh | None -> -1 in
+   let base = y "b" + 10 in
+   check "layout: vertical-align: a length, middle, top, bottom, text-top"
+     (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
+      && base > 40 && y "tt" < base - 10));
+  (* a column flex container whose height max-height clamps: its items
+     shrink into it (CSS Flexbox 9.7), a scroll container's automatic
+     minimum height 0 (4.5): YouTube's consent dialog *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=d style="display:flex; flex-direction:column; max-height:300px; width:400px">
+     <div id=t style="height:40px; flex-shrink:0">top</div>
+     <div id=c style="overflow-y:auto"><div style="height:1000px">long</div></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let h id = match Layout.element_box idx (find id) with Some r -> r.rh | None -> -1 in
+   if h "d" <> 300 || h "c" <> 260 then Printf.printf "flex max-height: d %d c %d\n" (h "d") (h "c");
+   check "layout: a column flexbox clamped by max-height, its scrolling item shrunk into it" (h "d" = 300 && h "c" = 260));
+  (* an inline box's baseline (CSS 2.1 10.8.1): an inline-block's, its
+     last line box's (none with overflow hidden: its bottom); an
+     inline-flex's, its first; text in them on the line's baseline *)
+  (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><div>out <span id=a style="display:inline-block; border:1px solid; padding:3px">one<br>two</span>
+     <span id=h style="display:inline-block; overflow:hidden; height:30px; width:20px">x</span>
+     <span id=f style="display:inline-flex; flex-direction:column; padding:2px"><b>p</b><b>q</b></span> end</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let idx = Layout.index page in
+   let find id = let r = ref doc in Dom.iter (fun n -> if Dom.attr n "id" = Some id then r := n) doc; !r in
+   let box id = match Layout.element_box idx (find id) with Some r -> r | None -> { Layout.rx = 0; ry = 0; rw = 0; rh = 0 } in
+   let ty w = Array.fold_left (fun acc it -> match it with Layout.Text { y; s; _ } when s = w -> y | _ -> acc) (-1) page.items in
+   let base = ty "out" in
+   let h = box "h" in
+   check "layout: inline-block baselines: its last line's, its bottom when clipped, an inline-flex's first"
+     (base > 0 && ty "two" = base && ty "end" = base && ty "one" < base && h.ry + h.rh = base && ty "p" = base && ty "q" > base));
+  (* text-align: justify: a wrapped line's words spread to its edges, the
+     last line and one a <br> ends at the start *)
+  (let doc = Html.parse {|<body style="margin:0; font: 16px serif"><p id=p style="width: 200px; text-align: justify; margin: 0">aa bb cc dd ee ff gg hh ii jj kk ll mm nn<br>oo pp qq rr ss tt uu vv ww xx yy zz aa bb cc dd</p>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   (* the words' right ends, by line *)
+   let ends = Hashtbl.create 8 in
+   Array.iter (function
+       | Layout.Text { x; y; s; font; _ } -> let e = x + Fonts.width font s in
+         Hashtbl.replace ends y (max e (Option.value (Hashtbl.find_opt ends y) ~default:0))
+       | _ -> ()) page.items;
+   let lines = List.sort compare (Hashtbl.fold (fun y e acc -> (y, e) :: acc) ends []) in
+   let n = List.length lines in
+   (* lines: wrapped (justified, at 200), the one the br ends, wrapped, the last *)
+   let br_line = List.length (List.filter (fun (_, e) -> e >= 198) lines) in
+   check "layout: text-align: justify, the last line and a forced break's not"
+     (n >= 4 && snd (List.nth lines (n - 1)) < 190 && br_line = n - 2
+      && List.exists (fun (_, e) -> e < 190) (List.filteri (fun i _ -> i < n - 1) lines)));
   (* CSSOM View: a transformed element's box as laid out (offsetWidth,
      clientWidth) and its bounds after the transform (getBoundingClientRect);
      a child's likewise (mynos-3a9g.45) *)
@@ -754,6 +816,26 @@ let dom () =
   Dom.append p a;
   check "dom: append moves a node" (Dom.text_content p = "ca" && List.length (Dom.children p) = 2)
 
+(* WebVTT: a file's blocks, timings and settings; a cue's text *)
+let webvtt () =
+  let f s = match Webvtt.file s with Some f -> f | None -> failwith "not WebVTT" in
+  check "webvtt: not WebVTT" (Webvtt.file "WEBVT\n" = None && Webvtt.file "WEBVTTX\n" = None);
+  let a = f "WEBVTT header\r\n\r\n1\n00:00:01.000 --> 00:00:02.500 align:start line:10% size:50%\nhello\nworld\n\n00:01:00.000-->01:00:00.001\nx\n" in
+  check "webvtt: cues, their ids, times, text" (match a.cues with
+    | [ c1; c2 ] -> c1.id = "1" && c1.start = 1. && c1.stop = 2.5 && c1.text = "hello\nworld"
+                    && c1.align = "start" && c1.line = Some 10. && not c1.snap && c1.size = 50.
+                    && c2.start = 60. && c2.stop = 3600.001 && c2.text = "x"
+    | _ -> false);
+  check "webvtt: bad timestamps drop the cue" ((f "WEBVTT\n\n00:00.000 --> 00:60.000\nx\n\n0:00.000 --> 00:01.000\ny\n").cues = []);
+  let r = f "WEBVTT\n\nREGION\nid:r1 width:40% lines:2 regionanchor:0%,100% scroll:up\n\n00:00.000 --> 00:01.000 region:r1\nz\n" in
+  check "webvtt: a region, a cue in it" (match r.regions, r.cues with
+    | [ g ], [ c ] -> g.rid = "r1" && g.width = 40. && g.lines = 2 && g.scroll_up && c.region = 0
+    | _ -> false);
+  check "webvtt: a style sheet" ((f "WEBVTT\n\nSTYLE\n::cue { color: red }\n\n00:00.000 --> 00:01.000\nz\n").styles = [ "::cue { color: red }" ]);
+  let t = Webvtt.cue_text_flat "<v Bob>Hi <c.a.b>&amp;</c> <00:00:01.500><ruby>x<rt>y</ruby>" in
+  check "webvtt: a cue's text" (t = [ "E"; "v"; ""; "Bob"; ""; "T"; "Hi "; "E"; "c"; "a b"; ""; ""; "T"; "&"; "/"; "T"; " ";
+                                      "P"; "00:00:01.500"; "E"; "ruby"; ""; ""; ""; "T"; "x"; "E"; "rt"; ""; ""; ""; "T"; "y"; "/"; "/"; "/" ])
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "--print-layout"; name ] ->
@@ -781,6 +863,7 @@ let () =
      | None -> prerr_endline ("no test page " ^ name); exit 2)
   | _ ->
     dom ();
+    webvtt ();
     urls ();
     encodings ();
     fonts ();

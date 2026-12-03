@@ -119,6 +119,10 @@ struct vpacket {
   size_t len;
   long long pts;
   int key;
+  int reconfig;                /* (MSE) the codec's configuration changed
+                                  (m->vcodec, m->vconfig): a new decoder
+                                  from this packet, a key frame. The
+                                  callers zero it */
 };
 
 struct format {

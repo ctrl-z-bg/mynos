@@ -34,6 +34,16 @@ let no_geometry = {
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
 
+(* an EventSource's connection: what came, for the script to take
+   (esPoll); closed by the script (esClose): the request ended at its next
+   piece *)
+type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable es_closed : bool;
+                      es_dec : Encoding.decoder; mutable es_bom : bool }
+
+(* the browser's User-Agent and the processor (Loader's, set by Scripts:
+   Loader comes after this module) *)
+let user_agent = ref ("Mozilla/5.0", "x86_64")
+
 type t = {
   doc : Dom.node;
   mutable geometry : geometry;
@@ -76,6 +86,11 @@ type t = {
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
+  mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
+      (* an EventSource's request: URL, credentials mode, last event ID;
+         [head status content-type] (-1: refused by CORS; false: not
+         read), then [write] each piece; Failure: a network error *)
+  event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
@@ -109,6 +124,22 @@ let set_doc_csp (doc : Dom.node) l =
       if Hashtbl.length doc_csp > 64 then Hashtbl.reset doc_csp;
       if l <> [] then Hashtbl.replace doc_csp doc.Dom.id l)
 
+(* each document's session (the scripts that run in it): a change a
+   script makes to another session's document (a same-origin frame's, its
+   parent's) is that document's to restyle and lay out again *)
+let owners : (int, t) Hashtbl.t = Hashtbl.create 8
+let owners_lock = Mutex.create ()
+let owner_of t (n : Dom.node) =
+  let rec root (n : Dom.node) = match n.parent, n.host with
+    | Some p, _ -> root p
+    | None, Some h -> root h
+    | None, None -> n in
+  let r = root n in
+  if r == t.doc then t
+  else match Mutex.protect owners_lock (fun () -> Hashtbl.find_opt owners r.Dom.id) with
+    | Some u when u != t && not u.gone && u.doc == r -> u
+    | _ -> t
+
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
@@ -117,8 +148,10 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None);
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
+  Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
 
 (* every handle given out in a runtime's sessions: a same-origin frame's
@@ -154,6 +187,12 @@ let canvas_gen = ref 0
    element's state (by its node's id: paused, current time, duration in
    seconds, nan unknown; muted), told by the prelude as it changes;
    [media_gen] one more each time (canvas_lock) *)
+(* a video's cues to draw (its showing captions and subtitles' active
+   cues, the prelude's): their text, as plain lines, and settings *)
+type cue_shown = { c_text : string; c_line : float option; c_snap : bool; c_line_align : string;
+                   c_position : float option; c_position_align : string; c_size : float; c_align : string;
+                   c_vertical : string }
+let video_cues : (int, cue_shown list) Hashtbl.t = Hashtbl.create 4
 type media_shown = { m_paused : bool; m_time : float; m_duration : float; m_muted : bool }
 let media_shown : (int, media_shown) Hashtbl.t = Hashtbl.create 4
 let media_gen = ref 0
@@ -959,12 +998,36 @@ let call_ t op (args : string list) : string list =
         Hashtbl.replace media_shown e.Dom.id { m_paused = paused = "1"; m_time = f time; m_duration = f duration; m_muted = muted = "1" };
         incr media_gen);
     []
+  (* a video's cues to draw, nine strings each (the prelude's ttDisplay) *)
+  | "videoCues", n :: items ->
+    let e = node t n in
+    let num s = float_of_string_opt s in
+    let rec cues = function
+      | text :: line :: snap :: la :: pos :: pa :: size :: align :: vertical :: rest ->
+        { c_text = text; c_line = num line; c_snap = snap = "1"; c_line_align = la; c_position = num pos;
+          c_position_align = pa; c_size = Option.value (num size) ~default:100.; c_align = align; c_vertical = vertical }
+        :: cues rest
+      | _ -> [] in
+    let l = cues items in
+    Mutex.protect canvas_lock (fun () ->
+        if l = [] then Hashtbl.remove video_cues e.Dom.id else Hashtbl.replace video_cues e.Dom.id l;
+        incr media_gen);
+    []
   (* a video's resource: its node's, for the window *)
   | "mediaOpen", [ url; hint; cred; video; n ] ->
     let e = node t n in
     let r = t.media "mediaOpen" [ url; hint; cred; video ] in
     (match r with
      | [ id ] when id <> "" ->
+       Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
+     | _ -> ());
+    r
+  (* a MediaSource's resource (V2): a video's, its node's *)
+  | "mediaOpenMse", [ source; video; n ] ->
+    let e = node t n in
+    let r = t.media "mediaOpenMse" [ source; video ] in
+    (match r with
+     | [ id ] when id <> "" && video = "1" ->
        Mutex.protect canvas_lock (fun () -> Hashtbl.replace videos e.Dom.id { v_res = id; v_w = 0; v_h = 0 }; incr media_gen)
      | _ -> ());
     r
@@ -978,7 +1041,10 @@ let call_ t op (args : string list) : string list =
     changed (); []
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
-    | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute") as op, args -> t.media op args
+    | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute" | "mediaQuality") as op, args -> t.media op args
+  (* the User-Agent (navigator.userAgent: the requests' own) and the
+     processor (navigator.platform, oscpu) *)
+  | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
@@ -1317,6 +1383,10 @@ let call_ t op (args : string list) : string list =
     let e = node t n in
     if v = "1" then Hashtbl.replace Nodes.fullscreen e.id e else Hashtbl.remove Nodes.fullscreen e.id;
     changed (); []
+  (* WebVTT (the prelude's text tracks): a file's regions, style sheets
+     and cues; a cue's text's tree (Webvtt) *)
+  | "vttParse", [ text ] -> Webvtt.file_flat text
+  | "vttCueText", [ text; lang ] -> Webvtt.cue_text_flat ~lang text
   (* the user's activation consumed (requestFullscreen) *)
   | "consumeActivation", [] -> t.activation <- neg_infinity; []
   (* WPT's testdriver (its click: the user's act), the runner's only *)
@@ -1327,6 +1397,55 @@ let call_ t op (args : string list) : string list =
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
   | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
+  (* an EventSource's connection (the HTML Standard's 9.2): its number;
+     then what came, in order (esPoll): "open" status ok, "data" text
+     (UTF-8 decoded as it comes, a first BOM dropped), "end" error ("": the
+     server ended it) *)
+  | "esOpen", [ url; creds; last_id ] ->
+    let id = Hashtbl.length t.event_sources + 1 + Random.int 1_000_000 in
+    let es = { es_lock = Mutex.create (); es_items = []; es_closed = false;
+               es_dec = Encoding.decoder Encoding.Utf8; es_bom = false } in
+    Hashtbl.replace t.event_sources id es;
+    let push l = Mutex.protect es.es_lock (fun () -> es.es_items <- List.rev_append l es.es_items) in
+    let closed () = Mutex.protect es.es_lock (fun () -> es.es_closed) in
+    let decode ~flush bytes =
+      let b = Buffer.create (String.length bytes) in
+      Encoding.run es.es_dec ~flush b bytes;
+      let out = Buffer.contents b in
+      let out = if not es.es_bom && String.length out >= 3 && String.sub out 0 3 = "\xEF\xBB\xBF" then String.sub out 3 (String.length out - 3) else out in
+      if out <> "" then es.es_bom <- true;
+      out in
+    t.spawn (fun () ->
+        let ended = try
+            t.event_stream url creds last_id
+              ~head:(fun status ctype ->
+                  let essence = String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' ctype))) in
+                  let ok = status = 200 && essence = "text/event-stream" in
+                  push [ "open"; string_of_int status; (if ok then "1" else "") ];
+                  ok && not (closed ()))
+              ~write:(fun bytes ->
+                  if closed () then raise Exit;
+                  let s = decode ~flush:false bytes in
+                  if s <> "" then push [ "data"; s ]);
+            (match decode ~flush:true "" with "" -> () | s -> push [ "data"; s ]);
+            ""
+          with Exit -> "" | Failure m -> m | e -> Printexc.to_string e in
+        push [ "end"; ended ]);
+    [ string_of_int id ]
+  | "esPoll", [ id ] ->
+    (match Hashtbl.find_opt t.event_sources (int_of_string id) with
+     | Some es ->
+       let items = Mutex.protect es.es_lock (fun () -> let l = es.es_items in es.es_items <- []; List.rev l) in
+       (* (its end taken: forgotten) *)
+       let rec ended = function [] -> false | [ "end"; _ ] -> true | _ :: r -> ended r in
+       if ended items then Hashtbl.remove t.event_sources (int_of_string id);
+       items
+     | None -> [ "end"; "" ])
+  | "esClose", [ id ] ->
+    (match Hashtbl.find_opt t.event_sources (int_of_string id) with
+     | Some es -> Mutex.protect es.es_lock (fun () -> es.es_closed <- true); Hashtbl.remove t.event_sources (int_of_string id)
+     | None -> ());
+    []
   | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
   | "cssSupports", [ prop; value ] ->
     [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]
@@ -1528,6 +1647,10 @@ let mark_dirt ?old t op args =
     | ("insert" | "replaceChild" | "replaceAll"), _ -> false
     | _, Some n -> not (connected n)
     | _, None -> false in
+  (* (another session's document: its dirt, its version, not this one's) *)
+  let t = match arg 0 with
+    | Some n -> let u = owner_of t n in if u != t then (u.changed <- true; u.version <- u.version + 1); u
+    | None -> t in
   let was_all = t.dirt_all in
   if not detached then begin
   (match op, args with

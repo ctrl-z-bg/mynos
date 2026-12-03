@@ -42,3 +42,13 @@ video 1750 video-vp8.webm -c:v libvpx -b:v 100k -g 6
 video 2000 video-av1.webm -c:v libaom-av1 -b:v 100k -g 6 -cpu-used 8 -row-mt 0
 # H.264 (High, B-frames: reordered) and AAC in MP4
 video 2250 video-h264.mp4 -c:v libx264 -profile:v high -bf 2 -g 6 -c:a aac -b:a 64k -movflags +faststart
+# Media Source Extensions (V2): each track a stream of its own, as
+# streaming players fetch them: fragmented MP4 (a fragment at each key
+# frame) and WebM, remuxed from the videos above
+frag="-movflags frag_keyframe+empty_moov+default_base_moof -fflags +bitexact -map_metadata -1"
+ffmpeg -v error -y -i video-h264.mp4 -map 0:v -c copy $frag mse-h264.mp4
+ffmpeg -v error -y -i video-h264.mp4 -map 0:a -c copy $frag mse-aac.mp4
+ffmpeg -v error -y -i video-av1.webm -map 0:v -c copy $frag mse-av1.mp4
+ffmpeg -v error -y -i video-av1.webm -map 0:a -c copy $frag mse-opus.mp4
+ffmpeg -v error -y -i video-vp9.webm -map 0:v -c copy -fflags +bitexact -map_metadata -1 -dash 1 mse-vp9.webm
+ffmpeg -v error -y -i video-vp9.webm -map 0:a -c copy -fflags +bitexact -map_metadata -1 -dash 1 mse-opus.webm

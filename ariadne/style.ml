@@ -117,7 +117,8 @@ type t = {
   mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
   mutable scroll_y : bool;            (* ... down *)
   mutable clipped : bool;             (* clip: rect(...), clip-path: inset(50%): not shown *)
-  mutable vertical_align : string;
+  mutable vertical_align : string;     (* a keyword; "length": va_len's *)
+  mutable va_len : length;            (* vertical-align's length or percentage (of the line height): raised by it *)
   (* flexbox *)
   mutable flex_direction : string;
   mutable flex_wrap : bool;
@@ -208,7 +209,7 @@ let initial () = {
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true;
   list_style = "disc"; custom = Smap.empty;
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; overflow_bfc = false; scroll_x = false; scroll_y = false;
-  clipped = false; vertical_align = "baseline";
+  clipped = false; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
   basis_content = false; basis_kw = ""; width_kw = ""; height_kw = ""; wrap_reverse = false; align_content = "normal"; scope = 0;
@@ -1377,7 +1378,9 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ Func ("inset", _) ] -> ()
      | _ -> if ident v = Some "none" then s.clipped <- false)
   | "vertical-align" ->
-    (match ident v with Some a -> s.vertical_align <- a | None -> ())
+    (match ident v with
+     | Some a -> s.vertical_align <- a
+     | None -> len (fun l -> s.vertical_align <- "length"; s.va_len <- l))
   | "flex-direction" -> Option.iter (fun d -> s.flex_direction <- d) (ident v)
   | "flex-wrap" -> Option.iter (fun w -> s.flex_wrap <- w <> "nowrap"; s.wrap_reverse <- w = "wrap-reverse") (ident v)
   | "flex-flow" ->
@@ -2837,7 +2840,7 @@ let compute ?prev ~width ~height sheets (doc : Dom.node) =
         | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
         | "max-width" -> s.max_width <- src.max_width
         | "position" -> s.position <- src.position
-        | "vertical-align" -> s.vertical_align <- src.vertical_align
+        | "vertical-align" -> s.vertical_align <- src.vertical_align; s.va_len <- src.va_len
         | "float" -> s.float_ <- src.float_
         | "opacity" -> s.own_opacity <- src.own_opacity
         | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto

@@ -248,16 +248,43 @@ const struct format * media_sniff(const struct source * s, const char * hint, in
 
 /* ---- canPlayType ---- */
 
-static int codec_known(const struct format * f, const char * c, size_t n)
+/* a video codec (RFC 6381's strings, the codecs' own: WebM's and ISO
+   BMFF's) vcodec.c decodes: VP8, VP9 (profiles 0 and 1, 8-bit), AV1
+   (Main, 8-bit), H.264 in MP4 (MEDIA_PATENTED) */
+static int video_known(const char * c, int mp4)
+{
+  int prof = -1, level = 0, depth = 8, n;
+  char tier[8];
+  if (!strcmp(c, "vp8") || !strcmp(c, "vp8.0") || !strcmp(c, "vp9") || !strcmp(c, "vp9.0")) return 1;
+  if (!strncmp(c, "vp08.", 5)) return 1;
+  if (!strncmp(c, "vp09.", 5)) {
+    n = sscanf(c + 5, "%d.%d.%d", &prof, &level, &depth);
+    return n >= 3 && (prof == 0 || prof == 1) && depth == 8;
+  }
+  if (!strncmp(c, "av01.", 5)) {
+    n = sscanf(c + 5, "%d.%7[^.].%d", &prof, tier, &depth);
+    return n >= 2 && prof == 0 && depth == 8;
+  }
+#if MEDIA_PATENTED
+  if (mp4 && (!strncmp(c, "avc1.", 5) || !strncmp(c, "avc3.", 5) || !strcmp(c, "avc1") || !strcmp(c, "avc3"))) return 1;
+#endif
+  (void)mp4;
+  return 0;
+}
+
+static int codec_known(const struct format * f, const char * c, size_t n, int video)
 {
   char buf[32];
   if (n == 0 || n >= sizeof buf) return 0;
   memcpy(buf, c, n);
   buf[n] = 0;
+  /* (a video type's video codecs: WebM's and MP4's) */
+  if (video && (f == &format_mp4 || f == &format_mkv) && video_known(buf, f == &format_mp4)) return 1;
   if (f == &format_mp4)
     return !strcasecmp(buf, "mp4a.40.2") || !strcasecmp(buf, "mp4a.40.5") ||
       !strcasecmp(buf, "mp4a.40.29") || !strcasecmp(buf, "mp4a.40.1") || !strcasecmp(buf, "mp4a.40") ||
       !strcasecmp(buf, "mp4a.69") || !strcasecmp(buf, "mp4a.6B") || !strcasecmp(buf, "mp4a.40.34") ||
+      !strcasecmp(buf, "mp4a.66") || !strcasecmp(buf, "mp4a.67") || !strcasecmp(buf, "mp4a.68") ||
       !strcmp(buf, "mp3") || !strcmp(buf, "opus") || !strcasecmp(buf, "Opus");
   if (f == &format_mkv) return !strcmp(buf, "opus") || !strcmp(buf, "vorbis");
   if (f == &format_ogg) return !strcmp(buf, "opus") || !strcmp(buf, "vorbis") || !strcmp(buf, "flac");
@@ -290,7 +317,7 @@ const char * media_can_play(const char * type)
       if (c + n > end) n = (size_t)(end - c);
       while (n && (*c == ' ' || *c == '\t')) { c++; n--; }
       while (n && (c[n - 1] == ' ' || c[n - 1] == '\t')) n--;
-      if (!codec_known(f, c, n)) return "";
+      if (!codec_known(f, c, n, !strncasecmp(type, "video/", 6))) return "";
       q += strcspn(q, ",\"");
       if (*q == ',') q++;
       else break;

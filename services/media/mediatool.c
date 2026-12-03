@@ -35,10 +35,12 @@
  * architecture, sound card or not (tools/run-tests.sh, lane g).
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
+#include "mse.h"
 #include "vcodec.h"
 
 static void put32(unsigned char * p, unsigned int v)
@@ -155,6 +157,104 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
   return bad || r == MEDIA_ERROR;
 }
 
+/* --mse TYPE FILE ...: each file appended to a SourceBuffer of its type
+   (mse.c, as a page's MediaSource would), in pieces; then removed from
+   its middle on: each one's tracks, buffered ranges, frames */
+static void out_free(struct wa_out * o)
+{
+  int i;
+  for (i = 0; i < o->nb; i++) free(o->b[i]);
+  o->nb = 0;
+}
+
+static void ranges_print(const struct wa_out * o, int blob)
+{
+  const double * d = (const double *)o->b[blob];
+  unsigned int i, k = o->blen[blob] / (2 * sizeof *d);
+  if (!k) printf(" (none)");
+  for (i = 0; i < k; i++) printf(" %.3f-%.3f", d[2 * i], d[2 * i + 1]);
+}
+
+static int mse_mode(int argc, char ** argv)
+{
+  struct wa_args a;
+  struct wa_out o;
+  double nums[8];
+  const char * blobs[1];
+  unsigned int blen[1];
+  int ms, i, bad = 0, sbs[8], nsb = 0;
+  long piece = 65536, fed = 0;
+  static struct media m;
+  const char * err = NULL;
+  memset(&o, 0, sizeof o);
+  a.n = nums; a.b = blobs; a.blen = blen;
+  a.nn = 0; a.nb = 0;
+  if (mse_call(1, 1, "msNew", &a, &o) < 0) { printf("mse: %s\n", o.error); return 1; }
+  ms = (int)o.n[0];
+  for (i = 2; i + 1 < argc && nsb < 8; i += 2) {
+    FILE * f = fopen(argv[i + 1], "rb");
+    const char * name = strrchr(argv[i + 1], '/') ? strrchr(argv[i + 1], '/') + 1 : argv[i + 1];
+    unsigned char * file;
+    long size, at;
+    int sb, j;
+    if (!f) { perror(argv[i + 1]); return 1; }
+    fseek(f, 0, SEEK_END); size = ftell(f); fseek(f, 0, SEEK_SET);
+    file = malloc((size_t)size + 1);
+    if (!file || fread(file, 1, (size_t)size, f) != (size_t)size) { perror(argv[i + 1]); return 1; }
+    fclose(f);
+    nums[0] = ms; a.nn = 1;
+    blobs[0] = argv[i]; blen[0] = (unsigned int)strlen(argv[i]); a.nb = 1;
+    if (mse_call(1, 1, "sbAdd", &a, &o) < 0) { printf("mse: %s: %s\n", name, o.error); bad = 1; free(file); continue; }
+    sb = sbs[nsb++] = (int)o.n[0];
+    for (at = 0; at < size; at += piece) {
+      nums[0] = sb; nums[1] = 0; nums[2] = 0; nums[3] = HUGE_VAL; nums[4] = 0; a.nn = 5;
+      blobs[0] = (const char *)file + at; blen[0] = (unsigned int)(size - at < piece ? size - at : piece); a.nb = 1;
+      out_free(&o);
+      if (mse_call(1, 1, "sbAppend", &a, &o) < 0) { printf("mse: %s\n", o.error); return 1; }
+      if (!o.n[0]) { printf("mse: %s: %.*s\n", name, (int)o.blen[1], o.b[1]); bad = 1; break; }
+    }
+    printf("mse: %s: tracks %.*s; buffered", name, (int)o.blen[1], o.b[1]);
+    ranges_print(&o, 0);
+    out_free(&o);
+    nums[0] = sb; a.nn = 1; a.nb = 0;
+    mse_call(1, 1, "sbStats", &a, &o);
+    for (j = 0; j + 3 < o.nn; j += 4) printf("; %c %d frames (%d key)", (int)o.n[j], (int)o.n[j + 1], (int)o.n[j + 2]);
+    printf("\n");
+    free(file);
+  }
+  /* played from its track buffers (as a session attached plays it): the
+     sound's frames, the video's colours */
+  nums[0] = ms; nums[1] = 1; a.nn = 2; a.nb = 0;
+  mse_call(1, 1, "msEnded", &a, &o);
+  mse_call(1, 1, "msReady", &a, &o);
+  if (mse_attach(&m, ms, &err) < 0 || media_open(&m, "") != MEDIA_OK) {
+    printf("mse: not played: %s\n", err ? err : m.error ? m.error : "?");
+    return 1;
+  }
+  if (m.codec) {
+    long long frames = 0;
+    int r;
+    while ((r = media_decode(&m)) == MEDIA_OK) { frames += m.pcm_len - m.pcm_at; m.pcm_at = m.pcm_len; }
+    printf("mse: sound: %s %d Hz, %lld ms%s%s\n", m.codec, m.rate, frames * 1000 / m.rate,
+           r == MEDIA_ERROR ? ": " : "", r == MEDIA_ERROR ? m.error : "");
+    if (r == MEDIA_ERROR) bad = 1;
+  }
+  if (m.vcodec) bad |= video(&m, m.src, NULL, 0, &fed);
+  media_close(&m);
+  /* each one removed from 0.5 s on */
+  for (i = 0; i < nsb; i++) {
+    out_free(&o);
+    nums[0] = sbs[i]; nums[1] = 0.5; nums[2] = HUGE_VAL; a.nn = 3; a.nb = 0;
+    if (mse_call(1, 1, "sbRemoveRange", &a, &o) == 0) {
+      printf("mse: SourceBuffer %d, removed from 0.5 s on:", i + 1);
+      ranges_print(&o, 0);
+      printf("\n");
+    }
+  }
+  out_free(&o);
+  return bad;
+}
+
 int main(int argc, char ** argv)
 {
   static struct media m;
@@ -167,6 +267,7 @@ int main(int argc, char ** argv)
   long long first = -1;
   size_t most = 0;
   int r, last = 0, seeking = seek_ms >= 0;
+  if (argc > 1 && !strcmp(argv[1], "--mse")) return mse_mode(argc, argv);
   if (argc < 2 || piece < 1) {
     fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]\n");
     return 2;

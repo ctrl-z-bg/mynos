@@ -32,6 +32,7 @@ type _ request =
   | Vinfo : int -> (string * int * int) request
       (** its video: codec ("" none), width, height *)
   | Vring : int * int * int * int -> unit request
+  | Mse_attach : int * int -> unit request
       (** [(session, width, height, slots)]: its pictures into the ring
           (a shared message after the request) *)
 
@@ -85,6 +86,10 @@ val vring : session -> Gfx.t -> width:int -> height:int -> slots:int -> unit
     each picture at its time. *)
 
 val vring_rows : int -> int
+
+val mse_attach : session -> int -> unit
+(** The session plays MediaSource [source] (a page's, made through mse/1
+    by its script: Media Source Extensions), instead of bytes fed. *)
 (** The header's rows in a ring of that width. *)
 
 val live : session -> unit

@@ -11,12 +11,17 @@ type response = {
 }
 
 (* the User-Agent: the same in each request and in navigator.userAgent
-   (the HTML Standard's); "Mozilla/5.0 (" first, as every browser's; an
-   "rv:" version (the owner's, 2026-12-01: so that CKEditor 4 runs, which
-   takes a browser whose navigator.product is "Gecko", as every browser's
-   is, and which has no AppleWebKit/ token, for a Gecko, its version from
-   rv:, none being 0: too old; CryptPad's pad). Kept the same as js_prelude.ml's *)
-let user_agent = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1"
+   (the HTML Standard's: the prelude asks for it, userAgent); the owner's
+   choice. "Mozilla/5.0 (" first, as every browser's; an "rv:" version
+   (2026-12-01: so that CKEditor 4 runs, which takes a browser whose
+   navigator.product is "Gecko", as every browser's is, and which has no
+   AppleWebKit/ token, for a Gecko, its version from rv:, none being 0:
+   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/0.1
+   last (2026-12-03: Google's sign-in refused the browser from its
+   request alone, before any script: as Edge carries Chrome's tokens and
+   Chrome Safari's). The processor: the system's (uname's) *)
+let machine = try Machine.name () with _ -> "x86_64"
+let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/0.1" machine
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
@@ -646,6 +651,41 @@ let stream ?(credentials = true) ?referrer ?mode ~dest ~from ~head ~write url =
       let n = String.length r.body in
       head 200 [ "content-type", r.content_type ] true (Some n);
       if from < n then write (String.sub r.body from (n - from)) in
+  go url 0
+
+(* ---- an event stream (the HTML Standard's server-sent events, 9.2):
+   a GET of text/event-stream, not from the cache (Cache-Control:
+   no-cache), redirects followed, cookies when [credentials]; [head
+   status headers] once the head is in (false: its body not read), then
+   [write] each piece as it comes (an exception from it ends the
+   request). The connection waits 5 minutes at most for a piece (the
+   page then reconnects). A network error: Stream_error ---- *)
+let event_stream ?(credentials = true) ?referrer ~headers ~head ~write url =
+  let rec go url redirects =
+    match Url.scheme_of url with
+    | Some ("http" | "https") ->
+      let hs = [ "User-Agent", user_agent; "Accept", "text/event-stream"; "Cache-Control", "no-cache";
+                 "Accept-Encoding", "identity" ]
+               @ headers @ List.filter (fun (k, _) -> k <> "Accept") (fetch_headers ~dest:Empty ?referrer ~mode:"cors" url)
+               @ (if credentials then match cookie_header url with Some c -> [ "Cookie", c ] | None -> [] else []) in
+      let redirect = ref None in
+      let r = try
+          Http.request ~redirects:0 ~headers:hs ~timeout:300000 url
+            ~stream:(fun status rhs ->
+                if credentials then List.iter (fun (k, v) -> if k = "set-cookie" then store_cookie url v) rhs;
+                match status, List.assoc_opt "location" rhs with
+                | (301 | 302 | 303 | 307 | 308), Some loc -> redirect := Some loc; None
+                | _ -> if head status rhs then Some write else None)
+        with Http.Error m -> raise (Stream_error m) in
+      (match !redirect with
+       | Some _ when redirects >= 20 -> raise (Stream_error "too many redirects")
+       | Some loc -> go (Url.resolve url loc) (redirects + 1)
+       | None -> if r.Http.truncated then raise (Stream_error "the connection ended"))
+    | _ ->
+      (* data:, file: whole *)
+      let r = load url in
+      if not (ok r) then raise (Stream_error r.status);
+      if head 200 [ "content-type", r.content_type ] then write r.body in
   go url 0
 
 (* ---- fetching ahead: a request begun in a thread of its own (a page's

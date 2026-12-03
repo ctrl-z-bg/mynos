@@ -18,6 +18,7 @@ type _ request =
   | Route : int * int -> unit request
   | Vinfo : int -> (string * int * int) request
   | Vring : int * int * int * int -> unit request
+  | Mse_attach : int * int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -27,6 +28,7 @@ let info_codec =
 let volume_args = Wire.(pair session_f (field "level" int))
 let seek_args = Wire.(pair session_f (field "time" int))
 let status_codec = Wire.(triple (field "state" int) (field "time" int) (field "error" string))
+let mse_args = Wire.(pair session_f (field "source" int))
 let vinfo_codec = Wire.(triple (field "codec" string) (field "width" int) (field "height" int))
 let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
@@ -86,7 +88,11 @@ module Protocol = struct
          in ms (low 24 bits, high), the pictures shown, dropped, the picture's own width and \
          height) in its first rows of width words, then each slot's pixels (0xRRGGBB). Each \
          picture is shown at its time; another ring replaces the one before."
-        vring_args Wire.unit ]
+        vring_args Wire.unit;
+      request 16 "mse_attach"
+        "The session plays a page's MediaSource (mse/1's object: its SourceBuffers' track buffers), \
+         not bytes fed; its end, the MediaSource's end of stream."
+        mse_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -110,6 +116,7 @@ module Protocol = struct
     | Route (s, n) -> case 13; Wire.write w Wire.(pair session_f (field "node" int)) (s, n)
     | Vinfo s -> case 14; Wire.write w session_f s
     | Vring (s, wd, h, n) -> case 15; Wire.write w vring_args ((s, wd), (h, n))
+    | Mse_attach (s, m) -> case 16; Wire.write w mse_args (s, m)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -129,6 +136,7 @@ module Protocol = struct
     | 13 -> let s, n = Wire.read r Wire.(pair session_f (field "node" int)) in Request (Route (s, n))
     | 14 -> Request (Vinfo (Wire.read r session_f))
     | 15 -> let (s, wd), (h, n) = Wire.read r vring_args in Request (Vring (s, wd, h, n))
+    | 16 -> let s, m = Wire.read r mse_args in Request (Mse_attach (s, m))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -148,6 +156,7 @@ module Protocol = struct
     | Route _ -> Wire.unit
     | Vinfo _ -> vinfo_codec
     | Vring _ -> Wire.unit
+    | Mse_attach _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -186,6 +195,7 @@ let live s = call s.media (Live s.id)
 let route s node = call s.media (Route (s.id, node))
 
 let vinfo s = call s.media (Vinfo s.id)
+let mse_attach s source = call s.media (Mse_attach (s.id, source))
 
 (* the request, then the ring, shared, on the same connection (as
    Display.window attaches a window's pixels) *)

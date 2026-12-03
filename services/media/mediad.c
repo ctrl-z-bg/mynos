@@ -38,6 +38,7 @@
 #include <mynos_sound.h>
 #include "media.h"
 #include "webaudio.h"
+#include "mse.h"
 #include "vcodec.h"
 
 #define SERVICE  "media"
@@ -49,8 +50,9 @@
    caller's (jsd's: a page's context, forgotten when it goes). For jsd's
    __audio */
 #define WEBAUDIO "webaudio/1"
+#define MSE "mse/1"
 
-#define MAXSESSION 16
+#define MAXSESSION 64
 #define TICK_MS 20               /* the player's pace while something plays */
 
 /* a session's state, as status says it */
@@ -616,16 +618,52 @@ static void timed_wait(pthread_cond_t * c, long long us)
 }
 
 /* a ring taken (its pictures from now); the old one let go */
+static void vring_show(struct session * s, int slot, long long pts_us, int pw, int ph);
+
+/* a picture of sw x sh pixels (0xRRGGBB) scaled to dw x dh (bilinear) */
+static void rgb_scale(const unsigned int * src, int sw, int sh, unsigned int * dst, int dw, int dh)
+{
+  int x, y;
+  for (y = 0; y < dh; y++) {
+    long fy = dh > 1 ? (long)y * ((sh - 1) << 8) / (dh - 1) : 0;
+    int y0 = (int)(fy >> 8), y1 = y0 + 1 < sh ? y0 + 1 : y0, wy = (int)(fy & 255);
+    for (x = 0; x < dw; x++) {
+      long fx = dw > 1 ? (long)x * ((sw - 1) << 8) / (dw - 1) : 0;
+      int x0 = (int)(fx >> 8), x1 = x0 + 1 < sw ? x0 + 1 : x0, wx = (int)(fx & 255);
+      unsigned int a = src[y0 * sw + x0], b = src[y0 * sw + x1], c = src[y1 * sw + x0], d = src[y1 * sw + x1];
+      unsigned int out = 0;
+      int sh8;
+      for (sh8 = 0; sh8 <= 16; sh8 += 8) {
+        int top = (int)((a >> sh8) & 255) * (256 - wx) + (int)((b >> sh8) & 255) * wx;
+        int bot = (int)((c >> sh8) & 255) * (256 - wx) + (int)((d >> sh8) & 255) * wx;
+        out |= (unsigned int)(((top * (256 - wy) + bot * wy) >> 16) & 255) << sh8;
+      }
+      dst[(size_t)y * dw + x] = out;
+    }
+  }
+}
+
+/* the ring asked for last, now the one shown in: the picture the one
+   before showed, scaled into it (a paused video's, its box resized: it
+   stays, until the next is due) */
 static void vring_take(struct session * s)
 {
+  unsigned int * oldh = s->vhdr, * oldpix = s->vpix;
+  int ow = s->vw, oh = s->vh, oslots = s->vslots;
   if (!s->vnew) return;
+  s->vhdr = (unsigned int *)s->vnew->start;
+  s->vw = s->vnew_w; s->vh = s->vnew_h; s->vslots = s->vnew_slots;
+  s->vpix = s->vhdr + (size_t)VR_ROWS(s->vw) * s->vw;
+  s->vnext = 0;
+  if (s->vshm && oldh && oldh[VR_SEQ] && ow > 0 && oh > 0 && (int)oldh[VR_SLOT] < oslots) {
+    long long ms = (long long)oldh[VR_PTS_LO] | (long long)oldh[VR_PTS_HI] << 24;
+    rgb_scale(oldpix + (size_t)oldh[VR_SLOT] * ow * oh, ow, oh, s->vpix, s->vw, s->vh);
+    vring_show(s, 0, ms * 1000, (int)oldh[VR_PIC_W], (int)oldh[VR_PIC_H]);
+    s->vnext = 1 % s->vslots;
+  }
   if (s->vshm) mynos_freeMsg(&s->vshm);
   s->vshm = s->vnew;
   s->vnew = NULL;
-  s->vw = s->vnew_w; s->vh = s->vnew_h; s->vslots = s->vnew_slots;
-  s->vhdr = (unsigned int *)s->vshm->start;
-  s->vpix = s->vhdr + (size_t)VR_ROWS(s->vw) * s->vw;
-  s->vnext = 0;
 }
 
 /* a picture shown: the header told (the pixels first) */
@@ -652,6 +690,7 @@ static void * video_thread(void * arg)
   size_t cap = 0;
   int gen = -1, waitkey = 1, flushed = 0;
   long long target = -1, last_pts = -1, frame_us = 40000;
+  unsigned int * conv = NULL;                    /* the ring a picture was made in */
   mynos_threadName("video");
   pthread_mutex_lock(&lock);
   while (!s->vstop) {
@@ -672,8 +711,17 @@ static void * video_thread(void * arg)
       continue;
     }
     /* (a picture decoded ahead at most: the next one waits for its time) */
+    memset(&p, 0, sizeof p);
     r = s->m.fmt->video(&s->m, &p);
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
+    /* (a stream's new configuration, MSE's: a decoder for it) */
+    if (r == MEDIA_OK && p.reconfig) {
+      struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, 1, &err);
+      if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
+      vdec_close(s->vdec);
+      s->vdec = d;
+      waitkey = 0;
+    }
     if (r != MEDIA_OK) {                         /* its end (an error: the sound plays on) */
       if (r == MEDIA_ERROR) mynos_log("mediad: session %d: video: %s\n", s->id, s->m.error ? s->m.error : "?");
       if (!flushed) {                            /* (the pictures held back: shown first) */
@@ -734,6 +782,7 @@ static void * video_thread(void * arg)
       }
       s->vbusy = 0;
       if (s->vnew) continue;                     /* (for the ring before: the next for the new) */
+      conv = s->vhdr;
       /* its time: shown once the media's time reaches it */
       while (!s->vstop && gen == s->vgen && s->vstarted) {
         long long due;
@@ -745,6 +794,19 @@ static void * video_thread(void * arg)
       if (s->vstop || gen != s->vgen) break;
       vring_take(s);
       if (!s->vshm || s->vw * s->vh == 0) continue;
+      /* (a new ring while it waited: the picture made again in it, its
+         planes still the decoder's) */
+      if (s->vhdr != conv) {
+        int w = s->vw, h = s->vh;
+        slot = s->vnext;
+        px = s->vpix + (size_t)slot * w * h;
+        s->vbusy = 1;
+        pthread_mutex_unlock(&lock);
+        vpicture_rgb(&pic, px, w, h, w);
+        pthread_mutex_lock(&lock);
+        s->vbusy = 0;
+        if (s->vnew || s->vstop || gen != s->vgen) continue;
+      }
       vring_show(s, slot, pic.pts, pic.width, pic.height);
       s->vnext = (slot + 1) % s->vslots;
       if (!s->vstarted) {
@@ -843,6 +905,9 @@ static const wire_request_doc requests[] = {
     "in ms (low 24 bits, high), the pictures shown, dropped, the picture's own width and "
     "height) in its first rows of width words, then each slot's pixels (0xRRGGBB). Each "
     "picture is shown at its time; another ring replaces the one before." },
+  { 0, "mse_attach", "(session:I,source:I)", "U",
+    "The session plays a page's MediaSource (mse/1's object: its SourceBuffers' track buffers), "
+    "not bytes fed; its end, the MediaSource's end of stream." },
 };
 
 static void describe(int ch)
@@ -872,7 +937,18 @@ static struct session * owned(int ch, int id, int caller)
 
 /* webaudio/1's call: its operation, numbers and blobs to wa_call; its
    answer back */
-static void webaudio(int ch, wire_reader * r, int caller)
+typedef int (*object_call)(int owner, int group, const char * op, const struct wa_args * a, struct wa_out * o);
+static void objects(int ch, wire_reader * r, int caller, object_call call);
+static void webaudio(int ch, wire_reader * r, int caller) { objects(ch, r, caller, wa_call); }
+
+/* mse/1's calls (Media Source Extensions: mse.c), as webaudio/1's */
+static void mse(int ch, wire_reader * r, int caller)
+{
+  objects(ch, r, caller, mse_call);
+  pthread_cond_broadcast(&vwake);                  /* (frames for a video waiting) */
+}
+
+static void objects(int ch, wire_reader * r, int caller, object_call call)
 {
   char op[48];
   double nums[64];
@@ -894,7 +970,7 @@ static void webaudio(int ch, wire_reader * r, int caller)
   for (k = 0; k < nb; k++) blobs[k] = wire_get_string(r, &blen[k]);
   if (r->error || !wire_at_end(r)) { reply_error(ch, "malformed request"); return; }
   a.nn = (int)nn; a.n = nums; a.nb = (int)nb; a.b = blobs; a.blen = blen;
-  if (wa_call(caller, group, op, &a, &o) < 0) { reply_error(ch, o.error); wa_out_free(&o); return; }
+  if (call(caller, group, op, &a, &o) < 0) { reply_error(ch, o.error); wa_out_free(&o); return; }
   wire_writer_init(&w);
   wire_reply_ok(&w);
   wire_put_int(&w, o.nn);
@@ -926,8 +1002,12 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     webaudio(ch, &r, caller);
     return;
   }
+  if (!r.error && n == strlen(MSE) && !memcmp(id, MSE, n)) {
+    mse(ch, &r, caller);
+    return;
+  }
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) {
-    reply_error(ch, "protocol: mediad speaks " PROTOCOL " and " WEBAUDIO);
+    reply_error(ch, "protocol: mediad speaks " PROTOCOL ", " WEBAUDIO " and " MSE);
     return;
   }
   kind = (int)wire_get_int(&r);
@@ -1156,6 +1236,17 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if ((err = video_start(s))) { reply_error(ch, err); return; }
     pthread_cond_broadcast(&vwake);
     reply_unit(ch);
+    return;
+  }
+  case 16: {                                       /* mse_attach */
+    int sid = (int)wire_get_int(&r), id = (int)wire_get_int(&r);
+    const char * err = NULL;
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->m.opened || s->m.fmt) { reply_error(ch, "mse_attach: the session has a media already"); return; }
+    if (mse_attach(&s->m, id, &err) < 0) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_signal(&wake);
     return;
   }
   default:

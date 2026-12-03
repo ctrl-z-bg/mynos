@@ -183,6 +183,24 @@ let run r ~url ~credentials ~referrer ~dest =
   (try fetch 0 with _ -> ());
   Option.iter (fun s -> try Media.close s with _ -> ()) r.session
 
+(* a MediaSource's resource (Media Source Extensions, V2): no bytes
+   fetched, its session attached to the page's MediaSource (mediad's,
+   mse/1: the page's script appends to it); open until dropped *)
+let run_mse r ~source =
+  (match Media.open_session ~hint:"" () with
+   | exception e -> push r [ "neterror"; "no media service: " ^ message e ]
+   | session ->
+     match Media.mse_attach session source with
+     | exception e -> push r [ "neterror"; message e ]; (try Media.close session with _ -> ())
+     | () ->
+       Mutex.protect r.m (fun () ->
+           r.session <- Some session;
+           (try Option.iter (fun v -> ignore (Media.volume session v)) r.want_volume;
+              if r.want_route > 0 then Media.route session r.want_route;
+              if r.want_play then Media.play session with _ -> ())));
+  Mutex.protect r.m (fun () -> while not r.dropped do Condition.wait r.cv r.m done);
+  Option.iter (fun s -> try Media.close s with _ -> ()) r.session
+
 let find id = Mutex.protect ress_lock (fun () -> Hashtbl.find_opt ress (int_of_string id))
 
 let drop r =
@@ -224,6 +242,22 @@ let call ~owner ~page op args =
     let dest = if video = "1" then Loader.Video else Loader.Audio in
     Loader.spawn "media" (fun () -> run r ~url ~credentials:(credentials = "1") ~referrer:(Some page) ~dest);
     [ string_of_int id ]
+  (* a MediaSource's: its session attached to mediad's MediaSource [source] *)
+  | "mediaOpenMse", [ source; _video ] ->
+    let r = { m = Mutex.create (); cv = Condition.create (); session = None; hint = ""; want_play = false;
+              want_volume = None; want_route = 0; events = Queue.create (); fed = 0;
+              restart = None; dropped = false; meta = false; lengthed = true; hold = false; owner;
+              video = None; ring = None; ring_failed = None; playing = false } in
+    let id = Mutex.protect ress_lock (fun () -> incr next_id; Hashtbl.replace ress !next_id r; !next_id) in
+    Loader.spawn "media" (fun () -> run_mse r ~source:(int_of_string source));
+    [ string_of_int id ]
+  (* a video's pictures shown and dropped (its ring's header, mediad's) *)
+  | "mediaQuality", [ id ] ->
+    (match find id with
+     | Some { ring = Some (_, _, g); _ } ->
+       let w = g.Gfx.width in
+       [ string_of_int (Gfx.get g (4 mod w) (4 / w)); string_of_int (Gfx.get g (5 mod w) (5 / w)) ]
+     | _ -> [ "0"; "0" ])
   | "mediaHold", [ id; on ] ->
     Option.iter (fun r -> Mutex.protect r.m (fun () -> r.hold <- on = "1"; Condition.broadcast r.cv)) (find id); []
   (* a user who lets pages play sound before they are used *)
@@ -285,9 +319,12 @@ let ring_slots = 3
 (* a video's ring at w x h (the size its box is drawn at), mediad told
    to show its pictures there: made (or made again, the box resized) as
    the window asks; None until its video is known *)
+(* (the window's trace, ARIADNE_DEBUG's) *)
+let log = ref (fun (_ : string) -> ())
+
 let video_ring id ~w ~h =
   match find id with
-  | None -> None
+  | None -> !log (Printf.sprintf "video_ring %s: no resource" id); None
   | Some r ->
     match r.ring with
     | Some (rw, rh, g) when rw = w && rh = h -> Some g
@@ -300,8 +337,10 @@ let video_ring id ~w ~h =
         | Some s ->
           let g = Gfx.create w (Media.vring_rows w + ring_slots * h) in
           (match Media.vring s g ~width:w ~height:h ~slots:ring_slots with
-           | () -> r.ring <- Some (w, h, g); Some g
-           | exception _ -> r.ring_failed <- Some (w, h); Option.map (fun (_, _, g) -> g) old)
+           | () -> !log (Printf.sprintf "video_ring %s: %dx%d" id w h); r.ring <- Some (w, h, g); Some g
+           | exception e ->
+             !log (Printf.sprintf "video_ring %s: %dx%d refused: %s" id w h (message e));
+             r.ring_failed <- Some (w, h); Option.map (fun (_, _, g) -> g) old)
 
 (* a ring's picture shown: its sequence number (0: none yet), its slot *)
 let ring_word g w i = Gfx.get g (i mod w) (i / w)
