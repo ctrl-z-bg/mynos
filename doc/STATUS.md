@@ -3592,3 +3592,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   frames early). Then every example's scenarios passed: Boot to Shell
   12, Robotron 12, Castle 14, Rooms 4, twin, controls and the small
   ones.
+- **2026-12-03** — retro merged into main (d482d14, then 49bd196 and
+  0548061 with the two zt test fixes); build-all passed. The merge
+  touches only packages/zeta, tests/zeta and doc, so run-tests.sh was
+  not run. zeta 0.5 published from main 0548061 (mynos-packages
+  adbf3e1): only its index entry replaced, bytecode only. Its natives
+  are mynos-3rsx.52.
