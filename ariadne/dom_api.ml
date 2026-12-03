@@ -48,6 +48,7 @@ type t = {
   doc : Dom.node;
   mutable geometry : geometry;
   mutable version : int;                           (* one more at each change: a layout's freshness *)
+  mutable parsed : int;                            (* one more at each node the parser inserts *)
   cookies : (unit -> string) * (string -> unit);   (* document.cookie: read, set (the Loader's jar) *)
   fetch : string list -> string list;              (* a request: the browser's (fetch, XMLHttpRequest) *)
   fetches : (int, string list option ref) Hashtbl.t;   (* requests started: their answers when in *)
@@ -143,7 +144,7 @@ let owner_of t (n : Dom.node) =
 
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
-  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
+  let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; parsed = 0; loading_restyled = false;
             navigation = None; outbox = []; opened = []; activation = neg_infinity; clock;
             start_worker = (fun _ _ -> failwith "no workers here"); end_worker = ignore; claim_port = ignore;
             ever_active = false; storage = (fun _ -> []); submit_request = None;
@@ -713,7 +714,9 @@ let call_ t op (args : string list) : string list =
   | "body", [ d ] -> opt (body_of (node t d))
   | "head", [ d ] -> opt (head_of (node t d))
   (* the tree's version: one more at each change (the prelude's caches) *)
-  | "domVersion", [] -> [ string_of_int t.version ]
+  (* (the tree's changes, a script's or the parser's: document.styleSheets
+     walks the tree again only after one) *)
+  | "domVersion", [] -> [ string_of_int t.version ^ "." ^ string_of_int t.parsed ]
   | "byId", [ root; id ] ->
     let root = node t root in
     if id = "" then []
@@ -1720,6 +1723,7 @@ let mark_dirt ?old t op args =
    subtree, its parent and siblings rechecked (a parent rechecked already:
    its new child alone, the others are) *)
 let parsed_insert t (p : Dom.node) (c : Dom.node) =
+  t.parsed <- t.parsed + 1;
   (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
   if Hashtbl.mem t.check p.id then
     (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())

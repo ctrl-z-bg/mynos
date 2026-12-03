@@ -633,6 +633,17 @@ let source = {js|
   // ---- events (the DOM Standard): listeners with their options, a path
   // from the target up to the window, the capture phase down it, the
   // target, then bubbling up; stopping, cancelling ----
+  // the DOM Standard's default passive value: a touchstart, touchmove,
+  // wheel or mousewheel listener on the window, a document, its document
+  // element or its body, passive unless it says (its preventDefault() not
+  // stopping the scroll)
+  const passiveTypes = new Set(["touchstart", "touchmove", "wheel", "mousewheel"]);
+  function defaultPassive(type, t) {
+    if (!passiveTypes.has(String(type))) return false;
+    if (t === g || (t && t.nodeType === 9)) return true;
+    const d = t && t.nodeType === 1 && t.ownerDocument;
+    return !!d && (t === d.documentElement || t === d.body);
+  }
   class EventTarget {
     addEventListener(type, callback, options) {
       if (typeof callback !== "function" && !(callback && typeof callback.handleEvent === "function")) return;
@@ -642,7 +653,8 @@ let source = {js|
       const l = this.__listeners || (this.__listeners = {});
       const list = l[type] || (l[type] = []);
       if (list.some(x => x.f === callback && x.capture === capture)) return;
-      const entry = { f: callback, capture, once: !!o.once, passive: !!o.passive, removed: false };
+      const passive = o.passive === undefined ? defaultPassive(type, this) : !!o.passive;
+      const entry = { f: callback, capture, once: !!o.once, passive, removed: false };
       list.push(entry);
       if (signal) signal.addEventListener("abort", () => this.removeEventListener(type, callback, { capture }));
     }
@@ -708,6 +720,8 @@ let source = {js|
           // the window's: <body>'s (or <frameset>'s) content attribute too
           // (the HTML Standard's Window-reflecting body element event handlers)
           if (n === g && typeof on !== "function" && windowReflecting.has(ev.type)) on = bodyHandler(ev.type);
+          // (an event handler is a listener too: its passive, the default)
+          ev.__passive = defaultPassive(ev.type, n);
           if (typeof on === "function") {
             try { if (on.call(n, ev) === false) ev.preventDefault(); } catch (e) { ev.__threw = true; console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
           } else if (n.nodeType === 1 && typeof n.getAttribute === "function") {
@@ -717,6 +731,7 @@ let source = {js|
               catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
             }
           }
+          ev.__passive = false;
         }
       };
       // capture: from the window down to the target (the target's capture
@@ -12935,10 +12950,16 @@ let source = {js|
     // walks the tree once, not twice per sheet: mynos-3a9g.81)
     let cache = null;
     Object.defineProperty(t, "__items", { value: () => {
-      const v = D("domVersion")[0], els = [...doc.querySelectorAll("style, link")];
-      // (the parser's additions do not count as changes: the list compared too)
-      if (!cache || cache.v !== v || cache.els.length !== els.length || cache.els.some((e, i) => e !== els[i]))
-        cache = { v, els, known: new Map() };
+      // (the tree walked again only once it changed: a script's change or
+      // the parser's addition; a page reading styleSheets thousands of
+      // times a second, as radio24.it's, walked 7700 nodes each time)
+      const v = D("domVersion")[0];
+      if (!cache || cache.v !== v) {
+        const els = [...doc.querySelectorAll("style, link")];
+        if (!cache || cache.els.length !== els.length || cache.els.some((e, i) => e !== els[i]))
+          cache = { v, els, known: new Map() };
+        else cache.v = v;
+      }
       const out = [];
       for (const e of cache.els) {
         let s = cache.known.get(e);
