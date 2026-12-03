@@ -34,6 +34,12 @@ let no_geometry = {
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
 
+(* an EventSource's connection: what came, for the script to take
+   (esPoll); closed by the script (esClose): the request ended at its next
+   piece *)
+type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable es_closed : bool;
+                      es_dec : Encoding.decoder; mutable es_bom : bool }
+
 type t = {
   doc : Dom.node;
   mutable geometry : geometry;
@@ -76,6 +82,11 @@ type t = {
   mutable frame_window : Dom.node -> string list;
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
+  mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
+      (* an EventSource's request: URL, credentials mode, last event ID;
+         [head status content-type] (-1: refused by CORS; false: not
+         read), then [write] each piece; Failure: a network error *)
+  event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
@@ -117,7 +128,8 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None);
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   t
 
@@ -1352,6 +1364,55 @@ let call_ t op (args : string list) : string list =
     Mutex.protect Style.overrides_lock (fun () -> Hashtbl.replace Style.adopted (node t d).id texts); changed (); []
   | "sheetText", [ n ] -> (match t.sheet_text (node t n) with Some s -> [ s ] | None -> [])
   | "importText", [ u ] -> (match t.import_text u with Some s -> [ s ] | None -> [])
+  (* an EventSource's connection (the HTML Standard's 9.2): its number;
+     then what came, in order (esPoll): "open" status ok, "data" text
+     (UTF-8 decoded as it comes, a first BOM dropped), "end" error ("": the
+     server ended it) *)
+  | "esOpen", [ url; creds; last_id ] ->
+    let id = Hashtbl.length t.event_sources + 1 + Random.int 1_000_000 in
+    let es = { es_lock = Mutex.create (); es_items = []; es_closed = false;
+               es_dec = Encoding.decoder Encoding.Utf8; es_bom = false } in
+    Hashtbl.replace t.event_sources id es;
+    let push l = Mutex.protect es.es_lock (fun () -> es.es_items <- List.rev_append l es.es_items) in
+    let closed () = Mutex.protect es.es_lock (fun () -> es.es_closed) in
+    let decode ~flush bytes =
+      let b = Buffer.create (String.length bytes) in
+      Encoding.run es.es_dec ~flush b bytes;
+      let out = Buffer.contents b in
+      let out = if not es.es_bom && String.length out >= 3 && String.sub out 0 3 = "\xEF\xBB\xBF" then String.sub out 3 (String.length out - 3) else out in
+      if out <> "" then es.es_bom <- true;
+      out in
+    t.spawn (fun () ->
+        let ended = try
+            t.event_stream url creds last_id
+              ~head:(fun status ctype ->
+                  let essence = String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' ctype))) in
+                  let ok = status = 200 && essence = "text/event-stream" in
+                  push [ "open"; string_of_int status; (if ok then "1" else "") ];
+                  ok && not (closed ()))
+              ~write:(fun bytes ->
+                  if closed () then raise Exit;
+                  let s = decode ~flush:false bytes in
+                  if s <> "" then push [ "data"; s ]);
+            (match decode ~flush:true "" with "" -> () | s -> push [ "data"; s ]);
+            ""
+          with Exit -> "" | Failure m -> m | e -> Printexc.to_string e in
+        push [ "end"; ended ]);
+    [ string_of_int id ]
+  | "esPoll", [ id ] ->
+    (match Hashtbl.find_opt t.event_sources (int_of_string id) with
+     | Some es ->
+       let items = Mutex.protect es.es_lock (fun () -> let l = es.es_items in es.es_items <- []; List.rev l) in
+       (* (its end taken: forgotten) *)
+       let rec ended = function [] -> false | [ "end"; _ ] -> true | _ :: r -> ended r in
+       if ended items then Hashtbl.remove t.event_sources (int_of_string id);
+       items
+     | None -> [ "end"; "" ])
+  | "esClose", [ id ] ->
+    (match Hashtbl.find_opt t.event_sources (int_of_string id) with
+     | Some es -> Mutex.protect es.es_lock (fun () -> es.es_closed <- true); Hashtbl.remove t.event_sources (int_of_string id)
+     | None -> ());
+    []
   | "cssSupports", [ cond ] -> [ (if Style.supports (Css.parse_values cond) then "1" else "0") ]
   | "cssSupports", [ prop; value ] ->
     [ (if Style.supports [ Css.Block ('(', Css.parse_values (prop ^ ": " ^ value)) ] then "1" else "0") ]

@@ -358,6 +358,20 @@ def proxy(h, method):
             if k.lower() not in ("connection", "keep-alive", "proxy-connection"): c.putheader(k, v)
         c.endheaders(body)
         r = c.getresponse()
+        # an event stream: passed on as it comes (EventSource's tests: the
+        # events before the stream's end), the connection then closed
+        if (r.getheader("Content-Type") or "").lower().startswith("text/event-stream"):
+            h.send_response(r.status, r.reason)
+            for k, v in r.getheaders():
+                if k.lower() not in ("transfer-encoding", "connection", "content-length", "server", "date"): h.send_header(k, v)
+            h.send_header("Connection", "close")
+            h.end_headers()
+            h.close_connection = True
+            while True:
+                piece = r.read1(65536)
+                if not piece: break
+                h.wfile.write(piece); h.wfile.flush()
+            return
         data = r.read()
         data = inject(data, (r.getheader("Content-Type") or "").lower())
         h.send_response(r.status, r.reason)
