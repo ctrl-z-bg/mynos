@@ -1113,18 +1113,32 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
   | "audio" when a "controls" <> None ->
     let w, h = size 300 32 in
     Some (Box { w; h; label = ""; frame = true; img = None; ctl = Some n; nested = None })
-  (* a video (V1): its own size once its resource says it (300 x 150
-     before, the HTML Standard's rendering, 15.4.17); one side given, the
-     other in its ratio; its pictures the window's (src "video:" and its
-     node's id: the ring mediad shows them in) *)
+  (* a video (V1): its natural size its video's once its resource says
+     it, else its poster's once fetched; without one, the default object
+     size (300 x 150, each side its own: the HTML Standard's rendering,
+     15.4.17); one side given, the other in the natural ratio. Its
+     pictures the window's (src "video:", its node's id, and its poster
+     after a newline: the ring mediad shows them in, the poster before) *)
   | "video" ->
-    let nw, nh = Option.value (Dom_api.video_size n.Dom.id) ~default:(300, 150) in
-    let w, h = match st.width, st.height with
-      | Auto, Auto -> (nw, nh)
-      | wl, Auto -> let w = px wl ~of_:cw in (w, int_of_float (Float.round (float w *. float nh /. float nw)))
-      | Auto, hl -> let h = px hl ~of_:cw in (int_of_float (Float.round (float h *. float nw /. float nh)), h)
-      | wl, hl -> (px wl ~of_:cw, px hl ~of_:cw) in
-    Some (Box { w; h; label = ""; frame = false; img = Some ("video:" ^ string_of_int n.Dom.id); ctl = None; nested = None })
+    let poster = match a "poster" with Some p when String.trim p <> "" -> Some (String.trim p) | _ -> None in
+    let natural = match Dom_api.video_size n.Dom.id with
+      | Some _ as s -> s
+      | None ->
+        (* (a loading=lazy one's poster: fetched once drawn, near the view) *)
+        let lazy_ = match a "loading" with Some v -> String.lowercase_ascii (String.trim v) = "lazy" | None -> false in
+        (match poster with
+         | Some p when not lazy_ -> (match o.image p with
+             | Some _ as s -> s
+             | None -> if not (List.mem p o.unsized_) then o.unsized_ <- p :: o.unsized_; None)
+         | _ -> None) in
+    let w, h = match natural, st.width, st.height with
+      | None, _, _ -> size 300 150
+      | Some (nw, nh), Auto, Auto -> (nw, nh)
+      | Some (nw, nh), wl, Auto -> let w = px wl ~of_:cw in (w, int_of_float (Float.round (float w *. float nh /. float (max 1 nw))))
+      | Some (nw, nh), Auto, hl -> let h = px hl ~of_:cw in (int_of_float (Float.round (float h *. float nw /. float (max 1 nh))), h)
+      | Some _, wl, hl -> (px wl ~of_:cw, px hl ~of_:cw) in
+    let src = "video:" ^ string_of_int n.Dom.id ^ (match poster with Some p -> "\n" ^ p | None -> "") in
+    Some (Box { w; h; label = ""; frame = false; img = Some src; ctl = None; nested = None })
   | "embed" | "object" | "audio" ->
     let w, h = size 300 150 in
     Some (Box { w; h; label = Dom.name n; frame = true; img = None; ctl = None; nested = None })

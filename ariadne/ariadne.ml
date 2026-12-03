@@ -2751,19 +2751,30 @@ let window first =
             let yy = oy + y in
             if yy + h > vy0 && yy < vy1 && op > 0 && w > 0 && h > 0 then begin
               incr drawn;
-              let id = int_of_string_opt (String.sub src 6 (String.length src - 6)) in
-              match Option.bind (Option.bind id Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) with
-              | Some ring ->
-                let seq, slot = Media_element.shown ring in
-                if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
-                  let draw () = Gfx.blit ring 0 (Media.vring_rows w + slot * h) g (ox + x) yy w h in
-                  match clip with
-                  | Some (x0, y0, x1, y1) ->
-                    let x0 = max x0 x and y0 = max y0 y and x1 = min x1 (x + w) and y1 = min y1 (y + h) in
-                    if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
-                  | None -> draw ()
-                end
-              | None -> ()
+              let rest = String.sub src 6 (String.length src - 6) in
+              let id, poster = match String.index_opt rest '\n' with
+                | Some i -> (String.sub rest 0 i, Some (String.sub rest (i + 1) (String.length rest - i - 1)))
+                | None -> (rest, None) in
+              let clipped draw = match clip with
+                | Some (x0, y0, x1, y1) ->
+                  let x0 = max x0 x and y0 = max y0 y and x1 = min x1 (x + w) and y1 = min y1 (y + h) in
+                  if x1 > x0 && y1 > y0 then Gfx.with_clip (ox + x0) (oy + y0) (x1 - x0) (y1 - y0) draw
+                | None -> draw () in
+              let shown = match Option.bind (Option.bind (int_of_string_opt id) Dom_api.video_res) (fun res -> Media_element.video_ring res ~w ~h) with
+                | Some ring ->
+                  let seq, slot = Media_element.shown ring in
+                  if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+                    clipped (fun () -> Gfx.blit ring 0 (Media.vring_rows w + slot * h) g (ox + x) yy w h);
+                    true
+                  end else false
+                | None -> false in
+              (* (its poster until its first picture) *)
+              match poster with
+              | Some p when not shown ->
+                (match pic_image l p w h with
+                 | Some img -> clipped (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
+                 | None -> ())
+              | _ -> ()
             end
           | Image { x; y; w; h; src; clip; op } ->
             let yy = oy + y in

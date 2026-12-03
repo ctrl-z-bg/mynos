@@ -737,8 +737,18 @@ planes).
 - `tests/media/video-h264.mp4` (High profile, B-frames, AAC): lane g
   decodes it on the three architectures.
 
-Next: the poster and native controls for a video; WPT's video tests;
-fragmented MP4 video (V2).
+**WPT** (2026-12-03): media-elements, the-video-element and
+the-audio-element (but the manual ones, crash tests and references):
+478 of 699 subtests. Since then: the default object size (300 x 150,
+each side its own until the video's size is known), the poster (its
+size until the video's, drawn until the first picture), the video's
+size forgotten when its resource goes, `videoTracks` and `audioTracks`
+with the resource's track, `loading` reflected. What fails: text tracks
+(WebVTT, V1's last part), `loading=lazy` for video, a picture size that
+changes during playback (`resize`), `playbackRate`, MediaSource.
+
+Next: native controls for a video and full screen; WebVTT; fragmented
+MP4 video (V2).
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

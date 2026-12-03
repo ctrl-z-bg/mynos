@@ -5128,6 +5128,29 @@ let source = {js|
   const makeTextTrackList = listInterface("TextTrackList", { getTrackById() { return null; } });
   const makeAudioTrackList = listInterface("AudioTrackList", { getTrackById() { return null; } });
   const makeVideoTrackList = listInterface("VideoTrackList", { getTrackById() { return null; } });
+  // a resource's audio and video tracks (4.8.11.10): mediad plays the
+  // first of each, so a list holds one or none; each element's lists are
+  // its own ([SameObject]), their track made again with each resource
+  const AudioTrack = opaqueInterface("AudioTrack"), VideoTrack = opaqueInterface("VideoTrack");
+  for (const [C, flag] of [[AudioTrack, "enabled"], [VideoTrack, "selected"]]) {
+    const ro = v => ({ configurable: true, enumerable: true, get() { return v; } });
+    Object.defineProperties(C.prototype, { id: ro(""), kind: ro("main"), label: ro(""), language: ro(""),
+      [flag]: { configurable: true, enumerable: true, get() { return this.__on; }, set(v) { this.__on = !!v; } } });
+  }
+  const mediaTrackList = (s, key, make, C, has) => {
+    const list = s[key] || (s[key] = make([]));
+    const items = list.__items;
+    if (has !== (items.length === 1)) {
+      if (items.length) { delete list[0]; items.length = 0; }
+      if (has) {
+        const t = Object.create(C.prototype);
+        Object.defineProperty(t, "__on", { value: true, writable: true });
+        items.push(t);
+        Object.defineProperty(list, 0, { value: t, enumerable: true, configurable: true });
+      }
+    }
+    return list;
+  };
   const media = iface("HTMLMediaElement", [], [["src", "u"], ["autoplay", "b"], ["loop", "b"], ["controls", "b"],
     ["defaultMuted", "b", "muted"], ["preload", "s"], co]);
   // ---- media elements: the HTML Standard's (4.8.11). The resource is
@@ -5263,6 +5286,10 @@ let source = {js|
     return 0;
   };
   const mediaDropRes = (s) => {
+    // (its video's size forgotten: the default object size again)
+    const el = mediaWithRes.get(s);
+    if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el.__h, "0", "0"); } catch (e) {} }
+    s.hasAudio = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
   };
@@ -5507,7 +5534,7 @@ let source = {js|
         }
       }
       else if (k === "meta") {
-        const ms = +r[i + 1]; i += 6;
+        const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
         if (s.ready === 0) {
           s.duration = ms < 0 ? Infinity : ms / 1000;
           mediaReady(el, s, 1);
@@ -5731,8 +5758,12 @@ let source = {js|
       const v = this.getAttribute("crossorigin"); return v === null ? null : v.toLowerCase() === "use-credentials" ? "use-credentials" : "anonymous"; },
       set(v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", v); } },
     textTracks: { configurable: true, enumerable: true, get() { return makeTextTrackList([]); } },
-    audioTracks: { configurable: true, enumerable: true, get() { return makeAudioTrackList([]); } },
-    videoTracks: { configurable: true, enumerable: true, get() { return makeVideoTrackList([]); } } });
+    audioTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return mediaTrackList(s, "alist", makeAudioTrackList, AudioTrack, s.ready > 0 && s.hasAudio); } },
+    videoTracks: { configurable: true, enumerable: true, get() {
+      const s = mediaOf(this);
+      return mediaTrackList(s, "vlist", makeVideoTrackList, VideoTrack, this.localName === "video" && s.ready > 0 && s.vw > 0); } } });
   // a src set (a script's, the parser's: once the element has its object),
   // a source put in: the algorithms above
   // (for the Web Audio API's MediaElementAudioSourceNode: the element's
@@ -5781,7 +5812,8 @@ let source = {js|
       if (s.network === 0 && !el.hasAttributeNS(null, "src")) mediaSourceIn(el);
     }
   };
-  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"]], media);
+  iface("HTMLVideoElement", ["VIDEO"], [["poster", "u"], ["playsInline", "b", "playsinline"], ["width", "n"], ["height", "n"],
+    ["loading", "e", null, [["lazy", "eager"], "eager", "eager"]]], media);
   // its video's own size (0 before its metadata: the Standard's 4.8.9)
   Object.defineProperties(ifaces.HTMLVideoElement.prototype, {
     videoWidth: { configurable: true, enumerable: true, get() { const s = mediaOf(this); return s.ready === 0 ? 0 : s.vw; } },
