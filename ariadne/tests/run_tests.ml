@@ -201,6 +201,93 @@ let sources () =
    check "layout: vertical-align: a length, middle, top, bottom, text-top"
      (y "r" + 10 = base - 5 && y "m" + 10 = base - 4 && y "t" = 0 && h "l" = 60 && y "o" = 0
       && base > 40 && y "tt" < base - 10));
+  (* the fallback faces: an emoji past U+1F000 from Noto Emoji (a glyph,
+     not a missing one's box), U+FE0F after a heart drawn as nothing *)
+  (let f = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:16 in
+   let run, _ = Fonts.glyph_run f "a\xF0\x9F\x93\x8C\xE2\x9D\xA4\xEF\xB8\x8F" in
+   let faces = List.map (fun (_, _, k) -> k) run and gl = List.map (fun (g, _, _) -> g) run in
+   if faces <> [ 0; 2; 1 ] then Printf.printf "emoji run faces %s glyphs %s\n" (String.concat "," (List.map string_of_int faces)) (String.concat "," (List.map string_of_int gl));
+   check "fonts: an emoji from Noto Emoji, a variation selector not drawn" (faces = [ 0; 2; 1 ] && List.for_all (fun g -> g <> 0) gl));
+  (* display: -webkit-box with -webkit-box-orient: vertical: a column
+     (radio24.it's cards, their title and summary side by side) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:-webkit-box;-webkit-box-orient:vertical;width:130px"><div id=t>Storie in Uniforme</div><div id=u>Donne e uomini</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let t = box "t" and u = box "u" in
+   check "layout: -webkit-box-orient: vertical lays a -webkit-box out as a column" (u.ry > t.ry && u.rx = t.rx && t.rw = 130));
+  (let doc = Html.parse {|<body style="margin:0"><div id=c style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:60px;line-height:20px;font-size:16px">one two three four five six seven eight</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let c = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "c") doc))) in
+   if c.rh <> 40 then Printf.printf "clamped box %d high\n" c.rh;
+   check "layout: -webkit-line-clamp: 2, the box two lines high" (c.rh = 40));
+  (* a button that is a flex item, taller than its content: the content
+     centred (HTML's anonymous button content box) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><button style="height:36px;padding:0 8px;border:0;display:inline-block"><div id=l style="height:20px">AI Mode</div></button></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let l = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "l") doc))) in
+   if l.ry <> 8 then Printf.printf "button label at %d\n" l.ry;
+   check "layout: a flex item button's content centred in its height" (l.ry = 8));
+  (* the logical insets: inset-inline-start and -end as left and right
+     (Google's AI Mode icons, all at its centre) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="position:relative;width:200px;height:50px"><span id=a style="position:absolute;inset-inline-start:0;width:20px;height:20px"></span><span id=b style="position:absolute;inset-inline-end:0;inset-block-end:5px;width:20px;height:20px"></span></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let a = box "a" and b = box "b" in
+   check "layout: inset-inline-start, -end and inset-block-end as left, right and bottom" (a.rx = 0 && b.rx = 180 && b.ry = 25));
+  (* a row flex item with an aspect ratio and a definite height, empty:
+     its flex base size that height times the ratio (CSS Flexbox 9.2 3B;
+     bsky.app's video embeds, 0 wide) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex;width:600px;height:270px"><div id=v style="height:100%;aspect-ratio:16/9;display:flex"></div></div><div style="display:flex;width:600px;height:200px"><div id=w style="aspect-ratio:2"></div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let v = box "v" and w = box "w" in
+   if not (v.rw = 480 && v.rh = 270 && w.rw = 400) then Printf.printf "ratio items v %dx%d w %dx%d\n" v.rw v.rh w.rw w.rh;
+   check "layout: a row flex item's base size from its definite height and aspect ratio" (v.rw = 480 && v.rh = 270 && w.rw = 400));
+  (* a column flex container's item, width 100%, max-width 600px, auto
+     margins: 600 wide, centred (bsky.app's feed column, 878 wide) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex;flex-direction:column;width:878px"><div id=c style="display:flex;flex-direction:column;width:100%;max-width:600px;margin-left:auto;margin-right:auto;height:20px"></div><div id=d style="display:flex;width:100%;max-width:600px;height:20px"></div></div>|} in
+   let st = Style.compute ~width:878 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:878 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let c = box "c" and d = box "d" in
+   if not (c.rw = 600 && c.rx = 139 && d.rw = 600 && d.rx = 0) then Printf.printf "column item c %d,%d d %d,%d\n" c.rx c.rw d.rx d.rw;
+   check "layout: a column flex item's width 100% within its max-width, centred by auto margins" (c.rw = 600 && c.rx = 139 && d.rw = 600 && d.rx = 0));
+  (* background-clip: text (CSS Backgrounds 4) with a transparent text
+     fill: the gradient in a group masked by the text, the text itself not
+     drawn (bsky.app's headline, a dark box behind black text) *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:flex"><div style="font-size:30px;color:rgba(0,0,0,0);-webkit-text-fill-color:transparent;background-image:linear-gradient(180deg,#313f54,#667b99);-webkit-background-clip:text;background-clip:text">Real people.</div></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let rec find (items : Layout.item array) = Array.to_list items |> List.concat_map (function
+       | Layout.Group { mask = Some m; items; _ } -> [ (items, m) ]
+       | Layout.Group { items; _ } -> find items
+       | _ -> []) in
+   let ok = match find page.items with
+     | [ (bg, m) ] ->
+       Array.exists (function Layout.Gradient _ -> true | _ -> false) bg
+       && Array.exists (function Layout.Text { s = "Real"; color = 0xFFFFFF; _ } -> true | _ -> false) m
+     | _ -> false in
+   let drawn = Array.exists (function Layout.Text { color; _ } -> (color lsr 24) land 255 <> 1 | _ -> false) page.items in
+   check "layout: background-clip: text, the background a group masked by the text; transparent text not drawn" (ok && not drawn));
+  (* a text field, border: none, border-box, height 42 with 16px padding:
+     its background over its border box, its text's room its padding box
+     (hn.algolia.com's search box, drawn 10px tall around its text) *)
+  (let doc = Html.parse {|<body style="margin:0"><input id=q style="border:none;height:42px;width:300px;padding:16px 10px;box-sizing:border-box;background-color:#fff;font-size:16px;line-height:1.15;display:inline-block">|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let items = Array.to_list page.items in
+   let bg = List.exists (function Layout.Fill { x = 0; y = 0; w = 300; h = 42; color = 0xffffff } -> true | _ -> false) items in
+   let ctl = List.exists (function Layout.Control { x = 10; y = 16; w = 280; h = 10; pt = 16; pb = 16; _ } -> true | _ -> false) items in
+   if not (bg && ctl) then List.iter (function
+       | Layout.Fill { x; y; w; h; color } -> Printf.printf "field fill %d,%d %dx%d %06x\n" x y w h color
+       | Layout.Control { x; y; w; h; pt; pb; _ } -> Printf.printf "field control %d,%d %dx%d pad %d %d\n" x y w h pt pb
+       | _ -> ()) items;
+   check "layout: a text field's background over its border box, its text's room its padding box" (bg && ctl));
   (* an image's max-height: 100% in an inline (a picture): of its containing
      block's height, the block container's (Google's doodle: 500x200 in a
      150px box, drawn over the search box) *)

@@ -72,6 +72,12 @@ type t = {
   mutable position : position;
   mutable float_ : string;
   mutable color : int;                (* 0xRRGGBB *)
+  mutable color_a : int;              (* its alpha, 0 to 255 (color: transparent, 0) *)
+  mutable text_fill : int;            (* -webkit-text-fill-color, 0xAARRGGBB (AA 255: opaque); -1: currentcolor *)
+  mutable bg_clip_text : bool;        (* background-clip: text (the background seen through the box's text) *)
+  mutable legacy_box : bool;          (* display: -webkit-box or -webkit-inline-box (a flex container whose direction is its orient's) *)
+  mutable box_vertical : bool;        (* -webkit-box-orient: vertical or block-axis *)
+  mutable line_clamp : int;           (* line-clamp, -webkit-line-clamp: its lines at most (0: none) *)
   mutable background : int;           (* 0xAARRGGBB; alpha 0: transparent *)
   mutable font_size : float;
   mutable font_weight : int;
@@ -199,7 +205,8 @@ type t = {
 }
 
 let initial () = {
-  display = Inline; position = Static; float_ = "none"; color = 0x000000; background = 0;
+  display = Inline; position = Static; float_ = "none"; color = 0x000000; color_a = 255; text_fill = -1;
+  bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; background = 0;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
@@ -242,7 +249,7 @@ let prop_inherited n = match Hashtbl.find_opt (Lazy.force prop_info) n with Some
 let inherit_from p =
   let s = initial () in
   if p.extra <> [] then s.extra <- List.filter (fun (n, _) -> prop_inherited n) p.extra;
-  s.color <- p.color; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
+  s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
   s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.list_style <- p.list_style;
@@ -625,7 +632,7 @@ let display_of = function
   | "table-row-group" | "table-header-group" | "table-footer-group" -> Some Table_group
   | "table-caption" -> Some Table_caption | "table-column" | "table-column-group" -> Some Table_column
   | "flex" | "-webkit-box" | "-webkit-flex" | "-ms-flexbox" -> Some Flex
-  | "inline-flex" | "-webkit-inline-flex" -> Some Inline_flex
+  | "inline-flex" | "-webkit-inline-flex" | "-webkit-inline-box" -> Some Inline_flex
   | "grid" | "-ms-grid" -> Some Grid | "inline-grid" -> Some Inline_grid
   | "ruby" | "ruby-base" | "ruby-text" -> Some Inline
   | _ -> None
@@ -1147,7 +1154,8 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
     (* flow-root: a block with a formatting context of its own *)
     if List.mem "flow-root" (idents v) then s.overflow_bfc <- true;
     (match idents v with
-     | [ d ] -> Option.iter (fun d -> s.display <- d) (display_of d)
+     | [ d ] ->
+       Option.iter (fun d' -> s.display <- d'; s.legacy_box <- (d = "-webkit-box" || d = "-webkit-inline-box")) (display_of d)
      | [ "block"; "flow-root" ] | [ "block"; "flow" ] -> s.display <- Block
      | [ "inline"; "flow-root" ] -> s.display <- Inline_block
      | [ "block"; "flex" ] -> s.display <- Flex | [ "inline"; "flex" ] -> s.display <- Inline_flex
@@ -1161,8 +1169,21 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | Some "sticky" | Some "-webkit-sticky" -> s.position <- Sticky | _ -> ())
   | "float" -> Option.iter (fun f -> s.float_ <- f) (ident v)
   | "color" ->
-    Option.iter (fun c -> if c lsr 24 <> 0 then (s.color <- c land 0xFFFFFF; s.svg_set <- s.svg_set lor 8))
-      (color ~current:parent.color v)
+    (* (its alpha too: a transparent or translucent text's; currentcolor,
+       the parent's) *)
+    if ident v = Some "currentcolor" then (s.color <- parent.color; s.color_a <- parent.color_a)
+    else
+      Option.iter (fun c -> s.color <- c land 0xFFFFFF; s.color_a <- (c lsr 24) land 255; s.svg_set <- s.svg_set lor 8)
+        (color ~current:parent.color v)
+  (* the text's fill (CSS Text: its glyphs' colour, color's unless set):
+     inherited *)
+  | "-webkit-text-fill-color" ->
+    if ident v = Some "currentcolor" then s.text_fill <- -1
+    else Option.iter (fun c -> s.text_fill <- c) (color ~current:s.color v)
+  (* background-clip (CSS Backgrounds 4): the first layer's; text, the
+     background seen only through the box's text (the others: its border box) *)
+  | "background-clip" | "-webkit-background-clip" ->
+    s.bg_clip_text <- ident (first_layer v) = Some "text"
   | "fill" | "stroke" ->
     let p = match ident v with
       | Some "none" -> Some Paint_none
@@ -1179,6 +1200,7 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "background-color" -> Option.iter (fun c -> s.background <- c) (color ~current:s.color v)
   | "background" ->
     s.background <- 0;
+    s.bg_clip_text <- List.mem "text" (idents (first_layer v));
     List.iter (fun p -> match color ~current:s.color p with Some c -> s.background <- c | None -> ()) (parts v);
     s.bg <- new_layer ();
     layer_shorthand ctx s.bg v
@@ -1349,6 +1371,35 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
+  (* CSS Logical Properties' insets, horizontal and left to right (as the
+     logical margins and paddings): block start and end the top and
+     bottom, inline start and end the left and right (Google's AI Mode
+     button placed its icons with inset-inline-start and -end) *)
+  (* the legacy box's orientation (the Compatibility Standard; WebKit's
+     and Blink's -webkit-box: a vertical one is a column, as -webkit-line-
+     clamp's boxes are: radio24.it's cards, title and summary side by side) *)
+  (* CSS Overflow 4's line-clamp (and its legacy -webkit-line-clamp, on a
+     vertical -webkit-box): the box as tall as its first lines *)
+  | "line-clamp" | "-webkit-line-clamp" ->
+    (match List.filter (fun c -> c <> Tok Whitespace) v with
+     | [ Tok (Number (n, true)) ] when n >= 1. -> s.line_clamp <- int_of_float n
+     | [ Tok (Ident "none") ] -> s.line_clamp <- 0
+     | _ -> ())
+  | "-webkit-box-orient" ->
+    (match ident v with
+     | Some ("vertical" | "block-axis") -> s.box_vertical <- true
+     | Some ("horizontal" | "inline-axis") -> s.box_vertical <- false
+     | _ -> ())
+  | "inset-block-start" -> len (fun l -> s.inset.(0) <- l)
+  | "inset-block-end" -> len (fun l -> s.inset.(2) <- l)
+  | "inset-inline-start" -> len (fun l -> s.inset.(3) <- l)
+  | "inset-inline-end" -> len (fun l -> s.inset.(1) <- l)
+  | "inset-block" | "inset-inline" ->
+    let a, b = if name = "inset-block" then (0, 2) else (3, 1) in
+    (match List.map (length ctx) (parts v) with
+     | [ Some x ] -> s.inset.(a) <- x; s.inset.(b) <- x
+     | [ Some x; Some y ] -> s.inset.(a) <- x; s.inset.(b) <- y
+     | _ -> ())
   | "inset" ->
     (match four (List.map (length ctx) (parts v)) with
      | Some ls when Array.for_all Option.is_some ls -> s.inset <- Array.map Option.get ls
@@ -1728,7 +1779,8 @@ let applied = [
   "border-top-style"; "border-top-width"; "border-width"; "bottom"; "box-sizing"; "caption-side"; "clear"; "clip";
   "clip-path"; "color"; "column-gap"; "content"; "display"; "fill"; "flex"; "flex-basis"; "flex-direction";
   "flex-flow"; "flex-grow"; "flex-shrink"; "flex-wrap"; "float"; "font"; "font-family"; "font-size"; "font-style";
-  "font-weight"; "gap"; "height"; "inline-size"; "inset"; "justify-content"; "left"; "line-height"; "list-style";
+  "font-weight"; "gap"; "height"; "inline-size"; "inset"; "inset-block"; "inset-block-end"; "inset-block-start";
+  "inset-inline"; "inset-inline-end"; "inset-inline-start"; "-webkit-box-orient"; "line-clamp"; "-webkit-line-clamp"; "justify-content"; "left"; "line-height"; "list-style";
   "list-style-type"; "margin"; "margin-block"; "margin-block-end"; "margin-block-start"; "margin-bottom";
   "margin-inline"; "margin-inline-end"; "margin-inline-start"; "margin-left"; "margin-right"; "margin-top"; "mask";
   "mask-image"; "mask-position"; "mask-repeat"; "mask-size"; "max-height"; "max-inline-size"; "max-width";
@@ -2878,14 +2930,18 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
         let src = match k with
           | ("unset" | "revert" | "revert-layer") ->
             (* an inherited property takes its parent's value *)
-            if List.mem d.name [ "color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
+            if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
                                  "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
                                  "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
-        | "display" -> s.display <- src.display
-        | "color" -> s.color <- src.color
-        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg
+        | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
+        | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
+        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp
+        | "color" -> s.color <- src.color; s.color_a <- src.color_a
+        | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
+        | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
+        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg; s.bg_clip_text <- src.bg_clip_text
         | "background-color" -> s.background <- src.background
         | "background-image" | "background-repeat" | "background-position" | "background-size" ->
           s.bg <- copy_layer src.bg
@@ -2933,6 +2989,9 @@ let compute ?prev ?animated ~width ~height sheets (doc : Dom.node) =
        | None -> ());
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
+      (* (a legacy box: its direction its orient's, flex-direction not
+         applying to it) *)
+      if s.legacy_box then s.flex_direction <- (if s.box_vertical then "column" else "row");
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
   and animate (n : Dom.node) s parent ctx decls =

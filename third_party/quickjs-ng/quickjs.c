@@ -8665,6 +8665,31 @@ static void JS_ThrowInterrupted(JSContext *ctx)
     JS_SetUncatchableError(ctx, ctx->rt->current_exception);
 }
 
+/* MyNOS (jsd's profiler): the bytecode functions on the stack, the
+   innermost first, up to max: each its bytecode (a key), name, file and
+   the line it begins at; how many */
+int JS_StackFunctions(JSContext *ctx, void **keys, JSAtom *names, JSAtom *files, int *lines, int max)
+{
+    JSStackFrame *sf;
+    int n = 0;
+    for (sf = ctx->rt->current_stack_frame; sf && n < max; sf = sf->prev_frame) {
+        JSObject *p;
+        JSFunctionBytecode *b;
+        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+            continue;
+        p = JS_VALUE_GET_OBJ(sf->cur_func);
+        if (!js_class_has_bytecode(p->class_id))
+            continue;
+        b = p->u.func.function_bytecode;
+        keys[n] = b;
+        names[n] = b->func_name;
+        files[n] = b->filename;
+        lines[n] = b->line_num;
+        n++;
+    }
+    return n;
+}
+
 static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;

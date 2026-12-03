@@ -572,8 +572,19 @@ let geometry_of s : Dom_api.geometry =
         (match find st.margin (String.sub p 7 (String.length p - 7)) with Some l -> len l ~of_:w_ | None -> "")
       | p when String.length p > 8 && String.sub p 0 8 = "padding-" ->
         (match find st.padding (String.sub p 8 (String.length p - 8)) with Some l -> len l ~of_:w_ | None -> "")
-      | p when String.length p > 7 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
-        (match find st.border_width (String.sub p 7 (String.length p - 13)) with Some f -> px f | None -> "")
+      (* a border's width: 0 when its style is none or hidden (CSS
+         Backgrounds 3); border-width, the four sides as CSSOM writes them
+         (it was a String.sub of a negative length) *)
+      | "border-width" ->
+        let v = Array.init 4 (fun i -> px (Style.border st i)) in
+        if v.(1) = v.(3) then
+          if v.(0) = v.(2) then (if v.(0) = v.(1) then v.(0) else v.(0) ^ " " ^ v.(1))
+          else String.concat " " [ v.(0); v.(1); v.(2) ]
+        else String.concat " " (Array.to_list v)
+      | p when String.length p > 13 && String.sub p 0 7 = "border-" && String.ends_with ~suffix:"-width" p ->
+        (match String.sub p 7 (String.length p - 13) with
+         | "top" -> px (Style.border st 0) | "right" -> px (Style.border st 1)
+         | "bottom" -> px (Style.border st 2) | "left" -> px (Style.border st 3) | _ -> "")
       (* CSSOM's resolved value of the inset properties: a positioned box's
          used value (CSS Positioned Layout 3: a percentage of its containing
          block's width, left and right, or height, top and bottom; a

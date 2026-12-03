@@ -25,6 +25,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/random.h>
+#include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "../../third_party/quickjs-ng/quickjs.h"
@@ -332,10 +333,117 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
   return JS_UNDEFINED;
 }
 
+/* ---- the profiler (mynos-3a9g.89): while /disk/jsd-profile exists, at
+   each interrupt poll (every 10 000 steps of the interpreter) the time
+   since the last one, less what the DOM's calls waited, goes to the
+   function running (self) and to each one on the stack (inclusive);
+   the runs by kind (their label: timers, loads, a script's URL...) with
+   their DOM calls. Every 10 s the most of each, in the kernel's log ---- */
+#define PROF_FUNCS 4096
+#define PROF_KINDS 32
+#define PROF_DEPTH 48
+struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; };
+static struct pfunc * pfuncs;
+static int prof_on = 0;
+static long long prof_last, prof_dom_last, prof_told;
+struct pkind { char label[48]; long runs, dom_calls, cached; long long us, dom_us; };
+static struct pkind pkinds[PROF_KINDS];
+
+static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom file, int line)
+{
+  unsigned int i = ((unsigned long)key >> 4) & (PROF_FUNCS - 1), j;
+  for (j = 0; j < PROF_FUNCS; j++, i = (i + 1) & (PROF_FUNCS - 1)) {
+    if (pfuncs[i].key == key) return &pfuncs[i];
+    if (!pfuncs[i].key) {
+      const char * n = name != JS_ATOM_NULL ? JS_AtomToCString(cx, name) : NULL;
+      const char * f = file != JS_ATOM_NULL ? JS_AtomToCString(cx, file) : NULL;
+      const char * fb = f ? strrchr(f, '/') : NULL;
+      snprintf(pfuncs[i].name, sizeof pfuncs[i].name, "%s %s:%d", n && *n ? n : "(anonymous)",
+               fb ? fb + 1 : (f ? f : "?"), line);
+      if (n) JS_FreeCString(cx, n);
+      if (f) JS_FreeCString(cx, f);
+      pfuncs[i].key = key;
+      return &pfuncs[i];
+    }
+  }
+  return NULL;
+}
+
+static void prof_sample(JSContext * cx)
+{
+  void * keys[PROF_DEPTH];
+  JSAtom names[PROF_DEPTH], files[PROF_DEPTH];
+  int lines[PROF_DEPTH], n, i, k;
+  long long t = now_us(), d = (t - prof_last) - (dom_us - prof_dom_last);
+  prof_last = t; prof_dom_last = dom_us;
+  if (d <= 0) return;
+  n = JS_StackFunctions(cx, keys, names, files, lines, PROF_DEPTH);
+  for (i = 0; i < n; i++) {
+    struct pfunc * p;
+    for (k = 0; k < i && keys[k] != keys[i]; k++) ;
+    if (k < i) continue;                 /* (recursion: once) */
+    if (!(p = prof_func(cx, keys[i], names[i], files[i], lines[i]))) continue;
+    p->incl_us += d;
+    if (i == 0) { p->self_us += d; p->samples++; }
+  }
+}
+
+static void prof_run(const char * fname, long long us)
+{
+  const char * label = (!strncmp(fname, "http", 4) || !strncmp(fname, "file", 4) || !strncmp(fname, "data", 4))
+                       ? "(a script's URL)" : fname;
+  int i;
+  for (i = 0; i < PROF_KINDS; i++)
+    if (!pkinds[i].label[0] || !strcmp(pkinds[i].label, label)) break;
+  if (i == PROF_KINDS) i = PROF_KINDS - 1;
+  if (!pkinds[i].label[0]) snprintf(pkinds[i].label, sizeof pkinds[i].label, "%s", label);
+  pkinds[i].runs++; pkinds[i].us += us; pkinds[i].dom_calls += dom_calls; pkinds[i].dom_us += dom_us;
+  pkinds[i].cached += dom_cached;
+}
+
+static int by_self(const void * a, const void * b)
+{
+  long long x = ((const struct pfunc *)a)->self_us, y = ((const struct pfunc *)b)->self_us;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+static int by_incl(const void * a, const void * b)
+{
+  long long x = ((const struct pfunc *)a)->incl_us, y = ((const struct pfunc *)b)->incl_us;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* every 10 s: told (if on), emptied; on or off as /disk/jsd-profile is */
+static void prof_tick(void)
+{
+  long long t = now_us();
+  int i;
+  if (t - prof_told < 10000000LL) return;
+  prof_told = t;
+  if (prof_on && pfuncs) {
+    long long all = 0;
+    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++) all += pkinds[i].us;
+    mynos_log("jsd profile: %lld ms in runs over 10 s\n", all / 1000);
+    for (i = 0; i < PROF_KINDS && pkinds[i].label[0]; i++)
+      mynos_log("jsd profile: runs %s: %ld, %lld ms; %ld DOM calls, %lld ms waited, %ld remembered\n", pkinds[i].label,
+                pkinds[i].runs, pkinds[i].us / 1000, pkinds[i].dom_calls, pkinds[i].dom_us / 1000, pkinds[i].cached);
+    qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_self);
+    for (i = 0; i < 15 && pfuncs[i].self_us > 0; i++)
+      mynos_log("jsd profile: self %lld ms (%ld): %s\n", pfuncs[i].self_us / 1000, pfuncs[i].samples, pfuncs[i].name);
+    qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_incl);
+    for (i = 0; i < 15 && pfuncs[i].incl_us > 0; i++)
+      mynos_log("jsd profile: inclusive %lld ms: %s\n", pfuncs[i].incl_us / 1000, pfuncs[i].name);
+  }
+  if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
+  memset(pkinds, 0, sizeof pkinds);
+  prof_on = access("/disk/jsd-profile", F_OK) == 0;
+  if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
+  if (!pfuncs) prof_on = 0;
+}
+
 static int interrupt(JSContext * cx, void * opaque)
 {
   struct rtstate * rs = opaque;
-  (void)cx;
+  if (prof_on) prof_sample(cx);
   return rs->deadline > 0 && now_ms() > rs->deadline;
 }
 
@@ -1100,6 +1208,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     c->rs->running = c;
     long long run0 = now_us();
     dom_calls = dom_lookups = dom_cached = 0; dom_us = lookup_us = 0;
+    prof_tick();
+    prof_last = run0; prof_dom_last = 0;
     dcache_clear(c->rs);
     /* (a big script's bytecode from the cache, or kept there) */
     v = jscache_eval(c->cx, src, clen, nlen ? fname : "<eval>");
@@ -1139,6 +1249,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     c->rs->running = NULL;
     {
       long long run = now_us() - run0;
+      if (prof_on) prof_run(fname, run);
       if (run > 1000000)
         mynos_log("jsd: a run of %lld ms (%s): %ld DOM calls, %lld ms waiting for them (%ld lookups, %lld ms); %ld reads remembered\n",
                   run / 1000, fname, dom_calls, dom_us / 1000, dom_lookups, lookup_us / 1000, dom_cached);

@@ -2804,7 +2804,7 @@ let window first =
        | Some s ->
          let in_box x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
          let inside x y = in_box x y && frame_at x y = None in
-         let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y + !offset) else None in
+         let target x y = if inside x y then Layout.element_at () page ~x:(x - page_x) ~y:(y - box_y - 1 + !offset) else None in
          (* where a point's events go: the page's scripts, or a frame's
             (its page's element there, its viewport's coordinates: a
             consent dialog in an iframe listens for mousedown, w3schools') *)
@@ -2996,7 +2996,7 @@ let window first =
       (if ui.Gui.wheel <> 0 then
          match st.shown.last with
          | Some lp ->
-           let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y + !offset in
+           let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y - 1 + !offset in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
                sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
@@ -3019,6 +3019,10 @@ let window first =
       let g = Option.value target ~default:g in
       Array.iter (fun (it : Layout.item) ->
           match it with
+          | Group { m; items; gx; gy; gw; gh; clip; mask = Some texts; _ }
+            when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
+            paint_masked l page ~dst:g ~items ~texts ~tx:(ox + int_of_float m.(4)) ~ty:(oy + int_of_float m.(5))
+              ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth
           | Group { m; items; gx; gy; gw; gh; clip; round; _ } ->
             paint_group l page ~dst:g m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth
           | Round { x; y; w; h; r; hole; color; sides; clip } ->
@@ -3056,6 +3060,8 @@ let window first =
               (* (a translucent one's alpha in its top byte: opacity) *)
               let a = (color lsr 24) land 255 and color = color land 0xFFFFFF in
               let opacity = if a = 0 then 255 else a in
+              (* (an alpha of 1: a transparent text's, not drawn) *)
+              if a <> 1 then
               match font.ttf with
               | Some _ ->
                 List.iter (fun (dx, dy, (b : Ttf.bitmap)) ->
@@ -3120,7 +3126,7 @@ let window first =
                        (fun () -> Picture.draw ~opacity:op g (ox + x) yy img)
                  | None -> Picture.draw ~opacity:op g (ox + x) yy img)
               | None -> ())
-          | Control { x; y; w; h; node; font; color; paint } ->
+          | Control { x; y; w; h; node; font; color; paint; pt; pb } ->
             let sx = ox + x and sy = oy + y in
             if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 && Dom.is_html node "audio" then begin
               incr drawn;
@@ -3130,7 +3136,7 @@ let window first =
               incr drawn;
               draw_video_controls g sx sy w h font node
             end else
-            if paint && sy + h > vy0 && sy < vy1 && w > 2 && h > 2 then begin
+            if paint && sy + h + pb > vy0 && sy - pt < vy1 && w > 2 && h + pt + pb > 2 then begin
               incr drawn;
               let sh = Forms.shown node in
               (match Forms.kind node, sh.mark with
@@ -3150,7 +3156,11 @@ let window first =
                | _ -> ());
               let caret = match st.focus with Some (n, c) when n == node -> Some c | _ -> None in
               if sh.text <> "" || caret <> None then
-                Gfx.with_clip (sx + 1) (sy + 1) (w - (if Forms.kind node = Forms.Select then 16 else 2)) (h - 2) (fun () ->
+                (* (its text centred in its content box, seen in its
+                   padding box: a field shorter than its font, its padding
+                   around, shows it whole) *)
+                let cy0 = if pt > 0 then sy - pt else sy + 1 and cy1 = if pb > 0 then sy + h + pb else sy + h - 1 in
+                Gfx.with_clip (sx + 1) cy0 (w - (if Forms.kind node = Forms.Select then 16 else 2)) (cy1 - cy0) (fun () ->
                     let colour = if sh.placeholder then 0x757575 else color in
                     match Forms.kind node with
                     | Forms.Area ->
@@ -3228,6 +3238,44 @@ let window first =
          the transform), which give each pixel's colour and coverage; then
          each pixel of the destination sampled back through the transform
          (bilinear), blended over what is there *)
+      (* a group seen through its mask (background-clip: text): what is
+         under it kept, its items painted over, then what was under put
+         back where the mask's text is not (blended at the glyphs' edges) *)
+      and paint_masked l page ~dst ~items ~texts ~tx ~ty ~gx ~gy ~gw ~gh ~clip ~ox ~oy ~vy0 ~vy1 ~depth =
+        let x0 = ref (max (tx + gx) 0) and y0 = ref (max (ty + gy) (max vy0 0))
+        and x1 = ref (min (tx + gx + gw) dst.Gfx.width) and y1 = ref (min (ty + gy + gh) (min vy1 dst.Gfx.height)) in
+        let cut (a, b, c, d) = x0 := max !x0 a; y0 := max !y0 b; x1 := min !x1 c; y1 := min !y1 d in
+        Option.iter (fun (a, b, c, d) -> cut (ox + a, oy + b, ox + c, oy + d)) clip;
+        Option.iter (fun (cx, cy, cw, ch) -> cut (cx, cy, cx + cw, cy + ch)) (Gfx.clip ());
+        let x0 = !x0 and y0 = !y0 and w = !x1 - !x0 and h = !y1 - !y0 in
+        if w > 0 && h > 0 && w * h <= 8_000_000 then begin
+          incr drawn;
+          let under = Gfx.create w h and mk = Gfx.create w h in
+          Gfx.without_clip (fun () ->
+              Gfx.blit dst x0 y0 under 0 0 w h;
+              Gfx.fill mk 0 0 w h 0;
+              paint_items ~target:mk ~items:texts l page ~ox:(tx - x0) ~oy:(ty - y0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
+          Gfx.with_clip x0 y0 w h (fun () ->
+              paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:(y0 + h) ~depth:(depth + 1));
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and up = under.Gfx.pixels and mp = mk.Gfx.pixels in
+          for j = 0 to h - 1 do
+            for i = 0 to w - 1 do
+              let k = j * w + i in
+              let cov = Int32.to_int (Bigarray.Array1.unsafe_get mp k) land 0xFF in
+              if cov < 255 then begin
+                let d = (y0 + j) * dw + x0 + i in
+                let u = Int32.to_int (Bigarray.Array1.unsafe_get up k) in
+                if cov = 0 then Bigarray.Array1.unsafe_set dp d (Int32.of_int u)
+                else begin
+                  let p = Int32.to_int (Bigarray.Array1.unsafe_get dp d) in
+                  let mix sh = let a = (u lsr sh) land 255 and b = (p lsr sh) land 255 in
+                    ((a * (255 - cov) + b * cov) / 255) lsl sh in
+                  Bigarray.Array1.unsafe_set dp d (Int32.of_int (mix 16 lor mix 8 lor mix 0))
+                end
+              end
+            done
+          done
+        end
       and paint_group l page ~dst m items ~gx ~gy ~gw ~gh ~clip ~round ~ox ~oy ~vy0 ~vy1 ~depth =
         let sm = [| m.(0); m.(1); m.(2); m.(3); m.(4) +. float ox; m.(5) +. float oy |] in
         match Layout.mat_invert sm with
@@ -3491,7 +3539,10 @@ let window first =
       paint_incomplete := false;
       Gui.scroll ~colour:page.background ui 2 box_x box_y box_w box_h (fun top ->
           top_ref := top;
-          offset := box_y - top;
+          (* (the scroll: the toolkit's offset; the content starts a
+             pixel in, inside the box's frame: box_y - top was one less,
+             scrollY -1 at the top, a script's scrollTo(y) read back y - 1) *)
+          offset := box_y + 1 - top;
           let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
           let l = st.shown in
           let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in
@@ -4128,6 +4179,14 @@ incr frames_painted;
       if debug && now () -. !frames_told >= 10. then begin
         (* (and the memory: Ariadne's heap, the system's free pages; an
            hour's radio shows them flat) *)
+        (* (and the scripts' calls to the tree meanwhile, the costliest) *)
+        (match Dom_api.take_op_totals () with
+         | [] -> ()
+         | ops ->
+           let calls = List.fold_left (fun a (_, (n, _)) -> a + n) 0 ops and t = List.fold_left (fun a (_, (_, d)) -> a +. d) 0. ops in
+           trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
+             (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
+                  Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
         trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)

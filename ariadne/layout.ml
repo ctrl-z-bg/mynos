@@ -76,20 +76,24 @@ type item =
   | Bg of { x : int; y : int; w : int; h : int; layer : Style.layer; tint : int option;
             clip : (int * int * int * int) option; op : int }
   | Control of { x : int; y : int; w : int; h : int; node : Dom.node; font : Fonts.font; color : int;
-                 paint : bool }
+                 paint : bool;
+                 pt : int; pb : int }   (* its padding above and below its content box: its text's room *)
   | Gradient of { x : int; y : int; w : int; h : int; g : Style.gradient; clip : (int * int * int * int) option; op : int }
   | Frame of { x : int; y : int; w : int; h : int; node : Dom.node; clip : (int * int * int * int) option }
       (** an iframe's content box: the window draws the document it holds
           there (a page of its own) *)
   | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
-               clip : (int * int * int * int) option; round : rrect option; sticky : sticky option }
+               clip : (int * int * int * int) option; round : rrect option; sticky : sticky option;
+               mask : item array option }
       (** a transformed element's items (CSS Transforms), in their painting
           order, as laid out (within gx, gy, gw x gh), drawn through [m]
           (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
           page); [clip]: its ancestors' (x0, y0, x1, y1), after the
           transform; [round]: a rounded box (border-radius) its items are
           cut to, before the transform; [sticky]: a sticky box's items,
-          moved as the scroll makes it stick ({!scrolled}) *)
+          moved as the scroll makes it stick ({!scrolled}); [mask]: its
+          items seen only where these are drawn (background-clip: text:
+          a box's background, its text drawn white, in the same place) *)
   | Round of { x : int; y : int; w : int; h : int; r : float array; hole : rrect option; color : int;
                sides : int array option; clip : (int * int * int * int) option }
       (** a rounded box filled (border-radius: a background's colour), or
@@ -270,6 +274,13 @@ let rgb c = c land 0xFFFFFF
    the painter blends *)
 let bg_color c = if c lsr 24 >= 255 then c land 0xFFFFFF else c
 let visible_color c = c lsr 24 <> 0
+
+(* a text's colour as its Text item has it: its fill (-webkit-text-fill-
+   color) or its color, with the alpha (a byte of 0: opaque, as a Fill's;
+   1: transparent, not drawn, but there for a background-clip: text's mask) *)
+let text_color (st : Style.t) =
+  let c, a = if st.text_fill >= 0 then (st.text_fill land 0xFFFFFF, (st.text_fill lsr 24) land 255) else (st.color, st.color_a) in
+  if a >= 255 then c else (max 1 a lsl 24) lor c
 
 let px (l : length) ~of_ = match l with
   | Auto -> 0
@@ -455,6 +466,7 @@ let rec place_item dx dy = function
     let m' = [| m.(0); m.(1); m.(2); m.(3);
                 m.(4) +. fx -. (m.(0) *. fx +. m.(2) *. fy); m.(5) +. fy -. (m.(1) *. fx +. m.(3) *. fy) |] in
     Group { gr with m = m'; items = Array.map (place_item dx dy) gr.items; gx = gr.gx + dx; gy = gr.gy + dy;
+                    mask = Option.map (Array.map (place_item dx dy)) gr.mask;
                     clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) gr.clip;
                     round = Option.map (fun r -> { r with rx = r.rx + dx; ry = r.ry + dy }) gr.round;
                     sticky = Option.map (fun k -> { k with kx = k.kx + dx; ky = k.ky + dy;
@@ -665,7 +677,8 @@ let damage (a : page) (b : page) =
           (match ia, ib with
            | Group ga, Group gb when m = None && Array.length ga.items = Array.length gb.items
                                     && (ga.m == gb.m || ga.m = gb.m) && ga.gx = gb.gx && ga.gy = gb.gy && ga.gw = gb.gw
-                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky ->
+                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky
+                                    && ga.mask = None && gb.mask = None ->
              cmp (Some ga.m) ga.items gb.items
            (* (another group with a frame in it: painted whole, the frames'
               places are the window's; else, as any item that differs,
@@ -707,7 +720,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     Dynarray.truncate o.zkeys_ m.mi;
     Dynarray.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
-      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None });
+      Dynarray.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None });
       Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ o.zkey
     end;
     let remap get set len from =
@@ -783,7 +796,7 @@ let rr_cover rr px py =
 (* an item cut to a rounded box: a group of it, untransformed *)
 let rounded it rr =
   let gx, gy, gw, gh = item_box it in
-  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None }
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None }
 
 (* what a box emitted since [m], cut to its rounded box (overflow) *)
 let round_group o m rr =
@@ -803,7 +816,7 @@ let round_group o m rr =
     Dynarray.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
       Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                          clip = None; round = Some rr; sticky = None });
+                                          clip = None; round = Some rr; sticky = None; mask = None });
       Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ key
     end
   end
@@ -829,7 +842,7 @@ let sticky_group o m (k : sticky) =
     Dynarray.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
         Dynarray.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                            clip = None; round = None; sticky = Some k });
+                                            clip = None; round = None; sticky = Some k; mask = None });
         Dynarray.add_last o.okeys_ okey0; Dynarray.add_last o.zkeys_ o.zkey
       end
     end;
@@ -1788,6 +1801,7 @@ type flexed = {
   grow : float; shrink : float;
   falign : string;                        (* its align-self, resolved *)
   cross_w : float;                        (* a column's item: its width, as measured *)
+  cclamp : float -> float;                (* a cross size (border box) within its min and max *)
   mutable target : float; mutable frozen : bool;
   mutable hcross : float; mutable cross : float; mutable stretched : bool;
   mutable pmain : float; mutable pcross : float;
@@ -2251,6 +2265,27 @@ and layout_abs_ o (cbx, cby, cbw, cbh) (p : pending) ~depth =
 and block o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth =
   timed "block" (fun () -> block_ o ?force_w ?force_h ?valign ?legacy ~bfc n st ~x ~y ~cw ~depth)
 and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
+  (* a button laid out as a block (in a line, a flex or grid item, a
+     block) whose height is definite: its content centred in it (HTML's
+     rendering, the anonymous button content box; Google's AI Mode
+     button, a flex item, its label at its top) *)
+  let valign =
+    if valign <> 0 || not (Dom.is_html n "button") then valign
+    else match st.display with
+      | Flex | Inline_flex | Grid | Inline_grid -> valign
+      | _ ->
+        let st' = resolve_heights o st in
+        let vf = int_of_float (border st 0 +. border st 2) + px st.padding.(0) ~of_:cw + px st.padding.(2) ~of_:cw in
+        let target = match force_h, st'.height with
+          | Some h, _ -> Some h
+          | None, Len (h, 0.) -> let h = int_of_float h in Some (if st.border_box then max h vf else h + vf)
+          | _ -> None in
+        (match target with
+         | Some th ->
+           let bw = match force_w with Some w -> w | None -> cw in
+           let _, hn = measure_forced ~natural:true o n st ~bw in
+           max 0 ((th - hn) / 2)
+         | None -> 0) in
   let own = establishes_bfc st in
   (* (not a replaced element: one box, nothing to gain, and its picture may
      change with nothing in its subtree) *)
@@ -2576,6 +2611,14 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     | Some h when from_ratio && not st.overflow_clip -> max h content_h
     | Some h -> h
     | None -> content_h in
+  (* -webkit-line-clamp on a vertical -webkit-box (CSS Overflow 4's
+     legacy line-clamp): an auto height, its first lines' only (their
+     line height each); the rest cut where it hides its overflow
+     (radio24.it's cards, a third line of title over the summary) *)
+  let content_h = match definite_h with
+    | None when st.line_clamp > 0 && st.legacy_box && st.box_vertical ->
+      min content_h (st.line_clamp * Metrics.line_height st)
+    | _ -> content_h in
   (* (max-height, then min-height: the stronger, CSS 2.1 10.7) *)
   let content_h = match st.max_height, force_h with
     | Len (hp, 0.), None -> min content_h (int_of_float hp - (if st.border_box then vframe else 0))
@@ -2624,7 +2667,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
    | Some _ when (Dom.is_html n "video" || Dom.is_html n "audio") && Dom.attr n "controls" <> None
                  && st.visible && not st.transparent && content_w > 0 && content_h > 0 ->
      emit o (Control { x = cx; y = cy; w = content_w; h = content_h; node = n; font = Metrics.font st; color = st.color;
-                       paint = true })
+                       paint = true; pt = p 0; pb = p 2 })
    | _ -> ());
   (* a form control laid out as a block: its box for the painter and the
      clicks (a button element's content is laid out as any) *)
@@ -2633,7 +2676,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     let bx0, by0, bw0, bh0 = if button then (bx, y, bw, h) else (cx, cy, content_w, content_h) in
     if bw0 > 0 && bh0 > 0 then
       emit o (Control { x = bx0; y = by0; w = bw0; h = bh0; node = n; font = Metrics.font st; color = st.color;
-                        paint = not button });
+                        paint = not button; pt = (if button then 0 else p 0); pb = (if button then 0 else p 2) });
     (* its own frame, as a control in a line has (the native look), unless
        it has borders of its own *)
     let bordered = border st 0 +. border st 1 +. border st 2 +. border st 3 > 0. || st.border_declared in
@@ -2693,6 +2736,30 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
              clip = o.clip; op = 255 });
      round_slot pic_slot
    | None -> ());
+  (* background-clip: text (CSS Backgrounds 4): the background (its
+     colour, gradient, picture) seen only through the box's text: a group
+     of them, its mask the Text items drawn inside the box, white (a moved
+     group's moved with it; a transformed one's left out) *)
+  if st.bg_clip_text && o.dry = 0 then begin
+    let slots = List.filter_map (fun (on, i) -> if on then Some i else None)
+        [ (has_bg, bg_slot); (has_grad, grad_slot); (picture <> None, pic_slot) ] in
+    let bgs = List.filter_map (fun i -> match Dynarray.get o.items_ i with
+        | Fill { w = 0; h = 0; _ } -> None | it -> Some it) slots in
+    if bgs <> [] then begin
+      let texts = Dynarray.create () in
+      let rec gather dx dy (it : item) = match it with
+        | Text t -> Dynarray.add_last texts (Text { t with x = t.x + dx; y = t.y + dy; color = 0xFFFFFF })
+        | Group { m; items; mask = None; _ }
+          when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. && Float.is_integer m.(4) && Float.is_integer m.(5) ->
+          Array.iter (gather (dx + int_of_float m.(4)) (dy + int_of_float m.(5))) items
+        | _ -> () in
+      for i = first_item to Dynarray.length o.items_ - 1 do gather 0 0 (Dynarray.get o.items_ i) done;
+      List.iter (fun i -> set_slot o i (Fill { x = 0; y = 0; w = 0; h = 0; color = 0 })) slots;
+      set_slot o (List.hd slots)
+        (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = Array.of_list bgs; gx = bx; gy = y; gw = bw; gh = h;
+                 clip = o.clip; round = None; sticky = None; mask = Some (Dynarray.to_array texts) })
+    end
+  end;
   (* a border-image draws the border instead *)
   if st.border_image = None then paint_border o st ~bx ~y ~bw ~h ~radii;
   if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
@@ -2704,7 +2771,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
           else match Dynarray.get o.items_ i with Text t -> Some t.y | _ -> find (i + 1) in
         find first_item in
       let ty = Option.value first_text_y ~default:(cy + (lh - f.ascent - f.descent) / 2 + f.ascent) in
-      emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = st.color; font = f })
+      emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = text_color st; font = f })
     | None -> ()
   end;
   (* the absolutely positioned descendants, now that this box's size is known *)
@@ -2986,24 +3053,30 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           if a.bg <> 0 && aw > 0 then
             emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
-           | Word s -> emit o (Text { x = !cx; y = ty; s; color = st.color; font = f })
+           | Word s -> emit o (Text { x = !cx; y = ty; s; color = text_color st; font = f })
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
              (* its border box (its background: a control's, below), its
                 border, then its content in its content box *)
              let ox = !cx + rdx and oy = top_of a ~bh ~up0:(box_above a) + rdy in
+             (* (a control's background, an iframe's own (under its
+                document's): its border box's, under its border, as CSS
+                paints a background; it was its content box's, a field
+                with padding drawn as a strip around its text:
+                hn.algolia.com's search box) *)
+             (match ctl with
+              | Some c when visible_color st.background && bw > 2 && bh > 2 && Forms.kind c <> Forms.Radio ->
+                emit o (Fill { x = ox; y = oy; w = bw; h = bh; color = bg_color st.background })
+              | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
+                emit o (Fill { x = ox; y = oy; w = bw; h = bh; color = bg_color st.background })
+              | _ -> ());
              if nested = None then paint_border o st ~bx:ox ~y:oy ~bw ~h:bh ~radii:(radii_of st ~w:bw ~h:bh);
              let cx = ref (ox + ins.(3)) in
              let by = oy + ins.(0) in
              let bw = max 0 (bw - ins.(1) - ins.(3)) and bh = max 0 (bh - ins.(0) - ins.(2)) in
-             (match ctl with
-              | Some _ when visible_color st.background && bw > 2 && bh > 2 && Forms.kind (Option.get ctl) <> Forms.Radio ->
-                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
-              | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
-                (* an iframe's own background, under its document's *)
-                emit o (Fill { x = !cx; y = by; w = bw; h = bh; color = bg_color st.background })
-              | _ -> ());
              let control () = match ctl with
-               | Some node -> emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true })
+               | Some node ->
+                 let pad i = max 0 (ins.(i) - int_of_float (border st i)) in
+                 emit o (Control { x = !cx; y = by; w = bw; h = bh; node; font = f; color = st.color; paint = true; pt = pad 0; pb = pad 2 })
                | None -> () in
              (* (a video's controls over its picture, after it) *)
              let over = match ctl with Some c -> Dom.is_html c "video" | None -> false in
@@ -3237,13 +3310,25 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
     let mmain = v mms +. v mme and mcross = v mcs +. v mce in
     let frame_m = if not is_item then 0. else fl (if column then vframe s else hframe s ~cw ~margins:false) in
     let falign = align_of it in
-    (* a column's item: its width (stretched, its own, or fit-content) *)
+    (* its cross size's limits: min-width and max-width across a column,
+       min-height and max-height across a row (CSS Flexbox 9.4: a
+       stretched size, a column's item's width, within them) *)
+    let cclamp = match it with
+      | Item (_, s) ->
+        let frame = fl (if column then hframe s ~cw ~margins:false else vframe s) in
+        let of_ = if column then Some (fl cw) else Option.map fl ch in
+        let lo = Option.value (to_border it (if column then s.min_width else s.min_height) ~of_ ~frame) ~default:0. in
+        let hi = to_border it (if column then s.max_width else s.max_height) ~of_ ~frame in
+        (fun c -> Float.max lo (match hi with Some h -> Float.min c h | None -> c))
+      | Txt _ -> Fun.id in
+    (* a column's item: its width (stretched, its own, or fit-content),
+       within its min-width and max-width *)
     let cross_w =
       if not column then 0.
       else match it with
         | Item (c, s) ->
           let frame = fl (hframe s ~cw ~margins:false) in
-          (match to_border it s.width ~of_:(Some (fl cw)) ~frame with
+          cclamp (match to_border it s.width ~of_:(Some (fl cw)) ~frame with
            | Some w -> w
            | None ->
              if falign = "stretch" && mcs <> None && mce <> None then Float.max frame (fl cw -. mcross)
@@ -3270,6 +3355,25 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
       | None ->
         let prop = if basis_content || (is_item && s.flex_basis <> Auto) then None
           else to_border it main_prop ~of_:main_avail ~frame:frame_m in
+        (* (CSS Flexbox 9.2 3B: a row's item with an aspect ratio and a
+           definite height, its own or stretched in a single line whose
+           height is definite (9.8): that height times the ratio; its
+           content may have no width at all, bsky.app's video embeds 0
+           wide) *)
+        let from_ratio = match it with
+          | Item (_, s) when not column && s.aspect > 0. && not basis_content ->
+            let vf = fl (vframe s) in
+            let h = match to_border it s.height ~of_:(Option.map fl ch) ~frame:vf with
+              | Some h -> Some h
+              | None when s.height = Auto && falign = "stretch" && mcs <> None && mce <> None
+                          && not st.flex_wrap && ch <> None ->
+                Some (cclamp (Float.max 0. (fl (Option.get ch) -. mcross)))
+              | None -> None in
+            Option.map (fun h ->
+                if s.border_box then Float.max frame_m (h *. s.aspect)
+                else Float.max 0. (h -. vf) *. s.aspect +. frame_m) h
+          | _ -> None in
+        let prop = match prop with None -> from_ratio | p -> p in
         (match prop with
          | Some b -> b
          | None ->
@@ -3301,7 +3405,7 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
     let hyp = Float.max minm (Float.min maxm base) in
     { fit = it; mms; mme; mcs; mce; mmain; mcross; frame_m; base; minm; maxm; hyp;
       grow = (if is_item then s.flex_grow else 0.); shrink = (if is_item then s.flex_shrink else 1.);
-      falign; cross_w; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
+      falign; cross_w; cclamp; target = hyp; frozen = false; hcross = 0.; cross = 0.; stretched = false; pmain = 0.; pcross = 0. } in
   (* (ahead, in the worker domains: each large item's flex base size and
      what it measures for it; a row's, if its intrinsic widths are not
      known yet) *)
@@ -3467,7 +3571,7 @@ and flex_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
           let s = style_of i.fit in
           let cross_prop = match i.fit with Item _ -> if column then s.width else s.height | Txt _ -> Auto in
           if i.falign = "stretch" && cross_prop = Auto && i.mcs <> None && i.mce <> None then begin
-            i.cross <- Float.max 0. (lc -. i.mcross);
+            i.cross <- i.cclamp (Float.max 0. (lc -. i.mcross));
             i.stretched <- true
           end else i.cross <- i.hcross;
           let room = lc -. i.cross -. i.mcross in

@@ -62,6 +62,8 @@ services/media/watest
 services/media/obj/
 services/media/host/
 system/jsd
+system/compd
+system/fontd
 services/js/jsd
 system/vblkd
 services/virtio/vblkd
@@ -127,3 +129,4 @@ tests/emu/emutest_msx.byte
 tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
+tests/smp/heap
