@@ -76,7 +76,7 @@ fonts.cmo: ttf.cmo inflate.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo
 webvtt.cmo: entities_data.cmo
 dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo
-svg.cmo: style.cmo dom.cmi
+svg.cmo: style.cmo dom.cmi dom_api.cmo
 layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 
 # the checks, on the host's ocamlrun: the core's (tests/run_tests.ml), and
