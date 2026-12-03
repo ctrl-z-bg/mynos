@@ -78,13 +78,15 @@ let call c r =
   | Ipc.Protocol_error m -> die "%s: %s" (E.I.service c) m
 
 (* the screen as text: the emulator's, or (screen 2, the font at its
-   codes) the name table read as characters *)
-let screen_lines c =
+   codes) the name table read as characters; the Spectrum's cells that
+   are not characters ("?") blanks, as tests/zeta/run_zx.ml reads them *)
+let screen_lines m c =
   let text = try E.I.call c E.Screen_text with Ipc.Remote_error _ ->
     let b = call c (E.Peek (E.Vram, 0x1800, 768)) in
     String.concat "\n" (List.init 24 (fun row ->
         String.init 32 (fun col -> let v = List.nth b (row * 32 + col) in
                          if v >= 32 && v < 127 then Char.chr v else ' '))) in
+  let text = if zx m then String.map (fun c -> if c = '?' then ' ' else c) text else text in
   List.filter_map (fun l -> let l = String.trim l in if l = "" then None else Some ("screen: " ^ l))
     (String.split_on_char '\n' text)
 
@@ -146,7 +148,7 @@ let play ?(offset = 0) m c (o : Gen.output) rom (s : Zt.scenario) =
   let logs = List.filter_map (fun l -> if l = "" then None else Some ("log: " ^ l))
       (String.split_on_char '\n' (call c E.Debug_text)) in
   (* the sprites line: the MSX's VDP's (the Spectrum's are in software) *)
-  screen_lines c @ (if zx m then [] else [ Printf.sprintf "sprites: %d" (sprites c) ]) @ logs
+  screen_lines m c @ (if zx m then [] else [ Printf.sprintf "sprites: %d" (sprites c) ]) @ logs
 
 let with_headless m f =
   let out = Printf.sprintf "/tmp/zt-%s-%d.txt" m.target (Mynos.getpid ()) in
