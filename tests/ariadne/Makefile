@@ -23,8 +23,10 @@ init.byte: $(ARIADNE)/tests/run_tests.ml $(CORE) ../../mynos-runtime/primitives
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-# the fonts too: the layout's checks measure text with them
-FONTS = $(wildcard ../../third_party/liberation-fonts/*.ttf)
+# the fonts too: the layout's checks measure text with them, and the
+# fallback faces (DejaVu Sans, Noto Emoji) for the emoji check
+FONTS = $(wildcard ../../third_party/liberation-fonts/*.ttf) ../../third_party/dejavu-fonts/DejaVuSans.ttf \
+	../../third_party/noto-emoji/NotoEmoji.ttf
 
 ramdisk.dsk: init.byte ocamlrun $(FONTS)
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun $(FONTS) >/dev/null
