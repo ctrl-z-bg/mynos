@@ -2142,15 +2142,22 @@ let eval_at = ref (match Sys.getenv_opt "ARIADNE_EVAL" with
    event's target, or its nearest ancestor in the flat tree, an a or area
    element with an href): not the box drawn last there, so a link under
    another element (an overlay, a dialog) is not followed through it *)
-let rec anchor_of (n : Dom.node) =
-  if (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None then Some n
+(* a node's nearest inclusive ancestor in the flat tree (its slot, a
+   shadow root's host) that [ok] takes *)
+let rec flat_ancestor ok (n : Dom.node) =
+  if ok n then Some n
   else match Nodes.find_slot n with
-    | Some s -> anchor_of s
+    | Some s -> flat_ancestor ok s
     | None ->
       match n.parent with
-      | Some p when Nodes.is_shadow_root p -> (match p.host with Some h -> anchor_of h | None -> None)
-      | Some p -> anchor_of p
+      | Some p when Nodes.is_shadow_root p -> (match p.host with Some h -> flat_ancestor ok h | None -> None)
+      | Some p -> flat_ancestor ok p
       | None -> None
+
+(* the window's last hit test: the page, the point, the element there *)
+let hit_memo : (Layout.page * int * int * Dom.node option) option ref = ref None
+
+let anchor_of = flat_ancestor (fun n -> (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None)
 
 (* a javascript: link followed: its script run by the page (its
    Location's navigation: the HTML Standard's javascript: URL); a page
@@ -3441,24 +3448,45 @@ let window first =
         Gfx.fill g bar_x bar_y bar_w bar_h 0xEDF1F4;
         Gfx.fill g tx (bar_y + 2) thumb (bar_h - 4) 0xA9B4BE
       end;
-      (* a link under the pointer: shown below; a click follows it *)
+      (* the element under the pointer, as a click finds it (painted last
+         there: CSS 2.1 Appendix E's order; pointer-events: none passed
+         through), kept while the pointer and the page stay *)
+      let hit_at mx my =
+        if my < box_y || my >= box_y + box_h then None
+        else
+          let px = mx - page_x and py = my - !top_ref in
+          match !hit_memo with
+          | Some (p, x, y, r) when p == page && x = px && y = py -> r
+          | _ -> let r = Layout.element_at () page ~x:px ~y:py in hit_memo := Some (page, px, py, r); r in
+      (* a link under the pointer, shown below: the hyperlink a click there
+         would follow (mynos-3a9g.41) *)
       let link_at mx my =
-        if my < box_y || my >= box_y + box_h then None
-        else
-          let px = mx - page_x and py = my - !top_ref in
-          Array.fold_left (fun found (l : Layout.link) ->
-              if px >= l.lx && px < l.lx + l.lw && py >= l.ly && py < l.ly + l.lh then Some l.href else found)
-            None page.links in
-      (* the form control under the pointer: the last box there *)
+        Option.bind (hit_at mx my) (fun n -> Option.bind (anchor_of n) (fun a -> Dom.attr a "href")) in
+      (* the form control under the pointer: the element there or its
+         nearest ancestor drawn as a control there (an overlay over a
+         control: not it) *)
       let control_at mx my =
-        if my < box_y || my >= box_y + box_h then None
-        else
+        match hit_at mx my with
+        | None -> None
+        | Some n ->
           let px = mx - page_x and py = my - !top_ref in
-          Array.fold_left (fun found (it : Layout.item) ->
+          (* (within a group, a transformed or rounded box's: the point
+             where its matrix's inverse puts it) *)
+          let rec controls items fx fy acc = Array.fold_left (fun acc (it : Layout.item) ->
               match it with
-              | Control { x; y; w; h; node; font; _ } when px >= x && px < x + w && py >= y && py < y + h ->
-                Some (node, x, y, w, h, font)
-              | _ -> found) None page.items in
+              | Control { x; y; w; h; node; font; _ }
+                when fx >= float x && fx < float (x + w) && fy >= float y && fy < float (y + h) ->
+                (node, (node, x, y, w, h, font)) :: acc
+              | Group { m; items; _ } ->
+                let det = m.(0) *. m.(3) -. m.(1) *. m.(2) in
+                if det = 0. then acc
+                else
+                  let dx = fx -. m.(4) and dy = fy -. m.(5) in
+                  controls items ((m.(3) *. dx -. m.(2) *. dy) /. det) ((m.(0) *. dy -. m.(1) *. dx) /. det) acc
+              | _ -> acc) acc items in
+          let here = controls page.items (float px) (float py) [] in
+          if here = [] then None
+          else Option.map (fun c -> List.assq c here) (flat_ancestor (fun a -> List.mem_assq a here) n) in
       (* the open select's option under the pointer *)
       let popup_at mx my =
         match st.popup with
