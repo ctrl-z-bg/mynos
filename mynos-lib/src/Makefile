@@ -25,3 +25,7 @@ all: $(OFILES)
 clean:
 	rm -f *.o *~
 
+
+# memcpy and memmove (mynos-gyzz.19): optimized, and the compiler must not
+# turn their loops into calls to themselves
+memcpy.o: CFLAGS += -O2 -fno-builtin -fno-tree-loop-distribute-patterns
