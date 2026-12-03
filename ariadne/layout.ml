@@ -612,6 +612,55 @@ let item_box = function
   | Text { x; y; s; font; _ } -> (x, y - font.ascent, Fonts.width font s, font.ascent + font.descent)
   | Group { m; gx; gy; gw; gh; _ } -> map_rect m gx gy gw gh
 
+(* two items the same painting: the same item, or the same values (an
+   ancestor laid out anew emits its backgrounds and text anew); the
+   fonts, layers, gradients compared as the same objects *)
+let item_same a b = a == b || match a, b with
+  | Fill x, Fill y -> x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.color = y.color
+  | Text x, Text y -> x.x = y.x && x.y = y.y && x.color = y.color && x.font == y.font && String.equal x.s y.s
+  | Image x, Image y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && String.equal x.src y.src && x.clip = y.clip && x.op = y.op
+  | Bg x, Bg y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.layer == y.layer && x.tint = y.tint && x.clip = y.clip && x.op = y.op
+  | Gradient x, Gradient y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.g == y.g && x.clip = y.clip && x.op = y.op
+  | Round x, Round y ->
+    x.x = y.x && x.y = y.y && x.w = y.w && x.h = y.h && x.color = y.color && x.clip = y.clip
+    && (x.r == y.r || x.r = y.r) && x.hole = y.hole && x.sides = y.sides
+  | _ -> false
+
+(* where two pages' paintings differ, item by item in painting order:
+   the box (in the page) covering the items of either that the other has
+   not at that place, a little wider (a glyph's overhang); [] if none.
+   None: not comparable so (other numbers of items, another height or
+   background), or an iframe's, a form control's or a transformed group's
+   item among them (their painting is more than their items): painted
+   whole. A frame of a running animation repaints only that (radio24's
+   carousel bar: 13 ms a frame painted whole, mynos-3a9g.83) *)
+let damage (a : page) (b : page) =
+  if Array.length a.items <> Array.length b.items || a.height <> b.height || a.background <> b.background
+     || a.canvas <> b.canvas then None
+  else begin
+    let x0 = ref max_int and y0 = ref max_int and x1 = ref min_int and y1 = ref min_int in
+    let add it =
+      let x, y, w, h = item_box it in
+      if w > 0 && h > 0 then begin
+        x0 := min !x0 x; y0 := min !y0 y; x1 := max !x1 (x + w); y1 := max !y1 (y + h)
+      end in
+    let whole = ref false and i = ref 0 and n = Array.length a.items in
+    while not !whole && !i < n do
+      let ia = a.items.(!i) and ib = b.items.(!i) in
+      if not (item_same ia ib) then
+        (match ia, ib with
+         | (Frame _ | Control _ | Group _), _ | _, (Frame _ | Control _ | Group _) -> whole := true
+         | _ -> add ia; add ib);
+      incr i
+    done;
+    if !whole then None
+    else if !x1 <= !x0 || !y1 <= !y0 then Some []
+    else Some [ (!x0 - 2, !y0 - 2, !x1 - !x0 + 4, !y1 - !y0 + 4) ]
+  end
+
 let rec zcompare a b = match a, b with
   | [], [] -> 0
   | x :: xs, [] -> let c = compare x (0, 0) in if c <> 0 then c else zcompare xs []
@@ -4482,9 +4531,12 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
      drain ()
    | [] -> ());
   ph "abs";
-  let ranges f = List.concat_map (fun (a, b) -> List.init (max 0 (f b - f a)) (fun i -> f a + i)) !fixed in
+  (* (the fixed boxes' ranges, as arrays: a page whose content is in a
+     fixed box has most of its items, boxes and words in them; lists of
+     all of them took 5 ms a layout) *)
+  let ranges f = Array.concat (List.map (fun (a, b) -> Array.init (max 0 (f b - f a)) (fun i -> f a + i)) !fixed) in
   let pinned_item = Array.make (Dynarray.length o.items_) false in
-  List.iter (fun i -> pinned_item.(i) <- true) (ranges (fun m -> m.mi));
+  List.iter (fun (a, b) -> Array.fill pinned_item a.mi (max 0 (b.mi - a.mi)) true) !fixed;
   let bg_of n = match Option.bind n (Style.get styles) with
     | Some st when visible_color st.background -> Some (rgb st.background) | _ -> None in
   let canvas = match bg_of root with
@@ -4566,14 +4618,20 @@ let rec layout ?(image = fun _ -> None) ?cache ?changed ?(scroll_of = fun _ -> (
       Array.map fill items
     end in
   ph "sticky";
-  let indices a f = Array.of_list (List.filter (fun i -> f a.(i)) (List.init (Array.length a) Fun.id)) in
+  (* (the indices where [f] holds, by a loop: few do, and the lists of
+     all of them made for each array took 9 ms a layout with radio24's
+     sheets) *)
+  let indices a f =
+    let acc = ref [] in
+    for i = Array.length a - 1 downto 0 do if f a.(i) then acc := i :: !acc done;
+    Array.of_list !acc in
   let hits_a = Dynarray.to_array o.hits_ and frags_a = Dynarray.to_array o.frags_ and links_a = Dynarray.to_array o.links_ in
   let sticks = { pitems = indices items has_sticky; phits = indices hits_a (fun h -> h.hstick <> 0);
                  pfrags = indices frags_a (fun h -> h.hstick <> 0); plinks = indices links_a (fun l -> l.lstick <> 0);
                  pscrollers = [] } in
-  let pins = { pitems = Array.of_list (List.filter (fun j -> pinned_item.(order.(j))) (List.init (Array.length order) Fun.id));
-               phits = Array.of_list (ranges (fun m -> m.mh)); pfrags = Array.of_list (ranges (fun m -> m.mf));
-               plinks = Array.of_list (ranges (fun m -> m.ml));
+  let pins = { pitems = indices order (fun i -> pinned_item.(i));
+               phits = ranges (fun m -> m.mh); pfrags = ranges (fun m -> m.mf);
+               plinks = ranges (fun m -> m.ml);
                (* (the scroll containers added: the list's first ones) *)
                pscrollers = List.concat_map (fun (a, b) ->
                    List.filteri (fun i _ -> i < b.ms - a.ms) (List.filteri (fun i _ -> i >= List.length o.scrollers_ - b.ms) o.scrollers_)
