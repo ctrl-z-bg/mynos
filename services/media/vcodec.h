@@ -45,6 +45,8 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err);
 /* the next picture decoded: 1 (*pic valid until the next send), or 0 */
 int vdec_receive(struct vdec * d, struct vpicture * pic);
+/* the packets ended: the pictures it holds back come out (receive) */
+void vdec_flush(struct vdec * d);
 /* its state forgotten (a seek): the next packet must be a key frame */
 void vdec_reset(struct vdec * d);
 void vdec_close(struct vdec * d);

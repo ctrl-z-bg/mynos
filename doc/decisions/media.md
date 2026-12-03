@@ -718,8 +718,27 @@ KVM: 250 pictures, none dropped, 0.5 s of decoding in 10 s. Not yet:
 10- and 12-bit AV1 (dav1d's 16-bit templates, a conversion of their
 planes).
 
-Next: H.264 (openh264) and MP4's video tracks; the poster and native
-controls for a video; WPT's video tests.
+**H.264 and MP4's video** (V1, 2026-12-03):
+
+- openh264 2.7.0's decoder (`third_party/openh264`), C++ compiled
+  without a C++ library: the dev images have g++ (`MYNOS_GXX`, a last
+  layer of each), run through `musl-gcc` with `-nostdinc++
+  -fno-exceptions -fno-rtti`; `cxxrt.cpp` gives its `new` and `delete`.
+  Its packets' length-prefixed NAL units become Annex B's, avcC's SPS
+  and PPS first; it reorders the pictures (B-frames), which come out
+  with their packets' times; the last ones held back come out at the end
+  (`vdec_flush`). Colours: BT.709 from 720 lines up, else BT.601, as
+  browsers do when a stream does not say.
+- `mp4.c` reads the first video track (`avc1`/`avc3`, `av01`, `vp09`,
+  `vp08`) by a walk of its own sample table: times from `stts` and
+  `ctts` less the edit list's start, key frames from `stss`; a seek
+  places it at the sync sample before the place. Not yet a fragmented
+  MP4's video (with Media Source Extensions, V2).
+- `tests/media/video-h264.mp4` (High profile, B-frames, AAC): lane g
+  decodes it on the three architectures.
+
+Next: the poster and native controls for a video; WPT's video tests;
+fragmented MP4 video (V2).
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

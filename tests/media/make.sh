@@ -40,3 +40,5 @@ video() {  # frequency, output, codec options...
 video 1250 video-vp9.webm -c:v libvpx-vp9 -b:v 100k -g 6
 video 1750 video-vp8.webm -c:v libvpx -b:v 100k -g 6
 video 2000 video-av1.webm -c:v libaom-av1 -b:v 100k -g 6 -cpu-used 8 -row-mt 0
+# H.264 (High, B-frames: reordered) and AAC in MP4
+video 2250 video-h264.mp4 -c:v libx264 -profile:v high -bf 2 -g 6 -c:a aac -b:a 64k -movflags +faststart

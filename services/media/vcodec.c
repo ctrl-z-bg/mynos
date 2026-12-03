@@ -17,9 +17,16 @@
  * 4:4:0 and 4:4:4 (VP9's profiles 0 and 1); not the high bit depths.
  * AV1: dav1d (third_party/dav1d, its plain C code, 8-bit pictures), a
  * frame's delay of one: each packet's picture out after it, in order; a
- * picture's time is its packet's (dav1d carries it).
+ * picture's time is its packet's (dav1d carries it). H.264: openh264's
+ * decoder (third_party/openh264, C++ without a C++ library: cxxrt.cpp),
+ * its packets length-prefixed NAL units (avcC's) made Annex B's, the
+ * SPS and PPS of avcC first; its pictures in their display order (it
+ * reorders), each with its packet's time. Its colours as browsers take
+ * them when a stream does not say: BT.709 from 720 lines up, else BT.601.
+ * MEDIA_PATENTED=0 leaves it out (choice 9).
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "media.h"
@@ -27,6 +34,10 @@
 #include "vpx/vpx_decoder.h"
 #include "vpx/vp8dx.h"
 #include "dav1d/dav1d.h"
+#if MEDIA_PATENTED
+#include <stdbool.h>
+#include "codec_api.h"
+#endif
 
 struct vdec {
   int codec, threads;
@@ -36,6 +47,17 @@ struct vdec {
   Dav1dContext * dav1d;
   Dav1dPicture pic;             /* the last given out (held until the next) */
   int held;
+#if MEDIA_PATENTED
+  ISVCDecoder * h264;
+  unsigned char * ps;           /* avcC's SPS and PPS, as Annex B */
+  size_t ps_len;
+  int ps_sent, nal_len;         /* sent since the start; a length's bytes */
+  unsigned char * annexb;       /* a packet made Annex B's */
+  size_t annexb_cap;
+  unsigned char * dst[3];       /* the picture decoded, if have */
+  SBufferInfo info;
+  int have, flushing;
+#endif
 };
 
 static const unsigned char grey[1] = { 128 };
@@ -80,19 +102,142 @@ static void dav1d_release(struct vdec * d)
   if (d->held) { dav1d_picture_unref(&d->pic); d->held = 0; }
 }
 
+#if MEDIA_PATENTED
+/* avcC (ISO/IEC 14496-15, 5.3.3.1): the length fields' size, the SPS
+   and PPS, as Annex B (each after a start code) */
+static int avcc(struct vdec * d, const unsigned char * c, size_t n)
+{
+  size_t at = 6, cap = n * 2 + 16;
+  int i, k, count;
+  d->nal_len = 4;
+  if (!c || n < 7) return 0;                    /* (none: Annex B in its packets, avc3) */
+  d->nal_len = (c[4] & 3) + 1;
+  if (!(d->ps = malloc(cap))) return -1;
+  for (k = 0; k < 2; k++) {                     /* the SPSs, then the PPSs */
+    if (at >= n) break;
+    count = k == 0 ? c[5] & 31 : c[at++];
+    for (i = 0; i < count && at + 2 <= n; i++) {
+      size_t l = (size_t)c[at] << 8 | c[at + 1];
+      at += 2;
+      if (at + l > n || d->ps_len + 4 + l > cap) return 0;
+      memcpy(d->ps + d->ps_len, "\0\0\0\1", 4);
+      memcpy(d->ps + d->ps_len + 4, c + at, l);
+      d->ps_len += 4 + l;
+      at += l;
+    }
+  }
+  return 0;
+}
+
+static int h264_start(struct vdec * d, const char ** err)
+{
+  SDecodingParam p;
+  if (WelsCreateDecoder(&d->h264) != 0 || !d->h264) { *err = "openh264 refused the decoder"; return -1; }
+  memset(&p, 0, sizeof p);
+  p.sVideoProperty.eVideoBsType = VIDEO_BITSTREAM_AVC;
+  p.eEcActiveIdc = ERROR_CON_DISABLE;          /* (a picture with a part missing: none) */
+  if ((*d->h264)->Initialize(d->h264, &p) != 0) {
+    WelsDestroyDecoder(d->h264);
+    d->h264 = NULL;
+    *err = "openh264 refused the decoder";
+    return -1;
+  }
+  d->ps_sent = 0;
+  d->have = 0;
+  return 0;
+}
+
+static void h264_stop(struct vdec * d)
+{
+  if (!d->h264) return;
+  (*d->h264)->Uninitialize(d->h264);
+  WelsDestroyDecoder(d->h264);
+  d->h264 = NULL;
+}
+
+static int h264_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  size_t at = 0, out = 0, need = n + 4 * (n / 2 + 1) + (d->ps_sent ? 0 : d->ps_len);
+  if (need > d->annexb_cap) {
+    unsigned char * b = realloc(d->annexb, need);
+    if (!b) { *err = "mediad: out of memory"; return -1; }
+    d->annexb = b;
+    d->annexb_cap = need;
+  }
+  if (!d->ps_sent && d->ps_len) { memcpy(d->annexb, d->ps, d->ps_len); out = d->ps_len; }
+  d->ps_sent = 1;
+  /* each NAL unit after a start code (its length's place) */
+  while (at + (size_t)d->nal_len <= n) {
+    size_t l = 0;
+    int i;
+    for (i = 0; i < d->nal_len; i++) l = l << 8 | p[at + i];
+    at += (size_t)d->nal_len;
+    if (l > n - at) { *err = "an H.264 packet's NAL unit cut short"; return -1; }
+    memcpy(d->annexb + out, "\0\0\0\1", 4);
+    memcpy(d->annexb + out + 4, p + at, l);
+    out += 4 + l;
+    at += l;
+  }
+  memset(&d->info, 0, sizeof d->info);
+  d->info.uiInBsTimeStamp = (unsigned long long)pts;
+  d->dst[0] = d->dst[1] = d->dst[2] = NULL;
+  {
+    int rv = (*d->h264)->DecodeFrameNoDelay(d->h264, d->annexb, (int)out, d->dst, &d->info);
+    if (rv != 0 && d->info.iBufferStatus != 1) {
+      *err = "openh264: a packet not decoded";
+      return -1;
+    }
+  }
+  d->have = d->info.iBufferStatus == 1;
+  return 0;
+}
+
+static int h264_receive(struct vdec * d, struct vpicture * pic)
+{
+  if (!d->have && d->flushing) {                /* (the pictures it holds back to reorder) */
+    memset(&d->info, 0, sizeof d->info);
+    d->dst[0] = d->dst[1] = d->dst[2] = NULL;
+    (*d->h264)->FlushFrame(d->h264, d->dst, &d->info);
+    d->have = d->info.iBufferStatus == 1;
+    if (!d->have) d->flushing = 0;
+  }
+  if (!d->have) return 0;
+  d->have = 0;
+  pic->plane[0] = d->dst[0];
+  pic->plane[1] = d->dst[1];
+  pic->plane[2] = d->dst[2];
+  pic->stride[0] = d->info.UsrData.sSystemBuffer.iStride[0];
+  pic->stride[1] = pic->stride[2] = d->info.UsrData.sSystemBuffer.iStride[1];
+  pic->width = d->info.UsrData.sSystemBuffer.iWidth;
+  pic->height = d->info.UsrData.sSystemBuffer.iHeight;
+  pic->xs = pic->ys = 1;                        /* (4:2:0: openh264's only) */
+  pic->bt709 = pic->height >= 720;
+  pic->full_range = 0;
+  pic->pts = (long long)d->info.uiOutYuvTimeStamp;
+  return pic->plane[0] && pic->plane[1] && pic->plane[2];
+}
+#endif
+
 struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int threads, const char ** err)
 {
   struct vdec * d;
-  (void)config; (void)len;                      /* (VP8, VP9: none; AV1's sequence header
-                                                   comes again in its key frames) */
-  if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1) {
-    *err = "a video codec mediad does not decode yet";
+  int r;
+  /* (VP8, VP9: no configuration; AV1's sequence header comes again in
+     its key frames) */
+  if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1 && (codec != VCODEC_H264 || !MEDIA_PATENTED)) {
+    *err = codec == VCODEC_H264 ? "H.264 is left out of this mediad (MEDIA_PATENTED=0)" : "a video codec mediad does not decode";
     return NULL;
   }
   if (!(d = calloc(1, sizeof *d))) { *err = "mediad: out of memory"; return NULL; }
   d->codec = codec;
   d->threads = threads < 1 ? 1 : threads;
-  if ((codec == VCODEC_AV1 ? dav1d_start(d, err) : vpx_start(d, err)) < 0) { free(d); return NULL; }
+  if (codec == VCODEC_AV1) r = dav1d_start(d, err);
+#if MEDIA_PATENTED
+  else if (codec == VCODEC_H264) r = avcc(d, config, len) < 0 ? (*err = "mediad: out of memory", -1) : h264_start(d, err);
+#endif
+  else r = vpx_start(d, err);
+  (void)config; (void)len;
+  if (r < 0) { vdec_close(d); return NULL; }
   return d;
 }
 
@@ -123,6 +268,9 @@ static int av1_send(struct vdec * d, const unsigned char * p, size_t n, long lon
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
 {
   if (d->codec == VCODEC_AV1) return av1_send(d, p, n, pts, err);
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264) return h264_send(d, p, n, pts, err);
+#endif
   d->iter = NULL;
   d->pts = pts;
   if (vpx_codec_decode(&d->vpx, p, (unsigned int)n, NULL, 0) != VPX_CODEC_OK) {
@@ -168,6 +316,9 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
 {
   vpx_image_t * img;
   if (d->codec == VCODEC_AV1) return av1_receive(d, pic);
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264) return h264_receive(d, pic);
+#endif
   img = vpx_codec_get_frame(&d->vpx, &d->iter);
   if (!img) return 0;
   if (img->fmt & VPX_IMG_FMT_HIGHBITDEPTH) return 0;   /* (not built with them) */
@@ -187,10 +338,21 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
   return 1;
 }
 
+void vdec_flush(struct vdec * d)
+{
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264 && d->h264) d->flushing = 1;
+#endif
+  (void)d;
+}
+
 void vdec_reset(struct vdec * d)
 {
   const char * err;
   if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_flush(d->dav1d); return; }
+#if MEDIA_PATENTED
+  if (d->codec == VCODEC_H264) { h264_stop(d); if (h264_start(d, &err) < 0) d->h264 = NULL; return; }
+#endif
   vpx_codec_destroy(&d->vpx);
   if (vpx_start(d, &err) < 0) memset(&d->vpx, 0, sizeof d->vpx);
 }
@@ -198,7 +360,10 @@ void vdec_reset(struct vdec * d)
 void vdec_close(struct vdec * d)
 {
   if (!d) return;
-  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_close(&d->dav1d); }
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); if (d->dav1d) dav1d_close(&d->dav1d); }
+#if MEDIA_PATENTED
+  else if (d->codec == VCODEC_H264) { h264_stop(d); free(d->ps); free(d->annexb); }
+#endif
   else vpx_codec_destroy(&d->vpx);
   free(d);
 }

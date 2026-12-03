@@ -650,7 +650,7 @@ static void * video_thread(void * arg)
   struct session * s = arg;
   unsigned char * pkt = NULL;
   size_t cap = 0;
-  int gen = -1, waitkey = 1;
+  int gen = -1, waitkey = 1, flushed = 0;
   long long target = -1, last_pts = -1, frame_us = 40000;
   mynos_threadName("video");
   pthread_mutex_lock(&lock);
@@ -662,6 +662,7 @@ static void * video_thread(void * arg)
     if (gen != s->vgen) {                        /* the start, a seek: from a key frame */
       if (gen >= 0) vdec_reset(s->vdec);
       gen = s->vgen;
+      flushed = 0;
       waitkey = 1;
       target = gen > 0 ? s->seek_ms * 1000 : -1;
       last_pts = -1;
@@ -675,10 +676,16 @@ static void * video_thread(void * arg)
     if (r == MEDIA_MORE) { timed_wait(&vwake, 20000); continue; }
     if (r != MEDIA_OK) {                         /* its end (an error: the sound plays on) */
       if (r == MEDIA_ERROR) mynos_log("mediad: session %d: video: %s\n", s->id, s->m.error ? s->m.error : "?");
+      if (!flushed) {                            /* (the pictures held back: shown first) */
+        flushed = 1;
+        vdec_flush(s->vdec);
+        goto pictures;
+      }
       s->vended = 1;
       pthread_cond_signal(&wake);
       continue;
     }
+    flushed = 0;
     if (waitkey && !p.key) continue;
     waitkey = 0;
     if (p.len > cap) {
@@ -697,6 +704,7 @@ static void * video_thread(void * arg)
       s->vdecode_us += t0;
     }
     if (sent < 0) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); waitkey = 1; continue; }
+  pictures:
     while (!s->vstop && gen == s->vgen && vdec_receive(s->vdec, &pic)) {
       int slot;
       unsigned int * px;

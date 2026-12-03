@@ -114,13 +114,19 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
       src->ended = 1;
       continue;
     }
-    if (r != MEDIA_OK) { if (r == MEDIA_ERROR) bad = 1; break; }
-    packets++;
+    if (r != MEDIA_OK) {
+      if (r == MEDIA_ERROR) bad = 1;
+      vdec_flush(d);                             /* (the last pictures held back) */
+      p.data = NULL;
+    }
+    else packets++;
+    if (r != MEDIA_OK) goto out;
     keys += p.key;
-    if (p.pts < last_pts) bad = 1;               /* (VP8, VP9: in order) */
-    last_pts = p.pts;
     if (vdec_send(d, p.data, p.len, p.pts, &err) < 0) { printf(" [%s]", err); bad = 1; continue; }
+  out:
     while (vdec_receive(d, &pic)) {
+      if (pic.pts < last_pts) bad = 1;           /* (in their order, H.264's reordered) */
+      last_pts = pic.pts;
       unsigned int px[16 * 16];
       const char * c;
       vpicture_rgb(&pic, px, 16, 16, 16);
@@ -141,6 +147,7 @@ static int video(struct media * m, struct source * src, const unsigned char * fi
       }
       pictures++;
     }
+    if (r != MEDIA_OK) break;
   }
   printf("\nvideo: %lld packets (%lld key), %lld pictures %dx%d, %d runs%s%s\n", packets, keys, pictures, w, h, runs,
          m->error ? ": " : "", m->error ? m->error : "");
