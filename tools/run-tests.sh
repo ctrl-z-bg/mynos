@@ -1868,7 +1868,7 @@ s7_packages() {
     fi
     # mediad's decoding, by mediatool, the same code (services/media): on
     # every architecture, AArch64's virt too, which has no sound card
-    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
+    shcmd "$ariadne_checks"'/disk/mediatool /disk/media/tone-500.mp3; /disk/mediatool /disk/media/tone-560.ogg; /disk/mediatool /disk/media/tone-620.opus; /disk/mediatool /disk/media/tone-740.flac; /disk/mediatool /disk/media/tone-800.m4a; /disk/mediatool /disk/media/tone-1000.webm; MEDIATOOL_LIVE=1 /disk/mediatool /disk/media/tone-chain.ogg; /disk/mediatool /disk/media/video-vp9.webm; /disk/mediatool /disk/media/video-vp8.webm; /disk/mediatool /disk/media/video-av1.webm; /disk/watest; /disk/vtest /disk/media/video-vp9.webm; play check; play /disk/a440.wav; play /disk/a880.wav; /disk/ringtest; play -t 1320 300; play /disk/media/tone-500.mp3; play /disk/media/tone-560.ogg; play /disk/media/tone-620.opus; play /disk/media/tone-740.flac; play /disk/media/tone-800.m4a; play /disk/media/tone-1000.webm' 90
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -2216,11 +2216,12 @@ if [ -f system/ramdisk.dsk ]; then
     expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
     # Web Audio's engine (A4): its graphs checked in MyNOS (watest)
     expect "watest: all 8 checks passed"
-    # video (V1): VP9 and VP8 decoded, each run of colour at its time
+    # video (V1): VP9, VP8 and AV1 decoded, each run of colour at its time
     # (mediatool); mediad shows a video's pictures in step with its sound
     # (vtest: through a ring, as Ariadne's)
     expect "video: vp9 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: vp8 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    expect "video: av1 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "vtest: in step"
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then

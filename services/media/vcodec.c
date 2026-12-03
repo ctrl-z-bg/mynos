@@ -15,6 +15,9 @@
  * superframe's hidden frames give no picture), pictures in the order of
  * the packets: a picture's time is its packet's. 8-bit 4:2:0, 4:2:2,
  * 4:4:0 and 4:4:4 (VP9's profiles 0 and 1); not the high bit depths.
+ * AV1: dav1d (third_party/dav1d, its plain C code, 8-bit pictures), a
+ * frame's delay of one: each packet's picture out after it, in order; a
+ * picture's time is its packet's (dav1d carries it).
  */
 
 #include <stdlib.h>
@@ -23,13 +26,19 @@
 #include "vcodec.h"
 #include "vpx/vpx_decoder.h"
 #include "vpx/vp8dx.h"
+#include "dav1d/dav1d.h"
 
 struct vdec {
   int codec, threads;
   vpx_codec_ctx_t vpx;
   vpx_codec_iter_t iter;
   long long pts;                /* the last packet's */
+  Dav1dContext * dav1d;
+  Dav1dPicture pic;             /* the last given out (held until the next) */
+  int held;
 };
+
+static const unsigned char grey[1] = { 128 };
 
 const char * vcodec_name(int codec)
 {
@@ -55,20 +64,65 @@ static int vpx_start(struct vdec * d, const char ** err)
   return 0;
 }
 
+static int dav1d_start(struct vdec * d, const char ** err)
+{
+  Dav1dSettings s;
+  dav1d_default_settings(&s);
+  s.n_threads = d->threads;
+  s.max_frame_delay = 1;                        /* (a picture out for each packet in) */
+  s.logger.callback = NULL;
+  if (dav1d_open(&d->dav1d, &s) < 0) { *err = "dav1d refused the decoder"; return -1; }
+  return 0;
+}
+
+static void dav1d_release(struct vdec * d)
+{
+  if (d->held) { dav1d_picture_unref(&d->pic); d->held = 0; }
+}
+
 struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int threads, const char ** err)
 {
   struct vdec * d;
-  (void)config; (void)len;                      /* (VP8 and VP9 have none) */
-  if (codec != VCODEC_VP8 && codec != VCODEC_VP9) { *err = "a video codec mediad does not decode yet"; return NULL; }
+  (void)config; (void)len;                      /* (VP8, VP9: none; AV1's sequence header
+                                                   comes again in its key frames) */
+  if (codec != VCODEC_VP8 && codec != VCODEC_VP9 && codec != VCODEC_AV1) {
+    *err = "a video codec mediad does not decode yet";
+    return NULL;
+  }
   if (!(d = calloc(1, sizeof *d))) { *err = "mediad: out of memory"; return NULL; }
   d->codec = codec;
   d->threads = threads < 1 ? 1 : threads;
-  if (vpx_start(d, err) < 0) { free(d); return NULL; }
+  if ((codec == VCODEC_AV1 ? dav1d_start(d, err) : vpx_start(d, err)) < 0) { free(d); return NULL; }
   return d;
+}
+
+static int av1_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
+{
+  Dav1dData data;
+  unsigned char * b;
+  int r;
+  memset(&data, 0, sizeof data);
+  if (!(b = dav1d_data_create(&data, n))) { *err = "mediad: out of memory"; return -1; }
+  memcpy(b, p, n);
+  data.m.timestamp = pts;
+  /* (all of it taken: with a frame's delay of one, the decoder's pictures
+     are ours to take between) */
+  while (data.sz > 0) {
+    r = dav1d_send_data(d->dav1d, &data);
+    if (r == DAV1D_ERR(EAGAIN)) {
+      Dav1dPicture pic;
+      memset(&pic, 0, sizeof pic);
+      if (dav1d_get_picture(d->dav1d, &pic) == 0) dav1d_picture_unref(&pic);   /* (not shown: late) */
+      continue;
+    }
+    if (r < 0) { dav1d_data_unref(&data); *err = "dav1d: a corrupt packet"; return -1; }
+  }
+  return 0;
 }
 
 int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
 {
+  if (d->codec == VCODEC_AV1) return av1_send(d, p, n, pts, err);
   d->iter = NULL;
   d->pts = pts;
   if (vpx_codec_decode(&d->vpx, p, (unsigned int)n, NULL, 0) != VPX_CODEC_OK) {
@@ -79,9 +133,42 @@ int vdec_send(struct vdec * d, const unsigned char * p, size_t n, long long pts,
   return 0;
 }
 
+static int av1_receive(struct vdec * d, struct vpicture * pic)
+{
+  const Dav1dSequenceHeader * seq;
+  dav1d_release(d);
+  memset(&d->pic, 0, sizeof d->pic);
+  if (dav1d_get_picture(d->dav1d, &d->pic) < 0) return 0;
+  d->held = 1;
+  if (d->pic.p.bpc != 8) return 0;              /* (built for 8 bits only) */
+  seq = d->pic.seq_hdr;
+  pic->plane[0] = d->pic.data[0];
+  pic->stride[0] = (int)d->pic.stride[0];
+  pic->width = d->pic.p.w;
+  pic->height = d->pic.p.h;
+  if (d->pic.p.layout == DAV1D_PIXEL_LAYOUT_I400) {   /* (monochrome: grey chroma) */
+    pic->plane[1] = pic->plane[2] = grey;
+    pic->stride[1] = pic->stride[2] = 0;
+    pic->xs = pic->ys = 15;
+  }
+  else {
+    pic->plane[1] = d->pic.data[1];
+    pic->plane[2] = d->pic.data[2];
+    pic->stride[1] = pic->stride[2] = (int)d->pic.stride[1];
+    pic->xs = d->pic.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    pic->ys = d->pic.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+  }
+  pic->bt709 = seq && seq->mtrx == DAV1D_MC_BT709;
+  pic->full_range = seq && seq->color_range;
+  pic->pts = d->pic.m.timestamp;
+  return 1;
+}
+
 int vdec_receive(struct vdec * d, struct vpicture * pic)
 {
-  vpx_image_t * img = vpx_codec_get_frame(&d->vpx, &d->iter);
+  vpx_image_t * img;
+  if (d->codec == VCODEC_AV1) return av1_receive(d, pic);
+  img = vpx_codec_get_frame(&d->vpx, &d->iter);
   if (!img) return 0;
   if (img->fmt & VPX_IMG_FMT_HIGHBITDEPTH) return 0;   /* (not built with them) */
   pic->plane[0] = img->planes[VPX_PLANE_Y];
@@ -103,6 +190,7 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
 void vdec_reset(struct vdec * d)
 {
   const char * err;
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_flush(d->dav1d); return; }
   vpx_codec_destroy(&d->vpx);
   if (vpx_start(d, &err) < 0) memset(&d->vpx, 0, sizeof d->vpx);
 }
@@ -110,7 +198,8 @@ void vdec_reset(struct vdec * d)
 void vdec_close(struct vdec * d)
 {
   if (!d) return;
-  vpx_codec_destroy(&d->vpx);
+  if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_close(&d->dav1d); }
+  else vpx_codec_destroy(&d->vpx);
   free(d);
 }
 

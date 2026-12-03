@@ -710,8 +710,16 @@ the sound.
   10 s, none dropped: 0.4 s of decoding and 0.7 s of conversion in
   mediad's log.
 
-Next: AV1 (dav1d), H.264 (openh264) and MP4's video tracks; the poster
-and native controls for a video; WPT's video tests.
+**AV1** (V1, 2026-12-03): dav1d 1.5.5 (`third_party/dav1d`), its plain
+C code, 8-bit pictures, a frame's delay of one (a picture out for each
+packet). `tests/media/video-av1.webm` in lane g on the three
+architectures; a 640 x 360 AV1 at 25 frames a second in the GUI under
+KVM: 250 pictures, none dropped, 0.5 s of decoding in 10 s. Not yet:
+10- and 12-bit AV1 (dav1d's 16-bit templates, a conversion of their
+planes).
+
+Next: H.264 (openh264) and MP4's video tracks; the poster and native
+controls for a video; WPT's video tests.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods

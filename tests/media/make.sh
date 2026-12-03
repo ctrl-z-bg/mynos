@@ -39,3 +39,4 @@ video() {  # frequency, output, codec options...
 }
 video 1250 video-vp9.webm -c:v libvpx-vp9 -b:v 100k -g 6
 video 1750 video-vp8.webm -c:v libvpx -b:v 100k -g 6
+video 2000 video-av1.webm -c:v libaom-av1 -b:v 100k -g 6 -cpu-used 8 -row-mt 0
