@@ -102,7 +102,7 @@ let library machine features =
      Zeta's, and its own (zx.asm), whose routines replace Zeta's; the 128K
      also the MSX's music and effects, on its AY *)
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
-  let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm" ] in
+  let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
   let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm" ] @ (if !target = "zx128" then ay else []))) files
     else List.filter (( <> ) "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
@@ -427,6 +427,12 @@ and cast t x =
   | 2, 2 ->
     gen16 x;
     if is_fix t && not (is_fix from) then (emit "ld h,l"; emit "ld l,0")
+    else if is_fix from && not (is_fix t) then begin
+      (* a fix's whole part, rounded down: its high byte, widened *)
+      emit "ld l,h";
+      if signed from then (emit "ld a,h"; emit "rla"; emit "sbc a,a"; emit "ld h,a")
+      else emit "ld h,0"
+    end
   | 1, 2 ->
     gen8 x;
     if is_fix t then (emit "ld h,a"; emit "ld l,0")
@@ -1003,6 +1009,7 @@ and command = function
     (match border with Some b -> gen8 b; emit "ld (BDRCLR),a" | None -> ());
     emit "call CHGCLR"
   | Cls -> use "rt_txt_clear"; di (); emit "call rt_txt_clear"; ei ()
+  | Logs [] -> ()                    (* a log without --debug: nothing *)
   | Logs parts ->
     List.iter (function
         | Either.Left l -> use "rt_dbg_str"; emit "ld hl,%s" l; emit "call rt_dbg_str"
