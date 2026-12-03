@@ -2117,6 +2117,9 @@ let draw_video_cues g ~x ~y ~w ~h (cues : Dom_api.cue_shown list) =
    the window's thread, which the DOM service shares the runtime with,
    free for the scripts' calls) *)
 let page_painted : (Gfx.t * Obj.t list) option ref = ref None
+(* the videos' boxes in the last page painted (the window's coordinates,
+   cut to what was seen): a new picture alone repaints just them *)
+let video_rects : (int * int * int * int) list ref = ref []
 
 (* text selected on the page shown: from and to in reading order (page
    coordinates), what painting and copying read; a word is in it if it is
@@ -3022,6 +3025,11 @@ let window first =
             let yy = oy + y in
             if yy + h > vy0 && yy < vy1 && op > 0 && w > 0 && h > 0 then begin
               incr drawn;
+              (let x0 = ox + x and y0 = max yy vy0 and x1 = ox + x + w and y1 = min (yy + h) vy1 in
+               let x0, y0, x1, y1 = match Gfx.clip () with
+                 | Some (cx, cy, cw, ch) -> (max x0 cx, max y0 cy, min x1 (cx + cw), min y1 (cy + ch))
+                 | None -> (x0, y0, x1, y1) in
+               if x1 > x0 && y1 > y0 then video_rects := (x0, y0, x1 - x0, y1 - y0) :: !video_rects);
               let rest = String.sub src 6 (String.length src - 6) in
               let id, poster = match String.index_opt rest '\n' with
                 | Some i -> (String.sub rest 0 i, Some (String.sub rest (i + 1) (String.length rest - i - 1)))
@@ -3424,8 +3432,10 @@ let window first =
                     :: Obj.repr !selection
                     :: Obj.repr (Mutex.protect pics_lock (fun () -> !pics_gen)) :: Obj.repr !fonts_gen
                     :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> (!Dom_api.canvas_gen, !Dom_api.media_gen)))
-                    :: Obj.repr (Media_element.video_seq ())
                     :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
+          (* (the videos' pictures apart: a new one alone, only their boxes
+             painted again, over the page kept) *)
+          let key = Obj.repr (Media_element.video_seq ()) :: key in
           (* (a focused field's caret, and frames' lives while the tree is
              held, need the painting) *)
           let keepable = st.focus = None && st.popup = None && not (locked && Hashtbl.length l.frames > 0) && not no_paint_cache in
@@ -3433,9 +3443,22 @@ let window first =
            | Some (buf, k) when keepable && same_key k key ->
              incr frames_kept;
              Gfx.blit buf 0 0 g box_x box_y box_w box_h
+           | Some (buf, _ :: k) when keepable && !video_rects <> [] && same_key k (List.tl key) ->
+             incr frames_kept;
+             Gfx.blit buf 0 0 g box_x box_y box_w box_h;
+             let rects = !video_rects in
+             video_rects := [];
+             List.iter (fun (rx, ry, rw, rh) ->
+                 Gfx.with_clip rx ry rw rh (fun () ->
+                     paint_items l page ~ox:page_x ~oy:top ~vy0:ry ~vy1:(ry + rh) ~depth:0)) rects;
+             (* (the same boxes again: a video's rect recorded where it was
+                drawn, only those cut by the clips above) *)
+             if !video_rects = [] then video_rects := rects;
+             to_keep := Some key
            | _ ->
              incr frames_painted;
              frames_drawn := [];
+             video_rects := [];
              mark "before paint";
              let tp0 = now () in
              paint_items l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0;

@@ -13613,6 +13613,9 @@ let source = {js|
     get pdfViewerEnabled() { return false; }
     get doNotTrack() { return null; }
     // the user's activation (the HTML Standard's): clicked ever, and lately
+    // Media Capabilities (W3C): decoding, as mediad does it (in software:
+    // smooth up to 480p at 30 frames a second, not power efficient)
+    get mediaCapabilities() { return mediaCaps || (mediaCaps = Object.create(MediaCapabilitiesI.prototype)); }
     get userActivation() {
       const a = D("activation");
       const u = Object.create(UserActivationI.prototype);
@@ -13630,6 +13633,47 @@ let source = {js|
     }
   }
   g.Navigator = Navigator;
+  let mediaCaps = null;
+  const MediaCapabilitiesI = opaqueInterface("MediaCapabilities");
+  // (a valid media MIME type with one codec at most: video/, audio/)
+  const mcType = (t, kind) => {
+    const m = /^\s*([a-z]+)\/([a-z0-9.+-]+)\s*(;.*)?$/i.exec(String(t));
+    if (!m || m[1].toLowerCase() !== kind) return null;
+    const c = /;\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(m[3] || "");
+    if (c && (c[1] !== undefined ? c[1] : c[2]).split(",").length > 1) return null;
+    return m;
+  };
+  Object.assign(MediaCapabilitiesI.prototype, {
+    decodingInfo(config) {
+      return new Promise((resolve, reject) => {
+        const bad = m => reject(new TypeError("decodingInfo: " + m));
+        if (!config || typeof config !== "object") return bad("not a configuration");
+        if (!["file", "media-source", "webrtc"].includes(config.type)) return bad("its type");
+        if (!config.video && !config.audio) return bad("neither audio nor video");
+        let supported = true, smooth = true;
+        const playable = t => {
+          if (config.type === "media-source") return MediaSource.isTypeSupported(t);
+          try { return D("mediaCanPlay", t)[0] !== ""; } catch (e) { return false; }
+        };
+        if (config.video) {
+          const v = config.video;
+          if (!mcType(v.contentType, "video")) return bad("the video's contentType");
+          for (const k of ["width", "height", "bitrate"]) if (!(Number(v[k]) > 0) && v[k] !== 0) return bad("the video's " + k);
+          const fps = Number(v.framerate);
+          if (!(fps > 0) || !isFinite(fps)) return bad("the video's framerate");
+          if (!playable(v.contentType)) supported = false;
+          if (Number(v.width) * Number(v.height) * fps > 854 * 480 * 30) smooth = false;
+        }
+        if (config.audio) {
+          if (!mcType(config.audio.contentType, "audio")) return bad("the audio's contentType");
+          if (!playable(config.audio.contentType)) supported = false;
+        }
+        resolve({ supported, smooth: supported && smooth, powerEfficient: false, configuration: config });
+      });
+    },
+    encodingInfo(config) {
+      return Promise.resolve({ supported: false, smooth: false, powerEfficient: false, configuration: config });
+    } });
   g.navigator = new Navigator();
   g.clientInformation = g.navigator;
   g.devicePixelRatio = 1;

@@ -887,8 +887,19 @@ changes during playback (`resize`), `playbackRate`, MediaSource.
   frames a second, none dropped over half a minute, its buffer window
   moving (appended ahead, removed behind).
 
-Next: YouTube's player (VP9 or AV1 with Opus); fragmented MP4 video in
-plain files; the rest of WPT `media-source`.
+- **YouTube** plays (2026-12-03): Big Buck Bunny's watch page in
+  Ariadne under KVM, AV1 at 854 x 480 with Opus through MediaSource
+  (YouTube's own streaming requests), 43 s played 90 s after the page was
+  asked for, 24 of 1421 pictures dropped. That needed
+  `navigator.mediaCapabilities` (decodingInfo: supported as
+  isTypeSupported says, smooth up to 480p at 30 frames a second, not
+  power efficient), without which a third were dropped, and a cheaper
+  window: a new picture alone repaints only the videos' boxes over the
+  page kept (YouTube's own interface still changes its page several
+  times a second, so most frames there are painted whole).
+
+Next: the rest of WPT `media-source` (MSE in workers and
+ManagedMediaSource apart); fragmented MP4 video in plain files.
 
 **A5** (2026-12-02): virtio-sound in soundd (`services/sound/vsnd.c`):
 the first output stream that plays 44100 Hz, 16-bit stereo, four periods
