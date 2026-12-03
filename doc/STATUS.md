@@ -3721,3 +3721,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   owner's): packages/zeta/doc/LICENSE (doc/LICENSE in the package), the
   lines in packages/LICENSE, COPYING and doc/decisions/licenses.md, the
   spec's LICENSE; the compiler, the runtime and the examples stay MIT.
+- **2026-12-03** — zeta 0.6 (mynos-3rsx.51.3): the package's runtime
+  has the scrollers' three files (hwscroll, hscroll, bwscroll), missing
+  since 0.5 (in MyNOS no game with a scroller was built: JOURNAL-apps);
+  tests/zeta/run.sh checks every runtime file is in the package.

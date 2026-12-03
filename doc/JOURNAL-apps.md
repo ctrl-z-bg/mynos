@@ -3556,3 +3556,23 @@ message's frames the `enter:` had just set.
 **Lesson.** A test of my own run while the suite ran in the background
 deleted the suite's directory under it: the rule (one tests/zeta/run.sh
 at a time) holds for my own runs too.
+
+## 2026-12-03 — zeta 0.6 in MyNOS: a racer for the MSX2 not built (mynos-3rsx.51.3)
+
+**Symptom.** Before publishing zeta 0.6, `zt test racer.zt` in a MyNOS
+VM (the package installed): the MSX1's scenarios ok, then "racer.zt:
+the runtime has no routine zh_world_y_get". On the host the suite said
+ok on all four machines.
+**Diagnosis.** The MSX2's road is the hardware scroller,
+runtime/hwscroll.asm. The package's runtime/ had no hwscroll.asm, nor
+hscroll.asm or bwscroll.asm.
+**Cause.** packages/zeta/spec's EXTRA lists each file of the runtime by
+name; the scrollers' three, added with Sky Raid (679cf0c) and the
+bitmap worlds (48f0f50), were never listed. zt on the host reads the
+runtime from the tree, so nothing failed there; zeta 0.5, published,
+builds no game with a scroller in MyNOS.
+**Fix.** The three in EXTRA; tests/zeta/run.sh checks first that every
+file of packages/zeta/runtime is in EXTRA.
+**Lesson.** A package's files are a list made by hand: a test against
+the tree is not a test of the package. Try the package in MyNOS before
+publishing, each example on each of its machines.
