@@ -30,7 +30,8 @@ let dirs () =
   (match Sys.getenv_opt "ARIADNE_FONTS" with Some d -> [ d ] | None -> [])
   @ [ "/"; "../third_party/liberation-fonts"; "third_party/liberation-fonts";
       "../../third_party/liberation-fonts"; "../third_party/dejavu-fonts"; "third_party/dejavu-fonts";
-      "../../third_party/dejavu-fonts" ]
+      "../../third_party/dejavu-fonts"; "../third_party/noto-emoji"; "third_party/noto-emoji";
+      "../../third_party/noto-emoji" ]
 
 let file_name family bold italic =
   let fam = match family with Sans -> "Sans" | Serif -> "Serif" | Mono -> "Mono" in
@@ -131,36 +132,49 @@ let decode s f =
 
 (* ---- measuring ---- *)
 
-(* the fallback face: a character the font has no glyph for (a symbol, a
-   script Liberation lacks) drawn with DejaVu Sans's (third_party/dejavu-fonts) *)
-let fallback_face () = face "DejaVuSans.ttf"
+(* the fallback faces, in order: a character the font has no glyph for
+   (a symbol, a script Liberation lacks) drawn with DejaVu Sans's
+   (third_party/dejavu-fonts), else Noto Emoji's (third_party/noto-emoji:
+   the emoji past U+1F000) *)
+let fallback_names = [| "DejaVuSans.ttf"; "NotoEmoji.ttf" |]
+let fallback_face k = if k >= 1 && k <= Array.length fallback_names then face fallback_names.(k - 1) else None
+
+(* Unicode's default ignorable code points a font has no glyph for: not
+   drawn, no room taken (an emoji's variation selector U+FE0F, the joiner
+   U+200D, the bidi controls, the word joiner...) *)
+let ignorable cp =
+  (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F)
+  || (cp >= 0xFE00 && cp <= 0xFE0F) || cp = 0xFEFF || (cp >= 0xE0000 && cp <= 0xE0FFF) || cp = 0x034F
+  || (cp >= 0x180B && cp <= 0x180F)
 
 (* the pen's positions: each code point's glyph, its x offset (float px),
-   whether it is the fallback face's *)
+   its face: 0 the font's, k the k-th fallback face's *)
 let glyph_run font s =
   match font.ttf with
   | None ->
     let out = ref [] and x = ref 0. in
-    decode s (fun _ _ cp -> out := (cp, !x, false) :: !out; x := !x +. 8.);
+    decode s (fun _ _ cp -> out := (cp, !x, 0) :: !out; x := !x +. 8.);
     (List.rev !out, !x)
   | Some t ->
     let scale = float font.size /. float t.Ttf.upem in
     let out = ref [] and x = ref 0. and prev = ref (-1) in
     decode s (fun _ _ cp ->
         let g = Ttf.glyph_index t cp in
-        let fb = if g = 0 && cp > 0x20 then
-            (match fallback_face () with
-             | Some f -> let g' = Ttf.glyph_index f cp in if g' <> 0 then Some (f, g') else None
-             | None -> None)
-          else None in
-        match fb with
-        | Some (f, g') ->
-          out := (g', !x, true) :: !out;
+        let rec fb k =
+          if k > Array.length fallback_names then None
+          else match fallback_face k with
+            | Some f -> let g' = Ttf.glyph_index f cp in if g' <> 0 then Some (k, f, g') else fb (k + 1)
+            | None -> fb (k + 1) in
+        let fb = if g = 0 && cp > 0x20 && not (ignorable cp) then fb 1 else None in
+        if g = 0 && ignorable cp then ()
+        else match fb with
+        | Some (k, f, g') ->
+          out := (g', !x, k) :: !out;
           x := !x +. float (Ttf.advance f g') *. float font.size /. float f.Ttf.upem;
           prev := -1
         | None ->
           if !prev >= 0 then x := !x +. float (Ttf.kern t !prev g) *. scale;
-          out := (g, !x, false) :: !out;
+          out := (g, !x, 0) :: !out;
           x := !x +. float (Ttf.advance t g) *. scale;
           prev := g);
     (List.rev !out, !x)
@@ -211,11 +225,11 @@ and glyphs_uncached font s =
   | Some t ->
     let run, _ = glyph_run font s in
     List.filter_map (fun (g, x, fb) ->
-        let k = ((if fb then "fallback " ^ string_of_int font.size else font.key), g) in
+        let k = ((if fb > 0 then "fallback " ^ string_of_int fb ^ " " ^ string_of_int font.size else font.key), g) in
         let b = match locked (fun () -> Hashtbl.find_opt masks k) with
           | Some b -> b
           | None ->
-            let face = if fb then Option.value (fallback_face ()) ~default:t else t in
+            let face = if fb > 0 then Option.value (fallback_face fb) ~default:t else t in
             let b = Ttf.rasterize face g ~size:font.size in
             locked (fun () -> Hashtbl.replace masks k b);
             b in
