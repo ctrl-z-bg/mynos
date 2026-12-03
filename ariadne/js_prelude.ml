@@ -171,6 +171,10 @@ let source = {js|
   function isNodeObject(n) {
     return n !== null && typeof n === "object" && (typeof n.__h === "string" || (n.nodeType === 2 && "__local" in n));
   }
+  // an Element of any realm (WebIDL's check is the platform object's
+  // interface, not this realm's prototype: a frame's element given to its
+  // parent's getComputedStyle, or the other way round)
+  const isElementObject = n => isNodeObject(n) && typeof n.__h === "string" && n.nodeType === 1;
   function wrap(h, type, name) {
     let o = objects.get(h);
     if (o) return o;
@@ -4977,6 +4981,15 @@ let source = {js|
     } } });
   iface("HTMLIFrameElement", ["IFRAME"], [["src", "u"], ["srcdoc", "s"], ["name", "s"], ["allow", "s"],
     ["allowFullscreen", "b", "allowfullscreen"], ["width", "s"], ["height", "s"], ["loading", "s"], ref]);
+  // sandbox (the HTML Standard's: a DOMTokenList of the attribute, its
+  // supported tokens the allow-* keywords. Ariadne does not restrict a
+  // sandboxed frame yet (mynos-3a9g.78): each permission is as if given)
+  const sandboxTokens = ["allow-downloads", "allow-forms", "allow-modals", "allow-orientation-lock", "allow-pointer-lock",
+    "allow-popups", "allow-popups-to-escape-sandbox", "allow-presentation", "allow-same-origin", "allow-scripts",
+    "allow-top-navigation", "allow-top-navigation-by-user-activation", "allow-top-navigation-to-custom-protocols"];
+  Object.defineProperty(ifaces.HTMLIFrameElement.prototype, "sandbox", { configurable: true, enumerable: true,
+    get() { return tokenList(this, "sandbox", sandboxTokens); },
+    set(v) { this.sandbox.value = v; } });
   Object.defineProperties(ifaces.HTMLIFrameElement.prototype, {
     // a same-origin frame with no document asked for: its initial
     // about:blank document's realm, made now in this runtime (its real
@@ -10127,7 +10140,7 @@ let source = {js|
         return;
       }
       if (arguments.length < 2) throw new TypeError("KeyframeEffect: 2 arguments needed");
-      if (target !== null && !(target instanceof Element)) throw new TypeError("KeyframeEffect: not an element");
+      if (target !== null && !isElementObject(target)) throw new TypeError("KeyframeEffect: not an element");
       const timing = timingFrom(typeof options === "number" ? { duration: options } : options);
       const comp = options && typeof options === "object" && options.composite !== undefined ? String(options.composite) : "replace";
       if (!["replace", "add", "accumulate"].includes(comp)) throw new TypeError("composite: " + comp);
@@ -10141,7 +10154,7 @@ let source = {js|
     }
     get target() { return this.__target; }
     set target(t) {
-      if (t !== null && !(t instanceof Element)) throw new TypeError("target: not an element");
+      if (t !== null && !isElementObject(t)) throw new TypeError("target: not an element");
       const old = this.__target;
       this.__target = t;
       if (old) animSync(old);
@@ -12964,7 +12977,10 @@ let source = {js|
   // gives (appCodeName, appName, appVersion, product, productSub; vendor
   // may be ""), the language, the platform, no plugins; sendBeacon: a POST
   // sent after this run, its answer unread
-  const ua = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1";   // (loader.ml's user_agent)
+  // (Ariadne's User-Agent, its requests': loader.ml's user_agent; the
+  // processor, uname's)
+  let uaInfo = null;
+  const uaOf = () => uaInfo || (uaInfo = D("userAgent"));
   // navigator.clipboard (the Clipboard API's text): written at any time,
   // read only during the user's activation
   const asyncClipboard = Object.freeze({
@@ -12980,15 +12996,18 @@ let source = {js|
   });
   class Navigator {
     get clipboard() { return asyncClipboard; }
-    get userAgent() { return ua; }
+    get userAgent() { return uaOf()[0]; }
     get appCodeName() { return "Mozilla"; }
     get appName() { return "Netscape"; }
-    get appVersion() { return ua.slice("Mozilla/".length); }
+    // (the HTML Standard's navigator compatibility mode: Gecko's, as the
+    // User-Agent's tokens say: appVersion, productSub, oscpu)
+    get appVersion() { return "5.0 (X11)"; }
     get product() { return "Gecko"; }
-    get productSub() { return "20030107"; }
+    get productSub() { return "20100101"; }
     get vendor() { return ""; }
     get vendorSub() { return ""; }
-    get platform() { return "MyNOS"; }
+    get platform() { return "MyNOS " + uaOf()[1]; }
+    get oscpu() { return "MyNOS " + uaOf()[1]; }
     get language() { return "en"; }
     get languages() { return ["en"]; }
     get cookieEnabled() { return true; }
@@ -13025,7 +13044,7 @@ let source = {js|
     Object.defineProperty(g, k, { get: () => f(view()), configurable: true });
   // getComputedStyle: the cascade's computed values (the browser's)
   g.getComputedStyle = function (el, pseudo) {
-    if (!(el instanceof Element)) throw new TypeError("getComputedStyle: not an Element");
+    if (!isElementObject(el)) throw new TypeError("getComputedStyle: not an Element");
     return declarationBlock({ __computed: el, __readonly: true });
   };
   g.CSSStyleDeclaration = CSSStyleDeclaration;
@@ -13200,8 +13219,56 @@ let source = {js|
     // (its permission to be fullscreen, as its iframe says now)
     if (g.__fsSnapshot) g.__fsSnapshot();
     // the page's own scripts: Ariadne runs them
+    // (the platform's functions built-in from here: the page's own are not)
+    markBuiltins();
     markStarted(g.document);
   };
+  // the platform's functions as built-in function objects (WebIDL: its
+  // operations, attributes' getters and setters, interface objects are
+  // built-in function objects; ECMAScript's Function.prototype.toString
+  // gives a built-in's NativeFunction text, not its source): those the
+  // prelude made, reachable from the global object, its interfaces'
+  // prototypes and namespaces, written as the engine writes its own
+  const builtins = new WeakSet();
+  const sourceText = Function.prototype.toString;
+  const nativeText = (() => {
+    // (the engine's own form, from one of its built-ins: Math.max's)
+    const t = sourceText.call(Math.max);
+    const i = t.indexOf("max");
+    return i < 0 ? (n => "function " + n + "() {\n    [native code]\n}") : (n => t.slice(0, i) + n + t.slice(i + 3));
+  })();
+  function toString() {
+    if (typeof this === "function" && builtins.has(this)) return nativeText(typeof this.name === "string" ? this.name : "");
+    return sourceText.call(this);
+  }
+  Object.defineProperty(Function.prototype, "toString", { value: toString, writable: true, configurable: true, enumerable: false });
+  builtins.add(toString);
+  function markBuiltins() {
+    const seen = new WeakSet();
+    const visit = (o, depth) => {
+      if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o) || depth > 3) return;
+      seen.add(o);
+      if (typeof o === "function") builtins.add(o);
+      let keys;
+      try { keys = Reflect.ownKeys(o); } catch (e) { return; }
+      for (const k of keys) {
+        if (typeof k === "string" && k.startsWith("__")) continue;
+        let d;
+        try { d = Reflect.getOwnPropertyDescriptor(o, k); } catch (e) { continue; }
+        if (!d) continue;
+        if (d.get) builtins.add(d.get);
+        if (d.set) builtins.add(d.set);
+        if (typeof d.value === "function") {
+          builtins.add(d.value);
+          // (an interface object: its prototype's members, its statics)
+          if (depth < 3) { visit(d.value, depth + 1); if (d.value.prototype) visit(d.value.prototype, depth + 1); }
+        } else if (d.value && typeof d.value === "object" && depth < 2 && !(d.value instanceof g.Node)) visit(d.value, depth + 1);
+      }
+      const p = Object.getPrototypeOf(o);
+      if (p && p !== Object.prototype && p !== Function.prototype) visit(p, depth + 1);
+    };
+    visit(g, 0);
+  }
   // an event from the user (Ariadne): whether its default action stays
   // an event from the user (or Ariadne: an iframe's load): trusted, of its
   // kind; a click a PointerEvent at its place in the viewport

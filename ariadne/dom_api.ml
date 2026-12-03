@@ -40,6 +40,10 @@ let no_geometry = {
 type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable es_closed : bool;
                       es_dec : Encoding.decoder; mutable es_bom : bool }
 
+(* the browser's User-Agent and the processor (Loader's, set by Scripts:
+   Loader comes after this module) *)
+let user_agent = ref ("Mozilla/5.0", "x86_64")
+
 type t = {
   doc : Dom.node;
   mutable geometry : geometry;
@@ -120,6 +124,22 @@ let set_doc_csp (doc : Dom.node) l =
       if Hashtbl.length doc_csp > 64 then Hashtbl.reset doc_csp;
       if l <> [] then Hashtbl.replace doc_csp doc.Dom.id l)
 
+(* each document's session (the scripts that run in it): a change a
+   script makes to another session's document (a same-origin frame's, its
+   parent's) is that document's to restyle and lay out again *)
+let owners : (int, t) Hashtbl.t = Hashtbl.create 8
+let owners_lock = Mutex.create ()
+let owner_of t (n : Dom.node) =
+  let rec root (n : Dom.node) = match n.parent, n.host with
+    | Some p, _ -> root p
+    | None, Some h -> root h
+    | None, None -> n in
+  let r = root n in
+  if r == t.doc then t
+  else match Mutex.protect owners_lock (fun () -> Hashtbl.find_opt owners r.Dom.id) with
+    | Some u when u != t && not u.gone && u.doc == r -> u
+    | _ -> t
+
 let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "NetworkError: no network here")
     ?(prefetch = ignore) ?(ready = fun _ -> true) ?(clock = fun () -> 0.) doc =
   let t = { doc; cookies; fetch; fetches = Hashtbl.create 4; spawn = (fun f -> f ()); gone = false; sleep = ignore; prefetch; prefetch_module = ignore; caret = None; caret_range = None; sel_segments = []; clipboard_read = (fun () -> ""); clipboard_write = ignore; ready; nodes = Hashtbl.create 256; runtime_nodes = Hashtbl.create 256; downloads_asked = []; changed = false; image_state = (fun _ -> [ "1"; "0"; "0" ]); image_pixels = (fun _ -> []); decode_picture = (fun _ -> []); canvases = Hashtbl.create 2; set_scroll = (fun _ _ _ -> ()); images_watched = Hashtbl.create 4; geometry = no_geometry; version = 0; loading_restyled = false;
@@ -131,6 +151,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None);
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
+  Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
 
 (* every handle given out in a runtime's sessions: a same-origin frame's
@@ -1012,6 +1033,9 @@ let call_ t op (args : string list) : string list =
   (* media elements' resources (Media_element's, set by Scripts) *)
   | ("mediaCanPlay" | "mediaOpen" | "mediaPlay" | "mediaPause" | "mediaVolume" | "mediaSeek" | "mediaPoll"
     | "mediaDrop" | "mediaHold" | "mediaAutoplay" | "mediaRoute") as op, args -> t.media op args
+  (* the User-Agent (navigator.userAgent: the requests' own) and the
+     processor (navigator.platform, oscpu) *)
+  | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
   | "trustworthy", [ origin ] ->
     (match Sys.getenv_opt "ARIADNE_TRUSTWORTHY" with
      | Some l when List.mem origin (List.map String.trim (String.split_on_char ',' l)) -> [ "1" ]
@@ -1614,6 +1638,10 @@ let mark_dirt ?old t op args =
     | ("insert" | "replaceChild" | "replaceAll"), _ -> false
     | _, Some n -> not (connected n)
     | _, None -> false in
+  (* (another session's document: its dirt, its version, not this one's) *)
+  let t = match arg 0 with
+    | Some n -> let u = owner_of t n in if u != t then (u.changed <- true; u.version <- u.version + 1); u
+    | None -> t in
   let was_all = t.dirt_all in
   if not detached then begin
   (match op, args with

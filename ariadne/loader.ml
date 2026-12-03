@@ -11,12 +11,17 @@ type response = {
 }
 
 (* the User-Agent: the same in each request and in navigator.userAgent
-   (the HTML Standard's); "Mozilla/5.0 (" first, as every browser's; an
-   "rv:" version (the owner's, 2026-12-01: so that CKEditor 4 runs, which
-   takes a browser whose navigator.product is "Gecko", as every browser's
-   is, and which has no AppleWebKit/ token, for a Gecko, its version from
-   rv:, none being 0: too old; CryptPad's pad). Kept the same as js_prelude.ml's *)
-let user_agent = "Mozilla/5.0 (MyNOS; rv:128.0) Ariadne/0.1"
+   (the HTML Standard's: the prelude asks for it, userAgent); the owner's
+   choice. "Mozilla/5.0 (" first, as every browser's; an "rv:" version
+   (2026-12-01: so that CKEditor 4 runs, which takes a browser whose
+   navigator.product is "Gecko", as every browser's is, and which has no
+   AppleWebKit/ token, for a Gecko, its version from rv:, none being 0:
+   too old; CryptPad's pad); Firefox's compatibility tokens, Ariadne/0.1
+   last (2026-12-03: Google's sign-in refused the browser from its
+   request alone, before any script: as Edge carries Chrome's tokens and
+   Chrome Safari's). The processor: the system's (uname's) *)
+let machine = try Machine.name () with _ -> "x86_64"
+let user_agent = Printf.sprintf "Mozilla/5.0 (X11; MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/0.1" machine
 
 (* a request's headers, as the Fetch Standard sets them: Request's *)
 type dest = Request.dest = Document | Iframe | Image | Style | Script | Font | Audio | Video | Empty
